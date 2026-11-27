@@ -171,4 +171,4 @@ ADRs to write after the review (implement binding): (1) library change signal �
 
 ## Review record
 
-(none yet)
+- PRD+TRD review passed 2026-11-27 · deep (lead + risk axis "stale or wrong graph" + codex, xhigh) · PASS at draft 4 (`989cd143`) · one hold pending a user decision: the reach of `referenceGraph.show` (§5).
