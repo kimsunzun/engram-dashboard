@@ -1,20 +1,24 @@
 # ADR-0427: The daemon assembles the reference graph; facts that hold without a screen live in the daemon, screen state in the frontend
 
-- 상태: 확정 (2026-11-27, 근거: TODO)
-- 관련: TODO
+- 상태: 확정 (2026-11-27, 근거: S41 TRD §2 · §3.1, user 2026-11-27)
+- 관련: ADR-0307 · ADR-0386 · ADR-0285 · ADR-0400 · ADR-0426
 
 ## 맥락
-TODO — 무슨 문제를 풀어야 했나.
+The Reference Graph shows agents → presets → nested presets → items plus unused items and broken references. The data spans two owners (agent profiles, library catalog). The same graph must be readable by an LLM through the CLI.
 
 ## 결정
-TODO — 무엇으로 정했나.
+- One read command `library.referenceGraph`, declared with the other `library.*` commands and answered by `LibraryService` under the catalog read lock; agent names are filled agent-side from the roster (ADR-0386 decisions 1 and 3). Arguments `target` (agent word, resolved by `commands::resolve` in the handler) or `item` (library path; a bare name only when unique, else `CONFLICT` with candidates) narrow the answer to one chain.
+- Split rule: a fact that holds without a screen is computed in the daemon — nodes, edges, broken references, unused items, the default-preset edge only when `default_preset` is on, one node per shared preset, mount state, content revision. Anything that depends on the screen is computed in the frontend — coordinates (dagre), click / focus chain / search / filters, which nodes changed since the last fetch, the anchor rule. Test: "would the LLM asking through the CLI need the same answer?" → daemon.
+- Problem judgement reuses the codes the launch check gives (`agent.presets` / `preset.check`) — no second judgement path; no I/O beyond the first-scan entrance; mount state read with `State::seen` only.
+- One reply for every caller, kept small by omitting default-valued fields.
 
 ## 거부한 대안
-- TODO 대안 A — 왜 버렸나.
-- TODO 대안 B — 왜 버렸나.
+- Assembling the graph in the frontend from `library.list`, `agent.presets` and the agent list — several calls per refresh, the LLM would get raw pieces and repeat the judgement, and the judgement would exist twice; the user chose the daemon (「결국 리스트를 서버에서 보내주고」) — 사용자 직접 기각.
+- A separate compact text form for the CLI — the CLI prints the response body unchanged and only authenticates and delivers (ADR-0285 decision 1).
 
 ## 근거
-TODO — 실측·리뷰 등 결정의 뒷받침.
+- PRD+TRD review (deep, 2026-11-27): catalog rows → nodes mapping (skill/hook folders fold their marker and inner files unless referenced directly), unusable-mount rule, agent names via roster, `#[agent_ref]` not applying to daemon-owned commands — all checked against code.
 
 ## 영향 / 불변식
-TODO — 이 결정이 묶는 코드·게이트. 어기면 무엇이 깨지나.
+- The frontend never re-judges broken / unused / mount state; if it needs a new fact that holds without a screen, it is added to the reply.
+- Weaker models are pointed to `--target` / `--item` by the help line; where a large-reply safeguard lives stays ADR-0307 decision 6 (open).
