@@ -1,6 +1,6 @@
 # S41 TRD — Reference graph
 
-State: draft 9 · 2026-11-27 (`show` requests held by the shell per slot) · PRD = `prd.md` (approved 2026-11-27) · canonical ADRs: to be written after the PRD+TRD review (§9).
+State: draft 9 · 2026-11-27 (`show` requests held by the shell per slot) · review passed with one hold · PRD = `prd.md` (approved 2026-11-27) · canonical ADRs: to be written after the PRD+TRD review (§9).
 
 ## 1. Scope and relation to the PRD
 
@@ -104,7 +104,7 @@ Everything else of the viewer lives in one folder (§4.4).
   - Order of work: (1) resolve the target first with one `library.referenceGraph --target/--item` call — `CONFLICT` / `NOT_FOUND` are answered here, before anything opens; (2) choose the viewer: the last-touched slot if it still holds a Reference Graph; else the first open viewer in a fixed order (the `window.list` order, then the slot order in each tab tree); none → open one in an empty slot of the main window's active tab (no empty slot → error with the `layout.setSlotContent` hint); (3) deliver the resolved node id. The other viewers keep their view state (they still update their data on every §2 trigger).
   - Reading open viewers across windows: the layouts of all windows through `list_windows` / `list_tabs` / `get_view` (the main window's `viewStore` holds only its own tabs).
   - **Send and return, held by the shell** (main 2026-11-27, review rounds 7–8 — removes the cross-window timing class): after steps 1–2 the handler hands the resolved node id to the shell for the chosen slot (one invoke) and returns at once: `{window, slot, opened, node}` — where it was sent, not the viewer's state after applying. The shell keeps **one pending request per slot** in memory (a newer one replaces it) and tells that window's viewer by a targeted event; the viewer **takes** it with an invoke when it gets the event and also right after it registers its instance on mount — so a viewer that is still mounting, or a window that reloads during the call, does not lose it (`emit_to` succeeds even with no listener). A pending request is dropped when the slot stops holding a Reference Graph. Nothing waits on the viewer, so no deadline is carried across windows.
-  - Deadline: the shell keeps the bridge's `VIEW_REPLY_DEADLINE` as its own monotonic instant per request id. Both shell-side state changes of a call — opening a viewer (step 2) and accepting the pending request (step 3) — pass the request id, and the shell refuses either once that instant has passed. A request accepted before then may still be applied by the viewer afterwards (it is held, not lost). An open accepted just before the deadline can coincide with a `TIMEOUT` answer; harmless — a retry targets that viewer.
+  - Deadline: the shell keeps the bridge's `VIEW_REPLY_DEADLINE` as its own monotonic instant per request id. Both shell-side state changes of a call — opening a viewer (step 2) and accepting the pending request (step 3) — pass the request id, and the shell refuses either once that instant has passed. A request accepted before then may still be applied by the viewer afterwards (it is held until taken). An open accepted just before the deadline can coincide with a `TIMEOUT` answer; harmless — a retry targets that viewer.
   - Typed errors: the webview command bridge maps webview failures to `INTERNAL` today (`view_commands.rs`); it gains a typed outcome so `CONFLICT` (ambiguous bare item name) and `NOT_FOUND` reach the caller, and its advertised error set includes them (`ViewCommandHelp` errors, the TS `answer` carrying a code, `report_command_outcome`) — in U4, with a Rust test that a plain failure still maps to `INTERNAL`.
 - Help: lines for `library.referenceGraph` and `referenceGraph.show`, plus one line "after editing library files with your own tools, call `library.refresh`" (an edit made outside Engram commands does not reach the viewer otherwise). The `control/help.rs` test that counts library commands is updated in U1.
 - Names follow `docs/reference/llm-command-conventions.md`; final names chosen at coding.
@@ -168,6 +168,7 @@ ADRs to write after the review (implement binding): (1) library change signal �
 - Fan-in of default edges with many agents (GUI scene decides).
 - A future write path that forgets the changed port leaves the viewer stale until Refresh — the hook sits at the shared commit point to make that unlikely; the U2 tests enumerate the families.
 - Protocol bump: an older shell against a newer daemon refuses per the existing version rule (expected).
+- **On hold (review round 9 — repeated class, user decision pending):** two rare `referenceGraph.show` cases are left as known limits instead of a further round: (1) a viewer that takes its pending request and reloads before applying it loses that one request (the LLM's next `show` works); (2) an OS clock adjusted backwards during a burst of touches can make an earlier touch win once. Fixing (1) needs a take-then-acknowledge pair; (2) a shared monotonic clock across windows.
 - A signal dropped for a saturated connection leaves the viewer stale until the next trigger (focus/visibility pull, Refresh, next write).
 
 ## 11. Reference files
@@ -176,4 +177,4 @@ ADRs to write after the review (implement binding): (1) library change signal �
 
 ## Review record
 
-- PRD+TRD review passed 2026-11-27 · deep (lead + risk axis "stale or wrong graph" + codex, xhigh) · PASS at draft 4 (`989cd143`) · the hold on `referenceGraph.show` reach decided by the user afterwards (draft 5) — Re-review needed for that delta (round 5–6 fixes in drafts 6–7; draft 8 simplifies `show` to send-and-return).
+- PRD+TRD review passed 2026-11-27 · deep (lead + risk axis "stale or wrong graph" + codex, xhigh) · PASS at draft 4 (`989cd143`) · the hold on `referenceGraph.show` reach decided by the user afterwards (draft 5) — delta re-reviewed in rounds 5–9 (lead PASS at draft 8; codex: the last two cases moved to hold as a repeated class — §10).
