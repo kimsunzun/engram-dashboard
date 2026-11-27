@@ -1,6 +1,6 @@
 # S41 TRD — Reference graph
 
-State: draft 9 · 2026-11-27 (`show` requests held by the shell per slot) · review passed with one hold · PRD = `prd.md` (approved 2026-11-27) · canonical ADRs: to be written after the PRD+TRD review (§9).
+State: draft 9 · 2026-11-27 (`show` requests held by the shell per slot) · review passed · PRD = `prd.md` (approved 2026-11-27) · canonical ADRs: to be written after the PRD+TRD review (§9).
 
 ## 1. Scope and relation to the PRD
 
@@ -168,7 +168,7 @@ ADRs to write after the review (implement binding): (1) library change signal �
 - Fan-in of default edges with many agents (GUI scene decides).
 - A future write path that forgets the changed port leaves the viewer stale until Refresh — the hook sits at the shared commit point to make that unlikely; the U2 tests enumerate the families.
 - Protocol bump: an older shell against a newer daemon refuses per the existing version rule (expected).
-- **On hold (review round 9 — repeated class, user decision pending):** two rare `referenceGraph.show` cases are left as known limits instead of a further round: (1) a viewer that takes its pending request and reloads before applying it loses that one request (the LLM's next `show` works); (2) an OS clock adjusted backwards during a burst of touches can make an earlier touch win once. Fixing (1) needs a take-then-acknowledge pair; (2) a shared monotonic clock across windows.
+- **Accepted known limits** (review round 9; user 2026-11-27 「받아들이고 넘어가는건 맞고」): two rare `referenceGraph.show` cases: (1) a viewer that takes its pending request and reloads before applying it loses that one request (the LLM's next `show` works); (2) an OS clock adjusted backwards during a burst of touches can make an earlier touch win once. Fixing (1) needs a take-then-acknowledge pair; (2) a shared monotonic clock across windows.
 - A signal dropped for a saturated connection leaves the viewer stale until the next trigger (focus/visibility pull, Refresh, next write).
 
 ## 11. Reference files
@@ -177,4 +177,4 @@ ADRs to write after the review (implement binding): (1) library change signal �
 
 ## Review record
 
-- PRD+TRD review passed 2026-11-27 · deep (lead + risk axis "stale or wrong graph" + codex, xhigh) · PASS at draft 4 (`989cd143`) · the hold on `referenceGraph.show` reach decided by the user afterwards (draft 5) — delta re-reviewed in rounds 5–9 (lead PASS at draft 8; codex: the last two cases moved to hold as a repeated class — §10).
+- PRD+TRD review passed 2026-11-27 · deep (lead + risk axis "stale or wrong graph" + codex, xhigh) · PASS at draft 4 (`989cd143`) · the hold on `referenceGraph.show` reach decided by the user afterwards (draft 5) — delta re-reviewed in rounds 5–9 (lead PASS at draft 8; codex: the last two cases moved to hold as a repeated class, then accepted by the user as known limits — §10).
