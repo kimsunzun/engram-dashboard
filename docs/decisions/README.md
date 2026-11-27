@@ -459,3 +459,4 @@ LLM 세션은 바뀌면 결정 맥락을 잊고 같은 대안을 다시 꺼낸�
 | [0426](0426-the-daemon-sends-a-bare-library-changed-signal-on-its-own.md) | The daemon sends a bare library-changed signal on its own library writes and scans, and viewers re-fetch | 확정 |
 | [0427](0427-the-daemon-assembles-the-reference-graph-facts-that-hold.md) | The daemon assembles the reference graph; facts that hold without a screen live in the daemon, screen state in the frontend | 확정 |
 | [0428](0428-new-slot-kinds-stay-hard-coded-slotcontent-variants-until.md) | New slot kinds stay hard-coded SlotContent variants until all slots move to a registry together | 확정 |
+| [0429](0429-popups-opened-from-a-slot-render-in-the-window-top-layer-at.md) | Popups opened from a slot render in the window top layer at full size, not inside the slot | 확정 |
