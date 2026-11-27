@@ -11,7 +11,7 @@ Out of scope (PRD §2) plus: the default-preset on/off UX (the per-agent `defaul
 ## 2. Data flow
 
 ```
- LLM / CLI ── engram ──▶ daemon ── library.graph ──▶ (reply)                    ◀── frontend asks
+ LLM / CLI ── engram ──▶ daemon ── library.referenceGraph ──▶ (reply)                    ◀── frontend asks
                           │
                           └─ write or scan ends ─▶ AgentEvent::LibraryChanged ─▶ shell relay ─▶ Tauri "library-changed" ─▶ viewer re-asks
  user ── Refresh ─▶ library.refresh (existing) ─▶ scan ends ─▶ same signal
@@ -23,7 +23,7 @@ Out of scope (PRD §2) plus: the default-preset on/off UX (the per-agent `defaul
 
 ## 3. Daemon side
 
-### 3.1 `library.graph` (query, effect Read)
+### 3.1 `library.referenceGraph` (query, effect Read)
 
 - Declared with the other `library.*` commands in `crates/engram-dashboard-agent/src/library_commands.rs`, a new method on the `LibraryCommandHost` port, implemented in `asset-library/src/host.rs` by a new `LibraryService` method that builds the graph under the catalog read lock. `NoLibrary` answers `library-unavailable` like the other library commands.
 - Sources (all already in `LibraryService`): `Catalog::items()` (every item, used or not), preset documents (`PresetDoc` — nested presets, items with `PresetItem.backend`, `folders`), `ProfileRegistry::list()` / `attachments()` (agents, their attached presets, `default_preset`), built-ins (`BuiltinId`, `builtin.rs`), per-item file state (`ListRow.state` source), mount states.
@@ -90,14 +90,14 @@ Everything else of the viewer lives in one folder (§4.4).
 
 ## 5. LLM path
 
-- Read: `library.graph` (§3.1) — CLI and bus.
+- Read: `library.referenceGraph` (§3.1) — CLI and bus.
 - Drive the viewer: one webview command `referenceGraph.show` with `help` so it is offered on the bus (`viewCommandBridge.ts` `offeredCommands`). Args (all optional): `focus` (node name or path → double-click state), `select` (→ click state), `search` (text), `fit` (bool). When no viewer is open it opens one in an empty slot of the focused window; no empty slot → error with the `layout.setSlotContent` hint. Reply = the viewer's state after the call (slot, focus/selection/search, node count).
 - Refresh = existing `library.refresh`.
 - Names follow `docs/reference/llm-command-conventions.md`; final names chosen at coding.
 
 ## 6. Concurrency
 
-- `library.graph` takes the catalog read lock once and reads the profile registry under it — the same order `agent.presets` uses; no new lock.
+- `library.referenceGraph` takes the catalog read lock once and reads the profile registry under it — the same order `agent.presets` uses; no new lock.
 - The signal is sent after the write lock is released (never from inside it) so a slow connection cannot hold library writes.
 - Frontend: a re-fetch that returns after a newer one was started is dropped (sequence number).
 
@@ -108,12 +108,12 @@ Everything else of the viewer lives in one folder (§4.4).
 - Protocol codec round trip for `LibraryChanged`; shell relay emits `library-changed` (route test); exhaustive-match compile.
 - Shell layout: `ReferenceGraph` persists and restores, `layout.setSlotContent --content ReferenceGraph` places it, tab label en/ko.
 - Frontend vitest: layout function (ranks left→right, unused block below), view-state reducers (click, focus chain both directions, search highlight/restore, filters dim, unused toggle), anchor computation (each rule incl. anchor gone), structural-vs-data diff, stale re-fetch dropped, `referenceGraph.show` args.
-- QA binding rows: workspace tests, frontend tests, lint/type check; local lane against a real daemon: CLI `library.graph` equals what the slot draws (AC5).
+- QA binding rows: workspace tests, frontend tests, lint/type check; local lane against a real daemon: CLI `library.referenceGraph` equals what the slot draws (AC5).
 - GUI scenes: AC1–AC4 by hand-driven app; **10 agents with the default preset on — screenshot to judge the fan-in** (user 2026-11-27 asked whether it stays clean; fallback = a "default" badge on agent nodes instead of edges); an outside file edit shows only after Refresh; AC7 log line.
 
 ## 8. Implementation units (each ends green)
 
-1. **U1 graph query** — asset-library `LibraryService` graph + `library.graph` declaration/port/host + tests + `docs/reference/structure/asset-library.md`.
+1. **U1 graph query** — asset-library `LibraryService` graph + `library.referenceGraph` declaration/port/host + tests + `docs/reference/structure/asset-library.md`.
 2. **U2 signal + client path** — protocol event + version bump, daemon changed port wiring and emit points, shell relay, `agentClient` command method and `library-changed` subscription + tests + `architecture.md` event row.
 3. **U3 slot kind** — §4.3 touch points with an empty placeholder component + tests.
 4. **U4 viewer** — `src/slots/reference-graph/` (§4.4) + `referenceGraph.show` + i18n + new deps + license notices + new `docs/reference/structure/reference-graph.md` (incl. the §4.3 list).
@@ -129,7 +129,7 @@ User (2026-11-26/27, conversation):
 - **D1** slot kind hard-coded now; all slots move to a registry together in the plugin topic (「나머지 하드코딩으로 놔두드니 … 한꺼번에 바꾸는게 좋아보이는데」). Condition carried to T-109: converting before the v0.5.0 tag needs no saved-layout migration (ADR-0398); after it, it does.
 - Plugin data half stays compiled in the daemon (no DLL now); DLL vs separate process decided in the plugin topic (T-109 / T-134).
 - Default preset shown; unused items shown with a toggle; no Problems-only toggle; no depth sliders.
-- Name: "Reference Graph" / "참조 그래프" (not "Structure" — reads as a struct); viewer commands namespaced by the slot name (`referenceGraph.*`), data stays `library.graph` (user 2026-11-27). No existing UI text uses "graph" or "참조" (checked).
+- Name: "Reference Graph" / "참조 그래프" (not "Structure" — reads as a struct); viewer commands namespaced by the slot name (`referenceGraph.*`), data command `library.referenceGraph` — one noun everywhere so weaker models match it (user 2026-11-27). No existing UI text uses "graph" or "참조" (checked).
 
 Main:
 - Bare signal (no payload) — graph is small; a delta protocol is not worth it now.

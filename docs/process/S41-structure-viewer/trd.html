@@ -147,7 +147,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
   <h2><span class="n">1</span>전체 구조</h2>
   <figure>
     <div class="scroll">
-    <svg viewBox="0 0 960 380" role="img" aria-label="뷰어는 두 반쪽이다. 데이터 반쪽(library.graph, LibraryChanged 신호)은 데몬에, 화면 반쪽은 프론트의 src/slots/reference-graph/에 있고, 셸은 전달만 한다.">
+    <svg viewBox="0 0 960 380" role="img" aria-label="뷰어는 두 반쪽이다. 데이터 반쪽(library.referenceGraph, LibraryChanged 신호)은 데몬에, 화면 반쪽은 프론트의 src/slots/reference-graph/에 있고, 셸은 전달만 한다.">
       <defs>
         <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
         <marker id="a1d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ahd"/></marker>
@@ -174,7 +174,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
       <text x="582" y="122" class="mob td">LibraryChanged</text>
       <text x="582" y="144">"바뀜" 신호 · 내용 없음</text>
       <rect x="566" y="192" width="210" height="80" rx="8" class="bxd"/>
-      <text x="582" y="218" class="mob td">library.graph</text>
+      <text x="582" y="218" class="mob td">library.referenceGraph</text>
       <text x="582" y="240">그래프 조립</text>
       <text x="582" y="260" class="mu sm">노드 · 연결선 · 문제</text>
 
@@ -202,13 +202,13 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
       <!-- LLM -->
       <rect x="566" y="318" width="210" height="50" rx="8" class="bx"/>
       <text x="582" y="338" class="ti">LLM · CLI</text>
-      <text x="582" y="357" class="mo">engram library.graph</text>
+      <text x="582" y="357" class="mo">engram library.referenceGraph</text>
       <line x1="671" y1="318" x2="671" y2="276" class="ln" marker-end="url(#a1)"/>
       <text x="682" y="304" class="sm mu">같은 그래프를 받음</text>
     </svg>
     </div>
     <figcaption>데이터는 데몬에서 만들고, 화면은 프론트 폴더 하나에서 그린다. 셸은 가운데서 전달만 한다.
-      <small>새로 생기는 것: 데몬의 <code>library.graph</code> 명령과 <code>LibraryChanged</code> 신호 · 프론트의 <code>src/slots/reference-graph/</code> 폴더. 셸에는 신호 전달과 슬롯 종류 추가(6절 닿는 곳)만 들어간다.</small>
+      <small>새로 생기는 것: 데몬의 <code>library.referenceGraph</code> 명령과 <code>LibraryChanged</code> 신호 · 프론트의 <code>src/slots/reference-graph/</code> 폴더. 셸에는 신호 전달과 슬롯 종류 추가(6절 닿는 곳)만 들어간다.</small>
     </figcaption>
   </figure>
 </section>
@@ -226,7 +226,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
       <text x="16" y="44" class="ti">① 슬롯 열기</text>
       <text x="16" y="62" class="sm mu">메뉴 또는 LLM 명령</text>
       <rect x="200" y="24" width="128" height="46" rx="7" class="bx"/><text x="264" y="52" text-anchor="middle">뷰어 열림</text>
-      <rect x="352" y="24" width="128" height="46" rx="7" class="bxd"/><text x="416" y="44" text-anchor="middle" class="mo td">library.graph</text><text x="416" y="61" text-anchor="middle" class="sm">요청</text>
+      <rect x="352" y="24" width="128" height="46" rx="7" class="bxd"/><text x="416" y="44" text-anchor="middle" class="mo td">library.referenceGraph</text><text x="416" y="61" text-anchor="middle" class="sm">요청</text>
       <rect x="504" y="24" width="128" height="46" rx="7" class="bxd"/><text x="568" y="52" text-anchor="middle">그래프 받음</text>
       <rect x="656" y="24" width="128" height="46" rx="7" class="bxs"/><text x="720" y="44" text-anchor="middle">배치</text><text x="720" y="61" text-anchor="middle" class="sm mu">dagre · 왼→오</text>
       <rect x="808" y="24" width="128" height="46" rx="7" class="bxs"/><text x="872" y="52" text-anchor="middle">그림</text>
@@ -378,7 +378,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
   <h2><span class="n">5</span>LLM이 쓰는 명령</h2>
   <figure>
     <div class="scroll">
-    <svg viewBox="0 0 960 250" role="img" aria-label="LLM은 library.graph로 그래프를 읽고, referenceGraph.show 한 번으로 뷰어를 열고 포커스·선택·검색·맞춤을 하며, Refresh는 기존 library.refresh다.">
+    <svg viewBox="0 0 960 250" role="img" aria-label="LLM은 library.referenceGraph로 그래프를 읽고, referenceGraph.show 한 번으로 뷰어를 열고 포커스·선택·검색·맞춤을 하며, Refresh는 기존 library.refresh다.">
       <defs>
         <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
       </defs>
@@ -392,7 +392,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
       </g>
       <!-- row 1 -->
       <rect x="170" y="22" width="220" height="52" rx="7" class="bxd"/>
-      <text x="186" y="44" class="mob td">library.graph</text><text x="186" y="63" class="sm mu">--item 선택 (경로나 에이전트)</text>
+      <text x="186" y="44" class="mob td">library.referenceGraph</text><text x="186" y="63" class="sm mu">--item 선택 (경로나 에이전트)</text>
       <rect x="420" y="22" width="150" height="52" rx="7" class="bx"/><text x="495" y="53" text-anchor="middle">데몬</text>
       <rect x="600" y="22" width="344" height="52" rx="7" class="bx"/>
       <text x="616" y="44">읽기: 노드 · 연결선 · 문제</text><text x="616" y="63" class="sm mu">item을 주면 그 노드를 지나는 체인만</text>
@@ -415,8 +415,8 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
       </g>
     </svg>
     </div>
-    <figcaption>읽기는 <code>library.graph</code> 하나, 뷰어 조작은 <code>referenceGraph.show</code> 하나로 끝난다.
-      <small>CLI의 <code>library.graph</code> 답과 슬롯이 그리는 그래프가 같아야 한다 (PRD AC5). 빈 슬롯이 없을 때 오류에는 <code>layout.setSlotContent</code> 힌트를 붙인다. 최종 이름은 코딩 때 정한다.</small>
+    <figcaption>읽기는 <code>library.referenceGraph</code> 하나, 뷰어 조작은 <code>referenceGraph.show</code> 하나로 끝난다.
+      <small>CLI의 <code>library.referenceGraph</code> 답과 슬롯이 그리는 그래프가 같아야 한다 (PRD AC5). 빈 슬롯이 없을 때 오류에는 <code>layout.setSlotContent</code> 힌트를 붙인다. 최종 이름은 코딩 때 정한다.</small>
     </figcaption>
   </figure>
 </section>
@@ -499,7 +499,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
       </defs>
       <rect x="16" y="24" width="206" height="90" rx="8" class="bxd"/>
       <text x="32" y="50" class="ti">U1 · 그래프 조회</text>
-      <text x="32" y="74" class="mo td">library.graph</text>
+      <text x="32" y="74" class="mo td">library.referenceGraph</text>
       <text x="32" y="96" class="sm mu">데몬 쪽 + 테스트</text>
       <rect x="254" y="24" width="206" height="90" rx="8" class="bxd"/>
       <text x="270" y="50" class="ti">U2 · 신호 + 호출 경로</text>
