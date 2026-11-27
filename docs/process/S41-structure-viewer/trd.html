@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>S41 구조 뷰어 TRD</title>
+<title>S41 참조 그래프 TRD</title>
 <style>
 /* Layout: one reading column, picture first; each section = claim heading + one figure + one-line caption; details folded at the end. Dark first.
    Colour roles: --data = the viewer's data half (daemon), --scr = the viewer's screen half (frontend). */
@@ -128,7 +128,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
 
 <header style="display:flex;flex-direction:column;gap:12px">
   <div class="eyebrow">S41 · TRD 초안 1 · 2026-11-27</div>
-  <h1>구조 뷰어 TRD</h1>
+  <h1>참조 그래프 TRD</h1>
   <p class="lead">프리셋 라이브러리의 참조 그래프를 그리는 읽기 전용 슬롯. 그래프는 <span class="d">데몬이 만들고</span>, 프론트는 <span class="s">그리기만</span> 한다. 갱신은 Engram이 쓸 때 오는 신호와 Refresh 버튼으로만 일어난다.</p>
   <div class="facts">
     <span>PRD <b>승인 2026-11-27</b></span>
@@ -147,7 +147,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
   <h2><span class="n">1</span>전체 구조</h2>
   <figure>
     <div class="scroll">
-    <svg viewBox="0 0 960 380" role="img" aria-label="뷰어는 두 반쪽이다. 데이터 반쪽(library.graph, LibraryChanged 신호)은 데몬에, 화면 반쪽은 프론트의 src/slots/structure/에 있고, 셸은 전달만 한다.">
+    <svg viewBox="0 0 960 380" role="img" aria-label="뷰어는 두 반쪽이다. 데이터 반쪽(library.graph, LibraryChanged 신호)은 데몬에, 화면 반쪽은 프론트의 src/slots/reference-graph/에 있고, 셸은 전달만 한다.">
       <defs>
         <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
         <marker id="a1d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ahd"/></marker>
@@ -162,8 +162,8 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
 
       <!-- frontend: screen half -->
       <rect x="32" y="96" width="222" height="176" rx="8" class="bxs"/>
-      <text x="48" y="120" class="ti ts">구조 뷰어 · 화면 반쪽</text>
-      <text x="48" y="142" class="mo">src/slots/structure/</text>
+      <text x="48" y="120" class="ti ts">참조 그래프 · 화면 반쪽</text>
+      <text x="48" y="142" class="mo">src/slots/reference-graph/</text>
       <text x="48" y="172">좌표 계산 (dagre)</text>
       <text x="48" y="196">클릭 · 포커스 · 검색 · 필터</text>
       <text x="48" y="220">갱신 때 화면 유지</text>
@@ -208,7 +208,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
     </svg>
     </div>
     <figcaption>데이터는 데몬에서 만들고, 화면은 프론트 폴더 하나에서 그린다. 셸은 가운데서 전달만 한다.
-      <small>새로 생기는 것: 데몬의 <code>library.graph</code> 명령과 <code>LibraryChanged</code> 신호 · 프론트의 <code>src/slots/structure/</code> 폴더. 셸에는 신호 전달과 슬롯 종류 추가(6절 닿는 곳)만 들어간다.</small>
+      <small>새로 생기는 것: 데몬의 <code>library.graph</code> 명령과 <code>LibraryChanged</code> 신호 · 프론트의 <code>src/slots/reference-graph/</code> 폴더. 셸에는 신호 전달과 슬롯 종류 추가(6절 닿는 곳)만 들어간다.</small>
     </figcaption>
   </figure>
 </section>
@@ -378,7 +378,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
   <h2><span class="n">5</span>LLM이 쓰는 명령</h2>
   <figure>
     <div class="scroll">
-    <svg viewBox="0 0 960 250" role="img" aria-label="LLM은 library.graph로 그래프를 읽고, structure.show 한 번으로 뷰어를 열고 포커스·선택·검색·맞춤을 하며, Refresh는 기존 library.refresh다.">
+    <svg viewBox="0 0 960 250" role="img" aria-label="LLM은 library.graph로 그래프를 읽고, referenceGraph.show 한 번으로 뷰어를 열고 포커스·선택·검색·맞춤을 하며, Refresh는 기존 library.refresh다.">
       <defs>
         <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
       </defs>
@@ -398,7 +398,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
       <text x="616" y="44">읽기: 노드 · 연결선 · 문제</text><text x="616" y="63" class="sm mu">item을 주면 그 노드를 지나는 체인만</text>
       <!-- row 2 -->
       <rect x="170" y="99" width="220" height="52" rx="7" class="bxs"/>
-      <text x="186" y="121" class="mob ts">structure.show</text><text x="186" y="140" class="mo mu">focus · select · search · fit</text>
+      <text x="186" y="121" class="mob ts">referenceGraph.show</text><text x="186" y="140" class="mo mu">focus · select · search · fit</text>
       <rect x="420" y="99" width="150" height="52" rx="7" class="bx"/><text x="495" y="121" text-anchor="middle">열린 뷰어</text><text x="495" y="140" text-anchor="middle" class="sm mu">프론트</text>
       <rect x="600" y="99" width="344" height="52" rx="7" class="bx"/>
       <text x="616" y="121">답 = 호출 뒤 뷰어 상태</text><text x="616" y="140" class="sm mu">뷰어가 없으면 빈 슬롯에 연다 · 빈 슬롯도 없으면 오류</text>
@@ -415,7 +415,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
       </g>
     </svg>
     </div>
-    <figcaption>읽기는 <code>library.graph</code> 하나, 뷰어 조작은 <code>structure.show</code> 하나로 끝난다.
+    <figcaption>읽기는 <code>library.graph</code> 하나, 뷰어 조작은 <code>referenceGraph.show</code> 하나로 끝난다.
       <small>CLI의 <code>library.graph</code> 답과 슬롯이 그리는 그래프가 같아야 한다 (PRD AC5). 빈 슬롯이 없을 때 오류에는 <code>layout.setSlotContent</code> 힌트를 붙인다. 최종 이름은 코딩 때 정한다.</small>
     </figcaption>
   </figure>
@@ -426,7 +426,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
   <h2><span class="n">6</span>슬롯 종류 — D1: 지금은 하드코딩</h2>
   <figure>
     <div class="scroll">
-    <svg viewBox="0 0 960 270" role="img" aria-label="지금은 구조 슬롯을 사용량 슬롯처럼 하드코딩 종류로 추가한다. 나중에 모든 슬롯을 레지스트리로 한꺼번에 옮기며, TRD 4.3 목록이 그때 할 일 목록이다. v0.5.0 태그 전에 옮기면 저장된 레이아웃 마이그레이션이 필요 없고, 뒤에 옮기면 필요하다.">
+    <svg viewBox="0 0 960 270" role="img" aria-label="지금은 참조 그래프 슬롯을 사용량 슬롯처럼 하드코딩 종류로 추가한다. 나중에 모든 슬롯을 레지스트리로 한꺼번에 옮기며, TRD 4.3 목록이 그때 할 일 목록이다. v0.5.0 태그 전에 옮기면 저장된 레이아웃 마이그레이션이 필요 없고, 뒤에 옮기면 필요하다.">
       <defs>
         <marker id="a6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
       </defs>
@@ -440,7 +440,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
       <!-- now -->
       <rect x="30" y="44" width="300" height="88" rx="8" class="bxs"/>
       <text x="46" y="68" class="ti ts">지금 (S41)</text>
-      <text x="46" y="90">구조 슬롯을 하드코딩 종류로 추가</text>
+      <text x="46" y="90">참조 그래프 슬롯을 하드코딩 종류로 추가</text>
       <text x="46" y="110" class="sm mu">사용량(Usage) 슬롯과 같은 방식</text>
       <line x1="130" y1="132" x2="130" y2="154" class="lns"/>
 
@@ -466,7 +466,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
     </svg>
     </div>
     <figcaption>지금은 기존 슬롯처럼 셸 · 프론트 몇 곳에 이름을 박아 넣고, 레지스트리 전환은 모든 슬롯과 함께 나중에 한다.
-      <small>그래서 PRD R14 · AC6이 좁혀졌다: 슬롯을 "빼낸다" = 뷰어 폴더 <b>와</b> §4.3 닿는 곳을 함께 지운다. 뷰어의 나머지는 모두 <code>src/slots/structure/</code> 폴더 하나에 있다. 태그 전후 조건(ADR-0398)은 T-109로 넘긴다.</small>
+      <small>그래서 PRD R14 · AC6이 좁혀졌다: 슬롯을 "빼낸다" = 뷰어 폴더 <b>와</b> §4.3 닿는 곳을 함께 지운다. 뷰어의 나머지는 모두 <code>src/slots/reference-graph/</code> 폴더 하나에 있다. 태그 전후 조건(ADR-0398)은 T-109로 넘긴다.</small>
     </figcaption>
   </figure>
   <details>
@@ -480,7 +480,7 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
       </ul>
       <h4>프론트</h4>
       <ul>
-        <li><code>LayoutLeaf.tsx</code> (렌더러 분기, <code>hasContent</code>, 포커스 허용 목록) · <code>src/commands/slotContentCommands.ts</code> (<code>slot.fill.structure</code>, 메뉴 항목, <code>hideOn</code>)</li>
+        <li><code>LayoutLeaf.tsx</code> (렌더러 분기, <code>hasContent</code>, 포커스 허용 목록) · <code>src/commands/slotContentCommands.ts</code> (<code>slot.fill.referenceGraph</code>, 메뉴 항목, <code>hideOn</code>)</li>
         <li><code>src/components/agent/selectOpenTarget.ts</code> · <code>src/i18n/en.ts</code> / <code>ko.ts</code></li>
         <li>테스트: <code>slotContentCommands.test.ts</code> · <code>SlotContextMenu.test.tsx</code> · <code>ViewLayoutRenderer.test.tsx</code> · <code>convert.rs</code> · <code>manager.rs</code></li>
       </ul>
@@ -511,8 +511,8 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
       <text x="508" y="96" class="sm mu">빈 자리 화면 + 테스트</text>
       <rect x="730" y="24" width="206" height="90" rx="8" class="bxs"/>
       <text x="746" y="50" class="ti">U4 · 뷰어</text>
-      <text x="746" y="74" class="mo ts">src/slots/structure/</text>
-      <text x="746" y="96" class="sm mu">structure.show · 새 라이브러리</text>
+      <text x="746" y="74" class="mo ts">src/slots/reference-graph/</text>
+      <text x="746" y="96" class="sm mu">referenceGraph.show · 새 라이브러리</text>
       <g class="ln">
         <line x1="222" y1="69" x2="252" y2="69" marker-end="url(#a7)"/>
         <line x1="460" y1="69" x2="490" y2="69" marker-end="url(#a7)"/>
@@ -546,9 +546,9 @@ body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;c
       <ul>
         <li>신호에 내용 없음 — 그래프가 작아서 변경분 프로토콜은 지금 값어치가 없음.</li>
         <li>스캔이 끝날 때도 신호 — 안 그러면 일찍 연 뷰어가 빈 채로 남음.</li>
-        <li><code>structure.show</code> 하나에 선택 인자 — 동작마다 명령을 따로 두지 않음.</li>
+        <li><code>referenceGraph.show</code> 하나에 선택 인자 — 동작마다 명령을 따로 두지 않음.</li>
         <li>앵커가 사라지면 가장 가까운 남은 이웃 — 전체 맞춤으로 돌아가지 않음.</li>
-        <li>폴더 이름 <code>src/slots/structure/</code>, 슬롯 이름 "Structure" / "구조" (기존 UI에 같은 말이 있는지는 코딩 때 확인).</li>
+        <li>폴더 이름 <code>src/slots/reference-graph/</code>, 슬롯 이름 "Reference Graph" / "참조 그래프" (기존 UI에 같은 말이 있는지는 코딩 때 확인).</li>
       </ul>
       <h4>리뷰 뒤 쓸 ADR</h4>
       <ul>

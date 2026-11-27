@@ -1,4 +1,4 @@
-# S41 PRD — Structure viewer
+# S41 PRD — Reference graph
 
 State: draft 2026-11-27 · tracking T-135, T-109, T-136 · decisions from the user conversation of 2026-11-26/27 (quoted where they set a rule).
 
