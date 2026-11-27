@@ -1,6 +1,6 @@
 # S41 TRD — Reference graph
 
-State: draft 4 · 2026-11-27 (review round 3 fixes) · PRD = `prd.md` (approved 2026-11-27) · canonical ADRs: to be written after the PRD+TRD review (§9).
+State: draft 5 · 2026-11-27 (user decision on `referenceGraph.show` reach; popup rule) · PRD = `prd.md` (approved 2026-11-27) · canonical ADRs: to be written after the PRD+TRD review (§9).
 
 ## 1. Scope and relation to the PRD
 
@@ -93,16 +93,18 @@ Everything else of the viewer lives in one folder (§4.4).
   - Update: compare the new graph's node and edge id sets with the old; equal → keep positions, update data, flash nodes whose data changed (`rev`, `problem`, `name`); different → re-run dagre, animate nodes to new positions (~300 ms), then apply the anchor rule.
   - Anchor rule (R11): fitted state → fit again; else anchor = clicked node, else the node nearest the viewport centre; keep it at the same screen position and zoom; focus mode → fit the new chain; searching → fit the new matches; anchor gone → nearest surviving neighbour (by graph distance, then by old position).
 - Read-only: the folder never calls a write command.
+- Popups (tooltips, menus — and any later detail popup) are rendered in the window's top layer, not inside the slot, at their natural size and kept on screen (portal — Radix UI / Floating UI practice). React Flow moves the graph with CSS transforms, which break a `position: fixed` popup inside it (the existing note in `LayoutLeaf.tsx`). General rule from the user (2026-11-27: inside a slot = slot size, a popup = full size, not only this slot) — added to the frontend rules in `docs/reference/architecture.md` by U4.
 
 ## 5. LLM path
 
 - Read: `library.referenceGraph` (§3.1) — CLI and bus.
 - Drive the viewer: one webview command `referenceGraph.show` with `help` so it is offered on the bus (`viewCommandBridge.ts` `offeredCommands`).
   - Target node, one kind of word per argument: `agent` (agent word — passed to `library.referenceGraph --target` so the daemon resolver decides; webview commands get no `agent_ref` conversion) or `item` (library path; a bare name only when unique, else `CONFLICT` with candidates). Mode: `focus` (double-click state) or `select` (click state) applied to that target; `search <text>`; `fit`.
-  - Which viewer: the bus delivers a webview command to one window only (main first — `src-tauri/src/view_commands.rs`). The handler there reads the layout of all windows: no Reference Graph slot → open one in an empty slot of the focused window (no empty slot → error with the `layout.setSlotContent` hint); one → that one; several → the one in the focused window, else `CONFLICT` naming each (window + slot).
-  - Crossing windows: the handler sends a Tauri event addressed to the owning window; that viewer applies the request after its first graph load (bounded wait) and answers by event; the handler returns that answer — the viewer's state after the call (window, slot, focus/selection/search, node count).
-- Refresh = existing `library.refresh`.
-- **On hold (review round 2 — user decision pending, see §9):** how far `referenceGraph.show` goes across windows and ambiguity — two viewers in the focused window, a typed `CONFLICT` through the webview command bridge (it maps webview failures to `INTERNAL` today — `view_commands.rs`), the 4 s `VIEW_REPLY_DEADLINE` for open + first load + apply, reading other windows' layouts through `list_windows` / `list_tabs` / `get_view`, a window-targeted listener with a request id. The text above is the provisional default.
+  - **Which viewer — exactly one** (user 2026-11-27: two open viewers must not both change; Unreal Content Browser "Browse to Asset" syncs one browser, VS Code / JetBrains reveal inside one window): the viewer the user touched last. Each viewer, on a pointer-down or wheel inside it, emits a Tauri event "touched" with its id (window label + slot id); every window keeps the latest one in a single variable (overwritten, never stored on disk; empty after an app restart). No focus history is added to the shell — the Reference Graph is a control slot and never becomes the layout's focused slot.
+  - Choice at call time: the last-touched viewer if it is still open; else the most recently opened open viewer; none → open one in an empty slot of the main window (no empty slot → error with the `layout.setSlotContent` hint). The other viewers keep their view state (they still update their data on every §2 trigger).
+  - Reading open viewers across windows: the layouts of all windows through `list_windows` / `list_tabs` / `get_view` (the main window's `viewStore` holds only its own tabs).
+  - Crossing windows: the request goes as a Tauri event with a request id to the owning window, received by a listener registered with `{ target: <window label> }` (the `viewCommandBridge` pattern — a plain `listen()` would run in every window). The owner applies it after its first graph load and answers with the same request id. The whole call is bounded by `VIEW_REPLY_DEADLINE` (4 s): a request not answered in time expires in the owner (it is not applied late) and the call answers `TIMEOUT`; a viewer opened by this call that is still loading answers "opened — loading" and applies the target once loaded (said in the reply, so nothing lands silently after the caller moved on).
+  - Typed errors: the webview command bridge maps webview failures to `INTERNAL` today (`view_commands.rs`); it gains a typed outcome so `CONFLICT` (ambiguous bare item name) and `NOT_FOUND` reach the caller, and its advertised error set includes them.
 - Help: lines for `library.referenceGraph` and `referenceGraph.show`, plus one line "after editing library files with your own tools, call `library.refresh`" (an edit made outside Engram commands does not reach the viewer otherwise). The `control/help.rs` test that counts library commands is updated in U1.
 - Names follow `docs/reference/llm-command-conventions.md`; final names chosen at coding.
 
@@ -118,7 +120,7 @@ Everything else of the viewer lives in one folder (§4.4).
 - Signal: each write family (library edit/move/delete, preset edit, attach/detach/reorder incl. `engram/default`, rename/relink/delete rewriting attachments, mount add/remove/relocate/rename) and each scan apply raises the changed port once per commit; `late_merge` raises it; `record_unusable` raises it only when the state changes; nothing on refused writes. Agent names in the reply come from the roster (cleared display name → same name as `agent.list`).
 - Protocol codec round trip for `LibraryChanged`; shell relay emits `library-changed` (route test); exhaustive-match compile.
 - Shell layout: `ReferenceGraph` persists and restores, `layout.setSlotContent --content ReferenceGraph` places it (bus and in-window `__engramCmd` path — `tabCommands` whitelist), tab label en/ko.
-- Frontend vitest: layout function (ranks left→right, unused block below), view-state reducers (click, focus chain both directions, search highlight/restore, filters dim, unused toggle), anchor computation (each rule incl. anchor gone), structural-vs-data diff (incl. a `rev`-only change flashes without moving), fetch runner (subscribe before first fetch, dirty flag, retry then error banner), every §2 trigger re-fetches (incl. `profile-list-updated` and reconnect), `protocolClient` `CommandReply` branch, `referenceGraph.show` (args, viewer choice, `CONFLICT`s, a viewer in another window answers).
+- Frontend vitest: layout function (ranks left→right, unused block below), view-state reducers (click, focus chain both directions, search highlight/restore, filters dim, unused toggle), anchor computation (each rule incl. anchor gone), structural-vs-data diff (incl. a `rev`-only change flashes without moving), fetch runner (subscribe before first fetch, dirty flag, retry then error banner), every §2 trigger re-fetches (incl. `profile-list-updated` and reconnect), `protocolClient` `CommandReply` branch, `referenceGraph.show` (args; only the last-touched viewer changes, others keep their view; last-touched closed → most recently opened; none → opens in main; a viewer in another window answers via the targeted listener; expired request not applied late; typed `CONFLICT` / `NOT_FOUND` through the bridge).
 - QA binding rows: workspace tests, frontend tests, lint/type check; local lane against a real daemon: CLI `library.referenceGraph` equals what the slot draws (AC5).
 - GUI scenes: AC1–AC4 by hand-driven app; **10 agents with the default preset on — screenshot to judge the fan-in** (user 2026-11-27 asked whether it stays clean; fallback = a "default" badge on agent nodes instead of edges); an outside file edit shows only after Refresh; AC7 log line.
 
@@ -140,6 +142,9 @@ User (2026-11-26/27, conversation):
 - **D1** slot kind hard-coded now; all slots move to a registry together in the plugin topic (「나머지 하드코딩으로 놔두드니 … 한꺼번에 바꾸는게 좋아보이는데」). Note carried to T-109 (corrected in review round 1): the existing kinds `agent_list` and `usage` already shipped in v0.4.0's `state.json`, so a registry conversion must read those saved shapes whenever it lands (ADR-0398 decision 2); only `ReferenceGraph` is unshipped, and it joins them if the conversion lands after the v0.5.0 tag.
 - Plugin data half stays compiled in the daemon (no DLL now); DLL vs separate process decided in the plugin topic (T-109 / T-134).
 - Default preset shown; unused items shown with a toggle; no Problems-only toggle; no depth sliders.
+- `referenceGraph.show` reach: any window, exactly one viewer — the one touched last (a single "last touched" variable per window, no stored history); none open → open one in the main window (2026-11-27 「ㅇㅇ 반영해」 after 「둘다 바뀌면 안되는거잖아」).
+- Popups from a slot render full size in the window's top layer — a rule for every slot (2026-11-27).
+- Later, with the plugin/slot topic (T-109): a slot kind may declare "only one instance" (user 2026-11-27); a lock that excludes a viewer from `show` (Unreal's Content Browser lock); audit existing popups against the top-layer rule.
 - Name: "Reference Graph" / "참조 그래프" (not "Structure" — reads as a struct); viewer commands namespaced by the slot name (`referenceGraph.*`), data command `library.referenceGraph` — one noun everywhere so weaker models match it (user 2026-11-27). No existing UI text uses "graph" or "참조" (checked).
 
 Main:
@@ -151,8 +156,6 @@ Main:
 - Review round 1 (2026-11-27): re-fetch also on `profile-list-updated`, reconnect, and slot visible / window focus; `rev` per node; skill/hook folder folding; malformed folder fallback key; unusable-mount rule; per-edge judgement scope without agent context; graph does no I/O; agent names filled agent-side; `agent` / `item` arguments with `CONFLICT`; `referenceGraph.show` viewer choice and cross-window delivery; one fetch in flight + dirty flag; `isControlSlot` helper; compact CLI text.
 - Review round 2 (2026-11-27): `target` resolved in the handler (not `#[agent_ref]`); fold inner/marker files only when unreferenced; malformed folder key uses the entry index; one compact reply (no separate CLI form); agents missing from the roster dropped with their edges.
 - Kept for the GUI scene: if badges replace default edges in the drawing, the reply keeps the default edges (focus chain and CLI parity — R6, AC5).
-
-Pending user decision (hold, review round 2): the reach of `referenceGraph.show` — see §5 "On hold".
 
 ADRs to write after the review (implement binding): (1) library change signal — departs from the S25 「no broadcast」 line for the library; (2) daemon assembles the graph, data-vs-view split rule; (3) D1 — new slot kinds stay variants until the registry conversion; the existing kinds are a shipped format that conversion must read.
 
@@ -171,4 +174,4 @@ ADRs to write after the review (implement binding): (1) library change signal �
 
 ## Review record
 
-- PRD+TRD review passed 2026-11-27 · deep (lead + risk axis "stale or wrong graph" + codex, xhigh) · PASS at draft 4 (`989cd143`) · one hold pending a user decision: the reach of `referenceGraph.show` (§5).
+- PRD+TRD review passed 2026-11-27 · deep (lead + risk axis "stale or wrong graph" + codex, xhigh) · PASS at draft 4 (`989cd143`) · the hold on `referenceGraph.show` reach decided by the user afterwards (draft 5) — Re-review needed for that delta.
