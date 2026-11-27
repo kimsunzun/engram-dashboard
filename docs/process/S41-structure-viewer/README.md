@@ -7,4 +7,5 @@ A read-only slot that draws the whole reference graph — agents → attached pr
 
 ## Documents
 
-- `prd.md` — draft.
+- `prd.md` — approved 2026-11-27.
+- `trd.md` — draft 1, review pending.

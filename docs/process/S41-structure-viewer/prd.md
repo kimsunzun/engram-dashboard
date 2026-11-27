@@ -34,7 +34,7 @@ Non-goals (this topic):
 - **R11 Keep the view.** On a re-layout the camera keeps an anchor node at the same screen position and zoom: the clicked node if any; otherwise the node nearest the centre of the slot; when the view is in the fitted state, it fits again instead. In focus mode it fits the new chain; while searching it fits the new matches. If the anchor node vanishes, the nearest surviving neighbour becomes the anchor (CSS scroll anchoring; yFiles `LayoutAnchoringStage`).
 - **R12 Read-only.** Nothing in the slot changes library files or agents.
 - **R13 LLM path.** The LLM can read the same graph (one query command answering nodes, edges and problems) and drive the viewer through the existing surfaces (open the slot, focus a node, search) — shape per `docs/reference/llm-command-conventions.md`.
-- **R14 Plugin-shaped.** The slot is built only on public surfaces (daemon bus commands, `__engramCmd`, slot registration), its frontend code in one folder, and the app works with it removed (T-109, user 2026-11-26).
+- **R14 Plugin-shaped.** The slot is built only on public surfaces (daemon bus commands, `__engramCmd`, slot registration), its frontend code in one folder. It is a hard-coded slot kind like the existing ones until all slots move to a registry together (user 2026-11-27, TRD D1), so the few shell/frontend touch points that name it are listed in the TRD.
 - **R15 Text.** Screen text in English (`en.ts`) with the Korean translation (`ko.ts`).
 - **R16 Folded in — T-136.** The post-open codex hook verdicts that are only logged (boot restore, callers without a reply) are logged at warn instead of info (user 2026-11-27).
 
@@ -45,7 +45,7 @@ Non-goals (this topic):
 - **AC3** Click, double-click, focus-chip exit, empty-space click, search (highlight, fit, restore on clear), type filters and Fit behave as R5–R8.
 - **AC4** With the slot open, `preset` / agent edits made through `engram` commands appear without user action; a content-only change does not move any node; a structural change animates and the clicked node stays at the same screen position. A file edited outside Engram appears after Refresh, not before.
 - **AC5** The graph query command returns the same nodes, edges and problems the slot draws, from the CLI.
-- **AC6** With the slot's folder and its registration removed, the app builds and runs.
+- **AC6** With the slot's folder and the touch points listed in the TRD removed, the app builds and runs.
 - **AC7** A boot-restored or withheld codex launch with an untrusted hook writes a warn line to the release log.
 
 ## 5. Open decisions
