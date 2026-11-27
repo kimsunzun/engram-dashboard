@@ -1,7 +1,7 @@
 # ADR-0427: The daemon assembles the reference graph; facts that hold without a screen live in the daemon, screen state in the frontend
 
 - 상태: 확정 (2026-11-27, 근거: S41 TRD §2 · §3.1, user 2026-11-27)
-- 관련: ADR-0307 · ADR-0386 · ADR-0285 · ADR-0400 · ADR-0426
+- 관련: ADR-0307 · ADR-0386 · ADR-0285 · ADR-0400 · ADR-0426 · Amends ADR-0386 (refusal code item-ambiguous added)
 
 ## 맥락
 The Reference Graph shows agents → presets → nested presets → items plus unused items and broken references. The data spans two owners (agent profiles, library catalog). The same graph must be readable by an LLM through the CLI.
