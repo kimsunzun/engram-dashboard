@@ -39,3 +39,7 @@ No `docs/reference/structure/platform.md` exists; the platform `lib.rs` header i
 - Every unix fix round is a CI run (~15 min).
 - Recorded residuals (not fixed here): a stdio agent's descendant that keeps stdout open after the root exits may delay EOF-driven cleanup — the coder checks whether Windows behaves the same and reports; flock on network shares (macOS SMB may answer ENOTSUP → daemon start fails with `Io`); the shell's force-kill of the daemon leaves agent groups alive on unix; codex session-id capture starts polling the `file_holders` stub on unix (harmless).
 - Packaged sandboxes (Flatpak, snap, a systemd scope with control-group kill) can still take the daemon down with the shell; out of scope until packaging is chosen.
+
+## Review record
+
+- PRD+TRD review passed 2026-11-29 · deep · lead PASS (round 4), risk-axis PASS (round 2), cross-family codex FIX at round 4 with its musts folded into edition 6 and not re-checked (user 2026-11-29: convention-level handling is enough; do not chase every edge case) · reviewed edition 6 at fbdda527.
