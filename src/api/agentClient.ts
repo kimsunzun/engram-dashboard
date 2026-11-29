@@ -6,7 +6,12 @@
 import type { QueuedInputRow } from '../../crates/engram-dashboard-protocol/bindings/QueuedInputRow'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 import type { Band } from '../../src-tauri/bindings/Band'
-import type { LibraryReferenceGraphArgs, LibraryReferenceGraphOk } from './busTypes'
+import type {
+  LibraryReferenceGraphArgs,
+  LibraryReferenceGraphOk,
+  LibraryRefreshArgs,
+  LibraryRefreshOk,
+} from './busTypes'
 import type {
   AgentBackendKind,
   AgentInfo,
@@ -45,6 +50,8 @@ export type ConnectionState = 'connected' | 'reconnecting' | 'down'
 export interface BusCommands {
   // ADR-0427
   'library.referenceGraph': { args: LibraryReferenceGraphArgs; ok: LibraryReferenceGraphOk }
+  // ADR-0426: the reference graph's Refresh button — the scan's changed signal then re-fetches the graph.
+  'library.refresh': { args: LibraryRefreshArgs; ok: LibraryRefreshOk }
 }
 
 /**

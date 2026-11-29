@@ -10,3 +10,6 @@ export type { GraphNodeKind } from '../../crates/engram-dashboard-agent/bindings
 export type { GraphEdgeRow } from '../../crates/engram-dashboard-agent/bindings/GraphEdgeRow'
 export type { UnavailableMountRow } from '../../crates/engram-dashboard-agent/bindings/UnavailableMountRow'
 export type { ReasonRow } from '../../crates/engram-dashboard-agent/bindings/ReasonRow'
+// ADR-0426: `library.refresh` — the reference graph's Refresh button.
+export type { LibraryRefreshArgs } from '../../crates/engram-dashboard-agent/bindings/LibraryRefreshArgs'
+export type { LibraryRefreshOk } from '../../crates/engram-dashboard-agent/bindings/LibraryRefreshOk'

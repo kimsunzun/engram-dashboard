@@ -89,6 +89,7 @@ The 「리뷰」 column = what a reviewer checks in a change that touches that a
 - The structured view re-checks the waiting list against the daemon at every `'live'` (`ListQueuedInputs` → applied after being delivered up to the snapshot `as_of_seq` · an old answer is dropped by the check generation). (ADR-0231)
 - Detaching a Channel is `delete channel.onmessage` (not assigning null) and is a no-op in real Tauri — the frames in the re-registration gap rely on that no-op, so do not make the detach real.
 - Terminal resize is debounced at 50ms.
+- A popup opened from a slot (menu, tooltip, dialog, detail popup) renders in the window's top layer through a portal, never inside the slot's DOM subtree — at its natural size, kept on screen (flip / shift), and capped at the window size with its own scroll — a tooltip, which takes no pointer, is clipped instead and its content names what it left out. Inside a slot = slot size; a popup = full size. An ancestor's CSS transform breaks a `position: fixed` popup placed inside it (the React Flow canvas; the note in `LayoutLeaf.tsx`). `SlotContextMenu` predates the rule and is audited later. Example: `src/slots/reference-graph/Popup.tsx`. (ADR-0429)
 
 ## Windows
 

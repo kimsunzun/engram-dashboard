@@ -135,6 +135,41 @@ export const en = {
   // Reference graph slot (ADR-0428).
   referenceGraph: {
     title: 'Reference graph',
+    toolbar: 'Reference graph tools',
+    search: 'Search by name',
+    searchPlaceholder: 'Search…',
+    // Type toggles — also the colour legend and each node's type tag.
+    kindAgent: 'Agent',
+    kindPreset: 'Preset',
+    kindInstruction: 'Instructions',
+    kindSkill: 'Skill',
+    kindHook: 'Hook',
+    kindSettings: 'Settings',
+    kindFolder: 'Folder',
+    kindMissing: 'Missing',
+    kindUnknown: 'Unknown',
+    unused: 'Unused', // Toggle: show items nothing refers to.
+    refresh: 'Refresh', // Re-reads the library from disk (library.refresh).
+    fit: 'Fit',
+    focusChip: 'Focus: {name}',
+    exitFocus: 'Exit focus',
+    loading: 'Loading…',
+    empty: 'The graph is empty.',
+    loadFailed: 'Could not load the reference graph: {err}',
+    refreshFailed: 'Refresh failed: {err}',
+    minimap: 'Graph overview',
+    mountMissing: 'Mount missing',
+    mountUnreadable: 'Mount unreadable',
+    mountUnavailable: 'Mount unavailable', // A mount state word this build does not know.
+    nodeLabel: '{kind}: {name}',
+    nodeLabelProblem: '{kind}: {name} (has a problem)',
+    tipPath: 'Path: {path}',
+    tipMount: 'Mount: {mount}',
+    tipProblem: 'Problem: {code}',
+    tipEdgeProblem: '{code} → {target}',
+    tipBuiltin: 'Built in',
+    tipUnused: 'Unused',
+    tipMore: '+{count} more', // Tooltip problem lines past the cap.
   },
   /**
    * Usage-limit slot. The daemon and the wire carry only status codes and numbers; the text is

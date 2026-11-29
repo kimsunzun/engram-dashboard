@@ -108,6 +108,10 @@ vi.mock('../slot/UsageSlot', () => ({
 vi.mock('../agent/AgentList', () => ({
   default: () => <div data-testid="agent-list" />,
 }))
+// ── ReferenceGraphSlot stub — only checks the reference_graph variant mounts (the viewer itself is ReferenceGraphSlot.test's job) ──
+vi.mock('../../slots/reference-graph/ReferenceGraphSlot', () => ({
+  default: () => <div data-testid="reference-graph-slot" />,
+}))
 
 // ── @xterm stub — TerminalSlot is not actually rendered, but this guards import resolution ────
 vi.mock('@xterm/xterm', () => ({
@@ -305,10 +309,9 @@ describe('ViewLayoutRenderer — slot branch', () => {
     expect(borderOf('s1').style.overflow).toBe('hidden')
   })
 
-  it('content.type=reference_graph slot → ReferenceGraphSlot shows its title and fills the slot (hasContent=true)', () => {
+  it('content.type=reference_graph slot → ReferenceGraphSlot mounts and fills the slot (hasContent=true)', () => {
     render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'reference_graph' })} focusedSlotId={null} />)
-    const graph = document.querySelector('[data-reference-graph-slot]') as HTMLElement
-    expect(graph.textContent).toBe('참조 그래프')
+    expect(screen.getByTestId('reference-graph-slot')).toBeTruthy()
     expect(emptyIcons()).toHaveLength(0)
     expect(borderOf('s1').style.justifyContent).not.toBe('center')
     expect(borderOf('s1').style.overflow).toBe('hidden')
