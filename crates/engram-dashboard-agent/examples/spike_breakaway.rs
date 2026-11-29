@@ -18,13 +18,18 @@
 
 use std::fs::OpenOptions;
 use std::io::Write as _;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
+#[cfg(windows)]
 use std::process::Command;
 use std::time::Duration;
 
 // Win32 process creation flags (winbase.h). Fixed as raw values instead of windows crate constants.
+#[cfg(windows)]
 const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+#[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
+#[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 #[cfg(windows)]

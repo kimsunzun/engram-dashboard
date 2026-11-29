@@ -10,6 +10,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
+| T-140 | S42 unix port — Linux and macOS support: part 1 (platform stubs) designed and reviewed, coding not started; part 2 (unix test fixtures) after | Main | Paused — resume with coding (user 2026-11-29) |
 | T-139 | asset-library in-flight folder calls: remove the entry before filling the answer, so a new ask never reuses a finished call | Bug | Idea — reviewers split; tests use SettledSpawn meanwhile |
 | T-137 | S25 step 22 P4 — a lone `hooks.json` delete now asks; a `SKILL.md` arriving in a referenced hook folder asks nothing | Main | Decision pending (user) — current: delete asks, arrival does not |
 | T-136 | S25 step 22 O7 — the post-open hook verdict of a boot-restored codex JSON agent (and of a Withheld caller) is only logged, at info | Main | Decision pending (user) — current: info |
@@ -122,6 +123,14 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-16 | Frontend exit decision · generation filter | Minor feature · cleanup | Remaining · T-32 is a prerequisite |
 
 ## Main
+
+### T-140. S42 unix port — make the app run on Linux and macOS
+- **Status:** paused by the user 2026-11-29 (「다음에 할 수 있도록」) — resume when there is token budget. Next step = spawn the coder for TRD units U1–U3 (`/engram-implement`, start question §1; the PRD+TRD review already passed).
+- **Where:** `docs/process/S42-unix-port/` (PRD, TRD edition 6 with its review record) · ADR-0430 (unix implementations in the platform crate; amends ADR-0266 decision 7 and ADR-0343 decision 3) · ADR-0397 (manual cross-platform probe, `gh workflow run cross-platform.yml --ref <branch>`). Start a new branch from master for the code.
+- **Note:** ADR-0430 is decided but not implemented yet — the platform `lib.rs` header still describes non-Windows branches as placeholders until part 1 lands.
+- **Part 1 (TRD):** instance lock (`flock`), detached daemon launch (`setsid` + waiter thread), process identity (`/proc` / `proc_pidinfo`, pidfd), process groups (`killpg`, fail-closed). Review: deep, user stance 2026-11-29 — convention-level handling is enough, do not chase rare edge cases.
+- **Part 2:** the probe's unix test failures (16–18 per OS on 2026-11-29, run 46215323983): Windows paths and `;` PATH separators in test data, `cmd.exe` fixtures, a pinned command-line length, temp-file sweep, log-folder permission, a macOS-only port-dial test.
+- **After:** promote the Linux build and tests into `ci.yml` as a gate; GUI checks on WSL2 (Linux) and a real Mac.
 
 ### T-137. S25 step 22 P4 — lone hooks.json delete asks; a SKILL.md arriving in a referenced hook folder asks nothing
 - **Status:** decision pending (user) — held by the P4 reviewers (lead, risk, Codex) 2026-11-26; committed with the current behaviour (ADR-0424 decision 5).
