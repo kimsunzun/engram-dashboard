@@ -67,7 +67,8 @@ declare_commands! {
     //   writes with the launch deadline class (ADR-0419), and `library.emptyTrash`, shell only (`SHELL_ONLY`) and with
     //   the launch deadline class too. Hook components (ADR-0420) land in it as well: `LibraryKind` gains `Hook` ·
     //   `HookFile`, `library.folders` rows gain `hook`, every preset view gains `hooks`, `preset.save` /
-    //   `preset.check` take an optional `hooks` and `preset.reorder` the section word `hooks`.
+    //   `preset.check` take an optional `hooks` and `preset.reorder` the section word `hooks`. The read
+    //   `library.referenceGraph` is added in it too (ADR-0427).
     // v8: `agent.resolve` added (ADR-0307 · TRD S28 §6).
     // v7: the answer of `agent.list` gained `store` — the state of the two registry stores (agents · presets) (ADR-0291 R17 · D6).
     // v6: `agent.interrupt` (ADR-0237) · `usage.get`·`usage.refresh` (TRD S21 usage-limit-slot §1-6) added; two branches each raised it to
@@ -371,6 +372,63 @@ declare_commands! {
     struct AgentRefRow {
         id: String,
         name: String,
+    }
+
+    /// What a node of `library.referenceGraph` is. `Missing` = a reference to no item; `Unknown` = a file that claims
+    /// no kind (a broken file, a skill's or hook's marker file named on its own) or an item of a mount that cannot be
+    /// read and is not known.
+    // ADR-0427
+    enum GraphNodeKind {
+        Agent,
+        Preset,
+        Instruction,
+        Skill,
+        Hook,
+        Settings,
+        Folder,
+        Missing,
+        Unknown,
+    }
+
+    /// One node of `library.referenceGraph`. A field at its default is left out of the reply.
+    // ADR-0427
+    struct GraphNodeRow {
+        /// A library path (a skill or a hook: its folder; a built-in: `engram/…`); `agent:<id>` for an agent; an
+        /// absolute folder for a folder entry (one that is not absolute: `<preset path>#folder:<index>:<text>`);
+        /// `agent:<id>#preset:<index>:<raw>` for an attached path that is no library path;
+        /// `<preset path>#<list>:<index>:<raw>` (`list` one of `preset` · `instruction` · `skill` · `hook` ·
+        /// `settings` · `folder`) for a preset entry that cannot be read, `raw` its path when it has one.
+        id: String,
+        kind: GraphNodeKind,
+        /// The file or folder name — the last part of its path, also for a built-in (`engram/settings/default` →
+        /// `default`); an agent's name.
+        name: String,
+        /// The mount it lies in; left out for an agent, a folder entry and a spelling that is no library path.
+        mount: Option<String>,
+        /// `true` = a built-in (`engram/…`).
+        builtin: Option<bool>,
+        /// The content revision of its file (a skill or a hook: of the files in its folder) — it changes when the
+        /// file does.
+        rev: Option<String>,
+        /// Its file's own error, or its mount's state when that mount cannot be read (`library-unavailable`).
+        problem: Option<ReasonRow>,
+        /// `true` = an agent or a preset refers to it.
+        used: Option<bool>,
+    }
+
+    /// One edge of `library.referenceGraph`: `from` refers to `to`.
+    // ADR-0427
+    struct GraphEdgeRow {
+        from: String,
+        to: String,
+        /// `attach` · `default` (the Default slot) · `nest` · `item` · `folder`.
+        via: String,
+        /// The preset entry's backend tag; left out when the entry is common.
+        backend: Option<String>,
+        /// What the launch check says of this reference: `not-found` · `wrong-kind` · `preset-cycle` ·
+        /// `builtin-in-library-preset` · `folder-path-relative` · `item-path-invalid`, or else the preset entry's own
+        /// line problem (`backend-tag-not-allowed` · `item-shape-invalid` · …).
+        problem: Option<ReasonRow>,
     }
 
     /// One old → new pair a relink re-pointed.
@@ -1351,6 +1409,28 @@ declare_commands! {
         agents_indirect: Vec<AgentRefRow>,
         excerpt: Option<String>,
         settings_fields: Vec<String>,
+    } errors [NOT_FOUND, CONFLICT];
+
+    /// The reference graph from memory: agents → presets → nested presets → items, every library item a node (one no
+    /// agent or preset refers to has no `used`), the broken references included. A field at its default (false,
+    /// empty, null) is left out. An edge's `problem` is the launch check's code (`not-found` · `wrong-kind` ·
+    /// `preset-cycle` …); a node's is its file's own error or its mount's state (`library-unavailable` — a reference
+    /// into a mount that cannot be read is never judged `not-found`); `unavailable` names those mounts. A skill or a
+    /// hook is one node at its folder. `target` (an agent) or `item` (a library path; a bare name only when one node
+    /// has it) answers only the chain through that node — give one, not both. NOT_FOUND = no such agent or item, or the
+    /// agent is gone; CONFLICT = the agent name is taken twice, `item-ambiguous` (`candidates`), or
+    /// `library-unavailable` when no scan of the library could be applied.
+    #[effect(Read)]
+    #[since(9)]
+    "library.referenceGraph" => args LibraryReferenceGraphArgs {
+        /// An agent (a name or an id) — the chain from it.
+        target: Option<String>,
+        /// A library path, or a bare file or folder name — the chain through it.
+        item: Option<String>,
+    } -> ok LibraryReferenceGraphOk {
+        nodes: Vec<GraphNodeRow>,
+        edges: Vec<GraphEdgeRow>,
+        unavailable: Option<Vec<UnavailableMountRow>>,
     } errors [NOT_FOUND, CONFLICT];
 
     /// Creates folder `name` in `parent` (unspecified: INVALID_ARGUMENT `virtual-root-read-only` — nothing is created
@@ -4272,6 +4352,7 @@ mod tests {
                 "library.newFile",
                 "library.newFolder",
                 "library.read",
+                "library.referenceGraph",
                 "library.refresh",
                 "library.relink",
                 "library.relocateMount",

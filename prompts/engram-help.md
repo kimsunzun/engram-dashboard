@@ -314,6 +314,8 @@ Where <path> appears below, give a library path; <list> is a JSON array of strin
       The items directly in that folder (a skill or hook folder is one item) and its other subfolders, not what lies deeper (folder omitted = the top: the mounts, each with its state), or with query the items anywhere below it whose name or description matches — over the whole library it skips the mounts that cannot be read and names them in unavailable (the built-in engram's rows still come, as stand-ins, even when it is named there). Per row path · kind · name · description · state (why the file is broken, null if it reads)
   {tool} library.read --path <path>
       One item: its file on disk, the presets and agents that reach it, an excerpt
+  {tool} library.referenceGraph [--target <agent>] [--item <path or name>]
+      Who refers to what: agents → presets → nested presets → items, every item a node (one nothing refers to has no used), the broken references included. Without arguments it is the whole library, which can be large — give --target (an agent) or --item (a library path, or a bare name when only one item has it) for the chain through that one node. A field at its default (false, empty, null) is left out. An edge's problem is the code a start would give (not-found · wrong-kind · preset-cycle); a node's is its file's error, or its mount's state (library-unavailable) when that mount cannot be read. It answers from what Engram last read: after editing library files with your own tools, call library.refresh first
   {tool} library.refresh [--folder <path>]
       Reads the files again — use it after changing library files outside Engram
   {tool} library.newFolder --name <name> --parent <path>

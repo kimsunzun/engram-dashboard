@@ -185,6 +185,7 @@ pub mod excerpt;
 pub mod folder;
 pub mod format;
 mod gate;
+pub mod graph;
 pub mod host;
 pub mod launch;
 pub mod mounts;
@@ -11137,5 +11138,1090 @@ claude: {changed: true}
             assert_eq!(done.written, ["library/R.yaml", "shared/Q.yaml"]);
             assert_eq!(row_names(&done.status), ["library", "shared", "engram"]);
         }
+    }
+
+    // ── reference graph (ADR-0427) ───────────────────────────────────────────────────────────────────────
+
+    use crate::graph::{Focus, Graph, Node, NodeKind, Via, ITEM_AMBIGUOUS};
+    use crate::resolve::PRESET_CYCLE;
+    use engram_dashboard_agent::library_commands::agent_node_id;
+
+    /// [`StatOps`] that counts every call it answers — stat, list, canonical, identity and read.
+    #[derive(Default)]
+    struct CountingOps {
+        ops: StatOps,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CountingOps {
+        fn count(&self) {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl FolderOps for CountingOps {
+        fn stat(&self, p: &Path) -> FolderStatus {
+            self.count();
+            self.ops.stat(p)
+        }
+
+        fn list(&self, p: &Path, cap: usize) -> Result<FolderListing, FolderStatus> {
+            self.count();
+            self.ops.list(p, cap)
+        }
+
+        fn canonical(&self, p: &Path) -> io::Result<PathBuf> {
+            self.count();
+            self.ops.canonical(p)
+        }
+
+        fn identity(&self, p: &Path) -> io::Result<engram_dashboard_platform::fs::FileIdentity> {
+            self.count();
+            self.ops.identity(p)
+        }
+
+        fn read(&self, p: &Path, cap: u64) -> io::Result<String> {
+            self.count();
+            self.ops.read(p, cap)
+        }
+    }
+
+    /// A service over the mounts `library` (`/lib`) and `team` (`/team`), the agents `profiles`, a built-in folder
+    /// holding every built-in, the stat answers of `ops` and threads for jobs.
+    fn graph_service(
+        profiles: Vec<AgentProfile>,
+        ops: Arc<dyn FolderOps>,
+    ) -> (Arc<LibraryService>, Arc<TestStore>) {
+        let builtin = crate::builtin::tests::full();
+        let store = TestStore::new(&["/lib", "/team"]);
+        let mount = |name: &str, folder: &str| MountSetting {
+            name: MountName::parse(name).unwrap(),
+            place: MountPlace::Explicit(PathBuf::from(folder)),
+        };
+        let mounts = vec![mount("library", "/lib"), mount("team", "/team")];
+        let values = LibraryValues {
+            registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
+            backends: Arc::new(AgentBackends),
+            config: LibraryConfig::mounted(Path::new("/state"), mounts),
+            default_root: PathBuf::from("/default-library"),
+            daemon_id: "test-daemon".to_owned(),
+            root_generation_base: ROOT_BASE,
+            builtin_dir: Some(builtin.path().to_path_buf()),
+            launch_root: PathBuf::from("/launch"),
+            home: None,
+            env: Arc::new(|_| None),
+        };
+        let io = BoundedIo::new(
+            IO_LIMIT,
+            LaunchWaits::LAUNCH,
+            LIST_CAP,
+            ops,
+            Arc::new(ThreadSpawn),
+        );
+        let port: Arc<dyn LibraryStore> = Arc::clone(&store) as Arc<dyn LibraryStore>;
+        (Arc::new(LibraryService::new(values, port, io)), store)
+    }
+
+    fn whole_graph(svc: &LibraryService, agents: &[&AgentProfile]) -> Graph {
+        let ids: Vec<AgentId> = agents.iter().map(|agent| agent.id).collect();
+        svc.reference_graph(None, &ids).unwrap()
+    }
+
+    fn node<'g>(graph: &'g Graph, id: &str) -> &'g Node {
+        graph
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap_or_else(|| panic!("no node {id}: {:?}", node_ids(graph)))
+    }
+
+    fn node_ids(graph: &Graph) -> Vec<&str> {
+        graph.nodes.iter().map(|node| node.id.as_str()).collect()
+    }
+
+    /// The edges `from` → `to` as (via, backend, problem code, problem args, problem line).
+    fn edges_of<'g>(
+        graph: &'g Graph,
+        from: &str,
+        to: &str,
+    ) -> Vec<(
+        Via,
+        Option<&'g str>,
+        Option<&'g str>,
+        Option<&'g serde_json::Value>,
+        Option<u32>,
+    )> {
+        graph
+            .edges
+            .iter()
+            .filter(|edge| edge.from == from && edge.to == to)
+            .map(|edge| {
+                let problem = edge.problem.as_ref();
+                (
+                    edge.via,
+                    edge.backend.as_deref(),
+                    problem.map(|reason| reason.code.as_str()),
+                    problem.map(|reason| &reason.args),
+                    problem.and_then(|reason| reason.line),
+                )
+            })
+            .collect()
+    }
+
+    fn preset(lists: &str) -> String {
+        format!("kind: preset\nversion: 1\n{lists}")
+    }
+
+    /// Every item kind is a node, a preset two others nest is one node, a skill or hook is one node at its folder
+    /// (its marker file and the instruction inside it are folded, so they never show as unused), a broken file is the
+    /// kind it claims or `Unknown` with its error, and what nothing refers to is not `used`. The Default slot is an
+    /// edge only for the agent whose slot is on, and the built-ins it reaches are built-in nodes.
+    #[test]
+    fn the_graph_holds_every_item_once_and_flags_what_nothing_refers_to() {
+        let ann = agent(&["library/top.yaml"]);
+        let mut bob = agent(&["library/other.yaml"]);
+        bob.default_preset = false;
+        let (svc, store) =
+            graph_service(vec![ann.clone(), bob.clone()], Arc::new(StatOps::default()));
+        let lib = store.mem("/lib");
+        lib.file(
+            "top.yaml",
+            &preset(
+                "presets:\n  - library/shared.yaml\ninstructions:\n  - library/rules/a.md\nskills:\n  - library/skills/s\n\
+                 hooks:\n  - library/hooks/h\nsettings:\n  - library/quiet.yaml\n",
+            ),
+        );
+        lib.file("other.yaml", &preset("presets:\n  - library/shared.yaml\n"));
+        lib.file(
+            "shared.yaml",
+            &preset("instructions:\n  - library/rules/b.md\n"),
+        );
+        lib.file("rules/a.md", "a");
+        lib.file("rules/b.md", "b");
+        lib.file("rules/unused.md", "u");
+        lib.file(
+            "skills/s/SKILL.md",
+            "---\nname: s\ndescription: does s\n---\nbody\n",
+        );
+        lib.file("skills/s/ref.md", "more");
+        lib.file("hooks/h/hooks.json", r#"{"hooks": {}}"#);
+        lib.file(
+            "quiet.yaml",
+            "kind: settings\nversion: 1\nclaude: {}\ncodex: {}\n",
+        );
+        lib.file("broken.yaml", "kind: preset\nversion: [\n");
+        lib.file("odd.yaml", "kind: gadget\n");
+
+        let graph = whole_graph(&svc, &[&ann, &bob]);
+        let items: Vec<(&str, NodeKind, bool, bool)> = graph
+            .nodes
+            .iter()
+            .filter(|node| node.kind != NodeKind::Agent)
+            .map(|node| (node.id.as_str(), node.kind, node.builtin, node.used))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("engram/default", NodeKind::Preset, true, true),
+                ("engram/priming", NodeKind::Instruction, true, true),
+                ("engram/settings/default", NodeKind::Settings, true, true),
+                ("library/broken.yaml", NodeKind::Preset, false, false),
+                ("library/hooks/h", NodeKind::Hook, false, true),
+                ("library/odd.yaml", NodeKind::Unknown, false, false),
+                ("library/other.yaml", NodeKind::Preset, false, true),
+                ("library/quiet.yaml", NodeKind::Settings, false, true),
+                ("library/rules/a.md", NodeKind::Instruction, false, true),
+                ("library/rules/b.md", NodeKind::Instruction, false, true),
+                (
+                    "library/rules/unused.md",
+                    NodeKind::Instruction,
+                    false,
+                    false
+                ),
+                ("library/shared.yaml", NodeKind::Preset, false, true),
+                ("library/skills/s", NodeKind::Skill, false, true),
+                ("library/top.yaml", NodeKind::Preset, false, true),
+            ]
+        );
+        let (ann_id, bob_id) = (agent_node_id(ann.id), agent_node_id(bob.id));
+        assert_eq!(node(&graph, &ann_id).agent, Some(ann.id));
+        assert_eq!(
+            node(&graph, "library/broken.yaml")
+                .problem
+                .as_ref()
+                .map(|r| r.code.as_str()),
+            Some("yaml-syntax")
+        );
+        assert!(node(&graph, "library/odd.yaml").problem.is_some());
+        assert_eq!(node(&graph, "library/skills/s").name, "s");
+        assert_eq!(
+            node(&graph, "library/rules/a.md").mount.as_deref(),
+            Some("library")
+        );
+        assert_eq!(
+            node(&graph, "engram/priming").mount.as_deref(),
+            Some("engram")
+        );
+        assert!(node(&graph, "library/top.yaml").rev.is_some());
+
+        assert_eq!(
+            edges_of(&graph, &ann_id, "engram/default"),
+            [(Via::Default, None, None, None, None)]
+        );
+        assert!(
+            edges_of(&graph, &bob_id, "engram/default").is_empty(),
+            "bob's slot is off"
+        );
+        assert_eq!(
+            edges_of(&graph, &ann_id, "library/top.yaml"),
+            [(Via::Attach, None, None, None, None)]
+        );
+        for from in ["library/top.yaml", "library/other.yaml"] {
+            assert_eq!(
+                edges_of(&graph, from, "library/shared.yaml").len(),
+                1,
+                "{from}"
+            );
+            assert_eq!(
+                edges_of(&graph, from, "library/shared.yaml")[0].0,
+                Via::Nest,
+                "{from}"
+            );
+        }
+        for to in ["engram/priming", "engram/settings/default"] {
+            assert_eq!(
+                edges_of(&graph, "engram/default", to),
+                [(Via::Item, None, None, None, None)]
+            );
+        }
+        assert!(
+            graph.edges.iter().all(|edge| edge.problem.is_none()),
+            "{:?}",
+            graph.edges
+        );
+        assert!(graph.unavailable.is_empty());
+    }
+
+    /// An edge carries the entry's backend tag (never skipped) and the launch check's code: a missing target is a
+    /// `Missing` node and `not-found`, an item of another kind `wrong-kind`, a cycle of nested presets stops at the
+    /// repeated preset (`preset-cycle` on the edge back), a file inside a skill folder named directly is an
+    /// instruction node of its own and the skill's marker file named directly an `Unknown` node with `wrong-kind`.
+    #[test]
+    fn edges_carry_tags_and_the_launch_checks_codes_and_a_cycle_stops_at_the_repeat() {
+        let ann = agent(&["library/P.yaml"]);
+        let (svc, store) = graph_service(vec![ann.clone()], Arc::new(StatOps::default()));
+        let lib = store.mem("/lib");
+        lib.file(
+            "P.yaml",
+            &preset(
+                "presets:\n  - library/Q.yaml\n  - library/gone.yaml\ninstructions:\n  - library/a.md\n\
+                 \x20 - {path: library/b.md, backend: codex}\n  - library/missing.md\n  - library/Q.yaml\n\
+                 \x20 - library/skills/s/ref.md\nskills:\n  - library/skills/s/SKILL.md\n",
+            ),
+        );
+        lib.file("Q.yaml", &preset("presets:\n  - library/P.yaml\n"));
+        lib.file("a.md", "a");
+        lib.file("b.md", "b");
+        lib.file(
+            "skills/s/SKILL.md",
+            "---\nname: s\ndescription: does s\n---\nbody\n",
+        );
+        lib.file("skills/s/ref.md", "more");
+
+        let graph = whole_graph(&svc, &[&ann]);
+        let p = "library/P.yaml";
+        assert_eq!(
+            edges_of(&graph, p, "library/a.md"),
+            [(Via::Item, None, None, None, None)]
+        );
+        assert_eq!(
+            edges_of(&graph, p, "library/b.md"),
+            [(Via::Item, Some("codex"), None, None, None)]
+        );
+        assert_eq!(node(&graph, "library/missing.md").kind, NodeKind::Missing);
+        assert_eq!(
+            edges_of(&graph, p, "library/missing.md"),
+            [(
+                Via::Item,
+                None,
+                Some(NOT_FOUND),
+                Some(&json!({ "path": "library/missing.md" })),
+                Some(9)
+            )]
+        );
+        assert_eq!(node(&graph, "library/gone.yaml").kind, NodeKind::Missing);
+        assert_eq!(
+            edges_of(&graph, p, "library/gone.yaml"),
+            [(
+                Via::Nest,
+                None,
+                Some(NOT_FOUND),
+                Some(&json!({ "path": "library/gone.yaml" })),
+                Some(5)
+            )]
+        );
+        assert_eq!(
+            edges_of(&graph, p, "library/Q.yaml"),
+            [
+                (Via::Nest, None, None, None, None),
+                (
+                    Via::Item,
+                    None,
+                    Some("wrong-kind"),
+                    Some(&json!({ "path": "library/Q.yaml", "list": "instructions" })),
+                    Some(10)
+                ),
+            ]
+        );
+        assert_eq!(
+            edges_of(&graph, "library/Q.yaml", p),
+            [(
+                Via::Nest,
+                None,
+                Some(PRESET_CYCLE),
+                Some(&json!({ "path": p })),
+                Some(4)
+            )]
+        );
+        assert_eq!(
+            node(&graph, "library/skills/s/ref.md").kind,
+            NodeKind::Instruction
+        );
+        assert_eq!(
+            edges_of(&graph, p, "library/skills/s/ref.md"),
+            [(Via::Item, None, None, None, None)]
+        );
+        assert_eq!(
+            node(&graph, "library/skills/s/SKILL.md").kind,
+            NodeKind::Unknown
+        );
+        assert_eq!(
+            edges_of(&graph, p, "library/skills/s/SKILL.md"),
+            [(
+                Via::Item,
+                None,
+                Some("wrong-kind"),
+                Some(&json!({ "path": "library/skills/s/SKILL.md", "list": "skills" })),
+                Some(13)
+            )]
+        );
+        assert!(
+            !node(&graph, "library/skills/s").used,
+            "nothing names the skill folder itself"
+        );
+    }
+
+    /// A folder entry is one node keyed by its normalized path, whichever presets list it — never looked at on disk;
+    /// one that does not normalize is keyed by its preset, its index and its text, so two such entries on one line
+    /// stay two nodes, and its edge carries `folder-path-relative`.
+    #[test]
+    fn folder_entries_are_nodes_and_a_relative_one_is_keyed_by_its_preset_index_and_text() {
+        let (spelled, normalized) = folder_at("graph-folder");
+        let ann = agent(&["library/P.yaml"]);
+        let (svc, store) = graph_service(vec![ann.clone()], Arc::new(StatOps::default()));
+        let lib = store.mem("/lib");
+        lib.file("P.yaml", &preset(&format!("folders:\n  - {spelled}\n")));
+        lib.file("R.yaml", &preset(&format!("folders:\n  - {spelled}\n")));
+        lib.file("Q.yaml", &preset("folders: [rel/x, rel/x]\n"));
+
+        let graph = whole_graph(&svc, &[&ann]);
+        let folder = normalized.to_string_lossy().into_owned();
+        assert_eq!(node(&graph, &folder).kind, NodeKind::Folder);
+        assert_eq!(node(&graph, &folder).mount, None);
+        for from in ["library/P.yaml", "library/R.yaml"] {
+            assert_eq!(
+                edges_of(&graph, from, &folder),
+                [(Via::Folder, None, None, None, None)],
+                "{from}"
+            );
+        }
+        for at in 0..2 {
+            let id = format!("library/Q.yaml#folder:{at}:rel/x");
+            assert_eq!(node(&graph, &id).kind, NodeKind::Folder);
+            assert_eq!(
+                edges_of(&graph, "library/Q.yaml", &id),
+                [(
+                    Via::Folder,
+                    None,
+                    Some("folder-path-relative"),
+                    Some(&json!({ "path": "rel/x" })),
+                    Some(3)
+                )]
+            );
+        }
+    }
+
+    /// A mount that cannot be read — walked and then lost, or never walked — gives its items its state as their
+    /// problem and is named in `unavailable`; a reference into it is never judged `not-found` (the target node carries
+    /// the state, `Unknown` when the catalog has no such item), and a reference into no registered mount reads as
+    /// absent the same way, its first name listed in `unavailable` as `missing` · `not registered`.
+    #[test]
+    fn a_mount_that_cannot_be_read_carries_its_state_and_no_reference_into_it_is_judged() {
+        let ops = Arc::new(StatOps::default());
+        let ann = agent(&["library/P.yaml"]);
+        let (svc, store) = graph_service(vec![ann.clone()], Arc::clone(&ops) as Arc<dyn FolderOps>);
+        store.mem("/lib").file(
+            "P.yaml",
+            &preset("instructions:\n  - team/x.md\n  - team/nothere.md\n  - nomount/y.md\n"),
+        );
+        store.mem("/team").file("x.md", "x");
+        store
+            .mem("/team")
+            .file("T.yaml", &preset("instructions:\n  - team/x.md\n"));
+
+        let walked = whole_graph(&svc, &[&ann]);
+        let p = "library/P.yaml";
+        assert_eq!(node(&walked, "team/nothere.md").kind, NodeKind::Missing);
+        assert_eq!(
+            edges_of(&walked, p, "team/nothere.md")[0].2,
+            Some(NOT_FOUND)
+        );
+        assert_eq!(node(&walked, "team/x.md").problem, None);
+        let nomount = node(&walked, "nomount/y.md");
+        assert_eq!(
+            (
+                nomount.kind,
+                nomount.mount.as_deref(),
+                nomount.problem.as_ref().map(|r| &r.args["mount"])
+            ),
+            (NodeKind::Unknown, Some("nomount"), Some(&json!("nomount")))
+        );
+        assert_eq!(edges_of(&walked, p, "nomount/y.md")[0].2, None);
+        let not_registered = UnavailableMount {
+            mount: "nomount".to_owned(),
+            state: MountState::Missing {
+                why: resolve::NOT_REGISTERED.to_owned(),
+            },
+        };
+        assert_eq!(walked.unavailable, [not_registered.clone()]);
+
+        lock(&ops.0).insert(PathBuf::from("/team"), FolderStatus::Missing);
+        svc.refresh(Some(&lp("team")));
+        let lost = whole_graph(&svc, &[&ann]);
+        for id in ["team/x.md", "team/T.yaml", "team/nothere.md"] {
+            let problem = node(&lost, id)
+                .problem
+                .as_ref()
+                .unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(
+                (problem.code.as_str(), &problem.args["mount"]),
+                (LIBRARY_UNAVAILABLE, &json!("team")),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            node(&lost, "team/x.md").kind,
+            NodeKind::Instruction,
+            "its last known kind"
+        );
+        assert_eq!(node(&lost, "team/nothere.md").kind, NodeKind::Unknown);
+        for to in ["team/x.md", "team/nothere.md"] {
+            assert_eq!(
+                edges_of(&lost, p, to),
+                [(Via::Item, None, None, None, None)],
+                "{to}"
+            );
+        }
+        let missing = MountState::Missing {
+            why: "missing".to_owned(),
+        };
+        assert_eq!(
+            lost.unavailable,
+            [
+                not_registered,
+                UnavailableMount {
+                    mount: "team".to_owned(),
+                    state: missing.clone()
+                }
+            ]
+        );
+
+        let ops = Arc::new(StatOps::default());
+        lock(&ops.0).insert(PathBuf::from("/team"), FolderStatus::Missing);
+        let (svc, store) = graph_service(vec![ann.clone()], ops as Arc<dyn FolderOps>);
+        store
+            .mem("/lib")
+            .file("P.yaml", &preset("instructions:\n  - team/x.md\n"));
+        store.mem("/team").file("x.md", "x");
+        let never = whole_graph(&svc, &[&ann]);
+        let x = node(&never, "team/x.md");
+        assert_eq!(
+            (x.kind, x.problem.as_ref().map(|r| r.code.as_str())),
+            (NodeKind::Unknown, Some(LIBRARY_UNAVAILABLE))
+        );
+        assert_eq!(
+            edges_of(&never, p, "team/x.md"),
+            [(Via::Item, None, None, None, None)]
+        );
+        assert_eq!(
+            never.unavailable,
+            [UnavailableMount {
+                mount: "team".to_owned(),
+                state: missing
+            }]
+        );
+    }
+
+    /// `rev` follows the catalog: a content-only edit (same size) changes the file's `rev` once a refresh read it —
+    /// before that the graph answers what it last read — and a skill folder's `rev` covers the files folded into it.
+    #[test]
+    fn rev_changes_on_a_content_only_edit_and_a_folder_rev_covers_its_files() {
+        let (svc, store) = graph_service(Vec::new(), Arc::new(StatOps::default()));
+        let lib = store.mem("/lib");
+        lib.file("rules/a.md", "aaaa");
+        lib.file("rules/c.md", "cccc");
+        lib.file(
+            "skills/s/SKILL.md",
+            "---\nname: s\ndescription: does s\n---\nbody\n",
+        );
+        lib.file("skills/s/ref.md", "r1");
+        let rev = |graph: &Graph, id: &str| node(graph, id).rev.clone().unwrap();
+
+        let before = whole_graph(&svc, &[]);
+        lib.file_version("rules/a.md", "bbbb", 1);
+        lib.file_version("skills/s/ref.md", "r2", 1);
+        let unread = whole_graph(&svc, &[]);
+        assert_eq!(
+            rev(&unread, "library/rules/a.md"),
+            rev(&before, "library/rules/a.md")
+        );
+        svc.refresh(None);
+        let after = whole_graph(&svc, &[]);
+        assert_ne!(
+            rev(&after, "library/rules/a.md"),
+            rev(&before, "library/rules/a.md")
+        );
+        assert_ne!(
+            rev(&after, "library/skills/s"),
+            rev(&before, "library/skills/s")
+        );
+        assert_eq!(
+            rev(&after, "library/rules/c.md"),
+            rev(&before, "library/rules/c.md")
+        );
+    }
+
+    /// `item` (a library path, or a bare name one node has) and `target` answer only the chain through that node —
+    /// what reaches it and what it reaches, not an edge that passes it by. An agent the registry holds but `agents`
+    /// leaves out is not drawn and leaves no edge; as a focus it is `not-found`. A bare name two nodes have refuses
+    /// `item-ambiguous` with the candidates, a name or path no node is `not-found`, a path that is not one
+    /// `item-path-invalid`.
+    #[test]
+    fn the_item_and_target_filters_answer_the_chain_through_the_node() {
+        let mut ann = agent(&["library/top.yaml"]);
+        let mut bob = agent(&["library/other.yaml"]);
+        let mut carl = agent(&["library/carl.yaml"]);
+        for profile in [&mut ann, &mut bob, &mut carl] {
+            profile.default_preset = false;
+        }
+        let (svc, store) = graph_service(
+            vec![ann.clone(), bob.clone(), carl.clone()],
+            Arc::new(StatOps::default()),
+        );
+        let lib = store.mem("/lib");
+        lib.file(
+            "top.yaml",
+            &preset("presets:\n  - library/shared.yaml\ninstructions:\n  - library/a.md\n"),
+        );
+        lib.file("other.yaml", &preset("presets:\n  - library/shared.yaml\n"));
+        lib.file("shared.yaml", &preset("instructions:\n  - library/b.md\n"));
+        lib.file("carl.yaml", &preset("instructions:\n  - library/a.md\n"));
+        lib.file("a.md", "a");
+        lib.file("b.md", "b");
+        lib.file("rules/x.md", "x");
+        lib.file("more/x.md", "x");
+        let drawn = [ann.id, bob.id];
+        let (ann_id, bob_id) = (agent_node_id(ann.id), agent_node_id(bob.id));
+
+        let whole = svc.reference_graph(None, &drawn).unwrap();
+        assert!(!node_ids(&whole).contains(&agent_node_id(carl.id).as_str()));
+        assert!(whole
+            .edges
+            .iter()
+            .all(|edge| edge.from != agent_node_id(carl.id)));
+        assert!(
+            !node(&whole, "library/carl.yaml").used,
+            "only the agent left out names it"
+        );
+
+        let sorted = |graph: &Graph| {
+            let mut ids: Vec<String> = node_ids(graph).into_iter().map(str::to_owned).collect();
+            ids.sort();
+            ids
+        };
+        let mut through_shared = vec![
+            ann_id.clone(),
+            bob_id.clone(),
+            "library/b.md".to_owned(),
+            "library/other.yaml".to_owned(),
+            "library/shared.yaml".to_owned(),
+            "library/top.yaml".to_owned(),
+        ];
+        through_shared.sort();
+        let shared = svc
+            .reference_graph(Some(Focus::Item("library/shared.yaml")), &drawn)
+            .unwrap();
+        assert_eq!(sorted(&shared), through_shared);
+        assert_eq!(shared.edges.len(), 5, "{:?}", shared.edges);
+        assert!(
+            shared.edges.iter().all(|edge| edge.to != "library/a.md"),
+            "top → a.md passes it by"
+        );
+        assert!(
+            node(&shared, "library/shared.yaml").used,
+            "used stays the whole graph's"
+        );
+        let bare = svc
+            .reference_graph(Some(Focus::Item("b.md")), &drawn)
+            .unwrap();
+        assert_eq!(sorted(&bare), through_shared);
+
+        let mut from_ann = vec![
+            ann_id.clone(),
+            "library/a.md".to_owned(),
+            "library/b.md".to_owned(),
+            "library/shared.yaml".to_owned(),
+            "library/top.yaml".to_owned(),
+        ];
+        from_ann.sort();
+        let target = svc
+            .reference_graph(Some(Focus::Agent(ann.id)), &drawn)
+            .unwrap();
+        assert_eq!(sorted(&target), from_ann);
+
+        let refusal = |focus: Focus<'_>| {
+            let (class, reason) = refused(svc.reference_graph(Some(focus), &drawn).unwrap_err());
+            (class, reason.code, reason.args)
+        };
+        assert_eq!(
+            refusal(Focus::Item("x.md")),
+            (
+                RefusalClass::Conflict,
+                ITEM_AMBIGUOUS.to_owned(),
+                json!({ "name": "x.md", "candidates": ["library/more/x.md", "library/rules/x.md"] })
+            )
+        );
+        assert_eq!(
+            refusal(Focus::Item("nothing.md")),
+            (
+                RefusalClass::NotFound,
+                NOT_FOUND.to_owned(),
+                json!({ "path": "nothing.md" })
+            )
+        );
+        assert_eq!(
+            refusal(Focus::Item("library/nothing.md")),
+            (
+                RefusalClass::NotFound,
+                NOT_FOUND.to_owned(),
+                json!({ "path": "library/nothing.md" })
+            )
+        );
+        assert_eq!(
+            refusal(Focus::Item("library//a.md")).0,
+            RefusalClass::InvalidArgument
+        );
+        assert_eq!(refusal(Focus::Item("library//a.md")).1, ITEM_PATH_INVALID);
+        assert_eq!(
+            refusal(Focus::Agent(carl.id)),
+            (
+                RefusalClass::NotFound,
+                NOT_FOUND.to_owned(),
+                json!({ "agent": carl.id.to_string() })
+            )
+        );
+    }
+
+    /// The graph passes the first-scan entrance — the first ask runs the boot scan and answers its items — and after
+    /// it takes no IO: no scan, no folder op (stat, list, canonical, identity, read), no store call, not even for a
+    /// mount that cannot be read (a read entrance would stat it again).
+    #[test]
+    fn the_graph_waits_for_the_first_scan_and_takes_no_io_after_it() {
+        let ops = Arc::new(CountingOps::default());
+        lock(&ops.ops.0).insert(PathBuf::from("/team"), FolderStatus::Missing);
+        let ann = agent(&["library/P.yaml"]);
+        let (svc, store) = graph_service(vec![ann.clone()], Arc::clone(&ops) as Arc<dyn FolderOps>);
+        store
+            .mem("/lib")
+            .file("P.yaml", &preset("instructions:\n  - team/x.md\n"));
+        store.mem("/team").file("x.md", "x");
+
+        let first = whole_graph(&svc, &[&ann]);
+        assert!(
+            node_ids(&first).contains(&"library/P.yaml"),
+            "the first scan's items"
+        );
+        assert_eq!(
+            store.scans(),
+            [scan("/lib", None)],
+            "the mount that is not there is not walked"
+        );
+        let calls = ops.calls();
+        let touched = store.touched_under("/").len();
+
+        whole_graph(&svc, &[&ann]);
+        svc.reference_graph(Some(Focus::Item("team/x.md")), &[ann.id])
+            .unwrap();
+        svc.reference_graph(Some(Focus::Agent(ann.id)), &[ann.id])
+            .unwrap();
+        assert_eq!(store.scans(), [scan("/lib", None)]);
+        assert_eq!(ops.calls(), calls, "no folder op");
+        assert_eq!(store.touched_under("/").len(), touched, "no store call");
+    }
+
+    /// A preset entry the reader could not model is an edge to a node of its own — keyed by its preset, its list, its
+    /// index and its path when the reader kept one — carrying the reader's line problem; a modelled entry's line
+    /// problem (a tag `settings` takes none of) makes no such node but is the problem of that entry's edge.
+    #[test]
+    fn an_entry_the_reader_could_not_model_is_an_edge_carrying_the_readers_problem() {
+        let ann = agent(&["library/P.yaml"]);
+        let (svc, store) = graph_service(vec![ann.clone()], Arc::new(StatOps::default()));
+        let lib = store.mem("/lib");
+        lib.file(
+            "P.yaml",
+            &preset(
+                "presets:\n  - 7\ninstructions:\n  - library/a.md\n  - library//typo.md\n\
+                 settings:\n  - {path: library/q.yaml, backend: codex}\nfolders:\n  - 5\n",
+            ),
+        );
+        lib.file("a.md", "a");
+        lib.file(
+            "q.yaml",
+            "kind: settings\nversion: 1\nclaude: {}\ncodex: {}\n",
+        );
+
+        let graph = whole_graph(&svc, &[&ann]);
+        let p = "library/P.yaml";
+        let typo = "library/P.yaml#instruction:1:library//typo.md";
+        assert_eq!(
+            (node(&graph, typo).kind, node(&graph, typo).name.as_str()),
+            (NodeKind::Missing, "library//typo.md")
+        );
+        let edges = edges_of(&graph, p, typo);
+        assert_eq!(edges.len(), 1, "{edges:?}");
+        let (via, backend, code, args, line) = edges[0];
+        assert_eq!(
+            (via, backend, code, line),
+            (Via::Item, None, Some(ITEM_PATH_INVALID), Some(7))
+        );
+        let args = args.unwrap();
+        assert_eq!(
+            (&args["list"], &args["index"], &args["path"]),
+            (
+                &json!("instructions"),
+                &json!(1),
+                &json!("library//typo.md")
+            )
+        );
+        assert_eq!(
+            node(&graph, "library/P.yaml#preset:0:").kind,
+            NodeKind::Missing
+        );
+        assert_eq!(
+            edges_of(&graph, p, "library/P.yaml#preset:0:"),
+            [(
+                Via::Nest,
+                None,
+                Some("item-shape-invalid"),
+                Some(&json!({ "list": "presets", "index": 0 })),
+                Some(4)
+            )]
+        );
+        assert_eq!(
+            node(&graph, "library/P.yaml#folder:0:").kind,
+            NodeKind::Folder
+        );
+        assert_eq!(
+            edges_of(&graph, p, "library/P.yaml#folder:0:"),
+            [(
+                Via::Folder,
+                None,
+                Some("item-shape-invalid"),
+                Some(&json!({ "list": "folders", "index": 0 })),
+                Some(11)
+            )]
+        );
+        assert_eq!(
+            edges_of(&graph, p, "library/q.yaml"),
+            [(
+                Via::Item,
+                None,
+                Some("backend-tag-not-allowed"),
+                Some(&json!({ "list": "settings", "index": 0, "backend": "codex" })),
+                Some(9)
+            )]
+        );
+        let unparsed: Vec<&str> = node_ids(&graph)
+            .into_iter()
+            .filter(|id| id.contains('#'))
+            .collect();
+        assert_eq!(unparsed.len(), 3, "{unparsed:?}");
+    }
+
+    /// A preset in a mount that cannot be read keeps its node — the mount's state its problem — and its last known
+    /// edges, but none of them is judged (not-found, wrong-kind, preset-cycle) and no cycle walk starts at, enters or
+    /// leaves it; while the mount was there the same edges were judged.
+    #[test]
+    fn a_preset_in_a_mount_that_cannot_be_read_is_not_judged() {
+        let ops = Arc::new(StatOps::default());
+        let ann = agent(&["library/P.yaml"]);
+        let (svc, store) = graph_service(vec![ann.clone()], Arc::clone(&ops) as Arc<dyn FolderOps>);
+        let lib = store.mem("/lib");
+        lib.file("P.yaml", &preset("presets:\n  - team/T.yaml\n"));
+        lib.file("a.md", "a");
+        lib.file(
+            "q.yaml",
+            "kind: settings\nversion: 1\nclaude: {}\ncodex: {}\n",
+        );
+        let team = store.mem("/team");
+        team.file(
+            "T.yaml",
+            &preset(
+                "presets:\n  - library/P.yaml\n  - team/U.yaml\ninstructions:\n  - team/gone.md\n\
+                 skills:\n  - library/a.md\nsettings:\n  - {path: library/q.yaml, backend: codex}\n",
+            ),
+        );
+        team.file("U.yaml", &preset("presets:\n  - team/T.yaml\n"));
+        let (p, t, u) = ("library/P.yaml", "team/T.yaml", "team/U.yaml");
+        let code = |graph: &Graph, from: &str, to: &str| -> Vec<Option<String>> {
+            edges_of(graph, from, to)
+                .iter()
+                .map(|edge| edge.2.map(str::to_owned))
+                .collect()
+        };
+        let some = |code: &str| vec![Some(code.to_owned())];
+
+        let walked = whole_graph(&svc, &[&ann]);
+        assert_eq!(code(&walked, p, t), [None]);
+        assert_eq!(code(&walked, t, p), some(PRESET_CYCLE));
+        assert_eq!(code(&walked, t, u), [None]);
+        assert_eq!(code(&walked, u, t), some(PRESET_CYCLE));
+        assert_eq!(code(&walked, t, "team/gone.md"), some(NOT_FOUND));
+        assert_eq!(code(&walked, t, "library/a.md"), some("wrong-kind"));
+        assert_eq!(
+            code(&walked, t, "library/q.yaml"),
+            some("backend-tag-not-allowed")
+        );
+
+        lock(&ops.0).insert(PathBuf::from("/team"), FolderStatus::Missing);
+        svc.refresh(Some(&lp("team")));
+        let lost = whole_graph(&svc, &[&ann]);
+        let node_t = node(&lost, t);
+        assert_eq!(
+            (
+                node_t.kind,
+                node_t.problem.as_ref().map(|r| r.code.as_str())
+            ),
+            (NodeKind::Preset, Some(LIBRARY_UNAVAILABLE))
+        );
+        for (from, to) in [
+            (p, t),
+            (t, p),
+            (t, u),
+            (u, t),
+            (t, "team/gone.md"),
+            (t, "library/a.md"),
+            (t, "library/q.yaml"),
+        ] {
+            assert_eq!(code(&lost, from, to), [None], "{from} → {to}");
+        }
+        assert!(
+            lost.edges.iter().all(|edge| edge.problem.is_none()),
+            "{:?}",
+            lost.edges
+        );
+    }
+
+    /// A modelled entry's line problem is its edge's problem only when the edge has none of its own (`not-found`
+    /// comes first), and set after the cycle walk — a tagged `presets` entry still closes a cycle.
+    #[test]
+    fn a_modelled_entrys_line_problem_is_its_edges_problem_after_the_launch_checks() {
+        let mut ann = agent(&["library/P.yaml"]);
+        ann.default_preset = false;
+        let (svc, store) = graph_service(vec![ann.clone()], Arc::new(StatOps::default()));
+        let lib = store.mem("/lib");
+        lib.file(
+            "P.yaml",
+            &preset(
+                "presets:\n  - {path: library/Q.yaml, backend: codex}\nsettings:\n  - {path: library/gone.yaml, backend: codex}\n",
+            ),
+        );
+        lib.file("Q.yaml", &preset("presets:\n  - library/P.yaml\n"));
+        let (p, q) = ("library/P.yaml", "library/Q.yaml");
+
+        let graph = whole_graph(&svc, &[&ann]);
+        assert_eq!(
+            edges_of(&graph, p, q),
+            [(
+                Via::Nest,
+                None,
+                Some("backend-tag-not-allowed"),
+                Some(&json!({ "list": "presets", "index": 0, "backend": "codex" })),
+                Some(4)
+            )]
+        );
+        assert_eq!(
+            edges_of(&graph, q, p),
+            [(
+                Via::Nest,
+                None,
+                Some(PRESET_CYCLE),
+                Some(&json!({ "path": p })),
+                Some(4)
+            )]
+        );
+        assert_eq!(
+            edges_of(&graph, p, "library/gone.yaml"),
+            [(
+                Via::Item,
+                None,
+                Some(NOT_FOUND),
+                Some(&json!({ "path": "library/gone.yaml" })),
+                Some(6)
+            )]
+        );
+    }
+
+    /// An `item` path of a file folded into a skill or hook folder — its marker file or a file inside it — answers the
+    /// chain through that folder's node; a path inside the folder that names no file is `not-found`.
+    #[test]
+    fn an_item_path_of_a_folded_file_focuses_its_folder() {
+        let mut ann = agent(&["library/P.yaml"]);
+        ann.default_preset = false;
+        let (svc, store) = graph_service(vec![ann.clone()], Arc::new(StatOps::default()));
+        let lib = store.mem("/lib");
+        lib.file(
+            "P.yaml",
+            &preset("skills:\n  - library/skills/s\nhooks:\n  - library/hooks/h\n"),
+        );
+        lib.file(
+            "skills/s/SKILL.md",
+            "---\nname: s\ndescription: does s\n---\nbody\n",
+        );
+        lib.file("skills/s/ref.md", "more");
+        lib.file("hooks/h/hooks.json", r#"{"hooks": {}}"#);
+        let drawn = [ann.id];
+        let ann_id = agent_node_id(ann.id);
+        let chain_of = |item: &str| {
+            let graph = svc
+                .reference_graph(Some(Focus::Item(item)), &drawn)
+                .unwrap_or_else(|e| panic!("{item}: {e:?}"));
+            let mut ids: Vec<String> = node_ids(&graph).into_iter().map(str::to_owned).collect();
+            ids.sort();
+            ids
+        };
+        let mut skill = vec![
+            ann_id.clone(),
+            "library/P.yaml".to_owned(),
+            "library/skills/s".to_owned(),
+        ];
+        skill.sort();
+        for item in ["library/skills/s/SKILL.md", "library/skills/s/ref.md"] {
+            assert_eq!(chain_of(item), skill, "{item}");
+        }
+        let mut hook = vec![
+            ann_id.clone(),
+            "library/P.yaml".to_owned(),
+            "library/hooks/h".to_owned(),
+        ];
+        hook.sort();
+        assert_eq!(chain_of("library/hooks/h/hooks.json"), hook);
+        let (class, reason) = refused(
+            svc.reference_graph(Some(Focus::Item("library/skills/s/none.md")), &drawn)
+                .unwrap_err(),
+        );
+        assert_eq!(
+            (class, reason.code.as_str()),
+            (RefusalClass::NotFound, NOT_FOUND)
+        );
+    }
+
+    /// A library preset listing a built-in in its `presets` gets an edge to the built-in's node carrying
+    /// `builtin-in-library-preset`, as resolution refuses it.
+    #[test]
+    fn a_built_in_in_a_library_presets_list_is_an_edge_carrying_builtin_in_library_preset() {
+        let ann = agent(&["library/P.yaml"]);
+        let (svc, store) = graph_service(vec![ann.clone()], Arc::new(StatOps::default()));
+        store
+            .mem("/lib")
+            .file("P.yaml", &preset("presets:\n  - engram/default\n"));
+
+        let graph = whole_graph(&svc, &[&ann]);
+        assert!(node(&graph, "engram/default").builtin);
+        assert_eq!(
+            edges_of(&graph, "library/P.yaml", "engram/default"),
+            [(
+                Via::Nest,
+                None,
+                Some(resolve::BUILTIN_IN_LIBRARY_PRESET),
+                Some(&json!({ "path": "engram/default" })),
+                Some(4)
+            )]
+        );
+    }
+
+    /// An attached path that does not parse is an edge from the agent to a `Missing` node keyed by the agent, the
+    /// attachment's index and its text, carrying `item-path-invalid`.
+    #[test]
+    fn an_attached_path_that_does_not_parse_is_a_node_keyed_by_the_agent_index_and_text() {
+        let mut ann = agent(&["library/P.yaml", "library//bad.yaml"]);
+        ann.default_preset = false;
+        let (svc, store) = graph_service(vec![ann.clone()], Arc::new(StatOps::default()));
+        store.mem("/lib").file("P.yaml", &preset(""));
+
+        let graph = whole_graph(&svc, &[&ann]);
+        let ann_id = agent_node_id(ann.id);
+        let bad = format!("{ann_id}#preset:1:library//bad.yaml");
+        assert_eq!(
+            (node(&graph, &bad).kind, node(&graph, &bad).mount.as_deref()),
+            (NodeKind::Missing, None)
+        );
+        let edges = edges_of(&graph, &ann_id, &bad);
+        assert_eq!(edges.len(), 1, "{edges:?}");
+        let (via, backend, code, args, line) = edges[0];
+        assert_eq!(
+            (via, backend, code, line),
+            (Via::Attach, None, Some(ITEM_PATH_INVALID), None)
+        );
+        assert_eq!(args.unwrap()["path"], json!("library//bad.yaml"));
+        assert_eq!(
+            edges_of(&graph, &ann_id, "library/P.yaml"),
+            [(Via::Attach, None, None, None, None)]
+        );
+    }
+
+    /// An `item-ambiguous` refusal names at most five candidates — the first five paths in order.
+    #[test]
+    fn an_ambiguous_item_names_at_most_five_candidates() {
+        let (svc, store) = graph_service(Vec::new(), Arc::new(StatOps::default()));
+        let lib = store.mem("/lib");
+        for at in 0..7 {
+            lib.file(&format!("d{at}/x.md"), "x");
+        }
+        let (class, reason) = refused(
+            svc.reference_graph(Some(Focus::Item("x.md")), &[])
+                .unwrap_err(),
+        );
+        assert_eq!(
+            (class, reason.code.as_str(), reason.args),
+            (
+                RefusalClass::Conflict,
+                ITEM_AMBIGUOUS,
+                json!({
+                    "name": "x.md",
+                    "candidates": [
+                        "library/d0/x.md",
+                        "library/d1/x.md",
+                        "library/d2/x.md",
+                        "library/d3/x.md",
+                        "library/d4/x.md"
+                    ]
+                })
+            )
+        );
     }
 }

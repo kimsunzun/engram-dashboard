@@ -35,22 +35,23 @@ use engram_dashboard_agent::backend::settings_check::{
 use engram_dashboard_agent::commands::{
     self as declared, launch_notice_row, AgentFolderRow, AgentOutputFormat, CopyItemRow,
     DeleteItemRow, EmptiedBundleRow, EmptiedRow, FolderLoadKindWord, FolderRow, GitTreeRow,
-    LibraryAddMountOk, LibraryCopyOk, LibraryEmptyTrashOk, LibraryFolderRow, LibraryFoldersOk,
-    LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict,
-    LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk,
-    LibraryRestoreOk, LibraryStatusOk, ListFolderRow, ListedBundleArg, MountStatusRow,
-    MountTrashRow, MoveItemRow, MovePairRow, PathReasonRow, PointingRow, PresetAddOk,
-    PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk, PresetSection,
-    PresetSetBackendOk, PreviewItemRow, PreviewLoadRow, PreviewRefusalRow, PreviewSetRow,
-    PreviewSkillNameRow, PreviewUnsureRow, ReasonRow, RefreshErrorRow, RelinkPairRow,
-    RestoreItemRow, SkippedRow, TrashAddressRow, TrashBundleRow, TrashProblemRow, TrashViewRow,
-    UnavailableMountRow,
+    GraphEdgeRow, GraphNodeKind, GraphNodeRow, LibraryAddMountOk, LibraryCopyOk,
+    LibraryEmptyTrashOk, LibraryFolderRow, LibraryFoldersOk, LibraryKind, LibraryListOk,
+    LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk,
+    LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk, ListFolderRow,
+    ListedBundleArg, MountStatusRow, MountTrashRow, MoveItemRow, MovePairRow, PathReasonRow,
+    PointingRow, PresetAddOk, PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk,
+    PresetSection, PresetSetBackendOk, PreviewItemRow, PreviewLoadRow, PreviewRefusalRow,
+    PreviewSetRow, PreviewSkillNameRow, PreviewUnsureRow, ReasonRow, RefreshErrorRow,
+    RelinkPairRow, RestoreItemRow, SkippedRow, TrashAddressRow, TrashBundleRow, TrashProblemRow,
+    TrashViewRow, UnavailableMountRow,
 };
 use engram_dashboard_agent::launch::Reason;
 use engram_dashboard_agent::library_commands::{
     problem_row, relink_stop_row, AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer,
-    LibraryCommandHost, LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass, PortRefusal,
-    PresetDraftInput, PresetEntries, REMOVE_OUTCOME_REMOVED, REMOVE_OUTCOME_SAVED_ONLY,
+    GraphFocus, LibraryCommandHost, LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass,
+    PortRefusal, PresetDraftInput, PresetEntries, ReferenceGraphPortView, REMOVE_OUTCOME_REMOVED,
+    REMOVE_OUTCOME_SAVED_ONLY,
 };
 use engram_dashboard_agent::profile::{AgentOutputFormat as CoreOutputFormat, AgentProfile};
 use engram_dashboard_agent::types::AgentId;
@@ -65,6 +66,7 @@ use crate::edit::{
 };
 use crate::folder::{slash_path, FolderStatus};
 use crate::format::ListName;
+use crate::graph::{Focus, Graph, Node, NodeKind};
 use crate::mounts::{admits_inside, virtual_path};
 use crate::ops::{
     reason, Copied, CopyAnswer, CopyItem, DeleteAnswer, DeleteItem, MoveAnswer, MoveItem, Moved,
@@ -179,6 +181,20 @@ impl LibraryCommandHost for LibraryService {
         let path = read_path(path).map_err(port)?;
         LibraryService::read(self, &path)
             .map(read_view)
+            .map_err(port)
+    }
+
+    fn reference_graph(
+        &self,
+        focus: Option<GraphFocus<'_>>,
+        agents: &[AgentId],
+    ) -> Result<ReferenceGraphPortView, PortRefusal> {
+        let focus = focus.map(|focus| match focus {
+            GraphFocus::Agent(id) => Focus::Agent(id),
+            GraphFocus::Item(item) => Focus::Item(item),
+        });
+        LibraryService::reference_graph(self, focus, agents)
+            .map(graph_view)
             .map_err(port)
     }
 
@@ -740,6 +756,47 @@ fn read_view(answer: ReadAnswer) -> LibraryReadView {
         agents_indirect: answer.agents_indirect,
         excerpt: answer.excerpt,
         settings_fields: answer.settings_fields,
+    }
+}
+
+/// The graph as declared rows — an agent node with no name (agent names it); `false` as `None`, so the reply can
+/// leave it out.
+// ADR-0427
+fn graph_view(graph: Graph) -> ReferenceGraphPortView {
+    let node_row = |node: Node| GraphNodeRow {
+        id: node.id,
+        kind: match node.kind {
+            NodeKind::Agent => GraphNodeKind::Agent,
+            NodeKind::Preset => GraphNodeKind::Preset,
+            NodeKind::Instruction => GraphNodeKind::Instruction,
+            NodeKind::Skill => GraphNodeKind::Skill,
+            NodeKind::Hook => GraphNodeKind::Hook,
+            NodeKind::Settings => GraphNodeKind::Settings,
+            NodeKind::Folder => GraphNodeKind::Folder,
+            NodeKind::Missing => GraphNodeKind::Missing,
+            NodeKind::Unknown => GraphNodeKind::Unknown,
+        },
+        name: node.name,
+        mount: node.mount,
+        builtin: node.builtin.then_some(true),
+        rev: node.rev,
+        problem: node.problem.map(reason_row),
+        used: node.used.then_some(true),
+    };
+    ReferenceGraphPortView {
+        nodes: graph.nodes.into_iter().map(node_row).collect(),
+        edges: graph
+            .edges
+            .into_iter()
+            .map(|edge| GraphEdgeRow {
+                from: edge.from,
+                to: edge.to,
+                via: edge.via.word().to_owned(),
+                backend: edge.backend,
+                problem: edge.problem.map(reason_row),
+            })
+            .collect(),
+        unavailable: graph.unavailable.into_iter().map(unavailable_row).collect(),
     }
 }
 

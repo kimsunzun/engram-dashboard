@@ -4826,6 +4826,7 @@ mod tests {
                         "library.newFile",
                         "library.newFolder",
                         "library.read",
+                        "library.referenceGraph",
                         "library.refresh",
                         "library.relink",
                         "library.relocateMount",

@@ -817,8 +817,8 @@ mod tests {
             .collect();
         assert_eq!(
             names.len(),
-            30,
-            "18 library, 8 preset and 4 agent-preset commands an agent can call are declared: {names:?}"
+            31,
+            "19 library, 8 preset and 4 agent-preset commands an agent can call are declared: {names:?}"
         );
         for name in SHELL_ONLY {
             assert!(
