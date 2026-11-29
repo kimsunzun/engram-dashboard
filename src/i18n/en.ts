@@ -36,6 +36,7 @@ export const en = {
     resolveSpatial: 'Resolve spatial target',
     fillAgentList: 'Open agent tree',
     fillUsage: 'Open usage limits',
+    fillReferenceGraph: 'Open reference graph',
     newContent: 'New content', // ADR-0065 "New content ▶" submenu container label.
     renderModeSet: 'Set render mode',
     renderModeClear: 'Clear render mode',
@@ -130,6 +131,10 @@ export const en = {
     rename: 'Rename agent', // LLM control — RenameProfile.
     cancelQueuedInput: 'Remove queued input from the list', // ADR-0231 — the same command as the list ✕.
     interrupt: 'Interrupt response',
+  },
+  // Reference graph slot (ADR-0428).
+  referenceGraph: {
+    title: 'Reference graph',
   },
   /**
    * Usage-limit slot. The daemon and the wire carry only status codes and numbers; the text is

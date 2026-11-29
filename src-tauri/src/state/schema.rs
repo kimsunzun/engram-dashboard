@@ -203,6 +203,7 @@ mod tests {
                         show_claude: _,
                         show_codex: _,
                     } => "usage",
+                    SlotContent::ReferenceGraph => "reference_graph",
                 });
             }
             LayoutNode::Split {
@@ -251,7 +252,11 @@ mod tests {
             View {
                 id: Uuid::new_v4(),
                 name: TabName::Named("Tab two".to_string()),
-                layout: slot(SlotContent::Empty),
+                layout: split(
+                    SplitDir::LeftRight,
+                    slot(SlotContent::Empty),
+                    slot(SlotContent::ReferenceGraph),
+                ),
                 focused_slot_id: None,
             },
         ];
@@ -281,6 +286,7 @@ mod tests {
                 "agent",
                 "agent_list",
                 "usage",
+                "reference_graph",
                 "left_right",
                 "top_bottom",
             ])

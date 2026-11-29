@@ -171,6 +171,7 @@ fn persisted_content(
             show_claude: *show_claude,
             show_codex: *show_codex,
         },
+        SlotContent::ReferenceGraph => SlotContent::ReferenceGraph,
     })
 }
 
@@ -699,6 +700,7 @@ fn known_content(content: SlotContent) -> SlotContent {
             show_claude,
             show_codex,
         },
+        SlotContent::ReferenceGraph => SlotContent::ReferenceGraph,
     }
 }
 
@@ -1099,12 +1101,14 @@ mod tests {
             "에이전트 트리",   // hangul-ok: the Korean word-table entry
             "사용량",          // hangul-ok: the Korean word-table entry
             "알 수 없는 내용", // hangul-ok: the Korean word-table entry
+            "참조 그래프",     // hangul-ok: the Korean word-table entry
             // hangul-ok-end
             "Empty slot",
             "Agent",
             "Agent tree",
             "Usage",
             "Unknown content",
+            "Reference graph",
             "",
             "  ",
         ] {
@@ -1229,6 +1233,39 @@ mod tests {
         );
         assert_eq!(back.layout.views[&v], mgr.views[&v]);
         assert_eq!(to_persisted(&back.layout), written);
+    }
+
+    // ADR-0428: the reference graph slot is a known kind — written as its own tag and read back as itself, never as unknown content.
+    #[test]
+    fn a_reference_graph_slot_round_trips_through_the_state_file() {
+        let mut mgr = ViewManager::new();
+        let v = main_active(&mgr);
+        let s = first_slot(&mgr, v);
+        mgr.set_slot_content(v, s, SlotContent::ReferenceGraph)
+            .unwrap();
+        let written = to_persisted(&mgr);
+        assert_eq!(
+            content_of(&main_strip(&written).tabs[0].layout, s),
+            Some(&PersistedContent::Known(SlotContent::ReferenceGraph))
+        );
+
+        let text = codec::encode(&StateFile {
+            version: STATE_VERSION,
+            saved_at_ms: 1,
+            clean_exit: true,
+            resolved_crash_copy: None,
+            windows: written,
+        })
+        .unwrap();
+        let (decoded, decode_warnings) = codec::decode(&text).unwrap();
+        assert_eq!(decode_warnings, vec![]);
+        let back = ViewManager::from_persisted(decoded.windows, &Labels::default());
+        assert_eq!(back.warnings, vec![]);
+        assert_eq!(
+            tree::find_slot(&back.layout.views[&v].layout, s),
+            Some(&SlotContent::ReferenceGraph)
+        );
+        assert_eq!(back.layout.unknown_content(v, s), None);
     }
 
     // ── persisted → memory: fixes ──

@@ -27,6 +27,7 @@ export const ko = {
     resolveSpatial: '공간 타깃 해소',
     fillAgentList: '에이전트 트리 열기',
     fillUsage: '사용량 한도 열기',
+    fillReferenceGraph: '참조 그래프 열기',
     newContent: '새 콘텐츠', // ADR-0065 "New content ▶" submenu container label.
     renderModeSet: '렌더 모드 지정',
     renderModeClear: '렌더 모드 해제',
@@ -116,6 +117,10 @@ export const ko = {
     rename: '에이전트 이름 변경', // §5 LLM control — RenameProfile.
     cancelQueuedInput: '대기 입력을 목록에서 빼기', // ADR-0231 — the same command as the list ✕.
     interrupt: '응답 중단',
+  },
+  // Reference graph slot (ADR-0428).
+  referenceGraph: {
+    title: '참조 그래프',
   },
   /**
    * Usage limit slot (TRD S21 usage-limit-slot §1-8). The daemon and wire carry only status codes and numbers; the text is made here (PRD R28·R31).

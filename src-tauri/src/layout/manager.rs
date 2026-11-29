@@ -3209,6 +3209,23 @@ mod tests {
     }
 
     #[test]
+    fn resolve_some_reference_graph_slot_is_occupied() {
+        let mut mgr = ViewManager::new();
+        let v = mgr.create_tab(MAIN_WINDOW_LABEL, None).unwrap();
+        let root = first_slot_of(&mgr, v);
+        mgr.set_slot_content(v, root, SlotContent::ReferenceGraph)
+            .unwrap();
+        assert_eq!(
+            mgr.resolve_spawn_slot(v, Some(root)),
+            Err(SpawnSlotError::SlotOccupied(root))
+        );
+        assert_eq!(
+            mgr.resolve_spawn_slot(v, None),
+            Err(SpawnSlotError::NoEmptySlot)
+        );
+    }
+
+    #[test]
     fn resolve_some_usage_slot_is_occupied() {
         let mut mgr = ViewManager::new();
         let v = mgr.create_tab(MAIN_WINDOW_LABEL, None).unwrap();
@@ -3349,7 +3366,7 @@ mod tests {
     #[test]
     fn every_content_write_clears_the_unknown_entry() {
         type Write = fn(&mut ViewManager, ViewId, Uuid);
-        let writes: [(&str, Write); 5] = [
+        let writes: [(&str, Write); 6] = [
             ("assign_agent", |m, v, s| {
                 m.assign_agent(v, s, "a".into()).unwrap()
             }),
@@ -3379,6 +3396,10 @@ mod tests {
                     },
                 )
                 .unwrap()
+            }),
+            ("set_slot_content(reference_graph)", |m, v, s| {
+                m.set_slot_content(v, s, SlotContent::ReferenceGraph)
+                    .unwrap()
             }),
         ];
         for (name, write) in writes {

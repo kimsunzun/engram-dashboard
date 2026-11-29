@@ -357,6 +357,13 @@ describe('layout.setSlotContent variant shape validation', () => {
     expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's2', { type: 'agent_list' })
   })
 
+  it('the reference_graph unit variant passes the whitelist · its tag folds to the declared spelling', () => {
+    run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'reference_graph' } })
+    run('layout.setSlotContent', { viewId: 'v1', slotId: 's2', content: { type: 'Reference_Graph' } })
+    expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's1', { type: 'reference_graph' })
+    expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's2', { type: 'reference_graph' })
+  })
+
   it('the removed kind preset_palette is refused by the whitelist', () => {
     expect(() =>
       run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'preset_palette' } }),

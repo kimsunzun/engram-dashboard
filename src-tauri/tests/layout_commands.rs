@@ -772,7 +772,7 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // Rises with any declaration change (answer shape, vocabulary, error declarations), not only when the name count grows.
     // ADR-0219 · ADR-0227 · ADR-0276 · ADR-0225 · ADR-0291 · ADR-0308 · ADR-0314
     // TRD S21 usage-limit-slot §1-7 · TRD S21-storage §5-4 · §5-6 · §5-7 · §6-5 · §6-7 · TRD S26-window-chrome §3-2 · §4-5 · §5-3 · §6-1 · §6-6 · TRD S28 §4 · §7 · TRD S25-preset-library §5-2 1
-    assert_eq!(CATALOG_VERSION, 22);
+    assert_eq!(CATALOG_VERSION, 23);
     assert_eq!(COMMAND_SPECS.len(), 36);
     for since in [
         TabMoveArgs::SPEC.since,
@@ -1862,6 +1862,7 @@ async fn slot_content_refuses_usage_flags_on_other_content() {
     for (content, extra) in [
         ("Empty", json!({ "show_claude": true })),
         ("AgentList", json!({ "show_codex": false })),
+        ("ReferenceGraph", json!({ "show_claude": true })),
         ("Agent", json!({ "agent_id": "a1", "show_codex": true })),
     ] {
         let mut args =
@@ -1878,6 +1879,27 @@ async fn slot_content_refuses_usage_flags_on_other_content() {
         Some(&SlotContent::Empty),
         "a rejection changes nothing"
     );
+}
+
+/// ADR-0428: the bus places the reference graph slot, and the answer rows name its kind.
+#[tokio::test]
+async fn slot_content_places_a_reference_graph() {
+    let (world, queue, receiver) = queued();
+    let view = world.main_tabs().active;
+    let slot = world.empty_slot(view);
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "layout.setSlotContent",
+        json!({ "view_id": view.to_string(), "slot_id": slot.to_string(), "content": "ReferenceGraph" }),
+    )
+    .await;
+    assert_eq!(world.content(view, slot), Some(SlotContent::ReferenceGraph));
+    let placed = rows(&answer, "layout")
+        .into_iter()
+        .filter(|row| row["content"] == "ReferenceGraph")
+        .count();
+    assert_eq!(placed, 1, "the answer rows name the placed kind");
 }
 
 /// Usage slot via the bus: a removed field is `true` at first, then the current value (a one-field toggle leaves the other alone).

@@ -305,6 +305,15 @@ describe('ViewLayoutRenderer — slot branch', () => {
     expect(borderOf('s1').style.overflow).toBe('hidden')
   })
 
+  it('content.type=reference_graph slot → ReferenceGraphSlot shows its title and fills the slot (hasContent=true)', () => {
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'reference_graph' })} focusedSlotId={null} />)
+    const graph = document.querySelector('[data-reference-graph-slot]') as HTMLElement
+    expect(graph.textContent).toBe('참조 그래프')
+    expect(emptyIcons()).toHaveLength(0)
+    expect(borderOf('s1').style.justifyContent).not.toBe('center')
+    expect(borderOf('s1').style.overflow).toBe('hidden')
+  })
+
   it('content.type=usage slot → UsageSlot receives the slot content (show_*) and mounts (hasContent=true)', () => {
     render(
       <ViewLayoutRenderer
@@ -873,6 +882,11 @@ describe('ViewLayoutRenderer — click-to-focus gate (control-slot focus exclude
     clickSlot({ type: 'usage', show_claude: true, show_codex: true })
     expect(focusSlotSpy).not.toHaveBeenCalled()
   })
+
+  it('reference_graph slot click → focusSlot not called', () => {
+    clickSlot({ type: 'reference_graph' })
+    expect(focusSlotSpy).not.toHaveBeenCalled()
+  })
 })
 
 // ── ★Right-click unified context menu (§5, ADR-0064)★ ─────────────────────────────────────────────────
@@ -1126,6 +1140,13 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
       show_claude: true,
       show_codex: true,
     })
+  })
+
+  it('"reference graph" (flyout) → setSlotContent(viewId, slotId, {type:reference_graph})', () => {
+    openMenu('slot-R', null)
+    openNewContentFlyout()
+    fireEvent.click(screen.getByText('참조 그래프 열기'))
+    expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-R', { type: 'reference_graph' })
   })
 
   // ── Usage slot — the right-click menu has no usage items (user decision 2026-09-29 — ⟳ is a small indicator, display toggles are in the popup) ──
