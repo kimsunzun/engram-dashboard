@@ -1,6 +1,6 @@
 # ADR-0430: Unix implementations in the platform crate - lock, detached launch, process identity and process groups
 
-- 상태: 확정 (2026-11-29, 근거: user decision 2026-11-29 (「다른 OS 구현은 만들지 않는다 — 문구는 빼면 될듯」) + TRD `docs/process/S42-unix-port/trd.md` edition 3 + three-reviewer PRD+TRD review)
+- 상태: 확정 (2026-11-29, 근거: user decision 2026-11-29 (「다른 OS 구현은 만들지 않는다 — 문구는 빼면 될듯」) + TRD `docs/process/S42-unix-port/trd.md` edition 5 + three-reviewer PRD+TRD review)
 - 관련: Amends ADR-0266 (decision 7) · ADR-0397 (cross-platform probe) · ADR-0230 (platform neutrality) · ADR-0135 (instance lock) · ADR-0343 (decision 3, no pid-reuse window on restart) · ADR-0257 (Gone only on certain absence) · ADR-0292 (decision 6, group owner drop ends the CLI) · Amends ADR-0343 (decision 3 on macOS)
 
 ## 맥락
@@ -12,8 +12,8 @@ ADR-0266 decision 7 said the platform crate's separation creates no implementati
 Decision 7 of ADR-0266 no longer holds. The platform crate carries real unix implementations, still only inside the platform crate (ADR-0266's other decisions and ADR-0230 stand). The first set (S42 part 1):
 
 1. Instance lock: `flock(LOCK_EX | LOCK_NB)` on the record file, inode recheck after locking, never unlinked by us, created `0600` because it holds the control token.
-2. Detached daemon launch: direct spawn with `setsid`, stdio null, inherited descriptors closed, a waiter thread reaps the child.
-3. Process identity: start time from `/proc/<pid>/stat` (Linux, folded with `boot_id`) and `proc_pidinfo` (macOS), monotonic in creation order; zombies read as gone; `terminate_if_same` signals through a pidfd on Linux.
+2. Detached daemon launch: direct spawn with `setsid`, stdio null, inherited descriptors marked close-on-exec (never closed — closing would also close std's exec-error pipe), a waiter thread created before the spawn reaps the child.
+3. Process identity: start time from `/proc/<pid>/stat` (Linux, folded with `boot_id`) and `proc_pidinfo` (macOS), monotonic in creation order; zombies read as gone; `terminate_if_same` signals through a pidfd on Linux. ADR-0343 decision 3 (no pid-reuse window on a forced restart) is amended: on macOS, and on Linux without pidfd, a check-then-kill window remains.
 4. Process groups: a `GroupOwner` records the child's own process group only (fail-closed), `terminate` and drop use a guarded `killpg`.
 
 The platform `lib.rs` header (invariant 3 and the `libc` dependency line) is rewritten to match. Branches not listed (window, input, snap overlay, `file_holders`, birth watching, `kill_tree`) stay placeholders until a later part.
@@ -31,4 +31,4 @@ The platform `lib.rs` header (invariant 3 and the `libc` dependency line) is rew
 ## 영향 / 불변식
 
 - Unix code still lives only in `crates/engram-dashboard-platform` (CI platform gates 4–6 unchanged).
-- Accepted unix residuals: deleting the lock file or data folder while a daemon runs lets a second daemon start; descendants that leave the process group survive teardown; no kill-on-close when the daemon itself crashes; macOS keeps a microsecond pid-reuse window in `terminate_if_same`.
+- Accepted unix residuals: deleting the lock file or data folder while a daemon runs lets a second daemon start; descendants that leave the process group survive teardown; no kill-on-close when the daemon itself crashes; macOS and Linux without pidfd keep a check-then-kill pid-reuse window in `terminate_if_same` (unbounded under descheduling, needs pid reuse); a process group number reused within milliseconds after the agent group emptied, by a group whose creator also exited, can be hit by `terminate`; a 24-bit boot_id hash collision with the same pid and start tick can match a previous boot's record; creation order of start times holds within one boot and, on macOS as on Windows, only while the wall clock does not move backward.
