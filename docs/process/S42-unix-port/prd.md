@@ -10,13 +10,13 @@ In scope (`crates/engram-dashboard-platform`, plus the one agent caller noted):
 - Single-instance lock (`fs::open_deny_write` and how its "held by another" error is recognised).
 - Detached launch of the daemon (`spawn::spawn_outside_job`).
 - Process liveness and identity (`process_start`, `process_creation_time`, `current_process_start_time`, `pid_alive`, `pid_alive_with_start_time`, `presence`, `terminate_if_same`).
-- Process-tree teardown (`group::GroupOwner` new/adopt/terminate, `process::kill_tree`), and stdio agents getting their own process group (agent `transport/spawn.rs` `spawn_piped`).
+- Process-tree teardown (`group::GroupOwner` new/adopt/terminate/drop), and stdio agents getting their own process group (agent `transport/spawn.rs` `spawn_piped`).
 
 Non-goals (stay stubbed; later parts): window placement, cursor and tab drag between windows, snap overlay, `file_holders`, case-folded `path_key` on macOS, birth watching and leftover reaping (`watch_births`, `member_pids`, `pin_member`), killing agents when the daemon itself crashes (no unix equivalent of Job kill-on-close is built here), GUI checks on real machines, and the test-fixture failures (cmd.exe / powershell.exe fixtures) beyond what this part's own tests need.
 
 ## 3. Requirements
 
-- R1 On unix, a second daemon start with the first still running is refused as "already running", and a start after the first has died succeeds.
+- R1 On unix, a second daemon start with the first still running is refused as "already running" (or `FileBusy` while the first has not published its record yet — same as Windows), and a start after the first has died succeeds.
 - R2 On unix, the shell can launch the daemon detached from the shell's session, with stdio closed, and the daemon outlives the shell.
 - R3 On unix, liveness answers are real: a dead pid is reported dead, a live pid alive, and a reused pid (different start time) is not mistaken for the original.
 - R4 On unix, stopping an agent (and an agent exiting on its own) kills every descendant that stays in the agent's process group (PTY agents and stdio agents). Descendants that leave the group themselves (`setsid`, `setpgid`, job-control background jobs) are an accepted gap; a Windows Job catches them.
@@ -28,7 +28,7 @@ Non-goals (stay stubbed; later parts): window placement, cursor and tab drag bet
 
 - AC1 The cross-platform probe's `backend` job compiles and runs this part's new unix tests green on `ubuntu-latest` and `macos-latest` (other pre-existing unix test failures are listed, not fixed).
 - AC2 `ci.yml` (Windows) stays green.
-- AC3 New unix tests cover: lock held → second open fails as sharing violation; dead / live / reused-pid liveness; group terminate kills a grandchild that stays in the group; detached spawn survives its parent.
+- AC3 New unix tests cover: lock held → second open fails as sharing violation; dead / live / reused-pid liveness; group terminate kills a grandchild that stays in the group; detached spawn survives its parent; `daemon.json` is `0600`.
 
 ## 5. Open decisions
 
