@@ -1,7 +1,7 @@
 # ADR-0430: Unix implementations in the platform crate - lock, detached launch, process identity and process groups
 
 - 상태: 확정 (2026-11-29, 근거: user decision 2026-11-29 (「다른 OS 구현은 만들지 않는다 — 문구는 빼면 될듯」) + TRD `docs/process/S42-unix-port/trd.md` edition 5 + three-reviewer PRD+TRD review)
-- 관련: Amends ADR-0266 (decision 7) · ADR-0397 (cross-platform probe) · ADR-0230 (platform neutrality) · ADR-0135 (instance lock) · ADR-0343 (decision 3, no pid-reuse window on restart) · ADR-0257 (Gone only on certain absence) · ADR-0292 (decision 6, group owner drop ends the CLI) · Amends ADR-0343 (decision 3 on macOS)
+- 관련: Amends ADR-0266 (decision 7) · ADR-0397 (cross-platform probe) · ADR-0230 (platform neutrality) · ADR-0135 (instance lock) · ADR-0343 (decision 3, no pid-reuse window on restart) · ADR-0257 (Gone only on certain absence) · ADR-0292 (decision 6, group owner drop ends the CLI) · Amends ADR-0343 (decision 3 on macOS and on Linux without pidfd)
 
 ## 맥락
 
