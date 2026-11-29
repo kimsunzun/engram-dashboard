@@ -20,7 +20,7 @@ Non-goals (stay stubbed; later parts): window placement, cursor and tab drag bet
 - R2 On unix, the shell can launch the daemon detached from the shell's session, with stdio closed, and the daemon outlives the shell.
 - R3 On unix, liveness answers are real: a dead pid is reported dead, a live pid alive, and a reused pid (different start time) is not mistaken for the original.
 - R4 On unix, stopping an agent (and an agent exiting on its own) kills every descendant that stays in the agent's process group (PTY agents and stdio agents). Descendants that leave the group themselves (`setsid`, `setpgid`, job-control background jobs) are an accepted gap; a Windows Job catches them.
-- R5 `terminate_if_same` works on unix without a pid-reuse window on Linux kernels with pidfd (macOS, and Linux without pidfd, keep a check-then-kill window). `kill_tree` has no production caller and stays unsupported.
+- R5 `terminate_if_same` works on unix without a pid-reuse window on Linux when `pidfd_open` succeeds for the caller (macOS, and Linux where `pidfd_open` is unavailable or blocked, keep a check-then-kill window). `kill_tree` has no production caller and stays unsupported.
 - R6 Windows behaviour is unchanged.
 - R7 On unix the daemon's token file (`daemon.json`) is owner-only (`0600`).
 
