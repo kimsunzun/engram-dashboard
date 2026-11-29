@@ -20,8 +20,9 @@ Non-goals (stay stubbed; later parts): window placement, cursor and tab drag bet
 - R2 On unix, the shell can launch the daemon detached from the shell's session, with stdio closed, and the daemon outlives the shell.
 - R3 On unix, liveness answers are real: a dead pid is reported dead, a live pid alive, and a reused pid (different start time) is not mistaken for the original.
 - R4 On unix, stopping an agent (and an agent exiting on its own) kills every descendant that stays in the agent's process group (PTY agents and stdio agents). Descendants that leave the group themselves (`setsid`, `setpgid`, job-control background jobs) are an accepted gap; a Windows Job catches them.
-- R5 `kill_tree` and `terminate_if_same` work on unix.
+- R5 `terminate_if_same` works on unix without a pid-reuse window on Linux (macOS keeps a microsecond window). `kill_tree` has no production caller and stays unsupported.
 - R6 Windows behaviour is unchanged.
+- R7 On unix the daemon's token file (`daemon.json`) is owner-only (`0600`).
 
 ## 4. Acceptance criteria
 
@@ -36,5 +37,5 @@ None for the user — every choice here is internal (system calls, error mapping
 ## 6. Risks
 
 - Unix behaviour cannot be run locally (no Linux or Mac); every unix check goes through the probe, so each fix round costs a CI run.
-- `flock` is advisory: other processes can still write the lock file. Only daemon-vs-daemon exclusion is needed.
+- `flock` locks the inode, not the path: if a user deletes the lock file or the data folder while a daemon runs, a second daemon can start (Windows refuses the delete). Accepted residual for this part.
 - macOS has no `/proc`; start time comes from `proc_pidinfo`, a different code path from Linux.
