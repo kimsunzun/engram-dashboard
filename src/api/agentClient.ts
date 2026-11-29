@@ -6,6 +6,7 @@
 import type { QueuedInputRow } from '../../crates/engram-dashboard-protocol/bindings/QueuedInputRow'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 import type { Band } from '../../src-tauri/bindings/Band'
+import type { LibraryReferenceGraphArgs, LibraryReferenceGraphOk } from './busTypes'
 import type {
   AgentBackendKind,
   AgentInfo,
@@ -36,6 +37,36 @@ export interface QueuedInputListing {
 export const INPUT_LOCKED_REFUSAL = 'input locked by another viewer; acquire first'
 
 export type ConnectionState = 'connected' | 'reconnecting' | 'down'
+
+/**
+ * The daemon bus commands [`AgentClient.busCommand`] sends, each with its arguments and its answer (the agent crate bindings — `busTypes.ts`).
+ * A command joins this map when a screen first calls it.
+ */
+export interface BusCommands {
+  // ADR-0427
+  'library.referenceGraph': { args: LibraryReferenceGraphArgs; ok: LibraryReferenceGraphOk }
+}
+
+/**
+ * A bus command's refusal (the reply's `Err` — the command crate's `CommandError`). `message` = `CODE: text`, the shape the other refusals of this client take.
+ * Every field may be missing on the wire (the edge accepts that — `AgentEvent::CommandReply` doc in messages.rs), so each is read defensively.
+ * `args` = the code's arguments (absent = none); `retry` = the retry word (`never` · `same-request-id` · …) as sent.
+ */
+export class BusCommandError extends Error {
+  readonly code: string
+  readonly retry: string | null
+  readonly args: Record<string, unknown> | null
+
+  constructor(err: Record<string, unknown>) {
+    const code = typeof err.code === 'string' ? err.code : 'INTERNAL'
+    const text = typeof err.message === 'string' ? err.message : ''
+    super(`${code}: ${text}`)
+    this.name = 'BusCommandError'
+    this.code = code
+    this.retry = typeof err.retry === 'string' ? err.retry : null
+    this.args = typeof err.args === 'object' && err.args !== null && !Array.isArray(err.args) ? (err.args as Record<string, unknown>) : null
+  }
+}
 
 /**
  * One copy of the shell usage cache (TRD S21 usage-limit-slot §1-8) — one highest revision per vendor received on the current socket, relative time fields moved by the time elapsed since receipt.
@@ -185,6 +216,11 @@ export interface AgentClient {
    * An old copy of the same vendor can come late (no ordering guarantee vs the pull) — telling them apart is the receiver's job.
    */
   onUsageLimitsUpdated(cb: (snapshot: UsageLimitSnapshot, socketEpoch: number) => void): () => void
+  /**
+   * The library changed (the daemon's bare `LibraryChanged` broadcast — ADR-0426): no payload; a view showing library data asks again. Bursts come — the receiver coalesces.
+   * A connection the daemon skipped while its queue was full gets none, so a view also asks again on its own triggers.
+   */
+  onLibraryChanged(cb: () => void): () => void
 
   // ── usage ────────────────────────────────────────────────────────────────
   /**
@@ -215,6 +251,12 @@ export interface AgentClient {
    * the input lease refusal is the [`INPUT_LOCKED_REFUSAL`] text as is, with no code prefix (same as `WriteStdin`).
    */
   cancelQueuedInput(agentId: string, inputId: string): Promise<string>
+  /**
+   * Sends one daemon bus command (WS `Command{envelope}`, answered by `CommandReply`) and resolves its `Ok` value as the typed answer of [`BusCommands`].
+   * Rejects with [`BusCommandError`] on the command's refusal; with the carrier's error when the connection drops or the shell's reply limit passes.
+   * The daemon finds the command's owner by name — a command another client owns is delivered there.
+   */
+  busCommand<N extends keyof BusCommands>(name: N, args: BusCommands[N]['args']): Promise<BusCommands[N]['ok']>
 
   // ── profile CRUD ────────────────────────────────────────────────────────────
   listProfiles(): Promise<AgentProfile[]>

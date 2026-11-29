@@ -737,6 +737,10 @@ pub(crate) fn emit_broadcast(
         AgentEvent::ProfileListUpdated { profiles } => {
             events.profile_list_updated(profiles);
         }
+        // ADR-0426
+        AgentEvent::LibraryChanged {} => {
+            events.library_changed();
+        }
         // A failure outside every round trip — a reply-tagged `Error` never gets here (the reply path takes it first),
         //   so `request_id` is always `None`. Not emitted: no field says which view it belongs to.
         AgentEvent::Error {
@@ -1876,6 +1880,7 @@ mod tests {
                 epoch: 1,
             },
             AgentEvent::ProfileListUpdated { profiles: vec![] },
+            AgentEvent::LibraryChanged {},
             AgentEvent::Error {
                 request_id: None,
                 message: "x".into(),
@@ -1940,6 +1945,9 @@ mod tests {
         fn profile_list_updated(&self, _profiles: &[AgentProfile]) {
             self.push("profiles".into());
         }
+        fn library_changed(&self) {
+            self.push("library".into());
+        }
         fn usage_limits_updated(
             &self,
             _snapshot: &UsageLimitSnapshot,
@@ -1959,6 +1967,20 @@ mod tests {
                 .expect("no lock is held while the names sink runs");
             log.push(format!("names:{}", names_of(agents)));
         }
+    }
+
+    // ADR-0426: `emit_broadcast` ends in a wildcard arm, so a missing relay compiles — this test is the guard. The
+    //   profile list rides the same broadcast path; both are what a reference-graph view re-asks on.
+    #[test]
+    fn the_library_and_profile_list_broadcasts_reach_the_frontend_port() {
+        let rec = Recorder::default();
+        emit_broadcast(&rec, &rec, &AgentEvent::LibraryChanged {});
+        emit_broadcast(
+            &rec,
+            &rec,
+            &AgentEvent::ProfileListUpdated { profiles: vec![] },
+        );
+        assert_eq!(rec.lines(), ["library", "profiles"]);
     }
 
     #[test]

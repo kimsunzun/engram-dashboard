@@ -423,6 +423,15 @@ pub struct LibraryValues {
     pub env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
 }
 
+/// The changed port: called once per committed library write (the change number raised — a change, a mount change, a
+/// mount rename), per scan apply (not a whole scan that changed nothing and left the first scan un-raised), per late
+/// merge that touched an item (a re-read of identical content counts), and per mount state recorded differently from
+/// the one before; never for a write refused with nothing applied. Called on the writer's thread after the library
+/// write lock is released — a write's ticket may still be held — so it must not block and must not call into the library.
+/// It says only that something changed (the daemon sends a bare signal; a viewer asks again).
+// ADR-0426
+pub type ChangedPort = Box<dyn Fn() + Send + Sync>;
+
 /// The library service: the catalog, its scans and its reads (module header · `gate.rs`).
 pub struct LibraryService {
     values: LibraryValues,
@@ -757,6 +766,13 @@ impl LibraryService {
             #[cfg(test)]
             load_judge_blocked: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// Plugs in the changed port ([`ChangedPort`]) — the daemon's fanout, before any command can reach the service. Set
+    /// once: a second plug is ignored and logged. Unplugged, nothing is told.
+    // ADR-0426
+    pub fn plug_changed(&self, port: ChangedPort) {
+        self.gate.plug_changed(port);
     }
 
     /// Plugs in the profile-edit port the agent-preset bodies write through (`agent_edit.rs`) — the daemon's manager,
@@ -2935,6 +2951,20 @@ fn through_link_row(path: &LibPath) -> ListRow {
         }),
         references: 0,
         description: String::new(),
+    }
+}
+
+/// Test views of the service.
+#[cfg(test)]
+impl LibraryService {
+    /// Plugs a changed port that counts its calls (ADR-0426) — the answer reads the count.
+    pub(crate) fn count_changes(&self) -> Arc<std::sync::atomic::AtomicUsize> {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        self.plug_changed(Box::new(move || {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        calls
     }
 }
 
@@ -9463,6 +9493,37 @@ claude: {changed: true}
             );
             assert!(has(&svc, "shared/Q.yaml") && has(&svc, "shared/a.md"));
             assert_eq!(row_names(&answer.status), ["library", "shared", "engram"]);
+        }
+
+        // ADR-0426: a rename that rewrites preset files and agents is one hold — one signal; its refusals before the hold
+        //   none.
+        #[test]
+        fn a_rename_that_rewrites_files_and_agents_signals_once_and_a_refused_one_not_at_all() {
+            let disk = referencing();
+            let attached = agent(&["team/Q.yaml"]);
+            let attached_id = attached.id;
+            let svc = started(disk.start_with(ROOT_BASE, vec![attached]));
+            let _port = plugged(&svc);
+            let calls = svc.count_changes();
+            let count = || calls.load(std::sync::atomic::Ordering::SeqCst);
+            let root = svc.numbers().root;
+            assert!(svc
+                .rename_mount("team", "shared", false, None, None)
+                .is_err());
+            assert!(svc
+                .rename_mount("team", "shared", true, Some(root + 5), None)
+                .is_err());
+            assert_eq!(count(), 0, "unconfirmed and stale");
+            svc.rename_mount(
+                "team",
+                "shared",
+                true,
+                Some(root),
+                Some(digest(&svc, "team", "shared").as_str()),
+            )
+            .unwrap();
+            assert_eq!(count(), 1, "the rename");
+            assert_eq!(presets_of(&svc, attached_id), ["shared/Q.yaml"]);
         }
 
         // ADR-0400 decisions 12 and 24: the plan names, per mount with files to rewrite, whether its folder is
