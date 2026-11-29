@@ -19,7 +19,7 @@ Non-goals (stay stubbed; later parts): window placement, cursor and tab drag bet
 - R1 On unix, a second daemon start with the first still running is refused as "already running", and a start after the first has died succeeds.
 - R2 On unix, the shell can launch the daemon detached from the shell's session, with stdio closed, and the daemon outlives the shell.
 - R3 On unix, liveness answers are real: a dead pid is reported dead, a live pid alive, and a reused pid (different start time) is not mistaken for the original.
-- R4 On unix, stopping an agent kills its whole process tree (PTY agents and stdio agents).
+- R4 On unix, stopping an agent (and an agent exiting on its own) kills every descendant that stays in the agent's process group (PTY agents and stdio agents). Descendants that leave the group themselves (`setsid`, `setpgid`, job-control background jobs) are an accepted gap; a Windows Job catches them.
 - R5 `kill_tree` and `terminate_if_same` work on unix.
 - R6 Windows behaviour is unchanged.
 
@@ -27,7 +27,7 @@ Non-goals (stay stubbed; later parts): window placement, cursor and tab drag bet
 
 - AC1 The cross-platform probe's `backend` job compiles and runs this part's new unix tests green on `ubuntu-latest` and `macos-latest` (other pre-existing unix test failures are listed, not fixed).
 - AC2 `ci.yml` (Windows) stays green.
-- AC3 New unix tests cover: lock held → second open fails as sharing violation; dead / live / reused-pid liveness; group terminate kills a grandchild; detached spawn survives its parent.
+- AC3 New unix tests cover: lock held → second open fails as sharing violation; dead / live / reused-pid liveness; group terminate kills a grandchild that stays in the group; detached spawn survives its parent.
 
 ## 5. Open decisions
 
