@@ -1,7 +1,7 @@
 # ADR-0433: ADR format, index and file names are English; adr.mjs gets a per-project format; the launch scripts get English names
 
 - 상태: 확정 (2026-11-30, basis: user 2026-11-30 + S43 PRD/TRD review PASS)
-- 관련: Amends ADR-0383 (decision 6 on ADR file names, lint tokens and index) · TODO 나머지 관련
+- 관련: Amends ADR-0383 (decision 6 on ADR file names, lint tokens and index) · ADR-0372 · `docs/process/S43-adr-english/trd.md`
 
 ## 맥락
 ADR-0383 decision 6 kept Korean file names, the ADR lint tokens and the ADR index (`docs/decisions/README.md`) because the shared `adr.mjs` wrote and parsed a Korean format (`- 상태:`, the status words, the section headings, the partial-supersede stamp, the index header and columns) and S33 had deferred the file-name batch. Every new ADR re-created the Korean format, so the cleanup could not finish. The user asked for the remaining Korean structure and file names to go (2026-11-30, 「1,2는 하면 되고」). `adr.mjs` also serves skill-factory, whose ADRs stay Korean.
