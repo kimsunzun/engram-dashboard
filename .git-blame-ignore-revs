@@ -91,3 +91,5 @@ b0143c5a86058a0b1a5598777766e95d7f6b0342 # S38: chore(i18n): daemon crate intern
 41ae501007844b8974c2ef64181a41d1164bef4e # S38: chore(i18n): frontend internal text to English, comments pruned (U5)
 83491c7fdd9bd42d3a6b034af6e70ac90eae3d0f # S38: chore(i18n): shell (src-tauri) internal text to English, comments pruned (U4)
 c936bfa745d7c4ce7315486e57fa34a72e3a45b4 # S38: chore(i18n): glossary rows, doc fixes and rustdoc markers (U9)
+c7082dd65b08888c0d73e9f3cabc454b32f88c3d # S43: docs(adr): convert the ADR folder to the English format and English file names
+3cbe556aaf7eaa75bade1ae1831e5ec4fad1924c # S43: docs(i18n): translate leftover Korean fragments; English names in section references
