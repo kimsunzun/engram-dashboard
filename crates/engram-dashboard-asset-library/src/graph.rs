@@ -68,6 +68,8 @@ pub struct Graph {
     /// The mounts that cannot be read, the built-in included (`library.list`'s whole-tree rule), and each first name of
     /// no registered mount a reference was met in (`missing` · `not registered`).
     pub unavailable: Vec<UnavailableMount>,
+    /// The id of the node the graph was narrowed to (`target` / `item` resolved); `None` for the whole graph.
+    pub focus: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -885,6 +887,7 @@ impl<'s> Builder<'s> {
             nodes: self.nodes,
             edges: self.edges,
             unavailable,
+            focus: None,
         }
     }
 }
@@ -971,7 +974,7 @@ fn focus_node(
 
 /// `graph` narrowed to the chain through node `at`: the nodes that reach it and that it reaches, and the edges on a
 /// path through it — an edge from a node reaching it to one it reaches, past it, is not. `used` stays the whole
-/// graph's.
+/// graph's; `focus` is that node's id.
 fn chain(graph: Graph, at: usize) -> Graph {
     let index: HashMap<&str, usize> = graph
         .nodes
@@ -1008,7 +1011,9 @@ fn chain(graph: Graph, at: usize) -> Graph {
         nodes,
         edges,
         unavailable,
+        focus: _,
     } = graph;
+    let focus = Some(nodes[at].id.clone());
     Graph {
         nodes: nodes
             .into_iter()
@@ -1023,5 +1028,6 @@ fn chain(graph: Graph, at: usize) -> Graph {
             .map(|(edge, _)| edge)
             .collect(),
         unavailable,
+        focus,
     }
 }

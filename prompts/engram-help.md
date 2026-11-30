@@ -199,12 +199,14 @@ If a pick misses, nothing changes. If an <agent> position misses, candidates at 
 
 If an id you held is gone, there are no candidates — tab.move · tab.dock · tab.detach give NOT_FOUND; commands that take <area> · tab.switch · tab.close · tab.rename give CONFLICT. Read again with layout.get --ids true.
 
-Arguments are accepted only in the --flag value form; --flag=value is refused. The two below have camelCase argument names.
+Arguments are accepted only in the --flag value form; --flag=value is refused. The three below are run by the dashboard window itself (slot.empty's argument names are camelCase).
 
   {tool} slot.empty --viewId <id> --slotId <id>
       Returns the area to an empty area (the area stays). By name: layout.setSlotContent <area> --content Empty
   {tool} tab.next [--window <window>]
       Makes the next tab the active tab. Does nothing if there is only one tab
+  {tool} referenceGraph.show [--agent <agent> | --item <path or name>] [--mode <select|focus>] [--search <text>] [--fit true]
+      Shows that node in one Reference Graph viewer: the one the user touched last (any window), else the first open one (window number → tab → area), else it opens one in an empty area of main's visible tab (none empty → place one with layout.setSlotContent <area> --content ReferenceGraph). select (default) highlights the node and its neighbours; focus draws only the chain through it; search fills the search box; fit fits the view. Other viewers do not change. Reply = window · slot · opened · node — where it was sent, not what the viewer shows yet; a viewer still mounting applies it once ready, and a node its graph does not have yet waits for its next graph (dropped if still missing). NOT_FOUND / CONFLICT (candidates) as library.referenceGraph, before anything opens
 
 The limits that the usage area (content Usage) draws can be read directly with the two below. These two do not need a dashboard window.
 
@@ -315,7 +317,7 @@ Where <path> appears below, give a library path; <list> is a JSON array of strin
   {tool} library.read --path <path>
       One item: its file on disk, the presets and agents that reach it, an excerpt
   {tool} library.referenceGraph [--target <agent>] [--item <path or name>]
-      Who refers to what: agents → presets → nested presets → items, every item a node (one nothing refers to has no used), the broken references included. Without arguments it is the whole library, which can be large — give --target (an agent) or --item (a library path, or a bare name when only one item has it) for the chain through that one node. A field at its default (false, empty, null) is left out. An edge's problem is the code a start would give (not-found · wrong-kind · preset-cycle); a node's is its file's error, or its mount's state (library-unavailable) when that mount cannot be read. It answers from what Engram last read: after editing library files with your own tools, call library.refresh first
+      Who refers to what: agents → presets → nested presets → items, every item a node (one nothing refers to has no used), the broken references included. Without arguments it is the whole library, which can be large — give --target (an agent) or --item (a library path, or a bare name when only one item has it) for the chain through that one node; focus is that node's id. A field at its default (false, empty, null) is left out. An edge's problem is the code a start would give (not-found · wrong-kind · preset-cycle); a node's is its file's error, or its mount's state (library-unavailable) when that mount cannot be read. It answers from what Engram last read: after editing library files with your own tools, call library.refresh first
   {tool} library.refresh [--folder <path>]
       Reads the files again — use it after changing library files outside Engram
   {tool} library.newFolder --name <name> --parent <path>

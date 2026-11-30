@@ -797,6 +797,7 @@ fn graph_view(graph: Graph) -> ReferenceGraphPortView {
             })
             .collect(),
         unavailable: graph.unavailable.into_iter().map(unavailable_row).collect(),
+        focus: graph.focus,
     }
 }
 

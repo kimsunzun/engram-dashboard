@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { indexGraph } from './graphModel'
+import { chain, indexGraph } from './graphModel'
 import { edge, node, sampleReply } from './testing/graphFixtures'
-import { deriveVisuals, INITIAL_VIEW, pruneHidden, searchClearPlan, viewReducer, type ViewState } from './viewState'
+import { deriveVisuals, INITIAL_VIEW, planShow, pruneHidden, searchClearPlan, viewReducer, type ViewState } from './viewState'
 
 const g = indexGraph(sampleReply())
 const P1 = 'lib/p1.preset.yaml'
@@ -141,5 +141,62 @@ describe('viewReducer + deriveVisuals', () => {
     expect(s).toMatchObject({ selected: null, focus: 'z' })
     expect(viewReducer(INITIAL_VIEW, { type: 'fitted', value: true })).toBe(INITIAL_VIEW)
     expect(viewReducer(INITIAL_VIEW, { type: 'fitted', value: false }).fitted).toBe(false)
+  })
+})
+
+describe('planShow (referenceGraph.show)', () => {
+  const OLD = 'lib/old.md' // unused and unlinked
+  const shown = (s: ViewState, id: string) => !deriveVisuals(g, s).nodes.get(id)!.hidden
+
+  it('select on a node outside the focus chain leaves focus mode so the node is shown and stays selected', () => {
+    const focused = viewReducer(INITIAL_VIEW, { type: 'focus', id: 'lib/hooks/h1' })
+    expect(shown(focused, 'lib/CLAUDE.md')).toBe(false)
+    const plan = planShow(g, focused, [{ kind: 'select', node: 'lib/CLAUDE.md' }], null)!
+    expect(plan.next.focus).toBeNull()
+    expect(plan.next.selected).toBe('lib/CLAUDE.md')
+    expect(shown(plan.next, 'lib/CLAUDE.md')).toBe(true)
+    expect(pruneHidden(g, plan.next)).toBe(plan.next)
+    // Inside the chain the focus stays.
+    const inside = planShow(g, focused, [{ kind: 'select', node: P2 }], null)!
+    expect(inside.next.focus).toBe('lib/hooks/h1')
+    expect(inside.next.selected).toBe(P2)
+  })
+
+  it('an unused item hidden by the Unused toggle turns the toggle on — for select and for focus', () => {
+    const off = viewReducer(INITIAL_VIEW, { type: 'toggleUnused' })
+    for (const kind of ['select', 'focus'] as const) {
+      const plan = planShow(g, off, [{ kind, node: OLD }], null)!
+      expect(plan.next.showUnused, kind).toBe(true)
+      expect(shown(plan.next, OLD), kind).toBe(true)
+      expect(pruneHidden(g, plan.next), kind).toBe(plan.next)
+    }
+  })
+
+  it('dimming is not hiding: a type filter or a search is left as it is', () => {
+    const dimmed = viewReducer(INITIAL_VIEW, { type: 'toggleKind', kind: 'Instruction' })
+    const plan = planShow(g, dimmed, [{ kind: 'select', node: 'lib/CLAUDE.md' }], null)!
+    expect(plan.next.dimmedKinds.has('Instruction')).toBe(true)
+    expect(plan.actions.map(a => a.type)).toEqual(['click'])
+  })
+
+  it('focus then fit frames the new chain, not the view before the focus', () => {
+    const plan = planShow(g, INITIAL_VIEW, [{ kind: 'focus', node: 'lib/skills/s1' }, { kind: 'fit' }], null)!
+    expect(plan.move?.kind).toBe('fit')
+    const ids = plan.move?.kind === 'fit' ? plan.move.ids : new Set<string>()
+    expect([...ids].sort()).toEqual([...chain(g, 'lib/skills/s1')].sort())
+    expect(ids.size).toBeLessThan(g.nodes.size)
+    expect(plan.next.fitted).toBe(true)
+  })
+
+  it('search clears the selection before the node is selected, and frames the matches when nothing follows', () => {
+    const plan = planShow(g, INITIAL_VIEW, [{ kind: 'search', query: 'p1' }, { kind: 'select', node: P1 }], null)!
+    expect(plan.next.query).toBe('p1')
+    expect(plan.next.selected).toBe(P1)
+    const searchOnly = planShow(g, INITIAL_VIEW, [{ kind: 'search', query: 'nested' }], null)!
+    expect(searchOnly.move).toEqual({ kind: 'fit', ids: new Set(['lib/nested.preset.yaml']) })
+  })
+
+  it('a node not in the graph gives no plan (the caller holds the request)', () => {
+    expect(planShow(g, INITIAL_VIEW, [{ kind: 'select', node: 'lib/new.md' }], null)).toBeNull()
   })
 })

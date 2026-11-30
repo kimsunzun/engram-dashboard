@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { indexGraph } from './graphModel'
 import { layoutGraph, lerpPositions, lerpRoutes, NODE_HEIGHT, NODE_WIDTH, type XY } from './layout'
-import { routedPath } from './RoutedEdge'
+import { edgePoints, routedPath } from './RoutedEdge'
 import { edge, node, rankSkipReply, sampleReply } from './testing/graphFixtures'
 import { samplePath } from './testing/samplePath'
 
@@ -120,5 +120,45 @@ describe('layoutGraph', () => {
     expect(lerpRoutes(from, to, 0.5).get('same')).toEqual([{ x: 0, y: 5 }, { x: 10, y: 5 }, { x: 20, y: 5 }])
     expect(lerpRoutes(from, to, 0).get('longer')).toEqual([{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 40, y: 0 }])
     expect(lerpRoutes(from, to, 0).get('new')).toEqual(to.get('new'))
+  })
+})
+
+describe('a backward edge (a preset cycle)', () => {
+  // agent → a → b → a: dagre reverses b → a, so its route runs right to left, against both fixed handles.
+  const reply = {
+    nodes: [node('agent:alpha', 'Agent'), node('lib/a.yaml', 'Preset', { name: 'a' }), node('lib/b.yaml', 'Preset', { name: 'b' })],
+    edges: [
+      edge('agent:alpha', 'lib/a.yaml', 'attach'),
+      edge('lib/a.yaml', 'lib/b.yaml', 'nest'),
+      edge('lib/b.yaml', 'lib/a.yaml', 'nest', { problem: { code: 'preset-cycle', args: {} } }),
+    ],
+  }
+
+  it("stays out of both end nodes' bodies — it keeps dagre's border ends instead of the handles", () => {
+    const g = indexGraph(reply)
+    const { positions, routes } = layoutGraph(g)
+    const back = g.edges.find(e => e.row.from === 'lib/b.yaml')!
+    const route = routes.get(back.id)!
+    const from = positions.get('lib/b.yaml')!
+    const to = positions.get('lib/a.yaml')!
+    expect(route[route.length - 1].x, 'dagre routes it right to left').toBeLessThan(route[0].x)
+    const sourceHandle = { x: from.x + NODE_WIDTH, y: from.y + NODE_HEIGHT / 2 }
+    const targetHandle = { x: to.x, y: to.y + NODE_HEIGHT / 2 }
+    const strictlyInside = (p: XY, box: XY) =>
+      p.x > box.x + 1 && p.x < box.x + NODE_WIDTH - 1 && p.y > box.y + 1 && p.y < box.y + NODE_HEIGHT - 1
+    const curve = samplePath(routedPath(edgePoints(sourceHandle, targetHandle, route)).path, 128)
+    for (const p of curve) {
+      expect(strictlyInside(p, from), `inside b at ${p.x},${p.y}`).toBe(false)
+      expect(strictlyInside(p, to), `inside a at ${p.x},${p.y}`).toBe(false)
+    }
+  })
+
+  it('a forward edge still runs from handle to handle', () => {
+    const route = [
+      { x: 10, y: 0 },
+      { x: 50, y: 5 },
+      { x: 90, y: 0 },
+    ]
+    expect(edgePoints({ x: 0, y: 1 }, { x: 100, y: 2 }, route)).toEqual([{ x: 0, y: 1 }, { x: 50, y: 5 }, { x: 100, y: 2 }])
   })
 })

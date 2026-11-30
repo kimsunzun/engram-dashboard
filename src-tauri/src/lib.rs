@@ -457,6 +457,13 @@ pub fn run() {
             // Webview-owned commands (ADR-0155) — the pair of boot report and outcome collection (`commands/view_bus.rs`).
             commands::report_view_commands,
             commands::report_command_outcome,
+            commands::reference_graph_register,
+            commands::reference_graph_unregister,
+            commands::reference_graph_touch,
+            commands::reference_graph_take,
+            commands::reference_graph_last_touched,
+            commands::reference_graph_open,
+            commands::reference_graph_send,
             commands::agent_spawn,
             commands::agent_kill,
             commands::agent_interrupt,

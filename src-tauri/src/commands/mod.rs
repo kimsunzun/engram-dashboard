@@ -4,6 +4,8 @@ pub mod discovery;
 pub mod first_paint;
 pub mod layout;
 pub mod popout;
+// `referenceGraph.show`'s shell side — viewer registration, touches, pending requests, opening a viewer (ADR-0427).
+pub mod reference_graph;
 pub mod settings;
 // Snap layout overlay invoke `report_max_button_rect` (TRD S26-window-chrome §8-4) — behind the shell feature `snap-overlay` (default off ·
 //   user decision Q1 2026-10-24).
@@ -27,6 +29,7 @@ pub use discovery::*;
 pub use first_paint::*;
 pub use layout::*;
 pub use popout::*;
+pub use reference_graph::*;
 pub use settings::*;
 pub use spare::*;
 pub use state::*;

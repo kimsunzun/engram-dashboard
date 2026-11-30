@@ -1,6 +1,6 @@
 # S41 TRD — Reference graph
 
-State: draft 9 · 2026-11-27 (`show` requests held by the shell per slot) · review passed · PRD = `prd.md` (approved 2026-11-27) · canonical ADRs: ADR-0426 · ADR-0427 · ADR-0428 · ADR-0429.
+State: Implemented · 2026-11-30 · draft 9 · 2026-11-27 (`show` requests held by the shell per slot) · review passed · PRD = `prd.md` (approved 2026-11-27) · canonical ADRs: ADR-0426 · ADR-0427 · ADR-0428 · ADR-0429.
 
 ## 1. Scope and relation to the PRD
 

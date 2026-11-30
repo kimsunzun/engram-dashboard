@@ -25,10 +25,10 @@ import { offeredCommands } from './viewCommandBridge'
  * All the screen commands that go on the bus today — fix this line when adding or removing one.
  * ★It must not be empty★: otherwise the shell has no screen share to put on the registry and **the whole webview delivery path goes unverified** (left by ADR-0167 removing the two theme commands — these two took their place).
  */
-const ON_THE_BUS = ['slot.empty', 'tab.next']
+const ON_THE_BUS = ['referenceGraph.show', 'slot.empty', 'tab.next']
 
 describe('screen commands that go on the bus', () => {
-  it('the list is exactly these two', () => {
+  it('the list is exactly these', () => {
     expect(offeredCommands().map(c => c.name).sort()).toEqual([...ON_THE_BUS].sort())
   })
 

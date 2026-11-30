@@ -121,6 +121,76 @@ export function searchClearPlan(prev: ViewState, next: ViewState): Viewport | 'f
   return prev.preSearchViewport ?? 'fit'
 }
 
+/** One step of a show request (`showSteps` in showChannel.ts gives them in order: search, then the node, then the fit). */
+export type ShowStep =
+  | { kind: 'search'; query: string }
+  | { kind: 'select'; node: string }
+  | { kind: 'focus'; node: string }
+  | { kind: 'fit' }
+
+/** Where the viewport goes after a show request: fit these nodes, back to a viewport, or stay. */
+export type ShowMove = { kind: 'fit'; ids: Set<string> } | { kind: 'viewport'; viewport: Viewport } | null
+
+export interface ShowPlan {
+  /** The actions to dispatch, in order; `next` is the state they lead to. */
+  actions: ViewAction[]
+  next: ViewState
+  /** Computed on the state each step leads to, so a fit after a focus frames the new chain, not the old view. */
+  move: ShowMove
+}
+
+/**
+ * What a `referenceGraph.show` request does to the view: `null` when its node is not in `g` (the caller holds it for the next
+ * graph). The target is revealed first — out of a focus chain it is not in (for `select`; `focus` replaces the chain), and the
+ * Unused toggle on when it is an unused item hidden by it; dimming (type filters, search) is not hiding and is left alone.
+ * `viewport` = the viewport now (kept as the pre-search viewport, as a typed search does).
+ */
+export function planShow(g: GraphIndex, state: ViewState, steps: readonly ShowStep[], viewport: Viewport | null): ShowPlan | null {
+  for (const step of steps) if ((step.kind === 'select' || step.kind === 'focus') && !g.nodes.has(step.node)) return null
+  const actions: ViewAction[] = []
+  let next = state
+  const act = (action: ViewAction) => {
+    actions.push(action)
+    next = viewReducer(next, action)
+  }
+  const visible = (s: ViewState) => {
+    const ids = new Set<string>()
+    for (const [id, v] of deriveVisuals(g, s).nodes) if (!v.hidden) ids.add(id)
+    return ids
+  }
+  let move: ShowMove = null
+  for (const step of steps) {
+    if (step.kind === 'search') {
+      const before = next
+      act({ type: 'search', query: step.query, viewport })
+      const cleared = searchClearPlan(before, next)
+      if (cleared === 'fit') {
+        act({ type: 'fitted', value: true })
+        move = { kind: 'fit', ids: visible(next) }
+      } else if (cleared !== null) {
+        move = { kind: 'viewport', viewport: cleared }
+      } else if (step.query.trim() !== '') {
+        const shown = visible(next)
+        const ids = new Set([...matchingIds(g, step.query)].filter(id => shown.has(id)))
+        if (ids.size > 0) move = { kind: 'fit', ids }
+      }
+    } else if (step.kind === 'fit') {
+      act({ type: 'fitted', value: true })
+      move = { kind: 'fit', ids: visible(next) }
+    } else {
+      if (!next.showUnused && isUnused(g.nodes.get(step.node)!)) act({ type: 'toggleUnused' })
+      if (step.kind === 'select') {
+        if (next.focus !== null && !chain(g, next.focus).has(step.node)) act({ type: 'exitFocus' })
+        act({ type: 'click', id: step.node })
+      } else {
+        act({ type: 'focus', id: step.node })
+        move = { kind: 'fit', ids: visible(next) }
+      }
+    }
+  }
+  return { actions, next, move }
+}
+
 export interface NodeVisual {
   hidden: boolean
   dimmed: boolean

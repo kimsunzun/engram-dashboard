@@ -164,12 +164,12 @@ export const en = {
     nodeLabel: '{kind}: {name}',
     nodeLabelProblem: '{kind}: {name} (has a problem)',
     tipPath: 'Path: {path}',
-    tipMount: 'Mount: {mount}',
     tipProblem: 'Problem: {code}',
     tipEdgeProblem: '{code} → {target}',
     tipBuiltin: 'Built in',
     tipUnused: 'Unused',
     tipMore: '+{count} more', // Tooltip problem lines past the cap.
+    showCommand: 'Show in reference graph', // Title of the command referenceGraph.show (LLM path; command list).
   },
   /**
    * Usage-limit slot. The daemon and the wire carry only status codes and numbers; the text is

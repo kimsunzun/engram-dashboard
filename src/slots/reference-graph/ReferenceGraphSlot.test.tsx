@@ -30,6 +30,39 @@ vi.mock('../../api/clientFactory', () => ({
   },
 }))
 
+// ── Fake show channel: the slot's only way to the shell's referenceGraph.show memory. Like the shell, it hands a queued
+//   request only to a registered instance, and the listener is ready only when `listening` resolves. ──
+const channel = vi.hoisted(() => {
+  const state = {
+    requests: new Map<string, () => void>(),
+    registered: new Set<string>(),
+    queued: [] as unknown[],
+    listening: Promise.resolve() as Promise<void>,
+  }
+  return {
+    state,
+    register: vi.fn(async (slot: string, instance: string) => {
+      state.registered.add(`${slot}:${instance}`)
+    }),
+    unregister: vi.fn(async (slot: string, instance: string) => {
+      state.registered.delete(`${slot}:${instance}`)
+    }),
+    touch: vi.fn(async () => {}),
+    take: vi.fn(async (slot: string, instance: string) =>
+      state.registered.has(`${slot}:${instance}`) ? (state.queued.shift() ?? null) : null,
+    ),
+    onRequest: vi.fn((slot: string, cb: () => void) => {
+      state.requests.set(slot, cb)
+      return { ready: state.listening, off: () => state.requests.delete(slot) }
+    }),
+  }
+})
+
+vi.mock('./showChannel', async importOriginal => ({
+  ...(await importOriginal<typeof import('./showChannel')>()),
+  graphShowChannel: channel,
+}))
+
 import ReferenceGraphSlot from './ReferenceGraphSlot'
 
 class FakeObserver {
@@ -51,6 +84,11 @@ beforeEach(() => {
   )
   fake.busCommand.mockReset()
   fake.library.clear()
+  channel.state.requests.clear()
+  channel.state.registered.clear()
+  channel.state.queued.length = 0
+  channel.state.listening = Promise.resolve()
+  for (const fn of [channel.register, channel.unregister, channel.touch, channel.onRequest, channel.take]) fn.mockClear()
 })
 
 afterEach(() => {
@@ -73,7 +111,7 @@ const nodeEl = (id: string) =>
 describe('ReferenceGraphSlot (render smoke, fake client)', () => {
   it('fetches the graph and draws every node with the toolbar', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot />)
+    render(<ReferenceGraphSlot slotId="slot-1" />)
     expect(screen.getByRole('toolbar', { name: '참조 그래프 도구' })).toBeTruthy()
     await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
     for (const n of sampleReply().nodes) expect(nodeEl(n.id)).not.toBeNull()
@@ -91,7 +129,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
     reply.edges.push({ from: 'lib/p2.preset.yaml', to: 'lib/gone.md', via: 'item', problem: { code: 'not-found', args: {} } })
     reply.unavailable = [{ mount: 'down', state: 'missing', why: 'gone' }]
     graphOnce(reply)
-    render(<ReferenceGraphSlot />)
+    render(<ReferenceGraphSlot slotId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/p2.preset.yaml')).not.toBeNull())
     expect(nodeEl('lib/p2.preset.yaml')!.querySelector('[data-problem-badge]')).not.toBeNull()
     expect(nodeEl('lib/p1.preset.yaml')!.querySelector('[data-problem-badge]')).toBeNull()
@@ -101,7 +139,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
 
   it('a click dims the nodes that are not direct neighbours', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot />)
+    render(<ReferenceGraphSlot slotId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
     fireEvent.click(nodeEl('lib/p1.preset.yaml')!)
     await waitFor(() => expect(nodeEl('lib/hooks/h1')!.dataset.dimmed).toBe('true'))
@@ -111,7 +149,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
 
   it('keyboard on a focused node: Enter selects, Space and Shift+Enter enter focus mode', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot />)
+    render(<ReferenceGraphSlot slotId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
     const wrapper = (id: string) => nodeEl(id)!.closest('.react-flow__node') as HTMLElement
     expect(wrapper('lib/p1.preset.yaml').getAttribute('role')).toBe('button')
@@ -128,7 +166,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
 
   it('Refresh sends library.refresh and nothing but the two read commands is ever sent', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot />)
+    render(<ReferenceGraphSlot slotId="slot-1" />)
     await waitFor(() => expect(nodeEl('agent:alpha')).not.toBeNull())
     fireEvent.click(screen.getByRole('button', { name: '새로고침' }))
     await waitFor(() => expect(fake.busCommand).toHaveBeenCalledWith('library.refresh', {}))
@@ -138,7 +176,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
 
   it('a rev-only update flashes the node and keeps its position', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot />)
+    render(<ReferenceGraphSlot slotId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/CLAUDE.md')).not.toBeNull())
     const wrapper = () => nodeEl('lib/CLAUDE.md')!.closest('.react-flow__node') as HTMLElement
     const before = wrapper().style.transform
@@ -155,7 +193,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
   it('keeps the last graph under an error banner when a re-fetch fails twice', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot />)
+    render(<ReferenceGraphSlot slotId="slot-1" />)
     await waitFor(() => expect(nodeEl('agent:alpha')).not.toBeNull())
     const before = fake.busCommand.mock.calls.length
     fake.busCommand.mockRejectedValue(new Error('CONFLICT: library-unavailable'))
@@ -173,7 +211,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
       reply.edges.push({ from: 'lib/p2.preset.yaml', to: `lib/gone${i}.md`, via: 'item', problem: { code: 'not-found', args: {} } })
     }
     graphOnce(reply)
-    render(<ReferenceGraphSlot />)
+    render(<ReferenceGraphSlot slotId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/p2.preset.yaml')).not.toBeNull())
     fireEvent.mouseEnter(nodeEl('lib/p2.preset.yaml')!.closest('.react-flow__node')!, { clientX: 10, clientY: 10 })
     const tip = await screen.findByRole('tooltip')
@@ -183,12 +221,149 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
 
   it('shows a node tooltip in the document body, outside the slot', async () => {
     graphOnce(sampleReply())
-    const { container } = render(<ReferenceGraphSlot />)
+    const { container } = render(<ReferenceGraphSlot slotId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/CLAUDE.md')).not.toBeNull())
     fireEvent.mouseEnter(nodeEl('lib/CLAUDE.md')!.closest('.react-flow__node')!, { clientX: 10, clientY: 10 })
     const tip = await screen.findByRole('tooltip')
     expect(tip.textContent).toContain('lib/CLAUDE.md')
     expect(container.contains(tip)).toBe(false)
     expect(tip.parentElement).toBe(document.body)
+  })
+})
+
+describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () => {
+  const instanceOf = (call = 0) => (channel.register.mock.calls[call] as unknown as [string, string])[1]
+  const notify = async () => act(async () => channel.state.requests.get('slot-1')!())
+
+  it('registers its slot with a fresh instance and unregisters the same instance on unmount', async () => {
+    graphOnce(sampleReply())
+    const { unmount } = render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(channel.register).toHaveBeenCalledTimes(1))
+    const [slot, instance] = channel.register.mock.calls[0] as unknown as [string, string]
+    expect(slot).toBe('slot-1')
+    expect(instance).toMatch(/^[0-9a-f-]{36}$/)
+    await waitFor(() => expect(channel.take).toHaveBeenCalledWith('slot-1', instance))
+    unmount()
+    expect(channel.unregister).toHaveBeenCalledWith('slot-1', instance)
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(channel.register).toHaveBeenCalledTimes(2))
+    expect(instanceOf(1)).not.toBe(instance)
+  })
+
+  it('a request queued while it mounts is taken once registered and applied once the first graph arrives', async () => {
+    let answer: (reply: LibraryReferenceGraphOk) => void = () => {}
+    fake.busCommand.mockImplementation(
+      (name: string) =>
+        new Promise(resolve => {
+          if (name === 'library.referenceGraph') answer = resolve
+        }),
+    )
+    channel.state.queued.push({ target: { node: 'lib/p1.preset.yaml', mode: 'select' }, search: null, fit: false })
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(channel.state.queued).toHaveLength(0))
+    await act(async () => answer(sampleReply()))
+    await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')?.dataset.selected).toBe('true'))
+    expect(nodeEl('lib/hooks/h1')!.dataset.dimmed).toBe('true')
+  })
+
+  it('the first take waits for the listener as well as the registration', async () => {
+    graphOnce(sampleReply())
+    let listen: () => void = () => {}
+    channel.state.listening = new Promise<void>(resolve => (listen = resolve))
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(channel.register).toHaveBeenCalled())
+    await act(async () => {})
+    expect(channel.take).not.toHaveBeenCalled()
+    await act(async () => listen())
+    await waitFor(() => expect(channel.take).toHaveBeenCalledWith('slot-1', instanceOf()))
+  })
+
+  it("the shell's notice makes it take the request: focus enters focus mode on that node", async () => {
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(nodeEl('lib/nested.preset.yaml')).not.toBeNull())
+    await waitFor(() => expect(channel.take).toHaveBeenCalled())
+    channel.state.queued.push({ target: { node: 'lib/nested.preset.yaml', mode: 'focus' }, search: null, fit: false })
+    await notify()
+    await waitFor(() => expect(document.querySelector('[data-focus-chip]')?.textContent).toContain('nested'))
+  })
+
+  it('select on a node the focus chain hides leaves focus mode and selects it', async () => {
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(nodeEl('lib/hooks/h1')).not.toBeNull())
+    await waitFor(() => expect(channel.take).toHaveBeenCalled())
+    channel.state.queued.push({ target: { node: 'lib/hooks/h1', mode: 'focus' }, search: null, fit: false })
+    await notify()
+    await waitFor(() => expect(document.querySelector('[data-focus-chip]')).not.toBeNull())
+    channel.state.queued.push({ target: { node: 'lib/CLAUDE.md', mode: 'select' }, search: null, fit: false })
+    await notify()
+    await waitFor(() => expect(nodeEl('lib/CLAUDE.md')?.dataset.selected).toBe('true'))
+    expect(document.querySelector('[data-focus-chip]')).toBeNull()
+  })
+
+  it('an unused item hidden by the Unused toggle turns the toggle back on', async () => {
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(nodeEl('lib/old.md')).not.toBeNull())
+    fireEvent.click(document.querySelector('[data-unused-toggle]')!)
+    await waitFor(() => expect(document.querySelector('[data-unused-toggle]')!.getAttribute('aria-pressed')).toBe('false'))
+    channel.state.queued.push({ target: { node: 'lib/old.md', mode: 'select' }, search: null, fit: false })
+    await notify()
+    await waitFor(() => expect(nodeEl('lib/old.md')?.dataset.selected).toBe('true'))
+    expect(document.querySelector('[data-unused-toggle]')!.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it("a request for a node the graph does not have yet waits for the next graph; dropped if that one lacks it too", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
+    await waitFor(() => expect(channel.take).toHaveBeenCalled())
+    channel.state.queued.push({ target: { node: 'lib/new.md', mode: 'select' }, search: null, fit: false })
+    await notify()
+    const withNew = sampleReply()
+    withNew.nodes.push(node('lib/new.md', 'Instruction'))
+    withNew.edges.push({ from: 'lib/p1.preset.yaml', to: 'lib/new.md', via: 'item' })
+    graphOnce(withNew)
+    await act(async () => fake.emitLibraryChanged())
+    await waitFor(() => expect(nodeEl('lib/new.md')?.dataset.selected).toBe('true'))
+    expect(warn).not.toHaveBeenCalled()
+
+    // Missing again after the next graph: dropped, and a later graph that has it does not revive it.
+    channel.state.queued.push({ target: { node: 'lib/later.md', mode: 'select' }, search: null, fit: false })
+    await notify()
+    const stillWithout = sampleReply()
+    stillWithout.nodes.push(node('lib/other.md', 'Instruction'))
+    graphOnce(stillWithout)
+    await act(async () => fake.emitLibraryChanged())
+    await waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('dropped')))
+    const withLater = sampleReply()
+    withLater.nodes.push(node('lib/later.md', 'Instruction'))
+    graphOnce(withLater)
+    await act(async () => fake.emitLibraryChanged())
+    await waitFor(() => expect(nodeEl('lib/later.md')).not.toBeNull())
+    expect(nodeEl('lib/later.md')!.dataset.selected).toBe('false')
+  })
+
+  it('a search request fills the search box', async () => {
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
+    await waitFor(() => expect(channel.take).toHaveBeenCalled())
+    channel.state.queued.push({ target: null, search: 'nested', fit: true })
+    await notify()
+    await waitFor(() => expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('nested'))
+  })
+
+  it('reports a touch on every pointer-down inside it, with its instance and the time', async () => {
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(channel.register).toHaveBeenCalled())
+    const root = document.querySelector('[data-reference-graph-slot]')!
+    fireEvent.pointerDown(root)
+    fireEvent.pointerDown(screen.getByRole('searchbox'))
+    expect(channel.touch).toHaveBeenCalledTimes(2)
+    expect(channel.touch).toHaveBeenCalledWith('slot-1', instanceOf(), expect.any(Number))
   })
 })

@@ -72,8 +72,9 @@ use engram_dashboard_lib::theme::{
 };
 use engram_dashboard_lib::ui_text::Lang;
 use engram_dashboard_lib::view_commands::{
-    reserved_names, ViewArgSchema, ViewCommandBridge, ViewCommandDecl, ViewCommandHelp,
-    ViewCommandRequest, ViewDispatch, ViewEffect, VIEW_HOP_MARGIN, VIEW_REPLY_DEADLINE,
+    reserved_names, webview_failure, ViewArgSchema, ViewCommandBridge, ViewCommandDecl,
+    ViewCommandHelp, ViewCommandRequest, ViewDispatch, ViewEffect, VIEW_HOP_MARGIN,
+    VIEW_REPLY_DEADLINE,
 };
 
 // ── Fake ports ────────────────────────────────────────────────────────────────
@@ -5304,6 +5305,107 @@ async fn a_duplicate_request_id_is_refused_instead_of_displacing_the_live_waiter
     assert_eq!(mail.only().outcome, Ok(json!({ "first": true })));
 }
 
+/// A webview failure that names `CONFLICT` or `NOT_FOUND` reaches the caller with that code and its args
+/// (`referenceGraph.show` passing on the daemon's answer); a plain failure, or one naming any other code, is still
+/// `INTERNAL` with its message.
+#[tokio::test]
+async fn a_webview_failure_carries_only_an_advertised_code_to_the_caller() {
+    let candidates = json!({ "name": "x.md", "candidates": ["a/x.md", "b/x.md"] });
+    let cases = [
+        (None, None, ErrorCode::Internal, None),
+        (Some("INVALID_ARGUMENT"), None, ErrorCode::Internal, None),
+        (
+            Some("not a code"),
+            Some(candidates.clone()),
+            ErrorCode::Internal,
+            None,
+        ),
+        (
+            Some("CONFLICT"),
+            Some(candidates.clone()),
+            ErrorCode::Conflict,
+            Some(candidates.clone()),
+        ),
+        (Some("NOT_FOUND"), None, ErrorCode::NotFound, None),
+    ];
+    for (code, args, want, want_args) in cases {
+        let (bridge, mut seen) = recording_bridge(Duration::from_secs(60));
+        bridge.report(MAIN_WINDOW_LABEL, vec![view_decl("tab.next")]);
+        let (_world, receiver) = with_view(Arc::clone(&bridge));
+        let mail = Mailbox::default();
+        receiver.accept(
+            envelope("tab.next", json!({}), RequestId::new()),
+            mail.deliver(),
+        );
+        let (_target, request) = seen.recv().await.expect("the envelope goes down");
+        bridge
+            .settle(
+                MAIN_WINDOW_LABEL,
+                &request.request_id,
+                Err(webview_failure(code, "it failed".to_string(), args)),
+            )
+            .expect("the seat is waiting");
+        mail.settle(1).await;
+        let error = error_of(mail.only());
+        assert_eq!(error.code(), want, "{code:?}");
+        assert_eq!(error.message(), "it failed", "{code:?}");
+        assert_eq!(
+            error.args().cloned().map(serde_json::Value::Object),
+            want_args,
+            "{code:?}"
+        );
+    }
+}
+
+/// The deadline a round trip carries is readable by (window, request id) while it waits — only for the window it went
+/// down to, and not after it was answered or timed out (what `referenceGraph.show` checks before it changes shell
+/// state).
+#[tokio::test]
+async fn a_round_trips_deadline_is_readable_only_by_its_window_while_it_waits() {
+    let (bridge, mut seen) = recording_bridge(Duration::from_millis(300));
+    bridge.report(MAIN_WINDOW_LABEL, vec![view_decl("tab.next")]);
+    let (_world, receiver) = with_view(Arc::clone(&bridge));
+
+    let answered = Mailbox::default();
+    let before = std::time::Instant::now();
+    receiver.accept(
+        envelope("tab.next", json!({}), RequestId::new()),
+        answered.deliver(),
+    );
+    let (_target, request) = seen.recv().await.expect("the envelope goes down");
+    let deadline = bridge
+        .deadline_of(MAIN_WINDOW_LABEL, &request.request_id)
+        .expect("waiting");
+    assert!(
+        deadline >= before + Duration::from_millis(300),
+        "the bridge's deadline"
+    );
+    assert!(deadline <= std::time::Instant::now() + Duration::from_millis(300));
+    assert_eq!(bridge.deadline_of("popup-9", &request.request_id), None);
+    assert_eq!(bridge.deadline_of(MAIN_WINDOW_LABEL, "not a uuid"), None);
+    bridge
+        .settle(MAIN_WINDOW_LABEL, &request.request_id, Ok(json!(null)))
+        .unwrap();
+    answered.settle(1).await;
+    assert_eq!(
+        bridge.deadline_of(MAIN_WINDOW_LABEL, &request.request_id),
+        None
+    );
+
+    let timed_out = Mailbox::default();
+    receiver.accept(
+        envelope("tab.next", json!({}), RequestId::new()),
+        timed_out.deliver(),
+    );
+    let (_target, request) = seen.recv().await.expect("the envelope goes down");
+    timed_out.settle(1).await;
+    assert_eq!(error_of(timed_out.only()).code(), ErrorCode::Timeout);
+    assert_eq!(
+        bridge.deadline_of(MAIN_WINDOW_LABEL, &request.request_id),
+        None
+    );
+}
+
 /// A window that did not receive the envelope cannot end that round trip — with only one correlation key someone else's window could forge an outcome the caller accepts while the real side effect still happens. The seat also stays on a failed match (removing it would let one forgery erase the real answer's seat).
 #[tokio::test]
 async fn only_the_window_that_received_the_envelope_may_settle_it() {
@@ -5642,7 +5744,8 @@ async fn a_reported_shape_becomes_a_catalog_item_in_the_same_dialect() {
         assert!(item.get(key).is_some(), "field {key} is missing: {item}");
     }
     // The advertised errors must equal exactly the set this bridge can emit — a subset check would allow advertising a code that never comes (the caller writes a branch that never runs); a missing one drops the caller to the default branch. The four sources:
-    // - `INTERNAL`: a failure the webview threw (kind not distinguishable) · delivery failure · early close of the reply channel.
+    // - `INTERNAL`: a failure the webview threw without an advertised code · delivery failure · early close of the reply channel.
+    // - `CONFLICT` · `NOT_FOUND`: a failure the webview threw naming that code (`a_webview_failure_carries_only_an_advertised_code_to_the_caller`).
     // - `TIMEOUT`: deadline exceeded (`a_webview_that_never_answers_ends_as_a_timeout_not_a_hang`).
     // - `REQUEST_ID_CONFLICT`: the same number is already running (`a_duplicate_request_id_is_refused_instead_of_displacing_the_live_waiter`).
     // - `UNSUPPORTED`: no window reported — normally unreachable, since the lookup first answers "unknown name" and delivery ends as `UNKNOWN_COMMAND` (`a_webview_name_is_unknown_until_a_window_reports_it`); it opens only when the host died between lookup and delivery, which no test interleaves (uncovered).
@@ -5657,6 +5760,8 @@ async fn a_reported_shape_becomes_a_catalog_item_in_the_same_dialect() {
         ErrorCode::Timeout,
         ErrorCode::Unsupported,
         ErrorCode::RequestIdConflict,
+        ErrorCode::Conflict,
+        ErrorCode::NotFound,
     ]
     .iter()
     .map(|code| code.as_str())

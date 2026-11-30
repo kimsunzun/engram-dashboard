@@ -3,4 +3,8 @@ import type { GraphEdgeRow } from "./GraphEdgeRow";
 import type { GraphNodeRow } from "./GraphNodeRow";
 import type { UnavailableMountRow } from "./UnavailableMountRow";
 
-export type LibraryReferenceGraphOk = { nodes: Array<GraphNodeRow>, edges: Array<GraphEdgeRow>, unavailable?: Array<UnavailableMountRow> | null, };
+export type LibraryReferenceGraphOk = { nodes: Array<GraphNodeRow>, edges: Array<GraphEdgeRow>, unavailable?: Array<UnavailableMountRow> | null, 
+/**
+ * The id of the node `target` or `item` narrowed the graph to; absent for the whole graph.
+ */
+focus?: string | null, };

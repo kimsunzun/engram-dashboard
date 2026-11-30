@@ -11767,7 +11767,8 @@ claude: {changed: true}
     }
 
     /// `item` (a library path, or a bare name one node has) and `target` answer only the chain through that node —
-    /// what reaches it and what it reaches, not an edge that passes it by. An agent the registry holds but `agents`
+    /// what reaches it and what it reaches, not an edge that passes it by — and name it in `focus` (the whole graph has
+    /// none). An agent the registry holds but `agents`
     /// leaves out is not drawn and leaves no edge; as a focus it is `not-found`. A bare name two nodes have refuses
     /// `item-ambiguous` with the candidates, a name or path no node is `not-found`, a path that is not one
     /// `item-path-invalid`.
@@ -11799,6 +11800,7 @@ claude: {changed: true}
         let (ann_id, bob_id) = (agent_node_id(ann.id), agent_node_id(bob.id));
 
         let whole = svc.reference_graph(None, &drawn).unwrap();
+        assert_eq!(whole.focus, None, "the whole graph is narrowed to no node");
         assert!(!node_ids(&whole).contains(&agent_node_id(carl.id).as_str()));
         assert!(whole
             .edges
@@ -11827,6 +11829,7 @@ claude: {changed: true}
             .reference_graph(Some(Focus::Item("library/shared.yaml")), &drawn)
             .unwrap();
         assert_eq!(sorted(&shared), through_shared);
+        assert_eq!(shared.focus.as_deref(), Some("library/shared.yaml"));
         assert_eq!(shared.edges.len(), 5, "{:?}", shared.edges);
         assert!(
             shared.edges.iter().all(|edge| edge.to != "library/a.md"),
@@ -11840,6 +11843,11 @@ claude: {changed: true}
             .reference_graph(Some(Focus::Item("b.md")), &drawn)
             .unwrap();
         assert_eq!(sorted(&bare), through_shared);
+        assert_eq!(
+            bare.focus.as_deref(),
+            Some("library/b.md"),
+            "a bare name focuses the one node it names"
+        );
 
         let mut from_ann = vec![
             ann_id.clone(),
@@ -11853,6 +11861,7 @@ claude: {changed: true}
             .reference_graph(Some(Focus::Agent(ann.id)), &drawn)
             .unwrap();
         assert_eq!(sorted(&target), from_ann);
+        assert_eq!(target.focus.as_deref(), Some(ann_id.as_str()));
 
         let refusal = |focus: Focus<'_>| {
             let (class, reason) = refused(svc.reference_graph(Some(focus), &drawn).unwrap_err());
@@ -12148,7 +12157,8 @@ claude: {changed: true}
     }
 
     /// An `item` path of a file folded into a skill or hook folder — its marker file or a file inside it — answers the
-    /// chain through that folder's node; a path inside the folder that names no file is `not-found`.
+    /// chain through that folder's node, and `focus` is that folder's id; a path inside the folder that names no file
+    /// is `not-found`.
     #[test]
     fn an_item_path_of_a_folded_file_focuses_its_folder() {
         let mut ann = agent(&["library/P.yaml"]);
@@ -12173,7 +12183,7 @@ claude: {changed: true}
                 .unwrap_or_else(|e| panic!("{item}: {e:?}"));
             let mut ids: Vec<String> = node_ids(&graph).into_iter().map(str::to_owned).collect();
             ids.sort();
-            ids
+            (ids, graph.focus)
         };
         let mut skill = vec![
             ann_id.clone(),
@@ -12182,7 +12192,11 @@ claude: {changed: true}
         ];
         skill.sort();
         for item in ["library/skills/s/SKILL.md", "library/skills/s/ref.md"] {
-            assert_eq!(chain_of(item), skill, "{item}");
+            assert_eq!(
+                chain_of(item),
+                (skill.clone(), Some("library/skills/s".to_owned())),
+                "{item} focuses its folder's node"
+            );
         }
         let mut hook = vec![
             ann_id.clone(),
@@ -12190,7 +12204,10 @@ claude: {changed: true}
             "library/hooks/h".to_owned(),
         ];
         hook.sort();
-        assert_eq!(chain_of("library/hooks/h/hooks.json"), hook);
+        assert_eq!(
+            chain_of("library/hooks/h/hooks.json"),
+            (hook, Some("library/hooks/h".to_owned()))
+        );
         let (class, reason) = refused(
             svc.reference_graph(Some(Focus::Item("library/skills/s/none.md")), &drawn)
                 .unwrap_err(),

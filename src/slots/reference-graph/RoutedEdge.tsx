@@ -1,6 +1,6 @@
 // One edge of the reference graph, drawn along dagre's route (layout.ts): a B-spline from the source handle to the target handle
 //   with the route's interior points as control points, so an edge that skips a rank goes around the nodes in between instead of
-//   behind them — as mermaid draws dagre's edges. Stroke, marker, label and class come from the edge object as for a built-in edge.
+//   behind them — as mermaid draws dagre's edges. A backward edge (a preset cycle) uses dagre's own ends instead (`edgePoints`). Stroke, marker, label and class come from the edge object as for a built-in edge.
 
 import { memo } from 'react'
 import { BaseEdge, type Edge, type EdgeProps } from '@xyflow/react'
@@ -8,8 +8,8 @@ import { BaseEdge, type Edge, type EdgeProps } from '@xyflow/react'
 import type { XY } from './layout'
 
 export interface RoutedEdgeData extends Record<string, unknown> {
-  /** The route without its two ends; the ends are the handles, so the edge stays on its nodes while they move. */
-  points: readonly XY[]
+  /** dagre's whole route, its two ends on the node borders ([`edgePoints`] decides whether those ends or the handles are used). */
+  route: readonly XY[]
 }
 
 export type RoutedFlowEdge = Edge<RoutedEdgeData, 'routed'>
@@ -56,6 +56,17 @@ export function routedPath(points: readonly XY[]): { path: string; labelX: numbe
   return { path, labelX: line[i].x + (line[i + 1].x - line[i].x) * f, labelY: line[i].y + (line[i + 1].y - line[i].y) * f }
 }
 
+/**
+ * The control points of one edge. A forward edge runs from the source handle (right side) through the route's interior to the
+ * target handle (left side), so it stays on its handles while nodes move. A backward edge — a preset cycle, which dagre lays out
+ * reversed so its route runs right to left — runs against both handles: joined to them it would cross both nodes' bodies and hide
+ * where the cycle closes, so it keeps dagre's own ends, which dagre clips to the node borders (they move with the route).
+ */
+export function edgePoints(source: XY, target: XY, route: readonly XY[]): XY[] {
+  if (route.length >= 2 && route[route.length - 1].x < route[0].x) return [...route]
+  return [source, ...route.slice(1, -1), target]
+}
+
 function weighted(...terms: [XY, number][]): XY {
   let x = 0
   let y = 0
@@ -93,11 +104,9 @@ function RoutedEdge({
   labelBgBorderRadius,
   interactionWidth,
 }: EdgeProps<RoutedFlowEdge>) {
-  const { path, labelX, labelY } = routedPath([
-    { x: sourceX, y: sourceY },
-    ...(data?.points ?? []),
-    { x: targetX, y: targetY },
-  ])
+  const { path, labelX, labelY } = routedPath(
+    edgePoints({ x: sourceX, y: sourceY }, { x: targetX, y: targetY }, data?.route ?? []),
+  )
   return (
     <BaseEdge
       path={path}

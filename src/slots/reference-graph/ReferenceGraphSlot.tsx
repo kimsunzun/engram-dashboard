@@ -4,6 +4,10 @@
 // ADR-0427: every fact (problems, unused, mount state) comes from the daemon; this folder computes only screen state —
 //   coordinates (layout.ts), selection / focus / search / filters (viewState.ts), the anchor rule (anchor.ts) and what changed (diff.ts).
 // Wiring: graphSource.ts re-fetches on the triggers of triggers.ts and hands every reply to `applyReply` below.
+// LLM path (`referenceGraph.show`): each mounted viewer registers a random instance id for its slot, reports pointer-down and
+//   wheel touches, and takes the request the shell holds for its slot (showChannel.ts) — on the shell's event and right after
+//   registering, so a viewer still mounting gets it too. A request taken before the first graph, or naming a node the graph does
+//   not have yet, waits for the next graph (applyShow).
 
 import '@xyflow/react/dist/base.css'
 import './referenceGraph.css'
@@ -30,6 +34,7 @@ import {
 } from '@xyflow/react'
 
 import type { GraphNodeKind, LibraryReferenceGraphOk } from '../../api/busTypes'
+import type { GraphShowRequest } from '../../api/layoutTypes'
 import { agentClient } from '../../api/clientFactory'
 import { t, type StringKey } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
@@ -50,8 +55,9 @@ import { startGraphSource } from './graphSource'
 import { layoutGraph, lerpPositions, lerpRoutes, NODE_HEIGHT, NODE_WIDTH, type Layout } from './layout'
 import Popup from './Popup'
 import RoutedEdgeView, { type RoutedFlowEdge } from './RoutedEdge'
+import { createTouchReporter, graphShowChannel, showSteps } from './showChannel'
 import { graphTriggers } from './triggers'
-import { deriveVisuals, INITIAL_VIEW, pruneHidden, searchClearPlan, viewReducer, type ViewState } from './viewState'
+import { deriveVisuals, INITIAL_VIEW, planShow, pruneHidden, searchClearPlan, viewReducer, type ViewState } from './viewState'
 
 const NODE_TYPES = { graphNode: GraphNodeView }
 const EDGE_TYPES = { routed: RoutedEdgeView }
@@ -116,15 +122,15 @@ interface Banner {
   err: string
 }
 
-export default function ReferenceGraphSlot() {
+export default function ReferenceGraphSlot({ slotId }: { slotId: string }) {
   return (
     <ReactFlowProvider>
-      <GraphView />
+      <GraphView slotId={slotId} />
     </ReactFlowProvider>
   )
 }
 
-function GraphView() {
+function GraphView({ slotId }: { slotId: string }) {
   const lang = useLanguage()
   const rf = useReactFlow<GraphFlowNode>()
   const rootRef = useRef<HTMLDivElement>(null)
@@ -144,6 +150,17 @@ function GraphView() {
   const animRef = useRef<number | null>(null)
   /** A fit was due while the canvas had no size (a hidden tab) — done when it gets one. */
   const pendingFitRef = useRef(false)
+  /** This mounted viewer's id with the shell — drawn anew by every registration, so a reload, a remount or a StrictMode
+   *  re-run is a new instance and the previous one's late unregister or touch cannot hit it. */
+  const instanceRef = useRef<string>('')
+  /**
+   * A show request waiting for a graph: taken before the first one arrived, or naming a node the graph did not have yet (the
+   * daemon resolved a file or agent the viewer's re-fetch had not brought) — `retried` = it already missed once, so the next
+   * graph that still lacks the node drops it.
+   */
+  const heldShowRef = useRef<{ request: GraphShowRequest; retried: boolean } | null>(null)
+  /** The layout being animated to — fits aim at where nodes end up, not at a frame of the move. */
+  const targetLayoutRef = useRef<Layout>(layout)
 
   const canvasSize = (): Size => {
     const box = canvasRef.current?.getBoundingClientRect()
@@ -169,7 +186,7 @@ function GraphView() {
       pendingFitRef.current = true
       return
     }
-    moveTo(fitViewport(ids, layoutRef.current.positions, size), animate)
+    moveTo(fitViewport(ids, targetLayoutRef.current.positions, size), animate)
   }
 
   const fitVisible = (state: ViewState, animate: boolean) => {
@@ -208,7 +225,9 @@ function GraphView() {
     if (prev === null) {
       graphRef.current = next
       setGraph(next)
-      showLayout(layoutGraph(next))
+      const first = layoutGraph(next)
+      targetLayoutRef.current = first
+      showLayout(first)
       // A query typed while loading frames its matches, as an update during a search does.
       if (viewRef.current.fitted || viewRef.current.query.trim() !== '') fitDefault(viewRef.current, false)
       return
@@ -225,6 +244,7 @@ function GraphView() {
     const state = viewRef.current
     const oldLayout = layoutRef.current
     const newLayout = layoutGraph(next)
+    targetLayoutRef.current = newLayout
     const oldPositions = oldLayout.positions
     const newPositions = newLayout.positions
     const focus = state.focus === null ? null : survivor(state.focus, prev, next, oldPositions)
@@ -266,6 +286,44 @@ function GraphView() {
       if (animRef.current !== null) cancelAnimationFrame(animRef.current)
     }
   }, [])
+
+  useEffect(() => {
+    const instance = crypto.randomUUID()
+    instanceRef.current = instance
+    let alive = true
+    const take = () => {
+      graphShowChannel
+        .take(slotId, instance)
+        .then(request => {
+          if (alive && request !== null) applyShowRef.current(request)
+        })
+        .catch((e: unknown) => console.warn('[referenceGraph] taking the show request failed:', e))
+    }
+    // The first take waits for both: registered (the shell hands a request only to the registered instance) and listening
+    //   (a notice emitted before the listener is attached is lost — the same rule as viewStore's pull after listen).
+    const sub = graphShowChannel.onRequest(slotId, take)
+    Promise.all([sub.ready, graphShowChannel.register(slotId, instance)])
+      .then(take)
+      .catch((e: unknown) => console.warn('[referenceGraph] registering the viewer or listening for its requests failed:', e))
+    return () => {
+      alive = false
+      sub.off()
+      graphShowChannel
+        .unregister(slotId, instance)
+        .catch((e: unknown) => console.warn('[referenceGraph] unregistering the viewer failed:', e))
+    }
+  }, [slotId])
+
+  const touches = useMemo(
+    () =>
+      createTouchReporter(atMs => {
+        graphShowChannel
+          .touch(slotId, instanceRef.current, atMs)
+          .catch((e: unknown) => console.warn('[referenceGraph] reporting a touch failed:', e))
+      }),
+    [slotId],
+  )
+  useEffect(() => () => touches.dispose(), [touches])
 
   const fitDefaultRef = useRef(fitDefault)
   fitDefaultRef.current = fitDefault
@@ -346,7 +404,7 @@ function GraphView() {
         type: 'routed' as const,
         source: e.row.from,
         target: e.row.to,
-        data: { points: (layout.routes.get(e.id) ?? []).slice(1, -1) },
+        data: { route: layout.routes.get(e.id) ?? [] },
         hidden: v.hidden,
         selectable: false,
         focusable: false,
@@ -404,6 +462,41 @@ function GraphView() {
     fitVisible(viewRef.current, true)
   }
 
+  /**
+   * A `referenceGraph.show` request (`planShow`: reveal the target, then search · select or focus · fit, the viewport move
+   * computed on the state those lead to). Held when there is no graph yet, or when its node is not in this graph — applied with
+   * the next graph, and dropped with a warning if that one lacks the node too. A newer request replaces a held one.
+   */
+  const applyShow = (request: GraphShowRequest, retried = false) => {
+    const g = graphRef.current
+    if (g === null) {
+      heldShowRef.current = { request, retried: false }
+      return
+    }
+    const plan = planShow(g, viewRef.current, showSteps(request), rf.getViewport())
+    if (plan === null) {
+      if (retried) {
+        heldShowRef.current = null
+        console.warn('[referenceGraph] show: its node is still not in the graph after a re-fetch — dropped')
+      } else heldShowRef.current = { request, retried: true }
+      return
+    }
+    heldShowRef.current = null
+    for (const action of plan.actions) dispatch(action)
+    if (plan.move?.kind === 'fit') fitIds(plan.move.ids, true)
+    else if (plan.move?.kind === 'viewport') moveTo(plan.move.viewport, true)
+  }
+  const applyShowRef = useRef(applyShow)
+  applyShowRef.current = applyShow
+
+  // A held request is tried against each graph after it is committed — the view state then already holds the update's survivors.
+  useEffect(() => {
+    if (graph === null) return
+    const held = heldShowRef.current
+    if (held === null) return
+    applyShowRef.current(held.request, held.retried)
+  }, [graph])
+
   /** Keyboard on a focused node: Enter = click, Space or Shift+Enter = double-click (focus mode). React Flow's own selection stays off. */
   const onCanvasKeyDown = (event: ReactKeyboardEvent) => {
     const action = nodeKeyAction(event.key, event.shiftKey)
@@ -434,7 +527,16 @@ function GraphView() {
         : null
 
   return (
-    <div ref={rootRef} className="rg-root" data-reference-graph-slot="" role="region" aria-label={t('referenceGraph.title')}>
+    <div
+      ref={rootRef}
+      className="rg-root"
+      data-reference-graph-slot=""
+      role="region"
+      aria-label={t('referenceGraph.title')}
+      // Capture phase: React Flow stops some events on the canvas, and every touch inside the viewer counts.
+      onPointerDownCapture={touches.pointerDown}
+      onWheelCapture={touches.wheel}
+    >
       <div className="rg-toolbar" role="toolbar" aria-label={t('referenceGraph.toolbar')}>
         <input
           type="search"
@@ -546,7 +648,6 @@ function NodeTip({ g, id }: { g: GraphIndex; id: string }) {
     <>
       <div className="rg-popup-title">{t('referenceGraph.nodeLabel', { kind: kindText(row.kind), name: row.name })}</div>
       <div>{t('referenceGraph.tipPath', { path: row.id })}</div>
-      {row.mount && <div>{t('referenceGraph.tipMount', { mount: row.mount })}</div>}
       {row.builtin && <div>{t('referenceGraph.tipBuiltin')}</div>}
       {isUnused(row) && <div>{t('referenceGraph.tipUnused')}</div>}
       {inUnusableMount(row) && (

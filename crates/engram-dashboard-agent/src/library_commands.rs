@@ -239,6 +239,8 @@ pub struct ReferenceGraphPortView {
     pub nodes: Vec<GraphNodeRow>,
     pub edges: Vec<GraphEdgeRow>,
     pub unavailable: Vec<UnavailableMountRow>,
+    /// The id of the node a `target` / `item` narrowed the graph to; `None` for the whole graph.
+    pub focus: Option<String>,
 }
 
 /// The node id of agent `id` in `library.referenceGraph`.
@@ -1304,6 +1306,7 @@ fn named_graph(roster: &[AgentRosterRow], view: ReferenceGraphPortView) -> Libra
         nodes,
         edges,
         unavailable: (!view.unavailable.is_empty()).then_some(view.unavailable),
+        focus: view.focus,
     }
 }
 
@@ -3097,8 +3100,8 @@ mod tests {
     }
 
     /// The agent nodes carry the roster's name (the one `agent.list` shows); every field at its default is left out —
-    /// a `null` node or edge field, a problem's `null` line, an empty `unavailable` — while a problem's `args` stays
-    /// as built.
+    /// a `null` node or edge field, a problem's `null` line, an empty `unavailable`, an absent `focus` — while a
+    /// problem's `args` stays as built, and a `focus` the port names is carried.
     // ADR-0427
     #[test]
     fn reference_graph_names_the_agents_from_the_roster_and_leaves_defaults_out() {
@@ -3140,6 +3143,20 @@ mod tests {
         )
         .expect("graph");
         assert_eq!(out["unavailable"], unavailable);
+
+        let mut focused = graph_view(bob, json!([]));
+        focused["focus"] = json!("library/p.yaml");
+        let library = FakeLibrary::answering(Ok(focused));
+        let out = call(
+            &table(vec![(bob, "bob")], library),
+            "library.referenceGraph",
+            json!({ "item": "p.yaml" }),
+        )
+        .expect("graph");
+        assert_eq!(
+            out["focus"], "library/p.yaml",
+            "the port's focus is carried as is"
+        );
     }
 
     /// An agent node the roster read does not hold has no name to give: it is left out with its edges — no edge

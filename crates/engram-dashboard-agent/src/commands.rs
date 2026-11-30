@@ -68,7 +68,7 @@ declare_commands! {
     //   the launch deadline class too. Hook components (ADR-0420) land in it as well: `LibraryKind` gains `Hook` ·
     //   `HookFile`, `library.folders` rows gain `hook`, every preset view gains `hooks`, `preset.save` /
     //   `preset.check` take an optional `hooks` and `preset.reorder` the section word `hooks`. The read
-    //   `library.referenceGraph` is added in it too (ADR-0427).
+    //   `library.referenceGraph` is added in it too (ADR-0427), its answer naming the narrowed-to node in `focus`.
     // v8: `agent.resolve` added (ADR-0307 · TRD S28 §6).
     // v7: the answer of `agent.list` gained `store` — the state of the two registry stores (agents · presets) (ADR-0291 R17 · D6).
     // v6: `agent.interrupt` (ADR-0237) · `usage.get`·`usage.refresh` (TRD S21 usage-limit-slot §1-6) added; two branches each raised it to
@@ -1417,8 +1417,8 @@ declare_commands! {
     /// `preset-cycle` …); a node's is its file's own error or its mount's state (`library-unavailable` — a reference
     /// into a mount that cannot be read is never judged `not-found`); `unavailable` names those mounts. A skill or a
     /// hook is one node at its folder. `target` (an agent) or `item` (a library path; a bare name only when one node
-    /// has it) answers only the chain through that node — give one, not both. NOT_FOUND = no such agent or item, or the
-    /// agent is gone; CONFLICT = the agent name is taken twice, `item-ambiguous` (`candidates`), or
+    /// has it) answers only the chain through that node — give one, not both — and `focus` names that node's id.
+    /// NOT_FOUND = no such agent or item, or the agent is gone; CONFLICT = the agent name is taken twice, `item-ambiguous` (`candidates`), or
     /// `library-unavailable` when no scan of the library could be applied.
     #[effect(Read)]
     #[since(9)]
@@ -1431,6 +1431,8 @@ declare_commands! {
         nodes: Vec<GraphNodeRow>,
         edges: Vec<GraphEdgeRow>,
         unavailable: Option<Vec<UnavailableMountRow>>,
+        /// The id of the node `target` or `item` narrowed the graph to; absent for the whole graph.
+        focus: Option<String>,
     } errors [NOT_FOUND, CONFLICT];
 
     /// Creates folder `name` in `parent` (unspecified: INVALID_ARGUMENT `virtual-root-read-only` — nothing is created

@@ -40,6 +40,7 @@ use uuid::Uuid;
 use super::dock::{self, DockAnchor, DockSide, DockTreeError};
 use super::geometry::{self, has_area, PxRect, RectF64};
 use super::numbering;
+use super::reference_graph::GraphViewers;
 use super::tab_name::effective_tab_name;
 use super::tree;
 use super::types::{
@@ -329,6 +330,8 @@ pub struct ViewManager {
     // The language automatic tab names (and so OS window titles) are made in. Not saved; it is the effective `ui.language` setting, set before the boot model is swapped in and changed only through `set_language`; `adopt_restored` keeps it.
     // ADR-0373
     lang: Lang,
+    // The Reference Graph viewers' registrations, last-touched value and pending requests (`referenceGraph.show`), not saved; pruned on every change (`bump_version`). Rules: `super::reference_graph`.
+    pub(super) graph_viewers: GraphViewers,
 }
 
 impl Default for ViewManager {
@@ -413,6 +416,7 @@ impl ViewManager {
             closing: HashMap::new(),
             agent_names: HashMap::new(),
             lang: Lang::default(),
+            graph_viewers: GraphViewers::default(),
         }
     }
 
@@ -727,6 +731,7 @@ impl ViewManager {
 
     fn bump_version(&mut self) {
         self.version += 1;
+        self.prune_graph_viewers();
     }
 
     // ── Internal helpers ───────────────────────────────────────────────────────────
@@ -1532,6 +1537,7 @@ impl ViewManager {
             agent_names: seeds,
             // ADR-0373 — the live manager's language stays; the restored model was built without the setting
             lang: _,
+            graph_viewers: _,
         } = restored;
         let main = windows
             .remove(MAIN_WINDOW_LABEL)

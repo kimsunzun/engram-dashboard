@@ -271,7 +271,7 @@ const SlotBody = memo(function SlotBody({
           // The value is read only from the usageStore mirror — the shell computes query demand from this slot's content (show_*) (TRD §1-7).
           <UsageSlot content={node.content} viewId={targetViewId} slotId={node.id} />
         ) : node.content.type === 'reference_graph' ? (
-          <ReferenceGraphSlot />
+          <ReferenceGraphSlot slotId={node.id} />
         ) : isForeign ? (
           // TRD S21-storage §6-2: only the shell holds the original — the menu is the empty-slot menu as is, and placing content there erases the original.
           // ADR-0280
