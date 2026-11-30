@@ -1,7 +1,7 @@
 # ADR-0432: Frontend tests run in English; a Korean-render test guards hard-coded text; test files lose the Hangul-check exemption
 
 - 상태: 확정 (2026-11-30, basis: user 2026-11-30 + S44 PRD/TRD review PASS)
-- 관련: Amends ADR-0383 (decisions 5 and 6 on frontend tests) · TODO 나머지 관련
+- 관련: Amends ADR-0383 (decisions 5 and 6 on frontend tests) · ADR-0372 · ADR-0373 · `docs/process/S44-tests-english/trd.md`
 
 ## 맥락
 ADR-0383 decision 6 kept the frontend tests pinned to `ko` and decision 5 let Korean stand anywhere in frontend test files outside comments, titles and `console.` lines. English is the source language (ADR-0372) and the app boots in English, so the tests assert the translation instead of the source. The user asked whether the test text needs to be Korean at all (2026-11-30, 「이게 한글일 필요 있음?」) and chose English. The Korean default also did one useful job: a component that hard-coded English text instead of calling `t()` failed its Korean assertion. Nothing else in the repository catches that (no lint rule for JSX literals; `check-hangul.mjs` only flags Hangul).
