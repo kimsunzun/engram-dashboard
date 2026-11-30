@@ -24,7 +24,7 @@
    - **No manifest needed** — `skills\` alone under `--plugin-dir <휘발>\engram` makes one plugin.
    - **Name** — the name is `engram:<정션 이름>`. The TRD's 「정션 따라가기 미측」 (following junctions untested) was confirmed by this measurement.
    - **What not to put** — do not put `skills\SKILL.md`. Only that one becomes a skill and the children are ignored.
-5. **There are five places that diverge from Engram's rules** (「Engram 규칙과 어긋나는 곳」 below).
+5. **There are five places that diverge from Engram's rules** ("Where it diverges from Engram's rules" below).
    - `skill.md` recognition — codex silently discards it.
    - A skill inside an attached skill — leaks in only to codex.
    - No frontmatter format check — codex silently drops it.
@@ -79,7 +79,7 @@ Side measurement — codex working folder `.agents/skills`:
 - Two with the same name (`w-samename` · `w-samename2`) appeared as two lines in the prompt.
 - ★Even the claude sync folder `synced/<uuid>/…` under the real `~/.agents/skills` (on this PC a junction to the shared skill folder) is picked up recursively, and **`docs` · `pdf` · `pptx` and so on appear in the prompt twice each**. claude reserves that folder name and skips it.
 
-## Where it diverges from Engram's rules (Engram 규칙과 어긋나는 곳)
+## Where it diverges from Engram's rules
 
 Comparison target = the skill row of TRD §1-2 「종류 판정」 (kind decision) · §1-3 5 collision · the §1-5 skill translation row. The gist of the current rules:
 
@@ -107,7 +107,7 @@ Side notes (not a rule change · good to know)
   - On this PC, `~/.claude/skills` · `~/.agents/skills` both lead to the shared skill folder. If the library holds that folder, that skill is always on, and does not drop out even if detached.
 - **Since codex does not block even when names overlap, the Engram collision check, as far as codex is concerned, is a matter of 「모델이 둘을 본다」 (the model sees both), not 「Engram 이 깔 수 없다」 (Engram cannot lay it down).** claude cannot lay it down because Engram's volatile folder is per name (the reason of TRD §1-3 5 as is).
 
-## Method (방법) — reproduction essentials
+## Method — reproduction essentials
 
 The scripts are session scratch (`…\scratchpad\skill-recog\`) and do not remain. Only the essentials are kept.
 

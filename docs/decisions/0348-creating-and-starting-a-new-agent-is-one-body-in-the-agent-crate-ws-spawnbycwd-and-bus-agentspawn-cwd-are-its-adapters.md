@@ -1,9 +1,9 @@
 # ADR-0348: Creating and starting a new agent is one body in the agent crate — WS SpawnByCwd and bus agent.spawn --cwd are its adapters
 
-- 상태: 확정 (2026-11-06, 근거: user delegation 2026-11-06 「이부분 너가 알아서 쭉 진행」 after main recommended "unify before step 5" and "screen-path failures get the failure mark" · code reading 2026-11-06 at `2dfd33e0` (main + two scouts))
-- 관련: Amends ADR-0279 (결정 3) · ADR-0172(last failure is recorded where the failure happens) · ADR-0173(failure glyph) · ADR-0004(backend knowledge lives in the agent crate) · ADR-0003(agent crate knows no Tauri/transport) · ADR-0270(shell does not depend on the agent crate) · ADR-0122(tree delete ends the agent — why a duplicate asleep agent is costly) · ADR-0341(launch blocks and notices) · `crates/engram-dashboard-daemon/src/connection_core.rs`(`SpawnByCwd` arm · `spawn_command_by_cwd`) · `crates/engram-dashboard-agent/src/commands.rs`(`verb_spawn` · `create_and_start`) · `crates/engram-dashboard-agent/src/manager.rs`(`spawn_agent_reporting` · `activate_profile_reporting` · `spawn_fresh_settled`) · `src-tauri/src/commands/layout.rs`(`DaemonSpawner`) · `src-tauri/src/layout/apply.rs`(`spawn_into_placed`) · `docs/process/S25-preset-library/trd.md`(steps 10a · 11)
+- Status: Accepted (2026-11-06, basis: user delegation 2026-11-06 「이부분 너가 알아서 쭉 진행」 after main recommended "unify before step 5" and "screen-path failures get the failure mark" · code reading 2026-11-06 at `2dfd33e0` (main + two scouts))
+- Related: Amends ADR-0279 (decision 3) · ADR-0172(last failure is recorded where the failure happens) · ADR-0173(failure glyph) · ADR-0004(backend knowledge lives in the agent crate) · ADR-0003(agent crate knows no Tauri/transport) · ADR-0270(shell does not depend on the agent crate) · ADR-0122(tree delete ends the agent — why a duplicate asleep agent is costly) · ADR-0341(launch blocks and notices) · `crates/engram-dashboard-daemon/src/connection_core.rs`(`SpawnByCwd` arm · `spawn_command_by_cwd`) · `crates/engram-dashboard-agent/src/commands.rs`(`verb_spawn` · `create_and_start`) · `crates/engram-dashboard-agent/src/manager.rs`(`spawn_agent_reporting` · `activate_profile_reporting` · `spawn_fresh_settled`) · `src-tauri/src/commands/layout.rs`(`DaemonSpawner`) · `src-tauri/src/layout/apply.rs`(`spawn_into_placed`) · `docs/process/S25-preset-library/trd.md`(steps 10a · 11)
 
-## 맥락
+## Context
 
 The daemon has two separate implementations of "create a new agent for a folder and start it":
 
@@ -29,7 +29,7 @@ Separately, the shell folds the daemon reply: `send_command` turns `AgentEvent::
 
 The user asked whether this structure is normal. The hop order (shell checks the target slot → daemon spawns → shell places) is sound; the duplicated, drifting creation body is not.
 
-## 결정
+## Decision
 
 1. **One creation body.** "Create a new agent for a folder and start it" is one function in the agent crate (the widened `create_and_start`), over one manager entry that runs the Fresh activation path (`activate_profile_reporting` → `spawn_fresh_settled`) for a not-yet-registered profile. Link verdict, last-failure record, notice delivery and launch-block reasons come from that one path. `spawn_command_by_cwd` (backend → launch command mapping in the daemon) moves into the agent crate with it.
 2. **Every create gets the same treatment.** Backend policy check before anything is registered · launch-block check before the add (absorbs TRD step 10a's pre-create check) · cwd spelling normalization · roster notify after activation · last failure recorded when a registered agent fails to start · codex link verdict settled before answering.
@@ -41,21 +41,21 @@ The user asked whether this structure is normal. The hop order (shell checks the
 6. **Screen-path failures get the failure mark** (user decision 2026-11-06, delegated). A `SpawnByCwd` create that registers the agent but fails to start it now records last failure, so the agent list shows the ban glyph and the failure-kind tooltip, as the bus path already does. (Erratum 2026-11-06: no menu gesture uses `SpawnByCwd` today — `slot.createAgentHere` left the menu (ADR-0067) and tree create goes through `CreateProfile` + `SpawnProfile`. The callers are the webview registry commands (front `agent.spawn`, `slot.createAgentHere`), shell bus `agent.spawnInto` and Tauri `spawn_into`.) Known limit (user decision 2026-11-09): a claude that exits right after launch is still answered "started" with no mark — `cmd.exe /c claude` starts and claude has no link verdict (ADR-0201 left claude Fresh early exit out of scope); tracked as `docs/tracking.md` T-94.
 7. **Completion requires a real run.** Unit tests are not enough for this change: verification includes a live daemon with real claude/codex processes and the GUI (screen create, `agent.spawnInto` from the CLI, bus `agent.spawn --cwd`), checking the answers and the agent list (user: 「실테스트 필요할듯. 지금 귀찮아서 너무 대충 넘기는게 많아」).
 
-## 거부한 대안
+## Rejected alternatives
 
 - **(a) Keep both bodies; only fix the shell's reply folding.** Rejected — code: the WS body drops the codex link verdict (`spawn_agent_reporting` discards the `LinkWatch`), skips the last-failure record and roster notify, and the table above shows the two bodies already diverged on eight axes. Fixing one row at a time keeps the drift.
 - **(b) Shell spawns through `agent.new` + `agent.spawn {target}` over the bus.** Rejected — still holds from ADR-0279 alternative (a): two round trips, an asleep orphan if the second fails, args JSON built by hand in the shell, and the webview `SpawnByCwd` paths would remain a second body.
 - **(c) Add a `backend` argument to bus `agent.spawn` and have the shell call the bus.** Rejected — code: the shell has no bus-call producer today (no `AgentCommand::Command` sender in `src-tauri/src`) and would need a `CommandReply` fold helper and a fit under its 30 s reply cap; and it reverses the 2026-09-22 rule in `create_and_start` that `agent.new` is the one backend-choosing bus door. The webview `SpawnByCwd` paths would still need the body anyway.
 - **(d) Put the unified body in the daemon crate.** Rejected — code/ADR: backend → launch-command knowledge belongs in the agent crate (ADR-0004), the activation path it must reuse lives in the agent `AgentManager`, and the bus entrance already lives in the agent crate. The daemon keeps only the WS adapter.
 
-## 근거
+## Rationale
 
 - **Decision source** — main recommended both points (unify before TRD step 5; screen failures get the mark); the user delegated: 「이부분 너가 알아서 쭉 진행」 (2026-11-06). The real-run requirement is the user's (decision 7).
 - **Code reading (at `2dfd33e0`)** — `spawn_agent_reporting` calls `spawn_agent_watching_link` and discards the watch (`let (outcome, _, launched)`); `spawn_fresh_settled` settles it via `link_activation_verdict`. `create_and_start` fixes Claude on purpose (comment dated 2026-09-22). `DaemonSpawner::spawn_by_cwd` maps `Spawned` to `agent.id` only; `send_command` folds `Error` to `Err(message)`.
 - **Design scout (2026-11-06)** — reported that the Fresh branch of `activate_profile_reporting` already accepts an unregistered profile (`ensure_registered` runs the pre-create check, capacity check, name assignment, then inserts) and that `set_last_failure` on an unknown id is a no-op. To be confirmed in the TRD before coding.
 - **Previously rejected new combined daemon verb (ADR-0279 alternative (b))** is not reopened: this decision adds no verb; it merges bodies behind the existing entrances.
 
-## 영향 / 불변식
+## Consequences / invariants
 
 - ★**Invariant: one creation body.**★ A new entrance that creates-and-starts must call it; do not add a third body. The WS and bus adapters must not re-implement policy, launch-block, link-verdict or failure-record logic.
 - **Policy before registration** (ADR-0279 invariant) still holds — inside the one body.

@@ -88,7 +88,7 @@ Configuration guidance:
 
 Confirmed by recheck: serde-saphyr MSRV 1.89 · deserialize-only configuration · duplicate-key rejection · strict boolean; jsonschema 0.60.2 feature names and defaults; ureq blocking · ring · optional winreg.
 
-## Gaps (공백) · measurements needed
+## Gaps · measurements needed
 
 - **A yaml_serde comparison is needed** (0.10.7 · MIT/Apache · MSRV 1.82 · parser libyaml-rs — only what the review described). No verdict — compare with serde-saphyr on error positions · duplicate keys · bool handling · dependency size · maintenance status.
 - A test that the claude schema (draft-07 + `$defs` mixed) passes on jsonschema 0.60.2 — not yet run.

@@ -51,7 +51,7 @@ The code is not signed, so a SmartScreen warning may appear on first launch.
 
 Node.js 22.12+ (the tests depend on flagless `require(ESM)`) · Rust stable · Windows are required.
 
-The release build (`launch\빌드.bat` · `scripts/build-release.ps1`) additionally needs cargo-about 0.9.2 (`cargo install cargo-about --locked --features cli --version 0.9.2`) and `npm install` — see [scripts/README.md](scripts/README.md). Node 22.22.2+ or 24.15+ is recommended (anything lower only gives an engine warning at install time).
+The release build (`launch\build.bat` · `scripts/build-release.ps1`) additionally needs cargo-about 0.9.2 (`cargo install cargo-about --locked --features cli --version 0.9.2`) and `npm install` — see [scripts/README.md](scripts/README.md). Node 22.22.2+ or 24.15+ is recommended (anything lower only gives an engine warning at install time).
 
 ```bash
 git clone https://github.com/kimsunzun/engram-dashboard.git

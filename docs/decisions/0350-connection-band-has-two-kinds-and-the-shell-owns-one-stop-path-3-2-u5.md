@@ -1,11 +1,11 @@
 # ADR-0350: Connection band has two kinds and the shell owns one stop path (3-2 U5)
 
-- 상태: 확정 (2026-11-09, basis: user decision 2026-11-08 U1 · U2 · 2026-11-09 D1 · D2 · U4 (「버전 다름 하고 연결안됨」 · 「A로 해 문구는 너무 디테일하게 말고 심플하게」) + main decisions D3–D11 · R1–R24 + TRD addendum `docs/process/S21-crate-boundaries/trd-3-2-u5-stop-and-band.md` edition 5.1 (PRD+TRD review PASSED, deep, 4 delta rounds)) · 부분 폐기 by ADR-0352 (the stopping mode of decision 3) · 부분 폐기 by ADR-0356 (the stop button on the version-mismatch band in decision 1)
-- 관련: Amends ADR-0344 (the guidance text of decisions 4 and 5) · Amends ADR-0025 (the scope of the single boot-time ensure and the means of reviving a dead daemon) · Amends ADR-0021 (the daemon_stop command in decision 5 and the stop replacement order in Impact) · Amends ADR-0343 (the force-kill timing in decision 3) · Amends ADR-0271 (the force-kill replacement added to the stopping client in decision 5 and its 10-second limit) · ADR-0342 (decision 2: decide from what the shell did, not the daemon's text) · ADR-0345 (reconnect action on the disconnected band) · ADR-0346 (refusals are terminal) · ADR-0287 (band layer and ✕ close — unchanged) · ADR-0026 (app exit) · ADR-0024 (daemon is detached) · ADR-0134 decision 4 (unwritable-folder remedy text) · `src-tauri/src/daemon_client/stop.rs` (today's stop client, deleted in U5a) · `crates/engram-dashboard-daemon/src/connection_core.rs` (`StopDaemon` arm) · `crates/engram-dashboard-platform/src/process.rs` (`pid_alive_with_start_time`) · `src-tauri/src/daemon_client/link/route.rs` (refusal text) · `src-tauri/src/discovery/mod.rs` (`daemon_stop`) · `src/components/layout/ConnectionNotice.tsx` · TRD `docs/process/S21-crate-boundaries/trd-3-transport.md` §6-2 U5 row and §6-4 ⑤ · step-log S21 · Amended by ADR-0352 (the stopping mode of decision 3) · Amended by ADR-0356 (the stop button on the version-mismatch band in decision 1)
+- Status: Accepted (2026-11-09, basis: user decision 2026-11-08 U1 · U2 · 2026-11-09 D1 · D2 · U4 (「버전 다름 하고 연결안됨」 · 「A로 해 문구는 너무 디테일하게 말고 심플하게」) + main decisions D3–D11 · R1–R24 + TRD addendum `docs/process/S21-crate-boundaries/trd-3-2-u5-stop-and-band.md` edition 5.1 (PRD+TRD review PASSED, deep, 4 delta rounds)) · partly replaced by ADR-0352 (the stopping mode of decision 3) · partly replaced by ADR-0356 (the stop button on the version-mismatch band in decision 1)
+- Related: Amends ADR-0344 (the guidance text of decisions 4 and 5) · Amends ADR-0025 (the scope of the single boot-time ensure and the means of reviving a dead daemon) · Amends ADR-0021 (the daemon_stop command in decision 5 and the stop replacement order in Impact) · Amends ADR-0343 (the force-kill timing in decision 3) · Amends ADR-0271 (the force-kill replacement added to the stopping client in decision 5 and its 10-second limit) · ADR-0342 (decision 2: decide from what the shell did, not the daemon's text) · ADR-0345 (reconnect action on the disconnected band) · ADR-0346 (refusals are terminal) · ADR-0287 (band layer and ✕ close — unchanged) · ADR-0026 (app exit) · ADR-0024 (daemon is detached) · ADR-0134 decision 4 (unwritable-folder remedy text) · `src-tauri/src/daemon_client/stop.rs` (today's stop client, deleted in U5a) · `crates/engram-dashboard-daemon/src/connection_core.rs` (`StopDaemon` arm) · `crates/engram-dashboard-platform/src/process.rs` (`pid_alive_with_start_time`) · `src-tauri/src/daemon_client/link/route.rs` (refusal text) · `src-tauri/src/discovery/mod.rs` (`daemon_stop`) · `src/components/layout/ConnectionNotice.tsx` · TRD `docs/process/S21-crate-boundaries/trd-3-transport.md` §6-2 U5 row and §6-4 ⑤ · step-log S21 · Amended by ADR-0352 (the stopping mode of decision 3) · Amended by ADR-0356 (the stop button on the version-mismatch band in decision 1)
 
-## 맥락
+## Context
 
-3-2 U5 wires the stop client onto transport and gives the connection band its actions (ADR-0343 decision 5, ADR-0344 「영향」). Reading the code at the TRD base (`7354b9e0`) showed several gaps beyond the ADRs' own scope:
+3-2 U5 wires the stop client onto transport and gives the connection band its actions (ADR-0343 decision 5, ADR-0344 「Consequences」). Reading the code at the TRD base (`7354b9e0`) showed several gaps beyond the ADRs' own scope:
 
 - The stop client (`daemon_client/stop.rs`, sync `tungstenite`) authenticates with the app's own version, so a mismatched daemon is `NoTarget`: tray 「데몬 끄기」 and app exit do nothing on a version mismatch.
 - The daemon runs `shutdown_all` inside the connection's dispatch task. A client that closes while it runs cancels the await; the shutdown signal never fires and the daemon survives with its agents killed.
@@ -16,7 +16,7 @@
 
 The parent TRD also carried a rule "intended disconnect → no band" (§6-4 ⑤). Keeping it after a stop needed a stopped latch, and review rounds 1 and 2 kept finding defects of the same class in that latch; main raised it to the user.
 
-## 결정
+## Decision
 
 1. **Two bands only.** The shell decides the band and sends `state` + `band` to the frontend; routing is the single emitter, deduped on `(state, band)` (D3, R6, R7).
    - **① 「연결 안 됨」** — on a cold-start failure, on a runtime loss after the first failed reconnect attempt (D1), on a token refusal, and after any stop. Text 「데몬에 연결하지 못했습니다.」 plus a cause: on a token refusal 「데몬이 이 앱의 인증을 거절했습니다」 (U2), otherwise the frontend start error `connectionError` while ① has no refusal cause (R14, R21). Button 「다시 연결」.
@@ -43,13 +43,13 @@ The parent TRD also carried a rule "intended disconnect → no band" (§6-4 ⑤)
 6. **Partial amendments — exact scope:**
    - **ADR-0344 decisions 4–5**: the guidance wording is dropped (no "use the newer app", no "quit and re-extract" text — ② shows the version text only). The button rule is kept: the button shows only when the daemon is older than the app, and not for a mismatched daemon started after this app process (the exe was not replaced). Decisions 1–3 and 6–8 hold.
    - **ADR-0025**: besides tray 「데몬 켜기」 and rerunning the UI, a user-pressed 「다시 연결」 also revives a dead daemon; the "once at boot" ensure runs in the main window only. The reconnect loop and the command path stay attach-only.
-   - **ADR-0021 decision 5**: the `daemon_stop` surface becomes `daemon_shutdown`. The 「영향」 stop order (graceful → `disconnect()` → still-alive check → kill fallback, run by the frontend) now lives in the shell's one stop path (decision 3), without `disconnect()`.
+   - **ADR-0021 decision 5**: the `daemon_stop` surface becomes `daemon_shutdown`. The 「Consequences」 stop order (graceful → `disconnect()` → still-alive check → kill fallback, run by the frontend) now lives in the shell's one stop path (decision 3), without `disconnect()`.
    - **ADR-0343 decision 3**: the kill timing is decision 3's (at once when nothing was sent; at the 10 s deadline otherwise), with the `Exit` exception (never kills). Decision 2 holds.
    - **ADR-0271 decision 5**: the stop that moves into the shell's daemon-connection code at the transport stage also carries the identity-checked kill fallback and the 10 s graceful deadline (D6–D7).
    - **ADR-0343 decision 6** (a version-independent stop frame for future daemons) stays open; it has no landing unit in 3-2 U5.
 7. **Lands in 3-2 U5**, sequential units: **U5a** — stop client, one stop path, daemon fix (no UI change) · **U5b-1** — refusal slot, band status in routing, the shell → frontend DTO, `daemon_shutdown` · **U5b-2** — frontend band, buttons, confirm, LLM commands, main-window-only boot start. Until U5b-2 the frontend `DaemonControl.stop()` keeps its old path.
 
-## 거부한 대안
+## Rejected alternatives
 
 - **Stopped latch — no band after an intended stop (parent TRD §6-4 ⑤)** — removed after review rounds 1 and 2 each found defects of the same class in the latch; raised to the user, who chose plain ① after every stop: 「A로 해 문구는 너무 디테일하게 말고 심플하게」. The related "intent marker" also relied on a retry budget that ADR-0346 removed. Weak — rejected directly by the user.
 - **Kill timing from failure-text classes** (edition 4: a fixed 3 s handshake bound, `NoHello` classified from the transport's fixed failure texts) — rewritten in review round 3 (codex must, lead, risk axis): the only fact that matters is whether `StopDaemon` was sent, and a fixed short handshake bound cut a slow-but-alive daemon off before the 10 s window. Decisions are not read from texts (ADR-0342 decision 2). Basis = review round 3 + ADR-0342.
@@ -59,17 +59,17 @@ The parent TRD also carried a rule "intended disconnect → no band" (§6-4 ⑤)
 - **A shell close code ≥ 4100 for token refusals** — `peer.rs` asserts 4001 for refusals. Basis = code.
 - **Non-main windows do not attach at boot (instead of the boot-pending flag)** — the flag covers every attach path (boot pulls such as `getAgents`, LLM calls, commands in any window) in one place, with no frontend call site to audit. Basis = code(attach paths).
 
-## 근거
+## Rationale
 
 - **User decisions** — U1 (2026-11-08, ✕ unchanged: 「구지 뭘 추가할 필요는 없어보이는데?」) · U2 (2026-11-08, token text: 「이유만 짧게」) · D1 (2026-11-09: 「끊기고 한번 실패해서 띄우는게 맞아보이는데」) · D2 (2026-11-09: 「A로 하자」) · two bands (「버전 다름 하고 연결안됨」) · U4 (2026-11-09: 「A로 해 문구는 너무 디테일하게 말고 심플하게」).
 - **Conventions** — D1: Zulip re-adds its banner on a failed retry; VS Code Remote shows its dialog after 40 s (`docs/research/disconnect-banner-dismiss-reconnect-2026-11-05.md`). D2: wezterm `no_serve_automatically` default false, gpg-agent auto-start, `emacsclient -a ""`, VS Code Remote-SSH; counter-examples tmux / zellij `attach`. D7: `docker stop` 10 s, supervisord `stopwaitsecs` 10 s; PM2 1.6 s; k8s 30 s / systemd 90 s are server settings.
-- **Code read** (static, base `7354b9e0`) — the facts in 「맥락」: `stop.rs` `NoTarget` on mismatch; the `StopDaemon` arm awaiting `shutdown_all` inside the dispatch task; `route.rs` one text for every 4001; `pid_alive_with_start_time` creation-time-only compare; `App.tsx` boot start in every window.
+- **Code read** (static, base `7354b9e0`) — the facts in 「Context」: `stop.rs` `NoTarget` on mismatch; the `StopDaemon` arm awaiting `shutdown_all` inside the dispatch task; `route.rs` one text for every 4001; `pid_alive_with_start_time` creation-time-only compare; `App.tsx` boot start in every window.
 - **Review** — TRD addendum deep review 2026-11-08, delta rounds 2–4, PRD+TRD review PASSED 2026-11-09 (lead PASS · risk FIX no must · codex PASS).
 
-## 영향 / 불변식
+## Consequences / invariants
 
 - **One stop path**: band, tray, LLM, `DaemonControl.stop()` and app exit all go through `DaemonClient::stop_daemon`. A second stop implementation (frontend pid kill, a separate tray client) breaks single flight and the kill identity rule.
-- **Only `StopDaemon` follows `Hello`** on the version-echo handshake (ADR-0343 「영향」) — pinned by a test.
+- **Only `StopDaemon` follows `Hello`** on the version-echo handshake (ADR-0343 「Consequences」) — pinned by a test.
 - **The kill uses the identity resolved at flight start and never runs with `start_time == 0`; `Exit` never kills.**
 - **No band rule after a stop**: after any user-initiated stop the band is ①. Reintroducing a stopped latch or a "no band after an intended stop" rule needs a new decision.
 - **Band decisions come from what the shell did** (refusal slot, connection state), never from the daemon's text.

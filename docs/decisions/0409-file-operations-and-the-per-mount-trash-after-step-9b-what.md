@@ -1,12 +1,12 @@
 # ADR-0409: File operations and the per-mount trash after step 9b: what .trash holds, no-replace renames, the wait before the ticket, staged and hash-checked copies
 
-- 상태: 확정 (2026-11-23, 근거: user 2026-11-23 「ㅇㅇ 넘어가.」 (UD1–UD3 as recommended) · 「ㅇㅇ 그냥 주석 없애. 애초에 주석을 쓰질 말든가. 사람이 쓸일은 없으니.」 (UD4) · step-9b TRD review deep (lead, data-loss axis, Codex) PASS 2026-11-23) · 부분 폐기 by ADR-0412 (M12 the exclude line write path) · 부분 폐기 by ADR-0414 (M15 restore reads of the trash) · 부분 폐기 by ADR-0418 (UD1 rows of a bundle without a readable record) · 부분 폐기 by ADR-0425 (decision 11 read-only removal)
-- 관련: Amends ADR-0320 (decisions 3 and 4 the exclude line and the bundle contents) · Amends ADR-0322 (decisions 4 and 7 the emptying order and the emptied root) · Amends ADR-0324 (decision 9 the trash lock and its waiting count) · Amends ADR-0326 (decision 6 empty-all by the bundle ids shown) · Amends ADR-0339 (decision 2 the LLM detach form) · ADR-0400 (decisions 23–25) · ADR-0405 · ADR-0408 · ADR-0358 · ADR-0365 · step-9b TRD `docs/process/S25-preset-library/trd-file-operations.md` · Amended by ADR-0412 (M12 the exclude line write path) · Amended by ADR-0414 (M15 restore reads of the trash) · Amended by ADR-0418 (UD1 rows of a bundle without a readable record) · Amended by ADR-0425 (decision 11 read-only removal)
+- Status: Accepted (2026-11-23, basis: user 2026-11-23 「ㅇㅇ 넘어가.」 (UD1–UD3 as recommended) · 「ㅇㅇ 그냥 주석 없애. 애초에 주석을 쓰질 말든가. 사람이 쓸일은 없으니.」 (UD4) · step-9b TRD review deep (lead, data-loss axis, Codex) PASS 2026-11-23) · partly replaced by ADR-0412 (M12 the exclude line write path) · partly replaced by ADR-0414 (M15 restore reads of the trash) · partly replaced by ADR-0418 (UD1 rows of a bundle without a readable record) · partly replaced by ADR-0425 (decision 11 read-only removal)
+- Related: Amends ADR-0320 (decisions 3 and 4 the exclude line and the bundle contents) · Amends ADR-0322 (decisions 4 and 7 the emptying order and the emptied root) · Amends ADR-0324 (decision 9 the trash lock and its waiting count) · Amends ADR-0326 (decision 6 empty-all by the bundle ids shown) · Amends ADR-0339 (decision 2 the LLM detach form) · ADR-0400 (decisions 23–25) · ADR-0405 · ADR-0408 · ADR-0358 · ADR-0365 · step-9b TRD `docs/process/S25-preset-library/trd-file-operations.md` · Amended by ADR-0412 (M12 the exclude line write path) · Amended by ADR-0414 (M15 restore reads of the trash) · Amended by ADR-0418 (UD1 rows of a bundle without a readable record) · Amended by ADR-0425 (decision 11 read-only removal)
 
-## 맥락
+## Context
 Step 9b builds delete, move, rename, copy, the trash view, restore, emptying and permanent delete on the per-mount trash of ADR-0400 decisions 23–25, with direct removal for emptying (ADR-0408). The step-9b TRD (`docs/process/S25-preset-library/trd-file-operations.md`, reviewed 2026-11-23) settled four user decisions and the rules later work leans on: what may live in a mount's `.trash` and how Engram touches it without following links, how a trash step queues with emptying, how a copy across volumes is verified, and how the catalog stays right after a kind change.
 
-## 결정
+## Decision
 **User decisions (2026-11-23).** UD1–UD3: user 「ㅇㅇ 넘어가.」 to 「추천대로 정하고 리뷰로 넘어갈까요?」. UD4: user 「ㅇㅇ 그냥 주석 없애. 애초에 주석을 쓰질 말든가. 사람이 쓸일은 없으니.」.
 1. **UD1 — a trash-view row is the deleted item.** A deleted folder is one row. Each bundle holds one record naming its roots; a bundle without a readable record shows its files as rows.
 2. **UD2 — only `yes` + `detachRefs` pins what the caller saw.** The `CONFLICT` of a delete, a `SKILL.md` rename or a `SKILL.md` move-out carries a `plan_digest` of the referencing preset files and agents. The detach form must carry it, and it is judged at the call and again inside the hold before any disk change. Plain `yes` carries none.
@@ -48,12 +48,12 @@ Step 9b builds delete, move, rename, copy, the trash view, restore, emptying and
 - M14: Failed or partial staging goes to the target mount's `.trash`.
 - M15: The view and restore read `.trash` through `BoundedIo`.
 
-## 거부한 대안
-- **UD1 (b) no record, rows = the files of a bundle**: a deleted folder of many files would show many rows. 사용자 직접 기각.
-- **UD2 (b) every `yes` pins**: one more round trip on every referenced delete, when plain `yes` writes nothing outside the items. 사용자 직접 기각.
-- **UD2 (c) no pin**: the detach form rewrites files the caller never saw (ADR-0405's harm). 사용자 직접 기각.
-- **UD3 (b) the UI language for the suffix**: the caller must pass the language, and an LLM copy would differ from a screen copy. 사용자 직접 기각.
-- **UD4 (b) confirm like `renameMount`**: one more round trip per move and a confirmation path as large as the rename's, for a comment loss already accepted on every preset edit. 사용자 직접 기각.
+## Rejected alternatives
+- **UD1 (b) no record, rows = the files of a bundle**: a deleted folder of many files would show many rows. rejected directly by the user.
+- **UD2 (b) every `yes` pins**: one more round trip on every referenced delete, when plain `yes` writes nothing outside the items. rejected directly by the user.
+- **UD2 (c) no pin**: the detach form rewrites files the caller never saw (ADR-0405's harm). rejected directly by the user.
+- **UD3 (b) the UI language for the suffix**: the caller must pass the language, and an LLM copy would differ from a screen copy. rejected directly by the user.
+- **UD4 (b) confirm like `renameMount`**: one more round trip per move and a confirmation path as large as the rename's, for a comment loss already accepted on every preset edit. rejected directly by the user.
 - **Whole-bundle `remove_dir_all` first**: a part-way failure removes the record while folder rows survive, so a fresh view loses them (review).
 - **Waiting on the trash lock inside the write lock**: a share stalling an emptying would hold the library write lock and every launch read behind it (review).
 - **Re-hashing every source file in the hold**: it bulk-reads the tree under the write lock. Comparing tags alone misses a same-size edit within the timestamp resolution; re-hashing only racy files closes that gap (review).
@@ -61,7 +61,7 @@ Step 9b builds delete, move, rename, copy, the trash view, restore, emptying and
 - **`rekey_range` alone after a kind change**: it keeps kinds, skill names and `Skill.folder` (review, Codex and lead).
 - **Unix fallback to check-then-rename**: racy for folders, and it can overwrite (review).
 
-## 근거
+## Rationale
 - Step-9b TRD reviewed 2026-11-23, deep (lead, data-loss axis, Codex), PASS on `9cad4164` (draft 6). Draft 7 adds the lead's batched items.
 - User decisions quoted above. ADR-0408 (direct removal) was decided the same day.
 - Conventions:
@@ -74,7 +74,7 @@ Step 9b builds delete, move, rename, copy, the trash view, restore, emptying and
   - `LibraryStore::exists` answers `false` on every error.
   - No trash lock existed.
 
-## 영향 / 불변식
+## Consequences / invariants
 - **Link safety.**
   - No trash step, view, restore, permanent delete or emptying follows a link.
   - `.trash`, the bundle and every name down to a row are checked without following, from the mount folder down.

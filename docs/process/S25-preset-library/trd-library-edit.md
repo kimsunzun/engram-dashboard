@@ -183,7 +183,7 @@
 2. Folder entries to add are stat'ed **before** the change, outside every lock (no stat under the library lock — parent §1-3).
 3. `change` with the optional root generation, checked inside the same write-lock take (B6).
 4. Inside the change:
-   - **Link admission (ADR-0365 「영향」)** before any read: the path must pass `store::admits` (else `InvalidArgument` · `item-path-invalid`) and `LibraryStore::first_link` must answer `Ok(None)` (a link at or above the file ⇒ `InvalidArgument` · `path-through-link` `{path}`, the existing `PATH_THROUGH_LINK`; a `first_link` IO error ⇒ `Unavailable` · `library-read-failed`). `FsStore::read` and `write_atomic` follow links, so without this an edit could read or write outside the root. `first_link` is a store call on a library path like the read itself, not a folder-entry stat (`BoundedIo`), so the parent's no-stat-under-the-lock rule does not cover it.
+   - **Link admission (ADR-0365 「Consequences」)** before any read: the path must pass `store::admits` (else `InvalidArgument` · `item-path-invalid`) and `LibraryStore::first_link` must answer `Ok(None)` (a link at or above the file ⇒ `InvalidArgument` · `path-through-link` `{path}`, the existing `PATH_THROUGH_LINK`; a `first_link` IO error ⇒ `Unavailable` · `library-read-failed`). `FsStore::read` and `write_atomic` follow links, so without this an edit could read or write outside the root. `first_link` is a store call on a library path like the read itself, not a folder-entry stat (`BoundedIo`), so the parent's no-stat-under-the-lock rule does not cover it.
    - Read the file's current bytes through the store (library cap). A missing file or parent → `NotFound` · `not-found` (no re-creation — M76-REVISED-2, M65). Any other read error (lock, permission, over the cap) → `Unavailable` · `library-read-failed` `{path, why}`.
    - Parse.
    - `reorder` / `save` with `baseRev`: compare it with the `rev` of **the bytes just read** (not the catalog's).
@@ -389,7 +389,7 @@ Nothing is open — see §12.
 
 ## 9. Test plan
 
-All units: 전체 회귀 (qa binding row 「Rust 소스」). `crates/engram-dashboard-asset-library/src/**` and daemon `src/lib.rs` are in the **claude and codex lane** path lists, so every unit also runs both lanes (cost — announce per qa binding 「비용 있는 검사」). No GUI scene: no front or shell change.
+All units: full regression (qa binding row 「Rust 소스」). `crates/engram-dashboard-asset-library/src/**` and daemon `src/lib.rs` are in the **claude and codex lane** path lists, so every unit also runs both lanes (cost — announce per qa binding 「비용 있는 검사」). No GUI scene: no front or shell change.
 
 | Unit | Automated (new) | Mutations QA must hit |
 |---|---|---|
