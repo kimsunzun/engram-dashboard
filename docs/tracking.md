@@ -10,6 +10,9 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
+| T-144 | Agent list row glyph `aria-label` reads the raw status (`Running` / `Reserved`) in Korean mode — intended? | Minor feature · cleanup | Question (user) · found 2026-11-30 by the S44 coder |
+| T-143 | The live codex/claude test lanes write their sessions into the user's real `~/.codex` / `~/.claude` | Minor feature · cleanup | Idea — run them with an isolated `CODEX_HOME` / config dir |
+| T-142 | Open branches that add or edit ADRs: convert them to the English ADR format after merging master (S43) | Minor feature · cleanup | Waiting for trigger — each such branch's master merge |
 | T-140 | S42 unix port — Linux and macOS support: part 1 (platform stubs) designed and reviewed, coding not started; part 2 (unix test fixtures) after | Main | Paused — resume with coding (user 2026-11-29) |
 | T-139 | asset-library in-flight folder calls: remove the entry before filling the answer, so a new ask never reuses a finished call | Bug | Idea — reviewers split; tests use SettledSpawn meanwhile |
 | T-137 | S25 step 22 P4 — a lone `hooks.json` delete now asks; a `SKILL.md` arriving in a referenced hook folder asks nothing | Main | Decision pending (user) — current: delete asks, arrival does not |
@@ -689,6 +692,22 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Next:** revisit one when a real case shows; otherwise none.
 
 ## Minor feature · cleanup
+
+### T-144. Agent list row glyph `aria-label` reads the raw status in Korean mode — intended?
+- **Status:** question for the user · found 2026-11-30 by the S44 coder; not a table value.
+- **Case:** `src/components/agent/AgentList.tsx` sets the row glyph's `aria-label` to `data.status` outside the pending phase, so a screen reader hears the raw status vocabulary (`Running`, `Reserved`) even when `ui.language` is Korean. The comment above it says 「The heard name stays the state vocabulary as is」 (the failure reason lives in the row `title`; machine reading uses `data-agent-glyph-shape`), which reads as a deliberate choice, but it does not say whether the untranslated word is meant in Korean mode (ADR-0372 · 0373 added the Korean UI language).
+- **Question:** is the raw state vocabulary in Korean mode intended? If not, label it through `t()` with a key per status in `en.ts` and `ko.ts`, keeping the comment's reasons.
+
+### T-142. Open branches that add or edit ADRs — convert to the English ADR format after merging master
+- **Status:** waiting for trigger — the master merge of each open branch that adds or edits ADRs. S43 converted every ADR on master to the English format and renamed the Korean-named files (ADR-0433).
+- **Problem:** a branch cut before S43 writes ADRs in the Korean format (`- 상태:`, Korean headings, a Hangul file name) and may edit files that master renamed.
+- **Next:** resolve the master merge first (a `docs/decisions/README.md` conflict → take master's and run `index --write --format en`), then run `adr.mjs reformat --to en --rename` with the binding flags (`.claude/skill-bindings/adr.md`), fix its `outsideReferences` and `leftovers` by hand, and run `lint --format en` — it reports what is left as `ko-token-in-en-format`.
+- **Rationale:** ADR-0433 decision 4 · `docs/process/S43-adr-english/`
+
+### T-143. The live codex/claude test lanes write into the user's real `~/.codex` / `~/.claude`
+- **Status:** idea — not started.
+- **Problem:** `codex_launch_live` and the `codex_` / `claude_` tests of `launch_kits_live` (`.claude/skill-bindings/qa.md`) run the real CLIs against the user's own state folders, so every run leaves sessions in `~/.codex` (visible in the Codex app's list) and `~/.claude/projects/`.
+- **Next:** consider running these lanes with an isolated `CODEX_HOME` / `CLAUDE_CONFIG_DIR` (a temp folder per run) — check first how the login carries over, since both folders also hold the account login.
 
 ### T-107. S25 step 7 asset-library — test names that overclaim, placements no test pins, two log lines not reworded
 - **Status:** not started · found by the step-7 code reviews and QA (child TRD `docs/process/S25-preset-library/trd-asset-library.md` §13).

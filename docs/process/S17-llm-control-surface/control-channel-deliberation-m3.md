@@ -1,6 +1,6 @@
 # S17 control channel — pivot from engram-ctl to in-band output marker (M3) (issue summary)
 
-> **⚠️ The M3 conclusion of this document was later reversed.** Final decision = [ADR-0086](../../decisions/0086-제어-채널-듀얼-typed-입구mcpcli-sqlite-메일박스-first-마커m3-폐기.md) · research details = [consolidated research report](./control-channel-research-consolidated.md).
+> **⚠️ The M3 conclusion of this document was later reversed.** Final decision = [ADR-0086](../../decisions/0086-control-channel-dual-typed-entrances-mcpcli-sqlite-mailbox.md) · research details = [consolidated research report](./control-channel-research-consolidated.md).
 
 > **Status: direction settled = M3 · formally recorded = ADR-0085** (2026-07-15 — ADR-0080 discarded entirely, ADR-0014 is unrelated and left untouched). **The PRD/TRD §6 update and the Unit redesign are not done yet** (additional work). This document = a snapshot of the issues, options and measurements that led to the decision — the source of truth for the decision is now **ADR-0085**.
 > Date: 2026-07-15 · anchors: ADR-0014 (CLI-via-Bash) · ADR-0080 (control surface) · ADR-0002 (capability matrix) · ADR-0079 (resume seed boundary) · ADR-0003 (core isolation).

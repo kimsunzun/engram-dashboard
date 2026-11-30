@@ -6,7 +6,7 @@ Source = CLAUDE.md 「언어」 (S30): code comments and `docs/` md are English.
 
 - In: code comments (Rust · TS/TSX · scripts) and every md/html under `docs/`, archives included (`docs/process` · `docs/research` · `docs/decisions`).
 - Out: string literals (UI text, logs, errors, test expectations) stay as they are. `.claude/` stays Korean (instructions the user reads).
-- Out for now: Korean file names (307 ADRs · 2 `launch/*.bat`). Renaming is a separate, script-only batch at the end, because every inbound link moves with it.
+- Out for now: Korean file names (307 ADRs · 2 `launch/*.bat`). Renaming is a separate, script-only batch at the end, because every inbound link moves with it. S43 did the renames (`docs/process/S43-adr-english/`).
 
 ## Rules every batch keeps
 

@@ -18,7 +18,7 @@
 #       which tests keep equal to the code's set (asset-library builtin.rs · daemon data_dir.rs). A missing built-in will not
 #       block a launch (it is stood in for — ADR-0361), so the tripwire below is what keeps a release from shipping without one.
 #       That rule looks for .git·[workspace] markers among the exe's ancestors regardless of build mode — for a release folder assembled
-#       outside the checkout there is no marker, so install_root = the exe directory, and for one inside a checkout like launch\release of launch\빌드.bat,
+#       outside the checkout there is no marker, so install_root = the exe directory, and for one inside a checkout like launch\release of launch\build.bat,
 #       it is that checkout's root, so it reads the repository's prompts/ and builtin/ rather than the distribution folder's.
 #     - The daemon reads prompts/engram-help.md, the body of the `engram help` screen, with the **same anchor** on every request and serves it as /control/help
 #       (ADR-0092-family externalization · ADR-0285 — engram.exe only asks the daemon for the screen and does not read this file).
@@ -198,7 +198,7 @@ foreach ($doc in $ExpectedDocs) {
 #   running from that folder, the daemon holds data\daemon\run\daemon.json (ADR-0135 — no delete sharing), so the deletion is
 #   refused, but by measurement the registry had already been deleted before that (measured in the layout where the registry was data\agents.json —
 #   not re-measured at the current location data\daemon\state\). Result = only the agent registry is lost, and the build cannot even
-#   start, with a raw PowerShell error. `launch\빌드.bat` does not taskkill and `launch\실행.bat` launches the app from the same
+#   start, with a raw PowerShell error. `launch\build.bat` does not taskkill and `launch\run.bat` launches the app from the same
 #   folder, so "run it, then build again" is an ordinary entry path.
 #   ★Do not fix this by quietly preserving data★: the clean regeneration deleting data with it is the behavior the ADR
 #   intended. What is fixed here is only **stopping midway**, so it is refused before anything is touched.

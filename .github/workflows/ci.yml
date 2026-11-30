@@ -1974,7 +1974,7 @@ jobs:
       # embeds that output in the exe (that is what makes it a production context), and the script catches the absence of
       # dist/index.html right after as a tripwire. The one that bakes it is the tauri CLI.
       #
-      # The invocation is the same as launch\빌드.bat (-NoProfile -File + an absolute -OutDir). Why it is launched as a child process rather than
+      # The invocation is the same as launch\build.bat (-NoProfile -File + an absolute -OutDir). Why it is launched as a child process rather than
       # called with `&` in the same session: the script reports failure with `exit 1`, and in a same-session
       # call that remains only in $LASTEXITCODE and could slip through. In a child process the exit code is the
       # process exit code. $ErrorActionPreference does not catch native exit codes, so there is an explicit check too.

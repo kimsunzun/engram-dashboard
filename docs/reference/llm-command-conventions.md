@@ -3,7 +3,7 @@
 Rules to follow when you create or change a command that an LLM calls through the bus or the `engram` CLI. **Goal = the fewest calls · the least amount loaded into context** (the user's standard: 「LLM 시나리오는 여러 번 거치지 않아야 실수가 적다」).
 
 - **Status:** draft (S27 · 2026-10-26). 「정함」 (decided) is what was agreed with the user; 「미정」 (undecided) is not yet decided — do not follow an undecided item as if it were decided.
-- **Decision record:** ADR-0307 (`docs/decisions/0307-llm-명령-규칙-명령은-한-호출-조회는-영역별로-바로-출력.md`)
+- **Decision record:** ADR-0307 (`docs/decisions/0307-llm-command-rules-a-command-is-one-call-a-query-prints.md`)
 - **Supporting research:** `docs/research/llm-command-design-query-vs-action-2026-10-26.md` · `docs/research/pane-positional-addressing-2026-10-26.md`
 - **This document is edited in place** (settled doctrine). The *reason* a rule changed and the alternatives dropped are kept in an ADR.
 

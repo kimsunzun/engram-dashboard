@@ -1,6 +1,6 @@
 # S43 TRD — ADR format and file names in English
 
-- **Status:** edition 3 · 2026-11-30 · canonical ADRs: ADR-0372 (English source language) · ADR-0383 (decision 6 keeps Korean ADR file names, lint tokens and index — amended by this topic's new ADR, written before coding).
+- **Status:** Implemented · edition 3 · 2026-11-30 · canonical ADRs: ADR-0372 (English source language) · ADR-0383 (decision 6 keeps Korean ADR file names, lint tokens and index — amended by this topic's new ADR, written before coding).
 - PRD: `prd.md`. Reference files changed: none (`docs/decisions/README.md` is the index page, rewritten in U2).
 
 ## 1. Facts this rests on (scout + review 2026-11-30)
