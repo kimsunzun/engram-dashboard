@@ -24,8 +24,8 @@ CLAUDE.md 「언어」 makes `docs/` English, and S33/S38 translated the ADR bod
 
 - AC1 The adr.mjs test suite passes, including new English-format cases, and the Korean-format cases still pass unchanged.
 - AC2 `ADR_REGRESSION_DIR` run on the converted dashboard: lint 0 errors, index --check 0 diffs.
-- AC3 `git ls-files | grep -P '[가-힣]'` lists nothing outside `.claude/handoff/`.
-- AC4 No tracked relative link (outside handoff/step-log) targets a missing `docs/decisions/*.md` or `launch/*.bat`.
+- AC3 `git -c core.quotepath=off ls-files -z` checked with a node Hangul matcher lists nothing outside `.claude/handoff/`.
+- AC4 Every `docs/decisions/NNNN-*.md` or `launch/*.bat` string in tracked md/html (outside handoff and step-log) — links and backtick paths — resolves to an existing file.
 - AC5 `node scripts/check-hangul.mjs` passes; CI green.
 - AC6 `adr.mjs new` with the dashboard binding produces an English scaffold and an ASCII file name.
 

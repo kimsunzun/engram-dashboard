@@ -1,6 +1,6 @@
 # S43 TRD — ADR format and file names in English
 
-- **Status:** edition 2 · 2026-11-30 · canonical ADRs: ADR-0372 (English source language) · ADR-0383 (decision 6 keeps Korean ADR file names, lint tokens and index — amended by this topic's new ADR, written before coding).
+- **Status:** edition 3 · 2026-11-30 · canonical ADRs: ADR-0372 (English source language) · ADR-0383 (decision 6 keeps Korean ADR file names, lint tokens and index — amended by this topic's new ADR, written before coding).
 - PRD: `prd.md`. Reference files changed: none (`docs/decisions/README.md` is the index page, rewritten in U2).
 
 ## 1. Facts this rests on (scout + review 2026-11-30)
@@ -45,10 +45,10 @@
 | `index --check` | title + status | title + status + row link target |
 
 - `--status-vocab` / `--default-status` still override the words; the profile's superseded word must be in the vocab (error otherwise).
-- en lint adds an error `ko-token-in-en-format`: a Korean status/related key, a Korean status word or `부분 폐기` in a status line, a `## ` heading starting with a mapped Korean heading word, or a Korean index header/column row. This catches Korean-format ADRs that arrive later from other branches.
+- en lint adds an error `ko-token-in-en-format`, defined by position exactly as `reformat` converts (text inside 「」 never counts): a Korean status/related key; a Korean status word as the leading status word or as the leading word of a `~~…~~` span; `부분 폐기 by` in a status line; a `## ` heading starting with a mapped Korean heading word; a Korean index header/column row. Fixture: a status line holding 「거부한 대안」 passes. This catches Korean-format ADRs that arrive later from other branches.
 - `parseArgs`: `--rename` is a boolean flag; `--no-git` is allowed for `reformat`.
 - `adr.template.en.md`: `- Status: {{STATUS}} ({{DATE}}, basis: TODO)` · `- Related: {{RELATED}}` · `## Context` · `## Decision` · `## Rejected alternatives` · `## Rationale` · `## Consequences / invariants`, English TODO prompts. No English light template (no consumer).
-- Regression harness: `ADR_REGRESSION_DIR` takes the ADR folder itself (or keeps today's `<dir>/docs/decisions` when that exists) plus `ADR_REGRESSION_ARGS` (extra flags, e.g. `--format en` or skill-factory's vocab flags).
+- Regression harness: `ADR_REGRESSION_DIR` = the project root (as today) and new `ADR_REGRESSION_ADR_DIR` (default `docs/decisions`); the harness passes `--root` and `--dir` explicitly; `ADR_REGRESSION_ARGS` = extra flags split on whitespace (e.g. `--format en`, skill-factory's vocab and template flags); `ADR_REGRESSION_BASELINE` = a saved lint/index JSON to diff against (counts plus finding kinds and numbers), in addition to the existing count-only `ADR_REGRESSION_EXPECT`.
 
 ### 2.2 Conversion command (U1)
 
@@ -57,7 +57,7 @@
   - related line key.
   - `## ` headings outside code fences, longest prefix first with a boundary after the word: `영향 / 불변식`→Consequences / invariants, `거부한 대안` / `거부 대안`→Rejected alternatives, `맥락`→Context, `결정`→Decision, `근거`→Rationale, `영향`→Consequences; any suffix after the word is kept.
   - index page: the `## 인덱스` line and the `| # | 제목 | 상태 |` row are converted first, then the index is regenerated in the en format.
-  - `--rename`: a file whose slug contains Hangul is renamed to `NNNN-<en slug of its H1 title>.md` (`git mv` inside a work tree; fails cleanly on unmerged paths); a collision or empty slug is an error for that file, which is left alone. References to renamed files inside the ADR folder (links and backtick paths) are rewritten with the rename map; references elsewhere are listed in the output for the caller.
+  - `--rename`: a file whose slug contains Hangul is renamed to `NNNN-<en slug of its H1 title>.md` (`git mv` inside a work tree; fails cleanly on unmerged paths); a collision or empty slug is an error for that file, which is left alone. References to renamed files inside the ADR folder (links and backtick paths) are rewritten by matching the exact old file names of the rename map — never an `NNNN-` prefix (ADR bodies cite handoff files whose names start with ADR numbers; fixture for that case); references elsewhere are listed in the output for the caller.
   - Output JSON: files changed, renames (old → new), outside references to fix, and per file the lines where a Korean token remains at a token position (the en lint rule's view) — the leftovers a human fixes.
   - Idempotent; does not commit.
 
@@ -76,7 +76,7 @@
 ## 3. Units
 
 - **U1** (Engram repo `core/claude-global-shared/skills/engram-adr/`): profile + `--format` + en lint rule + `reformat` + en template + harness env + tests + SKILL/flow mention of `--format` / `reformat`. Commit in the Engram repo only after the ko regression matches the baselines (it is live for skill-factory at commit).
-- **U2** (dashboard, after U1): §2.3. Commit 1 = the reformat run (content + renames; rename similarity stays ≥ 62 %, so git rename detection holds). Commit 2 = README prose, binding, outside references, launch renames, S33 plan, tracking. Commit 3 = `.git-blame-ignore-revs`.
+- **U2** (dashboard, after U1): §2.3. Commit 1 = the reformat run (content + renames; rename similarity estimated ≥ 62 % from changed bytes — confirm with `git diff -M --stat` before committing). Commit 2 = README prose, binding, outside references, launch renames, S33 plan, tracking. Commit 3 = `.git-blame-ignore-revs`.
 
 ## 4. Test plan
 
@@ -91,7 +91,7 @@
 - D3 English words: Accepted · Proposed · Superseded · Rejected; stamp `partly replaced by`; full supersede reads `Superseded by ADR-N` and is detected only at the status head.
 - D4 History (handoff, step-log) keeps old names.
 - D5 New slugs come from the current English H1 titles.
-- D6 Renames and content in one commit (similarity measured ≥ 62 %).
+- D6 Renames and content in one commit (similarity estimated ≥ 62 %; confirmed with `git diff -M` at U2).
 - D7 A new ADR amends ADR-0383 decision 6 (ADR file names, lint tokens and index are no longer kept Korean; the launch scripts are renamed).
 
 ## 6. Risks
@@ -102,4 +102,4 @@
 
 ## 7. Review record
 
-- (pending)
+- 2026-11-30 · PRD+TRD · light (user 2026-11-30: no codex for documents; round 1 also had one codex pass) · PASS at edition 3 — round 2 left one must (lint rule by position) that the reviewer marked closable without another round; applied here with the batched items.
