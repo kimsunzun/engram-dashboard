@@ -52,7 +52,7 @@ User:
 - Node dragging · 상황: peers unconfirmed; re-layout resets in React Flow/Cytoscape · drag (session-only) ★ / none · 요지: user asked whether peers have pin/drag and noted it would reset anyway · 미정 — revisit after U4b if still wanted.
 Main:
 - Graph assembled in the daemon (ADR-0427), bare signal, `library.referenceGraph` + `referenceGraph.show`, React Flow + dagre (MIT), `item-ambiguous` refusal (ADR-0427 amends ADR-0386), mount-state rules for unusable mounts, T-139 held, `isContentSlot` kept (no isControlSlot helper), labels sentence style ("Open reference graph" / "Reference graph").
-Open: node dragging (above); U4b; full QA; layout fine-tuning later (user); tracking updates for T-135/T-136/T-137/T-139 + T-109 note (existing kinds shipped) fold into the TRD-implemented commit.
+Open: node dragging (above); default-preset edges drawn thin/dim — user questioned it (users may ask why it is grey) but also sees the clutter risk with many agents; main suggested keeping it dim + a legend entry "Default preset (auto)" — user: talk later; U4b; full QA; layout fine-tuning later (user); tracking updates for T-135/T-136/T-137/T-139 + T-109 note (existing kinds shipped) fold into the TRD-implemented commit.
 
 ## References
 - docs/process/S41-structure-viewer/{prd.md, trd.md (draft 9 + review record), trd.html}; ADR-0426..0429, 0431; docs/reference/structure/reference-graph.md (touch-point list); docs/reference/structure/asset-library.md; .claude/skill-bindings/qa.md + qa-verify.md (GUI recipe).
