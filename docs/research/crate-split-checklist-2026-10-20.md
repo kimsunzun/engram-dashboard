@@ -39,7 +39,7 @@
 
 What is gained by a boundary alone is not counted. Information hiding · ease of understanding · isolated testing through a seam · ownership fall under this (survey 2 conclusion · §1 · §9 N).
 
-| # | Gain | Condition for counting as real (실재로 세는 조건) | Source · precedent in this repository |
+| # | Gain | Condition for counting as real | Source · precedent in this repository |
 |---|---|---|---|
 | B1 | An outside wall counted by the compiler — only declared dependencies can be used, and the production dependency graph is acyclic | The edge to block can be pointed at by name (an erosion history inside the host · a module that would be dragged along) | Survey 2 §4 · §9 F · survey 1 F4 (also stands as a gate) · messaging (ADR-0110 「약속이 아니라 구조로」 (by structure, not by promise)) · net (ADR-0129) |
 | B2 | Another crate · exe that wants only this does not carry the host's entire dependencies | A named consumer exists now, or is in a started plan | Survey 2 §9 B · M (reuse inside a monorepo = only a smaller dependency closure) · net (ADR-0130 ① — closure 122→110) · cli (ADR-0273) · shell (ADR-0270) |
@@ -82,7 +82,7 @@ What is gained by a boundary alone is not counted. Information hiding · ease of
 
 ### Where the two surveys · ADRs disagree, and how this table resolves it
 
-| Issue | One side | The other side | This table (이 표) |
+| Issue | One side | The other side | This table |
 |---|---|---|---|
 | Is enforcing direction a reason to split | Survey 1 F4 · ADR-0151 decision 4 — it stands even without a crate through `pub(in path)` · rule tests · rg/cargo tree gates | Survey 2 §4 — if you use the compiler as the enforcer, it is a valid reason. ADR-0110/0129 — the user rejected the option of having only an rg gate as 「약속」 (a promise) | Not used as a basis for A (decision 4). Counted only as a B1 gain. Condition for real = an erosion edge that can be pointed at by name |
 | Reuse · number of consumers | Survey 2 §1 · §3 — REP 「재사용 단위 = 릴리스 단위」 (reuse unit = release unit) · the third-user rule | Survey 1 F7 · ADR-0151 decision 1 — there is no consumer-count rule and there is a counterexample (rust-analyzer `ide`) | Not asked in A (can it be done). Named consumers are counted only in B2 (what is bought) |
@@ -153,7 +153,7 @@ The thin library crate depends on agent · platform · command · base, and the 
   - Implementation reveals that library has to call daemon internals (`connection_core` · `command_delivery` · `control`) — A2 becomes 「아니오」 (no).
   - The fix for review #6 requires the agent → library notification in a non-port shape — C6 arises. Review #6 = the problem that duplicate · create · delete do not go through the library, so the reference index goes stale.
   - The user reconfirms memo 96.
-- **If it goes as a module**, attach an outside-edge test per D 5 — edges from `library/` to other top-level daemon modules = 0. Module names are derived from the `mod` declarations in `lib.rs` (the command shape of ADR-0130 rationale ③). The history of false positives · 0-line false passes of that command is in ADR-0236 「영향」 (impact).
+- **If it goes as a module**, attach an outside-edge test per D 5 — edges from `library/` to other top-level daemon modules = 0. Module names are derived from the `mod` declarations in `lib.rs` (the command shape of ADR-0130 rationale ③). The history of false positives · 0-line false passes of that command is in ADR-0236 「Consequences」.
 - **What would not overturn it** — number of consumers, number of files.
 
 ## 4. Limits

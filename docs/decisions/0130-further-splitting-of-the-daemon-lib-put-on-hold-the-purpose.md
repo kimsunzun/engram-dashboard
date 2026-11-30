@@ -51,7 +51,7 @@ rg -U -n "(crate|(super::)+)::[^;]*\b($(rg -o '^(pub )?mod ([a-z_0-9]+);' -r '$2
 rg -U -n "(crate|(super::)+)::[^;]*\b(status_fanout|messaging_host)\b" crates/engram-dashboard-daemon/src/connection_core.rs
 ```
 
-★**Amendment marker (ADR-0236)**★ — the live copy (the binding trigger) has been withdrawn. This command remains only as a tool for measuring the edges when the control-plane split is reopened (cautions = ADR-0236 「영향」).
+★**Amendment marker (ADR-0236)**★ — the live copy (the binding trigger) has been withdrawn. This command remains only as a tool for measuring the edges when the control-plane split is reopened (cautions = ADR-0236 「Consequences」).
 
 **④ The erosion argument is weak for these two chunks.** The reason ADR-0129 chose a crate wall was the erosion history of ADR-0020 — the connection core had been declared a carrier-neutral module, yet the control plane and messaging flowed into the same crate. **The cause of that erosion was that they were on the same axis** (while handling the connection, work to be done on top of the connection piled up next to it). The control plane is a **separate entrance** — it takes LLM requests from inside the agents through its own HTTP listener, not through the webview's WS (the `TcpListener::bind` point in `crates/engram-dashboard-daemon/src/control/mcp_server.rs`). It is hard for it to take the same erosion path.
 

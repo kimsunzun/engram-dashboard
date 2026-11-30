@@ -20,7 +20,7 @@ Panics are split by the scope of the place where they occurred.
 3. **Shared state** — a panic that occurs while changing state that the whole daemon shares takes the **existing normal exit path** (the same exit signal as `StopDaemon` · the tray 「데몬 끄기」). No dedicated mechanism is built for this tier.
 4. **When Rust aborts** (a second panic while handling a panic, etc.) the process just exits. Agent cleanup is done by the Job, as now. No dedicated mechanism is built.
 
-For 1 · 2 to hold, the daemon release build must be unwind (research report 「메커니즘 사실」). The following are decided in the TRD — the tier boundary (what is 「에이전트 하나」 (one agent) and what is 「공유 상태」 (shared state)) · how lock poisoning is handled · the shape of the user notice for 1 · 2 · the **unwind scope** (the first item of 「영향」 below — a user decision).
+For 1 · 2 to hold, the daemon release build must be unwind (research report 「메커니즘 사실」). The following are decided in the TRD — the tier boundary (what is 「에이전트 하나」 (one agent) and what is 「공유 상태」 (shared state)) · how lock poisoning is handled · the shape of the user notice for 1 · 2 · the **unwind scope** (the first item of 「Consequences」 below — a user decision).
 
 ## Rejected alternatives
 

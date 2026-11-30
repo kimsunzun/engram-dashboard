@@ -28,5 +28,5 @@ The TRD drafts broke it four times: draft 1 had asset-library pick the three cod
 ## Consequences / invariants
 - Every step-7 unit's code review runs the TRD §8-3 check: `rg -n -i '\b(claude|codex)\b' crates/engram-dashboard-asset-library/src` has no hit in a branch, a match arm, an emitted string or a field name; `rg -n 'settings_check_for|settings_checks\(' crates/engram-dashboard-asset-library/src` hits only `backends.rs`. Main may turn these into a CI gate once tests live in separate files (B21).
 - A unit that branches on backend behaviour has a test with a fake third backend injected through `Backends`.
-- A new per-backend difference is a new port answer in agent `backend`, not a branch in asset-library (ADR-0004). ADR-0334's 「영향」 now reads: a new backend adds `materialize` and a settings-check implementation, and nothing in asset-library.
+- A new per-backend difference is a new port answer in agent `backend`, not a branch in asset-library (ADR-0004). ADR-0334's 「Consequences」 now reads: a new backend adds `materialize` and a settings-check implementation, and nothing in asset-library.
 - The step-13 screen lists backend choices from the same registry (per-backend rows appear only when the user adds them).

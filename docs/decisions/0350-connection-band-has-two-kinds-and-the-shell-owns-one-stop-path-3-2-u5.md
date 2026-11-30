@@ -5,7 +5,7 @@
 
 ## Context
 
-3-2 U5 wires the stop client onto transport and gives the connection band its actions (ADR-0343 decision 5, ADR-0344 「영향」). Reading the code at the TRD base (`7354b9e0`) showed several gaps beyond the ADRs' own scope:
+3-2 U5 wires the stop client onto transport and gives the connection band its actions (ADR-0343 decision 5, ADR-0344 「Consequences」). Reading the code at the TRD base (`7354b9e0`) showed several gaps beyond the ADRs' own scope:
 
 - The stop client (`daemon_client/stop.rs`, sync `tungstenite`) authenticates with the app's own version, so a mismatched daemon is `NoTarget`: tray 「데몬 끄기」 and app exit do nothing on a version mismatch.
 - The daemon runs `shutdown_all` inside the connection's dispatch task. A client that closes while it runs cancels the await; the shutdown signal never fires and the daemon survives with its agents killed.
@@ -43,7 +43,7 @@ The parent TRD also carried a rule "intended disconnect → no band" (§6-4 ⑤)
 6. **Partial amendments — exact scope:**
    - **ADR-0344 decisions 4–5**: the guidance wording is dropped (no "use the newer app", no "quit and re-extract" text — ② shows the version text only). The button rule is kept: the button shows only when the daemon is older than the app, and not for a mismatched daemon started after this app process (the exe was not replaced). Decisions 1–3 and 6–8 hold.
    - **ADR-0025**: besides tray 「데몬 켜기」 and rerunning the UI, a user-pressed 「다시 연결」 also revives a dead daemon; the "once at boot" ensure runs in the main window only. The reconnect loop and the command path stay attach-only.
-   - **ADR-0021 decision 5**: the `daemon_stop` surface becomes `daemon_shutdown`. The 「영향」 stop order (graceful → `disconnect()` → still-alive check → kill fallback, run by the frontend) now lives in the shell's one stop path (decision 3), without `disconnect()`.
+   - **ADR-0021 decision 5**: the `daemon_stop` surface becomes `daemon_shutdown`. The 「Consequences」 stop order (graceful → `disconnect()` → still-alive check → kill fallback, run by the frontend) now lives in the shell's one stop path (decision 3), without `disconnect()`.
    - **ADR-0343 decision 3**: the kill timing is decision 3's (at once when nothing was sent; at the 10 s deadline otherwise), with the `Exit` exception (never kills). Decision 2 holds.
    - **ADR-0271 decision 5**: the stop that moves into the shell's daemon-connection code at the transport stage also carries the identity-checked kill fallback and the 10 s graceful deadline (D6–D7).
    - **ADR-0343 decision 6** (a version-independent stop frame for future daemons) stays open; it has no landing unit in 3-2 U5.
@@ -63,13 +63,13 @@ The parent TRD also carried a rule "intended disconnect → no band" (§6-4 ⑤)
 
 - **User decisions** — U1 (2026-11-08, ✕ unchanged: 「구지 뭘 추가할 필요는 없어보이는데?」) · U2 (2026-11-08, token text: 「이유만 짧게」) · D1 (2026-11-09: 「끊기고 한번 실패해서 띄우는게 맞아보이는데」) · D2 (2026-11-09: 「A로 하자」) · two bands (「버전 다름 하고 연결안됨」) · U4 (2026-11-09: 「A로 해 문구는 너무 디테일하게 말고 심플하게」).
 - **Conventions** — D1: Zulip re-adds its banner on a failed retry; VS Code Remote shows its dialog after 40 s (`docs/research/disconnect-banner-dismiss-reconnect-2026-11-05.md`). D2: wezterm `no_serve_automatically` default false, gpg-agent auto-start, `emacsclient -a ""`, VS Code Remote-SSH; counter-examples tmux / zellij `attach`. D7: `docker stop` 10 s, supervisord `stopwaitsecs` 10 s; PM2 1.6 s; k8s 30 s / systemd 90 s are server settings.
-- **Code read** (static, base `7354b9e0`) — the facts in 「맥락」: `stop.rs` `NoTarget` on mismatch; the `StopDaemon` arm awaiting `shutdown_all` inside the dispatch task; `route.rs` one text for every 4001; `pid_alive_with_start_time` creation-time-only compare; `App.tsx` boot start in every window.
+- **Code read** (static, base `7354b9e0`) — the facts in 「Context」: `stop.rs` `NoTarget` on mismatch; the `StopDaemon` arm awaiting `shutdown_all` inside the dispatch task; `route.rs` one text for every 4001; `pid_alive_with_start_time` creation-time-only compare; `App.tsx` boot start in every window.
 - **Review** — TRD addendum deep review 2026-11-08, delta rounds 2–4, PRD+TRD review PASSED 2026-11-09 (lead PASS · risk FIX no must · codex PASS).
 
 ## Consequences / invariants
 
 - **One stop path**: band, tray, LLM, `DaemonControl.stop()` and app exit all go through `DaemonClient::stop_daemon`. A second stop implementation (frontend pid kill, a separate tray client) breaks single flight and the kill identity rule.
-- **Only `StopDaemon` follows `Hello`** on the version-echo handshake (ADR-0343 「영향」) — pinned by a test.
+- **Only `StopDaemon` follows `Hello`** on the version-echo handshake (ADR-0343 「Consequences」) — pinned by a test.
 - **The kill uses the identity resolved at flight start and never runs with `start_time == 0`; `Exit` never kills.**
 - **No band rule after a stop**: after any user-initiated stop the band is ①. Reintroducing a stopped latch or a "no band after an intended stop" rule needs a new decision.
 - **Band decisions come from what the shell did** (refusal slot, connection state), never from the daemon's text.

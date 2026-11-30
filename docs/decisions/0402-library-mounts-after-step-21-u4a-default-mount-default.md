@@ -16,20 +16,20 @@ Coding and reviewing step-21 unit U4a (the mount commands other than rename) cha
 7. **Unchanged, decided again:** a `library.json` with one invalid mount entry is corrupt as a whole (ADR-0291), and a repeated `removeMount` after a failed first-start save gets no special rule (it answers `mount-not-found`; the next start, still without a file, registers `default_library` again).
 
 ## Rejected alternatives
-- **Keep the name `library`** — it is the product's word for the whole library; the user misread its removal as deleting the library. 사용자 직접 기각.
-- **`default`, `user` or `local` as the name** — `default` already names the `library.json` path value and the built-in `engram/default`; the user chose `default_library` over `user` / `local`. 약함 — 사용자 직접 기각.
-- **Keep the reserved-folder refusal (data, launch, built-in)** — exceptions for folders the user registered on purpose (CLAUDE.md 「최소한만 막기」). 사용자 직접 기각.
-- **Refuse only the launch folder (swept at every daemon start)** — presented with the sweep evidence (`launch.rs` `sweep_launch_dir`); the user declined another exception. 사용자 직접 기각.
-- **Re-judge the reserved folders at load** — superseded by alternative 3's rejection. 사용자 직접 기각.
-- **Create before judging (ADR-0379 decision 4 order)** — a refusal leaves an empty folder. 사용자 직접 기각.
+- **Keep the name `library`** — it is the product's word for the whole library; the user misread its removal as deleting the library. rejected directly by the user.
+- **`default`, `user` or `local` as the name** — `default` already names the `library.json` path value and the built-in `engram/default`; the user chose `default_library` over `user` / `local`. weak — rejected directly by the user.
+- **Keep the reserved-folder refusal (data, launch, built-in)** — exceptions for folders the user registered on purpose (CLAUDE.md 「최소한만 막기」). rejected directly by the user.
+- **Refuse only the launch folder (swept at every daemon start)** — presented with the sweep evidence (`launch.rs` `sweep_launch_dir`); the user declined another exception. rejected directly by the user.
+- **Re-judge the reserved folders at load** — superseded by alternative 3's rejection. rejected directly by the user.
+- **Create before judging (ADR-0379 decision 4 order)** — a refusal leaves an empty folder. rejected directly by the user.
 - **Judge only in the boot job (ADR-0400 decision 10 as written)** — a reader, a launch or a failed job spawn could walk or read an overlapping mount first. Basis: code review round 1 (Codex must, against `lib.rs` `start_boot_scan`).
 - **Judge under a mutex held across IO, on its own budget** (round-1 fix) — the first `library.status` with a dead share took about two budgets (~10 s), past the transport `request_timeout` of 8 s. Basis: code (`transport/src/policy.rs`), review round 2.
 - **Record the starved `not checked`** — healthy mounts showed unavailable after startup until a refresh. Basis: review round 3; user approved the fix.
-- **Lift a hold when the earlier mount is removed** — needs a re-judgement on every remove; a restart lifts it. 사용자 직접 기각.
-- **Treat a missing `library.json` as naming the default mount for a repeated removal** — a special case for two consecutive save failures; the mount coming back after a restart is harmless. 사용자 직접 기각.
+- **Lift a hold when the earlier mount is removed** — needs a re-judgement on every remove; a restart lifts it. rejected directly by the user.
+- **Treat a missing `library.json` as naming the default mount for a repeated removal** — a special case for two consecutive save failures; the mount coming back after a restart is harmless. rejected directly by the user.
 
 ## Rationale
-- User decisions 2026-11-21 and 2026-11-22 quoted in 상태.
+- User decisions 2026-11-21 and 2026-11-22 quoted in Status.
 - U4a deep code review (lead, concurrency axis, Codex), rounds 1–4: the boot-job-only judgement (round 1), the budget overrun (round 2), the starved first scan (round 3), all fixed and re-reviewed; QA full regression PASS on the round-3 tree.
 - Code: a scan that shared one budget with the judgement could wake with a few ms left and record healthy mounts' own timeouts (review round 4), hence the separate budgets; `launch.rs` `sweep_launch_dir` removes every entry under the launch folder at boot.
 

@@ -5,12 +5,12 @@
 
 ## Context
 
-ADR-0180 split the notice surface in two — a strip 「알린다」 (tells; it pushes the layout and does not cover), a popup 「네가 눌러야 한다」 (you have to press; it covers). Later on the same day (2026-10-06), two ADRs moved two strips to the covering side — the state-file notice (ADR-0276) and the connection-lost notice `ConnectionNotice` (ADR-0277). The reason the user gave in ADR-0276 was 「우리는 레이아웃을 고정시키고 그 고정된 상황에서 작업하는건데 팝업이 나오면 밀림」 — ★In ADR-0277 the session applied the same reason to the connection strip as a recommendation, and the user accepted with 「덮기로해.」 (the user did not give a reason separately — ADR-0277 「거부한 대안」)★.
+ADR-0180 split the notice surface in two — a strip 「알린다」 (tells; it pushes the layout and does not cover), a popup 「네가 눌러야 한다」 (you have to press; it covers). Later on the same day (2026-10-06), two ADRs moved two strips to the covering side — the state-file notice (ADR-0276) and the connection-lost notice `ConnectionNotice` (ADR-0277). The reason the user gave in ADR-0276 was 「우리는 레이아웃을 고정시키고 그 고정된 상황에서 작업하는건데 팝업이 나오면 밀림」 — ★In ADR-0277 the session applied the same reason to the connection strip as a recommendation, and the user accepted with 「덮기로해.」 (the user did not give a reason separately — ADR-0277 「Rejected alternatives」)★.
 
 The two left open items, and the user put them off with 「저장 시스템 다 하고 언급하면 될듯」 (2026-10-06). They were raised on 2026-10-08, after storage management (S21-storage) was finished.
 
 - **T-48** — whether the remaining connection events that ADR-0180 decision 2 · ADR-0181 sorted to the strip side (a transient drop · retrying · a lost-notice · one failed command) should also go into the covering layer. The 「연결 띠」 of ADR-0277 pointed only at `ConnectionNotice`.
-- **T-50 「줄 바깥 빈 영역」** — setting the height of the covering layer to just the notice rows (a click outside the rows goes to what is below) was a session judgment that came out of the implementation, not a user decision (ADR-0276 「영향 / 불변식」).
+- **T-50 「줄 바깥 빈 영역」** — setting the height of the covering layer to just the notice rows (a click outside the rows goes to what is below) was a session judgment that came out of the implementation, not a user decision (ADR-0276 「Consequences / invariants」).
 
 ★Facts at the time of raising (static reading 2026-10-08 · master `3a30a0c`)★ — only two notices sit on the covering layer: the connection-lost notice and the state-file notice (main = `AppLayout` · popout = `PopoutPage`). The other four connection events of T-48 **have no on-screen display yet** — those notices are not in the frontend source (`src/components/**`) or the wording files (`src/i18n/**`). There is also no notice that pushes the layout by entering the flow (the other things that show up = the error panel that replaces the whole slot area · the loading panel · the absence curtain inside a slot — they are not notice strips).
 
@@ -31,11 +31,11 @@ The two left open items, and the user put them off with 「저장 시스템 다 
 
 - User decision 2026-10-08 (the quotes of decisions 1 · 2 above — T-48 was the answer to 「원칙만 지금 정할까요?」, and for T-50 the session took the user's retracing of the current behavior in answer to the options question as confirmation).
 - Static reading (2026-10-08 · master `3a30a0c`) — the 「올린 시점의 사실」 in the context. No on-screen measurement was done.
-- ★**Not verified**★ — scrolling when the covering layer exceeds 1/3 was still not measured with the GUI (only a vitest structure test — the not-verified item of ADR-0277 「영향 / 불변식」 as it is).
+- ★**Not verified**★ — scrolling when the covering layer exceeds 1/3 was still not measured with the GUI (only a vitest structure test — the not-verified item of ADR-0277 「Consequences / invariants」 as it is).
 
 ## Consequences / invariants
 
 - **A new strip notice is put inside `NoticeOverlay`** — main lays down the layer in `AppLayout`, and the popout in `PopoutPage`. Putting it in as a flow block so that it pushes the layout violates this decision.
 - **The layer is not made taller than the notice rows** — this is now a user decision (decision 2). To use a full-height screen or dim-and-block, reopen this ADR.
-- **A covering strip must have a way to get out of the way** — the area a row covers cannot receive clicks, so without a way out it becomes the permanent block that ADR-0180 meant to prevent. For the two now, ✕ and the remembered dismissal are that way (ADR-0277 「영향 / 불변식」 · the head of `ConnectionNotice.tsx`).
+- **A covering strip must have a way to get out of the way** — the area a row covers cannot receive clicks, so without a way out it becomes the permanent block that ADR-0180 meant to prevent. For the two now, ✕ and the remembered dismissal are that way (ADR-0277 「Consequences / invariants」 · the head of `ConnectionNotice.tsx`).
 - **Deferred (not a decision)** — the per-strip details for when the remaining four connection events are actually built. Example: whether a frequently shown strip such as 「재시도 중」 should vanish by itself, since it would be annoying if it covered the TabBar until ✕. Those strips come out of the work of attaching the transport crate to the shell (crate boundary refactoring step 3 · `docs/process/S21-transport-crate/trd.md`), and that TRD decides them then — decisions 1 · 2 of this ADR are laid down as the premise.

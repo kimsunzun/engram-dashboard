@@ -24,6 +24,6 @@ ADR-0312 (2026-10-31) reverted a multi-root design (G25 chain, with references a
 - The 10a TRD draft found no 10a shape that blocks decision 2 (Risk R7).
 
 ## Consequences / invariants
-- ADR-0312 decision 1 is replaced; its decisions 2–7 stand, read per root (decision 6 is now the path form). Its 「영향」 line 「two root management commands」 holds until the multi-root step.
+- ADR-0312 decision 1 is replaced; its decisions 2–7 stand, read per root (decision 6 is now the path form). Its 「Consequences」 line 「two root management commands」 holds until the multi-root step.
 - ADR-0312 decision 3 (outside content is brought into the root, not used in place) meets this ADR where a root itself is any folder the user registers (e.g. a git clone elsewhere); the step TRD states which folders may be roots and asks the user if that reopens decision 3.
 - Until the multi-root step lands, code stays single-root; 10a adds no shape that decision 2 would force to reshape (10a TRD Risk R7).

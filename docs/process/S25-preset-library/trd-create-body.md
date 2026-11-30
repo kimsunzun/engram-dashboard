@@ -847,7 +847,7 @@ Code comments to fix in passing:
 - 2026-11-06 — draft 1 `/engram-review trd deep` (2 Claude reviewers + Codex): **FIX**. Five MUST, the recommended items and the batched wording were applied in draft 2. H1–H3 went to the user as U2–U4. One finding was refined rather than taken verbatim: "every failure after the add records last failure" now excludes a user kill during the handshake (§2 premise 12).
 - 2026-11-09 — round 2 delta review (Claude lead + Codex): round-1 findings 1–5 **FIXED**; new **FIX** → draft 3. Applied:
   - U3 fully specified (`Error.created_agent_id`, M14);
-  - ADR-0348 synced (decisions 3 and 5, 영향);
+  - ADR-0348 synced (decisions 3 and 5, Consequences);
   - the U2 ⇄ M13 notices gap recorded;
   - before-run base = the head P1 is built on;
   - R7c/R7d scan filtered against the codex usage probe;

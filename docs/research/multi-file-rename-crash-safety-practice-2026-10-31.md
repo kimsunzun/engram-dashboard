@@ -33,7 +33,7 @@ Sources:
 
 ## For us
 
-| | (가) keep the journal | (나) no journal — only decide the order (Obsidian shape) | (다) redirector (Unreal shape) |
+| | (ga) keep the journal | (na) no journal — only decide the order (Obsidian shape) | (da) redirector (Unreal shape) |
 |---|---|---|---|
 | Precedent | not found | Obsidian · Lightroom | Unreal |
 | After a crash | finish at the next boot | the lines pointing to the old path remain as 「찾을 수 없음」 → **a single relink fixes every preset · agent pointing to that old path** (R19 (a)) | the guide file at the old path keeps the references connected |

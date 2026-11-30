@@ -1,7 +1,7 @@
 # ADR-0186: CLAUDE.md holds only what every session needs — episodic knowledge is carried by ADRs, code anchors and handoffs
 
 - Status: Accepted (2026-09-09, basis: user decision — 「이거 이번에만 필요하고 다음번엔 필요 없는 거 아님?」)
-- Related: Amends ADR-0185 (the clauses in two principle documents) · the CLAUDE.md preface (「기조만 담는다 · 상태는 docs 에서 본다」) · ADR-0197 (per-topic detail documents — the split of canonical sources in 「영향」 below) · ADR-0008 (the plain-text home of the ban on extending the tracking file) · ADR-0082 (fresh fallback abolished)
+- Related: Amends ADR-0185 (the clauses in two principle documents) · the CLAUDE.md preface (「기조만 담는다 · 상태는 docs 에서 본다」) · ADR-0197 (per-topic detail documents — the split of canonical sources in 「Consequences」 below) · ADR-0008 (the plain-text home of the ban on extending the tracking file) · ADR-0082 (fresh fallback abolished)
 
 ## Context
 ADR-0185 decision 3 was 「원칙 문서 두 곳(CLAUDE.md 「세션 복원」 · architecture-overview)의 첫 문장을 고친다」 (fix the first sentence of two principle documents: the CLAUDE.md section on session restore and architecture-overview), and how to write that CLAUDE.md sentence split the adversarial review in round 2 (cut-advocate 「그 절 자신이 되올리기를 금하므로 지워라」 vs load-bearing defender 「문구를 고쳐 남겨라」).
@@ -32,7 +32,7 @@ ADR-0185 decision 3 was 「원칙 문서 두 곳(CLAUDE.md 「세션 복원」 �
 |---|---|---|
 | 1 | Invariant (depends solely on the stored backend sid · the issuer is the backend) | `docs/reference/architecture-overview.md:321` |
 | 2 | ★Ban: **no feature extension** through the tracking file★ | **`docs/decisions/0008-session-restore-we-control-the-sid-the-tracking-file-is.md:22`** (plain-text ban) · the grade fact is in the `crates/engram-dashboard-agent/src/session_tracker.rs` header |
-| 3 | Warning: do not put the issuer into the invariant | `architecture-overview.md:321` (★no code anchor — unmet, see 「영향」 below★) |
+| 3 | Warning: do not put the issuer into the invariant | `architecture-overview.md:321` (★no code anchor — unmet, see 「Consequences」 below★) |
 | 4 | Fact: claude issues / lossless · codex is issued | `architecture-overview.md:321` |
 | 5 | Trap: no wiring · 0 wire markers · the entrances do not check `needs_session()` | `architecture-overview.md:323-325` (more detailed) |
 | 6 | ★Ban: no reviving fresh fallback★ | `architecture-overview.md:328` + **regression test `activate_resume_early_exit_ends_failed_no_fresh_fallback`** (`crates/engram-dashboard-agent/tests/activation.rs` — find it by name, not by line number) |
@@ -50,7 +50,7 @@ ADR-0185 decision 3 was 「원칙 문서 두 곳(CLAUDE.md 「세션 복원」 �
 ## Consequences / invariants
 - ★**Before setting up a new section in CLAUDE.md, run it through 「매 세션 필요한가」 (does every session need it) first**★. If it does not pass, send it to an ADR + a code anchor (+ a regression test if possible).
 - ★**The split of canonical sources — read it so it does not conflict with ADR-0197**★: ADR-0197 rejected 「조감도에 상세를 밀어 넣는다」 (push detail into the overview) and pinned per-topic detail to `docs/reference/structure/<주제>.md`. The scope in which this ADR calls `architecture-overview` canonical is **the invariants and state mapping of the resume/activation axis**, and **the per-backend table remains the share of `structure/agent-backend.md`**. So this change also attached a pointer for this axis to that file — if not attached, a newer document explains this axis with the pre-revision invariant.
-- ★**The container allocation this ADR set up is still unmet for the content it moved**★ — `rg "ADR-0185|ADR-0186" crates/ src/ src-tauri/` = **0 lines**. That is, the issuer-neutral invariant now has **only an ADR + documents**, and **neither a code anchor nor a regression test.** This means that, of the two discovery surfaces named by CLAUDE.md 「설계 결정 기록」, the anchor side is empty, and filling it is Phase 2's share (the same item in ADR-0185 「영향」).
+- ★**The container allocation this ADR set up is still unmet for the content it moved**★ — `rg "ADR-0185|ADR-0186" crates/ src/ src-tauri/` = **0 lines**. That is, the issuer-neutral invariant now has **only an ADR + documents**, and **neither a code anchor nor a regression test.** This means that, of the two discovery surfaces named by CLAUDE.md 「설계 결정 기록」, the anchor side is empty, and filling it is Phase 2's share (the same item in ADR-0185 「Consequences」).
 - **Two gaps remain.**
   - **The design document surface** — a regression test catches an *implementation* and cannot catch a *proposal*. If the next session writes 「resume 실패하면 새로 파자」 in a TRD, nothing turns red.
   - **Missing anchor** (the item above) — the only surface where a session touching the code meets the revised invariant is the documents.

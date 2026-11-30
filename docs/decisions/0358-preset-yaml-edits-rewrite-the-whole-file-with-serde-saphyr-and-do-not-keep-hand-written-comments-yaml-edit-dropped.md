@@ -11,8 +11,8 @@ ADR-0333 chose `yaml-edit =0.3.5` to keep hand-written comments and shape when t
 2. `yaml-edit` is not a dependency. ADR-0333's three conditions (reorder detour, empty flow list, the write gate tied to `yaml-edit`) and its refusal code fall away with it.
 
 ## Rejected alternatives
-- **Keep `yaml-edit` and list it in `scripts/licenses/synthesized-crates.txt`** (the `siphasher` precedent) — the user chose not to depend on a small, single-maintainer crate whose package ships no license text, for a feature (comments) the user does not need (약함 · 사용자 직접 기각).
-- **Hold the dependency until upstream adds a license file** — no date; the edit path (step 7 P4, step 9a edits, `preset.save`) would stay blocked (사용자 직접 기각).
+- **Keep `yaml-edit` and list it in `scripts/licenses/synthesized-crates.txt`** (the `siphasher` precedent) — the user chose not to depend on a small, single-maintainer crate whose package ships no license text, for a feature (comments) the user does not need (weak · rejected directly by the user).
+- **Hold the dependency until upstream adds a license file** — no date; the edit path (step 7 P4, step 9a edits, `preset.save`) would stay blocked (rejected directly by the user).
 - **`yamlpatch`** — rejected in ADR-0333 on measurement (rustc 1.97 requirement, a panic on Hangul end-of-line comments, wrong values on map → string, no middle insert or reorder).
 
 ## Rationale

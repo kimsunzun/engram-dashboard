@@ -170,7 +170,7 @@ reference "company/skills/review" → D:\git\company-presets\skills\review
 
 **UD1 — today's single root and the paths already written.** Not shipped — no migration (ADR-0398, user 2026-11-21). The first-start mount is named `library` (fixed). §3.5 says what happens to development data.
 
-**UD2 — mount name rules.** ★ (a) The rules of one `LibPath` segment (Unicode allowed; no `/ \ :` or control character, no `.`/`..`, no name ending in `.` or a space, no Windows device name — ADR-0362), plus: no leading `.` (dot entries are hidden and `.trash` lives in a mount), reserved `engram` (case-insensitive on every OS), unique by platform `path_key`, at most 64 characters. (b) ASCII lowercase identifiers `[a-z0-9-_]` — no case question across OSes, but the user's own examples are Korean (`업무/…`, ADR-0315 `스킬/리뷰/review`). Whether the name must equal anything on disk: settled no by ADR-0396 「영향」. `folder` need not be reserved — `folder:` carries a `:` that no `LibPath` accepts. Precedent: Unreal mount names and Claude Code marketplace names are one-name-one-source (`docs/research/multi-library-reference-paths-survey-2026-10-15.md` conclusion 1 and row ①); case-insensitive uniqueness follows our catalog rule (ADR-0325).
+**UD2 — mount name rules.** ★ (a) The rules of one `LibPath` segment (Unicode allowed; no `/ \ :` or control character, no `.`/`..`, no name ending in `.` or a space, no Windows device name — ADR-0362), plus: no leading `.` (dot entries are hidden and `.trash` lives in a mount), reserved `engram` (case-insensitive on every OS), unique by platform `path_key`, at most 64 characters. (b) ASCII lowercase identifiers `[a-z0-9-_]` — no case question across OSes, but the user's own examples are Korean (`업무/…`, ADR-0315 `스킬/리뷰/review`). Whether the name must equal anything on disk: settled no by ADR-0396 「Consequences」. `folder` need not be reserved — `folder:` carries a `:` that no `LibPath` accepts. Precedent: Unreal mount names and Claude Code marketplace names are one-name-one-source (`docs/research/multi-library-reference-paths-survey-2026-10-15.md` conclusion 1 and row ①); case-insensitive uniqueness follows our catalog rule (ADR-0325).
 
 **UD3 — mount management commands.** ★ (a) `library.status` answers every mount (one query per area — `llm-command-conventions.md` §2) + four writes `addMount` · `removeMount` · `renameMount` · `relocateMount`, each answering the status after the change; `setRoot` removed. (b) Keep `setRoot` as 「relocate the first mount」 beside them — two commands change a mount's folder. (c) One `library.setMounts {mounts}` whole-list write — a rename hidden in a list diff cannot carry the plan or `yes`. Precedent: Claude Code `claude plugin marketplace add` / remove (`docs/research/library-multi-root-display-survey-2026-10-14.md` conclusion 5); Lightroom 「Find Missing Folder」 (same survey, conclusion 6) — the relocate command.
 
@@ -200,7 +200,7 @@ reference "company/skills/review" → D:\git\company-presets\skills\review
 
 ## 9. Test plan
 
-QA rows (`.claude/skill-bindings/qa.md`): 「Rust 소스」 → 전체 회귀 (bindings change → sync gate). Lanes: asset-library `src/**`, `builtin/**` and daemon `src/lib.rs` → **both** claude and codex lanes; daemon `control/**` (help) → claude lane. GUI: the manager is unchanged and the frontend reads no library type → **off**, except one start scene below.
+QA rows (`.claude/skill-bindings/qa.md`): 「Rust 소스」 → full regression (bindings change → sync gate). Lanes: asset-library `src/**`, `builtin/**` and daemon `src/lib.rs` → **both** claude and codex lanes; daemon `control/**` (help) → claude lane. GUI: the manager is unchanged and the frontend reads no library type → **off**, except one start scene below.
 
 | What | Checked by | Unit |
 |---|---|---|
@@ -259,10 +259,10 @@ Sequential — `lib.rs`, `path.rs`, `gate.rs` and the test fixtures overlap in e
 - **ADRs to write after review (implement flow §0-1):** a new ADR for UD2–UD9 and the §3.2 / §3.5 / §3.6 rules (implements ADR-0396 decision 4); amendments —
   - ADR-0375 (the setting is a mount list) · ADR-0381 (per mount command; repeat after a failed save) · ADR-0382 (first-scan answer per mount; bounded stat and the overlap re-check in the boot-scan job before the walk ticket; decision 7 per mount);
   - ADR-0324 decisions 4 and 6 and ADR-0366 decision 3 (tickets: the rename primitive, the stat before the ticket);
-  - ADR-0361 decision 1 (+「영향」) and decision 3, ADR-0387 decision 2 (per mount, `mount` arg, an overlapping mount blocks);
+  - ADR-0361 decision 1 (+「Consequences」) and decision 3, ADR-0387 decision 2 (per mount, `mount` arg, an overlapping mount blocks);
   - ADR-0320 decisions 1–2 (trash in each mount; mount tops cannot be deleted) and decision 4 (a cross-mount move or overwrite touches two `.trash`);
-  - ADR-0312 decision 3 (UD6 a), decision 5 (first start registers mount `library`), decision 7 (+「영향」 — trash, exclude and the built-in per mount) and its 「영향」 「two root management commands」;
-  - ADR-0315 decision 3 (UD5 B) · ADR-0365 (each mount folder may be a link) · ADR-0330 (relink across mounts) · ADR-0386 decision 5 (`agent.new` re-checks the change number inside the registry insert and judges again on a change — the lock release stays), decision 13 and the last 「영향」 bullet (`setRoot` retired, `list` loses `builtins`); ADR-0335 decision 4 and ADR-0320 decision 4 (9b's cross-mount and overwriting move, §3.6).
+  - ADR-0312 decision 3 (UD6 a), decision 5 (first start registers mount `library`), decision 7 (+「Consequences」 — trash, exclude and the built-in per mount) and its 「Consequences」 「two root management commands」;
+  - ADR-0315 decision 3 (UD5 B) · ADR-0365 (each mount folder may be a link) · ADR-0330 (relink across mounts) · ADR-0386 decision 5 (`agent.new` re-checks the change number inside the registry insert and judges again on a change — the lock release stays), decision 13 and the last 「Consequences」 bullet (`setRoot` retired, `list` loses `builtins`); ADR-0335 decision 4 and ADR-0320 decision 4 (9b's cross-mount and overwriting move, §3.6).
 - **Parent TRD:** item 21's title 「several library roots」 → 「library mounts」; body → status line + link; 9b's item gains a pointer to §3.6.
 
 ## 13. Review record

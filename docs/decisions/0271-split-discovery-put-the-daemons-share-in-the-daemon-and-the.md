@@ -54,8 +54,8 @@ The user (2026-10-02): with the network approach, only the daemon needs the fold
 
 ## Rationale
 
-- **User decision 2026-10-02** — the quotation in 「맥락」 above · the `DataLayout` split (the answer to the item 「2-2 착수 전 사용자 결정」 in memo §11).
-- **Code cross-check (2026-10-02 · `d5ac725`)** — the table in 「맥락」 above (the result of running `rg "DataLayout|default_data_dir|find_install_root|engram_dashboard_discovery::"` outside discovery, and each function body) · the shell's dev-dependency (`engram-dashboard-daemon`) · the shell's runtime dependencies (`tokio` · `engram-dashboard-net` · `engram-dashboard-protocol`).
+- **User decision 2026-10-02** — the quotation in 「Context」 above · the `DataLayout` split (the answer to the item 「2-2 착수 전 사용자 결정」 in memo §11).
+- **Code cross-check (2026-10-02 · `d5ac725`)** — the table in 「Context」 above (the result of running `rg "DataLayout|default_data_dir|find_install_root|engram_dashboard_discovery::"` outside discovery, and each function body) · the shell's dev-dependency (`engram-dashboard-daemon`) · the shell's runtime dependencies (`tokio` · `engram-dashboard-net` · `engram-dashboard-protocol`).
 - **T-10 closing reason** — the T-10 line in `docs/tracking-archive.md`.
 
 ## Consequences / invariants

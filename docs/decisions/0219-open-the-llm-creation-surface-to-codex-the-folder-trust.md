@@ -1,6 +1,6 @@
 # ADR-0219: Open the LLM creation surface to codex — the folder-trust modal is TUI-only
 
-- Status: Accepted (2026-09-22, basis: codex-cli 0.155.1 measured — see 「근거」 below) · partly replaced by ADR-0270 (the shell gate_backend door of decision 2 and the shell rejection-arm guard in the consequences) · partly replaced by ADR-0279 (the claude-pinned door axis of decision 5)
+- Status: Accepted (2026-09-22, basis: codex-cli 0.155.1 measured — see 「Rationale」 below) · partly replaced by ADR-0270 (the shell gate_backend door of decision 2 and the shell rejection-arm guard in the consequences) · partly replaced by ADR-0279 (the claude-pinned door axis of decision 5)
 - Related: Amends ADR-0215 (the clause blocking codex on the LLM creation surface) · ADR-0187 (app-server confirmed as the codex path of its two) · ADR-0194 (terminal vs JSON is a backend-neutral axis) · ADR-0078 (the output mode is fixed at creation time) · ADR-0155 (declarations sit next to the producer) · CLAUDE.md 「LLM-우선 제어」 · `crates/engram-dashboard-agent/src/commands.rs`(`LLM_BACKEND_POLICY`) · `src-tauri/src/layout/apply.rs`(`gate_backend`) · `src/commands/registry.ts` · `docs/process/S21-codex-backend/trd.md` §6-G · step-log S21 · Amended by ADR-0270 (the shell gate_backend door of decision 2 and the shell rejection-arm guard in the consequences) · Amended by ADR-0279 (the claude-pinned door axis of decision 5)
 
 ## Context
@@ -22,7 +22,7 @@ And **real confusion occurred while the rejection was alive** — the descriptio
 ## Rejected alternatives
 
 - **(a) Read codex's `config.toml` before spawn to check the trust state** — dropped. ① TOML direct dependency grows in the core crate ② the **path-key matching rules** of that file (case · separators · UNC · variable expansion) have to be measured separately before the decision stands ③ the failure mode it pays to block **does not exist on this path, as the measurement result shows**. It is a gate that guards nothing.
-- **(b) Leave the rejection as it is** — dropped. It blocks a feature the user requested, and **the reason that rejection put forward is no longer true**. If it is kept closed on a reason that is not true, callers believe that advertisement and work around it (it actually happened — 「맥락」 above).
+- **(b) Leave the rejection as it is** — dropped. It blocks a feature the user requested, and **the reason that rejection put forward is no longer true**. If it is kept closed on a reason that is not true, callers believe that advertisement and work around it (it actually happened — 「Context」 above).
 - **(c) Open the model and reasoning-effort argument surface in the same round** — dropped. ★The user explicitly set this round's scope to **spawn only**★. Deciding the argument vocabulary is a separate decision, and squeezing it in here changes the contract shape twice.
 
 ## Rationale

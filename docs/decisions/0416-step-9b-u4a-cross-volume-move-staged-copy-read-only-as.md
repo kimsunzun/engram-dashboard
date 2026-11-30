@@ -16,7 +16,7 @@ Step-9b U4a built the cross-volume move: a volume probe per folder pair, a stage
 
 ## Rejected alternatives
 - **Open by path, following** (round-1 code) — a file or a folder above the item swapped for a link after the listing is read through. (review Codex rounds 1–2; tests swapping a file, a folder inside and a folder above the item mid-listing and mid-copy)
-- **No-follow open only** — `FILE_FLAG_OPEN_REPARSE_POINT` opens every reparse point as itself and bypasses its filter, so a placeholder could be read raw with matching size, time and identity. (review lead and risk round 2; measured: WOF compression hides its reparse point and reads correctly either way; cloud and dedup not measurable here — 약함 for those cases, the reopen keeps the link guarantee either way)
+- **No-follow open only** — `FILE_FLAG_OPEN_REPARSE_POINT` opens every reparse point as itself and bypasses its filter, so a placeholder could be read raw with matching size, time and identity. (review lead and risk round 2; measured: WOF compression hides its reparse point and reads correctly either way; cloud and dedup not measurable here — weak for those cases, the reopen keeps the link guarantee either way)
 - **Answer the staging by its virtual path only** — after a relocate, rename or removal of the mount it points elsewhere or nowhere. (review Codex round 1; test resolves the returned location)
 - **Trash every staging on a refusal or a vanished source** — the staging may be the only complete copy, and staging rows are not restorable. (review Codex round 1, risk round 2)
 - **Item-name temp names** (`<name>.tmp<pid>.<n>`) — an item within ~12 units of the 255 limit fails at the probe, even inside one mount. (review risk / lead round 1; test with a 250-unit name)

@@ -12,7 +12,7 @@
 | File identity | **Windows = `volume_serial_number()` + `file_index()` of `winapi-util::file::information(handle)` · elsewhere = `dev`/`ino` of std unix `MetadataExt`** (inside the platform crate) | winapi-util 0.1.11 is already locked. The no-crate alternative = `windows` 0.58 + `Win32_Storage_FileSystem` with `GetFileInformationByHandle` (the TRD §1-6 plan) | file-id 0.2.3 |
 | Path key | **hand-written `platform::fs::path_key`** — ★corrected by the review★ below | the crate that does that job does not match the NTFS rules | none |
 
-★**Three corrections the review forced** (details in 「적대 리뷰 결과」 below)★
+★**Three corrections the review forced** (details in "Adversarial review result" below)★
 
 1. **Path key = main decision.** The collector's proposal (「문자마다 `to_uppercase()` 가 한 글자일 때만」) was **refuted** — it maps a supplementary-plane letter (e.g. U+10428 → U+10400) with a one-character mapping to make two names equal that NTFS distinguishes, so they collide. **Decision: uppercase per UTF-16 code unit, BMP units only (do not touch surrogates), with the OS uppercase mapping (`RtlUpcaseUnicodeChar` or `LCMapStringEx` invariant UPPERCASE — which one is chosen in the pilot). `same_path` = key match. The match with NTFS is measured in the implementation pilot.**
 2. **File identity = prefer the 128-bit `FileIdInfo` (`GetFileInformationByHandleEx`) where supported**, and keep a documented fallback (volume serial number + 64-bit index). Volume serial number + 64-bit index may not be unique on ReFS. The pick above is based on 「잠금에 이미 있는 것」, and the nearest way to get even the 128-bit one is the file-id crate (does both) or platform calling `FileIdInfo` directly — chosen in the pilot.
@@ -64,7 +64,7 @@ Two additions: in a folder with **Windows per-folder case sensitivity** (WSL `fs
 - **macOS:** APFS ignores both case and normalization by default, so a faithful key requires folding + NFC/NFD (`unicode-normalization` 0.1.26 — not in the lock). For now it is a **documented gap** (the APFS claim was not fetched again to confirm).
 - **Per-folder case sensitivity (Windows):** see the added note in the corrections.
 
-## Adversarial review result (적대 리뷰 결과)
+## Adversarial review result
 
 | # | Severity | Finding | Handling |
 |---|---|---|---|

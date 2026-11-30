@@ -48,7 +48,7 @@ Collected separately in §10. If the "What we do not do" items are not pinned do
 
 ## 2. Module boundaries and file layout
 
-**Crate name = `engram-dashboard-transport`** (short name `transport`). ★**Basis for the decision and the remaining ambiguity**★ — ADR-0177 decision 1 writes the name only as 「`transport`」, and the same ADR's 「영향」 warns *「crate 이름이 `engram-dashboard` 접두를 벗으면 CI 의존 상한 게이트가 그 crate 를 조용히 안 본다」*. The two lines do not fit each other. This document reads it with **the same convention as the other six members** (the short name in documents and conversation, the prefixed form for the package — `net`·`agent`·`base`·`command` are all like that) and chose the prefixed form, so the gate regex needs no touching. **If you really intend to drop the prefix, see §11-13.**
+**Crate name = `engram-dashboard-transport`** (short name `transport`). ★**Basis for the decision and the remaining ambiguity**★ — ADR-0177 decision 1 writes the name only as 「`transport`」, and the same ADR's 「Consequences」 warns *「crate 이름이 `engram-dashboard` 접두를 벗으면 CI 의존 상한 게이트가 그 crate 를 조용히 안 본다」*. The two lines do not fit each other. This document reads it with **the same convention as the other six members** (the short name in documents and conversation, the prefixed form for the package — `net`·`agent`·`base`·`command` are all like that) and chose the prefixed form, so the gate regex needs no touching. **If you really intend to drop the prefix, see §11-13.**
 
 The file layout follows this repository's lib convention as is — **flat `src/*.rs`, no subdirectories, unit tests inline in `#[cfg(test)]`, integration in `tests/`** (`net` 6 files · `command` 11 files · `messaging` 7 files all have this shape).
 
@@ -290,7 +290,7 @@ pub enum ConnectFailure {
 }
 ```
 
-`RequestError::NotARequest` preserves today's behavior — `mod.rs:704-706` already rejects with *「send_command: request_id 없는 명령은 reply 를 기대할 수 없다」*. ★And this closes the `CommandOutcome` clause of ADR-0181 「영향」 structurally★: since `command_request_id` gives `None` for that variant, putting it into `request()` yields an **immediate `NotARequest`, not a permanent wait**.
+`RequestError::NotARequest` preserves today's behavior — `mod.rs:704-706` already rejects with *「send_command: request_id 없는 명령은 reply 를 기대할 수 없다」*. ★And this closes the `CommandOutcome` clause of ADR-0181 「Consequences」 structurally★: since `command_request_id` gives `None` for that variant, putting it into `request()` yields an **immediate `NotARequest`, not a permanent wait**.
 
 ---
 
@@ -435,7 +435,7 @@ pub enum TransportEvent<W: Wire> { /* 전부 peer: PeerId 를 갖는다 */ }
 | `DecodeFailed` | `peer` · `generation` · `reason` (string) | `Wire::decode` failed. **Whether to cut the connection is policy** — §11-11 |
 | `AmbiguousRole` | `peer` | One `In` was reported as both a reply and a stream fragment (a §3-1 contract violation) |
 
-★**This list is the crate boundary**★ (ADR-0182 「영향」) — agent errors and command failures are **not here**. They are things the upper layer knows, and merging them is done later by the screen.
+★**This list is the crate boundary**★ (ADR-0182 「Consequences」) — agent errors and command failures are **not here**. They are things the upper layer knows, and merging them is done later by the screen.
 
 **Side benefit:** these events are the **observation points** of the §8 in-memory verification — as ADR-0182 wrote, the harness of ADR-0177 decision 8 gets 「무엇을 보고 판정할지」 from here.
 
@@ -546,7 +546,7 @@ members = [
 
 CI adds one line `cargo test --locked -p engram-dashboard-transport --all-features` to the `backend` job, and adds the four gates above to the `fmt + isolation gates` job. **The workspace regression (`cargo test --workspace`) picks up this crate automatically, so there is nothing to touch there** — but **the test-binary count grows from 43** (the canonical home of that figure is CLAUDE.md 「빌드·검증 명령」 and it is not counted here).
 
-★**ADR-0130's undecided `frame_port` feature does not wake up**★ — ADR-0177 「영향」 warned *「새 crate 가 그 계약을 참조하려 하면 즉시 걸린다」*, but this design does **not reference** `net::frame_port` (workspace dependency 0). It newly defines `Frame` and `Link` as its own, and that the two **overlap in shape with net's is intentional** (later, when net is retired at step ④, one side disappears).
+★**ADR-0130's undecided `frame_port` feature does not wake up**★ — ADR-0177 「Consequences」 warned *「새 crate 가 그 계약을 참조하려 하면 즉시 걸린다」*, but this design does **not reference** `net::frame_port` (workspace dependency 0). It newly defines `Frame` and `Link` as its own, and that the two **overlap in shape with net's is intentional** (later, when net is retired at step ④, one side disappears).
 
 ---
 
@@ -561,7 +561,7 @@ CI adds one line `cargo test --locked -p engram-dashboard-transport --all-featur
 | **Modifying the existing `net`** | ADR-0177 decision 1 — ★not torn up in this work★ |
 | **Relaying messages between daemons** | Addressing, loop-back prevention and an absent peer are all undesigned. Later research (§12-1) |
 | **Remote authentication · pairing · TLS · remote address discovery** | ADR-0177 「미룬 것」. Authentication is **the same problem as multi-client identity, so they are solved together** |
-| **Per-client rewind · multi-client input authority · screen-state sync** | ADR-0179 「영향」 left all four undecided |
+| **Per-client rewind · multi-client input authority · screen-state sync** | ADR-0179 「Consequences」 left all four undecided |
 | **Pairing-number generation** | The canonical one is in `protocol` (`RequestId::new`) |
 | **Envelope struct definition** | ADR-0177 decision 5 — ★the envelope is owned by the consumer★. It does not change wire bytes |
 | **Version·capability negotiation decision** | The share of the consumer's (daemon's) `Handshake` implementation (ADR-0178) |
@@ -599,14 +599,14 @@ CI adds one line `cargo test --locked -p engram-dashboard-transport --all-featur
 3. **The queue-limit default.** The shell-side 512 is safe because it preserves the current value, but **when attaching to the daemon side (step ④) it must be set at or below the rewind ring** (the 4608 > 4096 extraction in the ADR-0177 rationale). Decide now or then.
 4. **The `write_deadline` value.** No measurement. 5s was chosen among industry reference values and its only rationale is 「`ping_interval` 보다 작아야 한다」.
 5. **Turning on bidirectional keepalive makes the daemon send a ping to each of N clients every 20 seconds.** Today there is one client so it was not a problem. Leave the period as is, or grow it with the number of peers.
-6. **Changing the reconnect limit to 3 splits four places.** `connection.rs:77` (constant 5) · `src/api/wsTransport.ts:352` (constant 5) · `src/api/agentClient.ts:132`·`src/api/daemonControl.ts:92` (prose 「5회」). ★The crate default 3 is explicitly allowed by ADR-0180 「영향」★ (the violation is not the value but *the injection path disappearing*). **Who aligns it and when — outside this scope, but the moment the crate is stood up, the two layers diverge.**
+6. **Changing the reconnect limit to 3 splits four places.** `connection.rs:77` (constant 5) · `src/api/wsTransport.ts:352` (constant 5) · `src/api/agentClient.ts:132`·`src/api/daemonControl.ts:92` (prose 「5회」). ★The crate default 3 is explicitly allowed by ADR-0180 「Consequences」★ (the violation is not the value but *the injection path disappearing*). **Who aligns it and when — outside this scope, but the moment the crate is stood up, the two layers diverge.**
 7. ★**Fix `Listener` (the accept side) now, or leave only a shell.**★ **Here 「나중에 리팩터 안 하게」 and 「구조 작게」 collide head-on.** ADR-0179 decision 3 pinned that *「N 개에 붙는다」 and 「N 개를 받는다」 are the same registry and the same supervision*, and `Handshake` is already direction-symmetric, so the accept side sits on as is. But **this scope (①) verifies only the dial side.** The trade-off: fixing it now adds one public type without verification, and leaving it for later changes the `Registry::new` signature then (every consumer has to touch it).
 8. **Does the consumer build `PeerId` or does the crate draw a number.** This value is the **event's origin marker**, so it later appears on screen as is — it touches what the user feels. The current proposal is that the consumer gives a string (like the name of the daemon's data folder).
 9. **The jitter randomness source.** Draw it from clock + `PeerId` hash with no dependency, or bring in `uuid` (or `rand`). The current proposal is the former and there is a precedent (`profile.rs:680`).
 10. **The absence of `tracing`.** While the consumer does not read events, the trace is 0. Accept it, or does the crate also flow events to `tracing`.
 11. **When `Wire::decode` fails, drop only that frame or cut the connection.** It touches what the user feels (does the screen get cut off wholesale because one frame broke). The current proposal is to leave it open as a **policy value** with the default 「버리고 사건만」, but then a combination arises where the protocol keeps running out of step.
 12. **When the inbound queue is full.** Today the shell has no such queue at all (it goes straight to the Tauri Channel). The new crate places an `Incoming` channel, so **a new failure mode arises** — what to do when the shell is slow.
-13. **The crate-name prefix.** This document settled on `engram-dashboard-transport` (the same convention as the other six members). ADR-0177 decision 1 wrote only 「`transport`」, and the same ADR 「영향」 warns that if the prefix is dropped the gate does not see it — **the two lines do not fit, so one side must be chosen.**
+13. **The crate-name prefix.** This document settled on `engram-dashboard-transport` (the same convention as the other six members). ADR-0177 decision 1 wrote only 「`transport`」, and the same ADR 「Consequences」 warns that if the prefix is dropped the gate does not see it — **the two lines do not fit, so one side must be chosen.**
 
 ### Record only, do not decide (as instructed)
 

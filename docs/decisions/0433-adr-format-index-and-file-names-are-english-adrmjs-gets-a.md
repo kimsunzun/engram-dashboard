@@ -15,7 +15,7 @@ ADR-0383 decision 6 kept Korean file names, the ADR lint tokens and the ADR inde
 ## Rejected alternatives
 - Make `adr.mjs` English-only — skill-factory's Korean ADRs and binding (`--status-vocab 채택,제안,폐기,거부`) would break.
 - A dashboard-only conversion script — open branches need to re-run the conversion after merging master, and the token knowledge already lives in `adr.mjs`.
-- Keep the Korean structure (ADR-0383 decision 6 as written) — every new ADR keeps adding Korean; the user asked for it to go (사용자 직접 기각, 2026-11-30).
+- Keep the Korean structure (ADR-0383 decision 6 as written) — every new ADR keeps adding Korean; the user asked for it to go (rejected directly by the user, 2026-11-30).
 - Stamp wording `partially superseded by` — contains `superseded by`, which the lint pairs on case-insensitively.
 
 ## Rationale

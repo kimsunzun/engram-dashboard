@@ -1,7 +1,7 @@
 # Cross-root move practice — move or copy, and do references follow (2026-10-30)
 
 - **Status:** `/research` light — collector 1 · main grounding spot-check (read the Eagle support document directly) · no adversarial review (light). Awaiting decision — after G25 in the S25 decision memo, 「루트 사이 파일 옮기기」.
-- **Use:** In the multi-root setup (G25) of the S25 asset library, when moving a file from root A to root B, decide between (가) copy only and (나) also allow move (references follow).
+- **Use:** In the multi-root setup (G25) of the S25 asset library, when moving a file from root A to root B, decide between (ga) copy only and (na) also allow move (references follow).
 - **Confidence legend:** certain = primary document checked directly · likely = primary document summary · community post · unknown = not found.
 
 ## Conclusion
@@ -34,10 +34,10 @@ Sources:
 
 ## For us
 
-| | (가) between roots = copy only | (나) allow move · references follow | (다) Explorer shape — same drive = move · different drive = copy · Shift = move |
+| | (ga) between roots = copy only | (na) allow move · references follow | (da) Explorer shape — same drive = move · different drive = copy · Shift = move |
 |---|---|---|---|
 | Peers | Eagle · Blender (direct peers — several libraries) | Lightroom (catalog) | Windows Explorer — P5 set move and conflict by Explorer's rules |
-| Cost | 0 — copy (P6) as is | a cross-drive move = copy then delete via a journal · no precedent for failure handling | bears the whole cost of (나) (Shift opens up move) |
+| Cost | 0 — copy (P6) as is | a cross-drive move = copy then delete via a journal · no precedent for failure handling | bears the whole cost of (na) (Shift opens up move) |
 | References | if the original is deleted, 「찾을 수 없음 · 다시 연결」 — the user's job | follow | follow if it is a move; the original stays if it is a copy |
 
 ## Gaps · what could not be confirmed

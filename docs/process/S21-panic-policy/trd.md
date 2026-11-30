@@ -35,7 +35,7 @@
 | User decision ② 2026-10-12 | Containment is only for units that do not change state or are isolated — units that change state are not contained | This revision — the lock-poisoning policy · the multi-step span device are no longer needed |
 
 - **Basis (`docs/research/panic-practice-peers-2026-10-12.md`):** 「가두지 못한 패닉 = 끝」 is a common shape (tikv · materialize · zed · zellij — conclusion 1). The contained range is usually narrow — rust-analyzer contains only read-only requests and leaves state-changing handling 「isn't guarded by `catch_unwind`」 (its repo `crates/rust-analyzer/src/handlers/dispatch.rs:34-44` — conclusion 2). 「표시 + 표시 밖이면 훅이 끝냄」 has a precedent in materialize — a per-thread counter `CATCHING_UNWIND` · abort if outside it (`src/ore/src/panic.rs` — conclusion 3). If the state-changing side is not contained, no lock-poisoning rule is needed (conclusion 4 · rust-analyzer's solution).
-- **Requirements that went away with it:** the statement in the 「영향」 of ADR-0290, 「정상 종료 경로는 오염된 공유 락에서도 끝까지 가야 한다」, existed because the panic exit took that path. The panic no longer takes that path — poisoning tolerance of StopDaemon itself is out of scope (§7).
+- **Requirements that went away with it:** the statement in the 「Consequences」 of ADR-0290, 「정상 종료 경로는 오염된 공유 락에서도 끝까지 가야 한다」, existed because the panic exit took that path. The panic no longer takes that path — poisoning tolerance of StopDaemon itself is out of scope (§7).
 
 ---
 
@@ -166,7 +166,7 @@ Contain only when all four hold. If any one is missing, do not contain → exit 
 
 ### 4-7. Profile switch
 
-Delete the one line `panic = "abort"` at `Cargo.toml:40` (the default is unwind). Since all earlier units do nothing under abort, the rollback = this one line. So no compile guard that 「abort 면 빌드를 멈추는」 is put in. The executable size change is measured in this unit (ADR-0288 「영향」 wrote that it was not measured). ★But if rolled back, the descriptions of contained places in the comments U4 rewrote (「실패로 접힌다」) become false again in the deployed build — to find them: `rg "ADR-0292" crates src-tauri/src`★ (U4-C review recommendation).
+Delete the one line `panic = "abort"` at `Cargo.toml:40` (the default is unwind). Since all earlier units do nothing under abort, the rollback = this one line. So no compile guard that 「abort 면 빌드를 멈추는」 is put in. The executable size change is measured in this unit (ADR-0288 「Consequences」 wrote that it was not measured). ★But if rolled back, the descriptions of contained places in the comments U4 rewrote (「실패로 접힌다」) become false again in the deployed build — to find them: `rg "ADR-0292" crates src-tauri/src`★ (U4-C review recommendation).
 
 ---
 

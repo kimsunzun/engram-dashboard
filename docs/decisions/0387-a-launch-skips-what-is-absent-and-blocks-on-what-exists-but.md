@@ -16,21 +16,21 @@ ADR-0374 made a launch skip missing items and an unusable library root instead o
 7. **Telling the agent.** The skipped items are appended to the merged instructions as a launch note (names, else a count, else nothing — the note can never turn a skip into a refusal). A backend whose instructions replace the user's own (codex) gets no note when Engram has no instruction text of its own (`trim()`-empty); the reply notice and the log still name the skip. Skip notices in the reply are once per agent (ADR-0341 decision 5); the log line is every launch.
 
 ## Rejected alternatives
-- **Skip everything, unreadable included, and only notify** — a share that is slow or down would drop that folder's rules or the whole library on every launch, silently except for a notice. Offered to the user as option B and rejected (사용자 직접 기각).
-- **Keep the draft's mix: unreadable folder entry blocks, unreadable library root skips** — two rules for the same "storage not reachable" case. Rejected by the user (「같은 기준으로해」, 사용자 직접 기각).
-- **Keep the unreadable folder entry as a `folder-not-found` row with a `why`** (smaller change) — the screen would say "not found" for a folder that exists, and the split would have to read folder statuses instead of the row kind. Rejected by the user (「별도로 구분해」, 사용자 직접 기각).
+- **Skip everything, unreadable included, and only notify** — a share that is slow or down would drop that folder's rules or the whole library on every launch, silently except for a notice. Offered to the user as option B and rejected (rejected directly by the user).
+- **Keep the draft's mix: unreadable folder entry blocks, unreadable library root skips** — two rules for the same "storage not reachable" case. Rejected by the user (「같은 기준으로해」, rejected directly by the user).
+- **Keep the unreadable folder entry as a `folder-not-found` row with a `why`** (smaller change) — the screen would say "not found" for a folder that exists, and the split would have to read folder statuses instead of the row kind. Rejected by the user (「별도로 구분해」, rejected directly by the user).
 - **Read "absent" from `ErrorKind::NotFound` alone** — measured: Windows answers `NotFound` (raw 3) for an unreachable UNC path, so a down share would be skipped.
 - **Probe the share inside each worker's stat** — the worker gets only a path, no required/advisory need and no per-launch store (code: `run_op` → `FolderOps::stat`), so the probe could neither be shared per launch nor skipped for advisory asks.
 - **Give a codex agent a note-only instruction text** — `-c developer_instructions` and the JSON `developerInstructions` replace the user's own config value (ADR-0215), so one skipped item would drop the user's instructions for that launch.
-- **Repeat the skip notices on every launch** — the user rejected repeating notices earlier (「알면서 쓰는사람도 있을텐데 그 메세지 실행하면서 계속 보면 안되잖아」, 사용자 직접 기각); a changed skip set still shows again.
+- **Repeat the skip notices on every launch** — the user rejected repeating notices earlier (「알면서 쓰는사람도 있을텐데 그 메세지 실행하면서 계속 보면 안되잖아」, rejected directly by the user); a changed skip set still shows again.
 
 ## Rationale
-- The user's decisions (상태 line), each given after main's plain-words table of what is skipped and what blocks.
+- The user's decisions (Status line), each given after main's plain-words table of what is skipped and what blocks.
 - Convention (light check in the TRD §8): git skips a missing `include.path` file silently and stops on one it cannot read; OpenSSH skips an `Include` that matches no file; codex refuses to start when its `model_instructions_file` cannot be read. What Claude Code does with a missing `@import` was not confirmed.
-- Main's measurement of `NotFound` on unreachable UNC paths (맥락).
+- Main's measurement of `NotFound` on unreachable UNC paths (Context).
 - TRD reviewed deep (lead, risk-axis lens, Codex), five rounds, PASS.
 
 ## Consequences / invariants
 - The launch split is by row kind: `Missing` rows (and the absent-root ④ row at the read entrances) are skipped; every other row blocks. Code: asset-library `resolve.rs` (`Resolution` split, `RootState` absent/unreadable, `folder-unreadable`), `lib.rs` (`root_state`, typed `stat_root`, `status`, `mark_links`), `agent_edit.rs` (`RootSeen` follows the same root rule as `agent.presets`, ADR-0384), `folder.rs` (`BoundedIo::stat_all` share probe), `edit.rs` (folder refusals, `mark_row_link`), `launch.rs` (`launch_check`, `prepare_in`, `Stamp`), platform `fs::share_root`, agent `launch.rs` codes, `commands.rs` `workspace_refusal`, backend `instructions_append`.
 - Accepted risks: a skipped settings file can drop a permission limit (ADR-0374); a local-drive path that reaches a share through a directory link is not probed; a resumed codex JSON thread keeps instructions whose file was deleted when Engram then has no instruction text; what a disconnected mapped drive letter answers is unconfirmed (QA live check).
-- ADR-0361 「영향」 bullet 2 (no folder IO or command-line judgment for a ④ resolution) still holds for the unreadable-root refusal; the absent-root path runs the normal launch.
+- ADR-0361 「Consequences」 bullet 2 (no folder IO or command-line judgment for a ④ resolution) still holds for the unreadable-root refusal; the absent-root path runs the normal launch.

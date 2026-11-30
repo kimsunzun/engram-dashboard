@@ -40,7 +40,7 @@ Implementation and display details [Main]:
 - **Decide 「claude 한정」 in the frontend by agent type** — backend knowledge leaks into the frontend (ADR-0004) · it loses the fallback for when the line does not arrive (decision c).
 
 ## Rationale
-- **User decision ⑫ (2026-09-28)** — the original words are at the head of 「결정」. Record = TRD §11 ⑫.
+- **User decision ⑫ (2026-09-28)** — the original words are at the head of 「Decision」. Record = TRD §11 ⑫.
 - **B2 spike measurement** — on 14/14 interrupted turns it comes before the `result` · it remains in the transcript as a `user` line · today's translation is `Structured{kind:"user"}` (research §1 · §9 · §10-1).
 - **Main decisions a–d** — delegated by the user (quoted above). Can be reversed.
 - ★**Verification status**★ — before implementation (no code changed). Whether this line is used in situations other than interrupts is **unknown**. GUI measurement plan = TRD §8-2 F2 ②.

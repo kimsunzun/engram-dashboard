@@ -23,7 +23,7 @@ Those three were left as trap wording on the help screen. To delete that wording
 - **Attach custom deserialization to the declaration macro** — ★impossible (measured)★. The `@typedef enum` arm of `declare_commands!` stamps the derive list as fixed and has no place to accept declaration-site attributes. `macro_rules!` cannot turn an identifier into a lowercase string, so it cannot produce `serde(alias)` either. Instead of tearing the macro apart, we used the point whose very reason for existing is already 「광고한 스키마와 serde 사이를 조정한다」 (to coordinate between the advertised schema and serde).
 - **Narrow the tolerance to the `backend` field** — the coordination point cannot see which field it is handling, so **field names would have to be hard-coded by hand**. That list goes stale every time a field is added, and a stale list creates 「왜 이 칸만 안 되나」 (why does only this field not work). We chose the broad side.
 - **Fold `backend` once more in the frontend** — the core already absorbs it, so it would not be rejected. Folding again here makes **two normalization points**, and on the day the two diverge there is no telling which one is true.
-- **Absorb underscore and camelCase differences too** — not done. The axis of this tolerance is letter case alone. So `LeftRight` of `slot.split --dir` and `left_right` of the frontend direct path **still remain as different spellings** (「영향」 below).
+- **Absorb underscore and camelCase differences too** — not done. The axis of this tolerance is letter case alone. So `LeftRight` of `slot.split --dir` and `left_right` of the frontend direct path **still remain as different spellings** (「Consequences」 below).
 
 ## Rationale
 

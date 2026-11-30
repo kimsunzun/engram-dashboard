@@ -25,7 +25,7 @@
 
 `작업 폴더 밖` = can the **file** of that channel be placed outside the working folder. 「이어받기」 = `resume` with a new process. 「압축 뒤」 = the next request after compacting within the same process (local compaction measured · remote compaction per source — 「한계」).
 
-| Channel | File location (outside the working folder?) | Append / replace | At start | Every turn | Resume (이어받기) | After compaction (압축 뒤) | Basis | Confidence |
+| Channel | File location (outside the working folder?) | Append / replace | At start | Every turn | Resume | After compaction | Basis | Confidence |
 |---|---|---|---|---|---|---|---|---|
 | `AGENTS.override.md` > `AGENTS.md` (each layer from the project root to the working folder) | **X** — working folder to project root | Append (one block with user · global AGENTS.md) | Read when the thread is opened, then remembered | **Not read** | Read again — changed = replacement block · gone = **withdrawal block** · same = no block | Re-injects the **remembered content** (regardless of disk) | Measured R1~R3 · R6~R7 · A | certain |
 | `project_doc_fallback_filenames` | X — name only (paths rejected) · only when there is no AGENTS.md | Append | Same as above | Same as above | Same as above | Same as above | Earlier report measured · source | certain |
@@ -95,7 +95,7 @@ R1 turned on all channels at once (profile `eng1` = two lines of `developer_inst
 - **The list is rebuilt on every request:** since the skill list is one 「world state」 field, it is rebuilt from the current disk on every request and a block is appended if it changed (`ext/skills/src/world_state.rs`). Dropping out right on the request after the deletion is the result.
 - **Per-process skill folder:** the `[skills]` settings are only `bundled` · `include_instructions` · `max_context_tokens` · `config` (turning already-discovered ones on and off), and there is no key · argument · environment variable that adds a root (`SkillsConfig` of `config/src`) — the earlier report's conclusion as is. The only outside root is the app-server `skills/extraRoots/set`.
 
-## Method (방법) — reproduction essentials
+## Method — reproduction essentials
 
 Essentials are kept to fill the gap that ADR-0216 described as 「방법의 서술이 어디에도 남지 않았다」 (the scripts themselves are session scratch and do not remain).
 
@@ -105,7 +105,7 @@ Essentials are kept to fill the gap that ADR-0216 described as 「방법의 서�
 - ★**Outbound trap**★ — point `HTTP(S)_PROXY` · `ALL_PROXY` at a logging proxy at `127.0.0.1:<포트+1>` and set `NO_PROXY=127.0.0.1,localhost`. The proxy logs the `CONNECT` and cuts the connection with 403. **codex tries to go out on its own besides model requests** — in 8 processes, `chatgpt.com` 15 · `github.com` 8 · `api.github.com` 7 · `ab.chatgpt.com` 7 (all rejected before TLS → payload 0). Saying 「외부 전송 0」 without a trap means you only saw the model requests.
 - **Real `~/.codex` unchanged check:** session jsonl 125 · `session_index.jsonl` 509 lines · `history.jsonl` 150 lines — same before and after. The scratch `CODEX_HOME` names are `h1` · `h2` (following the earlier report's `codexhome` collision warning).
 
-## Limits (한계) · not measured
+## Limits · not measured
 
 - **Interactive TUI not measured** — there is no means on this PC to drive a PTY (node-pty etc.), so `codex exec` and `app-server` were measured instead. The basis is a source reading that the code path is the same (the embedded-mode condition above).
 - **Remote compaction (OpenAI provider · our actual usage form) not measured** — the fake provider only takes local compaction. That remote compaction uses the same re-injection function is confirmed from source only (likely).

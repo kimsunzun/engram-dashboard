@@ -32,7 +32,7 @@ Sources:
 
 ## For us
 
-| | (가) marker on the preset line (proposed) | (나) marker in the file frontmatter (rulesync shape) |
+| | (ga) marker on the preset line (proposed) | (na) marker in the file frontmatter (rulesync shape) |
 |---|---|---|
 | Precedent | not found — a marker on the bundle side | rulesync (direct peer) |
 | Same file different per preset | works — common in one preset · codex-only in another preset | does not work — the file decides once |

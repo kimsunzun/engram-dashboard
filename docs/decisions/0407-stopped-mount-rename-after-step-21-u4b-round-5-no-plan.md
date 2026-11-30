@@ -13,12 +13,12 @@ ADR-0400 decision 12 said a stopped rename is finished by "the same call", and a
 
 ## Rejected alternatives
 - **Stop answer carries the digest of what is left, computed after the hold (round-4 fix as built)** — admits a file edited between the hold and the digest into a confirmation the caller never saw. Basis: review round 5 (lead and Codex, must).
-- **Compute that digest inside the hold** — keeps one-call finishing, but a mount lost during the rename then needs its own rule (the repeat could finish leaving that mount's files unread without the caller seeing a plan listing them, ADR-0405 decisions 2 and 3); one more exception for a rare path. 약함 — 사용자 직접 기각 (after the convention check: no surveyed tool carries a resume token across a failure).
-- **Raise the root generation when a stop has written files, so tokens confirmed before a stop never pass again** — the generation would also mean "a rename stopped part-way", and the case it closes (every written file edited back to the old name, nothing else changed) touches only files the caller confirmed. 사용자 직접 기각 (review round-6 hold, T-122).
-- **A separate repair or resume command** — there is no progress record to repair (ADR-0335); the same rename re-plans from the files. Flyway's `repair` exists because it keeps a failed-migration history table. 약함 — 사용자에게 설명, 사용자 수용.
+- **Compute that digest inside the hold** — keeps one-call finishing, but a mount lost during the rename then needs its own rule (the repeat could finish leaving that mount's files unread without the caller seeing a plan listing them, ADR-0405 decisions 2 and 3); one more exception for a rare path. weak — rejected directly by the user (after the convention check: no surveyed tool carries a resume token across a failure).
+- **Raise the root generation when a stop has written files, so tokens confirmed before a stop never pass again** — the generation would also mean "a rename stopped part-way", and the case it closes (every written file edited back to the old name, nothing else changed) touches only files the caller confirmed. rejected directly by the user (review round-6 hold, T-122).
+- **A separate repair or resume command** — there is no progress record to repair (ADR-0335); the same rename re-plans from the files. Flyway's `repair` exists because it keeps a failed-migration history table. weak — explained to the user, the user accepted.
 
 ## Rationale
-- User decision 2026-11-23 quoted in 상태.
+- User decision 2026-11-23 quoted in Status.
 - Convention check 2026-11-23 (light): Terraform rejects a saved plan after a partial apply ("Saved plan is stale") and a plain re-run re-plans and prompts; VS Code and IntelliJ have no resume and the user re-triggers the rename with a fresh preview; git rebase `--continue` resumes without re-confirming only because the user resolves the half-done state by hand.
 - Step-21 U4b review round 5 (lead and Codex, must).
 

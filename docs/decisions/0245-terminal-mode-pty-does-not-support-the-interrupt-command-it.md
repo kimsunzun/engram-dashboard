@@ -27,7 +27,7 @@ The main agent put up A 「터미널 모드는 끊기 명령을 거절한다」 
 - **Send Esc instead of Ctrl-C** [Main] — what Esc means in a TUI depends on its state (interrupt · clear the input draft · double-Esc rewind). The command cannot know that state. And a person already sends the key directly.
 
 ## Rationale
-- **User decision ⑭ (2026-09-28)** — the original words are at the head of 「결정」. Record = TRD §11 ⑭.
+- **User decision ⑭ (2026-09-28)** — the original words are at the head of 「Decision」. Record = TRD §11 ⑭.
 - **codex TUI quits on two Ctrl-C** — the source reading in the codex TUI row of the research document (openai/codex master · at research time · commit not recorded · likely). claude = known behavior · not measured here · likely.
 - ★**Verification status**★ — implementation = TRD §7 B3c.
 

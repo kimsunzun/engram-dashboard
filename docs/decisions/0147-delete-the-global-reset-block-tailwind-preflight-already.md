@@ -25,7 +25,7 @@ How it was found: after a user report that the guidance text of the empty state 
 
 - **Measured (2026-08-18)** — in the running release build, the computed value of a `px-6` element was `0px` and the inline specification was `24px`. That is, the class is generated but loses in the cascade.
 - **User decision (2026-08-18)** — the user did not know the global rule existed, and after confirming chose the side of 「그냥 푸는」 ("just releasing it").
-- **Preflight comparison (review measurement 2026-08-18)** — the ground for being allowed to delete is not a guess but was confirmed by opening the installed Tailwind file (the path and range in 「거부한 대안」 item 1 above).
+- **Preflight comparison (review measurement 2026-08-18)** — the ground for being allowed to delete is not a guess but was confirmed by opening the installed Tailwind file (the path and range in 「Rejected alternatives」 item 1 above).
 
 ## Consequences / invariants
 

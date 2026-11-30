@@ -18,16 +18,16 @@ ADR-0312 decision 5 says that at first start, with no root, an empty `<배포판
 - **ADR-0312 decision 5** — 「record it as the root」 becomes 「write the setting at its default value」: what is recorded is the word `default`, resolved from the data root on every start, not the created folder's absolute path. The rest of decision 5 stays: an empty folder is created at the default place at first start; development and test follow the `DataLayout` rule and `ENGRAM_DATA_DIR` isolation (G35); a creation failure falls back to the unset state (M24-2); 「라이브러리 폴더 바꾸기」 (R9) stays.
 
 ## Rejected alternatives
-- **Record the absolute path at first start** (ADR-0312 decision 5 as written) — a moved distribution reads `missing`, and a copy of the distribution shares the original's library. The user chose the setting form (U-D1). Basis: descriptive (weak), 사용자 직접 기각 (U-D1).
-- **Treat a re-created or re-chosen default place as an explicit path** — the user ruled that there is one rule and no default-library concept; the default place is only the setting's default value (「그냥 동일룰이라잖아. 기본 라이브러리라는 개념은 없어. 단지 디폴트 경로가 그거일 뿐이지」). Choosing the default place again is the same as never changing it (TRD §2, §8 (c)). Basis: descriptive (weak), 사용자 직접 기각 (U-D1).
+- **Record the absolute path at first start** (ADR-0312 decision 5 as written) — a moved distribution reads `missing`, and a copy of the distribution shares the original's library. The user chose the setting form (U-D1). Basis: descriptive (weak), rejected directly by the user (U-D1).
+- **Treat a re-created or re-chosen default place as an explicit path** — the user ruled that there is one rule and no default-library concept; the default place is only the setting's default value (「그냥 동일룰이라잖아. 기본 라이브러리라는 개념은 없어. 단지 디폴트 경로가 그거일 뿐이지」). Choosing the default place again is the same as never changing it (TRD §2, §8 (c)). Basis: descriptive (weak), rejected directly by the user (U-D1).
 
 ## Rationale
-- User decision U-D1 (2026-11-17), quoted in the 상태 line; recorded in the step-9a TRD §8 (c) and applied in §2, §3.1, §3.2, §6, §7 U1 and §9 U1.
+- User decision U-D1 (2026-11-17), quoted in the Status line; recorded in the step-9a TRD §8 (c) and applied in §2, §3.1, §3.2, §6, §7 U1 and §9 U1.
 - The step-9a PRD+TRD review (full, Claude lead + codex) passed on `43f64c4f`. The U-D1 wording entered in draft 3 after that PASS and was closed by main's diff check, not re-reviewed (TRD §13).
 
 ## Consequences / invariants
 - **User-visible**: moving the distribution (or data) folder keeps the library — while the setting holds its default value, it is found in the moved folder; a copy of the folder uses its own `library`. A root the user set elsewhere stays at its absolute path (TRD §6).
-- G39 still holds: a distribution rebuild deletes `<dist>\library` (ADR-0312 「영향」).
+- G39 still holds: a distribution rebuild deletes `<dist>\library` (ADR-0312 「Consequences」).
 - `library.json`'s shape check refuses a document whose `root` is neither `"default"` nor an absolute path string (TRD §2).
 - `DataLayout` carries the data-root origin and computes `default_library_root()` without creating anything; the origin comes from the branch `data_dir::default_data_dir` already takes, returned by a sibling function (TRD §2, B22). The shell's copy (`src-tauri/src/discovery/layout.rs`) is unaffected.
 - `status` answers `root_setting` = `default` (the file says `"default"` or is not written) · `explicit`, absent when `library.json` could not be read (TRD §3.1).

@@ -33,7 +33,7 @@ The user (2026-10-02): 「패킷이 똥통이 되잖아」 · 「바닥 구조�
 
 ## Rationale
 
-- **User decision 2026-10-02** — the three 「맥락」 quotes above.
+- **User decision 2026-10-02** — the three 「Context」 quotes above.
 - **Research (`docs/research/wire-shared-types-placement-2026-10-02.md`)** — rust-analyzer (copy + `to_proto` / `from_proto`) · Cargo `cargo-util-schemas` (a shared schema with no behavior) · the JSON-RPC envelope (an opaque field) have this shape, and there is no primary source that recommends a shape where a packet crate embeds other people's types. Zed `crates/proto` is a central packet crate + per-area files (the basis of decision 2 — not the basis of the opaque field, adversarial review 4).
 - **Control messages are already JSON** — commands and events are JSON text frames and only terminal output is binary (the head comment of `protocol/src/codec.rs`). Changing this does not increase JSON. ★Not a performance argument★ — there is no trustworthy source that gave a numeric criterion at which JSON becomes a bottleneck (research conclusion 1).
 - **「두 번 파싱 안 한다」 was wrong** — `RawValue` also costs one outer validation scan + one at the edge. All it saves is the intermediate tree (adversarial review 1 → correction of conclusion 2 · decision 5 is the corrected version).

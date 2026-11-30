@@ -13,8 +13,8 @@ Convention (main 2026-11-11): generic walkers (walkdir by default, ripgrep) do n
 3. **A link is reported, not hidden**: `library.refresh` names the skipped links. A reference at or below a link inside the library resolves to a ② row with the code `path-through-link` (`args` `{path}`), never to its far side and never to 「찾을 수 없음」.
 
 ## Rejected alternatives
-- **Follow every link** (as skill loaders do) — the scan would list the far side, and a later move or delete (9b) would reach files outside the library, against ADR-0312 decision 3 (G37). Offered with (a) and (c); the user chose (a). 약함 — 사용자 직접 기각.
-- **List each link as an error row** — offered; the user chose to skip and report the links instead. 약함 — 사용자 직접 기각.
+- **Follow every link** (as skill loaders do) — the scan would list the far side, and a later move or delete (9b) would reach files outside the library, against ADR-0312 decision 3 (G37). Offered with (a) and (c); the user chose (a). weak — rejected directly by the user.
+- **List each link as an error row** — offered; the user chose to skip and report the links instead. weak — rejected directly by the user.
 
 ## Rationale
 - User decision U1 (2026-11-11), quoted above; convention check by main (walkdir default, ripgrep vs codex `codex-rs/ext/skills/src/loader/discovery.rs` and the Claude Code CLI).

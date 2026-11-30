@@ -7,7 +7,7 @@
 ADR-0315 decision 2 lists what a `LibPath` (a library reference — the `/` path from the library root) refuses: a leading or trailing `/`, an empty name, `.` and `..`, `\`, `:` and control characters. The step-7 P1 review found two spellings it lets through that reach a different place on Windows than the one spelled:
 - Win32 trims a trailing `.` or space from a name, so `rules/a.md.` opens `rules\a.md`, and `.. ` (dot, dot, space) names the root's parent, not an entry called `.. `.
 - A Win32 reserved device name (`CON`, `NUL`, `COM1`, `nul.md`, `COM1.txt` …) makes `LibPath::to_path` open a device instead of a file.
-The same review found that `replace_prefix` (the reference rewrite when a file or folder moves) compared leading names as strings, while ADR-0315 「영향」 says paths are compared through the platform `path_key` (ADR-0325), not as spelled. On Windows `Team/rules/a.md` is below `team/rules`, but a string match would leave it behind on a move.
+The same review found that `replace_prefix` (the reference rewrite when a file or folder moves) compared leading names as strings, while ADR-0315 「Consequences」 says paths are compared through the platform `path_key` (ADR-0325), not as spelled. On Windows `Team/rules/a.md` is below `team/rules`, but a string match would leave it behind on a move.
 
 ## Decision
 1. **`LibPath` also refuses a name that ends in `.` or a space**, on every OS.
@@ -17,7 +17,7 @@ Everything else in ADR-0315 decision 2 stays (UTF-8, `/` only, no root prefix, t
 
 ## Rejected alternatives
 - **Keep ADR-0315 decision 2 as written** — a stored reference could open a different file than it names (`a.md.` → `a.md`), climb out of the root (`.. `), or open a device (`NUL`). Measured by the P1 tests on the refused spellings (asset-library `path.rs` tests).
-- **Match `replace_prefix` leading names as strings** — a move of `team/rules` would leave `Team/rules/a.md` pointing at the old place on Windows, although both name one folder; ADR-0315 「영향」 already requires path comparison through `path_key` (ADR-0325). Pinned by the P1 test `replace_prefix_matches_leading_names_by_path_key_and_keeps_both_spellings`.
+- **Match `replace_prefix` leading names as strings** — a move of `team/rules` would leave `Team/rules/a.md` pointing at the old place on Windows, although both name one folder; ADR-0315 「Consequences」 already requires path comparison through `path_key` (ADR-0325). Pinned by the P1 test `replace_prefix_matches_leading_names_by_path_key_and_keeps_both_spellings`.
 
 ## Rationale
 - Main decisions from the P1 code review (2026-11-11), recorded in the P1 commit `42cede81` ("LibPath also refuses names ending in '.' or a space and Win32 reserved device names; replace_prefix matches leading names by path_key … amending ADR-0315 decision 2 — ADR in the step-7 doc pass") and child TRD §12.

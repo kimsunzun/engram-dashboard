@@ -20,18 +20,18 @@ Until now the library was walked lazily: the first request that needed the catal
 **Clauses that change:**
 - **ADR-0381 decision 1** (second and third bullets) — the first start no longer goes create → `change_root` → write; it is create → root stat → no-walk publish → write, and for the first start only a failed create or root stat publishes and writes nothing; a walk failure comes after the file is written. `set_root`'s order is unchanged.
 - **ADR-0381 decision 5** — 「Missing ⇒ the first start runs again (idempotent: the folder exists, so it walks it and writes)」 becomes: it stats, publishes and writes; the boot scan walks.
-- **ADR-0375 and ADR-0381 관련 lines** — 「ADR-0366 decision 3: `set_root` and the first start go through `change_root`」 now holds for `set_root` only.
-- **ADR-0366 「영향」** — 「9a's `setRoot` and the first-start default root call `change_root`」 now holds for `setRoot` only; decision 3 itself stays true.
-- **ADR-0335 거부한 대안 「Sweeping leftover temporary files at boot」** — the cited 2026-10-17 rule 「데몬이 켜질 때 미리 훑지 않는다」 is superseded by U-D3. The alternative stays rejected on its other ground: the user removed cleanup itself (G40 「남기고 알아서 치우라그래」 — not at boot, not at scan).
+- **ADR-0375 and ADR-0381 Related lines** — 「ADR-0366 decision 3: `set_root` and the first start go through `change_root`」 now holds for `set_root` only.
+- **ADR-0366 「Consequences」** — 「9a's `setRoot` and the first-start default root call `change_root`」 now holds for `setRoot` only; decision 3 itself stays true.
+- **ADR-0335 Rejected alternatives 「Sweeping leftover temporary files at boot」** — the cited 2026-10-17 rule 「데몬이 켜질 때 미리 훑지 않는다」 is superseded by U-D3. The alternative stays rejected on its other ground: the user removed cleanup itself (G40 「남기고 알아서 치우라그래」 — not at boot, not at scan).
 - **PRD R19** 「the daemon does not pre-scan at startup」 and the parent TRD §1-4 lines are superseded (amended in the same step's docs commit).
 
 ## Rejected alternatives
 - **Walk before the daemon is reachable** (the old first start through `change_root`) — a large library delays the daemon past the shell's discovery window. Basis: descriptive (weak).
-- **Walk lazily only at the first request** (the 2026-10-17 rule, and the normal start before this) — it leaves the first request to pay the walk. 사용자 직접 기각 (U-D3: 「백그라운드로 해. 데이터가 필요할때 훓는건 백그라운드 없을때 얘기이고.」).
+- **Walk lazily only at the first request** (the 2026-10-17 rule, and the normal start before this) — it leaves the first request to pay the walk. rejected directly by the user (U-D3: 「백그라운드로 해. 데이터가 필요할때 훓는건 백그라운드 없을때 얘기이고.」).
 - **A startup loading screen** — rare in the surveyed apps (JetBrains IDEs, rust-analyzer; Obsidian's 「Loading cache」 is the complained-about exception). Basis: light convention check (not a full research report).
 
 ## Rationale
-- User decision U-D3 (2026-11-18), quoted in the 상태 line; TRD §8 (c) U-D3, applied in §0, §1, §3.2, §4, §6, §7 U1b, §8 (a) · (b) B4 · B18 · B23, §9 U1b, §10 K8 · K9.
+- User decision U-D3 (2026-11-18), quoted in the Status line; TRD §8 (c) U-D3, applied in §0, §1, §3.2, §4, §6, §7 U1b, §8 (a) · (b) B4 · B18 · B23, §9 U1b, §10 K8 · K9.
 - B23: follows the convention of IDEs and language servers that come up first and index in the background; the entrance already makes early readers wait, so no new waiting rule is needed.
 - Launches not blocked: asked next by the user; main answered from the code (the launch check skips the entrance and reads its overlay fresh).
 - TRD draft 6 re-review 2026-11-18: Claude FIX, codex FIX — wording and test fixes applied in draft 7; draft 8 (the user's answer to the U-D3 hold) closed by main's diff check (TRD §13).

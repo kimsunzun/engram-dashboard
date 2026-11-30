@@ -119,7 +119,7 @@ The guarantee is 「not listed, refused off the socket」. An agent is the same 
 
 - The screen sends `library.emptyTrash` only from a human-gesture handler after the 「영구 삭제」 modal (ADR-0326 decision 4); empty-all sends the `bundles` with exactly the rows the view listed (ADR-0326 decision 6).
 - **No webview `__engramCmd` entry and no shell bus command may wrap `library.emptyTrash`** — an agent can call shell commands through `/control/call` relaying (ADR-0160), so a wrapper would reopen the control route. The step-11 / 12a TRDs carry a test that no registered shell or webview command reaches it.
-- **The shell's wait for launch-class envelopes.** `reply_deadline_of` (`src-tauri/src/daemon_client/connection.rs`) gives the long wait only to `Spawn` · `SpawnByCwd` · `SpawnProfile` and treats every bus envelope as ordinary (30 s) — its doc says the first Engram caller of a launch-class envelope must add the classification (ADR-0369 「영향」). The first screen caller of `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash` adds it, with a slow-envelope test; until then a screen call past 30 s times out on the shell side while the daemon finishes.
+- **The shell's wait for launch-class envelopes.** `reply_deadline_of` (`src-tauri/src/daemon_client/connection.rs`) gives the long wait only to `Spawn` · `SpawnByCwd` · `SpawnProfile` and treats every bus envelope as ordinary (30 s) — its doc says the first Engram caller of a launch-class envelope must add the classification (ADR-0369 「Consequences」). The first screen caller of `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash` adds it, with a slow-envelope test; until then a screen call past 30 s times out on the shell side while the daemon finishes.
 
 ### 4.5 Tests
 

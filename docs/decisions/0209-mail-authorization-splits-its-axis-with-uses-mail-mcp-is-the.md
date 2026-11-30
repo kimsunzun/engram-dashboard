@@ -26,7 +26,7 @@ And on which side is the official path, the assistant **had it backwards and the
 ## Rejected alternatives
 
 - **Keep the single axis (`accepts_mcp_config`) and run both on it** — then codex stays **half-open** (send authorized · receive impossible, an asymmetry written in no declaration). ★The user judged that state the worst★ (2026-09-18). The rejection basis also remains in the code — the gate that makes the grant list emit not a single line when `uses_mail == false` is that spot (`crates/engram-dashboard-daemon/src/control/mod.rs:72-74`): without that gate, we get a state in which the daemon records 「발신을 허가했다」 (send was permitted) while a mail request with the same credential is rejected.
-- **Open CLI mail to codex now** — the CLI is a **mirror and not the official path** (user correction 2026-09-18 · code basis = the two CLI header lines in 「맥락」 above). The official path is MCP, and codex's MCP injection is a global TOML override (`-c mcp_servers.<name>={…}`), so its **mechanism differs** from claude's `--mcp-config <path>` (measured) — that wiring is not in the scope of this stage.
+- **Open CLI mail to codex now** — the CLI is a **mirror and not the official path** (user correction 2026-09-18 · code basis = the two CLI header lines in 「Context」 above). The official path is MCP, and codex's MCP injection is a global TOML override (`-c mcp_servers.<name>={…}`), so its **mechanism differs** from claude's `--mcp-config <path>` (measured) — that wiring is not in the scope of this stage.
 
 ## Rationale
 

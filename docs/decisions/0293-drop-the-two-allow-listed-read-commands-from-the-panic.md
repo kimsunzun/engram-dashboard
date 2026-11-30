@@ -26,7 +26,7 @@ ADR-0292 decision 2 set the contained units as the agent side (the three output 
 
 ## Consequences / invariants
 
-- **Invariant — the bus command execution span is not contained.** To contain a command again, re-check the `effect == Read` counterexample of ADR-0292 「거부한 대안」 (`usage.get`) and the folding rule 「본문 효과 없음 → `INTERNAL`, 효과 있음 → `OUTCOME_UNKNOWN`」 (`daemon/src/command_delivery.rs` `fold_local`), and make it a new decision.
+- **Invariant — the bus command execution span is not contained.** To contain a command again, re-check the `effect == Read` counterexample of ADR-0292 「Rejected alternatives」 (`usage.get`) and the folding rule 「본문 효과 없음 → `INTERNAL`, 효과 있음 → `OUTCOME_UNKNOWN`」 (`daemon/src/command_delivery.rs` `fold_local`), and make it a new decision.
 - The command tool crate's body net (`command` `guard_panic`) is not reached in the production process — a panic outside the marker is ended by the hook first. It lives only in test builds without the hook (it is not dropped · the shell and daemon tests lean on that net).
 - The comments that pointed at the allow list — the 「셋째 그물」 comment in `daemon/src/command_delivery.rs` · the hook doc in daemon `lib.rs` · base `sync` contract 3 · the contained-unit list in agent `turn.rs` and so on — are fixed in the same change as this decision (`rg "허용 목록|PANIC_CONTAINED"`).
 - TRD `docs/process/S21-panic-policy/trd.md` §4-2 B1 is withdrawn by this decision.

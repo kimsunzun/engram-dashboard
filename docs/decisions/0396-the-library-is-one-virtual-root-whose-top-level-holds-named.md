@@ -15,8 +15,8 @@ ADR-0385 made library roots several and independent: an added root gets a name p
 ## Rejected alternatives
 - **Several independent roots with a name prefix (ADR-0385 decisions 1 and 2)** — sized at roughly 3–5k lines (per-root locking and generation, per-root launch judgement, a root-aware path type at about 50 spelling sites), and references between roots are forbidden. Basis: code survey 2026-11-21. User replaced it with this design.
 - **Keep one root, one git clone per subfolder** — works today at no cost, but every clone must sit under the same folder. Basis: code (`LibPath` is relative to the one root). Offered to the user, who answered that several paths are needed (「결국 여러 패스는 필요해보이는데」).
-- **Mounts beside a base root whose content stays at the top (unprefixed = base)** — keeps paths already written, but a mount name could collide with a top folder of the base and the base needs a rule of its own. (Basis for rejection: weak — 사용자 직접 기각) The user chose a virtual top holding only mounts.
-- **Forbid references across mounts** (one check: the first segment must be the preset's own mount) — would keep ADR-0385's 「no interference」 condition. (Basis for rejection: weak — 사용자 직접 기각) The user chose to allow references and moves across mounts.
+- **Mounts beside a base root whose content stays at the top (unprefixed = base)** — keeps paths already written, but a mount name could collide with a top folder of the base and the base needs a rule of its own. (Basis for rejection: weak — rejected directly by the user) The user chose a virtual top holding only mounts.
+- **Forbid references across mounts** (one check: the first segment must be the preset's own mount) — would keep ADR-0385's 「no interference」 condition. (Basis for rejection: weak — rejected directly by the user) The user chose to allow references and moves across mounts.
 
 ## Rationale
 - User decisions 2026-11-21 (quoted in the status line).

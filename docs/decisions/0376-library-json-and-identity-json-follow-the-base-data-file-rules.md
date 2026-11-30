@@ -29,7 +29,7 @@ Step 9a adds two persisted state files. `<data>\daemon\state\library.json` holds
    B3 states the run-only case as 「an unwritable or newer `identity.json`」: a newer file, or one that cannot be read or written, gives a run-only id plus a `warn`.
 
 ## Rejected alternatives
-- None recorded. The step-9a TRD (§8 (b) B3) names no alternative; its reason line gives only the ground for the chosen rule (see 근거).
+- None recorded. The step-9a TRD (§8 (b) B3) names no alternative; its reason line gives only the ground for the chosen rule (see Rationale).
 
 ## Rationale
 - One rule for every data file (TRD B3).

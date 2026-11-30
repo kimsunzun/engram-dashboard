@@ -1,7 +1,7 @@
 # ADR-0149: Split a slot's agent absence into three states
 
 - Status: Accepted (2026-08-18, grounds: user decision + code measurement) · partly replaced by ADR-0280 (① the spawn-wait absorption of decision (A) ② the text of decision (C), for the slot whose profile was deleted ③ the judgment in the last item of the rationale that a dead indication must not flash right after a reserved node is activated, only for a reserved slot with no memory ④ the indication of the memoryless renderer among the known limits of the impact ⑤ the reason of the rejected alternative 「삭제도 흐림으로 통일」, only for a reserved slot with no memory)
-- Related: Amends ADR-0148 (single decision of agent absence) · ADR-0019(termination classification · corpse retention) · ADR-0018(reserved node = frontend composition) · ADR-0163(meaning and comparison rule of the incarnation marker) · ADR-0164(reattach trigger · subscription deps) · `src/components/layout/ViewLayoutRenderer.tsx` · `src/components/slot/RichSlot.tsx` · ADR-0280(2026-10-06 — the leaf (`LayoutLeaf`) draws the shared veil as a fourth: only for cells that have no slot component, so the factual statement 「흐림·심볼은 세 슬롯이 한 벌로 그린다」 in 「영향」 merely grew and this is not an amendment of this ADR) · Amended by ADR-0280 (① the spawn-wait absorption of decision (A) ② the text of decision (C), for the slot whose profile was deleted ③ the judgment in the last item of the rationale that a dead indication must not flash right after a reserved node is activated, only for a reserved slot with no memory ④ the indication of the memoryless renderer among the known limits of the impact ⑤ the reason of the rejected alternative 「삭제도 흐림으로 통일」, only for a reserved slot with no memory)
+- Related: Amends ADR-0148 (single decision of agent absence) · ADR-0019(termination classification · corpse retention) · ADR-0018(reserved node = frontend composition) · ADR-0163(meaning and comparison rule of the incarnation marker) · ADR-0164(reattach trigger · subscription deps) · `src/components/layout/ViewLayoutRenderer.tsx` · `src/components/slot/RichSlot.tsx` · ADR-0280(2026-10-06 — the leaf (`LayoutLeaf`) draws the shared veil as a fourth: only for cells that have no slot component, so the factual statement 「흐림·심볼은 세 슬롯이 한 벌로 그린다」 in 「Consequences」 merely grew and this is not an amendment of this ADR) · Amended by ADR-0280 (① the spawn-wait absorption of decision (A) ② the text of decision (C), for the slot whose profile was deleted ③ the judgment in the last item of the rationale that a dead indication must not flash right after a reserved node is activated, only for a reserved slot with no memory ④ the indication of the memoryless renderer among the known limits of the impact ⑤ the reason of the rejected alternative 「삭제도 흐림으로 통일」, only for a reserved slot with no memory)
 
 ## Context
 
@@ -18,7 +18,7 @@ And one placeholder was covering **three situations of different natures** — o
 
 Differentiate ADR-0148 decision 1 (the single decision that treats death and disconnection alike) **into three states**.
 
-The decision axis is **"does this slot remember mounting that agent while it was alive"** (not whether a profile exists — the grounds are in the last item of 「근거」 below).
+The decision axis is **"does this slot remember mounting that agent while it was alive"** (not whether a profile exists — the grounds are in the last item of 「Rationale」 below).
 
 1. **(A) No memory** → 「에이전트 연결 중…」. No registry received (boot · reconnect) and **spawn wait** (right after a reserved node is activated) are absorbed together here. It is actually on its way, so that wording is right.
 2. **(B) Memory + agent absent** → **keep rendering the slot component to keep the screen content**, with dimming + symbol (ADR-0148 decisions 2 and 3 as they are), and input is blocked. Termination lands here.
@@ -32,7 +32,7 @@ The decision axis is **"does this slot remember mounting that agent while it was
 - **Unify deletion into dimming too** — dimming in a state with no content to freeze has zero information. Dimming an empty screen is misread as "something was there and it died."
 - **Erase the profile too on termination and unify into (C)** — it breaks ADR-0019's corpse retention (resumability · reason tracing). The path of reviving it from the tree as a reserved item also disappears.
 - **Treat it as absence without distinguishing (A)** — right after boot, 「연결된 에이전트가 없습니다」 flashes briefly and then gets filled. It is a defect of the same family as the restore flicker (ADR-0145).
-- **Promote the overlay to the slot wrapper (layout) to cover terminal mode as well** — consistency is better, but it duplicates RichSlot's existing decision and is a refactor beyond this scope. **This rejection remains valid** — instead of lifting it to the wrapper, each slot computes the decision from its own data and only the place that draws was gathered into a shared component (「영향」 below).
+- **Promote the overlay to the slot wrapper (layout) to cover terminal mode as well** — consistency is better, but it duplicates RichSlot's existing decision and is a refactor beyond this scope. **This rejection remains valid** — instead of lifting it to the wrapper, each slot computes the decision from its own data and only the place that draws was gathered into a shared component (「Consequences」 below).
 
 ## Rationale
 

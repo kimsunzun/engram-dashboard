@@ -17,9 +17,9 @@ The P2 risk review measured that PowerShell 7.5.5 treats U+201C, U+201D and U+20
 The rule still lives in the rewrite function itself (`path_rule` in agent `backend/hooks.rs`, which `rewrite` runs first), and asset-library calls the same rule at check. The rest of ADR-0420 decision 3 stands.
 
 ## Rejected alternatives
-- **Keep the list as ADR-0420 had it** — measured injection: a folder named with U+201C, U+201D or U+201E ran the text after it in PowerShell 7.5.5. Evidence: 실측.
-- **Refuse every non-ASCII character** — blocks legitimate non-English folder names; over-blocking against CLAUDE.md 「최소한만 막기」. Evidence: 약함 (judgement; not put to the user).
-- **Escape the quotes instead of refusing** — each shell has different escape rules, and refusing is the pattern the path rule already uses. Evidence: 약함 (judgement; not put to the user).
+- **Keep the list as ADR-0420 had it** — measured injection: a folder named with U+201C, U+201D or U+201E ran the text after it in PowerShell 7.5.5. Evidence: measured.
+- **Refuse every non-ASCII character** — blocks legitimate non-English folder names; over-blocking against CLAUDE.md 「최소한만 막기」. Evidence: weak (judgement; not put to the user).
+- **Escape the quotes instead of refusing** — each shell has different escape rules, and refusing is the pattern the path rule already uses. Evidence: weak (judgement; not put to the user).
 
 ## Rationale
 - **P2 code review, risk axis — measurements (PowerShell 7.5.5 `Parser::ParseInput` + `Invoke-Expression`; Git Bash 5.2):**

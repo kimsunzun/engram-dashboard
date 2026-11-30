@@ -1,6 +1,6 @@
 # ADR-0218: The codex session id is decided by whether the process holding the lock file is our child
 
-- Status: Accepted (2026-09-21, basis: measured — see 「근거」 below) · partly replaced by ADR-0226 (decision 6 value policy) · partly replaced by ADR-0266 (the home of the platform query in decision 11)
+- Status: Accepted (2026-09-21, basis: measured — see 「Rationale」 below) · partly replaced by ADR-0226 (decision 6 value policy) · partly replaced by ADR-0266 (the home of the platform query in decision 11)
 - Related: Amends ADR-0217 (recovery channel replaced with the lock-file holder PID) · ADR-0185 (codex does not issue an id) · ADR-0203 (vendor storage formats are not read) · ADR-0208 · ADR-0210 · ADR-0004 (isolating backend knowledge) · ADR-0175 (`base` move-in condition) · `crates/engram-dashboard-agent/src/backend/codex/mod.rs` · `crates/engram-dashboard-agent/src/platform` · step-log S21 · Amended by ADR-0226 (decision 6 value policy) · Amended by ADR-0266 (the home of the platform query in decision 11)
 
 ## Context

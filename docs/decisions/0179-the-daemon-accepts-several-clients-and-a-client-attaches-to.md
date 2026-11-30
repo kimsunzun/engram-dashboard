@@ -7,7 +7,7 @@
 
 The user requirement (2026-09-04) is **bidirectional** — **a client must attach to several daemons, and a daemon must also accept several clients (PC, mobile, and so on).** It is not a form that opens only one side.
 
-ADR-0036 is fixed as **the shell holding a single WS connection to the daemon and fanning out to the windows**, and one line of its 「영향 / 불변식」 is 「**데몬은 클라 수를 모르고 1 연결만 본다**」 (the daemon does not know the number of clients and sees only 1 connection).
+ADR-0036 is fixed as **the shell holding a single WS connection to the daemon and fanning out to the windows**, and one line of its 「Consequences / invariants」 is 「**데몬은 클라 수를 모르고 1 연결만 본다**」 (the daemon does not know the number of clients and sees only 1 connection).
 
 ★**A client attaching to N daemons alone does not break ADR-0036**★ — because from daemon A's point of view it is still one connection. What grows is **the number of peer daemons**, not the number of connections with a single daemon. **What breaks is the opposite direction, the 「데몬이 클라 여럿을 받는다」 (the daemon accepts several clients) side.** Lumping the two requirements together would kill ADR-0036 more than necessary, so this distinction is the axis of this decision.
 
@@ -29,7 +29,7 @@ ADR-0036 is fixed as **the shell holding a single WS connection to the daemon an
 | 「src-tauri가 … 자기가 소유한 레이아웃 라우팅 테이블(ADR-0035)로 각 창에 출력을 fan-out한다」 | Decision | **lives as is** — the shell→window fan-out structure is unchanged |
 
 - **「src-tauri가 데몬과 단일 WS 연결을 쥐고」 (src-tauri holds a single WS connection to the daemon) does not die either** — what that sentence speaks of is **one connection with one daemon**, and what decision 2 increases is **the number of peer daemons**. Between the shell and daemon A it is still one connection.
-- ★**This amendment does not decide 「데몬 코어/프로토콜 변경 없음(에이전트만)」 (no daemon core/protocol change (agents only)), which is attached after the same line**★ — the four items under 「영향」 below are all undecided, so what changes cannot be counted. **Do not read it as either 「그대로 유효」 (still valid as is) or 「함께 죽었다」 (died with it).**
+- ★**This amendment does not decide 「데몬 코어/프로토콜 변경 없음(에이전트만)」 (no daemon core/protocol change (agents only)), which is attached after the same line**★ — the four items under 「Consequences」 below are all undecided, so what changes cannot be counted. **Do not read it as either 「그대로 유효」 (still valid as is) or 「함께 죽었다」 (died with it).**
 - ★**The 「창마다 데몬 WS 직결(현행)」 (each window connects directly to the daemon WS (current)) that ADR-0036 rejected is still rejected — this amendment does not revive it. Do not reopen.**★ The reasons for rejection (N windows = N duplicated authentication/reconnect/discover + output sent N times + each window re-deriving the routing table the shell already has) stay as they are even when the number of connections grows.
 
 ## Rejected alternatives

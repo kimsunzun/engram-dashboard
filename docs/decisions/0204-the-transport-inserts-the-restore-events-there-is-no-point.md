@@ -28,7 +28,7 @@ So for codex there is no **「공개 전에 상대가 살아 있는 시점」** 
 - The door we insert through is **the fanned-out side**, not `core.seed`. `seed` puts only into the ring and does not send to subscribers, so if we write **after publication**, a subscriber that attached in between and already took an empty replay never sees the past.
 - That door does the seq issuance and ring push inside the replay lock and **does not touch state·finalize·turn observation** (ADR-0005/0113/0127) — it keeps the properties that seed kept, as they are.
 
-★**「공개 전」 (“Before publication”) has become 「문 열리기 전」 (“before the door opens”), and the two are not the same**★ — what changes is under 「영향」 below.
+★**「공개 전」 (“Before publication”) has become 「문 열리기 전」 (“before the door opens”), and the two are not the same**★ — what changes is under 「Consequences」 below.
 
 ## Rejected alternatives
 

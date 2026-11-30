@@ -13,11 +13,11 @@ ADR-0322 and ADR-0326 made emptying the trash and permanent deletion hand the en
 4. Unchanged: emptying and permanent deletion are human-only through the shell-only bus command `library.emptyTrash {items?}` (ADR-0322 decisions 1–3); the confirmation modal 「영구 삭제」 · 「항목 N개를 삭제하시겠습니까?」 (ADR-0326 decision 4 — it already says delete, not recycle); empty-all removes only the bundles the trash view showed (ADR-0326 decision 6); no automatic emptying (ADR-0322 decision 8).
 
 ## Rejected alternatives
-- **Hand the emptied entries to the OS Recycle Bin (ADR-0326 as written)** — a COM call on its own STA thread, per-entry result plumbing and a pilot on the daemon's detached launch, for entries already kept once in Engram's own trash; the OS bin is also absent on network shares, which step 21 made mountable. 사용자 직접 기각.
+- **Hand the emptied entries to the OS Recycle Bin (ADR-0326 as written)** — a COM call on its own STA thread, per-entry result plumbing and a pilot on the daemon's detached launch, for entries already kept once in Engram's own trash; the OS bin is also absent on network shares, which step 21 made mountable. rejected directly by the user.
 - **Delete straight to the OS Recycle Bin, no Engram trash** — an agent cannot reliably undo its own delete (no portable programmatic restore from the OS bin; on a network share the delete is permanent). Explained to the user, who kept Engram's own trash.
 
 ## Rationale
-- User decision 2026-11-23 quoted in 상태.
+- User decision 2026-11-23 quoted in Status.
 - Convention check 2026-11-23 (light): VS Code (OS trash, asks before a permanent delete when it fails), Obsidian (user picks the system trash, the vault `.trash` or permanent), Joplin (app trash), JetBrains (Local History) — one trash each.
 
 ## Consequences / invariants

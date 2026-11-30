@@ -38,7 +38,7 @@ Step 10a declares every edition-1 library, preset and agent-preset command on th
 - **Declare only `library.list {folder?}` now and add `query`, `kinds`, `builtins` with the screen step** (TRD B11's alternative) — the parent TRD already decided the shape; declaring it now avoids changing the declaration later. Basis: parent TRD (B1, Δa, G2).
 
 ## Rationale
-- Step-10a TRD: draft 1 `ba8a98d1`, draft 2 `a0646f9b` (review round 1 FIX folded), deep review (lead, risk lens on the concurrency of `setWorkspace`, `duplicate` and `agent.new`, codex) PASS at round 2 on draft 2; draft 3 `debec111` folds the round-2 권장 and the user decisions, checked by main; review record `a525c0e3`.
+- Step-10a TRD: draft 1 `ba8a98d1`, draft 2 `a0646f9b` (review round 1 FIX folded), deep review (lead, risk lens on the concurrency of `setWorkspace`, `duplicate` and `agent.new`, codex) PASS at round 2 on draft 2; draft 3 `debec111` folds the round-2 recommendation and the user decisions, checked by main; review record `a525c0e3`.
 - User decisions 2026-11-19: O1 (what the priming carries), O2 (translate the priming to English now), O3 and O4 (taken as recommended on 「진행해」), `root_generation` on `agent.new {presets}`, typed `previewFolder` rows, the priming leaving ADR-0383's held list.
 - Code facts the TRD checked at `4a945160`: today a launch losing the reservation answers `INTERNAL` at three places and its same-id retry is swallowed as `ALREADY_APPLIED`; `try_update_with` always saves; `pick_suffix` answers 1 for an empty family (so `bob(1)`, not the parent TRD's 「(2)」); the manager has no bounded IO, its kits port does.
 

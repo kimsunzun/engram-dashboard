@@ -13,7 +13,7 @@ As a result **the same fact was reported on three surfaces in three looks and th
 - DOM: a small badge at the top right (11px) with the same two wordings.
 - Chat: the wording-free veil that ADR-0148 set.
 
-On 2026-08-20 the user directed the course: **unify into one terminated icon**. The implementation went into commit `db8197a` the same day, and this ADR is **a record pinned belatedly on 2026-08-21** (it was not left at the time of the decision). At that point the user also stated the reason — it is the ownership split in 「근거」 below, and the core of this ADR is not the *shape* of the icon but **where the failure cause lives**.
+On 2026-08-20 the user directed the course: **unify into one terminated icon**. The implementation went into commit `db8197a` the same day, and this ADR is **a record pinned belatedly on 2026-08-21** (it was not left at the time of the decision). At that point the user also stated the reason — it is the ownership split in 「Rationale」 below, and the core of this ADR is not the *shape* of the icon but **where the failure cause lives**.
 
 ## Decision
 
@@ -27,8 +27,8 @@ On 2026-08-20 the user directed the course: **unify into one terminated icon**. 
 
 ## Rejected alternatives
 
-- **Keep each surface's own wording** — the user directed unifying into one terminated icon, and the reason is the ownership split (**user-provided ground**): the cause stays in the log and the screen shows only the icon. The fact backing the rejection is also confirmed in code (**code measurement**): the same state came out on three surfaces in different wordings and different looks (the three items in 「맥락」 above).
-- **Promote the overlay to a slot wrapper (layout) and cover from one place** — **source = the body of ADR-0149 「거부한 대안」** (not a user statement). There it was rejected as "duplicating RichSlot's existing decision and a refactor beyond scope", and this decision keeps that rejection while gathering **only the drawing place** into a shared component.
+- **Keep each surface's own wording** — the user directed unifying into one terminated icon, and the reason is the ownership split (**user-provided ground**): the cause stays in the log and the screen shows only the icon. The fact backing the rejection is also confirmed in code (**code measurement**): the same state came out on three surfaces in different wordings and different looks (the three items in 「Context」 above).
+- **Promote the overlay to a slot wrapper (layout) and cover from one place** — **source = the body of ADR-0149 「Rejected alternatives」** (not a user statement). There it was rejected as "duplicating RichSlot's existing decision and a refactor beyond scope", and this decision keeps that rejection while gathering **only the drawing place** into a shared component.
 
 ## Rationale
 

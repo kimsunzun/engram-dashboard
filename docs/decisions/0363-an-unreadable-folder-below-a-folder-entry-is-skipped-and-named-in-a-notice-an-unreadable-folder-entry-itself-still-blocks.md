@@ -13,8 +13,8 @@ Main first proposed skipping, then proposed blocking after the lead reviewer poi
 3. **The folder entry itself still blocks when it cannot be read** — at open or part-way through its own top level — and when it is missing: ADR-0341 decision 6 stands for the entry. Only folders and entries below it are skipped.
 
 ## Rejected alternatives
-- **Block the launch when any folder below a folder entry cannot be read** (main's revised recommendation, following ADR-0341 decision 6 read literally) — one unreadable subfolder of a large shared rules folder would stop every launch of every agent using it; the convention survey found no tool that stops (codex skill discovery, ripgrep, find, git, walkdir all skip and warn). User: 「ㅇㅇ 저희는 건너띄고 하자.」 약함 — 사용자 직접 기각.
-- **Skip without telling the caller** (the generic walkers' default — a warning in their own output only) — the caller would not know that part of the folder was not read. User: 「ㅇㅇ 건너띄되 어떤게 건너띄웠는데 알림은 해줘야됨.」 약함 — 사용자 직접 기각.
+- **Block the launch when any folder below a folder entry cannot be read** (main's revised recommendation, following ADR-0341 decision 6 read literally) — one unreadable subfolder of a large shared rules folder would stop every launch of every agent using it; the convention survey found no tool that stops (codex skill discovery, ripgrep, find, git, walkdir all skip and warn). User: 「ㅇㅇ 저희는 건너띄고 하자.」 weak — rejected directly by the user.
+- **Skip without telling the caller** (the generic walkers' default — a warning in their own output only) — the caller would not know that part of the folder was not read. User: 「ㅇㅇ 건너띄되 어떤게 건너띄웠는데 알림은 해줘야됨.」 weak — rejected directly by the user.
 
 ## Rationale
 - User decision 2026-11-12, after the convention survey: 「ㅇㅇ 저희는 건너띄고 하자.」 + 「ㅇㅇ 건너띄되 어떤게 건너띄웠는데 알림은 해줘야됨.」

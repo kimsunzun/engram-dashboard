@@ -42,7 +42,7 @@ User decision (2026-10-02, survey 「0. 결정」): settings = `shell\config\set
 
 ## Rejected alternatives
 
-- **One command per value.** ADR-0169 already rejected it — the reason is in the first item of that ADR's 「거부한 대안」.
+- **One command per value.** ADR-0169 already rejected it — the reason is in the first item of that ADR's 「Rejected alternatives」.
 - **Direct file editing + `ui.refresh`.** An outside editor and the app fight over one file. Of the fork ADR-0167 left (split the file · funnel writes to one place), this picks 「쓰기를 한 곳으로」. Abolishing the direct-edit path is a user decision (survey 「0. 결정」).
 - **localStorage.** User decision (survey 「0. 결정」 — 「챗 스타일을 localStorage 에서 여기로」). Basis: (no record).
 - **Daemon ownership.** Display settings belong to the shell, and the daemon holds only the definitions that go in when it launches an agent — user decision (survey 「0. 결정」).

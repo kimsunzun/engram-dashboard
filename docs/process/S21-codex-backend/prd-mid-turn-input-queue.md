@@ -176,7 +176,7 @@ The number = the acceptance criterion id (AC#). The TRD cites these numbers, so 
 
 ---
 
-## 6. Rejected alternatives (the user's reasons — move to the new ADR's 「거부한 대안」)
+## 6. Rejected alternatives (the user's reasons — move to the new ADR's 「Rejected alternatives」)
 
 The symbols in parentheses are names used by the research report and the TRD. They are spelled out so that this document makes sense on its own.
 

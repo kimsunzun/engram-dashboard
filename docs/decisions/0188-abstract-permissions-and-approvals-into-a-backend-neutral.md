@@ -20,7 +20,7 @@ While attaching codex as the second backend, the question 「codex 를 읽기 �
 - **Features that correspond are defined as our values.** The place to move them already exists — it is the place where `build_spec` produces `--permission-mode` for claude and `-s`/`-a` for codex today. The hard-coded literals change to **come from the value**.
 - **Features without a counterpart stay backend-specific, but 「전용이다」 (it is specific) must show in the vocabulary.** Mixing them into free-string arguments as today leaves no way to tell common from specific — there must be a separate place that holds the specific settings, so that the screen and the LLM can know 「이건 이 백엔드만」 (this is only for this backend).
 - ★**The matching decision is made by behavior, not by name**★ — even if value names are similar, if what they do differs, the moment they are bundled the screen makes a false report.
-- **This ADR does not decide the value design (the number of axes · value names · what stays specific)** — it is a follow-up ADR. The reason is the last item of the 「근거」 section.
+- **This ADR does not decide the value design (the number of axes · value names · what stays specific)** — it is a follow-up ADR. The reason is the last item of the 「Rationale」 section.
 
 ## Rejected alternatives
 

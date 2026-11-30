@@ -1,7 +1,7 @@
 # ADR-0230: Platform neutrality — split OS differences only inside the one function that owns them, and do not tie the regression net to one OS
 
 - Status: Accepted (2026-09-24, basis: user decision) · partly replaced by ADR-0266 (narrowed the place for OS branching in decision 1 to a single crate)
-- Related: CLAUDE.md 「플랫폼 중립」 (the body of this decision's principle) · CLAUDE.md 「0. 판단 기준」 (the existing criterion applied) · ADR-0131 (CI windows single runner — the known gap in 「영향」 below) · `crates/engram-dashboard-agent/src/backend/mod.rs:44` (`console_command` — precedent for the shape to keep) · 「남은 것」 ⑥ of the step-log entry 「S21 — 첫 대화 뒤에만 세션 id 를 영속하는 이어받기」 · Amended by ADR-0266 (narrowed the place for OS branching in decision 1 to a single crate)
+- Related: CLAUDE.md 「플랫폼 중립」 (the body of this decision's principle) · CLAUDE.md 「0. 판단 기준」 (the existing criterion applied) · ADR-0131 (CI windows single runner — the known gap in 「Consequences」 below) · `crates/engram-dashboard-agent/src/backend/mod.rs:44` (`console_command` — precedent for the shape to keep) · 「남은 것」 ⑥ of the step-log entry 「S21 — 첫 대화 뒤에만 세션 id 를 영속하는 이어받기」 · Amended by ADR-0266 (narrowed the place for OS branching in decision 1 to a single crate)
 
 ## Context
 
@@ -17,7 +17,7 @@ What has to be solved is not the port itself but **what has to be changed at tha
 
 ## Rejected alternatives
 
-- **Move everything at once when we do the Mac later** — user rejection: moving then becomes a whole refactoring (「안그러면 나중에 전체 리팩토링을 하니깐」, 2026-09-24). ★Strength of the rejection basis = **weak** (narrative)★ — the range over which OS branching has spread (the 37 files in 「영향」 below) is measured, but the cost of moving everything at once was not itself measured. It is a principle the user set directly.
+- **Move everything at once when we do the Mac later** — user rejection: moving then becomes a whole refactoring (「안그러면 나중에 전체 리팩토링을 하니깐」, 2026-09-24). ★Strength of the rejection basis = **weak** (narrative)★ — the range over which OS branching has spread (the 37 files in 「Consequences」 below) is measured, but the cost of moving everything at once was not itself measured. It is a principle the user set directly.
 
 ## Rationale
 

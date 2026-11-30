@@ -289,7 +289,7 @@ Include-style references skip a missing file (git, OpenSSH); a single named file
 
 ## 9. Test plan
 
-QA rows (`.claude/skill-bindings/qa.md`): 「Rust 소스」 → 전체 회귀 (ts-rs docs change; binding sync gate). Lanes: asset-library `src/**` is on both lane paths → **both lanes**; daemon `src/control/**` adds the claude lane only; `platform/src/shell.rs` is a lane path but `fs.rs` is not. `manager/prelaunch.rs` → 「에이전트 수명」 row → GUI check on.
+QA rows (`.claude/skill-bindings/qa.md`): 「Rust 소스」 → full regression (ts-rs docs change; binding sync gate). Lanes: asset-library `src/**` is on both lane paths → **both lanes**; daemon `src/control/**` adds the claude lane only; `platform/src/shell.rs` is a lane path but `fs.rs` is not. `manager/prelaunch.rs` → 「에이전트 수명」 row → GUI check on.
 
 | What | Checked by | Unit |
 |---|---|---|
@@ -396,12 +396,12 @@ Sequential (U2 uses U1's constants and port answer; U3 edits texts and tests tha
 
 ## 13. Input claims corrected and records for main (code at `290cc33b`)
 
-- ADR-0374 「영향」 lists agent `backend/claude` and `backend/codex` as touched; their launch translations need no change (claude's `settings.rs` gains one port answer). The real call sites are in §1.1, including `platform` (share probe) and `lib.rs` / `agent_edit.rs` / `host.rs` / `edit.rs`.
+- ADR-0374 「Consequences」 lists agent `backend/claude` and `backend/codex` as touched; their launch translations need no change (claude's `settings.rs` gains one port answer). The real call sites are in §1.1, including `platform` (share probe) and `lib.rs` / `agent_edit.rs` / `host.rs` / `edit.rs`.
 - **ADR to record (main):** the user's rule narrows **ADR-0374 decision 2** (only an absent root skips) and changes **ADR-0361**'s "not usable" definition for the launch (the whole-answer ④ block covers only the unreadable root; the read entrances keep one ④ row for both).
 - **ADR to record (main):** H3 amends **PRD R1 addendum**, **PRD E4 addendum** and **ADR-0341 decision 6**'s folder exception (unreadable folder entry → ② `folder-unreadable`).
 - **ADR to record (main):** b4 (a share that does not answer is unreadable, not absent), b5 (`library.status` `unreadable`), b6 (edit folder refusals), b7 (link-probe error), b8 (unreadable files below a folder entry join `folder-listing-skipped` — extends ADR-0363 decision 2 from listing failures to read failures).
 - **ADR-0363 decision 3** — the unreadable half holds (as ②); the missing half goes stale.
-- **ADR-0361 「영향」 bullet 2** holds for the unreadable-root block only.
+- **ADR-0361 「Consequences」 bullet 2** holds for the unreadable-root block only.
 - ADR-0337 decision 3 / ADR-0357 decision 2: ADR-0374 decision 3 makes an exception for the skip codes.
 - ADR-0341 decision 5: the per-launch log is `info` today, never in a release log.
 - `lib.rs` `RootStatus` doc says "missing" covers unreadable and timed out — true today, false after b5.

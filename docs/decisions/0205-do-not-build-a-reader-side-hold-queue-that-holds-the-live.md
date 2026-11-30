@@ -43,5 +43,5 @@ It is a user decision, and five supports were confirmed in the session.
 - **Reopen triggers — if either one, reopen.**
   1. **A restored conversation is actually observed to be cut off.**
   2. **`error` or `thread/tokenUsage/updated` is measured arriving in the pre-gate window.**
-  On resuming, look at **(b)** first (above, under 「거부한 대안」).
+  On resuming, look at **(b)** first (above, under 「Rejected alternatives」).
 - **This decision does not change the lock discipline of `emit_batch_without_turn_observation`** — ADR-0006 (lock order)·ADR-0203 as they are. What is decided here is only one thing: 「생산자 쪽에 큐를 안 세운다」 (“we do not stand a queue on the producer side”).

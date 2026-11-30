@@ -13,7 +13,7 @@ The places where it splits are two, in real code:
 
 Whether to unify the certainty rule of the two places was open, and until then 0154's choice **leaned** on the retry axis, not on certainty. Without a criterion, every next case splits again between the two axes — from the moment the open item is opened, that cost of reopening the debate attaches to every case.
 
-The user raised one concern along with opening this open item — 「재시도를 허용하면 무한이 될 수 있다」 (if retry is allowed it can become infinite). How that concern is handled is the first item of the 「영향」 section.
+The user raised one concern along with opening this open item — 「재시도를 허용하면 무한이 될 수 있다」 (if retry is allowed it can become infinite). How that concern is handled is the first item of the 「Consequences」 section.
 
 ## Decision
 **The retry instruction is chosen by the retry axis.** The deciding yardstick = ★「다시 물어볼 가치 = 안전 × 쓸모」 (the value of asking again = safety × usefulness)★.
@@ -31,7 +31,7 @@ Applying this yardstick, the three existing places split as they are:
 | Panic during forwarding / correlation key mismatch — the `forwarding_unknown` branch in `route.rs` | true | true — whether it was applied is unsettled | again | `OUTCOME_UNKNOWN`(`retry SameRequestId`) · **status quo** |
 | Torn window — the lookup says `Available` but there is no path to reach it (the race where `sink_of` in the daemon's `command_roster.rs` answers absence) | true | true — the owner can attach again | again | `OUTCOME_UNKNOWN` · **status quo** — this decision backs the answer ADR-0154 chose with a criterion |
 
-**That the safety term is true at all three places is given by the mechanism** — because the only retry it permits is 「같은 id로의 재질의」 (re-asking with the same id) (the `RetryMode` documentation in 「근거」 below). So what actually splits is **the usefulness term alone**.
+**That the safety term is true at all three places is given by the mechanism** — because the only retry it permits is 「같은 id로의 재질의」 (re-asking with the same id) (the `RetryMode` documentation in 「Rationale」 below). So what actually splits is **the usefulness term alone**.
 
 ★**Today's code does not change by a single line**★ — what changes is **what the next case is decided by**.
 

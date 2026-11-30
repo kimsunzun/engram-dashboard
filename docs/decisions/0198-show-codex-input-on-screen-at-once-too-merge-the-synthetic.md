@@ -1,7 +1,7 @@
 # ADR-0198: Show codex input on screen at once too — merge the synthetic echo by clientUserMessageId
 
 - Status: Accepted (2026-09-14, basis: user decision + direct reading of the vendor schema and integration tests) · partly replaced by ADR-0231 (the synthetic echo only when idle · closes the hydration-order open item under impact (waiting → deliver after history) · rejects the original plan of a formal bubble at the sent spot)
-- Related: ADR-0193(the queue-release decision — **not a reversal**, see the last item of 「거부한 대안」 below) · ADR-0192(backend defaults match claude) · `docs/reference/backend-capabilities.md` §2 · `crates/engram-dashboard-agent/src/backend/codex/protocol.rs` · step-log S21 · Amended by ADR-0231 (the synthetic echo only when idle · closes the hydration-order open item under impact (waiting → deliver after history) · rejects the original plan of a formal bubble at the sent spot)
+- Related: ADR-0193(the queue-release decision — **not a reversal**, see the last item of 「Rejected alternatives」 below) · ADR-0192(backend defaults match claude) · `docs/reference/backend-capabilities.md` §2 · `crates/engram-dashboard-agent/src/backend/codex/protocol.rs` · step-log S21 · Amended by ADR-0231 (the synthetic echo only when idle · closes the hydration-order open item under impact (waiting → deliver after history) · rejects the original plan of a formal bubble at the sent spot)
 
 ## Context
 

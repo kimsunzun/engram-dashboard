@@ -1,6 +1,6 @@
 # ADR-0217: The codex session id is received through the MCP call meta, and the status-line scraping is removed
 
-- Status: Accepted (2026-09-21, basis: three measurement rounds — see 「근거」 below) · partly replaced by ADR-0218 (recovery channel replaced with the lock-file holder PID) · partly replaced by ADR-0226 (decision 7 value policy)
+- Status: Accepted (2026-09-21, basis: three measurement rounds — see 「Rationale」 below) · partly replaced by ADR-0218 (recovery channel replaced with the lock-file holder PID) · partly replaced by ADR-0226 (decision 7 value policy)
 - Related: CLAUDE.md 「백엔드 확장」 · ADR-0185 (codex does not issue an id) · ADR-0208 (hook recovery) · ADR-0203 (vendor storage formats are not read) · ADR-0210 (no files on the user's machine) · ADR-0214 (MCP mail) · ADR-0213 (`eg_` prefix) · ADR-0207 (profile writes) · ADR-0004 (isolating backend knowledge) · `crates/engram-dashboard-agent/src/backend/codex/mod.rs:711` · `crates/engram-dashboard-daemon/src/control/mcp_server.rs:437` · `crates/engram-dashboard-daemon/src/control/registry.rs:24` · `crates/engram-dashboard-agent/src/profile.rs:709` · step-log S21 · Amends ADR-0216 (status-line recovery channel and scanner replaced) · Amended by ADR-0218 (recovery channel replaced with the lock-file holder PID) · Amended by ADR-0226 (decision 7 value policy)
 
 ## Context

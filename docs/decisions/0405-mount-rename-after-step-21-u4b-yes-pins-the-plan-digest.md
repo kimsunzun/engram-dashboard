@@ -14,16 +14,16 @@ Coding and reviewing step-21 unit U4b (`library.renameMount`) found that ADR-040
 5. **A stopped rename does not reserve `to`.** Between a stop and the finishing call, `addMount to` is accepted; references already written resolve into that mount, and `addMount`'s `already_pointing` shows them.
 
 ## Rejected alternatives
-- **Keep `root_generation` as the only token (ADR-0400 decision 12 as written)** — a file edited or pulled outside Engram after the plan was rewritten whole without being shown. 사용자 직접 기각 (convention: Terraform, git `--force-with-lease`, LSP).
-- **Lock the files between the plan and `yes`** — Engram cannot lock edits made outside it (editor, git pull), which is the main case, and a lock needs a timeout state. 약함 — 사용자에게 설명, 사용자는 A를 고름.
-- **Run at once when only unread references remain, reporting the skips after** — the caller loses the chance to wait for the mount. 사용자 직접 기각.
-- **Reserve `to` while a rename is stopped** — one more stored state for a rare case that `already_pointing` already reveals. 사용자 직접 기각.
+- **Keep `root_generation` as the only token (ADR-0400 decision 12 as written)** — a file edited or pulled outside Engram after the plan was rewritten whole without being shown. rejected directly by the user (convention: Terraform, git `--force-with-lease`, LSP).
+- **Lock the files between the plan and `yes`** — Engram cannot lock edits made outside it (editor, git pull), which is the main case, and a lock needs a timeout state. weak — explained to the user; the user chose A.
+- **Run at once when only unread references remain, reporting the skips after** — the caller loses the chance to wait for the mount. rejected directly by the user.
+- **Reserve `to` while a rename is stopped** — one more stored state for a rare case that `already_pointing` already reveals. rejected directly by the user.
 - **Skip files of a mount that vanished during the hold** — the rename finished with references left old, and the repeat answered `mount-not-found`. Basis: review round 1 (risk axis).
 - **Record nothing after a lost-mount stop** — every repeat stopped at the same file under the write lock. Basis: review round 2 (lead, risk axis must).
 - **Accept any failed save naming `X` as the rename repeat** — `removeMount A` then `renameMount A→B` rewrote A's references into an unrelated `B`. Basis: review round 1 (risk axis).
 
 ## Rationale
-- User decisions 2026-11-23 quoted in 상태; conventions named there.
+- User decisions 2026-11-23 quoted in Status; conventions named there.
 - U4b deep code review (lead, user-data-integrity axis, Codex), rounds 1–4; QA full regression PASS on the round-3 tree (re-run for this ADR's tree before the commit).
 
 ## Consequences / invariants

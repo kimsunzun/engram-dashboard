@@ -75,7 +75,7 @@ The input has no MAIN DECISION line. Below are survey conclusions, not settled c
 | 5 | MED | overstatement that AgentList proves WebView2 native drag — the test mocks arborist (`AgentListReparent.test.tsx:49`) | applied — marked unverified |
 | — | — | Rechecked: the Tauri `dragDropEnabled` requirement confirmed · arborist 4 manifest confirmed · `dndManager` exists, full interoperability unproven | applied — in the body above |
 
-## Gaps · measurements needed (공백 · 실측 필요) (client-stage spikes)
+## Gaps · measurements needed (client-stage spikes)
 
 1. **Cross-window drag:** with two Tauri windows (`dragDropEnabled false`), does HTML5 DnD drag between pop-out windows work · does the custom MIME `dataTransfer` get through · does the bug where the source is not redrawn until the drag ends reproduce.
 2. **Shared react-dnd manager + custom adapter:** when tree · list · folder rows share one manager, do list→tree and tree→tree moves work in both directions (working around arborist's ID source problem with an adapter).

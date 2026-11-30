@@ -50,5 +50,5 @@ That one case actually happened — a GUI measurement (2026-08-18) where an over
 - **The indicator (1 second) and giving up (8 seconds) live in different layers** (decision 5) — the indicator is shell/screen, giving up is `transport`. ★**Do not adjust one value and then set the other to follow it**★ — they are not two scales measuring the same thing but **different jobs**.
 - ★**When applying, decide together what to do with the current 30 seconds**★ — the `REPLY_TIMEOUT` of `forward_daemon_command` is a live value, so bringing in a shared 8 seconds **lowers** that spot and the remaining handlers **gain a cap they did not have.** Both changes must land in one commit for 「공용 하나」 to actually hold.
 - ★**Unverified**★:
-  1. **The real time an agent spawn takes** (「근거」 above) — the only real risk of 8 seconds is here.
+  1. **The real time an agent spawn takes** (「Rationale」 above) — the only real risk of 8 seconds is here.
   2. **All the reading is static** — we did not actually launch a request and reproduce an expiry.

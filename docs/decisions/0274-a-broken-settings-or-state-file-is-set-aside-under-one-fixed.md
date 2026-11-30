@@ -17,7 +17,7 @@ When P3a moved the set-aside function into the shell-shared `fsutil`, it asked t
 2. **There is no size limit · duplicate skipping · timestamp/number name.**
 3. What stays: if the copy fails, that write fails and the original is left as it is (settings) · the swap is atomic after the copy, so there is never a moment when the file is missing · an IO failure of the read itself is not a 「못 쓸 파일」 (it is neither set aside nor overwritten).
 4. **(Implementation choice — P3a · not a user decision)** The copy is streamed into a temporary file in the same folder (`sync_all`) and swapped in by rename — a half-written copy does not overwrite the earlier copy (`fsutil::copy_atomic`).
-5. Together with ADR-0265 decision 4, this decision also replaces, in the 「못 읽는 파일은 원본을 남긴 뒤에만 덮는다」 item of that ADR's 「영향 / 불변식」 section, **the copy name (`.corrupt-<ms>`) and the 1 MiB exception** — that section restated the same rule. 「원본을 남긴 뒤에만 덮는다」 itself stays as it is.
+5. Together with ADR-0265 decision 4, this decision also replaces, in the 「못 읽는 파일은 원본을 남긴 뒤에만 덮는다」 item of that ADR's 「Consequences / invariants」 section, **the copy name (`.corrupt-<ms>`) and the 1 MiB exception** — that section restated the same rule. 「원본을 남긴 뒤에만 덮는다」 itself stays as it is.
 
 ## Rejected alternatives
 

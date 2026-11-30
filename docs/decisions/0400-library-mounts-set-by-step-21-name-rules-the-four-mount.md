@@ -63,47 +63,47 @@ ADR-0396 made the library one virtual root whose top holds named mounts, and lef
     - Copies keep Unix mode bits and never overwrite (base `copy_atomic` / `LibraryStore::copy` is not used), and go to a base temp-name shape first, then a same-volume no-replace rename (ADR-0335 decision 3). A copy across mounts = steps 3–4, no reference fix. Mount tops are never moved, renamed or deleted. 9b keeps the single generation and the ticket rules, and raises `Numbers.change` (not the root generation) inside the move's hold before its agents rewrite.
 
 **Clauses that change:**
-- **ADR-0312** — decision 3 is reversed (decision 8 here); decision 5: the first start registers the mount `library` at the default place (decision 3 here; the rest of decision 5 as amended by ADR-0375 stays); decision 7: trash and git exclude are per mount (decisions 23–24) and the built-in is the mount `engram`; 「영향」 「two root management commands」 becomes `library.status` plus the four mount commands.
+- **ADR-0312** — decision 3 is reversed (decision 8 here); decision 5: the first start registers the mount `library` at the default place (decision 3 here; the rest of decision 5 as amended by ADR-0375 stays); decision 7: trash and git exclude are per mount (decisions 23–24) and the built-in is the mount `engram`; 「Consequences」 「two root management commands」 becomes `library.status` plus the four mount commands.
 - **ADR-0315 decision 3** — the built-in is the mount `engram`, spelled `engram/…`; `engram:/…` is refused with a clue. Decisions 1–2 stand, from the virtual root (ADR-0396).
 - **ADR-0320** — decisions 1–2: `.trash` is in each mount folder, a delete is a rename within that mount, and mount tops cannot be deleted; decision 3 applies per mount with the anchored line (decision 24); decision 4: a cross-mount or overwriting move touches two `.trash` folders (decision 25).
 - **ADR-0324** — decision 4: the rename primitive is a `Root`-ticket operation in one write-lock hold, and every scan stats its mounts before drawing its ticket; decision 6: the first-scan answer is kept per mount.
 - **ADR-0330** — the rejected 「relink across roots」 question returns: relink works across mounts (ADR-0396 decision 3).
 - **ADR-0335 decision 4** — a move may cross mounts, under decision 25.
-- **ADR-0361** — decision 1 and its 「영향」: block ④ stands per unusable mount with `mount` in its args; other mounts expand; decision 3: the item form `engram:/…` becomes `engram/…`.
+- **ADR-0361** — decision 1 and its 「Consequences」: block ④ stands per unusable mount with `mount` in its args; other mounts expand; decision 3: the item form `engram:/…` becomes `engram/…`.
 - **ADR-0365 decision 1** — each mount folder may be a link.
 - **ADR-0366 decision 3** — a mount change walks and applies only that mount (other mounts' items stay); exclusive from ticket to publish still holds.
 - **ADR-0375** — decisions 1, 2 and 4: the setting is the mount list (schema 2); `"default"` is a mount's `path`, still resolved from the data root on every start; the first start writes the mount `library` with `"default"`.
 - **ADR-0381** — decision 1's order (persist only after the publish) applies to every mount command; decision 3: a repeat after a failed save answers success when its effect is live (decision 14).
 - **ADR-0382** — decision 2: the first start publishes the mount `library`; decision 4: the boot-scan job also runs the bounded stat and the overlap re-check before its walk ticket; decision 7 applies per mount (decision 17).
-- **ADR-0386** — decision 5 gains the change-number re-check (decision 18; the lock release stays); decision 13: the built-in row and `builtins` give way to the folder `engram`; the last 「영향」 bullet: `setRoot` is retired, an omitted `folder` lists the mounts and an omitted create target refuses `virtual-root-read-only`, and `library.status` answers `mounts`.
+- **ADR-0386** — decision 5 gains the change-number re-check (decision 18; the lock release stays); decision 13: the built-in row and `builtins` give way to the folder `engram`; the last 「Consequences」 bullet: `setRoot` is retired, an omitted `folder` lists the mounts and an omitted create target refuses `virtual-root-read-only`, and `library.status` answers `mounts`.
 - **ADR-0387 decision 2** — applies per mount: an unregistered or absent mount skips with one notice naming `mount`; an unreadable, unanswering or overlapping mount blocks with ④ naming `mount`.
 
 ## Rejected alternatives
-- **Migrate the single root and the paths already written** (UD1 as first drafted: a schema-1 reader, rewriting attachments and preset files) — the review found five must-level defects inside that rewrite, for data only developers hold. 사용자 직접 기각 (ADR-0398).
-- **UD2 b — ASCII lowercase identifiers `[a-z0-9-_]`** — avoids the case question across OSes, but the user's own examples are Korean (`업무/…`, `스킬/리뷰/review`). 약함 — 사용자 직접 기각.
+- **Migrate the single root and the paths already written** (UD1 as first drafted: a schema-1 reader, rewriting attachments and preset files) — the review found five must-level defects inside that rewrite, for data only developers hold. rejected directly by the user (ADR-0398).
+- **UD2 b — ASCII lowercase identifiers `[a-z0-9-_]`** — avoids the case question across OSes, but the user's own examples are Korean (`업무/…`, `스킬/리뷰/review`). weak — rejected directly by the user.
 - **Derive the mount name from the folder** — a derived name could be empty (`D:\`), start with `.`, be reserved, be too long or be a device name. Basis: decision 2's rules refuse each of these names.
-- **UD3 b — keep `setRoot` as 「relocate the first mount」** — two commands would change a mount's folder. 약함 — 사용자 직접 기각.
-- **UD3 c — one `library.setMounts {mounts}` whole-list write** — a rename hidden in a list diff cannot carry the plan or `yes`. 약함 — 사용자 직접 기각.
-- **UD4 b — register nothing at first start** — against the user's earlier 「최초 디폴트 등록해둬」 (G35, ADR-0312 decision 5). 약함 — 사용자 직접 기각.
-- **UD4 c — also ship a sample mount** — none exists yet. 약함 — 사용자 직접 기각.
-- **UD5 A — keep `engram:/` and special-case `list` / `read`** — two reference forms everywhere, against ADR-0396 decision 2's one form. 약함 — 사용자 직접 기각.
-- **UD6 b — only folders under one parent** — contradicts ADR-0396 decision 1's own example (a git clone anywhere). 약함 — 사용자 직접 기각.
-- **UD7 b — rename runs and only warns** — it rewrites files in other git repositories, whole (TRD R4); the plan is the only guard. 약함 — 사용자 직접 기각.
-- **UD8 b — `yes` to remove a referenced mount** — remove touches no file and adding the mount back restores every reference; no confirmation precedent was found. 약함 — 사용자 직접 기각.
-- **UD9 b — a read-only flag per user mount now** — no precedent found. 약함 — 사용자 직접 기각.
+- **UD3 b — keep `setRoot` as 「relocate the first mount」** — two commands would change a mount's folder. weak — rejected directly by the user.
+- **UD3 c — one `library.setMounts {mounts}` whole-list write** — a rename hidden in a list diff cannot carry the plan or `yes`. weak — rejected directly by the user.
+- **UD4 b — register nothing at first start** — against the user's earlier 「최초 디폴트 등록해둬」 (G35, ADR-0312 decision 5). weak — rejected directly by the user.
+- **UD4 c — also ship a sample mount** — none exists yet. weak — rejected directly by the user.
+- **UD5 A — keep `engram:/` and special-case `list` / `read`** — two reference forms everywhere, against ADR-0396 decision 2's one form. weak — rejected directly by the user.
+- **UD6 b — only folders under one parent** — contradicts ADR-0396 decision 1's own example (a git clone anywhere). weak — rejected directly by the user.
+- **UD7 b — rename runs and only warns** — it rewrites files in other git repositories, whole (TRD R4); the plan is the only guard. weak — rejected directly by the user.
+- **UD8 b — `yes` to remove a referenced mount** — remove touches no file and adding the mount back restores every reference; no confirmation precedent was found. weak — rejected directly by the user.
+- **UD9 b — a read-only flag per user mount now** — no precedent found. weak — rejected directly by the user.
 - **Rename through `change_at`** — a `Change` never enters behind a held `Root` ticket. Basis: code (`gate.rs` `may_enter`).
 - **`agent.new` holds the library read lock through the registry write** (TRD draft 3) — that lock would then cover the name-allocation gate, a `canonicalize` of the working folder (an SMB timeout) and an fsynced `agents.json` write. Basis: review round 3 against the code.
-- **Multi-mount `agent.attachPreset` / `agent.new {presets}` answer partially** (review round 1, R-partial) — their whole-call refusal is user decision O3 (ADR-0386 decision 5); only reads answer partially. 약함 — 사용자 직접 기각 (O3).
+- **Multi-mount `agent.attachPreset` / `agent.new {presets}` answer partially** (review round 1, R-partial) — their whole-call refusal is user decision O3 (ADR-0386 decision 5); only reads answer partially. weak — rejected directly by the user (O3).
 
 ## Rationale
-- User decisions (상태 line): UD2–UD9 taken as recommended on 2026-11-21; UD1 by ADR-0398; UD5 B carries the 2026-11-19 decision on the built-in; UD6 a reverses ADR-0312 decision 3 (G37).
+- User decisions (Status line): UD2–UD9 taken as recommended on 2026-11-21; UD1 by ADR-0398; UD5 B carries the 2026-11-19 decision on the built-in; UD6 a reverses ADR-0312 decision 3 (G37).
 - Precedents (TRD §7): Unreal mount names and Claude Code marketplace names are one-name-one-source, Unreal's `/Engine/` mount (`docs/research/multi-library-reference-paths-survey-2026-10-15.md`); Claude Code `marketplace add` / remove and Lightroom 「Find Missing Folder」 (`docs/research/library-multi-root-display-survey-2026-10-14.md`); Calibre and Obsidian first-run libraries (`docs/research/library-empty-state-first-run-survey-2026-10-15.md`); Claude Code, codex, Blender and Ableton register folders anywhere (`docs/research/multi-root-asset-library-practice-2026-10-30.md`); our own `yes` (ADR-0339).
 - Code facts checked at `727590ae` (TRD §1): `gate.rs` `may_enter`, `Numbers`, `RootState::of`, `fs::file_identity`, `BoundedIo` `canonical`, `config.rs` `fail_writes`, `RETRY_AFTER_CONDITION_TAIL`; the asset-library crate is absent at tag `v0.4.0`.
 - Step-21 PRD+TRD review 2026-11-21, deep (lead, risk axis user-data integrity, Codex), PASS.
 
 ## Consequences / invariants
 - `mounts.rs` is the only converter between `LibPath` (virtual, `<mount>/…` — catalog, references, wire, resolver) and `MountPath` (relative to one mount — the only path type the store takes and returns); the store stays mount-unaware, so a missed prefix or strip does not compile. The catalog is keyed by the virtual path.
-- Every PC must register a shared mount under the same name (ADR-0396 「영향」); on a case-sensitive OS user mount names must match case exactly (`engram` excepted — TRD R7).
+- Every PC must register a shared mount under the same name (ADR-0396 「Consequences」); on a case-sensitive OS user mount names must match case exactly (`engram` excepted — TRD R7).
 - Accepted risks (TRD §11): a mount change makes edits queued in every mount stale (R2); a mount that stats but walks slowly holds the one ticket line, and a rename on a slow share holds the write lock (R3); a rename rewrites files in other git repositories whole, uncommitted changes included (R4); overlap detection can be escaped where neither canonical paths nor identities agree (SMB without file ids, one share under several host spellings — R5); mounting a folder a backend also reads natively can load a skill twice and shows Engram's `.trash` there (R6); development data from before mounts is not carried (R8).
 - Any new path that rewrites agent attachments must raise `Numbers.change` before its agents pass, or an `agent.new` judged before it can store an `old/…` path.
 - `catalog_version` stays 9 (unreleased generation).

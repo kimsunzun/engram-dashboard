@@ -36,7 +36,7 @@ Sources:
 
 ## For us
 
-| | (가) Now — the shell holds collections · the daemon keeps the move record (C) | (나) The daemon holds the collection (B) | (다) The daemon issues fixed ids (A) |
+| | (ga) Now — the shell holds collections · the daemon keeps the move record (C) | (na) The daemon holds the collection (B) | (da) The daemon issues fixed ids (A) |
 |---|---|---|---|
 | Precedent | Not found | The same shape as the daemon fixing presets · agents · practice | Lightroom · Eagle shape |
 | Move record | Needed (latest 1,000 · on overflow 「찾을 수 없음」 (not found)) | Not needed | Not needed — instead the daemon persists an id → path table |

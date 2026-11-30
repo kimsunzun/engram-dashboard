@@ -49,11 +49,11 @@ Step 9b builds delete, move, rename, copy, the trash view, restore, emptying and
 - M15: The view and restore read `.trash` through `BoundedIo`.
 
 ## Rejected alternatives
-- **UD1 (b) no record, rows = the files of a bundle**: a deleted folder of many files would show many rows. 사용자 직접 기각.
-- **UD2 (b) every `yes` pins**: one more round trip on every referenced delete, when plain `yes` writes nothing outside the items. 사용자 직접 기각.
-- **UD2 (c) no pin**: the detach form rewrites files the caller never saw (ADR-0405's harm). 사용자 직접 기각.
-- **UD3 (b) the UI language for the suffix**: the caller must pass the language, and an LLM copy would differ from a screen copy. 사용자 직접 기각.
-- **UD4 (b) confirm like `renameMount`**: one more round trip per move and a confirmation path as large as the rename's, for a comment loss already accepted on every preset edit. 사용자 직접 기각.
+- **UD1 (b) no record, rows = the files of a bundle**: a deleted folder of many files would show many rows. rejected directly by the user.
+- **UD2 (b) every `yes` pins**: one more round trip on every referenced delete, when plain `yes` writes nothing outside the items. rejected directly by the user.
+- **UD2 (c) no pin**: the detach form rewrites files the caller never saw (ADR-0405's harm). rejected directly by the user.
+- **UD3 (b) the UI language for the suffix**: the caller must pass the language, and an LLM copy would differ from a screen copy. rejected directly by the user.
+- **UD4 (b) confirm like `renameMount`**: one more round trip per move and a confirmation path as large as the rename's, for a comment loss already accepted on every preset edit. rejected directly by the user.
 - **Whole-bundle `remove_dir_all` first**: a part-way failure removes the record while folder rows survive, so a fresh view loses them (review).
 - **Waiting on the trash lock inside the write lock**: a share stalling an emptying would hold the library write lock and every launch read behind it (review).
 - **Re-hashing every source file in the hold**: it bulk-reads the tree under the write lock. Comparing tags alone misses a same-size edit within the timestamp resolution; re-hashing only racy files closes that gap (review).

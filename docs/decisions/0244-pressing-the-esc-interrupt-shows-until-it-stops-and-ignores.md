@@ -45,7 +45,7 @@ Implementation details [Main]:
 - **One interrupt per turn in the backend (the `sent` marker on `TurnGate`)** — the indicator (user's A) needs frontend state anyway, and that blocks mashing on the window path **only in a window that has a view**. Even with that limit the reason stands (main). The second interrupt on the direct bus path and in a window with no view is accepted as TRD §9's known limitation. If measurement shows the risk is real, reopen it.
 
 ## Rationale
-- **User decision ⑬ (2026-09-28)** — the original words are at the head of 「결정」. Record = TRD §11 ⑬.
+- **User decision ⑬ (2026-09-28)** — the original words are at the head of 「Decision」. Record = TRD §11 ⑬.
 - **Peer research** — `docs/research/interrupt-feedback-peers-2026-09-28.md` (paseo · vibe-kanban were checked by the main agent against the source · certain).
 - **The risk itself is unverified** — whether a second interrupt while stopping lands on B was not measured (uncertain). This decision closes the entrance of the window path without measuring that risk.
 - **Main decisions 2 · 3 · a · b · c** — delegated by the user. Can be reversed.

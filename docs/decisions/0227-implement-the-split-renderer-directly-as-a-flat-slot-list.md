@@ -10,7 +10,7 @@ The split tree of one view (split `id` · `dir` · `ratio` · two children) is o
 Three kinds of problems kept recurring in this shape.
 
 1. **Squashed first frame** — a newly mounted `allotment` draws one frame before it decides the slot sizes (upstream unresolved #820). It was blocked with the ratio `defaultSizes`, but that is static analysis only and there is no measurement on screen (library survey F1 · F2).
-2. **Remount of surviving slots on close or promotion** — when a sibling subtree is promoted into its parent's place, the React ancestor path changes and the whole subtree is mounted again. The terminal inside it re-subscribes, and the dead agent's screen that ADR-0148 preserved disappears (ADR-0223 「영향」 · the renderer comment 「알려진 한계 ①」).
+2. **Remount of surviving slots on close or promotion** — when a sibling subtree is promoted into its parent's place, the React ancestor path changes and the whole subtree is mounted again. The terminal inside it re-subscribes, and the dead agent's screen that ADR-0148 preserved disappears (ADR-0223 「Consequences」 · the renderer comment 「알려진 한계 ①」).
 3. **Direction is decided only at mount** — so the split instance had to be keyed by `${id}:${dir}` and built anew (ADR-0223 decision 2).
 
 Tabs already have no remount (ADR-0056). So the problem is **inside one view**.
@@ -41,7 +41,7 @@ The shell knew only the ratio 0.5, and the LLM had no way to change sizes (CLAUD
 4. **Minimum slot = each of the two sides (whole subtrees) of the dragged split is 30px (D2).**
    - During a drag the screen enforces it (D2 — user decision).
    - It is accepted that dragging an outer divider can push a deep slot below 30px (D2).
-   - The shell also clamps under the same condition when it knows the canvas and metrics (the values are what the screen sent). This is an **internal decision main added in the TRD review** — it is not the user's D2. It is of the same nature as the representability rule (see 「영향」 below).
+   - The shell also clamps under the same condition when it knows the canvas and metrics (the values are what the screen sent). This is an **internal decision main added in the TRD review** — it is not the user's D2. It is of the same nature as the representability rule (see 「Consequences」 below).
 5. **There is no keyboard adjustment of dividers (D3).** Adjustment is only by mouse (human) and the ratio command (AI).
    - No relative increment command is added either. The user chose 「A 안(추가 명령 없음)」: 「사실 AI에게도 크게 필요한 기능은아닌데 어쨋든 키보드로는 필요없고 마우스 AI 가 되도록해. A안이 되는건가?」.
 6. **There is no minimum window size (D4).** Slots shrink proportionally all the way down, and the screen always equals the shell ratio.
@@ -125,7 +125,7 @@ At the end of each reason, the **source** and the **nature of the basis** are wr
 
 ## Rationale
 
-- **User decision (2026-09-24)** — renderer D, D1~D6, D1+. The quotations are in 「거부한 대안」 above and TRD §3.
+- **User decision (2026-09-24)** — renderer D, D1~D6, D1+. The quotations are in 「Rejected alternatives」 above and TRD §3.
 - **Library survey** `docs/research/split-layout-library-survey-2026-09-24.md` — 3 mainline collection branches + main's cross-check against originals + one codex adversarial review (11 findings applied).
   - F1: cause of the squashing. F2: limits of the local allotment fix. F3: react-resizable-panels. F4: most peers have their own engine. F5: flat leaves + percentages block the remount by shape (react-mosaic original). F6: other candidates.
 - **Policy survey** `docs/research/split-resize-policy-survey-2026-09-24.md` — same method, review verdict REFUTE, 12 findings applied.
@@ -141,7 +141,7 @@ At the end of each reason, the **source** and the **nature of the basis** are wr
 - **No `transform` or `contain` on a slot ancestor** — `SlotContextMenu` is `position:fixed`, so the coordinate system would break.
 - **Outer frame = the rectangle as is + `data-slot-id` + click and right-click handlers, no border. Inner `data-slot-border` = border · centering · content.** If the border is put back on the frame, it overlaps its neighbors in 0~1px slots. If the handlers are moved inside, the cdp recipe and tests miss.
 - **The screen does not compute tree geometry** — it draws the shell rectangles, and only the drag preview linearly remaps the shell rectangles.
-- **The direction-mapping truth boundary of ADR-0140 moves.** The old place was the renderer's allotment mapping `vertical={dir === 'top_bottom'}` (ADR-0140 「영향」). The new place is one spot in the shell's `geometry.rs` — `left_right` → x-axis split (a on the left), `top_bottom` → y-axis split (a on top). If this is flipped, then even when the menu, types, and tests agree, the screen and the shell neighbor computation are both reversed together.
+- **The direction-mapping truth boundary of ADR-0140 moves.** The old place was the renderer's allotment mapping `vertical={dir === 'top_bottom'}` (ADR-0140 「Consequences」). The new place is one spot in the shell's `geometry.rs` — `left_right` → x-axis split (a on the left), `top_bottom` → y-axis split (a on top). If this is flipped, then even when the menu, types, and tests agree, the screen and the shell neighbor computation are both reversed together.
 - **ADR-0168 decision 7 (allotment sash tokens) loses its subject.** The `--separator-border` · `--focus-border` overrides at `src/index.css:33-40` are removed together with allotment. The new divider uses the theme tokens directly — line `var(--border)`, hover and drag `var(--accent)` — so it follows all three themes as they are.
 - **ADR-0148 memory and menu state live in the slot component keyed by slot id** — they survive after split, close, and promotion. A popout is still remounted because it has a new slot id and a new webview.
 
@@ -153,7 +153,7 @@ At the end of each reason, the **source** and the **nature of the basis** are wr
   - A split whose new boundary does not lie strictly inside the target box is rejected with `SplitTooDeep`.
   - A ratio write that **newly** creates a zero-area leaf is `TooSmall` and makes no change.
   - `spatial.rs` decides by exact adjacency. A zero-area leaf drops out of the neighbor and corner tokens and stays in the order roster.
-  - Without this rule, neighbors and order go silently wrong in deep chains (ADR-0068 「영향」:43 ①②).
+  - Without this rule, neighbors and order go silently wrong in deep chains (ADR-0068 「Consequences」:43 ①②).
 - **Result of the ratio command = `outcome` (`Applied` · `Unchanged` · `TooSmall`).** The returned version is the version of the snapshot the apply service took **inside the same lock**. If the global counter is read again, the screen preview waits for the wrong version.
 - **The canvas and metrics are kept in `WindowTabs`.**
   - The report commands do not take the window label as an argument (`tauri::Window`).
@@ -169,7 +169,7 @@ At the end of each reason, the **source** and the **nature of the basis** are wr
 
 **Relation to older decisions**
 
-- **It deliberately departs from the measured-pixel clauses of ADR-0068 decision 3 and 「영향」 (`:21` · `:41`).**
+- **It deliberately departs from the measured-pixel clauses of ADR-0068 decision 3 and 「Consequences」 (`:21` · `:41`).**
   - Normalized coordinates are carried in the snapshot, and the shell computes px.
   - The measurement is not a per-slot rect but one canvas pair per window, and it is a **latest value with no version**.
   - The authority is still the shell tree. The measurement is a single multiplying factor, so it is not a dual authority.
@@ -180,11 +180,11 @@ At the end of each reason, the **source** and the **nature of the basis** are wr
   - In this design that reason does not hold. The renderer draws the shell's rectangles **as they are** (the screen computes no geometry of its own). Dividers are an overlay that takes no space, so there is no need to model gutter or sash. The border thickness is not assumed; the screen's measured value is received. There is no collapse.
   - So the difference between shell px and screen px is only rounding (at most 1 CSS px per boundary).
 - **ADR-0068 `:28` (「정규화 논리좌표 ≠ 실제 렌더 크기 — sash·min-size·border 때문에」) is resolved by structure.** The screen draws the shell rectangles as they are, the sash is a zero-space overlay, and the border is measured. Min-size only limits the shell ratio itself and does not detach rendering from the ratio.
-- **ADR-0068 「영향」:43 (resize commands enforce a UX minimum slot size) → REPLACED — not satisfied.**
+- **ADR-0068 「Consequences」:43 (resize commands enforce a UX minimum slot size) → REPLACED — not satisfied.**
   - The minimum-size enforcement applies only to **the two sides of the dragged split**. A deep slot going below 30px is accepted (D2), and splits that make a slot below 30px are also allowed (R11).
   - Defects ① and ② that `:43` warned about are fixed not by the minimum size but by **exact adjacency**. `EPS` and `edge_eq` in `spatial.rs` are removed.
-- **ADR-0223 decision 2** (Allotment key) and **the promotion remount clause in 「영향」** — discarded. The discard stamp is already in the ADR-0223 header (`fad7a7f`). This time its scope was widened to the promotion remount clause in 「영향」 — the ADR body is not overwritten (`docs/decisions/README.md:13`). Decision 1 (split id) stays and is used as the divider and preview key.
-- **The scope limit on drag write-back** — resolved by decision 2. The source of the limit is `step-log.md:776` · `:2506` and the parenthesis in ADR-0223 decision 2, written in 「맥락」. It is not ADR-0063 — the ADR-0063 citation in the renderer comment `ViewLayoutRenderer.tsx:291` is wrong, and that comment disappears with the renderer replacement.
+- **ADR-0223 decision 2** (Allotment key) and **the promotion remount clause in 「Consequences」** — discarded. The discard stamp is already in the ADR-0223 header (`fad7a7f`). This time its scope was widened to the promotion remount clause in 「Consequences」 — the ADR body is not overwritten (`docs/decisions/README.md:13`). Decision 1 (split id) stays and is used as the divider and preview key.
+- **The scope limit on drag write-back** — resolved by decision 2. The source of the limit is `step-log.md:776` · `:2506` and the parenthesis in ADR-0223 decision 2, written in 「Context」. It is not ADR-0063 — the ADR-0063 citation in the renderer comment `ViewLayoutRenderer.tsx:291` is wrong, and that comment disappears with the renderer replacement.
 
 **Places to attach the `// ADR-0227` anchor** (at implementation)
 

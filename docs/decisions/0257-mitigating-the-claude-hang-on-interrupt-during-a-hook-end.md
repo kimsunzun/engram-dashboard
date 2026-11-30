@@ -66,7 +66,7 @@ Notation — **[User]** = a user decision (2026-09-29) · **[TRD]** = an interna
 - The remaining alternatives inside the TRD (three ways of sorting · the 「끝내는 중」 marker) are in TRD §3-3 · §3-4 — not moved here.
 
 ## Rationale
-- **User decision (2026-09-29)** — the original words are in each item of 「결정」. Record = TRD §1 · research §7 · T-40.
+- **User decision (2026-09-29)** — the original words are in each item of 「Decision」. Record = TRD §1 · research §7 · T-40.
 - **Research** — `docs/research/claude-interrupt-hook-hang-2026-09-29.md` (light · no adversarial review). Cause §2 · accident §4 · peers §6 · decision §7.
 - **Measurement spike (TRD §3-0)** — claude 2.1.284 · 11 interrupts · 3 hangs. The raw logs exist only in the session scratch (volatile · not committed). ★The spawn only imitated the dashboard and is not the same (it added `--include-hook-events` · `--model haiku` and left out the daemon endpoint argument) — the decision on the real dashboard path is TRD §7 G1★.
 - ★**Verification status**★ — before implementation · TRD `/review trd` deep round 4, all reviewers PASS (version 5 — in the last round codex checked only the changes from version 4 to 5). The sample is 3 hangs.

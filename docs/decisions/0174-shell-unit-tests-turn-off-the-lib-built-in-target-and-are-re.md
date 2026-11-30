@@ -31,7 +31,7 @@ The command to call is the single `cargo test -p engram-dashboard --test lib_uni
 - **Remove the Wry chain from `run()` with `#[cfg(not(test))]`** — failed on code basis. `tauri::AppHandle` (= `AppHandle<Wry>`) appears in command signatures in 20+ places across 17 files, so `run()` alone is not the root.
 - **Move the tests to `src-tauri/tests/`** (what the old `build.rs` comment called 「정공법」, the proper way) — failed on code basis. Integration targets do not have this problem, but moving them would require opening up the visibility of 17+ files because of private items touched by `commands::popout::tests`, `tray::core::tests`, `daemon_client::tests`, and so on. This is the cost of **widening the product API surface for the sake of tests**, and the adopted option gets the same with zero source changes.
 - **A `build.rs` environment-variable switch (`ENGRAM_LIBTEST`)** — it worked in measurement, but it makes a non-standard command line, still conflicts when used with a package-wide `cargo test`, and triggers a rebuild every time the variable is toggled.
-- **A wrapper script that injects the manifest with `mt.exe` after the build** — proven on real artifacts (see 「근거」 below), but the gate becomes a script instead of a cargo command and a Windows SDK dependency is added. **It was used only as a proof tool, not as the solution.**
+- **A wrapper script that injects the manifest with `mt.exe` after the build** — proven on real artifacts (see 「Rationale」 below), but the gate becomes a script instead of a cargo command and a Windows SDK dependency is added. **It was used only as a proof tool, not as the solution.**
 
 ## Rationale
 

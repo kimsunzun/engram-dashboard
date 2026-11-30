@@ -23,15 +23,15 @@ Draft 3 of the step-9a TRD (and ADR-0379 decision 4) had `set_root` and the firs
 - **ADR-0379 decision 4** — the leftovers: only folders a `set_root {create}` made (wholly or partly) before it refused `library-root-unusable` (the create step failing, or `change_root` refusing) do not count as applied. Folders made before a `library-config-write-failed` are no longer a leftover (that refusal comes after the publish), and the 「`library.json` the K3 restore could not put back」 leftover dies (there is no restore). Added: `library-config-write-failed` did apply the live root and still maps non-retaining (decision 3 here). The two `INTERNAL` exceptions are unchanged.
 - **ADR-0379 decision 6** — `library-config-write-failed` now means a write failure after `set_root` published the new root (published but not saved), not a write before the root change; `library-root-unusable` also covers a failed create step.
 - **ADR-0377** — adds the starting value of the root generation (decision 6 here); the check inside the edit's own write-lock take and `root-generation-stale` are unchanged.
-- **ADR-0376 「영향」** — the `config` states listed there gain `unsaved` (decision 4 here). The load table and the read-only rule are unchanged.
+- **ADR-0376 「Consequences」** — the `config` states listed there gain `unsaved` (decision 4 here). The load table and the read-only rule are unchanged.
 
 ## Rejected alternatives
-- **Write `library.json` first and undo on refusal** (TRD draft 3 / old B5) — the undo can fail (stale state, a `.corrupt` copy overwritten), can clobber a file someone else wrote in the window, and a byte-compare before the undo still leaves a window. 사용자 직접 기각 (U-D2, 「아니 성공해야 적는게맞지. 왜 먼저적어?」).
+- **Write `library.json` first and undo on refusal** (TRD draft 3 / old B5) — the undo can fail (stale state, a `.corrupt` copy overwritten), can clobber a file someone else wrote in the window, and a byte-compare before the undo still leaves a window. rejected directly by the user (U-D2, 「아니 성공해야 적는게맞지. 왜 먼저적어?」).
 - **A clock-based generation base** — a clock that repeats (or a pre-epoch clock giving 0) can accept another run's generation (code review). The TRD also rules out 0 (B6).
 - **A retaining bus code for `library-config-write-failed`** — a same-id retry would answer `ALREADY_APPLIED` and never retry the save the caller was told failed (TRD §1, B11; code: daemon `command_delivery::retains_the_id`).
 
 ## Rationale
-- User decision U-D2 (2026-11-17), quoted in the 상태 line; TRD §8 (c) U-D2, applied in §1, §3.1, §3.2, §4, §5, §7 U1, §8 (b) B4 · B5 · B11, §9 U1, §10.
+- User decision U-D2 (2026-11-17), quoted in the Status line; TRD §8 (c) U-D2, applied in §1, §3.1, §3.2, §4, §5, §7 U1, §8 (b) B4 · B5 · B11, §9 U1, §10.
 - B5: the file only ever records a root that was actually published; the mutex prevents two calls from interleaving publish and file order.
 - B6: a per-run random base keeps a generation from an earlier run from matching.
 - Draft 4 (U-D2 order) re-review 2026-11-17: Claude PASS, codex FIX on the restart wording — fixed in draft 5 and closed by main's diff check (TRD §13).

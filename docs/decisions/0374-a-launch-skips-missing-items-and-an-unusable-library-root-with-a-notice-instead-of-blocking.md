@@ -14,12 +14,12 @@ Since S25 step 7 a launch is refused when anything an agent's presets reach is m
 5. **Timing.** A separate task after S25 step 9a. Until it lands, the current blocks stay.
 
 ## Rejected alternatives
-- **Keep blocking on missing items (PRD E4 ① and ④ as they are)** — one deleted file or a removed library folder stops every agent that reaches it. Rejected by the user (사용자 직접 기각 — reason given in 맥락).
-- **Skip missing instructions and skills, but keep blocking on missing settings** (main's recommendation) — settings can carry permission or sandbox limits, and the CLI enforces them, not the model; skipping a settings file can run the agent with looser permissions than intended. Rejected by the user for consistency: one kind blocking while the others skip, with no option to choose, is inconsistent (사용자 직접 기각). The risk is accepted and recorded below.
+- **Keep blocking on missing items (PRD E4 ① and ④ as they are)** — one deleted file or a removed library folder stops every agent that reaches it. Rejected directly by the user (reason given in Context).
+- **Skip missing instructions and skills, but keep blocking on missing settings** (main's recommendation) — settings can carry permission or sandbox limits, and the CLI enforces them, not the model; skipping a settings file can run the agent with looser permissions than intended. Rejected by the user for consistency: one kind blocking while the others skip, with no option to choose, is inconsistent (rejected directly by the user). The risk is accepted and recorded below.
 - **Hand the missing path to the CLI and let claude / codex decide** — Engram merges settings itself (claude gets one merged settings file, codex gets `-c` lines; agent `backend/claude`, `backend/codex`), so the CLI never sees a missing piece and cannot judge it; telling the model does not restore a limit the CLI no longer enforces.
 
 ## Rationale
-- The user's decision (상태 line) after main explained the current blocks and the settings risk.
+- The user's decision (Status line) after main explained the current blocks and the settings risk.
 - Precedent: ADR-0363 already skips an unreadable folder below a folder entry and names it in a notice, after a convention survey (codex skill discovery, ripgrep, find, git and walkdir all skip and warn). A convention survey for "a referenced file is missing" was not run for this decision.
 - `CLAUDE.md` 「최소한만 막기」: block only what breaks execution or opens a security hole; a missing instruction or skill does not break execution.
 

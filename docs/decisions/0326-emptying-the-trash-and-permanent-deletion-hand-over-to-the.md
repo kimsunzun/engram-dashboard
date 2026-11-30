@@ -22,7 +22,7 @@ ADR-0322 had us separate failures of sending to the OS trash — permanently del
 - Decision 4 — the result of 「그 묶음 결과는 항목마다 싣는다」 = the two values of Decision 3. The re-sending shape stays.
 - **Decision 7** — the bundles that empty-all empties = the bundle ids that the trash view showed (Decision 6 of this ADR · M83) · reject if there are neither `items` nor bundle ids (M86). The 「그 뒤 생긴 묶음은 건드리지 않는다」 · lock · hand-over · continuing with the copied-aside root even if `setRoot` intervenes stay.
 - Rejected alternatives — 「세 HRESULT 로 갈라 「없음」 then permanently delete」 · 「보내기 전에 미리 확인」 the question disappears (we do not separate). The rejection of 「`trash` crate」 is reopened (Decision 5). The rejection of 「보내기가 안 되면 무엇이든 영구 삭제」 still stands because there is no deletion step on our side — in use and denied, which the OS rejected, remain (Decision 3).
-- Consequences — first line 「그래서 뒤가 아니라 앞에 말한다(G12)」 → the modal asks as a delete (Decision 4). Pilot measurement list → the shortened list in 「영향」 below. Last line 「영구 삭제의 가름을 넓히면 G45 를 다시 연다」 → 「영향」 below.
+- Consequences — first line 「그래서 뒤가 아니라 앞에 말한다(G12)」 → the modal asks as a delete (Decision 4). Pilot measurement list → the shortened list in 「Consequences」 below. Last line 「영구 삭제의 가름을 넓히면 G45 를 다시 연다」 → 「Consequences」 below.
 
 ## Rejected alternatives
 - **Separating by code ourselves to decide whether to delete** — 「휴지통 없음 · 꺼짐」 permanently delete only on confirmed codes · leave too large and unknown codes (M59 — the narrowed shape of the reason separation in ADR-0322 Decision 5 · G45) — user 「음? 일단 이미 삭제해서 간거라서 삭제하는거에 대해서 디테일하게 챙길 필요있음?」 → 「그냥 휴지통으로 보내고 삭제되던지 말던지는 다 os에서 알아서 하라고그래」 (G47).
@@ -35,11 +35,11 @@ ADR-0322 had us separate failures of sending to the OS trash — permanently del
 ## Rationale
 - User decisions G47 · G50 (2026-10-31) · G12 (2026-10-20 「휴지통 비우면 윈도우 휴지통으로 보내고 안되면 그냥 삭제되게」 — the rule returned to). M79 · M83 · M85 = main (re-review r9 — reported) · M86 = main (re-review r10 — reported).
 - User reason (G47): the emptying target has already been deleted and moved to `.trash` — there is no reason to look after the deletion method separately.
-- The reason of ADR-0322 「근거」 (leave it restorable even if an agent deletes by mistake — F9) stays — it is kept by emptying being human-only (ADR-0322 Decision 1 — unchanged).
+- The reason of ADR-0322 「Rationale」 (leave it restorable even if an agent deletes by mistake — F9) stays — it is kept by emptying being human-only (ADR-0322 Decision 1 — unchanged).
 
 ## Consequences / invariants
 - This is behavior we accepted even if Windows deletes instead of using the trash — the 「사라짐」 in the result does not say whether it went into the trash.
 - The pilot (9b) shrinks: does an OS call run under the daemon (thread — M64 · M69) · do open files remain · any UI dialog that appears is a failure (G47).
-- When the calling means is chosen (Decision 5), the cost line of ADR-0322 「영향」 (`Win32_UI_Shell` · COM implementation · STA thread) changes accordingly.
+- When the calling means is chosen (Decision 5), the cost line of ADR-0322 「Consequences」 (`Win32_UI_Shell` · COM implementation · STA thread) changes accordingly.
 - Reintroducing a separation, guard or deletion step on our side reopens G47. A change that puts emptying on the LLM surface still reopens ADR-0322.
 - Places to fix accordingly (another worker's share — to confirm): TRD §1-6 OS trash row · the 「결과 가름」 table · §6-2 9b · §6-5 8 · 9 (U1 · U2) · the M70 sentence in §7 20 · §7 28 · the PRD R18 wording.
