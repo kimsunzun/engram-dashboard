@@ -116,7 +116,7 @@ import type { WindowFrameSource } from '../components/layout/dock/windowFrame'
 import { useAgentStore } from '../store/agentStore'
 import { useUsageStore } from '../store/usageStore'
 import { en } from './en'
-import { __test__, setLanguage } from './index'
+import { __test__, setLanguage, t } from './index'
 import { ko } from './ko'
 
 const HANGUL = /[\u{AC00}-\u{D7A3}]/u
@@ -244,6 +244,7 @@ afterAll(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  client.busCommand.mockReset()
   listeners.clear()
   client.connectionState = 'connected'
   client.connectionBand = null
@@ -353,9 +354,13 @@ describe('Korean render shows no English table text', () => {
       [...document.querySelectorAll<HTMLElement>('[data-graph-node]')].find(el => el.dataset.graphNode === id) ?? null
     await waitFor(() => expect(nodeEl('lib/p2.preset.yaml')).not.toBeNull())
     expect(nodeEl('lib/p2.preset.yaml')!.querySelector('[data-problem-badge]')).not.toBeNull()
+    expect(nodeEl('down/x.md')!.textContent).toContain(t('referenceGraph.mountMissing'))
     expectNoEnglish()
     fireEvent.mouseEnter(nodeEl('lib/p2.preset.yaml')!.closest('.react-flow__node')!, { clientX: 10, clientY: 10 })
     await waitFor(() => expect(document.querySelector('[role="tooltip"]')).not.toBeNull())
+    const tip = document.querySelector('[role="tooltip"]')!
+    expect(tip.querySelectorAll('.rg-popup-problem')).toHaveLength(8)
+    expect(tip.textContent).toContain(t('referenceGraph.tipMore', { count: '2' }))
     expectNoEnglish()
   })
 
