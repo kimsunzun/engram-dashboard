@@ -1579,6 +1579,93 @@ fn set_slot_content_replaces_content() {
     assert_eq!(w.layout_events(), 1);
 }
 
+/// `referenceGraph.show` with no viewer open puts one into the empty slot of main's active tab and says where.
+#[test]
+fn open_reference_graph_fills_an_empty_slot_of_mains_active_tab() {
+    let w = World::new();
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+
+    let opened = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap();
+
+    assert_eq!(
+        (opened.window.as_str(), opened.slot, opened.opened),
+        (MAIN_WINDOW_LABEL, slot, true)
+    );
+    assert_eq!(
+        tree::find_slot(&w.snapshot(view).layout, slot),
+        Some(&SlotContent::ReferenceGraph)
+    );
+    assert_eq!(w.layout_events(), 1);
+}
+
+/// Two first `show` calls that both saw no viewer: the second open finds the first one's viewer under the lock and
+/// answers it (`opened: false`) instead of opening another in main's second empty slot.
+#[test]
+fn a_second_open_answers_the_viewer_the_first_opened_instead_of_opening_another() {
+    let w = World::new();
+    let view = w.main_active();
+    let first = w.empty_slot(view);
+    let second =
+        apply::split_slot(&w.state, &w.subs, &w.ev, view, first, SplitDir::LeftRight).unwrap();
+    let events = w.layout_events();
+
+    let a = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap();
+    let b = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap();
+
+    assert!(a.opened);
+    assert_eq!(
+        (b.window.as_str(), b.slot, b.opened),
+        (MAIN_WINDOW_LABEL, a.slot, false)
+    );
+    let layout = w.snapshot(view).layout;
+    let graphs = [first, second]
+        .into_iter()
+        .filter(|s| tree::find_slot(&layout, *s) == Some(&SlotContent::ReferenceGraph))
+        .count();
+    assert_eq!(graphs, 1, "one viewer");
+    assert_eq!(
+        w.layout_events(),
+        events + 1,
+        "the second open changes nothing"
+    );
+}
+
+/// An open past the request's deadline changes nothing — the caller has already been answered `TIMEOUT`.
+#[test]
+fn open_reference_graph_past_its_deadline_changes_nothing() {
+    let w = World::new();
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+
+    let err =
+        apply::open_reference_graph(&w.state, &w.subs, &w.ev, Some(std::time::Instant::now()))
+            .unwrap_err();
+
+    assert!(err.contains("deadline"), "err={err}");
+    assert_eq!(
+        tree::find_slot(&w.snapshot(view).layout, slot),
+        Some(&SlotContent::Empty)
+    );
+    assert_eq!(w.layout_events(), 0);
+}
+
+/// No empty slot in main's active tab: refused with the way out (`layout.setSlotContent` into an occupied area).
+#[test]
+fn open_reference_graph_without_an_empty_slot_names_layout_set_slot_content() {
+    let w = World::new();
+    let (_view, _slot, _content) = w.view_with_filled_slot();
+
+    let err = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap_err();
+
+    assert!(err.contains("no empty slot"), "err={err}");
+    assert!(
+        err.contains("layout.setSlotContent <area> --content ReferenceGraph"),
+        "err={err}"
+    );
+    assert_eq!(w.layout_events(), 1, "only the fill above");
+}
+
 #[test]
 fn set_slot_content_unknown_view_is_err() {
     let w = World::new();

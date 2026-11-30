@@ -124,6 +124,10 @@ impl DaemonEvents for RecordingEvents {
         self.record(format!("profile_list:{}", profiles.len()));
     }
 
+    fn library_changed(&self) {
+        self.record("library_changed".to_string());
+    }
+
     fn usage_limits_updated(
         &self,
         snapshot: &UsageLimitSnapshot,

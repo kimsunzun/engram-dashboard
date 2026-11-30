@@ -52,6 +52,7 @@ use super::manager::{
     CloseTabOutcome, DockError, DockMove, DockTo, Docked, FocusPolicy, NewWindowPlan, ViewId,
     ViewManager, WindowLabel, WindowTabsSnapshot, MAIN_WINDOW_LABEL,
 };
+use super::reference_graph::{self as graph_viewers, GraphViewerOpened};
 use super::rows::{self, LayoutRow, RowFilter};
 use super::spatial::{resolve_spatial as resolve_spatial_token, SpatialToken};
 use super::tab_name::window_title;
@@ -730,6 +731,57 @@ pub fn set_slot_content(
     };
     notify(events, layout, tabs);
     Ok(())
+}
+
+/// Opens a Reference Graph viewer in an empty slot of main's active tab (`referenceGraph.show` when no viewer is open) —
+/// the slot `resolve_spawn_slot` picks with no slot given. Refused, with nothing changed, once `deadline` has passed
+/// (the bridge's instant for that request id; `None` = a call from inside the window) or when that tab has no empty
+/// slot. When a Reference Graph is open by the time the lock is taken (another first call opened one), that viewer
+/// ([`ViewManager::chosen_graph_slot`]) is answered with `opened: false` and nothing changes — two concurrent first
+/// calls never open two viewers.
+// ADR-0427
+pub fn open_reference_graph(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    deadline: Option<std::time::Instant>,
+) -> Result<GraphViewerOpened, String> {
+    let (opened, layout, tabs) = {
+        let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
+        graph_viewers::within(deadline, std::time::Instant::now()).map_err(|e| e.to_string())?;
+        if let Some((window, slot)) = mgr.chosen_graph_slot() {
+            return Ok(GraphViewerOpened {
+                window,
+                slot,
+                opened: false,
+            });
+        }
+        let view = mgr
+            .list_tabs(MAIN_WINDOW_LABEL)
+            .map_err(|e| e.to_string())?
+            .active;
+        let slot = mgr.resolve_spawn_slot(view, None).map_err(|e| {
+            format!(
+                "{e} — or put the viewer into an occupied area with layout.setSlotContent <area> --content ReferenceGraph"
+            )
+        })?;
+        mgr.set_slot_content(view, slot, SlotContent::ReferenceGraph)
+            .map_err(|e| e.to_string())?;
+        let layout = mgr.snapshot(view).ok();
+        let tabs = owner_tabs(&mgr, view);
+        subs.resync(&mgr);
+        (
+            GraphViewerOpened {
+                window: MAIN_WINDOW_LABEL.to_string(),
+                slot,
+                opened: true,
+            },
+            layout,
+            tabs,
+        )
+    };
+    notify(events, layout, tabs);
+    Ok(opened)
 }
 
 /// Makes a slot a usage view; a missing field (`None`) is the current value if the slot is already `Usage`, otherwise `true`. ★Reading the current value and writing it happen in one lock★: merging with a value the caller read earlier would overwrite another toggle that came in between.

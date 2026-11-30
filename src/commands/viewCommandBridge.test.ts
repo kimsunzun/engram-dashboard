@@ -30,7 +30,7 @@ vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({ label: 'popup-7' }),
 }))
 
-import { __resetRegistryForTest, register } from './registry'
+import { __resetRegistryForTest, CommandFailure, register } from './registry'
 import { installViewCommandBridge, offeredCommands } from './viewCommandBridge'
 
 const EVT = 'command:request'
@@ -137,7 +137,7 @@ describe('installViewCommandBridge — the envelope goes through the registry an
     deliver({ request_id: 'req-1', name: 'tab.next', args: { window: 'main' } })
     await flush()
 
-    expect(spy).toHaveBeenCalledWith({ window: 'main' })
+    expect(spy).toHaveBeenCalledWith({ window: 'main' }, { requestId: 'req-1' })
     expect(outcomeOf()).toEqual({ requestId: 'req-1', ok: { got: 'main' }, error: null })
   })
 
@@ -160,6 +160,30 @@ describe('installViewCommandBridge — the envelope goes through the registry an
       requestId: 'req-2',
       ok: null,
       error: '[slot.empty] viewId required',
+    })
+  })
+
+  it('a CommandFailure carries its code and args with the failure — the shell decides which codes reach the caller', async () => {
+    register({
+      id: 'referenceGraph.show',
+      title: () => 'show',
+      help: { summary: 'Show', effect: 'write' },
+      run: () => {
+        throw new CommandFailure('CONFLICT', 'item-ambiguous', { candidates: ['a/x.md', 'b/x.md'] })
+      },
+    })
+    installViewCommandBridge()
+    await flush()
+
+    deliver({ request_id: 'req-3', name: 'referenceGraph.show', args: {} })
+    await flush()
+
+    expect(outcomeOf()).toEqual({
+      requestId: 'req-3',
+      ok: null,
+      error: 'item-ambiguous',
+      code: 'CONFLICT',
+      args: { candidates: ['a/x.md', 'b/x.md'] },
     })
   })
 

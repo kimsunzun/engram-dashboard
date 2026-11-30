@@ -25,3 +25,8 @@ export type { NewWindow } from '../../src-tauri/bindings/NewWindow'
 export type { WindowControlAction } from '../../src-tauri/bindings/WindowControlAction'
 export type { WindowControlOutcome } from '../../src-tauri/bindings/WindowControlOutcome'
 export type { WindowCloseResult } from '../../src-tauri/bindings/WindowCloseResult'
+// ADR-0427: `referenceGraph.show` — the request a viewer takes and where a newly opened viewer went.
+export type { GraphShowMode } from '../../src-tauri/bindings/GraphShowMode'
+export type { GraphShowRequest } from '../../src-tauri/bindings/GraphShowRequest'
+export type { GraphShowTarget } from '../../src-tauri/bindings/GraphShowTarget'
+export type { GraphViewerOpened } from '../../src-tauri/bindings/GraphViewerOpened'

@@ -58,6 +58,7 @@ pub fn slot_label<'n>(
             show_claude: _,
             show_codex: _,
         } => tab_word(lang, TabWord::Usage).to_owned(),
+        SlotContent::ReferenceGraph => tab_word(lang, TabWord::ReferenceGraph).to_owned(),
     }
 }
 
@@ -96,6 +97,7 @@ mod tests {
         assert_eq!(tab_word(Lang::Ko, TabWord::AgentUnknown), "에이전트"); // hangul-ok: the Korean UI table
         assert_eq!(tab_word(Lang::Ko, TabWord::AgentTree), "에이전트 트리"); // hangul-ok: the Korean UI table
         assert_eq!(tab_word(Lang::Ko, TabWord::Usage), "사용량"); // hangul-ok: the Korean UI table
+        assert_eq!(tab_word(Lang::Ko, TabWord::ReferenceGraph), "참조 그래프"); // hangul-ok: the Korean UI table
         assert_eq!(tab_word(Lang::Ko, TabWord::Foreign), "알 수 없는 내용"); // hangul-ok: the Korean UI table
     }
 
@@ -105,6 +107,10 @@ mod tests {
         assert_eq!(tab_word(Lang::En, TabWord::AgentUnknown), "Agent");
         assert_eq!(tab_word(Lang::En, TabWord::AgentTree), "Agent tree");
         assert_eq!(tab_word(Lang::En, TabWord::Usage), "Usage");
+        assert_eq!(
+            tab_word(Lang::En, TabWord::ReferenceGraph),
+            "Reference graph"
+        );
         assert_eq!(tab_word(Lang::En, TabWord::Foreign), "Unknown content");
     }
 
@@ -141,11 +147,13 @@ mod tests {
             "에이전트 트리",   // hangul-ok: the Korean UI table
             "사용량",          // hangul-ok: the Korean UI table
             "알 수 없는 내용", // hangul-ok: the Korean UI table
+            "참조 그래프",     // hangul-ok: the Korean UI table
             "Empty slot",
             "Agent",
             "Agent tree",
             "Usage",
             "Unknown content",
+            "Reference graph",
         ] {
             assert!(is_word(text), "{text}");
         }
@@ -180,6 +188,14 @@ mod tests {
         assert_eq!(
             slot_label(Lang::En, &SlotContent::AgentList, no_names),
             "Agent tree"
+        );
+        assert_eq!(
+            slot_label(Lang::Ko, &SlotContent::ReferenceGraph, no_names),
+            "참조 그래프" // hangul-ok: the Korean UI table
+        );
+        assert_eq!(
+            slot_label(Lang::En, &SlotContent::ReferenceGraph, no_names),
+            "Reference graph"
         );
     }
 
@@ -259,6 +275,7 @@ mod tests {
                 show_claude: true,
                 show_codex: true,
             },
+            SlotContent::ReferenceGraph,
         ] {
             slot_label(Lang::En, &content, lookup);
         }

@@ -2,7 +2,7 @@
 // (Fix-C / Fix-D labels in the body and tests = S14 review fix anchors pointing at the corresponding guard comments.)
 //
 // The frontend talks to the Rust DaemonClient (src-tauri) through this transport; 3 communication planes:
-//  ① control broadcast (list/status/profile): Rust `app.emit(event)` → `listen` → control InboundMessage.
+//  ① control broadcast (list/status/profile/library): Rust `app.emit(event)` → `listen` → control InboundMessage.
 //  ② command upstream: `invoke('forward_daemon_command', { cmd })` → Rust → daemon WS.
 //  ③-a reply downstream (answer to ②): forward_daemon_command return (reply AgentEvent) → control InboundMessage.
 //  ③-b output downstream: per-window Tauri Channel (`subscribe_output` invoke) → raw bytes → decodeOutputFrame → output InboundMessage.
@@ -236,6 +236,12 @@ export class TauriTransport implements Transport {
             kind: 'control',
             event: { ProfileListUpdated: { profiles: e.payload } },
           })
+        }),
+      )
+      // ADR-0426: bare — the payload carries nothing.
+      registered.push(
+        await listen<unknown>('library-changed', () => {
+          this.messageCb?.({ kind: 'control', event: { LibraryChanged: {} } })
         }),
       )
       // The shell emits to every webview; the target is picked by the payload's `labels` (windows that have a usage slot) — dropped if its own label is not in it.

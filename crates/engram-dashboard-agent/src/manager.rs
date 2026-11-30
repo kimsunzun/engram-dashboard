@@ -1897,8 +1897,8 @@ impl AgentManager {
         launched.notices
     }
 
-    /// `launched` with the link's run notices appended — each logged first (at `info`, like every launch notice, so a
-    /// boot restore, which answers no caller, only logs them — ADR-0420). They are not part of the
+    /// `launched` with the link's run notices appended — each logged first at `warn` (a run notice is an anomaly, and a
+    /// boot restore or a caller without a reply only sees the log — ADR-0420, tracking T-136). They are not part of the
     /// fingerprint: [`AgentManager::deliver_notices`] records the plan's fingerprint as is, so they reach the reply on
     /// every launch they occur.
     // ADR-0341
@@ -1909,7 +1909,7 @@ impl AgentManager {
         notices: Vec<Notice>,
     ) -> Option<LaunchNotices> {
         for notice in &notices {
-            tracing::info!(
+            tracing::warn!(
                 agent = %id,
                 code = %notice.code,
                 args = %notice.args,

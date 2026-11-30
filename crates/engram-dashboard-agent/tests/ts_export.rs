@@ -19,11 +19,12 @@ use engram_dashboard_agent::commands::{
     LibraryEmptyTrashArgs, LibraryEmptyTrashOk, LibraryFoldersArgs, LibraryFoldersOk,
     LibraryListArgs, LibraryListOk, LibraryListTrashArgs, LibraryListTrashOk, LibraryMoveArgs,
     LibraryMoveOk, LibraryNewFileArgs, LibraryNewFileOk, LibraryNewFolderArgs, LibraryNewFolderOk,
-    LibraryReadArgs, LibraryReadOk, LibraryRefreshArgs, LibraryRefreshOk, LibraryRelinkArgs,
-    LibraryRelinkOk, LibraryRelocateMountArgs, LibraryRelocateMountOk, LibraryRemoveMountArgs,
-    LibraryRemoveMountOk, LibraryRenameArgs, LibraryRenameMountArgs, LibraryRenameMountOk,
-    LibraryRenameOk, LibraryRestoreArgs, LibraryRestoreOk, LibraryStatusArgs, LibraryStatusOk,
-    PresetAddArgs, PresetAddOk, PresetCheckArgs, PresetCheckOk, PresetGetArgs, PresetGetOk,
+    LibraryReadArgs, LibraryReadOk, LibraryReferenceGraphArgs, LibraryReferenceGraphOk,
+    LibraryRefreshArgs, LibraryRefreshOk, LibraryRelinkArgs, LibraryRelinkOk,
+    LibraryRelocateMountArgs, LibraryRelocateMountOk, LibraryRemoveMountArgs, LibraryRemoveMountOk,
+    LibraryRenameArgs, LibraryRenameMountArgs, LibraryRenameMountOk, LibraryRenameOk,
+    LibraryRestoreArgs, LibraryRestoreOk, LibraryStatusArgs, LibraryStatusOk, PresetAddArgs,
+    PresetAddOk, PresetCheckArgs, PresetCheckOk, PresetGetArgs, PresetGetOk,
     PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk,
     PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk, PresetSetBackendArgs,
     PresetSetBackendOk, UsageGetArgs, UsageRefreshArgs, UsageRefreshOk, UsageVendorRow,
@@ -112,6 +113,10 @@ fn export_typescript_bindings() {
     LibraryListOk::export_all_to(out).expect("failed to export the LibraryListOk bindings");
     LibraryReadArgs::export_all_to(out).expect("failed to export the LibraryReadArgs bindings");
     LibraryReadOk::export_all_to(out).expect("failed to export the LibraryReadOk bindings");
+    LibraryReferenceGraphArgs::export_all_to(out)
+        .expect("failed to export the LibraryReferenceGraphArgs bindings");
+    LibraryReferenceGraphOk::export_all_to(out)
+        .expect("failed to export the LibraryReferenceGraphOk bindings");
     LibraryNewFolderArgs::export_all_to(out)
         .expect("failed to export the LibraryNewFolderArgs bindings");
     LibraryNewFolderOk::export_all_to(out)

@@ -45,6 +45,8 @@ pub enum SlotContent {
         #[serde(default = "enabled")]
         show_codex: bool,
     },
+    /// Reference graph of the asset library — a unit with no fields; the viewer fetches its own data. Kept as a variant until all slot kinds move to a registry together (ADR-0428).
+    ReferenceGraph,
 }
 
 fn enabled() -> bool {
@@ -59,7 +61,10 @@ impl SlotContent {
     pub fn agent_id(&self) -> Option<&str> {
         match self {
             SlotContent::Agent { agent_id } => Some(agent_id),
-            SlotContent::Empty | SlotContent::AgentList | SlotContent::Usage { .. } => None,
+            SlotContent::Empty
+            | SlotContent::AgentList
+            | SlotContent::Usage { .. }
+            | SlotContent::ReferenceGraph => None,
         }
     }
 }
@@ -271,5 +276,20 @@ mod tests {
             .unwrap(),
             serde_json::json!({ "type": "usage", "show_claude": false, "show_codex": true })
         );
+    }
+
+    #[test]
+    fn a_reference_graph_slot_is_a_bare_snake_case_tag() {
+        let wire = serde_json::json!({ "type": "reference_graph" });
+        assert_eq!(
+            serde_json::to_value(SlotContent::ReferenceGraph).unwrap(),
+            wire
+        );
+        assert_eq!(
+            serde_json::from_value::<SlotContent>(wire).unwrap(),
+            SlotContent::ReferenceGraph
+        );
+        assert_eq!(SlotContent::ReferenceGraph.agent_id(), None);
+        assert!(!SlotContent::ReferenceGraph.is_empty());
     }
 }

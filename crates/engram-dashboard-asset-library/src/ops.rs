@@ -6477,6 +6477,43 @@ mod tests {
         assert_eq!(world.presets_of(id), ["library/P.yaml"]);
     }
 
+    // ADR-0426: a delete that drops references from preset files and agents is one hold — one signal; the refusal that
+    //   asks for the digest none. So is a move that re-points them.
+    #[test]
+    fn a_delete_or_a_move_rewriting_references_signals_once_and_a_refusal_not_at_all() {
+        let attached = agent(&["library/d/inner.yaml", "library/r/P.yaml"]);
+        let id = attached.id;
+        let world = World::with(vec![attached]);
+        world.put("lib/d/x.md", "x");
+        world.put(
+            "lib/d/inner.yaml",
+            &preset("instructions:\n- library/d/x.md\n"),
+        );
+        world.put("lib/r/a.md", "a");
+        world.put(
+            "lib/r/P.yaml",
+            &preset("presets:\n- library/d/inner.yaml\ninstructions:\n- library/r/a.md\n"),
+        );
+        world.scan();
+        let calls = world.svc.count_changes();
+        let count = || calls.load(std::sync::atomic::Ordering::SeqCst);
+
+        let (code, args) = refused(world.svc.delete(&["library/d"], true, true, None, None));
+        assert_eq!(code, DELETE_UNCONFIRMED);
+        assert_eq!(count(), 0, "the refusal asking for the digest");
+        world
+            .svc
+            .delete(&["library/d"], true, true, Some(&digest_of(&args)), None)
+            .unwrap();
+        assert_eq!(count(), 1, "the delete");
+        assert_eq!(world.presets_of(id), ["library/r/P.yaml"]);
+
+        let answer = world.mv(&["library/r"], "team", None);
+        assert_eq!(answer.agents, [id]);
+        assert_eq!(count(), 2, "the move");
+        assert_eq!(world.presets_of(id), ["team/r/P.yaml"]);
+    }
+
     // ADR-0339 (a lone SKILL.md counts its skill folder's references; agents never) · ADR-0409 M3: the folder is no skill
     //   in the catalog right after the call, without a refresh.
     #[test]

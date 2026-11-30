@@ -30,6 +30,14 @@ describe('command registry (ADR-0055)', () => {
     expect(result).toBe('light')
   })
 
+  it('run with a context: the handler receives it after the arguments; without one it receives only the arguments', () => {
+    const seen: unknown[][] = []
+    register({ id: 'x.ctx', title: () => 'ctx', run: (...a: unknown[]) => seen.push(a) })
+    run('x.ctx', { a: 1 }, { requestId: 'req-1' })
+    run('x.ctx', { a: 2 })
+    expect(seen).toEqual([[{ a: 1 }, { requestId: 'req-1' }], [{ a: 2 }]])
+  })
+
   it('run (no args): the handler receives undefined', () => {
     const spy = vi.fn(() => 'ok')
     register({ id: 'x', title: () => 'x', run: spy })

@@ -35,6 +35,7 @@ vi.mock('@tauri-apps/api/core', () => ({
       return { crash_copy: 'none', saved_at_ms: null, windows: null, tabs: null, durable: null, saves: true, state_file: 'ok' }
     }
     if (cmd === 'window_control') return { deferred: false, pending: false, shown_all: false, focused: false, close: 'kept' }
+    if (cmd === 'reference_graph_take') return null
     return undefined
   }),
   Channel: class {
@@ -68,6 +69,10 @@ const { client, listeners } = vi.hoisted(() => {
     resizePty: vi.fn(async () => undefined),
     getUsageSnapshot: vi.fn(async () => ({ socketEpoch: 0, snapshots: [] })),
     refreshUsageLimits: vi.fn(async () => undefined),
+    busCommand: vi.fn(async (_name: string): Promise<unknown> => undefined),
+    onLibraryChanged: () => () => {},
+    onAgentListUpdated: () => () => {},
+    onProfileListUpdated: () => () => {},
   }
   return { client, listeners }
 })
@@ -102,6 +107,8 @@ import TitleRow from '../components/layout/titleRow/TitleRow'
 import ViewLayoutRenderer from '../components/layout/ViewLayoutRenderer'
 import { OVERLAY_SELECTOR } from '../components/slot/interruptKey'
 import UsageSlot from '../components/slot/UsageSlot'
+import ReferenceGraphSlot from '../slots/reference-graph/ReferenceGraphSlot'
+import { node, sampleReply } from '../slots/reference-graph/testing/graphFixtures'
 import { view } from '../api/testing/fakeRestoreIpc'
 import type { StateFileStatus } from '../api/restoreClient'
 import type { AgentInfo, AgentProfile, Capabilities } from '../api/types'
@@ -236,6 +243,7 @@ afterAll(() => {
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   listeners.clear()
   client.connectionState = 'connected'
   client.connectionBand = null
@@ -319,6 +327,35 @@ describe('Korean render shows no English table text', () => {
     expectNoEnglish()
     fireEvent.click(document.querySelector('[data-usage-summary]') as HTMLElement)
     expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    expectNoEnglish()
+  })
+
+  it('ReferenceGraphSlot — the toolbar, nodes with a problem or in an unusable mount, and an open node tooltip', async () => {
+    vi.stubGlobal('IntersectionObserver', NoopResizeObserver)
+    // React Flow reads the viewport transform through DOMMatrixReadOnly, which jsdom lacks.
+    vi.stubGlobal(
+      'DOMMatrixReadOnly',
+      class {
+        m22 = 1
+      },
+    )
+    const reply = sampleReply()
+    reply.nodes.push(node('down/x.md', 'Instruction', { mount: 'down', problem: { code: 'library-unavailable', args: { mount: 'down' } } }))
+    reply.unavailable = [{ mount: 'down', state: 'missing', why: '' }]
+    // More problem lines than the tooltip shows, so it says how many it left out.
+    for (let i = 0; i < 10; i++) {
+      reply.nodes.push(node(`lib/gone${i}.md`, 'Missing'))
+      reply.edges.push({ from: 'lib/p2.preset.yaml', to: `lib/gone${i}.md`, via: 'item', problem: { code: 'not-found', args: {} } })
+    }
+    client.busCommand.mockImplementation(async (name: string) => (name === 'library.referenceGraph' ? reply : undefined))
+    render(<ReferenceGraphSlot slotId="s1" />)
+    const nodeEl = (id: string) =>
+      [...document.querySelectorAll<HTMLElement>('[data-graph-node]')].find(el => el.dataset.graphNode === id) ?? null
+    await waitFor(() => expect(nodeEl('lib/p2.preset.yaml')).not.toBeNull())
+    expect(nodeEl('lib/p2.preset.yaml')!.querySelector('[data-problem-badge]')).not.toBeNull()
+    expectNoEnglish()
+    fireEvent.mouseEnter(nodeEl('lib/p2.preset.yaml')!.closest('.react-flow__node')!, { clientX: 10, clientY: 10 })
+    await waitFor(() => expect(document.querySelector('[role="tooltip"]')).not.toBeNull())
     expectNoEnglish()
   })
 

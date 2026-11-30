@@ -63,13 +63,15 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 // Generation 22: the slot kind `PresetPalette` is gone (TRD S25-preset-library §5-2 1 · ADR-0314 decision 5); the `agent.spawnInto`
 //   answer gains `notices`, its refusals carry `args.reasons` / `args.agent_id` (TRD S25 step 20 · ADR-0348), and it is declared with
 //   the launch deadline class (ADR-0369).
+// Generation 23: the slot kind `ReferenceGraph` joins `SlotContentKind` and the row `SlotKind`, and the `layout.setSlotContent` /
+//   `layout.get` summaries list it (ADR-0428).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 22;
+    catalog_version: 23;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -88,12 +90,13 @@ declare_commands! {
         TopBottom,
     }
 
-    /// What the slot holds — only `Agent` also takes `agent_id`, and only `Usage` takes `show_claude` · `show_codex`.
+    /// What the slot holds — only `Agent` also takes `agent_id`, and only `Usage` takes `show_claude` · `show_codex`. `ReferenceGraph` = the asset library's reference graph (no fields).
     enum SlotContentKind {
         Empty,
         Agent,
         AgentList,
         Usage,
+        ReferenceGraph,
     }
 
     /// The outcome of a ratio write — `Applied` = changed · `Unchanged` = the clamped value equals the current value (no change) ·
@@ -168,6 +171,7 @@ declare_commands! {
         Agent,
         AgentList,
         Usage,
+        ReferenceGraph,
         Unknown,
     }
 
@@ -592,7 +596,7 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     // ADR-0307
-    /// Changes what an area shows. Only with content=Agent give one of assign (name or id) | agent_id (id) — if not in the daemon roster,
+    /// Changes what an area shows (content = Empty · Agent · AgentList · Usage · ReferenceGraph). Only with content=Agent give one of assign (name or id) | agent_id (id) — if not in the daemon roster,
     /// NOT_FOUND and nothing changes. Only with content=Usage can show_claude · show_codex (whether to show that company) be given
     /// — an omitted field keeps the current value if that area is already Usage, otherwise true.
     /// Area = one of slot_id (if view_id is given too, it must be an area of that tab) | slot_of (the area holding that agent — name or id) | at (a spatial
@@ -886,7 +890,7 @@ declare_commands! {
     /// Reads the layout as one row per area — window number order → tab bar order → area order within the tab. With window (a window_id or a label within the same run ·
     /// numbers are not accepted) only that window, with agent (name or id) only the areas holding that agent (an empty list if in no area).
     /// Row = window · window_number · tab_index (position in that window's tab bar · from 0 — (window, tab_index) is the key grouping rows of the same
-    /// tab) · tab_name · tab_active (the tab visible in that window) · content (Empty · Agent · AgentList · Usage · Unknown) ·
+    /// tab) · tab_name · tab_active (the tab visible in that window) · content (Empty · Agent · AgentList · Usage · ReferenceGraph · Unknown) ·
     /// agent (display name — omitted if unknown) · focused (the focused area within that tab — not the window · OS focus) · x · y · w ·
     /// h (normalized coordinates within the tab 0~1 — top-left is 0,0).
     /// ids = true also includes window_id · tab (the tab id other commands call view_id) · slot_id · agent_id (omitted by default —
@@ -2773,6 +2777,7 @@ fn row_of(row: rows::LayoutRow, ids: bool) -> LayoutRow {
             rows::SlotKind::Agent => SlotKind::Agent,
             rows::SlotKind::AgentList => SlotKind::AgentList,
             rows::SlotKind::Usage => SlotKind::Usage,
+            rows::SlotKind::ReferenceGraph => SlotKind::ReferenceGraph,
             rows::SlotKind::Unknown => SlotKind::Unknown,
         },
         agent: row.agent,
@@ -2950,6 +2955,9 @@ fn slot_content(
         }
         (SlotContentKind::Empty, None) => SlotContentWrite::Replace(SlotContent::Empty),
         (SlotContentKind::AgentList, None) => SlotContentWrite::Replace(SlotContent::AgentList),
+        (SlotContentKind::ReferenceGraph, None) => {
+            SlotContentWrite::Replace(SlotContent::ReferenceGraph)
+        }
     };
     if shows {
         return Err(CommandError::invalid_argument(

@@ -11,6 +11,7 @@ import { ProtocolClient } from './protocolClient'
 import connectionCoreSource from '../../crates/engram-dashboard-daemon/src/connection_core.rs?raw'
 import { StructuredEventAccumulator } from '../components/slot/structuredAccumulator'
 import {
+  BusCommandError,
   INPUT_LOCKED_REFUSAL,
   type ConnectionState,
   type OutputChunk,
@@ -1632,6 +1633,22 @@ describe('event routing (eventBus common surface)', () => {
     expect(seen).toEqual([profiles])
   })
 
+  // ADR-0426: bare — the callback takes nothing; off() stops it.
+  it('LibraryChanged → every onLibraryChanged cb, once per event, until off()', () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    let first = 0
+    let second = 0
+    const off = c.onLibraryChanged(() => (first += 1))
+    c.onLibraryChanged(() => (second += 1))
+    t.control({ LibraryChanged: {} })
+    t.control({ LibraryChanged: {} })
+    expect([first, second]).toEqual([2, 2])
+    off()
+    t.control({ LibraryChanged: {} })
+    expect([first, second]).toEqual([2, 3])
+  })
+
   it('does not piggyback on a broadcast AgentListUpdated while getAgents is in progress', async () => {
     const t = new MockTransport()
     const c = new ProtocolClient(t)
@@ -2033,5 +2050,104 @@ describe('seq continuity (ADR-0231) — live hold · flush starting point = max(
       .snapshot()
       .flatMap((it) => (it.kind === 'structured' && it.label === 'user' ? [JSON.parse(it.json)] : []))
     expect(userBubbles).toEqual([{ type: 'text', text: 'hello', uuid: 'X' }])
+  })
+})
+
+// ── daemon bus commands — busCommand ↔ the CommandReply branch (ADR-0155 · ADR-0272) ─────────────────────────
+// The two go as a pair (`AgentEvent::CommandReply` doc in messages.rs): without the branch the promise below never settles.
+describe('busCommand — one Command envelope, settled by its CommandReply', () => {
+  type Envelope = { name: string; request_id: string; owner: string; proto_ver: number; args: unknown }
+
+  async function sent(t: MockTransport): Promise<Envelope> {
+    await Promise.resolve()
+    return t.lastSent<{ envelope: Envelope }>('Command')!.envelope
+  }
+
+  it('sends the name and args in an envelope the daemon routes by name, and resolves the Ok value of the reply with its request_id', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.busCommand('library.referenceGraph', { target: 'alpha' })
+    const envelope = await sent(t)
+    expect(envelope).toEqual({
+      name: 'library.referenceGraph',
+      request_id: envelope.request_id,
+      owner: '',
+      proto_ver: 1,
+      args: { target: 'alpha' },
+    })
+    expect(t.ensureReadyCalls).toBe(1)
+    const ok = { nodes: [{ id: 'agent:1', kind: 'Agent', name: 'alpha' }], edges: [] }
+    t.control({ CommandReply: { reply: { request_id: 'someone-else', outcome: { Ok: { nodes: [], edges: [] } } } } })
+    t.control({ CommandReply: { reply: { request_id: envelope.request_id, outcome: { Ok: ok } } } })
+    await expect(p).resolves.toEqual(ok)
+  })
+
+  it('rejects a refusal as a BusCommandError carrying its code, arguments and retry word', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.busCommand('library.referenceGraph', { item: 'a.md' })
+    const { request_id } = await sent(t)
+    t.control({
+      CommandReply: {
+        reply: {
+          request_id,
+          outcome: {
+            Err: { code: 'CONFLICT', message: 'item-ambiguous', retry: 'never', args: { candidates: ['library/a.md', 'team/a.md'] } },
+          },
+        },
+      },
+    })
+    const err = await p.catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(BusCommandError)
+    expect(err).toMatchObject({
+      message: 'CONFLICT: item-ambiguous',
+      code: 'CONFLICT',
+      retry: 'never',
+      args: { candidates: ['library/a.md', 'team/a.md'] },
+    })
+  })
+
+  it('reads a refusal whose fields are missing or null — the edge accepts them — without throwing', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.busCommand('library.referenceGraph', {})
+    const { request_id } = await sent(t)
+    t.control({ CommandReply: { reply: { request_id, outcome: { Err: { code: null, message: null } } } } })
+    const err = await p.catch((e: unknown) => e)
+    expect(err).toMatchObject({ message: 'INTERNAL: ', code: 'INTERNAL', retry: null, args: null })
+  })
+
+  it('a reply with no outcome rejects its waiter instead of leaving it pending', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.busCommand('library.referenceGraph', {})
+    const { request_id } = await sent(t)
+    t.control({ CommandReply: { reply: { request_id } } })
+    await expect(p).rejects.toThrow('INTERNAL: a command reply with no outcome')
+  })
+
+  it('a reply without a request_id wakes nothing and is logged', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.busCommand('library.referenceGraph', {})
+    const { request_id } = await sent(t)
+    let settled = false
+    void p.then(() => (settled = true)).catch(() => (settled = true))
+    t.control({ CommandReply: { reply: { outcome: { Ok: null } } } })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    expect(warn).toHaveBeenCalledWith('[ProtocolClient] command reply without a request_id — dropped')
+    t.control({ CommandReply: { reply: { request_id, outcome: { Ok: null } } } })
+    await expect(p).resolves.toBeNull()
+  })
+
+  it('a dropped connection rejects a waiting command', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.busCommand('library.referenceGraph', {})
+    await sent(t)
+    t.setState('reconnecting')
+    await expect(p).rejects.toThrow('connection lost')
   })
 })

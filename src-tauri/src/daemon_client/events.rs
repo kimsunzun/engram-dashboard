@@ -12,7 +12,7 @@ use tauri::Emitter;
 use super::ConnectionStatus;
 
 /// Notification port from the daemon connection to the frontend. Called only while no lock is held (ADR-0006). The implementation swallows failures: a window that does not exist yet or a closed channel is no reason to roll back the connection; the frontend recovers on the next broadcast or re-query (same contract as `crate::layout::LayoutEvents`).
-/// These seven are all the emits the connection task makes — do not widen it: the port would stop being "what the connection task tells the frontend" and become an "AppHandle stand-in", dragging in things that cannot be set up without a window. The seventh ([`Self::usage_limits_updated`]) escapes that warning: same kind (a 1:1 relay of one daemon broadcast), and the added `labels` · `socket_epoch` are only what the call site hands over — a pure module's result and its own socket marker; matching and re-sending live outside the port (the call site and `super::usage_interest`), the port receives only computed values (TRD S21 usage-limit-slot §6 #23).
+/// These are all the emits the connection task makes — do not widen it with anything else: the port would stop being "what the connection task tells the frontend" and become an "AppHandle stand-in", dragging in things that cannot be set up without a window. A new method is admitted only as a 1:1 relay of one daemon broadcast ([`Self::library_changed`] is one). [`Self::usage_limits_updated`] is the same kind, and its added `labels` · `socket_epoch` are only what the call site hands over — a pure module's result and its own socket marker; matching and re-sending live outside the port (the call site and `super::usage_interest`), the port receives only computed values (TRD S21 usage-limit-slot §6 #23).
 pub(crate) trait DaemonEvents: Send + Sync {
     /// The link's connection status changed — `(state, band)`, either part. The payload is the frontend contract: the serialized [`ConnectionStatus`] (`src/api/tauriTransport.ts` parses it; the `daemon_connection_state` pull returns the same value).
     fn connection_status(&self, status: &ConnectionStatus);
@@ -26,6 +26,10 @@ pub(crate) trait DaemonEvents: Send + Sync {
     fn restore_result(&self, report: &RestoreReport);
 
     fn profile_list_updated(&self, profiles: &[AgentProfile]);
+
+    /// The library changed (the daemon's bare `LibraryChanged`) — no payload; a view showing library data asks again.
+    // ADR-0426
+    fn library_changed(&self);
 
     /// One usage snapshot — once per daemon broadcast. `labels` = the windows that receive it (those with a usage slot — never empty), `socket_epoch` = marker of the socket it came from (ADR-0195 · the receiver forgets the revision only when this grows). Choosing the window is the receiving webview's job — it is sent to all webviews.
     fn usage_limits_updated(
@@ -80,6 +84,10 @@ impl DaemonEvents for TauriEmitter {
         let _ = self.0.emit("profile-list-updated", profiles);
     }
 
+    fn library_changed(&self) {
+        let _ = self.0.emit("library-changed", ());
+    }
+
     fn usage_limits_updated(
         &self,
         snapshot: &UsageLimitSnapshot,
@@ -109,6 +117,7 @@ impl DaemonEvents for NoDaemonEvents {
     fn status_changed(&self, _agent_id: &AgentId, _status: &AgentStatus, _epoch: u32) {}
     fn restore_result(&self, _report: &RestoreReport) {}
     fn profile_list_updated(&self, _profiles: &[AgentProfile]) {}
+    fn library_changed(&self) {}
     fn usage_limits_updated(
         &self,
         _snapshot: &UsageLimitSnapshot,
