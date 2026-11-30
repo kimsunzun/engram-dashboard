@@ -21,4 +21,5 @@ Agent presets: a library folder of instructions, skills, settings and preset fil
 | `trd-file-operations.md` | step 9b — file operations, per-mount trash, emptying by direct removal (ADR-0408 · ADR-0409) | Implemented |
 | `trd-file-commands.md` | step 10b — file and trash commands, shell-only `library.emptyTrash` (ADR-0419) | Implemented |
 | `trd-hook-components.md` | step 22 — hook components; codex per-run trust for the hooks Engram assembles (ADR-0420) | Implemented |
-| `briefing.html` · `trd-asset-library.html` | Korean explainers (made on request; the md files are canonical) | — |
+| `spec-brief.html` | Korean design-review page for the screen stage — what changed since October, the screens, OD1–OD10 (made on request; the md files are canonical) | round 1 (2026-12-01) |
+| `briefing.html` · `trd-asset-library.html` | Korean explainers (made on request; the md files are canonical) — `briefing.html` is the October screen briefing, superseded by `spec-brief.html` | — |

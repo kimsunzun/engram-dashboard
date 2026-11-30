@@ -1,0 +1,840 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>프리셋 · 라이브러리 화면 설계 검토</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap">
+<style>
+/* Layout: one reading column (max 1000px). Mock windows use the app's own dark palette; the page around them is a quieter slate. Sticky revision bar on top. */
+:root{
+  --bg:#0f1115; --paper:#161a20; --raise:#1d222a; --ink:#e3e6ec; --muted:#9aa2b0; --line:#2b313b;
+  --accent:#5aa2ff; --accent-soft:#15263c;
+  --pend:#e2a94e; --pend-soft:#2a2213; --err:#f2665d; --err-soft:#2e1618; --ok:#4cc38a;
+  --rev:#ffb347; --rev-soft:#33240c;
+  --app-bg:#0b0c0e; --app-panel:#131518; --app-raise:#1b1e23; --app-line:#2a2e35; --app-text:#dfe2e7; --app-muted:#8a919c; --app-sel:#1d3350; --app-chip:#20242b;
+  --claude:#e08a6b; --codex:#b9c0cc;
+  --f-body:"IBM Plex Sans KR","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;
+  --f-mono:"JetBrains Mono",ui-monospace,Consolas,monospace;
+  color-scheme:dark;
+}
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]){
+  --bg:#f2f3f6; --paper:#ffffff; --raise:#f7f8fa; --ink:#171a20; --muted:#59606e; --line:#d8dce4;
+  --accent:#0b62c4; --accent-soft:#e3eefb;
+  --pend:#8f5b00; --pend-soft:#fff3d9; --err:#c8242f; --err-soft:#fde8ea; --ok:#1a7f4b;
+  --rev:#b85c00; --rev-soft:#ffe9cc;
+  --app-bg:#eceef1; --app-panel:#ffffff; --app-raise:#f6f7f9; --app-line:#cfd3da; --app-text:#1b1d22; --app-muted:#646b77; --app-sel:#d9e8fb; --app-chip:#eef0f3;
+  --claude:#b9542f; --codex:#4f5662; color-scheme:light}}
+:root[data-theme="light"]{
+  --bg:#f2f3f6; --paper:#ffffff; --raise:#f7f8fa; --ink:#171a20; --muted:#59606e; --line:#d8dce4;
+  --accent:#0b62c4; --accent-soft:#e3eefb;
+  --pend:#8f5b00; --pend-soft:#fff3d9; --err:#c8242f; --err-soft:#fde8ea; --ok:#1a7f4b;
+  --rev:#b85c00; --rev-soft:#ffe9cc;
+  --app-bg:#eceef1; --app-panel:#ffffff; --app-raise:#f6f7f9; --app-line:#cfd3da; --app-text:#1b1d22; --app-muted:#646b77; --app-sel:#d9e8fb; --app-chip:#eef0f3;
+  --claude:#b9542f; --codex:#4f5662; color-scheme:light}
+*{box-sizing:border-box}
+html{scroll-padding-top:56px}
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:15px;line-height:1.7;margin:0}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--paper)}
+.wrap{max-width:1000px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 96px;display:flex;flex-direction:column;gap:56px}
+h1,h2,h3,h4{text-wrap:balance;line-height:1.35;margin:0}
+h1{font-size:29px;font-weight:700;letter-spacing:-.01em}
+h2{font-size:21px;font-weight:700}
+h3{font-size:16px;font-weight:650}
+h4{font-size:14px;font-weight:650}
+p{margin:0;max-width:70ch}
+ul,ol{margin:0;padding-left:1.3em}
+li{max-width:70ch}
+a{color:var(--accent)}
+code,.mono{font-family:var(--f-mono);font-size:.86em}
+section{display:flex;flex-direction:column;gap:16px;min-width:0}
+.eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.lead{font-size:16.5px;max-width:72ch}
+.sub{color:var(--muted);font-size:14px}
+small,.small{font-size:12.5px;color:var(--muted)}
+.adr{font-family:var(--f-mono);font-size:11.5px;color:var(--muted);white-space:nowrap}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* revision bar */
+.revbar{position:sticky;top:env(safe-area-inset-top,0px);z-index:20;background:var(--paper);border-bottom:1px solid var(--line)}
+.revbar .in{max-width:1000px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:8px;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:13px}
+.revbar .lbl{color:var(--muted)}
+.revbar .cur{font-weight:600;color:var(--rev)}
+.revbar .off{color:var(--muted)}
+.revbar button{font:inherit;font-size:12.5px;padding:3px 10px;border-radius:5px;border:1px solid var(--line);background:var(--raise);color:var(--ink);cursor:pointer}
+.revbar button[aria-pressed="true"]{border-color:var(--rev);color:var(--rev)}
+.revbar .note{color:var(--muted);font-size:12.5px}
+.revbar a{font-size:12.5px}
+/* revision marks: shown only for the active round */
+.rev-old,.rev-oldfig{display:none}
+body.rev-on .rev-old.rev-show{display:inline;text-decoration:line-through;color:var(--muted);background:var(--rev-soft);margin-right:4px}
+body.rev-on .rev-oldfig.rev-show{display:block;opacity:.45;border:1px dashed var(--rev);margin-bottom:8px}
+body.rev-on .rev-hit{background:var(--rev-soft);box-shadow:0 0 0 2px var(--rev-soft);border-radius:3px}
+body.rev-on .rev-hitfig{outline:2px solid var(--rev);outline-offset:3px}
+
+/* header */
+.hdr{display:flex;flex-direction:column;gap:14px}
+.concl{border-left:3px solid var(--accent);padding:4px 0 4px 14px;font-size:16.5px;max-width:74ch}
+.meta{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--muted)}
+.toc{display:flex;flex-wrap:wrap;gap:6px 8px;font-size:13.5px}
+.toc a{padding:3px 10px;border:1px solid var(--line);border-radius:5px;text-decoration:none;color:var(--ink);background:var(--paper)}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13px;color:var(--muted);align-items:center}
+
+/* chips */
+.chip{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;line-height:1.5;padding:0 7px;border-radius:4px;border:1px solid var(--line);color:var(--muted);white-space:nowrap;vertical-align:1px;font-family:var(--f-body)}
+.chip.pend{border:1px dashed var(--pend);color:var(--pend);background:var(--pend-soft)}
+.chip.err{border-color:var(--err);color:var(--err);background:var(--err-soft)}
+.chip.rr{border-color:var(--rev);color:var(--rev)}
+.chip.ok{border-color:var(--ok);color:var(--ok)}
+
+/* tables */
+.tbl{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+table{border-collapse:collapse;width:100%;font-size:13.5px;min-width:720px}
+th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line)}
+th{font-size:12px;color:var(--muted);font-weight:600;letter-spacing:.02em;background:var(--raise)}
+tr:last-child td{border-bottom:0}
+td.what{font-weight:600;white-space:nowrap}
+td.why{color:var(--muted);font-size:12.5px;min-width:190px}
+tr.grp td{background:var(--raise);font-size:12px;color:var(--muted);font-weight:600;padding:6px 12px}
+
+/* figures */
+figure{margin:0;display:flex;flex-direction:column;gap:10px;min-width:0}
+figcaption{font-size:14px;font-weight:600;max-width:74ch}
+figcaption .fno{font-family:var(--f-mono);color:var(--muted);font-weight:600;margin-right:6px}
+.scroll{overflow-x:auto;min-width:0;padding-bottom:4px}
+.caps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:6px 20px;font-size:13px;color:var(--muted)}
+.caps>span{display:block;min-width:0}
+.caps .n{margin-right:6px;vertical-align:-3px}
+.n{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;background:var(--accent);color:var(--paper);font-family:var(--f-body);font-size:10.5px;font-weight:700;line-height:1;flex:none;vertical-align:middle}
+
+/* mock app window */
+.win{background:var(--app-panel);color:var(--app-text);border:1px solid var(--app-line);border-radius:8px;overflow:hidden;font-size:12.5px;line-height:1.5}
+.wbar{display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--app-raise);border-bottom:1px solid var(--app-line);font-weight:600;font-size:12px}
+.wbar .x{margin-left:auto;color:var(--app-muted);font-weight:400}
+.navrow{display:flex;align-items:center;gap:8px;padding:5px 10px;border-bottom:1px solid var(--app-line);font-size:12px}
+.navrow .bt{padding:0 6px;border:1px solid var(--app-line);border-radius:3px;color:var(--app-muted)}
+.crumb{font-family:var(--f-mono);font-size:11.5px}
+.crumb u{text-decoration:none;border-bottom:1px dotted var(--app-muted)}
+.cols3{display:grid;grid-template-columns:232px minmax(0,1fr) 250px;min-height:330px}
+.pane{border-right:1px solid var(--app-line);padding:8px;display:flex;flex-direction:column;gap:2px;min-width:0;position:relative}
+.pane:last-child{border-right:0}
+.ph{display:flex;align-items:center;gap:6px;background:var(--app-chip);border-radius:4px;padding:2px 6px;font-weight:600;font-size:12px}
+.ph .menu{margin-left:auto;padding:0 6px;border:1px solid var(--app-line);border-radius:3px;font-weight:400}
+.tr{display:flex;align-items:center;gap:5px;padding:1px 4px;border-radius:3px;white-space:nowrap;min-width:0}
+.tr.l1{padding-left:18px}.tr.l2{padding-left:32px}.tr.l3{padding-left:46px}
+.tr.on{background:var(--app-sel)}
+.tr .tw{width:10px;color:var(--app-muted);flex:none;text-align:center}
+.tr .st{font-size:11px;color:var(--app-muted)}
+.tr.dead{color:var(--app-muted)}
+.tr .ro{font-size:10.5px;color:var(--app-muted);border:1px solid var(--app-line);border-radius:3px;padding:0 4px}
+.ic{width:13px;height:13px;flex:none;color:var(--app-muted)}
+.ic.err{color:var(--err)}
+.tb{margin-top:auto;display:flex;align-items:center;gap:6px;padding:4px 4px 0;border-top:1px solid var(--app-line)}
+.pop{position:absolute;z-index:2;background:var(--app-raise);border:1px solid var(--app-line);border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.35);padding:4px;font-size:12px;display:flex;flex-direction:column;gap:1px;min-width:170px}
+.pop .mi{padding:2px 8px;border-radius:3px;display:flex;align-items:center;gap:6px;white-space:nowrap}
+.pop .mi.dis{color:var(--app-muted)}
+.pop .sep{height:1px;background:var(--app-line);margin:3px 0}
+.fbar{display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap}
+.fbar .sel{padding:1px 8px;border:1px solid var(--app-line);border-radius:3px}
+.search{flex:1 1 150px;display:flex;align-items:center;gap:6px;padding:1px 8px;border:1px solid var(--app-line);border-radius:3px;color:var(--app-muted);min-width:0;overflow:hidden;white-space:nowrap}
+.li{display:grid;grid-template-columns:52px minmax(0,1fr) 78px;gap:8px;padding:2px 6px;border-radius:3px;align-items:center}
+.li.hd{color:var(--app-muted);font-size:11.5px;border-bottom:1px solid var(--app-line);border-radius:0;padding-bottom:4px;margin-bottom:2px}
+.li.on{background:var(--app-sel)}
+.li .nm{display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden;white-space:nowrap}
+.li .rf{color:var(--app-muted);font-size:11.5px}
+.dt h5{margin:0;font-size:13.5px}
+.dt .loc{font-family:var(--f-mono);font-size:11px;color:var(--app-muted)}
+.dt .blk{display:flex;flex-direction:column;gap:2px;margin-top:8px}
+.dt .gh{font-size:11.5px;color:var(--app-muted);font-weight:600}
+.lnk{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+
+/* editor mock */
+.ed{display:flex;flex-direction:column;gap:8px;padding:10px}
+.edh{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.edh .t{font-weight:700;font-size:13.5px}
+.edh .dirty{color:var(--accent);font-size:14px}
+.edh .refs{color:var(--app-muted);font-size:11.5px}
+.btn{display:inline-block;padding:1px 10px;border:1px solid var(--app-line);border-radius:4px;background:var(--app-raise);font-size:12px}
+.btn.pri{border-color:var(--accent);color:var(--accent)}
+.plist{border:1px solid var(--app-line);border-radius:5px;padding:4px 6px;display:flex;flex-direction:column;gap:1px;background:var(--app-bg)}
+.pl{display:flex;gap:6px;align-items:baseline;padding:1px 4px;border-radius:3px}
+.pl.b{color:var(--err)}
+.pl.s{color:var(--app-muted)}
+.pl .tag{font-size:10.5px;border:1px solid currentColor;border-radius:3px;padding:0 4px;white-space:nowrap}
+.sec{border-top:1px solid var(--app-line);padding-top:5px;display:flex;flex-direction:column;gap:1px}
+.sech{display:flex;align-items:center;gap:6px;font-weight:600;font-size:12px}
+.sech .tools{margin-left:auto;display:flex;gap:6px;color:var(--app-muted);font-weight:400}
+.row{display:flex;align-items:center;gap:6px;padding:1px 4px;border-radius:3px;min-width:0;white-space:nowrap}
+.row .h{color:var(--app-muted);font-size:11px;letter-spacing:-1px}
+.row .del{margin-left:auto;color:var(--app-muted)}
+.row.blk{color:var(--err)}
+.row.skip{outline:1px dashed var(--app-muted);outline-offset:-1px;color:var(--app-muted)}
+.row.skip .sk{font-size:10.5px;border:1px solid var(--app-line);border-radius:3px;padding:0 4px}
+.row.dim{opacity:.48}
+.row .badge{background:var(--err);color:#fff;border-radius:8px;font-size:10px;font-weight:700;padding:0 6px;line-height:15px}
+.bm{font-size:10px;border-radius:3px;padding:0 5px;border:1px solid var(--app-line);color:var(--app-muted)}
+.bm.cl{border-color:var(--claude);color:var(--claude)}
+.bm.cx{border-color:var(--codex);color:var(--codex)}
+.cline{color:var(--err);font-size:11.5px;padding-left:20px}
+.dimline{font-size:11.5px;color:var(--app-muted);border:1px solid var(--app-line);border-radius:4px;padding:4px 8px;opacity:.8}
+.fld{display:flex;align-items:center;gap:8px;padding:2px 4px;flex-wrap:wrap}
+.fld .path{font-family:var(--f-mono);font-size:11.5px;padding:1px 8px;border:1px solid var(--app-line);border-radius:3px;color:var(--app-muted)}
+.fld .why{font-size:11.5px;color:var(--app-muted)}
+
+/* two-up mocks */
+.two{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:14px;align-items:start}
+@media (max-width:760px){.two{grid-template-columns:1fr}}
+.side-note{font-size:13px;display:flex;flex-direction:column;gap:10px}
+.side-note table{min-width:0;font-size:12.5px}
+.side-note td:first-child{white-space:nowrap}
+
+/* modal / popup mocks */
+.dlg{background:var(--app-raise);color:var(--app-text);border:1px solid var(--app-line);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;font-size:12.5px;max-width:360px;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+.dlg .tt{font-weight:700;font-size:13px}
+.dlg .bts{display:flex;gap:6px;justify-content:flex-end}
+.note-pop{background:var(--app-raise);color:var(--app-text);border:1px solid var(--app-line);border-radius:8px;padding:10px 12px;font-size:12.5px;display:flex;flex-direction:column;gap:6px;max-width:560px}
+.note-pop .ln{display:flex;flex-direction:column;gap:1px;border-top:1px solid var(--app-line);padding-top:6px}
+.note-pop .ln:first-of-type{border-top:0;padding-top:0}
+.note-pop .en{font-family:var(--f-mono);font-size:11px;color:var(--app-muted)}
+.mocks{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start}
+
+/* OD cards */
+.od{border:1px solid var(--line);border-radius:10px;background:var(--paper);padding:16px 18px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.odh{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline}
+.odh .id{font-family:var(--f-mono);font-weight:700;color:var(--pend)}
+.diff{font-size:15px}
+.opts{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}
+.opts li{display:grid;grid-template-columns:34px minmax(0,1fr);gap:8px;font-size:14px;max-width:none}
+.opts .k{font-family:var(--f-mono);font-weight:700;color:var(--muted)}
+.opts li.def .k{color:var(--pend)}
+.opts .cost{color:var(--muted)}
+.rec{font-size:14px;border-top:1px solid var(--line);padding-top:8px}
+.rec b{color:var(--pend)}
+.dep{font-size:12px;color:var(--muted)}
+.unv{border-bottom:1px dashed var(--muted)}
+.odlist{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:6px 18px;font-size:13.5px}
+.odlist a{text-decoration:none;color:var(--ink)}
+.odlist .id{font-family:var(--f-mono);color:var(--pend);font-weight:700;margin-right:6px}
+
+/* build steps */
+.steps{display:flex;flex-direction:column;gap:12px}
+.step{border:1px solid var(--line);border-radius:10px;background:var(--paper);padding:14px 16px;display:flex;flex-direction:column;gap:8px}
+.step .sh{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline}
+.step .no{font-family:var(--f-mono);font-weight:700;color:var(--accent);font-size:15px}
+.step ul{font-size:14px}
+details{border-top:1px solid var(--line);padding-top:6px}
+summary{cursor:pointer;font-size:13px;color:var(--muted)}
+details[open] summary{margin-bottom:6px}
+details ul,details p{font-size:13px}
+.proc{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px}
+.proc .p{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--paper);font-size:13.5px;display:flex;flex-direction:column;gap:4px}
+.proc .p b{font-size:13px}
+
+svg.dia{display:block;width:100%;height:auto;max-width:100%;color:var(--ink)}
+.diawrap{border:1px solid var(--line);border-radius:10px;background:var(--paper);padding:12px}
+.diawrap .scroll svg{min-width:720px}
+
+/* history */
+.hist{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:4px}
+.hist button{font:inherit;font-size:14px;text-align:left;width:100%;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:8px 12px;cursor:pointer}
+.hist button[aria-current="true"]{border-color:var(--rev)}
+.hist .r{font-family:var(--f-mono);color:var(--rev);font-weight:700;margin-right:8px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body class="rev-on">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="i-folder" viewBox="0 0 16 16"><path d="M1.5 4a1 1 0 0 1 1-1h3.2l1.5 1.5h6.3a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
+<symbol id="i-skill" viewBox="0 0 16 16"><path d="M1.5 4a1 1 0 0 1 1-1h3.2l1.5 1.5h6.3a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="10" cy="9.4" r="1.5" fill="none" stroke="currentColor" stroke-width="1.1"/></symbol>
+<symbol id="i-hook" viewBox="0 0 16 16"><path d="M1.5 4a1 1 0 0 1 1-1h3.2l1.5 1.5h6.3a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M10.5 7v3a1.5 1.5 0 0 1-3 0" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></symbol>
+<symbol id="i-file" viewBox="0 0 16 16"><path d="M4 1.5h5l3 3v10H4z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M6 8h4M6 10.5h4" stroke="currentColor" stroke-width="1.1"/></symbol>
+<symbol id="i-set" viewBox="0 0 16 16"><path d="M2 4.5h12M2 8h12M2 11.5h12" stroke="currentColor" stroke-width="1.2"/><circle cx="5" cy="4.5" r="1.4" fill="var(--app-panel)" stroke="currentColor" stroke-width="1.1"/><circle cx="10.5" cy="8" r="1.4" fill="var(--app-panel)" stroke="currentColor" stroke-width="1.1"/><circle cx="7" cy="11.5" r="1.4" fill="var(--app-panel)" stroke="currentColor" stroke-width="1.1"/></symbol>
+<symbol id="i-preset" viewBox="0 0 16 16"><path d="M8 2l6 3-6 3-6-3z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M2 8l6 3 6-3M2 11l6 3 6-3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
+<symbol id="i-mount" viewBox="0 0 16 16"><rect x="1.5" y="4" width="13" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="11.5" cy="8" r="1" fill="currentColor"/></symbol>
+<symbol id="i-link" viewBox="0 0 16 16"><path d="M6.5 9.5l3-3M5 8l-1.5 1.5a2.1 2.1 0 0 0 3 3L8 11M11 8l1.5-1.5a2.1 2.1 0 0 0-3-3L8 5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></symbol>
+<symbol id="i-trash" viewBox="0 0 16 16"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.8 10h6.4L12 4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
+<symbol id="i-lock" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
+<symbol id="i-agent" viewBox="0 0 16 16"><circle cx="8" cy="5.5" r="2.6" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M3 14a5 5 0 0 1 10 0" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
+<symbol id="i-mag" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.2 10.2L14 14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+</svg>
+<div class="revbar" role="region" aria-label="회차 표시">
+  <div class="in">
+    <span class="lbl">회차 표시</span>
+    <button type="button" id="revToggle" aria-pressed="true">켜짐</button>
+    <span id="revCur" class="cur">1회차 · 2026-12-01</span>
+    <span id="revNote" class="note">1회차는 첫 판이라 바뀐 곳 표시가 없다</span>
+    <a href="#history">변경 이력</a>
+  </div>
+</div>
+<main class="wrap">
+
+<header class="hdr">
+  <span class="eyebrow">S25 프리셋 + 라이브러리 · 설계 검토 문서</span>
+  <h1>프리셋 · 라이브러리 화면 — 설계 검토</h1>
+  <p class="concl">서버 단계(데몬 쪽 <code>library.*</code> · <code>preset.*</code> 명령과 <code>engram</code> CLI)는 끝났고, 다음은 화면 단계다 — <b>11 → 12a → 13 1판 → 13 2판</b>. PRD · TRD는 서버가 실제로 지어진 모습에 맞춰 고쳤고(<code>c6cb5861</code>), 화면에 걸린 결정 10건(<b>OD1–OD10</b>)이 사용자 결정을 기다린다.</p>
+  <div class="meta">
+    <span>근거 = <code>docs/process/S25-preset-library/prd.md</code> · <code>trd.md</code> (HEAD <code>c6cb5861</code>, 2026-11-30 개정)</span>
+    <span>옛 그림 = <code>briefing.html</code> (최종 갱신 2026-10-20) — 일부 사실이 지금과 다르다</span>
+  </div>
+  <div class="legend">
+    <span><span class="chip pend">기본안 · ODn 미정</span> = 메인 세션 추천으로 그렸고 아직 정해지지 않음</span>
+    <span><span class="chip err">⛔</span> = 실행을 막는 문제</span>
+    <span><span class="chip rr">재검토 필요</span> = TRD에서 다시 리뷰받아야 하는 단계</span>
+  </div>
+  <nav class="toc" aria-label="차례">
+    <a href="#changes">1. 10월 이후 바뀐 것</a>
+    <a href="#screens">2. 화면</a>
+    <a href="#decisions">3. 결정 OD1–OD10</a>
+    <a href="#build">4. 어떻게 만드나</a>
+    <a href="#history">변경 이력</a>
+  </nav>
+</header>
+
+<section id="changes">
+  <span class="eyebrow">1</span>
+  <h2>10월 그림 이후 바뀐 것 — 화면에서 보이는 것만</h2>
+  <p>10월 브리핑 그림은 2026-10-20에 멈춰 있다. 그 뒤 10월 말 리뷰 결정과 11월 서버 단계가 화면에 보일 것을 바꿨다. 서버 단계에서 바뀐 것이 대부분이고, 이유가 PRD에 적힌 것은 그대로 옮겼다. 이유가 따로 적히지 않은 줄은 ADR 번호만 단다.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>무엇</th><th>10월 그림</th><th>지금 (PRD · TRD)</th><th>이유 · 근거</th></tr></thead>
+    <tbody>
+      <tr class="grp"><td colspan="4">서버 단계에서 바뀐 것 (2026-11)</td></tr>
+      <tr><td class="what">라이브러리 뿌리</td><td>폴더 하나. 트리 머리 「…」 = 「라이브러리 폴더 바꾸기…」</td><td>가상 루트 하나. 그 바로 아래는 이름 붙은 <b>마운트</b>만 온다. 첫 시작에 <code>default_library</code>가 등록되고, 아무 절대 폴더(git clone · 공유 폴더 · <code>~/.claude/skills</code>)나 마운트로 붙여 제자리에서 쓴다. 겹치는 폴더만 거부. 마운트 줄마다 상태(없음 · 못 읽음 · 응답 없음 · 겹침)가 보인다. 「…」 = "Add folder…", 마운트 줄 메뉴 = "Rename…" · "Change folder…" · "Remove" <span class="chip pend">기본안 · OD3 미정</span></td><td class="why">뿌리는 하나로 두되 실제 폴더 여럿을 제자리에서 쓰려고. <span class="adr">ADR-0396 · ADR-0400 · ADR-0402</span></td></tr>
+      <tr><td class="what">기본 제공</td><td>따로 있는 뿌리 「Engram 기본 제공」, 경로 <code>engram:/…</code></td><td>예약된 읽기 전용 마운트 <code>engram</code> (<code>engram/default</code> · <code>engram/priming</code> · <code>engram/settings/default</code>). <code>engram:/</code>는 새 표기를 알려 주며 거부된다. 트리에 보일지는 <span class="chip pend">기본안 · OD2 미정</span></td><td class="why">데몬이 다른 마운트와 똑같이 나열한다. <span class="adr">ADR-0400 d20</span></td></tr>
+      <tr><td class="what">훅 종류</td><td>없음 (지침 · 스킬 · 설정 · 프리셋)</td><td>새 종류 <b>훅</b> = <code>hooks.json</code>을 바로 안에 든 폴더. 트리 · 목록에 훅 아이콘, 필터에 훅, 편집 칸에 스킬 다음 <code>hooks</code> 칸(백엔드 표시 있음), 참조 중인 훅의 <code>hooks.json</code> 확인 모달 <span class="chip pend">기본안 · OD10 미정</span></td><td class="why"><span class="adr">ADR-0420 · ADR-0424</span></td></tr>
+      <tr><td class="what">찾을 수 없는 항목</td><td>실행을 막는다(⛔). 트리에도 ⛔</td><td>실행은 그 항목을 <b>건너뛰고 알림</b>을 준다. 막는 것은 있는데 깨진 것(②) · 같은 이름 스킬(③) · 못 쓰는 마운트(④)뿐. 편집 칸에서는 "will be skipped" 줄로 빨갛지 않게 남고, 트리 ⛔는 막는 문제가 있는 에이전트에만 <span class="chip pend">기본안 · OD1 미정</span></td><td class="why">git · OpenSSH도 없는 include는 건너뛰고 경고한다(확인함 — <code>trd-launch-skip-missing.md</code> §8). <span class="adr">ADR-0374 · ADR-0387</span></td></tr>
+      <tr><td class="what">설정 검사</td><td>스키마 검사 — 타입 · 범위 오류 ⛔, codex 모르는 키 ⚠, 흐린 「스키마 검사 안 됨」</td><td>스키마 검사 없음. Engram이 조립하다 깨뜨릴 수 있는 것만 본다 — YAML 문법 · 모양, codex <code>-c</code> 줄 모양과 위험 문자, 명령줄 길이, codex 스킬 형식, 같은 이름 스킬, 못 읽는 폴더. ⚠ 표시는 사라졌다</td><td class="why">Engram은 조립해 넘기고, 규칙은 각 CLI가 적용한다. <span class="adr">ADR-0359</span></td></tr>
+      <tr><td class="what">손으로 쓴 주석</td><td>Engram이 고쳐도 주석을 남긴다(<code>yaml-edit</code>)</td><td>프리셋을 저장하면 파일 전체를 다시 쓰고 주석 · 빈 줄 · 따옴표 모양은 남지 않는다. 화면에 주석 관련 UI는 없다</td><td class="why"><span class="adr">ADR-0358</span></td></tr>
+      <tr><td class="what">휴지통</td><td>라이브러리 뿌리에 <code>.trash</code> 하나. 비우기 = Windows 휴지통으로, 안 되면 바로 지움</td><td>마운트마다 <code>.trash</code> 하나(<code>&lt;mount&gt;\.trash\&lt;bundle&gt;\…</code>). 휴지통 보기 하나가 모든 마운트를 묶어 보인다. 종류 <code>other</code> 줄은 영구 삭제만 되고 되살리기는 안 된다. 비우기 = Engram이 직접 지움(OS 휴지통 안 씀). 확인 모달 문구는 그대로</td><td class="why">묶음이 마운트 기준 경로를 지녀 되살리면 같은 마운트로 돌아가고, 같은 볼륨 안 이름 바꾸기라 빠르다. <span class="adr">ADR-0400 d23 · ADR-0408 · ADR-0409</span></td></tr>
+      <tr><td class="what">같은 폴더에 복사</td><td>「- 복사본」</td><td><code> - Copy</code>, 다음은 <code> - Copy (2)</code> — 화면 언어와 상관없이 영어</td><td class="why"><span class="adr">ADR-0409 UD3</span></td></tr>
+      <tr><td class="what">새 항목 기본 이름</td><td>새 폴더 · 새 마크다운.md · 새 설정.yaml · 새 프리셋.yaml</td><td>"New folder" · "New markdown.md" · "New settings.yaml" · "New preset.yaml" <span class="chip pend">기본안 · OD4 미정</span></td><td class="why">이름이 공유 프리셋 경로 · 팀 마운트에 들어간다. <code>library.newFile</code> · <code>newFolder</code>는 이름을 호출자에게서 받는다.</td></tr>
+      <tr><td class="what">화면 글자</td><td>한국어가 원문</td><td>영어(<code>en.ts</code>)가 원문, 한국어(<code>ko.ts</code>)는 번역. <code>ui.language</code>로 고른다. 데몬 알림도 code + args로 오고 화면이 <code>t()</code>로 그린다</td><td class="why"><span class="adr">ADR-0372 · ADR-0373</span></td></tr>
+      <tr><td class="what">에이전트 복제 이름</td><td>「&lt;이름&gt;(2)」부터</td><td><code>&lt;name&gt;(1)</code>, 다음 <code>(2)</code></td><td class="why">앱에 이미 있는 에이전트 이름 규칙. <span class="adr">ADR-0386 d8</span></td></tr>
+      <tr><td class="what">작업 폴더 잠금</td><td>문구 둘(실행 중 · 대화함)</td><td>잠금 이유 넷 — <code>running</code> · <code>preparing</code> · <code>conversed</code> · <code>changing</code>. 그리고 <code>workspace-not-found {cwd, why}</code>(타임아웃 포함)</td><td class="why"><span class="adr">ADR-0386 d6</span></td></tr>
+      <tr><td class="what">다른 뷰 갱신</td><td>방송 없음. 다른 슬롯은 자기 포커스 때 갱신</td><td>데몬이 라이브러리를 쓰거나 훑을 때마다 빈 <code>LibraryChanged</code> 신호를 보낸다. 라이브러리 슬롯 · 에이전트 슬롯 · 트리 ⛔가 그 신호에 다시 읽는다. 바깥(탐색기 · 편집기)에서 고친 것은 여전히 새로 고침 뒤에 보인다 <span class="chip pend">기본안 · OD7 미정</span></td><td class="why"><span class="adr">ADR-0426</span></td></tr>
+      <tr><td class="what">실행 알림</td><td>codex 터미널이 안 실은 지침 · 스킬 알림만, 실행마다</td><td>알림 코드 11개 전부(건너뜀 · 폴더 목록 · 기본 제공 못 씀 · 훅 등)를 알림 팝업이 그린다. <b>에이전트마다 한 번</b> — 같은 묶음이면 다음 실행엔 안 뜬다</td><td class="why">알고 쓰는 사람이 실행마다 같은 알림을 보지 않게(사용자 2026-11-04). <span class="adr">ADR-0341 d5 · R58</span></td></tr>
+      <tr><td class="what">참조 그래프</td><td>범위 밖</td><td>S41이 읽기 전용 Reference Graph 슬롯을 따로 냈다. 서로 오가는 메뉴 <span class="chip pend">기본안 · OD6 미정</span></td><td class="why"><span class="adr">ADR-0427</span></td></tr>
+      <tr><td class="what">마운트 · 드라이브 건너 옮기기</td><td>드라이브 하나라 건너 옮기기 없음</td><td>마운트 · 드라이브를 건너 옮기기 · 복사가 된다. 중간 단계(staging)를 거쳐 오래 걸릴 수 있어 기다림 표시가 붙는다 <span class="chip pend">기본안 · OD8 미정</span></td><td class="why"><span class="adr">ADR-0400 d25 · ADR-0416 · ADR-0417</span></td></tr>
+      <tr><td class="what">「기본」 떼기 모달</td><td>「… claude 자동 업데이트 끄기가 빠집니다」</td><td>자동 업데이트는 말하지 않는다 — 「기본 프리셋을 떼면 Engram 사용 안내, Engram 메시지 · 제어 통로가 빠집니다.」</td><td class="why">claude 백엔드가 모든 claude 실행에 <code>DISABLE_AUTOUPDATER</code>를 여전히 넣어서, 떼도 자동 업데이트가 켜지지 않는다. <span class="adr">R32</span></td></tr>
+      <tr><td class="what">폴더 항목</td><td>없음</td><td>프리셋이 라이브러리 안팎의 폴더를 통째로 이름 댈 수 있다. 편집 칸에 「폴더」 칸이 생기고, 없는 폴더 = 「폴더를 찾을 수 없음 — &lt;path&gt;」(건너뜀), 못 읽는 폴더 = "Cannot be read"(ko 「읽을 수 없음」, 막힘)</td><td class="why"><span class="adr">ADR-0341 · ADR-0387 d3</span></td></tr>
+      <tr><td class="what">팝업 · 카드</td><td>창 끝에서 잘리지 않게 뒤집기 → 밀기</td><td>슬롯에서 연 팝업은 창 최상위 층에 그리고, 창보다 크면 창 크기로 잘라 안에서 스크롤한다</td><td class="why"><span class="adr">ADR-0429 · ADR-0431</span></td></tr>
+      <tr class="grp"><td colspan="4">10월 말 리뷰 결정 — 10월 그림에 반영되지 않았던 것</td></tr>
+      <tr><td class="what">즐겨찾기 · 컬렉션</td><td>트리 아래 「▾ 즐겨찾기 ＋」, 목록 ★ 열</td><td>S25에서 빠짐(S25 뒤로)</td><td class="why">「그냥 즐겨찾기 일단 뺄까? … 일단 좀 써보자」(사용자 2026-10-31 · G34)</td></tr>
+      <tr><td class="what">프리셋 편집 저장</td><td>바로 저장, 저장 단추 없음</td><td>초안에 쌓고 [Save](ko [저장])로 쓴다. 저장 안 됨 표시 ●, [Revert](ko [되돌리기]). 초안은 셸 쪽 초안 파일이라 앱을 다시 켜도 ●와 함께 살아난다. 마지막 저장이 덮는다</td><td class="why">「다 수정하고 저장 눌러야되는거 아님?」(사용자 2026-10-31 · G52 · G53 · G54)</td></tr>
+      <tr><td class="what">백엔드 표시</td><td>없음</td><td>지침 · 스킬 · 훅 줄마다 공통 · <code>claude</code> · <code>codex</code> 중 하나. 표시는 프리셋에 둔다(파일엔 안 씀). 싣는 순서 = 프리셋마다 공통 줄, 그다음 그 백엔드 줄</td><td class="why">못 따라오는 백엔드에 덧붙이는 용도(사용자 2026-10-31 · G29 · G51)</td></tr>
+      <tr><td class="what">비우기 모달 문구</td><td>「Windows 휴지통으로 보냅니다 — 안 되면 바로 지웁니다」</td><td>제목 「영구 삭제」 · 「항목 N개를 삭제하시겠습니까?」 · [취소] [삭제] (Cancel · Delete)</td><td class="why">「그냥 휴지통말고 삭제하시겠습니까해」(사용자 2026-10-31 · G50)</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="screens">
+  <span class="eyebrow">2</span>
+  <h2>화면</h2>
+  <p>그림은 화면 단계에서 다시 정할 대략의 모양이다(화면 단계는 「러프 먼저」 — 4장). 화면 글자는 PRD · TRD가 준 영어 원문을 쓰고, 한국어 번역이 있으면 옆에 적었다. PRD가 한국어 문구만 준 곳은 그 문구를 쓴다. 폴더 · 파일 · 에이전트 이름은 예시다.</p>
+
+  <figure id="fig1">
+    <figcaption><span class="fno">그림 1</span>라이브러리 슬롯의 왼쪽 뿌리는 이제 마운트 목록이다 — 못 쓰는 마운트도 상태와 함께 줄로 남고, 기본 제공 <code>engram</code>은 켰을 때만 맨 아래에 보인다(기본안).</figcaption>
+    <div class="scroll"><div class="win" style="min-width:820px" role="img" aria-label="라이브러리 1 슬롯 예시. 왼쪽 트리 맨 위는 가상 루트이고 그 아래 마운트 default_library, team-rules, 상태가 '없음'인 old-share, 맨 아래 읽기 전용 engram 이 있다. 가운데는 목록, 오른쪽은 상세다.">
+      <div class="wbar">Library 1 <span class="small" style="font-weight:400">(라이브러리 1)</span><span class="x">✕</span></div>
+      <div class="navrow"><span class="bt">←</span><span class="bt">→</span><span class="crumb"><u>default_library</u> › <u>스킬</u> › <u>리뷰</u></span></div>
+      <div class="cols3">
+        <div class="pane">
+          <div class="ph">▾ 라이브러리 <span class="menu">…</span> <span class="n">1</span></div>
+                    <div class="tr" style="margin-top:4px"><span class="tw">▾</span><svg class="ic " aria-hidden="true"><use href="#i-mount"/></svg><b>default_library</b> <span class="n">2</span></div>
+          <div class="tr l1"><span class="tw">▸</span><svg class="ic " aria-hidden="true"><use href="#i-folder"/></svg>지침</div>
+          <div class="tr l1"><span class="tw">▾</span><svg class="ic " aria-hidden="true"><use href="#i-folder"/></svg>스킬</div>
+          <div class="tr l2 on"><span class="tw">▾</span><svg class="ic " aria-hidden="true"><use href="#i-folder"/></svg>리뷰</div>
+          <div class="tr l3"><svg class="ic " aria-hidden="true"><use href="#i-skill"/></svg>review</div>
+          <div class="tr l3"><svg class="ic " aria-hidden="true"><use href="#i-skill"/></svg>code-review</div>
+          <div class="tr l1"><span class="tw">▸</span><svg class="ic " aria-hidden="true"><use href="#i-folder"/></svg>훅</div>
+          <div class="tr l2"><svg class="ic " aria-hidden="true"><use href="#i-hook"/></svg>format-on-save <span class="n">5</span></div>
+          <div class="tr l1"><span class="tw">▸</span><svg class="ic " aria-hidden="true"><use href="#i-folder"/></svg>프리셋</div>
+          <div class="tr l1 dead"><span class="tw"></span><svg class="ic " aria-hidden="true"><use href="#i-link"/></svg>shared-docs <span class="st">링크 — 못 들어감</span></div>
+          <div class="tr"><span class="tw">▸</span><svg class="ic " aria-hidden="true"><use href="#i-mount"/></svg><b>team-rules</b></div>
+          <div class="tr dead"><span class="tw"></span><svg class="ic " aria-hidden="true"><use href="#i-mount"/></svg><b>old-share</b> <span class="st">(없음)</span> <span class="n">3</span></div>
+                    <div class="tr"><span class="tw">▸</span><svg class="ic " aria-hidden="true"><use href="#i-mount"/></svg><b>engram</b> <span class="ro">읽기 전용</span> <span class="n">6</span></div>
+          <div class="tr" style="padding-left:20px"><span class="chip pend">기본안 · OD2 미정</span></div>
+          <div class="tb"><svg class="ic " aria-hidden="true"><use href="#i-trash"/></svg>Trash <span class="small">(휴지통)</span> <span class="n">7</span></div>
+        </div>
+        <div class="pane">
+          <div class="fbar"><span class="sel">필터 ▾</span><div class="search"><svg class="ic " aria-hidden="true"><use href="#i-mag"/></svg>검색: 스킬 › 리뷰 (하위 폴더 포함)</div></div>
+          <div class="li hd"><span>종류</span><span>이름 ▲</span><span>참조</span></div>
+          <div class="li"><span>폴더</span><span class="nm"><svg class="ic " aria-hidden="true"><use href="#i-folder"/></svg>보안</span><span class="rf"></span></div>
+          <div class="li on"><span>스킬</span><span class="nm"><svg class="ic " aria-hidden="true"><use href="#i-skill"/></svg>review</span><span class="rf">2</span></div>
+          <div class="li"><span>스킬</span><span class="nm"><svg class="ic " aria-hidden="true"><use href="#i-skill"/></svg>code-review</span><span class="rf">1</span></div>
+          <div class="li"><span>지침</span><span class="nm"><svg class="ic " aria-hidden="true"><use href="#i-file"/></svg>리뷰 규칙.md</span><span class="rf">3</span></div>
+          <div class="li"><span>설정</span><span class="nm"><svg class="ic " aria-hidden="true"><use href="#i-set"/></svg>strict.yaml</span><span class="rf">1</span></div>
+          <div class="li"><span>프리셋</span><span class="nm"><svg class="ic " aria-hidden="true"><use href="#i-preset"/></svg>리뷰어.yaml</span><span class="rf">2</span></div>
+          <p class="small" style="margin-top:10px">필터 종류 = 지침 · 스킬 · 훅 · 설정 · 프리셋. 첫 훑기 동안은 「indexing…」 표시.</p>
+        </div>
+        <div class="pane dt">
+          <h5>review</h5>
+          <span class="loc">default_library/스킬/리뷰/review</span>
+          <div class="blk"><span class="gh">설명</span><span>PR 리뷰 절차</span></div>
+          <div class="blk"><span class="gh">▾ 프리셋 2</span><span>리뷰어</span><span>야간 점검</span></div>
+          <div class="blk"><span class="gh">▾ 에이전트 1</span><span>리뷰봇 <span class="small">(리뷰어 통해)</span></span></div>
+          <div class="blk" style="margin-top:12px"><span class="lnk">Show in reference graph</span> <span class="chip pend">기본안 · OD6 미정</span> <span class="n">8</span></div>
+        </div>
+      </div>
+    </div></div>
+
+    <div class="mocks" aria-label="메뉴를 펼친 모습">
+      <div class="pop" style="position:static"><span class="small" style="padding:0 8px">트리 머리 「…」 <i class="n">1</i></span><div class="mi">Add folder… <span class="chip pend">기본안 · OD3 미정</span></div><div class="sep"></div><div class="mi">☑ Show built-in <span class="small">(기본 제공 보기)</span></div></div>
+      <div class="pop" style="position:static"><span class="small" style="padding:0 8px">마운트 줄 우클릭 <i class="n">4</i></span><div class="mi">Rename…</div><div class="mi">Change folder…</div><div class="mi">Remove</div><div class="sep"></div><div class="mi dis"><span class="chip pend">기본안 · OD3 미정</span></div></div>
+      <div class="pop" style="position:static"><span class="small" style="padding:0 8px">우클릭 ▸ 새로 만들기 ▸ 폴더 · 마크다운 · 설정 · 프리셋</span><span class="small" style="padding:0 8px">→ 만들어지는 기본 이름 (이름 칸이 바로 편집 상태)</span><div class="mi"><svg class="ic " aria-hidden="true"><use href="#i-folder"/></svg>New folder</div><div class="mi"><svg class="ic " aria-hidden="true"><use href="#i-file"/></svg>New markdown.md</div><div class="mi"><svg class="ic " aria-hidden="true"><use href="#i-set"/></svg>New settings.yaml</div><div class="mi"><svg class="ic " aria-hidden="true"><use href="#i-preset"/></svg>New preset.yaml</div><div class="sep"></div><div class="mi dis"><span class="chip pend">기본안 · OD4 미정</span></div></div>
+    </div>
+    <div class="caps">
+      <span><i class="n">1</i>트리 머리 「…」 = "Add folder…"(폴더 고르기 → 이름 입력 필수 · 다른 마운트와 겹치면 거부) · ☐ "Show built-in"(ko 「기본 제공 보기」, 번호 1–4마다 기억).</span>
+      <span><i class="n">2</i>맨 윗줄은 마운트만. 가상 루트 바로 아래에는 아무것도 만들 수 없고, 마운트 꼭대기는 마운트 명령으로만 바뀐다. 경로는 마운트 이름부터 시작한다.</span>
+      <span><i class="n">3</i>못 쓰는 마운트(없음 · 못 읽음 · 응답 없음 · 겹침)도 줄로 남고 메뉴에 "Change folder…" · "Remove"가 있다. 상태 문구는 아직 없다(데몬 <code>library.status</code>의 마운트 상태값).</span>
+      <span><i class="n">4</i>"Rename…" — 다른 git 저장소 파일까지 고쳐 써야 하면 계획 확인 모달. "Remove" — 등록만 지우고 파일은 안 건드려 묻지 않는다. "Change folder…" — 이름은 그대로, 다른 폴더를 가리킨다. <span class="chip pend">기본안 · OD3 미정</span></span>
+      <span><i class="n">5</i>훅 폴더(<code>hooks.json</code>을 바로 안에 든 폴더)는 훅 아이콘. 마운트 안의 링크는 들어갈 수 없는 한 줄로 보인다.</span>
+      <span><i class="n">6</i><code>engram</code> = 읽기 전용 마운트. 보기 · 상세 · 복사만 되고 고치기 · 옮기기 · 지우기는 안 된다. 데몬은 맨 앞에 나열하지만 화면이 걸러 내 사용자 마운트 아래 맨 끝에 둔다. <span class="chip pend">기본안 · OD2 미정</span></span>
+      <span><i class="n">7</i>휴지통 줄은 비어도 늘 보인다. 누르면 가운데가 휴지통 보기가 된다(그림 4).</span>
+      <span><i class="n">8</i>상세 순서 = 제목 → 위치 → 내용 → 참조. 참조 그래프로 가는 메뉴는 <span class="chip pend">기본안 · OD6 미정</span></span>
+    </div>
+  </figure>
+
+  <figure id="fig2">
+    <figcaption><span class="fno">그림 2</span>프리셋 편집 칸 — 막는 문제만 빨갛고, 실행 때 건너뛸 「찾을 수 없음」 줄은 빨갛지 않게 남는다(기본안). 고친 것은 [Save] 전까지 초안이다.</figcaption>
+    <div class="two">
+      <div class="scroll"><div class="win" style="min-width:470px" role="img" aria-label="프리셋 리뷰어.yaml 편집 칸 예시. 저장 안 됨 표시와 Save, Revert 단추, 위에 문제 목록, 아래에 프리셋, 지침, 스킬, hooks, 설정, 폴더 칸이 있다.">
+        <div class="wbar">Library 1 · 오른쪽 칸 <span class="x">✕</span></div>
+        <div class="ed">
+          <div class="edh"><span class="t">리뷰어.yaml</span><span class="dirty" title="저장 안 됨">●</span><span class="refs">에이전트 2개에서 참조 중</span><span style="margin-left:auto" class="btn pri">Save <span class="small">(저장)</span></span><span class="btn">Revert <span class="small">(되돌리기)</span></span><span class="n">1</span></div>
+          <div class="plist" aria-label="문제 목록">
+            <div class="pl b">⛔ <span>같은 이름 스킬 review 가 둘 — review · 공용 규칙 › 팀/review</span></div>
+            <div class="pl b">⛔ <span>strict.yaml — YAML 문법 오류, 12째 줄</span></div>
+            <div class="pl s"><span>옛 규칙.md — 찾을 수 없음</span><span class="tag">will be skipped</span></div>
+            <div class="pl s"><span>폴더를 찾을 수 없음 — <span class="mono">D:\docs\old</span></span><span class="tag">will be skipped</span> <span class="n">2</span></div>
+          </div>
+          <div class="sec"><div class="sech">프리셋<span class="tools">＋ ⇐ <svg class="ic " aria-hidden="true"><use href="#i-mag"/></svg></span></div>
+            <div class="row"><span class="h">⋮⋮</span><span class="tw">▸</span><svg class="ic " aria-hidden="true"><use href="#i-preset"/></svg>공용 규칙 <span class="badge">1</span> <span class="n">3</span><span class="del">×</span></div>
+          </div>
+          <div class="sec"><div class="sech">지침<span class="tools">＋ ⇐ <svg class="ic " aria-hidden="true"><use href="#i-mag"/></svg></span></div>
+            <div class="row"><span class="h">⋮⋮</span><svg class="ic " aria-hidden="true"><use href="#i-file"/></svg>리뷰 규칙.md <span class="bm">공통</span><span class="del">×</span></div>
+            <div class="row"><span class="h">⋮⋮</span><svg class="ic " aria-hidden="true"><use href="#i-file"/></svg>단계별로 쓰기.md <span class="bm cx">codex</span> <span class="n">5</span><span class="del">×</span></div>
+            <div class="row skip"><span class="h">⋮⋮</span><svg class="ic " aria-hidden="true"><use href="#i-file"/></svg>옛 규칙.md — Not found · <span class="lnk">[Relink]</span> <span class="sk">will be skipped</span> <span class="n">4</span><span class="del">×</span></div>
+          </div>
+          <div class="sec"><div class="sech">스킬<span class="tools">＋ ⇐ <svg class="ic " aria-hidden="true"><use href="#i-mag"/></svg></span></div>
+            <div class="row"><svg class="ic " aria-hidden="true"><use href="#i-skill"/></svg>code-review <span class="bm cl">claude</span><span class="del">×</span></div>
+            <div class="row"><svg class="ic " aria-hidden="true"><use href="#i-skill"/></svg>review <span class="bm">공통</span><span class="del">×</span></div>
+            <div class="cline">같은 이름 스킬 review 가 둘 — review · 공용 규칙 › 팀/review <span class="n">6</span></div>
+          </div>
+          <div class="sec"><div class="sech"><code>hooks</code> <span class="n">7</span><span class="tools">＋ ⇐ <svg class="ic " aria-hidden="true"><use href="#i-mag"/></svg></span></div>
+            <div class="row"><span class="h">⋮⋮</span><svg class="ic " aria-hidden="true"><use href="#i-hook"/></svg>format-on-save <span class="bm cx">codex</span><span class="del">×</span></div>
+          </div>
+          <div class="sec"><div class="sech">설정<span class="tools">＋ ⇐ <svg class="ic " aria-hidden="true"><use href="#i-mag"/></svg></span></div>
+            <div class="row blk"><span class="h">⋮⋮</span><svg class="ic err" aria-hidden="true"><use href="#i-set"/></svg>⛔ strict.yaml — YAML 문법 오류, 12째 줄<span class="del">×</span></div>
+          </div>
+          <div class="sec"><div class="sech">폴더 <span class="n">8</span><span class="tools">＋</span></div>
+            <div class="row"><span class="h">⋮⋮</span><svg class="ic " aria-hidden="true"><use href="#i-folder"/></svg><span class="mono">D:\work\shared-docs</span><span class="del">×</span></div>
+            <div class="row skip"><span class="h">⋮⋮</span><svg class="ic " aria-hidden="true"><use href="#i-folder"/></svg>폴더를 찾을 수 없음 — <span class="mono">D:\docs\old</span> <span class="sk">will be skipped</span><span class="del">×</span></div>
+          </div>
+        </div>
+      </div></div>
+      <div class="side-note">
+        <div class="tbl"><table>
+          <thead><tr><th>줄 모양</th><th>뜻</th></tr></thead>
+          <tbody>
+            <tr><td><span style="color:var(--err)">⛔ 빨강</span></td><td>실행을 막는다 — ② 오류(깨진 · 못 읽는 파일, YAML 문법 · 모양 등) · ③ 같은 이름 스킬 · ④ 못 쓰는 마운트. 배지에 센다.</td></tr>
+            <tr><td><span style="outline:1px dashed var(--muted);padding:0 4px">점선 · 흐림</span></td><td>없는 항목 · 없는 폴더 — 실행은 건너뛰고 알림. 배지에 안 센다. <span class="chip pend">기본안 · OD1 미정</span></td></tr>
+            <tr><td><span style="opacity:.5">흐림</span></td><td>이미 추가됨 · 추가할 수 없음 · 이 에이전트 백엔드엔 안 실림(에이전트 슬롯에서만).</td></tr>
+          </tbody>
+        </table></div>
+        <p><b>초안과 저장된 파일이 따로 쓰인다.</b> 이 칸의 문제 목록 · 충돌 줄 · 「이미 추가됨」은 초안으로 바로 다시 센다. 트리 ⛔ · 실행 막힘 · 다른 슬롯은 저장된 파일만 본다. 예: 초안에서 충돌 스킬을 빼면 칸의 충돌 줄은 바로 사라지고, 트리 ⛔는 [Save] 뒤에 풀린다.</p>
+        <p><b>[Relink] · 옮기기 · 이름 바꾸기는 초안을 거치지 않고</b> 라이브러리 전체에 바로 적용된다. 명령을 낸 창의 열린 초안은 같은 경로 바꿈을 받아 나중의 [Save]가 되돌리지 않는다.</p>
+        <p><b>저장 안 하고 떠나면</b> 「변경 내용을 저장할까요?」 [Save] [Don't save] [Cancel] — 탭 ✕ · 슬롯 닫기 · 다른 프리셋 고르기 · 팝아웃 창 제목 줄 ✕일 때만 묻는다. 앱 완전 종료 · LLM이 닫기는 묻지 않고 초안 파일이 남는다.</p>
+      </div>
+    </div>
+    <div class="caps">
+      <span><i class="n">1</i>● = 저장 안 된 초안. [Save] · [Revert]의 자리는 화면 단계에서 정한다. 저장은 마지막 저장이 덮는다(판 검사 없음).</span>
+      <span><i class="n">2</i>문제 목록 — 누르면 그 줄로 스크롤 · 포커스 · 1초쯤 테두리 깜빡임. 문제가 없으면 목록이 안 보인다. 건너뛸 줄을 여기 남길지는 <span class="chip pend">기본안 · OD1 미정</span></span>
+      <span><i class="n">3</i>프리셋 줄은 늘 접혀 열린다. 배지 = 안(중첩 포함)에 든 막는 문제 수.</span>
+      <span><i class="n">4</i>[Relink] = 같은 종류로 거르고 옛 이름을 채운 검색 팝오버. 하나를 고르면 같은 옛 경로 · 같은 옛 폴더의 나머지를 이름으로 이어 붙이고 「N개 더 찾아 연결함」.</span>
+      <span><i class="n">5</i>백엔드 표시(공통 · claude · codex)는 지침 · 스킬 · 훅 줄에만. 보이는 모양은 화면 단계에서 정한다.</span>
+      <span><i class="n">6</i>칸 아래에 오는 줄은 충돌(빨강)뿐 — 충돌은 같은 이름 스킬 둘 이상 하나뿐이다.</span>
+      <span><i class="n">7</i>훅 칸은 스킬 다음. 한국어 칸 제목은 화면 단계에서 정한다.</span>
+      <span><i class="n">8</i>폴더 칸 — 경로 입력 + 「찾아보기」. 초안에 넣기 전에 <code>preset.previewFolder</code>로 있는 · 읽을 수 있는 폴더인지 본다. 폴더 항목은 라이브러리 항목이 아니라 [다시 연결]이 없다.</span>
+    </div>
+    <p class="small">문제 문구 중 「같은 이름 스킬 …」은 PRD 예시 그대로, 「YAML 문법 오류, 12째 줄」은 이 그림의 예시다.</p>
+  </figure>
+
+  <figure id="fig3">
+    <figcaption><span class="fno">그림 3</span>에이전트 프리셋 슬롯은 같은 편집 부품을 쓰고, 작업 폴더가 잠기면 그 이유를 보인다. 트리 ⛔는 막는 문제가 있는 에이전트에만 붙는다(기본안).</figcaption>
+    <div class="two">
+      <div class="scroll"><div class="win" style="min-width:460px" role="img" aria-label="에이전트 리뷰봇 codex 터미널의 프리셋 슬롯 예시. 맨 위 흐린 알림 줄, 문제 목록, 기본 칸, 작업 폴더 칸(잠김), 프리셋 칸이 있다.">
+        <div class="wbar">에이전트 프리셋 슬롯 <span class="x">✕</span></div>
+        <div class="ed">
+          <div class="edh"><span class="t">리뷰봇</span><span class="refs">codex · 터미널</span> <span class="n">1</span></div>
+          <div class="dimline">알림: codex 터미널 모드는 프리셋 지시서와 스킬을 지원하지 않습니다. 적용되지 않은 항목: 지시서 리뷰 규칙.md, 스킬 review <span class="n">2</span></div>
+          <div class="plist">
+            <div class="pl b">⛔ <span>리뷰어 › <span class="mono">D:\share\docs</span> — Cannot be read (읽을 수 없음)</span></div>
+            <div class="pl s"><span>리뷰어 › 옛 규칙.md — 찾을 수 없음</span><span class="tag">will be skipped</span> <span class="n">3</span></div>
+          </div>
+          <div class="sec"><div class="sech">▾ 기본</div>
+            <div class="row"><svg class="ic " aria-hidden="true"><use href="#i-preset"/></svg>기본 <span class="small">engram/default</span><span class="del">×</span></div>
+            <div class="row small" style="padding-left:24px">Engram 사용 안내, Engram 메시지 · 제어 통로, claude 자동 업데이트 끄기</div>
+          </div>
+          <div class="sec"><div class="sech">▾ Working folder <span class="small">(작업 폴더)</span> <span class="n">4</span></div>
+            <div class="fld"><svg class="ic " aria-hidden="true"><use href="#i-lock"/></svg><span class="path">D:\work\game</span><span class="btn" style="opacity:.5">찾아보기</span></div>
+            <div class="fld"><span class="why">Agent has a conversation — create a new agent <span class="small">(대화한 에이전트 — 바꾸려면 새 에이전트)</span></span></div>
+          </div>
+          <div class="sec"><div class="sech">▾ 프리셋<span class="tools">＋ ⇐ <svg class="ic " aria-hidden="true"><use href="#i-mag"/></svg></span></div>
+            <div class="row"><span class="h">⋮⋮</span><span class="tw">▸</span><svg class="ic " aria-hidden="true"><use href="#i-preset"/></svg>리뷰어 <span class="badge">1</span><span class="del">×</span></div>
+            <div class="row"><span class="h">⋮⋮</span><span class="tw">▾</span><svg class="ic " aria-hidden="true"><use href="#i-preset"/></svg>공용 규칙<span class="del">×</span></div>
+            <div class="row" style="padding-left:30px"><svg class="ic " aria-hidden="true"><use href="#i-file"/></svg>팀 규칙.md</div>
+            <div class="row dim" style="padding-left:30px"><svg class="ic " aria-hidden="true"><use href="#i-set"/></svg>claude-only.yaml <span class="small">claude 칸만 있음 — 이 에이전트(codex)에는 안 실림</span> <span class="n">5</span></div>
+          </div>
+        </div>
+      </div></div>
+      <div class="side-note">
+        <div class="win" role="img" aria-label="에이전트 트리 예시. 리뷰봇은 막는 문제가 있어 ⛔, 정리봇은 건너뛸 줄만 있어 ⛔가 없고, 야간봇은 실행을 기다리는 표시, 셸 에이전트 메뉴에는 프리셋 항목이 없다.">
+          <div class="wbar">에이전트 트리</div>
+          <div class="ed" style="gap:3px">
+            <div class="tr"><svg class="ic " aria-hidden="true"><use href="#i-agent"/></svg>리뷰봇 <span style="color:var(--err)">⛔</span></div>
+            <div class="tr"><svg class="ic " aria-hidden="true"><use href="#i-agent"/></svg>정리봇 <span class="st">건너뛸 줄만 — ⛔ 없음</span> <span class="chip pend">기본안 · OD1 미정</span></div>
+            <div class="tr"><svg class="ic " aria-hidden="true"><use href="#i-agent"/></svg>야간봇 <span class="st">[기다림 표시]</span> <span class="chip pend">기본안 · OD8 미정</span></div>
+            <div class="tr"><svg class="ic " aria-hidden="true"><use href="#i-agent"/></svg>셸 에이전트 <span class="st">프리셋 안 받음</span></div>
+            <div class="mocks" style="margin-top:8px;gap:10px">
+              <div class="pop" style="position:static;min-width:150px"><span class="small" style="padding:0 8px">정리봇 우클릭</span><div class="mi">Presets… <span class="small">(프리셋…)</span></div><div class="mi">Duplicate <span class="small">(복제)</span></div></div>
+              <div class="pop" style="position:static;min-width:150px"><span class="small" style="padding:0 8px">셸 에이전트 우클릭</span><div class="mi">Duplicate <span class="small">(복제)</span></div><div class="mi dis">「프리셋…」 없음 <span class="chip pend">기본안 · OD9 미정</span></div></div>
+            </div>
+          </div>
+        </div>
+        <div class="tbl"><table>
+          <thead><tr><th>잠금 · 거부 코드</th><th>화면 문구</th></tr></thead>
+          <tbody>
+            <tr><td><code>running</code></td><td>Running — stop it to change <span class="small">(실행 중 — 바꾸려면 멈추기)</span></td></tr>
+            <tr><td><code>conversed</code></td><td>Agent has a conversation — create a new agent <span class="small">(대화한 에이전트 — 바꾸려면 새 에이전트)</span></td></tr>
+            <tr><td><code>preparing</code></td><td class="small">실행 준비 중 — 문구는 구현 때</td></tr>
+            <tr><td><code>changing</code></td><td class="small">다른 작업 폴더 바꾸기 진행 중 — 문구는 구현 때</td></tr>
+            <tr><td><code>workspace-not-found</code></td><td class="small">폴더 없음(타임아웃 포함) — 문구는 구현 때</td></tr>
+          </tbody>
+        </table></div>
+      </div>
+    </div>
+    <div class="caps">
+      <span><i class="n">1</i>머리 = 이름 + 백엔드 · 모드(만들 때 정하고 못 바꿈). 칸은 「기본」 · 작업 폴더 · 「프리셋」, 머리 접기는 모든 에이전트 슬롯이 함께 기억.</span>
+      <span><i class="n">2</i>codex 터미널 에이전트에 지침 · 스킬이 든 프리셋이 붙으면 실행 알림과 같은 내용을 맨 위 흐린 한 줄로 실행 전에도 보인다.</span>
+      <span><i class="n">3</i>문제 목록 = 그 에이전트의 막힘 이유 전부(에이전트 단위 줄 포함) + 건너뛸 줄. 못 읽는 폴더 항목은 원인 없이 짧은 고정 문구 "Cannot be read". <span class="chip pend">기본안 · OD1 미정</span></span>
+      <span><i class="n">4</i>작업 폴더 = 직접 입력 또는 「찾아보기」. 대화한 적 있거나 실행 중이면 읽기 전용 + 이유.</span>
+      <span><i class="n">5</i>이 에이전트 백엔드에 안 실리는 줄은 흐림 — claude 칸만 있는 설정, 다른 백엔드 표시가 붙은 지침 · 스킬.</span>
+      <span><i class="n">·</i>사람이 낸 실행이 막히면 이 편집 부품이 에이전트 트리 줄 옆에 따로 떠 있는 OS 창(막힘 창)으로 뜬다. 닫기는 × · Esc만. LLM · CLI가 낸 실행이 막히면 창 없이 트리 ⛔ + 오류 답(code + args).</span>
+    </div>
+  </figure>
+
+  <figure id="fig4">
+    <figcaption><span class="fno">그림 4</span>휴지통 보기 하나가 모든 마운트의 <code>.trash</code>를 마운트별 · 지운 묶음별로 보인다. 비우기는 사람만, Engram이 직접 지운다.</figcaption>
+    <div class="scroll"><div class="win" style="min-width:720px" role="img" aria-label="휴지통 보기 예시. 마운트 default_library 아래 지운 묶음 두 개, team-rules 는 휴지통을 읽을 수 없다는 줄, 위에 휴지통 비우기 단추.">
+      <div class="wbar">Library 1 <span class="small" style="font-weight:400">(라이브러리 1)</span><span class="x">✕</span></div>
+      <div class="navrow"><span class="bt">←</span><span class="bt">→</span><span class="crumb"><u>라이브러리</u> › 휴지통</span><span style="margin-left:auto" class="btn">휴지통 비우기</span> <span class="n">1</span></div>
+      <div class="ed" style="gap:2px">
+        <div class="li hd" style="grid-template-columns:minmax(0,1.2fr) minmax(0,1.5fr) 150px"><span>이름</span><span>원래 위치</span><span>지운 시각</span></div>
+        <div class="tr" style="font-weight:600;margin-top:2px"><svg class="ic " aria-hidden="true"><use href="#i-mount"/></svg>default_library <span class="n">2</span></div>
+        <div class="tr st" style="padding-left:20px">지운 묶음 · 2026-11-28 14:02</div>
+        <div class="li" style="grid-template-columns:minmax(0,1.2fr) minmax(0,1.5fr) 150px;padding-left:30px"><span class="nm"><svg class="ic " aria-hidden="true"><use href="#i-file"/></svg>옛 규칙.md</span><span class="mono small">default_library/지침</span><span class="small">2026-11-28 14:02</span></div>
+        <div class="li" style="grid-template-columns:minmax(0,1.2fr) minmax(0,1.5fr) 150px;padding-left:30px"><span class="nm"><svg class="ic " aria-hidden="true"><use href="#i-skill"/></svg>old-review</span><span class="mono small">default_library/스킬</span><span class="small">2026-11-28 14:02</span></div>
+        <div class="tr st" style="padding-left:20px">지운 묶음 · 2026-11-29 09:40</div>
+        <div class="li" style="grid-template-columns:minmax(0,1.2fr) minmax(0,1.5fr) 150px;padding-left:30px;opacity:.6"><span class="nm"><span class="small">(종류 <code>other</code> 줄) — 되살리기 안 됨</span> <span class="n">3</span></span><span class="mono small">default_library/지침</span><span class="small">2026-11-29 09:40</span></div>
+        <div class="tr" style="font-weight:600;margin-top:6px"><svg class="ic " aria-hidden="true"><use href="#i-mount"/></svg>team-rules <span class="st" style="color:var(--err)">휴지통을 읽을 수 없음 (problem)</span> <span class="n">4</span></div>
+      </div>
+    </div></div>
+    <div class="mocks">
+      <div class="pop" style="position:static"><span class="small" style="padding:0 8px">줄 우클릭 (여러 개 가능)</span><div class="mi">되살리기</div><div class="mi">영구 삭제</div></div>
+      <div class="dlg" role="img" aria-label="영구 삭제 확인 모달"><span class="tt">영구 삭제</span><span>항목 3개를 삭제하시겠습니까?</span><div class="bts"><span class="btn">취소 <span class="small">Cancel</span></span><span class="btn pri">삭제 <span class="small">Delete</span></span></div></div>
+      <div class="dlg" role="img" aria-label="되살리기 이름 충돌 모달"><span>An item with the same name already exists <span class="small">(같은 이름이 이미 있습니다)</span></span><div class="bts"><span class="btn">Cancel <span class="small">(취소)</span></span><span class="btn pri">Restore under another name <span class="small">(다른 이름으로 되살리기)</span></span></div></div>
+    </div>
+    <div class="caps">
+      <span><i class="n">1</i>「휴지통 비우기」 · 「영구 삭제」 = 확인 모달 뒤 셸 전용 명령. 이 보기가 나열한 묶음만 비우고, N = 나열된 줄 수. LLM은 못 비운다(되살리기는 된다).</span>
+      <span><i class="n">2</i>마운트별, 그 안에서 지운 묶음별로 묶는다. 경로 = <code>라이브러리 › 휴지통</code>, ←로 돌아간다.</span>
+      <span><i class="n">3</i>종류 <code>other</code> 줄은 영구 삭제만 되고 되살릴 수 없다. 표시 문구는 그림의 예시다.</span>
+      <span><i class="n">4</i>휴지통을 쓸 수 없는 마운트는 그 이유(<code>problem</code>)와 함께 이름이 나온다. 문구는 미정.</span>
+      <span><i class="n">·</i>되살리기 = 원래 경로로. 그 자리에 같은 이름이 있으면 <code>name (2)</code>로(덮어쓰지 않음). 원래 자리로 돌아갈 때만 남겨 둔 참조가 다시 붙는다.</span>
+      <span><i class="n">·</i>비우기는 OS 휴지통을 거치지 않고 직접 지운다. 못 지운 것(열림 · 권한)은 <code>.trash</code>에 남고 줄마다 OS 코드와 함께 알린다. 자동 비우기 없음. 이 화면은 2판(13 2판)이다.</span>
+    </div>
+  </figure>
+
+  <figure id="fig5">
+    <figcaption><span class="fno">그림 5</span>실행 알림 팝업 — 실행은 성공했고, 빠진 것을 에이전트마다 한 번만 알린다. 막지 않는다.</figcaption>
+    <div class="mocks">
+      <div class="note-pop" role="img" aria-label="실행 알림 팝업 예시. codex 터미널이 싣지 않은 항목 알림, 건너뛴 항목, 건너뛴 마운트 알림이 있다.">
+        <div class="ln"><span>알림: codex 터미널 모드는 프리셋 지시서와 스킬을 지원하지 않습니다. 적용되지 않은 항목: 지시서 리뷰 규칙.md, 스킬 review</span><span class="en">en: Notice: codex terminal mode does not support preset instructions and skills. Not applied: …</span></div>
+        <div class="ln"><span class="mono">missing-item-skipped</span><span class="en">항목마다 하나 — 화면 문구는 PRD에 없음(code + args를 t()로 그림)</span></div>
+        <div class="ln"><span class="mono">library-unavailable-skipped</span><span class="en">없는 마운트마다 하나, args에 <code>mount</code> — 화면 문구는 PRD에 없음</span></div>
+      </div>
+      <div class="side-note" style="max-width:380px">
+        <p>팝업이 그리는 알림 코드는 11개다 — <code>codex-terminal-omitted</code> · <code>codex-terminal-folder-omitted</code> · <code>codex-same-name-skills</code> · <code>folder-listing-partial</code> · <code>folder-listing-skipped</code> · <code>builtin-unavailable</code> · <code>missing-item-skipped</code> · <code>library-unavailable-skipped</code> · <code>codex-hooks-left-off</code> · <code>codex-raw-hooks-trusted</code> · <code>codex-hooks-untrusted</code>(codex JSON 실행 알림).</p>
+        <p>한국어 확정 문구가 있는 것은 codex 터미널의 두 알림(지침 · 스킬, 폴더)뿐이다. 나머지는 화면 단계에서 en/ko 키를 만든다.</p>
+        <p>「한 번」의 기준은 빠진 것(코드와 이름 · 경로)이다. 같은 묶음이면 다음 실행 · 이어 하기에는 안 뜨고, 바뀌면 전체를 다시 보인다. 지금은 더블클릭 실행 경로에서 이 알림이 화면에 닿지 않는다 — 11단계가 잇는다.</p>
+      </div>
+    </div>
+  </figure>
+</section>
+
+<section id="decisions">
+  <span class="eyebrow">3</span>
+  <h2>결정 OD1–OD10</h2>
+  <p>2026-11-30 드리프트 점검에서 올라온 화면 단계 결정이다. 하나도 정해지지 않았다. 각 항목은 보이는 차이 → 선택지와 대가 → 메인 세션 기본안과 참고한 앱 순이다. 「기억 기반 · 미확인」 표시는 PRD가 "from memory, unverified"라고 적은 관례다. 본문 다른 곳에서 결정에 기대는 내용은 기본안으로 그리고 <span class="chip pend">기본안 · ODn 미정</span> 표시를 달았다.</p>
+  <div class="odlist">
+    <a href="#od1"><span class="id">OD1</span>건너뛸 「찾을 수 없음」 줄의 모양</a>
+    <a href="#od2"><span class="id">OD2</span><code>engram</code> 마운트를 트리에 보일지</a>
+    <a href="#od3"><span class="id">OD3</span>마운트 관리 화면과 그 판</a>
+    <a href="#od4"><span class="id">OD4</span>새 항목 기본 이름 언어</a>
+    <a href="#od5"><span class="id">OD5</span>화면 켜고 끄기 스위치</a>
+    <a href="#od6"><span class="id">OD6</span>참조 그래프와 오가는 메뉴</a>
+    <a href="#od7"><span class="id">OD7</span>바깥 편집 감시</a>
+    <a href="#od8"><span class="id">OD8</span>긴 동작의 기다림 표시</a>
+    <a href="#od9"><span class="id">OD9</span>프리셋 안 받는 에이전트의 메뉴</a>
+    <a href="#od10"><span class="id">OD10</span><code>hooks.json</code> 확인 모달</a>
+  </div>
+  
+  <article class="od" id="od1">
+    <div class="odh"><span class="id">OD1</span><h3>실행이 건너뛰는 「찾을 수 없음」을 화면에 어떻게 보이나</h3></div>
+    <p class="diff">실행 때 건너뛸 「찾을 수 없음」 줄을 문제 목록에 빨갛지 않게 남길지, 막힘처럼 빨갛게 보일지, 실행 알림 전까지 숨길지가 갈린다.</p>
+    
+    <ul class="opts"><li class="def"><span class="k">(a)</span><span>문제 목록에 남기되 막지 않는 모양("will be skipped", [다시 연결] ×). 빨간 ⛔와 오류 배지는 막는 줄에만, 트리 ⛔도 막는 줄이 있는 에이전트에만(T-112 인계 그대로). <span class="cost">— 빨갛지 않은 두 번째 모양이 생겨 R6의 「경고 범주 없음」(사용자 2026-10-18)을 다시 연다.</span></span></li><li class=""><span class="k">(b)</span><span>막힘처럼 빨갛게 둔다. <span class="cost">— 새 모양은 없지만 실제로는 실행되니 오해를 산다.</span></span></li><li class=""><span class="k">(c)</span><span>실행 알림 전까지 숨긴다. <span class="cost">— 조용하지만 깨진 참조를 실행한 뒤에야 안다.</span></span></li></ul>
+    <p class="rec"><b>기본안 = (a).</b> VS Code Problems 패널 · 탐색기 장식이 Error(빨강)와 Warning(노랑)을 나눈다(<span class="unv">기억 기반 · 미확인</span>). git · OpenSSH는 없는 include를 건너뛰고 경고한다(확인함 — <code>trd-launch-skip-missing.md</code> §8).</p>
+    <p class="dep">걸린 곳: R6 · R19 · R22 · R31 · R51 · R56 · E4(트리 ⛔) · §4 찾을 수 없음 줄. 그림 2 · 3.</p>
+  </article>
+
+  <article class="od" id="od2">
+    <div class="odh"><span class="id">OD2</span><h3>기본 제공 마운트 <code>engram</code>이 트리에 보이나</h3></div>
+    <p class="diff">라이브러리 트리에 <code>engram</code>이 늘 보이는지, 「기본 제공 보기」를 켰을 때만 맨 아래에 보이는지가 갈린다.</p>
+    
+    <ul class="opts"><li class="def"><span class="k">(a)</span><span>기본은 숨김. 번호마다 ☐ 「기본 제공 보기」로 켠다. 화면이 <code>engram</code> 줄을 걸러 내고(트리 · 검색) 사용자 마운트 아래 맨 끝에 둔다. <span class="cost">— 데몬이 나열하는 줄을 화면 쪽에서 거른다.</span></span></li><li class=""><span class="k">(b)</span><span>늘 읽기 전용 마운트로 보인다. <span class="cost">— 가장 단순하고 데몬 나열과 같지만, 늘 화면에 있다.</span></span></li></ul>
+    <p class="rec"><b>기본안 = (a), 맨 끝에.</b> Unreal 「Show Engine Content」가 기본 숨김이다(<code>docs/research/builtin-assets-display-practice-2026-10-19.md</code>). JetBrains 「External Libraries」는 늘 보인다(<span class="unv">기억 기반 · 미확인</span>).</p>
+    <p class="dep">걸린 곳: R10 · R11 · R43 · E17 · §4 기본 제공 줄. 그림 1의 6.</p>
+  </article>
+
+  <article class="od" id="od3">
+    <div class="odh"><span class="id">OD3</span><h3>마운트 관리를 화면에서 하나</h3></div>
+    <p class="diff">1판에서 마운트를 트리 메뉴로 추가 · 이름 바꾸기 · 폴더 바꾸기 · 제거할 수 있는지, <code>engram</code> 명령으로만 할 수 있는지가 갈린다.</p>
+    
+    <ul class="opts"><li class="def"><span class="k">(a)</span><span>가상 루트 머리 「…」 → "Add folder…". 마운트 줄 메뉴 → "Rename…" · "Change folder…" · "Remove". Remove는 묻지 않는다(파일을 안 건드림 — ADR-0400 d11). Rename은 다른 git 저장소일 수도 있는 파일을 고쳐 써야 하면 계획 모달(ADR-0400 d12 · ADR-0405 · ADR-0407). 못 쓰는 마운트 줄은 상태와 "Change folder…" / "Remove". 1판에 넣는다 — <code>default_library</code>가 없어지면 화면에서 고칠 길이 있어야 해서.</span></li><li class=""><span class="k">(b)</span><span>1판은 <code>engram</code> 명령으로만 관리하고 화면은 2판에. <span class="cost">— 1판은 작아지지만, 기본 마운트가 없어지면 화면에서 고칠 길이 없다.</span></span></li><li class=""><span class="k">(c)</span><span>설정 창의 목록으로. <span class="cost">— 1판에는 설정 창이 없다(TRD T5).</span></span></li></ul>
+    <p class="rec"><b>기본안 = (a), 1판에.</b> VS Code 「Add Folder to Workspace…」 · 「Remove Folder from Workspace」가 확인 없이 동작하고, JetBrains는 「Add Content Root」(둘 다 <span class="unv">기억 기반 · 미확인</span>).</p>
+    <p class="dep">걸린 곳: R8 · R9 · R11 · §2 판 나누기 · §4 마운트 줄. 그림 1의 1 · 3 · 4.</p>
+  </article>
+
+  <article class="od" id="od4">
+    <div class="odh"><span class="id">OD4</span><h3>새 항목 기본 이름의 언어</h3></div>
+    <p class="diff">새로 만든 폴더 · 파일의 기본 이름이 늘 영어("New folder" …)인지, 화면 언어를 따라 한국어(새 폴더 …)인지가 갈린다.</p>
+    
+    <ul class="opts"><li class="def"><span class="k">(a)</span><span>늘 영어 — "New folder" · "New markdown.md" · "New settings.yaml" · "New preset.yaml". 이름이 공유 프리셋 경로와 팀 마운트에 들어가니 모든 사용자에게 경로가 같다. 늘 영어인 <code> - Copy</code>(ADR-0409 UD3)와도 맞는다.</span></li><li class=""><span class="k">(b)</span><span><code>ui.language</code>를 따라 바꾼다(한국어 = 새 폴더 · 새 마크다운.md · 새 설정.yaml · 새 프리셋.yaml). <span class="cost">— 한국어 Windows 탐색기와 같지만, 한 라이브러리에 만든 사람에 따라 언어가 섞인다.</span></span></li></ul>
+    <p class="rec"><b>기본안 = (a).</b></p>
+    <p class="dep">걸린 곳: R17. 그림 1의 새로 만들기 메뉴.</p>
+  </article>
+
+  <article class="od" id="od5">
+    <div class="odh"><span class="id">OD5</span><h3>화면 켜고 끄기</h3></div>
+    <p class="diff">S25에서 라이브러리 화면을 끄는 스위치가 생기는지가 갈린다. (A)면 스위치 없이 코드만 한 폴더에 모아 떼어 낼 수 있게 둔다.</p>
+    
+    <ul class="opts"><li class="def"><span class="k">(A)</span><span>S25엔 실행 중 켜고 끄기 없음. S41 모양을 따른다(코드는 자기 폴더에, 닿는 곳 목록, 떼어 낼 수 있음). 켜고 끄기는 플러그인 주제에서 슬롯 레지스트리와 함께 온다(ADR-0428 · T-109 · T-134).</span></li><li class=""><span class="k">(B)</span><span>G22가 말한 대로 지금 스위치를 만든다. Obsidian 핵심 플러그인 켜고 끄기가 선례(<span class="unv">기억 기반 · 미확인</span>). <span class="cost">— 레지스트리 작업이 다시 할 문단속을 지금 만든다.</span></span></li></ul>
+    <p class="rec"><b>기본안 = (A).</b> (B)의 선례인 Obsidian 핵심 플러그인 켜고 끄기는 <span class="unv">기억 기반 · 미확인</span>. (A)를 고르면 G22의 「켜고 끄는 곳 하나」가 플러그인 주제로 옮겨 간다는 것을 사용자가 알고 고른다.</p>
+    <p class="dep">걸린 곳: R55 · R39 · §2 · 불변 조건 · §4 서버 먼저 줄. 12a 단계.</p>
+  </article>
+
+  <article class="od" id="od6">
+    <div class="odh"><span class="id">OD6</span><h3>S41 참조 그래프 슬롯과 오가기</h3></div>
+    <p class="diff">참조 그래프 노드에서 라이브러리의 그 항목으로, 라이브러리 상세 · 에이전트 슬롯에서 참조 그래프로 바로 가는 메뉴가 생기는지가 갈린다.</p>
+    
+    <ul class="opts"><li class="def"><span class="k">(a)</span><span>양방향 — 그래프 노드의 "Go to location"이 그 항목을 라이브러리 슬롯에 연다(새 보기 명령, 예: <code>libraryView.reveal</code> — 이름은 TRD 몫). 라이브러리 상세와 에이전트 슬롯에 "Show in reference graph"(<code>referenceGraph.show</code> — 항목 · 대상 인자는 미확인).</span></li><li class=""><span class="k">(b)</span><span>한 방향만.</span></li><li class=""><span class="k">(c)</span><span>S25엔 없음.</span></li></ul>
+    <p class="rec"><b>기본안 = (a).</b> 어느 쪽이든 작다. Obsidian은 파일 메뉴의 「Open local graph」로 그래프를 열고 그래프 노드가 노트를 연다(<span class="unv">기억 기반 · 미확인</span>).</p>
+    <p class="dep">걸린 곳: §2 범위 줄. 그림 1의 8.</p>
+  </article>
+
+  <article class="od" id="od7">
+    <div class="odh"><span class="id">OD7</span><h3>폴더 감시</h3></div>
+    <p class="diff">탐색기 · 편집기로 바깥에서 고친 파일이 새로 고침 없이 바로 보이는지가 갈린다.</p>
+    
+    <ul class="opts"><li class="def"><span class="k">(a)</span><span>S25에서 뺀다. Engram 안에서 바꾼 것은 <code>LibraryChanged</code>(ADR-0426)가, 바깥에서 바꾼 것은 새로 고침이 맡는다.</span></li><li class=""><span class="k">(b)</span><span>마운트 폴더를 감시한다 — 바깥 편집이 바로 보인다. <span class="cost">— 마운트마다 감시자 하나(공유 폴더, 파일 많음).</span></span></li><li class=""><span class="k">(c)</span><span>창이 활성화될 때 다시 읽는다.</span></li></ul>
+    <p class="rec"><b>기본안 = (a) — 2026-11-11에 사용자가 미룬 것(T-104, 「target = UI step 13 or later」)을 확인하는 것.</b> VS Code · Obsidian은 감시하고, JetBrains는 창 활성화 때 맞춘다(<span class="unv">기억 기반 · 미확인</span>).</p>
+    <p class="dep">걸린 곳: §2 범위 밖 줄 · R19 · §6 낡은 보기 위험 줄.</p>
+  </article>
+
+  <article class="od" id="od8">
+    <div class="odh"><span class="id">OD8</span><h3>오래 걸리는 동작의 표시</h3></div>
+    <p class="diff">실행이나 긴 파일 조작이 최대 1분 반 걸릴 때 무엇이 보이는지가 갈린다 — 항목 옆 표시, 창을 막는 진행 모달, 취소 단추 달린 토스트.</p>
+    
+    <ul class="opts"><li class="def"><span class="k">(a)</span><span>300 ms쯤 뒤 항목 옆에 표시, 그동안 그 동작 비활성, 취소 없음. 실행 줄과 오래 걸리는 옮기기 · 복사 · 삭제 · 비우기에.</span></li><li class=""><span class="k">(b)</span><span>진행 모달. <span class="cost">— 분명하지만 최대 1분 반 창을 막는다.</span></span></li><li class=""><span class="k">(c)</span><span>토스트나 상태 줄 진행 + 취소. <span class="cost">— 데몬에 이 동작들의 취소가 없다.</span></span></li></ul>
+    <p class="rec"><b>기본안 = (a).</b> T-110 조사(Podman, Portainer, VS Code <code>progressService</code>의 150–300 ms 지연 — 거기서 확인함)를 따른다.</p>
+    <p class="dep">걸린 곳: R7 · R17. 실행은 최대 88초, 파일 조작은 최대 85–94초 기다린다(ADR-0419 d4). 그림 3.</p>
+  </article>
+
+  <article class="od" id="od9">
+    <div class="odh"><span class="id">OD9</span><h3>프리셋을 받지 않는 백엔드의 에이전트</h3></div>
+    <p class="diff">셸 백엔드 에이전트(프리셋을 받지 않음)의 우클릭 메뉴에 「프리셋…」이 아예 없는지, 있되 비활성 칸과 안내가 뜨는지가 갈린다.</p>
+    
+    <ul class="opts"><li class="def"><span class="k">(a)</span><span>그런 에이전트엔 「프리셋…」을 숨긴다.</span></li><li class=""><span class="k">(b)</span><span>비활성 슬롯과 안내를 보인다. <span class="cost">— 왜 안 되는지 알려 주지만, 아무것도 못 하는 화면을 연다.</span></span></li></ul>
+    <p class="rec"><b>기본안 = (a).</b> 관례는 확인하지 않았다(본 앱 없음).</p>
+    <p class="dep">걸린 곳: R30. 셸 백엔드는 <code>takes_presets: false</code>로 답한다(ADR-0384 d6). 그림 3.</p>
+  </article>
+
+  <article class="od" id="od10">
+    <div class="odh"><span class="id">OD10</span><h3><code>hooks.json</code> 확인 모달</h3></div>
+    <p class="diff">참조 중인 훅의 <code>hooks.json</code>만 지울 때 확인 모달이 뜨는지, 훅 폴더에 <code>SKILL.md</code>가 들어올 때도 묻는지가 갈린다.</p>
+    
+    <ul class="opts"><li class="def"><span class="k">(a)</span><span>참조 중인 훅의 <code>hooks.json</code>만 지우면 <code>SKILL.md</code>처럼 묻는다. 훅 폴더에 <code>SKILL.md</code>가 들어오는 것(훅이 스킬로 바뀜)은 묻지 않는다 — 지금 지어진 대로.</span></li><li class=""><span class="k">(b)</span><span>지울 때 묻지 않는다. <span class="cost">— 모달이 줄지만, 그 훅의 참조는 그 뒤 알림과 함께 건너뛴다(ADR-0374).</span></span></li><li class=""><span class="k">(c)</span><span><code>SKILL.md</code>가 들어올 때도 묻는다. <span class="cost">— 훅이 스킬로 바뀌는 것을 막지만, 평범한 복사 · 옮기기에 모달이 뜬다.</span></span></li></ul>
+    <p class="rec"><b>기본안 = (a).</b> 화면 모달은 정해진 쪽을 따른다. (T-137 — 사용자 결정 대기. 이름 바꾸기 · 밖으로 옮기기는 ADR-0420 d14가 이미 다룬다.)</p>
+    <p class="dep">걸린 곳: R17 · R48 · E15. 13 2판의 모달.</p>
+  </article>
+</section>
+
+<section id="build">
+  <span class="eyebrow">4</span>
+  <h2>어떻게 만드나 (TRD)</h2>
+  <p>데이터의 주인은 데몬이다. 화면은 디스크를 읽지 않고 명령을 보내 받은 답을 그린다. <code>engram</code> CLI와 LLM도 같은 명령을 쓰므로, 화면은 이미 도는 서버 기능 위에 얹는 층이다. 셸은 화면 쪽 상태(번호별 보기 상태 · 초안 파일)와 OS 일(폴더 고르기 · 떠 있는 창)을 맡는다.</p>
+
+  <figure id="fig6">
+    <figcaption><span class="fno">그림 6</span>화면 단계의 세 덩어리 — 웹뷰는 그리고, 셸은 화면 상태와 OS 일을, 데몬은 라이브러리 데이터를 맡는다.</figcaption>
+    <div class="diawrap"><div class="scroll"><svg class="dia" viewBox="0 0 980 420" role="img" aria-label="화면 단계의 세 덩어리. 웹뷰는 그리기와 초안, 셸은 슬롯 종류와 보기 상태와 초안 파일과 OS 요청과 막힘 창, 데몬은 라이브러리 데이터와 명령의 주인이다. 웹뷰의 명령은 셸을 거쳐 데몬에 가고, 데몬의 답과 LibraryChanged 신호는 셸을 거쳐 웹뷰로 온다. engram CLI와 LLM은 같은 명령을 데몬에 직접 낸다.">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<marker id="arA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--accent)"/></marker></defs>
+<text x="20" y="24" font-size="12" fill="var(--muted)">화면 단계에서 누가 무엇을 갖나 (TRD §1-9 · §1-10)</text>
+<rect x="20" y="40" width="280" height="300" rx="10" fill="var(--raise)" stroke="currentColor" stroke-opacity=".35"/><text x="36" y="66" font-size="15" font-weight="700" fill="currentColor">웹뷰</text><text x="36" y="86" font-size="11.5" fill="var(--muted)" font-family="var(--f-mono)">src/slots/library · agent-presets</text><text x="36" y="114" font-size="12.5" fill="currentColor">라이브러리 슬롯 (트리 · 목록 · 상세)</text><text x="36" y="135" font-size="12.5" fill="currentColor">에이전트 프리셋 슬롯</text><text x="36" y="156" font-size="12.5" fill="currentColor">PresetEditor — 공용 편집 부품</text><text x="36" y="177" font-size="12.5" fill="var(--accent)">편집 초안 · ● · 저장 묻기</text><text x="36" y="198" font-size="12.5" fill="currentColor">libraryClient — 타입 붙은 명령층</text><text x="36" y="219" font-size="12.5" fill="currentColor">TanStack Query (이 파일만)</text><text x="36" y="240" font-size="12.5" fill="currentColor">알림 · 막힘 코드 → t() 문구</text><text x="36" y="261" font-size="12.5" fill="var(--accent)">LibraryChanged 받으면 다시 읽기</text><text x="36" y="282" font-size="12.5" fill="currentColor">디스크는 안 읽는다 — 그리기만</text>
+<rect x="350" y="40" width="280" height="300" rx="10" fill="var(--raise)" stroke="currentColor" stroke-opacity=".35"/><text x="366" y="66" font-size="15" font-weight="700" fill="currentColor">셸</text><text x="366" y="86" font-size="11.5" fill="var(--muted)" font-family="var(--f-mono)">src-tauri/</text><text x="366" y="114" font-size="12.5" fill="currentColor">슬롯 종류 Library{n} · AgentPresets</text><text x="366" y="135" font-size="12.5" fill="currentColor">Library{n} 번호마다 하나</text><text x="366" y="156" font-size="12.5" fill="var(--accent)">번호별 보기 상태 libraryView.*</text><text x="366" y="177" font-size="12.5" fill="currentColor">에이전트 슬롯 접기 칸</text><text x="366" y="198" font-size="12.5" fill="var(--accent)">초안 파일 읽기 · 쓰기 (invoke 전용)</text><text x="366" y="219" font-size="12.5" fill="currentColor">로컬 OS 요청 os_pick_folder 등</text><text x="366" y="240" font-size="12.5" fill="currentColor">막힘 창 만들기 (떠 있는 OS 창)</text><text x="366" y="261" font-size="12.5" fill="currentColor">데몬 연결 — 명령 운반 · 신호 전달</text>
+<rect x="680" y="40" width="280" height="300" rx="10" fill="var(--raise)" stroke="currentColor" stroke-opacity=".35"/><text x="696" y="66" font-size="15" font-weight="700" fill="currentColor">데몬</text><text x="696" y="86" font-size="11.5" fill="var(--muted)" font-family="var(--f-mono)">engram-dashboard-asset-library</text><text x="696" y="114" font-size="12.5" fill="currentColor">라이브러리 데이터의 주인</text><text x="696" y="135" font-size="12.5" fill="currentColor">마운트 · 훑기 · 참조 · 다시 연결</text><text x="696" y="156" font-size="12.5" fill="currentColor">프리셋 읽기 · 저장 · 검사</text><text x="696" y="177" font-size="12.5" fill="currentColor">실행 점검 — 건너뜀 / 막힘 판정</text><text x="696" y="198" font-size="12.5" fill="currentColor">휴지통 · 되살리기 · 비우기</text><text x="696" y="219" font-size="12.5" fill="currentColor">library.* · preset.* · agent.* 명령</text><text x="696" y="240" font-size="12.5" fill="var(--accent)">쓰거나 훑을 때마다 LibraryChanged</text>
+<line x1="302" y1="150" x2="346" y2="150" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/>
+<text x="324" y="142" font-size="10.5" text-anchor="middle" fill="var(--muted)">명령</text>
+<line x1="346" y1="190" x2="302" y2="190" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#arA)"/>
+<text x="324" y="206" font-size="10.5" text-anchor="middle" fill="var(--accent)">답 · 신호</text>
+<line x1="632" y1="150" x2="676" y2="150" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/>
+<text x="654" y="142" font-size="10.5" text-anchor="middle" fill="var(--muted)">운반</text>
+<line x1="676" y1="190" x2="632" y2="190" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#arA)"/>
+<text x="654" y="206" font-size="10.5" text-anchor="middle" fill="var(--accent)">답 · 신호</text>
+<rect x="760" y="368" width="200" height="40" rx="8" fill="none" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="4 3"/>
+<text x="860" y="393" font-size="12.5" text-anchor="middle" fill="currentColor">engram CLI · LLM</text>
+<line x1="820" y1="366" x2="820" y2="344" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/>
+<text x="752" y="360" font-size="10.5" text-anchor="end" fill="var(--muted)">같은 명령</text>
+</svg></div></div>
+  </figure>
+
+  <figure id="fig7">
+    <figcaption><span class="fno">그림 7</span>프리셋 하나를 고쳐 저장하면 — 초안은 셸 쪽 파일에 머물다 [Save]로 데몬이 파일을 쓰고, <code>LibraryChanged</code> 신호에 다른 뷰가 다시 읽는다.</figcaption>
+    <div class="diawrap"><div class="scroll"><svg class="dia" viewBox="0 0 980 520" role="img" aria-label="프리셋 하나를 고쳐 저장하는 흐름. 사람이 줄을 고치면 웹뷰 초안에 쌓이고 셸의 초안 파일에 쓰인다. Save를 누르면 preset.save 명령이 셸을 거쳐 데몬으로 가고, 데몬이 파일 전체를 다시 쓴 뒤 답을 준다. 웹뷰는 저장 안 됨 표시를 지우고 초안 파일을 지운다. 데몬은 LibraryChanged 신호를 보내고 셸이 다른 뷰에 library-changed로 전한다. 다른 뷰는 데몬에서 다시 읽는다.">
+<defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<marker id="arA2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--accent)"/></marker></defs>
+<text x="70" y="30" font-size="13" font-weight="700" text-anchor="middle" fill="currentColor">사람</text><line x1="70" y1="42" x2="70" y2="500" stroke="currentColor" stroke-opacity=".25" stroke-dasharray="3 4"/><text x="270" y="30" font-size="13" font-weight="700" text-anchor="middle" fill="currentColor">웹뷰 · 편집 칸</text><line x1="270" y1="42" x2="270" y2="500" stroke="currentColor" stroke-opacity=".25" stroke-dasharray="3 4"/><text x="480" y="30" font-size="13" font-weight="700" text-anchor="middle" fill="currentColor">셸</text><line x1="480" y1="42" x2="480" y2="500" stroke="currentColor" stroke-opacity=".25" stroke-dasharray="3 4"/><text x="690" y="30" font-size="13" font-weight="700" text-anchor="middle" fill="currentColor">데몬</text><line x1="690" y1="42" x2="690" y2="500" stroke="currentColor" stroke-opacity=".25" stroke-dasharray="3 4"/><text x="890" y="30" font-size="13" font-weight="700" text-anchor="middle" fill="currentColor">다른 뷰</text><line x1="890" y1="42" x2="890" y2="500" stroke="currentColor" stroke-opacity=".25" stroke-dasharray="3 4"/>
+<circle cx="20" cy="78" r="9" fill="var(--accent)"/><text x="20" y="81.5" font-size="10.5" font-weight="700" text-anchor="middle" fill="var(--paper)">1</text><line x1="70" y1="78" x2="266" y2="78" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar2)"/><text x="170" y="71" font-size="11.5" text-anchor="middle" fill="currentColor">줄 추가 · 빼기 · 순서</text>
+<rect x="185" y="92" width="170" height="40" rx="5" fill="var(--raise)" stroke="currentColor" stroke-opacity=".35"/><text x="270" y="109" font-size="11.5" text-anchor="middle" fill="currentColor">초안에 쌓음 · ● 표시</text><text x="270" y="125" font-size="11.5" text-anchor="middle" fill="var(--muted)">문제 목록은 초안으로 계산</text>
+<line x1="270" y1="150" x2="476" y2="150" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar2)"/><text x="375" y="143" font-size="11.5" text-anchor="middle" fill="currentColor">초안 파일 쓰기 (invoke)</text>
+<circle cx="20" cy="200" r="9" fill="var(--accent)"/><text x="20" y="203.5" font-size="10.5" font-weight="700" text-anchor="middle" fill="var(--paper)">2</text><line x1="70" y1="200" x2="266" y2="200" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar2)"/><text x="170" y="193" font-size="11.5" text-anchor="middle" fill="currentColor">[Save]</text>
+<line x1="270" y1="236" x2="476" y2="236" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar2)"/><text x="375" y="229" font-size="11.5" text-anchor="middle" fill="currentColor">preset.save (초안 r번)</text><line x1="480" y1="236" x2="686" y2="236" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar2)"/><text x="585" y="229" font-size="11.5" text-anchor="middle" fill="currentColor">운반</text>
+<rect x="605" y="250" width="170" height="40" rx="5" fill="var(--raise)" stroke="currentColor" stroke-opacity=".35"/><text x="690" y="267" font-size="11.5" text-anchor="middle" fill="currentColor">파일 전체를 다시 씀</text><text x="690" y="283" font-size="11.5" text-anchor="middle" fill="var(--muted)">주석은 안 남음</text>
+<circle cx="20" cy="318" r="9" fill="var(--accent)"/><text x="20" y="321.5" font-size="10.5" font-weight="700" text-anchor="middle" fill="var(--paper)">3</text><line x1="690" y1="318" x2="484" y2="318" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#arA2)"/><text x="585" y="311" font-size="11.5" text-anchor="middle" fill="var(--accent)">답</text><line x1="480" y1="318" x2="274" y2="318" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#arA2)"/><text x="375" y="311" font-size="11.5" text-anchor="middle" fill="var(--accent)">답</text>
+<rect x="185" y="332" width="170" height="40" rx="5" fill="var(--raise)" stroke="currentColor" stroke-opacity=".35"/><text x="270" y="349" font-size="11.5" text-anchor="middle" fill="currentColor">● 지움 (초안이 아직 r이면)</text><text x="270" y="365" font-size="11.5" text-anchor="middle" fill="var(--muted)">초안 파일 지움</text>
+<circle cx="20" cy="410" r="9" fill="var(--accent)"/><text x="20" y="413.5" font-size="10.5" font-weight="700" text-anchor="middle" fill="var(--paper)">4</text><line x1="690" y1="410" x2="484" y2="410" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#arA2)"/><text x="585" y="403" font-size="11.5" text-anchor="middle" fill="var(--accent)">LibraryChanged</text><line x1="480" y1="410" x2="886" y2="410" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#arA2)"/><text x="685" y="403" font-size="11.5" text-anchor="middle" fill="var(--accent)">library-changed</text>
+<line x1="890" y1="450" x2="694" y2="450" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar2)"/><text x="790" y="443" font-size="11.5" text-anchor="middle" fill="currentColor">다시 읽기 (셸 경유)</text>
+<rect x="815" y="462" width="150" height="40" rx="5" fill="var(--raise)" stroke="currentColor" stroke-opacity=".35"/><text x="890" y="479" font-size="11.5" text-anchor="middle" fill="currentColor">라이브러리 슬롯 ·</text><text x="890" y="495" font-size="11.5" text-anchor="middle" fill="var(--muted)">에이전트 슬롯 · 트리 ⛔</text>
+</svg></div></div>
+    <div class="caps">
+      <span><i class="n">1</i>고친 것은 초안에만 쌓인다. 초안은 셸 쪽 Engram 데이터 폴더의 초안 파일이라 앱을 다시 켜도 ●와 함께 살아난다. 열쇠 = 데몬 신원 · 번호 · 프리셋 경로.</span>
+      <span><i class="n">2</i>[Save] = <code>preset.save</code> 한 번으로 그 프리셋의 목록을 초안 목록으로 통째 바꾼다. 판 검사 없이 마지막 저장이 덮는다.</span>
+      <span><i class="n">3</i>저장 도중 더 고쳤으면 ●가 남는다(보낸 r번과 지금 초안이 같을 때만 지움). 거부되면 초안은 그대로, 이유를 보인다.</span>
+      <span><i class="n">4</i>신호에는 내용이 없다 — 다른 창의 초안은 고쳐지지 않는다. 바깥(탐색기 · 편집기)에서 고친 것은 새로 고침 전엔 안 보인다 <span class="chip pend">기본안 · OD7 미정</span></span>
+    </div>
+  </figure>
+
+  <h3>단계 — 11 → 12a → 13 1판 → 13 2판</h3>
+  <p>시작은 화면 논의다. 사용자와 화면을 다시 보고 TRD §1-9 · §1-10 · §1-11을 다시 확인한 뒤 <code>/review trd</code>를 받는다. 11 · 12a · 13은 서버 단계에 맞춰 고친 뒤라 모두 <span class="chip rr">재검토 필요</span> 상태다. 각 단계 뒤엔 사용자 확인 멈춤이 있다.</p>
+  <div class="proc">
+    <div class="p"><b>11 · 12a (화면 아닌 단계)</b><span>구현 → <code>/review code</code> → <code>/qa</code> → 커밋. 바뀐 것 없음.</span></div>
+    <div class="p"><b>13 1판 · 2판 — 「러프 먼저」</b><span>① 대략의 화면을 진짜 데몬에 붙여 만든다(리뷰 없음) ② 사용자가 보고 피드백 — 고치고 다시 보기를 되풀이 ③ 사용자가 「픽스」라고 하면 다듬기 → <code>/review code</code> → <code>/qa</code> → 커밋 · 푸시.</span></div>
+    <div class="p"><b>러프 반복의 커밋</b><span>로컬 커밋(스냅숏)만. 푸시 · 머지는 ③의 관문 뒤. 사용자가 2026-10-20에 정했고(G8) S25 화면 단계에만 해당 — CLAUDE.md 규칙은 아니다.</span></div>
+  </div>
+
+  <div class="steps">
+    <div class="step">
+      <div class="sh"><span class="no">11</span><h4>웹뷰 ↔ 데몬 명령층과 알림 경로</h4><span class="chip rr">재검토 필요</span></div>
+      <p class="small">왕복 자체는 S41이 이미 지었다. 남은 일은 화면이 쓸 명령을 타입 붙여 모으고, 실행 알림 · 막힘 이유가 화면까지 닿게 하는 것.</p>
+      <details><summary>세부 (TRD §5-4 11)</summary><ul>
+        <li><code>library.*</code> · <code>preset.*</code> · <code>agent.presets</code> · <code>attachPreset</code> · <code>detachPreset</code> · <code>reorderPresets</code> · <code>setWorkspace</code> · <code>duplicate</code>를 <code>BusCommands</code>에 넣어 타입 붙은 <code>libraryClient</code> 층으로.</li>
+        <li>웹뷰 발신이 <code>deliver_notices: true</code>를 보내고, WS 실행을 <code>NoticeDelivery::Delivered</code>로, <code>Spawn</code>을 <code>Ack</code>에서 알림 달린 <code>Spawned</code>로.</li>
+        <li>Tauri 운반 <code>commands/agent.rs</code> <code>forward_to_daemon</code>이 구조화된 <code>launch_blocked</code>를 넘기고, Tauri <code>spawn_into</code>가 넓힌 답을 돌려준다.</li>
+        <li>더블클릭 실행에도 실행 알림이 화면에 닿게(T-112 인계 — 지금은 버스 · CLI 답, 데몬 로그, 에이전트 실행 메모에만 간다).</li>
+        <li><code>reply_deadline_of</code>가 <code>library.move</code> · <code>rename</code> · <code>copy</code> · <code>delete</code> · <code>restore</code> · <code>emptyTrash</code>에 실행급 기다림을 주고, 느린 봉투 테스트를 붙인다.</li>
+        <li>등록된 셸 · 웹뷰 명령 중 어느 것도 <code>library.emptyTrash</code>에 닿지 않는다는 테스트.</li>
+        <li>알림 · 막힘 코드 전부를 code + args에서 <code>t()</code>로 — 영어 원문 + ko 번역(그림 5의 11개 + <code>folder-unreadable</code> · <code>hook-shape-invalid</code> · <code>hook-path-unsafe</code> · <code>codex-passthrough-hooks</code> 등 막힘 코드).</li>
+      </ul></details>
+    </div>
+    <div class="step">
+      <div class="sh"><span class="no">12a</span><h4>셸 — 슬롯 종류 둘 · 보기 상태 · 초안 파일 · 로컬 OS 요청</h4><span class="chip rr">재검토 필요</span></div>
+      <p class="small">라이브러리 · 에이전트 프리셋 슬롯을 셸에 등록하고, 번호별 보기 상태와 초안 파일, 폴더 고르기 창, 막힘 창의 셸 쪽을 만든다.</p>
+      <details><summary>세부 (TRD §5-4 12a)</summary><ul>
+        <li><code>SlotContent::Library { number }</code> · <code>SlotContent::AgentPresets { agent_id }</code>를 코드에 박힌 종류로(레지스트리 · 실행 중 켜고 끄기 없음 — <span class="chip pend">기본안 · OD5 미정</span>). 버스 미러 · 저장 모양 · <code>TabWord</code> en/ko · <code>docs/reference/structure/</code> 닿는 곳 문서.</li>
+        <li>셸 명령 카탈로그 23 → 24(S41이 <code>ReferenceGraph</code>로 23을 만듦).</li>
+        <li><code>Library{n}</code> 유일성(쓰는 길 · 복원) · <code>slot.openUnique</code> · <code>libraryView.*</code> · 번호별 보기 상태(기본 제공 보기 켬/끔 포함 — <span class="chip pend">기본안 · OD2 미정</span>) · 에이전트 슬롯 접기 칸.</li>
+        <li><code>commands/local_os.rs</code> — <code>os_pick_folder</code>가 마운트 추가 · 폴더 바꾸기(<span class="chip pend">기본안 · OD3 미정</span>)와 폴더 항목 「찾아보기」도 맡는다. 웹뷰가 직접 여는 대화상자 둘(<code>agentCommands.ts:21</code> · <code>slotContentCommands.ts:72</code>)을 이 길로 옮김.</li>
+        <li>초안 파일 읽기 · 쓰기 — 셸 명령표 밖의 invoke 전용 명령, 원자적 쓰기.</li>
+        <li>막힘 창의 셸 쪽(13 ④와 함께, 띄울 수 있는지 먼저 측정). 여기서 여는 「Library 1」 떠 있는 창은 S21 도킹의 새 창 길(<code>tab.detach</code>)을 쓴다.</li>
+      </ul></details>
+    </div>
+    <div class="step">
+      <div class="sh"><span class="no">13 1판</span><h4>화면 — 라이브러리 슬롯 · 편집 칸 · 에이전트 슬롯</h4><span class="chip rr">재검토 필요</span></div>
+      <p class="small">그림 1 · 2 · 3 · 5의 화면. 화면마다 「러프 먼저」. 슬롯 코드는 자기 폴더에(<code>src/slots/library/</code> · <code>src/slots/agent-presets/</code> — S41 모양).</p>
+      <details><summary>세부 (TRD §5-4 13 1판 ① ③ ④)</summary><ul>
+        <li>① <code>LibrarySlot</code> — 가상 루트와 마운트, 마운트 상태(<code>library.status</code>), <code>engram</code> 숨김 · 맨 끝(<span class="chip pend">기본안 · OD2 미정</span>), 마운트 메뉴 넷과 이름 바꾸기 계획 모달(<span class="chip pend">기본안 · OD3 미정</span>), 트리 · 목록(훅 아이콘 · 링크 줄), 상세, 필터(훅 포함), 검색, 새로 고침, 새로 만들기(<span class="chip pend">기본안 · OD4 미정</span>), 뒤로/앞으로, 첫 훑기 「indexing…」, <code>library-changed</code> · 슬롯 포커스 · 보임 · 연결 복구 때 다시 읽기.</li>
+        <li>③ <code>PresetEditor</code> — 초안 · [Save] · ● · 저장 묻기 · [Revert], 추가 길 셋, [Relink] 팝오버, 위 문제 목록(건너뛸 줄 모양 — <span class="chip pend">기본안 · OD1 미정</span>), 줄 누름 카드, ⋮⋮ 순서, 백엔드 표시 바꾸기(<code>preset.setBackend</code> — 선택지는 백엔드 레지스트리에서), <code>hooks</code> 칸, 폴더 칸(<code>preset.previewFolder</code> 오타 막기).</li>
+        <li>④ 에이전트 프리셋 슬롯 — 작업 폴더 칸(잠금 이유 넷 · <code>workspace-not-found</code>), 문제 목록, 흐린 줄과 codex 터미널 알림 줄, 「프리셋…」 숨김(<span class="chip pend">기본안 · OD9 미정</span>), 「복제」(<code>&lt;name&gt;(1)</code>), 「기본」 떼기 모달, 실행 알림 팝업(코드 전부), 막힘 창, 프리셋 줄 배지와 트리 ⛔(막는 줄만 — <span class="chip pend">기본안 · OD1 미정</span>), 실행 기다림 표시(<span class="chip pend">기본안 · OD8 미정</span>), 참조 그래프 오가기(<span class="chip pend">기본안 · OD6 미정</span>).</li>
+        <li>열린 것: 트리 ⛔를 어디서 읽을지 — 전용 읽기 명령 또는 <code>library.referenceGraph</code>(프론트엔드가 다시 판정하지 않음). 막힘 창을 띄울 수 있는지는 미측정(§6-2).</li>
+        <li>1판 뒤 15a — step-log · tracking · CLAUDE.md 남은 몫 문서(<code>/review doc</code>).</li>
+      </ul></details>
+    </div>
+    <div class="step">
+      <div class="sh"><span class="no">13 2판</span><h4>화면 — 파일 조작 · 휴지통 · 끌어 옮기기</h4><span class="chip rr">재검토 필요</span></div>
+      <p class="small">그림 4의 휴지통과 앱 안 파일 조작. 2판이 나오기 전엔 파일 조작은 탐색기 · LLM이 하고, 끊긴 참조는 사람이 [Relink]로 잇는다.</p>
+      <details><summary>세부 (TRD §5-4 13 2판 ② ⑤)</summary><ul>
+        <li>② 우클릭 · 잘라내기 · 복사 · 붙여넣기 · 이름 바꾸기 · 여러 개 삭제 · 삭제 모달, 왼쪽 맨 아래 휴지통 줄, 모든 마운트를 묶는 휴지통 보기(<code>library.listTrash</code>), 되살리기(<code>keep_both</code> → <code>name (2)</code>), 사람만 비우기 · 영구 삭제(셸 전용 <code>library.emptyTrash</code>, 직접 지움), 충돌 선택 <code>on_conflict</code> Overwrite · Skip · KeepBoth, <code> - Copy</code>, 참조 빼기 선택은 <code>plan_digest</code>와 함께, 참조 중인 <code>SKILL.md</code> · <code>hooks.json</code> 모달(<span class="chip pend">기본안 · OD10 미정</span>), 마운트 · 볼륨 건너 옮기기 결과, 긴 파일 조작 기다림 표시(<span class="chip pend">기본안 · OD8 미정</span>).</li>
+        <li>⑤ 어디서든 끌어 옮기기(목록 · 트리 · 다른 슬롯). 다른 창 사이 끌기는 라이브러리 항목으로는 미측정 — S21 도킹이 HTML5 끌기로 탭을 창 사이에 옮기는 선례가 있다. 안 되면 첫 판은 같은 창 안만, 그 사실을 적는다.</li>
+        <li>2판 뒤 15b — 문서(<code>/review doc</code>).</li>
+      </ul></details>
+    </div>
+  </div>
+</section>
+
+<section id="history">
+  <span class="eyebrow">변경 이력</span>
+  <h2>변경 이력</h2>
+  <p class="sub">줄을 누르면 그 회차의 표시만 켠다. 본문은 늘 최종본이다.</p>
+  <ol class="hist">
+    <li><button type="button" data-round="1" data-date="2026-12-01"><span class="r">1회차</span>2026-12-01 — 10월 설계 이후 서버 단계 반영 · 결정 10건(OD1–OD10)</button></li>
+  </ol>
+</section>
+
+</main>
+<script>
+(function(){
+  var KEY='s25-spec-brief-rev';
+  var body=document.body;
+  var btns=[].slice.call(document.querySelectorAll('.hist button[data-round]'));
+  var rounds=btns.map(function(b){return {n:+b.dataset.round,date:b.dataset.date,btn:b};});
+  var last=rounds.length?rounds[rounds.length-1].n:1;
+  var st={on:true,cur:last};
+  try{var raw=localStorage.getItem(KEY);if(raw){var s=JSON.parse(raw);if(typeof s.on==='boolean')st.on=s.on;if(rounds.some(function(r){return r.n===s.cur;}))st.cur=s.cur;}}catch(e){}
+  function save(){try{localStorage.setItem(KEY,JSON.stringify(st));}catch(e){}}
+  function apply(){
+    body.classList.toggle('rev-on',st.on);
+    var n=String(st.cur),hits=0;
+    document.querySelectorAll('[data-rev]').forEach(function(el){
+      var match=st.on&&el.dataset.rev.split(' ').indexOf(n)>=0;
+      if(el.classList.contains('rev-old')||el.classList.contains('rev-oldfig')){el.classList.toggle('rev-show',match);}
+      else if(el.tagName==='FIGURE'){el.classList.toggle('rev-hitfig',match);}
+      else{el.classList.toggle('rev-hit',match);}
+      if(match)hits++;
+    });
+    var t=document.getElementById('revToggle'),c=document.getElementById('revCur'),note=document.getElementById('revNote');
+    t.setAttribute('aria-pressed',st.on?'true':'false');t.textContent=st.on?'켜짐':'꺼짐';
+    var r=rounds.filter(function(x){return x.n===st.cur;})[0];
+    c.textContent=st.on?(st.cur+'회차'+(r?' · '+r.date:'')):'최종본만';
+    c.className=st.on?'cur':'off';
+    note.textContent=st.on?(hits?'이 회차에 바뀐 곳 '+hits+'군데를 표시함':(st.cur===1?'1회차는 첫 판이라 바뀐 곳 표시가 없다':'이 회차에 표시할 곳이 없다')):'';
+    rounds.forEach(function(x){x.btn.setAttribute('aria-current',st.on&&x.n===st.cur?'true':'false');});
+  }
+  document.getElementById('revToggle').addEventListener('click',function(){st.on=!st.on;save();apply();});
+  rounds.forEach(function(x){x.btn.addEventListener('click',function(){st.cur=x.n;st.on=true;save();apply();});});
+  apply();
+})();
+</script>
+</body>
+</html>
