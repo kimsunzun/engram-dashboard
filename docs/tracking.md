@@ -10,6 +10,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
+| T-145 | `usage::process::tests::drop_kills_the_whole_tree` failed once on the CI Windows runner (a descendant alive after drop) | Bug | Watch — flaky on CI; same code green on master |
 | T-144 | Agent list row glyph `aria-label` reads the raw status (`Running` / `Reserved`) in Korean mode — intended? | Minor feature · cleanup | Question (user) · found 2026-11-30 by the S44 coder |
 | T-143 | The live codex/claude test lanes write their sessions into the user's real `~/.codex` / `~/.claude` | Minor feature · cleanup | Idea — run them with an isolated `CODEX_HOME` / config dir |
 | T-142 | Open branches that add or edit ADRs: convert them to the English ADR format after merging master (S43) | Minor feature · cleanup | Waiting for trigger — each such branch's master merge |
@@ -387,6 +388,11 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Reintroduction:** In the operation stage, decide the allowed cwd policy (e.g. only under the Engram workspace) and then validate in manager.spawn_agent or the command layer.
 
 ## Bug
+
+### T-145. `drop_kills_the_whole_tree` failed once on the CI runner
+- **Status:** watch — seen once, 2026-11-30, CI run 46398885816 on `v0.5.0/chore/adr-english` at `dee885a6` (branch code identical to master `37227ed1`, whose CI passed). Not reproduced locally (the S43 and S44 local runs passed the agent crate).
+- **Symptom:** `crates/engram-dashboard-agent/src/usage/process.rs` test `usage::process::tests::drop_kills_the_whole_tree` panicked at line 950 — `descendants alive after drop returned: [7148]`.
+- **Next:** if it fails again, treat it as a real ordering problem in the usage probe's tree kill on Windows (ADR-0038 debugging conventions — `docs/reference/debugging-conventions.md`), not as noise; record each occurrence here.
 
 ### T-139. asset-library in-flight folder calls — remove the entry before filling the answer?
 - **Status:** idea, raised by the T-138 fix (2026-11-26); not decided. Tests that count folder ops or change a fake between asks run on the test-only `SettledSpawn` meanwhile.
