@@ -6,12 +6,12 @@ use engram_dashboard_agent::commands::{
     AgentPresetsArgs, AgentRenameArgs, AgentReorderPresetsArgs, AgentResolveArgs,
     AgentSetWorkspaceArgs, AgentSpawnArgs, LibraryAddMountArgs, LibraryCopyArgs, LibraryDeleteArgs,
     LibraryEmptyTrashArgs, LibraryFoldersArgs, LibraryListArgs, LibraryListTrashArgs,
-    LibraryMoveArgs, LibraryNewFileArgs, LibraryNewFolderArgs, LibraryReadArgs, LibraryRefreshArgs,
-    LibraryRelinkArgs, LibraryRelocateMountArgs, LibraryRemoveMountArgs, LibraryRenameArgs,
-    LibraryRenameMountArgs, LibraryRestoreArgs, LibraryStatusArgs, PresetAddArgs, PresetCheckArgs,
-    PresetGetArgs, PresetPreviewFolderArgs, PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs,
-    PresetSetBackendArgs, UsageGetArgs, UsageRefreshArgs, COMMAND_SPECS, INPUT_AFFECTING,
-    SHELL_ONLY,
+    LibraryMoveArgs, LibraryNewFileArgs, LibraryNewFolderArgs, LibraryReadArgs,
+    LibraryReferenceGraphArgs, LibraryRefreshArgs, LibraryRelinkArgs, LibraryRelocateMountArgs,
+    LibraryRemoveMountArgs, LibraryRenameArgs, LibraryRenameMountArgs, LibraryRestoreArgs,
+    LibraryStatusArgs, PresetAddArgs, PresetCheckArgs, PresetGetArgs, PresetPreviewFolderArgs,
+    PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs, PresetSetBackendArgs, UsageGetArgs,
+    UsageRefreshArgs, COMMAND_SPECS, INPUT_AFFECTING, SHELL_ONLY,
 };
 use engram_dashboard_command::DeadlineClass;
 use engram_dashboard_command::{
@@ -53,6 +53,7 @@ fn declared_names_are_the_cli_verbs() {
             "library.newFile",
             "library.newFolder",
             "library.read",
+            "library.referenceGraph",
             "library.refresh",
             "library.relink",
             "library.relocateMount",
@@ -125,7 +126,7 @@ fn the_resolve_verb_is_a_read_declared_in_generation_8() {
     assert_eq!(resolve.since, 8);
 }
 
-/// The twelve library commands (ADR-0386 · ADR-0400 decision 7) — all in catalog 9 and ordinary (no launch deadline);
+/// The thirteen library commands (ADR-0386 · ADR-0400 decision 7 · ADR-0427) — all in catalog 9 and ordinary (no launch deadline);
 /// the seven that change the library or `library.json` are `Write`. ★`library.refresh` is `Read`★: it changes only the in-memory catalog and a
 /// rerun is harmless, while a `Write` would make a same-id retry answer `ALREADY_APPLIED` with no report.
 #[test]
@@ -140,6 +141,7 @@ fn the_library_verbs_are_declared_in_generation_9_with_their_effect() {
         ("library.refresh", Effect::Read),
         ("library.list", Effect::Read),
         ("library.read", Effect::Read),
+        ("library.referenceGraph", Effect::Read),
         ("library.newFolder", Effect::Write),
         ("library.newFile", Effect::Write),
         ("library.relink", Effect::Write),
@@ -430,6 +432,8 @@ fn error_sets_are_golden() {
     //   NOT_FOUND (the agent deleted meanwhile) and CONFLICT.
     for name in [
         "library.read",
+        // ADR-0427: no such agent or item, the agent gone · the agent name taken twice, an ambiguous bare name.
+        "library.referenceGraph",
         "library.newFolder",
         "library.newFile",
         "library.relink",
@@ -595,6 +599,11 @@ fn required_matches_what_deserialization_actually_demands() {
             "library.read",
             parses::<LibraryReadArgs>,
             json!({ "path": "rules/a.md" }),
+        ),
+        (
+            "library.referenceGraph",
+            parses::<LibraryReferenceGraphArgs>,
+            json!({ "target": "alpha", "item": "rules/a.md" }),
         ),
         (
             "library.newFolder",

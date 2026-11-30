@@ -13,6 +13,7 @@ import './slotContentCommands' // side-effect: register + registerSlotMenu
 import { getCommand, run } from './registry'
 import { buildSlotMenu } from './slotMenu'
 import { useMonitoringPickerStore } from '../store/monitoringPickerStore'
+import { useViewStore } from '../store/viewStore'
 
 beforeEach(() => {
   useMonitoringPickerStore.setState({ target: null })
@@ -53,18 +54,33 @@ describe('slot menu contributions — visibility hideOn (ADR-0067)', () => {
     expect(allIds('agent')).toContain('slot.assignRunningAgent')
   })
 
-  it('source slots (agent_list) and the usage slot drop it through hideOn', () => {
+  it('source slots (agent_list), the usage slot and the reference graph slot drop it through hideOn', () => {
     expect(allIds('agent_list')).not.toContain('slot.assignRunningAgent')
     expect(allIds('usage')).not.toContain('slot.assignRunningAgent')
+    expect(allIds('reference_graph')).not.toContain('slot.assignRunningAgent')
+  })
+})
+
+describe('slot.fill.referenceGraph (ADR-0428)', () => {
+  it('is titled with the literal Korean label and places reference_graph at the given coordinates', async () => {
+    expect(getCommand('slot.fill.referenceGraph')!.title()).toBe('참조 그래프 열기')
+    const setSlotContent = vi.fn(async () => undefined)
+    useViewStore.setState({ setSlotContent })
+    await run('slot.fill.referenceGraph', { viewId: 'view-1', slotId: 'slot-2' })
+    expect(setSlotContent).toHaveBeenCalledWith('view-1', 'slot-2', { type: 'reference_graph' })
+  })
+
+  it('without coordinates → throw', () => {
+    expect(() => run('slot.fill.referenceGraph', { slotId: 's' })).toThrow(/viewId required/)
   })
 })
 
 describe('spawn cleanup — "Create" removal regression (ADR-0067)', () => {
-  it('the empty "New content" submenu has only tree · usage (Create removed)', () => {
+  it('the empty "New content" submenu has only tree · usage · reference graph (Create removed)', () => {
     const container = buildSlotMenu('empty').find(i => i.id === 'container:slot.newContent')
     expect(container).toBeDefined()
     const childIds = container!.children!.map(c => c.id)
-    expect(childIds).toEqual(['slot.fill.agentList', 'slot.fill.usage'])
+    expect(childIds).toEqual(['slot.fill.agentList', 'slot.fill.usage', 'slot.fill.referenceGraph'])
     expect(childIds).not.toContain('slot.createAgentHere')
   })
 })

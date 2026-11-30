@@ -46,7 +46,7 @@ function status(state: string, band: unknown = null): unknown {
   return { state, band }
 }
 
-// ★Yield many microtasks★: doConnect chains registerListeners (6× await listen) → daemon_connect invoke → connected emit → applyConnectionState → registerOutputChannel (async); blocking the middle with a gate needs several microtask ticks to reach the gate point.
+// ★Yield many microtasks★: doConnect chains registerListeners (7× await listen) → daemon_connect invoke → connected emit → applyConnectionState → registerOutputChannel (async); blocking the middle with a gate needs several microtask ticks to reach the gate point.
 async function flush(ticks = 12): Promise<void> {
   for (let i = 0; i < ticks; i++) await Promise.resolve()
 }
@@ -762,6 +762,69 @@ describe('TauriTransport control broadcast', () => {
       kind: 'control',
       event: { StatusChanged: { agent_id: AGENT, status: 'Running', epoch: 2 } },
     })
+  })
+})
+
+// The two broadcasts a reference-graph view re-asks on (ADR-0426): the shell's Tauri events up to the AgentClient subscriptions.
+describe('TauriTransport library and profile-list broadcasts', () => {
+  it('library-changed listen → control LibraryChanged{} → onLibraryChanged, whatever the payload', async () => {
+    const t = new TauriTransport()
+    const got: InboundMessage[] = []
+    t.onMessage((m) => got.push(m))
+    await t.start()
+    emit('library-changed', null)
+    expect(got).toContainEqual({ kind: 'control', event: { LibraryChanged: {} } })
+
+    const c = new ProtocolClient(t)
+    let heard = 0
+    c.onLibraryChanged(() => (heard += 1))
+    emit('library-changed', null)
+    expect(heard).toBe(1)
+  })
+
+  it('profile-list-updated listen → control ProfileListUpdated{profiles} → onProfileListUpdated', async () => {
+    const t = new TauriTransport()
+    const c = new ProtocolClient(t)
+    const seen: unknown[] = []
+    c.onProfileListUpdated((profiles) => seen.push(profiles))
+    await t.start()
+    emit('profile-list-updated', [{ id: 'p1' }])
+    expect(seen).toEqual([[{ id: 'p1' }]])
+  })
+})
+
+// ADR-0272: a bus command rides forward_daemon_command, and its reply comes back as that invoke's return.
+describe('TauriTransport bus command round trip', () => {
+  it('busCommand → one forward_daemon_command with the Command envelope · the returned CommandReply resolves it', async () => {
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue('req-b1-0000-0000-0000-000000000000')
+    const t = new TauriTransport()
+    const c = new ProtocolClient(t)
+    await t.start()
+    await flush()
+    invokeMock.mockClear()
+    const ok = { nodes: [], edges: [] }
+    h.state.forwardReply = {
+      CommandReply: { reply: { request_id: 'req-b1-0000-0000-0000-000000000000', outcome: { Ok: ok } } },
+    }
+    await expect(c.busCommand('library.referenceGraph', { item: 'a.md' })).resolves.toEqual(ok)
+    expect(invokeMock.mock.calls).toEqual([
+      [
+        'forward_daemon_command',
+        {
+          cmd: {
+            Command: {
+              envelope: {
+                name: 'library.referenceGraph',
+                request_id: 'req-b1-0000-0000-0000-000000000000',
+                owner: '',
+                proto_ver: 1,
+                args: { item: 'a.md' },
+              },
+            },
+          },
+        },
+      ],
+    ])
   })
 })
 

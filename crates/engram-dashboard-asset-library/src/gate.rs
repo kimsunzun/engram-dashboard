@@ -71,6 +71,11 @@
 //!   merge applies only if neither generation moved since the caller noted them before its disk read; if only the
 //!   swap-in count moved it may update items but not insert paths. A change given a root generation compares it inside
 //!   its own write-lock take; a stale one writes and raises nothing ([`Gate::change_checked`] — ADR-0377).
+//! - **The changed port** ([`crate::ChangedPort`] — ADR-0426): called once after each write that raised the change number
+//!   (a change, a mount change, a mount rename), each scan apply (except a whole scan that changed nothing and left the
+//!   first scan un-raised), each late merge that touched an item, and each mount
+//!   state recorded differently from the one before (an observation, or a folder scan into a mount that cannot be
+//!   walked) — always after the write lock is released, never inside it or the turn mutex.
 //! - **First scan**: "raised" = one full scan has been applied. A reader starts one or waits for one pending; a reader
 //!   whose waited-for scan was not published goes through once more, and that failure is its answer; only a scan that
 //!   ended without an apply is a failed try — one that applied but left the first scan un-raised (a mount was published
@@ -91,6 +96,7 @@
 // ADR-0382
 // ADR-0400
 // ADR-0409
+// ADR-0426
 // TRD S25 step-7 §6
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -110,7 +116,7 @@ use crate::mounts::{moved_to, virtual_path, Mount, MountName, MountPath, Mounts}
 use crate::path::LibPath;
 use crate::store::ContentTag;
 use crate::trash::{TrashHeld, TrashLock, TrashReservation, TrashUnavailable};
-use crate::RefreshReport;
+use crate::{ChangedPort, RefreshReport};
 
 /// The code of a preset reference whose target is not in the catalog (`args` = `{path}` — the target as the preset
 /// spells it). Agent-preset edits reuse it for an unknown agent with `args` = `{agent}`.
@@ -497,6 +503,9 @@ pub(crate) struct Gate {
     /// The one trash lock over every mount's `.trash` — after the library lock, before the turn mutex (ADR-0409 decision
     /// 15).
     trash: TrashLock,
+    /// The changed port, plugged once ([`Gate::plug_changed`]); empty = nobody listens.
+    // ADR-0426
+    changed: OnceLock<ChangedPort>,
     /// How many [`Gate::with_read`] calls found the library lock held for writing — tests observe a waiter.
     #[cfg(test)]
     read_blocked: std::sync::atomic::AtomicUsize,
@@ -615,8 +624,27 @@ impl Gate {
             moved: Condvar::new(),
             seq: AtomicU64::new(0),
             trash: TrashLock::default(),
+            changed: OnceLock::new(),
             #[cfg(test)]
             read_blocked: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Plugs the changed port ([`ChangedPort`]) — set once: a second plug is ignored and logged.
+    // ADR-0426
+    pub(crate) fn plug_changed(&self, port: ChangedPort) {
+        if self.changed.set(port).is_err() {
+            tracing::warn!("library changed port already plugged; second plug ignored");
+        }
+    }
+
+    /// Calls the changed port once — for one committed write, one scan apply, a late merge that changed the catalog or a
+    /// mount state recorded differently. Called holding no library lock and no turn mutex (a write's ticket may still be
+    /// held).
+    // ADR-0426
+    fn signal_changed(&self) {
+        if let Some(port) = self.changed.get() {
+            port();
         }
     }
 
@@ -813,7 +841,12 @@ impl Gate {
             })
             .map(|(mount, status)| (mount.name, MountState::of(&status), false, at))
             .collect();
-        self.write_mounts(&mut state, |state| record_seen(state, seen));
+        let differs = self.write_mounts(&mut state, |state| record_seen(state, seen));
+        drop(state);
+        // ADR-0426: only a state recorded differently is a change — the same observation again says nothing new.
+        if differs {
+            self.signal_changed();
+        }
     }
 
     /// The one way to write the mounts or what the scans know of them (`seen`, `stamps`): `f` under the caller's write
@@ -950,6 +983,11 @@ impl Gate {
             raise();
         }
         self.debug_check_view(&state);
+        drop(state);
+        // ADR-0426: after the write lock, so a slow listener never holds library writes.
+        if raised.get() {
+            self.signal_changed();
+        }
         Ok(answer)
     }
 
@@ -1007,6 +1045,9 @@ impl Gate {
         turns.numbers.change += 1;
         self.moved.notify_all();
         drop(turns);
+        drop(state);
+        // ADR-0426
+        self.signal_changed();
         Ok(report.share(None))
     }
 
@@ -1060,7 +1101,7 @@ impl Gate {
             }
             turns.numbers.root
         };
-        let (answer, end) = {
+        let (answer, end, changed) = {
             let State {
                 catalog,
                 mounts,
@@ -1083,7 +1124,7 @@ impl Gate {
             if !raised.get() && !touched.is_empty() {
                 lock(&self.turns).numbers.change += 1;
             }
-            (answer, end)
+            (answer, end, raised.get() || !touched.is_empty())
         };
         if end == RenameEnd::Finish && register {
             self.write_mounts(&mut state, |state| {
@@ -1104,6 +1145,11 @@ impl Gate {
             self.moved.notify_all();
         }
         self.debug_check_view(&state);
+        drop(state);
+        // ADR-0426: once for the whole rename, after the write lock.
+        if changed {
+            self.signal_changed();
+        }
         Ok(answer)
     }
 
@@ -1166,6 +1212,11 @@ impl Gate {
         let touched = f(catalog, now.swap_ins == noted.swap_ins);
         catalog.recompute_derived(&touched);
         self.debug_check_view(&state);
+        drop(state);
+        // ADR-0426: a merge that touched no item changed nothing.
+        if !touched.is_empty() {
+            self.signal_changed();
+        }
         touched
     }
 
@@ -1354,7 +1405,12 @@ impl Gate {
             let mut state = write(&self.lib);
             if let (Some(_), Some((_, why))) = (range, unusable.first()) {
                 let why = why.clone();
-                self.write_mounts(&mut state, |state| record_seen(state, seen));
+                let differs = self.write_mounts(&mut state, |state| record_seen(state, seen));
+                drop(state);
+                // ADR-0426: nothing applied, but a mount state recorded differently is what a reader is told.
+                if differs {
+                    self.signal_changed();
+                }
                 return Err(why);
             }
             // ADR-0324 decision 4 (M35): a change applied since the walk started could be undone by this result.
@@ -1370,13 +1426,24 @@ impl Gate {
             report
                 .errors
                 .extend(unusable.into_iter().map(|(top, why)| (Some(top), why)));
-            self.write_mounts(&mut state, |state| record_seen(state, seen));
+            let differs = self.write_mounts(&mut state, |state| record_seen(state, seen));
             let mut turns = lock(&self.turns);
             turns.numbers.swap_ins += 1;
             if range.is_none() && !unstated {
                 turns.first.raised = true;
             }
+            // ADR-0426: a whole scan that left the first scan un-raised (a mount unstated) and changed nothing is no
+            //   change — signalling it would make a viewer's re-fetch start the next such scan, a scan and broadcast per
+            //   read budget until the load-time judgement ends.
+            let quiet =
+                range.is_none() && !turns.first.raised && report.changed.is_empty() && !differs;
             self.moved.notify_all();
+            drop(turns);
+            drop(state);
+            // ADR-0426: every other apply signals, whatever it changed — the first scan's included.
+            if !quiet {
+                self.signal_changed();
+            }
             return Ok(Arc::new(report));
         }
     }
@@ -1427,9 +1494,10 @@ type Observed = (MountName, MountState, bool, u64);
 
 /// Records each mount's state; a mount stays walked once its whole folder was walked this run — its first-scan answer.
 /// An observation older than the one recorded keeps the recorded state (a stale `missing` never overwrites a newer
-/// `ok`).
+/// `ok`). Answers whether any mount's recorded [`MountSeen`] differs from what it was (ADR-0426).
 // ADR-0400 decision 17
-fn record_seen(state: &mut State, seen: Vec<Observed>) {
+fn record_seen(state: &mut State, seen: Vec<Observed>) -> bool {
+    let mut differs = false;
     for (name, mount_state, whole, at) in seen {
         let key = name.key();
         let before = state.seen(&name);
@@ -1442,16 +1510,16 @@ fn record_seen(state: &mut State, seen: Vec<Observed>) {
                 state.stamps.insert(key.clone(), at);
                 mount_state
             }
-            false => before.state,
+            false => before.state.clone(),
         };
-        state.seen.insert(
-            key,
-            MountSeen {
-                state: mount_state,
-                walked: whole || before.walked,
-            },
-        );
+        let after = MountSeen {
+            state: mount_state,
+            walked: whole || before.walked,
+        };
+        differs |= after != before;
+        state.seen.insert(key, after);
     }
+    differs
 }
 
 fn may_enter(line: &VecDeque<Ticket>, no: u64) -> bool {
@@ -3256,5 +3324,256 @@ mod tests {
             .unwrap();
         assert_eq!(answer, Err(TrashUnavailable::NotReserved));
         assert_eq!(gate.numbers().change, before, "a refusal raises nothing");
+    }
+
+    // ── the changed port (ADR-0426) ─────────────────────────────────────────────────────────────────────────────
+
+    /// Plugs a changed port into `gate` that counts its calls and checks at each that the library lock and the turn mutex
+    /// are free.
+    fn counted(gate: &Arc<Gate>) -> Arc<std::sync::atomic::AtomicUsize> {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (weak, seen) = (Arc::downgrade(gate), Arc::clone(&calls));
+        gate.plug_changed(Box::new(move || {
+            let gate = weak.upgrade().expect("the gate outlives its port's calls");
+            assert!(
+                gate.lib.try_write().is_ok(),
+                "called inside the library lock"
+            );
+            assert!(
+                gate.turns.try_lock().is_ok(),
+                "called inside the turn mutex"
+            );
+            seen.fetch_add(1, Ordering::SeqCst);
+        }));
+        calls
+    }
+
+    fn count(calls: &std::sync::atomic::AtomicUsize) -> usize {
+        calls.load(Ordering::SeqCst)
+    }
+
+    fn missing(mounts: &[Mount]) -> Vec<Option<FolderStatus>> {
+        vec![Some(FolderStatus::Missing); mounts.len()]
+    }
+
+    #[test]
+    fn a_change_signals_once_after_its_write_lock_and_a_refusal_or_a_stale_generation_signals_nothing(
+    ) {
+        let gate = gate();
+        let calls = counted(&gate);
+        gate.change(|_, _, _| ((), Vec::new()));
+        assert_eq!(count(&calls), 1, "a change");
+        gate.change_held(None, false, |_, _, hold| {
+            hold.raise();
+            hold.raise();
+            (Ok::<(), ()>(()), Vec::new())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(count(&calls), 2, "a hold that raised twice signals once");
+        let refused: Result<(), ()> = gate
+            .change_held(None, false, |_, _, _| (Err(()), Vec::new()))
+            .unwrap();
+        assert!(refused.is_err());
+        assert_eq!(count(&calls), 2, "a refusal that applied nothing");
+        let touched: Result<(), ()> = gate
+            .change_held(None, false, |_, _, _| {
+                (Err(()), vec![key(&lp("library/a.md"))])
+            })
+            .unwrap();
+        assert!(touched.is_err());
+        assert_eq!(
+            count(&calls),
+            3,
+            "a refusal that touched an item raised the number"
+        );
+        assert!(gate
+            .change_held(Some(BASE + 1), false, |_, _, _| ((), Vec::new()))
+            .is_err());
+        assert_eq!(count(&calls), 3, "a stale root generation");
+    }
+
+    #[test]
+    fn every_mount_change_signals_once_and_one_that_publishes_nothing_does_not() {
+        let gate = raised_gate();
+        let calls = counted(&gate);
+        let team = Mount {
+            name: MountName::parse("team").unwrap(),
+            folder: PathBuf::from("/team"),
+        };
+        gate.change_mount(MountChange::Add(team.clone()), |mount| {
+            Ok(walked(mount, None))
+        })
+        .unwrap();
+        assert_eq!(count(&calls), 1, "an add");
+        relocate(&gate, "/new", |mount| Ok(walked(mount, None))).unwrap();
+        assert_eq!(count(&calls), 2, "a relocation");
+        gate.change_mount(MountChange::Remove(team.name.clone()), |_| {
+            unreachable!("a removal walks nothing")
+        })
+        .unwrap();
+        assert_eq!(count(&calls), 3, "a removal");
+        assert!(relocate(&gate, "/other", |_| {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        })
+        .is_err());
+        assert!(gate
+            .change_mount(MountChange::Remove(team.name.clone()), |_| {
+                unreachable!("a removal walks nothing")
+            })
+            .is_err());
+        assert_eq!(
+            count(&calls),
+            3,
+            "a failed walk and a change that does not fit"
+        );
+    }
+
+    #[test]
+    fn a_mount_rename_signals_once_when_it_raised_or_touched_and_not_when_it_stopped_untouched() {
+        let gate = raised_gate();
+        let calls = counted(&gate);
+        let (library, shared) = (MountName::library(), MountName::parse("shared").unwrap());
+        gate.rename_mount(&library, &shared, true, None, |_, _, _, raise| {
+            raise();
+            raise();
+            ((), Vec::new(), RenameEnd::Finish)
+        })
+        .unwrap();
+        assert_eq!(count(&calls), 1, "a finished rename that raised twice");
+        gate.rename_mount(&shared, &library, true, None, |_, _, _, _| {
+            ((), Vec::new(), RenameEnd::Stop)
+        })
+        .unwrap();
+        assert_eq!(count(&calls), 1, "stopped before touching anything");
+        gate.rename_mount(&shared, &library, true, None, |_, _, _, _| {
+            ((), vec![key(&lp("shared/a.md"))], RenameEnd::Stop)
+        })
+        .unwrap();
+        assert_eq!(count(&calls), 2, "stopped after rewriting an item");
+        assert!(gate
+            .rename_mount(
+                &shared,
+                &library,
+                true,
+                Some(BASE),
+                |_, _, _, _| -> ((), Vec<PathKey>, RenameEnd) {
+                    unreachable!("a stale rename runs nothing")
+                }
+            )
+            .is_err());
+        assert_eq!(count(&calls), 2, "a stale root generation");
+    }
+
+    #[test]
+    fn every_scan_apply_signals_once_the_first_scan_included() {
+        let gate = gate();
+        let calls = counted(&gate);
+        gate.first_scan_join(&ok, &walk_empty).unwrap();
+        assert_eq!(count(&calls), 1, "the first scan");
+        gate.first_scan_join(&ok, &walk_empty).unwrap();
+        assert_eq!(count(&calls), 1, "raised: no scan, no signal");
+        gate.refresh(None, &ok, &walk_empty).unwrap();
+        assert_eq!(count(&calls), 2, "a whole refresh");
+        gate.refresh(Some(&lp("library/a")), &ok, &walk_empty)
+            .unwrap();
+        assert_eq!(count(&calls), 3, "a folder refresh");
+    }
+
+    #[test]
+    fn a_late_merge_signals_only_when_it_touched_an_item() {
+        let gate = gate();
+        let calls = counted(&gate);
+        let noted = gate.numbers();
+        gate.late_merge(noted, |_, _| Vec::new());
+        assert_eq!(count(&calls), 0, "touched nothing");
+        gate.late_merge(noted, |_, _| vec![key(&lp("library/a.md"))]);
+        assert_eq!(count(&calls), 1, "touched an item");
+        gate.change(|_, _, _| ((), Vec::new()));
+        assert_eq!(count(&calls), 2);
+        let dropped = gate.late_merge(noted, |_, _| vec![key(&lp("library/a.md"))]);
+        assert!(dropped.is_empty());
+        assert_eq!(count(&calls), 2, "dropped: the change generation moved");
+    }
+
+    #[test]
+    fn a_recorded_mount_state_signals_only_when_it_differs_from_the_one_before() {
+        let gate = raised_gate();
+        let calls = counted(&gate);
+        let library = library_at("/lib");
+        assert!(gate.observe(vec![library.clone()], &missing).is_empty());
+        assert_eq!(count(&calls), 1, "ok → missing");
+        gate.observe(vec![library.clone()], &missing);
+        assert_eq!(count(&calls), 1, "missing again");
+        gate.record_unusable(
+            vec![(
+                library.clone(),
+                FolderStatus::Unreadable("denied".to_owned()),
+            )],
+            0,
+        );
+        assert_eq!(
+            count(&calls),
+            1,
+            "an older observation keeps the recorded state"
+        );
+        gate.record_unusable(
+            vec![(library_at("/elsewhere"), FolderStatus::Missing)],
+            gate.next_seq(),
+        );
+        assert_eq!(count(&calls), 1, "a mount moved since is not recorded");
+        let at = gate.next_seq();
+        gate.record_unusable(
+            vec![(library, FolderStatus::Unreadable("denied".to_owned()))],
+            at,
+        );
+        assert_eq!(count(&calls), 2, "missing → unreadable");
+    }
+
+    // ADR-0426: a whole scan that applies but leaves the first scan un-raised (a mount the load-time judgement left
+    //   unstated) signals only when it changed something — else a viewer's re-fetch would start the next such scan and
+    //   signal again, round after round, until the judgement ends.
+    #[test]
+    fn an_unraising_whole_scan_signals_only_when_it_changed_something() {
+        let gate = Arc::new(Gate::new(three_mounts(), BASE));
+        let calls = counted(&gate);
+        let unstated = |mounts: &[Mount]| -> Vec<Option<FolderStatus>> { vec![None; mounts.len()] };
+        gate.refresh(None, &unstated, &walk_empty).unwrap();
+        gate.refresh(None, &unstated, &walk_empty).unwrap();
+        assert!(!lock(&gate.turns).first.raised, "this test's premise");
+        assert_eq!(count(&calls), 0, "applied, un-raised, nothing changed");
+        let team_missing_rest_unstated = |mounts: &[Mount]| -> Vec<Option<FolderStatus>> {
+            mounts
+                .iter()
+                .map(|mount| match mount.name.as_str() {
+                    "team" => Some(FolderStatus::Missing),
+                    _ => None,
+                })
+                .collect()
+        };
+        gate.refresh(None, &team_missing_rest_unstated, &walk_empty)
+            .unwrap();
+        assert!(!lock(&gate.turns).first.raised);
+        assert_eq!(
+            count(&calls),
+            1,
+            "un-raised, but a mount state recorded differently"
+        );
+        gate.refresh(None, &ok, &walk_empty).unwrap();
+        assert!(lock(&gate.turns).first.raised);
+        assert_eq!(count(&calls), 2, "the scan that raises the first scan");
+    }
+
+    // ADR-0426: a folder refresh into a mount that went away applies nothing, but it records the mount's new state — what
+    //   a reader is told — so it signals then, and only then.
+    #[test]
+    fn a_folder_refresh_into_a_lost_mount_signals_only_when_it_records_a_new_state() {
+        let gate = raised_gate();
+        let calls = counted(&gate);
+        let range = lp("library/a");
+        assert!(gate.refresh(Some(&range), &missing, &walk_empty).is_err());
+        assert_eq!(count(&calls), 1, "ok → missing");
+        assert!(gate.refresh(Some(&range), &missing, &walk_empty).is_err());
+        assert_eq!(count(&calls), 1, "missing again");
     }
 }

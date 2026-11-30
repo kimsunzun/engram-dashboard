@@ -35,22 +35,23 @@ use engram_dashboard_agent::backend::settings_check::{
 use engram_dashboard_agent::commands::{
     self as declared, launch_notice_row, AgentFolderRow, AgentOutputFormat, CopyItemRow,
     DeleteItemRow, EmptiedBundleRow, EmptiedRow, FolderLoadKindWord, FolderRow, GitTreeRow,
-    LibraryAddMountOk, LibraryCopyOk, LibraryEmptyTrashOk, LibraryFolderRow, LibraryFoldersOk,
-    LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict,
-    LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk,
-    LibraryRestoreOk, LibraryStatusOk, ListFolderRow, ListedBundleArg, MountStatusRow,
-    MountTrashRow, MoveItemRow, MovePairRow, PathReasonRow, PointingRow, PresetAddOk,
-    PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk, PresetSection,
-    PresetSetBackendOk, PreviewItemRow, PreviewLoadRow, PreviewRefusalRow, PreviewSetRow,
-    PreviewSkillNameRow, PreviewUnsureRow, ReasonRow, RefreshErrorRow, RelinkPairRow,
-    RestoreItemRow, SkippedRow, TrashAddressRow, TrashBundleRow, TrashProblemRow, TrashViewRow,
-    UnavailableMountRow,
+    GraphEdgeRow, GraphNodeKind, GraphNodeRow, LibraryAddMountOk, LibraryCopyOk,
+    LibraryEmptyTrashOk, LibraryFolderRow, LibraryFoldersOk, LibraryKind, LibraryListOk,
+    LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk,
+    LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk, ListFolderRow,
+    ListedBundleArg, MountStatusRow, MountTrashRow, MoveItemRow, MovePairRow, PathReasonRow,
+    PointingRow, PresetAddOk, PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk,
+    PresetSection, PresetSetBackendOk, PreviewItemRow, PreviewLoadRow, PreviewRefusalRow,
+    PreviewSetRow, PreviewSkillNameRow, PreviewUnsureRow, ReasonRow, RefreshErrorRow,
+    RelinkPairRow, RestoreItemRow, SkippedRow, TrashAddressRow, TrashBundleRow, TrashProblemRow,
+    TrashViewRow, UnavailableMountRow,
 };
 use engram_dashboard_agent::launch::Reason;
 use engram_dashboard_agent::library_commands::{
     problem_row, relink_stop_row, AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer,
-    LibraryCommandHost, LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass, PortRefusal,
-    PresetDraftInput, PresetEntries, REMOVE_OUTCOME_REMOVED, REMOVE_OUTCOME_SAVED_ONLY,
+    GraphFocus, LibraryCommandHost, LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass,
+    PortRefusal, PresetDraftInput, PresetEntries, ReferenceGraphPortView, REMOVE_OUTCOME_REMOVED,
+    REMOVE_OUTCOME_SAVED_ONLY,
 };
 use engram_dashboard_agent::profile::{AgentOutputFormat as CoreOutputFormat, AgentProfile};
 use engram_dashboard_agent::types::AgentId;
@@ -65,6 +66,7 @@ use crate::edit::{
 };
 use crate::folder::{slash_path, FolderStatus};
 use crate::format::ListName;
+use crate::graph::{Focus, Graph, Node, NodeKind};
 use crate::mounts::{admits_inside, virtual_path};
 use crate::ops::{
     reason, Copied, CopyAnswer, CopyItem, DeleteAnswer, DeleteItem, MoveAnswer, MoveItem, Moved,
@@ -179,6 +181,20 @@ impl LibraryCommandHost for LibraryService {
         let path = read_path(path).map_err(port)?;
         LibraryService::read(self, &path)
             .map(read_view)
+            .map_err(port)
+    }
+
+    fn reference_graph(
+        &self,
+        focus: Option<GraphFocus<'_>>,
+        agents: &[AgentId],
+    ) -> Result<ReferenceGraphPortView, PortRefusal> {
+        let focus = focus.map(|focus| match focus {
+            GraphFocus::Agent(id) => Focus::Agent(id),
+            GraphFocus::Item(item) => Focus::Item(item),
+        });
+        LibraryService::reference_graph(self, focus, agents)
+            .map(graph_view)
             .map_err(port)
     }
 
@@ -740,6 +756,48 @@ fn read_view(answer: ReadAnswer) -> LibraryReadView {
         agents_indirect: answer.agents_indirect,
         excerpt: answer.excerpt,
         settings_fields: answer.settings_fields,
+    }
+}
+
+/// The graph as declared rows — an agent node with no name (agent names it); `false` as `None`, so the reply can
+/// leave it out.
+// ADR-0427
+fn graph_view(graph: Graph) -> ReferenceGraphPortView {
+    let node_row = |node: Node| GraphNodeRow {
+        id: node.id,
+        kind: match node.kind {
+            NodeKind::Agent => GraphNodeKind::Agent,
+            NodeKind::Preset => GraphNodeKind::Preset,
+            NodeKind::Instruction => GraphNodeKind::Instruction,
+            NodeKind::Skill => GraphNodeKind::Skill,
+            NodeKind::Hook => GraphNodeKind::Hook,
+            NodeKind::Settings => GraphNodeKind::Settings,
+            NodeKind::Folder => GraphNodeKind::Folder,
+            NodeKind::Missing => GraphNodeKind::Missing,
+            NodeKind::Unknown => GraphNodeKind::Unknown,
+        },
+        name: node.name,
+        mount: node.mount,
+        builtin: node.builtin.then_some(true),
+        rev: node.rev,
+        problem: node.problem.map(reason_row),
+        used: node.used.then_some(true),
+    };
+    ReferenceGraphPortView {
+        nodes: graph.nodes.into_iter().map(node_row).collect(),
+        edges: graph
+            .edges
+            .into_iter()
+            .map(|edge| GraphEdgeRow {
+                from: edge.from,
+                to: edge.to,
+                via: edge.via.word().to_owned(),
+                backend: edge.backend,
+                problem: edge.problem.map(reason_row),
+            })
+            .collect(),
+        unavailable: graph.unavailable.into_iter().map(unavailable_row).collect(),
+        focus: graph.focus,
     }
 }
 
@@ -4586,5 +4644,218 @@ mod tests {
         assert_eq!(deleted.items[0].status, "done");
         assert_eq!(deleted.detached, ["library/rules/a.md"]);
         assert_eq!(deleted.written, ["library/p.yaml"]);
+    }
+
+    // ── the changed port per write family (ADR-0426) ───────────────────────────────────────────────────────────────
+
+    fn calls(counter: &std::sync::atomic::AtomicUsize) -> usize {
+        counter.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn the_first_scan_and_every_refresh_signal_once() {
+        let w = World::new(Vec::new());
+        let counter = w.svc.count_changes();
+        w.list(None, None, &[]);
+        assert_eq!(calls(&counter), 1, "the first scan");
+        w.list(None, None, &[]);
+        assert_eq!(calls(&counter), 1, "a read of the catalog");
+        w.port().refresh(None).expect("refresh");
+        assert_eq!(calls(&counter), 2, "a whole refresh");
+        w.port().refresh(Some("library")).expect("refresh");
+        assert_eq!(calls(&counter), 3, "a mount refresh");
+    }
+
+    #[test]
+    fn a_create_signals_once_and_a_refused_one_not_at_all() {
+        let w = World::new(Vec::new());
+        w.svc.first_scan_join().unwrap();
+        let counter = w.svc.count_changes();
+        w.port()
+            .new_folder(Some("library"), "team", None)
+            .expect("folder");
+        assert_eq!(calls(&counter), 1, "a new folder");
+        w.port()
+            .new_file(Some("library/team"), "p", LibraryNewFileKind::Preset, None)
+            .expect("file");
+        assert_eq!(calls(&counter), 2, "a new file");
+        refused(w.port().new_folder(Some("library"), "team", None));
+        refused(w.port().new_folder(Some("library"), "x", Some(1)));
+        assert_eq!(
+            calls(&counter),
+            2,
+            "a taken name and a stale root generation"
+        );
+    }
+
+    #[test]
+    fn a_preset_edit_signals_once_and_a_refused_one_not_at_all() {
+        let (w, _) = preset_world();
+        w.put("rules/b.md", "B");
+        w.svc.first_scan_join().unwrap();
+        let counter = w.svc.count_changes();
+        w.port()
+            .preset_add(
+                "library/p.yaml",
+                &PresetEntries::Items(strings(&["library/rules/b.md"])),
+                None,
+                None,
+                None,
+            )
+            .expect("add");
+        assert_eq!(calls(&counter), 1, "an add");
+        w.port()
+            .preset_remove(
+                "library/p.yaml",
+                &PresetEntries::Items(strings(&["library/rules/b.md"])),
+                None,
+            )
+            .expect("remove");
+        assert_eq!(calls(&counter), 2, "a removal");
+        refused(w.port().preset_add(
+            "library/p.yaml",
+            &PresetEntries::Items(strings(&["library/rules/b.md"])),
+            None,
+            None,
+            Some(1),
+        ));
+        assert_eq!(calls(&counter), 2, "a stale root generation");
+    }
+
+    // The Default slot (`engram/default`) changes only by attaching or detaching it, so a detach of it is one of these.
+    #[test]
+    fn an_agent_preset_edit_signals_once_the_default_slot_included_and_a_refused_one_not_at_all() {
+        let profile = claude_agent(&["library/p.yaml"]);
+        let id = profile.id;
+        let w = World::new(vec![profile]);
+        let _port = w.plug();
+        w.put("p.yaml", "kind: preset\nversion: 1\n");
+        w.put("q.yaml", "kind: preset\nversion: 1\n");
+        w.svc.first_scan_join().unwrap();
+        let counter = w.svc.count_changes();
+        let attach = w
+            .port()
+            .attach_preset(id, &strings(&["library/q.yaml"]), None, None)
+            .unwrap();
+        assert_eq!(calls(&counter), 1, "an attach");
+        let reorder = w
+            .port()
+            .reorder_presets(
+                id,
+                &strings(&["library/q.yaml", "library/p.yaml"]),
+                &attach.view.base_rev,
+                None,
+            )
+            .unwrap();
+        assert_eq!(calls(&counter), 2, "a reorder");
+        refused(w.port().reorder_presets(
+            id,
+            &strings(&["library/p.yaml", "library/q.yaml"]),
+            &attach.view.base_rev,
+            None,
+        ));
+        assert_eq!(calls(&counter), 2, "a stale base_rev");
+        w.port()
+            .detach_preset(id, &strings(&["engram/default"]), true, None)
+            .unwrap();
+        assert_eq!(calls(&counter), 3, "the Default slot detached");
+        w.port()
+            .detach_preset(id, &strings(&["library/q.yaml"]), false, None)
+            .unwrap();
+        assert_eq!(calls(&counter), 4, "a detach");
+        assert_ne!(reorder.base_rev, attach.view.base_rev);
+    }
+
+    #[test]
+    fn every_mount_command_signals_once_and_a_refused_one_not_at_all() {
+        let w = World::new(Vec::new());
+        w.svc.first_scan_join().unwrap();
+        let counter = w.svc.count_changes();
+        let other = w.base.join("other");
+        w.port()
+            .add_mount("team", &other.display().to_string(), true)
+            .expect("add");
+        assert_eq!(calls(&counter), 1, "an add");
+        w.port()
+            .add_mount("team", &other.display().to_string(), true)
+            .expect("the same add again only saves");
+        let third = w.base.join("third");
+        refused(
+            w.port()
+                .add_mount("team", &third.display().to_string(), true),
+        );
+        assert_eq!(
+            calls(&counter),
+            1,
+            "a repeat that only saves and a taken name"
+        );
+        w.port().remove_mount("team").expect("remove");
+        assert_eq!(calls(&counter), 2, "a removal");
+        let moved_to = w.base.join("lib2");
+        w.port()
+            .relocate_mount("library", &moved_to.display().to_string(), true)
+            .expect("relocate");
+        assert_eq!(calls(&counter), 3, "a relocation");
+    }
+
+    // A delete, a move and a rename are one hold each; a copy and a restore are a hold and then a walk of what they put
+    //   in place — two commits, two signals.
+    #[test]
+    fn a_move_rename_or_delete_signals_once_and_a_copy_or_restore_once_per_commit() {
+        let w = World::new(Vec::new());
+        w.put("rules/a.md", "A");
+        w.put("rules/b.md", "B");
+        fs::create_dir_all(w.base.join("lib").join("other")).unwrap();
+        w.svc.first_scan_join().unwrap();
+        let counter = w.svc.count_changes();
+        w.port()
+            .move_items(
+                &strings(&["library/rules/a.md"]),
+                "library/other",
+                None,
+                false,
+                false,
+                None,
+                None,
+            )
+            .expect("move");
+        assert_eq!(calls(&counter), 1, "a move");
+        w.port()
+            .rename("library/other/a.md", "c.md", false, false, None, None)
+            .expect("rename");
+        assert_eq!(calls(&counter), 2, "a rename");
+        w.port()
+            .copy_items(
+                &strings(&["library/rules/b.md"]),
+                "library/other",
+                None,
+                None,
+            )
+            .expect("copy");
+        assert_eq!(
+            calls(&counter),
+            4,
+            "a copy: the hold and the walk of the copy"
+        );
+        let deleted = w
+            .port()
+            .delete(&strings(&["library/other/c.md"]), false, false, None, None)
+            .expect("delete");
+        assert_eq!(calls(&counter), 5, "a delete");
+        let trashed = deleted.items[0].trashed.clone().expect("a trash row");
+        w.port().restore(&[trashed], false, None).expect("restore");
+        assert_eq!(
+            calls(&counter),
+            7,
+            "a restore: the hold and the walk of the restored range"
+        );
+        refused(w.port().delete(
+            &strings(&["library/rules/b.md"]),
+            false,
+            false,
+            None,
+            Some(1),
+        ));
+        assert_eq!(calls(&counter), 7, "a stale root generation");
     }
 }

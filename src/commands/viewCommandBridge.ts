@@ -1,5 +1,5 @@
 // Tells the shell this window's commands and passes envelopes the shell sends down into the registry (TRD §6 Step 4).
-// ★Not a second control surface★: execution still goes through the single `registry.run(id, args)` (ADR-0055 §5); no new global handle or registry — only the **outside path** to that entrance grows.
+// ★Not a second control surface★: execution still goes through the single `registry.run(id, args, context)` (ADR-0055 §5); no new global handle or registry — only the **outside path** to that entrance grows.
 // ★Calls invoke/listen directly★: an exception to "components and stores depend only on agentClient" — a backend-authority surface uses Tauri directly (as `theme/uiSettings.ts` · `store/viewStore.ts`; the command registry's owner is the daemon and the shell relays).
 // ★The shell decides which window receives the envelope★: every window's App reports but the shell sends to one (`src-tauri/src/view_commands.rs`, "why the delivery target is one window"). Put no window-picking code here, or two places would believe in different destinations.
 
@@ -7,7 +7,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
-import { list, run, type CommandHelp } from './registry'
+import { CommandFailure, list, run, type CommandHelp } from './registry'
 
 /** Shell → this window. Comes only to the window picked as the destination. */
 const EVT_COMMAND_REQUEST = 'command:request'
@@ -40,10 +40,16 @@ export function offeredCommands(): OfferedCommand[] {
     .map(cmd => ({ name: cmd.id, help: cmd.help }))
 }
 
+/** A failure's code and its args, when the handler threw a [`CommandFailure`] — the shell keeps only the codes it advertises. */
+interface FailureCode {
+  code: string
+  args: Record<string, unknown> | null
+}
+
 /** Send it back so the shell can correlate the outcome — ★exactly once, success or failure★. */
-async function answer(requestId: string, ok: unknown, error: string | null): Promise<void> {
+async function answer(requestId: string, ok: unknown, error: string | null, typed?: FailureCode): Promise<void> {
   try {
-    await invoke(CMD_REPORT_OUTCOME, { requestId, ok: ok ?? null, error })
+    await invoke(CMD_REPORT_OUTCOME, { requestId, ok: ok ?? null, error, ...(typed ? { code: typed.code, args: typed.args } : {}) })
   } catch (e) {
     // If this fails the shell waits until the deadline and answers TIMEOUT — passing it silently leaves the cause nowhere (the window-side log is the only clue).
     console.error(`[viewCommandBridge] failed to reply with the outcome (${requestId}):`, e)
@@ -57,10 +63,11 @@ async function answer(requestId: string, ok: unknown, error: string | null): Pro
 async function settle(request: CommandRequest): Promise<void> {
   try {
     const args = (request.args ?? {}) as Record<string, unknown> | undefined
-    const value = await run(request.name, args)
+    const value = await run(request.name, args, { requestId: request.request_id })
     await answer(request.request_id, jsonSafe(value), null)
   } catch (e) {
-    await answer(request.request_id, null, e instanceof Error ? e.message : String(e))
+    const typed = e instanceof CommandFailure ? { code: e.code, args: e.args } : undefined
+    await answer(request.request_id, null, e instanceof Error ? e.message : String(e), typed)
   }
 }
 

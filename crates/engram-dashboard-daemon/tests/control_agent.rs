@@ -1308,6 +1308,7 @@ async fn the_listing_carries_both_sources_with_the_help_bytes_intact() {
             "library.newFile",
             "library.newFolder",
             "library.read",
+            "library.referenceGraph",
             "library.refresh",
             "library.relink",
             "library.relocateMount",

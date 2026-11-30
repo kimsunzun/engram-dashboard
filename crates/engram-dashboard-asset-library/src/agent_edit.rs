@@ -838,7 +838,7 @@ pub(crate) fn port_refused(error: ProfileEditError) -> LibraryRefusal {
     }
 }
 
-fn agent_not_found(agent: AgentId) -> LibraryRefusal {
+pub(crate) fn agent_not_found(agent: AgentId) -> LibraryRefusal {
     LibraryRefusal::new(
         RefusalClass::NotFound,
         NOT_FOUND,

@@ -24,8 +24,9 @@ use engram_dashboard_agent::commands::{
 };
 use engram_dashboard_agent::launch::{escape_controls, Reason};
 use engram_dashboard_agent::library_commands::{
-    AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer, LibraryReadView, MovePortAnswer,
-    NewAgentPresets, PortClass, PortRefusal, PresetDraftInput, PresetEntries,
+    AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer, GraphFocus, LibraryReadView,
+    MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetDraftInput, PresetEntries,
+    ReferenceGraphPortView,
 };
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::profile::AgentProfile;
@@ -236,6 +237,13 @@ impl LibraryCommandHost for NoLibrary {
         Self::refused()
     }
     fn read(&self, _path: &str) -> Result<LibraryReadView, PortRefusal> {
+        Self::refused()
+    }
+    fn reference_graph(
+        &self,
+        _focus: Option<GraphFocus<'_>>,
+        _agents: &[AgentId],
+    ) -> Result<ReferenceGraphPortView, PortRefusal> {
         Self::refused()
     }
     fn new_folder(
@@ -743,7 +751,7 @@ mod tests {
     // ADR-0231
     #[test]
     fn the_daemon_table_holds_every_cli_agent_verb() {
-        const BUS_ONLY: [&str; 39] = [
+        const BUS_ONLY: [&str; 40] = [
             "agent.attachPreset",
             "agent.cancelQueuedInput",
             "agent.detachPreset",
@@ -765,6 +773,7 @@ mod tests {
             "library.newFile",
             "library.newFolder",
             "library.read",
+            "library.referenceGraph",
             "library.refresh",
             "library.relink",
             "library.relocateMount",
@@ -1910,6 +1919,13 @@ mod tests {
         }
         fn read(&self, path: &str) -> Result<LibraryReadView, PortRefusal> {
             NoLibrary.read(path)
+        }
+        fn reference_graph(
+            &self,
+            focus: Option<GraphFocus<'_>>,
+            agents: &[AgentId],
+        ) -> Result<ReferenceGraphPortView, PortRefusal> {
+            NoLibrary.reference_graph(focus, agents)
         }
         fn new_folder(
             &self,

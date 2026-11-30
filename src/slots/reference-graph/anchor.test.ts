@@ -1,0 +1,181 @@
+import { describe, expect, it } from 'vitest'
+
+import { fitTargetIds, fitViewport, nearestToCentre, planViewport, sameViewport, survivor, type PlanInput } from './anchor'
+import { chain, indexGraph, matchingIds, type GraphIndex } from './graphModel'
+import { layoutGraph, type XY } from './layout'
+import { edge, node, sampleReply } from './testing/graphFixtures'
+
+const SIZE = { width: 1000, height: 500 }
+
+function base(oldG: GraphIndex, newG: GraphIndex, over: Partial<PlanInput> = {}): PlanInput {
+  const oldPositions = layoutGraph(oldG).positions
+  const newPositions = layoutGraph(newG).positions
+  return {
+    focus: null,
+    query: '',
+    fitted: false,
+    selected: null,
+    oldGraph: oldG,
+    newGraph: newG,
+    oldPositions,
+    newPositions,
+    oldVisible: new Set(oldG.nodes.keys()),
+    newVisible: new Set(newG.nodes.keys()),
+    viewport: { x: 10, y: 20, zoom: 2 },
+    size: SIZE,
+    ...over,
+  }
+}
+
+function screen(p: XY, vp: { x: number; y: number; zoom: number }): XY {
+  return { x: p.x * vp.zoom + vp.x, y: p.y * vp.zoom + vp.y }
+}
+
+const oldG = indexGraph(sampleReply())
+const grown = indexGraph({
+  ...sampleReply(),
+  nodes: [...sampleReply().nodes, node('lib/new.md', 'Instruction')],
+  edges: [...sampleReply().edges, edge('lib/p2.preset.yaml', 'lib/new.md')],
+})
+
+describe('planViewport', () => {
+  it('fitted state → fits the whole new graph', () => {
+    const input = base(oldG, grown, { fitted: true })
+    expect(planViewport(input)).toEqual(fitViewport(input.newVisible, input.newPositions, SIZE))
+  })
+
+  it('clicked node keeps its screen position and the zoom stays', () => {
+    const input = base(oldG, grown, { selected: 'lib/hooks/h1' })
+    // The re-layout moved it, so keeping its screen position takes a viewport change.
+    expect(input.newPositions.get('lib/hooks/h1')).not.toEqual(input.oldPositions.get('lib/hooks/h1'))
+    const vp = planViewport(input)!
+    expect(vp.zoom).toBe(2)
+    expect(screen(input.newPositions.get('lib/hooks/h1')!, vp)).toEqual(
+      screen(input.oldPositions.get('lib/hooks/h1')!, input.viewport),
+    )
+  })
+
+  it('no click → the node nearest the view centre is the anchor', () => {
+    const input = base(oldG, grown)
+    const anchor = nearestToCentre(input.oldVisible, input.oldPositions, input.viewport, SIZE)!
+    expect(input.newPositions.get(anchor)).not.toEqual(input.oldPositions.get(anchor))
+    const vp = planViewport(input)!
+    expect(screen(input.newPositions.get(anchor)!, vp)).toEqual(screen(input.oldPositions.get(anchor)!, input.viewport))
+  })
+
+  it('focus mode → fits the new chain', () => {
+    const input = base(oldG, grown, { focus: 'lib/p2.preset.yaml', fitted: true })
+    const ids = chain(grown, 'lib/p2.preset.yaml')
+    expect(ids.has('lib/new.md')).toBe(true)
+    expect(planViewport(input)).toEqual(fitViewport(ids, input.newPositions, SIZE))
+  })
+
+  it('searching → fits the new matches', () => {
+    const input = base(oldG, grown, { query: 'NEW', fitted: true })
+    expect(planViewport(input)).toEqual(fitViewport(matchingIds(grown, 'new'), input.newPositions, SIZE))
+  })
+
+  it('a search with no match falls back to the next rule', () => {
+    const input = base(oldG, grown, { query: 'zzz', fitted: true })
+    expect(planViewport(input)).toEqual(fitViewport(input.newVisible, input.newPositions, SIZE))
+  })
+
+  it('anchor gone → its surviving neighbour keeps its screen position', () => {
+    const shrunk = indexGraph({
+      nodes: sampleReply().nodes.filter(n => n.id !== 'lib/nested.preset.yaml'),
+      edges: sampleReply().edges.filter(e => e.from !== 'lib/nested.preset.yaml' && e.to !== 'lib/nested.preset.yaml'),
+    })
+    const input = base(oldG, shrunk, { selected: 'lib/nested.preset.yaml' })
+    const kept = survivor('lib/nested.preset.yaml', oldG, shrunk, input.oldPositions)!
+    expect(['lib/p1.preset.yaml', 'lib/skills/s1']).toContain(kept)
+    const vp = planViewport(input)!
+    expect(screen(input.newPositions.get(kept)!, vp)).toEqual(screen(input.oldPositions.get(kept)!, input.viewport))
+  })
+})
+
+describe('survivor', () => {
+  // gone — a (gone) — far, and gone — b (gone) — c (gone) — near; far is two edges away, near three.
+  const old = indexGraph({
+    nodes: ['gone', 'a', 'b', 'c', 'far', 'near', 'island'].map(id => node(id, 'Preset')),
+    edges: [edge('gone', 'a'), edge('a', 'far'), edge('gone', 'b'), edge('b', 'c'), edge('c', 'near')],
+  })
+  const pos = new Map<string, XY>([
+    ['gone', { x: 0, y: 0 }],
+    ['a', { x: 0, y: 100 }],
+    ['b', { x: 0, y: -100 }],
+    ['c', { x: 0, y: -50 }],
+    ['far', { x: 5000, y: 5000 }],
+    ['near', { x: 10, y: 0 }],
+    ['island', { x: 20, y: 0 }],
+  ])
+
+  it('is the node itself when it survives', () => {
+    expect(survivor('far', old, old, pos)).toBe('far')
+  })
+
+  it('prefers graph distance over position', () => {
+    const next = indexGraph({ nodes: ['far', 'near', 'island'].map(id => node(id, 'Preset')), edges: [] })
+    expect(survivor('gone', old, next, pos)).toBe('far')
+  })
+
+  it('breaks a graph-distance tie by old position', () => {
+    const tie = indexGraph({
+      nodes: ['gone', 'x', 'y'].map(id => node(id, 'Preset')),
+      edges: [edge('x', 'gone'), edge('gone', 'y')],
+    })
+    const tiePos = new Map<string, XY>([
+      ['gone', { x: 0, y: 0 }],
+      ['x', { x: 300, y: 0 }],
+      ['y', { x: 0, y: 40 }],
+    ])
+    const next = indexGraph({ nodes: ['x', 'y'].map(id => node(id, 'Preset')), edges: [] })
+    expect(survivor('gone', tie, next, tiePos)).toBe('y')
+  })
+
+  it('with no surviving neighbour falls back to the nearest surviving node by old position', () => {
+    // island has no edge: the nearest surviving node by old position wins, not a graph neighbour.
+    const next = indexGraph({ nodes: ['near', 'far'].map(id => node(id, 'Preset')), edges: [] })
+    expect(survivor('island', old, next, pos)).toBe('near')
+    const lonely = indexGraph({ nodes: [node('solo', 'Preset'), node('island', 'Preset')], edges: [] })
+    expect(survivor('solo', lonely, indexGraph({ nodes: [node('island', 'Preset')], edges: [] }), pos)).toBe('island')
+  })
+
+  it('is null when nothing survives', () => {
+    expect(survivor('gone', old, indexGraph({ nodes: [], edges: [] }), pos)).toBeNull()
+  })
+})
+
+describe('fitTargetIds — the first layout with a query typed while loading', () => {
+  const all = new Set(oldG.nodes.keys())
+  it('frames the visible matches when the query has any', () => {
+    expect(fitTargetIds(oldG, 'P1', all)).toEqual(['lib/p1.preset.yaml'])
+    const vp = fitViewport(fitTargetIds(oldG, 'P1', all), layoutGraph(oldG).positions, SIZE)
+    expect(vp).not.toEqual(fitViewport(all, layoutGraph(oldG).positions, SIZE))
+  })
+  it('frames everything visible with no query, no match, or only hidden matches', () => {
+    expect(new Set(fitTargetIds(oldG, '', all))).toEqual(all)
+    expect(new Set(fitTargetIds(oldG, 'zzz', all))).toEqual(all)
+    const noOld = new Set([...all].filter(id => id !== 'lib/old.md'))
+    expect(new Set(fitTargetIds(oldG, 'old', noOld))).toEqual(noOld)
+  })
+})
+
+describe('sameViewport', () => {
+  it('ignores float noise, sees a real move, and nothing equals null', () => {
+    const a = { x: 10, y: 20, zoom: 1 }
+    expect(sameViewport({ x: 10.2, y: 19.9, zoom: 1.0004 }, a)).toBe(true)
+    expect(sameViewport({ x: 14, y: 20, zoom: 1 }, a)).toBe(false)
+    expect(sameViewport({ x: 10, y: 20, zoom: 1.1 }, a)).toBe(false)
+    expect(sameViewport(a, null)).toBe(false)
+  })
+})
+
+describe('fitViewport', () => {
+  it('caps the zoom when fitting a single node', () => {
+    const vp = fitViewport(['a'], new Map([['a', { x: 0, y: 0 }]]), SIZE)!
+    expect(vp.zoom).toBeLessThanOrEqual(1.25)
+  })
+  it('is null for ids without positions', () => {
+    expect(fitViewport(['nope'], new Map(), SIZE)).toBeNull()
+  })
+})

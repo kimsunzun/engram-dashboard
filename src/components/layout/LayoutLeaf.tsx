@@ -12,6 +12,7 @@ import TerminalSlot from '../slot/TerminalSlot'
 import RichSlot from '../slot/RichSlot'
 import DomSlot from '../slot/DomSlot'
 import UsageSlot from '../slot/UsageSlot'
+import ReferenceGraphSlot from '../../slots/reference-graph/ReferenceGraphSlot'
 import AgentList from '../agent/AgentList'
 import { isContentSlot } from '../agent/selectOpenTarget'
 import { agentPresence } from '../agent/mergeTreeNodes'
@@ -200,10 +201,11 @@ const SlotBody = memo(function SlotBody({
           : presence === 'reserved'
             ? 'stopped'
             : 'noTarget'
-  // The agent_list and usage variants are real renderers that fill the slot 100%, so hasContent=true (the centering placeholder style must not break them, ADR-0060/0062).
+  // The agent_list, usage and reference_graph variants are real renderers that fill the slot 100%, so hasContent=true (the centering placeholder style must not break them, ADR-0060/0062).
   const isAgentList = node.content.type === 'agent_list'
   const isUsage = node.content.type === 'usage'
-  const hasContent = agentSlot === 'view' || isAgentList || isUsage
+  const isReferenceGraph = node.content.type === 'reference_graph'
+  const hasContent = agentSlot === 'view' || isAgentList || isUsage || isReferenceGraph
   return (
     <div
       ref={borderRef}
@@ -268,6 +270,8 @@ const SlotBody = memo(function SlotBody({
         ) : node.content.type === 'usage' ? (
           // The value is read only from the usageStore mirror — the shell computes query demand from this slot's content (show_*) (TRD §1-7).
           <UsageSlot content={node.content} viewId={targetViewId} slotId={node.id} />
+        ) : node.content.type === 'reference_graph' ? (
+          <ReferenceGraphSlot slotId={node.id} />
         ) : isForeign ? (
           // TRD S21-storage §6-2: only the shell holds the original — the menu is the empty-slot menu as is, and placing content there erases the original.
           // ADR-0280

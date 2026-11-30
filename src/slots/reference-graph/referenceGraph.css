@@ -1,0 +1,209 @@
+/* Reference graph slot. Colours come only from the --graph-* tokens (styles/theme.css) and the base tokens.
+   React Flow's own look is set through its --xy-* variables on the slot root, so its base.css carries layout only. */
+
+.rg-root {
+  --rg-dim-opacity: 0.2;
+  --xy-background-color: var(--bg);
+  --xy-background-pattern-dots-color: var(--border);
+  --xy-edge-stroke: var(--graph-edge);
+  --xy-minimap-background-color: var(--bg-secondary);
+  --xy-minimap-mask-background-color: color-mix(in srgb, var(--bg) 60%, transparent);
+  --xy-minimap-mask-stroke-color: var(--graph-selection);
+  --xy-minimap-mask-stroke-width: 1;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.rg-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.rg-search {
+  flex: none;
+  width: 140px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-secondary);
+  color: var(--text);
+  font: inherit;
+}
+.rg-chip,
+.rg-button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.rg-chip { border-radius: 11px; }
+.rg-button { border-radius: 4px; }
+.rg-chip[aria-pressed='false'] { color: var(--text-muted); text-decoration: line-through; }
+.rg-chip[aria-pressed='false'] .rg-swatch { opacity: var(--rg-dim-opacity); }
+.rg-button:disabled { color: var(--text-muted); cursor: default; }
+.rg-swatch { width: 8px; height: 8px; border-radius: 50%; background: var(--rg-kind); }
+.rg-sep { flex: none; width: 1px; height: 18px; background: var(--border); }
+.rg-push { margin-left: auto; }
+
+.rg-banner {
+  flex: none;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--graph-problem);
+  color: var(--graph-problem);
+  background: color-mix(in srgb, var(--graph-problem) 10%, var(--bg));
+  overflow-wrap: anywhere;
+}
+
+.rg-canvas { position: relative; flex: 1 1 auto; min-height: 0; }
+.rg-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.rg-focus-chip {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  z-index: 5;
+  max-width: calc(100% - 20px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-color: var(--graph-selection);
+  border-radius: 12px;
+}
+
+.rg-node {
+  --rg-kind: var(--graph-kind-unknown);
+  box-sizing: border-box;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 190px;
+  height: 46px;
+  padding: 0 10px 0 12px;
+  border: 1px solid color-mix(in srgb, var(--rg-kind) 55%, transparent);
+  border-radius: 7px;
+  background: var(--graph-node-bg);
+  transition: opacity 0.15s;
+}
+.rg-node::before {
+  content: '';
+  position: absolute;
+  left: 1px;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--rg-kind);
+}
+.rg-node[data-dimmed='true'] { opacity: var(--rg-dim-opacity); }
+.rg-node[data-selected='true'] { outline: var(--graph-ring-width) solid var(--graph-selection); outline-offset: 2px; }
+.rg-node[data-matched='true'] { border: var(--graph-ring-width) solid var(--graph-selection); }
+.rg-node[data-kind='Missing'] { border: 1.5px dashed var(--graph-problem); }
+.rg-node[data-kind='Missing']::before { display: none; }
+.rg-node[data-mount-down='true'] { border-style: dashed; }
+.rg-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--rg-kind);
+}
+.rg-head-extra {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-muted);
+}
+.rg-head-extra[data-mount-state] { color: var(--graph-mount-state); font-weight: 600; }
+.rg-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text); }
+.rg-node[data-kind='Missing'] .rg-name { color: var(--graph-problem); }
+.rg-badge {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--bg);
+  border-radius: 50%;
+  background: var(--graph-problem);
+  color: var(--bg);
+  font-size: 11px;
+  font-weight: 700;
+}
+.rg-flash {
+  position: absolute;
+  inset: -3px;
+  border-radius: 9px;
+  pointer-events: none;
+  animation: rg-flash 1.2s ease-out forwards;
+}
+@keyframes rg-flash {
+  from { box-shadow: 0 0 0 3px var(--graph-flash); }
+  to { box-shadow: 0 0 0 3px transparent; }
+}
+.rg-handle { opacity: 0; pointer-events: none; }
+
+/* Edges: a `default`-slot edge and an edge into or out of an unusable mount are quiet; dimming (selection, search, type toggle) wins. */
+.rg-root .react-flow__edge.rg-edge-quiet { opacity: 0.45; }
+.rg-root .react-flow__edge.rg-edge-dim { opacity: var(--rg-dim-opacity); }
+
+/* ADR-0429: a popup is portalled to the window top layer — natural size, capped at the window, scrolling inside;
+   a tooltip takes no pointer, so it is clipped instead (its content names what it left out). */
+.rg-popup {
+  position: fixed;
+  z-index: 10000;
+  box-sizing: border-box;
+  max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px);
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rg-popup-tip { overflow: hidden; pointer-events: none; }
+.rg-popup-title { font-weight: 600; }
+.rg-popup-problem { color: var(--graph-problem); }

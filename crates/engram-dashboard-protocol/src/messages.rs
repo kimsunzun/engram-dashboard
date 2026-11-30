@@ -543,6 +543,14 @@ pub enum AgentEvent {
         request_id: RequestId,
         profiles: Vec<AgentProfile>,
     },
+    /// The library changed — a broadcast to every connection with no payload: a library write committed, a scan
+    /// applied (except a whole scan that leaves the first scan unfinished and changes nothing), a late merge touched
+    /// an item (it may have re-read identical content), or a mount's recorded state changed. Nothing says what
+    /// changed: a receiver that shows library data asks for all of it again. Bursts are allowed (the receiver coalesces), and a
+    /// connection the daemon skipped because its queue was full gets none, so a receiver also asks again on its own
+    /// triggers.
+    // ADR-0426
+    LibraryChanged {},
 
     /// GetSnapshot response (dedicated reply) — the replay buffer snapshot at that moment.
     /// request_id echo to match concurrent queries of the same agent exactly (removes the old agent_id piggyback matching).
@@ -626,9 +634,8 @@ pub enum AgentEvent {
     /// `reply` is the same raw JSON field as [`AgentCommand::CommandOutcome`], and the basis for the tolerance the TS field advertises (three error fields
     /// may be omitted · `null` allowed, fields outside the contract pass through) is written there too — same field, same tolerance (ADR-0272).
     ///
-    /// ★A producer exists now★ — the daemon finds the owner in its own registry, delivers, and returns the outcome with this reply
-    /// (`engram_dashboard_daemon::command_delivery` · ADR-0154). ★Still, **it does not reach the frontend**★ —
-    /// the two pieces below are still empty, and the two must be added **in the same change** (last paragraph).
+    /// ★A producer exists★ — the daemon finds the owner in its own registry, delivers, and returns the outcome with this reply
+    /// (`engram_dashboard_daemon::command_delivery` · ADR-0154).
     ///
     /// The shell correlates: the shell's pairing (`daemon_client::protocol_state`'s `command_request_id`)
     /// gives `Some` to [`AgentCommand::Command`], so `forward_daemon_command` (`src-tauri/src/commands/agent.rs`)
@@ -639,18 +646,12 @@ pub enum AgentEvent {
     /// control message and puts it into `ProtocolClient.handleEvent`. ★The filter that rebuilds only a few named broadcasts
     /// exists **only in the push direction** — the reply direction passes unfiltered★.
     ///
-    /// ★But `handleEvent` (`src/api/protocolClient.ts`) has **no** branch for this variant★ — it passes the last `if`
-    /// and ends with nothing done (a silent discard with no else, no warn, no throw).
-    /// ★Then that call's promise **never resolves**★: the frontend `sendCommand` sets no timer, and
-    /// `invoke` ended in **success**, so `send().catch` is not called either. The only escape hatches left are a connection state transition or
-    /// the bulk reject of `close()`. The shell's 30-second reply cap is a device against **the case where no reply comes**, so
-    /// it does not reach here (the case where the reply came and was discarded).
-    ///
-    /// ★So the change that adds **the screen-side producer** (the spot where the webview emits [`AgentCommand::Command`] — 0 cases in `src/` today)
-    /// must add the `handleEvent` branch **in the same change** too★ — the same requirement as the shell's two correlation functions holding
-    /// only as a pair repeats one layer down. While that producer does not exist, this hole is **unreachable**:
-    /// envelopes the daemon delivers are executed by the shell from its own table (`daemon_client::inbound`) and the replies are also
-    /// received by the shell, so they do not pass through the webview's pending.
+    /// ★The webview's producer (`ProtocolClient.busCommand`, `src/api/protocolClient.ts`) and the `CommandReply` branch of
+    /// `handleEvent` live and go **as a pair**★ — the same requirement as the shell's two correlation functions, one layer down.
+    /// Without the branch the reply passes the last `if` and is dropped silently, and that call's promise **never resolves**: the
+    /// frontend `sendCommand` sets no timer, and `invoke` ended in **success**, so `send().catch` is not called either; the shell's
+    /// 30-second reply cap guards only against **no reply coming**. Envelopes the daemon delivers to the shell are executed from its own
+    /// table (`daemon_client::inbound`) and their replies stay in the shell — they do not pass through the webview's pending.
     CommandReply {
         #[ts(
             type = "{ request_id: string, outcome: { Ok: unknown } | { Err: { code?: string | null, message?: string | null, retry?: string | null, [key: string]: unknown } } }"
@@ -1675,10 +1676,10 @@ mod tests {
         assert_eq!(launch_blocked, None);
     }
 
-    /// ★The old preset wire does not decode — that is why the version is 8★ (`PROTOCOL_VERSION`'s v8 entry). A daemon of this
+    /// ★The old preset wire does not decode — that is why v8 bumped the version★ (`PROTOCOL_VERSION`'s v8 entry; the current version is 9). A daemon of this
     ///   version fails to parse an old shell's preset command; the version check cuts that pair before the handshake.
     #[test]
-    fn the_retired_preset_wire_does_not_decode_and_the_version_is_8() {
+    fn the_retired_preset_wire_does_not_decode() {
         let nil = "00000000-0000-0000-0000-000000000000";
         for cmd in [
             format!(r#"{{"ListPresets":{{"request_id":"{nil}"}}}}"#),
@@ -1696,7 +1697,18 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<AgentEvent>(&ev).is_err(), "{ev}");
         }
-        assert_eq!(crate::PROTOCOL_VERSION, 8);
+    }
+
+    // ADR-0426: the signal carries nothing — an empty object under its key, decoded back to the same bytes; adding it
+    //   bumped the version to 9 (the v9 line of `PROTOCOL_VERSION`).
+    #[test]
+    fn library_changed_is_a_bare_event_that_round_trips_and_the_version_is_9() {
+        let json = serde_json::to_string(&AgentEvent::LibraryChanged {}).unwrap();
+        assert_eq!(json, r#"{"LibraryChanged":{}}"#);
+        let back: AgentEvent = serde_json::from_str(&json).unwrap();
+        assert!(matches!(back, AgentEvent::LibraryChanged {}));
+        assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        assert_eq!(crate::PROTOCOL_VERSION, 9);
     }
 
     #[test]

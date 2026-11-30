@@ -17,8 +17,10 @@
 // and the held amount is bounded only by the hold cap — on overflow it returns to the buffer phase and claims a full replay again (`holdLive`).
 
 import type { Band } from '../../src-tauri/bindings/Band'
+import { BusCommandError } from './agentClient'
 import type {
   AgentClient,
+  BusCommands,
   ConnectionState,
   OutputChunk,
   OutputSubscription,
@@ -120,6 +122,10 @@ interface Pending {
 
 type WireEvent = Record<string, unknown>
 
+function isRecord(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === 'object' && raw !== null
+}
+
 /** Band ② or ① `refused` — the bands a start attempt's cause never shows under (TRD S21 trd-3-2-u5 R21). */
 function refusesCause(band: Band | null): boolean {
   return band !== null && (band.kind === 'version' || band.refused)
@@ -142,6 +148,7 @@ export class ProtocolClient implements AgentClient {
   private restoreCbs = new Set<(report: RestoreReport) => void>()
   private profileListCbs = new Set<(profiles: AgentProfile[]) => void>()
   private usageCbs = new Set<(snapshot: UsageLimitSnapshot, socketEpoch: number) => void>()
+  private libraryCbs = new Set<() => void>()
 
   private offMessage: (() => void) | null = null
   private offState: (() => void) | null = null
@@ -674,6 +681,17 @@ export class ProtocolClient implements AgentClient {
       for (const cb of this.profileListCbs) cb(profiles)
       return
     }
+    // ADR-0426: bare — nothing to read.
+    if ('LibraryChanged' in msg) {
+      for (const cb of this.libraryCbs) cb()
+      return
+    }
+    // ADR-0272: the reply of `busCommand`, the pair of the `Command` envelope it sends — without this branch that promise never resolves
+    //   (`AgentEvent::CommandReply` doc in messages.rs). The correlation key is inside `reply`: the envelope's `request_id`.
+    if ('CommandReply' in msg) {
+      this.settleCommandReply((msg.CommandReply as { reply?: unknown }).reply)
+      return
+    }
     if ('UsageLimitsUpdated' in msg) {
       // `socketEpoch` is added by the shell carrier — daemon frames raised by the direct carrier do not have it, so 0 (= marker unknown) is passed.
       const u = msg.UsageLimitsUpdated as { snapshot: UsageLimitSnapshot; socketEpoch?: unknown }
@@ -720,6 +738,27 @@ export class ProtocolClient implements AgentClient {
       return
     }
     // Hello/InputLeaseChanged etc. are not consumed here. Ignored.
+  }
+
+  /**
+   * Settles the `busCommand` waiting on one `CommandReply`: `Ok` resolves its value, `Err` rejects a [`BusCommandError`]. A reply whose shape does not read
+   * still rejects its waiter when the number reads, so it does not hang; one without a number wakes nothing and is logged — the shell never passes one
+   * (its pairing gives such a reply no number, and that wait ends at the shell's reply limit).
+   */
+  private settleCommandReply(reply: unknown): void {
+    const r = isRecord(reply) ? reply : {}
+    if (typeof r.request_id !== 'string') {
+      console.warn('[ProtocolClient] command reply without a request_id — dropped')
+      return
+    }
+    const outcome = isRecord(r.outcome) ? r.outcome : {}
+    if ('Ok' in outcome) {
+      this.resolvePending(r.request_id, outcome.Ok)
+    } else if (isRecord(outcome.Err)) {
+      this.rejectPending(r.request_id, new BusCommandError(outcome.Err))
+    } else {
+      this.rejectPending(r.request_id, new Error('INTERNAL: a command reply with no outcome'))
+    }
   }
 
   // ── request_id pending helpers ──────────────────────────────────────────────────────
@@ -967,6 +1006,15 @@ export class ProtocolClient implements AgentClient {
     }))
   }
 
+  // ── daemon bus commands (ADR-0155 · ADR-0272) ────────────────────────────────────────────
+  // `owner` is the destination token, which the daemon fills from its own roster by `name`, so the webview leaves it empty; `proto_ver` is the
+  //   sender's declaration generation, for diagnostics only (`CommandEnvelope`) — the webview declares nothing it sends here, so 1.
+  busCommand<N extends keyof BusCommands>(name: N, args: BusCommands[N]['args']): Promise<BusCommands[N]['ok']> {
+    return this.sendCommand<BusCommands[N]['ok']>((request_id) => ({
+      Command: { envelope: { name, request_id, owner: '', proto_ver: 1, args } },
+    }))
+  }
+
   // ── usage (TRD S21 usage-limit-slot §1-8) ──────────────────────────────────────
   refreshUsageLimits(vendor: AgentBackendKind): Promise<void> {
     return this.sendCommand<void>((request_id) => ({ RefreshUsageLimits: { vendor, request_id } }))
@@ -1004,6 +1052,12 @@ export class ProtocolClient implements AgentClient {
     this.usageCbs.add(cb)
     return () => {
       this.usageCbs.delete(cb)
+    }
+  }
+  onLibraryChanged(cb: () => void): () => void {
+    this.libraryCbs.add(cb)
+    return () => {
+      this.libraryCbs.delete(cb)
     }
   }
 
