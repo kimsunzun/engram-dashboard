@@ -1,51 +1,59 @@
-# Handoff: S25 step 22 (hook components) — P3, P4 (+T-125, T-131), P5 committed locally; only the GUI check and integration remain
+# Handoff: S41 Reference Graph — U1–U4a + edge fix committed (QA pending); next = U4b referenceGraph.show, then one full QA
 
 ## Know first
-- **Nothing pushed.** Branch is 13 commits ahead of origin (14 with this handoff). P3 (`3211b40d`), P4 (`1e52e5f2`), P5 (`2f383f4a`) are committed locally with "GUI check pending" in their messages — the user asked to run autonomously "until GUI" (「GUI 전까지는 자율모드로 쭉 진행해」) and to test everything together after P4/P5 (「p4 p5 끝나고 다 테스트해보고 정리하면 될듯」).
-- **GUI check is the next gate** (P3 = codex transport row; scene H1 in TRD §5). The QA executor can run GUI 실측 itself (qa binding 「GUI 실측」 / qa-verify recipes) — the user does not have to watch; ask the user whether to run it now.
-- TRD `trd-hook-components.md` is **not** marked Implemented yet (held until the GUI check passes); parent `trd.md` item 22 likewise.
-- Base is behind origin/master (8 commits at last fetch) — merge master at integration (handbook `docs/handbook/branch-commit.md`).
-- Not ours: `src-tauri/bindings/*.ts` line-ending noise, `.claude/explain/`.
-- Codex weekly limit: unknown now; this session used ~8 codex review calls (xhigh/high).
+- Branch **v0.5.0/feat/structure-viewer** (worktree I:/Engram/apps/engram-dashboard-wt1), HEAD cf24ad75, 0 ahead / 0 behind origin at save (this handoff commit makes it 1 ahead, unpushed). Not merged to master.
+- Protocol version is now **9** (U2): an app built from this branch needs a daemon built from this branch.
+- A **preview app is still running** (isolated data dir, not the user's): app PID 25176, daemon PID 9208, vite PID 29524 (npm wrapper chain 22300 → 29444 → 29524), CDP 9223, data = C:/Users/kimsunzun/AppData/Local/Temp/claude/5e8357076cb62dd9/63b29430-7cf4-4f53-ba1d-bf298f46d438/scratchpad/s41-view/data. Cleanup, in this order, after checking each ExecutablePath: `MSYS_NO_PATHCONV=1 taskkill /PID 25176 /T /F` · `taskkill /PID 9208 /F` · `taskkill /PID 29524 /F` (then 29444, 22300 if alive). Scratch folder C:/Users/kimsunzun/AppData/Local/Temp/claude/5e8357076cb62dd9/63b29430-7cf4-4f53-ba1d-bf298f46d438/scratchpad/s41-view can go to the recycle bin afterwards.
+- User agreed process changes for this topic (2026-11-29): one re-review round max; **full QA once after U4** (each unit committed "QA pending"); small 1–2 line UI tweaks may be done by main directly (small-fix path, review batched).
+- Not ours: src-tauri/bindings/*.ts line-ending noise, untracked .claude/explain/.
 
 ## One-line state · next first action
-Step 22 code is complete and gated except GUI: P3 (codex assembly + wiring, deep review + fix round, QA PASS minus GUI), P4 + T-125 + T-131 (deep review, 3 fix rounds, QA PASS — no GUI needed), P5 (help/docs, full review, QA PASS minus GUI). **Next:** report to the user (morning), ask the open items one at a time (list below), then run the GUI check (P3 transport + scene H1) via `/engram-qa`; on PASS: mark TRD Implemented (+ parent item 22, README), merge master, push, CI green, `--no-ff` integration per the handbook; then the end-of-server-stage CLI pass with the user; then the client stage (first slot = read-only structure viewer, T-135).
+S41 = read-only "Reference Graph" slot (agents → presets → items graph). Done and committed: U1 daemon query `library.referenceGraph` (76eacdb5), U2 `LibraryChanged` signal + frontend bus path (e2029e4c), U3 slot kind `ReferenceGraph` + menu "Open reference graph" (e0707a6b), U4a viewer in src/slots/reference-graph/ (0ed04036), edge fix — edges follow dagre's route as a B-spline like mermaid (cf24ad75, review pending). User looked at the running app: "전체적으로 괜찮아 보이긴 했었는데", fine-tuning later.
+**Next:** U4b = `referenceGraph.show` (TRD §5 draft 9 — last-touched viewer kept in shell memory, resolve target first, shell holds one pending request per slot, typed CONFLICT/NOT_FOUND through the view-command bridge, monotonic deadline on the open-slot change) → review (include the batched edge-fix commit cf24ad75 and T-136 eff8ee8c) → one full QA (qa.md table: full regression + GUI; include: CLI write produces library-changed frame; themes dark/light/e-ink; real window-focus/visibility triggers; 10 agents with default preset fan-in screenshot) → TRD Implemented + README/tracking updates → integrate (push → CI → --no-ff merge; ask before master push).
 
-## Repo state (measured at save)
-- Branch `v0.5.0/feat/preset-library`, HEAD `2f383f4a`, 13 ahead / 0 behind origin (this handoff commit makes 14). Uncommitted: none of ours (only the bindings noise and `.claude/explain/`).
-- Commits this session: tracking decisions `8fb58025` `f0afd41c` `8d0d8651`; ADR-0423 `0390e559` `a86d6e39`; P3 `3211b40d`; ADR-0424/0425 `4597fd45` `173a1a9d` `bf0c981b` `78471fe7`; P4 `1e52e5f2`; P5 `2f383f4a`.
-- Snapshot ref `refs/s25/p3b-wip` (old P3 WIP) can be deleted (`git update-ref -d refs/s25/p3b-wip`).
+## Repo state (measured at save, 14:23)
+- HEAD cf24ad75 on v0.5.0/feat/structure-viewer, equal to origin. Uncommitted of ours: none.
+- Engram repo (I:/Engram, local only, no push by convention): feedback commits 4239eea, 462e3b4, (deep-trigger row), 6b8476c this session.
 
 ## Verification state
-- P3: review deep (lead, risk = protocol/handshake, codex) → fix round 1 → all PASS. QA: workspace 7076, gates 34/34, frontend 2884, bindings no drift, codex lane incl. H-a..H-d PASS (0.171.0), claude lane PASS (2.1.330), mutation 3/3. **GUI not run.**
-- P4/T-125/T-131: review deep (lead, risk = data integrity, codex) → 3 fix rounds → lead/risk PASS, codex PASS after a one-line test gate (closed by main diff check). QA PASS: workspace 7094, gates 34/34, both lanes, mutation 3 caught. **Unix branches compile-checked only (x86_64-unknown-linux-gnu), never run** (CI is Windows-only).
-- P5: review full (lead PASS, codex FIX doc → fixed). QA: workspace 7095, both lanes, help/commands read literally, pin mutation caught. **GUI (scene H1) not run.**
-- Rerun: `cargo test --workspace -- --test-threads=4`; full QA per `.claude/skill-bindings/qa.md`. Results: `.review-s25-22/p3-qa-result.md`, `p4-qa-result.md`, `p5-qa-result.md`.
-
-## Open items for the user (ask one at a time, scene first, no jargon)
-1. GUI check now? (QA runs it; codex transport + scene H1.)
-2. T-136 (O7): codex hook verdicts of boot-restored agents are only logged at info (nothing written in release). Recommend warn.
-3. T-137: (a) deleting a lone hooks.json now asks (recommend keep); (b) a SKILL.md arriving in a referenced hook folder turns it into a skill without asking (recommend record only).
-4. Unfixed recommendations: P3 — silent hooks/list test wall-clock bound (cap + 3 s) may be tight on slow CI; handshake timeouts say "ms" vs turn timeouts "seconds"; lane H-a waits for roster removal not process exit (os error 32 seen once). P4 — keep-both clause in merge (~ops.rs 4534) has no guarding test; empty fresh plan answers skill-unconfirmed for a hook-only call (rare race); markers matched by exact name after a case-only rename (pre-existing); Unix code never run (suggest a Linux CI job for platform + asset-library).
-5. ADR rejected alternatives marked 약함, never shown to the user: ADR-0421 (×2), ADR-0422 (×1), ADR-0423 ("ask hooks/list after history paging"), ADR-0424 ("a code per marker kind"), ADR-0425 ("list folders from the checked handle").
-6. Records left by lanes (user's call to delete): codex threads in ~/.codex (ids in the QA result files), claude session records under ~/.claude/projects/.
-- Still waiting from before: TRD O8 (detect codex review screen), T-109/T-134/T-135 direction items.
+- Per unit (coders ran): asset-library 992, agent 1994, daemon lib + control_agent 770, shell lib_unit 1501, layout_commands 158, daemon help 22, CLI help 11, protocol 132, vitest 2973 (+ reference-graph folder 79 after edge fix), tsc clean, cargo fmt clean, npm run build ok, licence generation ok.
+- Reviews: PRD+TRD deep 9 rounds PASS (2 rare show cases accepted as known limits); U1 full PASS; U2 full PASS; U3 light FIX→fixed (main diff check); U4a full FIX→fixed→PASS (one round). Edge fix: **not reviewed** (review pending, batched with U4b).
+- Seen in the running app: graph renders (17 nodes / 18 edges, no banner) with seeded data; edge fix removes the edge-behind-node look (screenshots C:/Users/kimsunzun/AppData/Local/Temp/claude/5e8357076cb62dd9/63b29430-7cf4-4f53-ba1d-bf298f46d438/scratchpad/s41-view/graph*.png).
+- **Not verified:** full QA (none run yet); real daemon round trip of busCommand / library-changed; themes light/e-ink; minimap fitted handling, keyboard Enter/Space in the real app; Tauri focus/IntersectionObserver triggers; 10-agent fan-in; Unix branches.
+- Rerun: `npx vitest run src/slots/reference-graph`; Rust per qa.md "모듈별 명령".
 
 ## Failed approaches (do-not)
-- REPL: rg patterns containing backticks inside `$` templates get refused by the rm guard ("unterminated quote") — search file text in JS instead.
-- Resuming a codex thread past 200k tokens is forbidden by the global rule — new call with previous findings + incremental diff (did so for P3 r2, P4 r3).
-- `edit()` with leading-space-sensitive markdown list lines: ADR bodies use 3-space indents — copy exact text.
+- Edges drawn with React Flow default curves (the official React Flow dagre example does this) → rank-skipping edges pass behind nodes. Catmull-Rom through dagre points with forced horizontal ends → S-curls. Use the B-spline (control points) as mermaid does.
+- Reviews: do not run TRD reviews at deep for ordinary dependency adds; rare recoverable timing cases are 권장, not must (feedback filed). Codex kept producing new cross-window timing cases until `show` became send-and-return.
+- REPL: `$` templates eat PowerShell `$var` / `$c[0]` (the hook then blocks the command) — write .ps1 files or avoid `$` in PowerShell one-liners.
+- U3 TRD assumed three control-slot lists; code already has one allowlist `isContentSlot` — only `hideOn` names the kind.
 
 ## Decisions
 User:
-- 다른 드라이브 이동 시 속성 복사·같은 이름 폴더 합치기(T-128, T-127) · 상황: USB·NAS로 옮기면 속성 설정 거부로 매번 실패, 원본은 남음 · A 내용만 옮기고 로그 ★ / B 지금처럼 실패 · 고른 것 「음? 뭔가 복잡하면 그냥 다 막아.」 · 갈림 · → kept strict/refused, archived.
-- 둘 다 유지 합치기로 참조 스킬이 사라질 때(T-125) · 상황: SKILL.md가 SKILL (2).md가 되어 프리셋 참조가 깨짐, 묻지 않음 · 묻기 ★ / 그대로 · 「어쨋든 이대로 진행하던지」 · 같음 · → ADR-0424.
-- 읽기전용 남은 항목 삭제(T-131) · 상황: Unix 쓰기금지 폴더·Windows 읽기전용 빈 폴더를 못 지움 · 지우게 고침 ★ / 그대로 · 「ㅇㅇ 읽기전용하고 관계없지. 그냥 지우면 될듯.」 · 같음 · → ADR-0425.
-- (묻지 않음) 진행 방식 · 「그럼 GUI 전까지는 자율모드로 쭉 진행해.」 · 조건: 「p4 p5 끝나고 다 테스트해보고 정리하면 될듯.」 · 「다 끝나면 핸드오프해. 막히면 그냥 이세션에서 하는게 좋겠지?」
-Main: P3b brief scope; hooks/list own 2 s cap (lead hold → main, ADR-0423); foreign = trusted AND enabled; one notice per why; P4+T-125+T-131 in one coder (shared ops.rs); lone hooks.json delete asks (held → T-137); "skill-unconfirmed wins" one code per call; detach filter judges where pairs put a folder; Unix chmod of unreadable folders via O_PATH + /proc on Linux, none elsewhere; shells in record-less bundles opened (single-row residue accepted); local commits with "GUI pending" instead of waiting (user's go-ahead); TRD Implemented held until GUI.
-Open: list above.
+- Next topic · (묻지 않음) read-only structure viewer before editing UI · 없음 · 「전체 스킬셋이 한눈에 보여야되잖아 … 편집 UI는 그 담에 하자」.
+- Click behaviour · 상황: the user said "click focuses one" · A dim rest ★ / B hide rest · 「니 추천대로」 · 같음 · 조건: double-click = hide rest (focus mode).
+- Search · 상황: highlight vs filter split among peers · A highlight+fit ★ / B hide · 「A가 맞아보이는데」 · 같음.
+- Problems-only toggle · 상황: no peer has it · 빼기 ★ / 두기 · 「ㅇㅇ 빼고」 · 같음.
+- Depth sliders · 상황: nesting shallow, no limit in code · 빼기 ★ / 두기 · 「ㅇㅇ」 · 같음.
+- Live update · 상황: S25 had "no broadcast" · push on write + Refresh ★ / polling · 「유저가 버튼을 누르거나 llm이 수정할때 쏘는」 · 같음 · ADR-0426.
+- Relayout behaviour · 상황: peers (Nx, Kiali) re-layout · B re-layout + anchor ★ / A keep positions · 「B안으로 하되」 · 같음 · 조건: 「관례 확인해보고 우리랑 비슷하면 그렇게 구현하자」.
+- Unused items · 보여주기 ★ / 숨기기 · 「A를 하고 끄는걸 추가하고」 · 같음.
+- Default preset shown · 보여주기 ★ / 숨기기 · 「ㅇㅇ 보여줘야지」 · 같음 · 조건: on/off UX later.
+- D1 slot extension · 상황: ~15 touch points either way · A1 generic plugin kind ★ / A2 hard-coded · 「나머지 하드코딩으로 놔두드니 … 한꺼번에 바꾸는게 좋아보이는데」 · 갈림 · ADR-0428 (existing kinds already shipped in v0.4.0 — conversion must read them).
+- No DLL now · 상황: crash would kill daemon + agents · in-tree pair ★ / DLL · 「A로 간다고 치고」 · 같음.
+- Naming · (묻지 않음) "structure" reads as struct · 「네이밍은 니 맘대로해. llm이 잘 따를만한걸로」 · — · → referenceGraph everywhere.
+- show reach · 상황: two open viewers must not both change · last-touched viewer ★ · 「ㅇㅇ 반영해」 · 같음.
+- Popups top layer · (묻지 않음) · 「슬롯안에서 하는건 슬롯안에 사이즈 … 팝업으로 호출되는건 정상적인 사이즈로」 · — · ADR-0429 (tooltips clip — ADR-0431).
+- Rare show cases accepted · A accept ★ / B guard · 「받아들이고 넘어가는건 맞고」 · 같음.
+- T-136 warn · 올리기 ★ / 안 함 · 「ㅇㅇ 올려도됨」 · 같음 · 조건: 「단순히 올리는거면 나한테 묻지 않아도될듯」.
+- T-137 · 그대로 ★ / 바꾸기 · 「따로 건들지마」 · 같음.
+- QA timing · A once after U4 ★ / per unit · 「A로 진행해」 · 같음.
+- Edge routing · 상황: confirmed practice (mermaid, dagre-d3, webknossos) · dagre route ★ / ELK · 「관례에 맞게 처리해」 · 같음 · then B-spline 「ㅇㅇ 바꿔」.
+- Node dragging · 상황: peers unconfirmed; re-layout resets in React Flow/Cytoscape · drag (session-only) ★ / none · 요지: user asked whether peers have pin/drag and noted it would reset anyway · 미정 — revisit after U4b if still wanted.
+Main:
+- Graph assembled in the daemon (ADR-0427), bare signal, `library.referenceGraph` + `referenceGraph.show`, React Flow + dagre (MIT), `item-ambiguous` refusal (ADR-0427 amends ADR-0386), mount-state rules for unusable mounts, T-139 held, `isContentSlot` kept (no isControlSlot helper), labels sentence style ("Open reference graph" / "Reference graph").
+Open: node dragging (above); U4b; full QA; layout fine-tuning later (user); tracking updates for T-135/T-136/T-137/T-139 + T-109 note (existing kinds shipped) fold into the TRD-implemented commit.
 
 ## References
-- TRD `docs/process/S25-preset-library/trd-hook-components.md`; ADR-0420…0425; tracking T-136, T-137.
-- Step notes `.review-s25-22/` (git-excluded): `agents.md` (all agents, trees, verdicts), unit/fix briefs, handovers `handover-p3a/p3b/p4/p5.md`, review and QA results.
-- Feedback filed this session: Engram `ad32101` (global: tracking items relayed in record terms), `92ae544` (engram-implement: tracking close rule).
+- docs/process/S41-structure-viewer/{prd.md, trd.md (draft 9 + review record), trd.html}; ADR-0426..0429, 0431; docs/reference/structure/reference-graph.md (touch-point list); docs/reference/structure/asset-library.md; .claude/skill-bindings/qa.md + qa-verify.md (GUI recipe).
+- Review/brief material (git-excluded): .review-s41/ (u1, u2, u3, u4a bundles; U4b design slice not written yet — cut TRD §5).
