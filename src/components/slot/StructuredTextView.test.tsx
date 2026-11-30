@@ -1018,7 +1018,7 @@ describe('StructuredTextView interruption display row (ADR-0243)', () => {
 describe('error row — the dropped-output placeholder', () => {
   afterEach(() => {
     act(() => {
-      setLanguage('ko')
+      setLanguage('en')
     })
   })
 
@@ -1030,24 +1030,25 @@ describe('error row — the dropped-output placeholder', () => {
   ])('shows chat.droppedOutput instead of %s, and follows a language switch', (_label, marker) => {
     const items: StructuredItem[] = [{ kind: 'error', message: marker, itemId: 0 }]
     const { rerender } = render(<StructuredTextView items={items} />)
-    expect(screen.getByText(t('chat.droppedOutput'))).toBeTruthy()
-    expect(screen.getByText('오류')).toBeTruthy()
-
-    act(() => {
-      setLanguage('en')
-    })
-    rerender(<StructuredTextView items={items} />)
-
     expect(screen.getByText('This output could not be delivered.')).toBeTruthy()
     expect(screen.queryByText(marker)).toBeNull()
     expect(screen.getByText('Error')).toBeTruthy()
+
+    act(() => {
+      setLanguage('ko')
+    })
+    rerender(<StructuredTextView items={items} />)
+
+    expect(screen.getByText(t('chat.droppedOutput'))).toBeTruthy()
+    expect(screen.getByText('오류')).toBeTruthy() // hangul-ok
   })
 
   it('any other message is shown as it came, in either language', () => {
     act(() => {
-      setLanguage('en')
+      setLanguage('ko')
     })
-    render(<StructuredTextView items={[{ kind: 'error', message: '이 출력 사건을 싣지 못했습니다!', itemId: 0 }]} />)
-    expect(screen.getByText('이 출력 사건을 싣지 못했습니다!')).toBeTruthy()
+    // A near-miss of the legacy Korean marker (`LEGACY_PLACEHOLDER_ERROR_MESSAGE`) — kept Korean on purpose (ADR-0432).
+    render(<StructuredTextView items={[{ kind: 'error', message: '이 출력 사건을 싣지 못했습니다!', itemId: 0 }]} />) // hangul-ok
+    expect(screen.getByText('이 출력 사건을 싣지 못했습니다!')).toBeTruthy() // hangul-ok
   })
 })

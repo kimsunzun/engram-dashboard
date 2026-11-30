@@ -68,7 +68,7 @@ afterEach(() => {
 
 describe('registration point', () => {
   it('three are registered and their titles are the literals as is', () => {
-    expect(IDS.map(id => getCommand(id)?.title())).toEqual(['사용량 새로고침', 'Claude 표시', 'Codex 표시'])
+    expect(IDS.map(id => getCommand(id)?.title())).toEqual(['Refresh usage', 'Show Claude', 'Show Codex'])
   })
 
   it('none of the three has help — they do not go on the bus (TRD §3 #26 · so they do not overlap the bus usage.refresh)', () => {

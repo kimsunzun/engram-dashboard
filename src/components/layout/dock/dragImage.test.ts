@@ -14,10 +14,10 @@ describe('setTabDragImage', () => {
   it('label = tab name · off screen · rounded box (margin 1/7 · radius 10 · 12 px · max 120 px · ellipsis · theme token) · cursor (−10, −10)', () => {
     const dt = { setDragImage: vi.fn() }
     const later: Array<() => void> = []
-    setTabDragImage(dt, '아주 긴 탭 이름', fn => later.push(fn))
+    setTabDragImage(dt, 'a very long tab name', fn => later.push(fn))
 
     const [el, x, y] = dt.setDragImage.mock.calls[0] as [HTMLElement, number, number]
-    expect([el.textContent, x, y]).toEqual(['아주 긴 탭 이름', -10, -10])
+    expect([el.textContent, x, y]).toEqual(['a very long tab name', -10, -10])
     expect(el.isConnected).toBe(true)
     expect(el.style.position).toBe('fixed')
     expect(el.style.left).toBe('-10000px')

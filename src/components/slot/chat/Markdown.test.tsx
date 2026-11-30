@@ -75,7 +75,7 @@ describe('Markdown zero-width defense (stripZeroWidth — fence collapse caused 
 
     const h3 = container.querySelector('h3')
     expect(h3).toBeTruthy()
-    expect(h3?.textContent).toBe('테스트')
+    expect(h3?.textContent).toBe('테스트') // hangul-ok
 
     expect(container.querySelector('table')).toBeTruthy()
     const tds = container.querySelectorAll('td')

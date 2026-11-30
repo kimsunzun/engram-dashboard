@@ -22,9 +22,9 @@ beforeEach(() => {
 describe('slot.assignRunningAgent registration·routing (ADR-0067)', () => {
   it('is registered in the registry', () => {
     expect(getCommand('slot.assignRunningAgent')).toBeDefined()
-    // A literal expected value — comparing with t('agent.monitor') makes production and assert both reference ko.ts, which is circular (a wrong value passes too).
-    //   Pinning the string that actually goes on screen as a literal catches a regression of the ko.ts value.
-    expect(getCommand('slot.assignRunningAgent')!.title()).toBe('에이전트 모니터링')
+    // A literal expected value — comparing with t('agent.monitor') makes production and assert both read en.ts, which is circular (a wrong
+    //   value passes too). Pinning the string that actually goes on screen catches a regression of the en.ts value.
+    expect(getCommand('slot.assignRunningAgent')!.title()).toBe('Monitor agent')
   })
 
   it('run(ctx) calls monitoringPickerStore.open with the right-clicked slot coordinates', () => {
@@ -62,8 +62,8 @@ describe('slot menu contributions — visibility hideOn (ADR-0067)', () => {
 })
 
 describe('slot.fill.referenceGraph (ADR-0428)', () => {
-  it('is titled with the literal Korean label and places reference_graph at the given coordinates', async () => {
-    expect(getCommand('slot.fill.referenceGraph')!.title()).toBe('참조 그래프 열기')
+  it('is titled with the literal English label and places reference_graph at the given coordinates', async () => {
+    expect(getCommand('slot.fill.referenceGraph')!.title()).toBe('Open reference graph')
     const setSlotContent = vi.fn(async () => undefined)
     useViewStore.setState({ setSlotContent })
     await run('slot.fill.referenceGraph', { viewId: 'view-1', slotId: 'slot-2' })

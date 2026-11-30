@@ -11,9 +11,9 @@ describe('i18n in a node environment', () => {
     expect(globalThis.document).toBeUndefined()
   })
 
-  it('the setup file put this file in Korean', () => {
-    expect(getLanguage()).toBe('ko')
-    expect(t('tab.create')).toBe('새 탭')
+  it('the setup file put this file in English', () => {
+    expect(getLanguage()).toBe('en')
+    expect(t('tab.create')).toBe('New tab')
   })
 
   it('a fresh import boots in English, and setLanguage works without a document', async () => {
@@ -22,13 +22,13 @@ describe('i18n in a node environment', () => {
     expect(fresh.getLanguage()).toBe('en')
     expect(fresh.t('tab.create')).toBe('New tab')
     fresh.setLanguage('ko')
-    expect(fresh.t('tab.create')).toBe('새 탭')
+    expect(fresh.t('tab.create')).toBe('새 탭') // hangul-ok
   })
 
   it('setLanguage switches and switches back', () => {
+    setLanguage('ko')
+    expect(t('tab.close', { name: 'X' })).toBe('탭 닫기: X') // hangul-ok
     setLanguage('en')
     expect(t('tab.close', { name: 'X' })).toBe('Close tab: X')
-    setLanguage('ko')
-    expect(t('tab.close', { name: 'X' })).toBe('탭 닫기: X')
   })
 })

@@ -251,19 +251,19 @@ describe('TabBar', () => {
   // TRD S26-window-chrome §3-1 — confirming an auto name with exactly those characters still counts as having set the name.
   it('committing the same text of an auto-named tab (Enter) → onRename(id, that text) once', () => {
     const { onRename } = renderBar('v1', [
-      { id: 'v1', name: '에이전트 트리', named: false },
+      { id: 'v1', name: 'Agent tree', named: false },
       { id: 'v2', name: 'View 2', named: true },
     ])
     const input = openEditForV1()
-    fireEvent.change(input, { target: { value: ' 에이전트 트리 ' } })
+    fireEvent.change(input, { target: { value: ' Agent tree ' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     fireEvent.blur(input)
     expect(onRename).toHaveBeenCalledTimes(1)
-    expect(onRename).toHaveBeenCalledWith('v1', '에이전트 트리')
+    expect(onRename).toHaveBeenCalledWith('v1', 'Agent tree')
   })
 
   it('an auto-named tab also committing empty/blank (Enter) → onRename not called', () => {
-    const { onRename } = renderBar('v1', [{ id: 'v1', name: '빈 칸', named: false }])
+    const { onRename } = renderBar('v1', [{ id: 'v1', name: 'Blank', named: false }])
     const input = openEditForV1()
     fireEvent.change(input, { target: { value: '   ' } })
     fireEvent.keyDown(input, { key: 'Enter' })
@@ -273,11 +273,11 @@ describe('TabBar', () => {
   // Unchanged text is sent only with Enter.
   it('auto-named tab — losing focus without changing the text does not call onRename and just ends the edit', () => {
     const { onRename } = renderBar('v1', [
-      { id: 'v1', name: '에이전트 트리', named: false },
+      { id: 'v1', name: 'Agent tree', named: false },
       { id: 'v2', name: 'View 2', named: true },
     ])
     const input = openEditForV1()
-    fireEvent.change(input, { target: { value: ' 에이전트 트리 ' } })
+    fireEvent.change(input, { target: { value: ' Agent tree ' } })
     fireEvent.blur(input)
     expect(onRename).not.toHaveBeenCalled()
     expect(screen.queryByTestId('tab-rename-input')).toBeNull()
@@ -285,19 +285,19 @@ describe('TabBar', () => {
 
   it('auto-named tab — changed text is also sent on focus loss · once', () => {
     const { onRename } = renderBar('v1', [
-      { id: 'v1', name: '에이전트 트리', named: false },
+      { id: 'v1', name: 'Agent tree', named: false },
       { id: 'v2', name: 'View 2', named: true },
     ])
     const input = openEditForV1()
-    fireEvent.change(input, { target: { value: ' 내 탭 ' } })
+    fireEvent.change(input, { target: { value: ' My tab ' } })
     fireEvent.blur(input)
     expect(onRename).toHaveBeenCalledTimes(1)
-    expect(onRename).toHaveBeenCalledWith('v1', '내 탭')
+    expect(onRename).toHaveBeenCalledWith('v1', 'My tab')
   })
 
   it('even if the name changes during edit (auto name follows · LLM rename), focus loss · Enter on the untouched field do not write in the old name', () => {
     const bar = renderBar('v1', [
-      { id: 'v1', name: '에이전트 트리', named: false },
+      { id: 'v1', name: 'Agent tree', named: false },
       { id: 'v2', name: 'View 2', named: true },
     ])
     let input = openEditForV1()
@@ -306,7 +306,7 @@ describe('TabBar', () => {
     expect(bar.onRename).not.toHaveBeenCalled()
 
     input = openEditForV1()
-    bar.rerender({ tabs: [{ id: 'v1', name: 'LLM 이름', named: true }, bar.tabs[1]] })
+    bar.rerender({ tabs: [{ id: 'v1', name: 'LLM name', named: true }, bar.tabs[1]] })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(bar.onRename).not.toHaveBeenCalled()
   })

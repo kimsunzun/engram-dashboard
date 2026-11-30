@@ -173,9 +173,9 @@ describe('TitleRow — window buttons', () => {
         button(id).getAttribute('title'),
       ]),
     ).toEqual([
-      ['button', '최소화', '최소화'],
-      ['button', '최대화', '최대화'],
-      ['button', '모든 창 숨기기', '모든 창 숨기기'],
+      ['button', 'Minimize', 'Minimize'],
+      ['button', 'Maximize', 'Maximize'],
+      ['button', 'Hide all windows', 'Hide all windows'],
     ])
   })
 
@@ -196,13 +196,13 @@ describe('TitleRow — window buttons', () => {
     renderRow({ frame: f.source })
     expect(button('caption-maximize').querySelector('svg.lucide-square')).toBeTruthy()
     f.set({ ...FRAME, maximized: true })
-    expect(button('caption-maximize').getAttribute('aria-label')).toBe('이전 크기로 복원')
-    expect(button('caption-maximize').getAttribute('title')).toBe('이전 크기로 복원')
+    expect(button('caption-maximize').getAttribute('aria-label')).toBe('Restore down')
+    expect(button('caption-maximize').getAttribute('title')).toBe('Restore down')
     expect(button('caption-maximize').querySelector('svg.lucide-copy')).toBeTruthy()
     fireEvent.click(button('caption-maximize'))
     expect(controlCalls()).toEqual([['window_control', { window: 'main', action: 'unmaximize', ifEmpty: null }]])
     f.set({ ...FRAME, maximized: false })
-    expect(button('caption-maximize').getAttribute('aria-label')).toBe('최대화')
+    expect(button('caption-maximize').getAttribute('aria-label')).toBe('Maximize')
   })
 
   it('main third = eye cover · faint hover (not red) / popout third = 「close window」 × · red hover → window.close', () => {
@@ -215,7 +215,7 @@ describe('TitleRow — window buttons', () => {
 
     renderRow({ label: 'slot-popup-3', number: 2 })
     const close = button('caption-close')
-    expect([close.getAttribute('aria-label'), close.getAttribute('title')]).toEqual(['창 닫기', '창 닫기'])
+    expect([close.getAttribute('aria-label'), close.getAttribute('title')]).toEqual(['Close window', 'Close window'])
     expect(close.querySelector('svg.lucide-x')).toBeTruthy()
     expect(close.className.split(' ')).toEqual(
       expect.arrayContaining(['hover:bg-[var(--caption-close-hover-bg)]', 'hover:text-[color:var(--caption-close-hover-fg)]']),

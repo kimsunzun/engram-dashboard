@@ -256,7 +256,7 @@ describe('agent_list creation-family routing', () => {
 describe('agent_list creation submenu (ADR-0078)', () => {
   it('"Create agent" container + 4 children (declaration order Json→Terminal→Codex→CodexJson)', () => {
     const items = buildSlotMenu('agent_list')
-    const container = items.find(i => i.title === '에이전트 생성')
+    const container = items.find(i => i.title === 'Create agent')
     expect(container).toBeDefined()
     expect(container?.children?.length).toBe(4)
     expect(container?.children?.map(c => c.id)).toEqual([

@@ -89,12 +89,6 @@ mod tests {
         }
     }
 
-    fn korean() -> ViewManager {
-        let mut mgr = ViewManager::new();
-        mgr.set_language(Lang::Ko);
-        mgr
-    }
-
     // ── word ──
 
     #[test]
@@ -241,8 +235,8 @@ mod tests {
     fn agent_slot_with_blank_ledger_name_is_agent_word() {
         for blank in ["", " ", "   ", "\t\n", "\u{3000}"] {
             assert_eq!(
-                slot_label(Lang::Ko, &agent("a1"), |_: &str| Some(blank)),
-                "에이전트", // hangul-ok: the Korean UI table
+                slot_label(Lang::En, &agent("a1"), |_: &str| Some(blank)),
+                "Agent",
                 "{blank:?}"
             );
         }
@@ -300,7 +294,7 @@ mod tests {
 
     // left = agent a1 · right = agent tree. Focus is on the new area (right) (`split_slot`).
     fn agent_and_tree() -> (ViewManager, Uuid, Uuid, Uuid) {
-        let mut mgr = korean();
+        let mut mgr = ViewManager::new();
         let view = main_tab(&mgr);
         let left = tree::first_slot_id(&mgr.views[&view].layout);
         let right = mgr.split_slot(view, left, SplitDir::LeftRight).unwrap();
@@ -314,20 +308,20 @@ mod tests {
     #[test]
     fn an_auto_tab_is_named_after_its_focused_slot() {
         let (mut mgr, view, left, right) = agent_and_tree();
-        assert_eq!(name_of(&mgr, view), "에이전트 트리"); // hangul-ok: the Korean UI table
+        assert_eq!(name_of(&mgr, view), "Agent tree");
         mgr.set_focused_slot(view, left).unwrap();
         assert_eq!(name_of(&mgr, view), "myproj");
         mgr.set_focused_slot(view, right).unwrap();
-        assert_eq!(name_of(&mgr, view), "에이전트 트리"); // hangul-ok: the Korean UI table
+        assert_eq!(name_of(&mgr, view), "Agent tree");
     }
 
     #[test]
     fn a_named_tab_keeps_its_name_whatever_the_focus() {
         let (mut mgr, view, left, _) = agent_and_tree();
-        mgr.rename_tab(view, "작업".into()).unwrap(); // hangul-ok: Korean tab-name fixture
-        assert_eq!(name_of(&mgr, view), "작업"); // hangul-ok: Korean tab-name fixture
+        mgr.rename_tab(view, "work".into()).unwrap();
+        assert_eq!(name_of(&mgr, view), "work");
         mgr.set_focused_slot(view, left).unwrap();
-        assert_eq!(name_of(&mgr, view), "작업"); // hangul-ok: Korean tab-name fixture
+        assert_eq!(name_of(&mgr, view), "work");
     }
 
     #[test]
@@ -342,11 +336,11 @@ mod tests {
 
     #[test]
     fn an_agent_missing_from_the_ledger_is_the_agent_word() {
-        let mut mgr = korean();
+        let mut mgr = ViewManager::new();
         let view = main_tab(&mgr);
         let slot = tree::first_slot_id(&mgr.views[&view].layout);
         mgr.assign_agent(view, slot, "a-unknown".into()).unwrap();
-        assert_eq!(name_of(&mgr, view), "에이전트"); // hangul-ok: the Korean UI table
+        assert_eq!(name_of(&mgr, view), "Agent");
     }
 
     #[test]
@@ -367,34 +361,34 @@ mod tests {
 
     #[test]
     fn a_slot_holding_unknown_content_is_the_foreign_word_not_empty() {
-        let mut mgr = korean();
+        let mut mgr = ViewManager::new();
         let view = main_tab(&mgr);
         let slot = tree::first_slot_id(&mgr.views[&view].layout);
         let raw = serde_json::json!({ "type": "from_the_future" });
         mgr.set_unknown_content(view, slot, raw.as_object().unwrap().clone())
             .unwrap();
-        assert_eq!(name_of(&mgr, view), "알 수 없는 내용"); // hangul-ok: the Korean UI table
+        assert_eq!(name_of(&mgr, view), "Unknown content");
         mgr.set_slot_content(view, slot, SlotContent::Empty)
             .unwrap();
-        assert_eq!(name_of(&mgr, view), "빈 칸"); // hangul-ok: the Korean UI table
+        assert_eq!(name_of(&mgr, view), "Empty slot");
     }
 
     // The only empty area of a new tab · new window is the focus area from the start — what is put there becomes the tab name (§4-2).
     #[test]
     fn placing_content_in_a_new_tabs_only_slot_names_the_tab() {
-        let mut mgr = korean();
+        let mut mgr = ViewManager::new();
         let view = mgr.create_tab(MAIN_WINDOW_LABEL, None).unwrap();
-        assert_eq!(name_of(&mgr, view), "빈 칸"); // hangul-ok: the Korean UI table
+        assert_eq!(name_of(&mgr, view), "Empty slot");
         let slot = tree::first_slot_id(&mgr.views[&view].layout);
         mgr.set_slot_content(view, slot, SlotContent::AgentList)
             .unwrap();
-        assert_eq!(name_of(&mgr, view), "에이전트 트리"); // hangul-ok: the Korean UI table
+        assert_eq!(name_of(&mgr, view), "Agent tree");
     }
 
     // Default names (「View N」 · 「Popup N」 · 「Tab」) are not made — every newly standing tab is auto-named.
     #[test]
     fn new_tabs_are_auto_named_everywhere() {
-        let mut mgr = korean();
+        let mut mgr = ViewManager::new();
         let boot = main_tab(&mgr);
         let tab = mgr.create_tab(MAIN_WINDOW_LABEL, None).unwrap();
         let popout = mgr.create_window("slot-popup-1").unwrap();
@@ -407,7 +401,7 @@ mod tests {
         }
         assert_eq!(
             name_of(&mgr, detached),
-            "에이전트 트리", // hangul-ok: the Korean UI table
+            "Agent tree",
             "name of the moved area"
         );
         let listed = mgr.list_tabs(MAIN_WINDOW_LABEL).unwrap();
@@ -419,7 +413,10 @@ mod tests {
     #[test]
     fn title_with_tab_and_number() {
         assert_eq!(window_title(Some("myproj"), Some(1)), "myproj - Engram:1");
-        assert_eq!(window_title(Some("빈 칸"), Some(12)), "빈 칸 - Engram:12"); // hangul-ok: the Korean UI table
+        assert_eq!(
+            window_title(Some("Empty slot"), Some(12)),
+            "Empty slot - Engram:12"
+        );
     }
 
     #[test]

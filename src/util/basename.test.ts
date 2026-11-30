@@ -40,11 +40,11 @@ describe('basename (cwd display name derivation)', () => {
 describe('basename — blank path in the current UI language', () => {
   it('follows a language switch', () => {
     try {
-      expect(basename('')).toBe('(경로 없음)')
-      setLanguage('en')
       expect(basename('')).toBe('(no path)')
-    } finally {
       setLanguage('ko')
+      expect(basename('')).toBe('(경로 없음)') // hangul-ok
+    } finally {
+      setLanguage('en')
     }
   })
 })

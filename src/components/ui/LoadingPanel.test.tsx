@@ -24,9 +24,9 @@ describe('LoadingPanel', () => {
   })
 
   it('if label is given it is drawn visibly but the aria name stays as is', () => {
-    render(<LoadingPanel label="이력을 불러오는 중" />)
+    render(<LoadingPanel label="Loading history" />)
     const panel = screen.getByRole('status')
-    expect(panel.textContent).toBe('이력을 불러오는 중')
+    expect(panel.textContent).toBe('Loading history')
     expect(panel.getAttribute('aria-label')).toBe(t('common.loading'))
   })
 

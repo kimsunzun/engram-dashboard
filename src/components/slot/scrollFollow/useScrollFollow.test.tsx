@@ -92,7 +92,7 @@ function Harness({
       {withContent && (
         <div data-testid="content">
           <div data-radix-scroll-area-viewport="" data-testid="inner">
-            <p data-testid="inner-text">생각</p>
+            <p data-testid="inner-text">thinking</p>
           </div>
           <textarea data-testid="editable" />
         </div>
@@ -400,7 +400,7 @@ describe('node lifetime', () => {
       const follow = useScrollFollow('real', { ResizeObserver: OurRO as unknown as typeof ResizeObserver })
       return (
         <ScrollArea ref={follow.viewportRef}>
-          <p>본문</p>
+          <p>body</p>
         </ScrollArea>
       )
     }

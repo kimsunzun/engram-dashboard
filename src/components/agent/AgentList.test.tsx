@@ -290,7 +290,7 @@ describe('AgentList before the first list is received', () => {
 
   it('neither received → neither the empty-list notice nor the tree (label only)', () => {
     render(<AgentList />)
-    expect(screen.queryByText(/에이전트 없음/)).toBeNull()
+    expect(screen.queryByText(/No agents/)).toBeNull()
     expect(document.querySelector('[data-testid="agent-tree"]')).toBeNull()
     expect(document.querySelector('[data-slot-label="agent-list"]')).toBeTruthy()
   })
@@ -298,7 +298,7 @@ describe('AgentList before the first list is received', () => {
   it('only the roster received, empty (profile pending) → the empty-list notice is not drawn yet', () => {
     render(<AgentList />)
     act(() => useAgentStore.getState().setAgents([]))
-    expect(screen.queryByText(/에이전트 없음/)).toBeNull()
+    expect(screen.queryByText(/No agents/)).toBeNull()
   })
 
   it('only profiles received (roster pending) → reserved rows are not drawn first', () => {
@@ -313,7 +313,7 @@ describe('AgentList before the first list is received', () => {
       useAgentStore.getState().setAgents([])
       useAgentStore.getState().setProfiles([])
     })
-    expect(screen.getByText(/에이전트 없음/)).toBeTruthy()
+    expect(screen.getByText(/No agents/)).toBeTruthy()
   })
 
   it('both received + non-empty → tree rows, and the empty-list notice never appears', () => {
@@ -325,7 +325,7 @@ describe('AgentList before the first list is received', () => {
     const tree = document.querySelector('[data-testid="agent-tree"]')
     expect(tree?.querySelector('[data-agent-row="a1"]')).toBeTruthy()
     expect(tree?.querySelector('[data-agent-row="p1"]')).toBeTruthy()
-    expect(screen.queryByText(/에이전트 없음/)).toBeNull()
+    expect(screen.queryByText(/No agents/)).toBeNull()
   })
 })
 
@@ -333,7 +333,7 @@ describe('AgentList before the first list is received', () => {
 describe('AgentList tree render', () => {
   it('empty list → notice text', () => {
     render(<AgentList />)
-    expect(screen.getByText(/에이전트 없음/)).toBeTruthy()
+    expect(screen.getByText(/No agents/)).toBeTruthy()
   })
 
   // ★The empty-state notice is a flex-1 centering div outside the tree (react-arborist)★ — with no nodes to draw the tree (virtualized scroll) is not
@@ -342,7 +342,7 @@ describe('AgentList tree render', () => {
     render(<AgentList />)
     const tree = document.querySelector('[data-testid="agent-tree"]')
     expect(tree).toBeNull()
-    const empty = screen.getByText(/에이전트 없음/)
+    const empty = screen.getByText(/No agents/)
     expect(empty.closest('[data-testid="agent-tree"]')).toBeNull()
     expect(empty.closest('[data-agent-list]')).toBeTruthy()
   })
@@ -463,7 +463,7 @@ describe('row right-click menu', () => {
     render(<AgentList />)
     expect(document.querySelector(OVERLAY_SELECTOR)).toBeNull()
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    expect(document.querySelector(OVERLAY_SELECTOR)?.textContent).toContain('종료')
+    expect(document.querySelector(OVERLAY_SELECTOR)?.textContent).toContain('Stop')
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(document.querySelector(OVERLAY_SELECTOR)).toBeNull()
   })
@@ -472,10 +472,10 @@ describe('row right-click menu', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    fireEvent.click(screen.getByText('재시작 (준비 중)'))
+    fireEvent.click(screen.getByText('Restart (coming soon)'))
     expect(clientMock.killAgent).not.toHaveBeenCalled()
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    fireEvent.click(screen.getByText('종료'))
+    fireEvent.click(screen.getByText('Stop'))
     expect(clientMock.killAgent).toHaveBeenCalledWith('a1')
   })
 
@@ -489,21 +489,21 @@ describe('row right-click menu', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')], profiles: [profile('a1', 'C:/w')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    fireEvent.click(screen.getByText('이름 변경'))
+    fireEvent.click(screen.getByText('Rename'))
     const input = document.querySelector('[data-agent-rename-input="a1"]') as HTMLInputElement
     expect(input).toBeTruthy()
-    fireEvent.change(input, { target: { value: '  내 에이전트  ' } })
+    fireEvent.change(input, { target: { value: '  my agent  ' } })
     fireEvent.keyDown(document.querySelector('[data-agent-row="a1"]') as HTMLElement, { key: 'Enter' })
-    expect(clientMock.renameProfile).toHaveBeenCalledWith('a1', '내 에이전트')
+    expect(clientMock.renameProfile).toHaveBeenCalledWith('a1', 'my agent')
   })
 
   it('reserved row rename → Esc cancel → renameProfile not fired (revert)', () => {
     useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="p1"]') as HTMLElement)
-    fireEvent.click(screen.getByText('이름 변경'))
+    fireEvent.click(screen.getByText('Rename'))
     const input = document.querySelector('[data-agent-rename-input="p1"]') as HTMLInputElement
-    fireEvent.change(input, { target: { value: '바뀐이름' } })
+    fireEvent.change(input, { target: { value: 'changed name' } })
     fireEvent.keyDown(document.querySelector('[data-agent-row="p1"]') as HTMLElement, { key: 'Escape' })
     expect(clientMock.renameProfile).not.toHaveBeenCalled()
     expect(document.querySelector('[data-agent-rename-input="p1"]')).toBeNull()
@@ -511,23 +511,23 @@ describe('row right-click menu', () => {
 
   // ADR-0373 `draftStart` (the same rule as TabBar's seed): the baseline is the name the edit started from.
   it('the name changes from outside while editing, then Enter without editing → no renameProfile', () => {
-    useAgentStore.setState({ profiles: [profile('p2', 'C:/x', 0, '고정명')] })
+    useAgentStore.setState({ profiles: [profile('p2', 'C:/x', 0, 'fixed name')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="p2"]') as HTMLElement)
-    fireEvent.click(screen.getByText('이름 변경'))
+    fireEvent.click(screen.getByText('Rename'))
     act(() => {
-      useAgentStore.setState({ profiles: [profile('p2', 'C:/x', 0, '바깥에서 바꾼 이름')] })
+      useAgentStore.setState({ profiles: [profile('p2', 'C:/x', 0, 'name changed outside')] })
     })
-    expect((document.querySelector('[data-agent-rename-input="p2"]') as HTMLInputElement).value).toBe('고정명')
+    expect((document.querySelector('[data-agent-rename-input="p2"]') as HTMLInputElement).value).toBe('fixed name')
     fireEvent.keyDown(document.querySelector('[data-agent-row="p2"]') as HTMLElement, { key: 'Enter' })
     expect(clientMock.renameProfile).not.toHaveBeenCalled()
   })
 
   it('rename unchanged (same as the display name) → renameProfile not fired', () => {
-    useAgentStore.setState({ profiles: [profile('p2', 'C:/x', 0, '고정명')] })
+    useAgentStore.setState({ profiles: [profile('p2', 'C:/x', 0, 'fixed name')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="p2"]') as HTMLElement)
-    fireEvent.click(screen.getByText('이름 변경'))
+    fireEvent.click(screen.getByText('Rename'))
     // The seeded draft = the current display name (the fixed-name fixture).
     fireEvent.keyDown(document.querySelector('[data-agent-row="p2"]') as HTMLElement, { key: 'Enter' })
     expect(clientMock.renameProfile).not.toHaveBeenCalled()
@@ -549,18 +549,18 @@ describe('row right-click menu', () => {
       useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
       render(<AgentList />)
       fireEvent.contextMenu(document.querySelector('[data-agent-row="p1"]') as HTMLElement)
-      fireEvent.click(screen.getByText('이름 변경'))
+      fireEvent.click(screen.getByText('Rename'))
       const input = () => document.querySelector('[data-agent-rename-input="p1"]') as HTMLInputElement
       expect(document.activeElement).toBe(input())
       // The virtual list may re-attach the input field, so the field is re-found each time.
-      fireEvent.change(input(), { target: { value: '  새이름  ' } })
+      fireEvent.change(input(), { target: { value: '  new name  ' } })
 
       fireEvent.mouseDown(document.body)
       expect(document.activeElement).toBe(input())
       expect(clientMock.renameProfile).not.toHaveBeenCalled()
 
       fireEvent.mouseDown(grab)
-      expect(clientMock.renameProfile).toHaveBeenCalledWith('p1', '새이름')
+      expect(clientMock.renameProfile).toHaveBeenCalledWith('p1', 'new name')
       expect(document.querySelector('[data-agent-rename-input="p1"]')).toBeNull()
     } finally {
       document.removeEventListener('mousedown', dragJs)
@@ -586,13 +586,13 @@ describe('symptom 4 regression: renaming one node does not drop sibling nodes', 
     expect(document.querySelector('[data-agent-row="p2"]')).toBeTruthy()
 
     fireEvent.contextMenu(document.querySelector('[data-agent-row="p1"]') as HTMLElement)
-    fireEvent.click(screen.getByText('이름 변경'))
+    fireEvent.click(screen.getByText('Rename'))
     const input = document.querySelector('[data-agent-rename-input="p1"]') as HTMLInputElement
-    fireEvent.change(input, { target: { value: '새이름' } })
+    fireEvent.change(input, { target: { value: 'new name' } })
     // Enter commit is owned by the row div keydown (comment above — avoiding react-window+React19). Fire on the row div.
     fireEvent.keyDown(document.querySelector('[data-agent-row="p1"]') as HTMLElement, { key: 'Enter' })
 
-    expect(clientMock.renameProfile).toHaveBeenCalledWith('p1', '새이름')
+    expect(clientMock.renameProfile).toHaveBeenCalledWith('p1', 'new name')
     expect(document.querySelector('[data-agent-row="a1"]')).toBeTruthy()
     expect(document.querySelector('[data-agent-row="p1"]')).toBeTruthy()
     expect(document.querySelector('[data-agent-row="p2"]')).toBeTruthy()
@@ -603,9 +603,9 @@ describe('symptom 4 regression: renaming one node does not drop sibling nodes', 
     useAgentStore.setState({ profiles: [profile('p1', 'C:/r/bbb', 1)] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="p1"]') as HTMLElement)
-    fireEvent.click(screen.getByText('이름 변경'))
+    fireEvent.click(screen.getByText('Rename'))
     const input = document.querySelector('[data-agent-rename-input="p1"]') as HTMLInputElement
-    fireEvent.change(input, { target: { value: '새이름' } })
+    fireEvent.change(input, { target: { value: 'new name' } })
     await act(async () => {
       // Enter commit is owned by the row div keydown (comment above). Fire on the row div.
       fireEvent.keyDown(document.querySelector('[data-agent-row="p1"]') as HTMLElement, { key: 'Enter' })
@@ -640,9 +640,9 @@ describe('sync in-flight guard (useRef, FIX#1)', () => {
     render(<AgentList />)
     // menu → click kill (the menu closes on click, so reopen each time).
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    fireEvent.click(screen.getByText('종료'))
+    fireEvent.click(screen.getByText('Stop'))
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    fireEvent.click(screen.getByText('종료'))
+    fireEvent.click(screen.getByText('Stop'))
     expect(clientMock.killAgent).toHaveBeenCalledTimes(1)
   })
 
@@ -651,9 +651,9 @@ describe('sync in-flight guard (useRef, FIX#1)', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    fireEvent.click(screen.getByText('열기'))
+    fireEvent.click(screen.getByText('Open'))
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    fireEvent.click(screen.getByText('열기'))
+    fireEvent.click(screen.getByText('Open'))
     expect(assignAgentMock).toHaveBeenCalledTimes(1)
   })
 })
@@ -696,7 +696,7 @@ describe('activation progress/refusal drives the row glyph (green-lie regression
     expect(glyphOf('p1').classList.contains('engram-glyph-spin')).toBe(true)
     expect(glyphOf('p1').style.color).not.toBe('var(--status-running)')
     // Hover also follows the same verdict — if an old failure text/cwd appeared while waiting the glyph and words would disagree.
-    expect(rowOf('p1').getAttribute('title')).toBe('진행 중…')
+    expect(rowOf('p1').getAttribute('title')).toBe('In progress…')
 
     // ★The exact span of the defect★: the backend raises an optimistic Running into the roster together with session creation. Even so
     //   it is not yet the answer, so it must not switch to green.
@@ -723,7 +723,7 @@ describe('activation progress/refusal drives the row glyph (green-lie regression
     expect(glyphOf('p1').querySelector('svg.lucide-ban')).toBeTruthy()
     expect(glyphOf('p1').style.color).toBe('var(--status-blocked)')
     // The 「failed」 badge = proof the frontend already held the answer. The glyph switches at the same moment.
-    expect(rowOf('p1').textContent).toContain('실패')
+    expect(rowOf('p1').textContent).toContain('Failed')
   })
 
   it('② after a refusal, even if the process is still alive with status=Running it does not return to green', async () => {
@@ -780,7 +780,7 @@ describe('activation progress/refusal drives the row glyph (green-lie regression
 describe('open safety net — control-slot focus excluded (selectOpenTarget)', () => {
   function openRow(agentId: string): void {
     fireEvent.contextMenu(document.querySelector(`[data-agent-row="${agentId}"]`) as HTMLElement)
-    fireEvent.click(screen.getByText('열기'))
+    fireEvent.click(screen.getByText('Open'))
   }
 
   it('focus on the tree (agent_list) + an empty slot exists → assignAgent to the empty slot instead of the tree', () => {
@@ -831,7 +831,7 @@ describe('open safety net — control-slot focus excluded (selectOpenTarget)', (
     openRow('a1')
     expect(assignAgentMock).not.toHaveBeenCalled()
     const row = document.querySelector('[data-agent-row="a1"]') as HTMLElement
-    expect(row.textContent).toContain('실패')
+    expect(row.textContent).toContain('Failed')
   })
 
   it('no active view/cache (selectView=null) → assignAgent not called + failure inline', () => {
@@ -841,7 +841,7 @@ describe('open safety net — control-slot focus excluded (selectOpenTarget)', (
     openRow('a1')
     expect(assignAgentMock).not.toHaveBeenCalled()
     const row = document.querySelector('[data-agent-row="a1"]') as HTMLElement
-    expect(row.textContent).toContain('실패')
+    expect(row.textContent).toContain('Failed')
   })
 })
 
@@ -852,7 +852,7 @@ describe('delete (deleteProfile, FIX#3)', () => {
     useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="p1"]') as HTMLElement)
-    fireEvent.click(screen.getByText('삭제'))
+    fireEvent.click(screen.getByText('Delete'))
     expect(clientMock.deleteProfile).toHaveBeenCalledWith('p1')
   })
 
@@ -860,7 +860,7 @@ describe('delete (deleteProfile, FIX#3)', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    expect(screen.queryByText('삭제')).toBeNull()
+    expect(screen.queryByText('Delete')).toBeNull()
   })
 })
 
@@ -883,9 +883,9 @@ describe('close the row menu with Escape', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    expect(screen.getByText('열기')).toBeTruthy()
+    expect(screen.getByText('Open')).toBeTruthy()
     fireEvent.keyDown(document, { key: 'Escape' })
-    expect(screen.queryByText('열기')).toBeNull()
+    expect(screen.queryByText('Open')).toBeNull()
   })
 })
 
@@ -898,21 +898,21 @@ describe('row menu closes when the target disappears (stale-target guard)', () =
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    expect(screen.getByText('열기')).toBeTruthy()
+    expect(screen.getByText('Open')).toBeTruthy()
     // Wrap in act to flush the reset effect.
     act(() => useAgentStore.setState({ agents: [] }))
-    expect(screen.queryByText('열기')).toBeNull()
+    expect(screen.queryByText('Open')).toBeNull()
   })
 
   it('after removing the target another agent appears (non-empty remount) → the stale menu does not revive', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    expect(screen.getByText('열기')).toBeTruthy()
+    expect(screen.getByText('Open')).toBeTruthy()
     // Flush each transition with act.
     act(() => useAgentStore.setState({ agents: [] }))
     act(() => useAgentStore.setState({ agents: [agent('a2', 'C:/x')] }))
-    expect(screen.queryByText('열기')).toBeNull()
+    expect(screen.queryByText('Open')).toBeNull()
     expect(document.querySelector('[data-agent-row="a2"]')).toBeTruthy()
   })
 
@@ -920,10 +920,10 @@ describe('row menu closes when the target disappears (stale-target guard)', () =
     useAgentStore.setState({ agents: [agent('a1', 'C:/w'), agent('a2', 'C:/x')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    expect(screen.getByText('열기')).toBeTruthy()
+    expect(screen.getByText('Open')).toBeTruthy()
     // Flush with act.
     act(() => useAgentStore.setState({ agents: [agent('a2', 'C:/x')] }))
-    expect(screen.queryByText('열기')).toBeNull()
+    expect(screen.queryByText('Open')).toBeNull()
   })
 })
 
@@ -967,7 +967,7 @@ describe('hierarchical nesting (parent_id → child under parent, ADR-0072)', ()
 describe('AgentList — language switch', () => {
   afterEach(() => {
     act(() => {
-      setLanguage('ko')
+      setLanguage('en')
     })
   })
 
@@ -985,15 +985,15 @@ describe('AgentList — language switch', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<Root />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    fireEvent.click(screen.getByText('열기'))
-    expect(rowTitle('a1')).toBe(t('agent.openFailedNoSlot'))
-    expect(rowTitle('a1')).not.toBe('Open failed: no active view or focused slot.')
+    fireEvent.click(screen.getByText('Open'))
+    expect(rowTitle('a1')).toBe('Open failed: no active view or focused slot.')
 
     act(() => {
-      setLanguage('en')
+      setLanguage('ko')
     })
 
-    expect(rowTitle('a1')).toBe('Open failed: no active view or focused slot.')
+    expect(rowTitle('a1')).toBe(t('agent.openFailedNoSlot'))
+    expect(rowTitle('a1')).not.toBe('Open failed: no active view or focused slot.')
   })
 
   it('an error with a raw cause keeps the cause and translates the frame', async () => {
@@ -1001,29 +1001,30 @@ describe('AgentList — language switch', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<Root />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    fireEvent.click(screen.getByText('종료'))
+    fireEvent.click(screen.getByText('Stop'))
     await act(async () => {
       for (let i = 0; i < 5; i++) await Promise.resolve()
     })
-    expect(rowTitle('a1')).toBe(t('agent.killFailed', { err: 'Error: boom' }))
+    expect(rowTitle('a1')).toBe('Stop failed: Error: boom')
 
     act(() => {
-      setLanguage('en')
+      setLanguage('ko')
     })
 
-    expect(rowTitle('a1')).toBe('Stop failed: Error: boom')
+    expect(rowTitle('a1')).toBe(t('agent.killFailed', { err: 'Error: boom' }))
+    expect(rowTitle('a1')).not.toBe('Stop failed: Error: boom')
   })
 
   it('a draft being edited is not saved by a switch (a blank-path name changes language under it)', () => {
     useAgentStore.setState({ profiles: [profile('p1', '')] })
     render(<Root />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="p1"]') as HTMLElement)
-    fireEvent.click(screen.getByText('이름 변경'))
+    fireEvent.click(screen.getByText('Rename'))
     const input = document.querySelector('[data-agent-rename-input="p1"]') as HTMLInputElement
-    expect(input.value).toBe('(경로 없음)')
+    expect(input.value).toBe('(no path)')
 
     act(() => {
-      setLanguage('en')
+      setLanguage('ko')
     })
     fireEvent.keyDown(document.querySelector('[data-agent-row="p1"]') as HTMLElement, { key: 'Enter' })
 
