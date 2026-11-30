@@ -1,12 +1,12 @@
 # ADR-0402: Library mounts after step-21 U4a: default mount default_library, overlap only between mounts, judge before create, load-time overlap judgement on the first caller's budget
 
-- 상태: 확정 (2026-11-22, 근거: user 2026-11-22 「그냥 디폴트 라이브러리로해.」 (name) · 「그냥 전부 허용해. 예외처리 시팔 계속 추가할래?」 (no reserved folders, after being told the launch folder is swept at every daemon start) · 「순서 바꿔.」 (judge before create) · 「껏다 키면 되는거 아님?」 (holds lift on restart) · 「그대로 두는게 좋을것같아」 (no special repeat after a failed first-start save) · 「ㅇㅇ 그렇게 고쳐.」 (a starved scan records nothing) · user 2026-11-21 「이건 그냥 구현 간단한걸로해.」 (one invalid mount entry keeps the whole list corrupt) · step-21 U4a code review deep, rounds 1–4)
-- 관련: Amends ADR-0400 (decisions 3, 9, 10 and 13 first mount name, create order, overlap and the load-time check) · ADR-0291 (data-file rules, unchanged) · ADR-0312 (decision 5, as ADR-0400 changed it) · ADR-0360 (IO budgets) · ADR-0375 · ADR-0382 (decisions 1 and 4, as ADR-0400 changed them) · ADR-0398 (no migration) · step-21 TRD `docs/process/S25-preset-library/trd-library-mounts.md`
+- Status: Accepted (2026-11-22, basis: user 2026-11-22 「그냥 디폴트 라이브러리로해.」 (name) · 「그냥 전부 허용해. 예외처리 시팔 계속 추가할래?」 (no reserved folders, after being told the launch folder is swept at every daemon start) · 「순서 바꿔.」 (judge before create) · 「껏다 키면 되는거 아님?」 (holds lift on restart) · 「그대로 두는게 좋을것같아」 (no special repeat after a failed first-start save) · 「ㅇㅇ 그렇게 고쳐.」 (a starved scan records nothing) · user 2026-11-21 「이건 그냥 구현 간단한걸로해.」 (one invalid mount entry keeps the whole list corrupt) · step-21 U4a code review deep, rounds 1–4)
+- Related: Amends ADR-0400 (decisions 3, 9, 10 and 13 first mount name, create order, overlap and the load-time check) · ADR-0291 (data-file rules, unchanged) · ADR-0312 (decision 5, as ADR-0400 changed it) · ADR-0360 (IO budgets) · ADR-0375 · ADR-0382 (decisions 1 and 4, as ADR-0400 changed them) · ADR-0398 (no migration) · step-21 TRD `docs/process/S25-preset-library/trd-library-mounts.md`
 
-## 맥락
+## Context
 Coding and reviewing step-21 unit U4a (the mount commands other than rename) changed four rules ADR-0400 set. The default mount's name `library` was the product word for the whole library, and the user read 「remove `library`」 as deleting the library. The overlap rule against the data, launch and built-in folders added exceptions the user did not want. Creating the folder before the overlap judgement left an empty folder behind a refusal. The load-time overlap check, placed only in the boot job, let a reader or a launch walk an overlapping mount before it ran (review round 1); moving it onto request paths then had to keep each caller inside its own IO budget (round 2) and not record healthy mounts as unreadable when the check ate a scan's budget (round 3).
 
-## 결정
+## Decision
 1. **The default mount and its folder are `default_library`** (amends ADR-0400 decision 3). A missing `library.json` registers the default place `<dist>\default_library` / `<data>\default_library` (created) as one mount named `default_library` with `path` `"default"`. Not shipped, so nothing is carried from `library` (ADR-0398): an existing development entry `{library, "default"}` now resolves to the new folder and reads missing until fixed by hand.
 2. **Overlap is judged only between mounts** (amends ADR-0400 decision 10). Add and relocate refuse `mount-overlaps {path, with: "mount", mount}` when the folder is the same as another mount, inside one or containing one — never because of the data folder, the launch folder or the built-in folder. `LibraryValues.data_root` is gone. Accepted: a mount at or inside the launch folder loses its contents to the boot sweep (`sweep_launch_dir`) and on agent release; a mount holding the built-in folder shows those files a second time.
 3. **Judge before create** (amends ADR-0400 decisions 9 and 13). With `create`, add and relocate run the overlap judgement first and create the folder only after it passed; a refused judgement leaves nothing on disk. A folder that does not exist yet is judged by its nearest ancestor whose canonical path the OS gives, with the names below it appended by spelling; an OS refusal moves up one level; an ask that gives no answer refuses (fail closed). A later create, stat or walk failure can still leave a created folder (ADR-0379 decision 4).
@@ -15,7 +15,7 @@ Coding and reviewing step-21 unit U4a (the mount commands other than rename) cha
 6. **Holds lift only by relocate, remove or a restart.** A mount held at load for overlapping an earlier one stays held for the run even after the earlier mount is removed (ADR-0400 decision 10's 「until the user relocates or removes it」, plus a restart re-judges).
 7. **Unchanged, decided again:** a `library.json` with one invalid mount entry is corrupt as a whole (ADR-0291), and a repeated `removeMount` after a failed first-start save gets no special rule (it answers `mount-not-found`; the next start, still without a file, registers `default_library` again).
 
-## 거부한 대안
+## Rejected alternatives
 - **Keep the name `library`** — it is the product's word for the whole library; the user misread its removal as deleting the library. 사용자 직접 기각.
 - **`default`, `user` or `local` as the name** — `default` already names the `library.json` path value and the built-in `engram/default`; the user chose `default_library` over `user` / `local`. 약함 — 사용자 직접 기각.
 - **Keep the reserved-folder refusal (data, launch, built-in)** — exceptions for folders the user registered on purpose (CLAUDE.md 「최소한만 막기」). 사용자 직접 기각.
@@ -28,12 +28,12 @@ Coding and reviewing step-21 unit U4a (the mount commands other than rename) cha
 - **Lift a hold when the earlier mount is removed** — needs a re-judgement on every remove; a restart lifts it. 사용자 직접 기각.
 - **Treat a missing `library.json` as naming the default mount for a repeated removal** — a special case for two consecutive save failures; the mount coming back after a restart is harmless. 사용자 직접 기각.
 
-## 근거
+## Rationale
 - User decisions 2026-11-21 and 2026-11-22 quoted in 상태.
 - U4a deep code review (lead, concurrency axis, Codex), rounds 1–4: the boot-job-only judgement (round 1), the budget overrun (round 2), the starved first scan (round 3), all fixed and re-reviewed; QA full regression PASS on the round-3 tree.
 - Code: a scan that shared one budget with the judgement could wake with a few ms left and record healthy mounts' own timeouts (review round 4), hence the separate budgets; `launch.rs` `sweep_launch_dir` removes every entry under the launch folder at boot.
 
-## 영향 / 불변식
+## Consequences / invariants
 - `mounts.rs` `FIRST_MOUNT` = `default_library`; daemon `data_dir.rs` default place folder `default_library`. Tests that need a generic mount use `MountName::library()` (test-only), not the first-start name.
 - `mounts::overlap` takes no reserved places; `mount-overlaps` args are `{path, with: "mount", mount}`.
 - `LibraryService::judge_at_load` is the one load-time judgement; every mount stat goes through `stat_held` (`stat_mount_list`, `scan_stats`) and every mount command through `take_mount_change(io)`; `first_start` uses the raw mount-change mutex and never judges.

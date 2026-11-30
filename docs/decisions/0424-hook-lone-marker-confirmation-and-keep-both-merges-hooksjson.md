@@ -1,14 +1,14 @@
 # ADR-0424: Hook lone-marker confirmation and keep-both merges: hooks.json asks like SKILL.md, a referenced marker is never numbered, one code per call, the detach filter judges where the pairs put a folder
 
-- 상태: 확정 (2026-11-26, 근거: user decision 2026-11-26 on tracking T-125 (「어쨋든 이대로 진행하던지」) · main decisions during step-22 P4 coding and review (ADR-0420 decision 14, TRD O4) · P4 code review (lead PASS, risk axis FIX, cross-family Codex FIX) on `3211b40d..7788c880` · fix rounds 1–3 re-reviewed (lead PASS, risk PASS, Codex PASS after round 3) · QA PASS 2026-11-26)
-- 관련: Amends ADR-0420 (decisions 1 and 14 lone-marker scope) · Amends ADR-0415 (decisions 2 and 3 merge leaves) · Amends ADR-0339 (decision 2 lone marker shapes) · ADR-0374 (a missing item is skipped with a notice) · ADR-0409 (decision 2 the plan digest) · ADR-0425 (same unit: read-only leftovers) · TRD `docs/process/S25-preset-library/trd-hook-components.md` §2.1, §6 P4 and §9.3 O4 · tracking T-125
+- Status: Accepted (2026-11-26, basis: user decision 2026-11-26 on tracking T-125 (「어쨋든 이대로 진행하던지」) · main decisions during step-22 P4 coding and review (ADR-0420 decision 14, TRD O4) · P4 code review (lead PASS, risk axis FIX, cross-family Codex FIX) on `3211b40d..7788c880` · fix rounds 1–3 re-reviewed (lead PASS, risk PASS, Codex PASS after round 3) · QA PASS 2026-11-26)
+- Related: Amends ADR-0420 (decisions 1 and 14 lone-marker scope) · Amends ADR-0415 (decisions 2 and 3 merge leaves) · Amends ADR-0339 (decision 2 lone marker shapes) · ADR-0374 (a missing item is skipped with a notice) · ADR-0409 (decision 2 the plan digest) · ADR-0425 (same unit: read-only leftovers) · TRD `docs/process/S25-preset-library/trd-hook-components.md` §2.1, §6 P4 and §9.3 O4 · tracking T-125
 
-## 맥락
+## Context
 ADR-0420 decision 14 extended ADR-0339's lone-marker confirmation to a hook's `hooks.json`: renaming it or moving it out of a referenced hook folder asks, with its own code `hook-unconfirmed`; without the ask the hook vanishes and its references are only skipped with a notice at launch (ADR-0374). Decision 1 of the same ADR still said the lone-marker mechanism stays skill-only, and the TRD (§2.1) left the generalization to P4. P4 made the machinery in `ops.rs` marker-generic.
 
 Three more gaps sat beside it. ADR-0415 left open (tracking T-125) that a keep-both merge of a referenced skill into a same-name folder renames its `SKILL.md` to `SKILL (2).md` and removes the emptied source folder without asking. The P4 risk review found that a referenced hook merged into a same-name folder that holds a `SKILL.md` loses its hook the same way: its `hooks.json` becomes an ordinary file of a skill and nothing asks (must M1). It also found that ADR-0415 decision 2's post-step filter looked at a planned leave's old path and counted only exact pairs, so a planned leave that an earlier item of the same call let move whole had its references dropped instead of re-pointed (must M2, a fault from U3).
 
-## 결정
+## Decision
 1. **A referenced hook folder losing its `hooks.json` asks like a skill losing its `SKILL.md`** (main, ADR-0420 decision 14, TRD O4). A `hooks.json` renamed away, moved out of its hook folder (its own subfolder included), or taken by a merge while the folder keeps an entry is refused `hook-unconfirmed` with the same `yes` / `detachRefs` / plan digest as `SKILL.md` (ADR-0339 M110, ADR-0409 decision 2), planned from no-follow listings and stats at the call and again in the hold. The skill machinery is marker-generic: one private `Marker { Skill, Hook }` drives the lone-marker target, the merge-leave plan, the merge guard and the post-step check. ADR-0420 decision 1's "ADR-0339's lone-marker mechanism stays skill-only" no longer holds; its folder precedence (a folder with both markers is a skill) stands.
 2. **A keep-both merge never numbers a referenced marker unasked** (user 2026-11-26, T-125).
    - A keep-both merge that would rename a referenced skill's `SKILL.md` (or a referenced hook's `hooks.json`) to a numbered name asks with the same refusal, even when nothing else stays behind. Confirmed, the marker takes the numbered name, the source folder goes, and detach applies.
@@ -21,7 +21,7 @@ Three more gaps sat beside it. ADR-0415 left open (tracking T-125) that a keep-b
    - Deleting a lone `hooks.json` also asks (`delete-unconfirmed`; detach drops the hook folder's lines; agents are never changed for a lone marker), as deleting a lone `SKILL.md` does under ADR-0339 decision 2. This follows from the generic lone-marker target and goes beyond decision 14 (rename, move-out, merge). It is committed with the ask; the user decides whether it stays.
    - A `SKILL.md` arriving in a referenced hook folder (a lone `SKILL.md` moved in, or a skill merged into a same-name hook folder) turns it into a skill without asking. Decision 14 covers only a marker leaving.
 
-## 거부한 대안
+## Rejected alternatives
 - **Keep the lone-marker mechanism skill-only (ADR-0420 decision 1 as written)** — renaming or moving a referenced hook's `hooks.json` makes the hook vanish, and its references are only skipped with a notice at launch, easy to miss. Evidence: 코드 (ADR-0374 skip path; TRD O4).
 - **Number the marker under keep-both without asking (the U3 behaviour)** — `SKILL.md` becomes `SKILL (2).md`, the source folder goes, and references read not found. Evidence: 사용자 직접 기각 (T-125, 「어쨋든 이대로 진행하던지」).
 - **Leave the hook merged beside a `SKILL.md` as an accepted gap (a tracking item)** — exactly the "moved out of a referenced hook folder" case decision 14 exists for, and the same class as T-125 (the marker moves but does not become the destination's). Evidence: 리뷰 + 코드 (risk M1; test `a_merged_hook_folder_takes_its_references_where_its_hooks_json_made_a_hook_and_asks_where_it_would_not`).
@@ -29,7 +29,7 @@ Three more gaps sat beside it. ADR-0415 left open (tracking T-125) that a keep-b
 - **Judge a planned leave at its old path with exact pairs only (the U3 filter)** — a planned leave whose folder an earlier item let move whole has no exact pair and no item at its old path, so its references are dropped although the skill is intact at its new path: the outcome ADR-0415's own rejected alternative describes. Evidence: 리뷰 + 코드 (risk M2 two-item trace; test `a_planned_leave_whose_folder_an_earlier_item_let_move_whole_keeps_its_references`).
 - **A code per marker, or a separate refusal per marker kind, in one call** — one `Conflict` per call carries one plan, digest and `forms`; the per-marker detail lives in the `left` rows. Evidence: 약함 (judgement; the lead review checked only that the plan JSON and `forms` do not depend on the code).
 
-## 근거
+## Rationale
 - **User decision 2026-11-26 (tracking T-125):** after the ask was explained, 「어쨋든 이대로 진행하던지」 — a keep-both merge that drops a referenced skill asks, as ADR-0415 decision 2.
 - **P4 code review on `3211b40d..7788c880`:**
   - Lead, PASS with no must. It confirmed that the `SKILL.md` paths are unchanged apart from the intended T-125 ask (`Marker::of_file(name) == Some(Skill)` exactly when the old `makes_skill` held; the digest unchanged), and that no code outside asset-library special-cases `skill-unconfirmed`, so `hook-unconfirmed` travels the same way. Holds: the lone `hooks.json` delete (hold 1), the both-kinds code rule (hold 3), a `SKILL.md` arriving in a hook folder (hold 4b).
@@ -38,7 +38,7 @@ Three more gaps sat beside it. ADR-0415 left open (tracking T-125) that a keep-b
 - **Fix round 1:** all ten items fixed. M1 through `LibraryService::is_hook_folder` in `plan_merge` and `merge`; M2 as `mapped(&moves.pairs, folder)` in the filter; R2 through `on_conflict = None` for an unconfirmed marker, with the `Disk.after_stat` test seam. Hold-path tests `a_hooks_json_whose_hook_became_referenced_before_the_hold_is_asked_with_the_fresh_plan` and `a_hooks_json_judged_again_in_the_hold_after_its_copy_names_its_trashed_staging` fail when the `HOOK_UNCONFIRMED` arm in `relocate` is dropped (checked by the coder); `a_lone_hooks_json_deleted_takes_its_folders_references` mirrors the `SKILL.md` delete test.
 - **Code:** asset-library `ops.rs` `Marker`, `Referrers::marker_code` (`hooks_only`), `plan_merge`, `merge`, `is_hook_folder`, the post-step filter in the move hold, `lone_marker_file`, `SKILL_UNCONFIRMED` · `HOOK_UNCONFIRMED`; `catalog::makes_skill` removed.
 
-## 영향 / 불변식
+## Consequences / invariants
 - **Nothing unasked leaves a referenced marker folder** — a merge moves the marker last and keeps it whenever the hold's plan did not name that leave; it is never numbered past the check. A change that lets a marker move or take a numbered name without a planned leave breaks this ADR, ADR-0415 decision 3 and ADR-0339 M110.
 - **The detach filter is independent of how the folder moved** (exact pair, prefix pair or removal): it maps the folder through the pairs before it looks at the catalog.
 - **ADR-0420 decision 1** — code that treats a marker folder as one item now includes the lone-marker mechanism; the folder precedence rule stands.
