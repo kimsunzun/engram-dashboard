@@ -10,7 +10,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
-| T-140 | S41 Reference Graph — open follow-ups (dragging, default-edge style, layout tuning, review holds, QA observations) | Main | Decision pending (user) |
+| T-141 | S41 Reference Graph — open follow-ups (dragging, default-edge style, layout tuning, review holds, QA observations) | Main | Decision pending (user) |
 | T-139 | asset-library in-flight folder calls: remove the entry before filling the answer, so a new ask never reuses a finished call | Bug | Idea — reviewers split; tests use SettledSpawn meanwhile |
 | T-137 | S25 step 22 P4 — a lone `hooks.json` delete now asks; a `SKILL.md` arriving in a referenced hook folder asks nothing | Main | Decision pending (user) — current: delete asks, arrival does not |
 | T-134 | Agent backends as external modules others can add | Main | Idea — waiting for trigger (after S25) |
@@ -122,7 +122,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 ## Main
 
-### T-140. S41 Reference Graph — open follow-ups
+### T-141. S41 Reference Graph — open follow-ups
 - **Status:** decision pending (user) — recorded when S41 was implemented (2026-11-30); the viewer ships with the current behaviour.
 - **Open (user):** node dragging (session-only drag; whether peers pin or drag unconfirmed; a re-layout resets positions anyway) — revisit if still wanted · default-preset edges drawn thin and dim — the user asked whether they read as "why grey?" but sees the clutter with many agents; main's proposal: keep them dim and add a legend entry "Default preset (auto)" (10-agent fan-in screenshot taken in the S41 QA); user: talk later · layout fine-tuning (user, later).
 - **Held from the U4b review (current behaviour kept):** `select` does not move the viewport to an off-screen node · a keyboard Enter / Space in a viewer does not count as a touch for "last touched" · error codes are advertised per bridge, so `slot.empty` / `tab.next` also advertise `CONFLICT` / `NOT_FOUND` · finding classes that kept producing new cases (moved to hold by the review rule): `show`'s fit ordering (a hidden canvas with an active search fits the matches; a search fit is computed before the target is revealed), held-request timing (an older in-flight fetch can drop a held request; no time bound), a new backward edge drawn at its final border points during the 300 ms move, the viewer choice when one tab read fails mid-discovery (both Claude reviewers: let the shell's `chosen_graph_slot` choose and remove the TS copy).
