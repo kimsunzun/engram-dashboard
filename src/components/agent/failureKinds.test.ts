@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { failureLine, failureSpec } from './failureKinds'
-import { t } from '../../i18n'
+import { setLanguage, t } from '../../i18n'
 import type { AgentFailureKind } from '../../api/types'
 
 const KINDS: AgentFailureKind[] = [
@@ -33,11 +33,19 @@ describe('failureKinds — disposition table', () => {
     expect(failureSpec('Other').retryable).toBe(true)
   })
 
+  // ADR-0432: checked in both languages — in English alone, wording hard-coded in English would equal t() and pass.
   it('the text comes from i18n (no Korean is hard-coded in components or the table)', () => {
-    expect(failureSpec('NoConversationToResume').reason).toBe(t('agent.failureNoConversation'))
-    expect(failureSpec('SpawnFailed').reason).toBe(t('agent.failureSpawn'))
-    expect(failureSpec('EarlyExitAfterResume').reason).toBe(t('agent.failureEarlyExit'))
-    expect(failureSpec('Other').reason).toBe(t('agent.failureOther'))
+    try {
+      for (const lang of ['en', 'ko'] as const) {
+        setLanguage(lang)
+        expect(failureSpec('NoConversationToResume').reason, lang).toBe(t('agent.failureNoConversation'))
+        expect(failureSpec('SpawnFailed').reason, lang).toBe(t('agent.failureSpawn'))
+        expect(failureSpec('EarlyExitAfterResume').reason, lang).toBe(t('agent.failureEarlyExit'))
+        expect(failureSpec('Other').reason, lang).toBe(t('agent.failureOther'))
+      }
+    } finally {
+      setLanguage('en')
+    }
   })
 
   it('one line carries the text and the recommended action together', () => {

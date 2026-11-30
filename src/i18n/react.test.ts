@@ -7,7 +7,7 @@ import { useLanguage } from './react'
 describe('useLanguage (ADR-0373)', () => {
   afterEach(() => {
     cleanup()
-    setLanguage('ko')
+    setLanguage('en')
   })
 
   it('re-renders with the new language after setLanguage', () => {
@@ -16,13 +16,13 @@ describe('useLanguage (ADR-0373)', () => {
       renders += 1
       return useLanguage()
     })
-    expect(result.current).toBe('ko')
+    expect(result.current).toBe('en')
     const before = renders
 
     act(() => {
-      setLanguage('en')
+      setLanguage('ko')
     })
-    expect(result.current).toBe('en')
+    expect(result.current).toBe('ko')
     expect(renders).toBeGreaterThan(before)
   })
 

@@ -61,7 +61,7 @@ describe('App — boot wiring', () => {
 describe('App — language switch', () => {
   afterEach(() => {
     act(() => {
-      setLanguage('ko')
+      setLanguage('en')
     })
   })
 
@@ -69,14 +69,14 @@ describe('App — language switch', () => {
     window.location.hash = '#/'
     render(<App />)
     const layout = screen.getByTestId('app-layout')
-    expect(layout.textContent).toBe('새 탭')
+    expect(layout.textContent).toBe('New tab')
 
     act(() => {
-      setLanguage('en')
+      setLanguage('ko')
     })
 
     expect(screen.getByTestId('app-layout')).toBe(layout)
-    expect(layout.textContent).toBe('New tab')
+    expect(layout.textContent).toBe('새 탭') // hangul-ok
     await waitFor(() => expect(wiring.getAgents).toHaveBeenCalled())
   })
 })

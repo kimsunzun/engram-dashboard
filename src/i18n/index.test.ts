@@ -8,20 +8,20 @@ import { ko } from './ko'
 
 describe('t() — central string lookup', () => {
   it('a key without placeholders returns the table value as is', () => {
-    expect(t('tab.create')).toBe('새 탭')
-    expect(t('slot.setContent')).toBe('슬롯 콘텐츠 배치')
-    expect(t('common.emptySlot')).toBe('- 비어있음 -')
+    expect(t('tab.create')).toBe('New tab')
+    expect(t('slot.setContent')).toBe('Set slot content')
+    expect(t('common.emptySlot')).toBe('- Empty -')
   })
 
-  it('the return value matches the original ko table (single source check)', () => {
-    expect(t('window.close')).toBe(ko.window.close)
-    expect(t('agent.spawnInto')).toBe(ko.agent.spawnInto)
+  it('the return value matches the en table (single source check)', () => {
+    expect(t('window.close')).toBe(en.window.close)
+    expect(t('agent.spawnInto')).toBe(en.agent.spawnInto)
   })
 })
 
 describe('t() — interpolation', () => {
   it('substitutes the {name} placeholder with params', () => {
-    expect(t('tab.close', { name: 'my tab' })).toBe('탭 닫기: my tab')
+    expect(t('tab.close', { name: 'my tab' })).toBe('Close tab: my tab')
   })
 
   it('builds the default tab name with index', () => {
@@ -42,24 +42,24 @@ describe('t() — interpolation edges (value rescan · regex special characters 
 
   it('regex special characters ($&·$1·\\) pass as literals — not interpreted as substitution backreferences', () => {
     // A function-form replace callback inserts the string as is ($& etc. not interpreted) — a string replacement would break here.
-    expect(t('tab.close', { name: '$&' })).toBe('탭 닫기: $&')
-    expect(t('tab.close', { name: '$1' })).toBe('탭 닫기: $1')
-    expect(t('tab.close', { name: 'a\\b' })).toBe('탭 닫기: a\\b')
+    expect(t('tab.close', { name: '$&' })).toBe('Close tab: $&')
+    expect(t('tab.close', { name: '$1' })).toBe('Close tab: $1')
+    expect(t('tab.close', { name: 'a\\b' })).toBe('Close tab: a\\b')
   })
 
   it('a string without placeholders is returned unchanged', () => {
-    expect(t('tab.next')).toBe('다음 탭(순환)')
+    expect(t('tab.next')).toBe('Next tab (cycle)')
   })
 
   it('an extra param (no matching token in the value) is ignored', () => {
     // By type, params cannot be passed to a key with no placeholder, but to confirm runtime safety we bypass with a cast and verify.
     const call = t as unknown as (k: string, p: Record<string, string>) => string
-    expect(call('tab.create', { extra: 'ignored' })).toBe('새 탭')
+    expect(call('tab.create', { extra: 'ignored' })).toBe('New tab')
   })
 
   it('a missing param (token present but no value) keeps the {token} original (not mashed into an empty string)', () => {
     const call = t as unknown as (k: string, p: Record<string, string>) => string
-    expect(call('tab.close', {})).toBe('탭 닫기: {name}')
+    expect(call('tab.close', {})).toBe('Close tab: {name}')
     expect(call('common.defaultTabName', {})).toBe('View {index}')
   })
 
@@ -76,7 +76,7 @@ describe('t() — interpolation edges (value rescan · regex special characters 
     const interp = __test__.interpolate
     expect(interp('{}', { '': 'x' })).toBe('{}')
     expect(interp('{ }', { ' ': 'x' })).toBe('{ }')
-    expect(interp('{한글}', { 한글: 'x' })).toBe('{한글}')
+    expect(interp('{한글}', { 한글: 'x' })).toBe('{한글}') // hangul-ok
     expect(interp('{first-name}', { 'first-name': 'x' })).toBe('{first-name}')
     expect(interp('{name}', { name: 'ok' })).toBe('ok')
     // It must be the global (g) flag so repeated tokens are all substituted.
@@ -156,10 +156,10 @@ describe('en table — runtime immutability (FIX E)', () => {
 })
 
 describe('UI language (ADR-0372 · ADR-0373)', () => {
-  // The setup file starts every test file in Korean; each case here leaves it that way.
+  // The setup file starts every test file in English; each case here leaves it that way.
   afterEach(() => {
-    setLanguage('ko')
-    document.documentElement.lang = 'ko'
+    setLanguage('en')
+    document.documentElement.lang = 'en'
   })
 
   /** A fresh copy of the module graph, booted from whatever `<html lang>` holds now. */
@@ -185,30 +185,30 @@ describe('UI language (ADR-0372 · ADR-0373)', () => {
     document.documentElement.lang = 'ko'
     const fresh = await bootFresh()
     expect(fresh.getLanguage()).toBe('ko')
-    expect(fresh.t('tab.create')).toBe('새 탭')
+    expect(fresh.t('tab.create')).toBe('새 탭') // hangul-ok
   })
 
   it('a module-scope t() right after import already resolves (synchronous init)', async () => {
-    document.documentElement.lang = 'ko'
+    document.documentElement.lang = 'en'
     vi.resetModules()
     const { MODULE_SCOPE_TITLE } = await import('./moduleScopeTitle.fixture')
-    expect(MODULE_SCOPE_TITLE).toBe('새 탭')
+    expect(MODULE_SCOPE_TITLE).toBe('New tab')
   })
 
   it('setLanguage changes t() output, updates <html lang> and notifies once', () => {
     const listener = vi.fn()
     const unsubscribe = subscribeLanguage(listener)
     try {
-      setLanguage('en')
-      expect(getLanguage()).toBe('en')
-      expect(t('tab.create')).toBe('New tab')
-      expect(t('tab.close', { name: 'X' })).toBe('Close tab: X')
-      expect(document.documentElement.lang).toBe('en')
+      setLanguage('ko')
+      expect(getLanguage()).toBe('ko')
+      expect(t('tab.create')).toBe('새 탭') // hangul-ok
+      expect(t('tab.close', { name: 'X' })).toBe('탭 닫기: X') // hangul-ok
+      expect(document.documentElement.lang).toBe('ko')
       expect(listener).toHaveBeenCalledTimes(1)
 
-      setLanguage('ko')
-      expect(t('tab.create')).toBe('새 탭')
-      expect(document.documentElement.lang).toBe('ko')
+      setLanguage('en')
+      expect(t('tab.create')).toBe('New tab')
+      expect(document.documentElement.lang).toBe('en')
       expect(listener).toHaveBeenCalledTimes(2)
     } finally {
       unsubscribe()
@@ -220,7 +220,7 @@ describe('UI language (ADR-0372 · ADR-0373)', () => {
     const unsubscribe = subscribeLanguage(listener)
     try {
       document.documentElement.lang = 'marker'
-      setLanguage('ko')
+      setLanguage('en')
       expect(listener).not.toHaveBeenCalled()
       expect(document.documentElement.lang).toBe('marker')
     } finally {
@@ -236,13 +236,13 @@ describe('UI language (ADR-0372 · ADR-0373)', () => {
       document.documentElement.lang = 'marker'
       expect(setAny('fr')).toBe(false)
       expect(setAny('KO')).toBe(false)
-      expect(getLanguage()).toBe('ko')
-      expect(t('tab.create')).toBe('새 탭')
+      expect(getLanguage()).toBe('en')
+      expect(t('tab.create')).toBe('New tab')
       expect(document.documentElement.lang).toBe('marker')
       expect(listener).not.toHaveBeenCalled()
 
-      expect(setLanguage('ko')).toBe(true) // The current value — accepted, nothing to do.
-      expect(setLanguage('en')).toBe(true)
+      expect(setLanguage('en')).toBe(true) // The current value — accepted, nothing to do.
+      expect(setLanguage('ko')).toBe(true)
       expect(listener).toHaveBeenCalledTimes(1)
     } finally {
       unsubscribe()
@@ -258,29 +258,29 @@ describe('UI language (ADR-0372 · ADR-0373)', () => {
   it('a direct changeLanguage on the instance does not split the miss check and the lookup', () => {
     const { i18n } = __test__
     try {
-      void i18n.changeLanguage('en')
-      expect(t('tab.create')).toBe('새 탭')
-    } finally {
       void i18n.changeLanguage('ko')
+      expect(t('tab.create')).toBe('New tab')
+    } finally {
+      void i18n.changeLanguage('en')
     }
   })
 
   it('an unsubscribed listener is not called', () => {
     const listener = vi.fn()
     subscribeLanguage(listener)()
-    setLanguage('en')
+    setLanguage('ko')
     expect(listener).not.toHaveBeenCalled()
   })
 
   it('params named like i18next options (count, lng, context, defaultValue, ns) are plain values', () => {
-    expect(t('chat.queuedMore', { count: '3' })).toBe('외 3개')
+    expect(t('chat.queuedMore', { count: '3' })).toBe('+3 more')
     const call = t as unknown as (k: string, p: Record<string, string>) => string
-    expect(call('tab.close', { name: 'X', lng: 'en' })).toBe('탭 닫기: X')
-    expect(call('tab.create', { context: 'c', defaultValue: 'd', ns: 'other', count: '2' })).toBe('새 탭')
+    expect(call('tab.close', { name: 'X', lng: 'ko' })).toBe('Close tab: X')
+    expect(call('tab.create', { context: 'c', defaultValue: 'd', ns: 'other', count: '2' })).toBe('New tab')
   })
 
   it('<b>& in a param is not escaped', () => {
-    expect(t('tab.close', { name: '<b>&' })).toBe('탭 닫기: <b>&')
+    expect(t('tab.close', { name: '<b>&' })).toBe('Close tab: <b>&')
   })
 
   it('a bare namespace or a key that is not exactly ns.key returns the key unchanged', () => {
@@ -294,18 +294,18 @@ describe('UI language (ADR-0372 · ADR-0373)', () => {
 
   describe('values no table holds (planted on the instance and restored)', () => {
     const { i18n } = __test__
-    const original = ko.tab.create
+    const original = en.tab.create
     afterEach(() => {
-      i18n.addResource('ko', 'translation', 'tab.create', original)
+      i18n.addResource('en', 'translation', 'tab.create', original)
     })
 
     it('$t(...) in a value stays literal (no nesting)', () => {
-      i18n.addResource('ko', 'translation', 'tab.create', 'pre $t(tab.closeCmd) post')
+      i18n.addResource('en', 'translation', 'tab.create', 'pre $t(tab.closeCmd) post')
       expect(t('tab.create')).toBe('pre $t(tab.closeCmd) post')
     })
 
     it('an empty value returns an empty string', () => {
-      i18n.addResource('ko', 'translation', 'tab.create', '')
+      i18n.addResource('en', 'translation', 'tab.create', '')
       expect(t('tab.create')).toBe('')
     })
   })
@@ -354,9 +354,9 @@ type Ko = typeof ko
 type KoWithTab<Tab> = { readonly [N in keyof Ko]: N extends 'tab' ? Tab : Ko[N] }
 type MissingKey = KoWithTab<Omit<Ko['tab'], 'close'>>
 type ExtraKey = KoWithTab<Ko['tab'] & { readonly extra: 'extra' }>
-type RenamedPlaceholder = KoWithTab<Omit<Ko['tab'], 'close'> & { readonly close: '탭 닫기: {title}' }>
-type DroppedPlaceholder = KoWithTab<Omit<Ko['tab'], 'close'> & { readonly close: '탭 닫기' }>
-type AddedPlaceholder = KoWithTab<Omit<Ko['tab'], 'create'> & { readonly create: '새 탭 {name}' }>
+type RenamedPlaceholder = KoWithTab<Omit<Ko['tab'], 'close'> & { readonly close: 'Close tab: {title}' }>
+type DroppedPlaceholder = KoWithTab<Omit<Ko['tab'], 'close'> & { readonly close: 'Close tab' }>
+type AddedPlaceholder = KoWithTab<Omit<Ko['tab'], 'create'> & { readonly create: 'New tab {name}' }>
 type MissingNamespace = Omit<Ko, 'dialog'>
 type ExtraNamespace = Ko & { readonly extra: { readonly a: 'a' } }
 

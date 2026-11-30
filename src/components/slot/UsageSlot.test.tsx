@@ -181,7 +181,7 @@ function resetText(epochSecs: number): string {
 
 /** The name of the reset time (tooltip · assistive tech) — in the visible spot an hourglass stands instead of a word (ADR-0259). */
 function resetName(epochSecs: number): string {
-  return `리셋 ${resetText(epochSecs)}`
+  return `Resets at ${resetText(epochSecs)}`
 }
 
 /** The reset spot of the popup window row — the hourglass marker (tooltip = name) and the remaining time after it. */
@@ -258,9 +258,9 @@ describe('mount and enabled companies', () => {
     seed(snap('claude'))
     mount(false, false)
     const hint = q('[data-usage-hint]')!
-    expect(hint.textContent).toBe('클릭해서 표시할 항목 고르기')
+    expect(hint.textContent).toBe('Click to choose what to show')
     expect(summary().contains(hint)).toBe(true)
-    expect(summary().textContent).toBe('클릭해서 표시할 항목 고르기')
+    expect(summary().textContent).toBe('Click to choose what to show')
     expect(q('[data-usage-vendor]')).toBeNull()
     expect(refreshButton()).toBeNull()
     const popup = openPopup()
@@ -325,7 +325,7 @@ describe('value · color · bar', () => {
     }
     expect(within(summary()).queryAllByRole('meter', { hidden: true })).toHaveLength(0)
     expect(summary().getAttribute('aria-label')).toBe(
-      'Claude 5시간 62% 남음, 주간 41% 남음 (로그인 필요) · Codex 5시간 62% 남음, 주간 값 없음 (갱신 중)',
+      'Claude: 5-hour 62% left, Weekly 41% left (Sign-in required) · Codex: 5-hour 62% left, Weekly No value (Refreshing)',
     )
   })
 
@@ -337,8 +337,8 @@ describe('value · color · bar', () => {
     expect(meters[0].getAttribute('aria-valuenow')).toBe('19')
     expect(meters[0].getAttribute('aria-valuemin')).toBe('0')
     expect(meters[0].getAttribute('aria-valuemax')).toBe('100')
-    expect(meters[0].getAttribute('aria-valuetext')).toBe('19% 남음')
-    expect(meters[0].getAttribute('aria-label')).toBe('Claude 5시간 남은 양')
+    expect(meters[0].getAttribute('aria-valuetext')).toBe('19% left')
+    expect(meters[0].getAttribute('aria-label')).toBe('Claude 5-hour limit remaining')
   })
 
   it('color is tokens only — per-band fill and text color tokens, even under 20% only color with no symbol (R10 revision 2026-09-29)', () => {
@@ -409,15 +409,15 @@ describe('width stage', () => {
       expect(cell('five_hour').textContent).toBe(resetText(NOW + 7_980))
       expect(cell('weekly').textContent).toBe(resetText(NOW + 86_400 * 3))
       expect(cell('weekly').textContent).toMatch(/^\d{1,2}\/\d{1,2} \d{2}:\d{2}$/)
-      expect(cell('weekly').textContent).not.toMatch(/[일월화수목금토]/)
+      expect(cell('weekly').textContent).not.toMatch(/Mon|Tue|Wed|Thu|Fri|Sat|Sun/)
       expect(cell('five_hour').getAttribute('title')).toBe(resetName(NOW + 7_980))
       expect(cell('weekly').getAttribute('title')).toBe(resetName(NOW + 86_400 * 3))
       // The word 「reset」 is only in the tooltip — it is absent from the DOM text (ADR-0259 decision 3).
-      expect(summary().textContent).not.toMatch(/리셋|뒤|↻/)
+      expect(summary().textContent).not.toMatch(/Reset|\(in |↻/)
     }
     toStage(3)
     expect(summary().querySelectorAll('[data-usage-reset-clock]')).toHaveLength(0)
-    expect(summary().textContent).not.toContain('리셋')
+    expect(summary().textContent).not.toContain('Reset')
     expect(q('[data-usage-numbers]')!.textContent).toBe('62·41')
     expect(within(summary()).queryAllByRole('meter')).toHaveLength(0)
   })
@@ -488,7 +488,7 @@ describe('status badge and sentence', () => {
     expect(q('[data-usage-status-line]', openPopup())).toBeNull()
   })
 
-  it('five state phrases (Korean · Unavailable does not assert a cause)', () => {
+  it('five state phrases (Unavailable does not assert a cause)', () => {
     const texts: string[] = []
     for (const [, state] of FIVE_STATES) {
       cleanup()
@@ -498,16 +498,16 @@ describe('status badge and sentence', () => {
       texts.push(q('[data-usage-badge]')!.getAttribute('aria-label')!)
     }
     expect(texts).toEqual([
-      'Claude 설치 안 됨',
-      'Claude 로그인 필요 (auth_error)',
-      'Claude 이 계정의 한도 정보를 받을 수 없음 (limits_unavailable)',
-      `Claude 조회 실패 — 응답: rate_limits_available: true, rate_limits: null · 다음 시도 ${formatClock(NOW + 300)}`,
-      'Claude 거절됨 — 12분 뒤 (rate_limited · 429)',
+      'Claude: Not installed',
+      'Claude: Sign-in required (auth_error)',
+      'Claude: Limit information is unavailable for this account (limits_unavailable)',
+      `Claude: Could not fetch — Response: rate_limits_available: true, rate_limits: null · next try at ${formatClock(NOW + 300)}`,
+      'Claude: Rejected — retry in 12m (rate_limited · 429)',
     ])
   })
 
   it('upstream raw text as is without translation or sanitizing · code in parentheses after the source · company name once at the line head', () => {
-    const upstream = '{kind} 원문 $& <b>'
+    const upstream = '{kind} raw $& <b>'
     seed(
       snap('codex', {
         state: { kind: 'Failed', next_attempt_in_secs: 60, detail: { kind: 'rpc_error', code: -32001, upstream } },
@@ -515,7 +515,7 @@ describe('status badge and sentence', () => {
     )
     mount(false, true)
     expect(q('[data-usage-badge="codex"]')!.getAttribute('aria-label')).toBe(
-      `Codex 조회 실패 — 응답 (-32001): ${upstream} · 다음 시도 ${formatClock(NOW + 60)}`,
+      `Codex: Could not fetch — Response (-32001): ${upstream} · next try at ${formatClock(NOW + 60)}`,
     )
   })
 })
@@ -533,13 +533,13 @@ describe('stale · expired · refreshing', () => {
     const stale = valueOf('claude', 'five_hour')!
     expect(stale.hasAttribute('data-usage-stale')).toBe(true)
     expect(stale.style.opacity).toBe('0.5')
-    expect(stale.getAttribute('title')).toBe('30분 넘게 새로 들어오지 않은 값')
+    expect(stale.getAttribute('title')).toBe('No new value for more than 30 minutes')
     const fresh = valueOf('claude', 'weekly')!
     expect(fresh.hasAttribute('data-usage-stale')).toBe(false)
     expect(fresh.style.opacity).toBe('')
     // Only the number is dimmed — the bar and name stay as they are.
     expect(q('[data-usage-vendor="claude"][data-usage-window="five_hour"] [data-usage-bar]')!.style.opacity).toBe('')
-    expect(summary().textContent).not.toMatch(/분 전|방금/)
+    expect(summary().textContent).not.toMatch(/m ago|Just now/)
 
     const popup = openPopup()
     expect(q('[data-usage-value][data-usage-stale]', popup)).toBeNull()
@@ -547,10 +547,10 @@ describe('stale · expired · refreshing', () => {
     expect(popup.querySelectorAll('[data-usage-age]')).toHaveLength(1)
     // The head's age = the older of the two windows (1801 seconds) — past 30 minutes it is amber (ADR-0259 decision 4).
     const age = q('[data-usage-age]', popupHead(popup, 'claude'))!
-    expect(age.textContent).toBe('30분 전')
+    expect(age.textContent).toBe('30m ago')
     expect(age.hasAttribute('data-usage-stale')).toBe(true)
     expect(age.style.color).toBe('var(--usage-stale)')
-    expect(age.getAttribute('title')).toBe('30분 넘게 새로 들어오지 않은 값')
+    expect(age.getAttribute('title')).toBe('No new value for more than 30 minutes')
   })
 
   it('after the reset time passes (or daemon latch) hides % and remaining time and shows 「reset — waiting for refresh」', () => {
@@ -565,14 +565,14 @@ describe('stale · expired · refreshing', () => {
       toStage(n)
       for (const w of ['five_hour', 'weekly']) {
         const seg = q(`[data-usage-vendor="claude"][data-usage-window="${w}"]`, summary())!
-        expect(q('[data-usage-value]', seg)!.textContent).toBe('리셋됨 — 갱신 대기')
+        expect(q('[data-usage-value]', seg)!.textContent).toBe('Reset — waiting for update')
         expect(seg.textContent).not.toMatch(/%/)
         expect(q('[data-usage-reset-clock]', seg)).toBeNull()
         expect(q('[data-usage-bar]', seg)).toBeNull()
       }
     }
     toStage(3)
-    expect(q('[data-usage-numbers]')!.textContent).toBe('리셋됨·리셋됨')
+    expect(q('[data-usage-numbers]')!.textContent).toBe('Reset·Reset')
   })
 
   it('when the local wall clock passes the reset time it becomes expired without a request', () => {
@@ -580,7 +580,7 @@ describe('stale · expired · refreshing', () => {
     mount(true, false)
     expect(valueOf('claude', 'five_hour')!.textContent).toBe('62%')
     advance(120_000)
-    expect(valueOf('claude', 'five_hour')!.textContent).toBe('리셋됨 — 갱신 대기')
+    expect(valueOf('claude', 'five_hour')!.textContent).toBe('Reset — waiting for update')
     expect(client.getUsageSnapshot).toHaveBeenCalledTimes(1)
   })
 
@@ -615,13 +615,13 @@ describe('stale · expired · refreshing', () => {
     const popup = openPopup()
     const reset = () => popupReset(q('[data-usage-window="five_hour"]', popup)!)
     expect(reset().text).toBe(formatResetAt(NOW + 7_980, NOW))
-    expect(reset().after).toBe('(2시간 13분 뒤)')
-    expect(q('[data-usage-age]', popup)!.textContent).toBe('방금')
+    expect(reset().after).toBe('(in 2h 13m)')
+    expect(q('[data-usage-age]', popup)!.textContent).toBe('Just now')
     const before = q('[data-usage-badge]')!.getAttribute('aria-label')
-    expect(before).toBe(`Claude 조회 실패 · 다음 시도 ${formatClock(NOW + 600)}`)
+    expect(before).toBe(`Claude: Could not fetch · next try at ${formatClock(NOW + 600)}`)
 
     advance(60_000)
-    expect(reset().after).toBe('(2시간 12분 뒤)')
+    expect(reset().after).toBe('(in 2h 12m)')
     expect(q('[data-usage-age]', popup)!.textContent).toBe(formatAge(60))
     // The next attempt time itself points to the same instant (relative seconds from the receipt moment − elapsed seconds + now).
     expect(q('[data-usage-badge]')!.getAttribute('aria-label')).toBe(before)
@@ -632,9 +632,9 @@ describe('stale · expired · refreshing', () => {
   it('refusal wait 「in N min」 also gives the time that elapsed since receipt', () => {
     seed(snap('claude', { state: { kind: 'Rejected', retry_in_secs: 720, detail: null } }))
     mount(true, false)
-    expect(q('[data-usage-badge]')!.getAttribute('aria-label')).toBe('Claude 거절됨 — 12분 뒤')
+    expect(q('[data-usage-badge]')!.getAttribute('aria-label')).toBe('Claude: Rejected — retry in 12m')
     advance(5 * 60_000)
-    expect(q('[data-usage-badge]')!.getAttribute('aria-label')).toBe('Claude 거절됨 — 7분 뒤')
+    expect(q('[data-usage-badge]')!.getAttribute('aria-label')).toBe('Claude: Rejected — retry in 7m')
   })
 })
 
@@ -695,12 +695,12 @@ describe('popup', () => {
     const five = q('[data-usage-window="five_hour"]', claude)!
     expect(q('[data-usage-value]', five)!.textContent).toBe('62%')
     expect(popupReset(five).text).toBe(formatResetAt(NOW + 7_980, NOW))
-    expect(popupReset(five).after).toBe('(2시간 13분 뒤)')
+    expect(popupReset(five).after).toBe('(in 2h 13m)')
     expect(popupReset(q('[data-usage-window="weekly"]', claude)!).text).toBe(formatResetAt(NOW + 86_400 * 3, NOW))
     expect(q('[data-usage-window] [data-usage-age]', claude)).toBeNull()
     expect(claude.querySelectorAll('[data-usage-age]')).toHaveLength(1)
-    expect(q('[data-usage-age]', popupHead(popup, 'claude'))!.textContent).toBe('2분 전')
-    expect(q('[data-usage-plan]', claude)!.textContent).toBe('플랜: max_20x')
+    expect(q('[data-usage-age]', popupHead(popup, 'claude'))!.textContent).toBe('2m ago')
+    expect(q('[data-usage-plan]', claude)!.textContent).toBe('Plan: max_20x')
     expect(q('[data-usage-window="model:Opus"] [data-usage-value]', claude)!.textContent).toBe('30%')
     expect(q('[data-usage-window="model:Sonnet"]', claude)).toBeNull()
     expect(q('[data-usage-plan]', q('[data-usage-popup-vendor="codex"]', popup)!)).toBeNull()
@@ -714,7 +714,7 @@ describe('popup', () => {
     expect(weekly.text).toBe(resetText(NOW + 86_400 * 3))
     expect(weekly.text).toMatch(/^\d{1,2}\/\d{1,2} \d{2}:\d{2}$/)
     expect(weekly.name).toBe(resetName(NOW + 86_400 * 3))
-    expect(weekly.after).toBe('(3일 뒤)')
+    expect(weekly.after).toBe('(in 3d)')
   })
 
   it('「usage page ↗」 → openUrl with the exact address · title states the destination', () => {
@@ -724,7 +724,7 @@ describe('popup', () => {
     const popup = openPopup()
     const claudeLink = q('[data-usage-link="claude"]', popup)!
     const codexLink = q('[data-usage-link="codex"]', popup)!
-    expect(claudeLink.textContent).toBe('사용량 페이지 ↗')
+    expect(claudeLink.textContent).toBe('Usage page ↗')
     expect(claudeLink.getAttribute('title')).toContain('https://claude.ai/settings/usage')
     fireEvent.click(claudeLink)
     fireEvent.click(codexLink)
@@ -740,12 +740,12 @@ describe('popup', () => {
     mount()
     const popup = openPopup()
     expect(q('[data-usage-refresh]', popup)).toBeNull()
-    expect(within(popup).getAllByRole('button', { name: /새로고침/ })).toEqual([
+    expect(within(popup).getAllByRole('button', { name: /Refresh/ })).toEqual([
       vendorRefresh(popup, 'claude'),
       vendorRefresh(popup, 'codex'),
     ])
-    expect(within(popup).getByRole('button', { name: 'Claude 사용량 새로고침' })).toBe(vendorRefresh(popup, 'claude'))
-    expect(within(popup).getByRole('button', { name: 'Codex 사용량 새로고침' })).toBe(vendorRefresh(popup, 'codex'))
+    expect(within(popup).getByRole('button', { name: 'Refresh Claude usage' })).toBe(vendorRefresh(popup, 'claude'))
+    expect(within(popup).getByRole('button', { name: 'Refresh Codex usage' })).toBe(vendorRefresh(popup, 'codex'))
     for (const vendor of ['claude', 'codex']) {
       const button = vendorRefresh(popup, vendor)
       expect(popupHead(popup, vendor).contains(button)).toBe(true)
@@ -762,7 +762,7 @@ describe('popup', () => {
     mount()
     const popup = openPopup()
     expect(q('[data-usage-status-line="claude"] [data-usage-status-text]', popup)!.textContent).toBe(
-      'Claude 거절됨 — 10분 뒤',
+      'Claude: Rejected — retry in 10m',
     )
   })
 
@@ -811,18 +811,18 @@ describe('popup company head', () => {
     const [name, plan, sep, group] = [...head.children] as HTMLElement[]
     expect(name.textContent).toBe('Claude')
     expect(plan.hasAttribute('data-usage-plan')).toBe(true)
-    expect(plan.textContent).toBe('플랜: max')
+    expect(plan.textContent).toBe('Plan: max')
     expect(sep.textContent).toBe('·')
     expect(sep.getAttribute('aria-hidden')).toBe('true')
     expect([...group.children]).toEqual([q('[data-usage-age]', head), vendorRefresh(popup, 'claude')])
-    expect(q('[data-usage-age]', head)!.textContent).toBe('1분 전')
+    expect(q('[data-usage-age]', head)!.textContent).toBe('1m ago')
     // The lucide icon is only ⟳ — no clock icon is attached to the age.
     expect([...head.querySelectorAll('svg.lucide')].map(svg => svg.closest('button'))).toEqual([
       vendorRefresh(popup, 'claude'),
     ])
     act(() => useUsageStore.setState({ pending: { claude: 1 } }))
     expect(head.children).toHaveLength(4)
-    expect(head.textContent).not.toContain('갱신 중')
+    expect(head.textContent).not.toContain('Refreshing')
     expect(vendorRefresh(popup, 'claude').getAttribute('data-usage-refreshing')).toBe('claude')
     expect(vendorRefresh(popup, 'claude').parentElement).toBe(group)
   })
@@ -833,7 +833,7 @@ describe('popup company head', () => {
     const head = popupHead(openPopup(), 'codex')
     expect(q('[data-usage-plan]', head)).toBeNull()
     expect(head.children).toHaveLength(2)
-    expect(head.textContent).toBe('Codex방금')
+    expect(head.textContent).toBe('CodexJust now')
   })
 
   it('age = the oldest of 5-hour and weekly — an older per-model window is not included (amber is the same)', () => {
@@ -849,7 +849,7 @@ describe('popup company head', () => {
     mount(true, false)
     const popup = openPopup()
     const age = q('[data-usage-age]', popupHead(popup, 'claude'))!
-    expect(age.textContent).toBe('10분 전')
+    expect(age.textContent).toBe('10m ago')
     expect(age.hasAttribute('data-usage-stale')).toBe(false)
     expect(q('[data-usage-window="model:Opus"] [data-usage-value]', popup)!.textContent).toBe('30%')
   })
@@ -857,7 +857,7 @@ describe('popup company head', () => {
   it('if one window is missing the remaining window\'s age · if both windows have no value no age (even if a per-model window has a value · Unavailable too) · ⟳ remains', () => {
     seed(snap('claude', { weekly: null, five_hour: { used_pct: 38, resets_at: NOW + 7_980, age_secs: 300, expired: false } }))
     mount(true, false)
-    expect(q('[data-usage-age]', popupHead(openPopup(), 'claude'))!.textContent).toBe('5분 전')
+    expect(q('[data-usage-age]', popupHead(openPopup(), 'claude'))!.textContent).toBe('5m ago')
 
     cleanup()
     seed(
@@ -895,7 +895,7 @@ describe('popup company head', () => {
     seed(at(STALE_AFTER_SECS, 1))
     mount(true, false)
     const fresh = q('[data-usage-age]', popupHead(openPopup(), 'claude'))!
-    expect(fresh.textContent).toBe('30분 전')
+    expect(fresh.textContent).toBe('30m ago')
     expect(fresh.hasAttribute('data-usage-stale')).toBe(false)
     expect(fresh.hasAttribute('title')).toBe(false)
     expect(fresh.style.color).toBe('var(--text-muted)')
@@ -906,7 +906,7 @@ describe('popup company head', () => {
     const stale = q('[data-usage-age]', popupHead(openPopup(), 'claude'))!
     expect(stale.hasAttribute('data-usage-stale')).toBe(true)
     expect(stale.style.color).toBe('var(--usage-stale)')
-    expect(stale.getAttribute('title')).toBe('30분 넘게 새로 들어오지 않은 값')
+    expect(stale.getAttribute('title')).toBe('No new value for more than 30 minutes')
     // In the small display only the number is dimmed — the same window goes stale at the same moment.
     expect(valueOf('claude', 'five_hour')!.hasAttribute('data-usage-stale')).toBe(true)
   })
@@ -924,7 +924,7 @@ describe('popup company head', () => {
     expect(age().hasAttribute('data-usage-stale')).toBe(false)
     advance(60_000)
     expect(age().hasAttribute('data-usage-stale')).toBe(true)
-    expect(age().textContent).toBe('30분 전')
+    expect(age().textContent).toBe('30m ago')
     expect(client.refreshUsageLimits).not.toHaveBeenCalled()
     expect(client.getUsageSnapshot).toHaveBeenCalledTimes(1)
   })
@@ -1058,7 +1058,7 @@ describe('reset notation = hourglass', () => {
       expectHourglass(row, reset.mark, at)
       // The remaining time is outside the marker that carries the name — it stays as visible text (assistive tech reads it too) and is not part of the name.
       expect(reset.mark.contains(q('[data-usage-reset-in]', row))).toBe(false)
-      expect(reset.name).not.toContain('뒤')
+      expect(reset.name).not.toContain('(in ')
       expect(q('[data-usage-reset-at]', row)!.textContent).toBe(`${resetText(at)} ${reset.after}`)
     }
   })
@@ -1117,7 +1117,7 @@ describe('⟳ of the small display', () => {
       expect(q('svg', refresh)).not.toBeNull()
       expect(refresh.textContent).toBe('')
     }
-    expect(screen.getByRole('button', { name: '사용량 새로고침' })).toBe(refreshButton())
+    expect(screen.getByRole('button', { name: 'Refresh usage' })).toBe(refreshButton())
   })
 
   it('it does not go inside the summary button — interactive elements do not overlap and there is no button or input inside the summary button', () => {
@@ -1247,7 +1247,7 @@ describe('display toggle row of the popup', () => {
     const row = q('[data-usage-show-toggles]', popup)!
     expect(popup.lastElementChild).toBe(row)
     expect(row.getAttribute('role')).toBe('group')
-    expect(within(popup).getByRole('group', { name: '슬롯에 표시:' })).toBe(row)
+    expect(within(popup).getByRole('group', { name: 'Show on slot:' })).toBe(row)
     expect(row.style.flexWrap).toBe('wrap')
     expect(toggles(popup).map(c => c.getAttribute('data-usage-show'))).toEqual(['claude', 'codex'])
     expect(toggles(popup).map(c => c.checked)).toEqual([true, false])
@@ -1508,7 +1508,7 @@ describe('height · windows carrying only a reset', () => {
     expect(q('[data-usage-bar]', row)).toBeNull()
     expect(q('[role="meter"]', row)).toBeNull()
     expect(popupReset(row).text).toBe(formatResetAt(NOW + 600, NOW))
-    expect(popupReset(row).after).toBe('(10분 뒤)')
+    expect(popupReset(row).after).toBe('(in 10m)')
     expect(q('[data-usage-age]', row)).toBeNull()
   })
 })
@@ -1684,7 +1684,7 @@ describe('company icon', () => {
       }
       // The name text was dropped from the small display — only the summary button's accessibility name carries the name.
       expect(summary().textContent).not.toMatch(/Claude|Codex|Cl|Cx/)
-      expect(summary().getAttribute('aria-label')).toMatch(/^Claude .* · Codex /)
+      expect(summary().getAttribute('aria-label')).toMatch(/^Claude: .* · Codex: /)
     }
   })
 
@@ -1909,7 +1909,7 @@ describe('popup one table', () => {
     expect(columns(row('claude', 'weekly'))).toEqual(['1', '2', '3'])
     const expired = row('codex', 'five_hour')
     expect(columns(expired)).toEqual(['1', '2 / -1'])
-    expect(q('[data-usage-value]', expired)!.textContent).toBe('리셋됨 — 갱신 대기')
+    expect(q('[data-usage-value]', expired)!.textContent).toBe('Reset — waiting for update')
   })
 })
 

@@ -65,21 +65,21 @@ describe('mergeTreeNodes', () => {
   })
 
   it('only running (no profile) → all running nodes, ad-hoc shell shown as is', () => {
-    const out = mergeTreeNodes([], [agent('a', '코더'), agent('b')])
+    const out = mergeTreeNodes([], [agent('a', 'coder'), agent('b')])
     expect(out).toHaveLength(2)
-    expect(out[0]).toMatchObject({ id: 'a', name: '코더', kind: 'running', status: 'Running' })
+    expect(out[0]).toMatchObject({ id: 'a', name: 'coder', kind: 'running', status: 'Running' })
     expect(out[1]).toMatchObject({ id: 'b', kind: 'running' })
   })
 
   it('only reserved (none running) → all reserved nodes (status=Reserved, canInterrupt=false)', () => {
-    const out = mergeTreeNodes([profile('p1', '예약1'), profile('p2', '예약2')], [])
+    const out = mergeTreeNodes([profile('p1', 'reserved1'), profile('p2', 'reserved2')], [])
     expect(out).toHaveLength(2)
-    expect(out[0]).toMatchObject({ id: 'p1', name: '예약1', kind: 'reserved', status: 'Reserved', canInterrupt: false })
+    expect(out[0]).toMatchObject({ id: 'p1', name: 'reserved1', kind: 'reserved', status: 'Reserved', canInterrupt: false })
     expect(out[1]).toMatchObject({ id: 'p2', kind: 'reserved' })
   })
 
   it('both (not overlapping) → running first, reserved after', () => {
-    const out = mergeTreeNodes([profile('p1', '예약')], [agent('a', '실행')])
+    const out = mergeTreeNodes([profile('p1', 'reserved')], [agent('a', 'running')])
     expect(out.map(n => n.id)).toEqual(['a', 'p1'])
     expect(out[0].kind).toBe('running')
     expect(out[1].kind).toBe('reserved')
@@ -87,29 +87,29 @@ describe('mergeTreeNodes', () => {
 
   it('duplicate id (profile spawned and running) → running wins, reserved absorbed (no duplicate)', () => {
     const out = mergeTreeNodes(
-      [profile('same', '프로필이름'), profile('p2', '여전히예약')],
-      [agent('same', '실행중이름')],
+      [profile('same', 'profile name'), profile('p2', 'still reserved')],
+      [agent('same', 'running name')],
     )
     expect(out.filter(n => n.id === 'same')).toHaveLength(1)
     const same = out.find(n => n.id === 'same')!
     expect(same.kind).toBe('running')
-    expect(same.name).toBe('실행중이름')
+    expect(same.name).toBe('running name')
     expect(out.find(n => n.id === 'p2')).toMatchObject({ kind: 'reserved' })
   })
 
   // ── ADR-0061 enrichment: display_name override propagation ──────────────────────────────
   it('display_name override → a reserved node takes it directly from the profile, a running node inherits it from the matching profile', () => {
     const out = mergeTreeNodes(
-      [profile('p-run', '', 0, '실행override'), profile('p-res', '', 0, '예약override')],
+      [profile('p-run', '', 0, 'running override'), profile('p-res', '', 0, 'reserved override')],
       [agent('p-run'), agent('adhoc')],
     )
-    expect(out.find(n => n.id === 'p-run')?.displayName).toBe('실행override')
+    expect(out.find(n => n.id === 'p-run')?.displayName).toBe('running override')
     expect(out.find(n => n.id === 'adhoc')?.displayName).toBeNull()
-    expect(out.find(n => n.id === 'p-res')?.displayName).toBe('예약override')
+    expect(out.find(n => n.id === 'p-res')?.displayName).toBe('reserved override')
   })
 
   it('without display_name the node displayName=null (basename derivation, existing behavior unchanged)', () => {
-    const out = mergeTreeNodes([profile('p1', '예약1')], [agent('a', '실행')])
+    const out = mergeTreeNodes([profile('p1', 'reserved1')], [agent('a', 'running')])
     expect(out.find(n => n.id === 'p1')?.displayName).toBeNull()
     expect(out.find(n => n.id === 'a')?.displayName).toBeNull()
   })
@@ -118,7 +118,7 @@ describe('mergeTreeNodes', () => {
   //   Reparent needs a real profile on both child and parent (the backend rejects otherwise); hasProfile is the basis of the frontend drag/drop pre-filter.
   describe('hasProfile (drop guard, ADR-0072)', () => {
     it('reserved node → hasProfile=true (made from a profile)', () => {
-      const out = mergeTreeNodes([profile('p1', '예약')], [])
+      const out = mergeTreeNodes([profile('p1', 'reserved')], [])
       expect(out.find(n => n.id === 'p1')?.hasProfile).toBe(true)
     })
 
@@ -147,8 +147,8 @@ describe('mergeTreeNodes', () => {
   // The backend listProfiles/agents may arrive in HashMap order, so unsorted nodes would jump on every refetch; "the same input set always gives the same order".
   describe('deterministic ordering (MINOR-2)', () => {
     it('reserved by created_at ascending, regardless of input order', () => {
-      const p1 = profile('zzz', '나중', 200)
-      const p2 = profile('aaa', '먼저', 100)
+      const p1 = profile('zzz', 'later', 200)
+      const p2 = profile('aaa', 'earlier', 100)
       const a = mergeTreeNodes([p1, p2], []).map(n => n.id)
       const b = mergeTreeNodes([p2, p1], []).map(n => n.id)
       expect(a).toEqual(['aaa', 'zzz'])
@@ -183,14 +183,14 @@ describe('mergeTreeNodes', () => {
     for (const status of terminalStatuses) {
       it(`an agent with status=${status.type} and a profile with the same id → kept as 1 running (does not return to reserved)`, () => {
         const out = mergeTreeNodes(
-          [profile('x', '깡통이름')],
-          [agent('x', '세션이름', true, status)],
+          [profile('x', 'stub name')],
+          [agent('x', 'session name', true, status)],
         )
         expect(out.filter(n => n.id === 'x')).toHaveLength(1)
         const node = out.find(n => n.id === 'x')!
         expect(node.kind).toBe('running')
         expect(node.status).toBe(status.type)
-        expect(node.name).toBe('세션이름')
+        expect(node.name).toBe('session name')
       })
     }
   })
@@ -207,9 +207,9 @@ describe('mergeTreeNodes', () => {
     it('children nest as the parent\'s children (A > B·C) — roots are parents only', () => {
       const out = mergeTreeNodes(
         [
-          profile('A', '부모', 1),
-          profile('B', '자식B', 2, null, 'A'),
-          profile('C', '자식C', 3, null, 'A'),
+          profile('A', 'parent', 1),
+          profile('B', 'child B', 2, null, 'A'),
+          profile('C', 'child C', 3, null, 'A'),
         ],
         [],
       )
@@ -221,7 +221,7 @@ describe('mergeTreeNodes', () => {
       // parent_id comes only from profiles, so the child profile points at A.
       const out = mergeTreeNodes(
         [profile('A', '', 1, null, null), profile('B', '', 2, null, 'A')],
-        [agent('A', '실행부모')],
+        [agent('A', 'running parent')],
       )
       expect(out.map(n => n.id)).toEqual(['A'])
       expect(out[0].kind).toBe('running')
@@ -319,7 +319,7 @@ describe('mergeTreeNodes — lastFailure', () => {
   it('a running node also inherits from the matching profile (the running + last failure combination must be expressible)', () => {
     const out = mergeTreeNodes(
       [profile('a', '', 0, null, null, 'SpawnFailed')],
-      [agent('a', '코더')],
+      [agent('a', 'coder')],
     )
     expect(out[0]).toMatchObject({ kind: 'running', lastFailure: 'SpawnFailed' })
   })

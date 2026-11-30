@@ -135,8 +135,8 @@ describe('RestoreModal — covers and blocks', () => {
     const d = dialog() as HTMLElement
     expect(d.querySelector('[data-restore-saved-at]')?.textContent).toBe(formatSavedAt(at))
     expect(formatSavedAt(at)).toContain('14:03')
-    expect(d.querySelector('[data-restore-windows]')?.textContent).toBe('3개')
-    expect(d.querySelector('[data-restore-tabs]')?.textContent).toBe('7개')
+    expect(d.querySelector('[data-restore-windows]')?.textContent).toBe('3')
+    expect(d.querySelector('[data-restore-tabs]')?.textContent).toBe('7')
   })
 
   it('while up the shortcut dispatcher stops, and runs again after the answer (N4)', async () => {
@@ -180,12 +180,12 @@ describe('RestoreModal — covers and blocks', () => {
     const at = new Date(2026, 9, 21, 14, 3).getTime()
     const options = { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const
     try {
-      expect(formatSavedAt(at)).toBe(new Intl.DateTimeFormat('ko-KR', options).format(at))
-      setLanguage('en')
       expect(formatSavedAt(at)).toBe(new Intl.DateTimeFormat('en-US', options).format(at))
-      expect(formatSavedAt(at)).not.toBe(new Intl.DateTimeFormat('ko-KR', options).format(at))
-    } finally {
       setLanguage('ko')
+      expect(formatSavedAt(at)).toBe(new Intl.DateTimeFormat('ko-KR', options).format(at))
+      expect(formatSavedAt(at)).not.toBe(new Intl.DateTimeFormat('en-US', options).format(at))
+    } finally {
+      setLanguage('en')
     }
   })
 
@@ -203,7 +203,7 @@ describe('RestoreModal — covers and blocks', () => {
     await settle()
     expect(dialog()).not.toBeNull()
     expect(dialog()?.querySelector('[data-restore-saved-at]')).toBeNull()
-    expect(dialog()?.querySelector('[data-restore-tabs]')?.textContent).toBe('5개')
+    expect(dialog()?.querySelector('[data-restore-tabs]')?.textContent).toBe('5')
 
     fireEvent.click(acceptBtn())
     await settle()
@@ -373,7 +373,7 @@ describe('RestoreModal — restore:changed', () => {
     f.server.view = view('awaiting', { tabs: 9 })
     f.push('awaiting')
     await settle()
-    expect(dialog()?.querySelector('[data-restore-tabs]')?.textContent).toBe('9개')
+    expect(dialog()?.querySelector('[data-restore-tabs]')?.textContent).toBe('9')
 
     f.server.view = view('answered')
     f.push('answered')
@@ -401,7 +401,7 @@ describe('RestoreModal — the reject warning splits on durable', () => {
     await settle()
     const text = warningText()
     expect(text).toBe(t('restore.rejectWarningNotSaving'))
-    expect(text).not.toContain('되돌릴 수 없')
+    expect(text).not.toContain('cannot be undone')
     // There are two causes, so we do not name the file.
     expect(text).not.toContain('state.json')
   })

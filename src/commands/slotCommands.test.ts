@@ -158,7 +158,7 @@ describe('core content (slotContentCommands) routing', () => {
 // ADR-0373: titles are resolved when the menu or the list is built — a switch shows the new language with the same items.
 describe('language switch — slot menu and list() titles', () => {
   afterEach(() => {
-    setLanguage('ko')
+    setLanguage('en')
   })
 
   type Shape = { id: string; title: string; children?: Shape[] }
@@ -171,23 +171,23 @@ describe('language switch — slot menu and list() titles', () => {
 
   it('the empty-slot menu: same ids in the same order, titles in the current language', () => {
     const before = shape(buildSlotMenu('empty'))
-    setLanguage('en')
+    setLanguage('ko')
     const after = shape(buildSlotMenu('empty'))
 
     const ids = (s: Shape[]) => s.map(i => [i.id, i.children?.map(c => c.id)])
     expect(ids(after)).toEqual(ids(before))
-    const container = after.find(i => i.id === 'container:slot.newContent')!
+    const container = before.find(i => i.id === 'container:slot.newContent')!
     expect(container.title).toBe('New content')
     expect(container.children!.map(c => c.title)).toEqual(['Open agent tree', 'Open usage limits', 'Open reference graph'])
-    expect(after.find(i => i.id === 'slot.split.topBottom')!.title).toBe('Split horizontally')
-    expect(before.find(i => i.id === 'container:slot.newContent')!.title).toBe('새 콘텐츠')
+    expect(before.find(i => i.id === 'slot.split.topBottom')!.title).toBe('Split horizontally')
+    expect(after.find(i => i.id === 'container:slot.newContent')!.title).toBe('새 콘텐츠') // hangul-ok
   })
 
   it('list() returns titles in the current language', () => {
     const title = (id: string) => list().find(c => c.id === id)?.title
-    expect(title('slot.close')).toBe('닫기')
-    setLanguage('en')
     expect(title('slot.close')).toBe('Close')
     expect(title('slot.split.leftRight')).toBe('Split vertically')
+    setLanguage('ko')
+    expect(title('slot.close')).toBe('닫기') // hangul-ok
   })
 })

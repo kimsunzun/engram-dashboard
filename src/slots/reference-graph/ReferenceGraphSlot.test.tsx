@@ -112,14 +112,14 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
   it('fetches the graph and draws every node with the toolbar', async () => {
     graphOnce(sampleReply())
     render(<ReferenceGraphSlot slotId="slot-1" />)
-    expect(screen.getByRole('toolbar', { name: '참조 그래프 도구' })).toBeTruthy()
+    expect(screen.getByRole('toolbar', { name: 'Reference graph tools' })).toBeTruthy()
     await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
     for (const n of sampleReply().nodes) expect(nodeEl(n.id)).not.toBeNull()
     expect(fake.busCommand).toHaveBeenCalledWith('library.referenceGraph', {})
-    for (const label of ['에이전트', '프리셋', '지시서', '스킬', '훅', '설정', '폴더', '미사용']) {
+    for (const label of ['Agent', 'Preset', 'Instructions', 'Skill', 'Hook', 'Settings', 'Folder', 'Unused']) {
       expect(screen.getByRole('button', { name: label }).getAttribute('aria-pressed')).toBe('true')
     }
-    expect(screen.getByRole('searchbox', { name: '이름으로 찾기' })).toBeTruthy()
+    expect(screen.getByRole('searchbox', { name: 'Search by name' })).toBeTruthy()
   })
 
   it('marks a node holding a problem and a node in an unusable mount', async () => {
@@ -133,7 +133,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
     await waitFor(() => expect(nodeEl('lib/p2.preset.yaml')).not.toBeNull())
     expect(nodeEl('lib/p2.preset.yaml')!.querySelector('[data-problem-badge]')).not.toBeNull()
     expect(nodeEl('lib/p1.preset.yaml')!.querySelector('[data-problem-badge]')).toBeNull()
-    expect(nodeEl('down/x.md')!.textContent).toContain('마운트 없음')
+    expect(nodeEl('down/x.md')!.textContent).toContain('Mount missing')
     expect(nodeEl('down/x.md')!.querySelector('[data-problem-badge]')).toBeNull()
   })
 
@@ -168,7 +168,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
     graphOnce(sampleReply())
     render(<ReferenceGraphSlot slotId="slot-1" />)
     await waitFor(() => expect(nodeEl('agent:alpha')).not.toBeNull())
-    fireEvent.click(screen.getByRole('button', { name: '새로고침' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(fake.busCommand).toHaveBeenCalledWith('library.refresh', {}))
     const names = new Set(fake.busCommand.mock.calls.map(c => c[0]))
     expect([...names].sort()).toEqual(['library.referenceGraph', 'library.refresh'])
@@ -216,7 +216,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
     fireEvent.mouseEnter(nodeEl('lib/p2.preset.yaml')!.closest('.react-flow__node')!, { clientX: 10, clientY: 10 })
     const tip = await screen.findByRole('tooltip')
     expect(tip.querySelectorAll('.rg-popup-problem')).toHaveLength(8)
-    expect(tip.textContent).toContain('외 2개')
+    expect(tip.textContent).toContain('+2 more')
   })
 
   it('shows a node tooltip in the document body, outside the slot', async () => {

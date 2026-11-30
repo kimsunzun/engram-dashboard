@@ -86,21 +86,21 @@ describe('ConnectionNotice — what the band says', () => {
     emit('down', PLAIN, 'cannot write to the data folder (C:\\x): Access is denied. (os error 5) — please extract to a writable location')
     const alert = screen.getByRole('alert')
     expect(alert.getAttribute('data-band')).toBe('not_connected')
-    expect(alert.textContent).toContain('데몬에 연결하지 못했습니다.')
+    expect(alert.textContent).toContain('Could not connect to the daemon.')
     expect(alert.textContent).toContain('writable location')
   })
 
   it('band ① without a cause shows the head only', () => {
     render(<ConnectionNotice />)
     emit('down', PLAIN)
-    expect(screen.getByRole('alert').firstElementChild?.textContent).toBe('데몬에 연결하지 못했습니다.')
+    expect(screen.getByRole('alert').firstElementChild?.textContent).toBe('Could not connect to the daemon.')
   })
 
   it('band ① refused shows the refusal and hides the start cause', () => {
     render(<ConnectionNotice />)
     emit('down', REFUSED, 'folder problem')
     const text = screen.getByRole('alert').textContent
-    expect(text).toContain('데몬이 이 앱의 인증을 거절했습니다')
+    expect(text).toContain('The daemon refused authentication from this app.')
     expect(text).not.toContain('folder problem')
   })
 
@@ -110,7 +110,7 @@ describe('ConnectionNotice — what the band says', () => {
     const alert = screen.getByRole('alert')
     expect(alert.getAttribute('data-band')).toBe('version')
     expect(alert.firstElementChild?.textContent).toBe(
-      '데몬에 연결하지 못했습니다. 실행 중인 데몬이 이 앱과 버전이 다릅니다. 데몬을 끈 뒤 다시 연결하세요',
+      'Could not connect to the daemon. The running daemon is a different version from this app. Stop the daemon, then reconnect.',
     )
   })
 
@@ -121,7 +121,7 @@ describe('ConnectionNotice — what the band says', () => {
     render(<ConnectionNotice />)
     emit('down', band)
     expect(screen.getByRole('alert')).toBeTruthy()
-    expect(buttonNames()).toEqual(['알림 닫기'])
+    expect(buttonNames()).toEqual(['Dismiss notice'])
   })
 })
 
@@ -134,7 +134,7 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
   ])('%s carries 「reconnect」 and ✕, no stop button', (_name, band) => {
     render(<ConnectionNotice actions />)
     emit('down', band)
-    expect(buttonNames()).toEqual(['다시 연결', '알림 닫기'])
+    expect(buttonNames()).toEqual(['Reconnect', 'Dismiss notice'])
   })
 
   it('runs DaemonControl.start and shows 「connecting…」 disabled while it runs', async () => {
@@ -142,9 +142,9 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
     control.start.mockImplementation(() => run.promise)
     render(<ConnectionNotice actions />)
     emit('down', VERSION)
-    fireEvent.click(screen.getByRole('button', { name: '다시 연결' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
     expect(control.start).toHaveBeenCalledTimes(1)
-    const busy = screen.getByRole('button', { name: '연결 중…' }) as HTMLButtonElement
+    const busy = screen.getByRole('button', { name: 'Reconnecting…' }) as HTMLButtonElement
     expect(busy.disabled).toBe(true)
     // The band stays while the start runs — the shell holds it.
     expect(screen.getByRole('alert').getAttribute('data-band')).toBe('version')
@@ -152,7 +152,7 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
       run.resolve(undefined)
       await run.promise
     })
-    expect((screen.getByRole('button', { name: '다시 연결' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('the button comes back after a rejected start', async () => {
@@ -161,14 +161,14 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     render(<ConnectionNotice actions />)
     emit('down', PLAIN)
-    fireEvent.click(screen.getByRole('button', { name: '다시 연결' }))
-    expect(screen.getByRole('button', { name: '연결 중…' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
+    expect(screen.getByRole('button', { name: 'Reconnecting…' })).toBeTruthy()
     const boom = new Error('no daemon')
     await act(async () => {
       run.reject(boom)
       await run.promise.catch(() => undefined)
     })
-    expect((screen.getByRole('button', { name: '다시 연결' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(false)
     expect(warn).toHaveBeenCalledWith('[ConnectionNotice] reconnect failed:', boom)
     warn.mockRestore()
   })
@@ -188,7 +188,7 @@ describe('ConnectionNotice', () => {
   it('it disappears on close', () => {
     render(<ConnectionNotice />)
     emit('down', PLAIN, 'folder problem')
-    fireEvent.click(screen.getByLabelText('알림 닫기'))
+    fireEvent.click(screen.getByLabelText('Dismiss notice'))
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
@@ -196,7 +196,7 @@ describe('ConnectionNotice', () => {
   it('after closing, it does not reappear even if notified again for the same reason', () => {
     render(<ConnectionNotice />)
     emit('down', PLAIN, 'folder problem')
-    fireEvent.click(screen.getByLabelText('알림 닫기'))
+    fireEvent.click(screen.getByLabelText('Dismiss notice'))
     emit('reconnecting', PLAIN, 'folder problem')
     expect(screen.queryByRole('alert')).toBeNull()
   })
@@ -204,7 +204,7 @@ describe('ConnectionNotice', () => {
   it('after closing, a different reason makes it reappear', () => {
     render(<ConnectionNotice />)
     emit('down', PLAIN, 'first reason')
-    fireEvent.click(screen.getByLabelText('알림 닫기'))
+    fireEvent.click(screen.getByLabelText('Dismiss notice'))
     emit('down', PLAIN, 'second reason')
     expect(screen.getByRole('alert').textContent).toContain('second reason')
   })
@@ -212,8 +212,8 @@ describe('ConnectionNotice', () => {
   it('shows again for a different band kind', () => {
     render(<ConnectionNotice />)
     // ① carrying ②'s own text as its cause — the two bands differ in kind only.
-    emit('down', PLAIN, '실행 중인 데몬이 이 앱과 버전이 다릅니다. 데몬을 끈 뒤 다시 연결하세요')
-    fireEvent.click(screen.getByLabelText('알림 닫기'))
+    emit('down', PLAIN, 'The running daemon is a different version from this app. Stop the daemon, then reconnect.')
+    fireEvent.click(screen.getByLabelText('Dismiss notice'))
     emit('down', VERSION)
     expect(screen.getByRole('alert').getAttribute('data-band')).toBe('version')
   })
@@ -221,7 +221,7 @@ describe('ConnectionNotice', () => {
   it('stays closed while the band goes away and comes back without a connection', () => {
     render(<ConnectionNotice />)
     emit('down', PLAIN, 'folder problem')
-    fireEvent.click(screen.getByLabelText('알림 닫기'))
+    fireEvent.click(screen.getByLabelText('Dismiss notice'))
     emit('reconnecting', null)
     emit('down', PLAIN, 'folder problem')
     expect(screen.queryByRole('alert')).toBeNull()
@@ -232,7 +232,7 @@ describe('ConnectionNotice', () => {
     render(<ConnectionNotice />)
     const same = 'cannot write to the data folder (C:\\x): Access is denied. (os error 5) — please extract to a writable location'
     emit('down', PLAIN, same)
-    fireEvent.click(screen.getByLabelText('알림 닫기'))
+    fireEvent.click(screen.getByLabelText('Dismiss notice'))
     expect(screen.queryByRole('alert')).toBeNull()
 
     emit('connected', null)
@@ -253,7 +253,7 @@ describe('ConnectionNotice — language switch', () => {
 
   afterEach(() => {
     act(() => {
-      setLanguage('ko')
+      setLanguage('en')
     })
   })
 
@@ -264,11 +264,11 @@ describe('ConnectionNotice — language switch', () => {
   ] as const)('a dismissed band (%s) stays dismissed across a switch', (_name, band, error) => {
     render(<Root />)
     emit('down', band, error)
-    fireEvent.click(screen.getByLabelText('알림 닫기'))
+    fireEvent.click(screen.getByLabelText('Dismiss notice'))
     expect(screen.queryByRole('alert')).toBeNull()
 
     act(() => {
-      setLanguage('en')
+      setLanguage('ko')
     })
     emit('reconnecting', band, error)
 
@@ -278,14 +278,14 @@ describe('ConnectionNotice — language switch', () => {
   it('a band left open follows the switch', () => {
     render(<Root />)
     emit('down', REFUSED)
-    expect(screen.getByRole('alert').textContent).toContain('데몬이 이 앱의 인증을 거절했습니다')
-
-    act(() => {
-      setLanguage('en')
-    })
-
     expect(screen.getByRole('alert').textContent).toContain(
       'Could not connect to the daemon. The daemon refused authentication from this app.',
     )
+
+    act(() => {
+      setLanguage('ko')
+    })
+
+    expect(screen.getByRole('alert').textContent).toContain('데몬에 연결하지 못했습니다. 데몬이 이 앱의 인증을 거절했습니다') // hangul-ok
   })
 })

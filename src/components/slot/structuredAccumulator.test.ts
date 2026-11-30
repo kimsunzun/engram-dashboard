@@ -168,33 +168,33 @@ describe('StructuredEventAccumulator', () => {
   it('(a) a user echo (synthetic) with the same uuid + replay → exactly one remains', () => {
     const acc = new StructuredEventAccumulator()
     // Input-time synthetic echo (uuid=U) → later the claude replay echoes back the same uuid=U.
-    acc.feed(encode(userEcho('내 메시지', 'U')))
-    acc.feed(encode(userEcho('내 메시지', 'U')))
+    acc.feed(encode(userEcho('my message', 'U')))
+    acc.feed(encode(userEcho('my message', 'U')))
     expect(labels(acc.snapshot())).toEqual(['user'])
     expect(acc.snapshot().length).toBe(1)
   })
 
   it('(b) user text blocks with different uuids (past/non-matching) are all preserved — vanish regression guard', () => {
     const acc = new StructuredEventAccumulator()
-    acc.feed(encode(userEcho('과거 1', 'A')))
-    acc.feed(encode(userEcho('과거 2', 'B')))
-    acc.feed(encode(userEcho('현재', 'C')))
+    acc.feed(encode(userEcho('past 1', 'A')))
+    acc.feed(encode(userEcho('past 2', 'B')))
+    acc.feed(encode(userEcho('current', 'C')))
     expect(labels(acc.snapshot())).toEqual(['user', 'user', 'user'])
     expect(acc.snapshot().length).toBe(3)
   })
 
   it('(c) a user text item without uuid (past non-replay) is preserved without dedup', () => {
     const acc = new StructuredEventAccumulator()
-    acc.feed(encode(userEcho('uuid 없음', null)))
-    acc.feed(encode(userEcho('uuid 없음', null)))
+    acc.feed(encode(userEcho('no uuid', null)))
+    acc.feed(encode(userEcho('no uuid', null)))
     expect(labels(acc.snapshot())).toEqual(['user', 'user'])
   })
 
   // ── tool_result in a multi-block user line is not lost to dedup ──
   it('(c-real) a tool_result with a uuid is also preserved without dedup (matches the measured fixture)', () => {
     const acc = new StructuredEventAccumulator()
-    acc.feed(encode(userToolResult('toolu_1', '파일 내용', 'RESULT-UUID')))
-    acc.feed(encode(userToolResult('toolu_1', '파일 내용', 'RESULT-UUID')))
+    acc.feed(encode(userToolResult('toolu_1', 'file contents', 'RESULT-UUID')))
+    acc.feed(encode(userToolResult('toolu_1', 'file contents', 'RESULT-UUID')))
     expect(labels(acc.snapshot())).toEqual(['user', 'user'])
   })
 
@@ -753,22 +753,22 @@ describe('StructuredEventAccumulator — queued input (ADR-0231)', () => {
 
   it('placement: Delivered removes the waiting id from the list and adds a bubble in that place with the Queued body', () => {
     const acc = new StructuredEventAccumulator()
-    feedAll(acc, [textDelta('앞'), queued('X', '나중 글'), textDelta('뒤')])
+    feedAll(acc, [textDelta('before'), queued('X', 'later text'), textDelta('after')])
     expect(listed(acc)).toEqual(['X'])
     expect(bubbles(acc)).toEqual([])
-    feedAll(acc, [delivered('X'), textDelta('끝')])
+    feedAll(acc, [delivered('X'), textDelta('end')])
     expect(kinds(acc.snapshot())).toEqual(['text', 'structured', 'text'])
-    expect(bubbles(acc)).toEqual([['X', '나중 글']])
+    expect(bubbles(acc)).toEqual([['X', 'later text']])
     // Same shape as the synthetic echo — the renderer does not tell them apart.
     const bubble = acc.snapshot()[1]
-    expect(bubble.kind === 'structured' && bubble.json).toBe('{"type":"text","text":"나중 글","uuid":"X"}')
+    expect(bubble.kind === 'structured' && bubble.json).toBe('{"type":"text","text":"later text","uuid":"X"}')
     expect(listed(acc)).toEqual([])
     expect(rowIds(acc)).toEqual([])
   })
 
   it('turnDone: does not touch list events, and only a placement that drew a bubble lowers it like a user arm', () => {
     const acc = new StructuredEventAccumulator()
-    feedAll(acc, [textDelta('답'), messageDone])
+    feedAll(acc, [textDelta('reply'), messageDone])
     expect(acc.isTurnDone()).toBe(true)
     feedAll(acc, [
       queued('X'),
@@ -783,32 +783,32 @@ describe('StructuredEventAccumulator — queued input (ADR-0231)', () => {
     expect(acc.isTurnDone()).toBe(true)
     expect(bubbles(acc)).toEqual([])
     const acc2 = new StructuredEventAccumulator()
-    feedAll(acc2, [textDelta('답'), messageDone, queued('X'), delivered('X')])
+    feedAll(acc2, [textDelta('reply'), messageDone, queued('X'), delivered('X')])
     expect(acc2.isTurnDone()).toBe(false)
   })
 
   it('queued uuid suppression — whether the echo comes before Delivered (fold path) or after (new-turn path) the bubble is one at the received place', () => {
     const before = new StructuredEventAccumulator()
-    feedAll(before, [queued('X', '글'), userEcho('글', 'X')])
+    feedAll(before, [queued('X', 'text'), userEcho('text', 'X')])
     expect(bubbles(before)).toEqual([])
     expect(listed(before)).toEqual(['X'])
-    feedAll(before, [delivered('X'), userEcho('글', 'X')])
-    expect(bubbles(before)).toEqual([['X', '글']])
+    feedAll(before, [delivered('X'), userEcho('text', 'X')])
+    expect(bubbles(before)).toEqual([['X', 'text']])
 
     const after = new StructuredEventAccumulator()
-    feedAll(after, [queued('X', '글'), textDelta('답'), delivered('X'), textDelta('더'), userEcho('글', 'X')])
-    expect(bubbles(after)).toEqual([['X', '글']])
+    feedAll(after, [queued('X', 'text'), textDelta('reply'), delivered('X'), textDelta('more'), userEcho('text', 'X')])
+    expect(bubbles(after)).toEqual([['X', 'text']])
     expect(kinds(after.snapshot())).toEqual(['text', 'structured', 'text'])
   })
 
   it('revival: the accumulator does not draw the bubble itself and the following vendor echo draws it', () => {
     const acc = new StructuredEventAccumulator()
-    feedAll(acc, [queued('X', '글'), dropped('X', 'Unknown')])
+    feedAll(acc, [queued('X', 'text'), dropped('X', 'Unknown')])
     expect(listed(acc)).toEqual([])
     feedAll(acc, [delivered('X')])
     expect(bubbles(acc)).toEqual([])
-    feedAll(acc, [userEcho('글', 'X')])
-    expect(bubbles(acc)).toEqual([['X', '글']])
+    feedAll(acc, [userEcho('text', 'X')])
+    expect(bubbles(acc)).toEqual([['X', 'text']])
   })
 
   it('CancelAnswered{true} in both orders — both drop from the list and draw nothing', () => {
@@ -827,7 +827,7 @@ describe('StructuredEventAccumulator — queued input (ADR-0231)', () => {
   it('a terminal outcome drops from the list and draws no notice row (regardless of cause · including a refusal before receipt)', () => {
     for (const cause of ['Withdrawn', 'Interrupted', 'AgentEnded', 'Unknown', 'Rejected'] as const) {
       const acc = new StructuredEventAccumulator()
-      feedAll(acc, [textDelta('본문'), queued('X'), dropped('X', cause)])
+      feedAll(acc, [textDelta('body'), queued('X'), dropped('X', cause)])
       expect(kinds(acc.snapshot()), cause).toEqual(['text'])
       expect(listed(acc), cause).toEqual([])
     }
@@ -860,7 +860,7 @@ describe('StructuredEventAccumulator — queued input (ADR-0231)', () => {
   it('an answer that it could not be removed (removed:false · CancelFailed) leaves the row as cancel-pending (not_removed) and it drops from receipt as a bubble', () => {
     for (const answer of [cancelAnswered('X', false), cancelFailed('X')]) {
       const acc = new StructuredEventAccumulator()
-      feedAll(acc, [queued('X', '못 뺀 글'), cancelRequested('X'), answer])
+      feedAll(acc, [queued('X', 'text not removed'), cancelRequested('X'), answer])
       expect(listed(acc)).toEqual(['X'])
       expect(acc.snapshotQueued()[0].phase).toEqual({
         state: 'cancelling',
@@ -869,14 +869,14 @@ describe('StructuredEventAccumulator — queued input (ADR-0231)', () => {
       })
       feedAll(acc, [delivered('X')])
       expect(listed(acc)).toEqual([])
-      expect(bubbles(acc)).toEqual([['X', '못 뺀 글']])
+      expect(bubbles(acc)).toEqual([['X', 'text not removed']])
     }
   })
 
   it('handover marker: HandedOver makes the row 「sent」 · a revert releases it · only receipt removes the row (a late marker is a no-op)', () => {
     const handedOver = (id: string, sentMark: boolean) => queuedInput({ kind: 'HandedOver', id, sent: sentMark })
     const acc = new StructuredEventAccumulator()
-    feedAll(acc, [queued('X', '넘긴 글'), queued('Y'), handedOver('X', true)])
+    feedAll(acc, [queued('X', 'handed-over text'), queued('Y'), handedOver('X', true)])
     expect(acc.snapshotQueued().map((e) => [e.id, e.sent])).toEqual([
       ['X', true],
       ['Y', false],
@@ -885,7 +885,7 @@ describe('StructuredEventAccumulator — queued input (ADR-0231)', () => {
     expect(acc.snapshotQueued()[0].sent).toBe(false)
     feedAll(acc, [handedOver('X', true), delivered('X'), handedOver('X', true)])
     expect(listed(acc)).toEqual(['Y'])
-    expect(bubbles(acc)).toEqual([['X', '넘긴 글']])
+    expect(bubbles(acc)).toEqual([['X', 'handed-over text']])
     // ✕ overlapped with the handoff — even if the marker stands after the could-not-remove answer, the row stays and is 「sent」.
     const race = new StructuredEventAccumulator()
     feedAll(race, [queued('Z'), cancelRequested('Z'), cancelAnswered('Z', false), handedOver('Z', true)])
@@ -894,8 +894,8 @@ describe('StructuredEventAccumulator — queued input (ADR-0231)', () => {
 
   it('outcome of cancel-pending: (b) Delivered = the bubble in that place · (a)·(c) = nothing', () => {
     const late = new StructuredEventAccumulator()
-    feedAll(late, [queued('X', '늦은 취소'), cancelRequested('X'), delivered('X')])
-    expect(bubbles(late)).toEqual([['X', '늦은 취소']])
+    feedAll(late, [queued('X', 'late cancel'), cancelRequested('X'), delivered('X')])
+    expect(bubbles(late)).toEqual([['X', 'late cancel']])
 
     for (const verdict of [cancelAnswered('X', true), dropped('X', 'AgentEnded'), dropped('X', 'Rejected')]) {
       const acc = new StructuredEventAccumulator()
@@ -907,26 +907,26 @@ describe('StructuredEventAccumulator — queued input (ADR-0231)', () => {
 
   it('✕ of a handed-over codex item: the row stays even after response false and Delivered removes the row with one set of bubble (a second Delivered is a no-op)', () => {
     const acc = new StructuredEventAccumulator()
-    feedAll(acc, [queued('X', '넘긴 글'), cancelRequested('X'), cancelAnswered('X', false)])
+    feedAll(acc, [queued('X', 'handed-over text'), cancelRequested('X'), cancelAnswered('X', false)])
     expect(listed(acc)).toEqual(['X'])
     feedAll(acc, [delivered('X'), delivered('X')])
     expect(listed(acc)).toEqual([])
-    expect(bubbles(acc)).toEqual([['X', '넘긴 글']])
+    expect(bubbles(acc)).toEqual([['X', 'handed-over text']])
   })
 
   it('erasing a refused bubble: Dropped{Rejected} after a Direct bubble takes that row away and leaves the uuid in 「seen」', () => {
     const acc = new StructuredEventAccumulator()
-    feedAll(acc, [userEcho('보낸 글', 'X'), textDelta('답'), dropped('X', 'Rejected')])
+    feedAll(acc, [userEcho('sent text', 'X'), textDelta('reply'), dropped('X', 'Rejected')])
     expect(kinds(acc.snapshot())).toEqual(['text'])
-    feedAll(acc, [userEcho('보낸 글', 'X')])
+    feedAll(acc, [userEcho('sent text', 'X')])
     expect(bubbles(acc)).toEqual([])
   })
 
   it('only a refusal erases — interrupt · agent exit · unknown do not touch the Direct bubble', () => {
     for (const cause of ['Interrupted', 'AgentEnded', 'Unknown', 'Withdrawn'] as const) {
       const acc = new StructuredEventAccumulator()
-      feedAll(acc, [userEcho('보낸 글', 'X'), dropped('X', cause)])
-      expect(bubbles(acc), cause).toEqual([['X', '보낸 글']])
+      feedAll(acc, [userEcho('sent text', 'X'), dropped('X', cause)])
+      expect(bubbles(acc), cause).toEqual([['X', 'sent text']])
     }
   })
 
@@ -939,7 +939,7 @@ describe('StructuredEventAccumulator — queued input (ADR-0231)', () => {
 
   it('refusal erasing leaves the tool_result block sharing the same uuid (only the text bubble is taken away)', () => {
     const acc = new StructuredEventAccumulator()
-    feedAll(acc, [userEcho('글', 'X'), userToolResult('tu1', 'OUT', 'X'), dropped('X', 'Rejected')])
+    feedAll(acc, [userEcho('text', 'X'), userToolResult('tu1', 'OUT', 'X'), dropped('X', 'Rejected')])
     expect(bubbles(acc)).toEqual([])
     expect(labels(acc.snapshot())).toEqual(['user'])
     const left = acc.snapshot()[0]
@@ -948,9 +948,9 @@ describe('StructuredEventAccumulator — queued input (ADR-0231)', () => {
 
   it('copy of a finding: even with no Queued in the ring window one bubble in that place with the copy body', () => {
     const acc = new StructuredEventAccumulator()
-    feedAll(acc, [textDelta('답'), ackUnavailable([['X', '사본 본문']]), textDelta('더')])
+    feedAll(acc, [textDelta('reply'), ackUnavailable([['X', 'copy body']]), textDelta('more')])
     expect(kinds(acc.snapshot())).toEqual(['text', 'structured', 'text'])
-    expect(bubbles(acc)).toEqual([['X', '사본 본문']])
+    expect(bubbles(acc)).toEqual([['X', 'copy body']])
   })
 
   it('copy of a finding: known items also one per copy (list order) — the list is empty and an already drawn uuid is not drawn', () => {
@@ -973,43 +973,43 @@ describe('StructuredEventAccumulator — queued input (ADR-0231)', () => {
 
   it('already-drawn uuid: echo → Queued → Delivered = one bubble (at the echo place) · not in the list to draw in between', () => {
     const acc = new StructuredEventAccumulator()
-    feedAll(acc, [userEcho('글', 'X'), textDelta('답'), queued('X', '글')])
+    feedAll(acc, [userEcho('text', 'X'), textDelta('reply'), queued('X', 'text')])
     expect(listed(acc)).toEqual([])
     // The reduced state matches the golden — it goes onto the list and leaves by Delivered.
     expect(rowIds(acc)).toEqual(['X'])
     feedAll(acc, [delivered('X')])
     expect(rowIds(acc)).toEqual([])
-    expect(bubbles(acc)).toEqual([['X', '글']])
+    expect(bubbles(acc)).toEqual([['X', 'text']])
     expect(kinds(acc.snapshot())).toEqual(['structured', 'text'])
   })
 
   it('already-drawn uuid: echo → Queued → AckUnavailable = one bubble', () => {
     const acc = new StructuredEventAccumulator()
-    feedAll(acc, [userEcho('글', 'X'), queued('X', '글'), ackUnavailable([['X', '글']])])
-    expect(bubbles(acc)).toEqual([['X', '글']])
+    feedAll(acc, [userEcho('text', 'X'), queued('X', 'text'), ackUnavailable([['X', 'text']])])
+    expect(bubbles(acc)).toEqual([['X', 'text']])
     expect(rowIds(acc)).toEqual([])
   })
 
   it('already-drawn uuid: echo → Delivered → Queued = one bubble (the tombstone drops a late Queued)', () => {
     const acc = new StructuredEventAccumulator()
-    feedAll(acc, [userEcho('글', 'X'), delivered('X'), queued('X', '글')])
-    expect(bubbles(acc)).toEqual([['X', '글']])
+    feedAll(acc, [userEcho('text', 'X'), delivered('X'), queued('X', 'text')])
+    expect(bubbles(acc)).toEqual([['X', 'text']])
     expect(rowIds(acc)).toEqual([])
     expect(listed(acc)).toEqual([])
   })
 
   it('idempotent: reset → refeed in the same order reproduces the conversation lines (including itemId), the list and the reduction state as is', () => {
     const ring: StructuredEvent[] = [
-      userEcho('첫', 'D'),
-      textDelta('답1'),
-      queued('X', '둘'),
-      queued('Y', '셋'),
-      userEcho('둘', 'X'),
+      userEcho('first', 'D'),
+      textDelta('reply 1'),
+      queued('X', 'second'),
+      queued('Y', 'third'),
+      userEcho('second', 'X'),
       delivered('X'),
       cancelRequested('Y'),
-      queued('Z', '넷'),
+      queued('Z', 'fourth'),
       dropped('D', 'Rejected'),
-      textDelta('답2'),
+      textDelta('reply 2'),
       messageDone,
     ]
     const acc = new StructuredEventAccumulator()
