@@ -99,8 +99,8 @@ describe('SlotContextMenu — shared dispatch path (FIX-3)', () => {
   it('container (children) item: the flyout opens on hover and a child click → fireAndForget(child.id, ctx)', () => {
     const onClose = vi.fn()
     const container = item('container:slot.newContent', {
-      title: '새 콘텐츠',
-      children: [item('slot.fill.agentList', { title: '트리' })],
+      title: 'New content',
+      children: [item('slot.fill.agentList', { title: 'Tree' })],
     })
     render(
       <SlotContextMenu
@@ -111,10 +111,10 @@ describe('SlotContextMenu — shared dispatch path (FIX-3)', () => {
         onClose={onClose}
       />,
     )
-    expect(screen.getByText('새 콘텐츠')).toBeTruthy()
-    expect(screen.queryByText('트리')).toBeNull()
-    fireEvent.mouseEnter(screen.getByText('새 콘텐츠'))
-    const child = screen.getByText('트리')
+    expect(screen.getByText('New content')).toBeTruthy()
+    expect(screen.queryByText('Tree')).toBeNull()
+    fireEvent.mouseEnter(screen.getByText('New content'))
+    const child = screen.getByText('Tree')
     expect(child).toBeTruthy()
     fireEvent.click(child)
     expect(dispatchMock.fireAndForget).toHaveBeenCalledWith('slot.fill.agentList', {
@@ -183,7 +183,7 @@ describe('SlotContextMenu — checked · enabled · role', () => {
   })
 
   it('role — root · submenu = menu · divider = separator · container line = a menuitem that opens a submenu', () => {
-    const container = item('container:묶음', { title: '묶음', children: [item('kid')] })
+    const container = item('container:group', { title: 'Group', children: [item('kid')] })
     render(
       <SlotContextMenu
         x={0}
@@ -196,11 +196,11 @@ describe('SlotContextMenu — checked · enabled · role', () => {
     const menus = () => document.querySelectorAll('[role="menu"]')
     expect(menus()).toHaveLength(1)
     expect(document.querySelectorAll('[role="separator"]')).toHaveLength(1)
-    const opener = screen.getByText('묶음').parentElement as HTMLElement
+    const opener = screen.getByText('Group').parentElement as HTMLElement
     expect(opener.getAttribute('role')).toBe('menuitem')
     expect(opener.getAttribute('aria-haspopup')).toBe('menu')
     expect(opener.getAttribute('aria-expanded')).toBe('false')
-    fireEvent.mouseEnter(screen.getByText('묶음'))
+    fireEvent.mouseEnter(screen.getByText('Group'))
     expect(menus()).toHaveLength(2)
     expect(opener.getAttribute('aria-expanded')).toBe('true')
     expect(row('kid').getAttribute('role')).toBe('menuitem')
@@ -282,12 +282,12 @@ describe('SlotContextMenu — checked · enabled · role', () => {
   })
 
   it('submenu children are drawn as the same line (checked · enabled)', () => {
-    const container = item('container:묶음', {
-      title: '묶음',
+    const container = item('container:group', {
+      title: 'Group',
       children: [item('kid', { checked: () => true, enabled: () => false })],
     })
     render(<SlotContextMenu x={0} y={0} items={[container]} ctx={slotCtx} onClose={vi.fn()} />)
-    fireEvent.mouseEnter(screen.getByText('묶음'))
+    fireEvent.mouseEnter(screen.getByText('Group'))
     expect(row('kid').getAttribute('aria-checked')).toBe('true')
     expect(row('kid').getAttribute('aria-disabled')).toBe('true')
   })
@@ -435,7 +435,7 @@ describe('SlotContextMenu — placement after a language switch', () => {
   afterEach(() => {
     HTMLElement.prototype.getBoundingClientRect = origRect
     act(() => {
-      setLanguage('ko')
+      setLanguage('en')
     })
   })
 
@@ -466,7 +466,7 @@ describe('SlotContextMenu — placement after a language switch', () => {
 
     size = { menuH: 200, flyW: vw - 100 }
     act(() => {
-      setLanguage('en')
+      setLanguage('ko')
     })
 
     expect(parseInt(menu.style.top, 10)).toBe(vh - 50 - ANCHOR_GAP - 200)

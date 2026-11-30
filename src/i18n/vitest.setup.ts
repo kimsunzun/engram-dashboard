@@ -1,8 +1,10 @@
 // Vitest `setupFiles` entry (`vitest.config.ts`): runs before every test file, in every environment (jsdom and
-//   `// @vitest-environment node`). Frontend tests assert Korean text, so they run in Korean; a test that needs English sets
-//   it and restores Korean. In jsdom this also sets `<html lang="ko">`, so a module re-imported after `vi.resetModules()`
-//   boots in Korean too.
+//   `// @vitest-environment node`).
+// ADR-0432: frontend tests run in English, the source language; a test that needs Korean sets it and restores English.
+//   `setLanguage('en')` alone is a no-op at boot (the boot language is already `en`), so `<html lang="en">` is set here
+//   too — a module re-imported after `vi.resetModules()` reads it and boots in English.
 
 import { setLanguage } from './index'
 
-setLanguage('ko')
+setLanguage('en')
+if (globalThis.document) document.documentElement.lang = 'en'

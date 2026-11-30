@@ -6,7 +6,7 @@ import { setLanguage } from './index'
 import { perLanguage } from './intlLocale'
 
 afterEach(() => {
-  setLanguage('ko')
+  setLanguage('en')
 })
 
 describe('perLanguage', () => {
@@ -20,13 +20,13 @@ describe('perLanguage', () => {
     const make = vi.fn((locale: string) => ({ locale }))
     const get = perLanguage(make)
 
-    const ko = get()
-    expect(get()).toBe(ko)
-    setLanguage('en')
     const en = get()
     expect(get()).toBe(en)
     setLanguage('ko')
+    const ko = get()
     expect(get()).toBe(ko)
+    setLanguage('en')
+    expect(get()).toBe(en)
 
     expect(ko.locale).toBe('ko-KR')
     expect(en.locale).toBe('en-US')

@@ -4,9 +4,9 @@ import { describe, expect, it } from 'vitest'
 
 import { bandText, bandView } from './connectionBand'
 
-const HEAD = '데몬에 연결하지 못했습니다.'
-const REFUSED = '데몬이 이 앱의 인증을 거절했습니다'
-const VERSION = '실행 중인 데몬이 이 앱과 버전이 다릅니다. 데몬을 끈 뒤 다시 연결하세요'
+const HEAD = 'Could not connect to the daemon.'
+const REFUSED = 'The daemon refused authentication from this app.'
+const VERSION = 'The running daemon is a different version from this app. Stop the daemon, then reconnect.'
 
 describe('bandView · bandText', () => {
   it('① plain with no cause = the head alone', () => {

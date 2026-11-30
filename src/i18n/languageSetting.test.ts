@@ -51,7 +51,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const d of disposers) d()
-  setLanguage('ko')
+  setLanguage('en')
   vi.restoreAllMocks()
 })
 
@@ -61,32 +61,34 @@ describe('installLanguageApplier', () => {
     disposers.push(installLanguageApplier(h.client), h.client.install())
     await flush()
 
-    h.push([[LANGUAGE_SETTING_KEY, 'en']])
-
-    expect(getLanguage()).toBe('en')
-    expect(document.documentElement.lang).toBe('en')
-    expect(sessionStorage.getItem(MEMORY_KEY)).toBe('en')
-
     h.push([[LANGUAGE_SETTING_KEY, 'ko']])
 
     expect(getLanguage()).toBe('ko')
+    expect(document.documentElement.lang).toBe('ko')
     expect(sessionStorage.getItem(MEMORY_KEY)).toBe('ko')
+
+    h.push([[LANGUAGE_SETTING_KEY, 'en']])
+
+    expect(getLanguage()).toBe('en')
+    expect(sessionStorage.getItem(MEMORY_KEY)).toBe('en')
   })
 
   it('a value received before installing is applied on install (the client replays it)', async () => {
     const h = harness()
     disposers.push(h.client.install())
     await flush()
-    h.push([[LANGUAGE_SETTING_KEY, 'en']])
-    expect(getLanguage()).toBe('ko')
+    h.push([[LANGUAGE_SETTING_KEY, 'ko']])
+    expect(getLanguage()).toBe('en')
 
     disposers.push(installLanguageApplier(h.client))
 
-    expect(getLanguage()).toBe('en')
-    expect(sessionStorage.getItem(MEMORY_KEY)).toBe('en')
+    expect(getLanguage()).toBe('ko')
+    expect(sessionStorage.getItem(MEMORY_KEY)).toBe('ko')
   })
 
   it.each(['fr', 'EN', 'ko-KR', ''])('ignores %j — no language change, no memory write', async value => {
+    // ADR-0432: start from Korean so a value wrongly read as `en` shows as a change.
+    setLanguage('ko')
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const h = harness()
     disposers.push(installLanguageApplier(h.client), h.client.install())
@@ -101,6 +103,7 @@ describe('installLanguageApplier', () => {
   })
 
   it('other keys are not read', async () => {
+    setLanguage('ko')
     const h = harness()
     disposers.push(installLanguageApplier(h.client), h.client.install())
     await flush()
@@ -115,6 +118,7 @@ describe('installLanguageApplier', () => {
   })
 
   it('after unsubscribing a value changes nothing', async () => {
+    setLanguage('ko')
     const h = harness()
     const off = installLanguageApplier(h.client)
     disposers.push(h.client.install())

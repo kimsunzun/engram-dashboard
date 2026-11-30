@@ -350,8 +350,8 @@ describe('ViewLayoutRenderer — slot branch', () => {
     const mark = foreign.querySelector<HTMLElement>(':scope > [data-slot-foreign]')
     expect(mark).not.toBeNull()
     expect(mark!.getAttribute('role')).toBe('img')
-    expect(mark!.getAttribute('aria-label')).toBe('알 수 없는 내용')
-    expect(mark!.getAttribute('title')).toBe('알 수 없는 내용')
+    expect(mark!.getAttribute('aria-label')).toBe('Unknown content')
+    expect(mark!.getAttribute('title')).toBe('Unknown content')
     expect(mark!.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
     expect(foreign.textContent).toBe('')
     expect(foreign.querySelector(':scope > svg')).toBeNull()
@@ -361,7 +361,7 @@ describe('ViewLayoutRenderer — slot branch', () => {
     expect(borderOf('plain').querySelector('[data-slot-foreign]')).toBeNull()
     // The icon does not cut pointer-events, so a right-click on it also bubbles to the frame and must open the empty-slot menu.
     fireEvent.contextMenu(mark!)
-    expect(screen.getByText('새 콘텐츠')).toBeTruthy()
+    expect(screen.getByText('New content')).toBeTruthy()
   })
 
   it('the data-slot-id attribute is set to node.id (invariant for cdp verification)', () => {
@@ -384,7 +384,7 @@ describe('ViewLayoutRenderer — slot branch', () => {
   it('agent assigned but no AgentInfo in the store → "agent connecting…" placeholder (no TerminalSlot/RichSlot)', () => {
     // With the store empty (= caps not arrived), only a neutral placeholder must show to avoid losing replay on a swap.
     render(<ViewLayoutRenderer node={slotNode('s1', 'not-in-store')} focusedSlotId={null} />)
-    expect(screen.getByText('에이전트 연결 중…')).toBeTruthy()
+    expect(screen.getByText('Connecting to agent…')).toBeTruthy()
     expect(screen.queryByTestId('terminal-slot')).toBeNull()
     expect(screen.queryByTestId('rich-slot')).toBeNull()
   })
@@ -424,8 +424,8 @@ describe('ViewLayoutRenderer — slot branch', () => {
       expect(veil!.textContent).toBe('')
       expect(screen.queryByRole('button')).toBeNull()
       expect(borderOf('s1').textContent).toBe('')
-      expect(screen.queryByText('에이전트 연결 중…')).toBeNull()
-      expect(screen.queryByText('대상 없음')).toBeNull()
+      expect(screen.queryByText('Connecting to agent…')).toBeNull()
+      expect(screen.queryByText('No target')).toBeNull()
       // A slot that has never been up, so no subscription is made with a dead agent.
       expect(screen.queryByTestId('rich-slot')).toBeNull()
       expect(screen.queryByTestId('terminal-slot')).toBeNull()
@@ -457,8 +457,8 @@ describe('ViewLayoutRenderer — slot branch', () => {
       agentStoreState.profiles = []
       render(<ViewLayoutRenderer node={slotNode('s1', GONE)} focusedSlotId={null} />)
 
-      expect(screen.getByText('에이전트 연결 중…')).toBeTruthy()
-      expect(screen.queryByText('대상 없음')).toBeNull()
+      expect(screen.getByText('Connecting to agent…')).toBeTruthy()
+      expect(screen.queryByText('No target')).toBeNull()
     })
 
     it('even if the profile list is received, without the roster it is 「agent connecting…」 (does not leak into the absence veil)', () => {
@@ -468,20 +468,20 @@ describe('ViewLayoutRenderer — slot branch', () => {
       agentStoreState.profiles = [profile(GONE)]
       render(<ViewLayoutRenderer node={slotNode('s1', GONE)} focusedSlotId={null} />)
 
-      expect(screen.getByText('에이전트 연결 중…')).toBeTruthy()
+      expect(screen.getByText('Connecting to agent…')).toBeTruthy()
       expect(leafVeil('s1')).toBeNull()
     })
 
     it('when the list arrives it moves from 「connecting」 to the absence veil', () => {
       agentStoreState.profiles = [profile(GONE)]
       const { rerender } = render(<ViewLayoutRenderer node={slotNode('s1', GONE)} focusedSlotId={null} />)
-      expect(screen.getByText('에이전트 연결 중…')).toBeTruthy()
+      expect(screen.getByText('Connecting to agent…')).toBeTruthy()
       expect(leafVeil('s1')).toBeNull()
 
       agentStoreState.agentsLoaded = true
       agentStoreState.profilesLoaded = true
       rerender(<ViewLayoutRenderer node={slotNode('s1', GONE)} focusedSlotId={null} />)
-      expect(screen.queryByText('에이전트 연결 중…')).toBeNull()
+      expect(screen.queryByText('Connecting to agent…')).toBeNull()
       expect(leafVeil('s1')).not.toBeNull()
     })
 
@@ -514,8 +514,8 @@ describe('ViewLayoutRenderer — slot branch', () => {
 
       const after = screen.getByTestId('rich-slot')
       expect(Object.is(before, after)).toBe(true) // not remounted = conversation preserved
-      expect(screen.queryByText('에이전트 연결 중…')).toBeNull()
-      expect(screen.queryByText('대상 없음')).toBeNull()
+      expect(screen.queryByText('Connecting to agent…')).toBeNull()
+      expect(screen.queryByText('No target')).toBeNull()
       // An absence with memory is not the leaf's absence veil — it is ADR-0149 (B) as is, which keeps the view (the veil is drawn by the slot component).
       expect(leafVeil('s1')).toBeNull()
     })
@@ -574,7 +574,7 @@ describe('ViewLayoutRenderer — slot branch', () => {
 
       const after = screen.getByTestId('rich-slot')
       expect(Object.is(before, after)).toBe(true)
-      expect(screen.queryByText('에이전트 연결 중…')).toBeNull()
+      expect(screen.queryByText('Connecting to agent…')).toBeNull()
     })
 
     // ★G2 regression★: if the memory is not erased it revives when the assignment is removed and put back. In between, the view has already unmounted
@@ -623,7 +623,7 @@ describe('ViewLayoutRenderer — slot branch', () => {
       agentStoreState.profiles = []
       rerender(<ViewLayoutRenderer node={slotNode('s1', GONE)} focusedSlotId={null} />)
 
-      expect(screen.getByText('대상 없음')).toBeTruthy()
+      expect(screen.getByText('No target')).toBeTruthy()
       expect(screen.queryByTestId('rich-slot')).toBeNull()
       expect(leafVeil('s1')).toBeNull()
     })
@@ -635,7 +635,7 @@ describe('ViewLayoutRenderer — slot branch', () => {
     render(<ViewLayoutRenderer node={slotNode('s1', agentId)} focusedSlotId={null} />)
     expect(screen.getByTestId('rich-slot')).toBeTruthy()
     expect(screen.queryByTestId('terminal-slot')).toBeNull()
-    expect(screen.queryByText('에이전트 연결 중…')).toBeNull()
+    expect(screen.queryByText('Connecting to agent…')).toBeNull()
   })
 
   // ── Default RenderMode derivation (defaultRenderMode): with no override the renderer is decided by caps ──────────
@@ -701,7 +701,7 @@ describe('ViewLayoutRenderer — slot branch', () => {
     useViewStore.getState().setRenderMode('s1', 'dom')
     render(<ViewLayoutRenderer node={slotNode('s1', 'not-in-store')} focusedSlotId={null} />)
     expect(screen.queryByTestId('dom-slot')).toBeNull()
-    expect(screen.getByText('에이전트 연결 중…')).toBeTruthy()
+    expect(screen.getByText('Connecting to agent…')).toBeTruthy()
   })
 
   it('releasing the override with clearRenderMode(id) returns to the caps-derived default', () => {
@@ -844,7 +844,7 @@ describe('ViewLayoutRenderer — click-to-focus gate (control-slot focus exclude
   it('left-click on an empty slot calls only focusSlot and does not open the menu', () => {
     clickSlot({ type: 'empty' })
     expect(focusSlotSpy).toHaveBeenCalledWith(FOCUS_VIEW, 's1')
-    expect(screen.queryByText('가로 분할')).toBeNull()
+    expect(screen.queryByText('Split horizontally')).toBeNull()
   })
 
   // ★The icon does not swallow clicks★: a click on the icon must also reach the container for focusSlot to be called. Without this,
@@ -950,29 +950,29 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
 
   /** ADR-0065: empty-slot fill-ops folded into a "new content" container — the flyout must be opened by hover for the children to show. */
   function openNewContentFlyout(): void {
-    fireEvent.mouseEnter(screen.getByText('새 콘텐츠'))
+    fireEvent.mouseEnter(screen.getByText('New content'))
   }
 
   it('right-click on an empty slot → top level = agent monitoring + new content (container) + common slot ops, fills inside the flyout (ADR-0067/0065)', () => {
     openMenu('s1', null)
-    expect(screen.getByText('에이전트 모니터링')).toBeTruthy()
-    expect(screen.getByText('새 콘텐츠')).toBeTruthy()
-    expect(screen.getByText('가로 분할')).toBeTruthy()
-    expect(screen.getByText('세로 분할')).toBeTruthy()
-    expect(screen.getByText('닫기')).toBeTruthy()
-    expect(screen.queryByText('비우기')).toBeNull()
-    expect(screen.getByText('팝업으로 분리')).toBeTruthy() // ADR-0228
-    expect(screen.queryByText('에이전트 트리 열기')).toBeNull()
+    expect(screen.getByText('Monitor agent')).toBeTruthy()
+    expect(screen.getByText('New content')).toBeTruthy()
+    expect(screen.getByText('Split horizontally')).toBeTruthy()
+    expect(screen.getByText('Split vertically')).toBeTruthy()
+    expect(screen.getByText('Close')).toBeTruthy()
+    expect(screen.queryByText('Clear')).toBeNull()
+    expect(screen.getByText('Pop out')).toBeTruthy() // ADR-0228
+    expect(screen.queryByText('Open agent tree')).toBeNull()
     openNewContentFlyout()
-    expect(screen.getByText('에이전트 트리 열기')).toBeTruthy()
-    expect(screen.getByText('사용량 한도 열기')).toBeTruthy()
+    expect(screen.getByText('Open agent tree')).toBeTruthy()
+    expect(screen.getByText('Open usage limits')).toBeTruthy()
     // ADR-0067
-    expect(screen.queryByText('에이전트 생성')).toBeNull()
+    expect(screen.queryByText('Create agent')).toBeNull()
   })
 
   it('there is no menu before a right-click (state-based mount after preventDefault)', () => {
     render(<ViewLayoutRenderer node={slotNode('s1', null)} focusedSlotId={null} />)
-    expect(screen.queryByText('가로 분할')).toBeNull()
+    expect(screen.queryByText('Split horizontally')).toBeNull()
   })
 
   // ★Leaf key = slot id (ADR-0227)★: the leaf holds the menu state — a different slot id at the same place is a new leaf so the menu does not follow.
@@ -980,11 +980,11 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     const { rerender } = render(<ViewLayoutRenderer node={slotNode('s1', null)} focusedSlotId={null} />)
     const before = document.querySelector('[data-slot-id="s1"]') as HTMLElement
     fireEvent.contextMenu(before)
-    expect(screen.getByText('가로 분할')).toBeTruthy()
+    expect(screen.getByText('Split horizontally')).toBeTruthy()
 
     rerender(<ViewLayoutRenderer node={slotNode('s2', null)} focusedSlotId={null} />)
 
-    expect(screen.queryByText('가로 분할')).toBeNull()
+    expect(screen.queryByText('Split horizontally')).toBeNull()
     expect(document.querySelector('[data-slot-id="s2"]')).not.toBeNull()
     expect(before.isConnected).toBe(false)
   })
@@ -995,7 +995,7 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   // right-click-opened menu (no re-anchoring · outside-click handling · command path).
   /** The menu div (position:fixed container) — for coordinate assertions. */
   function openedMenu(): HTMLElement {
-    return screen.getByText('가로 분할').closest('[style*="position: fixed"]') as HTMLElement
+    return screen.getByText('Split horizontally').closest('[style*="position: fixed"]') as HTMLElement
   }
 
   /** A left-click on blank margin that is not the icon = the slot wrapper is the target (after ADR-0144 it does not open the menu). */
@@ -1046,7 +1046,7 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   it('a click on the "new content" row of an open menu does not re-anchor the menu', () => {
     render(<ViewLayoutRenderer node={slotNode('slot-reanchor', null)} focusedSlotId={null} />)
     rightClickSlot('slot-reanchor', 42, 77)
-    fireEvent.click(screen.getByText('새 콘텐츠'), { clientX: 300, clientY: 400 })
+    fireEvent.click(screen.getByText('New content'), { clientX: 300, clientY: 400 })
     expect(openedMenu().style.left).toBe(`${42 + ANCHOR_GAP}px`)
     expect(openedMenu().style.top).toBe(`${77 + ANCHOR_GAP}px`)
   })
@@ -1062,13 +1062,13 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     const wrapper = document.querySelector('[data-slot-id="slot-move"]') as HTMLElement
     fireEvent.mouseDown(wrapper, { clientX: 300, clientY: 400 })
     leftClickSlot('slot-move', 300, 400)
-    expect(screen.queryByText('가로 분할')).toBeNull()
+    expect(screen.queryByText('Split horizontally')).toBeNull()
   })
 
   it('"split horizontally" of a menu opened by right-click also calls split(…, "top_bottom") through the same command path', () => {
     render(<ViewLayoutRenderer node={slotNode('slot-lc2', null)} focusedSlotId={null} />)
     rightClickSlot('slot-lc2', 8, 9)
-    fireEvent.click(screen.getByText('가로 분할'))
+    fireEvent.click(screen.getByText('Split horizontally'))
     expect(splitSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-lc2', 'top_bottom')
   })
 
@@ -1080,32 +1080,32 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     seedAgents(agentInfo('a-lc', false))
     render(<ViewLayoutRenderer node={slotNode('slot-agent-lc', 'a-lc')} focusedSlotId={null} />)
     leftClickSlot('slot-agent-lc', 20, 30)
-    expect(screen.queryByText('가로 분할')).toBeNull()
+    expect(screen.queryByText('Split horizontally')).toBeNull()
   })
 
   it('a left-click on an agent_list (tree) slot does not open a menu', () => {
     render(<ViewLayoutRenderer node={contentSlotNode('slot-tree-lc', { type: 'agent_list' })} focusedSlotId={null} />)
     leftClickSlot('slot-tree-lc', 20, 30)
-    expect(screen.queryByText('가로 분할')).toBeNull()
+    expect(screen.queryByText('Split horizontally')).toBeNull()
   })
 
   // ★Label ↔ direction wiring (ADR-0140 = vim convention)★: a horizontal line appears and splits up/down → top_bottom. If reversed
   //   the convention the user chose breaks (regresses to the tmux axis convention).
   it('"split horizontally" → calls split(viewId, slotId, "top_bottom") (§5 command path)', () => {
     openMenu('slot-A', null)
-    fireEvent.click(screen.getByText('가로 분할'))
+    fireEvent.click(screen.getByText('Split horizontally'))
     expect(splitSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-A', 'top_bottom')
   })
 
   it('"split vertically" → calls split(viewId, slotId, "left_right")', () => {
     openMenu('slot-B', null)
-    fireEvent.click(screen.getByText('세로 분할'))
+    fireEvent.click(screen.getByText('Split vertically'))
     expect(splitSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-B', 'left_right')
   })
 
   it('"close" → calls closeSlot(viewId, slotId)', () => {
     openMenu('slot-C', null)
-    fireEvent.click(screen.getByText('닫기'))
+    fireEvent.click(screen.getByText('Close'))
     expect(closeSlotSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-C')
   })
 
@@ -1113,14 +1113,14 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   it('"open agent tree" (flyout) → setSlotContent(viewId, slotId, {type:agent_list})', () => {
     openMenu('slot-T', null)
     openNewContentFlyout()
-    fireEvent.click(screen.getByText('에이전트 트리 열기'))
+    fireEvent.click(screen.getByText('Open agent tree'))
     expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-T', { type: 'agent_list' })
   })
 
   it('"open usage limits" (flyout) → setSlotContent(viewId, slotId, {type:usage, both companies on})', () => {
     openMenu('slot-W', null)
     openNewContentFlyout()
-    fireEvent.click(screen.getByText('사용량 한도 열기'))
+    fireEvent.click(screen.getByText('Open usage limits'))
     expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-W', {
       type: 'usage',
       show_claude: true,
@@ -1137,9 +1137,9 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
       />,
     )
     fireEvent.contextMenu(document.querySelector('[data-slot-id="slot-U1"]') as HTMLElement)
-    expect(screen.queryByText('사용량 새로고침')).toBeNull()
-    expect(screen.queryByText('Claude 표시')).toBeNull()
-    expect(screen.queryByText('Codex 표시')).toBeNull()
+    expect(screen.queryByText('Refresh usage')).toBeNull()
+    expect(screen.queryByText('Show Claude')).toBeNull()
+    expect(screen.queryByText('Show Codex')).toBeNull()
     expect(document.querySelector('[data-slot-menu-item^="usageSlot."]')).toBeNull()
     expect(document.querySelector('[data-slot-menu-item="slot.close"]')).not.toBeNull()
     const usage = screen.getByTestId('usage-slot')
@@ -1149,13 +1149,13 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
 
   it('an empty slot has no "clear" (ADR-0065 hideOn:["empty"] trim — re-clearing an already empty slot is a no-op)', () => {
     openMenu('slot-V', null)
-    expect(screen.queryByText('비우기')).toBeNull()
+    expect(screen.queryByText('Clear')).toBeNull()
   })
 
   it('with viewIdOverride, "open agent tree" (flyout) calls setSlotContent with the override view', () => {
     openMenu('slot-to', null, POPUP_VIEW)
     openNewContentFlyout()
-    fireEvent.click(screen.getByText('에이전트 트리 열기'))
+    fireEvent.click(screen.getByText('Open agent tree'))
     expect(setSlotContentSpy).toHaveBeenCalledWith(POPUP_VIEW, 'slot-to', { type: 'agent_list' })
   })
 
@@ -1164,20 +1164,20 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   // ── ★agent slot: content-specific "kill agent" + common ops coexist (ADR-0064)★ ──────────────────────
   it('right-click on an agent-assigned slot → clicking "kill agent" (content) calls killAgent(that agentId)', () => {
     openMenu('slot-E', 'assigned-agent')
-    fireEvent.click(screen.getByText('에이전트 종료'))
+    fireEvent.click(screen.getByText('Stop agent'))
     expect(clientMock.killAgent).toHaveBeenCalledWith('assigned-agent')
   })
 
   it('an agent slot also shows the common slot ops (close · split · popup) (prevents the common-loss bug)', () => {
     openMenu('slot-E2', 'some-agent')
-    expect(screen.getByText('에이전트 종료')).toBeTruthy()
-    expect(screen.getByText('닫기')).toBeTruthy()
-    expect(screen.getByText('팝업으로 분리')).toBeTruthy()
+    expect(screen.getByText('Stop agent')).toBeTruthy()
+    expect(screen.getByText('Close')).toBeTruthy()
+    expect(screen.getByText('Pop out')).toBeTruthy()
   })
 
   it('an empty-slot menu has no "kill agent" (agent-only content item)', () => {
     openMenu('slot-empty-x', null)
-    expect(screen.queryByText('에이전트 종료')).toBeNull()
+    expect(screen.queryByText('Stop agent')).toBeNull()
   })
 
   // ── TRD S21-storage §6-8: 「no target」 · absence-veil slot = assignment kept + the agent slot menu as is (user decision 2026-10-06) ──
@@ -1185,11 +1185,11 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     agentStoreState.agentsLoaded = true
     agentStoreState.profilesLoaded = true
     openMenu('slot-NT', 'deleted-agent')
-    expect(screen.getByText('대상 없음')).toBeTruthy()
-    expect(screen.getByText('에이전트 모니터링')).toBeTruthy()
-    expect(screen.getByText('에이전트 종료')).toBeTruthy()
-    expect(screen.queryByText('새 콘텐츠')).toBeNull()
-    fireEvent.click(screen.getByText('비우기'))
+    expect(screen.getByText('No target')).toBeTruthy()
+    expect(screen.getByText('Monitor agent')).toBeTruthy()
+    expect(screen.getByText('Stop agent')).toBeTruthy()
+    expect(screen.queryByText('New content')).toBeNull()
+    fireEvent.click(screen.getByText('Clear'))
     expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-NT', { type: 'empty' })
   })
 
@@ -1199,31 +1199,31 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     agentStoreState.profiles = [{ id: 'stopped-x', name: 'stopped-x', cwd: '/tmp', display_name: null, parent_id: null, created_at: 0, epoch: 1 }]
     openMenu('slot-ST', 'stopped-x')
     expect(leafVeil('slot-ST')).not.toBeNull()
-    expect(screen.getByText('에이전트 종료')).toBeTruthy()
-    expect(screen.getByText('비우기')).toBeTruthy()
-    expect(screen.queryByText('새 콘텐츠')).toBeNull()
+    expect(screen.getByText('Stop agent')).toBeTruthy()
+    expect(screen.getByText('Clear')).toBeTruthy()
+    expect(screen.queryByText('New content')).toBeNull()
   })
 
   // TRD S21-storage §6-2: an unknown content slot can also have other content placed **explicitly** via the empty-slot menu (discarding the original is the shell's job).
   it('right-click on an unknown content slot → empty-slot menu → the fill is placed on that slot', () => {
     render(<ViewLayoutRenderer node={slotNode('slot-F', null)} focusedSlotId={null} foreignSlots={['slot-F']} />)
     fireEvent.contextMenu(frameOf('slot-F'))
-    expect(screen.getByText('에이전트 모니터링')).toBeTruthy()
+    expect(screen.getByText('Monitor agent')).toBeTruthy()
     openNewContentFlyout()
-    fireEvent.click(screen.getByText('에이전트 트리 열기'))
+    fireEvent.click(screen.getByText('Open agent tree'))
     expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-F', { type: 'agent_list' })
   })
 
   // ── ★"detach to popup" = common (ADR-0064)★: shown regardless of content kind including empty (ADR-0228) and moves (viewId, slotId). ──
   it('"detach to popup" (common, non-empty) → calls moveSlotToWindow(viewId, slotId)', () => {
     openMenu('slot-P', 'agent-p')
-    fireEvent.click(screen.getByText('팝업으로 분리'))
+    fireEvent.click(screen.getByText('Pop out'))
     expect(moveSlotToWindowSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-P')
   })
 
   it('"detach to popup" of an empty slot → calls moveSlotToWindow(viewId, slotId) (ADR-0228)', () => {
     openMenu('slot-PE', null)
-    fireEvent.click(screen.getByText('팝업으로 분리'))
+    fireEvent.click(screen.getByText('Pop out'))
     expect(moveSlotToWindowSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-PE')
   })
 
@@ -1231,26 +1231,26 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   // ViewLayoutRenderer assembles ctx.viewId = viewIdOverride ?? currentViewId and passes it to command.run.
   it('with viewIdOverride, "split horizontally" calls split with the override view', () => {
     openMenu('slot-po', null, POPUP_VIEW)
-    fireEvent.click(screen.getByText('가로 분할'))
+    fireEvent.click(screen.getByText('Split horizontally'))
     expect(splitSpy).toHaveBeenCalledWith(POPUP_VIEW, 'slot-po', 'top_bottom')
     expect(splitSpy).not.toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-po', 'top_bottom')
   })
 
   it('with viewIdOverride, "close" calls closeSlot with the override view', () => {
     openMenu('slot-pc', null, POPUP_VIEW)
-    fireEvent.click(screen.getByText('닫기'))
+    fireEvent.click(screen.getByText('Close'))
     expect(closeSlotSpy).toHaveBeenCalledWith(POPUP_VIEW, 'slot-pc')
   })
 
   it('with viewIdOverride, "detach to popup" moves with the override view through moveSlotToWindow', () => {
     openMenu('slot-pp', 'po-agent', POPUP_VIEW)
-    fireEvent.click(screen.getByText('팝업으로 분리'))
+    fireEvent.click(screen.getByText('Pop out'))
     expect(moveSlotToWindowSpy).toHaveBeenCalledWith(POPUP_VIEW, 'slot-pp')
   })
 
   it('without viewIdOverride (main window path) it falls back to activeViewId as before (backward compatible)', () => {
     openMenu('slot-main', null)
-    fireEvent.click(screen.getByText('가로 분할'))
+    fireEvent.click(screen.getByText('Split horizontally'))
     expect(splitSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-main', 'top_bottom')
   })
 })
@@ -1260,43 +1260,43 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
 describe('ViewLayoutRenderer — language switch', () => {
   afterEach(() => {
     act(() => {
-      setLanguage('ko')
+      setLanguage('en')
     })
   })
 
   it('a rendered SlotBody shows the new language, on the same node', () => {
     render(<ViewLayoutRenderer node={slotNode('s1', 'not-in-store')} focusedSlotId={null} />)
-    const before = screen.getByText('에이전트 연결 중…')
+    const before = screen.getByText('Connecting to agent…')
 
     act(() => {
-      setLanguage('en')
+      setLanguage('ko')
     })
 
-    expect(screen.getByText('Connecting to agent…')).toBeTruthy()
-    expect(screen.queryByText('에이전트 연결 중…')).toBeNull()
+    expect(screen.getByText('에이전트 연결 중…')).toBeTruthy() // hangul-ok
+    expect(screen.queryByText('Connecting to agent…')).toBeNull()
     // Same DOM node, re-rendered — not a remount.
     expect(before.isConnected).toBe(true)
-    expect(before.textContent).toBe('Connecting to agent…')
+    expect(before.textContent).toBe('에이전트 연결 중…') // hangul-ok
   })
 
   it('the open slot menu shows translated command and container titles, and an open flyout stays open', () => {
     render(<ViewLayoutRenderer node={slotNode('s1', null)} focusedSlotId={null} />)
     fireEvent.contextMenu(frameOf('s1'))
-    fireEvent.mouseEnter(screen.getByText('새 콘텐츠'))
-    expect(screen.getByText('에이전트 트리 열기')).toBeTruthy()
+    fireEvent.mouseEnter(screen.getByText('New content'))
+    expect(screen.getByText('Open agent tree')).toBeTruthy()
     const flyout = document.querySelector('[data-slot-menu-flyout="container:slot.newContent"]')
     expect(flyout).not.toBeNull()
 
     act(() => {
-      setLanguage('en')
+      setLanguage('ko')
     })
 
-    expect(screen.getByText('New content')).toBeTruthy()
-    expect(screen.getByText('Split horizontally')).toBeTruthy()
-    expect(screen.getByText('Close')).toBeTruthy()
+    expect(screen.getByText('새 콘텐츠')).toBeTruthy() // hangul-ok
+    expect(screen.getByText('가로 분할')).toBeTruthy() // hangul-ok
+    expect(screen.getByText('닫기')).toBeTruthy() // hangul-ok
     // The flyout survived the switch (same node, still open) and its children are translated too.
     expect(document.querySelector('[data-slot-menu-flyout="container:slot.newContent"]')).toBe(flyout)
-    expect(screen.getByText('Open agent tree')).toBeTruthy()
-    expect(screen.queryByText('새 콘텐츠')).toBeNull()
+    expect(screen.getByText('에이전트 트리 열기')).toBeTruthy() // hangul-ok
+    expect(screen.queryByText('New content')).toBeNull()
   })
 })

@@ -1,6 +1,6 @@
 # S44 TRD — frontend tests assert English
 
-- **Status:** edition 3 · 2026-11-30 · canonical ADRs: ADR-0372 · ADR-0373 · ADR-0383 (decisions 5 and 6 amended by this topic — new ADR before coding).
+- **Status:** Implemented · edition 3 · 2026-11-30 · canonical ADRs: ADR-0372 · ADR-0373 · ADR-0383 (decisions 5 and 6 amended by this topic — new ADR before coding).
 - PRD: `prd.md`. Reference files changed: `docs/reference/structure/i18n.md` (it states the tests run in Korean).
 
 ## 1. Facts (scout 2026-11-30, master b5a057d7)

@@ -1062,7 +1062,7 @@ describe('WindowLayout — title row', () => {
     await waitFor(() => expect(screen.getByTestId('window-number').textContent).toBe('3'))
     const row = screen.getByTestId('title-row')
     expect(row.firstElementChild).toBe(screen.getByTestId('tab-bar'))
-    expect(screen.getByTestId('caption-close').getAttribute('aria-label')).toBe('모든 창 숨기기')
+    expect(screen.getByTestId('caption-close').getAttribute('aria-label')).toBe('Hide all windows')
   })
 
   it('popout — third button = close window · pressing sends window_control close with this window label', async () => {
@@ -1071,7 +1071,7 @@ describe('WindowLayout — title row', () => {
     render(<WindowLayout label="slot-popup-4" />)
     await waitFor(() => expect(screen.getByTestId('window-number').textContent).toBe('2'))
     const close = screen.getByTestId('caption-close')
-    expect(close.getAttribute('aria-label')).toBe('창 닫기')
+    expect(close.getAttribute('aria-label')).toBe('Close window')
     fireEvent.click(close)
     expect(closeCalls()).toEqual([['window_control', { window: 'slot-popup-4', action: 'close', ifEmpty: false }]])
   })
@@ -1083,7 +1083,7 @@ describe('WindowLayout — title row', () => {
     act(() => emit('window:frame', { ...FRAME, focused: false, maximized: true }))
     const row = screen.getByTestId('title-row')
     expect([row.dataset.windowActive, row.dataset.maximized]).toEqual(['false', 'true'])
-    expect(screen.getByTestId('caption-maximize').getAttribute('aria-label')).toBe('이전 크기로 복원')
+    expect(screen.getByTestId('caption-maximize').getAttribute('aria-label')).toBe('Restore down')
     act(() => emit('window:frame', FRAME))
     expect([row.dataset.windowActive, row.dataset.maximized]).toEqual(['true', 'false'])
   })

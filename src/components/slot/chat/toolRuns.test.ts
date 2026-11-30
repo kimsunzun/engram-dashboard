@@ -396,18 +396,18 @@ describe('summaryParts — summary line', () => {
       tool('c', { category: 'Search' }),
     ]
     const s = summarizeGroup(calls, new Set())
-    expect(line(s)).toBe('검색 2 · 읽기 1 · 오류 1 · 거부 1')
+    expect(line(s)).toBe('Search 2 · Read 1 · Errors 1 · Declined 1')
     expect(summaryParts(s).map(p => p.tone)).toEqual(['default', 'default', 'error', 'declined'])
   })
 
   it('with only rejections there is no 「error」 cell', () => {
     const s = summarizeGroup([tool('a', { resultMark: 'refused' }), tool('b', { resultMark: 'declined' })], new Set())
-    expect(line(s)).toBe('읽기 2 · 거부 2')
+    expect(line(s)).toBe('Read 2 · Declined 2')
   })
 
   it("if DECLINED_MARK='error' rejections go to the error cell — 「error 2」 · no rejection cell", () => {
     const s = summarizeGroup([tool('a', { resultMark: 'refused' }), tool('b', { resultMark: 'declined' })], new Set(), 'error')
-    expect(line(s)).toBe('읽기 2 · 오류 2')
+    expect(line(s)).toBe('Read 2 · Errors 2')
   })
 
   it('all nine kinds have a text key', () => {
@@ -415,6 +415,6 @@ describe('summaryParts — summary line', () => {
       tool(null, { category }),
     )
     const texts = summaryParts(summarizeGroup(all, new Set())).map(p => t(p.key, { count: String(p.count) }))
-    expect(texts).toEqual(['검색 1', '읽기 1', '목록 1', '편집 1', '명령 1', '웹 1', '에이전트 1', 'MCP 1', '기타 1'])
+    expect(texts).toEqual(['Search 1', 'Read 1', 'List 1', 'Edit 1', 'Command 1', 'Web 1', 'Agent 1', 'MCP 1', 'Other 1'])
   })
 })

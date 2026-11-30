@@ -145,19 +145,19 @@ describe('PopoutPage — the connection band covers the layout (ADR-0277)', () =
 
   it('even in the layer it closes with ✕', () => {
     mount('folder problem')
-    fireEvent.click(screen.getByLabelText('알림 닫기'))
+    fireEvent.click(screen.getByLabelText('Dismiss notice'))
     expect(screen.queryByRole('alert')).toBeNull()
   })
 })
 
 describe('PopoutPage — the band is text only (TRD S36 §3-4)', () => {
   it.each([
-    ['band ①', { kind: 'not_connected', refused: false } as Band, '데몬에 연결하지 못했습니다.'],
-    ['band ②', { kind: 'version', can_stop: true } as Band, '실행 중인 데몬이 이 앱과 버전이 다릅니다'],
+    ['band ①', { kind: 'not_connected', refused: false } as Band, 'Could not connect to the daemon.'],
+    ['band ②', { kind: 'version', can_stop: true } as Band, 'The running daemon is a different version from this app'],
   ])('shows %s with no button but ✕', (_name, band, text) => {
     connection.connectionBand = band
     render(<PopoutPage />)
     expect(screen.getByRole('alert').textContent).toContain(text)
-    expect(screen.getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['알림 닫기'])
+    expect(screen.getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['Dismiss notice'])
   })
 })

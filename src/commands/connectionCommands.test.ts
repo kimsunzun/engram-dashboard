@@ -92,7 +92,7 @@ describe('connection commands — replies', () => {
     [
       'band ① with a start cause',
       { state: 'down', band: PLAIN, error: 'folder problem' },
-      { state: 'down', band: PLAIN, text: '데몬에 연결하지 못했습니다. folder problem' },
+      { state: 'down', band: PLAIN, text: 'Could not connect to the daemon. folder problem' },
     ],
     [
       'band ① refused',
@@ -100,7 +100,7 @@ describe('connection commands — replies', () => {
       {
         state: 'down',
         band: { kind: 'not_connected', refused: true },
-        text: '데몬에 연결하지 못했습니다. 데몬이 이 앱의 인증을 거절했습니다',
+        text: 'Could not connect to the daemon. The daemon refused authentication from this app.',
       },
     ],
     [
@@ -109,7 +109,7 @@ describe('connection commands — replies', () => {
       {
         state: 'reconnecting',
         band: VERSION,
-        text: '데몬에 연결하지 못했습니다. 실행 중인 데몬이 이 앱과 버전이 다릅니다. 데몬을 끈 뒤 다시 연결하세요',
+        text: 'Could not connect to the daemon. The running daemon is a different version from this app. Stop the daemon, then reconnect.',
       },
     ],
     ['no band while down (boot hold)', { state: 'down', band: null, error: 'folder problem' }, { state: 'down', band: null, text: null }],
