@@ -14,6 +14,7 @@ import './scrollCommands'
 import './chatCommands'
 import './usageCommands'
 import './connectionCommands'
+import './referenceGraphCommands'
 
 import { validateSlotMenuContributions } from './slotMenu'
 

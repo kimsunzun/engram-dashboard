@@ -108,6 +108,10 @@ vi.mock('../slot/UsageSlot', () => ({
 vi.mock('../agent/AgentList', () => ({
   default: () => <div data-testid="agent-list" />,
 }))
+// ── ReferenceGraphSlot stub — only checks the reference_graph variant mounts (the viewer itself is ReferenceGraphSlot.test's job) ──
+vi.mock('../../slots/reference-graph/ReferenceGraphSlot', () => ({
+  default: () => <div data-testid="reference-graph-slot" />,
+}))
 
 // ── @xterm stub — TerminalSlot is not actually rendered, but this guards import resolution ────
 vi.mock('@xterm/xterm', () => ({
@@ -300,6 +304,14 @@ describe('ViewLayoutRenderer — slot branch', () => {
     expect(screen.getByTestId('agent-list')).toBeTruthy()
     // A real renderer, not the empty placeholder — there must be no centering flex or the list layout breaks.
     //   Alignment is carried by the border element (ADR-0227) — the empty-slot positive pair below guards that the targeting is right.
+    expect(emptyIcons()).toHaveLength(0)
+    expect(borderOf('s1').style.justifyContent).not.toBe('center')
+    expect(borderOf('s1').style.overflow).toBe('hidden')
+  })
+
+  it('content.type=reference_graph slot → ReferenceGraphSlot mounts and fills the slot (hasContent=true)', () => {
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'reference_graph' })} focusedSlotId={null} />)
+    expect(screen.getByTestId('reference-graph-slot')).toBeTruthy()
     expect(emptyIcons()).toHaveLength(0)
     expect(borderOf('s1').style.justifyContent).not.toBe('center')
     expect(borderOf('s1').style.overflow).toBe('hidden')
@@ -873,6 +885,11 @@ describe('ViewLayoutRenderer — click-to-focus gate (control-slot focus exclude
     clickSlot({ type: 'usage', show_claude: true, show_codex: true })
     expect(focusSlotSpy).not.toHaveBeenCalled()
   })
+
+  it('reference_graph slot click → focusSlot not called', () => {
+    clickSlot({ type: 'reference_graph' })
+    expect(focusSlotSpy).not.toHaveBeenCalled()
+  })
 })
 
 // ── ★Right-click unified context menu (§5, ADR-0064)★ ─────────────────────────────────────────────────
@@ -1126,6 +1143,13 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
       show_claude: true,
       show_codex: true,
     })
+  })
+
+  it('"reference graph" (flyout) → setSlotContent(viewId, slotId, {type:reference_graph})', () => {
+    openMenu('slot-R', null)
+    openNewContentFlyout()
+    fireEvent.click(screen.getByText('참조 그래프 열기'))
+    expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-R', { type: 'reference_graph' })
   })
 
   // ── Usage slot — the right-click menu has no usage items (user decision 2026-09-29 — ⟳ is a small indicator, display toggles are in the popup) ──

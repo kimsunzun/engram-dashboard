@@ -90,5 +90,8 @@ pub use secret::Secret;
 ///   earlier v8 daemon answers withheld, which only shows the set again; an old shell still has the asleep agent named in
 ///   the message text).
 ///
+/// - v9: `AgentEvent::LibraryChanged` (ADR-0426) — a new broadcast. Old daemon + new shell is the silent malfunction: a view
+///   that re-asks on the signal never hears it and stays stale with nothing loud.
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;

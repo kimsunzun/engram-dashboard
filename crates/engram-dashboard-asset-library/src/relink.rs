@@ -1001,6 +1001,25 @@ mod tests {
         }
     }
 
+    // ADR-0426: one relink — preset files and agents re-pointed in one change — signals once; a refused one not at all.
+    #[test]
+    fn a_relink_signals_once_and_a_refused_one_not_at_all() {
+        let w = World::with(vec![agent(&["library/old/X.yaml"])]);
+        w.put("new/X.yaml", &preset(""));
+        w.put("P.yaml", &preset("presets:\n- library/old/X.yaml\n"));
+        w.scan();
+        let calls = w.svc.count_changes();
+        let count = || calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(w
+            .relink("library/old/X.yaml", "library/none/X.yaml")
+            .is_err());
+        assert_eq!(count(), 0, "a target not in the catalog");
+        w.relink("library/old/X.yaml", "library/new/X.yaml")
+            .unwrap();
+        assert_eq!(count(), 1, "the relink");
+        assert_eq!(w.renames().len(), 1, "the agents were re-pointed");
+    }
+
     #[test]
     fn a_missing_from_also_links_the_other_missing_lines_of_its_old_folder_by_name_and_kind() {
         let w = World::new();

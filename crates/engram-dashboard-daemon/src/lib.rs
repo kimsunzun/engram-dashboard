@@ -415,6 +415,11 @@ fn build_daemon_wiring_with_store(
     if let Some(library) = &library {
         let port: Weak<AgentManager> = Arc::downgrade(&manager);
         library.plug_profile_edit(port);
+        // ADR-0426: the library's changed signal goes out through the same registry the connections register in
+        //   (ADR-0129 — one pair).
+        library.plug_changed(connection_core::library_changed_port(Arc::new(
+            registry.clone(),
+        )));
     }
     DaemonWiring {
         manager,
@@ -1281,6 +1286,35 @@ mod tests {
         assert!(
             wiring < table,
             "the command table is set before the wiring is built"
+        );
+    }
+
+    /// ★The library's changed port goes out through the wiring's own registry★ (ADR-0426 · ADR-0129): the assembly plugs
+    /// it beside the profile-edit port, over the registry the connections register in. Plugged over another fanout, or not
+    /// at all, no viewer would hear a library change and nothing at runtime would say so; only the source shows which
+    /// fanout (the port itself is measured in `connection_core`).
+    #[test]
+    fn the_library_changed_port_is_plugged_over_the_wirings_registry() {
+        let assembly = body_of("fn build_daemon_wiring_with_store(");
+        let plugged = assembly
+            .find(".plug_changed(connection_core::library_changed_port(Arc::new(")
+            .expect("the assembly plugs the changed port over the fanout");
+        let call = &assembly[plugged..];
+        let call = call[..call.find(';').expect("the call ends")]
+            .split_whitespace()
+            .collect::<String>()
+            .replace(',', "");
+        assert_eq!(
+            call,
+            ".plug_changed(connection_core::library_changed_port(Arc::new(registry.clone())))",
+            "the changed port is plugged over another fanout"
+        );
+        let profile_edit = assembly
+            .find(".plug_profile_edit(")
+            .expect("the assembly plugs the profile-edit port");
+        assert!(
+            profile_edit < plugged,
+            "plugged where the profile-edit port is — before any command table"
         );
     }
 

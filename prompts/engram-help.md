@@ -145,7 +145,7 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
 
   {tool} layout.get [--window <window>] [--agent <agent>] [--ids true]
       One line per area, ordered by window number → tab row → area within the tab. --window gives only that window, --agent only the areas holding that agent (an empty list if it is in no area)
-      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|Unknown) · agent(display name) · focused(the focused area of that tab) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0)
+      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Unknown) · agent(display name) · focused(the focused area of that tab) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0)
       --ids true also carries window_id · tab(= view_id) · slot_id · agent_id — use it only to point at an area with no agent by id
 
   {tool} tab.move <tab> (--to_window <window> [--index <n>] | --after_tab <id> | --after_tab_of <agent> | --index <n>)
@@ -177,7 +177,7 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
       Moves one area into a new tab of another window (the original area closes). Without to_window it opens a new window. The reply has window · window_id · number of the window it moved to and the new tab's new_view_id. For the whole tab, tab.detach
   {tool} slot.assignAgent <area> --assign <agent>
       Attaches an agent that is already live to that area. Does not start a new one
-  {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage> [--assign <agent>] [--show_claude <true|false>] [--show_codex <true|false>]
+  {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph> [--assign <agent>] [--show_claude <true|false>] [--show_codex <true|false>]
       Changes what the area shows. Give assign only for Agent, and the two show flags (whether to show that backend's usage limits) only for Usage. An omitted show field keeps its current value if the area is already Usage; otherwise it is true
   {tool} agent.spawnInto --cwd <folder> --backend <claude|codex> [--window <window>] [--at <word> | --view_id <id> [--slot_id <id>]]
       Starts a new agent and places it there. With at, it is the empty area the word points to in the visible tab of window (main if omitted) (CONFLICT if not empty). With no position at all, it creates a new tab in window (main if omitted). Reply = agent_id · notices (same as agent.spawn's notices — the same bundle comes only once per agent). If the launch is blocked it is CONFLICT, args.reasons carries the reasons, and nothing is created. If INTERNAL carries args.agent_id (and args.reasons if blocked), it was created but could not start — it is asleep and not placed in an area. Do not spawnInto again. If args.reasons is present, first fix the listed items. Then wake it with agent.spawn --target <agent_id> and place it with layout.setSlotContent <area> --content Agent --assign <agent_id>. <area> is the position given in the request (--view_id <id> --slot_id <id>, or the same --at <word> --window <window> · if only view_id was given, show that tab with tab.switch --view_id <id> and then use that tab's --at <word> --window <window>); if it was the new-tab form, first make an empty tab with tab.create --window <window>, then use --at top-left --window <window> (setSlotContent also replaces an occupied area). If only the placing fails after the start, it is CONFLICT, args.agent_id is that live agent, and notices, if any, are in args.notices — do not start it again; place it the same way
@@ -199,12 +199,14 @@ If a pick misses, nothing changes. If an <agent> position misses, candidates at 
 
 If an id you held is gone, there are no candidates — tab.move · tab.dock · tab.detach give NOT_FOUND; commands that take <area> · tab.switch · tab.close · tab.rename give CONFLICT. Read again with layout.get --ids true.
 
-Arguments are accepted only in the --flag value form; --flag=value is refused. The two below have camelCase argument names.
+Arguments are accepted only in the --flag value form; --flag=value is refused. The three below are run by the dashboard window itself (slot.empty's argument names are camelCase).
 
   {tool} slot.empty --viewId <id> --slotId <id>
       Returns the area to an empty area (the area stays). By name: layout.setSlotContent <area> --content Empty
   {tool} tab.next [--window <window>]
       Makes the next tab the active tab. Does nothing if there is only one tab
+  {tool} referenceGraph.show [--agent <agent> | --item <path or name>] [--mode <select|focus>] [--search <text>] [--fit true]
+      Shows that node in one Reference Graph viewer: the one the user touched last (any window), else the first open one (window number → tab → area), else it opens one in an empty area of main's visible tab (none empty → place one with layout.setSlotContent <area> --content ReferenceGraph). select (default) highlights the node and its neighbours; focus draws only the chain through it; search fills the search box; fit fits the view. Other viewers do not change. Reply = window · slot · opened · node — where it was sent, not what the viewer shows yet; a viewer still mounting applies it once ready, and a node its graph does not have yet waits for its next graph (dropped if still missing). NOT_FOUND / CONFLICT (candidates) as library.referenceGraph, before anything opens
 
 The limits that the usage area (content Usage) draws can be read directly with the two below. These two do not need a dashboard window.
 
@@ -314,6 +316,8 @@ Where <path> appears below, give a library path; <list> is a JSON array of strin
       The items directly in that folder (a skill or hook folder is one item) and its other subfolders, not what lies deeper (folder omitted = the top: the mounts, each with its state), or with query the items anywhere below it whose name or description matches — over the whole library it skips the mounts that cannot be read and names them in unavailable (the built-in engram's rows still come, as stand-ins, even when it is named there). Per row path · kind · name · description · state (why the file is broken, null if it reads)
   {tool} library.read --path <path>
       One item: its file on disk, the presets and agents that reach it, an excerpt
+  {tool} library.referenceGraph [--target <agent>] [--item <path or name>]
+      Who refers to what: agents → presets → nested presets → items, every item a node (one nothing refers to has no used), the broken references included. Without arguments it is the whole library, which can be large — give --target (an agent) or --item (a library path, or a bare name when only one item has it) for the chain through that one node; focus is that node's id. A field at its default (false, empty, null) is left out. An edge's problem is the code a start would give (not-found · wrong-kind · preset-cycle); a node's is its file's error, or its mount's state (library-unavailable) when that mount cannot be read. It answers from what Engram last read: after editing library files with your own tools, call library.refresh first
   {tool} library.refresh [--folder <path>]
       Reads the files again — use it after changing library files outside Engram
   {tool} library.newFolder --name <name> --parent <path>

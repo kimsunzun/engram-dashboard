@@ -1,9 +1,36 @@
 // ADR-0055 ★Not a state authority★: holds only discovery/routing/meta. A handler routes to an existing entry point (store action / existing invoke) — 0 new singletons · 0 new arg parsing, ADR-0035 layout authority kept.
-// Consumers (human clicks · global keydown · window.__engramCmd) all go through the single run(id, args) (§5).
+// Consumers (human clicks · global keydown · window.__engramCmd) all go through the single run(id, args, context?) (§5).
 // ★Stay DOM-free★: a pure Map, unit-tested headless (vitest); DOM/Tauri dependence lives in adapters (*Commands.ts) and the keybinding listener.
 
 /** Each handler destructures only the keys it needs (no variadic arguments, ADR-0055). */
 export type CommandArgs = Record<string, unknown>
+
+/**
+ * Who is asking, beside the arguments. `requestId` = the bus envelope's id when the call came through the bus bridge
+ * (`viewCommandBridge`); absent for an in-window call (`__engramCmd`, keys, clicks). A handler that changes shell state
+ * on its way passes it so the shell can refuse a change past that envelope's deadline; without it no caller waits on a
+ * bridge deadline, so there is none to check.
+ */
+export interface RunContext {
+  requestId?: string
+}
+
+/**
+ * A failure with a code the bus bridge carries to the caller (`report_command_outcome`) — the shell lets only the codes
+ * it advertises for webview commands through (`WEBVIEW_ERROR_CODES` in `src-tauri/src/view_commands.rs`); any other
+ * code, like a plain `Error`, reaches the caller as `INTERNAL`. `args` = the code's arguments (e.g. `candidates`).
+ */
+export class CommandFailure extends Error {
+  readonly code: string
+  readonly args: Record<string, unknown> | null
+
+  constructor(code: string, message: string, args: Record<string, unknown> | null = null) {
+    super(message)
+    this.name = 'CommandFailure'
+    this.code = code
+    this.args = args
+  }
+}
 
 /** The shape of one argument field — unfolds directly into a JSON Schema fragment (shell `view_commands.rs`). */
 export interface CommandArgSchema {
@@ -59,7 +86,7 @@ export interface Command {
   /** Exposure/executability condition (a later when-context is outside the skeleton, ADR-0055). */
   when?: () => boolean
   /** Route to an existing store action/invoke. The return is passed through as is — some are Promises (e.g. layout createTab → Promise<id>), so cdp/call sites must be able to await. */
-  run: (args?: CommandArgs) => unknown
+  run: (args?: CommandArgs, context?: RunContext) => unknown
 }
 
 const registry = new Map<string, Command>()
@@ -86,14 +113,14 @@ function resolve(id: string): Command {
  * An unknown id clearly throws (a silent no-op makes LLM/cdp debugging hard). The handler return is returned as is → call sites can await a Promise.
  * ★`humanOnly` blocks only here★ — see that field's doc. The rejection is not silent (it throws carrying the reason), so the LLM does not read it as 「pressed, but nothing happened」 and circle the same spot.
  */
-export function run(id: string, args?: CommandArgs): unknown {
+export function run(id: string, args?: CommandArgs, context?: RunContext): unknown {
   const cmd = resolve(id)
   if (cmd.humanOnly) {
     throw new Error(
       `[commands] '${id}' is not run through this surface (LLM · bus) — ${cmd.humanOnly}`,
     )
   }
-  return cmd.run(args)
+  return context === undefined ? cmd.run(args) : cmd.run(args, context)
 }
 
 /**

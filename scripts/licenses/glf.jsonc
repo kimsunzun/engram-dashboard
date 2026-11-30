@@ -17,7 +17,7 @@
     "@esbuild/win32-x64@0.25.12": "../../node_modules/esbuild/LICENSE.md",
     "@rollup/rollup-win32-x64-gnu@4.61.1": "../../node_modules/rollup/LICENSE.md",
     "@rollup/rollup-win32-x64-msvc@4.61.1": "../../node_modules/rollup/LICENSE.md",
-    // The four below have no license file at all in their npm package — the upstream repository's file is downloaded into npm/. The commit is the gitHead of that
+    // The five below have no license file at all in their npm package — the upstream repository's file is downloaded into npm/. The commit is the gitHead of that
     //   version recorded by the npm registry (`npm view <package>@<version> gitHead`). When the version is raised, download it again the same way.
     // react-arborist 3.9.0 = github.com/jameskerr/react-arborist @ 3c6a9a7d3d023a52dbd3a9da88b87154328191dc : LICENSE
     "react-arborist@3.9.0": "npm/react-arborist.txt",
@@ -29,6 +29,9 @@
     // Both are the root license of github.com/remarkjs/remark-math — rehype-katex 7.0.1 @ 88a9497e1ede93b958237c85edbf5651faeca7af ·
     //   remark-math 6.0.0 @ d5d0660b150810a535bbb07eac6cc96a4510aa24 (the text of the two versions is the same).
     "rehype-katex@7.0.1": "npm/rehype-katex.txt",
-    "remark-math@6.0.0": "npm/remark-math.txt"
+    "remark-math@6.0.0": "npm/remark-math.txt",
+    // react-compiler-runtime 1.0.0 (pulled in by @xyflow/react) has no license file in its npm package and its folder in the
+    //   monorepo has none either — the root license of github.com/facebook/react @ 5c15c1cd3442f28044217703b5625f98c40042ee : LICENSE
+    "react-compiler-runtime@1.0.0": "npm/react-compiler-runtime.txt"
   }
 }

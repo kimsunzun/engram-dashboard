@@ -2436,6 +2436,18 @@ impl engram_dashboard_agent::commands::RosterChanged for RosterFanout {
     }
 }
 
+/// The library's changed port over the all-connection fanout (ADR-0426): each call sends one bare
+/// [`AgentEvent::LibraryChanged`] to every connection, as [`RosterFanout`] sends the roster — not to subscribed connections
+/// only, as the usage sheet goes. The fanout never blocks (`FrameFanout` duty 1), which the port's contract needs: it is
+/// called on the library writer's thread.
+pub fn library_changed_port(fanout: Arc<dyn FrameFanout>) -> Box<dyn Fn() + Send + Sync> {
+    Box::new(move || {
+        if let Some(text) = event_json(&AgentEvent::LibraryChanged {}) {
+            fanout.broadcast_text(text);
+        }
+    })
+}
+
 fn broadcast_profile_list(fanout: &dyn FrameFanout, manager: &Arc<AgentManager>) {
     let ev = AgentEvent::ProfileListUpdated {
         profiles: core_profiles_to_wire(manager.agent_snapshots()),
@@ -4826,6 +4838,7 @@ mod tests {
                         "library.newFile",
                         "library.newFolder",
                         "library.read",
+                        "library.referenceGraph",
                         "library.refresh",
                         "library.relink",
                         "library.relocateMount",
@@ -7507,6 +7520,21 @@ mod tests {
             "one agent list per notification"
         );
         assert_eq!(kinds, ["ProfileListUpdated", "AgentListUpdated"]);
+    }
+
+    // ADR-0426: the library's changed port sends one bare `LibraryChanged` per call, through the all-connection fanout.
+    #[test]
+    fn the_library_changed_port_broadcasts_one_bare_event_per_call() {
+        let fanout = Arc::new(crate::test_doubles::RecordingFanout::new());
+        let port = library_changed_port(fanout.clone());
+        port();
+        assert_eq!(fanout.sole_text(), r#"{"LibraryChanged":{}}"#);
+        port();
+        assert_eq!(
+            fanout.texts().len(),
+            2,
+            "one event per call — the receiver coalesces"
+        );
     }
 
     /// A no-change rename (another holds the name, so the family name stays) emits only the profile list.

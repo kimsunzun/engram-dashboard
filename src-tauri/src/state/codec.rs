@@ -408,7 +408,7 @@ mod tests {
             },
         };
         let second = tab("Tab two", known(SlotContent::AgentList));
-        let popout = tab("View 3", known(SlotContent::AgentList));
+        let popout = tab("View 3", known(SlotContent::ReferenceGraph));
         StateFile {
             version: STATE_VERSION,
             saved_at_ms: 1_759_400_000_000,
@@ -549,6 +549,10 @@ mod tests {
         assert_eq!(popout["kind"], "popout");
         assert_eq!(popout["number"], 2);
         assert_eq!(popout["theme"], Value::Null);
+        assert_eq!(
+            popout["tabs"][0]["layout"]["content"],
+            json!({ "type": "reference_graph" })
+        );
     }
 
     #[test]

@@ -13,7 +13,8 @@
 //! - **The port answers agents by id only.** `library.read`, `library.move` / `rename` and `library.delete` name them
 //!   from one roster read and drop an id the roster no longer holds (a `CONFLICT` plan's agents carry the names the
 //!   library judged them by and pass through); the agent-preset commands name the agent from the `target` resolution (an agent-preset
-//!   edit never renames).
+//!   edit never renames). `library.referenceGraph` hands the port the ids of the one roster read it resolves `target`
+//!   by and names its agent nodes from it (ADR-0427).
 //! - **Answers are mapped as the bodies built them** — nothing here calls a second body or reads back (ADR-0384).
 //! - **A refusal applied nothing** — except `library-config-write-failed`, which leaves the mount change live and
 //!   unsaved; repeating the same call saves it (ADR-0381 · ADR-0400 decision 14). **It maps onto a code that does not keep the request id**, except the `INTERNAL` cases:
@@ -23,6 +24,7 @@
 // ADR-0384
 // ADR-0386
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use engram_dashboard_base::path::unquote;
@@ -32,16 +34,17 @@ use engram_dashboard_command::{
 use serde_json::{Map, Value};
 
 use crate::commands::{
-    reject_blanks, resolve, store_command_error, store_error, store_error_reason,
+    reject_blanks, resolve, resolve_in, store_command_error, store_error, store_error_reason,
     AgentAttachPresetArgs, AgentAttachPresetOk, AgentCommandHost, AgentDetachPresetArgs,
     AgentDetachPresetOk, AgentFolderRow, AgentOutputFormat, AgentPresetsArgs, AgentPresetsOk,
     AgentPresetsView, AgentRefRow, AgentReorderPresetsArgs, AgentReorderPresetsOk, AgentRosterRow,
-    Blank, DeleteItemRow, GitTreeRow, LaunchNoticeRow, LibraryAddMountArgs, LibraryAddMountOk,
-    LibraryCopyArgs, LibraryCopyOk, LibraryDeleteArgs, LibraryDeleteOk, LibraryEmptyTrashArgs,
-    LibraryEmptyTrashOk, LibraryFoldersArgs, LibraryFoldersOk, LibraryKind, LibraryListArgs,
-    LibraryListOk, LibraryListTrashArgs, LibraryListTrashOk, LibraryMoveArgs, LibraryMoveOk,
-    LibraryNewFileArgs, LibraryNewFileKind, LibraryNewFileOk, LibraryNewFolderArgs,
-    LibraryNewFolderOk, LibraryOnConflict, LibraryReadArgs, LibraryReadOk, LibraryRefreshArgs,
+    Blank, DeleteItemRow, GitTreeRow, GraphEdgeRow, GraphNodeKind, GraphNodeRow, LaunchNoticeRow,
+    LibraryAddMountArgs, LibraryAddMountOk, LibraryCopyArgs, LibraryCopyOk, LibraryDeleteArgs,
+    LibraryDeleteOk, LibraryEmptyTrashArgs, LibraryEmptyTrashOk, LibraryFoldersArgs,
+    LibraryFoldersOk, LibraryKind, LibraryListArgs, LibraryListOk, LibraryListTrashArgs,
+    LibraryListTrashOk, LibraryMoveArgs, LibraryMoveOk, LibraryNewFileArgs, LibraryNewFileKind,
+    LibraryNewFileOk, LibraryNewFolderArgs, LibraryNewFolderOk, LibraryOnConflict, LibraryReadArgs,
+    LibraryReadOk, LibraryReferenceGraphArgs, LibraryReferenceGraphOk, LibraryRefreshArgs,
     LibraryRefreshOk, LibraryRelinkArgs, LibraryRelinkOk, LibraryRelocateMountArgs,
     LibraryRelocateMountOk, LibraryRemoveMountArgs, LibraryRemoveMountOk, LibraryRenameArgs,
     LibraryRenameMountArgs, LibraryRenameMountOk, LibraryRenameOk, LibraryRestoreArgs,
@@ -51,6 +54,7 @@ use crate::commands::{
     PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk, PresetReorderArgs, PresetReorderOk,
     PresetSaveArgs, PresetSaveOk, PresetSetBackendArgs, PresetSetBackendOk, PresetView,
     ProblemItemRow, ProblemRow, RelinkPairRow, RelinkStopRow, SkippedRow, TrashAddressRow,
+    UnavailableMountRow,
 };
 use crate::launch::{escape_controls, put_reason, BlockReason, Reason};
 use crate::persistence::PROFILES_FILE;
@@ -216,6 +220,35 @@ pub struct DeletePortAnswer {
     pub stopped: Option<RelinkStopRow>,
 }
 
+/// The one node `library.referenceGraph` narrows its answer to — the chain through it.
+// ADR-0427
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphFocus<'a> {
+    /// The agent the handler resolved `target` to.
+    Agent(AgentId),
+    /// `item` as typed — a library path, or a bare file or folder name.
+    Item(&'a str),
+}
+
+/// `library.referenceGraph`'s answer as the port answers it — [`LibraryReferenceGraphOk`] with every agent node's
+/// `name` empty (the handler names it) and `unavailable` as a plain list.
+// ADR-0427
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+pub struct ReferenceGraphPortView {
+    pub nodes: Vec<GraphNodeRow>,
+    pub edges: Vec<GraphEdgeRow>,
+    pub unavailable: Vec<UnavailableMountRow>,
+    /// The id of the node a `target` / `item` narrowed the graph to; `None` for the whole graph.
+    pub focus: Option<String>,
+}
+
+/// The node id of agent `id` in `library.referenceGraph`.
+// ADR-0427
+pub fn agent_node_id(id: AgentId) -> String {
+    format!("agent:{id}")
+}
+
 /// A section of a preset file — `preset.reorder`'s `section`, a lowercase word checked here (the preset file's own
 /// keys and the refusal arg `list`): the declaration carries a plain string, so another word is refused by the handler
 /// as INVALID_ARGUMENT.
@@ -325,6 +358,18 @@ pub trait LibraryCommandHost: Send + Sync {
         kinds: &[LibraryKind],
     ) -> Result<LibraryListOk, PortRefusal>;
     fn read(&self, path: &str) -> Result<LibraryReadView, PortRefusal>;
+    /// The reference graph from memory, after the first-scan entrance; `focus` narrows it to the chain through one
+    /// node. `agents` = the ids of the roster read the handler names the agent nodes from: an agent the profiles hold
+    /// and `agents` does not is left out with its edges. Refusals: no first scan applied `Unavailable` ·
+    /// `library-unavailable`; a focus agent the profiles do not hold, or an `item` no node is, `NotFound` ·
+    /// `not-found`; a bare `item` name more than one node has `Conflict` · `item-ambiguous`; an `item` with a `/`
+    /// that is not a library path `InvalidArgument` · `item-path-invalid`.
+    // ADR-0427
+    fn reference_graph(
+        &self,
+        focus: Option<GraphFocus<'_>>,
+        agents: &[AgentId],
+    ) -> Result<ReferenceGraphPortView, PortRefusal>;
     /// Answers the new folder's path.
     fn new_folder(
         &self,
@@ -872,6 +917,15 @@ pub(crate) fn insert(
             }),
         )
         .expect("could not plug library.read into the table");
+    let reference_graph = (Arc::clone(host), Arc::clone(&library));
+    table
+        .insert(
+            "library.referenceGraph",
+            blocking_handler(move |args: LibraryReferenceGraphArgs| {
+                verb_reference_graph(reference_graph.0.as_ref(), reference_graph.1.as_ref(), args)
+            }),
+        )
+        .expect("could not plug library.referenceGraph into the table");
     let new_folder = Arc::clone(&library);
     table
         .insert(
@@ -1181,6 +1235,107 @@ fn verb_read(
         excerpt: view.excerpt,
         settings_fields: view.settings_fields,
     })
+}
+
+/// `library.referenceGraph`: one roster read resolves `target` (the `agent.spawn` resolver's rule — the daemon owns
+/// `library.*` and answers it before any relay, so no `#[agent_ref]`), hands the port its ids and names the agent
+/// nodes; the reply leaves out every field at its default.
+// ADR-0386
+// ADR-0427
+fn verb_reference_graph(
+    host: &dyn AgentCommandHost,
+    library: &dyn LibraryCommandHost,
+    args: LibraryReferenceGraphArgs,
+) -> Result<Value, CommandError> {
+    let (target, item) = (args.target.as_deref(), args.item.as_deref());
+    reject_blanks(&[
+        ("target", target, Blank::OrOmit),
+        ("item", item, Blank::OrOmit),
+    ])?;
+    let roster = host.roster();
+    let focus = match (target, item) {
+        (Some(_), Some(_)) => return Err(CommandError::invalid_argument(
+            "library.referenceGraph: give `target` or `item`, not both — make one call for each",
+        )),
+        (Some(target), None) => Some(GraphFocus::Agent(resolve_in(&roster, target)?.id)),
+        (None, Some(item)) => Some(GraphFocus::Item(item)),
+        (None, None) => None,
+    };
+    let ids: Vec<AgentId> = roster.iter().map(|row| row.id).collect();
+    let view = library
+        .reference_graph(focus, &ids)
+        .map_err(|refusal| refusal_error("library.referenceGraph", refusal))?;
+    without_defaults(named_graph(&roster, view))
+}
+
+/// The port's graph with each agent node named from `roster` — the read whose ids the port was handed; an agent node
+/// it does not hold has no name to give and is left out with its edges, as [`agent_refs`] drops an id.
+// ADR-0386
+// ADR-0427
+fn named_graph(roster: &[AgentRosterRow], view: ReferenceGraphPortView) -> LibraryReferenceGraphOk {
+    let names: HashMap<String, &str> = roster
+        .iter()
+        .map(|row| (agent_node_id(row.id), row.canonical_name.as_str()))
+        .collect();
+    let mut gone = HashSet::new();
+    let nodes = view
+        .nodes
+        .into_iter()
+        .filter_map(|mut node| {
+            if node.kind != GraphNodeKind::Agent {
+                return Some(node);
+            }
+            match names.get(&node.id) {
+                Some(name) => {
+                    node.name = (*name).to_owned();
+                    Some(node)
+                }
+                None => {
+                    gone.insert(node.id);
+                    None
+                }
+            }
+        })
+        .collect();
+    let edges = view
+        .edges
+        .into_iter()
+        .filter(|edge| !gone.contains(&edge.from))
+        .collect();
+    LibraryReferenceGraphOk {
+        nodes,
+        edges,
+        unavailable: (!view.unavailable.is_empty()).then_some(view.unavailable),
+        focus: view.focus,
+    }
+}
+
+/// The reply with every field at its default left out: `null` keys of the reply, of each node and edge and of each
+/// `problem` (whose `args` is carried as built). `builtin`, `used` and `unavailable` are declared optional, so
+/// `false` and empty are `null` here too — a large graph stays small for the LLM reading it (ADR-0427).
+fn without_defaults(answer: LibraryReferenceGraphOk) -> Result<Value, CommandError> {
+    fn drop_nulls(object: &mut Value) {
+        if let Value::Object(map) = object {
+            map.retain(|_, value| !value.is_null());
+        }
+    }
+    let mut reply = serde_json::to_value(answer).map_err(|e| {
+        CommandError::internal(format!(
+            "library.referenceGraph: the reply did not serialize: {e}"
+        ))
+    })?;
+    drop_nulls(&mut reply);
+    for list in ["nodes", "edges"] {
+        if let Some(Value::Array(rows)) = reply.get_mut(list) {
+            for row in rows {
+                drop_nulls(row);
+                if let Some(problem) = row.get_mut("problem") {
+                    drop_nulls(problem);
+                }
+            }
+        }
+    }
+    Ok(reply)
 }
 
 fn verb_new_folder(
@@ -1928,6 +2083,22 @@ pub(crate) mod fake {
                 excerpt: wire.excerpt,
                 settings_fields: wire.settings_fields,
             })
+        }
+        fn reference_graph(
+            &self,
+            focus: Option<GraphFocus<'_>>,
+            agents: &[AgentId],
+        ) -> Result<ReferenceGraphPortView, PortRefusal> {
+            let focus = match focus {
+                None => Value::Null,
+                Some(GraphFocus::Agent(id)) => serde_json::json!({ "agent": id.to_string() }),
+                Some(GraphFocus::Item(item)) => serde_json::json!({ "item": item }),
+            };
+            let agents: Vec<String> = agents.iter().map(ToString::to_string).collect();
+            self.answer(
+                "reference_graph",
+                serde_json::json!({ "focus": focus, "agents": agents }),
+            )
         }
         fn new_folder(
             &self,
@@ -2865,6 +3036,253 @@ mod tests {
                 "settings_fields": ["f"],
             })
         );
+    }
+
+    /// A reference graph port answer: an agent node (named by the handler), a preset with a problem whose line is
+    /// `null`, a built-in and a missing item; an attach edge, a tagged item edge and a broken one.
+    fn graph_view(agent: AgentId, unavailable: Value) -> Value {
+        json!({
+            "nodes": [
+                { "id": agent_node_id(agent), "kind": "Agent", "name": "", "mount": null, "builtin": null,
+                  "rev": null, "problem": null, "used": null },
+                { "id": "library/p.yaml", "kind": "Preset", "name": "p.yaml", "mount": "library", "builtin": null,
+                  "rev": "r1", "problem": { "code": "yaml-syntax", "args": { "why": null }, "line": null },
+                  "used": true },
+                { "id": "engram/priming", "kind": "Instruction", "name": "priming", "mount": "engram",
+                  "builtin": true, "rev": null, "problem": null, "used": true },
+                { "id": "library/gone.md", "kind": "Missing", "name": "gone.md", "mount": "library",
+                  "builtin": null, "rev": null, "problem": null, "used": true },
+            ],
+            "edges": [
+                { "from": agent_node_id(agent), "to": "library/p.yaml", "via": "attach", "backend": null,
+                  "problem": null },
+                { "from": "library/p.yaml", "to": "engram/priming", "via": "item", "backend": "codex",
+                  "problem": null },
+                { "from": "library/p.yaml", "to": "library/gone.md", "via": "item", "backend": null,
+                  "problem": { "code": "not-found", "args": { "path": "library/gone.md" }, "line": 5 } },
+            ],
+            "unavailable": unavailable,
+        })
+    }
+
+    /// `library.referenceGraph` hands the port the focus — the agent `target` resolves to by the roster read, or `item`
+    /// as typed, or none — and the ids of that same roster read.
+    // ADR-0427
+    #[test]
+    fn reference_graph_hands_the_port_the_focus_and_the_roster_ids() {
+        let (bob, ann) = (AgentId::new_v4(), AgentId::new_v4());
+        let ids = json!([bob.to_string(), ann.to_string()]);
+        let cases = [
+            (json!({}), json!({ "focus": null, "agents": ids })),
+            (
+                json!({ "target": "ann" }),
+                json!({ "focus": { "agent": ann.to_string() }, "agents": ids }),
+            ),
+            (
+                json!({ "target": bob.to_string() }),
+                json!({ "focus": { "agent": bob.to_string() }, "agents": ids }),
+            ),
+            (
+                json!({ "item": "style.md" }),
+                json!({ "focus": { "item": "style.md" }, "agents": ids }),
+            ),
+        ];
+        for (args, want) in cases {
+            let library = FakeLibrary::answering(Ok(graph_view(bob, json!([]))));
+            call(
+                &table(vec![(bob, "bob"), (ann, "ann")], Arc::clone(&library)),
+                "library.referenceGraph",
+                args.clone(),
+            )
+            .unwrap_or_else(|e| panic!("{args}: {e:?}"));
+            assert_eq!(library.calls(), [("reference_graph", want)], "{args}");
+        }
+    }
+
+    /// The agent nodes carry the roster's name (the one `agent.list` shows); every field at its default is left out —
+    /// a `null` node or edge field, a problem's `null` line, an empty `unavailable`, an absent `focus` — while a
+    /// problem's `args` stays as built, and a `focus` the port names is carried.
+    // ADR-0427
+    #[test]
+    fn reference_graph_names_the_agents_from_the_roster_and_leaves_defaults_out() {
+        let bob = AgentId::new_v4();
+        let library = FakeLibrary::answering(Ok(graph_view(bob, json!([]))));
+        let out = call(
+            &table(vec![(bob, "bob")], library),
+            "library.referenceGraph",
+            json!({}),
+        )
+        .expect("graph");
+        assert_eq!(
+            out,
+            json!({
+                "nodes": [
+                    { "id": agent_node_id(bob), "kind": "Agent", "name": "bob" },
+                    { "id": "library/p.yaml", "kind": "Preset", "name": "p.yaml", "mount": "library", "rev": "r1",
+                      "problem": { "code": "yaml-syntax", "args": { "why": null } }, "used": true },
+                    { "id": "engram/priming", "kind": "Instruction", "name": "priming", "mount": "engram",
+                      "builtin": true, "used": true },
+                    { "id": "library/gone.md", "kind": "Missing", "name": "gone.md", "mount": "library",
+                      "used": true },
+                ],
+                "edges": [
+                    { "from": agent_node_id(bob), "to": "library/p.yaml", "via": "attach" },
+                    { "from": "library/p.yaml", "to": "engram/priming", "via": "item", "backend": "codex" },
+                    { "from": "library/p.yaml", "to": "library/gone.md", "via": "item",
+                      "problem": { "code": "not-found", "args": { "path": "library/gone.md" }, "line": 5 } },
+                ],
+            })
+        );
+
+        let unavailable = json!([{ "mount": "team", "state": "missing", "why": "missing" }]);
+        let library = FakeLibrary::answering(Ok(graph_view(bob, unavailable.clone())));
+        let out = call(
+            &table(vec![(bob, "bob")], library),
+            "library.referenceGraph",
+            json!({}),
+        )
+        .expect("graph");
+        assert_eq!(out["unavailable"], unavailable);
+
+        let mut focused = graph_view(bob, json!([]));
+        focused["focus"] = json!("library/p.yaml");
+        let library = FakeLibrary::answering(Ok(focused));
+        let out = call(
+            &table(vec![(bob, "bob")], library),
+            "library.referenceGraph",
+            json!({ "item": "p.yaml" }),
+        )
+        .expect("graph");
+        assert_eq!(
+            out["focus"], "library/p.yaml",
+            "the port's focus is carried as is"
+        );
+    }
+
+    /// An agent node the roster read does not hold has no name to give: it is left out with its edges — no edge
+    /// without a node.
+    // ADR-0427
+    #[test]
+    fn an_agent_node_the_roster_does_not_hold_is_left_out_with_its_edges() {
+        let (bob, gone) = (AgentId::new_v4(), AgentId::new_v4());
+        let mut view = graph_view(gone, json!([]));
+        view["nodes"].as_array_mut().unwrap().push(
+            json!({ "id": agent_node_id(bob), "kind": "Agent", "name": "", "mount": null,
+                          "builtin": null, "rev": null, "problem": null, "used": null }),
+        );
+        let library = FakeLibrary::answering(Ok(view));
+        let out = call(
+            &table(vec![(bob, "bob")], library),
+            "library.referenceGraph",
+            json!({}),
+        )
+        .expect("graph");
+        let ids: Vec<&str> = out["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["id"].as_str().unwrap())
+            .collect();
+        assert!(!ids.contains(&agent_node_id(gone).as_str()), "{out}");
+        assert!(ids.contains(&agent_node_id(bob).as_str()), "{out}");
+        assert!(
+            out["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|edge| edge["from"] != json!(agent_node_id(gone))),
+            "{out}"
+        );
+        assert_eq!(out["edges"].as_array().unwrap().len(), 2, "{out}");
+    }
+
+    /// `target` and `item` together, a blank value, or a `target` that names no one agent are refused before the
+    /// port is called.
+    // ADR-0427
+    #[test]
+    fn a_reference_graph_call_the_handler_can_refuse_never_reaches_the_port() {
+        let (bob, twin_a, twin_b) = (AgentId::new_v4(), AgentId::new_v4(), AgentId::new_v4());
+        let roster = vec![(bob, "bob"), (twin_a, "twin"), (twin_b, "twin")];
+        let cases = [
+            (
+                json!({ "target": "bob", "item": "a.md" }),
+                ErrorCode::InvalidArgument,
+            ),
+            (json!({ "target": " " }), ErrorCode::InvalidArgument),
+            (json!({ "item": "" }), ErrorCode::InvalidArgument),
+            (json!({ "target": "nobody" }), ErrorCode::NotFound),
+            (json!({ "target": "twin" }), ErrorCode::Conflict),
+        ];
+        for (args, code) in cases {
+            let library = Arc::new(FakeLibrary::default());
+            let err = call(
+                &table(roster.clone(), Arc::clone(&library)),
+                "library.referenceGraph",
+                args.clone(),
+            )
+            .expect_err("refused");
+            assert_eq!(err.code(), code, "{args}");
+            assert!(library.calls().is_empty(), "{args}: the port was called");
+        }
+    }
+
+    /// The port's refusals map as every library command's do: an agent gone meanwhile or an item no node is answers
+    /// NOT_FOUND, an ambiguous bare name CONFLICT with its candidates, no library CONFLICT `library-unavailable`.
+    // ADR-0427
+    #[test]
+    fn a_reference_graph_refusal_maps_onto_its_code_with_the_reason_as_args() {
+        let bob = AgentId::new_v4();
+        let cases = [
+            (
+                refused(
+                    PortClass::NotFound,
+                    "not-found",
+                    json!({ "agent": bob.to_string() }),
+                    None,
+                ),
+                json!({ "target": "bob" }),
+                ErrorCode::NotFound,
+            ),
+            (
+                refused(
+                    PortClass::Conflict,
+                    "item-ambiguous",
+                    json!({ "name": "a.md", "candidates": ["library/a.md", "team/a.md"] }),
+                    None,
+                ),
+                json!({ "item": "a.md" }),
+                ErrorCode::Conflict,
+            ),
+            (
+                refused(
+                    PortClass::Unavailable,
+                    "library-unavailable",
+                    json!({ "message": "m" }),
+                    None,
+                ),
+                json!({}),
+                ErrorCode::Conflict,
+            ),
+        ];
+        for (refusal, args, code) in cases {
+            let PortRefusal::Refused { reason, .. } = &refusal else {
+                unreachable!()
+            };
+            let want = json!({ "code": reason.code, "args": reason.args });
+            let library = FakeLibrary::answering(Err(refusal));
+            let err = call(
+                &table(vec![(bob, "bob")], library),
+                "library.referenceGraph",
+                args.clone(),
+            )
+            .expect_err("refused");
+            assert_eq!(err.code(), code, "{args}");
+            assert_eq!(
+                Value::Object(err.args().expect("args").clone()),
+                want,
+                "{args}"
+            );
+        }
     }
 
     /// A blank value is refused before the port is called — an unset shell variable is not a path.

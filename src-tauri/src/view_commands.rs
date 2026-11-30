@@ -24,7 +24,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use engram_dashboard_base::sync;
 use engram_dashboard_command::{
@@ -52,6 +52,34 @@ pub const VIEW_REPLY_DEADLINE: Duration = Duration::from_secs(4);
 
 /// Time that flows outside this round trip — the two daemon↔shell socket hops, apply task scheduling, outcome serialization. Same kind as the daemon's `CALLER_MARGIN`.
 pub const VIEW_HOP_MARGIN: Duration = Duration::from_secs(3);
+
+/// The codes a webview failure may carry to the caller (`referenceGraph.show` passes on the daemon's `CONFLICT` /
+/// `NOT_FOUND` from resolving its target). Every one is advertised ([`ViewCommandHelp::to_catalog_item`]); any other
+/// code, or none, is `INTERNAL` ([`webview_failure`]).
+pub const WEBVIEW_ERROR_CODES: [ErrorCode; 2] = [ErrorCode::Conflict, ErrorCode::NotFound];
+
+/// The error a webview failure becomes: the named code when it is one of [`WEBVIEW_ERROR_CODES`] (with `args` when
+/// they are a non-empty object), else `INTERNAL` with the message alone — a code the bridge does not advertise must
+/// not reach the caller.
+pub fn webview_failure(
+    code: Option<&str>,
+    message: String,
+    args: Option<serde_json::Value>,
+) -> CommandError {
+    let typed = code
+        .and_then(ErrorCode::from_wire)
+        .filter(|code| WEBVIEW_ERROR_CODES.contains(code));
+    match typed {
+        Some(code) => {
+            let error = CommandError::of(code, message);
+            match args {
+                Some(serde_json::Value::Object(map)) if !map.is_empty() => error.with_args(map),
+                _ => error,
+            }
+        }
+        None => CommandError::of(ErrorCode::Internal, message),
+    }
+}
 
 // ── Shape the webview sends ───────────────────────────────────────────────────────
 
@@ -228,6 +256,8 @@ pub struct ViewCommandBridge {
 struct Waiting {
     seat: u64,
     target: String,
+    /// When this round trip's own deadline passes (monotonic) — what [`ViewCommandBridge::deadline_of`] answers.
+    deadline: Instant,
     answer: oneshot::Sender<Result<serde_json::Value, CommandError>>,
 }
 
@@ -381,6 +411,21 @@ impl ViewCommandBridge {
             .map_err(|_| format!("the party to receive the reply is already gone: {parsed}"))
     }
 
+    /// The deadline of the round trip `request_id` that went down to `window` — `None` when no such round trip is
+    /// waiting (never sent, already answered, past its deadline, or sent to another window). A webview command that
+    /// changes shell state on its way (`referenceGraph.show`) passes it so the shell refuses that change once the
+    /// caller has been answered `TIMEOUT`.
+    pub fn deadline_of(&self, window: &str, request_id: &str) -> Option<Instant> {
+        let parsed = uuid::Uuid::parse_str(request_id.trim())
+            .ok()
+            .map(RequestId)?;
+        let waiting = sync::lock(&self.pending.seats);
+        waiting
+            .get(&parsed)
+            .filter(|seat| seat.target == window)
+            .map(|seat| seat.deadline)
+    }
+
     /// The envelope-receiving window and its advertised list, after filtering dead reporters. Advertisement (registration packet) · lookup (delivery stage 2) · delivery all pass through this one — three separate state reads would diverge the moment one sees the old host.
     fn live_host(&self) -> Option<(String, Shapes)> {
         self.prune_dead();
@@ -410,9 +455,19 @@ impl ViewCommandHelp {
     /// `effect` is the webview's value as is ([`ViewEffect`]); the other three are decided here:
     /// - `since: 1` — a webview-path name has no generation; counting generations would need a catalog number on that side, so it is pinned to the first generation rather than invented.
     /// - `ok: {}` — "anything": webview `run` returns vary per command (void · id · Promise) with no contract, so unknown is written instead of an invented shape.
-    /// - `errors` — the whole set this bridge can emit ([`ViewCommandBridge`] branches): webview failure (`INTERNAL`) · deadline (`TIMEOUT`) · no window to send to (`UNSUPPORTED`) · same number already running (`REQUEST_ID_CONFLICT`). Do not emit an unadvertised code — callers build branching from this list and an unlisted code falls to their default (usually "unknown failure"). A webview-thrown error cannot be told apart by kind (known limitation): argument mistake and real failure both go out as `INTERNAL` + text; typed webview codes are not this piece's decision.
+    /// - `errors` — the whole set this bridge can emit ([`ViewCommandBridge`] branches): webview failure (`INTERNAL`, or one of [`WEBVIEW_ERROR_CODES`] the webview named — [`webview_failure`]) · deadline (`TIMEOUT`) · no window to send to (`UNSUPPORTED`) · same number already running (`REQUEST_ID_CONFLICT`). Do not emit an unadvertised code — callers build branching from this list and an unlisted code falls to their default (usually "unknown failure"). An argument mistake still goes out as `INTERNAL` + text.
     /// `effect` is taken as an argument and `self`'s `Option` is not read — reading it here would revive "what if no value", whose every answer is a false advertisement; [`ViewCommandBridge::report`] already peeled the field.
     fn to_catalog_item(&self, name: &str, effect: ViewEffect) -> String {
+        let errors: Vec<&str> = [
+            ErrorCode::Internal,
+            ErrorCode::Timeout,
+            ErrorCode::Unsupported,
+            ErrorCode::RequestIdConflict,
+        ]
+        .into_iter()
+        .chain(WEBVIEW_ERROR_CODES)
+        .map(ErrorCode::as_str)
+        .collect();
         let item = serde_json::json!({
             "name": name,
             "effect": effect.as_catalog_str(),
@@ -420,12 +475,7 @@ impl ViewCommandHelp {
             "summary": self.summary.trim(),
             "args": self.args_schema(),
             "ok": {},
-            "errors": [
-                ErrorCode::Internal.as_str(),
-                ErrorCode::Timeout.as_str(),
-                ErrorCode::Unsupported.as_str(),
-                ErrorCode::RequestIdConflict.as_str(),
-            ],
+            "errors": errors,
         });
         // Serialization cannot fail (all JSON values); it still folds to an empty string rather than killing the packet — an empty `help` was dropped by the report filter, so reaching here means the contract is broken, and the log carries that signal.
         serde_json::to_string(&item).unwrap_or_default()
@@ -494,7 +544,13 @@ impl ViewCommandPort for ViewCommandBridge {
 
         let (answer, wait) = oneshot::channel();
         // Hang the seat before sending: the reply by invoke may arrive before the emit returns and would be dropped as "no round trip waiting". A number already running is not sent (`PendingSlot::hold`).
-        let Some(slot) = PendingSlot::hold(&self.pending, request_id, &target, answer) else {
+        let Some(slot) = PendingSlot::hold(
+            &self.pending,
+            request_id,
+            &target,
+            Instant::now() + self.deadline,
+            answer,
+        ) else {
             return ready(CommandReply::err(
                 request_id,
                 CommandError::of(
@@ -555,6 +611,7 @@ impl PendingSlot {
         pending: &Arc<Pending>,
         request_id: RequestId,
         target: &str,
+        deadline: Instant,
         answer: oneshot::Sender<Result<serde_json::Value, CommandError>>,
     ) -> Option<Self> {
         let mut waiting = sync::lock(&pending.seats);
@@ -565,6 +622,7 @@ impl PendingSlot {
                 vacancy.insert(Waiting {
                     seat,
                     target: target.to_string(),
+                    deadline,
                     answer,
                 });
                 drop(waiting);

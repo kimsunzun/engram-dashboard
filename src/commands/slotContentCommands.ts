@@ -51,6 +51,16 @@ register({
 })
 
 register({
+  id: 'slot.fill.referenceGraph',
+  title: () => t('slot.fillReferenceGraph'),
+  category: 'slot',
+  run: args => {
+    const { viewId, slotId } = requireCoords(args, 'slot.fill.referenceGraph')
+    return useViewStore.getState().setSlotContent(viewId, slotId, { type: 'reference_graph' })
+  },
+})
+
+register({
   id: 'slot.createAgentHere',
   title: () => t('agent.create'),
   category: 'slot',
@@ -87,8 +97,8 @@ register({
 })
 
 // group='content' — rendered above the common slot-ops.
-// ★"New content ▶" one-level submenu (ADR-0065)★: folds the content-filling items (tree · usage) into one container to
-//   tidy the empty slot menu ("what goes into this area" = separating the content plane). Child order = tree → usage.
+// ★"New content ▶" one-level submenu (ADR-0065)★: folds the content-filling items (tree · usage · reference graph) into one container to
+//   tidy the empty slot menu ("what goes into this area" = separating the content plane). Child order = tree → usage → reference graph.
 //   The commands stay directly callable as the registry single source (§5 unchanged) — the submenu is presentation only.
 //   An extension spot where future backend types (codex/gemini) attach as children.
 // ADR-0067: `slot.createAgentHere` was removed from this menu — spawning lives in the tree (reserved profile double-click + agent_list menu `agentlist.createAgent`); the definition stays for direct calls · possible future reuse.
@@ -101,12 +111,13 @@ registerSlotMenu('empty', [
     children: [
       { commandId: 'slot.fill.agentList', group: 'content', order: 10 },
       { commandId: 'slot.fill.usage', group: 'content', order: 30 },
+      { commandId: 'slot.fill.referenceGraph', group: 'content', order: 40 },
     ],
   },
 ])
 
 // ADR-0067: "Monitor agent" contribution — shown on empty·agent slots (assigns a running agent to the right-clicked slot).
-//   ★hideOn = ['agent_list','usage']★: on the source slot (tree) and the usage slot, "monitor an agent
+//   ★hideOn = ['agent_list','usage','reference_graph']★: on the source slot (tree), the usage slot and the reference graph slot, "monitor an agent
 //   here" is meaningless (the content of those slots is itself UI). The universal '*' registration covers empty·agent together and only these types
 //   are taken out by subtraction (ADR-0065 hideOn — not an allowlist, keeps the common single source).
 registerSlotMenu('*', [
@@ -114,7 +125,7 @@ registerSlotMenu('*', [
     commandId: 'slot.assignRunningAgent',
     group: 'content',
     order: 5,
-    hideOn: ['agent_list', 'usage'],
+    hideOn: ['agent_list', 'usage', 'reference_graph'],
   },
 ])
 

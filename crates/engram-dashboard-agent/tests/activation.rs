@@ -26,9 +26,9 @@ use engram_dashboard_agent::launch::{
     LaunchKitSource, LaunchPlan, LaunchPorts, NoopLaunchKits, Notice, PrepareError, Reason,
 };
 use engram_dashboard_agent::library_commands::{
-    AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer, LibraryCommandHost,
+    AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer, GraphFocus, LibraryCommandHost,
     LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetDraftInput,
-    PresetEntries,
+    PresetEntries, ReferenceGraphPortView,
 };
 use engram_dashboard_agent::manager::{Activated, AgentManager, NoticeDelivery};
 use engram_dashboard_agent::persistence::FileProfileStore;
@@ -1579,6 +1579,13 @@ impl LibraryCommandHost for NoLibrary {
         Self::refused()
     }
     fn read(&self, _: &str) -> Result<LibraryReadView, PortRefusal> {
+        Self::refused()
+    }
+    fn reference_graph(
+        &self,
+        _: Option<GraphFocus<'_>>,
+        _: &[AgentId],
+    ) -> Result<ReferenceGraphPortView, PortRefusal> {
         Self::refused()
     }
     fn new_folder(&self, _: Option<&str>, _: &str, _: Option<u64>) -> Result<String, PortRefusal> {

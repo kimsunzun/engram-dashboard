@@ -40,6 +40,7 @@ use uuid::Uuid;
 use super::dock::{self, DockAnchor, DockSide, DockTreeError};
 use super::geometry::{self, has_area, PxRect, RectF64};
 use super::numbering;
+use super::reference_graph::GraphViewers;
 use super::tab_name::effective_tab_name;
 use super::tree;
 use super::types::{
@@ -329,6 +330,8 @@ pub struct ViewManager {
     // The language automatic tab names (and so OS window titles) are made in. Not saved; it is the effective `ui.language` setting, set before the boot model is swapped in and changed only through `set_language`; `adopt_restored` keeps it.
     // ADR-0373
     lang: Lang,
+    // The Reference Graph viewers' registrations, last-touched value and pending requests (`referenceGraph.show`), not saved; pruned on every change (`bump_version`). Rules: `super::reference_graph`.
+    pub(super) graph_viewers: GraphViewers,
 }
 
 impl Default for ViewManager {
@@ -413,6 +416,7 @@ impl ViewManager {
             closing: HashMap::new(),
             agent_names: HashMap::new(),
             lang: Lang::default(),
+            graph_viewers: GraphViewers::default(),
         }
     }
 
@@ -727,6 +731,7 @@ impl ViewManager {
 
     fn bump_version(&mut self) {
         self.version += 1;
+        self.prune_graph_viewers();
     }
 
     // ── Internal helpers ───────────────────────────────────────────────────────────
@@ -1532,6 +1537,7 @@ impl ViewManager {
             agent_names: seeds,
             // ADR-0373 — the live manager's language stays; the restored model was built without the setting
             lang: _,
+            graph_viewers: _,
         } = restored;
         let main = windows
             .remove(MAIN_WINDOW_LABEL)
@@ -3209,6 +3215,23 @@ mod tests {
     }
 
     #[test]
+    fn resolve_some_reference_graph_slot_is_occupied() {
+        let mut mgr = ViewManager::new();
+        let v = mgr.create_tab(MAIN_WINDOW_LABEL, None).unwrap();
+        let root = first_slot_of(&mgr, v);
+        mgr.set_slot_content(v, root, SlotContent::ReferenceGraph)
+            .unwrap();
+        assert_eq!(
+            mgr.resolve_spawn_slot(v, Some(root)),
+            Err(SpawnSlotError::SlotOccupied(root))
+        );
+        assert_eq!(
+            mgr.resolve_spawn_slot(v, None),
+            Err(SpawnSlotError::NoEmptySlot)
+        );
+    }
+
+    #[test]
     fn resolve_some_usage_slot_is_occupied() {
         let mut mgr = ViewManager::new();
         let v = mgr.create_tab(MAIN_WINDOW_LABEL, None).unwrap();
@@ -3349,7 +3372,7 @@ mod tests {
     #[test]
     fn every_content_write_clears_the_unknown_entry() {
         type Write = fn(&mut ViewManager, ViewId, Uuid);
-        let writes: [(&str, Write); 5] = [
+        let writes: [(&str, Write); 6] = [
             ("assign_agent", |m, v, s| {
                 m.assign_agent(v, s, "a".into()).unwrap()
             }),
@@ -3379,6 +3402,10 @@ mod tests {
                     },
                 )
                 .unwrap()
+            }),
+            ("set_slot_content(reference_graph)", |m, v, s| {
+                m.set_slot_content(v, s, SlotContent::ReferenceGraph)
+                    .unwrap()
             }),
         ];
         for (name, write) in writes {
