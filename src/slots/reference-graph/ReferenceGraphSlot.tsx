@@ -26,7 +26,6 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
-  type Edge,
   type Viewport,
 } from '@xyflow/react'
 
@@ -48,12 +47,14 @@ import {
   type GraphIndex,
 } from './graphModel'
 import { startGraphSource } from './graphSource'
-import { layoutGraph, lerpPositions, NODE_HEIGHT, NODE_WIDTH, type Positions } from './layout'
+import { layoutGraph, lerpPositions, lerpRoutes, NODE_HEIGHT, NODE_WIDTH, type Layout } from './layout'
 import Popup from './Popup'
+import RoutedEdgeView, { type RoutedFlowEdge } from './RoutedEdge'
 import { graphTriggers } from './triggers'
 import { deriveVisuals, INITIAL_VIEW, pruneHidden, searchClearPlan, viewReducer, type ViewState } from './viewState'
 
 const NODE_TYPES = { graphNode: GraphNodeView }
+const EDGE_TYPES = { routed: RoutedEdgeView }
 
 /** Node moves and the viewport move that goes with them take this long, on the same easing, so the anchor node holds still. */
 const ANIMATE_MS = 300
@@ -133,8 +134,8 @@ function GraphView() {
   viewRef.current = view
   const [graph, setGraph] = useState<GraphIndex | null>(null)
   const graphRef = useRef<GraphIndex | null>(null)
-  const [positions, setPositions] = useState<Positions>(() => new Map())
-  const positionsRef = useRef<Positions>(new Map())
+  const [layout, setLayout] = useState<Layout>(() => ({ positions: new Map(), routes: new Map() }))
+  const layoutRef = useRef<Layout>(layout)
   const [flash, setFlash] = useState<ReadonlyMap<string, number>>(() => new Map())
   const flashSeq = useRef(0)
   const [banner, setBanner] = useState<Banner | null>(null)
@@ -149,9 +150,9 @@ function GraphView() {
     return { width: box?.width ?? 0, height: box?.height ?? 0 }
   }
 
-  const showPositions = (p: Positions) => {
-    positionsRef.current = p
-    setPositions(p)
+  const showLayout = (l: Layout) => {
+    layoutRef.current = l
+    setLayout(l)
   }
 
   /** The viewport this component last asked for — a move that ends anywhere else was the user's (minimap included). */
@@ -168,7 +169,7 @@ function GraphView() {
       pendingFitRef.current = true
       return
     }
-    moveTo(fitViewport(ids, positionsRef.current, size), animate)
+    moveTo(fitViewport(ids, layoutRef.current.positions, size), animate)
   }
 
   const fitVisible = (state: ViewState, animate: boolean) => {
@@ -182,12 +183,18 @@ function GraphView() {
     if (g !== null) fitIds(fitTargetIds(g, state.query, visibleIds(g, state)), animate)
   }
 
-  const animate = (from: Positions, to: Positions) => {
+  /** Routes move with the nodes, so every edge stays on its handles and lands on its new route with them. */
+  const animate = (from: Layout, to: Layout) => {
     if (animRef.current !== null) cancelAnimationFrame(animRef.current)
     const start = performance.now()
     const step = (now: number) => {
       const x = Math.min(1, (now - start) / ANIMATE_MS)
-      showPositions(x < 1 ? lerpPositions(from, to, ease(x)) : to)
+      const k = ease(x)
+      showLayout(
+        x < 1
+          ? { positions: lerpPositions(from.positions, to.positions, k), routes: lerpRoutes(from.routes, to.routes, k) }
+          : to,
+      )
       animRef.current = x < 1 ? requestAnimationFrame(step) : null
     }
     animRef.current = requestAnimationFrame(step)
@@ -201,7 +208,7 @@ function GraphView() {
     if (prev === null) {
       graphRef.current = next
       setGraph(next)
-      showPositions(layoutGraph(next))
+      showLayout(layoutGraph(next))
       // A query typed while loading frames its matches, as an update during a search does.
       if (viewRef.current.fitted || viewRef.current.query.trim() !== '') fitDefault(viewRef.current, false)
       return
@@ -216,8 +223,10 @@ function GraphView() {
       return
     }
     const state = viewRef.current
-    const oldPositions = positionsRef.current
-    const newPositions = layoutGraph(next)
+    const oldLayout = layoutRef.current
+    const newLayout = layoutGraph(next)
+    const oldPositions = oldLayout.positions
+    const newPositions = newLayout.positions
     const focus = state.focus === null ? null : survivor(state.focus, prev, next, oldPositions)
     const selected = state.selected !== null && next.nodes.has(state.selected) ? state.selected : null
     const size = canvasSize()
@@ -238,7 +247,7 @@ function GraphView() {
     dispatch({ type: 'graphChanged', selected, focus })
     graphRef.current = next
     setGraph(next)
-    animate(oldPositions, newPositions)
+    animate(oldLayout, newLayout)
     if (size.width === 0 || size.height === 0) pendingFitRef.current = true
     else moveTo(plan, true)
   }
@@ -297,7 +306,7 @@ function GraphView() {
       return {
         id: row.id,
         type: 'graphNode' as const,
-        position: positions.get(row.id) ?? { x: 0, y: 0 },
+        position: layout.positions.get(row.id) ?? { x: 0, y: 0 },
         width: NODE_WIDTH,
         height: NODE_HEIGHT,
         hidden: v.hidden,
@@ -319,9 +328,9 @@ function GraphView() {
         },
       }
     })
-  }, [graph, visuals, positions, flash, several, lang])
+  }, [graph, visuals, layout.positions, flash, several, lang])
 
-  const edges = useMemo<Edge[]>(() => {
+  const edges = useMemo<RoutedFlowEdge[]>(() => {
     if (graph === null || visuals === null) return []
     return graph.edges.map(e => {
       const v = visuals.edges.get(e.id)!
@@ -334,8 +343,10 @@ function GraphView() {
       const label = [problem ? '⚠' : '', e.row.backend ?? ''].filter(s => s !== '').join(' ')
       return {
         id: e.id,
+        type: 'routed' as const,
         source: e.row.from,
         target: e.row.to,
+        data: { points: (layout.routes.get(e.id) ?? []).slice(1, -1) },
         hidden: v.hidden,
         selectable: false,
         focusable: false,
@@ -352,7 +363,7 @@ function GraphView() {
         markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 14, height: 14 },
       }
     })
-  }, [graph, visuals])
+  }, [graph, visuals, layout.routes])
 
   const onSearch = (query: string) => {
     const prev = viewRef.current
@@ -472,10 +483,11 @@ function GraphView() {
         </div>
       )}
       <div ref={canvasRef} className="rg-canvas" onKeyDown={onCanvasKeyDown}>
-        <ReactFlow<GraphFlowNode>
+        <ReactFlow<GraphFlowNode, RoutedFlowEdge>
           nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
           onNodeClick={(_, node) => dispatch({ type: 'click', id: node.id })}
           onNodeDoubleClick={(_, node) => onFocus(node.id)}
           onPaneClick={() => dispatch({ type: 'paneClick' })}

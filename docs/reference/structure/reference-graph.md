@@ -21,7 +21,8 @@ The viewer is read-only. Its data is the daemon query `library.referenceGraph` (
 | `src/slots/reference-graph/graphSource.ts` | The fetch runner: subscribes every trigger before the first fetch, one fetch in flight plus a dirty flag, every completed reply applied, one retry then the error |
 | `src/slots/reference-graph/triggers.ts` | The re-fetch causes (ADR-0426): `library-changed`, agent list, profile list, link connected again, slot visible again, window focus |
 | `src/slots/reference-graph/graphModel.ts` | The reply indexed for lookups (`GraphIndex`, edge ids), neighbours, the whole chain, name match, unused, "holds a problem" |
-| `src/slots/reference-graph/layout.ts` | dagre `rankdir: LR`; unused items with no edge go in a block below the item column; fixed node size |
+| `src/slots/reference-graph/layout.ts` | dagre `rankdir: LR`; unused items with no edge go in a block below the item column; fixed node size. Keeps dagre's route (`points`) of every edge by edge id, and `lerpRoutes` moves routes with the node animation |
+| `src/slots/reference-graph/RoutedEdge.tsx` | The edge type every edge uses: a uniform cubic B-spline (`routedPath`, the curve of d3's `curveBasis` that mermaid draws dagre's edges with) from the source handle to the target handle with the route's interior points as control points, so an edge that skips a rank goes through the gaps of the ranks between, not behind their nodes. Stroke, arrow, label (at the curve's midpoint) and dim / quiet class come from the edge object |
 | `src/slots/reference-graph/viewState.ts` | The view reducer (selection, focus, search, type filters, Unused toggle, fitted flag, pre-search viewport) and `deriveVisuals` (hidden / dimmed / lit per node and edge) |
 | `src/slots/reference-graph/diff.ts` | Structural (node or edge id set differs) vs data-only change (`rev` / `problem` / `name` → flash) |
 | `src/slots/reference-graph/anchor.ts` | Where the viewport goes after a structural update: focus chain, search matches, fitted, else the anchor node keeps its screen position; `survivor` for an anchor that is gone |
@@ -37,7 +38,7 @@ The viewer is read-only. Its data is the daemon query `library.referenceGraph` (
 - **Tab name:** `slot_label` gives `TabWord::ReferenceGraph` ("Reference graph" / "참조 그래프" in `ui_text.rs`), and the word is in `TabWord::ALL` so it is never seeded as an agent name.
 - **Control slot:** `isContentSlot` (`src/components/agent/selectOpenTarget.ts`) is an allowlist (`empty` · `agent`) shared by `LayoutLeaf`'s click-to-focus gate and `selectOpenTarget`, so it already excludes this kind without naming it. The one control-slot list that names it is the `hideOn` of `slot.assignRunningAgent` in `slotContentCommands.ts`.
 
-- **Viewer data:** on mount the slot starts `graphSource`, which subscribes the triggers of `triggers.ts` and then sends `agentClient.busCommand('library.referenceGraph', {})`. Every reply goes to `applyReply`: the first is laid out and fitted; one with the same node and edge ids keeps every position and flashes the nodes whose data changed; one with different ids is laid out again, nodes animate to their new places (300 ms) while the viewport moves by `planViewport` on the same easing.
+- **Viewer data:** on mount the slot starts `graphSource`, which subscribes the triggers of `triggers.ts` and then sends `agentClient.busCommand('library.referenceGraph', {})`. Every reply goes to `applyReply`: the first is laid out and fitted; one with the same node and edge ids keeps every position and flashes the nodes whose data changed; one with different ids is laid out again, nodes and edge routes animate to their new places (300 ms) while the viewport moves by `planViewport` on the same easing. An edge's ends are always its nodes' handles, so it stays on them while they move.
 - **Refresh:** the toolbar button sends `library.refresh`. The scan ends in the daemon's `LibraryChanged`, and that signal re-fetches the graph — the button does not fetch by itself.
 - **Theme:** colours come from the `--graph-*` tokens in `src/styles/theme.css` (dark, light, e-ink); React Flow's look is set through its `--xy-*` variables in `referenceGraph.css`, and only its `base.css` is imported.
 
@@ -76,7 +77,7 @@ Keep this list current (ADR-0428). Removing the slot means removing `src/slots/r
 
 - The decision to keep it a variant, and the registry conversion: ADR-0428. The slot content model: ADR-0060.
 - The data query: `library.referenceGraph` in the asset library (`asset-library.md`). What the daemon judges and what the viewer computes: ADR-0427. The signal and the re-fetch triggers: ADR-0426. Popups in the window top layer: ADR-0429.
-- A node or edge looks wrong: `deriveVisuals` (`viewState.ts`) for hidden / dimmed / lit, then the `nodes` / `edges` memos in `ReferenceGraphSlot.tsx` for badge, mount state and edge style.
+- A node or edge looks wrong: `deriveVisuals` (`viewState.ts`) for hidden / dimmed / lit, then the `nodes` / `edges` memos in `ReferenceGraphSlot.tsx` for badge, mount state and edge style. An edge takes a wrong path: its route in `layoutGraph` (`layout.ts`), then `routedPath` (`RoutedEdge.tsx`).
 - The view jumps after an update: `planViewport` and `survivor` (`anchor.ts`). The graph does not update: `triggers.ts`, then `graphSource.ts`.
 - The viewer's tests: `src/slots/reference-graph/*.test.ts(x)`, fixtures in `testing/graphFixtures.ts`.
 - How slot menus are built (`registerSlotMenu`, `hideOn`): `src/commands/slotMenu.ts`.

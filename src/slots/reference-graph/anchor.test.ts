@@ -8,8 +8,8 @@ import { edge, node, sampleReply } from './testing/graphFixtures'
 const SIZE = { width: 1000, height: 500 }
 
 function base(oldG: GraphIndex, newG: GraphIndex, over: Partial<PlanInput> = {}): PlanInput {
-  const oldPositions = layoutGraph(oldG)
-  const newPositions = layoutGraph(newG)
+  const oldPositions = layoutGraph(oldG).positions
+  const newPositions = layoutGraph(newG).positions
   return {
     focus: null,
     query: '',
@@ -149,8 +149,8 @@ describe('fitTargetIds — the first layout with a query typed while loading', (
   const all = new Set(oldG.nodes.keys())
   it('frames the visible matches when the query has any', () => {
     expect(fitTargetIds(oldG, 'P1', all)).toEqual(['lib/p1.preset.yaml'])
-    const vp = fitViewport(fitTargetIds(oldG, 'P1', all), layoutGraph(oldG), SIZE)
-    expect(vp).not.toEqual(fitViewport(all, layoutGraph(oldG), SIZE))
+    const vp = fitViewport(fitTargetIds(oldG, 'P1', all), layoutGraph(oldG).positions, SIZE)
+    expect(vp).not.toEqual(fitViewport(all, layoutGraph(oldG).positions, SIZE))
   })
   it('frames everything visible with no query, no match, or only hidden matches', () => {
     expect(new Set(fitTargetIds(oldG, '', all))).toEqual(all)

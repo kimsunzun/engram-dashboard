@@ -1,5 +1,6 @@
 // Node coordinates for the reference graph: dagre left to right (agents → presets → items), then the unused items that
 //   refer to nothing and nothing refers to placed in a block below the item column (dagre would stack them in its first rank, among the agents).
+// Each edge keeps dagre's route (its points), so an edge that skips a rank is drawn around the nodes in between, not behind them.
 // Coordinates are a screen fact (ADR-0427), so they are computed here and never asked of the daemon.
 
 import dagre from '@dagrejs/dagre'
@@ -24,9 +25,17 @@ export interface XY {
 /** Top-left corner of each node, by id. */
 export type Positions = ReadonlyMap<string, XY>
 
+/** dagre's route of each edge, by edge id: from the source's border, through the gaps between nodes, to the target's border. */
+export type Routes = ReadonlyMap<string, readonly XY[]>
+
+export interface Layout {
+  positions: Positions
+  routes: Routes
+}
+
 const KIND_ORDER: readonly string[] = [...TOGGLE_KINDS, 'Missing', 'Unknown']
 
-export function layoutGraph(g: GraphIndex): Map<string, XY> {
+export function layoutGraph(g: GraphIndex): Layout {
   const block: string[] = []
   const dg = new dagre.graphlib.Graph()
   dg.setGraph({ rankdir: 'LR', ranksep: RANK_SEP, nodesep: NODE_SEP })
@@ -38,6 +47,11 @@ export function layoutGraph(g: GraphIndex): Map<string, XY> {
   }
   for (const e of g.edges) dg.setEdge(e.row.from, e.row.to)
   dagre.layout(dg)
+
+  const routes = new Map<string, XY[]>()
+  for (const e of g.edges) {
+    routes.set(e.id, (dg.edge(e.row.from, e.row.to).points ?? []).map((p: XY) => ({ x: p.x, y: p.y })))
+  }
 
   const positions = new Map<string, XY>()
   let itemX: number | null = null
@@ -73,7 +87,7 @@ export function layoutGraph(g: GraphIndex): Map<string, XY> {
       })
     })
   }
-  return positions
+  return { positions, routes }
 }
 
 /** Positions a fraction `t` (0..1) of the way from `from` to `to`; a node with no `from` position is already at its target. */
@@ -82,6 +96,44 @@ export function lerpPositions(from: Positions, to: Positions, t: number): Map<st
   for (const [id, end] of to) {
     const start = from.get(id) ?? end
     out.set(id, { x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t })
+  }
+  return out
+}
+
+/**
+ * Routes a fraction `t` (0..1) of the way from `from` to `to`, point by point. A route with another point count (the edge now
+ * spans other ranks) is first resampled to the target's count; an edge with no `from` route is already at its target.
+ */
+export function lerpRoutes(from: Routes, to: Routes, t: number): Map<string, XY[]> {
+  const out = new Map<string, XY[]>()
+  for (const [id, end] of to) {
+    const old = from.get(id)
+    const start = old === undefined ? end : old.length === end.length ? old : resample(old, end.length)
+    out.set(
+      id,
+      end.map((p, i) => ({ x: start[i].x + (p.x - start[i].x) * t, y: start[i].y + (p.y - start[i].y) * t })),
+    )
+  }
+  return out
+}
+
+/** `n` (2 or more) points spread evenly by length along the polyline `points` (2 or more), its two ends kept. */
+function resample(points: readonly XY[], n: number): XY[] {
+  const cum = [0]
+  for (let i = 1; i < points.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y))
+  }
+  const total = cum[cum.length - 1]
+  const out: XY[] = []
+  let seg = 1
+  for (let k = 0; k < n; k++) {
+    const at = (total * k) / (n - 1)
+    while (seg < points.length - 1 && cum[seg] < at) seg++
+    const a = points[seg - 1]
+    const b = points[seg]
+    const len = cum[seg] - cum[seg - 1]
+    const f = len === 0 ? 0 : (at - cum[seg - 1]) / len
+    out.push({ x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f })
   }
   return out
 }

@@ -46,3 +46,24 @@ export function sampleReply(): LibraryReferenceGraphOk {
     ],
   }
 }
+
+/**
+ * The shape where an edge skips a rank: reviewer → base-rules, reviewer → common-skills, rust-dev → common-skills, and
+ * base-rules nests common-skills, so common-skills sits two ranks right of reviewer with base-rules in the rank between.
+ */
+export function rankSkipReply(): LibraryReferenceGraphOk {
+  return {
+    nodes: [
+      node('agent:reviewer', 'Agent'),
+      node('agent:rust-dev', 'Agent'),
+      node('lib/base-rules.preset.yaml', 'Preset', { name: 'base-rules' }),
+      node('lib/common-skills.preset.yaml', 'Preset', { name: 'common-skills' }),
+    ],
+    edges: [
+      edge('agent:reviewer', 'lib/base-rules.preset.yaml', 'attach'),
+      edge('agent:reviewer', 'lib/common-skills.preset.yaml', 'attach'),
+      edge('agent:rust-dev', 'lib/common-skills.preset.yaml', 'attach'),
+      edge('lib/base-rules.preset.yaml', 'lib/common-skills.preset.yaml', 'nest'),
+    ],
+  }
+}
