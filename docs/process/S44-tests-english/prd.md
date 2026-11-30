@@ -23,7 +23,7 @@
 - AC1 `npm test` green with the same number of tests as the baseline (130 files · 2884 tests on 2026-11-30 master).
 - AC2 Touched shell Rust tests green.
 - AC3 `node scripts/check-hangul.mjs` passes; Hangul lines in `src/**/*.test.*` drop to the §2 Out set.
-- AC4 Mutation sample: reverting a converted English string in a component makes its test fail (proves assertions are live).
+- AC4 Mutation sample: changing an `en.ts` value used by a converted assertion makes that assertion fail; a hard-coded string in a component makes the Korean-render guard fail.
 
 ## 5. Open decisions
 
