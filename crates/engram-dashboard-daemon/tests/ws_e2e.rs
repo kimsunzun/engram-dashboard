@@ -530,6 +530,27 @@ fn spawn_shell_agent(handle: &TestServerHandle) -> Uuid {
     id
 }
 
+/// Puts a fake `claude` (reads its input until it closes) first on this test process's `PATH` and returns its folder.
+/// ★Process-wide★: the in-process daemon resolves the bare `claude` through its own `PATH` (a `SpawnByCwd` carries no
+///   env). The other cases start `sh`, which one more folder in front does not change; the entry stays after the folder is
+///   removed and then matches nothing.
+#[cfg(not(windows))]
+fn put_fake_claude_first_on_path() -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("engram-e2e-fake-claude-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("fake folder");
+    let fake = dir.join("claude");
+    std::fs::write(&fake, "#!/bin/sh\nexec cat >/dev/null\n").expect("write the fake claude");
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))
+        .expect("make the fake claude executable");
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(&inherited)))
+            .expect("PATH join");
+    std::env::set_var("PATH", path);
+    dir
+}
+
 /// To ride the WS `Spawn{profile_id}` dispatch path, the manager's registry needs a known profile.
 /// Zero production regression: registration uses only the manager's public API (`try_create_agent` — the single roster entrance, ADR-0119), not the start_test_server/run() wiring. Production `CreateProfile` uses the same verb, so it rides the name-uniqueness enforcement (ADR-0120) too.
 fn register_shell_profile(handle: &TestServerHandle) -> Uuid {
@@ -793,13 +814,15 @@ async fn case07_truncated_replay() {
     let id = spawn_shell_agent(&server);
     let epoch = server.manager.agent_epoch(id).unwrap();
 
-    // (~80B per line × 40000 ≈ 3MB → the 2MB ring's oldest gets pushed above 0.)
+    // (~60–80B per line × 40000 ≈ 2.3–3MB → the 2MB ring's oldest gets pushed above 0.) The loop in the agent shell's own syntax.
+    #[cfg(windows)]
+    let flood: &[u8] = b"for /L %i in (1,1,40000) do @echo TRUNCATE_LINE_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\n";
+    #[cfg(not(windows))]
+    let flood: &[u8] =
+        b"i=1; while [ $i -le 40000 ]; do echo TRUNCATE_LINE_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXX $i; i=$((i+1)); done\n";
     server
         .manager
-        .write_stdin(
-            id,
-            b"for /L %i in (1,1,40000) do @echo TRUNCATE_LINE_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\n", InputOrigin::User,
-        )
+        .write_stdin(id, flood, InputOrigin::User)
         .unwrap();
 
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -925,12 +948,14 @@ async fn case09_slow_consumer_closed_others_unaffected() {
 
     // m1 (hardening): the output volume is raised to avoid a false positive (no blocking where socket buffers are large). One line ~140 B (padded) × 200000 ≈ 28 MB; the 4608-slot queue (≈0.6 MB) plus any realistic OS socket send buffer (tens of KB to a few MB) cannot absorb it, so while slow does not read, `try_send` surely meets a full queue.
     //   (Limit: OS buffers above 28 MB could make this flaky; not with realistic defaults.)
+    //   The loop in the agent shell's own syntax.
+    #[cfg(windows)]
+    let flood: &[u8] = b"for /L %i in (1,1,200000) do @echo SLOW9_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\n";
+    #[cfg(not(windows))]
+    let flood: &[u8] = b"i=1; while [ $i -le 200000 ]; do echo SLOW9_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX $i; i=$((i+1)); done\n";
     server
         .manager
-        .write_stdin(
-            id,
-            b"for /L %i in (1,1,200000) do @echo SLOW9_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\n", InputOrigin::User,
-        )
+        .write_stdin(id, flood, InputOrigin::User)
         .unwrap();
 
     // Important: if slow read at once the socket would drain and the server queue would not fill. It first waits without reading so the server outbound queue + OS buffers fill and the connection closes, then reads down what reached its socket and meets the close.
@@ -1317,9 +1342,17 @@ async fn case18_ws_unsubscribe_stops_live() {
     })
     .await;
     wait_replay_complete(&mut c, profile_id).await;
+    // ★The marker must be the shell's last output before it idles★ — the check below counts any frame before the ListAgents
+    //   answer as a leak. On unix the PTY echoes the typed line at once, so `echo PRE_UNSUB` would show the marker in the
+    //   echo while the command's output and the next prompt are still on the way; the marker goes into the prompt instead
+    //   (`'PRE_''UNSUB'` keeps it out of the echo), and one `\n` leaves no empty line to print a second prompt.
+    #[cfg(windows)]
+    let pre: &[u8] = b"echo PRE_UNSUB\r\n";
+    #[cfg(not(windows))]
+    let pre: &[u8] = b"PS1='PRE_''UNSUB> '\n";
     server
         .manager
-        .write_stdin(profile_id, b"echo PRE_UNSUB\r\n", InputOrigin::User)
+        .write_stdin(profile_id, pre, InputOrigin::User)
         .unwrap();
     let _ = collect_frames_until_marker(&mut c, profile_id, "PRE_UNSUB").await;
 
@@ -2076,6 +2109,10 @@ async fn case40_ws_spawn_by_cwd() {
     let mut c = Client::connect_and_auth(server.port, &server.token).await;
     drain_handshake(&mut c).await;
 
+    // Windows starts `cmd.exe /c claude`, which launches whether or not claude is installed; on unix the CLI itself is
+    //   started, so a fake one goes first on PATH (CI runners have no claude).
+    #[cfg(not(windows))]
+    let fake = put_fake_claude_first_on_path();
     let before = server.manager.list_agents().len();
     let req = RequestId::new();
     c.send(&WireCommand::SpawnByCwd {
@@ -2096,6 +2133,8 @@ async fn case40_ws_spawn_by_cwd() {
     );
 
     server.shutdown().await;
+    #[cfg(not(windows))]
+    let _ = std::fs::remove_dir_all(fake);
 }
 
 // ── case 41: WS GetSnapshot → Snapshot (req echo, chunks) — dedicated reply, no Ack ────
