@@ -1,6 +1,6 @@
 //! # engram-dashboard-agent — agent core (zero Tauri imports)
 //!
-//! The lib that Embedded (src-tauri) and the daemon (separate bin) both depend on.
+//! The agent runtime the daemon links; the shell (src-tauri) does not depend on it.
 //! Output/status flow only through the `types::{OutputSink, StatusSink}` traits (agnostic of the transport method).
 //!
 //! ## Isolation gate (invariant): `rg "^\s*use tauri" src/` → 0 lines. (anchored on import lines — prevents false hits on self-quotes like this comment)

@@ -1,6 +1,6 @@
 # S29 TRD — mail internal keys from name to id (ADR-0309) — edition 1 (2026-10-29)
 
-- **Status:** edition 1 · worker draft → main-session review (2026-10-29). `/review trd` is skipped (progress intensity = medium — user 2026-10-27 · `/review code full` at the end). Source-of-truth decision = ADR-0309. Line numbers are a static survey as of `c390e009` (no code was run).
+- **Status:** **Implemented · 2026-10-29** (merge `0a18d7f7`) · edition 1 · worker draft → main-session review (2026-10-29). `/review trd` is skipped (progress intensity = medium — user 2026-10-27 · `/review code full` at the end). Source-of-truth decision = ADR-0309. Line numbers are a static survey as of `c390e009` (no code was run).
 - **§7 decisions (main session · under the user's autonomous delegation):** Q1 = accept X0~X4 (written in the ADR-0309 impact line 「동명 쌍둥이」). Q2 = keep the ADR-0142 target axis this time and do not do U6 — leave it as a follow-up in tracking T-29.
 - **Out of scope:** multi-daemon (server field · `이름@서버`) · mailbox · ledger persistence · response wire shape (`results[].to` · `from`/`to` of `messages` stay names — `control/ingress.rs:510` `handle_messages` as is) · removing the ADR-0142 target axis (§7 Q2).
 - **CRLF:** the target files are all CRLF. Do mechanical substitutions with tools that preserve line endings (Edit · a regex that does not touch `\r`, like `perl -pi`).
