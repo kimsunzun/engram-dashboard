@@ -929,7 +929,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn drop_kills_the_whole_tree() {
-        use engram_dashboard_platform::process::{child_pids, pid_alive};
+        use engram_dashboard_platform::process::{
+            child_pids, pid_alive_with_start_time, process_creation_time, subtree,
+        };
         use engram_dashboard_platform::testing::is_ping;
 
         let root = TempRoot::new("probe-tree");
@@ -938,14 +940,24 @@ mod tests {
         eventually("grandchild ping came up", || {
             child_pids(pid).into_iter().any(is_ping)
         });
-        let descendants = child_pids(pid);
+        // Not `child_pids`: a stale ppid lists processes older than a reused root PID as its children (T-145 — boot-time
+        //   csrss/winlogon, outside the Job). `subtree` keeps only descendants born after their parent.
+        let start = process_creation_time(pid).expect("the root's start time");
+        let descendants = subtree(pid, start);
+        assert!(
+            descendants.iter().any(|d| d.pid != pid && is_ping(d.pid)),
+            "the grandchild ping is in the subtree: {descendants:?}"
+        );
 
         drop(child);
-        assert!(!pid_alive(pid), "the direct child is alive after drop");
+        assert!(
+            !pid_alive_with_start_time(pid, start),
+            "the direct child is alive after drop"
+        );
         let alive: Vec<u32> = descendants
             .iter()
-            .copied()
-            .filter(|&d| pid_alive(d))
+            .filter(|d| pid_alive_with_start_time(d.pid, d.start_time))
+            .map(|d| d.pid)
             .collect();
         assert!(
             alive.is_empty(),

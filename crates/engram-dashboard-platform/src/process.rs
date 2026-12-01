@@ -241,8 +241,9 @@ pub fn pid_alive_with_start_time(pid: u32, expected_start: u64) -> bool {
 /// ★Why it is needed★: the AgentInfo/WS protocol does not expose the PTY child's PID (hands/brain separation), but the real-process
 ///   isolation test (kill the daemon .exe → the PTY child dies with it) must confirm by PID that the
 /// launched child died; the only way to learn it from outside is enumerating the OS process tree. best-effort: an empty Vec on
-///   snapshot/walk failure. The OS sometimes does not update ppid at once (stale after the parent dies), so
-/// it is trusted only as "direct children of a live parent".
+///   snapshot/walk failure. ★The ppid is not checked against the parent's identity★: Windows keeps a dead parent's PID as the
+///   child's ppid, so when that PID is reused, the new process "has" those older children (seen: boot-time csrss/winlogon under a test's
+///   cmd.exe). Use [`subtree`] when the answer must be only processes born after the parent.
 pub fn child_pids(parent: u32) -> Vec<u32> {
     if parent == 0 {
         return Vec::new();

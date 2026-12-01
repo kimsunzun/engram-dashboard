@@ -10,7 +10,6 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
-| T-145 | `usage::process::tests::drop_kills_the_whole_tree` failed once on the CI Windows runner (a descendant alive after drop) | Bug | Watch — flaky on CI; same code green on master |
 | T-144 | Agent list row glyph `aria-label` reads the raw status (`Running` / `Reserved`) in Korean mode — intended? | Minor feature · cleanup | Question (user) · found 2026-11-30 by the S44 coder |
 | T-143 | The live codex/claude test lanes write their sessions into the user's real `~/.codex` / `~/.claude` | Minor feature · cleanup | Idea — run them with an isolated `CODEX_HOME` / config dir |
 | T-142 | Open branches that add or edit ADRs: convert them to the English ADR format after merging master (S43) | Minor feature · cleanup | Waiting for trigger — each such branch's master merge |
@@ -389,11 +388,6 @@ Full text before the simplification (investigation records · reverted attempts 
 
 ## Bug
 
-### T-145. `drop_kills_the_whole_tree` failed once on the CI runner
-- **Status:** watch — seen once, 2026-11-30, CI run 46398885816 on `v0.5.0/chore/adr-english` at `dee885a6` (branch code identical to master `37227ed1`, whose CI passed). Not reproduced locally (the S43 and S44 local runs passed the agent crate).
-- **Symptom:** `crates/engram-dashboard-agent/src/usage/process.rs` test `usage::process::tests::drop_kills_the_whole_tree` panicked at line 950 — `descendants alive after drop returned: [7148]`.
-- **Next:** if it fails again, treat it as a real ordering problem in the usage probe's tree kill on Windows (ADR-0038 debugging conventions — `docs/reference/debugging-conventions.md`), not as noise; record each occurrence here.
-
 ### T-139. asset-library in-flight folder calls — remove the entry before filling the answer?
 - **Status:** idea, raised by the T-138 fix (2026-11-26); not decided. Tests that count folder ops or change a fake between asks run on the test-only `SettledSpawn` meanwhile.
 - **Case:** `Completion::drop` (asset-library `folder.rs`) fills the answer and wakes waiters before it removes the in-flight entry, so for an instant a new ask joins the finished call and reuses its answer (the module rules' entry-lifetime bullet; ADR-0360). Real folders give the same answer, so production is unaffected; exact-count tests are not.
@@ -415,6 +409,7 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Facts:** the change under test did not touch the agent crate (and agent does not depend on it); PID 41176 was `vctip.exe` (MSVC telemetry) created before the QA run, whose ParentProcessId 42092 was a PID in the codex tree during the test.
 - **Likely cause (unverified):** the survivor check walks parent PIDs and counts a process whose dead parent's PID was reused by a codex child — the same class as T-54.
 - **Next:** decide whether the Q10 survivor check should compare creation times (child created after the root) before counting a descendant.
+- **2026-12-01:** the same mechanism was reproduced and fixed for T-145 (archived): `child_pids` keeps a dead parent's PID as ppid, so a reused root PID "has" older processes. That fix uses platform `process::subtree` (creation-time filtered) and checks survivors with `pid_alive_with_start_time`; Q10 can take the same pattern.
 
 ### T-114. Platform test `escape_reads_up_when_nobody_holds_it` reads the live Esc key state
 - **Status:** kept as is (user decision, 2026-11-18) — found in S38 QA; predates S38.
