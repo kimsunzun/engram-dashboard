@@ -39,11 +39,12 @@
 ## 전체 회귀 = 로컬
 
 - qa 는 작업 트리를 잰다 — 커밋 · push 를 기다리지 않는다. 메인은 qa 뒤에 커밋한다.
-- qa 는 시작할 때 잰 트리를 지문으로 적어 보고에 싣는다 — 인덱스 사본에 payload 의 변경 파일 목록만 올린 트리 id 와 HEAD 다(진짜 인덱스는 건드리지 않는다). 변경과 무관한 미추적 폴더가 섞이지 않게 목록만 올린다:
+- qa 는 시작할 때 잰 트리를 지문으로 적어 보고에 싣는다 — 인덱스 사본에 payload 의 변경 파일 목록만 올린 트리 id 와 HEAD 다(진짜 인덱스는 건드리지 않는다). 변경과 무관한 미추적 폴더가 섞이지 않게 목록만 올린다. 작업 트리 · 인덱스 어디에도 없는 경로(스테이징된 rename 의 옛 경로)는 `ls-files` 가 걸러 낸다:
   ```bash
-  cp "$(git rev-parse --git-path index)" "$QA_TMP/fp.idx"; GIT_INDEX_FILE="$QA_TMP/fp.idx" git add -A -- <변경 파일 목록> 2>/dev/null
-  echo "HEAD=$(git rev-parse HEAD) TREE=$(GIT_INDEX_FILE="$QA_TMP/fp.idx" git write-tree 2>/dev/null)"
+  cp "$(git rev-parse --git-path index)" "$QA_TMP/fp.idx"
+  git ls-files -z -c -o --exclude-standard -- <변경 파일 목록> | GIT_INDEX_FILE="$QA_TMP/fp.idx" xargs -0 -r git add -A -- && T="$(GIT_INDEX_FILE="$QA_TMP/fp.idx" git write-tree)" && echo "HEAD=$(git rev-parse HEAD) TREE=$T"
   ```
+- `HEAD=` 줄이 안 찍히면 지문 실패다 — 찍힌 오류를 보고에 싣는다. 오류 출력을 버리지 않는다.
 - 메인은 커밋할 것을 스테이징한 뒤 `git rev-parse HEAD` · `git write-tree` 를 그 두 값과 대조한다 — 다르면 qa 를 다시 돌리거나 잰 트리 그대로 커밋한다.
 - CI 결론은 qa 판정에 넣지 않는다 — CI 는 push 뒤 통합 확인이다(`CLAUDE.md` 「브랜치·커밋」 · 읽는 법은 `docs/handbook/branch-commit.md`).
 - CI 가 못 도는 것 = GUI 실측 · 실 claude 시험(CI `--skip` 목록) · `#[ignore]` 시험 → 「로컬 레인」 · 「GUI 실측」.
@@ -73,6 +74,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 - 완료 = 로그 마지막 줄 `__EXIT=<종료코드>`. 마커가 없으면 아직 안 끝났거나 실행 실패다 — 빈 로그 · 마커 없음은 PASS 가 아니다.
 - `-WorkDir` · `-LogFile` 은 슬래시 경로로 준다 — bash 에서 `\` 뒤의 `$` 는 이스케이프되어 경로가 깨진다.
 - 감싸지 않는 것: `rg` · `cargo tree … | rg` 게이트(래퍼의 cmd 에는 `rg` 가 없다) · `%` 가 든 명령(배치가 `%` 를 먹는다).
+- 래퍼에는 환경변수 인자가 없다 — 환경변수가 필요한 명령은 `-Command "cmd /d /c \"set <이름>=<값>&& <명령>\""` 로 감싼다(`&&` 앞에 공백을 두지 않는다 — 값 끝에 붙는다). 래퍼 밖에서 직접 돌리지 않는다.
 - 한글 인자는 래퍼를 거치면 `?` 로 깨진다(배치를 ASCII 로 쓴다) — vitest `-t <한글 이름>` 대신 파일 단위로 돌리고 출력에서 이름을 찾는다.
 - `call` 을 손으로 붙이지 않는다 — 래퍼가 배치 대상에만 붙인다.
 - Git Bash 에서 `/` 로 시작하는 인자(`taskkill /PID` 등) · `/` 가 든 `gh -q` 식 · `<ref>:<경로>` 인자는 앞에 `MSYS_NO_PATHCONV=1` 을 붙인다.
@@ -102,7 +104,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 
 - `-- --test-threads=4` 는 실 자식 프로세스를 띄우는 시험이 있는 crate(platform · agent · daemon · cli)와 워크스페이스 전체에만 붙인다.
 - `npx tsc --noEmit` 은 통과하면 아무것도 안 찍는다 — 판정은 `__EXIT=0` 으로만 한다.
-- `cargo build` · `cargo test` 가 `os error 5` 로 죽으면 떠 있는 앱 · 데몬이 `target` 의 exe 를 잡은 것이다 — 그 프로세스를 끄지 않는다. `--target-dir "$QA_TMP/target"` 를 붙여 다시 돈다(분리 실행은 환경변수를 넘기지 못한다). 그 빌드의 exe 는 `$QA_TMP/target/<debug|release>/` 에 생긴다.
+- `cargo build` · `cargo test` 가 `os error 5` 로 죽으면 떠 있는 앱 · 데몬이 `target` 의 exe 를 잡은 것이다 — 그 프로세스를 끄지 않는다. `--target-dir "$QA_TMP/target"` 를 붙여 다시 돈다. 그 빌드의 exe 는 `$QA_TMP/target/<debug|release>/` 에 생긴다.
 - 따뜻한 빌드를 다시 쓰는 자리는 이 워크트리의 `target/`(기본 — `--target-dir` 없음)뿐이다. 다른 워크트리의 `target/` 을 `--target-dir` 로 주지 않는다 — 그 트리의 `target/debug/*.exe` 를 덮는다.
 - 게이트는 초록인데 앱 빌드 · 기동만 죽으면(예: `failed to read plugin permissions … (os error 3)`) diff 를 의심하기 전에 `target/` 에 다른 루트의 산출물이 섞였나 본다. 아래가 찍는 폴더가 그것이다 — 지우지 않고 그 패키지 이름과 처방 `cargo clean -p <패키지>` 를 보고한다:
   ```bash
@@ -115,7 +117,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 
 - 켜는 조건은 둘 중 하나다: ① 바뀐 파일이 그 레인 경로에 걸린다 ② 설치된 CLI 버전이 기록 파일의 그 레인 마지막 PASS 버전과 다르다(기록 없음 = 다르다).
 - 버전 = `claude --version` · `codex --version`(토큰 안 씀).
-- 기록 파일 = `$LOCALAPPDATA/engram-qa/lanes.tsv`(PC 마다 · 저장소 밖). 줄 = `<레인>` · `<CLI 버전>` · `<SHA>` 탭 구분. `<SHA>` = 그 실행이 잰 기준 HEAD — 작업 트리에 커밋 안 된 변경이 있었으면 뒤에 ` +uncommitted` 를 붙인다. 레인이 PASS 면 그 레인 줄을 갈아 쓰고, FAIL 이면 그대로 둔다.
+- 기록 파일 = `$LOCALAPPDATA/engram-qa/lanes.tsv`(PC 마다 · 저장소 밖). 줄 = `<레인>` · `<CLI 버전>` · `<SHA>` 탭 구분. `<SHA>` = 그 실행이 잰 기준 HEAD — 작업 트리에 커밋 안 된 변경이 있었으면 뒤에 ` +uncommitted` 를 붙인다. 레인이 PASS 면 아래 한 줄로 그 레인 줄을 갈아 쓰고, FAIL 이면 그대로 둔다. Git Bash `grep` 은 `\t` 를 탭으로 읽지 않는다 — `grep` 으로 지우지 않는다:
+  ```bash
+  L="$LOCALAPPDATA/engram-qa/lanes.tsv"; N='<레인>'; mkdir -p "$(dirname "$L")"; touch "$L"; { awk -F'\t' -v n="$N" '$1 != n' "$L"; printf '%s\t%s\t%s\n' "$N" '<CLI 버전>' '<SHA>'; } > "$L.new" && mv "$L.new" "$L"
+  ```
 - 안 켠 레인은 「해당 없음 — 경로 무관 · 버전 같음(<버전>)」으로 적는다.
 - CLI 없음 · 미로그인은 수단 없음 PARTIAL 이다(골격 §4) — FAIL 로 적지 않고 라벨도 붙이지 않는다.
 
@@ -221,7 +226,12 @@ git worktree add --detach "$QA_TMP/base" <기준점>
 
 - 지시서가 「같은 트리를 쓰는 다른 작업자 없음」을 밝히지 않았다.
 - 진행 중인 rebase · merge · cherry-pick 이 있다(`git status` — 이어 가는 커밋은 pre-commit 을 건너뛴다).
-- 커밋 차단이 안 걸려 있다 — `git config core.hooksPath` 가 `scripts/git-hooks` 가 아니거나, `scripts/git-hooks/pre-commit` 이 없거나, `grep -cU $'\r' scripts/git-hooks/pre-commit` 이 0 이 아니다(`-U` 가 없으면 Git Bash grep 이 줄 끝 CR 을 떼고 세어 늘 0 이다).
+- 커밋 차단이 안 걸려 있다 — 아래에서 `HOOKS=` 가 `WT=` · `MAIN=` 어느 쪽과도 다르거나, 셋째 줄이 0 이 아니거나 파일 없음 오류다. `core.hooksPath` 는 절대경로 · 저장소 루트 기준 상대경로 둘 다 오므로 문자열로 맞춰 보지 않는다(`-U` 가 없으면 Git Bash grep 이 줄 끝 CR 을 떼고 세어 늘 0 이다):
+  ```bash
+  D="$(cd "$(git rev-parse --show-toplevel)" && cd "$(cygpath -u "$(git config core.hooksPath)")" && pwd -P)"; echo "HOOKS=$D"
+  echo "WT=$(cd "$(git rev-parse --show-toplevel)" && pwd -P)/scripts/git-hooks MAIN=$(cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")" && pwd -P)/scripts/git-hooks"
+  grep -cU $'\r' "$D/pre-commit"
+  ```
 
 - 커밋 차단 = `scripts/git-hooks/pre-commit` — 스테이지에 표식(스크립트가 바꾼 토큰 뒤에 다는 블록 주석 · 줄 끝 표식)이 든 커밋을 거부한다. 설치 = 저장소 루트에서 `git config core.hooksPath scripts/git-hooks` 한 번(모든 워크트리에 걸린다).
 
@@ -248,13 +258,14 @@ git ls-files -o --exclude-standard -z | xargs -0 -r cp --parents -t "$QA_TMP/wt"
 - 설정 · 버스 명령(`settings.set` 등)은 `invoke('forward_daemon_command', …)` 로 보낸다 — 토큰을 안 쓴다(모양 = qa-verify 「셸 invoke」).
 - `engram` CLI 는 에이전트 안에서만 돈다 — `ENGRAM_TOKEN` 이 에이전트에만 주입돼 밖에서는 `NO_TOKEN` 으로 끝난다. 터미널 장면에 쓸 토큰 0 에이전트는 없다(백엔드 = claude · codex) — claude 칸의 `!` 로 CLI 를 돌리면 claude 가 한 턴을 돌아 토큰을 쓴다.
 - 디버그 셸은 화면을 품지 않는다 — 이 워크트리의 dev 서버(1420)에서 받는다.
+- 테마 — 주제별 GUI 실측은 `dark`(기본값) 하나만 잰다. `light` · `e-ink` 는 전체 UI 를 모아 따로 한 번에 잰다(review 바인딩 「화면 확인 조건」).
 
 ### 띄우기 전 점검
 
 ```bash
 powershell -NoProfile -Command "\$c = Get-NetTCPConnection -LocalPort 1420 -State Listen -ErrorAction SilentlyContinue; if (\$c) { (Get-CimInstance Win32_Process -Filter \"ProcessId=\$(\$c[0].OwningProcess)\").CommandLine }"
 powershell -NoProfile -Command "\$c = Get-NetTCPConnection -LocalPort 9223 -State Listen -ErrorAction SilentlyContinue; if (\$c) { (Get-CimInstance Win32_Process -Filter \"ProcessId=\$(\$c[0].OwningProcess)\").CommandLine }"
-powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name like 'engram-dashboard%'\" | Select-Object ProcessId,ExecutablePath | Format-Table -AutoSize"
+powershell -NoProfile -Command "Get-Process -Name 'engram-dashboard*' -ErrorAction SilentlyContinue | Select-Object Id,Path | Format-Table -AutoSize"
 WT="$(cygpath -w "$(git rev-parse --show-toplevel)")" powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { \$_.CommandLine -and \$_.CommandLine.Replace('/','\').ToLower().Contains((\$env:WT + '\').ToLower()) -and \$_.CommandLine -match 'vite' } | Select-Object ProcessId,CommandLine | Format-List"
 ```
 
@@ -280,7 +291,7 @@ DAEMON_EXE="$(PYTHONIOENCODING=utf-8 py -c "import sys,json; a=[json.loads(l) fo
 
 - `CLIENT_EXE` = `build-client-shell.mjs` 가 찍은 경로, `DAEMON_EXE` = cargo 가 이번 빌드의 산출물로 찍은 `executable`. 둘 중 하나라도 비면 빌드 실패다 — 여기서 멈춘다.
 
-릴리스(1420 주인이 다른 워크트리의 vite 일 때) — `scripts/build-release.ps1` 이 앱 · 데몬 · CLI 를 따로 짓고 `-OutDir` 에 한 폴더로 조립한다:
+릴리스(1420 주인이 다른 워크트리의 vite 일 때 · 데몬 재기동 장면) — `scripts/build-release.ps1` 이 앱 · 데몬 · CLI 를 따로 짓고 `-OutDir` 에 한 폴더로 조립한다:
 
 ```bash
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Command "pwsh -NoProfile -File scripts/build-release.ps1 -OutDir \"$QA_TMP/release\"" -WorkDir "<워크트리 루트>" -LogFile "$QA_TMP/release-build.log"
@@ -304,19 +315,22 @@ CLIENT_EXE="$QA_TMP/release/engram-dashboard.exe"; DAEMON_EXE="$QA_TMP/release/e
 
 ```bash
 DAEMON_EXE='<빌드가 찍은 DAEMON_EXE>' powershell -NoProfile -Command "& './scripts/launch-detached.ps1' -Exe \$env:DAEMON_EXE -LogFile '$QA_TMP/daemon.log' -EnvVars 'ENGRAM_DATA_DIR=$QA_TMP/data','RUST_LOG=engram_dashboard_agent=debug,engram_dashboard_daemon=debug'"
-nohup npm run dev > "$QA_TMP/vite.log" 2>&1 & disown
+npm run dev
 curl -s -o /dev/null --retry 60 --retry-delay 1 --retry-connrefused --max-time 120 http://localhost:1420
 CLIENT_EXE='<빌드가 찍은 CLIENT_EXE>' powershell -NoProfile -Command "& './scripts/launch-detached.ps1' -Exe \$env:CLIENT_EXE -LogFile '$QA_TMP/app.log' -EnvVars 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223','ENGRAM_DATA_DIR=$QA_TMP/data','WEBVIEW2_USER_DATA_FOLDER=$QA_TMP/webview'"
 curl -s -o /dev/null -w 'cdp=%{http_code}\n' --retry 60 --retry-delay 1 --retry-connrefused --max-time 120 http://127.0.0.1:9223/json/version
 for i in $(seq 30); do node scripts/cdp.mjs eval "!!document.querySelector('[data-slot-id]')" 2>/dev/null | grep -qx true && break; sleep 1; done
 ```
 
+- `npm run dev` 는 하네스 백그라운드 작업으로 띄우고 그 출력 파일 경로를 적어 둔다 — `nohup` · `&` · `disown` 을 쓰지 않는다. 다음 줄이 1420 을 기다린다.
 - `npm run dev` · 1420 대기 줄은 디버그 빌드이고 1420 이 비었을 때만 돈다. 이 워크트리의 vite 가 이미 쥐고 있으면 그대로 쓴다. 릴리스 빌드는 두 줄을 건너뛴다.
 - 기동 줄의 마지막 두 줄 `LOG=` · `PID=` 를 적어 둔다 — 뒷정리가 PID 를 쓴다. `LAUNCH_FAILED` 는 실측 FAIL 이다.
 - 환경변수는 `-EnvVars` 로만 앱에 닿는다(WMI 기동이라 상속되지 않는다). `-Command` 를 `-File` 로 바꾸지 않는다 — 값 여럿이 한 값으로 뭉개진다.
-- 앱이 WMI 로 띄우는 데몬은 `ENGRAM_DATA_DIR` 를 받지 않는다 — 데몬을 먼저 띄우지 않거나 그 데몬이 죽으면 기본 폴더(`.engram-dev`)의 자동복원 에이전트가 실 폴더에서 되살아난다.
-- 데몬 로그 = `$QA_TMP/data/logs/`.
-- 같은 데이터 폴더로 다시 띄우면 main 창이 「복원할까요?」 모달로 막힌다 — `$QA_TMP/data` 이고 이번 qa 가 복원 동작(모달 표시 · 수락 · 거절)을 재는 것이 아닐 때만 `node scripts/cdp.mjs eval "window.__TAURI__.core.invoke('restore_answer', { accept: true })"` 로 답한다. 복원 동작을 재는 qa 면 답하지 않는다. 다른 폴더의 모달에는 답하지 않고 사용자에게 묻는다.
+- 앱이 WMI 로 띄우는 데몬은 `ENGRAM_DATA_DIR` 를 받지 않고 기본 폴더를 쓴다 — 디버그 = 저장소의 `.engram-dev`(실 폴더 · 자동복원 에이전트가 되살아난다), 릴리스 = exe 옆 `data`.
+- 릴리스 빌드는 두 기동 줄의 `$QA_TMP/data` 를 `$QA_TMP/release/data` 로 바꿔 준다 — 앱이 데몬을 다시 띄워도 같은 폴더다.
+- 데몬 재기동 장면(「다시 연결」 · `daemon.stop` 뒤)은 릴리스 빌드로만 잰다 — 디버그에서는 새 데몬이 실 폴더로 간다.
+- 데몬 로그 = 데이터 폴더(`$QA_TMP/data` · 릴리스 `$QA_TMP/release/data`) 아래 `logs/`.
+- 같은 데이터 폴더로 다시 띄우면 main 창이 「복원할까요?」 모달로 막힌다 — 이번 qa 의 데이터 폴더이고 복원 동작(모달 표시 · 수락 · 거절)을 재는 것이 아닐 때만 `node scripts/cdp.mjs eval "window.__TAURI__.core.invoke('restore_answer', { accept: true })"` 로 답한다. 복원 동작을 재는 qa 면 답하지 않는다. 다른 폴더의 모달에는 답하지 않고 사용자에게 묻는다.
 
 ### GUI 뒷정리
 
@@ -328,7 +342,7 @@ MSYS_NO_PATHCONV=1 taskkill /PID <이번에 띄운 1420 주인 PID> /F
 
 - 앱 → 데몬 → vite 순서다.
 - `/T` 는 앱 줄에만 붙인다(앱 + 그 WebView2 렌더러). 데몬 · vite 에는 붙이지 않는다 — `/T` 는 재사용된 부모 번호 아래 남의 프로세스 나무까지 끌 수 있다(`docs/tracking.md` T-54).
-- 끄기 전 `ExecutablePath` 가 이번에 띄운 exe 인지 본다 — 이미지 이름만 보고 끄지 않는다.
+- 끄기 전 `Path` 가 이번에 띄운 exe 인지 본다 — 이미지 이름만 보고 끄지 않는다.
 - 트레이 「완전 종료」(`quit_app`)로 끄지 않는다 — 떠 있던 데몬까지 멈춘다.
 - 끈 뒤 남은 손자를 찾는다 — claude · codex 는 `cmd.exe /c <CLI>` 로 떠서 무리에 들기 전에 뜬 손자가 데몬 종료 뒤에도 산다(`docs/tracking.md` T-53):
   ```bash
@@ -349,12 +363,11 @@ MSYS_NO_PATHCONV=1 taskkill /PID <이번에 띄운 1420 주인 PID> /F
 
 지우기 전에 작업 트리를 시작 때와 대조한다 — 시작 상태(`status.start`)가 `$QA_TMP` 안에 있다.
 
-- 시험이 다시 구운 생성물은 내용이 같아도 줄끝만 달라 ` M` 으로 남는다 — 대상 = `crates/engram-dashboard-protocol/bindings` · `crates/engram-dashboard-agent/bindings` · `src-tauri/bindings` · `src-tauri/Cargo.toml`. `git update-index --refresh` 로는 안 지워진다.
-- 먼저 아래가 찍는 파일을 `git checkout -- <파일>` 로 되돌린다 — 작업 트리 쪽이 바뀌었는데 `git diff --numstat` 이 비고, 지금 상태 줄이 `status.start` 의 줄과 다른 것이다:
+- 시험이 다시 구운 생성물(`bindings/` · `src-tauri/gen/schemas` 등)은 내용이 같아도 줄끝만 달라 ` M` 으로 남는다. `git update-index --refresh` 로는 안 지워진다.
+- 먼저 아래가 찍는 파일을 `git checkout -- <파일>` 로 되돌린다 — 추적 파일 전체에서, 작업 트리 쪽이 바뀌었는데 `git diff --numstat` 이 비고, 지금 상태 줄이 `status.start` 의 줄과 다른 것이다. 대상 폴더를 손으로 꼽지 않는다:
   ```bash
-  P="crates/engram-dashboard-protocol/bindings crates/engram-dashboard-agent/bindings src-tauri/bindings src-tauri/Cargo.toml"
-  comm -23 <(git ls-files -m -- $P 2>/dev/null | sort) <(git diff --numstat -- $P 2>/dev/null | cut -f3 | sort) \
-    | while IFS= read -r f; do grep -qxF -- "$(git status --porcelain -- "$f" 2>/dev/null)" "$QA_TMP/status.start" || echo "$f"; done
+  comm -23 <(git ls-files -m | sort) <(git diff --numstat | cut -f3 | sort) \
+    | while IFS= read -r f; do grep -qxF -- "$(git status --porcelain -- "$f")" "$QA_TMP/status.start" || echo "$f"; done
   ```
 - 시작 때 스테이징돼 있던 파일(`M ` → `MM`)도 찍힌다 — `git checkout --` 은 인덱스로 되돌리므로 스테이징한 내용은 남는다.
 - 그 뒤 대조한다. `STATUS_SAME` 이 안 찍히면 diff 를 보고에 싣는다:
