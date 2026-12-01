@@ -662,6 +662,28 @@ mod tests {
         ))
     }
 
+    /// Locks `path` again after this process let go of it. Windows: one open. Unix: a lock the process no longer holds can stay
+    ///   held for a moment by **another test's** child — a child forked by a concurrent test (`spawn::spawn_outside_job`'s
+    ///   `pre_exec` path) holds a copy of every descriptor of this process until its exec, and `flock` belongs to the open file
+    ///   description those copies share (inferred from a macOS probe failure on 2026-12-01, not measured). So a sharing violation
+    ///   is retried until
+    ///   [`crate::testing::wait_until`]'s bound; any other error fails at once. A lock still held past that bound fails too — a
+    ///   test that checks inheritance keeps its child alive far longer than the bound.
+    fn reacquire(path: &Path, what: &str) -> File {
+        #[cfg(windows)]
+        {
+            open_deny_write(path).expect(what)
+        }
+        #[cfg(unix)]
+        {
+            crate::testing::wait_until(what, || match open_deny_write(path) {
+                Ok(file) => Some(file),
+                Err(e) if is_sharing_violation(&e) => None,
+                Err(e) => panic!("{what}: {e:?}"),
+            })
+        }
+    }
+
     #[test]
     fn it_creates_a_missing_file_and_keeps_existing_content() {
         let path = fresh_path();
@@ -669,7 +691,7 @@ mod tests {
         assert!(path.exists());
 
         std::fs::write(&path, b"kept").expect("write the content first");
-        drop(open_deny_write(&path).expect("opens an existing file"));
+        drop(reacquire(&path, "opens an existing file"));
         assert_eq!(
             std::fs::read(&path).expect("read"),
             b"kept",
@@ -771,7 +793,7 @@ mod tests {
         );
 
         drop(held);
-        drop(open_deny_write(&path).expect("opens again once released"));
+        drop(reacquire(&path, "opens again once released"));
     }
 
     // ADR-0430: the lock file holds the control token, so it is owner-only — created so, and narrowed when an existing file is
@@ -862,7 +884,7 @@ mod tests {
         assert_eq!(mode, 0o644, "the file's mode was changed");
 
         std::fs::remove_file(&other).expect("drop the other name");
-        drop(open_deny_write(&path).expect("with one name left it locks"));
+        drop(reacquire(&path, "with one name left it locks"));
     }
 
     // ADR-0430: macOS checks ACL entries before the mode bits, so `0600` alone would leave an inherited "everyone allow read".
@@ -901,13 +923,22 @@ mod tests {
         assert_eq!(acl_entries(&path), 0, "an extended ACL entry remains");
     }
 
-    // ADR-0430: the descriptor is close-on-exec — a child spawned while the lock is held does not keep it after we let go.
+    // ADR-0430: the descriptor is close-on-exec — a child spawned while the lock is held does not keep it after we let go. The
+    //   child lives 30 s, far past `reacquire`'s bound, so a lock it really inherited fails the test; a moment's hold by another
+    //   test's fork does not (`reacquire` doc).
     #[cfg(unix)]
     #[test]
     fn a_child_spawned_while_locked_does_not_inherit_the_lock() {
+        use std::os::fd::AsRawFd;
         let scratch = Scratch::new("flock-inherit");
         let path = scratch.0.join("daemon.json");
         let held = open_deny_write(&path).expect("lock");
+        // SAFETY: `held` owns an open descriptor; `F_GETFD` only reads its flags.
+        let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFD) };
+        assert!(
+            flags != -1 && flags & libc::FD_CLOEXEC != 0,
+            "the lock descriptor is not close-on-exec: {flags:#x}"
+        );
         let mut sleeper = std::process::Command::new("sleep")
             .arg("30")
             .stdin(std::process::Stdio::null())
@@ -917,12 +948,17 @@ mod tests {
             .expect("spawn sleep");
         drop(held);
 
-        let again = open_deny_write(&path);
+        let again = std::panic::catch_unwind(|| {
+            reacquire(
+                &path,
+                "the lock is free once we let go, though the child still runs",
+            )
+        });
         let still_running = sleeper.try_wait().expect("child status").is_none();
         let _ = sleeper.kill();
         let _ = sleeper.wait();
         assert!(still_running, "premise: the child outlives the release");
-        drop(again.expect("the lock is free once we let go, though the child still runs"));
+        drop(again.unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
     }
 
     // ── Lock decision · retry ──
