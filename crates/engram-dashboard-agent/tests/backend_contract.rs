@@ -1850,10 +1850,8 @@ fn alive_survivors(
             match HeldProcess::pin(c) {
                 Pin::Held(h) => found.push(h),
                 Pin::Gone => {}
-                Pin::Failed(why) => {
-                    println!("[Q10] counted as alive this poll: {why}");
-                    unpinned.push(c.pid);
-                }
+                // Not printed per poll (every 20 ms) — a real survivor shows up in the final assertion's PID list.
+                Pin::Failed(_) => unpinned.push(c.pid),
             }
         }
     }
