@@ -121,7 +121,7 @@ use engram_dashboard_agent::types::{
     AGENT_STATE_LIVE, AGENT_STATE_SLEEPING, CLI_AGENT_FLAGS, CLI_AGENT_VERBS,
     CLI_CONTROL_READ_TIMEOUT_SECS, CLI_EXE_NAME, CLI_GROUP_AGENT, CLI_GROUP_MAIL, CLI_HELP_ROUTE,
     CLI_HELP_SCREEN_KEY, CLI_HELP_TOPIC_KEY, CLI_MAIL_FLAGS, CLI_MAIL_VERBS,
-    LAUNCH_RELAY_CALLER_WAIT_SECS, RENAME_OUTCOME_RENAMED, RENAME_OUTCOME_UNCHANGED,
+    LAUNCH_RELAY_CALLER_WAIT_SECS, RENAME_OUTCOME_RENAMED, RENAME_OUTCOME_UNCHANGED, TOKEN_ENV,
 };
 use engram_dashboard_command::DeadlineClass;
 
@@ -233,7 +233,7 @@ fn run(args: &[String]) -> i32 {
 /// emits the same wording).
 fn read_credentials() -> Result<(String, String), (&'static str, &'static str)> {
     let token =
-        match std::env::var("ENGRAM_TOKEN") {
+        match std::env::var(TOKEN_ENV) {
             Ok(t) if !t.is_empty() => t,
             _ => return Err((
                 "NO_TOKEN",
