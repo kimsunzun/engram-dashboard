@@ -929,35 +929,51 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn drop_kills_the_whole_tree() {
-        use engram_dashboard_platform::process::{
-            child_pids, pid_alive_with_start_time, process_creation_time, subtree,
-        };
-        use engram_dashboard_platform::testing::is_ping;
+        use engram_dashboard_platform::process::{process_creation_time, subtree, ProcessIdentity};
+        use engram_dashboard_platform::testing::{is_ping, HeldProcess};
 
         let root = TempRoot::new("probe-tree");
         let child = OsProbeChild::spawn(&ignores_stdin(root.path()), far()).expect("start");
         let pid = child.pid();
-        eventually("grandchild ping came up", || {
-            child_pids(pid).into_iter().any(is_ping)
-        });
         // Not `child_pids`: a stale ppid lists processes older than a reused root PID as its children (T-145 — boot-time
-        //   csrss/winlogon, outside the Job). `subtree` keeps only descendants born after their parent.
+        //   csrss/winlogon, outside the Job). `subtree` keeps only descendants born after their parent — the wait and the
+        //   snapshot read the same walk, so an older orphan `ping` cannot end the wait early.
         let start = process_creation_time(pid).expect("the root's start time");
+        let root_id = ProcessIdentity {
+            pid,
+            start_time: start,
+        };
+        eventually("grandchild ping came up", || {
+            subtree(pid, start)
+                .iter()
+                .any(|d| d.pid != pid && is_ping(d.pid))
+        });
         let descendants = subtree(pid, start);
         assert!(
             descendants.iter().any(|d| d.pid != pid && is_ping(d.pid)),
             "the grandchild ping is in the subtree: {descendants:?}"
         );
+        // Pinned by handle, so "exited" is about that very process (T-145, T-115). The root is our live child, so it must pin; a
+        //   descendant already gone is skipped, and one that cannot be pinned for any other reason fails the test (`unless_gone`).
+        let held_root = HeldProcess::pin(root_id)
+            .unless_gone()
+            .expect("the direct child is alive before drop");
+        let held: Vec<HeldProcess> = descendants
+            .iter()
+            .filter(|d| **d != root_id)
+            .filter_map(|d| HeldProcess::pin(*d).unless_gone())
+            .collect();
+        assert!(
+            held.iter().any(|h| is_ping(h.pid())),
+            "the grandchild ping was pinned: {descendants:?}"
+        );
 
         drop(child);
-        assert!(
-            !pid_alive_with_start_time(pid, start),
-            "the direct child is alive after drop"
-        );
-        let alive: Vec<u32> = descendants
+        assert!(held_root.exited(), "the direct child is alive after drop");
+        let alive: Vec<u32> = held
             .iter()
-            .filter(|d| pid_alive_with_start_time(d.pid, d.start_time))
-            .map(|d| d.pid)
+            .filter(|h| !h.exited())
+            .map(HeldProcess::pid)
             .collect();
         assert!(
             alive.is_empty(),

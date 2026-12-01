@@ -22,10 +22,10 @@ use std::time::Duration;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(all(windows, any(test, feature = "test-support")))]
-pub(crate) use self::windows::image_path;
 #[cfg(windows)]
 pub(crate) use self::windows::resume_suspended_process;
+#[cfg(all(windows, any(test, feature = "test-support")))]
+pub(crate) use self::windows::{creation_time, image_path, signaled_within};
 
 /// The `Err` kind [`GroupRef::watch_births`] and [`GroupRef::unwatch_births`] return when the owner is already gone and there is no group
 ///   — not an OS failure, so kept separate; OS failures in creating, attaching or

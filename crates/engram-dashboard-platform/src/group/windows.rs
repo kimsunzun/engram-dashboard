@@ -492,7 +492,7 @@ fn finite_millis(wait: Duration) -> u32 {
 
 /// Did the handle get signaled within `millis` (= has it ended). Liveness is not measured by the exit code (STILL_ACTIVE = 259) — a
 ///   process that ended with 259 would look alive.
-fn signaled_within(handle: HANDLE, millis: u32) -> io::Result<bool> {
+pub(crate) fn signaled_within(handle: HANDLE, millis: u32) -> io::Result<bool> {
     // SAFETY: a valid handle held by the caller · finite wait.
     match unsafe { WaitForSingleObject(handle, millis) } {
         WAIT_OBJECT_0 => Ok(true),
@@ -535,7 +535,7 @@ fn parent_pid(handle: HANDLE) -> Option<u32> {
     u32::try_from(info.inherited_from_unique_process_id).ok()
 }
 
-fn creation_time(handle: HANDLE) -> Option<u64> {
+pub(crate) fn creation_time(handle: HANDLE) -> Option<u64> {
     let mut creation = FILETIME::default();
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
