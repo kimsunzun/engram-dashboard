@@ -119,7 +119,10 @@ pub fn open_deny_write(path: &Path) -> io::Result<File> {
 }
 
 /// macOS: replaces the file's extended ACL with an empty one — the mode bits alone then decide. Fails closed: an `Err` here fails
-///   the lock open — except `ENOTSUP`/`EOPNOTSUPP`, a file system that holds no ACLs. `libc` does not declare the ACL calls; they are in libSystem (`sys/acl.h`).
+///   the lock open. When the update is refused as unsupported (`ENOTSUP`/`EOPNOTSUPP` — FAT, exFAT, some network volumes; the data
+///   folder can sit on a USB drive) the file's extended ACL is read back: none there (or reading is unsupported too) is `Ok`; an ACL
+///   with any entry is `Err` — that mount enforces an ACL it will not let us remove. `libc` does not declare the ACL calls; they
+///   are in libSystem (`sys/acl.h`).
 // ADR-0430
 #[cfg(target_os = "macos")]
 fn clear_extended_acl(file: &File) -> io::Result<()> {
@@ -131,7 +134,17 @@ fn clear_extended_acl(file: &File) -> io::Result<()> {
         fn acl_set_fd_np(fd: libc::c_int, acl: *mut libc::c_void, kind: libc::c_int)
             -> libc::c_int;
         fn acl_free(obj: *mut libc::c_void) -> libc::c_int;
+        fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut libc::c_void;
+        fn acl_get_entry(
+            acl: *mut libc::c_void,
+            entry_id: libc::c_int,
+            entry: *mut *mut libc::c_void,
+        ) -> libc::c_int;
     }
+    /// `acl_get_entry`'s `ACL_FIRST_ENTRY` (`sys/acl.h`).
+    const ACL_FIRST_ENTRY: libc::c_int = 0;
+    let unsupported =
+        |e: &io::Error| matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP));
     // SAFETY: `acl_init` allocates an empty ACL or returns null with errno set.
     let empty = unsafe { acl_init(0) };
     if empty.is_null() {
@@ -143,11 +156,35 @@ fn clear_extended_acl(file: &File) -> io::Result<()> {
         Ok(())
     } else {
         let e = io::Error::last_os_error();
-        // A file system without ACL support (FAT, exFAT, some network volumes — the data folder can sit on a USB drive) has no
-        //   ACL to clear.
-        match e.raw_os_error() {
-            Some(libc::ENOTSUP | libc::EOPNOTSUPP) => Ok(()),
-            _ => Err(e),
+        if unsupported(&e) {
+            // ADR-0430: accept only when no ACL entry is there to be enforced.
+            // SAFETY: `file` owns an open descriptor; the call returns a new ACL or null with errno set.
+            let current = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
+            if current.is_null() {
+                let read = io::Error::last_os_error();
+                if read.raw_os_error() == Some(libc::ENOENT) || unsupported(&read) {
+                    Ok(())
+                } else {
+                    Err(read)
+                }
+            } else {
+                let mut entry: *mut libc::c_void = std::ptr::null_mut();
+                // SAFETY: `current` is the valid ACL just read and `entry` a writable slot for one entry handle.
+                let has_entry = unsafe { acl_get_entry(current, ACL_FIRST_ENTRY, &mut entry) } == 0;
+                // SAFETY: frees the ACL `acl_get_fd_np` returned, exactly once; `entry` points into it and is not used after.
+                unsafe {
+                    acl_free(current);
+                }
+                if has_entry {
+                    Err(io::Error::other(format!(
+                        "the lock file carries an extended ACL this volume will not let us remove: {e}"
+                    )))
+                } else {
+                    Ok(())
+                }
+            }
+        } else {
+            Err(e)
         }
     };
     // SAFETY: frees the ACL `acl_init` returned, exactly once.

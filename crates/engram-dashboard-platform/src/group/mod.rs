@@ -197,7 +197,8 @@ pub struct LeaderExitSweep {
 impl LeaderExitSweep {
     /// Unix: `Ok` when nothing was recorded, the group is gone or was signalled, or its owner already ended it (terminated or
     ///   dropped — then nothing is sent); `Err` as [`GroupOwner::terminate`], and the owner stays armed. A successful call disarms
-    ///   the owner's later `terminate` and drop. Windows: `Ok`, no system call.
+    ///   the owner's later `terminate` and drop; one that races the owner's own end may signal alongside it. Windows: `Ok`, no
+    ///   system call.
     // ADR-0430
     pub fn end_rest(&self) -> io::Result<()> {
         #[cfg(windows)]
@@ -206,14 +207,14 @@ impl LeaderExitSweep {
         }
         #[cfg(unix)]
         {
-            if self.ended.swap(true, Ordering::AcqRel) {
+            if self.ended.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let ended = kill_recorded(self.leader.as_ref());
-            if ended.is_err() {
-                self.ended.store(false, Ordering::Release);
-            }
-            ended
+            // Marked only after a successful kill — an owner ending the group at the same instant kills too (a second guarded kill
+            //   is harmless), and a failed sweep leaves the owner armed.
+            kill_recorded(self.leader.as_ref())?;
+            self.ended.store(true, Ordering::Release);
+            Ok(())
         }
     }
 }
@@ -768,6 +769,29 @@ mod tests {
         assert!(
             status.success(),
             "a sweep after the end signalled the group: {status:?}"
+        );
+    }
+
+    /// The other direction: once a sweep has ended the group (the shared mark is set), the owner's `terminate` and drop send
+    ///   nothing — the group's number may already belong to someone else.
+    #[cfg(unix)]
+    #[test]
+    fn an_owner_whose_group_a_sweep_ended_signals_nobody() {
+        let owner = super::GroupOwner::new().expect("group");
+        let mut holder = spawn_group_leader("read _");
+        owner.adopt(holder.id()).expect("adopt the leader");
+        // What a successful `end_rest` leaves behind, without its kill — so a signal from the owner would show.
+        owner
+            .ended
+            .store(true, std::sync::atomic::Ordering::Release);
+        let terminated = owner.terminate(1);
+        drop(owner);
+        crate::testing::open_gate(&mut holder);
+        let status = holder.wait().expect("reap the holder");
+        terminated.expect("an ended group is nothing to end");
+        assert!(
+            status.success(),
+            "the owner signalled a group a sweep had ended: {status:?}"
         );
     }
 
