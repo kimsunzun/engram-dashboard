@@ -89,6 +89,7 @@ use engram_dashboard_agent::types::{
     OutputSink, SinkError, SinkId, StatusSink,
 };
 use engram_dashboard_base::testing::wait_until;
+use engram_dashboard_platform::process::ProcessIdentity;
 
 // ── Question table ───────────────────────────────────────────────────────────────────
 
@@ -1782,23 +1783,28 @@ fn private_modes(raw: &[u8]) -> Vec<String> {
     out
 }
 
-/// Every live descendant PID under `root` (excluding root itself).
-fn descendants(root: u32) -> Vec<u32> {
-    let mut out: Vec<u32> = Vec::new();
-    let mut frontier = vec![root];
-    while let Some(p) = frontier.pop() {
-        for c in engram_dashboard_platform::process::child_pids(p) {
-            if !out.contains(&c) {
-                out.push(c);
-                frontier.push(c);
-            }
-        }
-    }
-    out
+/// Every live descendant under `root` (excluding root itself), by identity. ★Not a raw ppid walk★: Windows keeps a dead parent's PID as
+///   its children's ppid, so when a tree process reuses that PID, older unrelated processes look like its children (T-115 — a `vctip.exe`
+///   born before the run). `subtree` keeps only processes born after their parent.
+fn descendants(root: ProcessIdentity) -> Vec<ProcessIdentity> {
+    engram_dashboard_platform::process::subtree(root.pid, root.start_time)
+        .into_iter()
+        .filter(|d| *d != root)
+        .collect()
 }
 
-fn pid_alive(pid: u32) -> bool {
-    engram_dashboard_platform::process::pid_alive(pid)
+/// The identity of a live PID — `None` once it is gone or unreadable.
+fn identity(pid: u32) -> Option<ProcessIdentity> {
+    engram_dashboard_platform::process::process_creation_time(pid)
+        .map(|start_time| ProcessIdentity { pid, start_time })
+}
+
+fn identity_alive(p: &ProcessIdentity) -> bool {
+    engram_dashboard_platform::process::pid_alive_with_start_time(p.pid, p.start_time)
+}
+
+fn pids(list: &[ProcessIdentity]) -> Vec<u32> {
+    list.iter().map(|p| p.pid).collect()
 }
 
 /// Everything among `known` and `root` that is still alive — ★walks again under what is alive★ to catch descendants born **after** the
@@ -1807,13 +1813,14 @@ fn pid_alive(pid: u32) -> bool {
 /// ★Re-checking the snapshot is not enough★: a grandchild born after the enumeration just before shutdown **survives with nobody
 ///   looking**, and Q10 ("is the tree empty") would go green through that hole.
 /// ★Remaining limit★: an orphan whose parent already died is not found by this walk — it sees only descendants with an unbroken chain.
-fn alive_survivors(root: u32, known: &[u32]) -> Vec<u32> {
-    let mut seen: Vec<u32> = std::iter::once(root).chain(known.iter().copied()).collect();
+fn alive_survivors(root: ProcessIdentity, known: &[ProcessIdentity]) -> Vec<ProcessIdentity> {
+    let mut seen: Vec<ProcessIdentity> =
+        std::iter::once(root).chain(known.iter().copied()).collect();
     let mut i = 0usize;
     while i < seen.len() {
         let p = seen[i];
         i += 1;
-        if !pid_alive(p) {
+        if !identity_alive(&p) {
             continue;
         }
         for c in descendants(p) {
@@ -1822,7 +1829,7 @@ fn alive_survivors(root: u32, known: &[u32]) -> Vec<u32> {
             }
         }
     }
-    seen.retain(|p| pid_alive(*p));
+    seen.retain(identity_alive);
     seen
 }
 
@@ -2388,12 +2395,13 @@ fn q10_shutdown_empties_the_process_tree() {
         assert!(s.wait_first_bytes(), "{}: no first byte", row.name);
         s.wait_quiet();
 
-        let root = s.child_pid.expect("did not get the PTY's direct child PID");
+        let root_pid = s.child_pid.expect("did not get the PTY's direct child PID");
+        let root = identity(root_pid).expect("the PTY's direct child is alive and readable");
         // The Job Object is assigned the direct child (`cmd.exe`); the real CLI is its grandchild·great-grandchild. That depth must be
         //   checked to exist first so "the tree is empty" is not an empty assertion.
         // ★The seen list is **accumulated as a union**★ — a single snapshot would drop a middle link born and dead in between, and even if
         //   its child remains nobody looks.
-        let mut tree_before: Vec<u32> = Vec::new();
+        let mut tree_before: Vec<ProcessIdentity> = Vec::new();
         let deep = wait_until(Duration::from_secs(15), || {
             for p in descendants(root) {
                 if !tree_before.contains(&p) {
@@ -2410,7 +2418,7 @@ fn q10_shutdown_empties_the_process_tree() {
 
         // ★Enumerate again — do not re-check only the old snapshot★: a grandchild born **after** the enumeration above is not in the snapshot,
         //   so looking only at the list again goes green with it surviving.
-        let mut alive_after: Vec<u32> = Vec::new();
+        let mut alive_after: Vec<ProcessIdentity> = Vec::new();
         let gone = wait_until(Duration::from_secs(10), || {
             alive_after = alive_survivors(root, &tree_before);
             alive_after.is_empty()
@@ -2418,9 +2426,11 @@ fn q10_shutdown_empties_the_process_tree() {
         let status_after = s.core.status();
 
         println!(
-            "[Q10 {}] root={root} descendants={tree_before:?} · shutdown {shutdown_took:?} → \
-             join_pump {join_took:?} · alive={alive_after:?} · status {status_before:?} → {status_after:?}",
-            row.name
+            "[Q10 {}] root={root_pid} descendants={:?} · shutdown {shutdown_took:?} → \
+             join_pump {join_took:?} · alive={:?} · status {status_before:?} → {status_after:?}",
+            row.name,
+            pids(&tree_before),
+            pids(&alive_after)
         );
         assert!(
             deep || !cfg!(windows),
@@ -2429,9 +2439,10 @@ fn q10_shutdown_empties_the_process_tree() {
         );
         assert!(
             gone,
-            "{}: {alive_after:?} is still alive after shutdown — ★§3-5 gate★ this is not a regression but \
+            "{}: {:?} is still alive after shutdown — ★§3-5 gate★ this is not a regression but \
              a violation of the **first verb** of the kill causality (ADR-0001), so the Job Object placement must be looked at again",
-            row.name
+            row.name,
+            pids(&alive_after)
         );
 
         // ── From here on is the second verb ──────────────────────────────────────────────────
