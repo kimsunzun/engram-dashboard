@@ -1800,7 +1800,7 @@ fn identity(pid: u32) -> Option<ProcessIdentity> {
 }
 
 fn identity_alive(p: &ProcessIdentity) -> bool {
-    engram_dashboard_platform::process::pid_alive_with_start_time(p.pid, p.start_time)
+    engram_dashboard_platform::testing::identity_survives(p)
 }
 
 fn pids(list: &[ProcessIdentity]) -> Vec<u32> {
@@ -1813,6 +1813,10 @@ fn pids(list: &[ProcessIdentity]) -> Vec<u32> {
 /// ★Re-checking the snapshot is not enough★: a grandchild born after the enumeration just before shutdown **survives with nobody
 ///   looking**, and Q10 ("is the tree empty") would go green through that hole.
 /// ★Remaining limit★: an orphan whose parent already died is not found by this walk — it sees only descendants with an unbroken chain.
+/// ★Unreadable entries★: `subtree` leaves out a child whose start time cannot be read (it cannot be ordered against its parent) — the
+///   class that produced the false survivors (other-user / SYSTEM processes under a reused PID, T-115 · T-145); the tree's own
+///   processes run as the test user and are expected to stay readable. A captured entry that turns unreadable later still counts as
+///   alive (`identity_survives`).
 fn alive_survivors(root: ProcessIdentity, known: &[ProcessIdentity]) -> Vec<ProcessIdentity> {
     let mut seen: Vec<ProcessIdentity> =
         std::iter::once(root).chain(known.iter().copied()).collect();
@@ -2396,7 +2400,9 @@ fn q10_shutdown_empties_the_process_tree() {
         s.wait_quiet();
 
         let root_pid = s.child_pid.expect("did not get the PTY's direct child PID");
-        let root = identity(root_pid).expect("the PTY's direct child is alive and readable");
+        let root = identity(root_pid).expect(
+            "the PTY's direct child's start time is readable (only Windows implements the start-time reader)",
+        );
         // The Job Object is assigned the direct child (`cmd.exe`); the real CLI is its grandchild·great-grandchild. That depth must be
         //   checked to exist first so "the tree is empty" is not an empty assertion.
         // ★The seen list is **accumulated as a union**★ — a single snapshot would drop a middle link born and dead in between, and even if

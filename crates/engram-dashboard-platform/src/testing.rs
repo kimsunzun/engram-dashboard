@@ -70,6 +70,16 @@ pub fn non_utf8_path(text: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
+/// Is a process captured by identity still running — ★fail-closed, for survivor checks★: alive when its start time still matches, or when
+///   the start time can no longer be read but `OpenProcess` still sees the PID (access denied counts as alive, as [`crate::process::pid_alive`]).
+///   [`crate::process::pid_alive_with_start_time`] alone reads an unreadable entry as dead, which would let a survivor that turned
+///   unreadable pass a kill test.
+pub fn identity_survives(p: &crate::process::ProcessIdentity) -> bool {
+    crate::process::pid_alive_with_start_time(p.pid, p.start_time)
+        || (crate::process::process_creation_time(p.pid).is_none()
+            && crate::process::pid_alive(p.pid))
+}
+
 /// Is the executable of that number `ping.exe`. `false` if it cannot be opened.
 #[cfg(windows)]
 pub fn is_ping(pid: u32) -> bool {

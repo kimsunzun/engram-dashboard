@@ -243,7 +243,8 @@ pub fn pid_alive_with_start_time(pid: u32, expected_start: u64) -> bool {
 /// launched child died; the only way to learn it from outside is enumerating the OS process tree. best-effort: an empty Vec on
 ///   snapshot/walk failure. ★The ppid is not checked against the parent's identity★: Windows keeps a dead parent's PID as the
 ///   child's ppid, so when that PID is reused, the new process "has" those older children (seen: boot-time csrss/winlogon under a test's
-///   cmd.exe). Use [`subtree`] when the answer must be only processes born after the parent.
+///   cmd.exe). [`subtree`] rejects a child born before its parent (an equal timestamp passes; best-effort) — use it when older processes must
+///   not count.
 pub fn child_pids(parent: u32) -> Vec<u32> {
     if parent == 0 {
         return Vec::new();
@@ -336,8 +337,8 @@ pub struct ProcessIdentity {
 ///   collapses to PID alone and the order rule has no basis, so the branch would be unverified.
 /// - `root_start_time == 0` (unknown) → empty list (same reason). **best-effort**: on enumeration failure it returns less and raises no
 ///   error — a short list does not confirm "nothing under it".
-/// - ★No depth limit — **an identity already seen is not descended into again**★: ppid is not updated at once so cycle-looking shapes
-///   appear, and without a visited mark it would never finish. ★The mark's key is the **identity**, not the PID★ —
+/// - ★No depth limit — **an identity already seen is not descended into again**★: a dead parent's PID stays as its children's ppid (and
+///   can be reused), so cycle-looking shapes appear, and without a visited mark it would never finish. ★The mark's key is the **identity**, not the PID★ —
 ///   keyed by PID, a reused PID would be skipped as "already seen" and a **different** process with that number would go unseen.
 pub fn subtree(root: u32, root_start_time: u64) -> Vec<ProcessIdentity> {
     if root == 0 || root_start_time == 0 {
