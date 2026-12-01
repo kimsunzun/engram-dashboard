@@ -1,4 +1,4 @@
-//! Daemon discovery — the shell finds the daemon and, if there is none, launches it via WMI and retrieves the port/token. Includes status query · stop fallback.
+//! Daemon discovery — the shell finds the daemon and, if there is none, launches it (platform `spawn::spawn_outside_job` — WMI on Windows, a `setsid` spawn on unix) and retrieves the port/token. Includes status query · stop fallback.
 //!
 //! ADR-0029: daemon-only (embedded removed). The app is a resident client of the daemon so it always attaches to the daemon (WS is phase4).
 //!
@@ -35,7 +35,7 @@ pub(crate) static DATA_DIR_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::ne
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-// ★The ENGRAM_DATA_DIR override does not reach the WMI path★ (authority for the override rule = the daemon `data_dir`): it takes effect only on spawns that inherit the parent env (tests launching the daemon directly with `std::process::Command`, e.g. the daemon's `tests/ws_e2e.rs`). This module's production spawn (WMI Win32_Process.Create) makes a child of WmiPrvSE that does not inherit the parent env, and there is no other channel than daemon.json/ACL. So the smoke tests that really go through WMI (real_wmi_spawn_*) cannot be isolated by env; they poll the default path (`.engram-dev`) and protect the production files with backup/restore.
+// ★The ENGRAM_DATA_DIR override does not reach the WMI path★ (authority for the override rule = the daemon `data_dir`): it takes effect only on spawns that inherit the parent env (tests launching the daemon directly with `std::process::Command`, e.g. the daemon's `tests/ws_e2e.rs`). This module's production spawn on Windows (WMI Win32_Process.Create) makes a child of WmiPrvSE that does not inherit the parent env, and there is no other channel than daemon.json/ACL. On unix the launch is a direct spawn that does inherit the env, override included (ADR-0430). So the smoke tests that really go through WMI (real_wmi_spawn_*) cannot be isolated by env; they poll the default path (`.engram-dev`) and protect the production files with backup/restore.
 
 fn unwritable(dir: &Path, e: &std::io::Error) -> DiscoveryError {
     DiscoveryError::DataDirUnwritable {
@@ -492,10 +492,10 @@ impl Clock for engram_dashboard_base::time::SystemClock {
 
 // ── launching the daemon (real) ──────────────────────────────────────────────────────────────
 
-/// Launches the daemon outside the Job the shell holds (platform `spawn::spawn_outside_job` — WMI). ★Why outside the Job★: even if the shell (Tauri) is
-/// inside a `KILL_ON_JOB_CLOSE` Job the daemon must survive. That mechanism cannot pass environment variables, so the token flows only through
-/// daemon.json (ACL) (design settled), and the pid · port are also retrieved by polling that file. The exe it receives is an absolute path
-/// ([`ensure_daemon`] canonicalizes it).
+/// Launches the daemon outside the Job the shell holds (platform `spawn::spawn_outside_job` — WMI on Windows; on unix a `setsid` spawn, outside the
+/// shell's session). ★Why outside the Job★: even if the shell (Tauri) is inside a `KILL_ON_JOB_CLOSE` Job the daemon must survive. The WMI mechanism
+/// cannot pass environment variables, so the token flows only through daemon.json (ACL on Windows, owner-only `0600` on unix) (design settled), and the
+/// pid · port are also retrieved by polling that file. The exe it receives is an absolute path ([`ensure_daemon`] canonicalizes it).
 // ADR-0021
 // ADR-0266
 struct WmiSpawner {
@@ -509,9 +509,6 @@ impl Spawner for WmiSpawner {
         use engram_dashboard_platform::spawn::{spawn_outside_job, DetachedSpawnError};
         spawn_outside_job(exe, self.console).map_err(|e| match e {
             DetachedSpawnError::Refused { rv } => DiscoveryError::SpawnFailed { rv },
-            DetachedSpawnError::Io(e) if e.kind() == std::io::ErrorKind::Unsupported => {
-                DiscoveryError::Io("WMI spawn is Windows-only".into())
-            }
             DetachedSpawnError::Io(e) => DiscoveryError::Io(e.to_string()),
         })
     }

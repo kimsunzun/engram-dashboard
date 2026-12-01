@@ -118,7 +118,7 @@ impl StdioTransport {
     }
 
     /// A weak handle to the process group this path spawned, with a read-only copy of the retire mark; the path does not know what they
-    ///   are for (ADR-0044 「dumb pipe」). `None` = this OS cannot bind a group (outside Windows).
+    ///   are for (ADR-0044 「dumb pipe」). `None` = this OS hands out no weak group handle (outside Windows — ADR-0430 leaves it).
     // ADR-0262
     pub(crate) fn process_group(&self) -> Option<ProcessGroup> {
         self.group
@@ -365,8 +365,8 @@ impl AgentTransport for StdioTransport {
             let _ = child.wait();
         }
 
-        // 3. End the whole group → down to the grandchild (claude under cmd). Without a group (outside Windows) it is a no-op, and
-        //   child.kill kills the direct child (claude, no shim), closing the write handles.
+        // 3. End the whole group → down to the grandchild (claude under cmd). Unix: the child's process group, the child already reaped
+        //   above (ADR-0430).
         let _ = self.group.terminate(1);
 
         // 4. If try_lock fails (write_all not yet released), skip; the uncleaned ChildStdin is reclaimed on transport drop (the pipe is

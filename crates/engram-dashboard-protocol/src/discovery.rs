@@ -8,7 +8,7 @@
 //!
 //! ★No ts-rs export★: a Rust-only file between the two backend processes; serde only.
 //!
-//! **Security:** `token` is kept in this file only.
+//! **Security:** `token` is kept in this file only — protected by the data folder's ACL on Windows and by mode `0600` on unix (the daemon's lock open sets it, ADR-0430).
 
 use serde::{Deserialize, Serialize};
 
@@ -24,8 +24,9 @@ pub struct DaemonInfo {
     /// Connection token (256-bit, 64 hex chars). No logging — `Debug` masks it, but a value taken out with [`Secret::expose`] cannot be masked.
     pub token: Secret,
     pub protocol_version: u32,
-    /// The daemon process's start time (Windows GetProcessTimes creation FILETIME: 100-ns intervals since 1601-01-01 UTC). It tells PID reuse
-    /// apart (PID alive AND creation time matches). 0 = unknown.
+    /// The daemon process's start time on the scale of platform `process::process_creation_time` (Windows GetProcessTimes creation
+    /// FILETIME: 100-ns intervals since 1601-01-01 UTC; unix values are described there). It tells PID reuse apart (PID alive AND
+    /// creation time matches). 0 = unknown.
     ///
     /// ★wire compatibility★: an appended field — old readers ignore it; an old daemon.json without it parses via `#[serde(default)]` (0), and 0 makes
     /// liveness decide by PID survival alone, so a live daemon is not wrongly declared stale.

@@ -192,7 +192,9 @@ pub(super) fn create(exe: &Path, create_flags: Option<i32>) -> Result<u32, Detac
     }
 }
 
+/// No WMI here — only the diagnostic raw call (`wmi_create_raw`, `test-support`) reaches this; unix launches without WMI (ADR-0430).
 #[cfg(not(windows))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub(super) fn create(_exe: &Path, _create_flags: Option<i32>) -> Result<u32, DetachedSpawnError> {
     Err(DetachedSpawnError::Io(io::ErrorKind::Unsupported.into()))
 }

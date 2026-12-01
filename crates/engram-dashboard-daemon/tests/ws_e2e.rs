@@ -2338,7 +2338,7 @@ fn assert_seq_contiguous_from_zero(seqs: &[u64]) {
 // Excluded from the default `cargo test` (#[ignore] — real OS, slow); run with:
 //   cargo test -p engram-dashboard-daemon --test ws_e2e -- --ignored --nocapture
 //
-// Windows only: the single-instance lock/Job Object/child_pids are Windows implementations, so limited with #[cfg(windows)] (excluded from compilation elsewhere — no fake PASS).
+// Windows only: the Job Object and child_pids are Windows implementations (unix has the lock and process groups but no process table — ADR-0430), so limited with #[cfg(windows)] (excluded from compilation elsewhere — no fake PASS).
 // ══════════════════════════════════════════════════════════════════════════════════
 
 #[cfg(windows)]

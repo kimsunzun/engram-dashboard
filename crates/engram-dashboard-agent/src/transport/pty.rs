@@ -398,7 +398,8 @@ impl AgentTransport for PtyTransport {
             let _ = child.wait();
         }
 
-        // 4. Terminate the whole group → down to grandchild processes → release the ConPTY slave handle. A no-op on an OS with no group.
+        // 4. Terminate the whole group → down to grandchild processes → release the ConPTY slave handle. Unix: the session leader's
+        //   process group (ADR-0430).
         let _ = self.group.terminate(1);
 
         // 5. master.take() → drop → ClosePseudoConsole → reader EOF — the core of the kill causality. Where `CLOSE_NEEDS_DRAIN` holds, the
