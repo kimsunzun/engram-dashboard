@@ -61,8 +61,8 @@
 ## What remains for us
 
 - **Fix defect 1 (A)** — branch `v0.3.2/fix/terminal-cursor-ime-resize`.
-- **Check the rewind query-answer leak** — our input guard (`TerminalSlot.tsx` `onData`) blocks only when there is no agent. When a running agent is placed in a new pane, it needs reproducing whether xterm answers the `CSI 6n` · `OSC 11;?` in the rewound output and leaks into the PTY (`docs/todo.md`).
-- Mobile power saving — waiting for its trigger in `docs/todo.md`.
+- **Check the rewind query-answer leak** — our input guard (`TerminalSlot.tsx` `onData`) blocks only when there is no agent. When a running agent is placed in a new pane, it needs reproducing whether xterm answers the `CSI 6n` · `OSC 11;?` in the rewound output and leaks into the PTY (`docs/tracking.md` T-156).
+- Mobile power saving — waiting for its trigger in `docs/tracking.md` T-151.
 
 ## Limits · gaps
 

@@ -64,7 +64,7 @@
 //! header's self-quotation is not a false positive; precedent = `replay_flight` purity gate, ADR-0175 decision 3). ★No compiler backstop★ — this regex is the
 //! only wall. ★A missing file reads as a pass★ — after a rename check with `test -f`. ★Keep the `\s*` around `::`★ (catches `tokio :: spawn`; reason in
 //! `.github/workflows/ci.yml`). Known limit: aliases (`use tokio as rt;`), final-segment imports (`use std::net;`) and multi-item groups are not seen
-//! (`docs/todo/observed-only.md`).
+//! (`docs/tracking.md` T-156).
 //!
 //! **④ Each of the three feature combinations compiles** (`-p`), decided by **success**, not line count:
 //! `cargo test -p engram-dashboard-transport` (0 features) · `cargo test -p engram-dashboard-transport --all-features` (`test-support` · `ws`) ·

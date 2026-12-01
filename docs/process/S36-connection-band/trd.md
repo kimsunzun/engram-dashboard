@@ -1,6 +1,6 @@
 # TRD — S36 connection band (frontend)
 
-- Status: edition 1 · 2026-11-10 · canonical ADRs = ADR-0350 (bands, one stop path), ADR-0356 (version band only informs, 「다시 연결」 on both), ADR-0345, ADR-0287 · PRD = `prd.md`
+- Status: **Implemented · 2026-11-10** (merge `a40aaefe`) · edition 1 · 2026-11-10 · canonical ADRs = ADR-0350 (bands, one stop path), ADR-0356 (version band only informs, 「다시 연결」 on both), ADR-0345, ADR-0287 · PRD = `prd.md`
 
 ## 1. Scope and PRD relation
 

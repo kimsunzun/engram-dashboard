@@ -1491,7 +1491,7 @@ jobs:
       # ★Known limit = block comments (`/* */`)★ — the prefix guard cannot block what is inside them. The target file uses only `//`.
       # ★Known limit = names not in the `<name>::` form★ — aliases (`use tokio as rt;` · `extern crate tokio as rt;`) · last-segment
       #   imports (`use std::net;`) · multi-item groups (`use std::{net::TcpStream, time::Instant};`) are not seen
-      #   (`docs/todo/observed-only.md`).
+      #   (`docs/tracking.md` T-156).
       # ★Do not delete `test -f`★ — if the file moves again, rg reports 0 matches and 0 = PASS, so the wall quietly
       #   disappears (the rc=2 branch catches the same thing but cannot print the reason). It is `-f`, not `-d` — the target is a file.
       - name: 'Gate: replay_flight purity — no transport/wire ingress'

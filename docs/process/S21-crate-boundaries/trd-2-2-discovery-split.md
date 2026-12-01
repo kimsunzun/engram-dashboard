@@ -1,6 +1,6 @@
 # TRD — Boundary refactoring 2-2: split discovery between the daemon and the shell, and delete the crate (S21)
 
-> Status: **2nd edition (2026-10-07) — reflects the two-reviewer TRD review (FIX) · before re-review.** Not a single line of code has changed yet. The main decisions made for the review changes are written in the relevant D · § body and in §8 「메인 처리」 (main handling).
+> Status: **Implemented · 2026-10-08** (merge `5175d0be`) · **2nd edition (2026-10-07) — reflects the two-reviewer TRD review (FIX) · before re-review.** Not a single line of code has changed yet. The main decisions made for the review changes are written in the relevant D · § body and in §8 「메인 처리」 (main handling).
 > **Decision source:** the main decisions under the user delegation of 2026-10-07 — D1~D10. All other internal placement (module names · file locations · test locations · order within a unit) is this TRD's 「제안」 (proposal) (all names are drafts).
 > **Scope = all of work-order step 2-2** (`docs/refactoring/architecture-discussion-2026-09-26.md` §4 decision candidate 6 · §10 2-2) — moves ADR-0271 decisions 1~7 into code. The predecessors 1-1 (base) and 1-3 (platform) have landed.
 > **Placement rationale:** `docs/README.md` 「새 내용을 어디에 넣나」 (where to put new content), 「새 기능 **설계 착수** → `process/SN-name/`」 (new feature, design start). The sibling TRDs (1-1 · 1-3 · 2-1) are in this folder.

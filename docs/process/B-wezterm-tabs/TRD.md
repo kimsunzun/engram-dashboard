@@ -1,6 +1,6 @@
 # TRD — WezTerm-style window > tab > slot (layout B, Phase 1 = tabs)
 
-> Status: **draft (written after all user decisions were locked)** · 2026-07-09
+> Status: **Implemented · 2026-07-09** (stages 1–5 landed as direct master commits `bd8dfb26` · `9a6f5b89` · `88134e22`) · **draft (written after all user decisions were locked)** · 2026-07-09
 > Canonical PRD = `PRD.md` in the same folder. This document fills the "spec gaps to fix before the TRD" that its §10-3 required, and **fixes the implementation interface**, laying down the confirmed user decisions (D-1 C·D-2·D-3·D-6·D-7·D-8) and the ADRs (0056·0046·0006·0035) as the facts it faces.
 > Discovery chain: `docs/README.md` → layout B → PRD.md → this document.
 > Next steps: this TRD passes `/review trd` → record the tab ownership model ADR → `/implement critical` (staging §10).
