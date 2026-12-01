@@ -6,7 +6,6 @@
 //!
 //! Real-process cases stay separate (no concealment): what in-process tests cannot cover (daemon .exe kill → PTY child Job cleanup, single-instance folder lock, stale daemon.json discovery) needs a real OS process/Job — `#[ignore]` tests at the bottom with manual run instructions. Default `cargo test` runs only the fast in-process cases.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use engram_dashboard_agent::profile::{AgentCommand, AgentOutputFormat, AgentProfile, SpawnMode};
@@ -530,6 +529,104 @@ fn spawn_shell_agent(handle: &TestServerHandle) -> Uuid {
     id
 }
 
+/// A fake `codex` that holds a codex app-server activation: on start it drops `started` in its folder, then stays silent until
+/// `release` appears there (on unix also until the folder is gone, so a failed case does not leave it running) and exits — the link's handshake then fails on EOF. It goes first on the profile's `PATH` (the backend passes the
+/// bare name; on Windows `cmd.exe /c codex` finds `codex.cmd`), so nothing real starts. The profile cwd is another folder: cmd looks in the
+/// current folder before `PATH`.
+struct HeldCodex {
+    dir: std::path::PathBuf,
+}
+
+impl HeldCodex {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("engram-e2e-held-codex-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("fake folder");
+        #[cfg(windows)]
+        std::fs::write(
+            dir.join("codex.cmd"),
+            "@echo off\r\n\
+             type nul > \"%~dp0started\"\r\n\
+             :wait\r\n\
+             if exist \"%~dp0release\" exit /b 0\r\n\
+             ping -n 2 127.0.0.1 >nul\r\n\
+             goto wait\r\n",
+        )
+        .expect("write the fake codex.cmd");
+        #[cfg(not(windows))]
+        {
+            let fake = dir.join("codex");
+            std::fs::write(
+                &fake,
+                "#!/bin/sh\n\
+                 dir=$(dirname \"$0\")\n\
+                 : > \"$dir/started\"\n\
+                 while [ -d \"$dir\" ] && [ ! -e \"$dir/release\" ]; do sleep 0.1; done\n",
+            )
+            .expect("write the fake codex");
+            // `chmod` instead of `std::os::unix` permissions — that module stays inside the platform crate (CI platform gate 6).
+            let status = std::process::Command::new("chmod")
+                .arg("755")
+                .arg(&fake)
+                .status()
+                .expect("run chmod");
+            assert!(
+                status.success(),
+                "make the fake codex executable: chmod {status}"
+            );
+        }
+        Self { dir }
+    }
+
+    /// A codex app-server profile with this fake first on `PATH`.
+    fn profile(&self, name: &str) -> AgentProfile {
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(self.dir.clone()).chain(std::env::split_paths(&inherited)),
+        )
+        .expect("PATH join");
+        AgentProfile::new(
+            name.into(),
+            AgentCommand::Codex {
+                extra_args: vec![],
+                output_format: AgentOutputFormat::StreamJson,
+            },
+            std::env::temp_dir(),
+            vec![("PATH".into(), path.to_string_lossy().into_owned())],
+            false,
+        )
+    }
+
+    fn started(&self) -> bool {
+        self.dir.join("started").exists()
+    }
+
+    async fn wait_started(&self, deadline: std::time::Instant) {
+        while !self.started() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the fake codex never started: {}",
+                self.dir.display()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn release(&self) {
+        std::fs::write(self.dir.join("release"), "").expect("release the fake codex");
+    }
+
+    fn released(&self) -> bool {
+        self.dir.join("release").exists()
+    }
+}
+
+impl Drop for HeldCodex {
+    fn drop(&mut self) {
+        let _ = std::fs::write(self.dir.join("release"), "");
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 /// To ride the WS `Spawn{profile_id}` dispatch path, the manager's registry needs a known profile.
 /// Zero production regression: registration uses only the manager's public API (`try_create_agent` — the single roster entrance, ADR-0119), not the start_test_server/run() wiring. Production `CreateProfile` uses the same verb, so it rides the name-uniqueness enforcement (ADR-0120) too.
 fn register_shell_profile(handle: &TestServerHandle) -> Uuid {
@@ -793,13 +890,15 @@ async fn case07_truncated_replay() {
     let id = spawn_shell_agent(&server);
     let epoch = server.manager.agent_epoch(id).unwrap();
 
-    // (~80B per line × 40000 ≈ 3MB → the 2MB ring's oldest gets pushed above 0.)
+    // (~60–80B per line × 40000 ≈ 2.3–3MB → the 2MB ring's oldest gets pushed above 0.) The loop in the agent shell's own syntax.
+    #[cfg(windows)]
+    let flood: &[u8] = b"for /L %i in (1,1,40000) do @echo TRUNCATE_LINE_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\n";
+    #[cfg(not(windows))]
+    let flood: &[u8] =
+        b"i=1; while [ $i -le 40000 ]; do echo TRUNCATE_LINE_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXX $i; i=$((i+1)); done\n";
     server
         .manager
-        .write_stdin(
-            id,
-            b"for /L %i in (1,1,40000) do @echo TRUNCATE_LINE_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\n", InputOrigin::User,
-        )
+        .write_stdin(id, flood, InputOrigin::User)
         .unwrap();
 
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -883,9 +982,17 @@ async fn case08_epoch_mismatch_reset() {
 //
 // Mechanism: after ReplayComplete the slow consumer never reads its socket. With bulk output on the same agent, its server-side outbound queue (`CONN_TX_CAP` = 4608 in `link::server`) and the OS socket buffers fill, and the frame outlet's `try_send` meets a full queue and closes that connection only (`link::server::ConnFrameSink`).
 // The good consumer keeps draining in a background task and must survive (other connections unaffected).
+// ★Only the queue-overflow close can close the slow consumer within this case★ — the client cannot read the cause of a close (the
+//   overflow close tears down with `GOING_AWAY`, and a stalled socket may get no close frame at all). So the keepalive the test server takes is set far past the case's 40 s window: the transport's write deadline
+//   (`ping_interval` − 1 ms) and the idle cut cannot fire, and a close inside the window can only be the overflow's.
 #[tokio::test]
 async fn case09_slow_consumer_closed_others_unaffected() {
-    let server = start_test_server().await.unwrap();
+    let server = start_test_server_with_keepalive(KeepaliveConfig {
+        ping_interval: Duration::from_secs(600),
+        idle_timeout: Duration::from_secs(1500),
+    })
+    .await
+    .unwrap();
     let id = spawn_shell_agent(&server);
 
     let mut good = Client::connect_and_auth(server.port, &server.token).await;
@@ -908,33 +1015,65 @@ async fn case09_slow_consumer_closed_others_unaffected() {
     .await;
     wait_replay_complete(&mut slow, id).await;
 
-    let good_alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let good_frames = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let drain_task = {
-        let good_alive = good_alive.clone();
-        let good_frames = good_frames.clone();
-        tokio::spawn(async move {
-            while let Some(item) = good.next().await {
-                if let Incoming::Frame(..) = item {
-                    good_frames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // ★The flood goes out in blocks, and the next block is typed only after the good consumer has read this block's end marker★ — so
+    //   at most one block (≤ `BLOCK_LINES` frames even at one line per frame, under the 4608 slots) is ever queued for it, and its survival
+    //   does not depend on how fast it reads against the shell (an unpaced `sh` loop outran a reading consumer on a 4-core Linux runner,
+    //   and the server closed it as slow too). The slow consumer reads nothing, so every block piles up on it.
+    // m1 (hardening): the output volume is raised to avoid a false positive (no blocking where socket buffers are large). One line ~140 B
+    //   (padded) × 200000 ≈ 28 MB; the 4608-slot queue plus any realistic OS socket send buffer (tens of KB to a few MB) cannot absorb it, so
+    //   while slow does not read, `try_send` surely meets a full queue. (Limit: OS buffers above 28 MB could make this flaky; not with
+    //   realistic defaults.)
+    const BLOCK_LINES: u32 = 2000;
+    const BLOCKS: u32 = 100;
+    let (confirmed_tx, mut confirmed) = tokio::sync::watch::channel(0u32);
+    let drain_task = tokio::spawn(async move {
+        // The marker is matched across frame boundaries through the tail of the previous frame.
+        let mut tail = String::new();
+        let mut next = 1u32;
+        while next <= BLOCKS {
+            let Some(item) = good.next().await else {
+                return None;
+            };
+            if let Incoming::Frame(aid, _, _, payload) = item {
+                if aid != id {
+                    continue;
                 }
+                let window = format!("{tail}{}", String::from_utf8_lossy(&payload));
+                while next <= BLOCKS && window.contains(&block_done(next)) {
+                    let _ = confirmed_tx.send(next);
+                    next += 1;
+                }
+                tail = window
+                    .chars()
+                    .rev()
+                    .take(64)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
             }
-            good_alive.store(false, std::sync::atomic::Ordering::Relaxed);
-        })
-    };
+        }
+        Some(good)
+    });
 
-    // m1 (hardening): the output volume is raised to avoid a false positive (no blocking where socket buffers are large). One line ~140 B (padded) × 200000 ≈ 28 MB; the 4608-slot queue (≈0.6 MB) plus any realistic OS socket send buffer (tens of KB to a few MB) cannot absorb it, so while slow does not read, `try_send` surely meets a full queue.
-    //   (Limit: OS buffers above 28 MB could make this flaky; not with realistic defaults.)
-    server
-        .manager
-        .write_stdin(
-            id,
-            b"for /L %i in (1,1,200000) do @echo SLOW9_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\n", InputOrigin::User,
-        )
-        .unwrap();
-
-    // Important: if slow read at once the socket would drain and the server queue would not fill. It first waits without reading so the server outbound queue + OS buffers fill and the connection closes, then reads down what reached its socket and meets the close.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    for block in 1..=BLOCKS {
+        server
+            .manager
+            .write_stdin(id, &flood_block(block, BLOCK_LINES), InputOrigin::User)
+            .unwrap();
+        // A closed good consumer ends the drain task, which drops the sender — that is the failure this case guards.
+        let seen =
+            tokio::time::timeout(Duration::from_secs(30), confirmed.wait_for(|&k| k >= block))
+                .await;
+        assert!(
+            matches!(seen, Ok(Ok(_))),
+            "the normal consumer must not be closed — it stopped confirming at block {block}"
+        );
+    }
+    let mut good = drain_task
+        .await
+        .expect("the good consumer's task")
+        .expect("the normal consumer must not be closed");
 
     // slow is a connection the server closed, so after draining the backlog it reaches Close/None — a generous deadline.
     assert!(
@@ -942,17 +1081,36 @@ async fn case09_slow_consumer_closed_others_unaffected() {
         "the slow consumer's connection must be closed by the server"
     );
 
+    // The good consumer is still served after the slow one was cut.
+    let req = RequestId::new();
+    good.send(&WireCommand::ListAgents { request_id: req })
+        .await;
+    let agents = good.await_agent_list(req).await;
     assert!(
-        good_alive.load(std::sync::atomic::Ordering::Relaxed),
-        "the normal consumer must not be closed"
-    );
-    assert!(
-        good_frames.load(std::sync::atomic::Ordering::Relaxed) > 0,
-        "the normal consumer keeps receiving frames unaffected"
+        agents.iter().any(|a| a.id == id),
+        "the normal consumer keeps being answered"
     );
 
-    drain_task.abort();
     server.shutdown().await;
+}
+
+/// The output that ends block `k` of case 9's flood.
+fn block_done(k: u32) -> String {
+    format!("SLOW9-BLOCK-{k}-DONE")
+}
+
+/// Block `k` of case 9's flood in the agent shell's own syntax: `lines` padded lines, then [`block_done`]. The marker is typed broken
+///   (`^` for cmd, `''` for sh) so the echo of the typed line never matches — only the command's output does.
+fn flood_block(k: u32, lines: u32) -> Vec<u8> {
+    #[cfg(windows)]
+    let text = format!(
+        "for /L %i in (1,1,{lines}) do @echo SLOW9_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\necho SLOW9-BLOCK-^{k}-DONE\r\n"
+    );
+    #[cfg(not(windows))]
+    let text = format!(
+        "i=1; while [ $i -le {lines} ]; do echo SLOW9_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX $i; i=$((i+1)); done; echo SLOW9-BLOCK-''{k}-DONE\n"
+    );
+    text.into_bytes()
 }
 
 // ── case 10: reconnect recovery — lossless after resume (gap 0 after seq dedup) ────────────────
@@ -1317,11 +1475,20 @@ async fn case18_ws_unsubscribe_stops_live() {
     })
     .await;
     wait_replay_complete(&mut c, profile_id).await;
+    // ★The marker must be the shell's last output before it idles★ — the check below counts any frame before the ListAgents
+    //   answer as a leak. On unix the PTY echoes the typed line at once, so `echo PRE_UNSUB` would show the marker in the
+    //   echo while the command's output and the next prompt are still on the way; the marker goes into the prompt instead
+    //   (`'PRE_''UNSUB'` keeps it out of the echo), and one `\n` leaves no empty line to print a second prompt. The marker there is
+    //   the whole prompt, matched across frames, so its `> ` cannot arrive after the match.
+    #[cfg(windows)]
+    let (pre, marker): (&[u8], &str) = (b"echo PRE_UNSUB\r\n", "PRE_UNSUB");
+    #[cfg(not(windows))]
+    let (pre, marker): (&[u8], &str) = (b"PS1='PRE_''UNSUB> '\n", "PRE_UNSUB> ");
     server
         .manager
-        .write_stdin(profile_id, b"echo PRE_UNSUB\r\n", InputOrigin::User)
+        .write_stdin(profile_id, pre, InputOrigin::User)
         .unwrap();
-    let _ = collect_frames_until_marker(&mut c, profile_id, "PRE_UNSUB").await;
+    let _ = collect_frames_until_marker(&mut c, profile_id, marker).await;
 
     c.send(&WireCommand::Unsubscribe {
         agent_id: profile_id,
@@ -2069,34 +2236,7 @@ async fn case39_ws_set_auto_restore() {
     server.shutdown().await;
 }
 
-// ── case 40: WS SpawnByCwd → Spawned (req echo, with AgentInfo attached) ─────────────────────
-#[tokio::test]
-async fn case40_ws_spawn_by_cwd() {
-    let server = start_test_server().await.unwrap();
-    let mut c = Client::connect_and_auth(server.port, &server.token).await;
-    drain_handshake(&mut c).await;
-
-    let before = server.manager.list_agents().len();
-    let req = RequestId::new();
-    c.send(&WireCommand::SpawnByCwd {
-        cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-        backend: Some(WireBackendKind::Claude),
-        request_id: req,
-        deliver_notices: false,
-    })
-    .await;
-    let agent = c.await_spawned(req).await;
-    assert!(
-        server.manager.agent_epoch(agent.id).is_some(),
-        "the agent.id attached to Spawned must be alive in the manager"
-    );
-    assert!(
-        server.manager.list_agents().len() > before,
-        "the ad-hoc agent must be added to the manager"
-    );
-
-    server.shutdown().await;
-}
+// case 40 (WS SpawnByCwd) lives in `tests/ws_spawn_by_cwd.rs` — it changes this process's `PATH` on unix.
 
 // ── case 41: WS GetSnapshot → Snapshot (req echo, chunks) — dedicated reply, no Ack ────
 #[tokio::test]
@@ -2200,12 +2340,22 @@ async fn case44_ws_get_snapshot_unknown_error() {
 // ── case 45: while an activation runs the later command answers first (socket head-of-line blocking regression net) ────────
 //
 // The old shape: the read loop awaited `on_text` to completion, so until one activation (real process creation + link wait — typically 2 s, backstop 15 s) finished, the same client's other commands were not even taken off the socket and the two answers came in sent order.
-// What flips this: activation now runs outside the connection's arrival-order lane (`connection_core::dispatch_order`) and `ListAgents` is handled straight in that lane; the jobs differ by 3 orders of magnitude (process creation vs an in-memory map lookup), so the assertion does not lean on timing slack.
+// What flips this: activation now runs outside the connection's arrival-order lane (`connection_core::dispatch_order`) and `ListAgents` is handled straight in that lane.
+// ★The activation is held, not merely slow★ — a codex app-server activation waits for its link, and the fake codex ([`HeldCodex`]) holds that link silent until the
+//   test releases it after the list answer, so the order does not depend on how fast the OS creates a process (on Linux a shell starts in milliseconds and its
+//   answer overtook the list). Released, the fake exits and the handshake fails on EOF: the answer is an `Error`, which counts as the activation's answer.
+//   A lane regression keeps the list behind the activation until the link's handshake budget runs out, so the answer still comes first.
 // An e2e because the flip occurs only when socket → read row → inbound queue → handling row → dispatch all connect; the two unit tests (the pair in `agent_conn`) measure only each piece.
 #[tokio::test]
 async fn case45_ws_activation_does_not_block_the_next_command() {
     let server = start_test_server().await.unwrap();
-    let profile_id = register_shell_profile(&server);
+    let held = HeldCodex::new();
+    let profile = held.profile("e2e-held-codex");
+    let profile_id = profile.id;
+    server
+        .manager
+        .try_create_agent(profile)
+        .expect("registration succeeded");
 
     let mut c = Client::connect_and_auth(server.port, &server.token).await;
     drain_handshake(&mut c).await;
@@ -2222,6 +2372,8 @@ async fn case45_ws_activation_does_not_block_the_next_command() {
     })
     .await;
 
+    // The activation's answer can only come after `release`, which this loop sends only once the list has arrived and the
+    //   fake has started — so an answer before the list means the list waited for the activation.
     let mut order: Vec<&str> = Vec::new();
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while order.len() < 2 && std::time::Instant::now() < deadline {
@@ -2229,7 +2381,9 @@ async fn case45_ws_activation_does_not_block_the_next_command() {
             Some(Incoming::Event(AgentEvent::AgentList { request_id, .. }))
                 if request_id == list_req =>
             {
-                order.push("list")
+                order.push("list");
+                held.wait_started(deadline).await;
+                held.release();
             }
             Some(Incoming::Event(AgentEvent::Ack { request_id })) if request_id == spawn_req => {
                 order.push("spawn")
@@ -2239,7 +2393,18 @@ async fn case45_ws_activation_does_not_block_the_next_command() {
                 message,
                 ..
             })) if rid == spawn_req => {
-                panic!("Spawn failed — that is not what this case measures: {message}")
+                assert!(
+                    held.started(),
+                    "Spawn failed before the fake codex started — that is not what this case measures: {message}"
+                );
+                // After the release the only expected failure is the one the release causes: the fake exits and the pending `initialize`
+                //   wakes with the stream's end (`codex::transport` — "<method>: the stream ended"). Before the release an answer of any
+                //   kind is the ordering failure below.
+                assert!(
+                    !held.released() || message.contains("initialize: the stream ended"),
+                    "the activation failed for another reason than the released fake's exit: {message}"
+                );
+                order.push("spawn")
             }
             Some(_) => continue,
             None => break,
@@ -2309,9 +2474,9 @@ async fn collect_frames_until_marker(c: &mut Client, id: Uuid, marker: &str) -> 
     while std::time::Instant::now() < deadline {
         match c.next().await {
             Some(Incoming::Frame(aid, _, _, payload)) if aid == id => {
-                let hit = String::from_utf8_lossy(&payload).contains(marker);
                 frames.push(payload);
-                if hit {
+                // Matched on everything so far — a marker split across two frames still counts.
+                if String::from_utf8_lossy(&frames.concat()).contains(marker) {
                     return frames;
                 }
             }
