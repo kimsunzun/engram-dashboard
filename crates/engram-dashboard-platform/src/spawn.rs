@@ -50,7 +50,7 @@ pub fn prepare_group_member(cmd: &mut Command) {
 ///   ends it (or drops the group owner that does) around this call. Windows: the child is only dropped — its handle closes and
 ///   there is nothing to reap. `Err` (unix only) = whether it exited could not be asked, or the waiter thread could not start; the
 ///   child then stays unreaped. No log here (the caller words it — lib.rs rule 4).
-// ADR-0430
+// ADR-0434
 pub fn release_child(child: Child) -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -318,7 +318,8 @@ pub enum DetachedSpawnError {
 /// Launches `exe` so that it outlives this process and its session. It returns only whether it launched — no pid, no waiting.
 ///
 /// Unix: spawns `exe` directly, with no arguments, stdin/stdout/stderr on the null device, the working folder set to `exe`'s folder
-///   (so it does not pin ours), the environment inherited, and `setsid` before exec — it leaves this process's session and process
+///   (so it does not pin ours; `exe` must therefore be absolute — a relative path with a folder part would resolve against the new
+///   folder), the environment inherited, and `setsid` before exec — it leaves this process's session and process
 ///   group. `console` has no meaning there and is ignored. Descriptors it would inherit (3 and up) are marked close-on-exec, not closed
 ///   (closing would also close std's exec-error pipe and turn a failed exec into a false success): Linux `close_range`; elsewhere, or
 ///   where `close_range` is missing, a loop up to the descriptor limit read before the spawn, capped — a descriptor above that bound

@@ -142,7 +142,7 @@ impl GroupOwner {
 
     /// What ends the rest of the group once its leader has exited and been reaped — handed to whoever watches that exit (the
     ///   pseudo-terminal path's watcher). Take it after [`Self::adopt`]; it holds only what adoption recorded, not the group.
-    // ADR-0430
+    // ADR-0434
     pub fn after_leader_exit(&self) -> LeaderExitSweep {
         LeaderExitSweep {
             #[cfg(unix)]
@@ -185,7 +185,7 @@ impl Drop for GroupOwner {
 ///   terminal hang-up (or never gets it) and keeps the pseudo-terminal open would otherwise keep its reader from EOF, so the path never
 ///   finalizes and the owner that would end it is never dropped. Windows: nothing — closing the pseudo console ends its attached
 ///   clients and wakes the reader, and the Job ends the rest when its owner drops.
-// ADR-0430
+// ADR-0434
 #[derive(Debug, Clone)]
 pub struct LeaderExitSweep {
     #[cfg(unix)]

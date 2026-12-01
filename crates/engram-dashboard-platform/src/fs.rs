@@ -93,7 +93,7 @@ pub fn open_deny_write(path: &Path) -> io::Result<File> {
         let locked = file.metadata()?;
         match std::fs::symlink_metadata(path) {
             Ok(now) if now.dev() == locked.dev() && now.ino() == locked.ino() => {
-                // ADR-0430: another name for the same file would be rewritten through this descriptor.
+                // ADR-0434: another name for the same file would be rewritten through this descriptor.
                 if locked.nlink() != 1 {
                     return Err(io::Error::other(
                         "the lock file has other hard links — refusing to lock and rewrite it",
@@ -123,7 +123,7 @@ pub fn open_deny_write(path: &Path) -> io::Result<File> {
 ///   folder can sit on a USB drive) the file's extended ACL is read back: none there (or reading is unsupported too) is `Ok`; an ACL
 ///   with any entry is `Err` — that mount enforces an ACL it will not let us remove. `libc` does not declare the ACL calls; they
 ///   are in libSystem (`sys/acl.h`).
-// ADR-0430
+// ADR-0434
 #[cfg(target_os = "macos")]
 fn clear_extended_acl(file: &File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
@@ -642,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_codes_are_classified_only_on_windows() {
+    fn windows_raw_codes_are_classified_only_on_windows() {
         let sharing = io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION);
         let denied = io::Error::from_raw_os_error(ERROR_ACCESS_DENIED);
         assert_eq!(is_sharing_violation(&sharing), cfg!(windows));

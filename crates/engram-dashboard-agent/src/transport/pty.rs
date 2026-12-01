@@ -399,7 +399,7 @@ impl AgentTransport for PtyTransport {
         {
             let mut child = self.child.lock().expect("child poisoned");
             // ★No kill once it is reaped★ — portable-pty's unix kill signals the raw pid without looking at the cached status, and
-            //   after the watcher reaped the child that number may already be someone else's (ADR-0430).
+            //   after the watcher reaped the child that number may already be someone else's (ADR-0434).
             if !matches!(child.try_wait(), Ok(Some(_))) {
                 let _ = child.kill();
             }

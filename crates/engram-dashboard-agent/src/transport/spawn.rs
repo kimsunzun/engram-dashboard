@@ -184,7 +184,7 @@ pub(crate) fn new_group_with(pid: Option<u32>) -> Result<GroupOwner, PtyError> {
 ///   dropped with the same path ends it (the owner is the path's last field, so it drops right after) and the waiter reaps it then;
 ///   an ended one (or one `shutdown`'s kill + wait reaped — std caches that status) is reaped at once, keeping the
 ///   reap-then-terminate order. Windows: a plain drop, as before.
-// ADR-0430
+// ADR-0434
 pub(crate) struct ReapingChild(Option<Child>);
 
 impl ReapingChild {

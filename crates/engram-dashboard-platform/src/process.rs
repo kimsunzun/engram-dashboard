@@ -326,7 +326,7 @@ fn list_ended(hr: i32) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub pid: u32,
-    /// Process creation FILETIME — the same scale as the value [`process_creation_time`] returns.
+    /// Process start time — the same scale as the value [`process_creation_time`] returns.
     pub start_time: u64,
 }
 
@@ -431,7 +431,7 @@ pub fn kill_tree(pid: u32) -> std::io::Result<()> {
     }
 }
 
-/// Ends that PID if it is still the very process born at `start_time` (creation FILETIME, scale of [`process_creation_time`]) and still
+/// Ends that PID if it is still the very process born at `start_time` (start time on the scale of [`process_creation_time`]) and still
 ///   running. Start-time check, liveness check and ending go through the **same handle** — while it is
 /// held the PID cannot pass to someone else, so a wrong process cannot be killed after checking. Descendants are not touched. `Ok(true)` =
 ///   ending handed off (no wait) · `Ok(false)` = not that process (absent, start time differs,
