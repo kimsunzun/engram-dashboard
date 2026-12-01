@@ -6,7 +6,6 @@
 //!
 //! Real-process cases stay separate (no concealment): what in-process tests cannot cover (daemon .exe kill → PTY child Job cleanup, single-instance folder lock, stale daemon.json discovery) needs a real OS process/Job — `#[ignore]` tests at the bottom with manual run instructions. Default `cargo test` runs only the fast in-process cases.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use engram_dashboard_agent::profile::{AgentCommand, AgentOutputFormat, AgentProfile, SpawnMode};
@@ -530,7 +529,7 @@ fn spawn_shell_agent(handle: &TestServerHandle) -> Uuid {
     id
 }
 
-/// Puts a fake `claude` (reads its input until it closes) first on this test process's `PATH` and returns its folder.
+/// Puts a fake `claude` (reads its input until it closes, its stdout left open) first on this test process's `PATH` and returns its folder.
 /// ★Process-wide★: the in-process daemon resolves the bare `claude` through its own `PATH` (a `SpawnByCwd` carries no
 ///   env). The other cases start `sh`, which one more folder in front does not change; the entry stays after the folder is
 ///   removed and then matches nothing.
@@ -540,7 +539,10 @@ fn put_fake_claude_first_on_path() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("engram-e2e-fake-claude-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("fake folder");
     let fake = dir.join("claude");
-    std::fs::write(&fake, "#!/bin/sh\nexec cat >/dev/null\n").expect("write the fake claude");
+    // ★stdout must stay open★ — the stdio transport ends the agent at stdout EOF; `exec cat >/dev/null` closed it at once and the
+    //   agent was gone before the test looked.
+    std::fs::write(&fake, "#!/bin/sh\nwhile IFS= read -r _; do :; done\n")
+        .expect("write the fake claude");
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))
         .expect("make the fake claude executable");
     let inherited = std::env::var_os("PATH").unwrap_or_default();
@@ -1018,35 +1020,65 @@ async fn case09_slow_consumer_closed_others_unaffected() {
     .await;
     wait_replay_complete(&mut slow, id).await;
 
-    let good_alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let good_frames = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let drain_task = {
-        let good_alive = good_alive.clone();
-        let good_frames = good_frames.clone();
-        tokio::spawn(async move {
-            while let Some(item) = good.next().await {
-                if let Incoming::Frame(..) = item {
-                    good_frames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // ★The flood goes out in blocks, and the next block is typed only after the good consumer has read this block's end marker★ — so
+    //   at most one block (≤ `BLOCK_LINES` frames even at one line per frame, under the 4608 slots) is ever queued for it, and its survival
+    //   does not depend on how fast it reads against the shell (an unpaced `sh` loop outran a reading consumer on a 4-core Linux runner,
+    //   and the server closed it as slow too). The slow consumer reads nothing, so every block piles up on it.
+    // m1 (hardening): the output volume is raised to avoid a false positive (no blocking where socket buffers are large). One line ~140 B
+    //   (padded) × 200000 ≈ 28 MB; the 4608-slot queue plus any realistic OS socket send buffer (tens of KB to a few MB) cannot absorb it, so
+    //   while slow does not read, `try_send` surely meets a full queue. (Limit: OS buffers above 28 MB could make this flaky; not with
+    //   realistic defaults.)
+    const BLOCK_LINES: u32 = 2000;
+    const BLOCKS: u32 = 100;
+    let (confirmed_tx, mut confirmed) = tokio::sync::watch::channel(0u32);
+    let drain_task = tokio::spawn(async move {
+        // The marker is matched across frame boundaries through the tail of the previous frame.
+        let mut tail = String::new();
+        let mut next = 1u32;
+        while next <= BLOCKS {
+            let Some(item) = good.next().await else {
+                return None;
+            };
+            if let Incoming::Frame(aid, _, _, payload) = item {
+                if aid != id {
+                    continue;
                 }
+                let window = format!("{tail}{}", String::from_utf8_lossy(&payload));
+                while next <= BLOCKS && window.contains(&block_done(next)) {
+                    let _ = confirmed_tx.send(next);
+                    next += 1;
+                }
+                tail = window
+                    .chars()
+                    .rev()
+                    .take(64)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
             }
-            good_alive.store(false, std::sync::atomic::Ordering::Relaxed);
-        })
-    };
+        }
+        Some(good)
+    });
 
-    // m1 (hardening): the output volume is raised to avoid a false positive (no blocking where socket buffers are large). One line ~140 B (padded) × 200000 ≈ 28 MB; the 4608-slot queue (≈0.6 MB) plus any realistic OS socket send buffer (tens of KB to a few MB) cannot absorb it, so while slow does not read, `try_send` surely meets a full queue.
-    //   (Limit: OS buffers above 28 MB could make this flaky; not with realistic defaults.)
-    //   The loop in the agent shell's own syntax.
-    #[cfg(windows)]
-    let flood: &[u8] = b"for /L %i in (1,1,200000) do @echo SLOW9_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\n";
-    #[cfg(not(windows))]
-    let flood: &[u8] = b"i=1; while [ $i -le 200000 ]; do echo SLOW9_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX $i; i=$((i+1)); done\n";
-    server
-        .manager
-        .write_stdin(id, flood, InputOrigin::User)
-        .unwrap();
-
-    // Important: if slow read at once the socket would drain and the server queue would not fill. It first waits without reading so the server outbound queue + OS buffers fill and the connection closes, then reads down what reached its socket and meets the close.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    for block in 1..=BLOCKS {
+        server
+            .manager
+            .write_stdin(id, &flood_block(block, BLOCK_LINES), InputOrigin::User)
+            .unwrap();
+        // A closed good consumer ends the drain task, which drops the sender — that is the failure this case guards.
+        let seen =
+            tokio::time::timeout(Duration::from_secs(30), confirmed.wait_for(|&k| k >= block))
+                .await;
+        assert!(
+            matches!(seen, Ok(Ok(_))),
+            "the normal consumer must not be closed — it stopped confirming at block {block}"
+        );
+    }
+    let mut good = drain_task
+        .await
+        .expect("the good consumer's task")
+        .expect("the normal consumer must not be closed");
 
     // slow is a connection the server closed, so after draining the backlog it reaches Close/None — a generous deadline.
     assert!(
@@ -1054,17 +1086,36 @@ async fn case09_slow_consumer_closed_others_unaffected() {
         "the slow consumer's connection must be closed by the server"
     );
 
+    // The good consumer is still served after the slow one was cut.
+    let req = RequestId::new();
+    good.send(&WireCommand::ListAgents { request_id: req })
+        .await;
+    let agents = good.await_agent_list(req).await;
     assert!(
-        good_alive.load(std::sync::atomic::Ordering::Relaxed),
-        "the normal consumer must not be closed"
-    );
-    assert!(
-        good_frames.load(std::sync::atomic::Ordering::Relaxed) > 0,
-        "the normal consumer keeps receiving frames unaffected"
+        agents.iter().any(|a| a.id == id),
+        "the normal consumer keeps being answered"
     );
 
-    drain_task.abort();
     server.shutdown().await;
+}
+
+/// The output that ends block `k` of case 9's flood.
+fn block_done(k: u32) -> String {
+    format!("SLOW9-BLOCK-{k}-DONE")
+}
+
+/// Block `k` of case 9's flood in the agent shell's own syntax: `lines` padded lines, then [`block_done`]. The marker is typed broken
+///   (`^` for cmd, `''` for sh) so the echo of the typed line never matches — only the command's output does.
+fn flood_block(k: u32, lines: u32) -> Vec<u8> {
+    #[cfg(windows)]
+    let text = format!(
+        "for /L %i in (1,1,{lines}) do @echo SLOW9_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\necho SLOW9-BLOCK-^{k}-DONE\r\n"
+    );
+    #[cfg(not(windows))]
+    let text = format!(
+        "i=1; while [ $i -le {lines} ]; do echo SLOW9_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX $i; i=$((i+1)); done; echo SLOW9-BLOCK-''{k}-DONE\n"
+    );
+    text.into_bytes()
 }
 
 // ── case 10: reconnect recovery — lossless after resume (gap 0 after seq dedup) ────────────────
