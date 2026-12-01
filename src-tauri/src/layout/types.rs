@@ -9,6 +9,8 @@ use super::spatial::SlotSpatial;
 /// The name states the resulting layout — `LeftRight` is always left/right, `TopBottom` is always top/bottom.
 /// Do not go back to the axis vocabulary (`Horizontal`/`Vertical`): the tmux (by axis) and vim (by divider line) conventions
 /// are opposite, so the name alone did not tell which layout it was. // ADR-0140
+// ★Persisted in state.json★: serde names (variants, fields, the `type` tag key) are stored — keep an old name readable with `#[serde(alias)]`
+//   (`state/schema.rs` "Rename rule"; the tag key takes no alias).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -26,6 +28,10 @@ pub enum SplitDir {
 /// the live output stream is not held here; `OutputRouter` routes it separately by agent_id (ADR-0041/0042/0046).
 /// The epoch (incarnation marker, ADR-0163) is also outside the layout tree (owned by agentStore) — the trigger for re-subscription is not this field but
 /// observation of the authoritative roster (ADR-0164 decision 8).
+// ★Persisted in state.json★: serde names (variants, fields, the `type` tag key) are stored — keep an old name readable with `#[serde(alias)]`
+//   (`state/schema.rs` "Rename rule"; the tag key takes no alias).
+// Adding or removing a variant also touches lists the compiler does not check: `SLOT_CONTENT_TYPES` (`src/commands/tabCommands.ts`),
+//   the control-slot `hideOn` in `slotContentCommands.ts`, and the content lists in `prompts/engram-help.md` (ADR-0428).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export)]

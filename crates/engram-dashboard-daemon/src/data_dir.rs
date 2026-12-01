@@ -283,6 +283,8 @@ impl DataLayout {
     }
 
     /// The daemon's lock and connection file (ADR-0135) — the record clients read is published only here. The shell and `scripts/engram.mjs` know the same place separately.
+    ///   Batch scripts hardcode the `daemon\run\daemon.json` layout too: `scripts/rebuild-run-debug.bat` (`.engram-dev\…`) and
+    ///   `scripts/rebuild-run-release.bat` (`target\release\data\…`).
     pub fn daemon_file(&self) -> PathBuf {
         self.daemon_run_dir().join(DAEMON_FILE)
     }

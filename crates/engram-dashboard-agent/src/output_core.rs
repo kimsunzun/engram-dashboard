@@ -1300,9 +1300,11 @@ pub struct Ring {
 
 /// The byte ceiling of the ring. ★A constant for the same reason as [`estimate_cost_bytes`]★ — a backend requesting history decides 「this
 ///   much is enough to receive」 with it (ADR-0203); the ring itself uses it only in [`Ring::new`] below.
+/// ★Change with the web★: `src/api/protocolClient.ts` `VIEW_BUFFER_MAX_*` are 2× the two ring ceilings and `HELD_MAX_*` stay below them.
 pub(crate) const REPLAY_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// The count ceiling of the ring — the reason is the same as [`REPLAY_MAX_BYTES`].
+///   Same web coupling as [`REPLAY_MAX_BYTES`] (`protocolClient.ts` `VIEW_BUFFER_MAX_FRAMES` · `HELD_MAX_FRAMES`).
 pub(crate) const REPLAY_MAX_EVENTS: usize = 4096;
 
 impl Ring {

@@ -94,7 +94,7 @@ fn is_app_server(command: &AgentCommand) -> bool {
 ///
 /// ★The three policies (working folder · approval · sandbox) are carried identically on both branches★: left out of resume, codex runs with the values stored at thread
 ///   creation, so a resumed session would quietly trust the old folder with no sign on screen.
-/// ★Unverified: whether the cwd we send overrides the recorded value★ (`docs/reference/backend-capabilities.md` §1): a different cwd is not refused (**it resumes** — thread identity is per
+/// ★Unverified: whether the cwd we send overrides the recorded value★ (`docs/research/backend-capabilities-2026-09-21.md` §1): a different cwd is not refused (**it resumes** — thread identity is per
 ///   `CODEX_HOME`), but the response's `cwd` is the original recorded one, so our value may be ignored and the old-folder mismatch remains. Not measured (resume the same thread with two folders).
 ///   We keep carrying the argument: ignored costs nothing, applied gives the intended value.
 /// ★`excludeTurns` is on by decision★ — we read no field of `thread.turns`; if it came filled, one long conversation would exceed the link's line cap (`MAX_LINE_BYTES`), **only that
@@ -226,7 +226,7 @@ const INSTRUCTIONS_CHANGED_PREFACE: &str = "The instructions for this agent chan
 const CODEX_PROGRAM: &str = "codex";
 
 /// The peer wording that means 「there is no record of that thread」 (lower-case comparison), taken verbatim from a measured response: `-32600` + `no rollout found for thread id`
-/// (`docs/reference/backend-capabilities.md` §1). ★The wording, not the code, is the criterion★: the same code also comes for a config error · a duplicate `initialize` · resuming a child
+/// (`docs/research/backend-capabilities-2026-09-21.md` §1). ★The wording, not the code, is the criterion★: the same code also comes for a config error · a duplicate `initialize` · resuming a child
 /// thread, and splitting by code would stamp a sound handle with 「no conversation to resume」 on an unrelated failure.
 const NO_ROLLOUT_MARKER: &str = "no rollout found";
 
@@ -570,7 +570,7 @@ impl AgentBackend for CodexBackend {
     ///   stderr. So the decision takes the `reason` of [`crate::transport::LinkState::Down`] as evidence — without this declaration the classification falls to `None` and the **wrong context default** 「early exit right after
     ///   resume」 is stamped (this branch has no early exit; the process was alive).
     /// ★Do not tell apart by error code — `-32600` does not have one meaning★ (0.154.0): an unknown thread, a second `initialize`, a config error and **resuming a child thread directly** all carry it. Only the **message** is looked at.
-    /// ★The declared wording is the one that was measured★ — `no rollout found for thread id` (`docs/reference/backend-capabilities.md` §1). For other reasons we have no real wording and **do not invent it** — it falls
+    /// ★The declared wording is the one that was measured★ — `no rollout found for thread id` (`docs/research/backend-capabilities-2026-09-21.md` §1). For other reasons we have no real wording and **do not invent it** — it falls
     ///   to `None`, the caller uses the context default, and the human-readable reason goes out as the outcome's `reason` string anyway. The 「a child thread must resume its parent first」 wording is unknown too;
     ///   a guessed string would sit as dead code.
     /// ★Called on a live session too (the trait doc's condition)★ — the wording is emitted by the peer **only when refusing a request**, so it cannot mix into the conversation body.
@@ -2156,7 +2156,7 @@ mod tests {
         Rejects,
     }
 
-    /// The refusal wording [`FakeResume::Rejects`] carries — items find it in the delivered reason to tell 「the refusal made the round trip」. ★The measured wording★ (`docs/reference/backend-capabilities.md` §1): with invented
+    /// The refusal wording [`FakeResume::Rejects`] carries — items find it in the delivered reason to tell 「the refusal made the round trip」. ★The measured wording★ (`docs/research/backend-capabilities-2026-09-21.md` §1): with invented
     /// wording `resume_failure_kind` would not recognize it and the wiring would pass the bench unclassified.
     #[cfg(windows)]
     const FAKE_RESUME_REJECTION: &str = "no rollout found for thread id";

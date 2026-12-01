@@ -957,6 +957,8 @@ pub struct OutputCaps {
     /// Reports that the output is a structured stream (NDJSON etc.) needing parsed rendering (RichSlot) instead of terminal rendering
     ///   (ADR-0044). The frontend's `defaultRenderMode` picks the renderer by this one value (true=RichSlot / false=xterm, ADR-0002). Not
     ///   content interpretation (link-unrefined invariant) — just a hint that "this byte stream is not a terminal".
+    ///   Also the mail turn-signal stand-in (daemon `messaging_host::to_live_agent`, ADR-0116 decision 7): true puts mail behind the idle gate, so the
+    ///   backend `turn_classifier` must emit turn ends or mail parks until `BUSY_MAX_TURN`; false delivers mail without the idle gate.
     pub structured: bool,
     pub markdown: bool,
     pub tool_events: bool,

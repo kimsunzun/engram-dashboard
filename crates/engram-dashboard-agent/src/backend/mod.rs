@@ -688,8 +688,10 @@ fn backend_for_encoder(e: InputEncoder) -> Option<&'static dyn AgentBackend> {
 
 // ── Usage prober registry ───────────────────────────────────────────────────────
 
-/// All active usage probers — the receiver (the daemon) gets the key list, cooldowns and time limits only from here (it does not know
-///   vendor names or policies).
+/// All active usage probers — the receiver (the daemon) gets the key list, cooldowns and time limits only from here (it hardcodes no
+///   vendor policy).
+/// ★A new key must be an `AgentBackendKind` wire word★ — daemon `usage_service::book::wire_vendor` drops any other with a warning; the shell
+///   `SlotContent::Usage` `show_*` fields, `usage_interest::interest_from_layout` and TS `SHOW_FIELD` (`usageCommands.ts`) must gain it too.
 ///
 /// ★Not a field of [`AgentBackend`] on purpose★ — the query runs without an agent; as a trait field it would be a two-layer dispatch that
 ///   fabricates a command and goes through `backend_for`. Keys are distinct (a test measures it).
