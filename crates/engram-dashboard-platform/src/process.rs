@@ -87,7 +87,7 @@ pub fn current_process_start_time() -> Option<u64> {
 /// HRESULT are the win32 code, recovered with `hr & 0xFFFF` (a non-win32 facility gives a meaningless value, but OpenProcess failures are
 ///   win32 in practice and the caller's classification absorbs it into the conservative default).
 #[cfg(windows)]
-fn win32_from_hresult(hr: i32) -> u32 {
+pub(crate) fn win32_from_hresult(hr: i32) -> u32 {
     (hr as u32) & 0xFFFF
 }
 
@@ -103,7 +103,7 @@ fn win32_from_hresult(hr: i32) -> u32 {
 ///   the creation-time comparison in `pid_alive_with_start_time` is a second defense, so no permanent
 /// deadlock. Add codes only after measurement (no guesswork — spec poisoning).
 #[cfg(windows)]
-fn alive_from_open_error(win32_code: u32) -> bool {
+pub(crate) fn alive_from_open_error(win32_code: u32) -> bool {
     // Literals identical to the windows crate's ERROR_INVALID_PARAMETER.0 / ERROR_ACCESS_DENIED.0.
     const ERROR_ACCESS_DENIED: u32 = 5;
     const ERROR_INVALID_PARAMETER: u32 = 87;

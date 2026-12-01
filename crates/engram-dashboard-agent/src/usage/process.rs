@@ -953,13 +953,15 @@ mod tests {
             descendants.iter().any(|d| d.pid != pid && is_ping(d.pid)),
             "the grandchild ping is in the subtree: {descendants:?}"
         );
-        // Pinned by handle, so "exited" is about that very process (T-145, T-115). The root is our live child, so failing to pin it is
-        //   a test failure; a descendant that cannot be pinned is already gone (or its PID already belongs to someone else).
-        let held_root = HeldProcess::pin(root_id).expect("pin the direct child");
+        // Pinned by handle, so "exited" is about that very process (T-145, T-115). The root is our live child, so it must pin; a
+        //   descendant already gone is skipped, and one that cannot be pinned for any other reason fails the test (`unless_gone`).
+        let held_root = HeldProcess::pin(root_id)
+            .unless_gone()
+            .expect("the direct child is alive before drop");
         let held: Vec<HeldProcess> = descendants
             .iter()
             .filter(|d| **d != root_id)
-            .filter_map(|d| HeldProcess::pin(*d))
+            .filter_map(|d| HeldProcess::pin(*d).unless_gone())
             .collect();
         assert!(
             held.iter().any(|h| is_ping(h.pid())),

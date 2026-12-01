@@ -1814,10 +1814,16 @@ fn pids(list: &[HeldProcess]) -> Vec<u32> {
 ///   class that produced the false survivors (other-user / SYSTEM processes under a reused PID, T-115 · T-145); the tree's own
 ///   processes run as the test user and are expected to stay readable. Every entry is judged through its pinned handle
 ///   (`HeldProcess`): the PID cannot be reused while held, and a held entry that turns unreadable still answers "exited" exactly.
-///   An entry found by the walk that cannot be pinned (gone in between, or not openable) is not counted.
-fn alive_survivors(root: &HeldProcess, known: &[HeldProcess]) -> Vec<u32> {
+///   An entry found by the walk that is already gone is not counted; one that cannot be pinned for any other reason fails the test
+///   (`Pin::unless_gone`).
+/// ★`found` is owned by the caller and kept across polls★: a descendant pinned in one poll stays pinned and checked in every later
+///   one, even after its parent exits and the walk no longer reaches it.
+fn alive_survivors(
+    root: &HeldProcess,
+    known: &[HeldProcess],
+    found: &mut Vec<HeldProcess>,
+) -> Vec<u32> {
     let fixed: Vec<&HeldProcess> = std::iter::once(root).chain(known).collect();
-    let mut found: Vec<HeldProcess> = Vec::new();
     let mut i = 0usize;
     while i < fixed.len() + found.len() {
         let p = fixed
@@ -1833,10 +1839,10 @@ fn alive_survivors(root: &HeldProcess, known: &[HeldProcess]) -> Vec<u32> {
             let held = fixed
                 .iter()
                 .copied()
-                .chain(&found)
+                .chain(found.iter())
                 .any(|h| h.identity() == c);
             if !held {
-                if let Some(h) = HeldProcess::pin(c) {
+                if let Some(h) = HeldProcess::pin(c).unless_gone() {
                     found.push(h);
                 }
             }
@@ -1844,7 +1850,7 @@ fn alive_survivors(root: &HeldProcess, known: &[HeldProcess]) -> Vec<u32> {
     }
     fixed
         .into_iter()
-        .chain(&found)
+        .chain(found.iter())
         .filter(|h| !h.exited())
         .map(HeldProcess::pid)
         .collect()
@@ -2413,7 +2419,9 @@ fn q10_shutdown_empties_the_process_tree() {
         s.wait_quiet();
 
         let root_pid = s.child_pid.expect("did not get the PTY's direct child PID");
-        let root = identity(root_pid).and_then(HeldProcess::pin).expect(
+        let root = identity(root_pid)
+            .and_then(|id| HeldProcess::pin(id).unless_gone())
+            .expect(
             "the PTY's direct child is readable and pinned (only Windows implements the start-time reader and the pin)",
         );
         // The Job Object is assigned the direct child (`cmd.exe`); the real CLI is its grandchild·great-grandchild. That depth must be
@@ -2424,7 +2432,7 @@ fn q10_shutdown_empties_the_process_tree() {
         let deep = wait_until(Duration::from_secs(15), || {
             for p in descendants(root.identity()) {
                 if !tree_before.iter().any(|h| h.identity() == p) {
-                    if let Some(h) = HeldProcess::pin(p) {
+                    if let Some(h) = HeldProcess::pin(p).unless_gone() {
                         tree_before.push(h);
                     }
                 }
@@ -2440,8 +2448,9 @@ fn q10_shutdown_empties_the_process_tree() {
         // ★Enumerate again — do not re-check only the old snapshot★: a grandchild born **after** the enumeration above is not in the snapshot,
         //   so looking only at the list again goes green with it surviving.
         let mut alive_after: Vec<u32> = Vec::new();
+        let mut found_after: Vec<HeldProcess> = Vec::new();
         let gone = wait_until(Duration::from_secs(10), || {
-            alive_after = alive_survivors(&root, &tree_before);
+            alive_after = alive_survivors(&root, &tree_before, &mut found_after);
             alive_after.is_empty()
         });
         let status_after = s.core.status();
