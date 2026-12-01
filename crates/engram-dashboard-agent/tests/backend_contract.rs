@@ -90,7 +90,7 @@ use engram_dashboard_agent::types::{
 };
 use engram_dashboard_base::testing::wait_until;
 use engram_dashboard_platform::process::ProcessIdentity;
-use engram_dashboard_platform::testing::HeldProcess;
+use engram_dashboard_platform::testing::{HeldProcess, Pin};
 
 // ── Question table ───────────────────────────────────────────────────────────────────
 
@@ -1814,8 +1814,10 @@ fn pids(list: &[HeldProcess]) -> Vec<u32> {
 ///   class that produced the false survivors (other-user / SYSTEM processes under a reused PID, T-115 · T-145); the tree's own
 ///   processes run as the test user and are expected to stay readable. Every entry is judged through its pinned handle
 ///   (`HeldProcess`): the PID cannot be reused while held, and a held entry that turns unreadable still answers "exited" exactly.
-///   An entry found by the walk that is already gone is not counted; one that cannot be pinned for any other reason fails the test
-///   (`Pin::unless_gone`).
+///   An entry found by the walk that is already gone is not counted. ★One that cannot be pinned for any other reason counts as a
+///   survivor for this poll only★ (not kept in `found`): after shutdown PIDs are being freed, so a child can die and its PID go to a
+///   SYSTEM / other-user process between the walk's start-time read and the pin (access denied). A reused PID drops out of the next
+///   walk; a real survivor that cannot be pinned fails every poll until the deadline, so the check still fails closed.
 /// ★`found` is owned by the caller and kept across polls★: a descendant pinned in one poll stays pinned and checked in every later
 ///   one, even after its parent exits and the walk no longer reaches it.
 fn alive_survivors(
@@ -1824,6 +1826,7 @@ fn alive_survivors(
     found: &mut Vec<HeldProcess>,
 ) -> Vec<u32> {
     let fixed: Vec<&HeldProcess> = std::iter::once(root).chain(known).collect();
+    let mut unpinned: Vec<u32> = Vec::new();
     let mut i = 0usize;
     while i < fixed.len() + found.len() {
         let p = fixed
@@ -1841,9 +1844,15 @@ fn alive_survivors(
                 .copied()
                 .chain(found.iter())
                 .any(|h| h.identity() == c);
-            if !held {
-                if let Some(h) = HeldProcess::pin(c).unless_gone() {
-                    found.push(h);
+            if held || unpinned.contains(&c.pid) {
+                continue;
+            }
+            match HeldProcess::pin(c) {
+                Pin::Held(h) => found.push(h),
+                Pin::Gone => {}
+                Pin::Failed(why) => {
+                    println!("[Q10] counted as alive this poll: {why}");
+                    unpinned.push(c.pid);
                 }
             }
         }
@@ -1853,6 +1862,7 @@ fn alive_survivors(
         .chain(found.iter())
         .filter(|h| !h.exited())
         .map(HeldProcess::pid)
+        .chain(unpinned)
         .collect()
 }
 
