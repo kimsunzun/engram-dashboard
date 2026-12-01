@@ -37,7 +37,7 @@ impl PathGuard {
         //   agent was gone before the test looked.
         std::fs::write(&fake, "#!/bin/sh\nwhile IFS= read -r _; do :; done\n")
             .expect("write the fake claude");
-        // `chmod` instead of `std::os::unix` permissions — that module stays inside the platform crate (CI platform gate 6).
+        // `chmod` instead of `std::os::unix` permissions — so this file stays off CI platform gate 6's list of test files allowed to use `std::os`.
         let status = std::process::Command::new("chmod")
             .arg("755")
             .arg(&fake)
@@ -121,6 +121,9 @@ async fn case40_ws_spawn_by_cwd() {
                 message,
                 ..
             } if rid == req => panic!("expected Spawned but got Error: {message}"),
+            AgentEvent::Ack { request_id } if request_id == req => {
+                panic!("expected Spawned but got Ack — no duplicate Ack")
+            }
             _ => continue,
         }
     };

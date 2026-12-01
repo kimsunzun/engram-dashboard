@@ -529,41 +529,89 @@ fn spawn_shell_agent(handle: &TestServerHandle) -> Uuid {
     id
 }
 
-/// A fake `codex` that holds a codex app-server activation: on start it drops `started` in its folder, then stays silent until
-/// `release` appears there (on unix also until the folder is gone, so a failed case does not leave it running) and exits — the link's handshake then fails on EOF. It goes first on the profile's `PATH` (the backend passes the
-/// bare name; on Windows `cmd.exe /c codex` finds `codex.cmd`), so nothing real starts. The profile cwd is another folder: cmd looks in the
-/// current folder before `PATH`.
+/// A fake codex app-server that holds an activation at a gate. It reads the first request (`initialize`), drops `started` in its folder, and
+/// stays silent until `release` appears there (on unix also until the folder is gone, so a failed case does not leave it running).
+/// Released, it answers `initialize` and `thread/start` — the two requests a fresh app-server handshake waits on here (no extra
+/// roots, no hook check: the test server has no launch kits) — and refuses any other request; then the activation stands and the
+/// spawn is answered with an `Ack`. ★`started` is written only after `initialize` was read★, so the release always lands on a pending
+/// `initialize` rather than racing its write.
+/// It goes first on the profile's `PATH` (the backend passes the bare name; on Windows `cmd.exe /c codex` finds `codex.cmd`, which runs the
+/// powershell script beside it), so nothing real starts. The profile cwd is another folder: cmd looks in the current folder before `PATH`.
 struct HeldCodex {
     dir: std::path::PathBuf,
 }
+
+/// The Windows body of [`HeldCodex`] (`fake.ps1`, run by `codex.cmd`).
+#[cfg(windows)]
+const HELD_CODEX_PS1: &str = r#"
+$ErrorActionPreference = 'Stop'
+$dir = $PSScriptRoot
+$so = [Console]::OpenStandardOutput()
+function Send([string]$s) {
+  $b = [Text.Encoding]::ASCII.GetBytes($s + "`n")
+  $so.Write($b, 0, $b.Length)
+  $so.Flush()
+}
+function Answer([string]$line) {
+  if ($line -notmatch '^\{"id":(\d+)') { return }
+  $rid = $Matches[1]
+  if ($line -match '"method":"initialize"') {
+    Send ('{"id":' + $rid + ',"result":{"codexHome":"h","platformFamily":"windows","platformOs":"windows","userAgent":"engram-fake/0"}}')
+  } elseif ($line -match '"method":"thread/start"') {
+    Send ('{"id":' + $rid + ',"result":{"thread":{"id":"held-thread","cliVersion":"0.0.0-fake"}}}')
+  } else {
+    Send ('{"id":' + $rid + ',"error":{"code":-32601,"message":"not in the fake"}}')
+  }
+}
+$first = [Console]::In.ReadLine()
+if ($null -eq $first) { exit 0 }
+[IO.File]::WriteAllText((Join-Path $dir 'started'), '')
+while ((Test-Path $dir) -and -not (Test-Path (Join-Path $dir 'release'))) { Start-Sleep -Milliseconds 100 }
+Answer $first
+while ($null -ne ($line = [Console]::In.ReadLine())) { Answer $line }
+"#;
+
+/// The unix body of [`HeldCodex`] — the same steps in POSIX sh. Requests start with `{"id":` (`protocol::request_line`), notifications
+/// carry no id and are skipped.
+#[cfg(not(windows))]
+const HELD_CODEX_SH: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+answer() {
+  id=$(printf '%s\n' "$1" | sed -n 's/^{"id":\([0-9][0-9]*\).*/\1/p')
+  [ -n "$id" ] || return 0
+  case "$1" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{"codexHome":"h","platformFamily":"unix","platformOs":"unix","userAgent":"engram-fake/0"}}\n' "$id" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"held-thread","cliVersion":"0.0.0-fake"}}}\n' "$id" ;;
+    *) printf '{"id":%s,"error":{"code":-32601,"message":"not in the fake"}}\n' "$id" ;;
+  esac
+}
+IFS= read -r first || exit 0
+: > "$dir/started"
+while [ -d "$dir" ] && [ ! -e "$dir/release" ]; do sleep 0.1; done
+answer "$first"
+while IFS= read -r line; do answer "$line"; done
+"#;
 
 impl HeldCodex {
     fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("engram-e2e-held-codex-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("fake folder");
         #[cfg(windows)]
-        std::fs::write(
-            dir.join("codex.cmd"),
-            "@echo off\r\n\
-             type nul > \"%~dp0started\"\r\n\
-             :wait\r\n\
-             if exist \"%~dp0release\" exit /b 0\r\n\
-             ping -n 2 127.0.0.1 >nul\r\n\
-             goto wait\r\n",
-        )
-        .expect("write the fake codex.cmd");
+        {
+            std::fs::write(dir.join("fake.ps1"), HELD_CODEX_PS1)
+                .expect("write the fake codex script");
+            std::fs::write(
+                dir.join("codex.cmd"),
+                "@powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0fake.ps1\"\r\n",
+            )
+            .expect("write the fake codex.cmd");
+        }
         #[cfg(not(windows))]
         {
             let fake = dir.join("codex");
-            std::fs::write(
-                &fake,
-                "#!/bin/sh\n\
-                 dir=$(dirname \"$0\")\n\
-                 : > \"$dir/started\"\n\
-                 while [ -d \"$dir\" ] && [ ! -e \"$dir/release\" ]; do sleep 0.1; done\n",
-            )
-            .expect("write the fake codex");
-            // `chmod` instead of `std::os::unix` permissions — that module stays inside the platform crate (CI platform gate 6).
+            std::fs::write(&fake, HELD_CODEX_SH).expect("write the fake codex");
+            // `chmod` instead of `std::os::unix` permissions — so this file stays off CI platform gate 6's list of test files
+            //   allowed to use `std::os`.
             let status = std::process::Command::new("chmod")
                 .arg("755")
                 .arg(&fake)
@@ -613,10 +661,6 @@ impl HeldCodex {
 
     fn release(&self) {
         std::fs::write(self.dir.join("release"), "").expect("release the fake codex");
-    }
-
-    fn released(&self) -> bool {
-        self.dir.join("release").exists()
     }
 }
 
@@ -2343,8 +2387,9 @@ async fn case44_ws_get_snapshot_unknown_error() {
 // What flips this: activation now runs outside the connection's arrival-order lane (`connection_core::dispatch_order`) and `ListAgents` is handled straight in that lane.
 // ★The activation is held, not merely slow★ — a codex app-server activation waits for its link, and the fake codex ([`HeldCodex`]) holds that link silent until the
 //   test releases it after the list answer, so the order does not depend on how fast the OS creates a process (on Linux a shell starts in milliseconds and its
-//   answer overtook the list). Released, the fake exits and the handshake fails on EOF: the answer is an `Error`, which counts as the activation's answer.
-//   A lane regression keeps the list behind the activation until the link's handshake budget runs out, so the answer still comes first.
+//   answer overtook the list). Released, the fake answers the handshake and the spawn is `Ack`ed.
+//   A lane regression keeps the list behind the activation until the link's handshake budget runs out: the spawn's `Error` then comes first, and the
+//   order assertion names the regression.
 // An e2e because the flip occurs only when socket → read row → inbound queue → handling row → dispatch all connect; the two unit tests (the pair in `agent_conn`) measure only each piece.
 #[tokio::test]
 async fn case45_ws_activation_does_not_block_the_next_command() {
@@ -2393,16 +2438,11 @@ async fn case45_ws_activation_does_not_block_the_next_command() {
                 message,
                 ..
             })) if rid == spawn_req => {
+                // Before the list it is the regression the order assertion below names; after the release the fake answers the
+                //   handshake, so any failure is not what this case measures.
                 assert!(
-                    held.started(),
-                    "Spawn failed before the fake codex started — that is not what this case measures: {message}"
-                );
-                // After the release the only expected failure is the one the release causes: the fake exits and the pending `initialize`
-                //   wakes with the stream's end (`codex::transport` — "<method>: the stream ended"). Before the release an answer of any
-                //   kind is the ordering failure below.
-                assert!(
-                    !held.released() || message.contains("initialize: the stream ended"),
-                    "the activation failed for another reason than the released fake's exit: {message}"
+                    order.is_empty(),
+                    "Spawn failed after the release — the fake answers the handshake, so the activation must Ack: {message}"
                 );
                 order.push("spawn")
             }
