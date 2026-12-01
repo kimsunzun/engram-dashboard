@@ -1359,6 +1359,7 @@ jobs:
           crates/engram-dashboard-agent/src/usage/process.rs
           crates/engram-dashboard-agent/src/usage/scratch.rs
           crates/engram-dashboard-base/src/logging/mod.rs
+          crates/engram-dashboard-daemon/src/connection_core.rs
           crates/engram-dashboard-daemon/src/instance.rs
           crates/engram-dashboard-daemon/src/messaging_host.rs
           crates/engram-dashboard-daemon/src/portfile.rs
@@ -1366,15 +1367,15 @@ jobs:
           # integration tests (`tests/`)
           crates/engram-dashboard-agent/tests/activation.rs
           crates/engram-dashboard-agent/tests/backend_contract.rs
-          crates/engram-dashboard-agent/tests/canonical_name_wiring.rs
           crates/engram-dashboard-agent/tests/codex_launch_live.rs
+          crates/engram-dashboard-agent/tests/common/mod.rs
           crates/engram-dashboard-agent/tests/pump_panic_cli_cleanup.rs
           crates/engram-dashboard-agent/tests/reaper.rs
-          crates/engram-dashboard-agent/tests/stdio_physical_pipe.rs
           crates/engram-dashboard-agent/tests/stdio_smoke.rs
-          crates/engram-dashboard-agent/tests/submit_delivery_boundary.rs
           crates/engram-dashboard-daemon/tests/launch_kits_live.rs
           crates/engram-dashboard-daemon/tests/ws_e2e.rs
+          crates/engram-dashboard-daemon/tests/ws_spawn_by_cwd.rs
+          crates/engram-dashboard-transport/tests/ws_dial.rs
           src-tauri/tests/stop_smoke.rs
           # test harness bins · examples
           crates/engram-dashboard-daemon/src/bin/roundtrip_smoke.rs

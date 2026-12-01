@@ -529,32 +529,8 @@ fn spawn_shell_agent(handle: &TestServerHandle) -> Uuid {
     id
 }
 
-/// Puts a fake `claude` (reads its input until it closes, its stdout left open) first on this test process's `PATH` and returns its folder.
-/// ★Process-wide★: the in-process daemon resolves the bare `claude` through its own `PATH` (a `SpawnByCwd` carries no
-///   env). The other cases start `sh`, which one more folder in front does not change; the entry stays after the folder is
-///   removed and then matches nothing.
-#[cfg(not(windows))]
-fn put_fake_claude_first_on_path() -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("engram-e2e-fake-claude-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).expect("fake folder");
-    let fake = dir.join("claude");
-    // ★stdout must stay open★ — the stdio transport ends the agent at stdout EOF; `exec cat >/dev/null` closed it at once and the
-    //   agent was gone before the test looked.
-    std::fs::write(&fake, "#!/bin/sh\nwhile IFS= read -r _; do :; done\n")
-        .expect("write the fake claude");
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))
-        .expect("make the fake claude executable");
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
-    let path =
-        std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(&inherited)))
-            .expect("PATH join");
-    std::env::set_var("PATH", path);
-    dir
-}
-
 /// A fake `codex` that holds a codex app-server activation: on start it drops `started` in its folder, then stays silent until
-/// `release` appears there and exits — the link's handshake then fails on EOF. It goes first on the profile's `PATH` (the backend passes the
+/// `release` appears there (on unix also until the folder is gone, so a failed case does not leave it running) and exits — the link's handshake then fails on EOF. It goes first on the profile's `PATH` (the backend passes the
 /// bare name; on Windows `cmd.exe /c codex` finds `codex.cmd`), so nothing real starts. The profile cwd is another folder: cmd looks in the
 /// current folder before `PATH`.
 struct HeldCodex {
@@ -578,18 +554,25 @@ impl HeldCodex {
         .expect("write the fake codex.cmd");
         #[cfg(not(windows))]
         {
-            use std::os::unix::fs::PermissionsExt;
             let fake = dir.join("codex");
             std::fs::write(
                 &fake,
                 "#!/bin/sh\n\
                  dir=$(dirname \"$0\")\n\
                  : > \"$dir/started\"\n\
-                 while [ ! -e \"$dir/release\" ]; do sleep 0.1; done\n",
+                 while [ -d \"$dir\" ] && [ ! -e \"$dir/release\" ]; do sleep 0.1; done\n",
             )
             .expect("write the fake codex");
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))
-                .expect("make the fake codex executable");
+            // `chmod` instead of `std::os::unix` permissions — that module stays inside the platform crate (CI platform gate 6).
+            let status = std::process::Command::new("chmod")
+                .arg("755")
+                .arg(&fake)
+                .status()
+                .expect("run chmod");
+            assert!(
+                status.success(),
+                "make the fake codex executable: chmod {status}"
+            );
         }
         Self { dir }
     }
@@ -630,6 +613,10 @@ impl HeldCodex {
 
     fn release(&self) {
         std::fs::write(self.dir.join("release"), "").expect("release the fake codex");
+    }
+
+    fn released(&self) -> bool {
+        self.dir.join("release").exists()
     }
 }
 
@@ -995,9 +982,17 @@ async fn case08_epoch_mismatch_reset() {
 //
 // Mechanism: after ReplayComplete the slow consumer never reads its socket. With bulk output on the same agent, its server-side outbound queue (`CONN_TX_CAP` = 4608 in `link::server`) and the OS socket buffers fill, and the frame outlet's `try_send` meets a full queue and closes that connection only (`link::server::ConnFrameSink`).
 // The good consumer keeps draining in a background task and must survive (other connections unaffected).
+// ★Only the queue-overflow close can close the slow consumer within this case★ — the client cannot read the cause of a close (the
+//   overflow close tears down with `GOING_AWAY`, and a stalled socket may get no close frame at all). So the keepalive the test server takes is set far past the case's 40 s window: the transport's write deadline
+//   (`ping_interval` − 1 ms) and the idle cut cannot fire, and a close inside the window can only be the overflow's.
 #[tokio::test]
 async fn case09_slow_consumer_closed_others_unaffected() {
-    let server = start_test_server().await.unwrap();
+    let server = start_test_server_with_keepalive(KeepaliveConfig {
+        ping_interval: Duration::from_secs(600),
+        idle_timeout: Duration::from_secs(1500),
+    })
+    .await
+    .unwrap();
     let id = spawn_shell_agent(&server);
 
     let mut good = Client::connect_and_auth(server.port, &server.token).await;
@@ -1483,16 +1478,17 @@ async fn case18_ws_unsubscribe_stops_live() {
     // ★The marker must be the shell's last output before it idles★ — the check below counts any frame before the ListAgents
     //   answer as a leak. On unix the PTY echoes the typed line at once, so `echo PRE_UNSUB` would show the marker in the
     //   echo while the command's output and the next prompt are still on the way; the marker goes into the prompt instead
-    //   (`'PRE_''UNSUB'` keeps it out of the echo), and one `\n` leaves no empty line to print a second prompt.
+    //   (`'PRE_''UNSUB'` keeps it out of the echo), and one `\n` leaves no empty line to print a second prompt. The marker there is
+    //   the whole prompt, matched across frames, so its `> ` cannot arrive after the match.
     #[cfg(windows)]
-    let pre: &[u8] = b"echo PRE_UNSUB\r\n";
+    let (pre, marker): (&[u8], &str) = (b"echo PRE_UNSUB\r\n", "PRE_UNSUB");
     #[cfg(not(windows))]
-    let pre: &[u8] = b"PS1='PRE_''UNSUB> '\n";
+    let (pre, marker): (&[u8], &str) = (b"PS1='PRE_''UNSUB> '\n", "PRE_UNSUB> ");
     server
         .manager
         .write_stdin(profile_id, pre, InputOrigin::User)
         .unwrap();
-    let _ = collect_frames_until_marker(&mut c, profile_id, "PRE_UNSUB").await;
+    let _ = collect_frames_until_marker(&mut c, profile_id, marker).await;
 
     c.send(&WireCommand::Unsubscribe {
         agent_id: profile_id,
@@ -2240,40 +2236,7 @@ async fn case39_ws_set_auto_restore() {
     server.shutdown().await;
 }
 
-// ── case 40: WS SpawnByCwd → Spawned (req echo, with AgentInfo attached) ─────────────────────
-#[tokio::test]
-async fn case40_ws_spawn_by_cwd() {
-    let server = start_test_server().await.unwrap();
-    let mut c = Client::connect_and_auth(server.port, &server.token).await;
-    drain_handshake(&mut c).await;
-
-    // Windows starts `cmd.exe /c claude`, which launches whether or not claude is installed; on unix the CLI itself is
-    //   started, so a fake one goes first on PATH (CI runners have no claude).
-    #[cfg(not(windows))]
-    let fake = put_fake_claude_first_on_path();
-    let before = server.manager.list_agents().len();
-    let req = RequestId::new();
-    c.send(&WireCommand::SpawnByCwd {
-        cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-        backend: Some(WireBackendKind::Claude),
-        request_id: req,
-        deliver_notices: false,
-    })
-    .await;
-    let agent = c.await_spawned(req).await;
-    assert!(
-        server.manager.agent_epoch(agent.id).is_some(),
-        "the agent.id attached to Spawned must be alive in the manager"
-    );
-    assert!(
-        server.manager.list_agents().len() > before,
-        "the ad-hoc agent must be added to the manager"
-    );
-
-    server.shutdown().await;
-    #[cfg(not(windows))]
-    let _ = std::fs::remove_dir_all(fake);
-}
+// case 40 (WS SpawnByCwd) lives in `tests/ws_spawn_by_cwd.rs` — it changes this process's `PATH` on unix.
 
 // ── case 41: WS GetSnapshot → Snapshot (req echo, chunks) — dedicated reply, no Ack ────
 #[tokio::test]
@@ -2434,6 +2397,13 @@ async fn case45_ws_activation_does_not_block_the_next_command() {
                     held.started(),
                     "Spawn failed before the fake codex started — that is not what this case measures: {message}"
                 );
+                // After the release the only expected failure is the one the release causes: the fake exits and the pending `initialize`
+                //   wakes with the stream's end (`codex::transport` — "<method>: the stream ended"). Before the release an answer of any
+                //   kind is the ordering failure below.
+                assert!(
+                    !held.released() || message.contains("initialize: the stream ended"),
+                    "the activation failed for another reason than the released fake's exit: {message}"
+                );
                 order.push("spawn")
             }
             Some(_) => continue,
@@ -2504,9 +2474,9 @@ async fn collect_frames_until_marker(c: &mut Client, id: Uuid, marker: &str) -> 
     while std::time::Instant::now() < deadline {
         match c.next().await {
             Some(Incoming::Frame(aid, _, _, payload)) if aid == id => {
-                let hit = String::from_utf8_lossy(&payload).contains(marker);
                 frames.push(payload);
-                if hit {
+                // Matched on everything so far — a marker split across two frames still counts.
+                if String::from_utf8_lossy(&frames.concat()).contains(marker) {
                     return frames;
                 }
             }

@@ -115,11 +115,13 @@ async fn refusal_of(addr: SocketAddr) -> String {
 }
 
 // macOS drops a SYN to a bound socket that is not listening instead of refusing it (the dial times out, `os error 60`), so
-//   the held-port scaffolding of [`unlistened_port`] cannot give a refusal there; Windows and Linux refuse.
+//   the held-port scaffolding of [`unlistened_port`] cannot give a refusal there; Windows and Linux refuse. Releasing the port
+//   instead is what [`unlistened_port`] forbids, and its reason is not OS-specific: a freed number can be taken by another process
+//   between the measurement and the dial, which then fails another way (a reset during the upgrade) and can pass as this case.
 #[tokio::test]
 #[cfg_attr(
     target_os = "macos",
-    ignore = "macOS drops a SYN to a bound, non-listening socket — no refusal to measure"
+    ignore = "macOS drops a SYN to a held, non-listening port; releasing it is forbidden (comment above)"
 )]
 async fn dialing_a_port_that_nobody_listens_on_is_unreachable_not_rejected() {
     // ★This tells 「could not connect」 from 「connected but rejected」★ — undistinguished, 「a refusal does not spend the reconnect budget」 (ADR-0180 decision 5) cannot be confirmed on a real socket; the refusal side is `ws_reject.rs`.

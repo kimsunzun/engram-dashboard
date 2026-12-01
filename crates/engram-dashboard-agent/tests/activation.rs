@@ -134,6 +134,12 @@ fn shell_script(name: &str, windows: &str, unix: &str) -> (AgentCommand, PathBuf
     )
 }
 
+/// `path` as one sh word — single-quoted, each `'` written `'\''` — so a temp folder holding `$`, a space or other shell characters
+///   still names the same file.
+fn sh_quoted(path: &std::path::Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+}
+
 /// Returns: (profile, batch path, count path).
 ///
 /// ★The run-count is the ADR-0082 evidence★: each run appends one line to count and exits early (exit 1); a live old fresh-fallback would
@@ -149,7 +155,7 @@ fn always_early_exit_profile(tag: &str) -> (AgentProfile, PathBuf, PathBuf) {
              exit /b 1\r\n",
             c = count.display()
         ),
-        &format!("echo x >>\"{c}\"\nexit 1\n", c = count.display()),
+        &format!("echo x >>{c}\nexit 1\n", c = sh_quoted(&count)),
     );
 
     // Last argument auto_restore=true — if it is born false, the downgrade is a no-op and cannot be observed.
@@ -186,7 +192,7 @@ fn long_lived_profile(tag: &str) -> (AgentProfile, PathBuf, PathBuf) {
              ping -n 20 127.0.0.1 >nul\r\n",
             c = count.display()
         ),
-        &format!("echo x >>\"{c}\"\nsleep 19\n", c = count.display()),
+        &format!("echo x >>{c}\nsleep 19\n", c = sh_quoted(&count)),
     );
     let profile = AgentProfile::new(
         "activate-live".into(),
@@ -1034,11 +1040,15 @@ fn claude_on_fake_path(name: &str, fake_dir: &std::path::Path) -> (AgentProfile,
     (profile, cwd)
 }
 
+// `chmod` instead of `std::os::unix` permissions — that module stays inside the platform crate (CI platform gate 6).
 #[cfg(unix)]
 fn make_executable(path: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .expect("make the fake executable");
+    let status = std::process::Command::new("chmod")
+        .arg("755")
+        .arg(path)
+        .status()
+        .expect("run chmod");
+    assert!(status.success(), "make the fake executable: chmod {status}");
 }
 
 #[cfg(not(unix))]
