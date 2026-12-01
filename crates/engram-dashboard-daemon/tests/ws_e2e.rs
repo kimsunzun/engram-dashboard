@@ -565,8 +565,8 @@ function Answer([string]$line) {
 }
 $first = [Console]::In.ReadLine()
 if ($null -eq $first) { exit 0 }
-[IO.File]::WriteAllText((Join-Path $dir 'started'), '')
-while ((Test-Path $dir) -and -not (Test-Path (Join-Path $dir 'release'))) { Start-Sleep -Milliseconds 100 }
+[IO.File]::WriteAllText([IO.Path]::Combine($dir, 'started'), '')
+while ((Test-Path -LiteralPath $dir) -and -not (Test-Path -LiteralPath ([IO.Path]::Combine($dir, 'release')))) { Start-Sleep -Milliseconds 100 }
 Answer $first
 while ($null -ne ($line = [Console]::In.ReadLine())) { Answer $line }
 "#;
