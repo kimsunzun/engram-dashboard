@@ -23,8 +23,8 @@
 //! ★Known limits — remove an item only together with its fix★:
 //!   - **The turn has no deadline** (only the `turn/start` response does): a turn ending with only an `error` notification never opens the
 //!     gate, and [`AgentTransport::send_input`] then reports "the queue is full" for the wrong reason.
-//!   - **Non-Windows cannot reap grandchildren** (no Job Object, no process groups); a peer that closes only stdout and lives leaves an
-//!     orphan there (Windows: `KILL_ON_JOB_CLOSE` on link drop).
+//!   - **Unix reaps only grandchildren that stay in the child's process group** (ADR-0430); one that leaves it (`setsid`, `setpgid`)
+//!     survives teardown there (Windows: the Job holds it — `KILL_ON_JOB_CLOSE` on link drop).
 //!   - **Job Object enrolment is after spawn** — a grandchild born in between escapes (`pty.rs` · `stdio.rs` the same). Precedent fix:
 //!     `usage::process` + `spawn::prepare_tree_root`.
 //!   - [`AgentTransport::interrupt`] ignores the closed marker and can return `Ok` for one line dropped at closing.
@@ -3973,7 +3973,8 @@ impl AgentTransport for CodexAppServerTransport {
             let _ = child.wait();
         }
 
-        // Grandchildren (codex under the cmd shim, MCP children launched at thread/start) end together too; a no-op on an OS with no group.
+        // Grandchildren (codex under the cmd shim, MCP children launched at thread/start) end together too — on unix those still in the
+        //   child's process group (ADR-0430).
         let _ = self.group.terminate(1);
 
         // If try_lock fails (write_all not yet released), skip — the OS reclaims an uncleaned `ChildStdin` on drop. ★No blocking lock★.

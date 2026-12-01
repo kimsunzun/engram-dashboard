@@ -1,10 +1,10 @@
-//! Single-instance guard — holds the data folder's `daemon.json` with a restricted share mode (ADR-0135).
+//! Single-instance guard — holds the data folder's `daemon.json`: on Windows with a restricted share mode (ADR-0135), on unix with an exclusive `flock` (ADR-0430).
 //!
 //! Only one daemon per data folder may run. The decision is obtaining a read+write handle to that folder's connection file — if obtained, the folder is ours; if not, someone else holds it or a third party is interfering.
 //!
 //! ★The file we hold = the file the client reads (ADR-0135 decision 1)★: with a separate lock file, deleting the data folder while the daemon runs would leave only the undeletable lock file and lose the address — the client can neither connect nor shut it down, and a new daemon is blocked by the lock. ★Do not split it into two files again.★
 //!
-//! ## Share mode = allow reads only (`FILE_SHARE_READ` = 1 — platform's `fs::open_deny_write`)
+//! ## Windows: share mode = allow reads only (`FILE_SHARE_READ` = 1 — platform's `fs::open_deny_write`)
 //!
 //! Measured:
 //! - A second daemon's read+write open → `ERROR_SHARING_VIOLATION` (32). This is all of the exclusion: arbitration applies to the requested access, so whichever of 1·3·7 the other side holds the share with, and whether it opens write-only or append, all are refused.
@@ -19,7 +19,11 @@
 //!
 //! ★Do not revive range locking (`try_lock`)★: an exclusive range lock denies other processes' reads, and std's API locks the whole file. If the client cannot read this file, merging it was pointless.
 //!
-//! ★On non-Windows, [`acquire`] refuses outright (`Unsupported`)★: `open_deny_write` does not open outside Windows and no substitute exists — the daemon itself is Windows-only (WMI spawn · Job Object · taskkill). ★Do not return a "guard that guarantees nothing" (do not revive it)★: both daemons would succeed in one folder and the later one would overwrite the earlier one's endpoint. That is why the whole test module asserting share semantics is `#[cfg(windows)]`.
+//! ## Unix: an exclusive `flock` on the same file (platform's `fs::open_deny_write` — ADR-0430)
+//!
+//! A second daemon's lock fails with `EWOULDBLOCK`, which `is_sharing_violation` reads like Windows' 32 — so the retry, the diagnosis read and [`AcquireError::FileBusy`] below run the same on both OSes. The lock is advisory: reads are not blocked (the client reads the record as on Windows), and ★unlike Windows, a third party can delete or rename the file while we hold it★ — a daemon started after that creates a new file and is not excluded (accepted gap). The file is owner-only (`0600`) because it holds the token. On a network share `flock` may be unsupported (macOS SMB answers `ENOTSUP`), and the daemon then fails to start with [`AcquireError::Io`]. ★A `daemon.json` without write permission is a plain `Io` failure on unix★ — the read-only clearing in [`acquire`] is Windows-only (`is_access_denied` is false off Windows); std `set_readonly(false)` would make the token file world-writable.
+//!
+//! ★Do not return a "guard that guarantees nothing" (do not revive it)★: if the opener has no exclusion mechanism on some OS it answers `Unsupported` without an OS code, and [`acquire`] refuses with [`AcquireError::Unsupported`] — both daemons would otherwise succeed in one folder and the later one would overwrite the earlier one's endpoint.
 //!
 //! ★Tell a third party's restricted open apart from a real duplicate (ADR-0135 §Impact)★: antivirus · indexers · backup opening briefly with a narrow share fail our open with the same 32. So it retries briefly, then opens the file read-only and checks for a live daemon's record — visible = duplicate (normal yielding); not visible = [`AcquireError::FileBusy`]. ★This read is a diagnosis, not an identity decision★: identity is only "did we hold the handle"; using the written value as identity would make two copies of a portable distribution folder claim the same identity.
 //!
@@ -86,7 +90,8 @@ pub enum AcquireError {
     ///
     /// ★Kept separate★: this state persists across restarts · reboots, so the user's action is the opposite of "held briefly". The read-only attribute is cleared by [`acquire`] itself, so it does not land here.
     AccessDenied { path: String, source: io::Error },
-    /// This platform has no single-instance exclusion mechanism (module header — Windows only).
+    /// The lock opener has no exclusion mechanism on this OS (module header). Windows and unix both lock, so no supported OS answers
+    ///   this; it stays so such an OS refuses instead of faking a guard.
     Unsupported,
     /// Any other system error (missing folder, etc.).
     Io(io::Error),
@@ -105,7 +110,7 @@ impl std::fmt::Display for AcquireError {
             ),
             Self::Unsupported => write!(
                 f,
-                "this platform has no single-instance exclusion mechanism (Windows only)"
+                "this platform has no single-instance exclusion mechanism"
             ),
             Self::Io(e) => write!(f, "{e}"),
         }
@@ -205,21 +210,8 @@ fn clear_readonly_attr(path: &Path) -> bool {
     std::fs::set_permissions(path, perms).is_ok()
 }
 
-/// ★The only thing to assert on non-Windows★: that it does not mimic a guard.
-#[cfg(all(test, not(windows)))]
-mod non_windows_tests {
-    #[test]
-    fn acquire_refuses_instead_of_returning_a_guard_that_guarantees_nothing() {
-        let got = super::acquire(std::path::Path::new("."));
-        assert!(
-            matches!(got, Err(super::AcquireError::Unsupported)),
-            "returning Held on a platform without an exclusion mechanism would start both daemons"
-        );
-    }
-}
-
-// ★All Windows-gated (intended)★: every assertion relies on share-mode arbitration; elsewhere `acquire` yields `Unsupported`, so lifting the gate makes them pass vacuously or break.
-#[cfg(all(test, windows))]
+// Tests that rely only on the lock run on every OS; the ones that rely on Windows share-mode arbitration (a third party's restrictive open, the read-only attribute, a refused unlink) are `#[cfg(windows)]` one by one (ADR-0230 decision 2).
+#[cfg(test)]
 mod tests {
     use super::{acquire, acquire_with, Acquired, DaemonInfo, DAEMON_FILE};
     use std::path::{Path, PathBuf};
@@ -404,6 +396,7 @@ mod tests {
 
     /// A third party holding a restricted share blocks our open (32). It must emit a distinguishable error without mistaking it for a duplicate (a duplicate exits 0 quietly and hides the cause).
     /// ★Holds even if a live record remains★: this test writes a stale record — if the diagnosis read finds no "live owner", it is interference.
+    #[cfg(windows)]
     #[test]
     fn a_restrictive_third_party_handle_is_reported_as_busy_not_as_another_daemon() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -436,6 +429,7 @@ mod tests {
     }
 
     /// ★Permanent deadlock prevention (load-bearing)★: with the read-only attribute set, our open is blocked by 5 rather than 32, is not caught by the retry, and the daemon dies on every startup — see `acquire`.
+    #[cfg(windows)]
     #[test]
     fn a_read_only_attribute_is_cleared_instead_of_wedging_the_daemon() {
         let dir = fresh_dir("readonly-attr");
@@ -466,6 +460,7 @@ mod tests {
     }
 
     /// ★Nails down a residual (not a fixing test)★: a third party holding it plus an old record whose pid is alive reads as "already running" and exits 0. If the behavior changes, the design changed.
+    #[cfg(windows)]
     #[test]
     fn a_live_looking_record_makes_a_third_party_hold_look_like_another_daemon() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -491,6 +486,7 @@ mod tests {
     }
 
     /// ★R1 regression prevention★: deleting or renaming the connection file while the guard is held would let a second daemon create and grab a new file at the same path, so two daemons run in one folder.
+    #[cfg(windows)]
     #[test]
     fn the_record_file_cannot_be_unlinked_while_held() {
         let dir = fresh_dir("unlink");
@@ -513,6 +509,32 @@ mod tests {
         assert!(
             std::fs::remove_file(&path).is_ok(),
             "deletable after releasing the guard"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-0430: a lock someone holds without a live record is interference, not a duplicate — the same `FileBusy` as Windows'
+    ///   restrictive open, and acquired once the holder lets go.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_held_without_a_live_record_is_reported_as_busy() {
+        let dir = fresh_dir("flock-busy");
+        let path = lock_in(&dir);
+        let mut dead = record_of_this_process();
+        dead.pid = 0; // A dead pid — no daemon owns this folder.
+        std::fs::write(&path, dead.to_json_pretty().expect("serialize")).expect("write beforehand");
+        let holder = super::open_deny_write(&path).expect("someone else's lock");
+
+        let got = acquire_with(&path, 2, Duration::from_millis(1));
+        assert!(
+            matches!(got, Err(super::AcquireError::FileBusy { .. })),
+            "it must be reported as held, not as a duplicate"
+        );
+
+        drop(holder);
+        assert!(
+            held(acquire(&path)),
+            "it must be acquired once the holder lets go"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

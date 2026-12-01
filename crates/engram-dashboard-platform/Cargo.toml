@@ -101,7 +101,8 @@ windows = { version = "0.58", features = [
 
 # `fs::rename_no_replace` on Unix — `renameat2(RENAME_NOREPLACE)` through `syscall` (Linux, Android) and `renamex_np(RENAME_EXCL)`
 #   (Apple); std has no no-replace rename (ADR-0409). An OS crate inside gate ⑤'s list. The version `Cargo.lock` already holds
-#   (other packages pull it in), so no new package.
+#   (other packages pull it in), so no new package. Its other unix uses (the instance lock, process identity and signals, process
+#   groups, detached launch — ADR-0430) are listed in the lib.rs header's dependency paragraph.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.186"
 
