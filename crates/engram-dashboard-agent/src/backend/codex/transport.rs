@@ -57,7 +57,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
+use std::process::{ChildStderr, ChildStdin, ChildStdout};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -86,7 +86,7 @@ use super::protocol::{
 use crate::backend::{FirstTurnSink, SessionIdSink};
 use crate::launch::{HookTrust, Notice};
 use crate::output_core::{estimate_cost_bytes, OutputCore, REPLAY_MAX_BYTES, REPLAY_MAX_EVENTS};
-use crate::transport::spawn::{drain_stderr, spawn_piped, PipedChild};
+use crate::transport::spawn::{drain_stderr, spawn_piped, PipedChild, ReapingChild};
 use crate::transport::{AgentTransport, LinkResolution, LinkSink, OutputDecoder};
 use crate::types::{
     AgentId, CommandSpec, ControlCaps, DeliveryAck, DropCause, InputCaps, InputEvent, InputOrigin,
@@ -1247,7 +1247,8 @@ pub(crate) struct AppServerOpen {
 
 pub(crate) struct CodexAppServerTransport {
     /// Shared by the pump (try_wait) and shutdown (kill+wait). std `Child` caches the status after wait, so a double wait is harmless.
-    child: Arc<Mutex<Child>>,
+    ///   The last owner reaps it ([`ReapingChild`]).
+    child: Arc<Mutex<ReapingChild>>,
     /// ★Only the writer thread takes it★ — if the reader took this lock, the module header's deadlock would stand. Only the last step of
     /// [`AgentTransport::shutdown`] touches it, with `try_lock` (no blocking).
     stdin: Arc<Mutex<Option<ChildStdin>>>,
@@ -3620,7 +3621,7 @@ fn reader_loop(
     stdout: ChildStdout,
     shutdown: Arc<AtomicBool>,
     mut reader: Reader,
-    child: Arc<Mutex<Child>>,
+    child: Arc<Mutex<ReapingChild>>,
 ) -> TerminalReason {
     // ★This guard stands at the very top★ — wherever unwind comes from below, `Drop` runs.
     let _exit = ReaderExit {

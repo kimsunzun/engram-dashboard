@@ -23,9 +23,10 @@
 /// The result of asking one PID's start time — "could not read" is not lumped into one branch.
 /// - `Known` = the creation time of the process with that PID (scale of [`process_creation_time`]). ★Even if it ended, while someone holds
 ///   the handle (the process object remains) it is `Known`★ — not "alive".
-/// - `Gone` = no process object with that number now (Windows: only when the open failure is 87; unix: `kill(pid, 0)` answers `ESRCH`).
+/// - `Gone` = no process object with that number now (Windows: only when the open failure is 87; unix: `kill(pid, 0)` answers `ESRCH`,
+///   or the PID is above `i32::MAX`, which no unix process can have).
 /// - `Unknown` = existence unknown — could not open (rights or other reason) or the time query failed; PID 0 lands here too, and on
-///   unix a PID above `i32::MAX`, a hidden or missing `/proc` entry (Linux `hidepid`) or a refused `proc_pidinfo` (macOS `EPERM`).
+///   unix a hidden or missing `/proc` entry (Linux `hidepid`) or a refused `proc_pidinfo` (macOS `EPERM`).
 // ADR-0257
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessStart {
@@ -159,11 +160,11 @@ pub fn pid_alive(pid: u32) -> bool {
 pub enum Presence {
     /// Running: the creation time matches (or none was given) and the exit code is still `STILL_ACTIVE` (unix: not a zombie).
     Alive,
-    /// Not that running process any more: open failed with 87 (unix: `kill` answered `ESRCH`), the creation time differs from a nonzero
+    /// Not that running process any more: open failed with 87 (unix: `kill` answered `ESRCH`, or a PID above `i32::MAX`), the creation time differs from a nonzero
     ///   `start_time` (number reused), or the process exited though someone holds its object (unix: a zombie).
     Gone,
     /// Cannot tell — any other open failure (access denied …) or a failed query (unix: the start time or state could not be read).
-    ///   ★Never read it as gone★. PID 0 lands here too, and on unix a PID above `i32::MAX`.
+    ///   ★Never read it as gone★. PID 0 lands here too.
     Unknown,
 }
 
@@ -629,9 +630,9 @@ pub(crate) enum UnixProbe {
     Running(u64),
     /// An exited process its parent has not reaped yet holds the pid; its start time.
     Zombie(u64),
-    /// No process holds the pid.
+    /// No process holds the pid — or it is above `i32::MAX`, which no process can have.
     Gone,
-    /// Existence or the record could not be read — or the pid names no single process.
+    /// Existence or the record could not be read — or the pid is 0.
     Unknown,
 }
 
@@ -640,7 +641,12 @@ pub(crate) enum UnixProbe {
 #[cfg(unix)]
 pub(crate) fn probe(pid: u32) -> UnixProbe {
     let Some(target) = signal_target(pid) else {
-        return UnixProbe::Unknown;
+        // A pid above `i32::MAX` cannot exist (`pid_t` is 32-bit signed) — a certain absence; PID 0 stays unknown, as on Windows.
+        return if pid == 0 {
+            UnixProbe::Unknown
+        } else {
+            UnixProbe::Gone
+        };
     };
     match exists(target) {
         Some(true) => read_record(target),
@@ -1138,9 +1144,11 @@ mod tests {
     }
 
     /// ADR-0430: `kill(0, …)` would reach our own group and a PID above `i32::MAX` turns negative — a group; neither is signalled.
+    ///   PID 0 stays unknown; a PID above `i32::MAX` names no process, so a record carrying one is gone (ADR-0257: certain absence) —
+    ///   read as unknown, a corrupt `daemon.json` would pass as a live daemon.
     #[cfg(unix)]
     #[test]
-    fn a_pid_that_names_no_single_process_is_refused_or_unknown() {
+    fn a_pid_that_names_no_single_process_is_refused_and_a_huge_one_is_gone() {
         for pid in [0, u32::MAX, i32::MAX as u32 + 1] {
             assert_eq!(
                 terminate_if_same(pid, 1).expect_err("refused").kind(),
@@ -1148,8 +1156,14 @@ mod tests {
                 "{pid}"
             );
             assert!(!pid_alive(pid), "{pid}");
-            assert_eq!(presence(pid, 1), Presence::Unknown, "{pid}");
-            assert_eq!(process_start(pid), ProcessStart::Unknown, "{pid}");
+        }
+        assert_eq!(presence(0, 1), Presence::Unknown);
+        assert_eq!(process_start(0), ProcessStart::Unknown);
+        for pid in [u32::MAX, i32::MAX as u32 + 1] {
+            assert_eq!(presence(pid, 1), Presence::Gone, "{pid}");
+            assert_eq!(presence(pid, 0), Presence::Gone, "{pid}");
+            assert!(!pid_alive_with_start_time(pid, 0), "{pid}");
+            assert_eq!(process_start(pid), ProcessStart::Gone, "{pid}");
         }
     }
 

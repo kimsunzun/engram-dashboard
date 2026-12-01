@@ -178,11 +178,70 @@ pub(crate) fn new_group_with(pid: Option<u32>) -> Result<GroupOwner, PtyError> {
     Ok(group)
 }
 
+/// A spawned std `Child` that is reaped once its last owner lets go of it — std's `Child` never waits on drop, so on unix a child
+///   that ends after the path finalized (it closed stdout first, so the pump's `try_wait` found it running) would stay a zombie
+///   until the daemon exits. Dropped while still running, it hands the child to a waiter thread: the group owner dropped with the
+///   same path ends it (the owner is the path's last field, so it drops right after), and the waiter reaps it then. Already ended
+///   (or reaped by `shutdown`'s kill + wait — std caches that status), it is reaped here and nothing is spawned, keeping the
+///   reap-then-terminate order. Windows: waiting a process the Job ended only closes its handle.
+// ADR-0430
+pub(crate) struct ReapingChild(Option<Child>);
+
+impl ReapingChild {
+    pub(crate) fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+}
+
+impl std::ops::Deref for ReapingChild {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        self.0.as_ref().expect("the child is held until drop")
+    }
+}
+
+impl std::ops::DerefMut for ReapingChild {
+    fn deref_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("the child is held until drop")
+    }
+}
+
+impl Drop for ReapingChild {
+    fn drop(&mut self) {
+        let Some(mut child) = self.0.take() else {
+            return;
+        };
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(
+                    pid = child.id(),
+                    "child reap: cannot ask whether it exited — letting it go unreaped: {e}"
+                );
+                return;
+            }
+        }
+        let pid = child.id();
+        if let Err(e) = std::thread::Builder::new()
+            .name("engram-child-reaper".to_owned())
+            .spawn(move || {
+                let _ = child.wait();
+            })
+        {
+            tracing::warn!(
+                pid,
+                "child reap: could not start the waiter thread — the child stays unreaped: {e}"
+            );
+        }
+    }
+}
+
 /// What [`spawn_piped`] hands over — the child in the group and its three pipes. ★No guard from here on★ — the receiving path moves it
 ///   into its own field with no failable step. Dropping this drops the group owner too and ends the members (Windows: the Job closes;
 ///   unix: the owner's drop signals the group — ADR-0430).
 pub(crate) struct PipedChild {
-    pub(crate) child: Child,
+    pub(crate) child: ReapingChild,
     pub(crate) stdin: Option<ChildStdin>,
     pub(crate) stdout: Option<ChildStdout>,
     pub(crate) stderr: Option<ChildStderr>,
@@ -222,7 +281,7 @@ pub(crate) fn spawn_piped(spec: &CommandSpec, what: &str) -> Result<PipedChild, 
     let stderr = child.stderr.take();
 
     Ok(PipedChild {
-        child: guard.into_inner(),
+        child: ReapingChild::new(guard.into_inner()),
         stdin,
         stdout,
         stderr,

@@ -524,6 +524,154 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The environment variables that turn [`detached_launch_helper`] on in a re-executed test binary.
+    #[cfg(unix)]
+    const HELPER_EXE: &str = "ENGRAM_TEST_DETACHED_LAUNCH_EXE";
+    #[cfg(unix)]
+    const HELPER_PIPE: &str = "ENGRAM_TEST_DETACHED_LAUNCH_PIPE";
+
+    /// The launcher half of the two tests below, run in a child process (this test binary re-executed) so the launcher can end
+    ///   while the launched child lives on — a no-op unless [`HELPER_EXE`] names the exe to launch. With [`HELPER_PIPE`] set it
+    ///   first opens a pipe **without** close-on-exec, launches, closes its own write end and expects end-of-file on the read end:
+    ///   the launched child must not have inherited the write end.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "launcher half of the detached-launch tests — they run it in a child process"]
+    fn detached_launch_helper() {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let Some(exe) = std::env::var_os(HELPER_EXE) else {
+            return;
+        };
+        let pipe = std::env::var_os(HELPER_PIPE).map(|_| {
+            let mut fds = [0 as libc::c_int; 2];
+            // SAFETY: `fds` holds two descriptors for `pipe` to fill; no flags, so neither end is close-on-exec.
+            assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0, "pipe");
+            // SAFETY: both descriptors were just opened and nothing else owns them.
+            unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+        });
+        crate::testing::wait_until("the launch", || {
+            match spawn_outside_job(Path::new(&exe), false) {
+                Ok(()) => Some(()),
+                // The exe was just written by the outer test — see the same arm in the session test above.
+                Err(DetachedSpawnError::Io(e)) if e.raw_os_error() == Some(libc::ETXTBSY) => None,
+                Err(e) => panic!("launch: {e:?}"),
+            }
+        });
+        let Some((read_end, write_end)) = pipe else {
+            return;
+        };
+        drop(write_end);
+        let (tell, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut byte = [0u8; 1];
+            let _ = tell.send(std::fs::File::from(read_end).read(&mut byte));
+        });
+        match heard.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(Ok(0)) => {}
+            other => panic!(
+                "the pipe's write end stayed open — the launched child inherited it: {other:?}"
+            ),
+        }
+    }
+
+    /// Runs [`detached_launch_helper`] in a re-executed copy of this test binary; `true` = it passed.
+    #[cfg(unix)]
+    fn run_launcher(exe: &Path, pipe: bool) -> bool {
+        let mut launcher = Command::new(std::env::current_exe().expect("this test binary"));
+        launcher
+            .args([
+                "spawn::tests::detached_launch_helper",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env(HELPER_EXE, exe)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null());
+        if pipe {
+            launcher.env(HELPER_PIPE, "1");
+        } else {
+            launcher.env_remove(HELPER_PIPE);
+        }
+        launcher.status().expect("run the launcher").success()
+    }
+
+    /// A script that writes its pid to `pid` beside itself (its working folder) and then sleeps.
+    #[cfg(unix)]
+    fn pid_writing_sleeper(dir: &Path) -> std::path::PathBuf {
+        script(
+            dir,
+            "sleeper.sh",
+            "echo $$ > pid.tmp && mv pid.tmp pid\nexec sleep 30",
+            0o755,
+        )
+    }
+
+    #[cfg(unix)]
+    fn read_pid(dir: &Path) -> u32 {
+        crate::testing::wait_until("the child's pid file", || {
+            std::fs::read_to_string(dir.join("pid"))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
+        })
+    }
+
+    /// Ends the launched child and waits (bounded) until it is gone — a zombie counts as gone.
+    #[cfg(unix)]
+    fn end_launched(pid: u32, start: Option<u64>) {
+        use crate::process::{presence, Presence};
+        // SAFETY: a positive pid of the child this test launched.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+        if let Some(start) = start {
+            crate::testing::wait_until("the launched child to end", || {
+                (presence(pid, start) == Presence::Gone).then_some(())
+            });
+        }
+    }
+
+    /// ADR-0430 (R2): the launched daemon outlives the process that launched it.
+    #[cfg(unix)]
+    #[test]
+    fn a_detached_child_outlives_the_process_that_launched_it() {
+        use crate::process::{presence, process_creation_time, Presence};
+        let dir = scratch_dir("outlives");
+        let exe = pid_writing_sleeper(&dir);
+        let launched = run_launcher(&exe, false);
+        let pid = read_pid(&dir);
+        let start = process_creation_time(pid);
+        let after = start.map(|start| presence(pid, start));
+        end_launched(pid, start);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(launched, "the launcher failed");
+        assert_eq!(
+            after,
+            Some(Presence::Alive),
+            "the launched child did not outlive its launcher"
+        );
+    }
+
+    /// ADR-0430: descriptors this process left open without close-on-exec do not reach the launched child.
+    #[cfg(unix)]
+    #[test]
+    fn a_detached_child_does_not_inherit_a_descriptor_left_without_close_on_exec() {
+        use crate::process::process_creation_time;
+        let dir = scratch_dir("cloexec");
+        let exe = pid_writing_sleeper(&dir);
+        let passed = run_launcher(&exe, true);
+        let pid = read_pid(&dir);
+        end_launched(pid, process_creation_time(pid));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            passed,
+            "the launcher saw the pipe stay open (or failed to launch)"
+        );
+    }
+
     /// A file that cannot be executed is a launch failure, not a silent success — the exec error still reaches the parent.
     #[cfg(unix)]
     #[test]
