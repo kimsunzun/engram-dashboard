@@ -2,6 +2,7 @@
 
 Of the items resolved or closed in tracking.md, only those that other docs or code point to by number are kept here, one line each. Full text = git history (before the simplification = `git show 8671e5c:docs/tracking.md`).
 
+- **T-145** `drop_kills_the_whole_tree` failed on the CI Windows runner (CI runs 45761533750, 46398885816) — resolved 2026-12-01 (S45): not ordering — `child_pids` listed processes older than a reused root PID (stale ppid; reproduced locally with boot-time csrss/winlogon, outside the Job); the test now takes descendants from `subtree` and checks them by start time; production unchanged · S45 `README.md` and the test comment point to this number
 - **T-136** The post-open codex hook verdict of a boot-restored or reply-less launch was only logged at info — resolved 2026-11-30 (S41): launch run notices log at warn (user 「ㅇㅇ 올려도됨」) · `manager.rs` comment and S41 `trd.md` point to this number
 - **T-135** A structure view of the whole reference graph — resolved 2026-11-30: S41 Reference Graph slot (`docs/process/S41-structure-viewer/`, ADR-0426..0429, 0431); follow-ups T-141 · T-109 and S41 `README.md` point to this number
 - **T-138** An asset-library test counted a folder stat that a new ask had skipped by joining a just-finished in-flight call (3 vs 4 under load) — resolved 2026-11-26: tests that count folder ops or change a fake between asks run bounded-IO workers inline (test-only `SettledSpawn`); production unchanged · T-139 points to this number
