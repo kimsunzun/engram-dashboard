@@ -62,7 +62,6 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-123 | `LibraryService::rewrite_in` does not re-check the file before its write — an outside edit between its read and write is lost | Bug | Not started · pre-existing · found by the S25 step 9b TRD (R11) |
 | T-114 | Platform test `escape_reads_up_when_nobody_holds_it` reads the live Esc key state | Bug | Kept as is (user decision) — fails only while Esc is held; rerun it |
 | T-113 | Agent tree rename input may remount on every keystroke (suspected, pre-existing) | Bug | Open — not reproduced; found by S35 review |
-| T-115 | codex `backend_contract` Q10 counts a pre-existing process as a survivor when its dead parent's PID was reused | Bug | Open — flaky, environmental · found by S25 step 9a U1b QA (2026-11-18) |
 | T-111 | A stopping daemon releases its instance lock before its launch bodies finish — a successor's boot sweeps can remove an in-progress launch folder | Bug | Open — theoretical path, found in the S25 step 8 review |
 | T-78 | In-app codex terminal on codex 0.163.0 — alt-screen · mouse tracking (S21 TRD §6-F) | Bug | Open — user decision on the default |
 | T-45 | Duplicate spawn names · codex shown as claude | Bug | Deferred — bundled with the id switch |
@@ -451,14 +450,6 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Status:** not started — pre-existing; recorded from the S25 step 9b TRD risk R11 (`docs/process/S25-preset-library/trd-file-operations.md` §10).
 - **Case:** `rewrite_in` (asset-library) takes a preset file's tag and bytes, rewrites the references, then writes. It does not compare the file's tag again right before the write, so an edit made outside Engram between the read and the write is overwritten. Every reference walk uses it (relink, mount rename, and the 9b delete-detach / move / rename walks).
 - **Next:** compare the tag again just before the write (inside the same hold) and answer the item as changed if it differs.
-
-### T-115. codex `backend_contract` Q10 counts a pre-existing process as a survivor (stale parent PID)
-- **Status:** open — flaky, environmental; 「넘어감(잠정)」 in the S25 step 9a U1b QA (2026-11-18), user not asked yet.
-- **Symptom:** `cargo test -p engram-dashboard-agent --test backend_contract -- --ignored --test-threads=4 --exact q10_shutdown_empties_the_process_tree` failed once: `[Q10 codex] … 생존=[41176]`, panic at `backend_contract.rs:2533` 「codex: shutdown 뒤에도 [41176] 가 살아 있다」. It passed at the baseline commit `a8ea6cb1` right after.
-- **Facts:** the change under test did not touch the agent crate (and agent does not depend on it); PID 41176 was `vctip.exe` (MSVC telemetry) created before the QA run, whose ParentProcessId 42092 was a PID in the codex tree during the test.
-- **Likely cause (unverified):** the survivor check walks parent PIDs and counts a process whose dead parent's PID was reused by a codex child — the same class as T-54.
-- **Next:** decide whether the Q10 survivor check should compare creation times (child created after the root) before counting a descendant.
-- **2026-12-01:** the same mechanism was reproduced and fixed for T-145 (archived): `child_pids` keeps a dead parent's PID as ppid, so a reused root PID "has" older processes. That fix uses platform `process::subtree` (creation-time filtered) and checks survivors with `pid_alive_with_start_time`; Q10 can take the same pattern.
 
 ### T-114. Platform test `escape_reads_up_when_nobody_holds_it` reads the live Esc key state
 - **Status:** kept as is (user decision, 2026-11-18) — found in S38 QA; predates S38.
