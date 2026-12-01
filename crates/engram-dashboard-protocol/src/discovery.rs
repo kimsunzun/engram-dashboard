@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Secret;
 
+/// ★Scripts read these fields by name★ (`scripts/engram.mjs`, `scripts/rebuild-run-{debug,release}.bat`) — renaming or removing one breaks them. A reader must
+///   open daemon.json with a share mode that allows the daemon's write access (daemon `instance.rs` header) or it fails with error 32.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DaemonInfo {
     pub pid: u32,

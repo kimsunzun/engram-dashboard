@@ -3,7 +3,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
   /* Layout: one reading column (~46rem) with figures allowed wider; process lanes color-coded app / daemon / agent throughout.
-     Palette is the same teal family as structure/agent-backend.html so the two pages read as one set. Dark-first. */
+     Dark-first. */
   :root {
     --paper: #0F1518; --surface: #161F22; --surface-2: #1E282B;
     --ink: #DEE7E8; --ink-2: #B3C1C4; --muted: #7D8E93;
@@ -404,8 +404,8 @@
             <tbody>
               <tr><td><span class="chip c-app">프론트 통신</span></td><td><code>src/api/</code> (agentClient · protocolClient · tauriTransport)</td><td class="gap">참조 주제 아직 없음</td></tr>
               <tr><td><span class="chip c-app">프론트 명령</span></td><td><code>src/commands/</code> (registry · viewCommandBridge)</td><td><a href="llm-command-conventions.md">llm-command-conventions.md</a></td></tr>
-              <tr><td><span class="chip c-app">화면 문구</span></td><td><code>src/i18n/</code> · <code>src-tauri/src/ui_text.rs</code></td><td><a href="structure/i18n.md">structure/i18n.md</a></td></tr>
-              <tr><td><span class="chip c-app">참조 그래프 슬롯</span></td><td><code>src/slots/reference-graph/</code></td><td><a href="structure/reference-graph.md">structure/reference-graph.md</a></td></tr>
+              <tr><td><span class="chip c-app">화면 문구</span></td><td><code>src/i18n/</code> · <code>src-tauri/src/ui_text.rs</code></td><td>—</td></tr>
+              <tr><td><span class="chip c-app">참조 그래프 슬롯</span></td><td><code>src/slots/reference-graph/</code></td><td>—</td></tr>
               <tr><td><span class="chip c-app">셸 · 데몬 연결</span></td><td><code>src-tauri/src/daemon_client/</code> · <code>output_router.rs</code></td><td class="gap">참조 주제 아직 없음</td></tr>
               <tr><td><span class="chip c-app">셸 · 데몬 찾기</span></td><td><code>src-tauri/src/discovery/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
               <tr><td><span class="chip c-app">셸 · 레이아웃</span></td><td><code>src-tauri/src/layout/</code> · <code>tab_drop/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
@@ -417,9 +417,9 @@
               <tr><td><span class="chip c-daemon">데몬 · 제어 평면</span></td><td><code>…/daemon/src/control/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
               <tr><td><span class="chip c-daemon">데몬 · 우편 호스트</span></td><td><code>…/daemon/src/messaging_host.rs</code></td><td class="gap">참조 주제 아직 없음</td></tr>
               <tr><td><span class="chip c-daemon">데몬 · 기타</span></td><td><code>data_dir.rs</code> · <code>instance.rs</code> · <code>portfile.rs</code> · <code>usage_service/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
-              <tr><td><span class="chip c-lib">agent · 백엔드</span></td><td><code>crates/engram-dashboard-agent/src/backend/</code></td><td><a href="structure/agent-backend.md">structure/agent-backend.md</a> (<a href="structure/agent-backend.html">HTML판</a>) · <a href="backend-capabilities.md">backend-capabilities.md</a></td></tr>
+              <tr><td><span class="chip c-lib">agent · 백엔드</span></td><td><code>crates/engram-dashboard-agent/src/backend/</code></td><td><a href="../research/backend-capabilities-2026-09-21.md">research/backend-capabilities-2026-09-21.md</a></td></tr>
               <tr><td><span class="chip c-lib">agent · 런타임</span></td><td><code>…/agent/src/manager.rs</code> · <code>session.rs</code> · <code>output_core.rs</code> · <code>transport/</code></td><td class="gap">참조 주제 아직 없음 (불변식 = architecture.md 「Runtime invariants」)</td></tr>
-              <tr><td><span class="chip c-lib">asset-library</span></td><td><code>crates/engram-dashboard-asset-library/</code></td><td><a href="structure/asset-library.md">structure/asset-library.md</a></td></tr>
+              <tr><td><span class="chip c-lib">asset-library</span></td><td><code>crates/engram-dashboard-asset-library/</code></td><td><code>lib.rs</code> 머리 주석</td></tr>
               <tr><td><span class="chip c-agent">cli</span></td><td><code>crates/engram-dashboard-cli/src/bin/engram.rs</code></td><td><a href="llm-command-conventions.md">llm-command-conventions.md</a></td></tr>
               <tr><td><span class="chip c-lib">protocol</span></td><td><code>crates/engram-dashboard-protocol/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
               <tr><td><span class="chip c-lib">transport</span></td><td><code>crates/engram-dashboard-transport/</code></td><td class="gap">참조 주제 아직 없음</td></tr>

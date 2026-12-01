@@ -1,5 +1,7 @@
 //! Shell geometry — pure computation converting a layout tree into view-normalized rectangles (boundary form) and integer CSS px (ADR-0227). No Tauri, locks or I/O dependency, so a standalone headless test (ADR-0012). The area and split geometry the shell and the screen use together. Entry points: `compute` (tree → area and split rectangles) · `frame_px`/`px_edge` (normalized → integer px) · `content_rect` (frame − inner margin).
 //! Invariant — touching boundaries are bit-for-bit equal: a child copies the parent's boundary values as they are, and the only value computed anew is the split boundary `at`; the end boundary of a and the start boundary of b are the same `at`, so `==` holds at any depth. Do not rebuild a boundary as `x + w` — it diverges in the last floating-point digits and leaves a hairline gap on screen.
+//! Mirrored by the web `src/components/layout/dock/dockedTree.ts` (same f64 operations in the same order) — change both and recapture
+//!   `bands_golden.json` (`regenerate_bands_golden` in `layout/bands/golden.rs`).
 
 use ts_rs::TS;
 use uuid::Uuid;

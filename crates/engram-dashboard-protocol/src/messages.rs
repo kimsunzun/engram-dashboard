@@ -1,5 +1,8 @@
 //! wire messages — client→daemon [`AgentCommand`], daemon→client [`AgentEvent`].
 //! Both are externally-tagged JSON (serde default).
+//! ★A wire change here is not caught on the webview side★: the generated `bindings/` (gate: `ci.yml` "ts-rs bindings are in sync") are imported
+//!   only for `StructuredEvent`, queued-input and usage types; most control shapes are hand-written in `src/api/types.ts`, `agentClient.ts`,
+//!   `wsFrame.ts` — update those by hand.
 
 use serde_json::value::RawValue;
 use ts_rs::TS;

@@ -460,6 +460,8 @@ fn build_usage_service(inputs: UsageInputs) -> Arc<UsageService> {
 }
 
 /// The production status sink chain — `MessagingFlushSink(UsageObserveSink(DaemonStatusSink))`.
+/// ★Each decorator must forward every `StatusSink` callback★ — most have a default no-op body (agent `types.rs` `StatusSink`), so a new
+///   callback a decorator does not override is silently swallowed for the rest of the chain.
 fn status_chain(
     fanout: Arc<dyn FrameFanout>,
     usage: Arc<UsageService>,
@@ -827,6 +829,8 @@ pub async fn run() -> Result<(), i32> {
     let expected_token = Arc::new(token.clone());
 
     // 8) Write daemon.json.
+    //   ★Everything before this publish counts against the shell's ensure wait★ (src-tauri `tray/mod.rs` `ENSURE_TIMEOUT`, `commands/discovery.rs`
+    //   `search_timeout`, `daemon_client/link/endpoint.rs` `ensure`) — put slow work after the publish or leave it unawaited.
     let start_time = engram_dashboard_platform::process::current_process_start_time().unwrap_or(0);
     let info = crate::portfile::DaemonInfo {
         pid: std::process::id(),
@@ -972,6 +976,8 @@ pub async fn start_test_server_with_store(
     start_test_server_inner(store, KeepaliveConfig::default()).await
 }
 
+// Same assembly functions as `run()` except, on purpose (ADR-0286): no instance guard, no daemon.json, `NoopControlChannel`, no library
+//   service, zero usage probers. A part added to `run()` goes here too unless it is one of those.
 #[cfg(feature = "test-support")]
 async fn start_test_server_inner(
     store: Arc<dyn ProfileStore>,

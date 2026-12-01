@@ -76,7 +76,7 @@ The 「리뷰」 column = what a reviewer checks in a change that touches that a
 - Activation is resume only. On failure it does not fall back to a new conversation; it ends in the observed exit state and records the failure in the profile. (ADR-0082 · ADR-0172)
 - The activation entries (bus `wake_existing` · WS `SpawnProfile`) and boot restore call the same decision `backend::can_resume_profile`. The explicit WS `resume=true` request does not go through that decision.
 - The published `Failed` is only `TerminalReason::Error` (pump panic) — the end point of a resume failure is usually `Exited`, and the failure stands in the activation result (`RestoreOutcome::Failed`) and the profile 「마지막 실패」 axis.
-- Per-backend session table = `docs/reference/structure/agent-backend.md`.
+- Per-backend session behaviour = `AgentBackend::assigns_session_id` and `can_resume_profile` in `crates/engram-dashboard-agent/src/backend/mod.rs`.
 
 ## Frontend rules
 
