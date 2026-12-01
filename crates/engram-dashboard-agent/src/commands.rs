@@ -48,6 +48,8 @@ use crate::usage::UsageVendorKey;
 
 // ★Success responses are flat (user decision 2026-08-13)★: each command declares its return, so there is no reason to wrap one more
 //   layer `{"agent":{…}}`.
+// A new name must not be spelled like one a shell or webview registers (`src-tauri/src/layout/commands.rs`, webview `help` ids): the
+//   daemon then bounces that client's whole registration (`refuse_names_i_answer`), leaving it 0 commands on every reconnect (ADR-0270).
 declare_commands! {
     // v9 (2026-11-01): the old presets (working-folder bookmarks) were removed — `agent.new` lost its `preset` field
     //   and `cwd` became required (`NOT_FOUND` left its advertised errors), and the `agent.list` answer lost

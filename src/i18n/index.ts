@@ -149,6 +149,8 @@ function interpolate(template: string, params: Record<string, string>): string {
 /**
  * Text of `key` in the current language with `{word}` tokens filled from `params`. Params never reach i18next, so names like `count`, `lng`, `context` are plain values.
  * A miss returns the key itself, uninterpolated (FIX②) — otherwise `missing.{name}` would become `missing.X` and the "unknown key" signal would be lost.
+ * Call it where the text is shown: never keep a result across renders or use it as a key, id or comparison baseline, and a `memo`
+ * component that renders it must call `useLanguage()` (`react.ts`) or it keeps the old language after a switch (ADR-0373).
  */
 export function t<K extends StringKey>(key: K, ...rest: ParamsArg<K>): string {
   const template = lookup(key)

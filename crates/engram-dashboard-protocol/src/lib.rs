@@ -14,7 +14,7 @@
 //!
 //! ## ★ Name collision note
 //! This crate's [`AgentCommand`] = **client→daemon request envelope** (design §3). The agent crate's `profile.rs::AgentCommand` = **spawn
-//!   kind** (Claude/Shell);
+//!   kind** (Claude/Shell/Codex);
 //! its wire mirror is [`AgentSpawnCommand`].
 //!
 //! ## TS mapping of seq
@@ -54,7 +54,7 @@ pub use messages::{
 pub use placeholder::{placeholder_error_frame, PLACEHOLDER_ERROR_MESSAGE};
 pub use secret::Secret;
 
-/// +1 only on breaking changes (field meaning change·removal) (design decision #6: version handling deferred; for now only the constant exists, carried in Hello).
+/// +1 only on breaking changes (field meaning change·removal). Carried in `daemon.json`, the Auth frame and `Hello`; enforced as below.
 ///
 /// ★Bump criterion = silent malfunction★, not shape. Adding a command or spawn-kind variant is **non-tolerant additive**: an old daemon cannot decode the unknown
 /// externally-tagged key / `kind`, and the failure is the whole response or an uncorrelated `Error{request_id: None}` the shell cannot match (it then waits forever).

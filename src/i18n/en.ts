@@ -5,8 +5,8 @@
 // Labels use sentence-style capitalization ("Close tab"). Placeholder grammar: `WORD_PLACEHOLDER` in `index.ts`.
 // Punctuation: complete sentences (messages, tooltips, notices, body text) end with a period; labels, buttons, menu items, titles, fragments, values ending in outside text (`{err}`, `{url}`) and values embedded into other values (`{status}`, `{sentence}`) do not.
 // `slot.foreignContent` must equal the shell's `Foreign` tab-name word. The shell test `foreign_word_is_the_one_the_frontend_shows`
-//   (`src-tauri/src/layout/tab_name.rs`) reads `ko.ts` as text today and is to read this file too (ADR-0373): keep the file
-//   path and the one-line form `foreignContent: '…'`, with no `'` in the value.
+//   (`src-tauri/src/layout/tab_name.rs`) reads this file and `ko.ts` as text (ADR-0373): keep the file path and the one-line
+//   form `foreignContent: '…'`, with no `'` in the value.
 
 import { deepFreeze } from './deepFreeze'
 

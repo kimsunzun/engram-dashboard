@@ -81,7 +81,8 @@
 //! only a completely empty suite or a vanished target is caught.
 //!
 //! **Consumer side — `test-support` stays out of release graphs.** Turn the feature on only in `[dev-dependencies]`; `.github/workflows/ci.yml` `shell gate 5`
-//! holds the shell's release graph at 0 lines of it (the daemon line comes with TRD 3 §6-3 U4).
+//! holds the shell's release graph at 0 lines of it. The daemon also depends on this crate but has no such line (reason: the `shell gate 5`
+//! comment).
 //!
 //! ## Known limits (do not read as guarantees)
 //!
@@ -124,12 +125,12 @@
 //!   reader and a clean exit takes priority; [`TransportEvent::Dropped`] there carries only the supervisor-counted share. Reconnect · link drop are unaffected.
 //! - ★**The harness settle family ([`testing::settle`] · [`testing::settle_until`]) is current_thread-only**★ (panics on violation); the other in-memory parts and
 //!   [`PermitPool`] also run on multi_thread with real-time waits.
-//! - ★**The only receiving-side permit is the upgrade permit**★ — [`Registry::attach`] holds it until the operating phase and also bears the auth-wait permit's share
+//! - ★**The only receiving-side permit is the upgrade permit**★ — [`Registry::attach`] holds it until the operating phase, so it also covers the auth wait
 //!   (TRD 3 §5 14); accepted peers are uncapped while operating. [`Accepted`] comes from `ws::WsListener` and in-memory `testing::MemoryListener`.
-//!   The auth-wait and operating permits do not exist yet (3-3 U4).
+//!   There is no separate auth-wait or operating permit.
 //! - ★**An accepted peer's label is assumed not reused**★ — accepted peers stay out of the generation table, so a label never `add`ed and absent from the registry
 //!   restarts at generation 1 on re-attach or [`Registry::add`] ([`Registry::attach_with_policy`] · [`Registry::add_with_policy`]); fine with a new label per
-//!   connection (TRD 3 §3-1 ① `conn-<ConnId>`).
+//!   connection (the daemon labels `accepted-<n>`, `link/server.rs`).
 //! - ★**One adapter**★ — [`ws`] (feature `ws`); its limits are canonical in the `src/ws.rs` header 「known limits」 · 「link properties」, not copied here.
 //!
 //! ## Standalone verification (ADR-0012)

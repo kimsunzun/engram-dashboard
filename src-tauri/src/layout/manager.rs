@@ -316,6 +316,8 @@ pub struct ViewManager {
     pub view_owner: HashMap<ViewId, WindowLabel>,
     pub windows: HashMap<WindowLabel, WindowTabs>,
     // +1 on every change (for the get_view race — popup pull vs listen). Starts at 0.
+    // Also the state.json writer's change number (`state::convert::StateRevision`, `state/saver.rs`) and the freshness key of title/tab notices —
+    //   every persisted-visible mutation must bump it, or the save and the notice skip it.
     pub version: u64,
     // +1 whenever window attributes (`WindowTabs::attrs`) change; `version` is not bumped. The writer only compares both for equality, so ★never revert or reset★: a value equal to the last seen one would hide the changes in between. (TRD S21-storage §6-4)
     attrs_rev: u64,

@@ -41,6 +41,8 @@ export function causeText(cause: BandCause): string {
 }
 
 /** The whole sentence the band shows — the head, then the cause when there is one. */
+// Used only by `connection.status` (`src/commands/connectionCommands.ts`); `ConnectionNotice.tsx` composes the same sentence in JSX from
+//   `connection.head` + `causeText` — change both so the band and the LLM say the same words (ADR-0373).
 export function bandText(view: BandView): string {
   return view.cause === null ? t('connection.head') : `${t('connection.head')} ${causeText(view.cause)}`
 }

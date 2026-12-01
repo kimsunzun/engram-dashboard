@@ -7,7 +7,7 @@
 //! with real-time-bounded waits.
 //!
 //! ★Production code must not reference this module★ (absent from the default build). ★Consumers enable `test-support` only in `[dev-dependencies]`★ — CI checks the consumer
-//! (`.github/workflows/ci.yml` `shell gate 5`; the daemon line comes with TRD 3 §6-3 U4).
+//! (`.github/workflows/ci.yml` `shell gate 5` — the shell only; the daemon consumer has no CI line).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

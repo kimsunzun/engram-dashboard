@@ -22,8 +22,7 @@
 #     ① ★**Absence carries no result at all**★ — there is a measured counterexample. If the target is a batch file and `call` is not attached, **the body runs to the end
 #        and the process vanishes, but only the `__EXIT` line is missing** (measured 2026-09-22: `probe.cmd` · `npm --version` both with normal output, 0 marker lines).
 #        Looking only at absence, that reads as 「it is done」, and that is a false PASS that reads an empty log as a pass. **Only the marker carries the exit code.**
-#     ② **PIDs are reused** — once the number is handed to someone else, 「it is still there」 is not an answer about that command either
-#        (a decision standing on the same property = `docs/reference/structure/agent-backend.md` 「Session id recovery」).
+#     ② **PIDs are reused** — once the number is handed to someone else, 「it is still there」 is not an answer about that command either.
 #   ★The caller does not attach `call` by hand★ — whether to attach it is decided by this script looking at what the target really is
 #     (reason = the comment block below 「`call` is attached **only when the target is a batch file**」. ★Do not point to it by variable name★ —
 #      the old pointer pointed to `$batBody`, but that variable was far below that block, so the place to look was off).

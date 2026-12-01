@@ -1,6 +1,6 @@
 # Backend capability comparison table
 
-This gathers in one place **what the agent CLIs we attach actually give us**. The subject is not code but **outside facts** — our structure is in `structure/agent-backend.md`; this document records the **counterpart's contract** that structure relies on.
+This gathers in one place **what the agent CLIs we attach actually give us**. The subject is not code but **outside facts** — our structure is in `crates/engram-dashboard-agent/src/backend/`; this document records the **counterpart's contract** that structure relies on.
 
 **How to use it — before attaching a feature, fill in that row of this table first.** If it is empty, research first, write the result here, and only then go to code. If you look things up as needed and throw them away, the next session digs up the same thing again (it actually happened: `clientUserMessageId` was not found, so ADR-0193 was rejected on 「합칠 키가 없다」, yet that field existed even then).
 

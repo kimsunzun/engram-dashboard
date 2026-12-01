@@ -30,9 +30,8 @@ This is **jump-style consumption**, not a read-through — narrow down to the ar
 | `tracking-archive.md` | Only those items resolved or closed in `tracking.md` that other documents or code point to by number, one line each. Full text = git history. |
 | `research/` | Prior research before a step starts (investigation, comparison, open questions). |
 | `refactoring/` | Refactoring material — **measured boundaries** for splitting/merging, structural-debt measurements, plans and order. **Split out of `research/` so it can be skimmed in one place** (user remark 2026-08-23: it gets buried in the research pile and cannot be found). Browsing surface and boundary rules = that folder's `README.md`. |
-| `reference/` | Code-synchronized canon (evolving canon — edited in place). The real list = `ls docs/reference/` (comment, logging and debugging conventions, etc.). *Do not enumerate by hand (rot).* What a reference topic contains (one topic = one boundary · include/exclude lists) = `../.claude/skill-bindings/implement.md` 「레퍼런스」. |
+| `reference/` | Code-synchronized canon (edited in place): `architecture.md` (cross-crate wiring and runtime invariants) plus the convention docs. No per-topic structure docs — a promise other code relies on is written as a comment right above the code that would break it (`../.claude/skill-bindings/implement.md` 「레퍼런스」). |
 | `reference/architecture.html` | The human (Korean) overview page of the module map, drawn from `reference/architecture.md` and redrawn on request. The md is canonical. |
-| `reference/structure/` | **Detailed structure** by topic — reusable parts, **one file = one topic** (briefings · decks · TRDs point here and do not copy it). ★Not a bird's-eye view★ — the whole picture is held by `reference/architecture.md`. The real list = `ls docs/reference/structure/`. |
 | `handbook/` | **System manuals** for documents and process. `documentation-system.md` (development flow ↔ document mapping · invariants · automation map) · `branch-commit.md` (getting `S<n>` at topic start · integration procedure). The big picture of "where and why the documents are placed". |
 
 ## Where new content goes

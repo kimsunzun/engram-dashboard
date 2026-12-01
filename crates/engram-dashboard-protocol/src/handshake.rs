@@ -8,11 +8,10 @@
 //! ★★The wire is frozen — the bytes must not move★★: an externally-tagged serde enum with **no** `#[serde(tag=…)]` override, so the frame
 //!   is exactly
 //! `{"Auth":{"token":"…","protocol_version":N}}` ([`Secret`] is `serde(transparent)`).
-//! Senders: the stop path (shell `daemon_client/link/stop.rs`), the shell client (`daemon_client/connection.rs`), the frontend
+//! Senders: the shell client (`daemon_client/link/handshake.rs`), the stop path (shell `daemon_client/link/stop.rs`), the frontend
 //!   `wsTransport`, `scripts/engram.mjs`.
-//! ★The last two are hand-assembled JS the compiler cannot catch★ (untyped object literals; the `scripts/engram.mjs` path runs without
-//!   test coverage —
-//! `run-dashboard-release.bat`, `docs/process/S17-llm-control-surface/spec/trd.md`), so the golden string test below keeps the contract.
+//! ★The last two are hand-assembled JS the compiler cannot catch★ (untyped object literals; `scripts/engram.mjs` has no test coverage),
+//!   so the golden string test below keeps the contract.
 //! To change the shape, change all senders at once and raise the protocol version.
 //! The control CLI `engram` is not a sender — it attaches through the daemon's HTTP control route (`<base>/control/<route>` + Bearer).
 //!
@@ -24,6 +23,8 @@ use crate::Secret;
 /// (`AUTH_TIMEOUT` in the daemon's `link::server`); the layer above rejects the same frame arriving later.
 ///
 /// `protocol_version` is **the version the sender was compiled with** — echoing the value daemon.json gave would make the receiver's comparison always pass and kill the version gate.
+/// Exceptions: the stop path echoes the daemon's version so an older daemon can still be stopped (`StopHandshake`, ADR-0343); the two JS
+/// senders also echo the `daemon.json` value.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AuthFrame {
     Auth {

@@ -1155,7 +1155,8 @@ fn kind_to_action(kind: ReplayKind) -> SubscribeAction {
 // ── ConnectionCore ────────────────────────────────────────────────────────────────
 
 /// Created anew per connection (`agent_conn::AgentConnections::handler_for`). What is one per server is that factory; every field
-/// here except `llm_policy` (a stateless function pointer) is a clone of a handle shared by all connections.
+/// here except `llm_policy` (a stateless function pointer) and `stopping` (a per-connection flag) is a clone of a handle shared by all
+/// connections.
 /// ★A new field must be a shared handle★, or it quietly becomes per-connection state; connection-specific state belongs in `ConnectionSession`.
 pub struct ConnectionCore {
     manager: Arc<AgentManager>,
@@ -1176,7 +1177,8 @@ pub struct ConnectionCore {
     locals: Arc<dyn LocalCommands>,
     usage: Arc<UsageService>,
     shutdown_tx: watch::Sender<bool>,
-    /// Set by the first `StopDaemon`; a later `StopDaemon` joins instead of running `shutdown_all` again.
+    /// Per connection (this core is built per connection): set by this connection's first `StopDaemon`; a later `StopDaemon` on the same
+    /// connection joins. A `StopDaemon` on another connection has its own flag and runs `shutdown_all` and signals again.
     stopping: AtomicBool,
     #[cfg(test)]
     shutdowns_spawned: std::sync::atomic::AtomicUsize,
@@ -1539,7 +1541,7 @@ impl ConnectionCore {
                 let _ = kill_agents;
                 // The shutdown runs in its own task: the network layer (`link::server`) aborts this connection's dispatch task when the client closes,
                 // and an awaited `shutdown_all` would never reach `shutdown_tx` — the daemon survived with its agents killed (TRD S21 trd-3-2-u5 §3-4).
-                // A second `StopDaemon` only joins. `run()`'s `select!` watches `shutdown_tx`.
+                // A second `StopDaemon` on this connection only joins (`stopping` is per connection). `run()`'s `select!` watches `shutdown_tx`.
                 if !self.stopping.swap(true, Ordering::SeqCst) {
                     #[cfg(test)]
                     self.shutdowns_spawned.fetch_add(1, Ordering::SeqCst);
@@ -6156,8 +6158,9 @@ mod tests {
         assert!(*rx.borrow_and_update());
     }
 
-    /// A `StopDaemon` once the daemon is stopping only joins — answers and closes but does not run `shutdown_all` or signal again. It comes
-    /// after the first signalled, so this checks the latch, not an overlap with a running `shutdown_all`.
+    /// A second `StopDaemon` on the same `ConnectionCore` only joins — answers and closes but does not run `shutdown_all` or signal again. It
+    /// comes after the first signalled, so this checks the latch, not an overlap with a running `shutdown_all`. The latch is per core, so per
+    /// connection: two sessions sharing one core, as here, do not occur in production.
     // Known limit: the negative half waits a bounded real time; a second run slower than that would pass unseen.
     #[tokio::test]
     async fn a_stop_daemon_after_the_shutdown_signalled_only_answers_and_closes() {
