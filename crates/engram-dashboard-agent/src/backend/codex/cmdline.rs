@@ -308,10 +308,19 @@ mod tests {
     use crate::backend::hooks::HookRef;
 
     const PINNED_BARE: usize = 940;
-    const PINNED_FIRST: usize = 324;
-    const PINNED_EACH_MORE: usize = 261;
     const PINNED_WITH_PRIMING: usize = 2549;
     const PINNED_HOOKS_THAT_FIT: usize = 21;
+
+    /// The pinned first hook and each further one, `(first, each_more)`. Every hook adds a trust key naming codex's
+    /// session-flags source, which `hook_assembly::session_flags_source` spells per OS — `C:\<session-flags>\config.toml`
+    /// on Windows, `/<session-flags>/config.toml` elsewhere; written on the line, the Windows key costs 8 units more.
+    fn pinned_hook_costs() -> (usize, usize) {
+        if engram_dashboard_platform::os::windows_paths() {
+            (324, 261)
+        } else {
+            (316, 253)
+        }
+    }
 
     fn line<'a>(
         mode: AgentOutputFormat,
@@ -904,17 +913,18 @@ mod tests {
             let assembly = assembled(&line).unwrap();
             needed_with(&line, &assembly.config_args, &assembly.hook_args).unwrap()
         };
+        let (first, each_more) = pinned_hook_costs();
         let bare = needed(&hook_line(AgentOutputFormat::Terminal, &[], &[])).unwrap();
         assert_eq!(bare, PINNED_BARE, "the terminal line without hooks");
-        assert_eq!(cost(1) - bare, PINNED_FIRST, "the first hook");
+        assert_eq!(cost(1) - bare, first, "the first hook");
         assert_eq!(
             cost(2) - cost(1),
-            PINNED_EACH_MORE,
+            each_more,
             "each further hook on the same event"
         );
         assert_eq!(
             cost(3) - cost(2),
-            PINNED_EACH_MORE,
+            each_more,
             "each further hook on the same event"
         );
     }

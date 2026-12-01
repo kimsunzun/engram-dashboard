@@ -70,7 +70,8 @@ impl ReaperDeps {
         //   next poll (100ms). Harmless — the terminal transition is the pump's alone (ADR-0005), and the link's `GroupOwner` drops with
         //   the last reference.
         // ★A contained pump panic ends differently (ADR-0292 decision 6)★: the CLI arrives alive, and this drop (if last) releases the
-        //   group owner so `KILL_ON_JOB_CLOSE` ends the CLI tree. Non-Windows: the group owner is a no-op, so the CLI may remain (unmeasured).
+        //   group owner so `KILL_ON_JOB_CLOSE` ends the CLI tree. Unix: the owner's drop signals the CLI's process group (ADR-0430);
+        //   descendants that left the group may remain.
         drop(removed);
 
         // 2.5. ★The single convergence point of every terminal★ — crash, EOF, normal exit, user kill: no discard is missed. Only the

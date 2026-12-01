@@ -1,7 +1,8 @@
 //! The OS layer for processes tied into one group — the strong owner [`GroupOwner`], the weak handle [`GroupRef`], and the concrete types
 //!   the handle hands out (pinned member [`PinnedMember`], join-notification port
 //! [`BirthPort`], value [`MemberFacts`], [`PortOutcome`], [`MemberOutcome`]). On Windows it is a Job Object (the private `windows` part;
-//!   this module moves that type into its own public types); on other OSes a shell that ties nothing.
+//!   this module moves that type into its own public types); on unix [`GroupOwner`] is the child's own process group (ADR-0430) and
+//!   the weak handle, member pins and birth watching are placeholders that answer like a group whose owner is gone.
 //!
 //! It does not know what to end (ADR-0266 decision 3) — choosing or backing off belongs to the caller's adapter; here it only asks the OS
 //!   whether a number is a group member, pins it, reads facts through that handle and ends it.
@@ -14,7 +15,11 @@
 // ADR-0262, ADR-0266, ADR-0275
 
 use std::io;
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::OnceLock;
 #[cfg(windows)]
 use std::sync::Weak;
 use std::time::Duration;
@@ -36,11 +41,30 @@ pub const GROUP_GONE: io::ErrorKind = io::ErrorKind::NotConnected;
 ///   members (`KILL_ON_JOB_CLOSE`) — if a [`GroupRef`] is mid-call the handle closes when that call ends.
 /// ★Not `Clone`★ — the type enforces only "one strong owner per group"; who that owner is (launch path, tree handle) is kept by the
 ///   arrangement (ADR-0275 decision 11). Outward it hands out only [`Self::downgrade`]'s weak handle.
-/// Outside Windows it ties nothing — `new`, `adopt`, `terminate` are `Ok`, `active_processes` is `Unsupported`, `downgrade` is `None`.
-// ADR-0266, ADR-0275
+/// Unix = the process group the first adopted child leads; it records that group's id and the leader's start time, nothing more
+///   (fail-closed). [`Self::terminate`] and a drop that comes before any `terminate` send `SIGKILL` to that group, but only while it
+///   provably is still ours (the [`Self::terminate`] doc). Descendants that leave the group themselves (`setsid`, `setpgid`, job-control
+///   background jobs of an interactive shell) are not reached — a Job would hold them. `active_processes` is `Unsupported` and
+///   `downgrade` `None` there.
+// ADR-0266, ADR-0275, ADR-0430
 pub struct GroupOwner {
     #[cfg(windows)]
     job: Arc<windows::JobObjectHandle>,
+    #[cfg(unix)]
+    leader: OnceLock<Leader>,
+    /// Set once the group has been ended — by `terminate`, the drop or a successful [`LeaderExitSweep::end_rest`]; shared with the
+    ///   sweeps so whichever comes later sends nothing (a late one must not signal a group number that may have been reused).
+    #[cfg(unix)]
+    ended: Arc<AtomicBool>,
+}
+
+/// The group a unix [`GroupOwner`] recorded at its first adoption — the leader's pid, which is the group's id, and its start time
+///   (scale of [`crate::process::process_creation_time`]).
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy)]
+struct Leader {
+    pgid: libc::pid_t,
+    start: u64,
 }
 
 impl GroupOwner {
@@ -52,42 +76,59 @@ impl GroupOwner {
                 job: Arc::new(windows::JobObjectHandle::new()?),
             })
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
         {
-            Ok(Self {})
+            Ok(Self {
+                leader: OnceLock::new(),
+                ended: Arc::new(AtomicBool::new(false)),
+            })
         }
     }
 
     /// Puts the process with that number into the group. ★Putting it in after launching leaves children launched before as outside the
     ///   group★ — close it by launching suspended, putting in, then waking ([`crate::spawn::prepare_tree_root`], [`crate::spawn::TreeRoot`]).
+    /// Unix: a child cannot change group once it has exec'd, so nothing is moved — the first `adopt` is `Ok` only if `pid` leads its own
+    ///   process group (launch it with [`crate::spawn::prepare_group_member`], or through a pseudo-terminal, which makes it a session
+    ///   leader) and its start time reads; later ones only if `pid` is in that group. ★Pass a pid you hold unreaped★ (a std `Child`
+    ///   not yet waited) — a reaped number may already be someone else's, and this cannot check it. `Err` records nothing.
+    // ADR-0430
     pub fn adopt(&self, pid: u32) -> io::Result<()> {
         #[cfg(windows)]
         {
             self.job.assign(pid)
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
         {
-            let _ = pid;
-            Ok(())
+            adopt_leader(&self.leader, pid)
         }
     }
 
     /// Ends all members with `exit_code` — it only starts the ending and returns. Whether everything has ended is checked with
     /// [`Self::active_processes`].
-    // ADR-0001
+    /// Unix: `SIGKILL` to the recorded group (signals carry no exit code; `exit_code` is unused); nothing recorded, or the group
+    ///   already ended (an earlier `terminate` or a successful [`LeaderExitSweep::end_rest`]) = `Ok` without any system call. It never signals group 1 or this process's own group, and checks the leader's number first: nobody holds it
+    ///   (the usual case after the caller reaped the leader) → signal, since a number in use as a live group's id is never handed to
+    ///   a new process, so a group with that id is still ours; a holder (a zombie too) with another start time → nothing to end (the
+    ///   group emptied and the number was reused); a holder whose start time cannot be read → `Err`, not signalled (ADR-0257); the
+    ///   leader itself → signal. `ESRCH` from the signal (the group emptied meanwhile) is `Ok`. Accepted gaps: the window between this
+    ///   check and the signal, and a number reused by a new group whose creator also exited already (needs pid wraparound within it).
+    // ADR-0001, ADR-0430
     pub fn terminate(&self, exit_code: u32) -> io::Result<()> {
         #[cfg(windows)]
         {
             self.job.terminate(exit_code)
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
         {
             let _ = exit_code;
-            Ok(())
+            if self.ended.swap(true, Ordering::AcqRel) {
+                return Ok(());
+            }
+            kill_recorded(self.leader.get())
         }
     }
 
-    /// Number of processes in the group that have not yet ended. Outside Windows = `Unsupported`.
+    /// Number of processes in the group that have not yet ended. Outside Windows = `Unsupported` (no member count there — ADR-0430).
     pub fn active_processes(&self) -> io::Result<u32> {
         #[cfg(windows)]
         {
@@ -99,7 +140,20 @@ impl GroupOwner {
         }
     }
 
-    /// A weak handle that does not hold the group. `None` = this OS has no means of tying a group together (outside Windows).
+    /// What ends the rest of the group once its leader has exited and been reaped — handed to whoever watches that exit (the
+    ///   pseudo-terminal path's watcher). Take it after [`Self::adopt`]; it holds only what adoption recorded, not the group.
+    // ADR-0434
+    pub fn after_leader_exit(&self) -> LeaderExitSweep {
+        LeaderExitSweep {
+            #[cfg(unix)]
+            leader: self.leader.get().copied(),
+            #[cfg(unix)]
+            ended: Arc::clone(&self.ended),
+        }
+    }
+
+    /// A weak handle that does not hold the group. `None` = this OS hands out no weak handle (outside Windows — a placeholder there,
+    ///   ADR-0430).
     pub fn downgrade(&self) -> Option<GroupRef> {
         #[cfg(windows)]
         {
@@ -111,6 +165,141 @@ impl GroupOwner {
         {
             None
         }
+    }
+}
+
+/// Like a Job closing on Windows: a group whose owner goes without [`GroupOwner::terminate`] is ended — an agent that exits on
+///   its own, a launch that fails after adoption. Same guard as `terminate`; a failure has nowhere to go (no logging in this module).
+// ADR-0430
+#[cfg(unix)]
+impl Drop for GroupOwner {
+    fn drop(&mut self) {
+        if !self.ended.swap(true, Ordering::AcqRel) {
+            let _ = kill_recorded(self.leader.get());
+        }
+    }
+}
+
+/// Ends the members left in a group after its leader exited and was reaped ([`GroupOwner::after_leader_exit`]).
+/// Unix: the same guarded `killpg` as [`GroupOwner::terminate`] on the group recorded at adoption — a member that ignores the
+///   terminal hang-up (or never gets it) and keeps the pseudo-terminal open would otherwise keep its reader from EOF, so the path never
+///   finalizes and the owner that would end it is never dropped. Windows: nothing — closing the pseudo console ends its attached
+///   clients and wakes the reader, and the Job ends the rest when its owner drops.
+// ADR-0434
+#[derive(Debug, Clone)]
+pub struct LeaderExitSweep {
+    #[cfg(unix)]
+    leader: Option<Leader>,
+    #[cfg(unix)]
+    ended: Arc<AtomicBool>,
+}
+
+impl LeaderExitSweep {
+    /// Unix: `Ok` when nothing was recorded, the group is gone or was signalled, or its owner already ended it (terminated or
+    ///   dropped — then nothing is sent); `Err` as [`GroupOwner::terminate`], and the owner stays armed. A successful call disarms
+    ///   the owner's later `terminate` and drop; one that races the owner's own end may signal alongside it. Windows: `Ok`, no
+    ///   system call.
+    // ADR-0430
+    pub fn end_rest(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            Ok(())
+        }
+        #[cfg(unix)]
+        {
+            if self.ended.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            // Marked only after a successful kill — an owner ending the group at the same instant kills too (a second guarded kill
+            //   is harmless), and a failed sweep leaves the owner armed.
+            kill_recorded(self.leader.as_ref())?;
+            self.ended.store(true, Ordering::Release);
+            Ok(())
+        }
+    }
+}
+
+/// [`GroupOwner::adopt`] on unix.
+// ADR-0430
+#[cfg(unix)]
+fn adopt_leader(leader: &OnceLock<Leader>, pid: u32) -> io::Result<()> {
+    use crate::process::{not_one_process, probe, signal_target, UnixProbe};
+    let target = signal_target(pid).ok_or_else(|| not_one_process(pid))?;
+    // SAFETY: `getpgid` only reads a positive pid.
+    let pgid = unsafe { libc::getpgid(target) };
+    let lookup = (pgid == -1).then(io::Error::last_os_error);
+    if let Some(recorded) = leader.get() {
+        return if lookup.is_none() && pgid == recorded.pgid {
+            Ok(())
+        } else {
+            Err(outside_group(pid, recorded.pgid, lookup))
+        };
+    }
+    let start = match (lookup.as_ref().and_then(io::Error::raw_os_error), probe(pid)) {
+        (None, UnixProbe::Running(start) | UnixProbe::Zombie(start)) if pgid == target => start,
+        // macOS answers `ESRCH` for an unreaped zombie; its record (zombies included) still names it — and a child of ours led its
+        //   group from exec on, as no later change is possible.
+        (Some(libc::ESRCH), UnixProbe::Zombie(start)) => start,
+        (_, found) => {
+            return Err(io::Error::other(format!(
+                "PID {pid} does not lead a process group of its own (group {pgid}, {found:?}, {lookup:?})"
+            )))
+        }
+    };
+    let mine = Leader {
+        pgid: target,
+        start,
+    };
+    match leader.set(mine) {
+        Ok(()) => Ok(()),
+        Err(_) if leader.get().is_some_and(|recorded| recorded.pgid == target) => Ok(()),
+        Err(_) => Err(outside_group(pid, target, None)),
+    }
+}
+
+#[cfg(unix)]
+fn outside_group(pid: u32, pgid: libc::pid_t, lookup: Option<io::Error>) -> io::Error {
+    match lookup {
+        Some(e) => io::Error::new(e.kind(), format!("PID {pid}: read its process group: {e}")),
+        None => io::Error::other(format!("PID {pid} is not in process group {pgid}")),
+    }
+}
+
+/// The guarded `killpg` of [`GroupOwner::terminate`] and its drop — the rules are in the `terminate` doc.
+// ADR-0430
+#[cfg(unix)]
+fn kill_recorded(leader: Option<&Leader>) -> io::Result<()> {
+    use crate::process::{probe, UnixProbe};
+    let Some(leader) = leader else {
+        return Ok(());
+    };
+    // SAFETY: `getpgrp` takes nothing and cannot fail.
+    if leader.pgid <= 1 || leader.pgid == unsafe { libc::getpgrp() } {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("process group {} is not one to end", leader.pgid),
+        ));
+    }
+    match probe(leader.pgid as u32) {
+        UnixProbe::Gone => {}
+        UnixProbe::Running(start) | UnixProbe::Zombie(start) if start == leader.start => {}
+        UnixProbe::Running(_) | UnixProbe::Zombie(_) => return Ok(()),
+        UnixProbe::Unknown => {
+            return Err(io::Error::other(format!(
+                "read the start time of process group leader {}",
+                leader.pgid
+            )))
+        }
+    }
+    // SAFETY: a group id above 1 that is not our own; `killpg` only reads its arguments.
+    if unsafe { libc::killpg(leader.pgid, libc::SIGKILL) } == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    if e.raw_os_error() == Some(libc::ESRCH) {
+        Ok(())
+    } else {
+        Err(e)
     }
 }
 
@@ -156,8 +345,8 @@ impl GroupRef {
 
     /// Pins the process with that number **only when it is a member of this group** and reads the facts once; liveness is not checked.
     ///   `kill` = also opens the terminate right. `Ok(None)` = no such process, outside this group (including one
-    /// only in an outer Job wrapping this group), owner gone, or no group on this OS. `Err` = open failure other than absence (access
-    ///   denied …) or membership query failure.
+    /// only in an outer Job wrapping this group), owner gone, or no member pins on this OS (outside Windows). `Err` = open failure
+    ///   other than absence (access denied …) or membership query failure.
     pub fn pin_member(&self, pid: u32, kill: bool) -> io::Result<Option<PinnedMember>> {
         #[cfg(windows)]
         {
@@ -182,8 +371,8 @@ impl GroupRef {
     ///   and `KILL_ON_JOB_CLOSE` is delayed as long as `start` blocks, so `start` only spawns the notification-taking
     /// thread and does not block. Members already inside are announced again as `Joined` on attaching; notifications for a member changing
     ///   state during attaching may be missed (MS Learn). ★Call once per group★ (a second call is not
-    /// blocked here). `Err` kinds: [`GROUP_GONE`] = owner gone (`start` not called) · `Unsupported` = no group on this OS (`start` not
-    ///   called) · anything else = `start`'s error or an OS failure creating the port/attaching.
+    /// blocked here). `Err` kinds: [`GROUP_GONE`] = owner gone (`start` not called) · `Unsupported` = no join notifications on this OS
+    ///   (`start` not called) · anything else = `start`'s error or an OS failure creating the port/attaching.
     pub fn watch_births(
         &self,
         start: impl FnOnce(Arc<BirthPort>) -> io::Result<()>,
@@ -390,7 +579,10 @@ fn group_gone() -> io::Error {
 
 #[cfg(not(windows))]
 fn no_group_here() -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, "this OS has no process groups")
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "this OS has no group member queries or join notifications",
+    )
 }
 
 #[cfg(test)]
@@ -436,6 +628,227 @@ mod tests {
                 .kind(),
             refused
         );
+    }
+
+    // ── real processes (unix, ADR-0430) ──
+
+    /// `sh -c <script>` leading a process group of its own, stdin piped (a gate for `read _`), stdout piped.
+    #[cfg(unix)]
+    fn spawn_group_leader(script: &str) -> std::process::Child {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", script])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        crate::spawn::prepare_group_member(&mut cmd);
+        cmd.spawn().expect("spawn sh")
+    }
+
+    /// The first line the child prints, as a pid — the script prints `$!` of the background `sleep`.
+    #[cfg(unix)]
+    fn printed_pid(child: &mut std::process::Child) -> u32 {
+        use std::io::BufRead;
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.as_mut().expect("stdout pipe"))
+            .read_line(&mut line)
+            .expect("read the printed pid");
+        line.trim().parse().expect("a pid line")
+    }
+
+    #[cfg(unix)]
+    fn wait_gone(what: &str, pid: u32, start: u64) {
+        use crate::process::{presence, Presence};
+        crate::testing::wait_until(what, || {
+            (presence(pid, start) == Presence::Gone).then_some(())
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminate_kills_the_leader_and_a_grandchild_in_its_group() {
+        use crate::process::process_creation_time;
+        use std::os::unix::process::ExitStatusExt;
+        let owner = super::GroupOwner::new().expect("group");
+        let mut leader = spawn_group_leader("sleep 30 & echo $!; wait");
+        owner.adopt(leader.id()).expect("adopt the leader");
+        let grandchild = printed_pid(&mut leader);
+        let grandchild_start = process_creation_time(grandchild).expect("grandchild start time");
+        owner
+            .adopt(grandchild)
+            .expect("a member of the recorded group is accepted");
+
+        owner.terminate(1).expect("terminate");
+        let status = leader.wait().expect("reap the leader");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
+        wait_gone("the grandchild to end", grandchild, grandchild_start);
+    }
+
+    /// The production order — the transport reaps its child first, then terminates the group: the leader's number is free by then,
+    ///   and the grandchild left in the group still ends.
+    #[cfg(unix)]
+    #[test]
+    fn terminate_after_the_leader_was_reaped_still_kills_a_grandchild() {
+        use crate::process::{pid_alive, process_creation_time};
+        let owner = super::GroupOwner::new().expect("group");
+        let mut leader = spawn_group_leader("sleep 30 & echo $!; read _");
+        owner.adopt(leader.id()).expect("adopt the leader");
+        let grandchild = printed_pid(&mut leader);
+        let grandchild_start = process_creation_time(grandchild).expect("grandchild start time");
+
+        crate::testing::open_gate(&mut leader);
+        assert!(leader.wait().expect("reap the leader").success());
+        assert!(
+            pid_alive(grandchild),
+            "premise: the grandchild outlives its parent"
+        );
+
+        owner.terminate(1).expect("terminate");
+        wait_gone("the grandchild to end", grandchild, grandchild_start);
+    }
+
+    /// Like a Job closing: an owner dropped without `terminate` ends its group — the leader and a grandchild in it.
+    #[cfg(unix)]
+    #[test]
+    fn dropping_an_owner_that_never_terminated_ends_its_group() {
+        use crate::process::process_creation_time;
+        use std::os::unix::process::ExitStatusExt;
+        let owner = super::GroupOwner::new().expect("group");
+        let mut leader = spawn_group_leader("sleep 30 & echo $!; read _");
+        owner.adopt(leader.id()).expect("adopt the leader");
+        let grandchild = printed_pid(&mut leader);
+        let grandchild_start = process_creation_time(grandchild).expect("grandchild start time");
+        drop(owner);
+        let status = leader.wait().expect("reap the leader");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
+        wait_gone("the grandchild to end", grandchild, grandchild_start);
+    }
+
+    /// The guard of the group kill: a holder of the leader's number born at another time means the number was reused — nothing
+    ///   is signalled and the holder lives.
+    #[cfg(unix)]
+    #[test]
+    fn a_recorded_leader_whose_number_has_another_start_time_is_not_signalled() {
+        use crate::process::process_creation_time;
+        let mut holder = spawn_group_leader("read _");
+        let pgid = holder.id() as libc::pid_t;
+        let start = process_creation_time(holder.id()).expect("start time");
+        let stale = super::Leader {
+            pgid,
+            start: start.wrapping_add(1),
+        };
+        let outcome = super::kill_recorded(Some(&stale));
+        crate::testing::open_gate(&mut holder);
+        let status = holder.wait().expect("reap the holder");
+        outcome.expect("a reused number is nothing to end");
+        // A signal is delivered asynchronously — only the exit status shows for certain whether one came.
+        assert!(
+            status.success(),
+            "the holder of a reused number was signalled: {status:?}"
+        );
+    }
+
+    /// The owner and its sweeps share one "ended" mark: a sweep that comes after the group was already ended sends nothing — the
+    ///   group's number may belong to someone else by then.
+    #[cfg(unix)]
+    #[test]
+    fn a_sweep_after_the_group_was_ended_signals_nobody() {
+        use crate::process::process_creation_time;
+        let mut holder = spawn_group_leader("read _");
+        let leader = super::Leader {
+            pgid: holder.id() as libc::pid_t,
+            start: process_creation_time(holder.id()).expect("start time"),
+        };
+        let late = super::LeaderExitSweep {
+            leader: Some(leader),
+            ended: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        };
+        let outcome = late.end_rest();
+        crate::testing::open_gate(&mut holder);
+        let status = holder.wait().expect("reap the holder");
+        outcome.expect("an ended group is nothing to end");
+        assert!(
+            status.success(),
+            "a sweep after the end signalled the group: {status:?}"
+        );
+    }
+
+    /// The other direction: once a sweep has ended the group (the shared mark is set), the owner's `terminate` and drop send
+    ///   nothing — the group's number may already belong to someone else.
+    #[cfg(unix)]
+    #[test]
+    fn an_owner_whose_group_a_sweep_ended_signals_nobody() {
+        let owner = super::GroupOwner::new().expect("group");
+        let mut holder = spawn_group_leader("read _");
+        owner.adopt(holder.id()).expect("adopt the leader");
+        // What a successful `end_rest` leaves behind, without its kill — so a signal from the owner would show.
+        owner
+            .ended
+            .store(true, std::sync::atomic::Ordering::Release);
+        let terminated = owner.terminate(1);
+        drop(owner);
+        crate::testing::open_gate(&mut holder);
+        let status = holder.wait().expect("reap the holder");
+        terminated.expect("an ended group is nothing to end");
+        assert!(
+            status.success(),
+            "the owner signalled a group a sweep had ended: {status:?}"
+        );
+    }
+
+    /// The guard never signals our own process group (nor group 1).
+    #[cfg(unix)]
+    #[test]
+    fn our_own_process_group_and_group_one_are_refused() {
+        // SAFETY: `getpgrp` takes nothing and cannot fail.
+        let ours = unsafe { libc::getpgrp() };
+        for pgid in [ours, 1] {
+            let refused = super::kill_recorded(Some(&super::Leader { pgid, start: 1 }))
+                .expect_err("must be refused");
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{pgid}");
+        }
+    }
+
+    /// Fail-closed: a child in someone else's group (here ours — no group of its own) is not adopted, nothing is recorded, and
+    ///   neither `terminate` nor the drop signals anybody.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_leader_is_not_adopted_and_an_empty_owner_signals_nobody() {
+        let owner = super::GroupOwner::new().expect("group");
+        let mut stranger = std::process::Command::new("sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        assert!(
+            owner.adopt(stranger.id()).is_err(),
+            "adopted a child that leads no group"
+        );
+        assert!(owner.adopt(0).is_err(), "PID 0 names no process");
+
+        owner.terminate(1).expect("nothing recorded is Ok");
+        drop(owner);
+        let alive = stranger.try_wait().expect("status").is_none();
+        let _ = stranger.kill();
+        let _ = stranger.wait();
+        assert!(alive, "an owner with nothing recorded signalled someone");
+    }
+
+    /// Once a group is recorded, a process of another group is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_of_another_group_is_refused_after_the_first_adoption() {
+        let owner = super::GroupOwner::new().expect("group");
+        let mut ours = spawn_group_leader("read _");
+        let mut other = spawn_group_leader("read _");
+        owner.adopt(ours.id()).expect("adopt the leader");
+        let refused = owner.adopt(other.id());
+        for child in [&mut ours, &mut other] {
+            crate::testing::open_gate(child);
+            let _ = child.wait();
+        }
+        assert!(refused.is_err(), "adopted a second group's leader");
     }
 
     // ── real processes (Windows) — each test launches only a few, one after another: do not launch them in a burst (local parallel limit `--test-threads=4` — `.claude/skill-bindings/qa.md` 「모듈별 명령」) ── // hangul-ok

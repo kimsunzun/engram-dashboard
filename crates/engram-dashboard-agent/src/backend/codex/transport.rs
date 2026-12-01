@@ -23,8 +23,8 @@
 //! ★Known limits — remove an item only together with its fix★:
 //!   - **The turn has no deadline** (only the `turn/start` response does): a turn ending with only an `error` notification never opens the
 //!     gate, and [`AgentTransport::send_input`] then reports "the queue is full" for the wrong reason.
-//!   - **Non-Windows cannot reap grandchildren** (no Job Object, no process groups); a peer that closes only stdout and lives leaves an
-//!     orphan there (Windows: `KILL_ON_JOB_CLOSE` on link drop).
+//!   - **Unix reaps only grandchildren that stay in the child's process group** (ADR-0430); one that leaves it (`setsid`, `setpgid`)
+//!     survives teardown there (Windows: the Job holds it — `KILL_ON_JOB_CLOSE` on link drop).
 //!   - **Job Object enrolment is after spawn** — a grandchild born in between escapes (`pty.rs` · `stdio.rs` the same). Precedent fix:
 //!     `usage::process` + `spawn::prepare_tree_root`.
 //!   - [`AgentTransport::interrupt`] ignores the closed marker and can return `Ok` for one line dropped at closing.
@@ -57,7 +57,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
+use std::process::{ChildStderr, ChildStdin, ChildStdout};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -86,7 +86,7 @@ use super::protocol::{
 use crate::backend::{FirstTurnSink, SessionIdSink};
 use crate::launch::{HookTrust, Notice};
 use crate::output_core::{estimate_cost_bytes, OutputCore, REPLAY_MAX_BYTES, REPLAY_MAX_EVENTS};
-use crate::transport::spawn::{drain_stderr, spawn_piped, PipedChild};
+use crate::transport::spawn::{drain_stderr, spawn_piped, PipedChild, ReapingChild};
 use crate::transport::{AgentTransport, LinkResolution, LinkSink, OutputDecoder};
 use crate::types::{
     AgentId, CommandSpec, ControlCaps, DeliveryAck, DropCause, InputCaps, InputEvent, InputOrigin,
@@ -1247,7 +1247,8 @@ pub(crate) struct AppServerOpen {
 
 pub(crate) struct CodexAppServerTransport {
     /// Shared by the pump (try_wait) and shutdown (kill+wait). std `Child` caches the status after wait, so a double wait is harmless.
-    child: Arc<Mutex<Child>>,
+    ///   The last owner reaps it ([`ReapingChild`]).
+    child: Arc<Mutex<ReapingChild>>,
     /// ★Only the writer thread takes it★ — if the reader took this lock, the module header's deadlock would stand. Only the last step of
     /// [`AgentTransport::shutdown`] touches it, with `try_lock` (no blocking).
     stdin: Arc<Mutex<Option<ChildStdin>>>,
@@ -3620,7 +3621,7 @@ fn reader_loop(
     stdout: ChildStdout,
     shutdown: Arc<AtomicBool>,
     mut reader: Reader,
-    child: Arc<Mutex<Child>>,
+    child: Arc<Mutex<ReapingChild>>,
 ) -> TerminalReason {
     // ★This guard stands at the very top★ — wherever unwind comes from below, `Drop` runs.
     let _exit = ReaderExit {
@@ -3973,7 +3974,8 @@ impl AgentTransport for CodexAppServerTransport {
             let _ = child.wait();
         }
 
-        // Grandchildren (codex under the cmd shim, MCP children launched at thread/start) end together too; a no-op on an OS with no group.
+        // Grandchildren (codex under the cmd shim, MCP children launched at thread/start) end together too — on unix those still in the
+        //   child's process group (ADR-0430).
         let _ = self.group.terminate(1);
 
         // If try_lock fails (write_all not yet released), skip — the OS reclaims an uncleaned `ChildStdin` on drop. ★No blocking lock★.

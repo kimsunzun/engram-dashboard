@@ -3087,10 +3087,7 @@ mod tests {
         let (core, _rx) = test_core();
         let mut profile = engram_dashboard_agent::profile::AgentProfile::new(
             "ws-no-resume".into(),
-            engram_dashboard_agent::profile::AgentCommand::Shell {
-                program: "cmd.exe".into(),
-                args: vec!["/c".into(), "exit".into()],
-            },
+            shell_that_exits_at_once(),
             std::env::temp_dir(),
             vec![],
             false,
@@ -3141,10 +3138,7 @@ mod tests {
         let (core, _rx) = test_core();
         let mut profile = engram_dashboard_agent::profile::AgentProfile::new(
             "ws-explicit-resume".into(),
-            engram_dashboard_agent::profile::AgentCommand::Shell {
-                program: "cmd.exe".into(),
-                args: vec!["/c".into(), "exit".into()],
-            },
+            shell_that_exits_at_once(),
             std::env::temp_dir(),
             vec![],
             false,
@@ -3180,6 +3174,18 @@ mod tests {
             "an explicit resume request was blocked by the resume axis — that bypass is intended so changing it needs a decision first: {events:?}"
         );
         let _ = core.manager.kill_agent(created.id);
+    }
+
+    /// A shell command that ends at once — the OS console shell with its run-and-exit switch.
+    fn shell_that_exits_at_once() -> engram_dashboard_agent::profile::AgentCommand {
+        #[cfg(windows)]
+        let (program, args) = ("cmd.exe", ["/c", "exit"]);
+        #[cfg(not(windows))]
+        let (program, args) = ("sh", ["-c", "exit"]);
+        engram_dashboard_agent::profile::AgentCommand::Shell {
+            program: program.into(),
+            args: args.map(Into::into).to_vec(),
+        }
     }
 
     fn test_core_with_control_registry() -> (ConnectionCore, Arc<ControlRegistry>) {

@@ -11,15 +11,22 @@
 //! ★Why creation time too★: the OS reuses PIDs; if the daemon dies and another process gets its PID, "PID alive" alone is a false-live. So
 //!   the decision is "PID alive AND its current creation time == the recorded value", which
 //! tells PID reuse apart directly.
+//!
+//! Unix (ADR-0430): existence is `kill(pid, 0)` (`ESRCH` = gone, `EPERM` = exists); the start time is Linux `/proc/<pid>/stat`
+//!   (folded with the boot id) or macOS `proc_pidinfo`, read only after `kill` said the pid exists. A zombie (exited, not yet
+//!   reaped) reads gone for liveness ([`pid_alive`], [`presence`], [`terminate_if_same`]) but [`process_start`] still reads its
+//!   start time — as Windows reads an exited process whose object someone holds. The process table, [`child_pids`] and
+//!   [`kill_tree`] are placeholders there.
 
 // ADR-0266
 
 /// The result of asking one PID's start time — "could not read" is not lumped into one branch.
 /// - `Known` = the creation time of the process with that PID (scale of [`process_creation_time`]). ★Even if it ended, while someone holds
 ///   the handle (the process object remains) it is `Known`★ — not "alive".
-/// - `Gone` = no process object with that number now (only when the open failure is 87).
-/// - `Unknown` = existence unknown — could not open (rights or other reason) or the time query failed; PID 0 and an OS without this means
-///   land here too.
+/// - `Gone` = no process object with that number now (Windows: only when the open failure is 87; unix: `kill(pid, 0)` answers `ESRCH`,
+///   or the PID is above `i32::MAX`, which no unix process can have).
+/// - `Unknown` = existence unknown — could not open (rights or other reason) or the time query failed; PID 0 lands here too, and on
+///   unix a hidden or missing `/proc` entry (Linux `hidepid`) or a refused `proc_pidinfo` (macOS `EPERM`).
 // ADR-0257
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessStart {
@@ -67,8 +74,13 @@ pub fn process_start(pid: u32) -> ProcessStart {
     ProcessStart::Known(((creation.dwHighDateTime as u64) << 32) | (creation.dwLowDateTime as u64))
 }
 
-/// u64 = the high/low 32 bits of GetProcessTimes lpCreationTime (FILETIME — 100 ns intervals since 1601-01-01 UTC) joined. Invariant for
-///   one process, different for a reused PID.
+/// One `u64` per process, invariant for that process, different for a reused PID, ordered by creation within one OS (callers compare
+///   order: the shell's `daemon_client::link::route::can_stop`, [`subtree`]). Windows = the high/low 32 bits of GetProcessTimes
+///   lpCreationTime (FILETIME — 100 ns intervals since 1601-01-01 UTC) joined. Linux = a hash of `/proc/sys/kernel/random/boot_id` in the high 24 bits and the start
+///   tick since boot (`/proc/<pid>/stat` field 22) in the low 40, so a record from another boot never matches and one boot keeps
+///   creation order; never 0. macOS = `proc_pidinfo` start seconds × 10⁶ + microseconds (wall clock, like Windows). Values from
+///   different OSes are never compared.
+// ADR-0430
 pub fn process_creation_time(pid: u32) -> Option<u64> {
     match process_start(pid) {
         ProcessStart::Known(start) => Some(start),
@@ -77,7 +89,6 @@ pub fn process_creation_time(pid: u32) -> Option<u64> {
 }
 
 /// The value the daemon records in daemon.json.
-#[cfg(windows)]
 pub fn current_process_start_time() -> Option<u64> {
     process_creation_time(std::process::id())
 }
@@ -147,18 +158,19 @@ pub fn pid_alive(pid: u32) -> bool {
 /// Whether one process identity is still running — the three answers of [`presence`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Presence {
-    /// Running: the creation time matches (or none was given) and the exit code is still `STILL_ACTIVE`.
+    /// Running: the creation time matches (or none was given) and the exit code is still `STILL_ACTIVE` (unix: not a zombie).
     Alive,
-    /// Not that running process any more: open failed with 87, the creation time differs from a nonzero `start_time` (number reused), or
-    ///   the process exited though someone holds its object.
+    /// Not that running process any more: open failed with 87 (unix: `kill` answered `ESRCH`, or a PID above `i32::MAX`), the creation time differs from a nonzero
+    ///   `start_time` (number reused), or the process exited though someone holds its object (unix: a zombie).
     Gone,
-    /// Cannot tell — any other open failure (access denied …) or a failed query. ★Never read it as gone★. PID 0 and an OS without this
-    ///   means land here too.
+    /// Cannot tell — any other open failure (access denied …) or a failed query (unix: the start time or state could not be read).
+    ///   ★Never read it as gone★. PID 0 lands here too.
     Unknown,
 }
 
-/// Is `pid` still the running process born at `start_time` (scale of [`process_creation_time`]) — decided on **one handle**: open,
-///   creation time, exit code. `start_time == 0` (unknown) skips the creation-time comparison,
+/// Is `pid` still the running process born at `start_time` (scale of [`process_creation_time`]) — Windows: decided on **one handle**:
+///   open, creation time, exit code; unix: `kill(pid, 0)`, then the state and start time from one read of the process record.
+///   `start_time == 0` (unknown) skips the creation-time comparison,
 /// so only 87 or the exit code can say gone. ★An exited process whose object someone holds is gone here★ — [`process_start`] still reads
 ///   its creation time (`Known`). Known residue: a process that exited with code 259
 /// (`STILL_ACTIVE`) reads as running — the OS gives no other signal on this handle.
@@ -226,7 +238,6 @@ pub fn presence(pid: u32, start_time: u64) -> Presence {
 /// [`Presence::Alive`] → live; [`Presence::Gone`] → dead (an exited process whose object is held is dead); [`Presence::Unknown`] → live
 ///   only when expected_start==0 (unknown; old daemon.json compatibility —
 /// the creation time cannot be compared, so **decide conservatively**, do not label an old file stale), dead with a nonzero expected_start.
-#[cfg(windows)]
 pub fn pid_alive_with_start_time(pid: u32, expected_start: u64) -> bool {
     if pid == 0 {
         return false;
@@ -315,7 +326,7 @@ fn list_ended(hr: i32) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub pid: u32,
-    /// Process creation FILETIME — the same scale as the value [`process_creation_time`] returns.
+    /// Process start time — the same scale as the value [`process_creation_time`] returns.
     pub start_time: u64,
 }
 
@@ -420,13 +431,16 @@ pub fn kill_tree(pid: u32) -> std::io::Result<()> {
     }
 }
 
-/// Ends that PID if it is still the very process born at `start_time` (creation FILETIME, scale of [`process_creation_time`]) and still
+/// Ends that PID if it is still the very process born at `start_time` (start time on the scale of [`process_creation_time`]) and still
 ///   running. Start-time check, liveness check and ending go through the **same handle** — while it is
 /// held the PID cannot pass to someone else, so a wrong process cannot be killed after checking. Descendants are not touched. `Ok(true)` =
 ///   ending handed off (no wait) · `Ok(false)` = not that process (absent, start time differs,
-/// already ended) · `Err` = could not open, read or end (access denied, ending by itself between check and ending) — not killed. Outside
-///   Windows = `Err` of kind `Unsupported` (as [`kill_tree`]).
-// ADR-0343
+/// already ended) · `Err` = could not open, read or end (access denied, ending by itself between check and ending) — not killed.
+/// Unix = `SIGKILL`; a zombie is "already ended" (`Ok(false)`); PID 0 and PIDs above `i32::MAX` are `Err` before any system call.
+///   Linux pins the process with `pidfd_open` before the start-time check and signals through that descriptor, so a PID reused after
+///   the check is never hit; where `pidfd_open` is unavailable or blocked (`ENOSYS`, `EPERM` — kernel < 5.3, seccomp), and on macOS,
+///   the start time is re-checked right before `kill` and a PID reused in between can be hit (ADR-0430 amends ADR-0343 decision 3).
+// ADR-0343, ADR-0430
 #[cfg(windows)]
 pub fn terminate_if_same(pid: u32, start_time: u64) -> std::io::Result<bool> {
     use windows::core::HRESULT;
@@ -475,43 +489,296 @@ pub fn terminate_if_same(pid: u32, start_time: u64) -> std::io::Result<bool> {
     outcome
 }
 
-// ── non-windows stub ─────────────────────────────────────────────────────────────
+// ── unix ─────────────────────────────────────────────────────────────────────────
 
-#[cfg(not(windows))]
-pub fn presence(_pid: u32, _start_time: u64) -> Presence {
-    Presence::Unknown
-}
-
-#[cfg(not(windows))]
-pub fn terminate_if_same(_pid: u32, _start_time: u64) -> std::io::Result<bool> {
-    Err(std::io::ErrorKind::Unsupported.into())
-}
-
-#[cfg(not(windows))]
-pub fn process_start(_pid: u32) -> ProcessStart {
-    ProcessStart::Unknown
-}
-
-/// non-windows: process tree enumeration not implemented (the daemon is Windows first).
+/// Placeholder: the process table is not read on unix (ADR-0430 leaves it for a later part), so [`child_pids`] is empty there.
 #[cfg(not(windows))]
 pub fn process_parent_table() -> Option<Vec<(u32, u32)>> {
     None
 }
 
-#[cfg(not(windows))]
-pub fn current_process_start_time() -> Option<u64> {
-    None
+#[cfg(unix)]
+pub fn process_start(pid: u32) -> ProcessStart {
+    match probe(pid) {
+        UnixProbe::Running(start) | UnixProbe::Zombie(start) => ProcessStart::Known(start),
+        UnixProbe::Gone => ProcessStart::Gone,
+        UnixProbe::Unknown => ProcessStart::Unknown,
+    }
 }
 
-/// non-windows: no means of liveness decision implemented — conservatively treated as alive (start_time ignored).
-#[cfg(not(windows))]
-pub fn pid_alive_with_start_time(pid: u32, _expected_start: u64) -> bool {
-    pid != 0
-}
-
-#[cfg(not(windows))]
+/// The sibling that ignores the start time. A pid that exists but whose record cannot be read is alive (conservative, as Windows
+///   answers for a process it cannot open); PID 0 and PIDs above `i32::MAX` are not.
+#[cfg(unix)]
 pub fn pid_alive(pid: u32) -> bool {
-    pid != 0
+    match probe(pid) {
+        UnixProbe::Running(_) => true,
+        UnixProbe::Zombie(_) | UnixProbe::Gone => false,
+        UnixProbe::Unknown => signal_target(pid).is_some(),
+    }
+}
+
+// ADR-0430: the zombie rule comes before the start-time match.
+#[cfg(unix)]
+pub fn presence(pid: u32, start_time: u64) -> Presence {
+    match probe(pid) {
+        UnixProbe::Running(start) if start_time == 0 || start == start_time => Presence::Alive,
+        UnixProbe::Running(_) | UnixProbe::Zombie(_) | UnixProbe::Gone => Presence::Gone,
+        UnixProbe::Unknown => Presence::Unknown,
+    }
+}
+
+#[cfg(unix)]
+pub fn terminate_if_same(pid: u32, start_time: u64) -> std::io::Result<bool> {
+    let Some(target) = signal_target(pid) else {
+        return Err(not_one_process(pid));
+    };
+    #[cfg(target_os = "linux")]
+    if let Some(answer) = terminate_through_pidfd(target, start_time) {
+        return answer;
+    }
+    // ADR-0430: the check-then-kill window ADR-0343 decision 3 otherwise forbids — macOS has no pidfd.
+    if !same_running(target, start_time)? {
+        return Ok(false);
+    }
+    // SAFETY: `target` is a positive pid (one process, never a group); `kill` only reads its arguments.
+    signal_answer(unsafe { libc::kill(target, libc::SIGKILL) })
+}
+
+/// Linux: pins the process with a pidfd before the check, then signals through it — if the pid passed to another process after
+///   the pidfd opened, the descriptor still names the first one and the signal finds it gone (`ESRCH`), so nobody else is hit.
+///   `None` = no pidfd here (`ENOSYS`, `EPERM`): the caller falls back to check-then-kill.
+// ADR-0343, ADR-0430
+#[cfg(target_os = "linux")]
+fn terminate_through_pidfd(target: libc::pid_t, start_time: u64) -> Option<std::io::Result<bool>> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // SAFETY: `pidfd_open(pid, flags)` reads two integers and returns a new descriptor or -1.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, target, 0) };
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::ENOSYS | libc::EPERM) => None,
+            Some(libc::ESRCH | libc::EINVAL) => Some(Ok(false)),
+            _ => Some(Err(e)),
+        };
+    }
+    // SAFETY: `fd` is the descriptor just opened; nothing else owns it, and `OwnedFd` closes it on every path.
+    let pidfd = unsafe { OwnedFd::from_raw_fd(fd as std::os::fd::RawFd) };
+    Some(same_running(target, start_time).and_then(|same| {
+        if !same {
+            return Ok(false);
+        }
+        // SAFETY: an open pidfd, a signal number, no `siginfo`, no flags.
+        signal_answer(unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                pidfd.as_raw_fd(),
+                libc::SIGKILL,
+                std::ptr::null_mut::<libc::siginfo_t>(),
+                0u32,
+            )
+        } as libc::c_int)
+    }))
+}
+
+/// Is `pid` still the running process born at `start_time` — a zombie or a gone pid is not; an unreadable one is `Err`.
+#[cfg(unix)]
+fn same_running(pid: libc::pid_t, start_time: u64) -> std::io::Result<bool> {
+    match probe(pid as u32) {
+        UnixProbe::Running(start) => Ok(start == start_time),
+        UnixProbe::Zombie(_) | UnixProbe::Gone => Ok(false),
+        UnixProbe::Unknown => Err(std::io::Error::other(format!(
+            "read the start time of PID {pid}"
+        ))),
+    }
+}
+
+/// A signal call's return: sent = `Ok(true)`, `ESRCH` (ended meanwhile) = `Ok(false)`, anything else = `Err`.
+#[cfg(unix)]
+fn signal_answer(returned: libc::c_int) -> std::io::Result<bool> {
+    if returned == 0 {
+        return Ok(true);
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::ESRCH) => Ok(false),
+        _ => Err(e),
+    }
+}
+
+/// The error for a PID that does not name one process to signal (0, or above `i32::MAX` — negative as a `pid_t`).
+#[cfg(unix)]
+pub(crate) fn not_one_process(pid: u32) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!("PID {pid} does not name one process"),
+    )
+}
+
+/// `pid` as a positive `pid_t` — `None` for 0 and numbers above `i32::MAX`: `kill(0, …)` reaches our own process group and a
+///   negative number a whole group.
+// ADR-0430
+#[cfg(unix)]
+pub(crate) fn signal_target(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok().filter(|&target| target > 0)
+}
+
+/// What one look at a pid says on unix, before the zombie and start-time rules of the public answers.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnixProbe {
+    /// A process that has not exited holds the pid; its start time.
+    Running(u64),
+    /// An exited process its parent has not reaped yet holds the pid; its start time.
+    Zombie(u64),
+    /// No process holds the pid — or it is above `i32::MAX`, which no process can have.
+    Gone,
+    /// Existence or the record could not be read — or the pid is 0.
+    Unknown,
+}
+
+/// `kill(pid, 0)` decides existence first; only then is the record read (ADR-0257: gone only on a certain absence).
+// ADR-0257, ADR-0430
+#[cfg(unix)]
+pub(crate) fn probe(pid: u32) -> UnixProbe {
+    let Some(target) = signal_target(pid) else {
+        // A pid above `i32::MAX` cannot exist (`pid_t` is 32-bit signed) — a certain absence; PID 0 stays unknown, as on Windows.
+        return if pid == 0 {
+            UnixProbe::Unknown
+        } else {
+            UnixProbe::Gone
+        };
+    };
+    match exists(target) {
+        Some(true) => read_record(target),
+        Some(false) => UnixProbe::Gone,
+        None => UnixProbe::Unknown,
+    }
+}
+
+/// `kill(pid, 0)`: `Some(true)` = exists (allowed, or `EPERM` — someone else's), `Some(false)` = `ESRCH`, `None` = any other failure.
+#[cfg(unix)]
+fn exists(target: libc::pid_t) -> Option<bool> {
+    // SAFETY: signal 0 sends nothing — it only checks the pid; `target` is positive.
+    if unsafe { libc::kill(target, 0) } == 0 {
+        return Some(true);
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(libc::EPERM) => Some(true),
+        Some(libc::ESRCH) => Some(false),
+        _ => None,
+    }
+}
+
+/// Linux: one read of `/proc/<pid>/stat` — its state letter and start tick, folded with the boot id.
+#[cfg(target_os = "linux")]
+fn read_record(target: libc::pid_t) -> UnixProbe {
+    use std::io::Read;
+    let mut stat = Vec::new();
+    let read = std::fs::File::open(format!("/proc/{target}/stat"))
+        .and_then(|mut file| file.read_to_end(&mut stat));
+    if let Err(e) = read {
+        return match e.raw_os_error() {
+            // A read of an open record fails like this when the process died meanwhile.
+            Some(libc::ESRCH) => UnixProbe::Gone,
+            // `kill` said it exists, so a missing entry is a death in between — or `hidepid` / no `/proc` (ADR-0257: ask again).
+            Some(libc::ENOENT) if exists(target) == Some(false) => UnixProbe::Gone,
+            _ => UnixProbe::Unknown,
+        };
+    }
+    let Some((state, ticks)) = parse_stat(&stat) else {
+        return UnixProbe::Unknown;
+    };
+    let Ok(boot_id) = std::fs::read("/proc/sys/kernel/random/boot_id") else {
+        return UnixProbe::Unknown;
+    };
+    let start = fold_start(boot_hash(&boot_id), ticks);
+    // `Z` = zombie; `X` = dead, only ever seen in the instant before the entry goes.
+    if matches!(state, b'Z' | b'X') {
+        UnixProbe::Zombie(start)
+    } else {
+        UnixProbe::Running(start)
+    }
+}
+
+/// macOS: one `proc_pidinfo(PROC_PIDTBSDINFO)` with zombies included (argument 1 — without it a zombie answers `ESRCH`).
+#[cfg(target_os = "macos")]
+fn read_record(target: libc::pid_t) -> UnixProbe {
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `proc_bsdinfo` is plain integers and arrays — all-zero is a valid value.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is a writable buffer of exactly `size` bytes that outlives the call.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            target,
+            libc::PROC_PIDTBSDINFO,
+            1,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    if written <= 0 {
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ESRCH) => UnixProbe::Gone,
+            _ => UnixProbe::Unknown,
+        };
+    }
+    if written != size {
+        return UnixProbe::Unknown;
+    }
+    let start = info
+        .pbi_start_tvsec
+        .saturating_mul(1_000_000)
+        .saturating_add(info.pbi_start_tvusec);
+    if start == 0 {
+        return UnixProbe::Unknown;
+    }
+    if info.pbi_status == libc::SZOMB {
+        UnixProbe::Zombie(start)
+    } else {
+        UnixProbe::Running(start)
+    }
+}
+
+/// Other unix systems: no record reader — existence alone is known.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn read_record(_target: libc::pid_t) -> UnixProbe {
+    UnixProbe::Unknown
+}
+
+/// The state letter (field 3) and start tick since boot (field 22) of a `/proc/<pid>/stat` line. Field 2, the command name in
+///   parentheses, may hold spaces and `)`, so fields are counted after the **last** `)`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_stat(stat: &[u8]) -> Option<(u8, u64)> {
+    let close = stat.iter().rposition(|&byte| byte == b')')?;
+    let rest = std::str::from_utf8(&stat[close + 1..]).ok()?;
+    let mut fields = rest.split_ascii_whitespace();
+    let state = fields.next()?.bytes().next()?;
+    // Fields 4..=21 are skipped — 18 of them.
+    let ticks = fields.nth(18)?.parse().ok()?;
+    Some((state, ticks))
+}
+
+/// Bits of the Linux start value that hold the start tick — about 348 years at 100 Hz.
+#[cfg(any(target_os = "linux", test))]
+const TICK_BITS: u32 = 40;
+
+/// The Linux start value: the boot hash above the tick, so values of one boot keep creation order and a value from another boot
+///   differs (a 24-bit hash collision with the same pid and tick can still match — accepted, ADR-0430).
+#[cfg(any(target_os = "linux", test))]
+fn fold_start(boot_hash: u32, ticks: u64) -> u64 {
+    (u64::from(boot_hash) << TICK_BITS) | (ticks & ((1 << TICK_BITS) - 1))
+}
+
+/// A 24-bit hash of the boot id text, never 0 (so a start value is never 0, which callers read as unknown). FNV-1a, written out
+///   here because the value is stored in `daemon.json` and compared by another build — std's hasher may change between releases.
+#[cfg(any(target_os = "linux", test))]
+fn boot_hash(boot_id: &[u8]) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for &byte in boot_id.trim_ascii() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    ((hash >> 24) ^ (hash & 0x00FF_FFFF)).max(1)
 }
 
 #[cfg(test)]
@@ -526,17 +793,15 @@ mod tests {
         assert_eq!(process_creation_time(0), None);
     }
 
-    #[cfg(windows)]
     #[test]
     fn current_process_is_alive_with_matching_start_time() {
         let pid = std::process::id();
         let start = current_process_start_time().expect("own creation time can be queried");
         assert!(start != 0, "creation time must not be 0");
         assert!(pid_alive_with_start_time(pid, start), "self is live");
-        assert!(pid_alive(pid), "self is live through OpenProcess too");
+        assert!(pid_alive(pid), "self is live by PID alone too");
     }
 
-    #[cfg(windows)]
     #[test]
     fn current_pid_with_wrong_start_time_is_dead() {
         let pid = std::process::id();
@@ -708,7 +973,6 @@ mod tests {
         drop(child);
     }
 
-    #[cfg(windows)]
     #[test]
     fn presence_of_a_reused_number_is_gone_and_pid_zero_is_unknown() {
         let me = std::process::id();
@@ -750,7 +1014,6 @@ mod tests {
         assert!(matches!(after_exit, Ok(false)), "{after_exit:?}");
     }
 
-    #[cfg(windows)]
     #[test]
     fn unknown_start_time_falls_back_to_pid_liveness() {
         let pid = std::process::id();
@@ -779,6 +1042,161 @@ mod tests {
     fn win32_from_hresult_extracts_low_word() {
         assert_eq!(win32_from_hresult(0x8007_0057u32 as i32), 87); // INVALID_PARAMETER
         assert_eq!(win32_from_hresult(0x8007_0005u32 as i32), 5); // ACCESS_DENIED
+    }
+
+    // ── unix identity · liveness (ADR-0430) ─────────────────────────────────────────────────
+
+    /// A `sh` that waits for one line on stdin before it exits — the test reads its identity first, then lets it go with
+    ///   [`crate::testing::open_gate`].
+    #[cfg(unix)]
+    fn spawn_gated_sh() -> std::process::Child {
+        std::process::Command::new("sh")
+            .args(["-c", "read _"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn sh")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn own_start_time_is_nonzero_stable_and_not_after_a_later_child() {
+        let first = current_process_start_time().expect("own start time");
+        let second = current_process_start_time().expect("own start time again");
+        assert_ne!(first, 0);
+        assert_eq!(first, second, "one process has one start time");
+
+        let mut child = spawn_gated_sh();
+        let child_start = process_creation_time(child.id());
+        crate::testing::open_gate(&mut child);
+        let _ = child.wait();
+        let child_start = child_start.expect("the child's start time");
+        assert!(
+            first <= child_start,
+            "a child started later reads earlier: {first} > {child_start}"
+        );
+    }
+
+    /// A child that exited but is not reaped (a zombie) still reads its start time — like a held exited process on Windows — but is
+    ///   not alive; once reaped its number is gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_zombie_reads_gone_and_a_reaped_child_is_dead() {
+        let mut child = spawn_gated_sh();
+        let pid = child.id();
+        let start = process_creation_time(pid).expect("the live child's start time");
+        assert_eq!(presence(pid, start), Presence::Alive);
+        assert!(pid_alive(pid));
+
+        crate::testing::open_gate(&mut child);
+        // Not reaped: `try_wait`/`wait` would reap it — only this module's reads look at it until it is a zombie.
+        crate::testing::wait_until("the child to exit unreaped", || {
+            (presence(pid, start) == Presence::Gone).then_some(())
+        });
+        assert_eq!(
+            process_start(pid),
+            ProcessStart::Known(start),
+            "a zombie still holds its number and start time"
+        );
+        assert_eq!(
+            presence(pid, 0),
+            Presence::Gone,
+            "the zombie rule needs no start time"
+        );
+        assert!(!pid_alive(pid));
+        assert!(!pid_alive_with_start_time(pid, start));
+        assert!(!pid_alive_with_start_time(pid, 0));
+        assert!(matches!(terminate_if_same(pid, start), Ok(false)));
+
+        child.wait().expect("reap");
+        let now = process_start(pid);
+        assert!(
+            now == ProcessStart::Gone
+                || matches!(now, ProcessStart::Known(other) if other != start),
+            "a reaped child's identity is gone: {now:?}"
+        );
+        assert!(!pid_alive_with_start_time(pid, start));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminate_if_same_ends_only_the_matching_identity_on_unix() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = spawn_gated_sh();
+        let pid = child.id();
+        let start = process_creation_time(pid).expect("start time");
+
+        let other = terminate_if_same(pid, start + 1);
+        let alive_after_other = pid_alive(pid);
+        let same = terminate_if_same(pid, start);
+        let status = child.wait().expect("reap");
+        let after_exit = terminate_if_same(pid, start);
+
+        assert!(matches!(other, Ok(false)), "{other:?}");
+        assert!(
+            alive_after_other,
+            "killed it with a start time that differs"
+        );
+        assert!(matches!(same, Ok(true)), "{same:?}");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
+        assert!(matches!(after_exit, Ok(false)), "{after_exit:?}");
+    }
+
+    /// ADR-0430: `kill(0, …)` would reach our own group and a PID above `i32::MAX` turns negative — a group; neither is signalled.
+    ///   PID 0 stays unknown; a PID above `i32::MAX` names no process, so a record carrying one is gone (ADR-0257: certain absence) —
+    ///   read as unknown, a corrupt `daemon.json` would pass as a live daemon.
+    #[cfg(unix)]
+    #[test]
+    fn a_pid_that_names_no_single_process_is_refused_and_a_huge_one_is_gone() {
+        for pid in [0, u32::MAX, i32::MAX as u32 + 1] {
+            assert_eq!(
+                terminate_if_same(pid, 1).expect_err("refused").kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{pid}"
+            );
+            assert!(!pid_alive(pid), "{pid}");
+        }
+        assert_eq!(presence(0, 1), Presence::Unknown);
+        assert_eq!(process_start(0), ProcessStart::Unknown);
+        for pid in [u32::MAX, i32::MAX as u32 + 1] {
+            assert_eq!(presence(pid, 1), Presence::Gone, "{pid}");
+            assert_eq!(presence(pid, 0), Presence::Gone, "{pid}");
+            assert!(!pid_alive_with_start_time(pid, 0), "{pid}");
+            assert_eq!(process_start(pid), ProcessStart::Gone, "{pid}");
+        }
+    }
+
+    // ── Linux start value (pure; runs everywhere) ──
+
+    /// The command name may hold spaces and `)` — fields are counted after the last `)`.
+    #[test]
+    fn the_stat_line_is_read_after_the_last_parenthesis() {
+        let line = b"4242 (a) b (c) Z 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 10 18446744073709551615\n";
+        assert_eq!(parse_stat(line), Some((b'Z', 987_654)));
+        assert_eq!(parse_stat(b"4242 (sh) R 1 2 3"), None, "too short");
+        assert_eq!(parse_stat(b"no parenthesis"), None);
+    }
+
+    #[test]
+    fn a_start_value_keeps_order_within_a_boot_and_differs_across_boots() {
+        let boot = boot_hash(b"6c1a2b3c-4d5e-4f60-8172-839405a6b7c8\n");
+        let other = boot_hash(b"00000000-0000-4000-8000-000000000000");
+        assert!(fold_start(boot, 100) < fold_start(boot, 101));
+        assert_ne!(fold_start(boot, 100), fold_start(other, 100));
+        assert_ne!(fold_start(1, 0), 0, "never 0 — 0 means unknown");
+        assert_eq!(fold_start(boot, 7) >> TICK_BITS, u64::from(boot));
+    }
+
+    /// The hash is stored in `daemon.json` and compared by another build — pinned so a change of hasher shows up here.
+    #[test]
+    fn the_boot_hash_is_pinned_fnv1a_folded_to_24_bits() {
+        assert_eq!(
+            boot_hash(b"6c1a2b3c-4d5e-4f60-8172-839405a6b7c8\n"),
+            0x5e_fce6
+        );
+        assert_eq!(boot_hash(b""), 0x1c_9d44);
+        assert!(boot_hash(b"x") < 1 << 24);
     }
 
     // ── identity list under a root (subtree) ─────────────────────────────────────────────────
@@ -890,7 +1308,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_wrong_start_time_disowns_the_root() {
         let me = std::process::id();

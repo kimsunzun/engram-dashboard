@@ -754,7 +754,9 @@ mod tests {
         let _g = lock_env();
         assert!(std::env::var(FORCE_CLI_ENV).is_err() && std::env::var(DISALLOW_MCP_ENV).is_err());
         // Must be an absolute path — the parent directory is the PATH prepend target; a bare name has no parent and the PATH injection assertion fails.
-        let send_exe = PathBuf::from("C:/app/engram.exe");
+        //   Built under the temp folder: a drive-letter literal is relative on unix and its `:` is the unix PATH separator, so the injection is skipped.
+        let app = std::env::temp_dir().join("app");
+        let send_exe = app.join("engram.exe");
         let (channel, data_dir) = provision_test_channel_with_send(Some(send_exe.clone()));
         let id = AgentId::new_v4();
         let ep = channel
@@ -766,7 +768,15 @@ mod tests {
             !ep.mail_allowed,
             "the daemon refuses CLI mail from an MCP-capable spawn"
         );
-        let spec = spawn_spec_from(id, ep, vec![("PATH".to_string(), "C:\\custom".to_string())]);
+        let custom = std::env::temp_dir().join("custom");
+        let spec = spawn_spec_from(
+            id,
+            ep,
+            vec![(
+                "PATH".to_string(),
+                custom.to_str().expect("UTF-8 temp folder").to_string(),
+            )],
+        );
         for key in ["ENGRAM_TOKEN", "ENGRAM_CONTROL_URL", CLI_EXE_ENV] {
             assert!(
                 spec.env.iter().any(|(k, _)| k == key),
@@ -782,7 +792,7 @@ mod tests {
             .expect("PATH injected when send_exe exists");
         assert_eq!(
             std::env::split_paths(path).next(),
-            Some(PathBuf::from("C:/app")),
+            Some(app),
             "PATH front = the CLI sibling directory: {path}"
         );
         assert!(
@@ -798,7 +808,8 @@ mod tests {
     fn provision_non_mcp_wires_the_same_cli_and_allows_mail() {
         let _g = lock_env();
         assert!(std::env::var(FORCE_CLI_ENV).is_err() && std::env::var(DISALLOW_MCP_ENV).is_err());
-        let send_exe = PathBuf::from("C:/app/engram.exe");
+        let app = std::env::temp_dir().join("app");
+        let send_exe = app.join("engram.exe");
         let (channel, data_dir) = provision_test_channel_with_send(Some(send_exe.clone()));
         let id = AgentId::new_v4();
         let ep = channel
@@ -815,7 +826,7 @@ mod tests {
                 .iter()
                 .find(|(k, _)| k == CLI_EXE_ENV)
                 .map(|(_, v)| v.as_str()),
-            Some("C:/app/engram.exe"),
+            send_exe.to_str(),
             "the CLI absolute path must be carried in the spawn env as ENGRAM_CLI_EXE: {:?}",
             spec.env
         );
@@ -833,7 +844,7 @@ mod tests {
             .expect("send_exe → PATH must be injected");
         assert_eq!(
             std::env::split_paths(path).next(),
-            Some(PathBuf::from("C:/app")),
+            Some(app),
             "PATH front = the CLI sibling directory: {path}"
         );
         assert!(

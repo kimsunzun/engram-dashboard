@@ -26,9 +26,11 @@ fn daemon_failure_reason_survives_when_the_data_dir_cannot_hold_logs() {
     // ★Put a file where the log subfolder goes★ = a state where `create_dir_all` must fail (a way to deterministically
     //   reproduce the same result as a read-only volume · no permission).
     std::fs::write(data_dir.join("logs"), "this spot is a file").expect("block");
-    // This process has not started any thread yet (only one test) — it is safe only here.
+    // This process has not started any thread yet (only one test) — it is safe only here. `std::env::temp_dir` reads
+    //   `TMP`/`TEMP` on Windows and `TMPDIR` on unix, so all three are set.
     std::env::set_var("TMP", &temp_home);
     std::env::set_var("TEMP", &temp_home);
+    std::env::set_var("TMPDIR", &temp_home);
 
     let path = init_logging_with_file(&data_dir.join("logs"), LogKind::Daemon)
         .expect("must open, even via the fallback");

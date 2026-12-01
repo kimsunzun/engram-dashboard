@@ -10,16 +10,17 @@
 //!
 //! Residents: [`process`] (PID liveness, start time and its three-way verdict, process table, child PIDs, identity list under a root,
 //!   ending a process tree — Windows `taskkill`, ending one identity only if it still runs) ·
-//! [`group`] (strong owner of a process group, weak handles, held members, join-notification port — Windows Job Object) · [`file_holders`]
+//! [`group`] (strong owner of a process group, weak handles, held members, join-notification port — Windows Job Object; unix the
+//!   child's process group, owner only) · [`file_holders`]
 //!   (processes holding a file open — Restart Manager) · [`fs`] (opening while denying
 //! others' writes, classifying that failure, verdict and retry for a brief-holder failure, folder sync, creating and walking directory
 //!   links — Windows junction, path keys and path comparison, folder-path normalization, the Win32 reserved-device-name test, file
 //!   identity, the network share a path is on, a rename that never replaces, clearing read-only below a folder without following
 //!   links, a folder's modified time, opening a file for reading without following its last name, a path as
 //!   forward-slash text) · [`spawn`] (windowless spawn,
-//!   tree-root spawn with a kill handle — Windows = suspended, put in the group, resume;
-//! "program not found" verdict; spawning outside this process's Job — WMI) · [`shell`] (interactive default shell, wrapping a CLI in a
-//!   console shell) · [`env`] (home dir, executable name/sibling path, env var name
+//!   tree-root spawn with a kill handle — Windows = suspended, put in the group, resume; preparing a child a group owner adopts;
+//! "program not found" verdict; spawning outside this process's Job — Windows WMI, unix `setsid`) · [`shell`] (interactive default
+//!   shell, wrapping a CLI in a console shell) · [`env`] (home dir, executable name/sibling path, env var name
 //! comparison) · [`window`] (identity, placement and z-order, restoring placement, topmost window under the cursor, diagnostics,
 //!   foreground checks, title bar chrome, snap overlay behind feature `snap-overlay`) ·
 //! [`input`] (cursor position, primary button, Esc state) · [`os`] (whether the host uses Windows path rules) · [`pty`]
@@ -48,17 +49,23 @@
 //!    values (program, arguments, PID, path), and domain values such as exit codes arrive as arguments (ADR-0275 decision 12).
 //! 2. **Interface = functions + handle types, compile-time branching** (ADR-0266 decision 5): no trait object picking the OS; a test fake
 //!   is **the caller's** small trait, so this API has no test seam traits.
-//! 3. **Branches outside Windows are placeholders** (ADR-0266 decision 7): no new implementations for other OSes — the branches that
-//!   existed when moved (an empty answer, a `bash`/`HOME` one-liner) are just gathered. Exception = `fs`'s directory links (symbolic
-//!   link), file identity (device number · inode) and path key (as is), whose behaviour on other OSes the design fixes — std only
-//!    (TRD S25 §1-6 · ADR-0325 · ADR-0336) — and `fs`'s no-replace rename (Linux `renameat2`, Apple `renamex_np`, through `libc` —
-//!    ADR-0409) and no-follow read open (`O_NOFOLLOW` through `libc` — ADR-0365), and the Unix branches of
-//!    `fs::make_removable` · `make_entries_removable` (a folder's owner bits added through a no-follow handle, or on
-//!    Linux through an `O_PATH` handle and `/proc/self/fd` when it cannot be opened, `libc` — T-131; other OSes do
-//!    nothing, ADR-0409 decision 11).
-//!    ★`#[cfg]`-split branches get no compile verification here★ (development and CI are Windows only — ADR-0230). `cfg!(windows)`
-//!   branches (`env::env_key_eq`, the three `fs` failure classifications) are type-checked on
-//!    both sides but never run on another OS.
+//! 3. **Unix branches are real implementations where a decision lists them; the rest are placeholders** (ADR-0430, which
+//!    ends ADR-0266 decision 7's "no implementation for another OS"). Placeholders are the branches that existed when moved (an
+//!    empty answer, a `bash`/`HOME` one-liner) — window, input, snap overlay, `file_holders`, the process table and child pids,
+//!    `kill_tree`, and `group`'s weak handle, member pins and birth watching. Implemented on unix (ADR-0430): the instance lock
+//!    (`fs::open_deny_write` — an exclusive `flock`, owner-only file); process identity and liveness (`process::process_start` ·
+//!    `presence` · `pid_alive*` · `terminate_if_same` — `kill(pid, 0)`, `/proc` or `proc_pidinfo`, a pidfd on Linux); the group owner
+//!    (`group::GroupOwner` — the child's process group, guarded `killpg`); `spawn::spawn_outside_job` (`setsid`) and
+//!    `spawn::prepare_group_member`. Also `fs`'s directory links (symbolic link), file
+//!    identity (device number · inode) and path key (as is), whose behaviour on other OSes the design fixes — std only (TRD S25
+//!    §1-6 · ADR-0325 · ADR-0336); `fs`'s no-replace rename (Linux `renameat2`, Apple `renamex_np`, through `libc` — ADR-0409) and
+//!    no-follow read open (`O_NOFOLLOW` through `libc` — ADR-0365); the Unix branches of `fs::make_removable` ·
+//!    `make_entries_removable` (a folder's owner bits added through a no-follow handle, or on Linux through an `O_PATH` handle and
+//!    `/proc/self/fd` when it cannot be opened, `libc` — T-131; other OSes do nothing, ADR-0409 decision 11).
+//!    ★`#[cfg]`-split unix branches run only in the manual cross-platform probe★ (ADR-0397) — development and `ci.yml` are
+//!    Windows only (ADR-0230); locally they are only type-checked, with `cargo check --target` for a unix target. `cfg!(windows)`
+//!    branches (`env::env_key_eq`, `fs::is_access_denied` · `fs::is_busy`) are type-checked on both sides but run on another OS
+//!    only there.
 //! 4. **Logs are printed only on paths with no way to return a result (`Drop`)** (TRD 1-3 §3-7 —
 //!   `docs/process/S21-crate-boundaries/trd-1-3-platform-crate.md`). Other failures return as values and the caller words them
 //!    (no domain words in this crate's logs — rule 1). Printing calls the `tracing` facade directly (ADR-0266 decision 9, ADR-0268); base
@@ -73,7 +80,8 @@
 //!   outside this rule. `windows` turns on the
 //!   union of binding features and is not split per cargo feature (ADR-0275 decision 13). `junction` only for `fs`'s junction
 //!   creation; it is an OS crate (inside gate ⑤'s list — its `windows-sys` is not a direct dependency, so the gate does not count
-//!   it). `libc` only for `fs`'s no-replace rename and no-follow read open; an OS crate (inside gate ⑤'s list).
+//!   it). `libc` only for the unix branches — `fs` (no-replace rename, no-follow read open, owner bits, the instance lock) and
+//!   `process` · `group` · `spawn` (identity, signals, process groups, detached launch — ADR-0430); an OS crate (inside gate ⑤'s list).
 //!   `tracing` only for rule 4 paths.
 //!   `raw-window-handle` only as the argument trait (`HasWindowHandle`); a no-dependency leaf, not an OS
 //!   crate (outside gate ⑤'s list).

@@ -12,7 +12,7 @@
 //!   exit and kill wake the pump alike.
 
 use std::io::{Read, Write};
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
+use std::process::{ChildStderr, ChildStdin, ChildStdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -24,7 +24,7 @@ use engram_dashboard_platform::group::GroupOwner;
 use crate::output_core::OutputCore;
 use crate::transport::input_queue::{self, InputQueue, OnWritten};
 use crate::transport::process_group::{ProcessGroup, RetiringSignal};
-use crate::transport::spawn::{drain_stderr, spawn_piped, PipedChild};
+use crate::transport::spawn::{drain_stderr, spawn_piped, PipedChild, ReapingChild};
 use crate::transport::{AgentTransport, OutputDecoder};
 use crate::types::{
     CommandSpec, ControlCaps, InputCaps, InputEvent, OutputCaps, OutputEvent, PtyError,
@@ -47,7 +47,8 @@ pub type InterruptLine = Arc<dyn Fn() -> Option<InterruptOut> + Send + Sync>;
 
 pub struct StdioTransport {
     /// Shared by pump (try_wait) and shutdown (kill+wait). std Child caches the exit status after wait, so a double wait is harmless.
-    child: Arc<Mutex<Child>>,
+    ///   The last owner reaps it ([`ReapingChild`]).
+    child: Arc<Mutex<ReapingChild>>,
     /// ★Shared by the writer thread and `shutdown()` — unlike PTY's ownership★: handing it to the writer would leave `shutdown()` step 4's
     ///   `try_lock` cleanup nothing to reach. ★Only the writer thread holds this lock across a blocking `write_all`★, and `shutdown()`
     ///   uses only `try_lock`
@@ -118,7 +119,7 @@ impl StdioTransport {
     }
 
     /// A weak handle to the process group this path spawned, with a read-only copy of the retire mark; the path does not know what they
-    ///   are for (ADR-0044 「dumb pipe」). `None` = this OS cannot bind a group (outside Windows).
+    ///   are for (ADR-0044 「dumb pipe」). `None` = this OS hands out no weak group handle (outside Windows — ADR-0430 leaves it).
     // ADR-0262
     pub(crate) fn process_group(&self) -> Option<ProcessGroup> {
         self.group
@@ -365,8 +366,8 @@ impl AgentTransport for StdioTransport {
             let _ = child.wait();
         }
 
-        // 3. End the whole group → down to the grandchild (claude under cmd). Without a group (outside Windows) it is a no-op, and
-        //   child.kill kills the direct child (claude, no shim), closing the write handles.
+        // 3. End the whole group → down to the grandchild (claude under cmd). Unix: the child's process group, the child already reaped
+        //   above (ADR-0430).
         let _ = self.group.terminate(1);
 
         // 4. If try_lock fails (write_all not yet released), skip; the uncleaned ChildStdin is reclaimed on transport drop (the pipe is
@@ -608,6 +609,56 @@ mod tests {
             handed.as_ref().is_none_or(|signal| signal.is_set()),
             "the handed-out marker does not see an exit that came without a notice — it must stay set even after the link is gone"
         );
+    }
+
+    // ── A child that outlives the pump is reaped after teardown (ADR-0430) ──
+    // The child closes stdout and keeps running, so the pump's `try_wait` at EOF finds it running and the session finalizes with
+    //   `Exited { code: None }`. Dropping the path (what the reaper does) must leave no zombie: the group owner ends the child and the
+    //   last owner of the `Child` reaps it. A zombie still holds its number and start time (`process_start` = `Known`); only a reaped
+    //   child reads `Gone`.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_closes_stdout_before_exiting_is_reaped_after_teardown() {
+        use crate::output_core::TurnWiring;
+        use crate::types::{AgentInfo, AgentStatus, StatusSink};
+        use engram_dashboard_platform::process::{process_start, ProcessStart};
+        use std::time::Duration;
+
+        struct NoopStatusSink;
+        impl StatusSink for NoopStatusSink {
+            fn status_changed(&self, _id: crate::types::AgentId, _s: AgentStatus, _e: u32) {}
+            fn agent_list_updated(&self, _a: Vec<AgentInfo>) {}
+        }
+
+        let spec = CommandSpec {
+            program: "sh".into(),
+            // Lives on reading stdin (nobody writes) after closing stdout — no timing involved.
+            args: vec!["-c".into(), "exec 1>&-; read _".into()],
+            env: vec![],
+            cwd: std::path::PathBuf::from("."),
+        };
+        let (transport, pid) = StdioTransport::open(&spec, false, None).expect("open");
+        let pid = pid.expect("a child pid");
+        let core = Arc::new(OutputCore::new(
+            uuid::Uuid::new_v4(),
+            0,
+            Arc::new(NoopStatusSink) as Arc<dyn StatusSink>,
+            TurnWiring::detached(),
+        ));
+        transport.start(core.clone());
+        engram_dashboard_platform::testing::wait_until("the session to finalize", || {
+            (!core.status().is_live()).then_some(())
+        });
+        core.join_pump(Duration::from_secs(10));
+        assert!(
+            matches!(process_start(pid), ProcessStart::Known(_)),
+            "premise: the child is still there when the session finalizes"
+        );
+
+        drop(transport);
+        engram_dashboard_platform::testing::wait_until("the child to be reaped", || {
+            (process_start(pid) == ProcessStart::Gone).then_some(())
+        });
     }
 
     // ── FIX 1 regression + writer thread regression ──

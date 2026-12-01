@@ -1,4 +1,5 @@
-//! The OS rules for handling files — opening while denying others' writes and classifying that failure · the verdict
+//! The OS rules for handling files — opening while denying others' writes (Windows share mode; unix an exclusive `flock`)
+//! and classifying that failure · the verdict
 //! and retry for a failure caused by someone holding the file briefly · folder sync · creating and walking directory
 //! links (`link`) · path keys and path comparison (`path_key`) · folder-path normalization and the Win32
 //! reserved-device-name test (`normalize`) · file identity (`identity`) · the network share a path is on
@@ -6,9 +7,9 @@
 //! removable without following links (`removable` — `make_removable` · `make_entry_removable` ·
 //! `make_entries_removable`) · a folder's modified time (`times` —
 //! `set_folder_modified`) · opening a file for reading without following its last name (`open_read_no_follow`) · a
-//! path as forward-slash text (`forward_slash_text`). The opens in this file use std only —
+//! path as forward-slash text (`forward_slash_text`). The Windows opens in this file use std only —
 //! `OpenOptionsExt::share_mode` goes down as is to `CreateFileW`'s share mode, so the same kernel behaviour comes
-//! without unsafe.
+//! without unsafe; the unix lock is one `flock` call through `libc` (ADR-0430).
 
 // ADR-0266, ADR-0291
 
@@ -43,8 +44,17 @@ const ERROR_LOCK_VIOLATION: i32 = 33;
 ///   fails with a sharing violation. A read open where the other side shares writing (the default of `std::fs::read`)
 /// opens alongside; a read open sharing only reading collides with this handle's write access (measured 2026-08-14 — ADR-0135). A
 ///   read-only-**attribute** file fails with access denied ([`is_access_denied`]), not a sharing violation.
-/// Outside Windows = fails with `ErrorKind::Unsupported` without trying (no means to apply this sharing restriction); that error has no OS
-///   error code (`raw_os_error() == None`), which tells it from an OS-emitted `Unsupported`.
+/// Unix = no share modes: an exclusive `flock` on the opened descriptor, taken without waiting, is the exclusion. A second
+///   lock attempt — another process, or another open of the same file in this process — fails with the raw `EWOULDBLOCK`
+///   ([`is_sharing_violation`]); reads, writes, renames and deletes by others are not blocked (the lock is advisory). After locking,
+///   the descriptor must still be the file at `path` (same device and inode); if the path was replaced or deleted in between, it
+///   closes and tries again, then fails with an `Io` error. A new file is created `0600` and an existing one is set to `0600`
+///   when its permission bits differ (callers keep the control token in it — Windows protects it by the folder's ACL); on macOS an
+///   extended ACL on it (inherited from the folder, say) is removed too, as macOS checks ACL entries before the mode bits. A
+///   symbolic link at `path` (`O_NOFOLLOW` — `ELOOP`) and a file with other hard links are refused with an `Io` error before
+///   anything is changed or written — callers write through the returned descriptor, which would rewrite and narrow someone else's
+///   file. The file is never unlinked here, and the descriptor is close-on-exec (std default), so spawned children do not inherit the
+///   lock.
 #[cfg(windows)]
 pub fn open_deny_write(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -58,9 +68,130 @@ pub fn open_deny_write(path: &Path) -> io::Result<File> {
         .share_mode(FILE_SHARE_READ)
         .open(path)
 }
-#[cfg(not(windows))]
-pub fn open_deny_write(_path: &Path) -> io::Result<File> {
-    Err(io::ErrorKind::Unsupported.into())
+// ADR-0430: flock on the record file itself; never unlinked; owner-only because it holds the control token.
+#[cfg(unix)]
+pub fn open_deny_write(path: &Path) -> io::Result<File> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    /// Tries after the first one when the path no longer names the locked file.
+    const REPLACED_RETRIES: u32 = 3;
+    const OWNER_ONLY: u32 = 0o600;
+    for _ in 0..=REPLACED_RETRIES {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(OWNER_ONLY)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        // SAFETY: `file` owns an open descriptor for the whole call; `flock` only reads its arguments.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // The path may have been replaced or deleted between the open and the lock — a lock on an orphaned inode excludes
+        //   nobody who opens the path afterwards.
+        let locked = file.metadata()?;
+        match std::fs::symlink_metadata(path) {
+            Ok(now) if now.dev() == locked.dev() && now.ino() == locked.ino() => {
+                // ADR-0434: another name for the same file would be rewritten through this descriptor.
+                if locked.nlink() != 1 {
+                    return Err(io::Error::other(
+                        "the lock file has other hard links — refusing to lock and rewrite it",
+                    ));
+                }
+                if locked.permissions().mode() & 0o7777 != OWNER_ONLY {
+                    file.set_permissions(std::fs::Permissions::from_mode(OWNER_ONLY))?;
+                }
+                // Linux needs nothing more: with a POSIX ACL the group bits of the mode are the ACL mask, so `0600` masks every named
+                //   user and group entry to nothing, and the other entry is the other bits (acl(5)).
+                #[cfg(target_os = "macos")]
+                clear_extended_acl(&file)?;
+                return Ok(file);
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other(
+        "the lock file was replaced or deleted while it was being locked",
+    ))
+}
+
+/// macOS: replaces the file's extended ACL with an empty one — the mode bits alone then decide. Fails closed: an `Err` here fails
+///   the lock open. When the update is refused as unsupported (`ENOTSUP`/`EOPNOTSUPP` — FAT, exFAT, some network volumes; the data
+///   folder can sit on a USB drive) the file's extended ACL is read back: none there (or reading is unsupported too) is `Ok`; an ACL
+///   with any entry is `Err` — that mount enforces an ACL it will not let us remove. `libc` does not declare the ACL calls; they
+///   are in libSystem (`sys/acl.h`).
+// ADR-0434
+#[cfg(target_os = "macos")]
+fn clear_extended_acl(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    /// `acl_type_t`'s `ACL_TYPE_EXTENDED` (`sys/acl.h`).
+    const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
+    extern "C" {
+        fn acl_init(count: libc::c_int) -> *mut libc::c_void;
+        fn acl_set_fd_np(fd: libc::c_int, acl: *mut libc::c_void, kind: libc::c_int)
+            -> libc::c_int;
+        fn acl_free(obj: *mut libc::c_void) -> libc::c_int;
+        fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut libc::c_void;
+        fn acl_get_entry(
+            acl: *mut libc::c_void,
+            entry_id: libc::c_int,
+            entry: *mut *mut libc::c_void,
+        ) -> libc::c_int;
+    }
+    /// `acl_get_entry`'s `ACL_FIRST_ENTRY` (`sys/acl.h`).
+    const ACL_FIRST_ENTRY: libc::c_int = 0;
+    let unsupported =
+        |e: &io::Error| matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP));
+    // SAFETY: `acl_init` allocates an empty ACL or returns null with errno set.
+    let empty = unsafe { acl_init(0) };
+    if empty.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `file` owns an open descriptor and `empty` is a valid ACL for the whole call.
+    let set = unsafe { acl_set_fd_np(file.as_raw_fd(), empty, ACL_TYPE_EXTENDED) };
+    let outcome = if set == 0 {
+        Ok(())
+    } else {
+        let e = io::Error::last_os_error();
+        if unsupported(&e) {
+            // ADR-0430: accept only when no ACL entry is there to be enforced.
+            // SAFETY: `file` owns an open descriptor; the call returns a new ACL or null with errno set.
+            let current = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
+            if current.is_null() {
+                let read = io::Error::last_os_error();
+                if read.raw_os_error() == Some(libc::ENOENT) || unsupported(&read) {
+                    Ok(())
+                } else {
+                    Err(read)
+                }
+            } else {
+                let mut entry: *mut libc::c_void = std::ptr::null_mut();
+                // SAFETY: `current` is the valid ACL just read and `entry` a writable slot for one entry handle.
+                let has_entry = unsafe { acl_get_entry(current, ACL_FIRST_ENTRY, &mut entry) } == 0;
+                // SAFETY: frees the ACL `acl_get_fd_np` returned, exactly once; `entry` points into it and is not used after.
+                unsafe {
+                    acl_free(current);
+                }
+                if has_entry {
+                    Err(io::Error::other(format!(
+                        "the lock file carries an extended ACL this volume will not let us remove: {e}"
+                    )))
+                } else {
+                    Ok(())
+                }
+            }
+        } else {
+            Err(e)
+        }
+    };
+    // SAFETY: frees the ACL `acl_init` returned, exactly once.
+    unsafe {
+        acl_free(empty);
+    }
+    outcome
 }
 
 /// Opens the file at `path` for reading without following its last name — the folders above it resolve as usual. The
@@ -118,11 +249,19 @@ pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// Was it blocked by the sharing restriction of a handle someone else holds (Windows `ERROR_SHARING_VIOLATION`); once that handle closes
-///   the same open can succeed. Outside Windows = always false.
-/// std classifies this code as `ErrorKind::Uncategorized`, so `kind()` cannot tell it (measured 2026-08-14).
+/// Was it blocked by the sharing restriction of a handle someone else holds (Windows `ERROR_SHARING_VIOLATION`; unix the raw
+///   `EWOULDBLOCK`/`EAGAIN` of a lock another descriptor holds — [`open_deny_write`]); once that handle closes the same open can succeed.
+/// std classifies the Windows code as `ErrorKind::Uncategorized`, so `kind()` cannot tell it (measured 2026-08-14).
+// ADR-0430
 pub fn is_sharing_violation(e: &io::Error) -> bool {
-    cfg!(windows) && e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+    #[cfg(windows)]
+    {
+        e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+    }
+    #[cfg(unix)]
+    {
+        matches!(e.raw_os_error(), Some(code) if code == libc::EWOULDBLOCK || code == libc::EAGAIN)
+    }
 }
 
 /// Was access itself denied (Windows `ERROR_ACCESS_DENIED` — ACL denial, and opening a read-only-attribute file for writing). Unlike a
@@ -503,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_codes_are_classified_only_on_windows() {
+    fn windows_raw_codes_are_classified_only_on_windows() {
         let sharing = io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION);
         let denied = io::Error::from_raw_os_error(ERROR_ACCESS_DENIED);
         assert_eq!(is_sharing_violation(&sharing), cfg!(windows));
@@ -515,15 +654,6 @@ mod tests {
         assert!(!is_sharing_violation(&io::ErrorKind::Other.into()));
     }
 
-    #[cfg(not(windows))]
-    #[test]
-    fn open_deny_write_refuses_without_an_os_code() {
-        let e = open_deny_write(Path::new(".")).expect_err("an OS without the means does not open");
-        assert_eq!(e.kind(), io::ErrorKind::Unsupported);
-        assert_eq!(e.raw_os_error(), None);
-    }
-
-    #[cfg(windows)]
     fn fresh_path() -> std::path::PathBuf {
         std::env::temp_dir().join(format!(
             "engram-platform-fs-{}-{}.tmp",
@@ -532,7 +662,28 @@ mod tests {
         ))
     }
 
-    #[cfg(windows)]
+    /// Locks `path` again after this process let go of it. Windows: one open. Unix: a lock the process no longer holds can stay
+    ///   held for a moment by **another test's** child — a child forked by a concurrent test (`spawn::spawn_outside_job`'s
+    ///   `pre_exec` path) holds a copy of every descriptor of this process until its exec, and `flock` belongs to the open file
+    ///   description those copies share (inferred from a macOS probe failure on 2026-12-01, not measured). So a sharing violation
+    ///   is retried until
+    ///   [`crate::testing::wait_until`]'s bound; any other error fails at once. A lock still held past that bound fails too — a
+    ///   test that checks inheritance keeps its child alive far longer than the bound.
+    fn reacquire(path: &Path, what: &str) -> File {
+        #[cfg(windows)]
+        {
+            open_deny_write(path).expect(what)
+        }
+        #[cfg(unix)]
+        {
+            crate::testing::wait_until(what, || match open_deny_write(path) {
+                Ok(file) => Some(file),
+                Err(e) if is_sharing_violation(&e) => None,
+                Err(e) => panic!("{what}: {e:?}"),
+            })
+        }
+    }
+
     #[test]
     fn it_creates_a_missing_file_and_keeps_existing_content() {
         let path = fresh_path();
@@ -540,7 +691,7 @@ mod tests {
         assert!(path.exists());
 
         std::fs::write(&path, b"kept").expect("write the content first");
-        drop(open_deny_write(&path).expect("opens an existing file"));
+        drop(reacquire(&path, "opens an existing file"));
         assert_eq!(
             std::fs::read(&path).expect("read"),
             b"kept",
@@ -617,6 +768,197 @@ mod tests {
         perms.set_readonly(false);
         let _ = std::fs::set_permissions(&path, perms);
         let _ = std::fs::remove_file(&path);
+    }
+
+    // ADR-0430: flock is per open file description, so two opens in one process contend like two processes.
+    #[cfg(unix)]
+    #[test]
+    fn while_locked_a_second_open_is_refused_as_a_sharing_violation() {
+        let scratch = Scratch::new("flock");
+        let path = scratch.0.join("daemon.json");
+        let held = open_deny_write(&path).expect("first open");
+
+        let e = open_deny_write(&path).expect_err("a second lock must be refused");
+        assert!(
+            is_sharing_violation(&e),
+            "must read as a sharing violation: {e:?}"
+        );
+        assert!(
+            !is_access_denied(&e),
+            "must not read as access denied: {e:?}"
+        );
+        assert!(
+            std::fs::read(&path).is_ok(),
+            "a reader still opens the held file"
+        );
+
+        drop(held);
+        drop(reacquire(&path, "opens again once released"));
+    }
+
+    // ADR-0430: the lock file holds the control token, so it is owner-only — created so, and narrowed when an existing file is
+    //   wider or narrower.
+    #[cfg(unix)]
+    #[test]
+    fn the_locked_file_is_owner_only_whatever_mode_it_had() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("flock-mode");
+        let mode_of = |path: &Path| {
+            std::fs::metadata(path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o7777
+        };
+
+        let created = scratch.0.join("new.json");
+        drop(open_deny_write(&created).expect("create"));
+        assert_eq!(mode_of(&created), 0o600, "a new file");
+
+        for before in [0o644, 0o700] {
+            let path = scratch.0.join(format!("existing-{before:o}.json"));
+            std::fs::write(&path, b"kept").expect("write first");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(before))
+                .expect("set the earlier mode");
+            assert_eq!(mode_of(&path), before, "premise: the earlier mode is set");
+            drop(open_deny_write(&path).expect("open an existing file"));
+            assert_eq!(mode_of(&path), 0o600, "an existing {before:o} file");
+            assert_eq!(
+                std::fs::read(&path).expect("read"),
+                b"kept",
+                "not truncated"
+            );
+        }
+    }
+
+    // ADR-0430: callers write the record through the returned descriptor — a symbolic link at the path (dangling or not) is refused
+    //   before anything is created, changed or written.
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_at_the_lock_path_is_refused_and_its_target_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("flock-symlink");
+        let target = scratch.0.join("other.txt");
+        std::fs::write(&target, b"someone else's").expect("write the target");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        let link = scratch.0.join("daemon.json");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+
+        let e = open_deny_write(&link).expect_err("a symbolic link must be refused");
+        assert!(!is_sharing_violation(&e), "{e:?}");
+        assert_eq!(std::fs::read(&target).expect("read"), b"someone else's");
+        let mode = std::fs::metadata(&target)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o644, "the target's mode was changed");
+
+        let missing = scratch.0.join("missing.txt");
+        let dangling = scratch.0.join("dangling.json");
+        std::os::unix::fs::symlink(&missing, &dangling).expect("symlink");
+        open_deny_write(&dangling).expect_err("a dangling symbolic link must be refused");
+        assert!(!missing.exists(), "the link's target was created");
+    }
+
+    // ADR-0430: a file with another name would be rewritten and narrowed for that other name too — refused, nothing changed.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_file_with_another_hard_link_is_refused_and_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("flock-hardlink");
+        let other = scratch.0.join("other.txt");
+        std::fs::write(&other, b"someone else's").expect("write the file");
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        let path = scratch.0.join("daemon.json");
+        std::fs::hard_link(&other, &path).expect("hard link");
+
+        let e = open_deny_write(&path).expect_err("a hard-linked file must be refused");
+        assert!(!is_sharing_violation(&e), "{e:?}");
+        assert_eq!(std::fs::read(&other).expect("read"), b"someone else's");
+        let mode = std::fs::metadata(&other)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o644, "the file's mode was changed");
+
+        std::fs::remove_file(&other).expect("drop the other name");
+        drop(reacquire(&path, "with one name left it locks"));
+    }
+
+    // ADR-0430: macOS checks ACL entries before the mode bits, so `0600` alone would leave an inherited "everyone allow read".
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_extended_acl_on_the_lock_file_is_removed() {
+        let scratch = Scratch::new("flock-acl");
+        let path = scratch.0.join("daemon.json");
+        std::fs::write(&path, b"token").expect("write");
+        let added = std::process::Command::new("chmod")
+            .args(["+a", "everyone allow read"])
+            .arg(&path)
+            .status()
+            .expect("run chmod");
+        assert!(added.success(), "premise: chmod +a failed: {added:?}");
+        let acl_entries = |path: &Path| {
+            let listed = std::process::Command::new("ls")
+                .arg("-le")
+                .arg(path)
+                .output()
+                .expect("run ls -le");
+            String::from_utf8_lossy(&listed.stdout)
+                .lines()
+                .skip(1)
+                .filter(|line| {
+                    let line = line.trim_start();
+                    line.split_once(':').is_some_and(|(index, _)| {
+                        !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
+                    })
+                })
+                .count()
+        };
+        assert!(acl_entries(&path) > 0, "premise: the ACL entry is listed");
+
+        drop(open_deny_write(&path).expect("lock"));
+        assert_eq!(acl_entries(&path), 0, "an extended ACL entry remains");
+    }
+
+    // ADR-0430: the descriptor is close-on-exec — a child spawned while the lock is held does not keep it after we let go. The
+    //   child lives 30 s, far past `reacquire`'s bound, so a lock it really inherited fails the test; a moment's hold by another
+    //   test's fork does not (`reacquire` doc).
+    #[cfg(unix)]
+    #[test]
+    fn a_child_spawned_while_locked_does_not_inherit_the_lock() {
+        use std::os::fd::AsRawFd;
+        let scratch = Scratch::new("flock-inherit");
+        let path = scratch.0.join("daemon.json");
+        let held = open_deny_write(&path).expect("lock");
+        // SAFETY: `held` owns an open descriptor; `F_GETFD` only reads its flags.
+        let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFD) };
+        assert!(
+            flags != -1 && flags & libc::FD_CLOEXEC != 0,
+            "the lock descriptor is not close-on-exec: {flags:#x}"
+        );
+        let mut sleeper = std::process::Command::new("sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        drop(held);
+
+        let again = std::panic::catch_unwind(|| {
+            reacquire(
+                &path,
+                "the lock is free once we let go, though the child still runs",
+            )
+        });
+        let still_running = sleeper.try_wait().expect("child status").is_none();
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        assert!(still_running, "premise: the child outlives the release");
+        drop(again.unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
     }
 
     // ── Lock decision · retry ──

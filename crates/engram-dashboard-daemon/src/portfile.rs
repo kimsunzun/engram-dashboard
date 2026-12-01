@@ -193,7 +193,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn current_process_with_matching_start_time_is_not_stale() {
         let mut info = sample();
@@ -202,7 +201,6 @@ mod tests {
         assert!(!is_stale(&info), "PID+creation time match means not stale");
     }
 
-    #[cfg(windows)]
     #[test]
     fn current_pid_with_mismatched_start_time_is_stale() {
         let mut info = sample();

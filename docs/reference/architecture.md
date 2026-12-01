@@ -11,7 +11,7 @@ Who talks to whom over what, and the runtime invariants. Extracted from the curr
     ▼
   셸(src-tauri)
     │  WS 127.0.0.1 — 연결 1개, daemon.json 으로 찾는다
-    │  (데몬 띄우기 = WMI 로 Job 밖에서 · 끄기 = StopDaemon 프레임)
+    │  (daemon launch = outside the Job — Windows WMI · unix setsid; stop = StopDaemon frame)
     ▼
 [데몬 프로세스 engram-dashboard-daemon.exe]
   link(WS 행 — transport 위) · agent(런타임) · 명령 버스 · messaging(우편) · 제어 평면(HTTP)

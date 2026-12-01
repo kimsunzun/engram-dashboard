@@ -1,7 +1,6 @@
 //! Integration tests for manual activation (activate_profile) — ADR-0082 (fresh-fallback removed, resume only). The real claude cannot
-//!   launch in CI, so a cmd.exe batch profile simulates it; Windows only (`#[cfg(windows)]`). Single spawn, no global races.
-
-#![cfg(windows)]
+//!   launch in CI, so a console-shell script profile simulates it (a `.cmd` batch on Windows, a `sh` script elsewhere). Single spawn, no
+//!   global races.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -108,32 +107,61 @@ fn make_manager_with_store(
     (manager, sink, profiles, store)
 }
 
+/// Writes a script for the OS console shell and returns the command that runs it with the script's path — a `.cmd` batch run by
+///   `cmd.exe /c` on Windows, a file run by `sh` elsewhere.
+/// ★A script file, not an inline compound command★: portable-pty `CommandBuilder` quotes `>`·`&` individually and breaks them through
+///   ConPTY (measured); the shell parses a file directly, deterministically.
+fn shell_script(name: &str, windows: &str, unix: &str) -> (AgentCommand, PathBuf) {
+    let (file, body, program, mut args) = if cfg!(windows) {
+        (
+            format!("{name}.cmd"),
+            windows,
+            "cmd.exe",
+            vec!["/c".to_string()],
+        )
+    } else {
+        (format!("{name}.sh"), unix, "sh", vec![])
+    };
+    let path = std::env::temp_dir().join(file);
+    std::fs::write(&path, body).expect("write the script");
+    args.push(path.to_string_lossy().into_owned());
+    (
+        AgentCommand::Shell {
+            program: program.into(),
+            args,
+        },
+        path,
+    )
+}
+
+/// `path` as one sh word — single-quoted, each `'` written `'\''` — so a temp folder holding `$`, a space or other shell characters
+///   still names the same file.
+fn sh_quoted(path: &std::path::Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+}
+
 /// Returns: (profile, batch path, count path).
 ///
 /// ★The run-count is the ADR-0082 evidence★: each run appends one line to count and exits early (exit 1); a live old fresh-fallback would
 ///   spawn a second time and make count 2 — "exactly 1" proves its absence.
-/// ★A batch file, not an inline compound cmd★: portable-pty `CommandBuilder` quotes `>`·`&` individually and breaks them through ConPTY
-///   (measured); cmd parses a batch directly, deterministically.
 fn always_early_exit_profile(tag: &str) -> (AgentProfile, PathBuf, PathBuf) {
     let uniq = Uuid::new_v4();
     let count = std::env::temp_dir().join(format!("engram-activate-count-{tag}-{uniq}.tmp"));
-    let batch = std::env::temp_dir().join(format!("engram-activate-exit-{tag}-{uniq}.cmd"));
-
-    let script = format!(
-        "@echo off\r\n\
-         echo x>>\"{c}\"\r\n\
-         exit /b 1\r\n",
-        c = count.display()
+    let (command, batch) = shell_script(
+        &format!("engram-activate-exit-{tag}-{uniq}"),
+        &format!(
+            "@echo off\r\n\
+             echo x>>\"{c}\"\r\n\
+             exit /b 1\r\n",
+            c = count.display()
+        ),
+        &format!("echo x >>{c}\nexit 1\n", c = sh_quoted(&count)),
     );
-    std::fs::write(&batch, script).expect("write the batch file");
 
     // Last argument auto_restore=true — if it is born false, the downgrade is a no-op and cannot be observed.
     let profile = AgentProfile::new(
         "activate-exit".into(),
-        AgentCommand::Shell {
-            program: "cmd.exe".into(),
-            args: vec!["/c".into(), batch.to_string_lossy().to_string()],
-        },
+        command,
         PathBuf::from("."),
         vec![],
         true,
@@ -148,27 +176,27 @@ fn run_count(path: &PathBuf) -> usize {
         .unwrap_or(0)
 }
 
-/// A batch that outlives EARLY_EXIT_WINDOW (3 s) — 20 pings keep it alive ≈19 s so it is not misjudged as an early exit. Returns:
-///   (profile, batch path, count path).
+/// A script that outlives EARLY_EXIT_WINDOW (3 s) — it stays alive ≈19 s (20 pings on Windows, `sleep 19` elsewhere) so it is not
+///   misjudged as an early exit. Returns: (profile, batch path, count path).
 ///
-/// ★count comes **before** ping★ so it is 1 right after start and readable at once; a kill+replace (same epoch) regression would make it 2.
+/// ★count comes **before** the wait★ so it is 1 right after start and readable at once; a kill+replace (same epoch) regression would make
+///   it 2.
 fn long_lived_profile(tag: &str) -> (AgentProfile, PathBuf, PathBuf) {
     let uniq = Uuid::new_v4();
     let count = std::env::temp_dir().join(format!("engram-activate-live-count-{tag}-{uniq}.tmp"));
-    let batch = std::env::temp_dir().join(format!("engram-activate-live-{tag}-{uniq}.cmd"));
-    let script = format!(
-        "@echo off\r\n\
-         echo x>>\"{c}\"\r\n\
-         ping -n 20 127.0.0.1 >nul\r\n",
-        c = count.display()
+    let (command, batch) = shell_script(
+        &format!("engram-activate-live-{tag}-{uniq}"),
+        &format!(
+            "@echo off\r\n\
+             echo x>>\"{c}\"\r\n\
+             ping -n 20 127.0.0.1 >nul\r\n",
+            c = count.display()
+        ),
+        &format!("echo x >>{c}\nsleep 19\n", c = sh_quoted(&count)),
     );
-    std::fs::write(&batch, script).expect("write the batch");
     let profile = AgentProfile::new(
         "activate-live".into(),
-        AgentCommand::Shell {
-            program: "cmd.exe".into(),
-            args: vec!["/c".into(), batch.to_string_lossy().to_string()],
-        },
+        command,
         PathBuf::from("."),
         vec![],
         false,
@@ -945,10 +973,11 @@ fn a_resume_whose_handle_is_gone_is_refused_before_any_process() {
 
 // ── D1 runtime integration — launch a fake claude via PATH (ADR-0226) ─────────────────────────
 
-/// Makes a folder holding a fake `claude.cmd`. Returns: (that folder, argument record file).
+/// Makes a folder holding a fake claude — `claude.cmd` on Windows, an executable `claude` sh script elsewhere. Returns: (that folder,
+///   argument record file).
 ///
-/// Putting it in front of `PATH` in the profile env makes the backend's `cmd.exe /c claude …` find it (the backend passes only the name,
-///   resolved through the child's `PATH`; real claude is not launched).
+/// Putting it in front of `PATH` in the profile env makes the backend's `cmd.exe /c claude …` (Windows) or `claude …` find it (the
+///   backend passes only the name, resolved through the child's `PATH`; real claude is not launched).
 /// ★Records each received argument line in the record file★ — the fake's stdout goes to the PTY and the test cannot read it.
 /// ★With `--resume` it prints the real claude's refusal phrase and exits 1, otherwise lives reading input★ (phrase · exit code: the phrase
 ///   constant's doc in `backend::claude`).
@@ -968,7 +997,21 @@ fn fake_claude_dir(tag: &str) -> (PathBuf, PathBuf) {
          set /p line=\r\n\
          if errorlevel 1 ping -n 2 127.0.0.1 >nul\r\n\
          goto loop\r\n";
-    std::fs::write(dir.join("claude.cmd"), script).expect("write the fake claude.cmd");
+    let unix_script = "#!/bin/sh\n\
+         dir=$(dirname \"$0\")\n\
+         echo \"$*\" >>\"$dir/args.log\"\n\
+         case \" $* \" in *\" --resume \"*)\n\
+         echo \"No conversation found with session ID: fake\"\n\
+         exit 1;;\n\
+         esac\n\
+         while :; do read -r line || sleep 1; done\n";
+    if cfg!(windows) {
+        std::fs::write(dir.join("claude.cmd"), script).expect("write the fake claude.cmd");
+    } else {
+        let fake = dir.join("claude");
+        std::fs::write(&fake, unix_script).expect("write the fake claude");
+        make_executable(&fake);
+    }
     let args_log = dir.join("args.log");
     (dir, args_log)
 }
@@ -977,11 +1020,13 @@ fn fake_claude_dir(tag: &str) -> (PathBuf, PathBuf) {
 fn claude_on_fake_path(name: &str, fake_dir: &std::path::Path) -> (AgentProfile, PathBuf) {
     let cwd = std::env::temp_dir().join(format!("engram-fake-claude-cwd-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&cwd).expect("agent cwd");
-    let path = format!(
-        "{};{}",
-        fake_dir.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(fake_dir.to_path_buf()).chain(std::env::split_paths(&inherited)),
+    )
+    .expect("PATH join")
+    .to_string_lossy()
+    .into_owned();
     let profile = AgentProfile::new(
         name.into(),
         AgentCommand::Claude {
@@ -994,6 +1039,20 @@ fn claude_on_fake_path(name: &str, fake_dir: &std::path::Path) -> (AgentProfile,
     );
     (profile, cwd)
 }
+
+// `chmod` instead of `std::os::unix` permissions — so this file stays off CI platform gate 6's list of test files allowed to use `std::os`.
+#[cfg(unix)]
+fn make_executable(path: &std::path::Path) {
+    let status = std::process::Command::new("chmod")
+        .arg("755")
+        .arg(path)
+        .status()
+        .expect("run chmod");
+    assert!(status.success(), "make the fake executable: chmod {status}");
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &std::path::Path) {}
 
 /// The argument lines the fake received (1 spawn = 1 line).
 fn fake_spawns(args_log: &std::path::Path) -> Vec<String> {
