@@ -930,7 +930,7 @@ mod tests {
     #[test]
     fn drop_kills_the_whole_tree() {
         use engram_dashboard_platform::process::{process_creation_time, subtree, ProcessIdentity};
-        use engram_dashboard_platform::testing::{identity_survives, is_ping};
+        use engram_dashboard_platform::testing::{is_ping, HeldProcess};
 
         let root = TempRoot::new("probe-tree");
         let child = OsProbeChild::spawn(&ignores_stdin(root.path()), far()).expect("start");
@@ -953,16 +953,25 @@ mod tests {
             descendants.iter().any(|d| d.pid != pid && is_ping(d.pid)),
             "the grandchild ping is in the subtree: {descendants:?}"
         );
+        // Pinned by handle, so "exited" is about that very process (T-145, T-115). The root is our live child, so failing to pin it is
+        //   a test failure; a descendant that cannot be pinned is already gone (or its PID already belongs to someone else).
+        let held_root = HeldProcess::pin(root_id).expect("pin the direct child");
+        let held: Vec<HeldProcess> = descendants
+            .iter()
+            .filter(|d| **d != root_id)
+            .filter_map(|d| HeldProcess::pin(*d))
+            .collect();
+        assert!(
+            held.iter().any(|h| is_ping(h.pid())),
+            "the grandchild ping was pinned: {descendants:?}"
+        );
 
         drop(child);
-        assert!(
-            !identity_survives(&root_id),
-            "the direct child is alive after drop"
-        );
-        let alive: Vec<u32> = descendants
+        assert!(held_root.exited(), "the direct child is alive after drop");
+        let alive: Vec<u32> = held
             .iter()
-            .filter(|d| identity_survives(d))
-            .map(|d| d.pid)
+            .filter(|h| !h.exited())
+            .map(HeldProcess::pid)
             .collect();
         assert!(
             alive.is_empty(),

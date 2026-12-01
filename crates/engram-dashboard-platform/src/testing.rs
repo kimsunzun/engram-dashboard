@@ -70,16 +70,6 @@ pub fn non_utf8_path(text: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
-/// Is a process captured by identity still running — ★fail-closed, for survivor checks★: alive when its start time still matches, or when
-///   the start time can no longer be read but `OpenProcess` still sees the PID (access denied counts as alive, as [`crate::process::pid_alive`]).
-///   [`crate::process::pid_alive_with_start_time`] alone reads an unreadable entry as dead, which would let a survivor that turned
-///   unreadable pass a kill test.
-pub fn identity_survives(p: &crate::process::ProcessIdentity) -> bool {
-    crate::process::pid_alive_with_start_time(p.pid, p.start_time)
-        || (crate::process::process_creation_time(p.pid).is_none()
-            && crate::process::pid_alive(p.pid))
-}
-
 /// Is the executable of that number `ping.exe`. `false` if it cannot be opened.
 #[cfg(windows)]
 pub fn is_ping(pid: u32) -> bool {
@@ -95,6 +85,81 @@ pub fn is_ping(pid: u32) -> bool {
         let _ = CloseHandle(handle);
     }
     image.is_some_and(|p| p.to_ascii_lowercase().ends_with("\\ping.exe"))
+}
+
+/// One captured process pinned by an open handle (`QUERY_LIMITED_INFORMATION | SYNCHRONIZE`) — for survivor checks in kill tests.
+///   While the handle is held the process object stays and its PID cannot be reused, so [`Self::exited`] answers about that very
+///   process: no start-time re-read, no PID-reuse race, no "unreadable" branch (a stale ppid makes a reused PID "own" older unrelated
+///   processes — T-145, T-115).
+/// Off Windows [`Self::pin`] always returns `None`, so no value exists there; callers need no OS branch.
+pub struct HeldProcess {
+    id: crate::process::ProcessIdentity,
+    #[cfg(windows)]
+    handle: windows::Win32::Foundation::HANDLE,
+    #[cfg(not(windows))]
+    never: std::convert::Infallible,
+}
+
+impl HeldProcess {
+    /// Opens `id.pid` and keeps it only if the creation time read through that same handle equals `id.start_time`. `None` = it
+    ///   cannot be opened (gone, access denied, PID 0) or the PID now belongs to another process.
+    /// ★A process that already exited but whose object still exists (someone holds a handle) is pinned★ and [`Self::exited`] answers
+    ///   `true` — the identity check is the same, and an exited process is exactly what a survivor check must not count.
+    #[cfg(windows)]
+    pub fn pin(id: crate::process::ProcessIdentity) -> Option<Self> {
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        };
+        // SAFETY: opens only the query and wait rights.
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                false,
+                id.pid,
+            )
+        }
+        .ok()?;
+        // Drop closes the handle on the mismatch path too.
+        let held = Self { id, handle };
+        (crate::group::creation_time(held.handle) == Some(id.start_time)).then_some(held)
+    }
+
+    #[cfg(not(windows))]
+    pub fn pin(_id: crate::process::ProcessIdentity) -> Option<Self> {
+        None
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.id.pid
+    }
+
+    pub fn identity(&self) -> crate::process::ProcessIdentity {
+        self.id
+    }
+
+    /// Has the pinned process ended — does not wait. Signaled handle, not the exit code (a process that exited with 259 would read as
+    ///   running). ★A failed wait query panics★ rather than answering: `true` would let a survivor pass, and `false` would report a
+    ///   survivor whose cause is the query, not the process.
+    #[cfg(windows)]
+    pub fn exited(&self) -> bool {
+        crate::group::signaled_within(self.handle, 0)
+            .unwrap_or_else(|e| panic!("wait query on pinned PID {} failed: {e}", self.id.pid))
+    }
+
+    #[cfg(not(windows))]
+    pub fn exited(&self) -> bool {
+        match self.never {}
+    }
+}
+
+#[cfg(windows)]
+impl Drop for HeldProcess {
+    fn drop(&mut self) {
+        // SAFETY: closes the handle that pin opened, exactly once.
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
 }
 
 #[cfg(test)]
