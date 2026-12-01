@@ -1040,7 +1040,7 @@ fn claude_on_fake_path(name: &str, fake_dir: &std::path::Path) -> (AgentProfile,
     (profile, cwd)
 }
 
-// `chmod` instead of `std::os::unix` permissions — that module stays inside the platform crate (CI platform gate 6).
+// `chmod` instead of `std::os::unix` permissions — so this file stays off CI platform gate 6's list of test files allowed to use `std::os`.
 #[cfg(unix)]
 fn make_executable(path: &std::path::Path) {
     let status = std::process::Command::new("chmod")
