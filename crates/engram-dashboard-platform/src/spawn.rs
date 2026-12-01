@@ -45,6 +45,33 @@ pub fn prepare_group_member(cmd: &mut Command) {
     }
 }
 
+/// Lets go of a spawned child the caller is done with. Unix: an exited child is reaped now; a running one is handed to a waiter
+///   thread that reaps it once it ends — std's `Child` never waits on drop, so it would stay a zombie of this process. The caller
+///   ends it (or drops the group owner that does) around this call. Windows: the child is only dropped — its handle closes and
+///   there is nothing to reap. `Err` (unix only) = whether it exited could not be asked, or the waiter thread could not start; the
+///   child then stays unreaped. No log here (the caller words it — lib.rs rule 4).
+// ADR-0430
+pub fn release_child(child: Child) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        drop(child);
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        let mut child = child;
+        if child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        std::thread::Builder::new()
+            .name("engram-child-reaper".to_owned())
+            .spawn(move || {
+                let _ = child.wait();
+            })
+            .map(drop)
+    }
+}
+
 /// Prepares the child to launch as the root of a [`TreeRoot`] — Windows = no console window + suspended (wake with [`TreeRoot::start`]
 ///   after putting it in the group), POSIX = a new process group whose id is the child pid.
 /// ★Why suspended on Windows★: a group (Job) is inherited only by processes created **after** they are inside it; launched awake, a
@@ -501,16 +528,17 @@ mod tests {
                 .parse()
                 .ok()
         });
+        // The identity is read at once; cleanup goes only through it, so a number reused after the child died is never signalled.
+        let start = crate::process::process_creation_time(pid);
         let target = pid as libc::pid_t;
         // SAFETY: `getsid` / `getpgid` only read a positive pid; `getsid(0)` reads our own session.
         let (session, group, ours) =
             unsafe { (libc::getsid(target), libc::getpgid(target), libc::getsid(0)) };
-        let alive = crate::process::pid_alive(pid);
-        // SAFETY: a positive pid of the child this test launched.
-        unsafe {
-            libc::kill(target, libc::SIGKILL);
-        }
-        assert!(alive, "the detached child is not running");
+        let ended = start.map(|start| crate::process::terminate_if_same(pid, start));
+        assert!(
+            matches!(ended, Some(Ok(true))),
+            "the detached child was not running as itself: {ended:?}"
+        );
         assert_eq!(session, target, "it does not lead a session of its own");
         assert_eq!(group, target, "it does not lead its process group");
         assert_ne!(ours, target);
@@ -608,26 +636,28 @@ mod tests {
         )
     }
 
+    /// The launched child's pid and, read right after it, its start time — `None` when it could not be read.
     #[cfg(unix)]
-    fn read_pid(dir: &Path) -> u32 {
-        crate::testing::wait_until("the child's pid file", || {
+    fn read_identity(dir: &Path) -> (u32, Option<u64>) {
+        let pid = crate::testing::wait_until("the child's pid file", || {
             std::fs::read_to_string(dir.join("pid"))
                 .ok()?
                 .trim()
                 .parse()
                 .ok()
-        })
+        });
+        (pid, crate::process::process_creation_time(pid))
     }
 
-    /// Ends the launched child and waits (bounded) until it is gone — a zombie counts as gone.
+    /// Ends the launched child only through its identity and waits (bounded) until it is gone — a zombie counts as gone. Without a
+    ///   start time nothing is signalled: the number may be someone else's, and the child's `sleep` ends on its own.
     #[cfg(unix)]
     fn end_launched(pid: u32, start: Option<u64>) {
-        use crate::process::{presence, Presence};
-        // SAFETY: a positive pid of the child this test launched.
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGKILL);
-        }
-        if let Some(start) = start {
+        use crate::process::{presence, terminate_if_same, Presence};
+        let Some(start) = start else {
+            return;
+        };
+        if matches!(terminate_if_same(pid, start), Ok(true)) {
             crate::testing::wait_until("the launched child to end", || {
                 (presence(pid, start) == Presence::Gone).then_some(())
             });
@@ -638,12 +668,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_detached_child_outlives_the_process_that_launched_it() {
-        use crate::process::{presence, process_creation_time, Presence};
+        use crate::process::{presence, Presence};
         let dir = scratch_dir("outlives");
         let exe = pid_writing_sleeper(&dir);
         let launched = run_launcher(&exe, false);
-        let pid = read_pid(&dir);
-        let start = process_creation_time(pid);
+        let (pid, start) = read_identity(&dir);
         let after = start.map(|start| presence(pid, start));
         end_launched(pid, start);
         let _ = std::fs::remove_dir_all(&dir);
@@ -659,12 +688,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_detached_child_does_not_inherit_a_descriptor_left_without_close_on_exec() {
-        use crate::process::process_creation_time;
         let dir = scratch_dir("cloexec");
         let exe = pid_writing_sleeper(&dir);
         let passed = run_launcher(&exe, true);
-        let pid = read_pid(&dir);
-        end_launched(pid, process_creation_time(pid));
+        let (pid, start) = read_identity(&dir);
+        end_launched(pid, start);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
             passed,

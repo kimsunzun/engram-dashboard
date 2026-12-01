@@ -52,8 +52,10 @@ pub struct GroupOwner {
     job: Arc<windows::JobObjectHandle>,
     #[cfg(unix)]
     leader: OnceLock<Leader>,
+    /// Set once the group has been ended — by `terminate`, the drop or a successful [`LeaderExitSweep::end_rest`]; shared with the
+    ///   sweeps so whichever comes later sends nothing (a late one must not signal a group number that may have been reused).
     #[cfg(unix)]
-    terminated: AtomicBool,
+    ended: Arc<AtomicBool>,
 }
 
 /// The group a unix [`GroupOwner`] recorded at its first adoption — the leader's pid, which is the group's id, and its start time
@@ -78,7 +80,7 @@ impl GroupOwner {
         {
             Ok(Self {
                 leader: OnceLock::new(),
-                terminated: AtomicBool::new(false),
+                ended: Arc::new(AtomicBool::new(false)),
             })
         }
     }
@@ -103,8 +105,8 @@ impl GroupOwner {
 
     /// Ends all members with `exit_code` — it only starts the ending and returns. Whether everything has ended is checked with
     /// [`Self::active_processes`].
-    /// Unix: `SIGKILL` to the recorded group (signals carry no exit code; `exit_code` is unused); nothing recorded = `Ok` without any
-    ///   system call. It never signals group 1 or this process's own group, and checks the leader's number first: nobody holds it
+    /// Unix: `SIGKILL` to the recorded group (signals carry no exit code; `exit_code` is unused); nothing recorded, or the group
+    ///   already ended (an earlier `terminate` or a successful [`LeaderExitSweep::end_rest`]) = `Ok` without any system call. It never signals group 1 or this process's own group, and checks the leader's number first: nobody holds it
     ///   (the usual case after the caller reaped the leader) → signal, since a number in use as a live group's id is never handed to
     ///   a new process, so a group with that id is still ours; a holder (a zombie too) with another start time → nothing to end (the
     ///   group emptied and the number was reused); a holder whose start time cannot be read → `Err`, not signalled (ADR-0257); the
@@ -119,7 +121,9 @@ impl GroupOwner {
         #[cfg(unix)]
         {
             let _ = exit_code;
-            self.terminated.store(true, Ordering::Relaxed);
+            if self.ended.swap(true, Ordering::AcqRel) {
+                return Ok(());
+            }
             kill_recorded(self.leader.get())
         }
     }
@@ -143,6 +147,8 @@ impl GroupOwner {
         LeaderExitSweep {
             #[cfg(unix)]
             leader: self.leader.get().copied(),
+            #[cfg(unix)]
+            ended: Arc::clone(&self.ended),
         }
     }
 
@@ -168,7 +174,7 @@ impl GroupOwner {
 #[cfg(unix)]
 impl Drop for GroupOwner {
     fn drop(&mut self) {
-        if !*self.terminated.get_mut() {
+        if !self.ended.swap(true, Ordering::AcqRel) {
             let _ = kill_recorded(self.leader.get());
         }
     }
@@ -180,15 +186,19 @@ impl Drop for GroupOwner {
 ///   finalizes and the owner that would end it is never dropped. Windows: nothing — closing the pseudo console ends its attached
 ///   clients and wakes the reader, and the Job ends the rest when its owner drops.
 // ADR-0430
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct LeaderExitSweep {
     #[cfg(unix)]
     leader: Option<Leader>,
+    #[cfg(unix)]
+    ended: Arc<AtomicBool>,
 }
 
 impl LeaderExitSweep {
-    /// Unix: `Ok` when nothing was recorded, the group is gone or was signalled; `Err` as [`GroupOwner::terminate`]. Windows: `Ok`,
-    ///   no system call.
+    /// Unix: `Ok` when nothing was recorded, the group is gone or was signalled, or its owner already ended it (terminated or
+    ///   dropped — then nothing is sent); `Err` as [`GroupOwner::terminate`], and the owner stays armed. A successful call disarms
+    ///   the owner's later `terminate` and drop. Windows: `Ok`, no system call.
+    // ADR-0430
     pub fn end_rest(&self) -> io::Result<()> {
         #[cfg(windows)]
         {
@@ -196,7 +206,14 @@ impl LeaderExitSweep {
         }
         #[cfg(unix)]
         {
-            kill_recorded(self.leader.as_ref())
+            if self.ended.swap(true, Ordering::AcqRel) {
+                return Ok(());
+            }
+            let ended = kill_recorded(self.leader.as_ref());
+            if ended.is_err() {
+                self.ended.store(false, Ordering::Release);
+            }
+            ended
         }
     }
 }
@@ -710,7 +727,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_recorded_leader_whose_number_has_another_start_time_is_not_signalled() {
-        use crate::process::{pid_alive, process_creation_time};
+        use crate::process::process_creation_time;
         let mut holder = spawn_group_leader("read _");
         let pgid = holder.id() as libc::pid_t;
         let start = process_creation_time(holder.id()).expect("start time");
@@ -719,11 +736,39 @@ mod tests {
             start: start.wrapping_add(1),
         };
         let outcome = super::kill_recorded(Some(&stale));
-        let alive = pid_alive(holder.id());
         crate::testing::open_gate(&mut holder);
-        let _ = holder.wait();
+        let status = holder.wait().expect("reap the holder");
         outcome.expect("a reused number is nothing to end");
-        assert!(alive, "the holder of a reused number was signalled");
+        // A signal is delivered asynchronously — only the exit status shows for certain whether one came.
+        assert!(
+            status.success(),
+            "the holder of a reused number was signalled: {status:?}"
+        );
+    }
+
+    /// The owner and its sweeps share one "ended" mark: a sweep that comes after the group was already ended sends nothing — the
+    ///   group's number may belong to someone else by then.
+    #[cfg(unix)]
+    #[test]
+    fn a_sweep_after_the_group_was_ended_signals_nobody() {
+        use crate::process::process_creation_time;
+        let mut holder = spawn_group_leader("read _");
+        let leader = super::Leader {
+            pgid: holder.id() as libc::pid_t,
+            start: process_creation_time(holder.id()).expect("start time"),
+        };
+        let late = super::LeaderExitSweep {
+            leader: Some(leader),
+            ended: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        };
+        let outcome = late.end_rest();
+        crate::testing::open_gate(&mut holder);
+        let status = holder.wait().expect("reap the holder");
+        outcome.expect("an ended group is nothing to end");
+        assert!(
+            status.success(),
+            "a sweep after the end signalled the group: {status:?}"
+        );
     }
 
     /// The guard never signals our own process group (nor group 1).

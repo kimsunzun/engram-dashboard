@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use engram_dashboard_base::logging::mask_secrets;
 use engram_dashboard_platform::group::GroupOwner;
-use engram_dashboard_platform::spawn::{hide_console_window, prepare_group_member};
+use engram_dashboard_platform::spawn::{hide_console_window, prepare_group_member, release_child};
 
 use crate::output_core::OutputCore;
 use crate::types::{CommandSpec, PtyError};
@@ -178,12 +178,12 @@ pub(crate) fn new_group_with(pid: Option<u32>) -> Result<GroupOwner, PtyError> {
     Ok(group)
 }
 
-/// A spawned std `Child` that is reaped once its last owner lets go of it — std's `Child` never waits on drop, so on unix a child
-///   that ends after the path finalized (it closed stdout first, so the pump's `try_wait` found it running) would stay a zombie
-///   until the daemon exits. Dropped while still running, it hands the child to a waiter thread: the group owner dropped with the
-///   same path ends it (the owner is the path's last field, so it drops right after), and the waiter reaps it then. Already ended
-///   (or reaped by `shutdown`'s kill + wait — std caches that status), it is reaped here and nothing is spawned, keeping the
-///   reap-then-terminate order. Windows: waiting a process the Job ended only closes its handle.
+/// A spawned std `Child` that is released through platform `spawn::release_child` once its last owner lets go of it — std's `Child`
+///   never waits on drop, so on unix a child that ends after the path finalized (it closed stdout first, so the pump's `try_wait`
+///   found it running) would stay a zombie until the daemon exits. Unix: a running child goes to a waiter thread — the group owner
+///   dropped with the same path ends it (the owner is the path's last field, so it drops right after) and the waiter reaps it then;
+///   an ended one (or one `shutdown`'s kill + wait reaped — std caches that status) is reaped at once, keeping the
+///   reap-then-terminate order. Windows: a plain drop, as before.
 // ADR-0430
 pub(crate) struct ReapingChild(Option<Child>);
 
@@ -208,31 +208,13 @@ impl std::ops::DerefMut for ReapingChild {
 
 impl Drop for ReapingChild {
     fn drop(&mut self) {
-        let Some(mut child) = self.0.take() else {
+        let Some(child) = self.0.take() else {
             return;
         };
-        match child.try_wait() {
-            Ok(Some(_)) => return,
-            Ok(None) => {}
-            Err(e) => {
-                tracing::warn!(
-                    pid = child.id(),
-                    "child reap: cannot ask whether it exited — letting it go unreaped: {e}"
-                );
-                return;
-            }
-        }
         let pid = child.id();
-        if let Err(e) = std::thread::Builder::new()
-            .name("engram-child-reaper".to_owned())
-            .spawn(move || {
-                let _ = child.wait();
-            })
-        {
-            tracing::warn!(
-                pid,
-                "child reap: could not start the waiter thread — the child stays unreaped: {e}"
-            );
+        // Only unix can fail here (Windows only drops it), so Windows logs nothing new.
+        if let Err(e) = release_child(child) {
+            tracing::warn!(pid, "child reap: the child stays unreaped: {e}");
         }
     }
 }

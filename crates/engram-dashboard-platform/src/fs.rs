@@ -119,7 +119,7 @@ pub fn open_deny_write(path: &Path) -> io::Result<File> {
 }
 
 /// macOS: replaces the file's extended ACL with an empty one — the mode bits alone then decide. Fails closed: an `Err` here fails
-///   the lock open. `libc` does not declare the ACL calls; they are in libSystem (`sys/acl.h`).
+///   the lock open — except `ENOTSUP`/`EOPNOTSUPP`, a file system that holds no ACLs. `libc` does not declare the ACL calls; they are in libSystem (`sys/acl.h`).
 // ADR-0430
 #[cfg(target_os = "macos")]
 fn clear_extended_acl(file: &File) -> io::Result<()> {
@@ -142,7 +142,13 @@ fn clear_extended_acl(file: &File) -> io::Result<()> {
     let outcome = if set == 0 {
         Ok(())
     } else {
-        Err(io::Error::last_os_error())
+        let e = io::Error::last_os_error();
+        // A file system without ACL support (FAT, exFAT, some network volumes — the data folder can sit on a USB drive) has no
+        //   ACL to clear.
+        match e.raw_os_error() {
+            Some(libc::ENOTSUP | libc::EOPNOTSUPP) => Ok(()),
+            _ => Err(e),
+        }
     };
     // SAFETY: frees the ACL `acl_init` returned, exactly once.
     unsafe {

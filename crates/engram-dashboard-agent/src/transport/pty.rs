@@ -398,7 +398,11 @@ impl AgentTransport for PtyTransport {
         // 2~3. wait is a reap (zombie prevention). The second call is Err since it already died — ignored (idempotent).
         {
             let mut child = self.child.lock().expect("child poisoned");
-            let _ = child.kill();
+            // ★No kill once it is reaped★ — portable-pty's unix kill signals the raw pid without looking at the cached status, and
+            //   after the watcher reaped the child that number may already be someone else's (ADR-0430).
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                let _ = child.kill();
+            }
             let _ = child.wait();
         }
 
