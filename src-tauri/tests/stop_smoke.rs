@@ -2,8 +2,6 @@
 //! ENGRAM_DATA_DIR isolation (unlike the WMI path): this test spawns directly with `std::process::Command`, so the env is inherited and it is fully isolated to a temp folder — it does not touch the production `.engram-dev` (a direct spawn suffices for the stop round trip; WMI's detached nature is unrelated).
 //! Run: `cargo test -p engram-dashboard --test stop_smoke -- --ignored --test-threads=1` (skipped by `#[ignore]` in the default `cargo test` — needs the daemon exe + a real process; kept as a verification asset).
 
-#![cfg(windows)]
-
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -23,17 +21,17 @@ fn daemon_exe_path() -> PathBuf {
     let mut p = std::env::current_exe().expect("current_exe");
     p.pop(); // deps
     p.pop(); // <profile> (debug/release)
-    p.join("engram-dashboard-daemon.exe")
+    p.join(format!(
+        "engram-dashboard-daemon{}",
+        std::env::consts::EXE_SUFFIX
+    ))
 }
 
 /// Waits until `daemon.json` names a pid that is in the OS — whatever its protocol version (`daemon_status` reports an incompatible record's pid too, only `alive` is false). The data folder is a fresh temp folder, so the record can only be the daemon this test started.
 fn wait_published(data_dir: &Path, timeout: Duration) -> Option<u32> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if let Some(pid) = daemon_status(data_dir)
-            .pid
-            .filter(|&pid| pid_in_tasklist(pid))
-        {
+        if let Some(pid) = daemon_status(data_dir).pid.filter(|&pid| pid_running(pid)) {
             return Some(pid);
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -42,7 +40,8 @@ fn wait_published(data_dir: &Path, timeout: Duration) -> Option<u32> {
 }
 
 /// Why tasklist instead of daemon_status (load-bearing): this test spawns the daemon directly with std::process, so the parent holds the Child's process HANDLE; as long as it is open, even after the daemon exits (code 0) OpenProcess+GetProcessTimes keeps returning a creation_time for the dead PID (Windows keeps the process object alive). tasklist shows only active processes, so it sees whether it actually exited regardless of the handle — an independent witness next to the stop path's own exit-code check.
-fn pid_in_tasklist(pid: u32) -> bool {
+#[cfg(windows)]
+fn pid_running(pid: u32) -> bool {
     let out = Command::new("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
         .output()
@@ -54,7 +53,7 @@ fn pid_in_tasklist(pid: u32) -> bool {
 fn wait_pid_gone(pid: u32, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if !pid_in_tasklist(pid) {
+        if !pid_running(pid) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -62,9 +61,26 @@ fn wait_pid_gone(pid: u32, timeout: Duration) -> bool {
     false
 }
 
+/// Elsewhere the daemon this test spawned stays an unreaped child after it exits; platform liveness counts that zombie as gone.
+#[cfg(not(windows))]
+fn pid_running(pid: u32) -> bool {
+    engram_dashboard_platform::process::pid_alive(pid)
+}
+
+#[cfg(windows)]
 fn force_kill(pid: u32) {
     let _ = Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/F", "/T"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Only the pid itself — the daemon's agents are not in its tree here (it starts none in this test).
+#[cfg(not(windows))]
+fn force_kill(pid: u32) {
+    let _ = Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -78,7 +94,7 @@ struct Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        // child.kill covers only the direct child — if anything is still alive, taskkill /T takes the whole tree.
+        // child.kill covers only the direct child — if anything is still alive, force_kill takes it (with its tree on Windows).
         let _ = self.child.kill();
         for &pid in &self.pids {
             force_kill(pid);
@@ -112,7 +128,7 @@ fn adopt_root_record(data_dir: &Path, timeout: Duration) {
     while Instant::now() < deadline {
         let live = std::fs::read(&root).ok().filter(|bytes| {
             engram_dashboard_protocol::DaemonInfo::parse(bytes)
-                .is_ok_and(|info| pid_in_tasklist(info.pid))
+                .is_ok_and(|info| pid_running(info.pid))
         });
         if let Some(bytes) = live {
             std::fs::create_dir_all(target.parent().expect("a parent")).expect("the run folder");
@@ -182,7 +198,7 @@ fn stop_a_real_daemon(exe: &Path, record_at: RecordAt) -> Stopped {
 }
 
 #[test]
-#[ignore = "real-process stop path round trip — needs the daemon exe (Windows only, manual integration)"]
+#[ignore = "real-process stop path round trip — needs the daemon exe (manual integration)"]
 fn stop_flight_makes_a_real_daemon_exit_gracefully() {
     let exe = daemon_exe_path();
     assert!(

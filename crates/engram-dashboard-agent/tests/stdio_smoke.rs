@@ -1,10 +1,7 @@
 //! ② Isolated integration test — asserts the StdioTransport (pipe child) + OutputCore new path directly, without a manager.
 //!
-//! The transport json mode uses (ADR-0044). Verified with a cmd.exe fake child, no real claude (isolation — ADR-0012). A real process but
-//!   light, no global contention.
-//!
-//! ★Windows only★: the fixture is cmd.exe-based, so this file compiles and runs only on Windows (the project assumes Windows/WebView2).
-#![cfg(windows)]
+//! The transport json mode uses (ADR-0044). Verified with a console-shell fake child (cmd.exe on Windows, sh elsewhere), no real claude
+//!   (isolation — ADR-0012). A real process but light, no global contention.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -141,12 +138,34 @@ fn spec(program: &str, args: &[&str]) -> CommandSpec {
     }
 }
 
+/// A one-shot command line in the OS console shell — `cmd.exe /c` on Windows, `sh -c` elsewhere.
+fn shell_line(line: &str) -> CommandSpec {
+    if cfg!(windows) {
+        spec("cmd.exe", &["/c", line])
+    } else {
+        spec("sh", &["-c", line])
+    }
+}
+
+/// The OS console shell with no arguments: it reads commands from its stdin pipe and lives until stdin closes or it is killed.
+fn shell_reading_stdin() -> CommandSpec {
+    spec(if cfg!(windows) { "cmd.exe" } else { "sh" }, &[])
+}
+
+/// Streams a file to stdout as it is — `cmd /c type` on Windows, `cat` elsewhere.
+fn print_file(path: &str) -> CommandSpec {
+    if cfg!(windows) {
+        spec("cmd.exe", &["/c", "type", path])
+    } else {
+        spec("cat", &[path])
+    }
+}
+
 #[test]
 fn stdio_stdout_pump_and_finalize_once() {
     let id = Uuid::new_v4();
     let (transport, _pid) =
-        StdioTransport::open(&spec("cmd.exe", &["/c", "echo OUT-MARKER"]), true, None)
-            .expect("open");
+        StdioTransport::open(&shell_line("echo OUT-MARKER"), true, None).expect("open");
 
     let status_sink = RecordingStatusSink::new();
     let core = Arc::new(OutputCore::new(
@@ -196,13 +215,14 @@ fn stdio_stdout_pump_and_finalize_once() {
 #[test]
 fn stdio_stderr_not_in_output_stream() {
     let id = Uuid::new_v4();
-    // A single-argument compound command: cmd strips the outer quotes and runs `echo OUT& echo ERR 1>&2`. ASCII markers, locale-independent.
-    let (transport, _pid) = StdioTransport::open(
-        &spec("cmd.exe", &["/c", "echo OUT-MARKER& echo ERR-MARKER 1>&2"]),
-        true,
-        None,
-    )
-    .expect("open");
+    // A single-argument compound command: cmd strips the outer quotes and runs `echo OUT& echo ERR 1>&2`; sh separates with `;`. ASCII
+    //   markers, locale-independent.
+    let line = if cfg!(windows) {
+        "echo OUT-MARKER& echo ERR-MARKER 1>&2"
+    } else {
+        "echo OUT-MARKER; echo ERR-MARKER 1>&2"
+    };
+    let (transport, _pid) = StdioTransport::open(&shell_line(line), true, None).expect("open");
 
     let status_sink = RecordingStatusSink::new();
     let core = Arc::new(OutputCore::new(
@@ -241,11 +261,11 @@ fn stdio_stderr_not_in_output_stream() {
     );
 }
 
-/// cmd.exe (no arguments, pipe stdin) stays alive waiting for commands unless stdin is closed → a long-lived child.
+/// The console shell (no arguments, pipe stdin) stays alive waiting for commands unless stdin is closed → a long-lived child.
 #[test]
 fn stdio_stdin_reaches_child_then_shutdown_kills() {
     let id = Uuid::new_v4();
-    let (transport, _pid) = StdioTransport::open(&spec("cmd.exe", &[]), true, None).expect("open");
+    let (transport, _pid) = StdioTransport::open(&shell_reading_stdin(), true, None).expect("open");
 
     let status_sink = RecordingStatusSink::new();
     let core = Arc::new(OutputCore::new(
@@ -320,12 +340,8 @@ fn stdio_decoder_routes_bytes_and_flushes_on_eof() {
     let decoder: Box<dyn OutputDecoder> = Box::new(FakeDecoder {
         total_bytes: total_bytes.clone(),
     });
-    let (transport, _pid) = StdioTransport::open(
-        &spec("cmd.exe", &["/c", "echo ROUTE-ME"]),
-        true,
-        Some(decoder),
-    )
-    .expect("open");
+    let (transport, _pid) =
+        StdioTransport::open(&shell_line("echo ROUTE-ME"), true, Some(decoder)).expect("open");
 
     let status_sink = RecordingStatusSink::new();
     let core = Arc::new(OutputCore::new(
@@ -377,7 +393,7 @@ fn stdio_decoder_flush_skipped_on_shutdown_kill() {
         total_bytes: total_bytes.clone(),
     });
     let (transport, _pid) =
-        StdioTransport::open(&spec("cmd.exe", &[]), true, Some(decoder)).expect("open");
+        StdioTransport::open(&shell_reading_stdin(), true, Some(decoder)).expect("open");
 
     let status_sink = RecordingStatusSink::new();
     let core = Arc::new(OutputCore::new(
@@ -391,7 +407,7 @@ fn stdio_decoder_flush_skipped_on_shutdown_kill() {
     let out = RecordingSink::new();
     core.subscribe(Arc::new(out.clone()));
 
-    // A cmd with no arguments may have no banner, so stdin echo is used to surely induce stdout.
+    // A shell with no arguments may have no banner, so stdin echo is used to surely induce stdout.
     transport
         .send_input(InputEvent::Raw(b"echo kill-route-probe\r\n".to_vec()))
         .expect("send_input");
@@ -419,7 +435,7 @@ fn stdio_decoder_flush_skipped_on_shutdown_kill() {
 ///   `backend::output_decoder` unit tests).
 ///
 /// ※ NDJSON lines have many `"`, so `cmd /c echo <json>` tangles with Rust arg quoting and breaks the bytes → write the NDJSON to a temp
-///   file and stream it with `cmd /c type <path>` (the path has no special characters).
+///   file and stream it with [`print_file`] (the path has no special characters).
 #[test]
 fn stdio_real_claude_decoder_emits_structured_event() {
     use engram_dashboard_agent::backend::claude::ClaudeStreamDecoder;
@@ -441,12 +457,8 @@ fn stdio_real_claude_decoder_emits_structured_event() {
 
     let id = Uuid::new_v4();
     let decoder: Box<dyn OutputDecoder> = Box::new(ClaudeStreamDecoder::new());
-    let (transport, _pid) = StdioTransport::open(
-        &spec("cmd.exe", &["/c", "type", &path_str]),
-        true,
-        Some(decoder),
-    )
-    .expect("open");
+    let (transport, _pid) =
+        StdioTransport::open(&print_file(&path_str), true, Some(decoder)).expect("open");
 
     let status_sink = RecordingStatusSink::new();
     let core = Arc::new(OutputCore::new(
@@ -526,12 +538,8 @@ fn stdio_pump_forwards_usage_after_decode_and_flush() {
     let decoder: Box<dyn OutputDecoder> = Box::new(UsageEmittingDecoder {
         pending: Vec::new(),
     });
-    let (transport, _pid) = StdioTransport::open(
-        &spec("cmd.exe", &["/c", "echo USAGE-ME"]),
-        true,
-        Some(decoder),
-    )
-    .expect("open");
+    let (transport, _pid) =
+        StdioTransport::open(&shell_line("echo USAGE-ME"), true, Some(decoder)).expect("open");
 
     let status_sink = RecordingStatusSink::new();
     let core = Arc::new(OutputCore::new(
@@ -591,12 +599,8 @@ fn stdio_real_claude_decoder_reports_rate_limit_usage() {
     let path_str = path.to_string_lossy().to_string();
 
     let decoder: Box<dyn OutputDecoder> = Box::new(ClaudeStreamDecoder::new());
-    let (transport, _pid) = StdioTransport::open(
-        &spec("cmd.exe", &["/c", "type", &path_str]),
-        true,
-        Some(decoder),
-    )
-    .expect("open");
+    let (transport, _pid) =
+        StdioTransport::open(&print_file(&path_str), true, Some(decoder)).expect("open");
 
     let status_sink = RecordingStatusSink::new();
     let core = Arc::new(OutputCore::new(
@@ -641,8 +645,7 @@ fn stdio_real_claude_decoder_reports_rate_limit_usage() {
 fn stdio_no_decoder_passes_terminal_bytes_through() {
     let id = Uuid::new_v4();
     let (transport, _pid) =
-        StdioTransport::open(&spec("cmd.exe", &["/c", "echo PLAIN-BYTES"]), false, None)
-            .expect("open");
+        StdioTransport::open(&shell_line("echo PLAIN-BYTES"), false, None).expect("open");
 
     let status_sink = RecordingStatusSink::new();
     let core = Arc::new(OutputCore::new(
