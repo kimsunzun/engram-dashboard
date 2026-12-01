@@ -904,7 +904,7 @@ pub async fn run() -> Result<(), i32> {
         tracing::info!("MCP server shutdown complete");
     }
 
-    // daemon.json is left behind — the next boot ignores it by the stale decision.
+    // daemon.json is left behind; the next daemon overwrites it in place at boot (`InstanceGuard::publish`).
     tracing::info!("daemon shutdown complete");
     Ok(())
 }

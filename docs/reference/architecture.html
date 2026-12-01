@@ -378,7 +378,7 @@
 
       <div class="flow">
         <h3>C. LLM이 내린 명령 → 데몬 버스 → 주인</h3>
-        <p>모든 기능은 LLM이 조작할 수 있어야 하고, 그 표면은 두 개뿐이다 — 데몬 명령 버스와 프론트의 <code>window.__engramCmd</code>. 버스는 명령 이름마다 주인을 기억해 두고 그 주인에게 배달한다. 명령은 그것을 만든 쪽 옆에서 선언한다(<code>agent.*</code> · <code>library.*</code> · <code>preset.*</code> = agent crate, <code>mail.*</code> = 데몬, <code>window/tab/slot</code> = 셸, 웹뷰 명령 = 프론트).</p>
+        <p>모든 기능은 LLM이 조작할 수 있어야 하고, 그 표면은 두 개뿐이다 — 데몬 명령 버스와 프론트의 <code>window.__engramCmd</code>. 버스는 명령 이름마다 주인을 기억해 두고 그 주인에게 배달한다. 명령은 그것을 만든 쪽 옆에서 선언한다(<code>agent.*</code> · <code>library.*</code> · <code>preset.*</code> = agent crate, <code>window/tab/slot</code> = 셸, 웹뷰 명령 = 프론트).</p>
         <ol class="hops">
           <li><span class="chip c-agent">에이전트</span><div>LLM이 <code>engram.exe</code>를 실행하거나 MCP 툴을 부른다 → HTTP <code>/control/*</code> 또는 <code>/mcp</code>, Bearer 토큰 첨부.<span class="where">crates/engram-dashboard-cli/src/bin/engram.rs</span></div></li>
           <li><span class="chip c-daemon">데몬</span><div>제어 평면이 토큰으로 신원을 정한다. 이름이 데몬 자신의 명령 테이블에 있으면 입구 하나(<code>call_daemon_command</code>)에서 인자 검사 · 입력 lease · 셸 전용 차단을 거쳐 실행한다(예: <code>agent.*</code> → <code>AgentManager</code>).<span class="where">crates/engram-dashboard-daemon/src/control/catalog.rs · control/commands.rs</span></div></li>

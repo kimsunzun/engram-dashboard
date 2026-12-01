@@ -1,4 +1,4 @@
-//! The one stop path — [`DaemonClient::stop_daemon`] (TRD S21 trd-3-2-u5 §3-3). Tray 「Stop daemon」 and app exit run it; the band and the LLM command join in U5b. The wire half is `link::stop`.
+//! The one stop path — [`DaemonClient::stop_daemon`] (TRD S21 trd-3-2-u5 §3-3). Tray 「Stop daemon」, app exit and the LLM `daemon.stop` (`commands::daemon_shutdown`) run it; the band has no stop button (ADR-0356). The wire half is `link::stop`.
 //! - One flight per client (R2): a stop while one runs joins it and gets its outcome; the first caller's plan rules. A [`StopPlan::Exit`] joiner waits only its own bound.
 //! - One absolute clock (R13): every deadline is measured from flight start (the instant the starting caller asked — the blocking wrapper takes it before its spawn) on the client's one clock, the `daemon.json` read and its retries included. [`StopPlan::User`] = 10 s graceful + 3 s margin, [`StopPlan::Exit`] = 3 s + 1 s.
 //! - Order (R1): target resolved once (the kill uses this identity, never a re-read) → the stop client → "gone" polled → the identity-checked kill (`User` only: at once when nothing was sent, at the graceful deadline when it was; never without a start time) → the attach-only re-add fired, not awaited (not for `Exit`).
@@ -31,7 +31,7 @@ use crate::discovery::{PidLiveness, RealLiveness};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopPlan {
-    /// A user asked (tray · band · LLM): 10 s graceful, then the identity-checked kill.
+    /// A user asked (tray · LLM `daemon.stop`): 10 s graceful, then the identity-checked kill.
     User,
     /// The app exits (ADR-0026): 3 s, never kills — the app exits whatever the outcome.
     Exit,

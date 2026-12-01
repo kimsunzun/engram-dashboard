@@ -50,7 +50,7 @@ pub enum Routed {
     LinkDown { generation: Generation },
     /// A status for the frontend and the status watch, emitted only when the shown `(state, band)` changes. Routing is the only emitter of the link's connection status — a driver also emitting (e.g. `Down` from its own `close()`) would double the edges; a close shows `Down` through the `Closed` it produces.
     Status(ConnectionStatus),
-    /// A value for the connection-failure surface (`ConnectionNotice` — ADR-0342).
+    /// A connection-failure notice — log-only: the driver debug-logs it; the UI band comes from [`Routed::Status`].
     Notice(LinkNotice),
     /// An event for the frontend — the driver hands it to [`emit_broadcast`].
     Broadcast(AgentEvent),
@@ -66,7 +66,7 @@ pub enum Routed {
     },
 }
 
-/// What the connection-failure surface gets. A value only — what the UI does with it is wired in 3-2 U4.
+/// A connection-failure notice. Log-only — no UI reads it; the band comes from [`Routed::Status`] (ADR-0342).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkNotice {
     /// The daemon refused for good — `GaveUp(Rejected)` follows for a terminal refusal; for one the transport would retry the driver removes the peer instead (`Closed` follows). Log-only: UI text comes from the band and [`refusal_message`] (needs the handle's refusal slot: token vs version) — never the daemon's own text (ADR-0342).

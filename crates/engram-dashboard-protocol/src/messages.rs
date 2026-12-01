@@ -490,7 +490,8 @@ pub enum AgentEvent {
         agent_id: AgentId,
         reason: String,
     },
-    /// Low-frequency structured output (TextDelta/Usage/ToolCall etc.).
+    /// Never sent — the daemon sends live output as binary frames (tag0 terminal bytes · tag1 [`StructuredEvent`]). Only the variant
+    /// remains in the vocabulary.
     Output {
         #[ts(type = "string")]
         agent_id: AgentId,
@@ -740,7 +741,7 @@ pub enum SubscribeAction {
 /// `id`/`message_id` and no `MessageDone`/`Error` variant. Besides, it is tied to the `AgentEvent::Output`·
 /// `export_all_to` use sites, so extending it risks breaking that contract. Satisfying ADR-0045 "self-describing +
 /// swappability (preserve optional turn_id/message_id)" requires mirroring agent `OutputEvent` with zero field loss,
-/// so a clean **new wire type** is introduced (OutputChunk stays as is, only for the GetSnapshot snapshot).
+/// so a clean **new wire type** is introduced (OutputChunk stays as is; nothing sends it now, see its doc).
 ///
 /// ★The agent↔wire conversion is the daemon adapter★ (ADR-0003 isolation): agent `OutputEvent` (domain type, no Serialize)
 /// → this wire type is mapped explicitly by daemon `connection_core::output_event_to_wire`. protocol owns only the wire
@@ -987,15 +988,13 @@ pub enum ToolOutcome {
     Refused,
 }
 
-/// Output chunk — kind-agnostic (design §2).
-/// (Structured per-turn output gets actually filled in when the TUI↔structured switching mode is designed — for now only the shape is opened.)
-///
-/// ※S15/ADR-0045: tag1 structured events flow not through this type but through [`StructuredEvent`] above (zero field loss
-/// mirror). This `OutputChunk` remains only for the GetSnapshot snapshot (AgentEvent::Output/Snapshot) contract.
+/// Payload of [`AgentEvent::Output`], which the daemon never sends — a shape left in the wire vocabulary, carried by no live path.
+/// Live output goes out as binary frames (tag0 terminal bytes · tag1 [`StructuredEvent`], ADR-0045); `GetSnapshot` answers with
+/// `SnapshotChunk`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
 pub enum OutputChunk {
-    /// Console raw bytes (the only real use now). Not carried on the JSON path — codec binary frame only.
+    /// Console raw bytes. Real terminal output travels in the codec's tag0 binary frame, not in this type.
     TerminalBytes(
         #[serde(with = "serde_bytes")]
         #[ts(type = "number[]")]
