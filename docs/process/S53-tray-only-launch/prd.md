@@ -23,7 +23,7 @@ Non-goals:
 
 ## 3. Requirements
 - R1. A `--hidden` boot creates no WebView window: not main, not restored pop-outs, not the spare.
-- R2. In that boot the tray appears, the daemon is ensured (started if not running), and the shell connects to it so shell-side bus commands (window.*, settings.*, …) and the tray's daemon status work without a window.
+- R2. (basis: `docs/research/daemon-starter-layer-2026-12-02.md`) In that boot the tray appears, the daemon is ensured (started if not running), and the shell connects to it so shell-side bus commands (window.*, settings.*, …) and the tray's daemon status work without a window.
 - R3. Opening the UI when no window exists — tray click / tray "show UI", launching the app again without `--hidden` (single instance), and the LLM's show-UI command — builds main and the saved pop-outs exactly as a normal launch would, then shows them. The spare prewarm starts after that.
 - R4. The app keeps running with zero windows. It exits only through an explicit quit (tray "quit", the quit command).
 - R5. Once windows exist, current behavior is unchanged (X hides all windows to the tray, show/hide order, first-paint rules).
