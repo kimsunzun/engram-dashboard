@@ -467,3 +467,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0434](0434-unix-port-part-1-coding-decisions-lock-file-guards-child.md) | Unix port part 1 coding decisions - lock file guards, child reaping, group sweep after the agent exits, pids above i32 max | Accepted |
 | [0435](0435-publish-only-the-architecture-overview-page-to-github-pages.md) | Publish only the architecture overview page to GitHub Pages through an Actions workflow | Accepted |
 | [0436](0436-agent-harnesses-are-plugin-modules-wasm-on-one-interface.md) | Agent harnesses are plugin modules: WASM on one interface crate, found by a folder scan, the built-ins shipped as one module | Accepted |
+| [0437](0437-chat-mode-runs-every-agent-harness-over-acp-v1-through-our.md) | Chat mode runs every agent harness over ACP v1 through our own bridge; per-harness overrides only fill what the base cannot do | Proposed |
