@@ -1,4 +1,9 @@
-<title>Engram Dashboard 모듈 지도</title>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Engram Dashboard Module Map</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
@@ -128,24 +133,73 @@
   ul.plain { margin: 0; padding-left: 1.2rem; display: grid; gap: .35rem; }
   footer { font-size: .82rem; color: var(--muted); border-top: 1px solid var(--line); padding-top: 1rem; font-family: var(--mono); }
   @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }
+
+  /* Language switch — English is the default; Korean shows when html[data-lang="ko"] */
+  html:not([data-lang="ko"]) [lang="ko"] { display: none; }
+  html[data-lang="ko"] [lang="en"] { display: none; }
+  header { position: relative; }
+  .langsw { display: none; position: absolute; top: -2rem; right: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); overflow: hidden; }
+  html[data-js] .langsw { display: inline-flex; }
+  .langsw button { font: inherit; font-family: var(--mono); font-size: .78rem; line-height: 1; letter-spacing: .04em; padding: .4rem .75rem; border: 0; background: transparent; color: var(--ink-2); cursor: pointer; }
+  .langsw button + button { border-left: 1px solid var(--line); }
+  .langsw button:hover { background: var(--surface-2); color: var(--ink); }
+  .langsw button[aria-pressed="true"] { background: var(--app-bg); color: var(--app); font-weight: 600; }
+  .langsw button:focus-visible { outline: 2px solid var(--app); outline-offset: -2px; }
 </style>
+<script>
+(function () {
+  var KEY = 'engram-arch-lang';
+  var TITLE = { en: 'Engram Dashboard Module Map', ko: 'Engram Dashboard 모듈 지도' };
+  var root = document.documentElement;
+  function stored() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
+  function valid(v) { return v === 'en' || v === 'ko' ? v : null; }
+  var q = null;
+  try { q = valid(new URLSearchParams(location.search).get('lang')); } catch (e) {}
+  var lang = q || valid(stored()) || 'en';
+  root.setAttribute('data-js', '');
+  function apply(l, save) {
+    lang = l;
+    root.setAttribute('data-lang', l);
+    root.lang = l;
+    document.title = TITLE[l];
+    if (save) { try { localStorage.setItem(KEY, l); } catch (e) {} }
+    var btns = document.querySelectorAll('.langsw button');
+    for (var i = 0; i < btns.length; i++) btns[i].setAttribute('aria-pressed', String(btns[i].getAttribute('data-set-lang') === l));
+    var svgs = document.querySelectorAll('svg[data-aria-ko]');
+    for (var j = 0; j < svgs.length; j++) {
+      var s = svgs[j];
+      if (!s.hasAttribute('data-aria-en')) s.setAttribute('data-aria-en', s.getAttribute('aria-label'));
+      s.setAttribute('aria-label', s.getAttribute(l === 'ko' ? 'data-aria-ko' : 'data-aria-en'));
+    }
+  }
+  apply(lang, false);
+  document.addEventListener('DOMContentLoaded', function () {
+    var btns = document.querySelectorAll('.langsw button');
+    for (var i = 0; i < btns.length; i++) btns[i].addEventListener('click', function (ev) { apply(ev.currentTarget.getAttribute('data-set-lang'), true); });
+    apply(lang, false);
+  });
+})();
+</script>
+</head>
+<body>
 
 <main>
   <header>
-    <div class="eyebrow">docs/reference · 아키텍처 설명 페이지</div>
-    <h1>Engram Dashboard 모듈 지도</h1>
-    <p class="lede">프로세스는 <b>앱(셸 + 프론트) · 데몬 · 에이전트</b> 셋이고, 에이전트는 데몬이 쥐고 있어 앱을 껐다 켜도 산다. 프론트↔셸은 Tauri 호출, 셸↔데몬은 WebSocket 연결 하나, 에이전트→데몬은 HTTP 제어 평면으로 말한다.</p>
+    <div class="langsw" role="group" aria-label="Language"><button type="button" data-set-lang="en" aria-pressed="true">EN</button><button type="button" data-set-lang="ko" aria-pressed="false">한국어</button></div>
+    <div class="eyebrow"><span lang="en">docs/reference · architecture overview page</span><span lang="ko">docs/reference · 아키텍처 설명 페이지</span></div>
+    <h1><span lang="en">Engram Dashboard Module Map</span><span lang="ko">Engram Dashboard 모듈 지도</span></h1>
+    <p class="lede"><span lang="en">There are three processes: the <b>app (shell + frontend) · the daemon · the agents</b>. The daemon holds the agents, so they stay alive when the app is closed and reopened. The frontend talks to the shell through Tauri calls, the shell talks to the daemon over one WebSocket connection, and agents talk to the daemon over the HTTP control plane.</span><span lang="ko">프로세스는 <b>앱(셸 + 프론트) · 데몬 · 에이전트</b> 셋이고, 에이전트는 데몬이 쥐고 있어 앱을 껐다 켜도 산다. 프론트↔셸은 Tauri 호출, 셸↔데몬은 WebSocket 연결 하나, 에이전트→데몬은 HTTP 제어 평면으로 말한다.</span></p>
   </header>
 
   <!-- 1. processes -->
   <section>
-    <h2><span class="n">1</span>세 프로세스와 그 사이의 선</h2>
-    <p class="col">앱과 에이전트 사이에 데몬을 하나 끼운 이유는 하나다 — 에이전트(claude·codex 같은 CLI 프로세스)의 수명을 창의 수명에서 떼어 내려는 것. 앱은 화면만 맡고, 에이전트를 띄우고 죽이고 출력을 모으는 일은 데몬이 한다.</p>
-    <div class="ue col"><strong>UE로 치면</strong> 데디케이티드 서버(데몬)와 클라이언트(앱)의 관계에 가깝다. 클라이언트가 나갔다 들어와도 서버 쪽 상태(에이전트)는 계속 돈다. 다른 점은 같은 PC 안의 <code>127.0.0.1</code> 연결이라는 것, 그리고 서버가 게임 월드가 아니라 자식 프로세스들을 들고 있다는 것이다.</div>
+    <h2><span class="n">1</span><span lang="en">Three processes and the lines between them</span><span lang="ko">세 프로세스와 그 사이의 선</span></h2>
+    <p class="col"><span lang="en">There is one reason for putting a daemon between the app and the agents: to separate the lifetime of an agent (a CLI process such as claude · codex) from the lifetime of a window. The app only handles the screen. Starting and killing agents and collecting their output is the daemon's job.</span><span lang="ko">앱과 에이전트 사이에 데몬을 하나 끼운 이유는 하나다 — 에이전트(claude·codex 같은 CLI 프로세스)의 수명을 창의 수명에서 떼어 내려는 것. 앱은 화면만 맡고, 에이전트를 띄우고 죽이고 출력을 모으는 일은 데몬이 한다.</span></p>
+    <div class="ue col"><span lang="en"><strong>In UE terms</strong> it is close to a dedicated server (the daemon) and a client (the app). The client can leave and rejoin, and the server-side state (the agents) keeps running. The differences: it is a <code>127.0.0.1</code> connection inside the same PC, and the server holds child processes instead of a game world.</span><span lang="ko"><strong>UE로 치면</strong> 데디케이티드 서버(데몬)와 클라이언트(앱)의 관계에 가깝다. 클라이언트가 나갔다 들어와도 서버 쪽 상태(에이전트)는 계속 돈다. 다른 점은 같은 PC 안의 <code>127.0.0.1</code> 연결이라는 것, 그리고 서버가 게임 월드가 아니라 자식 프로세스들을 들고 있다는 것이다.</span></div>
 
     <figure>
       <div class="fig-wrap">
-        <svg viewBox="0 0 960 450" role="img" aria-label="앱 프로세스(프론트와 셸), 데몬 프로세스, 에이전트 N개. 프론트와 셸은 Tauri invoke·event·Channel, 셸과 데몬은 WS 연결 하나, 데몬은 에이전트를 PTY 또는 stdio로 붙들고, 에이전트는 engram.exe나 MCP로 데몬 제어 평면에 HTTP로 붙는다. 앱을 재시작해도 데몬과 에이전트는 계속 산다.">
+        <svg viewBox="0 0 960 450" role="img" aria-label="App process (frontend and shell), daemon process, N agents. The frontend and shell talk through Tauri invoke · event · Channel, and the shell and daemon through one WS connection. The daemon holds agents over PTY or stdio, and agents reach the daemon control plane over HTTP via engram.exe or MCP. Restarting the app leaves the daemon and agents running." data-aria-ko="앱 프로세스(프론트와 셸), 데몬 프로세스, 에이전트 N개. 프론트와 셸은 Tauri invoke·event·Channel, 셸과 데몬은 WS 연결 하나, 데몬은 에이전트를 PTY 또는 stdio로 붙들고, 에이전트는 engram.exe나 MCP로 데몬 제어 평면에 HTTP로 붙는다. 앱을 재시작해도 데몬과 에이전트는 계속 산다.">
           <defs>
             <marker id="pa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
             <marker id="pm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah-m"/></marker>
@@ -153,26 +207,26 @@
 
           <!-- survival brackets -->
           <path class="bracket" d="M20,30 L20,22 L320,22 L320,30"/>
-          <text x="170" y="15" text-anchor="middle" class="sub">앱 재시작 = 이 상자만 내려갔다 다시 뜬다</text>
+          <text lang="en" x="170" y="15" text-anchor="middle" class="sub">App restart = only this box goes down and comes back up</text><text lang="ko" x="170" y="15" text-anchor="middle" class="sub">앱 재시작 = 이 상자만 내려갔다 다시 뜬다</text>
           <path class="bracket" d="M390,30 L390,22 L940,22 L940,30"/>
-          <text x="665" y="15" text-anchor="middle" class="sub">앱을 꺼도 이쪽은 계속 돈다</text>
+          <text lang="en" x="665" y="15" text-anchor="middle" class="sub">Quitting the app does not stop this side</text><text lang="ko" x="665" y="15" text-anchor="middle" class="sub">앱을 꺼도 이쪽은 계속 돈다</text>
 
           <!-- app process -->
           <rect x="20" y="40" width="300" height="340" rx="6" class="proc p-app"/>
-          <text x="36" y="64" class="b t-app">앱 프로세스</text>
+          <text lang="en" x="36" y="64" class="b t-app">App process</text><text lang="ko" x="36" y="64" class="b t-app">앱 프로세스</text>
           <text x="36" y="80" class="mono">engram-dashboard.exe</text>
 
           <rect x="45" y="100" width="250" height="92" rx="4" class="box f-app"/>
-          <text x="60" y="124" class="b">프론트 · React (src/)</text>
-          <text x="60" y="144" class="sub">창마다 한 벌 · 렌더링만 한다</text>
-          <text x="60" y="162" class="sub">LLM 조작 표면 = window.__engramCmd</text>
-          <text x="60" y="180" class="mono">agentClient 하나로만 통신</text>
+          <text lang="en" x="60" y="124" class="b">Frontend · React (src/)</text><text lang="ko" x="60" y="124" class="b">프론트 · React (src/)</text>
+          <text lang="en" x="60" y="144" class="sub">One per window · renders only</text><text lang="ko" x="60" y="144" class="sub">창마다 한 벌 · 렌더링만 한다</text>
+          <text lang="en" x="60" y="162" class="sub">LLM control = window.__engramCmd</text><text lang="ko" x="60" y="162" class="sub">LLM 조작 표면 = window.__engramCmd</text>
+          <text lang="en" x="60" y="180" class="mono">Talks only through agentClient</text><text lang="ko" x="60" y="180" class="mono">agentClient 하나로만 통신</text>
 
           <rect x="45" y="262" width="250" height="92" rx="4" class="box f-app"/>
-          <text x="60" y="286" class="b">셸 · Rust (src-tauri)</text>
-          <text x="60" y="306" class="sub">창 · 트레이 · 레이아웃 권위</text>
-          <text x="60" y="324" class="sub">화면 상태 저장 · 데몬 찾기/띄우기/끄기</text>
-          <text x="60" y="342" class="mono">에이전트는 소유하지 않는다</text>
+          <text lang="en" x="60" y="286" class="b">Shell · Rust (src-tauri)</text><text lang="ko" x="60" y="286" class="b">셸 · Rust (src-tauri)</text>
+          <text lang="en" x="60" y="306" class="sub">Windows · tray · layout authority</text><text lang="ko" x="60" y="306" class="sub">창 · 트레이 · 레이아웃 권위</text>
+          <text lang="en" x="60" y="324" class="sub">UI state · find/start/stop daemon</text><text lang="ko" x="60" y="324" class="sub">화면 상태 저장 · 데몬 찾기/띄우기/끄기</text>
+          <text lang="en" x="60" y="342" class="mono">Does not own agents</text><text lang="ko" x="60" y="342" class="mono">에이전트는 소유하지 않는다</text>
 
           <line x1="170" y1="196" x2="170" y2="258" class="wire" marker-start="url(#pa)" marker-end="url(#pa)"/>
           <text x="180" y="222" class="mono">invoke · event</text>
@@ -180,44 +234,44 @@
 
           <!-- daemon process -->
           <rect x="390" y="40" width="300" height="340" rx="6" class="proc p-daemon"/>
-          <text x="406" y="64" class="b t-daemon">데몬 프로세스</text>
+          <text lang="en" x="406" y="64" class="b t-daemon">Daemon process</text><text lang="ko" x="406" y="64" class="b t-daemon">데몬 프로세스</text>
           <text x="406" y="80" class="mono">engram-dashboard-daemon.exe</text>
 
           <rect x="410" y="96" width="260" height="40" rx="4" class="box f-daemon"/>
-          <text x="424" y="121" class="sub"><tspan class="b" style="fill:var(--ink)">명령 버스</tspan>  · 이름 → 주인 연결로 배달</text>
+          <text lang="en" x="424" y="121" class="sub"><tspan class="b" style="fill:var(--ink)">Command bus</tspan>  · name → owner connection</text><text lang="ko" x="424" y="121" class="sub"><tspan class="b" style="fill:var(--ink)">명령 버스</tspan>  · 이름 → 주인 연결로 배달</text>
           <rect x="410" y="146" width="260" height="40" rx="4" class="box f-daemon"/>
-          <text x="424" y="171" class="sub"><tspan class="b" style="fill:var(--ink)">messaging</tspan>  · 에이전트 간 우편</text>
+          <text lang="en" x="424" y="171" class="sub"><tspan class="b" style="fill:var(--ink)">messaging</tspan>  · mail between agents</text><text lang="ko" x="424" y="171" class="sub"><tspan class="b" style="fill:var(--ink)">messaging</tspan>  · 에이전트 간 우편</text>
           <rect x="410" y="196" width="260" height="40" rx="4" class="box f-daemon"/>
-          <text x="424" y="221" class="sub"><tspan class="b" style="fill:var(--ink)">agent 런타임</tspan>  · AgentManager</text>
+          <text lang="en" x="424" y="221" class="sub"><tspan class="b" style="fill:var(--ink)">agent runtime</tspan>  · AgentManager</text><text lang="ko" x="424" y="221" class="sub"><tspan class="b" style="fill:var(--ink)">agent 런타임</tspan>  · AgentManager</text>
           <rect x="410" y="246" width="260" height="40" rx="4" class="box f-daemon"/>
-          <text x="424" y="271" class="sub"><tspan class="b" style="fill:var(--ink)">제어 평면</tspan>  · HTTP /control/* · /mcp</text>
+          <text lang="en" x="424" y="271" class="sub"><tspan class="b" style="fill:var(--ink)">Control plane</tspan>  · HTTP /control/* · /mcp</text><text lang="ko" x="424" y="271" class="sub"><tspan class="b" style="fill:var(--ink)">제어 평면</tspan>  · HTTP /control/* · /mcp</text>
           <rect x="410" y="296" width="260" height="40" rx="4" class="box f-daemon"/>
-          <text x="424" y="321" class="sub"><tspan class="b" style="fill:var(--ink)">link</tspan>  · 셸의 WS 접속을 받는다</text>
+          <text lang="en" x="424" y="321" class="sub"><tspan class="b" style="fill:var(--ink)">link</tspan>  · accepts the shell's WS</text><text lang="ko" x="424" y="321" class="sub"><tspan class="b" style="fill:var(--ink)">link</tspan>  · 셸의 WS 접속을 받는다</text>
 
           <!-- shell <-> daemon -->
           <line x1="299" y1="316" x2="406" y2="316" class="wire" marker-start="url(#pa)" marker-end="url(#pa)"/>
-          <text x="352" y="300" text-anchor="middle" class="mono">WS 1개</text>
+          <text lang="en" x="352" y="300" text-anchor="middle" class="mono">1 WS</text><text lang="ko" x="352" y="300" text-anchor="middle" class="mono">WS 1개</text>
           <text x="352" y="336" text-anchor="middle" class="lab">127.0.0.1</text>
 
           <!-- launch / stop -->
           <path d="M170,358 L170,412 L540,412 L540,384" class="wire-dash" marker-end="url(#pm)"/>
-          <text x="355" y="432" text-anchor="middle" class="lab">띄우기 = WMI로 Job 밖에서 · 끄기 = StopDaemon 프레임 · 찾기 = daemon.json</text>
+          <text lang="en" x="355" y="432" text-anchor="middle" class="lab">Launch = outside the Job via WMI · stop = StopDaemon frame · find = daemon.json</text><text lang="ko" x="355" y="432" text-anchor="middle" class="lab">띄우기 = WMI로 Job 밖에서 · 끄기 = StopDaemon 프레임 · 찾기 = daemon.json</text>
 
           <!-- agents -->
           <rect x="760" y="40" width="180" height="340" rx="6" class="proc p-agent"/>
-          <text x="776" y="64" class="b t-agent">에이전트 N개</text>
-          <text x="776" y="80" class="mono">각자 별도 프로세스</text>
+          <text lang="en" x="776" y="64" class="b t-agent">N agents</text><text lang="ko" x="776" y="64" class="b t-agent">에이전트 N개</text>
+          <text lang="en" x="776" y="80" class="mono">Separate processes</text><text lang="ko" x="776" y="80" class="mono">각자 별도 프로세스</text>
           <rect x="778" y="100" width="144" height="34" rx="4" class="box f-agent"/>
           <text x="850" y="122" text-anchor="middle">claude</text>
           <rect x="778" y="144" width="144" height="34" rx="4" class="box f-agent"/>
           <text x="850" y="166" text-anchor="middle">codex</text>
           <rect x="778" y="188" width="144" height="34" rx="4" class="box f-agent"/>
-          <text x="850" y="210" text-anchor="middle">셸</text>
+          <text lang="en" x="850" y="210" text-anchor="middle">Shell</text><text lang="ko" x="850" y="210" text-anchor="middle">셸</text>
           <rect x="778" y="282" width="144" height="54" rx="4" class="box f-plain"/>
           <text x="850" y="304" text-anchor="middle" class="b">engram.exe</text>
-          <text x="850" y="322" text-anchor="middle" class="lab">CLI · 또는 MCP 툴</text>
+          <text lang="en" x="850" y="322" text-anchor="middle" class="lab">CLI · or MCP tool</text><text lang="ko" x="850" y="322" text-anchor="middle" class="lab">CLI · 또는 MCP 툴</text>
           <line x1="850" y1="226" x2="850" y2="278" class="wire-dash" marker-end="url(#pm)"/>
-          <text x="858" y="256" class="lab">실행</text>
+          <text lang="en" x="858" y="256" class="lab">runs</text><text lang="ko" x="858" y="256" class="lab">실행</text>
 
           <!-- daemon -> agents -->
           <line x1="674" y1="210" x2="774" y2="160" class="wire" marker-end="url(#pa)"/>
@@ -227,37 +281,37 @@
           <!-- cli -> control plane -->
           <line x1="774" y1="306" x2="674" y2="270" class="wire" marker-end="url(#pa)"/>
           <text x="722" y="312" text-anchor="middle" class="mono">HTTP</text>
-          <text x="722" y="326" text-anchor="middle" class="lab">Bearer 토큰</text>
+          <text lang="en" x="706" y="326" text-anchor="middle" class="lab">Bearer token</text><text lang="ko" x="722" y="326" text-anchor="middle" class="lab">Bearer 토큰</text>
         </svg>
       </div>
-      <figcaption>데몬이 에이전트를 소유한다. 그래서 앱을 끄면 왼쪽 상자만 사라지고, 다시 켜면 셸이 <code>daemon.json</code>으로 살아 있는 데몬을 찾아 붙는다. 화면 배치는 셸이 <code>&lt;데이터 루트&gt;\shell\state\state.json</code>에서 복원하고, 터미널 내용은 데몬이 들고 있는 최근 출력(replay — 상한이 있다)을 다시 받아 채운다.</figcaption>
+      <figcaption><span lang="en">The daemon owns the agents. So when you close the app, only the left box disappears; when you open it again, the shell finds the running daemon through <code>daemon.json</code> and attaches to it. The shell restores the window layout from <code>&lt;data root&gt;\shell\state\state.json</code>, and fills each terminal by receiving again the recent output the daemon keeps (replay — it has an upper limit).</span><span lang="ko">데몬이 에이전트를 소유한다. 그래서 앱을 끄면 왼쪽 상자만 사라지고, 다시 켜면 셸이 <code>daemon.json</code>으로 살아 있는 데몬을 찾아 붙는다. 화면 배치는 셸이 <code>&lt;데이터 루트&gt;\shell\state\state.json</code>에서 복원하고, 터미널 내용은 데몬이 들고 있는 최근 출력(replay — 상한이 있다)을 다시 받아 채운다.</span></figcaption>
     </figure>
 
     <div class="col" style="display:grid;gap:.6rem">
-      <h3>선마다 실려 가는 것</h3>
+      <h3><span lang="en">What each line carries</span><span lang="ko">선마다 실려 가는 것</span></h3>
       <ul class="plain">
-        <li><strong>프론트 ↔ 셸</strong> — 같은 프로세스 안이다. <code>invoke</code>는 웹뷰의 JS가 Rust 함수를 이름으로 불러 반환값을 받는 호출, <code>event</code>는 셸이 창들에 뿌리는 방송, <code>Channel</code>은 창 하나에 꽂힌 바이트 스트림(에이전트 출력 전용)이다.</li>
-        <li><strong>셸 ↔ 데몬</strong> — WebSocket(한 번 열어 두고 양방향으로 계속 쓰는 TCP 연결) 하나. 창이 몇 개든 연결은 하나이고, 셸이 받은 출력을 창별로 나눠 준다. 메시지 형식은 <code>protocol</code> crate가 정한다(제어 = JSON, 출력 = 고정 헤더 바이너리 프레임).</li>
-        <li><strong>데몬 → 에이전트</strong> — 터미널 모드면 PTY(가상 터미널), JSON 모드면 표준 입출력(stdio).</li>
-        <li><strong>에이전트 → 데몬</strong> — 에이전트(LLM)가 <code>engram.exe</code>를 실행하거나 MCP 툴을 쓰면 HTTP로 데몬 제어 평면에 붙는다. 누가 불렀는지는 Bearer 토큰으로만 판별한다(환경변수 <code>ENGRAM_TOKEN</code> · <code>ENGRAM_CONTROL_URL</code>).</li>
+        <li><span lang="en"><strong>Frontend ↔ shell</strong> — Same process. <code>invoke</code> is a call where the webview's JS calls a Rust function by name and gets the return value. <code>event</code> is a broadcast the shell sends to the windows. <code>Channel</code> is a byte stream plugged into one window (for agent output only).</span><span lang="ko"><strong>프론트 ↔ 셸</strong> — 같은 프로세스 안이다. <code>invoke</code>는 웹뷰의 JS가 Rust 함수를 이름으로 불러 반환값을 받는 호출, <code>event</code>는 셸이 창들에 뿌리는 방송, <code>Channel</code>은 창 하나에 꽂힌 바이트 스트림(에이전트 출력 전용)이다.</span></li>
+        <li><span lang="en"><strong>Shell ↔ daemon</strong> — One WebSocket (a TCP connection opened once and used in both directions). No matter how many windows there are, there is one connection, and the shell splits the received output per window. The <code>protocol</code> crate defines the message format (control = JSON, output = binary frames with a fixed header).</span><span lang="ko"><strong>셸 ↔ 데몬</strong> — WebSocket(한 번 열어 두고 양방향으로 계속 쓰는 TCP 연결) 하나. 창이 몇 개든 연결은 하나이고, 셸이 받은 출력을 창별로 나눠 준다. 메시지 형식은 <code>protocol</code> crate가 정한다(제어 = JSON, 출력 = 고정 헤더 바이너리 프레임).</span></li>
+        <li><span lang="en"><strong>Daemon → agent</strong> — PTY (pseudo-terminal) in terminal mode, standard input/output (stdio) in JSON mode.</span><span lang="ko"><strong>데몬 → 에이전트</strong> — 터미널 모드면 PTY(가상 터미널), JSON 모드면 표준 입출력(stdio).</span></li>
+        <li><span lang="en"><strong>Agent → daemon</strong> — When an agent (LLM) runs <code>engram.exe</code> or uses an MCP tool, it reaches the daemon's control plane over HTTP. The caller is identified only by the Bearer token (environment variables <code>ENGRAM_TOKEN</code> · <code>ENGRAM_CONTROL_URL</code>).</span><span lang="ko"><strong>에이전트 → 데몬</strong> — 에이전트(LLM)가 <code>engram.exe</code>를 실행하거나 MCP 툴을 쓰면 HTTP로 데몬 제어 평면에 붙는다. 누가 불렀는지는 Bearer 토큰으로만 판별한다(환경변수 <code>ENGRAM_TOKEN</code> · <code>ENGRAM_CONTROL_URL</code>).</span></li>
       </ul>
     </div>
   </section>
 
   <!-- 2. crates -->
   <section>
-    <h2><span class="n">2</span>crate 의존 관계</h2>
-    <p class="col">Rust 코드는 crate 11개로 나뉜 Cargo 워크스페이스다. 실행 파일을 만드는 것은 셋(<code>src-tauri</code> · <code>daemon</code> · <code>cli</code>)이고 나머지는 라이브러리다. 아래 그림의 화살표는 릴리즈 빌드의 의존이다(정본 = 각 crate의 <code>Cargo.toml</code>).</p>
-    <div class="ue col"><strong>UE로 치면</strong> crate 하나가 모듈 하나다. <code>Build.cs</code>의 의존 목록에 없는 모듈을 include 못 하듯, <code>Cargo.toml</code>에 적지 않은 crate는 코드에서 아예 보이지 않는다. 그래서 「셸은 agent를 모른다」 같은 경계가 리뷰 규칙이 아니라 컴파일 오류로 지켜진다. 또 의존은 한 방향만 허용되어 순환이 생기지 않는다.</div>
+    <h2><span class="n">2</span><span lang="en">Crate dependencies</span><span lang="ko">crate 의존 관계</span></h2>
+    <p class="col"><span lang="en">The Rust code is a Cargo workspace split into 11 crates. Three build executables (<code>src-tauri</code> · <code>daemon</code> · <code>cli</code>); the rest are libraries. The arrows in the figure below are release-build dependencies (source of truth = each crate's <code>Cargo.toml</code>).</span><span lang="ko">Rust 코드는 crate 11개로 나뉜 Cargo 워크스페이스다. 실행 파일을 만드는 것은 셋(<code>src-tauri</code> · <code>daemon</code> · <code>cli</code>)이고 나머지는 라이브러리다. 아래 그림의 화살표는 릴리즈 빌드의 의존이다(정본 = 각 crate의 <code>Cargo.toml</code>).</span></p>
+    <div class="ue col"><span lang="en"><strong>In UE terms</strong> one crate is one module. Just as you cannot include a module that is not in the dependency list of <code>Build.cs</code>, a crate not listed in <code>Cargo.toml</code> is invisible to the code. So a boundary like “the shell does not know agent” is enforced by a compile error, not by a review rule. Dependencies also run in one direction only, so no cycles can form.</span><span lang="ko"><strong>UE로 치면</strong> crate 하나가 모듈 하나다. <code>Build.cs</code>의 의존 목록에 없는 모듈을 include 못 하듯, <code>Cargo.toml</code>에 적지 않은 crate는 코드에서 아예 보이지 않는다. 그래서 「셸은 agent를 모른다」 같은 경계가 리뷰 규칙이 아니라 컴파일 오류로 지켜진다. 또 의존은 한 방향만 허용되어 순환이 생기지 않는다.</span></div>
 
     <figure>
       <div class="fig-wrap">
-        <svg viewBox="0 0 960 440" role="img" aria-label="crate 의존 그래프. src-tauri는 protocol·transport·command·base·platform에, daemon은 agent·asset-library·protocol·transport·messaging·command·base·platform에, cli는 agent·command에, asset-library는 agent·command·base·platform에, agent는 command·base·platform에 의존한다. 맨 아래 여섯 crate는 워크스페이스 의존이 없다. src-tauri는 agent에 의존하지 않는다.">
+        <svg viewBox="0 0 960 440" role="img" aria-label="Crate dependency graph. src-tauri depends on protocol · transport · command · base · platform; daemon on agent · asset-library · protocol · transport · messaging · command · base · platform; cli on agent · command; asset-library on agent · command · base · platform; agent on command · base · platform. The bottom six crates have no workspace dependencies. src-tauri does not depend on agent." data-aria-ko="crate 의존 그래프. src-tauri는 protocol·transport·command·base·platform에, daemon은 agent·asset-library·protocol·transport·messaging·command·base·platform에, cli는 agent·command에, asset-library는 agent·command·base·platform에, agent는 command·base·platform에 의존한다. 맨 아래 여섯 crate는 워크스페이스 의존이 없다. src-tauri는 agent에 의존하지 않는다.">
           <defs>
             <marker id="da" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
           </defs>
-          <text x="12" y="16" class="lab">실행 파일을 만드는 crate</text>
-          <text x="28" y="430" class="lab">↑ 잎 crate — 워크스페이스 의존 0</text>
+          <text lang="en" x="12" y="16" class="lab">Crates that build executables</text><text lang="ko" x="12" y="16" class="lab">실행 파일을 만드는 crate</text>
+          <text lang="en" x="28" y="430" class="lab">↑ leaf crates — 0 workspace dependencies</text><text lang="ko" x="28" y="430" class="lab">↑ 잎 crate — 워크스페이스 의존 0</text>
 
           <!-- edges: src-tauri (app) -->
           <g class="edge e-app">
@@ -297,7 +351,7 @@
           <!-- row 1 -->
           <rect x="80" y="26" width="140" height="46" rx="4" class="box f-app"/>
           <text x="150" y="46" text-anchor="middle" class="b">src-tauri</text>
-          <text x="150" y="64" text-anchor="middle" class="lab t-absent">agent 의존 없음</text>
+          <text lang="en" x="150" y="64" text-anchor="middle" class="lab t-absent">No agent dependency</text><text lang="ko" x="150" y="64" text-anchor="middle" class="lab t-absent">agent 의존 없음</text>
           <rect x="410" y="26" width="140" height="46" rx="4" class="box f-daemon"/>
           <text x="480" y="54" text-anchor="middle" class="b">daemon</text>
           <rect x="740" y="26" width="140" height="46" rx="4" class="box f-agent"/>
@@ -320,120 +374,122 @@
           <text x="692" y="390" text-anchor="middle" class="b">base</text>
           <rect x="778" y="362" width="128" height="46" rx="4" class="box f-plain"/>
           <text x="842" y="390" text-anchor="middle" class="b">platform</text>
-          <text x="932" y="430" text-anchor="end" class="lab">선 색 = 출발한 crate 상자의 색 (회색 선 = asset-library · agent에서 나간 의존)</text>
+          <text lang="en" x="932" y="430" text-anchor="end" class="lab">Line color = color of the source crate box (gray lines = dependencies from asset-library · agent)</text><text lang="ko" x="932" y="430" text-anchor="end" class="lab">선 색 = 출발한 crate 상자의 색 (회색 선 = asset-library · agent에서 나간 의존)</text>
         </svg>
       </div>
-      <figcaption>daemon이 거의 모든 crate를 끌어다 조립하고, 셸(<code>src-tauri</code>)은 agent를 의존하지 않는다 — 셸이 에이전트를 직접 다룰 길이 컴파일 단계에서 막혀 있다. agent는 Tauri도 전송 방식도 모르고, 바닥의 여섯 crate는 서로도 모른다. 테스트 전용 의존(<code>src-tauri</code> → <code>daemon</code> dev-dependency)은 릴리즈 그래프에 없어서 그리지 않았다.</figcaption>
+      <figcaption><span lang="en">daemon pulls in almost every crate and assembles them, while the shell (<code>src-tauri</code>) does not depend on agent — any path for the shell to handle agents directly is blocked at compile time. agent knows neither Tauri nor how output is transported, and the six crates at the bottom do not know each other. The test-only dependency (<code>src-tauri</code> → <code>daemon</code> dev-dependency) is not in the release graph, so it is not drawn.</span><span lang="ko">daemon이 거의 모든 crate를 끌어다 조립하고, 셸(<code>src-tauri</code>)은 agent를 의존하지 않는다 — 셸이 에이전트를 직접 다룰 길이 컴파일 단계에서 막혀 있다. agent는 Tauri도 전송 방식도 모르고, 바닥의 여섯 crate는 서로도 모른다. 테스트 전용 의존(<code>src-tauri</code> → <code>daemon</code> dev-dependency)은 릴리즈 그래프에 없어서 그리지 않았다.</span></figcaption>
     </figure>
 
     <div class="tbl-wrap">
       <table>
-        <thead><tr><th>crate</th><th>폴더</th><th>한 줄</th></tr></thead>
+        <thead><tr><th>crate</th><th><span lang="en">Folder</span><span lang="ko">폴더</span></th><th><span lang="en">One line</span><span lang="ko">한 줄</span></th></tr></thead>
         <tbody>
-          <tr><td><span class="chip c-app">src-tauri</span></td><td><code>src-tauri/</code></td><td>셸. 데몬의 상주 클라이언트 — 창 · 트레이 · 레이아웃 · 셸 설정 · 화면 상태 저장 · 데몬 찾기/띄우기/끄기. 출력을 창별 Channel로 중계한다.</td></tr>
-          <tr><td><span class="chip c-daemon">daemon</span></td><td><code>crates/engram-dashboard-daemon/</code></td><td>에이전트 호스트이자 조립실. <code>AgentManager</code>를 소유하고 WS 접속 받기 · 명령 버스 · 우편 호스트 · HTTP 제어 평면을 돌린다.</td></tr>
-          <tr><td><span class="chip c-agent">cli</span></td><td><code>crates/engram-dashboard-cli/</code></td><td><code>engram.exe</code>. 에이전트가 데몬 제어 라우트에 HTTP로 붙는 도구. 인증하고 전달만 한다 — 도움말 화면도 데몬이 만든다.</td></tr>
-          <tr><td><span class="chip c-lib">agent</span></td><td><code>crates/engram-dashboard-agent/</code></td><td>에이전트 런타임. 세션 수명 · 출력 펌프 · PTY/stdio 연결 · 백엔드별 지식(claude · codex · 셸). Tauri import 0.</td></tr>
-          <tr><td><span class="chip c-lib">asset-library</span></td><td><code>crates/engram-dashboard-asset-library/</code></td><td>프리셋 라이브러리. 마운트 폴더의 지시서 · 스킬 · 훅 · 설정 · 프리셋 파일을 읽고 검사해 에이전트 실행 재료를 만든다.</td></tr>
-          <tr><td><span class="chip c-lib">protocol</span></td><td><code>crates/engram-dashboard-protocol/</code></td><td>셸 ↔ 데몬 wire 계약 — 메시지 타입 · 출력 바이너리 프레임 codec · TS 바인딩. 도메인 로직 없음.</td></tr>
-          <tr><td><span class="chip c-lib">transport</span></td><td><code>crates/engram-dashboard-transport/</code></td><td>재사용 전송 lib. 재연결 · keepalive · 요청/응답 짝 맞추기. 셸의 데몬 연결과 데몬의 접속 받기가 둘 다 이 위에서 돈다.</td></tr>
-          <tr><td><span class="chip c-lib">command</span></td><td><code>crates/engram-dashboard-command/</code></td><td>명령 버스 도구(봉투 · 오류 · 선언 매크로 · 테이블 · 라우팅). 명령은 0개 — 명령은 만든 쪽 옆에서 선언한다.</td></tr>
-          <tr><td><span class="chip c-lib">messaging</span></td><td><code>crates/engram-dashboard-messaging/</code></td><td>에이전트 간 우편 커널(배달 · 보류 · 반송 · 장부). 실제 연결부는 데몬이 포트 trait를 구현해 꽂는다.</td></tr>
-          <tr><td><span class="chip c-lib">base</span></td><td><code>crates/engram-dashboard-base/</code></td><td>맨 바닥 범용 도우미 — 데이터 파일 읽기 판단 · 원자적 쓰기 · 로깅 · 시계 seam · panic 격리.</td></tr>
-          <tr><td><span class="chip c-lib">platform</span></td><td><code>crates/engram-dashboard-platform/</code></td><td>OS 계층 — 프로세스 · Job Object · 실행 · 창 · 입력 · 파일 잠금. 운영 코드의 OS 분기(<code>cfg(windows)</code>)는 여기에만 둔다.</td></tr>
+          <tr><td><span class="chip c-app">src-tauri</span></td><td><code>src-tauri/</code></td><td><span lang="en">The shell. The daemon's resident client — windows · tray · layout · shell settings · saving UI state · finding/starting/stopping the daemon. It relays output to each window through a per-window Channel.</span><span lang="ko">셸. 데몬의 상주 클라이언트 — 창 · 트레이 · 레이아웃 · 셸 설정 · 화면 상태 저장 · 데몬 찾기/띄우기/끄기. 출력을 창별 Channel로 중계한다.</span></td></tr>
+          <tr><td><span class="chip c-daemon">daemon</span></td><td><code>crates/engram-dashboard-daemon/</code></td><td><span lang="en">Agent host and the place where the crates are wired together. It owns <code>AgentManager</code>, accepts WS connections, and runs the command bus · the mail host · the HTTP control plane.</span><span lang="ko">에이전트 호스트이자 조립실. <code>AgentManager</code>를 소유하고 WS 접속 받기 · 명령 버스 · 우편 호스트 · HTTP 제어 평면을 돌린다.</span></td></tr>
+          <tr><td><span class="chip c-agent">cli</span></td><td><code>crates/engram-dashboard-cli/</code></td><td><span lang="en"><code>engram.exe</code>. The tool agents use to reach the daemon's control routes over HTTP. It only authenticates and forwards — even the help screen is produced by the daemon.</span><span lang="ko"><code>engram.exe</code>. 에이전트가 데몬 제어 라우트에 HTTP로 붙는 도구. 인증하고 전달만 한다 — 도움말 화면도 데몬이 만든다.</span></td></tr>
+          <tr><td><span class="chip c-lib">agent</span></td><td><code>crates/engram-dashboard-agent/</code></td><td><span lang="en">Agent runtime. Session lifetime · output pump · PTY/stdio connection · per-backend knowledge (claude · codex · shell). Zero Tauri imports.</span><span lang="ko">에이전트 런타임. 세션 수명 · 출력 펌프 · PTY/stdio 연결 · 백엔드별 지식(claude · codex · 셸). Tauri import 0.</span></td></tr>
+          <tr><td><span class="chip c-lib">asset-library</span></td><td><code>crates/engram-dashboard-asset-library/</code></td><td><span lang="en">Preset library. Reads and validates the instruction files · skills · hooks · settings · preset files in a mounted folder, and builds the ingredients for launching an agent.</span><span lang="ko">프리셋 라이브러리. 마운트 폴더의 지시서 · 스킬 · 훅 · 설정 · 프리셋 파일을 읽고 검사해 에이전트 실행 재료를 만든다.</span></td></tr>
+          <tr><td><span class="chip c-lib">protocol</span></td><td><code>crates/engram-dashboard-protocol/</code></td><td><span lang="en">Shell ↔ daemon wire contract — message types · output binary frame codec · TS bindings. No domain logic.</span><span lang="ko">셸 ↔ 데몬 wire 계약 — 메시지 타입 · 출력 바이너리 프레임 codec · TS 바인딩. 도메인 로직 없음.</span></td></tr>
+          <tr><td><span class="chip c-lib">transport</span></td><td><code>crates/engram-dashboard-transport/</code></td><td><span lang="en">Reusable transport lib. Reconnection · keepalive · matching requests to responses. Both the shell's connection to the daemon and the daemon's connection-accepting side run on top of it.</span><span lang="ko">재사용 전송 lib. 재연결 · keepalive · 요청/응답 짝 맞추기. 셸의 데몬 연결과 데몬의 접속 받기가 둘 다 이 위에서 돈다.</span></td></tr>
+          <tr><td><span class="chip c-lib">command</span></td><td><code>crates/engram-dashboard-command/</code></td><td><span lang="en">Command bus tooling (envelope · errors · declaration macro · table · routing). It has zero commands — a command is declared next to the code that defines it.</span><span lang="ko">명령 버스 도구(봉투 · 오류 · 선언 매크로 · 테이블 · 라우팅). 명령은 0개 — 명령은 만든 쪽 옆에서 선언한다.</span></td></tr>
+          <tr><td><span class="chip c-lib">messaging</span></td><td><code>crates/engram-dashboard-messaging/</code></td><td><span lang="en">Mail kernel between agents (delivery · holding · bounce · ledger). The daemon plugs in the real connection side by implementing the port trait.</span><span lang="ko">에이전트 간 우편 커널(배달 · 보류 · 반송 · 장부). 실제 연결부는 데몬이 포트 trait를 구현해 꽂는다.</span></td></tr>
+          <tr><td><span class="chip c-lib">base</span></td><td><code>crates/engram-dashboard-base/</code></td><td><span lang="en">Bottom-level general-purpose helpers — data-file read checks · atomic writes · logging · clock seam · panic isolation.</span><span lang="ko">맨 바닥 범용 도우미 — 데이터 파일 읽기 판단 · 원자적 쓰기 · 로깅 · 시계 seam · panic 격리.</span></td></tr>
+          <tr><td><span class="chip c-lib">platform</span></td><td><code>crates/engram-dashboard-platform/</code></td><td><span lang="en">OS layer — process · Job Object · launch · window · input · file lock. OS branches in production code (<code>cfg(windows)</code>) live only here.</span><span lang="ko">OS 계층 — 프로세스 · Job Object · 실행 · 창 · 입력 · 파일 잠금. 운영 코드의 OS 분기(<code>cfg(windows)</code>)는 여기에만 둔다.</span></td></tr>
         </tbody>
       </table>
     </div>
-    <p class="col" style="color:var(--ink-2);font-size:.93rem">프론트(<code>src/</code>)는 crate가 아니라 React 앱이다. 셸이 띄운 창의 웹뷰(브라우저 엔진) 안에서 돈다.</p>
+    <p class="col" style="color:var(--ink-2);font-size:.93rem"><span lang="en">The frontend (<code>src/</code>) is not a crate but a React app. It runs inside the webview (browser engine) of the window the shell opens.</span><span lang="ko">프론트(<code>src/</code>)는 crate가 아니라 React 앱이다. 셸이 띄운 창의 웹뷰(브라우저 엔진) 안에서 돈다.</span></p>
   </section>
 
   <!-- 3. flows -->
   <section>
-    <h2><span class="n">3</span>세 가지 흐름 따라가기</h2>
-    <p class="col">경계를 넘을 때마다 칩 색이 바뀐다. 각 단계 아래 회색 글씨가 그 일을 하는 파일이다.</p>
+    <h2><span class="n">3</span><span lang="en">Following three flows</span><span lang="ko">세 가지 흐름 따라가기</span></h2>
+    <p class="col"><span lang="en">The chip color changes each time a boundary is crossed. The gray text under each step is the file that does that work.</span><span lang="ko">경계를 넘을 때마다 칩 색이 바뀐다. 각 단계 아래 회색 글씨가 그 일을 하는 파일이다.</span></p>
 
     <div class="flows">
       <div class="flow">
-        <h3>A. 터미널에 친 키 한 글자 → 에이전트 PTY</h3>
+        <h3><span lang="en">A. One key typed in the terminal → agent PTY</span><span lang="ko">A. 터미널에 친 키 한 글자 → 에이전트 PTY</span></h3>
         <ol class="hops">
-          <li><span class="chip c-app">프론트</span><div>xterm.js의 <code>onData</code>가 입력 문자열을 받아 바이트로 바꾸고 <code>agentClient.writeStdin(agentId, bytes)</code>를 부른다.<span class="where">src/components/slot/TerminalSlot.tsx</span></div></li>
-          <li><span class="chip c-app">프론트</span><div><code>WriteStdin</code> 명령 객체로 만들어 <code>invoke('forward_daemon_command')</code>로 셸에 넘긴다.<span class="where">src/api/protocolClient.ts · src/api/tauriTransport.ts</span></div></li>
-          <li><span class="chip c-app">셸</span><div>받은 명령을 데몬 WS 연결에 실어 보낸다. 셸은 내용을 해석하지 않고 중계만 한다.<span class="where">src-tauri/src/commands/agent.rs · src-tauri/src/daemon_client/</span></div></li>
-          <li><span class="chip c-daemon">데몬</span><div>WS로 받은 <code>WriteStdin</code>을 처리한다. 같은 에이전트를 여러 창이 보고 있으면 입력 lease를 쥔 쪽만 쓸 수 있다.<span class="where">crates/engram-dashboard-daemon/src/link/ · connection_core.rs</span></div></li>
-          <li><span class="chip c-daemon">agent crate</span><div><code>AgentManager.write_stdin</code> → 세션 → PTY writer로 바이트가 에이전트 프로세스에 들어간다.<span class="where">crates/engram-dashboard-agent/src/manager.rs · session.rs · transport/</span></div></li>
+          <li><span class="chip c-app"><span lang="en">Frontend</span><span lang="ko">프론트</span></span><div><span lang="en">xterm.js's <code>onData</code> receives the input string, converts it to bytes, and calls <code>agentClient.writeStdin(agentId, bytes)</code>.</span><span lang="ko">xterm.js의 <code>onData</code>가 입력 문자열을 받아 바이트로 바꾸고 <code>agentClient.writeStdin(agentId, bytes)</code>를 부른다.</span><span class="where">src/components/slot/TerminalSlot.tsx</span></div></li>
+          <li><span class="chip c-app"><span lang="en">Frontend</span><span lang="ko">프론트</span></span><div><span lang="en">It builds a <code>WriteStdin</code> command object and hands it to the shell with <code>invoke('forward_daemon_command')</code>.</span><span lang="ko"><code>WriteStdin</code> 명령 객체로 만들어 <code>invoke('forward_daemon_command')</code>로 셸에 넘긴다.</span><span class="where">src/api/protocolClient.ts · src/api/tauriTransport.ts</span></div></li>
+          <li><span class="chip c-app"><span lang="en">Shell</span><span lang="ko">셸</span></span><div><span lang="en">It sends the received command over the daemon WS connection. The shell does not interpret the content; it only relays.</span><span lang="ko">받은 명령을 데몬 WS 연결에 실어 보낸다. 셸은 내용을 해석하지 않고 중계만 한다.</span><span class="where">src-tauri/src/commands/agent.rs · src-tauri/src/daemon_client/</span></div></li>
+          <li><span class="chip c-daemon"><span lang="en">Daemon</span><span lang="ko">데몬</span></span><div><span lang="en">It handles the <code>WriteStdin</code> received over WS. If several windows are viewing the same agent, only the one holding the input lease can write.</span><span lang="ko">WS로 받은 <code>WriteStdin</code>을 처리한다. 같은 에이전트를 여러 창이 보고 있으면 입력 lease를 쥔 쪽만 쓸 수 있다.</span><span class="where">crates/engram-dashboard-daemon/src/link/ · connection_core.rs</span></div></li>
+          <li><span class="chip c-daemon">agent crate</span><div><span lang="en"><code>AgentManager.write_stdin</code> → session → PTY writer, and the bytes enter the agent process.</span><span lang="ko"><code>AgentManager.write_stdin</code> → 세션 → PTY writer로 바이트가 에이전트 프로세스에 들어간다.</span><span class="where">crates/engram-dashboard-agent/src/manager.rs · session.rs · transport/</span></div></li>
         </ol>
       </div>
 
       <div class="flow">
-        <h3>B. 에이전트 출력 → 화면</h3>
-        <p>agent crate는 출력이 어디로 가는지 모른다. <code>OutputSink</code> trait(C++의 순수 가상 인터페이스와 같은 역할)로만 내보내고, 그 구현을 데몬이 꽂는다. 그래서 전송 방식이 바뀌어도 런타임은 그대로다.</p>
+        <h3><span lang="en">B. Agent output → screen</span><span lang="ko">B. 에이전트 출력 → 화면</span></h3>
+        <p><span lang="en">The agent crate does not know where output goes. It emits only through the <code>OutputSink</code> trait (the same role as a pure virtual interface in C++), and the daemon plugs in the implementation. So the runtime stays the same even if the transport changes.</span><span lang="ko">agent crate는 출력이 어디로 가는지 모른다. <code>OutputSink</code> trait(C++의 순수 가상 인터페이스와 같은 역할)로만 내보내고, 그 구현을 데몬이 꽂는다. 그래서 전송 방식이 바뀌어도 런타임은 그대로다.</span></p>
         <ol class="hops">
-          <li><span class="chip c-agent">에이전트</span><div>claude 같은 CLI가 PTY(또는 stdio)에 출력을 쓴다.</div></li>
-          <li><span class="chip c-daemon">agent crate</span><div>출력 펌프가 읽어 일련번호(seq)를 붙이고, 다시 붙는 화면을 위해 최근 출력을 replay 링에 보관한 뒤 구독자에게 보낸다.<span class="where">crates/engram-dashboard-agent/src/output_core.rs</span></div></li>
-          <li><span class="chip c-daemon">데몬</span><div><code>OutputSink</code> 구현이 바이너리 프레임으로 감싸 WS로 보낸다. 프레임에 에이전트 id가 들어 있고, 종류는 0 = 터미널 원문 바이트 / 1 = 구조화 이벤트 JSON.<span class="where">crates/engram-dashboard-daemon/src/agent_conn.rs · protocol의 codec</span></div></li>
-          <li><span class="chip c-app">셸</span><div>에이전트 id로 그 에이전트를 띄운 창들을 찾아(숨은 탭 포함) 창마다 Tauri Channel로 나눠 보낸다. 프레임마다 도는 경로라 락을 잡지 않는다.<span class="where">src-tauri/src/output_router.rs · src-tauri/src/commands/agent.rs (subscribe_output)</span></div></li>
-          <li><span class="chip c-app">프론트</span><div>프레임을 풀고 seq가 「마지막 + 1」인 것만 내보낸다 — 이하는 버리고, 구멍 뒤는 붙잡아 둔다. 그다음 xterm에 쓴다.<span class="where">src/api/wsFrame.ts · src/api/protocolClient.ts</span></div></li>
+          <li><span class="chip c-agent"><span lang="en">Agent</span><span lang="ko">에이전트</span></span><div><span lang="en">A CLI such as claude writes output to the PTY (or stdio).</span><span lang="ko">claude 같은 CLI가 PTY(또는 stdio)에 출력을 쓴다.</span></div></li>
+          <li><span class="chip c-daemon">agent crate</span><div><span lang="en">The output pump reads it, attaches a sequence number (seq), keeps recent output in a replay ring for screens that reattach, then sends it to subscribers.</span><span lang="ko">출력 펌프가 읽어 일련번호(seq)를 붙이고, 다시 붙는 화면을 위해 최근 출력을 replay 링에 보관한 뒤 구독자에게 보낸다.</span><span class="where">crates/engram-dashboard-agent/src/output_core.rs</span></div></li>
+          <li><span class="chip c-daemon"><span lang="en">Daemon</span><span lang="ko">데몬</span></span><div><span lang="en">The <code>OutputSink</code> implementation wraps it in a binary frame and sends it over WS. The frame carries the agent id, and the kind is 0 = raw terminal bytes / 1 = structured event JSON.</span><span lang="ko"><code>OutputSink</code> 구현이 바이너리 프레임으로 감싸 WS로 보낸다. 프레임에 에이전트 id가 들어 있고, 종류는 0 = 터미널 원문 바이트 / 1 = 구조화 이벤트 JSON.</span><span class="where"><span lang="en">crates/engram-dashboard-daemon/src/agent_conn.rs · codec in protocol</span><span lang="ko">crates/engram-dashboard-daemon/src/agent_conn.rs · protocol의 codec</span></span></div></li>
+          <li><span class="chip c-app"><span lang="en">Shell</span><span lang="ko">셸</span></span><div><span lang="en">Using the agent id, it finds the windows showing that agent (including hidden tabs) and sends to each window through a Tauri Channel. This path runs on every frame, so it takes no lock.</span><span lang="ko">에이전트 id로 그 에이전트를 띄운 창들을 찾아(숨은 탭 포함) 창마다 Tauri Channel로 나눠 보낸다. 프레임마다 도는 경로라 락을 잡지 않는다.</span><span class="where">src-tauri/src/output_router.rs · src-tauri/src/commands/agent.rs (subscribe_output)</span></div></li>
+          <li><span class="chip c-app"><span lang="en">Frontend</span><span lang="ko">프론트</span></span><div><span lang="en">It unpacks each frame and emits only the one whose seq is “last + 1”: frames at or below the last seq are dropped, and frames after a gap are held back. Then it writes to xterm.</span><span lang="ko">프레임을 풀고 seq가 「마지막 + 1」인 것만 내보낸다 — 이하는 버리고, 구멍 뒤는 붙잡아 둔다. 그다음 xterm에 쓴다.</span><span class="where">src/api/wsFrame.ts · src/api/protocolClient.ts</span></div></li>
         </ol>
       </div>
 
       <div class="flow">
-        <h3>C. LLM이 내린 명령 → 데몬 버스 → 주인</h3>
-        <p>모든 기능은 LLM이 조작할 수 있어야 하고, 그 표면은 두 개뿐이다 — 데몬 명령 버스와 프론트의 <code>window.__engramCmd</code>. 버스는 명령 이름마다 주인을 기억해 두고 그 주인에게 배달한다. 명령은 그것을 만든 쪽 옆에서 선언한다(<code>agent.*</code> · <code>library.*</code> · <code>preset.*</code> = agent crate, <code>window/tab/slot</code> = 셸, 웹뷰 명령 = 프론트).</p>
+        <h3><span lang="en">C. Command issued by an LLM → daemon bus → owner</span><span lang="ko">C. LLM이 내린 명령 → 데몬 버스 → 주인</span></h3>
+        <p><span lang="en">Every feature must be operable by an LLM, and there are only two surfaces for that — the daemon command bus and the frontend's <code>window.__engramCmd</code>. The bus remembers the owner of each command name and delivers to that owner. A command is declared next to the code that defines it (<code>agent.*</code> · <code>library.*</code> · <code>preset.*</code> = agent crate, <code>window/tab/slot</code> = shell, webview commands = frontend).</span><span lang="ko">모든 기능은 LLM이 조작할 수 있어야 하고, 그 표면은 두 개뿐이다 — 데몬 명령 버스와 프론트의 <code>window.__engramCmd</code>. 버스는 명령 이름마다 주인을 기억해 두고 그 주인에게 배달한다. 명령은 그것을 만든 쪽 옆에서 선언한다(<code>agent.*</code> · <code>library.*</code> · <code>preset.*</code> = agent crate, <code>window/tab/slot</code> = 셸, 웹뷰 명령 = 프론트).</span></p>
         <ol class="hops">
-          <li><span class="chip c-agent">에이전트</span><div>LLM이 <code>engram.exe</code>를 실행하거나 MCP 툴을 부른다 → HTTP <code>/control/*</code> 또는 <code>/mcp</code>, Bearer 토큰 첨부.<span class="where">crates/engram-dashboard-cli/src/bin/engram.rs</span></div></li>
-          <li><span class="chip c-daemon">데몬</span><div>제어 평면이 토큰으로 신원을 정한다. 이름이 데몬 자신의 명령 테이블에 있으면 입구 하나(<code>call_daemon_command</code>)에서 인자 검사 · 입력 lease · 셸 전용 차단을 거쳐 실행한다(예: <code>agent.*</code> → <code>AgentManager</code>).<span class="where">crates/engram-dashboard-daemon/src/control/catalog.rs · control/commands.rs</span></div></li>
-          <li><span class="chip c-daemon">데몬</span><div>남의 이름이면 버스로 넘긴다. 등록부에서 주인 연결을 찾아 봉투를 그 연결에 쓰고, 답을 원래 물은 쪽에 돌려준다.<span class="where">crates/engram-dashboard-daemon/src/command_roster.rs · command_delivery.rs</span></div></li>
-          <li><span class="chip c-app">셸</span><div><code>window/tab/slot</code> 명령(예: <code>tab.create</code>)이면 셸이 직접 답한다. 웹뷰 명령이면 보고한 창 하나를 골라 내려보낸다.<span class="where">src-tauri/src/layout/ · src-tauri/src/view_commands.rs</span></div></li>
-          <li><span class="chip c-app">프론트</span><div>레지스트리의 <code>run(id, args)</code>가 실행하고, 결과를 <code>invoke('report_command_outcome')</code>로 셸에 돌려준다 → 셸 → 데몬 → 처음 부른 에이전트.<span class="where">src/commands/registry.ts · src/commands/viewCommandBridge.ts</span></div></li>
+          <li><span class="chip c-agent"><span lang="en">Agent</span><span lang="ko">에이전트</span></span><div><span lang="en">The LLM runs <code>engram.exe</code> or calls an MCP tool → HTTP <code>/control/*</code> or <code>/mcp</code>, with the Bearer token attached.</span><span lang="ko">LLM이 <code>engram.exe</code>를 실행하거나 MCP 툴을 부른다 → HTTP <code>/control/*</code> 또는 <code>/mcp</code>, Bearer 토큰 첨부.</span><span class="where">crates/engram-dashboard-cli/src/bin/engram.rs</span></div></li>
+          <li><span class="chip c-daemon"><span lang="en">Daemon</span><span lang="ko">데몬</span></span><div><span lang="en">The control plane determines the identity from the token. If the name is in the daemon's own command table, it runs through a single entry point (<code>call_daemon_command</code>) after argument validation · input lease · blocking of shell-only commands (e.g. <code>agent.*</code> → <code>AgentManager</code>).</span><span lang="ko">제어 평면이 토큰으로 신원을 정한다. 이름이 데몬 자신의 명령 테이블에 있으면 입구 하나(<code>call_daemon_command</code>)에서 인자 검사 · 입력 lease · 셸 전용 차단을 거쳐 실행한다(예: <code>agent.*</code> → <code>AgentManager</code>).</span><span class="where">crates/engram-dashboard-daemon/src/control/catalog.rs · control/commands.rs</span></div></li>
+          <li><span class="chip c-daemon"><span lang="en">Daemon</span><span lang="ko">데몬</span></span><div><span lang="en">If the name belongs to someone else, it is passed to the bus. It looks up the owner connection in the registry, writes the envelope to that connection, and returns the answer to whoever asked originally.</span><span lang="ko">남의 이름이면 버스로 넘긴다. 등록부에서 주인 연결을 찾아 봉투를 그 연결에 쓰고, 답을 원래 물은 쪽에 돌려준다.</span><span class="where">crates/engram-dashboard-daemon/src/command_roster.rs · command_delivery.rs</span></div></li>
+          <li><span class="chip c-app"><span lang="en">Shell</span><span lang="ko">셸</span></span><div><span lang="en">If it is a <code>window/tab/slot</code> command (e.g. <code>tab.create</code>), the shell answers directly. If it is a webview command, it picks one window that has reported in and sends it down.</span><span lang="ko"><code>window/tab/slot</code> 명령(예: <code>tab.create</code>)이면 셸이 직접 답한다. 웹뷰 명령이면 보고한 창 하나를 골라 내려보낸다.</span><span class="where">src-tauri/src/layout/ · src-tauri/src/view_commands.rs</span></div></li>
+          <li><span class="chip c-app"><span lang="en">Frontend</span><span lang="ko">프론트</span></span><div><span lang="en">The registry's <code>run(id, args)</code> executes it and returns the result to the shell with <code>invoke('report_command_outcome')</code> → shell → daemon → the agent that made the original call.</span><span lang="ko">레지스트리의 <code>run(id, args)</code>가 실행하고, 결과를 <code>invoke('report_command_outcome')</code>로 셸에 돌려준다 → 셸 → 데몬 → 처음 부른 에이전트.</span><span class="where">src/commands/registry.ts · src/commands/viewCommandBridge.ts</span></div></li>
         </ol>
-        <p class="note">사람의 클릭 · 단축키 · 창 안에서 직접 부르는 <code>window.__engramCmd</code> · 버스로 내려온 명령이 전부 같은 <code>registry.run</code>을 탄다. 그래서 새 UI 기능은 레지스트리에 명령 하나를 넣으면 LLM 경로가 같이 생긴다 — 두 번째 조작 표면을 만들지 않는다는 원칙이다. 반대로 <code>library.emptyTrash</code> 같은 셸 전용 명령은 셸 연결에서 온 것만 받고 HTTP 경로에서는 거절된다.</p>
+        <p class="note"><span lang="en">Human clicks · shortcuts · <code>window.__engramCmd</code> called directly inside the window · commands coming down from the bus all go through the same <code>registry.run</code>. So adding one command to the registry for a new UI feature creates the LLM path as well — the principle is not to create a second control surface. Conversely, shell-only commands like <code>library.emptyTrash</code> are accepted only from the shell connection and are rejected on the HTTP path.</span><span lang="ko">사람의 클릭 · 단축키 · 창 안에서 직접 부르는 <code>window.__engramCmd</code> · 버스로 내려온 명령이 전부 같은 <code>registry.run</code>을 탄다. 그래서 새 UI 기능은 레지스트리에 명령 하나를 넣으면 LLM 경로가 같이 생긴다 — 두 번째 조작 표면을 만들지 않는다는 원칙이다. 반대로 <code>library.emptyTrash</code> 같은 셸 전용 명령은 셸 연결에서 온 것만 받고 HTTP 경로에서는 거절된다.</span></p>
       </div>
     </div>
   </section>
 
   <!-- 4. lookup -->
   <section>
-    <h2><span class="n">4</span>어디를 보면 되나</h2>
+    <h2><span class="n">4</span><span lang="en">Where to look</span><span lang="ko">어디를 보면 되나</span></h2>
     <details>
-      <summary>모듈 → 경로 → 참조 문서 (펼치기)</summary>
+      <summary><span lang="en">Module → path → reference doc (expand)</span><span lang="ko">모듈 → 경로 → 참조 문서 (펼치기)</span></summary>
       <div class="inner">
-        <p style="color:var(--ink-2);font-size:.93rem">문서 경로는 <code>docs/reference/</code> 기준. 「참조 주제 아직 없음」이면 지금은 <a href="architecture.md">architecture.md</a>와 그 crate의 <code>src/lib.rs</code> 머리 주석이 정본이다.</p>
+        <p style="color:var(--ink-2);font-size:.93rem"><span lang="en">Doc paths are relative to <code>docs/reference/</code>. Where it says “No reference topic yet”, the source of truth for now is <a href="architecture.md">architecture.md</a> and the header comment of that crate's <code>src/lib.rs</code>.</span><span lang="ko">문서 경로는 <code>docs/reference/</code> 기준. 「참조 주제 아직 없음」이면 지금은 <a href="architecture.md">architecture.md</a>와 그 crate의 <code>src/lib.rs</code> 머리 주석이 정본이다.</span></p>
         <div class="tbl-wrap">
           <table>
-            <thead><tr><th>모듈</th><th>경로</th><th>참조 문서</th></tr></thead>
+            <thead><tr><th><span lang="en">Module</span><span lang="ko">모듈</span></th><th><span lang="en">Path</span><span lang="ko">경로</span></th><th><span lang="en">Reference doc</span><span lang="ko">참조 문서</span></th></tr></thead>
             <tbody>
-              <tr><td><span class="chip c-app">프론트 통신</span></td><td><code>src/api/</code> (agentClient · protocolClient · tauriTransport)</td><td class="gap">참조 주제 아직 없음</td></tr>
-              <tr><td><span class="chip c-app">프론트 명령</span></td><td><code>src/commands/</code> (registry · viewCommandBridge)</td><td><a href="llm-command-conventions.md">llm-command-conventions.md</a></td></tr>
-              <tr><td><span class="chip c-app">화면 문구</span></td><td><code>src/i18n/</code> · <code>src-tauri/src/ui_text.rs</code></td><td>—</td></tr>
-              <tr><td><span class="chip c-app">참조 그래프 슬롯</span></td><td><code>src/slots/reference-graph/</code></td><td>—</td></tr>
-              <tr><td><span class="chip c-app">셸 · 데몬 연결</span></td><td><code>src-tauri/src/daemon_client/</code> · <code>output_router.rs</code></td><td class="gap">참조 주제 아직 없음</td></tr>
-              <tr><td><span class="chip c-app">셸 · 데몬 찾기</span></td><td><code>src-tauri/src/discovery/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
-              <tr><td><span class="chip c-app">셸 · 레이아웃</span></td><td><code>src-tauri/src/layout/</code> · <code>tab_drop/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
-              <tr><td><span class="chip c-app">셸 · 창</span></td><td><code>src-tauri/src/webview_env.rs</code> · <code>chrome/</code> · <code>tray/</code></td><td class="gap">참조 주제 아직 없음 (architecture.md 「Windows」 절)</td></tr>
-              <tr><td><span class="chip c-app">셸 · 화면 상태 저장</span></td><td><code>src-tauri/src/state/</code></td><td class="gap">참조 주제 아직 없음 (TRD <code>docs/process/S21-storage/trd.md</code> §6)</td></tr>
-              <tr><td><span class="chip c-app">셸 · 웹뷰 명령 중계</span></td><td><code>src-tauri/src/view_commands.rs</code></td><td><a href="llm-command-conventions.md">llm-command-conventions.md</a></td></tr>
-              <tr><td><span class="chip c-daemon">데몬 · WS 받기</span></td><td><code>crates/engram-dashboard-daemon/src/link/</code> · <code>conn_port.rs</code></td><td class="gap">참조 주제 아직 없음</td></tr>
-              <tr><td><span class="chip c-daemon">데몬 · 명령 버스</span></td><td><code>…/daemon/src/command_roster.rs</code> · <code>command_delivery.rs</code></td><td><a href="llm-command-conventions.md">llm-command-conventions.md</a> (명령 모양만)</td></tr>
-              <tr><td><span class="chip c-daemon">데몬 · 제어 평면</span></td><td><code>…/daemon/src/control/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
-              <tr><td><span class="chip c-daemon">데몬 · 우편 호스트</span></td><td><code>…/daemon/src/messaging_host.rs</code></td><td class="gap">참조 주제 아직 없음</td></tr>
-              <tr><td><span class="chip c-daemon">데몬 · 기타</span></td><td><code>data_dir.rs</code> · <code>instance.rs</code> · <code>portfile.rs</code> · <code>usage_service/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
-              <tr><td><span class="chip c-lib">agent · 백엔드</span></td><td><code>crates/engram-dashboard-agent/src/backend/</code></td><td><a href="../research/backend-capabilities-2026-09-21.md">research/backend-capabilities-2026-09-21.md</a></td></tr>
-              <tr><td><span class="chip c-lib">agent · 런타임</span></td><td><code>…/agent/src/manager.rs</code> · <code>session.rs</code> · <code>output_core.rs</code> · <code>transport/</code></td><td class="gap">참조 주제 아직 없음 (불변식 = architecture.md 「Runtime invariants」)</td></tr>
-              <tr><td><span class="chip c-lib">asset-library</span></td><td><code>crates/engram-dashboard-asset-library/</code></td><td><code>lib.rs</code> 머리 주석</td></tr>
+              <tr><td><span class="chip c-app"><span lang="en">Frontend comms</span><span lang="ko">프론트 통신</span></span></td><td><code>src/api/</code> (agentClient · protocolClient · tauriTransport)</td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
+              <tr><td><span class="chip c-app"><span lang="en">Frontend commands</span><span lang="ko">프론트 명령</span></span></td><td><code>src/commands/</code> (registry · viewCommandBridge)</td><td><a href="llm-command-conventions.md">llm-command-conventions.md</a></td></tr>
+              <tr><td><span class="chip c-app"><span lang="en">UI text</span><span lang="ko">화면 문구</span></span></td><td><code>src/i18n/</code> · <code>src-tauri/src/ui_text.rs</code></td><td>—</td></tr>
+              <tr><td><span class="chip c-app"><span lang="en">Reference graph slot</span><span lang="ko">참조 그래프 슬롯</span></span></td><td><code>src/slots/reference-graph/</code></td><td>—</td></tr>
+              <tr><td><span class="chip c-app"><span lang="en">Shell · daemon connection</span><span lang="ko">셸 · 데몬 연결</span></span></td><td><code>src-tauri/src/daemon_client/</code> · <code>output_router.rs</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
+              <tr><td><span class="chip c-app"><span lang="en">Shell · finding the daemon</span><span lang="ko">셸 · 데몬 찾기</span></span></td><td><code>src-tauri/src/discovery/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
+              <tr><td><span class="chip c-app"><span lang="en">Shell · layout</span><span lang="ko">셸 · 레이아웃</span></span></td><td><code>src-tauri/src/layout/</code> · <code>tab_drop/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
+              <tr><td><span class="chip c-app"><span lang="en">Shell · windows</span><span lang="ko">셸 · 창</span></span></td><td><code>src-tauri/src/webview_env.rs</code> · <code>chrome/</code> · <code>tray/</code></td><td class="gap"><span lang="en">No reference topic yet (architecture.md “Windows” section)</span><span lang="ko">참조 주제 아직 없음 (architecture.md 「Windows」 절)</span></td></tr>
+              <tr><td><span class="chip c-app"><span lang="en">Shell · saving UI state</span><span lang="ko">셸 · 화면 상태 저장</span></span></td><td><code>src-tauri/src/state/</code></td><td class="gap"><span lang="en">No reference topic yet (TRD <code>docs/process/S21-storage/trd.md</code> §6)</span><span lang="ko">참조 주제 아직 없음 (TRD <code>docs/process/S21-storage/trd.md</code> §6)</span></td></tr>
+              <tr><td><span class="chip c-app"><span lang="en">Shell · webview command relay</span><span lang="ko">셸 · 웹뷰 명령 중계</span></span></td><td><code>src-tauri/src/view_commands.rs</code></td><td><a href="llm-command-conventions.md">llm-command-conventions.md</a></td></tr>
+              <tr><td><span class="chip c-daemon"><span lang="en">Daemon · accepting WS</span><span lang="ko">데몬 · WS 받기</span></span></td><td><code>crates/engram-dashboard-daemon/src/link/</code> · <code>conn_port.rs</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
+              <tr><td><span class="chip c-daemon"><span lang="en">Daemon · command bus</span><span lang="ko">데몬 · 명령 버스</span></span></td><td><code>…/daemon/src/command_roster.rs</code> · <code>command_delivery.rs</code></td><td><span lang="en"><a href="llm-command-conventions.md">llm-command-conventions.md</a> (command shape only)</span><span lang="ko"><a href="llm-command-conventions.md">llm-command-conventions.md</a> (명령 모양만)</span></td></tr>
+              <tr><td><span class="chip c-daemon"><span lang="en">Daemon · control plane</span><span lang="ko">데몬 · 제어 평면</span></span></td><td><code>…/daemon/src/control/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
+              <tr><td><span class="chip c-daemon"><span lang="en">Daemon · mail host</span><span lang="ko">데몬 · 우편 호스트</span></span></td><td><code>…/daemon/src/messaging_host.rs</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
+              <tr><td><span class="chip c-daemon"><span lang="en">Daemon · other</span><span lang="ko">데몬 · 기타</span></span></td><td><code>data_dir.rs</code> · <code>instance.rs</code> · <code>portfile.rs</code> · <code>usage_service/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
+              <tr><td><span class="chip c-lib"><span lang="en">agent · backends</span><span lang="ko">agent · 백엔드</span></span></td><td><code>crates/engram-dashboard-agent/src/backend/</code></td><td><a href="../research/backend-capabilities-2026-09-21.md">research/backend-capabilities-2026-09-21.md</a></td></tr>
+              <tr><td><span class="chip c-lib"><span lang="en">agent · runtime</span><span lang="ko">agent · 런타임</span></span></td><td><code>…/agent/src/manager.rs</code> · <code>session.rs</code> · <code>output_core.rs</code> · <code>transport/</code></td><td class="gap"><span lang="en">No reference topic yet (invariants = architecture.md “Runtime invariants”)</span><span lang="ko">참조 주제 아직 없음 (불변식 = architecture.md 「Runtime invariants」)</span></td></tr>
+              <tr><td><span class="chip c-lib">asset-library</span></td><td><code>crates/engram-dashboard-asset-library/</code></td><td><span lang="en"><code>lib.rs</code> header comment</span><span lang="ko"><code>lib.rs</code> 머리 주석</span></td></tr>
               <tr><td><span class="chip c-agent">cli</span></td><td><code>crates/engram-dashboard-cli/src/bin/engram.rs</code></td><td><a href="llm-command-conventions.md">llm-command-conventions.md</a></td></tr>
-              <tr><td><span class="chip c-lib">protocol</span></td><td><code>crates/engram-dashboard-protocol/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
-              <tr><td><span class="chip c-lib">transport</span></td><td><code>crates/engram-dashboard-transport/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
-              <tr><td><span class="chip c-lib">command</span></td><td><code>crates/engram-dashboard-command/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
-              <tr><td><span class="chip c-lib">messaging</span></td><td><code>crates/engram-dashboard-messaging/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
-              <tr><td><span class="chip c-lib">base</span></td><td><code>crates/engram-dashboard-base/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
-              <tr><td><span class="chip c-lib">platform</span></td><td><code>crates/engram-dashboard-platform/</code></td><td class="gap">참조 주제 아직 없음</td></tr>
+              <tr><td><span class="chip c-lib">protocol</span></td><td><code>crates/engram-dashboard-protocol/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
+              <tr><td><span class="chip c-lib">transport</span></td><td><code>crates/engram-dashboard-transport/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
+              <tr><td><span class="chip c-lib">command</span></td><td><code>crates/engram-dashboard-command/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
+              <tr><td><span class="chip c-lib">messaging</span></td><td><code>crates/engram-dashboard-messaging/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
+              <tr><td><span class="chip c-lib">base</span></td><td><code>crates/engram-dashboard-base/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
+              <tr><td><span class="chip c-lib">platform</span></td><td><code>crates/engram-dashboard-platform/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
             </tbody>
           </table>
         </div>
-        <p style="color:var(--ink-2);font-size:.93rem">코드에서 결정 이유를 찾을 때는 파일 머리 주석의 <code>// ADR-NNNN</code>을 따라 <code>docs/decisions/</code>로 간다.</p>
+        <p style="color:var(--ink-2);font-size:.93rem"><span lang="en">To find the reason behind a decision in code, follow the <code>// ADR-NNNN</code> in the file's header comment to <code>docs/decisions/</code>.</span><span lang="ko">코드에서 결정 이유를 찾을 때는 파일 머리 주석의 <code>// ADR-NNNN</code>을 따라 <code>docs/decisions/</code>로 간다.</span></p>
       </div>
     </details>
   </section>
 
-  <footer>docs/reference/architecture.md에서 2026-12-01에 만든 설명 페이지 — 정본은 md다. 둘이 다르면 md와 코드를 믿는다.</footer>
+  <footer><span lang="en">Overview page generated from docs/reference/architecture.md on 2026-12-01 — the md is the source of truth. If the two differ, trust the md and the code.</span><span lang="ko">docs/reference/architecture.md에서 2026-12-01에 만든 설명 페이지 — 정본은 md다. 둘이 다르면 md와 코드를 믿는다.</span></footer>
 </main>
+</body>
+</html>

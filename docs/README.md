@@ -9,7 +9,7 @@ Tauri v2 + React + xterm.js (frontend) / Rust + portable-pty (backend).
 
 This is **jump-style consumption**, not a read-through — narrow down to the area you are touching and read only what you need.
 
-> **If you need the big picture first** → humans: `reference/architecture.html` (Korean overview page) · agents: `reference/architecture.md` (modules · connection map · runtime invariants).
+> **If you need the big picture first** → humans: `reference/architecture.html` (overview page, English with a Korean switch) · agents: `reference/architecture.md` (modules · connection map · runtime invariants).
 
 1. `../CLAUDE.md` — development order · branch/commit · design principles · modules (always loaded).
 2. This `docs/README.md` — the hub for status and structure.
@@ -31,7 +31,7 @@ This is **jump-style consumption**, not a read-through — narrow down to the ar
 | `research/` | Prior research before a step starts (investigation, comparison, open questions). |
 | `refactoring/` | Refactoring material — **measured boundaries** for splitting/merging, structural-debt measurements, plans and order. **Split out of `research/` so it can be skimmed in one place** (user remark 2026-08-23: it gets buried in the research pile and cannot be found). Browsing surface and boundary rules = that folder's `README.md`. |
 | `reference/` | Code-synchronized canon (edited in place): `architecture.md` (cross-crate wiring and runtime invariants) plus the convention docs. No per-topic structure docs — a promise other code relies on is written as a comment right above the code that would break it (`../.claude/skill-bindings/implement.md` 「레퍼런스」). |
-| `reference/architecture.html` | The human (Korean) overview page of the module map, drawn from `reference/architecture.md` and redrawn on request. The md is canonical. |
+| `reference/architecture.html` | The human overview page of the module map (English by default, Korean by the switch at the top), drawn from `reference/architecture.md` and redrawn on request. The md is canonical. |
 | `handbook/` | **System manuals** for documents and process. `documentation-system.md` (development flow ↔ document mapping · invariants · automation map) · `branch-commit.md` (getting `S<n>` at topic start · integration procedure). The big picture of "where and why the documents are placed". |
 
 ## Where new content goes
