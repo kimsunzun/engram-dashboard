@@ -1,7 +1,7 @@
 # ADR-0060: Slot content model = typed union (SlotContent enum) — the view-type registry (P2) and URI (P3) rejected
 
-- Status: Accepted (2026-07-09, basis: /research medium design-decision mode OSS survey + Codex cross-family adversarial review with FIXes applied + user decision)
-- Related: CLAUDE.md §5 (LLM control) · §0 (low-risk, long-term seam) · ADR-0035 (layout authority = src-tauri) · ADR-0057 (tab ownership) · ADR-0041/0042/0046 (output routing) · ADR-0002/0030 (capability composition) · `src-tauri/src/layout/types.rs` (LayoutNode::Slot) · TRD `docs/process/C-slot-content/TRD.md` · step-log 2026-07-09
+- Status: Accepted (2026-07-09, basis: /research medium design-decision mode OSS survey + Codex cross-family adversarial review with FIXes applied + user decision) · partly replaced by ADR-0436 (no plugin extension premise of the P2 rejection)
+- Related: CLAUDE.md §5 (LLM control) · §0 (low-risk, long-term seam) · ADR-0035 (layout authority = src-tauri) · ADR-0057 (tab ownership) · ADR-0041/0042/0046 (output routing) · ADR-0002/0030 (capability composition) · `src-tauri/src/layout/types.rs` (LayoutNode::Slot) · TRD `docs/process/C-slot-content/TRD.md` · step-log 2026-07-09 · Amended by ADR-0436 (no plugin extension premise of the P2 rejection)
 
 ## Context
 The leaf slot of the layout tree (`LayoutNode::Slot { id, agent_id: Option<Uuid> }`) is hardened to hold **only a single agent**. The user wants a slot to hold heterogeneous content (a live agent + a file/entity tree + a custom control button set, etc.), but the current model has no concept of "the kind of slot occupant" at all (Some/None of agent_id is only occupied/unoccupied). Since this is a coarse-grained design, before starting we surveyed how OSS models "the kind of content in a cell" (VS Code, JupyterLab/Lumino, Theia, Obsidian, Tabby, tmux, Zellij).
