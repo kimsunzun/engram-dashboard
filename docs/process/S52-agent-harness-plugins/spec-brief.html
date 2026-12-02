@@ -54,6 +54,18 @@ footer { color: var(--muted); font-size: .8rem; border-top: 1px solid var(--line
 .arrowfill { fill: var(--muted); }
 .hollow { fill: var(--surface); stroke: var(--muted); stroke-width: 1.4; }
 .band { fill: var(--host-bg); stroke: none; }
+.tl { display: grid; gap: 10px; }
+.tl ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.phase { font-size: .85rem; font-weight: 600; color: var(--fg); margin-top: 6px; }
+.st { display: grid; grid-template-columns: 2rem 11rem minmax(0, 1fr) 11rem; gap: 10px; align-items: start; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.st .no { font-family: var(--f-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.st .who { font-size: .8rem; font-weight: 600; border-left: 3px solid var(--line); padding-left: 8px; }
+.st .who.w { border-color: var(--wasm); color: var(--wasm); }
+.st .who.h { border-color: var(--host); color: var(--host); }
+.st .who.a { border-color: var(--muted); color: var(--muted); }
+.st .data { margin: 0; font: .78rem/1.5 var(--f-mono); white-space: pre-wrap; overflow-x: auto; min-width: 0; color: var(--fg); }
+.st .scr { font-size: .82rem; color: var(--muted); }
+@media (max-width: 720px) { .st { grid-template-columns: 2rem minmax(0, 1fr); } .st .data, .st .scr { grid-column: 2; } }
 .vt { border-collapse: collapse; font-size: .85rem; font-variant-numeric: tabular-nums; }
 .vt th, .vt td { border: 1px solid var(--line); padding: 4px 14px; text-align: center; }
 .vt td:first-child, .vt th:first-child { text-align: left; font-family: var(--f-mono); }
@@ -238,8 +250,8 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 </figure>
 
 <!-- F3 -->
-<figure>
-  <h2>3. 채팅 에이전트 하나가 뜨고 도는 순서</h2>
+<figure class="rev-old" data-rev="3" hidden>
+  <h2>3. 채팅 에이전트 하나가 뜨고 도는 순서 — 1회 그림</h2>
   <div class="scroll">
   <svg viewBox="0 0 960 350" role="img" aria-label="시작할 때만 플러그인을 부르고, 이후 턴 데이터는 ACP 브리지와 adapter 사이로만 흐른다.">
     <defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrowfill"/></marker></defs>
@@ -264,6 +276,55 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
   </svg>
   </div>
   <figcaption>플러그인(.wasm)은 시작·권한 요청·실패 문구 때만 불린다. 턴 데이터는 WASM을 지나지 않는다 (설계안 — TRD에서 확정).</figcaption>
+</figure>
+
+<figure>
+  <h2>3. 실제 예시 — claude 채팅 에이전트에 「README 요약해줘」</h2>
+  <div class="tl" data-rev="3">
+    <div class="phase">① 띄우기 — 하네스에게 묻고, 그 답으로 ACP 세션을 연다</div>
+    <ol>
+      <li class="st"><span class="no">1</span><span class="who w">하네스 → Manager</span><pre class="data">spawn_spec 답
+program: node
+args:    [claude-agent-acp]
+env:     CLAUDE_CODE_EXECUTABLE=…\claude.exe</pre><span class="scr">—</span></li>
+      <li class="st"><span class="no">2</span><span class="who w">하네스 → Manager</span><pre class="data">session_meta 답
+_meta.claudeCode.options
+  .settingSources = ["project","local"]</pre><span class="scr">—</span></li>
+      <li class="st"><span class="no">3</span><span class="who h">Manager → 브리지</span><pre class="data">위 두 답 + 에이전트 정보
+(작업 폴더, 메일 주소·토큰, 초기 지시)</pre><span class="scr">—</span></li>
+      <li class="st"><span class="no">4</span><span class="who h">브리지 → adapter</span><pre class="data">session/new {
+  cwd: "I:/work",
+  mcpServers: [{ http, url: 127.0.0.1:…/mcp,
+                 Authorization: Bearer •••• }],
+  systemPrompt: { append, "&lt;초기 지시&gt;" },
+  _meta: { settingSources … } }
+← { sessionId: "4c3a…" }</pre><span class="scr">칸에 에이전트 뜸</span></li>
+    </ol>
+    <div class="phase">② 한 턴 — 여기부터는 브리지와 adapter만 오간다</div>
+    <ol start="5">
+      <li class="st"><span class="no">5</span><span class="who h">브리지 → adapter</span><pre class="data">session/prompt { sessionId,
+  prompt: [{ text: "README 요약해줘" }] }</pre><span class="scr">내 입력 표시</span></li>
+      <li class="st"><span class="no">6</span><span class="who a">adapter → 브리지</span><pre class="data">session/update  tool_call
+{ title: "Read README.md", kind: read,
+  status: in_progress → completed }</pre><span class="scr">도구 카드 「README.md 읽기」</span></li>
+      <li class="st"><span class="no">7</span><span class="who a">adapter → 브리지</span><pre class="data">session/update  agent_message_chunk
+{ text: "이 프로젝트는 …" }   × 여러 번</pre><span class="scr">답이 글자로 흘러나옴</span></li>
+      <li class="st"><span class="no">8</span><span class="who a">adapter → 브리지</span><pre class="data">session/update  usage_update
+{ used: 18k / 200k,
+  _claude/rateLimit: { five_hour: 34% } }</pre><span class="scr">컨텍스트 · 5시간 한도</span></li>
+      <li class="st"><span class="no">9</span><span class="who a">adapter → 브리지</span><pre class="data">session/prompt 응답
+{ stopReason: end_turn,
+  usage: { input: 8.6k, output: 189 } }</pre><span class="scr">턴 끝 · 이번 턴 토큰</span></li>
+    </ol>
+    <div class="phase">③ 가끔 — 하네스가 다시 불리는 때</div>
+    <ol start="10">
+      <li class="st"><span class="no">10</span><span class="who w">adapter → 브리지 → Manager → 하네스</span><pre class="data">session/request_permission
+{ "rm -rf build/", [allow_once, reject_once] }
+하네스 답: allow_once → 브리지가 돌려보냄</pre><span class="scr">(전체 허용이면 안 보임)</span></li>
+      <li class="st"><span class="no">11</span><span class="who h">에이전트 → 데몬 (브리지 밖)</span><pre class="data">MCP send_mail (HTTP, Bearer)</pre><span class="scr">받는 에이전트에 메일</span></li>
+    </ol>
+  </div>
+  <figcaption data-rev="3">하네스는 ①에서 「어떻게 띄우나」만 답하고 빠진다. 대화 데이터(5~9)는 브리지가 화면용 이벤트로 바꿔 Manager를 거쳐 화면에 보낸다. 값은 예시.</figcaption>
 </figure>
 
 <!-- F4 -->
@@ -291,11 +352,12 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
   <div class="hist">
     <button type="button" data-pick="1">1회 · 2026-12-03 · 처음 작성 (PRD 초안 기준, TRD 전)</button>
     <button type="button" data-pick="2">2회 · 2026-12-03 · 그림 2 다시 그림 — WasmHarness·AcpHarness를 PluginHarness 하나로 합치고 함수별 덮어쓰기 표 추가</button>
+    <button type="button" data-pick="3">3회 · 2026-12-03 · 그림 3을 실제 예시 타임라인으로 다시 그림 — 띄우기 · 한 턴 · 하네스가 다시 불리는 때</button>
   </div>
 </footer>
 <script>
 (() => {
-  const LAST = 2; let on = true, cur = LAST, lastCur = LAST;
+  const LAST = 3; let on = true, cur = LAST, lastCur = LAST;
   const state = document.getElementById('revstate'), btn = document.getElementById('revtoggle');
   function apply() {
     document.querySelectorAll('[data-rev]').forEach(el => {
