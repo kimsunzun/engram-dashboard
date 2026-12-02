@@ -61,7 +61,7 @@ impl ManualClock {
         let by =
             u64::try_from(by.as_nanos()).expect("ManualClock: one advance exceeds u64 nanoseconds");
         self.offset_nanos
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
                 cur.checked_add(by)
             })
             .expect("ManualClock: the accumulated advance exceeds u64 nanoseconds");

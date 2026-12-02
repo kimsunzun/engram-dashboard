@@ -108,7 +108,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 - 따뜻한 빌드를 다시 쓰는 자리는 이 워크트리의 `target/`(기본 — `--target-dir` 없음)뿐이다. 다른 워크트리의 `target/` 을 `--target-dir` 로 주지 않는다 — 그 트리의 `target/debug/*.exe` 를 덮는다.
 - 게이트는 초록인데 앱 빌드 · 기동만 죽으면(예: `failed to read plugin permissions … (os error 3)`) diff 를 의심하기 전에 `target/` 에 다른 루트의 산출물이 섞였나 본다. 아래가 찍는 폴더가 그것이다 — 지우지 않고 그 패키지 이름과 처방 `cargo clean -p <패키지>` 를 보고한다:
   ```bash
-  grep -LF "$(cygpath -w "$PWD")\\target\\" target/*/build/*/root-output
+  (shopt -s nullglob; f=(target/*/build/*/root-output target/*/build/*/*/run/root-output); [ ${#f[@]} -gt 0 ] && grep -LF "$(cygpath -w "$PWD")\\target\\" "${f[@]}")
   ```
 
 ## 로컬 레인 — CI 가 못 도는 시험

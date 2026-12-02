@@ -1,0 +1,667 @@
+// The guest contract of an agent harness plugin module (ADR-0436 · ADR-0438). The shape grows until the first `v*` tag that
+// ships it and freezes there (ADR-0398); a change after that is a new package version. The Rust mirror of every record is
+// `src/lib.rs`; a test there keeps `API_VERSION` equal to the version below.
+//
+// Paths are absolute host paths as text unless a field says otherwise. Fields named `*-json` carry one JSON document as
+// text (WIT has no JSON type). Every export takes the harness id first, so one module can serve several harnesses; the host
+// calls the guest only for the (harness id, export name) pairs `overrides` lists and answers every other call from the
+// plugin manifest's defaults.
+package engram:agent-harness@0.1.0;
+
+interface types {
+    /// A harness id, such as `claude`.
+    type harness-id = string;
+    /// An export's name as written in this world, such as `terminal-launch`.
+    type fn-name = string;
+    /// Environment pairs (name, value), in order.
+    type env-list = list<tuple<string, string>>;
+
+    /// The mode an agent runs in.
+    enum launch-mode {
+        /// The harness CLI on a terminal.
+        terminal,
+        /// The harness behind an ACP adapter.
+        chat,
+    }
+
+    /// One machine-readable reason: a code, its arguments as a JSON value, and the line of the asset file it points at
+    /// (from 1). Block reasons and launch notices share this shape.
+    record reason {
+        code: string,
+        args-json: string,
+        line: option<u32>,
+    }
+
+    // ── launch kit ─────────────────────────────────────────────────────────────────────
+
+    /// One instructions source: a library path, an `engram/…` reference or `folder:` + a folder path, and the file chosen.
+    record source-ref {
+        path: string,
+        file: string,
+    }
+
+    /// One skill to carry: its name and folder.
+    record skill-ref {
+        name: string,
+        dir: string,
+    }
+
+    /// One block of the harness's raw settings: the preset that produced it, the settings asset and line it came from, and
+    /// the value.
+    record raw-setting {
+        preset: string,
+        source: string,
+        line: option<u32>,
+        value-json: string,
+    }
+
+    /// One hook component: its library path, its folder, and the `hooks` object of its `hooks.json` as read.
+    record hook-ref {
+        path: string,
+        dir: string,
+        definition-json: string,
+    }
+
+    /// The launch plan the host's launch check produced.
+    record launch-plan {
+        /// Instructions sources, in merge order.
+        instructions: list<source-ref>,
+        skills: list<skill-ref>,
+        /// Raw settings, in attach order.
+        raw-settings: list<raw-setting>,
+        /// Hook components, in preset expansion order.
+        hooks: list<hook-ref>,
+        /// Whether the merged instructions take the built-in default preset's priming.
+        include-priming: bool,
+        notices: list<reason>,
+        /// `false` = no real materials: the harness carries none.
+        real: bool,
+        /// Folder entries, in expansion order.
+        folders: list<string>,
+        /// Extra skill roots found in the folder entries.
+        extra-skill-roots: list<string>,
+    }
+
+    /// This launch's materials.
+    record launch-kit {
+        plan: launch-plan,
+        /// The launch folder. `fs-op` paths are relative to it; `none` = no folder, nothing can be written.
+        volatile-dir: option<string>,
+        /// The merged instructions file (priming included), and its text — the file sits under the Engram data folder,
+        /// which the file imports refuse, so the host passes the text in.
+        instructions-file: option<string>,
+        instructions-text: option<string>,
+        skills: list<skill-ref>,
+        /// The hash of the merged instructions.
+        instructions-hash: option<string>,
+        /// The hash of the instructions the agent's conversation last received.
+        last-applied-instructions-hash: option<string>,
+    }
+
+    // ── mail attachment ────────────────────────────────────────────────────────────────
+
+    /// A tool the launch pre-approves.
+    variant tool-grant {
+        /// One tool of an MCP server.
+        mcp(mcp-tool),
+        /// One CLI executable, as a bare name.
+        cli(string),
+    }
+
+    record mcp-tool {
+        server: string,
+        tool: string,
+    }
+
+    /// The control channel the host issued for this launch. The guest never sees the bearer token: it writes the
+    /// placeholders below where the token or the name of the variable holding it belongs. Each placeholder carries a
+    /// per-launch nonce (`{mcp_token:<nonce>}`, `{mcp_token_env:<nonce>}`), so text from users or presets never matches one.
+    /// The host substitutes them in two places only: in `write-file` contents when it writes a `materialize` result, and in
+    /// the args and env values of the final `launch-spec` (`terminal-launch`, or `chat-spec.launch`). `artifacts` go back
+    /// into `terminal-launch` and `chat-launch` unsubstituted. The environment variable that carries the token is set by
+    /// the host on every launch with a control channel, never by the guest.
+    record mail-attachment {
+        /// The MCP endpoint URL.
+        url: string,
+        /// The mcp-config file the host wrote for this launch; `none` = the harness takes no config file.
+        mcp-config-file: option<string>,
+        /// Stands for the bearer token value.
+        token-placeholder: string,
+        /// Stands for the name of the environment variable that holds the bearer token.
+        token-env-placeholder: string,
+        grants: list<tool-grant>,
+        /// Whether this launch may send mail through the engram CLI.
+        cli-mail-allowed: bool,
+        /// The engram CLI executable, when the host found it.
+        cli-exe: option<string>,
+    }
+
+    // ── launch ─────────────────────────────────────────────────────────────────────────
+
+    /// The session this launch opens.
+    variant session-ref {
+        /// A new session whose id the harness assigns.
+        fresh,
+        /// A new session with the id Engram assigned.
+        assigned(string),
+        /// Resume the stored session with this id.
+        resume(string),
+    }
+
+    /// Everything a launch-side export knows about one launch. Built before token injection (secret rule, ADR-0438).
+    record launch-req {
+        agent-id: string,
+        /// This incarnation of the agent; (`agent-id`, `epoch`) names one launch. An opaque token: compare it for equality
+        /// only — it is not ordered (ADR-0163).
+        epoch: u32,
+        mode: launch-mode,
+        /// The normalized working folder.
+        cwd: string,
+        session: session-ref,
+        /// The profile env with `ENGRAM_*` keys removed.
+        profile-env: env-list,
+        /// The agent's pass-through arguments.
+        extra-args: list<string>,
+        /// The CLI path the user set in the profile; `none` = the user set none, and the guest names the manifest `cli`
+        /// (the process start resolves it on PATH).
+        user-cli-path: option<string>,
+        kit: launch-kit,
+        /// `none` = no control channel for this launch.
+        mail: option<mail-attachment>,
+    }
+
+    /// One file-system operation `materialize` asks for. Paths are relative to the launch folder and stay inside it.
+    variant fs-op {
+        write-file(write-file-op),
+        link-dir(link-dir-op),
+    }
+
+    record write-file-op {
+        path: string,
+        contents: string,
+    }
+
+    /// A directory link at `link` (relative to the launch folder) pointing at `target` (absolute).
+    record link-dir-op {
+        link: string,
+        target: string,
+    }
+
+    /// One trust entry a hook assembly wrote.
+    record hook-trust {
+        key: string,
+        hash: string,
+        %from: string,
+    }
+
+    /// The paths and argument pieces a harness puts on its command line or channel.
+    record artifacts {
+        real: bool,
+        args: list<string>,
+        instructions-file: option<string>,
+        skill-roots: list<string>,
+        settings-file: option<string>,
+        add-dirs: list<string>,
+        env: env-list,
+        config-args: list<string>,
+        hook-args: list<string>,
+        hook-config-json: option<string>,
+        hook-trust: list<hook-trust>,
+        instructions-override: option<string>,
+        instructions-text: option<string>,
+        instructions-changed: bool,
+    }
+
+    /// What `materialize` returns: the writes the host performs, then the artifacts the launch carries.
+    record materialized {
+        ops: list<fs-op>,
+        artifacts: artifacts,
+    }
+
+    /// A process the host starts. The guest gives a plain program (a name or a path) and args and never wraps them; the
+    /// host resolves the program as the child would — with the PATH (and on Windows PATHEXT) of the final launch env, the
+    /// profile env plus what the host injects — and picks how to start it:
+    /// - a directly executable binary runs directly, with the args as given;
+    /// - on Windows, a script shim (such as the `.cmd` or `.bat` an npm install leaves) runs through the platform console
+    ///   wrapping, `cmd.exe /c <program> <args>`. `cmd.exe` reads that line itself. The host quotes an argument when it
+    ///   is empty or holds a space, TAB, LF, VT or `"`, and escapes a `"` inside it as `\"`, which `cmd.exe` does not
+    ///   know — it only counts quotes. Outside `cmd.exe`'s quotes `&`, `|`, `<`, `>` and `^` act (`&` can run another
+    ///   command), `%NAME%` is expanded even inside quotes, a line feed cuts the line, and an odd number of `"` in one
+    ///   argument flips the quoting of every later argument. So when it wraps, the host refuses the launch (fail-closed —
+    ///   the spawn fails with a reason) when, for the resolved program path and every argument alike:
+    ///   - one the host leaves unquoted (not empty, no space, TAB, LF, VT or `"`) holds `&`, `|`, `<`, `>` or `^`;
+    ///   - one holding a `"` holds `&`, `|`, `<`, `>` or `^` (between its escaped inner quotes the text is outside
+    ///     `cmd.exe`'s quotes);
+    ///   - the whole line holds two or more `%` (a lone `%` stays as it is);
+    ///   - one holds an odd number of `"`;
+    ///   - one holds a control character.
+    ///   This is the measured minimum that keeps today's launches working (`<` and `>` inside a quoted priming text,
+    ///   folders such as `D:\R&D Projects` or `D:\100% Projects`) (ADR-0092, ADR-0215, ADR-0353);
+    /// - on other OSes the program runs directly.
+    ///
+    /// The guest cannot know whether wrapping applies (it depends on what the program resolves to), so on Windows a guest
+    /// should keep its args inside these rules; it may hold them to stricter ones.
+    record launch-spec {
+        program: string,
+        args: list<string>,
+        env: env-list,
+        cwd: string,
+    }
+
+    /// An adapter launch: the process, the session `_meta` sent on `session/new` or `session/load`, and the config
+    /// options (id, value) applied before the first prompt.
+    record chat-spec {
+        launch: launch-spec,
+        session-meta-json: option<string>,
+        config-options: list<tuple<string, string>>,
+    }
+
+    /// One option of an ACP permission request.
+    record permission-option {
+        option-id: string,
+        name: string,
+        /// The ACP option kind, such as `allow_once` or `reject_always`.
+        kind: string,
+    }
+
+    /// An ACP `session/request_permission` request.
+    record permission-req {
+        tool-call-json: string,
+        options: list<permission-option>,
+    }
+
+    // ── usage ──────────────────────────────────────────────────────────────────────────
+
+    record probe-req {
+        /// The manifest `cli` as the host resolved it on PATH; `none` = not found there.
+        resolved-cli: option<string>,
+    }
+
+    /// A file the host places in the probe's scratch folder, which is also the probe's working folder.
+    record probe-file {
+        /// Relative to the scratch folder.
+        path: string,
+        contents: string,
+    }
+
+    /// Reads stdout until a line contains `text`, for at most `timeout-ms` (and never past the overall timeout).
+    record wait-for-step {
+        text: string,
+        timeout-ms: u32,
+    }
+
+    /// One step of the conversation with the probe process, run in order.
+    variant probe-step {
+        /// Writes the line and a newline to stdin.
+        write-line(string),
+        wait-for(wait-for-step),
+        /// Closes stdin (the process sees its end). A later `write-line` fails.
+        close-stdin,
+    }
+
+    /// The probe the host runs, then `usage-parse` reads what it saw (`probe-output`). `timeout-ms` is the overall
+    /// deadline of the run, counted from the start.
+    ///
+    /// - Start: a process that cannot be started never reaches `usage-parse` — the host answers `not-installed` (no such
+    ///   program) or `spawn` itself. A console wrapper that starts but cannot find its target exits with `not-installed` set.
+    /// - Steps run in order. A failed write, a `wait-for` that hits the end of stdout and a `wait-for` that runs out of
+    ///   its own time each end the steps there (`write-error`, `eof-step`, `timed-out-step`).
+    /// - Answered = the last `wait-for` step of the list matched; from then on the run stays answered for good.
+    ///   `write-line` and `close-stdin` steps after it still run; a failed write among them ends the steps. Then the host
+    ///   closes stdin if it is open, reads stdout to its end and waits for the exit for at most `grace-ms` (never past
+    ///   the deadline), then ends the whole process tree. Reaching the deadline in any step after the answer (a trailing
+    ///   write that blocks included) or running out of grace or deadline while waiting is not a failure: `usage-parse`
+    ///   is called with the lines read so far and `exit` `none`.
+    /// - Not answered — the steps ended before the last `wait-for` matched, or the list holds no `wait-for` step at all:
+    ///   the host closes stdin if it is open, reads stdout to its end and waits for the exit up to the deadline — not
+    ///   `grace-ms` — so an exit meaning `not-installed` is still seen; then it calls `usage-parse`.
+    /// - Reaching the deadline before the answer (during the steps up to the last `wait-for`, or while waiting in the
+    ///   not-answered case) ends the process tree, and the host answers `timeout` itself without calling `usage-parse`.
+    record probe-spec {
+        /// A plain program and args — the host resolves and starts it as for `launch-spec`.
+        program: string,
+        args: list<string>,
+        /// Set after the removals below, so a removed key that is set again stays.
+        env-set: env-list,
+        /// Exact names removed from the inherited env.
+        env-remove: list<string>,
+        /// Every inherited name starting with one of these (ASCII case-insensitive) is removed.
+        env-remove-prefixes: list<string>,
+        files: list<probe-file>,
+        steps: list<probe-step>,
+        /// The time the process gets to end by itself once answered; the host caps it at 5,000 ms. It applies only to an
+        /// answered run, so a spec with no `wait-for` step is never limited by it (only `timeout-ms` applies).
+        grace-ms: u32,
+        timeout-ms: u32,
+        cooldown-ms: u32,
+    }
+
+    record probe-exit {
+        /// `none` = ended without a code.
+        code: option<s32>,
+        /// The host judged the exit to mean the program is missing.
+        not-installed: bool,
+    }
+
+    /// What the host saw of one probe run (`probe-spec` says when each field is set).
+    record probe-output {
+        /// The stdout lines in order, line ends stripped, until the host stopped reading.
+        stdout-lines: list<string>,
+        /// `none` = the process had not exited when the host stopped waiting.
+        exit: option<probe-exit>,
+        /// The `wait-for` step that ran out of its own time, by index.
+        timed-out-step: option<u32>,
+        /// The `wait-for` step that stdout's end cut short, by index.
+        eof-step: option<u32>,
+        /// The failed stdin write that ended the steps, as the OS error text.
+        write-error: option<string>,
+        /// The first stdout read error, as text — a line longer than 1 MiB without a newline counts as one. Reading goes on
+        /// after it, so a read error followed by the end of stdout is told apart from a clean end.
+        read-error: option<string>,
+        /// How many stderr lines the process wrote (the text is not passed).
+        stderr-lines: u32,
+    }
+
+    record window-obs {
+        used-pct: option<f64>,
+        /// Unix seconds.
+        resets-at: option<s64>,
+    }
+
+    record scoped-window-obs {
+        label: string,
+        window: window-obs,
+    }
+
+    /// The grounds of a usage answer: a classification word, an upstream code, and upstream text (the host masks it).
+    record usage-detail {
+        kind: string,
+        code: option<s64>,
+        upstream: option<string>,
+    }
+
+    /// One usage observation. `none` = not carried (the host keeps what it held). The harness id is the vendor; the
+    /// host stamps the source (active for `usage-parse`, passive for `usage-from-meta`) and the time.
+    record usage-observation {
+        five-hour: option<window-obs>,
+        weekly: option<window-obs>,
+        model-scoped: option<list<scoped-window-obs>>,
+        plan: option<string>,
+        /// The query succeeded but the account has no limit information; then the window fields are `none`.
+        limits-unavailable: option<usage-detail>,
+    }
+
+    /// The class of a failed usage query.
+    variant probe-error-kind {
+        not-installed,
+        unauthenticated,
+        /// The wait upstream asked for, in milliseconds.
+        rate-limited(option<u64>),
+        unsupported,
+        timeout,
+        spawn(string),
+        io(string),
+        parse(string),
+        upstream(string),
+    }
+
+    /// A failed usage query: its class and its grounds.
+    record probe-error {
+        kind: probe-error-kind,
+        detail: option<usage-detail>,
+    }
+
+    // ── settings ───────────────────────────────────────────────────────────────────────
+
+    /// Which instructions a mode loads.
+    enum instruction-load {
+        all,
+        builtin-priming-only,
+    }
+
+    record mode-loads {
+        instructions: instruction-load,
+        skills: bool,
+        hooks: bool,
+    }
+
+    /// The notice codes a mode emits; `none` = never.
+    record notice-codes {
+        omitted: option<string>,
+        folder-omitted: option<string>,
+        same-name: option<string>,
+        hooks-omitted: option<string>,
+    }
+
+    /// One entry of a folder listing, relative to the folder, normal components only.
+    variant folder-entry {
+        file(string),
+        /// A link the listing did not follow.
+        unentered-link(string),
+    }
+
+    /// The text of one listed file (`path` as in its entry, relative to the folder), or the read error's message.
+    record file-text {
+        path: string,
+        text: result<string, string>,
+    }
+
+    /// A folder as the host read it. The guest parses front matter itself.
+    record folder-listing {
+        entries: list<folder-entry>,
+        texts: list<file-text>,
+    }
+
+    enum folder-load-kind {
+        instructions,
+        rule,
+        skill,
+        agent,
+        command,
+        skill-root,
+    }
+
+    record folder-load {
+        /// Relative to the folder, as listed — for a `skill-root`, the root folder.
+        path: string,
+        kind: folder-load-kind,
+    }
+
+    record front-matter-error {
+        message: string,
+        /// The line of the file, from 1.
+        line: option<u32>,
+    }
+
+    /// Why an entry's answer could not be decided.
+    variant unsure-why {
+        unreadable(string),
+        front-matter(front-matter-error),
+        link,
+        dashes-in-front-matter,
+        unclear-paths,
+        empty-body,
+        hook-keys,
+        skill-file-in-command-folder,
+    }
+
+    record folder-unsure {
+        /// Relative to the folder, as listed.
+        path: string,
+        /// `none` = the entry could hold items of several kinds.
+        kind: option<folder-load-kind>,
+        why: unsure-why,
+    }
+
+    record folder-malformed {
+        /// Relative to the folder, as listed.
+        path: string,
+        why: reason,
+    }
+
+    record folder-skill-name {
+        /// Relative to the folder, as listed — the skill's `SKILL.md`.
+        path: string,
+        name: string,
+    }
+
+    /// What a harness loads from a folder (or a skill root), predicted from its listing.
+    record folder-load-set {
+        loads: list<folder-load>,
+        unsure: list<folder-unsure>,
+        malformed: list<folder-malformed>,
+        skill-names: list<folder-skill-name>,
+        omitted: list<folder-load>,
+        carried: list<folder-load>,
+    }
+
+    record skill-identity {
+        name: string,
+        description: string,
+    }
+
+    /// The result of a harness's format check on one skill.
+    variant skill-format {
+        not-checked,
+        valid(skill-identity),
+        invalid(reason),
+    }
+
+    /// Where one config argument came from: the settings asset and the line of its raw field.
+    record config-origin {
+        source: string,
+        line: option<u32>,
+    }
+
+    /// One launch command line as the budget check counts it.
+    record command-line {
+        mode: launch-mode,
+        cwd: string,
+        extra-args: list<string>,
+        config-args: list<string>,
+        /// One per `config-args` entry, at the same index.
+        config-origins: list<config-origin>,
+        hooks: list<hook-ref>,
+        instructions: option<string>,
+    }
+
+    /// Where a harness's own skill folders are looked for.
+    record native-places {
+        home: string,
+        cwd: string,
+        /// The profile env with `ENGRAM_*` keys removed; a name it does not set is read with the `env-var` import.
+        profile-env: env-list,
+    }
+
+    record native-skill-roots {
+        /// Roots read as they are (absolute).
+        fixed: list<string>,
+        /// Root paths, relative, looked for in `cwd` and in each parent up to the project root.
+        per-folder: list<string>,
+        /// The names whose presence in a folder marks it as the project root; none found = `cwd` only.
+        project-markers: list<string>,
+    }
+}
+
+/// What the host offers the guest. All bounded; none spawns a process. File imports refuse paths under the Engram data
+/// folder (except the plugin's own folder) and time out after 1 s.
+interface host {
+    enum entry-kind {
+        file,
+        dir,
+        link,
+        other,
+    }
+
+    record dir-entry {
+        name: string,
+        kind: entry-kind,
+    }
+
+    enum log-level {
+        error,
+        warn,
+        info,
+        debug,
+        trace,
+    }
+
+    /// The OS the host runs on, for the path and environment-name rules that differ per OS (console wrapping is the
+    /// host's; see `launch-spec`).
+    enum os-kind {
+        windows,
+        macos,
+        linux,
+    }
+
+    /// At most 4 KiB per message and 100 messages per call; a full queue drops the message.
+    log: func(level: log-level, msg: string);
+    /// The daemon's environment; `ENGRAM_*` names read as unset.
+    env-var: func(name: string) -> option<string>;
+    /// The daemon's variables whose names start with `prefix`, `ENGRAM_*` left out.
+    env-vars: func(prefix: string) -> list<tuple<string, string>>;
+    home-dir: func() -> option<string>;
+    host-os: func() -> os-kind;
+    /// A UTF-8 file of at most 1 MiB.
+    read-file: func(path: string) -> result<string, string>;
+    /// At most 4,096 entries.
+    list-dir: func(path: string) -> result<list<dir-entry>, string>;
+}
+
+world harness {
+    import host;
+    use types.{
+        harness-id, fn-name, env-list, launch-mode, reason, launch-req, materialized, artifacts, launch-spec, chat-spec,
+        permission-req, probe-req, probe-spec, probe-output, usage-observation, probe-error, mode-loads, notice-codes,
+        folder-listing, folder-load-set, skill-format, command-line, native-places, native-skill-roots,
+    };
+
+    /// The (harness id, export name) pairs the guest answers; every other call is answered from the manifest.
+    export overrides: func() -> list<tuple<harness-id, fn-name>>;
+
+    /// The launch materials: writes inside the launch folder, then the artifacts. `err` aborts the spawn.
+    export materialize: func(harness: harness-id, req: launch-req) -> result<materialized, string>;
+    /// The terminal process. `err` cancels the spawn (fail-closed, ADR-0209).
+    export terminal-launch: func(harness: harness-id, req: launch-req, artifacts: artifacts) -> result<launch-spec, string>;
+    /// The ACP adapter process and its session start values. `err` cancels the spawn.
+    export chat-launch: func(harness: harness-id, req: launch-req, artifacts: artifacts) -> result<chat-spec, string>;
+    /// A failure-kind word for a resume that failed with this diagnostic text; the host maps unknown words to "other".
+    export resume-failure-kind: func(harness: harness-id, evidence: string) -> option<string>;
+    /// The ACP option id to answer a permission request with; `none` = the host's default.
+    export permission-answer: func(harness: harness-id, req: permission-req) -> option<string>;
+
+    /// The usage probe the host runs; `none` = this harness has none.
+    export usage-probe-spec: func(harness: harness-id, req: probe-req) -> option<probe-spec>;
+    export usage-parse: func(harness: harness-id, output: probe-output) -> result<usage-observation, probe-error>;
+    /// Live limits inside an ACP `usage_update._meta`. `profile-env` = the agent's profile env with `ENGRAM_*` keys removed.
+    export usage-from-meta: func(harness: harness-id, meta-json: string, profile-env: env-list) -> option<usage-observation>;
+
+    // The settings checks: what a harness loads and refuses at launch, pure over the records the host passes in. Every
+    // one takes the harness id, which also stands for the harness's own name.
+
+    /// What an agent in `mode` loads from its launch materials.
+    export settings-loads: func(harness: harness-id, mode: launch-mode) -> mode-loads;
+    /// `false` = a skill of this name is an error for the harness.
+    export settings-accepts-skill-name: func(harness: harness-id, name: string, mode: launch-mode) -> bool;
+    /// Whether a folder entry at `folder` blocks the agent because the path cannot go on its command line.
+    export settings-folder-entry-blocks: func(harness: harness-id, folder: string) -> bool;
+    /// Whether the working folder blocks the agent in `mode`.
+    export settings-working-folder-blocks: func(harness: harness-id, cwd: string, mode: launch-mode) -> option<reason>;
+    export settings-notice-codes: func(harness: harness-id, mode: launch-mode) -> notice-codes;
+    /// Whether a launch in `mode` needs a listing of each folder entry.
+    export settings-folder-listing-at-launch: func(harness: harness-id, mode: launch-mode) -> bool;
+    /// What the harness loads by itself from a folder entry.
+    export settings-folder-load-set: func(harness: harness-id, folder: folder-listing, mode: launch-mode) -> folder-load-set;
+    /// The format check on one library skill: the file's own name, its folder's name and its whole text.
+    export settings-skill-format: func(harness: harness-id, file-name: string, folder-name: string, text: string, mode: launch-mode) -> skill-format;
+    /// The command-line arguments one raw settings value adds; `err` = a value the command line cannot carry.
+    export settings-command-line-args: func(harness: harness-id, raw-json: string) -> result<list<string>, reason>;
+    /// Whether the launch command line holds all of `line`; `ok` = the notices it raises.
+    export settings-command-line-fits: func(harness: harness-id, line: command-line) -> result<list<reason>, reason>;
+    /// Whether the merged instructions are added to what the CLI loads (`true`) or replace a value the user set.
+    export settings-instructions-append: func(harness: harness-id, mode: launch-mode) -> bool;
+    /// The skill folders the harness reads by itself, as candidates the host stats and lists.
+    export settings-native-skill-roots: func(harness: harness-id, places: native-places, mode: launch-mode) -> native-skill-roots;
+    /// The skills the harness loads from one skill root.
+    export settings-root-skills: func(harness: harness-id, root: folder-listing) -> folder-load-set;
+}

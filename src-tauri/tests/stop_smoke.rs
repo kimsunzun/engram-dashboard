@@ -15,16 +15,35 @@ use engram_dashboard_lib::daemon_client::shutdown::{
 use engram_dashboard_lib::discovery::daemon_status;
 use engram_dashboard_transport::{Clock, SystemClock};
 
-/// discovery::locate_daemon_exe's candidates are next to current_exe (the test exe is in deps/) · based on cwd, so in tests they depend on where cargo runs the test (tests only — production keeps locate_daemon_exe).
+/// The daemon exe of the build this test belongs to = the one in the test exe's cargo profile folder (`<target root>/<profile>/`)
+/// and nowhere else — a daemon copy beside the test exe, at the target root or above is never launched. discovery::locate_daemon_exe's
+///   candidates (next to current_exe · based on cwd) do not fit tests, so tests use this (production keeps locate_daemon_exe). The
+///   test exe's depth under the profile folder is not assumed — cargo moved it from `deps/` to `build/<pkg>/<hash>/out/` in 1.100.
+///   The path is returned whether or not the file exists, so the caller's `is_file` check reports a missing daemon; with no
+///   target root found it names a folder that does not exist. Same rule as `test_daemon_exe` in `src/discovery/tests.rs` — change
+///   both together.
 fn daemon_exe_path() -> PathBuf {
-    // This test binary is in target/<profile>/deps/, so two levels above it is the <profile> folder.
-    let mut p = std::env::current_exe().expect("current_exe");
-    p.pop(); // deps
-    p.pop(); // <profile> (debug/release)
-    p.join(format!(
-        "engram-dashboard-daemon{}",
-        std::env::consts::EXE_SUFFIX
-    ))
+    let name = format!("engram-dashboard-daemon{}", std::env::consts::EXE_SUFFIX);
+    let exe = std::env::current_exe().expect("current_exe");
+    match cargo_profile_dir(&exe) {
+        Some(profile) => profile.join(&name),
+        None => exe
+            .with_file_name("no-cargo-target-root-above-this-test")
+            .join(&name),
+    }
+}
+
+/// The cargo profile folder the test exe was built into: the target root is the nearest ancestor holding cargo's
+/// `CACHEDIR.TAG` (whatever `--target-dir` named it), and the profile folder is that root's child on the exe's path.
+/// `None` = no such ancestor.
+fn cargo_profile_dir(exe: &Path) -> Option<&Path> {
+    let root = exe
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join("CACHEDIR.TAG").is_file())?;
+    exe.ancestors()
+        .skip(1)
+        .find(|dir| dir.parent() == Some(root))
 }
 
 /// Waits until `daemon.json` names a pid that is in the OS — whatever its protocol version (`daemon_status` reports an incompatible record's pid too, only `alive` is false). The data folder is a fresh temp folder, so the record can only be the daemon this test started.

@@ -1,0 +1,18 @@
+[package]
+name = "engram-dashboard-agent-harness-api"
+version = "0.1.0"
+edition = "2021"
+description = "Engram Dashboard agent harness plugin API — the WIT world, its Rust records and the guest export helper. 0 workspace crate dependencies."
+
+# A plugin module links this crate, so it must not pull in host internals (ADR-0436 · ADR-0438): no workspace crate dependencies.
+[features]
+# The guest side (`src/guest.rs`): the wit-bindgen bindings, the plugin trait and the export macro. A plugin module enables it;
+#   the host never does.
+guest = ["dep:wit-bindgen"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+wit-bindgen = { version = "0.63", optional = true, default-features = false, features = ["macros", "realloc"] }
+
+[dev-dependencies]
+serde_json = "1"

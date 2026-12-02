@@ -264,7 +264,7 @@ impl PermitPool {
         let limit = self.count.limit;
         self.count
             .in_use
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < limit).then_some(n + 1)
             })
             .ok()

@@ -127,18 +127,21 @@ Plugin load errors, traps, disabled plugins, download failures and retries at wa
 ## 5. Stages
 
 ### S52.1 — toolchain and the interface crate
+- Implemented (2026-12-03): rust 1.100.0 + wasm32-wasip2; crate `engram-dashboard-agent-harness-api` (WIT 0.1.0: 23 exports incl. 13 `settings-*`, host imports incl. `host-os`); CI ceiling/platform gates; smoke helpers find the daemon via `CACHEDIR.TAG`.
 - `rust-toolchain.toml`: the newest stable ≥ 1.97 that is at least two weeks old, plus `targets = ["wasm32-wasip2"]`; fix what the new compiler flags.
 - New crate with the WIT world (§3.1, all records defined), the mirroring records and the `guest` feature; builds for the host and for wasm32-wasip2.
 - CI: dependency-ceiling and platform gates learn the new crate; a step builds it for wasm32-wasip2.
 - Done when: workspace build + tests green on the new toolchain; the wasm build succeeds in CI.
 
 ### S52.2 — plugin loader, wasm host, registry
+- Handed over from S52.1: a component carries the `engram:api-version` section twice — the loader requires every copy to be equal (else load error); conversions between the mirror records and the wit-bindgen types use exhaustive destructuring so drift fails to compile; build a real guest through `export_harness_plugin!` in CI and check its section; implement the host program resolve and the Windows shim wrapping exactly as the `launch-spec` comment states and test the refusal rule against real `cmd.exe` (the rule's edge cases were moved here from review — decision pending, `docs/tracking.md` T-134).
 - `plugin/`: manifest parser (§3.3), scan (§4.1), wasmtime host (§3.2), `PluginHarness`, `HarnessRegistry` (id → harness + state loading/ready/error/disabled).
 - Bus command `harness.list` (id, name, plugin, modes, folder, state, error; icons only for the UI view, not in LLM text output) per `docs/reference/llm-command-conventions.md`.
 - Test plugins under `crates/engram-dashboard-agent/tests/plugins/` built by `scripts/build-plugins.mjs` (own target dir, short path — spike W6 `LNK1104`): `ok` (two harnesses, one override for one of them), `panic`, `spin`, `spin-imports` (an import loop — the 5 s cap), `grow`, `manifest-only`, `bad-manifest`, `api-mismatch`, `reads-data-dir` (the import refuses).
 - Done when: registry-level AC7 in an agent-crate integration test and through `harness.list` on a running daemon (good plugins listed; panic/spin/grow give an error, the daemon and other plugins keep answering; a restart re-reads the folder). The UI half of AC7 and "other agents keep running" are checked in S52.3, once spawn uses the registry.
 
 ### S52.3 — harness ids through the stack (stage TRD `trd-harness-id.md`)
+- Handed over from S52.1: `folder-listing.texts` is passed whole and can exceed the 64 MiB store — decide lazy reads vs a byte cap with a partial notice; `FrontMatterParser` moved to the guest may diverge from the host's parser — decide placement; guests size the command line assuming wrapping on Windows; the host refusal is stricter than today for `extra_args` (two-or-more `%`, odd `"`) — record it as an intended change (T-102).
 - Rename `AgentBackend` → `AgentHarness` (host trait in `harness.rs`), 「에이전트 하네스」 in UI text (R1).
 - Profile/wire/bus/frontend to harness ids (§3.4); create menu and `agent.new`/`agent.spawn`/`agent.spawnInto` take a harness id; the LLM policy reads `llm_create`.
 - `plugins/builtin-agent-harnesses`: the `claude` and `codex` terminal policy (materialize, terminal-launch, resume-failure-kind, settings-*, usage-probe-spec/usage-parse); native per-backend modules shrink to the named mechanisms; chat keeps running through `chat.legacy` until S52.5.
@@ -152,6 +155,7 @@ Plugin load errors, traps, disabled plugins, download failures and retries at wa
 - Done when: a clean data folder gets Node + adapters without user action; progress visible through `runtime.status` and its push; a failure shows its reason; an integration test runs against a local file server. The slot's progress view is checked in S52.5, the first stage where chat uses the store.
 
 ### S52.5 — the ACP bridge and chat mode (stage TRD `trd-acp-bridge.md`)
+- Handed over from S52.1: `chat-launch` cannot know the adapter install path — add a runtime ref to `launch-req` or let the host fill the program.
 - `acp/`: an ACP v1 client on the codex chat link's shape (`StdioBidiJson` + `TransportOwned`): initialize → `session/new` (mcpServers = mail endpoint with the bearer header, `systemPrompt` append = priming, `_meta` from `chat-launch`) or `session/load` → the `config-options` (such as the full-access mode) applied and read back before the first prompt, on both new and loaded sessions; a refused option fails the start → prompt.
 - Mapping: `session/update` → `OutputEvent` (text, thinking, tool call/result with neutral category from ACP `kind`, plan); `usage_update` → context usage + `usage-from-meta` for live limits; the `session/prompt` response → `TurnEnd` and the per-turn tokens from its `usage`; the sessionId → `SessionIdSink`.
 - Mid-turn input stays in our queue until `TurnEnd` (per-item acks, ADR-0231); cancel per §4.4; permission requests → `permission-answer`, default the first allow option.

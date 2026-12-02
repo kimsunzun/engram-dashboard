@@ -176,13 +176,14 @@
 //! `^(tokio|mio|tokio-tungstenite|futures-util) `.
 //! - **Where** — the canonical command and decision are the `platform gate 7` step of `.github/workflows/ci.yml`; this header writes the
 //!   pattern too, so fix both together.
-//! - **Two targets** — ① agent → 0 lines: a sync crate carrying this crate, base and command as production dependencies; measuring agent
+//! - **Three targets** — ① agent → 0 lines: a sync crate carrying this crate, base and command as production dependencies; measuring agent
 //!   (not this crate alone) also catches a runtime agent pulls in by another path
 //!   ② cli → 0 lines: the sync CLI (`engram-dashboard-cli`) left the daemon package to avoid tokio (ADR-0273); it does not call this crate
 //!   directly but shares the function and decision, so it also covers the CLI's own
-//!   third-party dependencies (serde_json today).
+//!   third-party dependencies (serde_json today). ③ agent-harness-api → 0 lines with all features: the plugin API a plugin module links
+//!   (ADR-0438); it does not call this crate either.
 //! - **Pair** — transport → at least 1 line (its tokio dependency is unconditional); a broken pattern or changed `cargo tree` form would
-//!   pass both 0 expectations blind.
+//!   pass the 0 expectations blind.
 //! - ★**Do not remove the `^…␣` anchor (trailing space included)**★: with `--prefix none` the crate name starts the line; without it the
 //!   agent side bites `termios` (via portable-pty) and the 0 expectation breaks (measured).
 //! - ★**Limits**★ — only the normal graph (dev/build runtimes not counted); whether to add a new sync crate is decided when it appears;
@@ -199,14 +200,15 @@
 //! --locked -e normal --prefix none --target all`), count the lines matching `^(tokio|mio|tokio-tungstenite|futures-util) `.
 //! - **Where it is** — the canonical command · decision is the `platform gate 7` step of `.github/workflows/ci.yml`. This header
 //!   writes the pattern too, so when the pattern is fixed, fix both together.
-//! - **Two targets** — ① agent → 0 lines: a synchronous crate without tokio that carries this crate · base · command
+//! - **Three targets** — ① agent → 0 lines: a synchronous crate without tokio that carries this crate · base · command
 //!   as production dependencies. A runtime in this crate would actually spread there, so the gate measures agent rather
 //!   than this crate alone (a runtime agent pulls in by another path is caught too). ② cli → 0 lines: the synchronous
 //!   CLI (`engram-dashboard-cli`) left the daemon package so as not to pull tokio in (ADR-0273). It does not call this
 //!   crate directly, but it takes the same function and the same decision, so it sits in this gate — on top of what ①
-//!   covers it covers the CLI's own direct third-party dependencies (serde_json today).
+//!   covers it covers the CLI's own direct third-party dependencies (serde_json today). ③ agent-harness-api → 0 lines with all
+//!   features: the plugin API a plugin module links (ADR-0438); it does not call this crate either.
 //! - **Pair** — transport → at least 1 line (its tokio dependency is unconditional). If the pattern breaks or the
-//!   `cargo tree` output form changes, the two 0 expectations pass blind.
+//!   `cargo tree` output form changes, the 0 expectations pass blind.
 //! - ★**Do not remove the `^…␣` anchor of the pattern (including the trailing space)**★ — with `--prefix none` the crate name comes at the
 //!   very start of the line, so
 //!   the anchor is exact. Without it, the agent side bites `termios` (via portable-pty) and the 0 expectation breaks (measured).

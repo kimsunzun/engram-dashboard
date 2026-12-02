@@ -464,6 +464,13 @@ jobs:
         shell: bash
         run: cargo build --locked
 
+      # The guest side of the agent harness plugin API (ADR-0436 · ADR-0438) only compiles for the plugin target — the host
+      #   build above never enables the `guest` feature, so without this step a broken WIT world or guest module goes unseen.
+      #   The target comes from `targets` in rust-toolchain.toml (rustup installs it with the pinned toolchain).
+      - name: 'agent-harness-api: cargo build --target wasm32-wasip2 --features guest'
+        shell: bash
+        run: cargo build --locked -p engram-dashboard-agent-harness-api --target wasm32-wasip2 --features guest
+
   # ── Format + isolation gates ───────────────────────────────────────────────────────
   # No compiling, so it finishes fast in parallel with the backend job (the cargo tree gates only resolve dependencies).
   gates:
@@ -593,7 +600,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          hits=$(rg "engram_dashboard_(agent|asset_library|base|daemon|protocol|command|platform|transport)" crates/engram-dashboard-messaging/src/)
+          hits=$(rg "engram_dashboard_(agent|agent_harness_api|asset_library|base|daemon|protocol|command|platform|transport)" crates/engram-dashboard-messaging/src/)
           rc=$?
           set -e
           case "$rc" in
@@ -670,6 +677,28 @@ jobs:
         run: |
           set +e
           tree=$(cargo tree --locked -p engram-dashboard-base --depth 1 --prefix none -e normal,dev,build --target all --all-features)
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then echo "FAIL — cargo tree exited $rc"; printf '%s\n' "$tree"; exit 1; fi
+          set +e
+          out=$(printf '%s\n' "$tree" | rg "^engram-dashboard" | sort -u)
+          rgrc=$?
+          set -e
+          if [ "$rgrc" -gt 1 ]; then echo "FAIL — rg errored (exit $rgrc)"; exit 1; fi
+          if [ -z "$out" ]; then n=0; else n=$(printf '%s\n' "$out" | wc -l | tr -d '[:space:]'); fi
+          echo "found $n direct workspace dep(s):"
+          printf '%s\n' "$out"
+          if [ "$n" -ne 1 ]; then echo "FAIL — expected exactly 1 (itself) — a workspace crate dependency was brought in"; exit 1; fi
+          echo "PASS"
+
+      # ADR-0438 decision 1: a plugin module links the agent harness plugin API crate, so it holds no workspace crate (host internals
+      #   must not leak into the plugin API — the `crates/engram-dashboard-agent-harness-api/src/lib.rs` header is canonical). The same form
+      #   and flags as the base gate above — `--all-features` takes the `guest` feature's dependencies in too.
+      - name: 'agent-harness-api gate 1: direct workspace deps ceiling (exactly 1 = self)'
+        shell: bash
+        run: |
+          set +e
+          tree=$(cargo tree --locked -p engram-dashboard-agent-harness-api --depth 1 --prefix none -e normal,dev,build --target all --all-features)
           rc=$?
           set -e
           if [ "$rc" -ne 0 ]; then echo "FAIL — cargo tree exited $rc"; printf '%s\n' "$tree"; exit 1; fi
@@ -1640,7 +1669,9 @@ jobs:
       #      dependencies, so this one line covers all three.
       #   2. cli → 0 lines — a synchronous CLI; leaving the daemon package was about not pulling tokio in (ADR-0273). On top
       #      of what the agent line covers, it covers the CLI's own direct third-party dependencies (serde_json today).
-      #   3. Pair: transport → at least 1 line (ADR-0278 form) — its tokio dependency is unconditional.
+      #   3. agent-harness-api → 0 lines, all features — the plugin API a plugin module links (ADR-0438); `--all-features` takes in
+      #      the `guest` feature's dependencies, the side that reaches the module.
+      #   4. Pair: transport → at least 1 line (ADR-0278 form) — its tokio dependency is unconditional.
       #   Targets · scope · limits canonical = the `crates/engram-dashboard-platform/src/lib.rs` header gate ⑦.
       # ★Do not drop the `^…␣` anchor (with its trailing space)★: as a bare substring the pattern catches ter(mio)s, the
       #   expectation stops being 0, and a person has to judge every run (= the gate is dead).
@@ -1648,7 +1679,7 @@ jobs:
       #   lines they would match and pass blind; the pair turns that blind pass red. Renaming a target crate makes
       #   `cargo tree -p` die = FAIL.
       # ADR-0282
-      - name: 'platform gate 7: no async-runtime ingress (agent · cli = 0, transport >= 1)'
+      - name: 'platform gate 7: no async-runtime ingress (agent · cli · agent-harness-api = 0, transport >= 1)'
         shell: bash
         run: |
           # $1 = expectation (zero = 0 lines · some = 1 or more lines) · the rest = the target arguments of `cargo tree`.
@@ -1669,6 +1700,7 @@ jobs:
           }
           async_ingress zero -p engram-dashboard-agent
           async_ingress zero -p engram-dashboard-cli
+          async_ingress zero -p engram-dashboard-agent-harness-api --all-features
           async_ingress some -p engram-dashboard-transport
 
       # ── Third-party notice — run the same generator release-build calls on every push and discard the result ──

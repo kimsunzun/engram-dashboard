@@ -977,18 +977,38 @@ fn ensure_daemon_missing_exe_is_exe_not_found() {
 // If an existing daemon is alive our spawn is rejected by the single-instance lock and the check is meaningless, so skip (return) then.
 // Limit: this smoke touches the production data_dir (`.engram-dev`) — minimized by backup/restore, not fully isolated — so it is for local manual verification, not CI.
 
-/// The daemon exe the test launches = the one in `target\<profile>`. The production [`locate_daemon_exe`] does not fit tests: its first candidate (next to the current exe) is `deps\` where the test exe lives, and the cwd candidate depends on where cargo runs the test.
+/// The daemon exe the test launches = the one in the test exe's cargo profile folder (`<target root>\<profile>`) and nowhere
+/// else — a daemon copy beside the test exe, at the target root or above is never launched. The production [`locate_daemon_exe`]
+/// does not fit tests: its first candidate (next to the current exe) is the test exe's own folder, and the cwd candidate depends
+/// on where cargo runs the test. The test exe's depth under the profile folder is not assumed — cargo moved it from `deps\` to
+/// `build\<pkg>\<hash>\out\` in 1.100. The path is returned whether or not the file exists, so the caller's canonicalize
+/// reports a missing daemon; with no target root found it names a folder that does not exist. Same rule as `daemon_exe_path` in
+/// `tests/stop_smoke.rs` — change both together.
 // ADR-0282
 #[cfg(windows)]
 fn test_daemon_exe() -> PathBuf {
+    let name = engram_dashboard_platform::env::exe_file_name("engram-dashboard-daemon");
     let exe = std::env::current_exe().expect("current_exe");
-    let profile_dir = exe
-        .parent()
-        .and_then(Path::parent)
-        .expect("the test exe is under target\\<profile>\\deps");
-    profile_dir.join(engram_dashboard_platform::env::exe_file_name(
-        "engram-dashboard-daemon",
-    ))
+    match cargo_profile_dir(&exe) {
+        Some(profile) => profile.join(&name),
+        None => exe
+            .with_file_name("no-cargo-target-root-above-this-test")
+            .join(&name),
+    }
+}
+
+/// The cargo profile folder the test exe was built into: the target root is the nearest ancestor holding cargo's
+/// `CACHEDIR.TAG` (whatever `--target-dir` named it), and the profile folder is that root's child on the exe's path.
+/// `None` = no such ancestor.
+#[cfg(windows)]
+fn cargo_profile_dir(exe: &Path) -> Option<&Path> {
+    let root = exe
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join("CACHEDIR.TAG").is_file())?;
+    exe.ancestors()
+        .skip(1)
+        .find(|dir| dir.parent() == Some(root))
 }
 
 #[cfg(windows)]

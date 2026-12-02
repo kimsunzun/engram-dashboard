@@ -1,8 +1,11 @@
 # Compiler pin — CI and local run on the same rustc.
 # rustup reads this file to install and select automatically, so the version is not written again in CI (written in two places, they drift apart).
-# 1.95.0 = the version this workspace was measured on.
+# 1.100.0 = the newest stable at least two weeks old when it was chosen (2026-12-03; 1.100.1 was then 6 days old). wasmtime 51 needs
+#   rustc >= 1.97 (S52 spike W6).
 # With profile = "minimal", rustfmt is not included by default → it is listed explicitly for the `cargo fmt --check` gate.
+# wasm32-wasip2 = the target of agent harness plugin modules (ADR-0436); the CI step that builds the interface crate's guest side needs it.
 [toolchain]
-channel = "1.95.0"
+channel = "1.100.0"
 profile = "minimal"
 components = ["rustfmt"]
+targets = ["wasm32-wasip2"]
