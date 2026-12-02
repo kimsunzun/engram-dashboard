@@ -1,59 +1,50 @@
-# Handoff: S41 Reference Graph — U1–U4a + edge fix committed (QA pending); next = U4b referenceGraph.show, then one full QA
+# S52 agent-harness plugins — S52.1 landed (toolchain + agent-harness-api crate); next S52.2 (plugin loader, wasm host, registry)
 
-## Know first
-- Branch **v0.5.0/feat/structure-viewer** (worktree I:/Engram/apps/engram-dashboard-wt1), HEAD cf24ad75, 0 ahead / 0 behind origin at save (this handoff commit makes it 1 ahead, unpushed). Not merged to master.
-- Protocol version is now **9** (U2): an app built from this branch needs a daemon built from this branch.
-- A **preview app is still running** (isolated data dir, not the user's): app PID 25176, daemon PID 9208, vite PID 29524 (npm wrapper chain 22300 → 29444 → 29524), CDP 9223, data = C:/Users/kimsunzun/AppData/Local/Temp/claude/5e8357076cb62dd9/63b29430-7cf4-4f53-ba1d-bf298f46d438/scratchpad/s41-view/data. Cleanup, in this order, after checking each ExecutablePath: `MSYS_NO_PATHCONV=1 taskkill /PID 25176 /T /F` · `taskkill /PID 9208 /F` · `taskkill /PID 29524 /F` (then 29444, 22300 if alive). Scratch folder C:/Users/kimsunzun/AppData/Local/Temp/claude/5e8357076cb62dd9/63b29430-7cf4-4f53-ba1d-bf298f46d438/scratchpad/s41-view can go to the recycle bin afterwards.
-- User agreed process changes for this topic (2026-11-29): one re-review round max; **full QA once after U4** (each unit committed "QA pending"); small 1–2 line UI tweaks may be done by main directly (small-fix path, review batched).
-- Not ours: src-tauri/bindings/*.ts line-ending noise, untracked .claude/explain/.
+## Read first
+- The user is asleep (자리 비움 since 「나 잘테니깐 한 30퍼센트 정도 남기면 정지해.」). Their working rule for this run: 「구현가지 쭉 진행해」 — keep going through implementation without asking; stop only at a cuttable point once ~30% context remains. This handoff is that stop.
+- Explain to the user in plain terms with C++/UE analogies; first line = the answer. ADR status words (Proposed/Accepted) confused them — say 「확정」/「확인 전」 instead.
+- The S52 TRD review rule that saved rounds: when a reviewer class keeps producing new cases in consecutive rounds, stop fixing cases — close it structurally or move the class to the stage where it can be tested (review flow §4). Use it early in S52.2.
 
 ## One-line state · next first action
-S41 = read-only "Reference Graph" slot (agents → presets → items graph). Done and committed: U1 daemon query `library.referenceGraph` (76eacdb5), U2 `LibraryChanged` signal + frontend bus path (e2029e4c), U3 slot kind `ReferenceGraph` + menu "Open reference graph" (e0707a6b), U4a viewer in src/slots/reference-graph/ (0ed04036), edge fix — edges follow dagre's route as a B-spline like mermaid (cf24ad75, review pending). User looked at the running app: "전체적으로 괜찮아 보이긴 했었는데", fine-tuning later.
-**Next:** U4b = `referenceGraph.show` (TRD §5 draft 9 — last-touched viewer kept in shell memory, resolve target first, shell holds one pending request per slot, typed CONFLICT/NOT_FOUND through the view-command bridge, monotonic deadline on the open-slot change) → review (include the batched edge-fix commit cf24ad75 and T-136 eff8ee8c) → one full QA (qa.md table: full regression + GUI; include: CLI write produces library-changed frame; themes dark/light/e-ink; real window-focus/visibility triggers; 10 agents with default preset fan-in screenshot) → TRD Implemented + README/tracking updates → integrate (push → CI → --no-ff merge; ask before master push).
+- State: topic S52 (branch `v0.5.0/feat/agent-harness-plugins`). PRD approved, parent TRD v8 reviewed (deep, PASS), ADR-0436/0437/0438 written, spike done, stage S52.1 implemented, reviewed (deep, PASS) and QA PASS, committed `403fc886` and pushed.
+- Next first action: `/engram-implement` stage **S52.2** (plugin loader, wasmtime host, registry, `harness.list`, test plugins) from `docs/process/S52-agent-harness-plugins/trd.md` §5 S52.2 — including the "Handed over from S52.1" line there. Announce the plan (start question = inform, don't ask), spawn one coder (worker-senior), then code review (deep: new dependency wasmtime 51, lifetime/traps) → QA → commit. Then S52.3 needs its own stage TRD `trd-harness-id.md` first.
 
-## Repo state (measured at save, 14:23)
-- HEAD cf24ad75 on v0.5.0/feat/structure-viewer, equal to origin. Uncommitted of ours: none.
-- Engram repo (I:/Engram, local only, no push by convention): feedback commits 4239eea, 462e3b4, (deep-trigger row), 6b8476c this session.
+## Repo state (measured at save, 20261203-052909)
+- Branch `v0.5.0/feat/agent-harness-plugins`, HEAD `403fc886`, 0 ahead / 0 behind origin before this handoff commit. Working tree clean.
+- Outside this repo (I:/Engram master, not pushed): `58d70c6` global-feedback row (isolated workers start their shell in the main worktree), plus an engram-implement feedback row (PRD data-format check) committed this session.
+- The old `v0.5.0/chore/misc` branch is stale vs master and holds 4 unpushed handoff commits and a T-135 that collides with master's archived T-135 (recorded in `docs/tracking.md` T-159).
 
 ## Verification state
-- Per unit (coders ran): asset-library 992, agent 1994, daemon lib + control_agent 770, shell lib_unit 1501, layout_commands 158, daemon help 22, CLI help 11, protocol 132, vitest 2973 (+ reference-graph folder 79 after edge fix), tsc clean, cargo fmt clean, npm run build ok, licence generation ok.
-- Reviews: PRD+TRD deep 9 rounds PASS (2 rare show cases accepted as known limits); U1 full PASS; U2 full PASS; U3 light FIX→fixed (main diff check); U4a full FIX→fixed→PASS (one round). Edge fix: **not reviewed** (review pending, batched with U4b).
-- Seen in the running app: graph renders (17 nodes / 18 edges, no banner) with seeded data; edge fix removes the edge-behind-node look (screenshots C:/Users/kimsunzun/AppData/Local/Temp/claude/5e8357076cb62dd9/63b29430-7cf4-4f53-ba1d-bf298f46d438/scratchpad/s41-view/graph*.png).
-- **Not verified:** full QA (none run yet); real daemon round trip of busCommand / library-changed; themes light/e-ink; minimap fitted handling, keyboard Enter/Space in the real app; Tauri focus/IntersectionObserver triggers; 10-agent fan-in; Unix branches.
-- Rerun: `npx vitest run src/slots/reference-graph`; Rust per qa.md "모듈별 명령".
-
-## Failed approaches (do-not)
-- Edges drawn with React Flow default curves (the official React Flow dagre example does this) → rank-skipping edges pass behind nodes. Catmull-Rom through dagre points with forced horizontal ends → S-curls. Use the B-spline (control points) as mermaid does.
-- Reviews: do not run TRD reviews at deep for ordinary dependency adds; rare recoverable timing cases are 권장, not must (feedback filed). Codex kept producing new cross-window timing cases until `show` became send-and-return.
-- REPL: `$` templates eat PowerShell `$var` / `$c[0]` (the hook then blocks the command) — write .ps1 files or avoid `$` in PowerShell one-liners.
-- U3 TRD assumed three control-slot lists; code already has one allowlist `isContentSlot` — only `hideOn` names the kind.
+- S52.1 QA (worker, binding table): CI's three jobs locally — workspace 7171 passed, 35 gates rc=0, frontend 3043 passed + tsc; shell real-daemon lane `stop_smoke --ignored` 4 passed; `cargo build --locked -p engram-dashboard-agent-harness-api --target wasm32-wasip2 --features guest` OK. Mutation check not possible (covered lines have no operators). claude/codex lanes off (paths untouched; CLI versions unchanged: claude 2.1.330, codex 0.172.0).
+- Not verified: GitHub CI on `403fc886` (first run on rustc 1.100.0; whether the runner installs wasm32-wasip2 from rust-toolchain.toml). Check: `gh run list -w ci.yml -c 403fc886 --json databaseId,status,conclusion`.
+- Spike facts (adapters, wasmtime) are in `docs/process/S52-agent-harness-plugins/spike-2026-12-02.md`.
 
 ## Decisions
-User:
-- Next topic · (묻지 않음) read-only structure viewer before editing UI · 없음 · 「전체 스킬셋이 한눈에 보여야되잖아 … 편집 UI는 그 담에 하자」.
-- Click behaviour · 상황: the user said "click focuses one" · A dim rest ★ / B hide rest · 「니 추천대로」 · 같음 · 조건: double-click = hide rest (focus mode).
-- Search · 상황: highlight vs filter split among peers · A highlight+fit ★ / B hide · 「A가 맞아보이는데」 · 같음.
-- Problems-only toggle · 상황: no peer has it · 빼기 ★ / 두기 · 「ㅇㅇ 빼고」 · 같음.
-- Depth sliders · 상황: nesting shallow, no limit in code · 빼기 ★ / 두기 · 「ㅇㅇ」 · 같음.
-- Live update · 상황: S25 had "no broadcast" · push on write + Refresh ★ / polling · 「유저가 버튼을 누르거나 llm이 수정할때 쏘는」 · 같음 · ADR-0426.
-- Relayout behaviour · 상황: peers (Nx, Kiali) re-layout · B re-layout + anchor ★ / A keep positions · 「B안으로 하되」 · 같음 · 조건: 「관례 확인해보고 우리랑 비슷하면 그렇게 구현하자」.
-- Unused items · 보여주기 ★ / 숨기기 · 「A를 하고 끄는걸 추가하고」 · 같음.
-- Default preset shown · 보여주기 ★ / 숨기기 · 「ㅇㅇ 보여줘야지」 · 같음 · 조건: on/off UX later.
-- D1 slot extension · 상황: ~15 touch points either way · A1 generic plugin kind ★ / A2 hard-coded · 「나머지 하드코딩으로 놔두드니 … 한꺼번에 바꾸는게 좋아보이는데」 · 갈림 · ADR-0428 (existing kinds already shipped in v0.4.0 — conversion must read them).
-- No DLL now · 상황: crash would kill daemon + agents · in-tree pair ★ / DLL · 「A로 간다고 치고」 · 같음.
-- Naming · (묻지 않음) "structure" reads as struct · 「네이밍은 니 맘대로해. llm이 잘 따를만한걸로」 · — · → referenceGraph everywhere.
-- show reach · 상황: two open viewers must not both change · last-touched viewer ★ · 「ㅇㅇ 반영해」 · 같음.
-- Popups top layer · (묻지 않음) · 「슬롯안에서 하는건 슬롯안에 사이즈 … 팝업으로 호출되는건 정상적인 사이즈로」 · — · ADR-0429 (tooltips clip — ADR-0431).
-- Rare show cases accepted · A accept ★ / B guard · 「받아들이고 넘어가는건 맞고」 · 같음.
-- T-136 warn · 올리기 ★ / 안 함 · 「ㅇㅇ 올려도됨」 · 같음 · 조건: 「단순히 올리는거면 나한테 묻지 않아도될듯」.
-- T-137 · 그대로 ★ / 바꾸기 · 「따로 건들지마」 · 같음.
-- QA timing · A once after U4 ★ / per unit · 「A로 진행해」 · 같음.
-- Edge routing · 상황: confirmed practice (mermaid, dagre-d3, webknossos) · dagre route ★ / ELK · 「관례에 맞게 처리해」 · 같음 · then B-spline 「ㅇㅇ 바꿔」.
-- Node dragging · 상황: peers unconfirmed; re-layout resets in React Flow/Cytoscape · drag (session-only) ★ / none · 요지: user asked whether peers have pin/drag and noted it would reset anyway · 미정 — revisit after U4b if still wanted.
-Main:
-- Graph assembled in the daemon (ADR-0427), bare signal, `library.referenceGraph` + `referenceGraph.show`, React Flow + dagre (MIT), `item-ambiguous` refusal (ADR-0427 amends ADR-0386), mount-state rules for unusable mounts, T-139 held, `isContentSlot` kept (no isControlSlot helper), labels sentence style ("Open reference graph" / "Reference graph").
-Open: node dragging (above); default-preset edges drawn thin/dim — user questioned it (users may ask why it is grey) but also sees the clutter risk with many agents; main suggested keeping it dim + a legend entry "Default preset (auto)" — user: talk later; U4b; full QA; layout fine-tuning later (user); tracking updates for T-135/T-136/T-137/T-139 + T-109 note (existing kinds shipped) fold into the TRD-implemented commit.
+User decided:
+- (묻지 않음) 주제 시작 · 선택지 없음 · 고른 것 「응 시작해.」 · 추천과 —
+- 확인(스파이크) 먼저 · 상황: ACP adapter·wasmtime이 Windows에서 실측 전 · 선택지 확인부터 ★ / 모듈 구조 PRD부터 · 고른 것 「ㅇㅇ 확인부터 다 하고 진행해.」 · 같음 · 조건: 「업데이트는 최신으로 받고」 (adapters latest for the spike; toolchain taken to 1.100.0 for wasmtime 51)
+- ADR-0437 확정 · 상황: spike passed with host-fillable gaps · 선택지 확정 ★ / 확인 전 유지 · 고른 것 「어쨋든 진행하면 되긴하는데」 · 같음
+- PRD D1 런타임 받기 · 상황: app has no Node, adapters need Node ≥ 22 · 선택지 처음 쓸 때 받기 ★ / 설치 파일 포함 / 사용자 설치 · 고른 것 「그러면 되긴한데 딜레이 기간동안 유저는 버그라고 생각할텐데?」 → progress shown, daemon prefetches at start, status to callers in headless mode (「데몬만 뜨면 잠수함이란거지? UI에서만 보여주고」) · 같음
+- PRD 승인 (D2 pin per release, D3 try to keep priming on claude resume, D4 folder name `plugins`) · 고른 것 「쭉 진행하면 될것같은데」 · 같음
+- 로그 · 고른 것 「한마디로 기본 흐름은 보여야된다는거. 이건 그냥 트레킹에 저장해놔. 로그 부분은 나중에 개선해야지.」 → `docs/tracking.md` T-160 · 추천과 —
+- 멈추는 규칙 · 고른 것 「30퍼센트 되고 나서 바로 하지말고 끊을 수 있는 타이밍에 끊으라고」 · 추천과 —
+Claude decided (all recorded in TRD v8 / ADR-0438): one host-side `PluginHarness`, overrides per (harness id, function); host trait in the agent crate, plugin trait `AgentHarnessPlugin` in the api crate; built-in harness ids stay `claude`/`codex` (a `claude-code` id would silently stop `builtin/settings` sections, preset tags and prompts); guest calls pure — every process runs in the host (probes as ordered steps + parse); fuel + 5 s wall-clock cap per call; secret rule (guest inputs built before token injection, data-folder reads refused, nonce placeholders); fail-closed launch calls; manifests read before `daemon.json` publish, modules compiled after; adapter lockfiles per plugin, Node pinned by the host; chat link on the TransportOwned shape, cancel sweep rules; toolchain 1.100.0. Rejected: guest-run probes, epoch-only and fuel-only budgets, per-plugin overrides, launch fallback for disabled plugins.
+Open (hold, ask the user when they are back):
+- Claude chat `settingSources`: `["project","local"]` (default; mail survives `allowedMcpServers: []` but user-level settings and ~/.claude/CLAUDE.md drop in chat) vs including `user`.
+- Terms gate before shipping (ADR-0437) — who confirms; no legal conclusion here.
+- Harnesses needing a new host mechanism kind wait for an Engram release; API-only harnesses only as external ACP processes.
+- Decision pending (T-134): the Windows shim-wrapping refusal rule — settled in S52.2 by testing the host against real cmd.exe.
+- qa binding root-output grep is blocked by the global rm hook when typed in a Bash call (runs from a script file) — binding or hook fix to choose.
+
+## Failed approaches (do not repeat)
+- Fixing review findings case by case for a recurring class (TRD rounds 3–6 on cancel/time budgets; S52.1 rounds 3–5 on cmd wrapping): each fix opened a new case. Close the class with one structural rule, or move it to the stage that can test it.
+- Telling the coder the guest wraps cmd (my round-1 brief) contradicted ADR-0438 and cost a round — check briefs against the ADRs before sending.
+- Subagents cannot write report files (harness blocks it) — ask for text results only.
+
+## Resume command
+`git log --oneline -3 && gh run list -w ci.yml -c 403fc886 --json status,conclusion && sed -n '/### S52.2/,/### S52.3/p' docs/process/S52-agent-harness-plugins/trd.md`
 
 ## References
-- docs/process/S41-structure-viewer/{prd.md, trd.md (draft 9 + review record), trd.html}; ADR-0426..0429, 0431; docs/reference/structure/reference-graph.md (touch-point list); docs/reference/structure/asset-library.md; .claude/skill-bindings/qa.md + qa-verify.md (GUI recipe).
-- Review/brief material (git-excluded): .review-s41/ (u1, u2, u3, u4a bundles; U4b design slice not written yet — cut TRD §5).
+- `docs/process/S52-agent-harness-plugins/`: `README.md`, `prd.md` (approved), `trd.md` (v8, stage items + handovers), `spike-2026-12-02.md`, `spec-brief.html` (structure briefing, rounds 1–3).
+- ADRs `docs/decisions/0436-*`, `0437-*`, `0438-*`; `docs/tracking.md` T-134 (topic), T-159, T-160.
+- Code: `crates/engram-dashboard-agent-harness-api/wit/agent-harness.wit` (the contract), `crates/engram-dashboard-agent/src/backend/mod.rs` (`AgentBackend`, to become `AgentHarness`), `usage/probe.rs`, `launch.rs` (LaunchKit/LaunchArtifacts), `daemon/src/lib.rs` `run()` (publish point), `daemon/src/data_dir.rs` (`DataLayout`, `find_install_root`).
