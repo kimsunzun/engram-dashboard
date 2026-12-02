@@ -14,7 +14,7 @@ ADR for the settled direction (done: ADR-0436, ADR-0437) → Windows spike + Cla
 
 ## PRD
 
-- `prd.md` — draft, waiting for user approval
+- `prd.md` — approved 2026-12-03
 
 ## TRDs
 

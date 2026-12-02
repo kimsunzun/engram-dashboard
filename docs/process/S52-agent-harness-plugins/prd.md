@@ -1,6 +1,6 @@
 # S52 PRD — agent harnesses as plugin modules, chat mode on ACP
 
-- Status: draft 2026-12-03 · canon ADR-0436 (plugin modules), ADR-0437 (chat over ACP v1) · tracking T-134 · spike `spike-2026-12-02.md`
+- Status: approved 2026-12-03 (user: 「쭉 진행하면 될것같은데」, D1–D4 below as recommended) · canon ADR-0436 (plugin modules), ADR-0437 (chat over ACP v1) · tracking T-134 · spike `spike-2026-12-02.md`
 
 ## 1. What · why
 
@@ -49,9 +49,14 @@ Non-goals (later steps, user 2026-12-02): module activation UI, plugin permissio
 - **AC10** Mail still works when the user's `~/.claude/settings.json` has `"allowedMcpServers": []`.
 - **AC11** The existing terminal-mode tests stay green.
 
-## 5. Open decisions
+## 5. Decisions
 
-User:
+Decided 2026-12-03:
+- D1 → A, plus: the daemon (not the app) downloads and manages Node + adapters, prefetches them in the background when it starts, and reports progress to whoever is waiting (the slot in the UI, the reply of an LLM command); the daemon log keeps start, retry, failure and finish (user: 「그러면 되긴한데 딜레이 기간동안 유저는 버그라고 생각할텐데?」 → progress display; 「데몬만 뜨면 잠수함이란거지?」 → status to the caller and the log). Log level follow-up: T-160.
+- D2 → A, D3 → A, D4 → A (approved with the PRD, recommendations as written).
+- Structure briefing `spec-brief.html` (rounds 1–3): one host-side `PluginHarness` class with defaults from the manifest; a `.wasm` overrides only the functions it implements. The harness answers "how to run / what to send", the ACP bridge does all talking with the adapter.
+
+Options as presented:
 - **D1 Adapter runtime and CLIs.** The adapters are Node packages (Apache-2.0); the app has no Node.
   - A ★ The app downloads and manages a Node runtime and the pinned adapters at first use (JetBrains: "Downloads and manages a Node.js or Python runtime if required"; Zed manages its own Node), and the adapters run the user's installed `claude` / `codex` (`CLAUDE_CODE_EXECUTABLE` / `CODEX_PATH`; emdash detects the installed CLIs). Same CLI as terminal mode, nothing of Anthropic's redistributed. Cost: first-use download, a runtime folder to manage.
   - B Bundle Node + adapters in the installer. Larger installer (Node alone tens of MB), works offline.
