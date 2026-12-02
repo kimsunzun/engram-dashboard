@@ -54,10 +54,24 @@ footer { color: var(--muted); font-size: .8rem; border-top: 1px solid var(--line
 .arrowfill { fill: var(--muted); }
 .hollow { fill: var(--surface); stroke: var(--muted); stroke-width: 1.4; }
 .band { fill: var(--host-bg); stroke: none; }
+.vt { border-collapse: collapse; font-size: .85rem; font-variant-numeric: tabular-nums; }
+.vt th, .vt td { border: 1px solid var(--line); padding: 4px 14px; text-align: center; }
+.vt td:first-child, .vt th:first-child { text-align: left; font-family: var(--f-mono); }
+.vt td.w { color: var(--wasm); font-weight: 600; background: var(--wasm-bg); }
+.revbar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font-size: .82rem; color: var(--muted); }
+.revbar button, .hist button { font: inherit; color: var(--fg); background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 2px 10px; cursor: pointer; }
+.revbar button:focus-visible, .hist button:focus-visible { outline: 2px solid var(--host); }
+.rev-hl { outline: 2px solid var(--new); outline-offset: 3px; border-radius: 8px; }
+.rev-old { opacity: .45; }
+.hist { display: grid; gap: 4px; }
+.hist button { text-align: left; border: none; padding: 2px 0; color: var(--muted); }
+.hist button[aria-current="true"] { color: var(--fg); font-weight: 600; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 
 <main>
+<div class="revbar" id="revbar"><span id="revstate"></span><button id="revtoggle" type="button"></button></div>
 <header>
   <h1>S52 구조 — 에이전트 하네스 플러그인</h1>
   <p class="lead">데몬이 플러그인 폴더를 훑어 하네스를 등록하고, 채팅은 ACP adapter로 · 터미널은 PTY로 띄운다.</p>
@@ -111,8 +125,8 @@ footer { color: var(--muted); font-size: .8rem; border-top: 1px solid var(--line
 </figure>
 
 <!-- F2 -->
-<figure>
-  <h2>2. 클래스와 DLL(.wasm) 관계</h2>
+<figure class="rev-old" data-rev="2" hidden>
+  <h2>2. 클래스와 DLL(.wasm) 관계 — 1회 그림</h2>
   <div class="scroll">
   <svg viewBox="0 0 960 430" role="img" aria-label="AgentHarness 인터페이스를 플러그인의 ClaudeCodeHarness, CodexHarness, 제3자 FooHarness가 구현하고, 데몬 쪽 WasmHarness가 그 wasm을 호출하는 대리이며, manifest만 있는 하네스는 AcpHarness가 맡는다.">
     <defs>
@@ -161,6 +175,65 @@ footer { color: var(--muted); font-size: .8rem; border-top: 1px solid var(--line
     <span class="chip"><b>.wasm</b> ≈ 죽어도 데몬이 안 죽는 DLL · OS 공통 파일 하나</span>
     <span class="chip"><b>HarnessRegistry</b> ≈ FModuleManager</span>
     <span class="chip"><b>함수 목록</b>은 예시 — TRD에서 확정</span>
+  </div>
+</figure>
+
+<figure>
+  <h2>2. 클래스와 DLL(.wasm) 관계</h2>
+  <div class="scroll" data-rev="2">
+  <svg viewBox="0 0 960 420" role="img" aria-label="데몬 쪽 PluginHarness 클래스 하나가 AgentHarness를 구현하고, 플러그인마다 그 객체가 하나씩 생긴다. .wasm이 있는 플러그인은 wasm이 구현한 함수만 덮어쓴다.">
+    <defs>
+      <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrowfill"/></marker>
+      <marker id="tri5" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto"><path d="M1 1L11 6L1 11z" class="hollow"/></marker>
+    </defs>
+    <rect class="boxn" x="370" y="10" width="260" height="52" rx="8"/>
+    <text class="t" x="500" y="32">«interface» AgentHarness</text><text class="s" x="500" y="50">agent-harness-api</text>
+
+    <rect class="rh" x="16" y="84" width="928" height="232" rx="10"/><text class="rl rlh" x="30" y="106">데몬</text>
+    <rect class="boxh" x="40" y="124" width="170" height="44" rx="6"/><text class="t" x="125" y="151">AgentManager</text>
+    <rect class="boxn" x="40" y="196" width="170" height="52" rx="6"/><text class="t" x="125" y="218">HarnessRegistry</text><text class="s" x="125" y="236">id → 객체</text>
+    <rect class="boxn" x="350" y="124" width="300" height="56" rx="8"/><text class="t" x="500" y="147">PluginHarness — 클래스 하나</text><text class="s" x="500" y="166">기본 구현 전부 · .wasm 있으면 그 함수만 덮어씀</text>
+    <line class="ln dash" x1="500" y1="124" x2="500" y2="64" marker-end="url(#tri5)"/><text class="lbl" x="508" y="100">implements</text>
+    <line class="ln" x1="125" y1="168" x2="125" y2="194" marker-end="url(#a5)"/><text class="lbl" x="133" y="186">lookup(id)</text>
+
+    <rect class="box" x="250" y="240" width="200" height="48" rx="6"/><text class="t" x="350" y="261">claude-code 객체</text><text class="s" x="350" y="278">PluginHarness</text>
+    <rect class="box" x="470" y="240" width="200" height="48" rx="6"/><text class="t" x="570" y="261">codex 객체</text><text class="s" x="570" y="278">PluginHarness</text>
+    <rect class="box" x="690" y="240" width="200" height="48" rx="6"/><text class="t" x="790" y="261">opencode 객체</text><text class="s" x="790" y="278">PluginHarness</text>
+    <path class="ln dash" d="M500 180 V210 H350 V238" marker-end="url(#a5)"/>
+    <path class="ln dash" d="M500 180 V238" transform="translate(70 0)" marker-end="url(#a5)"/>
+    <path class="ln dash" d="M500 210 H790 V238" marker-end="url(#a5)"/><text class="lbl" x="640" y="204">플러그인마다 객체 하나</text>
+    <path class="ln" d="M210 222 H230 V264 H248" marker-end="url(#a5)"/>
+
+    <rect class="boxw" x="250" y="340" width="420" height="64" rx="8"/>
+    <text class="m" x="460" y="360" style="fill:var(--wasm)">&lt;설치&gt;/plugins/builtin-agent-harnesses/</text>
+    <text class="s" x="460" y="380">plugin.toml + harnesses.wasm</text>
+    <text class="s" x="460" y="396">claude-code · codex 둘 다 이 wasm 하나에</text>
+    <rect class="box dash" x="690" y="340" width="200" height="64" rx="8"/>
+    <text class="m" x="790" y="360">&lt;데이터&gt;/plugins/opencode/</text>
+    <text class="s" x="790" y="380">plugin.toml 만</text><text class="s" x="790" y="396">덮어쓸 것 없음</text>
+    <line class="ln" x1="350" y1="340" x2="350" y2="290" marker-end="url(#a5)"/>
+    <line class="ln" x1="570" y1="340" x2="570" y2="290" marker-end="url(#a5)"/>
+    <line class="ln" x1="790" y1="340" x2="790" y2="290" marker-end="url(#a5)"/>
+    <text class="lbl" x="580" y="326">manifest 값 + 덮어쓸 함수</text>
+  </svg>
+  </div>
+  <div class="scroll" data-rev="2" style="min-width:0">
+  <table class="vt">
+    <thead><tr><th>함수</th><th>claude-code</th><th>codex</th><th>opencode</th></tr></thead>
+    <tbody>
+      <tr><td>spawn_spec</td><td>기본</td><td>기본</td><td>기본</td></tr>
+      <tr><td>session_meta</td><td class="w">wasm</td><td>기본</td><td>기본</td></tr>
+      <tr><td>describe_failure</td><td class="w">wasm</td><td class="w">wasm</td><td>기본</td></tr>
+      <tr><td>answer_permission</td><td>기본</td><td>기본</td><td>기본</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <figcaption data-rev="2">셋 다 같은 클래스의 객체이고 채팅은 셋 다 ACP 브리지로 돈다. 다른 건 「wasm 칸」뿐 — 표는 예시, 실제 함수는 TRD에서 확정.</figcaption>
+  <div class="chips">
+    <span class="chip"><b>AgentHarness</b> ≈ 순수 가상 인터페이스 (UE IInterface)</span>
+    <span class="chip" data-rev="2"><b>PluginHarness</b> ≈ 기본 구현이 있는 베이스 클래스 · wasm = 필요한 virtual만 override</span>
+    <span class="chip"><b>.wasm</b> ≈ 죽어도 데몬이 안 죽는 DLL · OS 공통 파일 하나</span>
+    <span class="chip"><b>HarnessRegistry</b> ≈ FModuleManager</span>
   </div>
 </figure>
 
@@ -213,5 +286,30 @@ footer { color: var(--muted); font-size: .8rem; border-top: 1px solid var(--line
   </div>
 </figure>
 
-<footer>변경 이력 · 1회 · 2026-12-03 · 처음 작성 (PRD 초안 기준, TRD 전)</footer>
+<footer>
+  <div>변경 이력</div>
+  <div class="hist">
+    <button type="button" data-pick="1">1회 · 2026-12-03 · 처음 작성 (PRD 초안 기준, TRD 전)</button>
+    <button type="button" data-pick="2">2회 · 2026-12-03 · 그림 2 다시 그림 — WasmHarness·AcpHarness를 PluginHarness 하나로 합치고 함수별 덮어쓰기 표 추가</button>
+  </div>
+</footer>
+<script>
+(() => {
+  const LAST = 2; let on = true, cur = LAST, lastCur = LAST;
+  const state = document.getElementById('revstate'), btn = document.getElementById('revtoggle');
+  function apply() {
+    document.querySelectorAll('[data-rev]').forEach(el => {
+      const mine = on && Number(el.dataset.rev) === cur;
+      if (el.classList.contains('rev-old')) el.hidden = !mine;
+      else el.classList.toggle('rev-hl', mine);
+    });
+    document.querySelectorAll('.hist button').forEach(b => b.setAttribute('aria-current', String(on && Number(b.dataset.pick) === cur)));
+    state.textContent = on ? '회차 표시 켜짐 · ' + cur + '회에 바뀐 곳' : '회차 표시 꺼짐 · 최종본';
+    btn.textContent = on ? '끄기' : '켜기';
+  }
+  btn.addEventListener('click', () => { if (on) { lastCur = cur; on = false; } else { on = true; cur = lastCur; } apply(); });
+  document.querySelectorAll('.hist button').forEach(b => b.addEventListener('click', () => { on = true; cur = lastCur = Number(b.dataset.pick); apply(); }));
+  apply();
+})();
+</script>
 </main>
