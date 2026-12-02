@@ -1,0 +1,334 @@
+<title>ACP와 우리 백엔드</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one reading column; diagrams and tables break out into their own scroll boxes. Dark-first. */
+:root{
+  --bg:#13161c; --panel:#1a1e26; --line:#2b313c; --fg:#e3e6eb; --muted:#9aa2ae;
+  --acp:#e2a64c; --acp-soft:rgba(226,166,76,.14); --ours:#74a6d9; --ours-soft:rgba(116,166,217,.13);
+  --sans:"IBM Plex Sans KR","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif;
+  --mono:"JetBrains Mono",Consolas,"D2Coding",monospace;
+  color-scheme:dark;
+}
+@media (prefers-color-scheme: light){ :root:not([data-theme="dark"]){
+  --bg:#f5f6f8; --panel:#ffffff; --line:#d5d9e0; --fg:#1c2027; --muted:#58606d;
+  --acp:#a8680c; --acp-soft:rgba(168,104,12,.10); --ours:#2c66a3; --ours-soft:rgba(44,102,163,.09); color-scheme:light } }
+:root[data-theme="light"]{
+  --bg:#f5f6f8; --panel:#ffffff; --line:#d5d9e0; --fg:#1c2027; --muted:#58606d;
+  --acp:#a8680c; --acp-soft:rgba(168,104,12,.10); --ours:#2c66a3; --ours-soft:rgba(44,102,163,.09); color-scheme:light }
+body{background:var(--bg);color:var(--fg);font-family:var(--sans);font-size:16px;line-height:1.7}
+.wrap{max-width:760px;margin:0 auto;padding-block:40px 80px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:28px}
+h1{font-size:1.9rem;line-height:1.3;margin:0;text-wrap:balance;font-weight:700}
+h2{font-size:1.3rem;margin:0 0 8px;text-wrap:balance;font-weight:700}
+p{margin:0}
+section{display:flex;flex-direction:column;gap:12px}
+.lead{font-size:1.1rem}
+.muted{color:var(--muted)}
+code{font-family:var(--mono);font-size:.88em;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+.key{display:flex;flex-wrap:wrap;gap:16px;font-size:.9rem;color:var(--muted)}
+.key span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:12px;height:12px;border-radius:3px;display:inline-block}
+.sw.acp{background:var(--acp)} .sw.ours{background:var(--ours)}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:12px}
+.scroll svg{display:block;min-width:720px;width:100%;height:auto;color:var(--fg);font-family:var(--sans)}
+figcaption{font-size:.92rem;color:var(--muted)}
+svg .box{fill:var(--bg);stroke:var(--line);stroke-width:1.5}
+svg .region{fill:none;stroke:var(--line);stroke-width:1.5}
+svg .vend{fill:var(--acp-soft);stroke:var(--acp);stroke-width:1.5;stroke-dasharray:5 4}
+svg .acpbox{fill:var(--acp-soft);stroke:var(--acp);stroke-width:2}
+svg .oursbox{fill:var(--ours-soft);stroke:var(--ours);stroke-width:1.5}
+svg .t{fill:currentColor;font-size:13px}
+svg .ts{fill:var(--muted);font-size:11px}
+svg .tacp{fill:var(--acp);font-size:12px;font-weight:600}
+svg .tours{fill:var(--ours);font-size:12px;font-weight:600}
+svg .ln{stroke:currentColor;stroke-width:1.4;fill:none}
+svg .lnacp{stroke:var(--acp);stroke-width:1.6;fill:none}
+svg .ah{fill:currentColor} svg .ahacp{fill:var(--acp)}
+table{border-collapse:collapse;width:100%;font-size:.92rem;min-width:640px}
+th,td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{color:var(--muted);font-weight:600;font-size:.85rem;letter-spacing:.02em}
+td.acp{background:var(--acp-soft)}
+.tbl{overflow-x:auto}
+ul{margin:0;padding-left:1.2em;display:flex;flex-direction:column;gap:6px}
+.note{border-left:3px solid var(--line);padding-left:12px;color:var(--muted);font-size:.92rem}
+pre.json{margin:0;font-family:var(--mono);font-size:.8rem;line-height:1.55;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px 12px;overflow-x:auto;white-space:pre}
+.steps{display:flex;flex-direction:column;gap:14px;margin:0;padding:0;list-style:none}
+.steps li{display:flex;flex-direction:column;gap:6px;min-width:0}
+.steps .hd{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
+.steps .no{font-family:var(--mono);font-weight:600;color:var(--muted)}
+.tag{font-size:.75rem;font-weight:600;border-radius:4px;padding:1px 6px;border:1px solid var(--line);color:var(--muted)}
+.tag.acp{color:var(--acp);border-color:var(--acp)}
+.tag.ours{color:var(--ours);border-color:var(--ours)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.two>div{min-width:0;display:flex;flex-direction:column;gap:6px}
+@media (max-width:640px){.two{grid-template-columns:1fr}}
+</style>
+
+<main class="wrap">
+<header style="display:flex;flex-direction:column;gap:12px">
+  <h1>ACP와 우리 백엔드</h1>
+  <p class="lead">ACP는 <b>우리 앱과 에이전트 프로그램(claude CLI 등) 사이의 대화 규격</b>입니다. 모델(AI)과의 통신이나 도구 실행은 에이전트가 하고, ACP는 그 결과를 "정해진 모양의 메시지"로 주고받게 해 줍니다. 우리 쪽은 ACP를 <b>브릿지</b> 하나로 감싸고, ACP에 없는 것만 <b>오버라이드</b>로 더합니다.</p>
+  <div class="key"><span><i class="sw acp"></i>에이전트마다 다른 부분 / ACP가 맡는 부분</span><span><i class="sw ours"></i>우리 것, 그대로 남음</span></div>
+</header>
+
+<section>
+  <h2>1. 전체 구조</h2>
+  <p>앱은 데몬에만 말하고, 데몬 안에서 에이전트마다 다른 부분은 아래 주황 점선 칸(백엔드)에 모여 있습니다. 채팅은 ACP 브릿지로, 터미널은 PTY로 갑니다. 모델과의 통신은 에이전트 프로그램이 직접 하고, 우리는 거기에 끼지 않습니다.</p>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 980 560" role="img" aria-label="전체 구조. 앱은 데몬과 WS로 연결된다. 데몬 안에는 명령 버스, 우편과 MCP 서버, 에이전트 관리, 사용량 서비스, 출력 버퍼, 백엔드가 있다. 백엔드의 ACP 브릿지는 어댑터를 거쳐 claude·codex CLI와, 또는 gemini 같은 ACP 에이전트와 직접 말한다. CLI는 클라우드 모델 API와 직접 통신하고, 우편 MCP로 데몬에 붙는다.">
+      <defs>
+        <marker id="c1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
+        <marker id="c2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ahacp" d="M0,0 L10,5 L0,10 z"/></marker>
+      </defs>
+      <rect class="oursbox" x="20" y="200" width="140" height="100" rx="6"/><text class="t" x="90" y="245" text-anchor="middle">앱</text><text class="ts" x="90" y="264" text-anchor="middle">화면 + 셸</text>
+      <line class="ln" x1="162" y1="250" x2="196" y2="250" marker-start="url(#c1)" marker-end="url(#c1)"/><text class="ts" x="179" y="240" text-anchor="middle">WS</text>
+
+      <rect class="region" x="200" y="20" width="420" height="520" rx="8"/><text class="ts" x="213" y="38">데몬</text>
+      <rect class="oursbox" x="220" y="50" width="170" height="44" rx="6"/><text class="t" x="305" y="77" text-anchor="middle">명령 버스 (LLM 제어)</text>
+      <rect class="oursbox" x="410" y="50" width="190" height="44" rx="6"/><text class="t" x="505" y="77" text-anchor="middle">우편함 · MCP 서버</text>
+      <rect class="oursbox" x="220" y="110" width="170" height="44" rx="6"/><text class="t" x="305" y="137" text-anchor="middle">에이전트 관리</text>
+      <rect class="oursbox" x="410" y="110" width="190" height="44" rx="6"/><text class="t" x="505" y="137" text-anchor="middle">사용량 서비스</text>
+      <rect class="oursbox" x="250" y="180" width="170" height="50" rx="6"/><text class="t" x="335" y="202" text-anchor="middle">출력 버퍼</text><text class="ts" x="335" y="219" text-anchor="middle">공통 이벤트(OutputEvent)</text>
+
+      <rect class="vend" x="220" y="262" width="380" height="262" rx="6"/><text class="tacp" x="410" y="280" text-anchor="middle">백엔드: 에이전트별 차이는 여기만</text>
+      <rect class="box" x="240" y="290" width="160" height="44" rx="6"/><text class="t" x="320" y="317" text-anchor="middle">터미널 경로 (PTY)</text>
+      <rect class="acpbox" x="240" y="380" width="160" height="50" rx="6"/><text class="t" x="320" y="402" text-anchor="middle">ACP 브릿지</text><text class="tacp" x="320" y="420" text-anchor="middle">공통 · 하나</text>
+      <rect class="oursbox" x="240" y="452" width="160" height="44" rx="6"/><text class="t" x="320" y="479" text-anchor="middle">오버라이드 (백엔드별)</text>
+      <rect class="box" x="430" y="470" width="140" height="44" rx="6"/><text class="t" x="500" y="489" text-anchor="middle">한도 조회</text><text class="ts" x="500" y="505" text-anchor="middle">→ 사용량 서비스</text>
+
+      <rect class="box" x="650" y="290" width="150" height="44" rx="6"/><text class="t" x="725" y="317" text-anchor="middle">claude · codex CLI</text>
+      <rect class="vend" x="650" y="380" width="150" height="50" rx="6"/><text class="t" x="725" y="402" text-anchor="middle">어댑터 (통역)</text><text class="tacp" x="725" y="420" text-anchor="middle">ACP 조직 관리</text>
+      <rect class="box" x="650" y="452" width="150" height="44" rx="6"/><text class="t" x="725" y="479" text-anchor="middle">gemini 등 (ACP 직접)</text>
+      <rect class="box" x="840" y="280" width="125" height="64" rx="6"/><text class="t" x="902" y="307" text-anchor="middle">모델 API</text><text class="ts" x="902" y="325" text-anchor="middle">클라우드 (벤더)</text>
+
+      <line class="ln" x1="400" y1="312" x2="646" y2="312" marker-end="url(#c1)"/><text class="ts" x="523" y="304" text-anchor="middle">터미널 화면 바이트</text>
+      <line class="lnacp" x1="400" y1="400" x2="646" y2="400" marker-start="url(#c2)" marker-end="url(#c2)"/><text class="tacp" x="523" y="392" text-anchor="middle">ACP</text>
+      <line class="lnacp" x1="400" y1="422" x2="646" y2="474" marker-start="url(#c2)" marker-end="url(#c2)"/><text class="tacp" x="618" y="446" text-anchor="middle">ACP</text>
+      <line class="ln" x1="725" y1="380" x2="725" y2="338" marker-start="url(#c1)" marker-end="url(#c1)"/><text class="ts" x="733" y="364">claude 형식</text>
+      <line class="ln" x1="800" y1="312" x2="836" y2="312" marker-start="url(#c1)" marker-end="url(#c1)"/><text class="ts" x="818" y="300" text-anchor="middle">HTTPS</text>
+      <path class="ln" d="M760,290 L760,72 L604,72" marker-end="url(#c1)"/><text class="ts" x="690" y="64" text-anchor="middle">우편 MCP (HTTP)</text>
+      <line class="ln" x1="330" y1="290" x2="330" y2="234" marker-end="url(#c1)"/>
+      <path class="ln" d="M240,405 L230,405 L230,205 L246,205" marker-end="url(#c1)"/>
+      <line class="ln" x1="320" y1="452" x2="320" y2="434" stroke-dasharray="4 3"/>
+    </svg>
+    </div>
+    <figcaption>그림 1. 채팅 경로의 주황 선(ACP)만 표준이고, 그 오른쪽(어댑터 ↔ CLI ↔ 모델)은 벤더 사정입니다. 모델 API와의 통신에는 우리가 관여하지 않습니다.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>2. 예시: "src/a.rs 버그 고쳐줘" 한 번이 지나가는 길</h2>
+  <p>사용자가 채팅창에 한 줄을 보내고 답을 받기까지입니다. 주황 화살표가 ACP 구간입니다. 에이전트는 모델과 여러 번 주고받으며 도구(파일 읽기·수정)를 직접 실행하고, 그때마다 "지금 무엇을 하는지"를 ACP 메시지로 알려 줍니다.</p>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 940 640" role="img" aria-label="한 턴의 흐름. 화면이 데몬에 입력을 보내면 데몬이 ACP session/prompt를 어댑터에 보내고, 어댑터는 claude 형식으로 바꿔 CLI에 넘긴다. CLI는 모델 API와 주고받으며 도구를 실행하고, 진행 상황을 claude 형식으로 내보낸다. 어댑터가 이를 ACP session/update로 바꾸면 데몬이 공통 이벤트로 바꿔 화면에 보낸다. 끝나면 session/prompt 응답에 끝난 이유와 토큰이 실린다.">
+      <defs>
+        <marker id="d1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
+        <marker id="d2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ahacp" d="M0,0 L10,5 L0,10 z"/></marker>
+      </defs>
+      <g>
+        <rect class="oursbox" x="20" y="20" width="120" height="36" rx="6"/><text class="t" x="80" y="43" text-anchor="middle">화면</text>
+        <rect class="acpbox" x="210" y="20" width="120" height="36" rx="6"/><text class="t" x="270" y="43" text-anchor="middle">데몬 (브릿지)</text>
+        <rect class="vend" x="400" y="20" width="120" height="36" rx="6"/><text class="t" x="460" y="43" text-anchor="middle">어댑터</text>
+        <rect class="box" x="590" y="20" width="120" height="36" rx="6"/><text class="t" x="650" y="43" text-anchor="middle">claude CLI</text>
+        <rect class="box" x="780" y="20" width="140" height="36" rx="6"/><text class="t" x="850" y="43" text-anchor="middle">모델 API</text>
+      </g>
+      <g stroke-dasharray="3 5">
+        <line class="ln" x1="80" y1="56" x2="80" y2="630"/><line class="ln" x1="270" y1="56" x2="270" y2="630"/><line class="ln" x1="460" y1="56" x2="460" y2="630"/><line class="ln" x1="650" y1="56" x2="650" y2="630"/><line class="ln" x1="850" y1="56" x2="850" y2="630"/>
+      </g>
+      <line class="ln" x1="80" y1="90" x2="266" y2="90" marker-end="url(#d1)"/><text class="ts" x="175" y="82" text-anchor="middle">① 입력 "버그 고쳐줘"</text>
+      <line class="lnacp" x1="270" y1="140" x2="456" y2="140" marker-end="url(#d2)"/><text class="tacp" x="365" y="132" text-anchor="middle">② session/prompt</text>
+      <line class="ln" x1="460" y1="190" x2="646" y2="190" marker-end="url(#d1)"/><text class="ts" x="555" y="182" text-anchor="middle">③ 사용자 메시지 (claude 형식)</text>
+      <line class="ln" x1="650" y1="240" x2="846" y2="240" marker-end="url(#d1)"/><text class="ts" x="748" y="232" text-anchor="middle">④ 모델 호출 (HTTPS)</text>
+      <line class="ln" x1="850" y1="290" x2="654" y2="290" marker-end="url(#d1)"/><text class="ts" x="752" y="282" text-anchor="middle">⑤ "파일을 읽겠다" (도구 요청)</text>
+      <rect class="box" x="600" y="306" width="100" height="30" rx="5"/><text class="ts" x="650" y="325" text-anchor="middle">⑥ 파일 읽기 실행</text>
+      <line class="ln" x1="650" y1="370" x2="464" y2="370" marker-end="url(#d1)"/><text class="ts" x="557" y="362" text-anchor="middle">⑦ 도구 사용 알림 (claude 형식)</text>
+      <line class="lnacp" x1="460" y1="420" x2="274" y2="420" marker-end="url(#d2)"/><text class="tacp" x="367" y="412" text-anchor="middle">⑧ session/update: tool_call</text>
+      <line class="ln" x1="270" y1="470" x2="84" y2="470" marker-end="url(#d1)"/><text class="ts" x="177" y="462" text-anchor="middle">⑨ 공통 이벤트 → 도구 카드</text>
+      <text class="ts" x="650" y="512" text-anchor="middle">④~⑨ 반복: 수정 → diff, 답변 텍스트 …</text>
+      <line class="lnacp" x1="460" y1="560" x2="274" y2="560" marker-end="url(#d2)"/><text class="tacp" x="367" y="552" text-anchor="middle">⑩ 응답: stopReason + usage</text>
+      <line class="ln" x1="270" y1="605" x2="84" y2="605" marker-end="url(#d1)"/><text class="ts" x="177" y="597" text-anchor="middle">⑪ 턴 끝 · 토큰 표시</text>
+    </svg>
+    </div>
+    <figcaption>그림 2. ACP가 정하는 건 ②⑧⑩(데몬 ↔ 어댑터)뿐입니다. ③⑦(어댑터 ↔ CLI)과 ④⑤(CLI ↔ 모델)는 벤더 형식이고, 지금은 ③⑦ 번역을 우리 데몬이 직접 합니다.</figcaption>
+  </figure>
+
+  <p>경계마다 실제로 오가는 메시지의 모양입니다. ACP 메시지는 ACP 문서 기준이고, claude 형식과 모델 API 모양은 설명용으로 줄인 대략입니다.</p>
+  <ol class="steps">
+    <li><div class="hd"><span class="no">②</span><span class="tag acp">ACP</span><b>데몬 → 어댑터: 프롬프트 보내기</b></div>
+<pre class="json">{"jsonrpc":"2.0","id":3,"method":"session/prompt",
+ "params":{"sessionId":"s1","prompt":[{"type":"text","text":"src/a.rs 버그 고쳐줘"}]}}</pre></li>
+    <li><div class="hd"><span class="no">③ ⑦</span><span class="tag">claude 형식 (대략)</span><b>어댑터 ↔ claude CLI</b></div>
+      <div class="two">
+<pre class="json">→ {"type":"user","message":{"role":"user",
+     "content":[{"type":"text","text":"src/a.rs 버그 고쳐줘"}]}}</pre>
+<pre class="json">← {"type":"assistant","message":{"content":[
+     {"type":"tool_use","id":"toolu_1","name":"Read",
+      "input":{"file_path":"src/a.rs"}}]}}</pre>
+      </div>
+      <p class="muted">지금은 이 모양을 우리 데몬이 직접 읽어 공통 이벤트로 바꿉니다. codex는 모양이 또 다릅니다. ACP로 가면 이 번역을 어댑터가 합니다.</p></li>
+    <li><div class="hd"><span class="no">④ ⑤</span><span class="tag">벤더 API (대략)</span><b>CLI ↔ 모델</b></div>
+      <p>CLI가 대화와 도구 목록을 모델에 보내면, 모델은 텍스트나 "이 도구를 이 인자로 써 달라"는 요청을 돌려줍니다. 도구를 실제로 실행하는 건 모델이 아니라 CLI입니다(⑥). 이 구간은 ACP와 무관하고 우리도 보지 않습니다.</p></li>
+    <li><div class="hd"><span class="no">⑧</span><span class="tag acp">ACP</span><b>어댑터 → 데몬: 진행 알림</b></div>
+<pre class="json">{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
+  "sessionUpdate":"tool_call","toolCallId":"call_1",
+  "title":"Read src/a.rs","kind":"read","status":"in_progress"}}}
+
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
+  "sessionUpdate":"tool_call_update","toolCallId":"call_2","status":"completed",
+  "content":[{"type":"diff","path":"src/a.rs","oldText":"…","newText":"…"}]}}}
+
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
+  "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"고쳤습니다."}}}}</pre>
+      <p class="muted">claude든 codex든 gemini든 이 모양으로 옵니다. 도구 종류(read · edit · execute …)와 상태가 표준이라 화면이 에이전트를 몰라도 됩니다.</p></li>
+    <li><div class="hd"><span class="no">⑨</span><span class="tag ours">우리 것</span><b>브릿지 → 출력 버퍼 → 화면</b></div>
+<pre class="json">OutputEvent::ToolCall { id: "call_1", name: "Read src/a.rs", category: Read, … }</pre>
+      <p class="muted">브릿지가 ACP 메시지를 우리 공통 이벤트로 바꿉니다. 이 뒤로는 ACP를 모릅니다.</p></li>
+    <li><div class="hd"><span class="no">⑩</span><span class="tag acp">ACP</span><b>턴 끝: ②의 응답</b></div>
+<pre class="json">{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn",
+  "usage":{"inputTokens":1203,"outputTokens":418}}}</pre>
+      <p class="muted"><code>usage</code>는 두 어댑터가 붙여 주지만 ACP 안정판 규격 밖의 필드라, 읽는 코드는 브릿지가 따로 갖습니다. 숫자는 예시입니다.</p></li>
+  </ol>
+</section>
+
+<section>
+  <h2>3. 그래서 ACP의 역할</h2>
+  <div class="tbl">
+  <table>
+    <thead><tr><th>ACP가 정하는 것</th><th>ACP가 안 하는 것</th></tr></thead>
+    <tbody>
+      <tr><td><b>메시지 종류와 모양</b>: 프롬프트, 진행 알림(텍스트·생각·도구·diff·계획), 끝난 이유</td><td><b>모델 호출</b>: 에이전트가 벤더 API로 직접 합니다</td></tr>
+      <tr><td><b>순서</b>: 연결(<code>initialize</code>) → 대화 시작(<code>session/new</code>) → 프롬프트 → 진행 알림 … → 응답</td><td><b>도구 실행</b>: 파일 읽기·수정·명령 실행은 에이전트가 합니다</td></tr>
+      <tr><td><b>양방향 요청</b>: 에이전트가 앱에 "이거 해도 돼?"(권한), 앱이 에이전트에 "멈춰"(<code>session/cancel</code>)</td><td><b>프로세스 관리</b>: 띄우기·죽음 판정·재시작은 우리 데몬이 합니다</td></tr>
+      <tr><td><b>기능 신고</b>: 에이전트가 처음에 "나는 이어받기·HTTP MCP·안내문 추가를 지원한다"고 알림</td><td><b>화면 · 저장 · 우편</b>: 전부 우리 것입니다</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>한 줄로 말하면, ACP는 "에이전트가 지금 무엇을 하는지 앱에 알려 주는 공용 말투"입니다. 그래서 그 말투를 우리 공통 이벤트로 바꾸는 브릿지를 하나 짜 두면, 그 말투를 쓰는 에이전트는 모두 같은 화면에 붙습니다.</p>
+</section>
+
+<section>
+  <h2>4. 지금: 채팅(JSON) 모드의 흐름</h2>
+  <p>에이전트 프로세스는 각자 자기 형식으로 말합니다. 데몬의 백엔드 칸이 그걸 받아 공통 이벤트(<code>OutputEvent</code>)로 바꾸고, 그 뒤로는 누가 보냈는지 모르는 공통 길을 탑니다.</p>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 900 300" role="img" aria-label="지금은 claude와 codex가 각자 형식으로 말하고, 데몬의 백엔드 칸에 에이전트마다 번역기가 따로 있다. 번역 뒤로는 공통 길이다.">
+      <defs>
+        <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
+      </defs>
+      <!-- processes -->
+      <text class="ts" x="20" y="44">에이전트 프로세스</text>
+      <rect class="box" x="20" y="70" width="140" height="50" rx="6"/><text class="t" x="90" y="100" text-anchor="middle">claude CLI</text>
+      <rect class="box" x="20" y="180" width="140" height="50" rx="6"/><text class="t" x="90" y="210" text-anchor="middle">codex CLI</text>
+      <!-- daemon -->
+      <rect class="region" x="205" y="28" width="430" height="262" rx="8"/><text class="ts" x="218" y="46">데몬</text>
+      <rect class="vend" x="225" y="56" width="170" height="214" rx="6"/><text class="tacp" x="310" y="258" text-anchor="middle">백엔드 (에이전트별)</text>
+      <rect class="box" x="240" y="70" width="140" height="50" rx="6"/><text class="t" x="310" y="100" text-anchor="middle">claude 번역기</text>
+      <rect class="box" x="240" y="180" width="140" height="50" rx="6"/><text class="t" x="310" y="210" text-anchor="middle">codex 번역기</text>
+      <rect class="oursbox" x="450" y="124" width="170" height="52" rx="6"/><text class="t" x="535" y="147" text-anchor="middle">출력 버퍼 · 번호</text><text class="ts" x="535" y="165" text-anchor="middle">공통 이벤트 보관</text>
+      <!-- shell, front -->
+      <rect class="oursbox" x="670" y="124" width="90" height="52" rx="6"/><text class="t" x="715" y="155" text-anchor="middle">셸</text>
+      <rect class="oursbox" x="790" y="110" width="100" height="80" rx="6"/><text class="t" x="840" y="145" text-anchor="middle">화면</text><text class="ts" x="840" y="164" text-anchor="middle">채팅 렌더</text>
+      <!-- arrows -->
+      <line class="ln" x1="160" y1="95" x2="236" y2="95" marker-end="url(#a1)"/><text class="ts" x="198" y="86" text-anchor="middle">claude 형식</text>
+      <line class="ln" x1="160" y1="205" x2="236" y2="205" marker-end="url(#a1)"/><text class="ts" x="198" y="196" text-anchor="middle">codex 형식</text>
+      <path class="ln" d="M380,95 C420,95 420,140 446,140" marker-end="url(#a1)"/>
+      <path class="ln" d="M380,205 C420,205 420,160 446,160" marker-end="url(#a1)"/>
+      <text class="tours" x="535" y="205" text-anchor="middle">OutputEvent</text>
+      <line class="ln" x1="620" y1="150" x2="666" y2="150" marker-end="url(#a1)"/>
+      <line class="ln" x1="760" y1="150" x2="786" y2="150" marker-end="url(#a1)"/><text class="ts" x="773" y="102" text-anchor="middle">창마다 중계</text>
+    </svg>
+    </div>
+    <figcaption>그림 3. 에이전트마다 다른 건 왼쪽 주황 칸뿐입니다. 새 에이전트를 붙이면 이 칸에 번역기를 하나 더 짜야 합니다.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>5. ACP를 넣은 뒤: 통역은 밖으로, 데몬엔 브릿지 하나</h2>
+  <p>claude와 codex는 ACP를 모릅니다. 그래서 중간에 통역 프로그램(어댑터)이 하나씩 붙습니다. 지금 데몬 안에 있는 claude·codex 번역기가 하던 일을 이 어댑터가 데몬 밖에서 하고, 관리도 ACP 조직이 합니다. gemini처럼 처음부터 ACP를 말하는 에이전트는 어댑터 없이 바로 붙습니다.</p>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 900 360" role="img" aria-label="ACP로 바꾸면 claude와 codex는 각자의 통역 프로그램을 거쳐 ACP로 말하고, gemini는 직접 ACP로 말한다. 데몬에는 ACP 브릿지 하나와 오버라이드가 있고, 그 오른쪽은 그대로다.">
+      <defs>
+        <marker id="b1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
+        <marker id="b2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ahacp" d="M0,0 L10,5 L0,10 z"/></marker>
+      </defs>
+      <text class="ts" x="20" y="26">에이전트</text>
+      <rect class="box" x="20" y="40" width="120" height="44" rx="6"/><text class="t" x="80" y="67" text-anchor="middle">claude CLI</text>
+      <rect class="box" x="20" y="110" width="120" height="44" rx="6"/><text class="t" x="80" y="137" text-anchor="middle">codex CLI</text>
+      <rect class="box" x="20" y="210" width="120" height="44" rx="6"/><text class="t" x="80" y="237" text-anchor="middle">gemini 등</text>
+
+      <rect class="vend" x="160" y="30" width="140" height="134" rx="6"/><text class="tacp" x="230" y="182" text-anchor="middle">어댑터 (ACP 조직 관리)</text>
+      <rect class="box" x="172" y="40" width="116" height="44" rx="6"/><text class="t" x="230" y="67" text-anchor="middle">claude 통역</text>
+      <rect class="box" x="172" y="110" width="116" height="44" rx="6"/><text class="t" x="230" y="137" text-anchor="middle">codex 통역</text>
+
+      <rect class="region" x="330" y="20" width="320" height="320" rx="8"/><text class="ts" x="343" y="38">데몬</text>
+      <rect class="acpbox" x="350" y="100" width="130" height="100" rx="6"/><text class="t" x="415" y="145" text-anchor="middle">ACP 브릿지</text><text class="tacp" x="415" y="165" text-anchor="middle">하나만 짬</text>
+      <rect class="oursbox" x="350" y="250" width="130" height="66" rx="6"/><text class="t" x="415" y="274" text-anchor="middle">오버라이드</text><text class="ts" x="415" y="292" text-anchor="middle">ACP에 없는 것만</text><text class="ts" x="415" y="307" text-anchor="middle">사용량 조회 · 권한 응답</text>
+      <rect class="oursbox" x="510" y="124" width="125" height="52" rx="6"/><text class="t" x="572" y="147" text-anchor="middle">출력 버퍼</text><text class="ts" x="572" y="165" text-anchor="middle">변화 없음</text>
+      <rect class="oursbox" x="680" y="124" width="80" height="52" rx="6"/><text class="t" x="720" y="155" text-anchor="middle">셸</text>
+      <rect class="oursbox" x="790" y="110" width="100" height="80" rx="6"/><text class="t" x="840" y="145" text-anchor="middle">화면</text><text class="ts" x="840" y="164" text-anchor="middle">변화 없음</text>
+
+      <line class="ln" x1="140" y1="62" x2="168" y2="62" marker-end="url(#b1)"/>
+      <line class="ln" x1="140" y1="132" x2="168" y2="132" marker-end="url(#b1)"/>
+      <path class="lnacp" d="M288,62 C320,62 320,125 346,125" marker-end="url(#b2)"/>
+      <path class="lnacp" d="M288,132 C318,132 318,145 346,145" marker-end="url(#b2)"/>
+      <path class="lnacp" d="M140,232 C300,232 300,180 346,180" marker-end="url(#b2)"/>
+      <text class="tacp" x="315" y="222" text-anchor="middle">ACP</text>
+      <line class="ln" x1="415" y1="246" x2="415" y2="204" marker-end="url(#b1)" stroke-dasharray="4 3"/>
+      <line class="ln" x1="480" y1="150" x2="506" y2="150" marker-end="url(#b1)"/>
+      <text class="tours" x="572" y="196" text-anchor="middle">OutputEvent</text>
+      <line class="ln" x1="635" y1="150" x2="676" y2="150" marker-end="url(#b1)"/>
+      <line class="ln" x1="760" y1="150" x2="786" y2="150" marker-end="url(#b1)"/>
+    </svg>
+    </div>
+    <figcaption>그림 4. 주황 선이 ACP 구간입니다. 에이전트가 늘어도 데몬 쪽은 ACP 브릿지 하나 그대로이고, 오버라이드는 ACP에 없는 것만 채웁니다.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>6. 일 하나하나가 어디로 가나</h2>
+  <p>지금 claude·codex 번역기가 하는 일을 ACP 전환 뒤 누가 맡는지입니다. 어댑터 칸은 어댑터 소스(claude-agent-acp v0.113.0, codex-acp v2.12.1)에서 확인했습니다.</p>
+  <div class="tbl">
+  <table>
+    <thead><tr><th>하는 일</th><th>지금 (claude · codex 따로)</th><th>ACP 전환 후</th><th>맡는 쪽</th></tr></thead>
+    <tbody>
+      <tr><td>띄우기 · 말 걸기 · 출력 번역</td><td>claude 디코더, codex app-server 클라이언트를 우리가 짬</td><td class="acp"><code>session/new</code> · <code>session/prompt</code> · <code>session/update</code></td><td>어댑터 + 우리 브릿지</td></tr>
+      <tr><td>이어받기 · 지난 대화 보이기</td><td>claude 대화 파일을 직접 읽음, codex 기록을 페이지로 받음</td><td class="acp"><code>session/load</code>가 기록을 다시 보내 줌</td><td>어댑터</td></tr>
+      <tr><td>우편 MCP 꽂기</td><td>claude 설정 파일 생성(토큰 평문), codex <code>-c</code> 인자</td><td class="acp"><code>mcpServers</code>에 HTTP 주소 + 토큰 헤더</td><td>어댑터 (둘 다 HTTP 지원)</td></tr>
+      <tr><td>프라이밍(안내문 주입)</td><td>claude 인자, codex <code>developerInstructions</code></td><td class="acp"><code>systemPrompt</code> append. codex는 이어받을 때도 다시 넣어 줌</td><td>어댑터</td></tr>
+      <tr><td>중단</td><td>claude 제어 줄, codex <code>turn/interrupt</code></td><td class="acp"><code>session/cancel</code></td><td>어댑터</td></tr>
+      <tr><td>턴 도중 입력</td><td>우리 대기열 + 벤더별 전달</td><td class="acp">두 어댑터 모두 대기열 지원, 즉시 끼워 넣기는 확장 메서드 <code>_session/steering</code></td><td>어댑터 (확장 기능이라 확인 필요)</td></tr>
+      <tr><td>턴별 토큰</td><td>벤더 출력에서 읽음</td><td class="acp">프롬프트 응답의 <code>usage</code> (표준 밖 필드라 우리가 읽어 옮김)</td><td>어댑터 + 우리</td></tr>
+      <tr><td>사용량 한도 (5시간 · 주간)</td><td>별도 조회 프로세스 + 실시간 이벤트</td><td>조회 프로세스는 그대로. 실시간: claude는 <code>_meta</code>로 옴, codex는 안 옴</td><td>오버라이드</td></tr>
+      <tr><td>권한</td><td>claude는 확인 없이 실행, codex는 요청을 전부 거절하는 비대칭</td><td>시작 모드를 고르고, 그래도 오는 권한 요청에 뭐라고 답할지 정함</td><td>오버라이드 (정책 결정 필요)</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="note">codex 생각(reasoning)은 지금 화면에서 버려지는데, ACP로 가면 claude처럼 보이게 됩니다. 동작이 달라지는 지점입니다.</p>
+</section>
+
+<section>
+  <h2>7. 코드에서 실제로 바뀌는 곳</h2>
+  <ul>
+    <li><b>사라지는 것:</b> claude 디코더와 입력 포장(<code>backend/claude/mod.rs</code> 대부분), codex app-server 클라이언트(<code>transport.rs</code> · <code>decoder.rs</code> · <code>protocol.rs</code>), claude MCP 설정 파일 생성(<code>control/mcp_config.rs</code>), 프론트의 claude 원본 파싱(<code>StructuredTextView.tsx</code>).</li>
+    <li><b>새로 생기는 것:</b> <code>backend/acp</code> 하나(ACP 브릿지), 어댑터 설치와 버전 고정.</li>
+    <li><b>그대로인 것:</b> 에이전트 매니저, 세션 id 저장 규칙, 출력 버퍼, 데몬 중계, 화면, 우편, 터미널 모드 전체.</li>
+    <li><b>백엔드 trait:</b> 22개 메서드 중 MCP 파일 쓰기, 입력 포장, 대화 파일 읽기는 필요 없어지고, 대부분은 공통 하나로 모입니다. 남는 건 이어받기 실패 판정 같은 몇 개뿐입니다.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>8. 결정 전에 확인할 것</h2>
+  <ul>
+    <li><b>Windows 배포:</b> 두 어댑터 모두 Node 22 이상이 필요합니다. codex 어댑터는 npm으로만 나오고, claude 어댑터의 단독 실행 파일은 서명이 없어 Windows 보안 기능에 막힌 사례(v0.106.0)가 있습니다. 어댑터 쪽 CI는 Linux만 돌립니다.</li>
+    <li><b>claude 실행 파일 재배포:</b> claude 어댑터 단독 파일에는 Claude CLI가 들어 있고, 레지스트리는 이 배포를 "proprietary"로 표시합니다. 같이 묶어 배포해도 되는지는 Anthropic 약관을 확인해야 합니다. 법적 판단은 아닙니다.</li>
+    <li><b>토큰 위치:</b> 사용자의 claude를 쓰게 하면(<code>CLAUDE_CODE_EXECUTABLE</code>) 우편 토큰이 CLI 명령줄에 실립니다. 지금은 평문 설정 파일에 있습니다.</li>
+    <li><b>권한 응답 정책:</b> 확인 없이 실행하는 모드에서도 오는 요청(안전 확인 등)을 자동 허용할지 정해야 합니다.</li>
+    <li><b>터미널 ↔ 채팅 이어받기:</b> 어댑터의 세션 id가 claude·codex 자기 id와 같아서, 터미널에서 하던 대화를 채팅에서 이어 갈 수 있을 가능성이 높습니다. 실측은 안 했습니다.</li>
+  </ul>
+  <p class="note">출처: <code>docs/research/acp-chat-backend-unification-2026-12-01.md</code> (조사 수집자 5명, codex 교차 리뷰 FIX 반영). 실제로 띄워 본 건 없고, 전부 소스와 패키지 정보 기준입니다.</p>
+</section>
+</main>
