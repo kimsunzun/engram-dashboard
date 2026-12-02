@@ -5,10 +5,11 @@ Claude Code, Codex and later agent harnesses become plugin modules (a manifest p
 - Deferred item and decisions so far: `docs/tracking.md` T-134.
 - Research: `docs/research/acp-chat-backend-unification-2026-12-01.md` (deep) · `docs/research/agent-kind-naming-survey-2026-12-02.md` (naming).
 - Explainer for the user (Korean): `2026-11-30-acp-boundary.html`.
+- ADRs: ADR-0436 (agent harnesses as plugin modules, Accepted) · ADR-0437 (chat mode over ACP v1, Proposed until the Windows spike).
 
 ## Plan
 
-ADR for the settled direction → Windows spike + Claude CLI redistribution terms check → PRD → TRD → structure briefing to the user (user asked for it after the TRD) → code.
+ADR for the settled direction (done: ADR-0436, ADR-0437) → Windows spike + Claude CLI redistribution terms check → PRD → TRD → structure briefing to the user (user asked for it after the TRD) → code.
 
 ## TRDs
 
