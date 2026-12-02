@@ -8,4 +8,4 @@ A `--hidden` launch (login autostart and a user-startable tray-only entry) shows
 
 ## Documents
 - `prd.md` — draft, awaiting user approval.
-- `trd.md` — draft 0.1, awaiting PRD+TRD review.
+- `trd.md` — draft 0.2, revised after review round 1; awaiting re-review.
