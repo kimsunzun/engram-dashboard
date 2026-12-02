@@ -129,6 +129,14 @@ Full text before the simplification (investigation records · reverted attempts 
 
 ## Main
 
+### T-149. S53 tray-only launch — open decisions after the PRD+TRD review (rounds 1–3)
+- **Status:** TRD 0.3 (`docs/process/S53-tray-only-launch/trd.md`) at `f94ca693955e307cd2dc58b377f72afb7feda710`; review not closed. Round 3: risk-axis reviewer PASS; codex FIX. Two finding classes recurred in consecutive rounds, so per review flow they are raised to the user as classes (holds), not fixed case by case.
+- **Class 1 — UI build vs hide/show ordering:** round 1 hide during build → round 2 hide-then-show → round 3 a pop-out registered in the hold/hide gap can still appear after Hide (codex). Option: build every first-open window unheld and hidden, then apply one explicit show/hide at completion (removes the race class; cost: windows appear only after the whole build, H1-like brief empty frames).
+- **Class 2 — tray daemon state vs stop/quit flights:** round 1 progress source → round 2 start tracking + quit cutoff → round 3 a completed stop of daemon A masks a replacement daemon B for 5 s; Quit joining an existing stop flight can leave a daemon published before the cutoff running (codex). Option: drop the in-flight disabled state (label follows liveness only) and do not make Quit wait for an in-flight start (accept a rare orphan daemon, rediscovered at next boot).
+- **Other holds (provisional = TRD 0.3):** UD3 revised (runtime UI build failure → terminal Failed; release shows Tauri's modal WebView2 dialog), H1–H5 (TRD §16); codex round-3 hold: H5 must cover Tauri's dialog too.
+- **Pending doc edits (round-3 권장/batched):** §12 lock-order summary → `ensure_ui` call sites, never under the layout lock; docking with `NewWindowPlan::Reuse` before the UI exists → call `ensure_ui` too (or list it with per-label "no OS window" answers).
+- **Review files:** session scratchpad (may be cleared) — codex round-3 session id `01a2381e-1f3e-7f00-947d-0a660b2f759c` (tokens used 87,787).
+
 ### T-148. Frontend module split
 - **Status:** Decision pending (user) — owned: the user is reviewing whether to do it (2026-08-26) and the scope is not settled. Other sessions must not start it. Moved from the former todo list (2026-12-01).
 - **Size:** unknown — no size pressure (11,285 non-test lines, largest file 992 lines — measured 2026-08-26). T-147 phase 1 waits on this refactor.
