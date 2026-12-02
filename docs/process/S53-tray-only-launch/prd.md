@@ -1,6 +1,6 @@
 # PRD — Tray-only launch without loading the UI (S53)
 
-- Status: draft 0.2 · 2026-12-03 · direction approved by the user (one daemon + one client + one tray per data folder; tray-only via `--hidden`).
+- Status: draft 0.3 · 2026-12-03 · direction approved by the user (one daemon + one client + one tray per data folder; tray-only via `--hidden`).
 
 ## 1. What · why
 Today a `--hidden` launch (login autostart) still builds the main window, the restored pop-out windows and the prewarmed spare window, and only hides them (`src-tauri/src/lib.rs` boot setup, `state/placement.rs`). The user only sees a tray icon, but the whole UI (WebView2 processes, React app, layout restore) is loaded and stays resident. The user wants a tray-only state whose purpose is managing the daemon, without paying for the UI until they open it.
@@ -32,6 +32,7 @@ Non-goals:
 - R6. A user can start the tray-only mode directly, not only through login autostart (mechanism = decision D1).
 - R7. Launching the tray-only entry while the app already runs does nothing (does not hide an open UI).
 - R8. The show-UI path stays reachable by the LLM through the existing command surface (no second surface).
+- R10. Tray menu (user decision 2026-12-03): add an "open the UI" item at the top (same action as the left click); replace the two daemon items with one item whose label follows the daemon state — "Stop daemon" when running, "Start daemon" when not, disabled while starting/stopping. Autostart toggle and quit stay. Labels in both languages (English is the default UI language).
 - R9. The LLM `daemon.stop` works with no webview: its registration moves from the frontend registry (`src/commands/connectionCommands.ts`) to the shell side of the bus; it keeps calling the shell's one stop path (`daemon_client::shutdown`). Its reply shape does not change.
 
 ## 4. Acceptance criteria

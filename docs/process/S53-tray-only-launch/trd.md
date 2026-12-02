@@ -37,7 +37,7 @@ Out of scope (PRD §2): splitting the tray process (T-81), freeing the UI again 
 | `src-tauri/src/ui_host.rs` (new) | `UiHost`: whether the WebView UI exists, and the one entry that builds it (`build_ui`). Pure phase/merge core + a thin Tauri shell (ADR-0012 seam for tests). |
 | `src-tauri/src/lib.rs` | Setup split by boot mode (§4); the window-building block moves into `build_ui`; `run` callback exit policy (§7); single-instance callback (§8); invoke list loses `daemon_shutdown` (§10). |
 | `state/placement.rs` | `restore_windows` takes the reveal mode instead of `boot_hidden`: pop-outs are held for first paint only when revealing (§5-3). `open_static` / `build_static` reused as they are. |
-| `tray/actions.rs` · `tray/mod.rs` | `show_main_ui` asks `UiHost` first (§5-2). The tray Start action is reachable from setup (§6). No new menu items. |
+| `tray/actions.rs` · `tray/mod.rs` · `tray/core.rs` · `ui_text.rs` | `show_main_ui` asks `UiHost` first (§5-2). The tray Start action is reachable from setup (§6). Menu change (§9-1). |
 | `commands/layout.rs` · `layout/commands.rs` | Pre-UI window-creating calls materialize the UI hidden first (§5-5); `daemon.stop` declared in the shell table with a stop port (§10). |
 | `commands/discovery.rs` | `daemon_shutdown` invoke deleted (§10). |
 | Frontend | `daemon.stop` registration, `shutdownDaemon`, the `connection.stopCmd` text (en · ko) and their tests deleted (§10). `bootstrapDaemonIfNeeded` unchanged. |
@@ -141,6 +141,13 @@ argv contains the exact token `--hidden` → no-op (one log line). Otherwise →
 - ★Reply delivery (UD1)★: a bus caller reaches the shell through the daemon being stopped. The shell writes the reply after the flight ends, when that daemon is gone, so a bus caller gets a transport cut or the daemon's `TIMEOUT` instead of the outcome, and an agent caller is ended with the daemon. The stop itself happens (AC8 holds). The reply shape stays as fixed; it is observable only by in-process callers and tests.
 - Tests that move: `connectionCommands.test.ts` `daemon.stop` cases → `tests/layout_commands.rs` (fake stop port: reply passthrough of each outcome/reason; no confirm); `daemonControl.test.ts` `shutdownDaemon` cases deleted; `commands/discovery.rs` reply-shape test moves with the type.
 
+## 9-1. Tray menu (R10 — user decision 2026-12-03)
+- Order: "Open Engram" · separator-free daemon item · separator · autostart toggle · separator · quit.
+- "Open Engram" (ko "Engram 열기") = `Show(TrayClick)`, the left-click action (§5-2).
+- One daemon item replaces `StartDaemon` / `StopDaemon` in the menu: label "Stop daemon" / "Start daemon" (ko "데몬 끄기" / "데몬 켜기") from the daemon liveness the tray observer already tracks (ADR-0028); disabled while a start or stop is in flight. The click maps to the existing start / stop actions — no new daemon path. Precedent: Tailscale Linux systray shows one of Connect / Disconnect by state (`client/systray/systray.go`), Syncthing Tray flips one Start/Stop button.
+- Labels live in `ui_text::tray_label` (en is the default `ui.language`); menu ids stay stable per action (`tray/core.rs`).
+- LLM path: the menu items stay wired to the same commands (ADR-0026 invariant 4); no new command.
+
 ## 11. Data shapes
 - Wire: the shell's command registration gains `daemon.stop` (catalog version bump). No protocol or persisted format change.
 - In-memory: `UiHost` (phase · pending show · completion signal). Not persisted.
@@ -204,6 +211,7 @@ Order: U1 → U2 → U3 → U4 → U5; U6 any time; GUI QA after U5 (+U6).
 ## 16. Decisions
 
 ### User decision needed
+- UD1–UD4: defaults (a) accepted — the user raised no objection when told the defaults would be used (2026-12-03).
 - UD1. `daemon.stop` over the bus cannot return its reply to a bus caller (F6 · §10): (a) **default** — keep R9 as fixed; the daemon stops, a CLI/MCP caller sees a cut or `TIMEOUT` and an agent caller is ended with the daemon · (b) answer "stopping" before the flight — the caller gets an answer, but the reply shape changes (reopens R9) · (c) keep `daemon.stop` in-page only — no bus reach, AC8 dropped.
 - UD2. An LLM's first UI open (`window.showAll` / invoke `show_main_ui` with no window): (a) **default** — the windows appear at first paint and take the foreground like a launch (R3 literal) · (b) no foreground steal (ADR-0302 decision 5) — needs a non-activating first-paint show for main, extra work and a maximize path to re-check.
 - UD3. The UI cannot be built at runtime (e.g. WebView2 runtime missing): (a) **default** — one native error box, stay in the tray with the daemon, retry on the next open · (b) end the app like the boot rule (ADR-0283). Convention not looked up yet — main checks before asking (CLAUDE.md).
