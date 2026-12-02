@@ -1,6 +1,6 @@
 # ADR-0437: Chat mode runs every agent harness over ACP v1 through our own bridge; per-harness overrides only fill what the base cannot do
 
-- Status: Proposed (2026-12-02, basis: user leaning 「ACP로 바꾸는건 거의 확정」 in the 2026-12-01/02 design conversation · deep report `docs/research/acp-chat-backend-unification-2026-12-01.md` with a Codex cross-family review, FIX applied · Accepted after the Windows spike)
+- Status: Accepted (2026-12-03 after the Windows spike `docs/process/S52-agent-harness-plugins/spike-2026-12-02.md` — user: 「어쨋든 진행하면 되긴하는데」; proposed 2026-12-02, basis: user leaning 「ACP로 바꾸는건 거의 확정」 in the 2026-12-01/02 design conversation · deep report `docs/research/acp-chat-backend-unification-2026-12-01.md` with a Codex cross-family review, FIX applied )
 - Related: ADR-0436 (agent harnesses as plugin modules) · ADR-0044 / ADR-0045 (stream-json chat channel and typed OutputEvent) · ADR-0187 / ADR-0189 (codex app-server channel) · ADR-0194 (terminal vs JSON axis) · ADR-0231 (mid-turn input queue) · `docs/tracking.md` T-134 · `docs/process/S52-agent-harness-plugins/`
 
 ## Context
@@ -26,7 +26,7 @@ Chat mode today talks to each vendor in its own format: a claude stream-json dec
 - Known gaps (report F2, re-checked after review): codex live rate limits are not surfaced (codex-acp issue #227 — our 5h/weekly probes are separate processes and stay); per-turn token split comes outside the v1 schema and we map it; mid-turn steering is a vendor extension; some permission requests still arrive under bypass.
 
 ## Consequences / invariants
-- Stays Proposed until the Windows spike: adapter runtime packaging (Node >= 22), MCP http + bearer through both adapters, priming on resume, permission answers under bypass, terminal ↔ chat resume with shared session ids. A spike failure on any of these reopens this decision.
+- The Windows spike (2026-12-02) passed on runtime, MCP http + bearer, permissions under full access, terminal ↔ chat resume and token usage. Gaps the host fills (spike record): claude drops ACP-given MCP servers when user settings carry `allowedMcpServers: []` (pass `settingSources`); claude keeps the first systemPrompt on load/resume; claude merges a mid-turn prompt into the running turn (hold input in our queue until turn end); a cancelled codex turn leaves its shell child alive (keep the leftover-process cleaner); codex gives no live rate limits (keep the probes).
 - Before shipping: a terms check on redistributing the Claude CLI and offering Claude.ai login through the app (not a legal conclusion here); a choice on where the MCP bearer token sits if `CLAUDE_CODE_EXECUTABLE` is used (it lands on the CLI command line).
 - When accepted, the chat-channel ADRs for claude stream-json and the codex app-server (ADR-0044, ADR-0045, ADR-0187, ADR-0189 and their amendments) get superseded or amended in the same step — not before.
 - The PTY path and ADR-0194's terminal/JSON axis are untouched.

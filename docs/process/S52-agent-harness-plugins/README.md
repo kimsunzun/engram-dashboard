@@ -6,7 +6,7 @@ Claude Code, Codex and later agent harnesses become plugin modules (a manifest p
 - Research: `docs/research/acp-chat-backend-unification-2026-12-01.md` (deep) · `docs/research/agent-kind-naming-survey-2026-12-02.md` (naming).
 - Explainer for the user (Korean): `2026-11-30-acp-boundary.html`.
 - Spike (2026-12-02): `spike-2026-12-02.md` — ACP adapters and wasmtime on Windows, terms text.
-- ADRs: ADR-0436 (agent harnesses as plugin modules, Accepted) · ADR-0437 (chat mode over ACP v1, Proposed until the Windows spike).
+- ADRs: ADR-0436 (agent harnesses as plugin modules, Accepted) · ADR-0437 (chat mode over ACP v1, Accepted after the spike).
 
 ## Plan
 
