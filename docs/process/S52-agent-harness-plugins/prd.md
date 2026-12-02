@@ -14,7 +14,7 @@ In scope:
 - The interface crate `agent-harness-api`, the WASM runtime and module loader in the daemon, the harness registry.
 - The built-in module `builtin-agent-harnesses` (claude-code + codex) — today's per-backend knowledge moves there.
 - The ACP bridge for chat mode; removal of the claude stream-json chat path and the codex app-server chat path.
-- The profile change from `AgentCommand::{Claude, Codex, Shell}` to a harness id, and the migration of `agents.json` (shipped in v0.4.0).
+- The profile change from `AgentCommand::{Claude, Codex, Shell}` to a harness id (no migration — see R10).
 - A plain "run a terminal program" entry (UI + LLM command).
 - Distribution of the adapters and their runtime (decision D1).
 
@@ -31,7 +31,7 @@ Non-goals (later steps, user 2026-12-02): module activation UI, plugin permissio
 - **R7** Chat keeps what users have today: mail (MCP over HTTP with the bearer), priming, resume (including terminal ↔ chat on the same session), cancel, per-turn token usage, the 5h/weekly usage display, one turn per queued input, full-access permissions by default. Gaps the spike found are filled by the host or the harness module, not by the user (ADR-0437 Consequences).
 - **R8** Terminal mode for claude and codex behaves as today.
 - **R9** A plain terminal program can be started in a slot (program, arguments, working folder) from the UI and from an LLM command.
-- **R10** Existing agents in `agents.json` load after the update without user action and keep their sessions.
+- **R10** ~~Existing agents in `agents.json` load after the update~~ — corrected 2026-12-03 by the TRD survey: v0.4.0's `agents.json` is already dropped (ADR-0314 decision 5) and the current `agent-profiles.json` is unreleased, so no migration (ADR-0398).
 - **R11** The usage display lists the harnesses that report usage; what claude and codex show stays the same.
 - **R12** LLM control: list harnesses and module errors, and start agents by harness id, through the existing bus (no second surface).
 
@@ -44,7 +44,7 @@ Non-goals (later steps, user 2026-12-02): module activation UI, plugin permissio
 - **AC5** Per-turn tokens and the 5h/weekly usage show as before for both.
 - **AC6** Input sent during a running turn is answered as its own turn (claude and codex).
 - **AC7** A test plugin module copied into the user plugin folder shows up in the harness list (UI and LLM command) after a daemon restart, with no daemon code change. A test module that panics, loops forever or allocates without bound shows an error while the daemon and other agents keep running.
-- **AC8** An `agents.json` written by v0.4.0 loads; its claude and codex agents appear and resume.
+- **AC8** (dropped with R10 — see R10.)
 - **AC9** `pwsh` (or any program) runs in a slot from the UI and from an LLM command.
 - **AC10** Mail still works when the user's `~/.claude/settings.json` has `"allowedMcpServers": []`.
 - **AC11** The existing terminal-mode tests stay green.
@@ -79,7 +79,6 @@ Main defaults (TRD settles): manifest in TOML, our fields (Zed `extension.toml` 
 - Adapter churn: weekly releases, past breaking changes — pinning and a regression lane per bump.
 - Windows distribution: upstream CI is Linux-only; Smart App Control was off in the spike, so a blocked binary was never seen.
 - Terms: see D1; not a legal conclusion.
-- Size: the codex app-server chat path (~3,900 non-test lines) and the claude stream-json path are removed — staged so each step builds and tests green.
-- Migration: `agents.json` is on a released tag (v0.4.0), so the old shape must load.
+- Size: the codex app-server chat path (~6,500 non-test lines) and the claude stream-json path are removed — staged so each step builds and tests green.
 - Toolchain: wasmtime 51 needs rustc ≥ 1.97 (repo pins 1.95).
 - Parent env leak: a Claude Code parent's env flows into the adapter unless stripped (spike).

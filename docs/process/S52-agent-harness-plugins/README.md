@@ -18,4 +18,4 @@ ADR for the settled direction (done: ADR-0436, ADR-0437) → Windows spike + Cla
 
 ## TRDs
 
-- none yet
+- `trd.md` — parent TRD (stages S52.1–S52.6), v1 2026-12-03, review pending
