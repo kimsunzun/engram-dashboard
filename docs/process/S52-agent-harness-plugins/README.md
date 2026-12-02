@@ -12,6 +12,10 @@ Claude Code, Codex and later agent harnesses become plugin modules (a manifest p
 
 ADR for the settled direction (done: ADR-0436, ADR-0437) → Windows spike + Claude CLI redistribution terms check → PRD → TRD → structure briefing to the user (user asked for it after the TRD) → code.
 
+## PRD
+
+- `prd.md` — draft, waiting for user approval
+
 ## TRDs
 
 - none yet
