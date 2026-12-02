@@ -204,3 +204,5 @@ Open, settled in the stage TRDs — the S52.5 stage TRD must also close the canc
 - First start compiles modules (tens of ms each, spike W2); the `loading` state covers slow disks.
 
 ## 9. Review record
+
+- 2026-12-03 · deep (lead + API-contract lens, Claude; cross-family Codex gpt-6.2-sol, high) · PASS after 8 rounds · reviewed at 9d651133 · the cancel-sweep edge-case class moved to the S52.5 stage TRD (review rule: new cases in consecutive rounds).
