@@ -278,6 +278,7 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Status:** not started — idea/refactor. Keep the current shape for now (user 2026-11-09: 「트레이는 지금 클라에 종속되어있는데 분리해야되긴함. 일단은 이대로」). The unmerged branch `origin/v0.5.0/feat/multi-daemon` (`94059168`) folds T-15 and T-81 into that branch's T-126 (tray launcher) — master's T-126 is a different item; reconcile the numbers when that branch merges (see T-159).
 - **Fact:** the tray is part of the app process today, so it lives and dies with the client. The user wants it split from the client later.
 - **Next:** when picked up, decide where the tray lives (its own process or with the daemon) and how its stop path relates to the shell's single stop path (ADR-0350).
+- **Basis:** `docs/research/tray-process-topology-survey-2026-12-02.md` — tray in the GUI host process is mainstream; a native tray process with an on-demand GUI also ships (Windhawk · PowerToys · KDE Connect), so ADR-0026's 「no precedent」 no longer holds as stated.
 
 ### T-77. LLM control — operations the formal surfaces do not reach yet
 - **Status:** waiting for trigger — close each gap when work touches that feature. Moved from the former todo list (`llm-control-gaps`) on 2026-11-03; the todo list was discarded on 2026-12-01 (new items go here). Principle = CLAUDE.md 「LLM-우선 제어」. Formal surfaces = daemon bus · front `__engramCmd`.
