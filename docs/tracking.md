@@ -54,6 +54,7 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-11 | Per-child permission scope (R7) | Main | Deferred — remote stage |
 | T-9 | claude process pooling | Main | Deferred |
 | T-6 | cwd workspace validation | Main | Deferred — operations stage |
+| T-160 | A daemon run from a terminal without the UI should show the normal flow (default level, runtime level entry) | Minor feature · cleanup | Recorded — improve later (user 2026-12-03) |
 | T-157 | Flaky Windows test `usage::scratch::tests::drop_retries_a_delete_that_fails_only_briefly` (master CI 2026-12-02) | Bug | Not started · seen once on master CI (attempt 2 green) |
 | T-151 | Replay · subscription leftovers — silent head truncation · `resume=false` · mobile sleep mode | Bug | Waiting for trigger — first observed truncation / mobile client |
 | T-150 | CI-only replay-order test failure recorded, not fixed (`subscribe_emits_…`); plus an observation-only record of two `stdio_…` smoke failures | Bug | Waiting for trigger — recurrence of the replay-order failure (no local repro) |
@@ -691,6 +692,12 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Next:** revisit one when a real case shows; otherwise none.
 
 ## Minor feature · cleanup
+
+### T-160. A daemon run from a terminal without the UI should show the normal flow
+- **Status:** recorded 2026-12-03, to improve later (user: 「한마디로 기본 흐름은 보여야된다는거. 이건 그냥 트레킹에 저장해놔. 로그 부분은 나중에 개선해야지.」).
+- **Today:** the daemon logs to stdout and to `<data>/logs/` (`base/src/logging/mod.rs`), default level `warn` — a healthy run prints almost nothing; `RUST_LOG` works when the user starts the daemon from a terminal, not when the app starts it; `set_log_level` has no caller, so there is no runtime entry to change the level.
+- **Precedent:** `ollama serve` defaults to info (`envconfig/config.go` `LogLevel()` → `slog.LevelInfo`, `OLLAMA_DEBUG` for debug).
+- **Open:** default level for a terminal-started daemon vs an app-started one; a runtime level entry (bus command / setting); S52's adapter download logs its start and finish at info, so it shows only once this lands.
 
 ### T-159. Tracking-number collisions across branches
 - **Status:** Decision pending (user) · recorded 2026-12-02 by the tracking audit (S50).
