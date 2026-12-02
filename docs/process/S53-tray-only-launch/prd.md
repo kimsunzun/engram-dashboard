@@ -1,11 +1,13 @@
 # PRD — Tray-only launch without loading the UI (S53)
 
-- Status: draft 0.1 · 2026-12-02 · awaiting user approval.
+- Status: draft 0.2 · 2026-12-03 · direction approved by the user (one daemon + one client + one tray per data folder; tray-only via `--hidden`).
 
 ## 1. What · why
 Today a `--hidden` launch (login autostart) still builds the main window, the restored pop-out windows and the prewarmed spare window, and only hides them (`src-tauri/src/lib.rs` boot setup, `state/placement.rs`). The user only sees a tray icon, but the whole UI (WebView2 processes, React app, layout restore) is loaded and stays resident. The user wants a tray-only state whose purpose is managing the daemon, without paying for the UI until they open it.
 
-User decision (2026-12-02): keep one process (no separate tray process). A tray-only launch shows the icon and runs the daemon; opening the UI from there follows the existing rules unchanged.
+User decisions:
+- 2026-12-02: keep one process (no separate tray process). A tray-only launch shows the icon and runs the daemon; opening the UI from there follows the existing rules unchanged.
+- 2026-12-03: topology stays one daemon + one client + one tray per data folder (1:1). A central tray managing several daemons is not pursued (T-81 stays open).
 
 ## 2. Scope / non-goals
 Scope:
@@ -30,6 +32,7 @@ Non-goals:
 - R6. A user can start the tray-only mode directly, not only through login autostart (mechanism = decision D1).
 - R7. Launching the tray-only entry while the app already runs does nothing (does not hide an open UI).
 - R8. The show-UI path stays reachable by the LLM through the existing command surface (no second surface).
+- R9. The LLM `daemon.stop` works with no webview: its registration moves from the frontend registry (`src/commands/connectionCommands.ts`) to the shell side of the bus; it keeps calling the shell's one stop path (`daemon_client::shutdown`). Its reply shape does not change.
 
 ## 4. Acceptance criteria
 - AC1. After a `--hidden` boot, the process tree has no `msedgewebview2.exe` under the app process; the tray icon is present.
@@ -39,9 +42,10 @@ Non-goals:
 - AC5. With no window ever opened, the app stays alive until an explicit quit; after the UI was opened, X hides it and the app stays alive.
 - AC6. Memory: the app's total working set (app process + its WebView2 children) after a `--hidden` boot is measured before and after the change and both numbers are reported.
 - AC7. Starting the tray-only entry (D1) while the UI is open leaves the UI as it is.
+- AC8. After a `--hidden` boot, the LLM `daemon.stop` (through `engram` CLI / MCP) stops the daemon without opening the UI.
 
 ## 5. Open decisions
-- D1 (user). How the user starts tray-only mode. The release is a portable folder with no installer and no shortcut creation (ADR-0100).
+- D1 (user — decided 2026-12-03: (a) `engram-tray.exe`). How the user starts tray-only mode. The release is a portable folder with no installer and no shortcut creation (ADR-0100).
   - (a) **(recommended)** A second small launcher in the folder, e.g. `engram-tray.exe`, that starts the app with `--hidden`. Visible next to the main exe, moves with the folder. Cost: one more binary target to build and ship.
   - (b) The app creates Start-menu shortcuts on first run ("Engram", "Engram (tray only)"). Ollama creates its login shortcut on first run the same way. Cost: shortcuts outlive a deleted portable folder; a shortcut-writing path to maintain.
   - (c) No separate entry: tray-only only through login autostart. Cost: does not meet R6.
