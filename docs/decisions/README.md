@@ -465,3 +465,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0432](0432-frontend-tests-run-in-english-a-korean-render-test-guards.md) | Frontend tests run in English; a Korean-render test guards hard-coded text; test files lose the Hangul-check exemption | Accepted |
 | [0433](0433-adr-format-index-and-file-names-are-english-adrmjs-gets-a.md) | ADR format, index and file names are English; adr.mjs gets a per-project format; the launch scripts get English names | Accepted |
 | [0434](0434-unix-port-part-1-coding-decisions-lock-file-guards-child.md) | Unix port part 1 coding decisions - lock file guards, child reaping, group sweep after the agent exits, pids above i32 max | Accepted |
+| [0435](0435-publish-only-the-architecture-overview-page-to-github-pages.md) | Publish only the architecture overview page to GitHub Pages through an Actions workflow | Accepted |
