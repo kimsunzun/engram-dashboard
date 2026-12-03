@@ -320,7 +320,7 @@ impl HarnessRegistry {
     /// Every admitted harness, in scan order, with its plugin's state. A plugin that admitted nothing — its manifest could
     /// not be read, or it was refused (a taken or reserved id, an unsupported api) — is one diagnostic row carrying its
     /// error: under its folder name (its folder path when that name is a reserved or admitted harness id, or an earlier
-    /// diagnostic row's id), with no mode and nothing from its manifest. So a refused manifest — even one repeating the
+    /// diagnostic row's id — see [`diagnostic_id`]), with no mode and nothing from its manifest. So a refused manifest — even one repeating the
     /// admitted plugin's ids — never shadows or repeats an admitted id, and no two rows share an id.
     // ADR-0441
     pub fn list(&self) -> Vec<HarnessRow> {
@@ -353,12 +353,11 @@ impl HarnessRegistry {
                             && !self.harnesses.contains_key(id)
                             && !diagnostic_ids.contains(id)
                     };
-                    // A folder path is never taken: each folder is scanned once, and no harness id holds a separator.
-                    let id = if free(&plugin.folder_name) {
-                        plugin.folder_name.clone()
-                    } else {
-                        plugin.folder.display().to_string()
-                    };
+                    let id = diagnostic_id(
+                        &plugin.folder_name,
+                        &plugin.folder.display().to_string(),
+                        free,
+                    );
                     diagnostic_ids.insert(id.clone());
                     rows.push(HarnessRow {
                         name: id.clone(),
@@ -391,6 +390,22 @@ impl Drop for HarnessRegistry {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// The id of a diagnostic row (see [`HarnessRegistry::list`]): `folder_name` when `free`, else `folder_path`, else
+/// `folder_path` numbered ` (2)`, ` (3)` … until free. Both are lossy text of the folder, so on Unix sibling folders whose
+/// names differ only in an invalid UTF-8 byte read the same — a path is not unique by itself.
+fn diagnostic_id(folder_name: &str, folder_path: &str, free: impl Fn(&str) -> bool) -> String {
+    if free(folder_name) {
+        return folder_name.to_owned();
+    }
+    if free(folder_path) {
+        return folder_path.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{folder_path} ({n})"))
+        .find(|id| free(id))
+        .expect("finitely many ids are taken")
 }
 
 /// Whether a parsed manifest may join: a supported api, no harness id the host reserves and no id an earlier plugin holds.
@@ -925,6 +940,32 @@ mod tests {
             registry.list()
         );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Three sibling folders whose lossy names and paths read the same each get their own diagnostic id.
+    #[test]
+    fn colliding_lossy_folder_names_get_distinct_diagnostic_ids() {
+        let mut taken = BTreeSet::from(["claude".to_owned()]);
+        let mut ids = Vec::new();
+        for (name, path) in [
+            ("p\u{FFFD}", "/plugins/p\u{FFFD}"),
+            ("p\u{FFFD}", "/plugins/p\u{FFFD}"),
+            ("p\u{FFFD}", "/plugins/p\u{FFFD}"),
+            ("claude", "/plugins/claude"),
+        ] {
+            let id = diagnostic_id(name, path, |id| !taken.contains(id));
+            taken.insert(id.clone());
+            ids.push(id);
+        }
+        assert_eq!(
+            ids,
+            [
+                "p\u{FFFD}",
+                "/plugins/p\u{FFFD}",
+                "/plugins/p\u{FFFD} (2)",
+                "/plugins/claude"
+            ]
+        );
     }
 
     #[test]

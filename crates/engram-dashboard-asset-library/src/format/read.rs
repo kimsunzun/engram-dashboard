@@ -724,6 +724,21 @@ mod tests {
         WordBackends::new(&["claude", "codex"])
     }
 
+    /// The bus layer's table of the `preset.save` / `preset.check` entry lists and which take a tag (it refuses an old
+    /// tag key with the fix that table picks) matches the lists the reader models and tags.
+    #[test]
+    fn the_bus_entry_lists_match_the_reader_lists_that_take_a_tag() {
+        let reader: Vec<(&str, bool)> = ListName::ALL
+            .into_iter()
+            .filter(|list| *list != ListName::Folders)
+            .map(|list| (list.key(), list.takes_tags()))
+            .collect();
+        assert_eq!(
+            reader,
+            engram_dashboard_agent::library_commands::ENTRY_LISTS
+        );
+    }
+
     fn item(text: &str, backend: Option<&str>, line: u32, index: u32) -> PresetItem {
         PresetItem {
             target: AssetRef::parse(text).unwrap(),

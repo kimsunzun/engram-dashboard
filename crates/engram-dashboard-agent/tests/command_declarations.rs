@@ -194,7 +194,7 @@ fn the_file_verbs_are_declared_in_generation_9_with_their_effect_and_deadline() 
 /// catalog 10 (v9's `setBackend`, renamed — ADR-0448). The five that rewrite a preset file are `Write`, the view, the
 /// draft check and the folder preview are `Read`.
 #[test]
-fn the_preset_verbs_are_declared_in_generation_9_with_their_effect() {
+fn the_preset_verbs_are_declared_in_generation_9_or_10_with_their_effect() {
     let cases = [
         ("preset.get", Effect::Read, 9),
         ("preset.check", Effect::Read, 9),

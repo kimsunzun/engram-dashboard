@@ -1852,8 +1852,9 @@ pub fn tag_key_fix(takes_tags: bool) -> &'static str {
     }
 }
 
-/// The entry lists of `preset.save` / `preset.check` and whether each takes a tag.
-const ENTRY_LISTS: [(&str, bool); 5] = [
+/// The entry lists of `preset.save` / `preset.check` and whether each takes a tag. Twin of the asset library's
+/// `ListName::takes_tags` (that crate depends on this one) — a test there checks the two agree.
+pub const ENTRY_LISTS: [(&str, bool); 5] = [
     ("presets", false),
     ("instructions", true),
     ("skills", true),

@@ -732,7 +732,8 @@ impl LibraryService {
     /// ([`ITEM_DUPLICATE`]), an item of another kind, a preset that would close a cycle, a relative folder, two folders
     /// equal after normalization. A missing item or folder and a cmd-unsafe folder are legal. Each list the save
     /// supplies is replaced whole — the entries the reader could not model go too; an omitted `hooks` or `folders`
-    /// stays as it is (ADR-0420). A kept item keeps its entry (its other keys survive a respelling); folders are stored
+    /// stays as it is (ADR-0420). A kept item keeps its entry (its other keys survive a respelling; a leftover old tag key
+    /// `backend` goes only when the draft tags the entry, ADR-0448); folders are stored
     /// normalized; keys outside the lists are never touched. A `base_rev` other than the `rev` of the bytes read inside
     /// the change refuses `Conflict` · [`REV_MISMATCH`]. Plus the refusals every edit can answer (module header).
     pub fn preset_save(
@@ -821,7 +822,8 @@ impl LibraryService {
                     .any(|item| matches!(item.target, AssetRef::Library(_)));
             // ADR-0358: the save writes a kept entry from its original node, so what the reader found wrong in that node
             //   stays (a tag in `presets` / `settings` is kept as written) — the check shows the same line problems: those
-            //   of each kept entry, and the whole folder or hook list's when the draft leaves it as it is (ADR-0420).
+            //   of each kept entry, and the whole folder or hook list's when the draft leaves it as it is (ADR-0420). The
+            //   one the save clears is a leftover old tag key on an entry the draft tags (ADR-0448).
             let kept: HashSet<(&str, u64)> = ITEM_LISTS
                 .into_iter()
                 .flat_map(|list| {
@@ -836,19 +838,27 @@ impl LibraryService {
                 }))
                 .map(|(list, index)| (list, u64::from(index)))
                 .collect();
+            let old_key_dropped: HashSet<(&str, u64)> = lists
+                .drop_old_tag_key
+                .iter()
+                .map(|&(list, index)| (list.key(), u64::from(index)))
+                .collect();
             let line_problems: Vec<Reason> = current
                 .map(|doc| {
                     doc.line_problems
                         .iter()
                         .filter(|problem| {
                             let list = problem.args["list"].as_str().unwrap_or_default();
+                            let index = problem.args["index"].as_u64();
                             let whole = (list == ListName::Folders.key()
                                 && draft.folders.is_none())
                                 || (list == ListName::Hooks.key() && draft.hooks.is_none());
-                            whole
-                                || problem.args["index"]
-                                    .as_u64()
-                                    .is_some_and(|index| kept.contains(&(list, index)))
+                            let cleared = problem.code == TAG_KEY_RENAMED
+                                && index
+                                    .is_some_and(|index| old_key_dropped.contains(&(list, index)));
+                            !cleared
+                                && (whole
+                                    || index.is_some_and(|index| kept.contains(&(list, index))))
                         })
                         .cloned()
                         .collect()
@@ -1477,8 +1487,9 @@ impl LibraryService {
                     .iter()
                     .filter(|entry| ref_key(&entry.target) == target_key)
                     .find_map(|entry| entry.origin.filter(|origin| used.insert(*origin)));
-                // ADR-0448: a supplied tag list states each entry's tag, so a kept entry's leftover old key goes.
-                if let (Some(doc), Some(origin)) = (doc, origin) {
+                // ADR-0448: a kept entry the draft tags gets its tag written, so its leftover old key goes; an untagged
+                //   one keeps it — dropping it would make the entry common (it would load into every harness).
+                if let (Some(doc), Some(origin), Some(_)) = (doc, origin, backend) {
                     if list.takes_tags() && old_tag_key(doc, list, origin) {
                         old_tag_keys.push((list, origin.index));
                     }
@@ -4173,27 +4184,78 @@ mod tests {
         assert!(text.contains("harness: claude"), "{text}");
     }
 
-    /// A save states the tag of every entry of a supplied tag list, so a kept entry's leftover `backend` key goes
-    /// (ADR-0448).
+    /// The `instructions` index of each `tag-key-renamed` line problem among `problems`.
+    fn old_tag_key_rows(problems: &[BlockReason]) -> Vec<u64> {
+        problems
+            .iter()
+            .filter_map(|problem| match problem {
+                BlockReason::Broken { reason, .. } if reason.code == TAG_KEY_RENAMED => {
+                    reason.args["index"].as_u64()
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A save writes the tag of a kept entry the draft tags, so that entry's leftover `backend` key goes; a kept entry
+    /// the draft leaves untagged keeps the key and its line problem — dropping it would make the entry common (ADR-0448).
     #[test]
-    fn a_save_drops_a_kept_entrys_leftover_backend_key() {
+    fn a_save_drops_the_leftover_backend_key_only_of_a_kept_entry_the_draft_tags() {
         let w = World::new();
         library(
             &w,
-            "instructions:\n- {path: library/rules/a.md, backend: codex, note: kept}\n",
+            "instructions:\n- {path: library/rules/a.md, backend: codex, note: kept}\n- {path: library/rules/b.md, backend: codex}\n",
         );
         let draft = PresetDraft {
-            instructions: vec![tagged("library/rules/a.md", "codex")],
+            instructions: vec![
+                tagged("library/rules/a.md", "codex"),
+                item("library/rules/b.md"),
+            ],
             ..PresetDraft::default()
         };
-        w.svc
+        let saved = w
+            .svc
             .preset_save(&lp("library/P.yaml"), &draft, None, None)
             .unwrap();
         let text = w.text("P.yaml");
-        assert!(!text.contains("backend"), "{text}");
+        assert!(
+            text.contains("- path: library/rules/b.md\n  backend: codex\n"),
+            "{text}"
+        );
+        assert_eq!(text.matches("backend").count(), 1, "{text}");
         assert!(
             text.contains("harness: codex") && text.contains("note: kept"),
             "{text}"
+        );
+        assert_eq!(old_tag_key_rows(&saved.problems), [1]);
+    }
+
+    /// The check shows the line problems the save would leave: a leftover `backend` key on a kept entry the draft
+    /// tags is cleared by the save, so only the untagged entry's stays (ADR-0448).
+    #[test]
+    fn check_drops_the_old_tag_key_problem_only_of_a_kept_entry_the_draft_tags() {
+        let w = World::new();
+        library(
+            &w,
+            "instructions:\n- {path: library/rules/a.md, backend: codex}\n- {path: library/rules/b.md, backend: codex}\n",
+        );
+        let draft = PresetDraft {
+            instructions: vec![
+                tagged("library/rules/a.md", "codex"),
+                item("library/rules/b.md"),
+            ],
+            ..PresetDraft::default()
+        };
+        let checked = w.svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
+        assert_eq!(old_tag_key_rows(&checked.problems), [1]);
+        let saved = w
+            .svc
+            .preset_save(&lp("library/P.yaml"), &draft, None, None)
+            .unwrap();
+        assert_eq!(
+            old_tag_key_rows(&saved.problems),
+            [1],
+            "the save leaves what the check showed"
         );
     }
 
