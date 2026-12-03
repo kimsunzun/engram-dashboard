@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use engram_dashboard_plugin_host::{
     CallError, HarnessRegistry, HarnessRow, HostEngine, PluginFolders, PluginHarness, PluginState,
+    CALL_CAP,
 };
 
 const ALL_INSTALL: &[&str] = &[
@@ -327,36 +328,40 @@ fn a_guest_sleep_traps_at_once_instead_of_waiting_in_the_host() {
     assert_eq!(kind(&harness, "hello"), Ok(Some("hello".to_owned())));
 }
 
+/// An import loop is stopped by a trap — the wall-clock cap, or fuel when the guest's own work between the calls burns it
+/// first — and a log loop's trap counts. Whether a `list-dir` loop's cap trap counts depends on how much of the call
+/// the disk took (the file-import share rule, unit-tested in `runtime` with fixed numbers); the host does not report
+/// that share, so it is not asserted here — it differs per machine.
 #[test]
-fn a_cap_trap_spent_in_file_imports_is_not_counted_but_an_import_loop_of_logs_is() {
+fn import_loops_trap_at_the_cap_or_on_fuel_and_a_log_loop_trap_counts() {
     let layout = Layout::new(&["trap-call"], &[]);
     let registry = layout.load();
     let harness = registry.get("trap-call").unwrap();
-    let outside = std::env::temp_dir();
-    let list_loop = format!("list-dir-loop:{}", outside.display());
-    for _ in 0..3 {
-        let started = Instant::now();
-        let capped = kind(&harness, &list_loop).unwrap_err();
-        assert!(
-            matches!(capped, CallError::Trap { counted: false, .. }),
-            "{capped:?}"
-        );
-        assert!(
-            started.elapsed() >= Duration::from_secs(4),
-            "{:?}",
-            started.elapsed()
-        );
+    let stopped = |error: &CallError| matches!(error, CallError::Trap { message, .. } if message.contains("interrupt") || message.contains("fuel"));
+    let list_loop = format!("list-dir-loop:{}", std::env::temp_dir().display());
+    // Whichever trap stops it, a loop ends near the cap: the worst call is the cap plus one running import (≤ 1 s), so
+    //   this bound fails only if the wall-clock cap were lost.
+    let within = CALL_CAP + Duration::from_secs(5);
+    let started = Instant::now();
+    let listed = kind(&harness, &list_loop).unwrap_err();
+    let listed_in = started.elapsed();
+    assert!(stopped(&listed), "{listed:?}");
+    assert!(listed_in < within, "{listed_in:?}");
+    if let CallError::Trap { message, .. } = &listed {
+        if message.contains("interrupt") {
+            assert!(listed_in >= Duration::from_secs(4), "{listed_in:?}");
+        }
     }
-    assert_eq!(
-        harness.state(),
-        PluginState::Ready,
-        "uncounted traps disabled the plugin"
-    );
+    let started = Instant::now();
     let logged = kind(&harness, "log-loop").unwrap_err();
+    let logged_in = started.elapsed();
+    assert!(stopped(&logged), "{logged:?}");
+    assert!(logged_in < within, "{logged_in:?}");
     assert!(
         matches!(logged, CallError::Trap { counted: true, .. }),
         "{logged:?}"
     );
+    // At most two counted traps so far: the plugin still answers.
     assert_eq!(kind(&harness, "hello"), Ok(Some("hello".to_owned())));
 }
 

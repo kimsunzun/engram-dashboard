@@ -553,7 +553,7 @@ impl Runtime {
                 // ADR-0439 decision 3: a trapped instance is dropped with its store; the next call builds a new one.
                 self.live = None;
                 let interrupted = error.downcast_ref::<Trap>() == Some(&Trap::Interrupt);
-                let counted = !(interrupted && (cut_by_caller || used.file_time * 2 > elapsed));
+                let counted = trap_counts(interrupted, cut_by_caller, used.file_time, elapsed);
                 let message = one_line(&format!("{error:#}"));
                 tracing::warn!(plugin = %self.shared.id, counted, elapsed_ms = elapsed.as_millis() as u64, "plugin trapped: {message}");
                 if counted {
@@ -616,6 +616,18 @@ impl Runtime {
             self.shared.stop();
         }
     }
+}
+
+/// Whether a trap counts toward disabling the plugin: every trap does, except an interrupt (the wall-clock cap) that the
+/// caller's own shorter budget cut, or one where file imports took more than half of the call's `elapsed` time — a slow
+/// disk must not switch a plugin off. A fuel trap (`interrupted` = false) always counts.
+fn trap_counts(
+    interrupted: bool,
+    cut_by_caller: bool,
+    file_time: Duration,
+    elapsed: Duration,
+) -> bool {
+    !(interrupted && (cut_by_caller || file_time * 2 > elapsed))
 }
 
 fn ticks(cap: Duration) -> u64 {
@@ -791,6 +803,36 @@ mod tests {
         assert!(error.contains("forcing trap when growing table"), "{error}");
         instantiate_text(&engine, &grow_by(MAX_TABLE_ELEMENTS - 1)).unwrap();
         assert_a_plugin_still_answers(&engine);
+    }
+
+    #[test]
+    fn a_cap_trap_counts_unless_file_imports_took_over_half_or_the_caller_cut_it_and_a_fuel_trap_always_counts(
+    ) {
+        let s = Duration::from_secs;
+        let ms = Duration::from_millis;
+        // The wall-clock cap, the caller's budget not shorter: decided by the file-import share.
+        assert!(
+            !trap_counts(true, false, s(3), s(5)),
+            "over half in file imports"
+        );
+        assert!(
+            trap_counts(true, false, s(2), s(5)),
+            "under half in file imports"
+        );
+        assert!(
+            trap_counts(true, false, ms(2500), s(5)),
+            "exactly half is not over half"
+        );
+        assert!(
+            trap_counts(true, false, Duration::ZERO, s(5)),
+            "no file imports"
+        );
+        // Cut by the caller's shorter budget: never counted.
+        assert!(!trap_counts(true, true, Duration::ZERO, ms(200)));
+        // Fuel (or any trap that is no interrupt): always counted.
+        assert!(trap_counts(false, false, Duration::ZERO, ms(160)));
+        assert!(trap_counts(false, false, s(5), s(5)));
+        assert!(trap_counts(false, true, s(5), s(5)));
     }
 
     #[test]
