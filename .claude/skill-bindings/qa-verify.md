@@ -18,6 +18,7 @@ expected=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\
 
 ```bash
 cargo build
+node scripts/build-plugins.mjs
 cargo test --workspace -- --test-threads=4
 cargo test -p engram-dashboard-transport --all-features --test ws_dial -- --list
 cargo test -p engram-dashboard-transport --all-features --test ws_reject -- --list

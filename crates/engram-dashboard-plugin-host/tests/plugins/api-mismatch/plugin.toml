@@ -1,0 +1,17 @@
+# `api` differs from the module's `engram:api-version` section (the real API_VERSION), a load error.
+id = "api-mismatch"
+version = "0.1.0"
+api = "9.9.9"
+wasm = "plugin.wasm"
+
+[[agent_harnesses]]
+id = "api-mismatch"
+name = "API Mismatch"
+llm_create = { allowed = false, reason = "test plugin" }
+
+[agent_harnesses.mail]
+cli_entrance = false
+cli_mail = false
+mcp_terminal = "none"
+mcp_chat = "none"
+reads_messages = false

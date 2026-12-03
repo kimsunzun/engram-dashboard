@@ -2872,6 +2872,7 @@ mod tests {
                     Arc::new(multiview.clone()),
                     Arc::new(crate::control::commands::NoUsageLimits),
                     Arc::new(crate::control::commands::NoLibrary),
+                    Arc::new(crate::harnesses::NoHarnesses),
                 )));
                 Arc::new(crate::control::commands::DaemonLocalCommands::new(slot))
             });
@@ -4800,6 +4801,7 @@ mod tests {
             Arc::new(core.multiview().clone()),
             Arc::new(crate::control::commands::NoUsageLimits),
             Arc::new(crate::control::commands::NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         )));
 
         let req = rid();
@@ -4835,6 +4837,7 @@ mod tests {
                         "agent.resolve",
                         "agent.setWorkspace",
                         "agent.spawn",
+                        "harness.list",
                         "library.addMount",
                         "library.copy",
                         "library.delete",

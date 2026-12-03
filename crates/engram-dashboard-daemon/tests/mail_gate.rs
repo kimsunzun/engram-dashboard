@@ -231,6 +231,7 @@ async fn fixture(tag: &str) -> Fixture {
         Arc::new(NoInputLeases),
         Arc::new(NoUsageLimits),
         Arc::new(NoLibrary),
+        Arc::new(engram_dashboard_daemon::harnesses::NoHarnesses),
     )));
 
     // ★The decision is planted by hand — this fixture alone is not enough★: if `provision` derived it wrongly, the planted value would stay the same and everything stay green. That axis is covered on the production path by `a_credential_minted_by_the_real_provision_path_is_refused_end_to_end`. Planting here isolates per-route gate behavior from the derivation.

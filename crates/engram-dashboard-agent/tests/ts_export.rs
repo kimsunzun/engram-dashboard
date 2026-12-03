@@ -14,18 +14,18 @@ use engram_dashboard_agent::commands::{
     AgentListQueuedInputsArgs, AgentListQueuedInputsOk, AgentMoveArgs, AgentMoveOk, AgentNewArgs,
     AgentNewOk, AgentPresetsArgs, AgentPresetsOk, AgentRenameArgs, AgentRenameOk,
     AgentReorderPresetsArgs, AgentReorderPresetsOk, AgentResolveArgs, AgentResolveOk,
-    AgentSetWorkspaceArgs, AgentSetWorkspaceOk, AgentSpawnArgs, AgentSpawnOk, LibraryAddMountArgs,
-    LibraryAddMountOk, LibraryCopyArgs, LibraryCopyOk, LibraryDeleteArgs, LibraryDeleteOk,
-    LibraryEmptyTrashArgs, LibraryEmptyTrashOk, LibraryFoldersArgs, LibraryFoldersOk,
-    LibraryListArgs, LibraryListOk, LibraryListTrashArgs, LibraryListTrashOk, LibraryMoveArgs,
-    LibraryMoveOk, LibraryNewFileArgs, LibraryNewFileOk, LibraryNewFolderArgs, LibraryNewFolderOk,
-    LibraryReadArgs, LibraryReadOk, LibraryReferenceGraphArgs, LibraryReferenceGraphOk,
-    LibraryRefreshArgs, LibraryRefreshOk, LibraryRelinkArgs, LibraryRelinkOk,
-    LibraryRelocateMountArgs, LibraryRelocateMountOk, LibraryRemoveMountArgs, LibraryRemoveMountOk,
-    LibraryRenameArgs, LibraryRenameMountArgs, LibraryRenameMountOk, LibraryRenameOk,
-    LibraryRestoreArgs, LibraryRestoreOk, LibraryStatusArgs, LibraryStatusOk, PresetAddArgs,
-    PresetAddOk, PresetCheckArgs, PresetCheckOk, PresetGetArgs, PresetGetOk,
-    PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk,
+    AgentSetWorkspaceArgs, AgentSetWorkspaceOk, AgentSpawnArgs, AgentSpawnOk, HarnessListArgs,
+    HarnessListOk, LibraryAddMountArgs, LibraryAddMountOk, LibraryCopyArgs, LibraryCopyOk,
+    LibraryDeleteArgs, LibraryDeleteOk, LibraryEmptyTrashArgs, LibraryEmptyTrashOk,
+    LibraryFoldersArgs, LibraryFoldersOk, LibraryListArgs, LibraryListOk, LibraryListTrashArgs,
+    LibraryListTrashOk, LibraryMoveArgs, LibraryMoveOk, LibraryNewFileArgs, LibraryNewFileOk,
+    LibraryNewFolderArgs, LibraryNewFolderOk, LibraryReadArgs, LibraryReadOk,
+    LibraryReferenceGraphArgs, LibraryReferenceGraphOk, LibraryRefreshArgs, LibraryRefreshOk,
+    LibraryRelinkArgs, LibraryRelinkOk, LibraryRelocateMountArgs, LibraryRelocateMountOk,
+    LibraryRemoveMountArgs, LibraryRemoveMountOk, LibraryRenameArgs, LibraryRenameMountArgs,
+    LibraryRenameMountOk, LibraryRenameOk, LibraryRestoreArgs, LibraryRestoreOk, LibraryStatusArgs,
+    LibraryStatusOk, PresetAddArgs, PresetAddOk, PresetCheckArgs, PresetCheckOk, PresetGetArgs,
+    PresetGetOk, PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk,
     PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk, PresetSetBackendArgs,
     PresetSetBackendOk, UsageGetArgs, UsageRefreshArgs, UsageRefreshOk, UsageVendorRow,
     CATALOG_VERSION,
@@ -86,6 +86,8 @@ fn export_typescript_bindings() {
     UsageVendorRow::export_all_to(out).expect("failed to export the UsageVendorRow bindings");
     UsageRefreshArgs::export_all_to(out).expect("failed to export the UsageRefreshArgs bindings");
     UsageRefreshOk::export_all_to(out).expect("failed to export the UsageRefreshOk bindings");
+    HarnessListArgs::export_all_to(out).expect("failed to export the HarnessListArgs bindings");
+    HarnessListOk::export_all_to(out).expect("failed to export the HarnessListOk bindings");
     LibraryStatusArgs::export_all_to(out).expect("failed to export the LibraryStatusArgs bindings");
     LibraryStatusOk::export_all_to(out).expect("failed to export the LibraryStatusOk bindings");
     LibraryAddMountArgs::export_all_to(out)

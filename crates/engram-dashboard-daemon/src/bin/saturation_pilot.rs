@@ -721,6 +721,7 @@ async fn wire(tag: &str) -> Result<Wiring, String> {
             Arc::new(engram_dashboard_daemon::control::commands::NoInputLeases),
             Arc::new(engram_dashboard_daemon::control::commands::NoUsageLimits),
             Arc::new(engram_dashboard_daemon::control::commands::NoLibrary),
+            std::sync::Arc::new(engram_dashboard_daemon::harnesses::NoHarnesses),
         ),
     ));
     let messaging = Arc::new(

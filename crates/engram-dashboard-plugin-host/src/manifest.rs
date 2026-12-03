@@ -1,0 +1,402 @@
+//! The plugin manifest `plugin.toml` — our TOML format. A key the format does not know is a load error for that plugin
+//! (`deny_unknown_fields` on every table), so a typo never silently drops a setting.
+// ADR-0436
+// ADR-0438
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Component, Path};
+
+use engram_dashboard_platform::fs as pfs;
+use serde::Deserialize;
+
+use crate::runtime::one_line;
+
+/// The manifest file name inside a plugin folder.
+pub const MANIFEST_FILE: &str = "plugin.toml";
+
+/// A manifest larger than this is refused before parsing (a manifest is a few KiB).
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    /// The plugin id, unique across both plugin folders.
+    pub id: String,
+    pub version: String,
+    /// The WIT package version the plugin was built against; must equal the module's `engram:api-version` section and
+    /// the version this host speaks.
+    pub api: String,
+    /// The component file, relative to the plugin folder; `None` = a manifest-only plugin.
+    #[serde(default)]
+    pub wasm: Option<String>,
+    #[serde(default)]
+    pub agent_harnesses: Vec<HarnessManifest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessManifest {
+    pub id: String,
+    pub name: String,
+    /// The CLI name, resolved on PATH.
+    #[serde(default)]
+    pub cli: Option<String>,
+    #[serde(default)]
+    pub display: Option<Display>,
+    #[serde(default)]
+    pub llm_create: Option<LlmCreate>,
+    #[serde(default)]
+    pub mail: Option<Mail>,
+    /// No table = no terminal mode.
+    #[serde(default)]
+    pub terminal: Option<Terminal>,
+    /// No table = no chat mode.
+    #[serde(default)]
+    pub chat: Option<Chat>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Display {
+    /// An image file, relative to the plugin folder.
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub accent: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LlmCreate {
+    pub allowed: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mail {
+    pub cli_entrance: bool,
+    pub cli_mail: bool,
+    pub mcp_terminal: McpTerminal,
+    pub mcp_chat: McpChat,
+    pub reads_messages: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum McpTerminal {
+    ConfigFile,
+    Args,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum McpChat {
+    Acp,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Terminal {
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// A `{sid}` here means Engram assigns the session id.
+    #[serde(default)]
+    pub new_session_args: Vec<String>,
+    /// Present = the terminal mode can resume.
+    #[serde(default)]
+    pub resume_args: Option<Vec<String>>,
+    #[serde(default)]
+    pub session_id_source: Option<SessionIdSource>,
+}
+
+/// A host mechanism by name, with vendor knowledge only in its parameters (ADR-0438 decision 6). The kind list freezes
+/// with the WIT.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SessionIdSource {
+    PidJson {
+        dir_env: String,
+        dir_default: String,
+        subdir: String,
+        field: String,
+    },
+    HeldFileThreadId {
+        dir_env: String,
+        dir_default: String,
+        /// The lock-file name pattern.
+        pattern: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Chat {
+    /// A key into the plugin's runtime lock file; exactly one of `adapter` and `command`.
+    #[serde(default)]
+    pub adapter: Option<String>,
+    /// A native ACP command.
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub cli_env: Option<String>,
+    #[serde(default)]
+    pub env_remove: Vec<String>,
+    #[serde(default)]
+    pub config_options: BTreeMap<String, String>,
+    /// The old chat path by mechanism name — S52.3–S52.4 only.
+    #[serde(default)]
+    pub legacy: Option<String>,
+}
+
+impl HarnessManifest {
+    /// The modes this harness offers, in a fixed order: `terminal`, then `chat`.
+    pub fn modes(&self) -> Vec<&'static str> {
+        let mut modes = Vec::new();
+        if self.terminal.is_some() {
+            modes.push("terminal");
+        }
+        if self.chat.is_some() {
+            modes.push("chat");
+        }
+        modes
+    }
+}
+
+/// Reads and checks `<folder>/plugin.toml` ([`read_plugin_file`]'s rule). An error is the text shown as the plugin's
+/// load error.
+pub fn read_manifest(folder: &Path) -> Result<Manifest, String> {
+    let bytes = read_plugin_file(folder, MANIFEST_FILE, MAX_MANIFEST_BYTES)?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{MANIFEST_FILE} is not UTF-8"))?;
+    parse_manifest(&text)
+}
+
+/// Reads a file of the plugin folder — the manifest or a file it names — through the handle the platform opened: its
+/// final path must lie inside the plugin folder's final path (links resolved), it must be a regular file, and it may hold
+/// at most `max` bytes. Opening never waits on a FIFO and no more than `max + 1` bytes are read, so a read cannot block
+/// or run unbounded. An error is the text shown for the plugin.
+pub(crate) fn read_plugin_file(folder: &Path, relative: &str, max: u64) -> Result<Vec<u8>, String> {
+    let (_, folder_final) =
+        pfs::open_final(folder).map_err(|e| format!("cannot open the plugin folder: {e}"))?;
+    let (file, final_path) = pfs::open_final(&folder.join(relative))
+        .map_err(|e| format!("cannot read {relative:?}: {e}"))?;
+    if !pfs::is_within(&final_path, &folder_final) {
+        return Err(format!("{relative:?} resolves outside the plugin folder"));
+    }
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("cannot read {relative:?}: {e}"))?;
+    if !metadata.is_file() {
+        return Err(format!("{relative:?} is not a regular file"));
+    }
+    let too_big = || format!("{relative:?} is over the {max}-byte limit");
+    if metadata.len() > max {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::new();
+    (&file)
+        .take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read {relative:?}: {e}"))?;
+    if bytes.len() as u64 > max {
+        return Err(too_big());
+    }
+    Ok(bytes)
+}
+
+/// Parses and checks one manifest text.
+pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
+    let manifest: Manifest = toml::from_str(text)
+        .map_err(|e| format!("{MANIFEST_FILE}: {}", one_line(&e.to_string())))?;
+    check(&manifest)?;
+    Ok(manifest)
+}
+
+fn check(manifest: &Manifest) -> Result<(), String> {
+    check_id("plugin id", &manifest.id)?;
+    if let Some(wasm) = &manifest.wasm {
+        inside_folder("wasm", wasm)?;
+    }
+    if manifest.agent_harnesses.is_empty() {
+        return Err("the manifest declares no agent_harnesses".to_owned());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for harness in &manifest.agent_harnesses {
+        check_id("harness id", &harness.id)?;
+        if !seen.insert(harness.id.as_str()) {
+            return Err(format!("harness id {:?} is declared twice", harness.id));
+        }
+        if harness.name.trim().is_empty() {
+            return Err(format!("harness {:?} has an empty name", harness.id));
+        }
+        if let Some(icon) = harness.display.as_ref().and_then(|d| d.icon.as_deref()) {
+            inside_folder("display.icon", icon)?;
+        }
+        if let Some(chat) = &harness.chat {
+            if chat.adapter.is_some() == chat.command.is_some() {
+                return Err(format!(
+                    "harness {:?}: chat needs exactly one of adapter and command",
+                    harness.id
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Ids are words other code keys on (asset sections, preset tags, the bus): lowercase ASCII letters, digits, `-` and
+/// `_`, starting with a letter or digit.
+fn check_id(what: &str, id: &str) -> Result<(), String> {
+    let mut chars = id.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    let rest_ok =
+        chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    if first_ok && rest_ok && id.len() <= 64 {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} {id:?} is not 1-64 characters of a-z, 0-9, '-' and '_' starting with a letter or digit"
+        ))
+    }
+}
+
+/// A file named in the manifest must stay inside the plugin folder: relative, plain names only.
+fn inside_folder(key: &str, value: &str) -> Result<(), String> {
+    let path = Path::new(value);
+    let plain = !value.is_empty() && path.components().all(|c| matches!(c, Component::Normal(_)));
+    if plain {
+        Ok(())
+    } else {
+        Err(format!(
+            "{key} {value:?} must be a relative path inside the plugin folder"
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: &str = r##"
+id = "builtin-agent-harnesses"
+version = "0.1.0"
+api = "0.1.0"
+wasm = "harnesses.wasm"
+[[agent_harnesses]]
+id = "claude"
+name = "Claude Code"
+cli = "claude"
+display = { icon = "claude.svg", accent = "#d97757" }
+llm_create = { allowed = true }
+[agent_harnesses.mail]
+cli_entrance = true
+cli_mail = true
+mcp_terminal = "config-file"
+mcp_chat = "acp"
+reads_messages = true
+[agent_harnesses.terminal]
+args = []
+new_session_args = ["--session-id", "{sid}"]
+resume_args = ["--resume", "{sid}"]
+session_id_source = { kind = "pid-json", dir_env = "CLAUDE_CONFIG_DIR", dir_default = "~/.claude", subdir = "sessions", field = "sessionId" }
+[agent_harnesses.chat]
+adapter = "claude-agent-acp"
+cli_env = "CLAUDE_CODE_EXECUTABLE"
+env_remove = ["CLAUDECODE"]
+config_options = { mode = "bypassPermissions" }
+legacy = "claude-stream-json"
+"##;
+
+    #[test]
+    fn the_trd_example_parses_with_both_modes() {
+        let manifest = parse_manifest(FULL).expect("the TRD example parses");
+        assert_eq!(manifest.id, "builtin-agent-harnesses");
+        assert_eq!(manifest.wasm.as_deref(), Some("harnesses.wasm"));
+        let claude = &manifest.agent_harnesses[0];
+        assert_eq!(claude.modes(), ["terminal", "chat"]);
+        assert_eq!(
+            claude.terminal.as_ref().unwrap().session_id_source,
+            Some(SessionIdSource::PidJson {
+                dir_env: "CLAUDE_CONFIG_DIR".to_owned(),
+                dir_default: "~/.claude".to_owned(),
+                subdir: "sessions".to_owned(),
+                field: "sessionId".to_owned(),
+            })
+        );
+        assert_eq!(
+            claude.mail.as_ref().unwrap().mcp_terminal,
+            McpTerminal::ConfigFile
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_at_any_level_is_a_load_error() {
+        for (needle, replacement) in [
+            ("wasm = ", "wsam = "),
+            ("cli = \"claude\"", "clii = \"claude\""),
+            ("cli_mail = true", "cli_mail = true\nextra = 1"),
+            ("args = []", "argz = []"),
+            ("legacy = ", "legasy = "),
+            (
+                "field = \"sessionId\"",
+                "field = \"sessionId\", more = \"x\"",
+            ),
+        ] {
+            let text = FULL.replacen(needle, replacement, 1);
+            assert_ne!(text, FULL, "{needle}");
+            assert!(parse_manifest(&text).is_err(), "{replacement:?} parsed");
+        }
+    }
+
+    #[test]
+    fn a_manifest_only_plugin_has_no_wasm() {
+        let manifest = parse_manifest(
+            "id = \"m\"\nversion = \"1\"\napi = \"0.1.0\"\n[[agent_harnesses]]\nid = \"m\"\nname = \"M\"\n",
+        )
+        .unwrap();
+        assert_eq!(manifest.wasm, None);
+        assert!(manifest.agent_harnesses[0].modes().is_empty());
+    }
+
+    #[test]
+    fn checks_refuse_bad_ids_duplicates_escaping_files_and_a_two_way_chat() {
+        let base = "version = \"1\"\napi = \"0.1.0\"\n";
+        for (text, why) in [
+            (format!("id = \"Bad\"\n{base}[[agent_harnesses]]\nid = \"a\"\nname = \"A\"\n"), "upper case"),
+            (format!("id = \"p\"\n{base}[[agent_harnesses]]\nid = \"\"\nname = \"A\"\n"), "empty id"),
+            (format!("id = \"p\"\n{base}[[agent_harnesses]]\nid = \"a\"\nname = \"A\"\n[[agent_harnesses]]\nid = \"a\"\nname = \"B\"\n"), "duplicate"),
+            (format!("id = \"p\"\n{base}wasm = \"../x.wasm\"\n[[agent_harnesses]]\nid = \"a\"\nname = \"A\"\n"), "escaping wasm"),
+            (format!("id = \"p\"\n{base}wasm = \"C:/x.wasm\"\n[[agent_harnesses]]\nid = \"a\"\nname = \"A\"\n"), "absolute wasm"),
+            (format!("id = \"p\"\n{base}[[agent_harnesses]]\nid = \"a\"\nname = \"A\"\ndisplay = {{ icon = \"../i.svg\" }}\n"), "escaping icon"),
+            (format!("id = \"p\"\n{base}[[agent_harnesses]]\nid = \"a\"\nname = \"A\"\n[agent_harnesses.chat]\nadapter = \"x\"\ncommand = \"y\"\n"), "two-way chat"),
+            (format!("id = \"p\"\n{base}"), "no harnesses"),
+            (format!("id = \"p\"\n{base}[[agent_harnesses]]\nid = \"a\"\nname = \" \"\n"), "blank name"),
+        ] {
+            assert!(parse_manifest(&text).is_err(), "{why}");
+        }
+    }
+
+    #[test]
+    fn the_error_text_is_one_line() {
+        let error = parse_manifest("id = \"p\"\nbogus = 1\n").unwrap_err();
+        assert!(!error.contains('\n'), "{error}");
+        assert!(error.contains("bogus"), "{error}");
+    }
+
+    /// The load error goes into a warn log line and `harness.list`, so a control character from the manifest is escaped
+    /// (here an unknown key holding an ESC, which serde names as is).
+    #[test]
+    fn the_error_text_escapes_control_characters() {
+        let error = parse_manifest("id = \"p\"\n\"x\\u001by\" = 1\n").unwrap_err();
+        assert!(!error.chars().any(char::is_control), "{error:?}");
+        assert!(error.contains(r"\u{1b}"), "{error}");
+    }
+}

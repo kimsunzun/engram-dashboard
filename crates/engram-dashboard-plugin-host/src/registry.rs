@@ -1,0 +1,697 @@
+//! `HarnessRegistry` — harness id → harness, filled by the folder scan; there is no per-harness registration code
+//! (ADR-0436 decision 3). The scan reads manifests only (fast, before `daemon.json` is published); modules compile
+//! afterwards in the background and a harness is `loading` until its module is ready.
+//!
+//! Every file a manifest names, and the manifest itself, is read through the platform handle check
+//! ([`manifest::read_plugin_file`]); icons are read after every module has loaded, so an icon read never keeps a
+//! module `loading`.
+//!
+//! Folders: `<install>/plugins/` first, then `<data>/plugins/`, each in name order. A plugin whose plugin id or one of
+//! whose harness ids an earlier plugin already holds is an error for that plugin — so the install folder wins over the
+//! data folder. The registry is fixed after the scan (only plugin states change), so a lookup takes no lock and hands
+//! out an owned [`PluginHarness`].
+// ADR-0436
+// ADR-0439
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use crate::harness::PluginHarness;
+use crate::imports::PluginImports;
+use crate::manifest::{self, Manifest};
+use crate::runtime::{self, CallError, HostEngine, PluginShared, PluginState};
+
+const SHUT_DOWN_BEFORE_LOAD: &str = "the plugin host shut down before the module loaded";
+
+/// The largest icon file sent as a data URI.
+const MAX_ICON_BYTES: u64 = 256 * 1024;
+/// The largest module file read. The test plugins, built like the built-in one, are 141–149 KB (measured 2026-12-03);
+/// this leaves room for a guest a hundred times larger.
+const MAX_WASM_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Where plugins are looked for, and the data folder the file imports refuse.
+#[derive(Debug, Clone)]
+pub struct PluginFolders {
+    /// `<install>/plugins/`; `None` = the install location is unknown.
+    pub install: Option<PathBuf>,
+    /// `<data>/plugins/`.
+    pub data: PathBuf,
+    /// The Engram data folder itself.
+    pub data_root: PathBuf,
+}
+
+/// Which folder a plugin came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Install,
+    Data,
+}
+
+/// One listed harness (`harness.list`). A plugin whose manifest cannot be read is listed once, under its folder name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HarnessRow {
+    pub id: String,
+    pub name: String,
+    pub plugin: String,
+    /// `terminal` and/or `chat`.
+    pub modes: Vec<String>,
+    pub folder: PathBuf,
+    pub state: PluginState,
+    /// The icon as a `data:` URI, once the icons are read ([`HarnessRegistry::load_icons`]), when the manifest names one
+    /// and it could be read. Harnesses naming the same file share one.
+    pub icon: Option<Arc<str>>,
+}
+
+struct Plugin {
+    shared: Arc<PluginShared>,
+    folder: PathBuf,
+    folder_name: String,
+    manifest: Option<Manifest>,
+    /// Harness id → icon data URI; set by [`HarnessRegistry::load_icons`].
+    icons: OnceLock<BTreeMap<String, Arc<str>>>,
+}
+
+pub struct HarnessRegistry {
+    plugins: Vec<Plugin>,
+    harnesses: BTreeMap<String, PluginHarness>,
+    data_root_final: Option<PathBuf>,
+    /// Set by [`HarnessRegistry::shutdown`]: no module starts loading after it.
+    shut_down: AtomicBool,
+}
+
+impl HarnessRegistry {
+    /// Reads every manifest under `folders` — no module is compiled. Plugins with a module are `Loading`; manifest-only
+    /// plugins are `Ready`; a bad manifest, an unsupported api or a taken id is `Error`.
+    pub fn scan(folders: &PluginFolders) -> Self {
+        let started = Instant::now();
+        let mut plugins = Vec::new();
+        let mut harnesses = BTreeMap::new();
+        let mut plugin_ids = BTreeSet::new();
+        let found = folders
+            .install
+            .iter()
+            .flat_map(|dir| {
+                plugin_folders(dir)
+                    .into_iter()
+                    .map(|f| (f, Origin::Install))
+            })
+            .chain(
+                plugin_folders(&folders.data)
+                    .into_iter()
+                    .map(|f| (f, Origin::Data)),
+            )
+            .collect::<Vec<_>>();
+        for (folder, origin) in found {
+            let folder_name = folder
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let (manifest, state) = match manifest::read_manifest(&folder) {
+                Err(why) => (None, PluginState::Error(why)),
+                Ok(manifest) => {
+                    let state = admit(&manifest, &plugin_ids, &harnesses, origin);
+                    (Some(manifest), state)
+                }
+            };
+            let id = manifest
+                .as_ref()
+                .map_or(folder_name.clone(), |m| m.id.clone());
+            let shared = PluginShared::new(&id, state.clone());
+            if manifest.as_ref().is_some_and(|m| m.wasm.is_none()) {
+                // A manifest-only plugin answers every function from its manifest.
+                let _ = shared.overrides.set(BTreeSet::new());
+            }
+            if let Some(manifest) = &manifest {
+                if !matches!(state, PluginState::Error(_)) {
+                    plugin_ids.insert(manifest.id.clone());
+                    for harness in &manifest.agent_harnesses {
+                        harnesses.insert(
+                            harness.id.clone(),
+                            PluginHarness::new(
+                                harness.clone(),
+                                manifest.id.clone(),
+                                shared.clone(),
+                            ),
+                        );
+                    }
+                }
+            }
+            if let PluginState::Error(why) = &state {
+                tracing::warn!(plugin = %id, folder = %folder.display(), "plugin load error: {why}");
+            }
+            plugins.push(Plugin {
+                shared,
+                folder,
+                folder_name,
+                manifest,
+                icons: OnceLock::new(),
+            });
+        }
+        let data_root_final = engram_dashboard_platform::fs::open_final(&folders.data_root)
+            .map(|(_, path)| path)
+            .map_err(|e| tracing::warn!(folder = %folders.data_root.display(), "data folder not resolved; plugin file imports refused: {e}"))
+            .ok();
+        tracing::info!(
+            plugins = plugins.len(),
+            harnesses = harnesses.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "plugin scan done"
+        );
+        Self {
+            plugins,
+            harnesses,
+            data_root_final,
+            shut_down: AtomicBool::new(false),
+        }
+    }
+
+    /// Reads the icons the manifests name, as data URIs — each file once per plugin. Call it off the start-up path (it
+    /// reads files) and after [`HarnessRegistry::load_modules`]; until then rows carry no icon. A second call changes
+    /// nothing; after [`HarnessRegistry::shutdown`] nothing is read.
+    pub fn load_icons(&self) {
+        if self.shut_down.load(Ordering::SeqCst) {
+            return;
+        }
+        for plugin in &self.plugins {
+            let Some(manifest) = &plugin.manifest else {
+                continue;
+            };
+            let mut by_file: BTreeMap<&str, Option<Arc<str>>> = BTreeMap::new();
+            let mut icons = BTreeMap::new();
+            for harness in &manifest.agent_harnesses {
+                let Some(icon) = harness.display.as_ref().and_then(|d| d.icon.as_deref()) else {
+                    continue;
+                };
+                let uri = by_file.entry(icon).or_insert_with(|| {
+                    read_icon(&plugin.folder, icon)
+                        .map(Arc::from)
+                        .map_err(|why| tracing::warn!(plugin = %manifest.id, harness = %harness.id, "plugin icon skipped: {why}"))
+                        .ok()
+                });
+                if let Some(uri) = uri {
+                    icons.insert(harness.id.clone(), uri.clone());
+                }
+            }
+            let _ = plugin.icons.set(icons);
+        }
+    }
+
+    /// Compiles and starts every plugin still `Loading`, one after another, then asks each for its overrides. Blocks
+    /// until all are `Ready` or `Error` — run it off the start-up path. After [`HarnessRegistry::shutdown`] no module is
+    /// compiled or started; such a plugin is `Error`.
+    pub fn load_modules(&self, engine: &HostEngine) {
+        for plugin in &self.plugins {
+            if plugin.shared.state() != PluginState::Loading {
+                continue;
+            }
+            let Some(manifest) = &plugin.manifest else {
+                continue;
+            };
+            let outcome = if self.shut_down.load(Ordering::SeqCst) {
+                Err(SHUT_DOWN_BEFORE_LOAD.to_owned())
+            } else {
+                self.load_one(engine, plugin, manifest)
+            };
+            match outcome {
+                Ok(()) => tracing::info!(plugin = %manifest.id, "plugin ready"),
+                Err(why) => {
+                    tracing::warn!(plugin = %manifest.id, folder = %plugin.folder.display(), "plugin load error: {why}");
+                    plugin.shared.stop();
+                    plugin.shared.set_state(PluginState::Error(why));
+                }
+            }
+        }
+    }
+
+    fn load_one(
+        &self,
+        engine: &HostEngine,
+        plugin: &Plugin,
+        manifest: &Manifest,
+    ) -> Result<(), String> {
+        let wasm = manifest.wasm.as_deref().ok_or("no wasm")?;
+        let bytes = manifest::read_plugin_file(&plugin.folder, wasm, MAX_WASM_BYTES)?;
+        runtime::check_api_version(&bytes, &manifest.api)?;
+        // Checked again here: the read above may have outlasted a shutdown, and the imports start the plugin's log and
+        //   file helper threads.
+        if self.shut_down.load(Ordering::SeqCst) {
+            return Err(SHUT_DOWN_BEFORE_LOAD.to_owned());
+        }
+        let imports =
+            PluginImports::new(&manifest.id, &plugin.folder, self.data_root_final.clone());
+        runtime::start(engine, &plugin.shared, &bytes, imports)?;
+        let deadline = Instant::now() + runtime::CALL_CAP + Duration::from_secs(1);
+        let pairs = plugin
+            .shared
+            .call_while_loading(deadline, |harness, store| harness.call_overrides(store))
+            .map_err(|e| match e {
+                CallError::Trap { message, .. } => format!("overrides() trapped: {message}"),
+                other => format!("overrides(): {other}"),
+            })?;
+        let pairs: BTreeSet<(String, String)> = pairs.into_iter().collect();
+        let _ = plugin.shared.overrides.set(pairs);
+        plugin.shared.set_state(PluginState::Ready);
+        Ok(())
+    }
+
+    /// Marks every plugin still `Loading` as failed with `why` — for a host that cannot start the engine or the load
+    /// thread at all.
+    pub fn fail_loading(&self, why: &str) {
+        for plugin in &self.plugins {
+            if plugin.shared.state() == PluginState::Loading {
+                plugin.shared.set_state(PluginState::Error(why.to_owned()));
+            }
+        }
+    }
+
+    /// The harness with this id — an owned handle, so no registry lock is held while the caller waits on it.
+    pub fn get(&self, id: &str) -> Option<PluginHarness> {
+        self.harnesses.get(id).cloned()
+    }
+
+    /// Every plugin's harnesses, in scan order; a plugin whose manifest could not be read is one row under its folder
+    /// name. A harness of a plugin refused for a taken id is listed with that plugin's error.
+    pub fn list(&self) -> Vec<HarnessRow> {
+        let mut rows = Vec::new();
+        for plugin in &self.plugins {
+            let state = plugin.shared.state();
+            match &plugin.manifest {
+                None => rows.push(HarnessRow {
+                    id: plugin.folder_name.clone(),
+                    name: plugin.folder_name.clone(),
+                    plugin: plugin.folder_name.clone(),
+                    modes: Vec::new(),
+                    folder: plugin.folder.clone(),
+                    state,
+                    icon: None,
+                }),
+                Some(manifest) => rows.extend(manifest.agent_harnesses.iter().map(|harness| {
+                    HarnessRow {
+                        id: harness.id.clone(),
+                        name: harness.name.clone(),
+                        plugin: manifest.id.clone(),
+                        modes: harness.modes().into_iter().map(str::to_owned).collect(),
+                        folder: plugin.folder.clone(),
+                        state: state.clone(),
+                        icon: plugin
+                            .icons
+                            .get()
+                            .and_then(|icons| icons.get(&harness.id))
+                            .cloned(),
+                    }
+                })),
+            }
+        }
+        rows
+    }
+
+    /// Ends every plugin thread once its queued calls are answered; a module load still running starts no thread.
+    pub fn shutdown(&self) {
+        self.shut_down.store(true, Ordering::SeqCst);
+        for plugin in &self.plugins {
+            plugin.shared.stop();
+        }
+    }
+}
+
+impl Drop for HarnessRegistry {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Whether a parsed manifest may join: a supported api and no id an earlier plugin holds.
+fn admit(
+    manifest: &Manifest,
+    plugin_ids: &BTreeSet<String>,
+    harnesses: &BTreeMap<String, PluginHarness>,
+    origin: Origin,
+) -> PluginState {
+    let taken_by = match origin {
+        Origin::Install => "another plugin in the install folder",
+        Origin::Data => "a plugin in the install folder or earlier in the data folder",
+    };
+    if plugin_ids.contains(&manifest.id) {
+        return PluginState::Error(format!(
+            "plugin id {:?} is already used by {taken_by}",
+            manifest.id
+        ));
+    }
+    if let Some(harness) = manifest
+        .agent_harnesses
+        .iter()
+        .find(|h| harnesses.contains_key(&h.id))
+    {
+        return PluginState::Error(format!(
+            "harness id {:?} is already used by {taken_by}",
+            harness.id
+        ));
+    }
+    if manifest.wasm.is_none() {
+        return match runtime::check_supported(&manifest.api) {
+            Ok(()) => PluginState::Ready,
+            Err(why) => PluginState::Error(why),
+        };
+    }
+    PluginState::Loading
+}
+
+/// The plugin folders directly under `dir` — subfolders holding a `plugin.toml`, in name order. A missing `dir` has
+/// none.
+fn plugin_folders(dir: &Path) -> Vec<PathBuf> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => {
+            tracing::warn!(folder = %dir.display(), "plugin folder unreadable: {e}");
+            return Vec::new();
+        }
+    };
+    let mut folders: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.join(manifest::MANIFEST_FILE).is_file())
+        .collect();
+    folders.sort();
+    folders
+}
+
+fn read_icon(folder: &Path, icon: &str) -> Result<String, String> {
+    let mime = match Path::new(icon)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        _ => return Err(format!("{icon:?} is not an .svg or .png file")),
+    };
+    let bytes = manifest::read_plugin_file(folder, icon, MAX_ICON_BYTES)?;
+    Ok(format!("data:{mime};base64,{}", base64(&bytes)))
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(TABLE[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir =
+            std::env::temp_dir().join(format!("engram-registry-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn plugin(dir: &Path, folder: &str, id: &str, harnesses: &[&str], extra: &str) {
+        let mut text = format!("id = \"{id}\"\nversion = \"1\"\napi = \"0.1.0\"\n{extra}");
+        for harness in harnesses {
+            text.push_str(&format!(
+                "[[agent_harnesses]]\nid = \"{harness}\"\nname = \"{harness}\"\n"
+            ));
+        }
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+        std::fs::write(dir.join(folder).join("plugin.toml"), text).unwrap();
+    }
+
+    fn folders(root: &Path) -> PluginFolders {
+        PluginFolders {
+            install: Some(root.join("install")),
+            data: root.join("data").join("plugins"),
+            data_root: root.join("data"),
+        }
+    }
+
+    fn state_of(rows: &[HarnessRow], id: &str, plugin: &str) -> PluginState {
+        rows.iter()
+            .find(|r| r.id == id && r.plugin == plugin)
+            .unwrap()
+            .state
+            .clone()
+    }
+
+    #[test]
+    fn the_install_folder_wins_a_taken_plugin_or_harness_id() {
+        let root = temp_dir("dup");
+        let f = folders(&root);
+        plugin(f.install.as_ref().unwrap(), "a", "alpha", &["one"], "");
+        plugin(&f.data, "a-copy", "alpha", &["other"], "");
+        plugin(&f.data, "b", "beta", &["one"], "");
+        plugin(&f.data, "c", "gamma", &["two"], "");
+        plugin(&f.data, "d", "delta", &["two"], "");
+        let registry = HarnessRegistry::scan(&f);
+        let rows = registry.list();
+        assert_eq!(state_of(&rows, "one", "alpha"), PluginState::Ready);
+        assert!(
+            matches!(state_of(&rows, "other", "alpha"), PluginState::Error(why) if why.contains("plugin id"))
+        );
+        assert!(
+            matches!(state_of(&rows, "one", "beta"), PluginState::Error(why) if why.contains("harness id"))
+        );
+        assert_eq!(state_of(&rows, "two", "gamma"), PluginState::Ready);
+        assert!(matches!(
+            state_of(&rows, "two", "delta"),
+            PluginState::Error(_)
+        ));
+        assert_eq!(registry.get("one").unwrap().plugin_id(), "alpha");
+        assert_eq!(registry.get("two").unwrap().plugin_id(), "gamma");
+        let gamma = rows.iter().find(|r| r.plugin == "gamma").unwrap();
+        assert!(gamma.folder.starts_with(&f.data), "{gamma:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn scan_lists_a_bad_manifest_under_its_folder_and_skips_folders_without_one() {
+        let root = temp_dir("bad");
+        let f = folders(&root);
+        std::fs::create_dir_all(f.data.join("broken")).unwrap();
+        std::fs::write(f.data.join("broken").join("plugin.toml"), "id = 3").unwrap();
+        std::fs::create_dir_all(f.data.join("not-a-plugin")).unwrap();
+        plugin(&f.data, "future", "future", &["fut"], "");
+        std::fs::write(
+            f.data.join("future").join("plugin.toml"),
+            "id = \"future\"\nversion = \"1\"\napi = \"9.0.0\"\n[[agent_harnesses]]\nid = \"fut\"\nname = \"F\"\n",
+        )
+        .unwrap();
+        let rows = HarnessRegistry::scan(&f).list();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].id, "broken");
+        assert!(rows[0].modes.is_empty());
+        assert!(matches!(&rows[0].state, PluginState::Error(_)));
+        assert!(matches!(&rows[1].state, PluginState::Error(why) if why.contains("not supported")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Before its module is compiled a harness is `Loading`, and a call fails instead of taking a default.
+    #[test]
+    fn a_harness_whose_module_is_not_loaded_yet_fails_its_calls() {
+        let root = temp_dir("loading");
+        let f = folders(&root);
+        plugin(&f.data, "w", "w", &["wh"], "wasm = \"plugin.wasm\"\n");
+        let registry = HarnessRegistry::scan(&f);
+        let harness = registry.get("wh").unwrap();
+        assert_eq!(harness.state(), PluginState::Loading);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        assert_eq!(
+            harness.resume_failure_kind("e".to_owned(), deadline),
+            Some(Err(CallError::Loading))
+        );
+        // A module that cannot be read is a load error, not a hang.
+        registry.load_modules(&HostEngine::new(None).unwrap());
+        assert!(matches!(harness.state(), PluginState::Error(why) if why.contains("plugin.wasm")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_missing_plugin_folder_lists_nothing() {
+        let root = temp_dir("none");
+        assert!(HarnessRegistry::scan(&folders(&root)).list().is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A plugin `p` in the data folder with one harness per (id, icon) pair.
+    fn icon_plugin(f: &PluginFolders, icons: &[(&str, &str)]) -> PathBuf {
+        let mut text = "id = \"p\"\nversion = \"1\"\napi = \"0.1.0\"\n".to_owned();
+        for (id, icon) in icons {
+            text.push_str(&format!(
+                "[[agent_harnesses]]\nid = \"{id}\"\nname = \"H\"\ndisplay = {{ icon = \"{icon}\" }}\n"
+            ));
+        }
+        let folder = f.data.join("p");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("plugin.toml"), text).unwrap();
+        folder
+    }
+
+    #[test]
+    fn an_icon_is_sent_as_a_data_uri() {
+        let root = temp_dir("icon");
+        let f = folders(&root);
+        let folder = icon_plugin(&f, &[("h", "i.svg")]);
+        std::fs::write(folder.join("i.svg"), "<svg/>").unwrap();
+        let registry = HarnessRegistry::scan(&f);
+        assert_eq!(registry.list()[0].icon, None, "the scan read an icon");
+        registry.load_icons();
+        assert_eq!(
+            registry.list()[0].icon.as_deref(),
+            Some("data:image/svg+xml;base64,PHN2Zy8+")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn harnesses_naming_one_icon_share_one_data_uri() {
+        let root = temp_dir("icon-shared");
+        let f = folders(&root);
+        let folder = icon_plugin(&f, &[("a", "i.svg"), ("b", "i.svg")]);
+        std::fs::write(folder.join("i.svg"), "<svg/>").unwrap();
+        let registry = HarnessRegistry::scan(&f);
+        registry.load_icons();
+        let rows = registry.list();
+        let (a, b) = (rows[0].icon.clone().unwrap(), rows[1].icon.clone().unwrap());
+        assert!(Arc::ptr_eq(&a, &b), "{rows:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The manifest check allows `lnk/i.svg` (plain names), but the link leads out of the plugin folder: refused by where
+    /// the opened handle lands, so its bytes never reach `harness.list`.
+    #[test]
+    fn an_icon_reached_through_a_link_out_of_the_plugin_folder_is_refused() {
+        let root = temp_dir("icon-link");
+        let f = folders(&root);
+        let folder = icon_plugin(&f, &[("h", "lnk/i.svg"), ("g", "own.svg")]);
+        std::fs::write(folder.join("own.svg"), "<svg/>").unwrap();
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("i.svg"), "<svg secret/>").unwrap();
+        engram_dashboard_platform::fs::link_dir(&outside, &folder.join("lnk")).unwrap();
+        assert!(
+            manifest::read_plugin_file(&folder, "lnk/i.svg", MAX_ICON_BYTES)
+                .unwrap_err()
+                .contains("outside the plugin folder")
+        );
+        let registry = HarnessRegistry::scan(&f);
+        registry.load_icons();
+        let rows = registry.list();
+        assert_eq!(rows[0].icon, None, "{rows:?}");
+        assert!(rows[1].icon.is_some(), "{rows:?}");
+        engram_dashboard_platform::fs::unlink_dir(&folder.join("lnk")).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_icon_over_the_size_limit_is_refused() {
+        let root = temp_dir("icon-big");
+        let f = folders(&root);
+        let folder = icon_plugin(&f, &[("h", "big.png"), ("g", "fits.png")]);
+        std::fs::write(
+            folder.join("big.png"),
+            vec![0u8; MAX_ICON_BYTES as usize + 1],
+        )
+        .unwrap();
+        std::fs::write(folder.join("fits.png"), vec![0u8; MAX_ICON_BYTES as usize]).unwrap();
+        assert!(
+            manifest::read_plugin_file(&folder, "big.png", MAX_ICON_BYTES)
+                .unwrap_err()
+                .contains("limit")
+        );
+        let registry = HarnessRegistry::scan(&f);
+        registry.load_icons();
+        let rows = registry.list();
+        assert_eq!(rows[0].icon, None, "an oversized icon was sent");
+        assert!(rows[1].icon.is_some(), "an icon at the limit was refused");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_folder_named_as_a_plugin_file_is_refused() {
+        let root = temp_dir("not-regular");
+        let f = folders(&root);
+        let folder = icon_plugin(&f, &[("h", "dir.svg")]);
+        std::fs::create_dir_all(folder.join("dir.svg")).unwrap();
+        assert!(
+            manifest::read_plugin_file(&folder, "dir.svg", MAX_ICON_BYTES)
+                .unwrap_err()
+                .contains("not a regular file")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn fail_loading_turns_every_pending_plugin_into_an_error_with_the_reason() {
+        let root = temp_dir("fail-loading");
+        let f = folders(&root);
+        plugin(&f.data, "w", "w", &["wh"], "wasm = \"plugin.wasm\"\n");
+        plugin(&f.data, "m", "m", &["mh"], "");
+        let registry = HarnessRegistry::scan(&f);
+        registry.fail_loading("plugin load thread not started: test");
+        let rows = registry.list();
+        assert_eq!(
+            state_of(&rows, "wh", "w"),
+            PluginState::Error("plugin load thread not started: test".to_owned())
+        );
+        assert_eq!(state_of(&rows, "mh", "m"), PluginState::Ready);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn icons_are_not_read_after_shutdown() {
+        let root = temp_dir("icon-after-shutdown");
+        let f = folders(&root);
+        let folder = icon_plugin(&f, &[("h", "i.svg")]);
+        std::fs::write(folder.join("i.svg"), "<svg/>").unwrap();
+        let registry = HarnessRegistry::scan(&f);
+        registry.shutdown();
+        registry.load_icons();
+        assert_eq!(registry.list()[0].icon, None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn modules_do_not_load_after_shutdown() {
+        let root = temp_dir("after-shutdown");
+        let f = folders(&root);
+        plugin(&f.data, "w", "w", &["wh"], "wasm = \"plugin.wasm\"\n");
+        let registry = HarnessRegistry::scan(&f);
+        registry.shutdown();
+        registry.load_modules(&HostEngine::new(None).unwrap());
+        assert!(
+            matches!(registry.get("wh").unwrap().state(), PluginState::Error(why) if why.contains("shut down")),
+            "{:?}",
+            registry.list()
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn base64_pads_like_the_standard() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foob"), "Zm9vYg==");
+    }
+}

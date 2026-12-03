@@ -1,0 +1,27 @@
+[package]
+name = "engram-dashboard-plugin-host"
+version = "0.1.0"
+edition = "2021"
+description = "Engram Dashboard agent harness plugin host — manifest parser, folder scan, the wasmtime host, PluginHarness and HarnessRegistry. Tauri-free. The lib.rs header is canonical for the invariants (ADR-0439)."
+
+# ADR-0439 decision 1: workspace dependencies are exactly agent-harness-api · base · platform (from S52.3 also the agent crate).
+#   This crate carries the async runtime wasmtime-wasi pulls in, so the agent crate must never depend on it (gate 7, ADR-0282).
+[dependencies]
+engram-dashboard-agent-harness-api = { path = "../engram-dashboard-agent-harness-api" }
+engram-dashboard-base = { path = "../engram-dashboard-base" }
+engram-dashboard-platform = { path = "../engram-dashboard-platform" }
+serde = { version = "1", features = ["derive"] }
+# The manifest format (plugin.toml) — the same 0.9 line the lock already holds.
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+tracing = "0.1"
+# ADR-0439: `cache` = the compiled-module cache under <data>/cache/wasm/; `reexport-wasmparser` = reading the custom sections
+#   with the parser wasmtime itself links (no second wasmparser version).
+wasmtime = { version = "51.0.0", default-features = false, features = ["runtime", "cranelift", "component-model", "cache", "std", "reexport-wasmparser"] }
+# ADR-0439 decision 4: only the p2 surface (the guest target is wasm32-wasip2). It depends on tokio unconditionally, which is why
+#   the host is its own crate.
+wasmtime-wasi = { version = "51.0.0", default-features = false, features = ["p2"] }
+
+[dev-dependencies]
+engram-dashboard-base = { path = "../engram-dashboard-base", features = ["test-support"] }
+# The store-limit tests write components in wasmtime's text format (`wat`) — tests only.
+wasmtime = { version = "51.0.0", default-features = false, features = ["wat"] }

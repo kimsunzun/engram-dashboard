@@ -1,0 +1,17 @@
+# `unknown_key` is not a manifest key, a load error for this plugin. Valid otherwise.
+id = "bad-manifest"
+version = "0.1.0"
+api = "0.1.0"
+unknown_key = true
+
+[[agent_harnesses]]
+id = "bad-manifest"
+name = "Bad Manifest"
+llm_create = { allowed = false, reason = "test plugin" }
+
+[agent_harnesses.mail]
+cli_entrance = false
+cli_mail = false
+mcp_terminal = "none"
+mcp_chat = "none"
+reads_messages = false

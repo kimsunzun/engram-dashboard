@@ -3,6 +3,10 @@ dist/
 target/
 .DS_Store
 
+# Wasm plugin modules scripts/build-plugins.mjs writes into the test plugin folders (ADR-0439) — build output. Its cargo
+#   target dir, target/wasm/, is covered by target/ above.
+/crates/engram-dashboard-plugin-host/tests/plugins/*/*.wasm
+
 # Release assembly output (scripts/build-release.ps1 regenerates it clean) — local build artifacts, never commit (ADR-0100).
 release/
 

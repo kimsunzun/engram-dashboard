@@ -1,0 +1,17 @@
+# Loads fine; `resume-failure-kind` fails by the mode given as its evidence (see the guest source).
+id = "trap-call"
+version = "0.1.0"
+api = "0.1.0"
+wasm = "plugin.wasm"
+
+[[agent_harnesses]]
+id = "trap-call"
+name = "Trap Call"
+llm_create = { allowed = false, reason = "test plugin" }
+
+[agent_harnesses.mail]
+cli_entrance = false
+cli_mail = false
+mcp_terminal = "none"
+mcp_chat = "none"
+reads_messages = false

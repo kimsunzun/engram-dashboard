@@ -94,8 +94,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 | 모듈 | 명령 |
 |---|---|
 | base · command · protocol · messaging · asset-library | `cargo test -p engram-dashboard-<이름>` |
-| platform · agent · daemon | `cargo test -p engram-dashboard-<이름> -- --test-threads=4` |
+| platform · agent · daemon | `cargo test -p engram-dashboard-<이름> -- --test-threads=4` — daemon 은 먼저 `node scripts/build-plugins.mjs`(`control_agent` 의 `harness.list` 시험이 시험 plugin 을 쓴다) |
 | cli | `cargo test -p engram-dashboard-cli --bins --test engram_cli -- --test-threads=4` |
+| plugin-host | `node scripts/build-plugins.mjs` 다음 `cargo test -p engram-dashboard-plugin-host` — 시험 plugin(`tests/plugins/*/plugin.wasm`)이 없으면 시험이 실패한다 |
 | transport | `cargo test -p engram-dashboard-transport` · 그 줄에 `--all-features` · `cargo check -p engram-dashboard-transport --features ws` — 셋 다 |
 | 셸(`src-tauri`) | `cargo test -p engram-dashboard --test <타깃>` — 타깃 = `layout_apply` · `layout_commands` · `daemon_client_pending` · `daemon_client_replay` · `lib_unit` |
 | 프론트 | `npm test` · `npx tsc --noEmit` |

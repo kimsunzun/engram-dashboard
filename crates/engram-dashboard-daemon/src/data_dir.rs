@@ -42,6 +42,11 @@ const MCP_CONFIG_DIR: &str = "mcp-config";
 const USAGE_PROBE_DIR: &str = "usage-probe";
 const LAUNCH_DIR: &str = "launch";
 const LIBRARY_DIR: &str = "default_library";
+// ADR-0439: agent harness plugin folders.
+const PLUGINS_DIR: &str = "plugins";
+const RUNTIME_DIR: &str = "runtime";
+const CACHE_DIR: &str = "cache";
+const WASM_CACHE_DIR: &str = "wasm";
 
 /// The data folder [`default_data_root`] finds — the path only.
 pub fn default_data_dir() -> PathBuf {
@@ -185,6 +190,15 @@ fn builtin_dir_of(exe: &Path) -> Option<PathBuf> {
     install_root_of(exe).map(|root| root.join(BUILTIN_DIR))
 }
 
+/// The install folder's agent harness plugins: `<install root>\plugins`, beside `builtin` on the same anchor as
+/// [`find_install_root`]. `None` = the exe path cannot be read; whether the folder exists is not checked (a missing one
+/// holds no plugins).
+// ADR-0436
+// ADR-0439
+pub fn find_install_plugins_dir() -> Option<PathBuf> {
+    find_install_root().map(|root| root.join(PLUGINS_DIR))
+}
+
 /// The built-in folder's name under the install root — `scripts/build-release.ps1` ships a folder of this name beside
 /// the exes.
 // ADR-0368
@@ -308,6 +322,24 @@ impl DataLayout {
         self.root.join(LOGS_DIR)
     }
 
+    /// The data folder's agent harness plugins — after the install folder's in the scan, which wins a taken id.
+    // ADR-0439
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.root.join(PLUGINS_DIR)
+    }
+
+    /// The plugin runtime store (Node and adapters, S52.4).
+    // ADR-0439
+    pub fn runtime_dir(&self) -> PathBuf {
+        self.root.join(RUNTIME_DIR)
+    }
+
+    /// wasmtime's compiled-module cache for the plugins.
+    // ADR-0439
+    pub fn wasm_cache_dir(&self) -> PathBuf {
+        self.root.join(CACHE_DIR).join(WASM_CACHE_DIR)
+    }
+
     /// Creates the daemon's `state` · `run` folders (no-op if present).
     pub fn ensure_daemon_dirs(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(self.daemon_state_dir())?;
@@ -318,6 +350,20 @@ impl DataLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_folders_sit_under_the_data_root_and_beside_builtin() {
+        let layout = DataLayout::new("/data");
+        assert_eq!(layout.plugins_dir(), Path::new("/data").join("plugins"));
+        assert_eq!(layout.runtime_dir(), Path::new("/data").join("runtime"));
+        assert_eq!(
+            layout.wasm_cache_dir(),
+            Path::new("/data").join("cache").join("wasm")
+        );
+        let install = find_install_plugins_dir().expect("the exe path reads");
+        assert_eq!(install.parent(), find_builtin_dir().unwrap().parent());
+        assert!(install.ends_with("plugins"));
+    }
 
     // ── data_dir resolver ─────────────────────────────────────────────────────────────
 

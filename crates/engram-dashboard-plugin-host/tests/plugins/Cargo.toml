@@ -1,0 +1,26 @@
+# The wasm test plugins of the plugin-host integration tests (ADR-0439): guest crates for `wasm32-wasip2`, built by
+#   `node scripts/build-plugins.mjs`, which copies each component into its plugin folder under the manifest's `wasm` name.
+# Their own workspace, not members of the repo workspace: a guest only builds for the plugin target, and the repo workspace
+#   builds and tests for the host. `Cargo.lock` next to this file is committed and CI builds with `--locked`, as for the
+#   repo workspace.
+# A folder here holding a `plugin.toml` is one test plugin; `common.rs` is source the guests share, not a plugin.
+[workspace]
+resolver = "2"
+members = [
+    "api-mismatch",
+    "grow",
+    "ok",
+    "panic",
+    "reads-data-dir",
+    "spin",
+    "spin-imports",
+    "trap-call",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+engram-dashboard-agent-harness-api = { path = "../../../engram-dashboard-agent-harness-api", features = ["guest"] }

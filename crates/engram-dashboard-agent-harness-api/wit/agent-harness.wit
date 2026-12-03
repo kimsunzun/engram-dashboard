@@ -222,13 +222,16 @@ interface types {
     /// host resolves the program as the child would — with the PATH (and on Windows PATHEXT) of the final launch env, the
     /// profile env plus what the host injects — and picks how to start it:
     /// - a directly executable binary runs directly, with the args as given;
-    /// - on Windows, a script shim (such as the `.cmd` or `.bat` an npm install leaves) runs through the platform console
-    ///   wrapping, `cmd.exe /c <program> <args>`. `cmd.exe` reads that line itself. The host quotes an argument when it
-    ///   is empty or holds a space, TAB, LF, VT or `"`, and escapes a `"` inside it as `\"`, which `cmd.exe` does not
-    ///   know — it only counts quotes. Outside `cmd.exe`'s quotes `&`, `|`, `<`, `>` and `^` act (`&` can run another
-    ///   command), `%NAME%` is expanded even inside quotes, a line feed cuts the line, and an odd number of `"` in one
-    ///   argument flips the quoting of every later argument. So when it wraps, the host refuses the launch (fail-closed —
-    ///   the spawn fails with a reason) when, for the resolved program path and every argument alike:
+    /// - on Windows, a script shim (such as the `.cmd` or `.bat` an npm install leaves) runs through the console wrapping
+    ///   `cmd.exe /d /v:off /s /c "<program> <args>"`. The host quotes the program path and each argument when it is
+    ///   empty or holds a space, TAB, LF, VT or `"`; inside those quotes each `"` becomes `\"` and the backslashes right
+    ///   before a `"` (an inner one or the closing one) are doubled. It puts the whole line inside one more pair of
+    ///   quotes, which `/s` makes `cmd.exe` strip (`/d` skips AutoRun; `/v:off` keeps delayed expansion off whatever the
+    ///   registry says, so `!NAME!` stays as written). `cmd.exe` then reads the line itself and knows no `\"` escape — it
+    ///   only counts quotes. Outside its quotes `&`, `|`, `<`, `>` and `^` act (`&` can run another command),
+    ///   `%NAME%` is expanded even inside quotes, a line feed cuts the line, and an odd number of `"` in one item flips the
+    ///   quoting of every later item. So when it wraps, the host refuses the launch (fail-closed — the spawn fails with a
+    ///   reason) when, for the resolved program path and every argument alike:
     ///   - one the host leaves unquoted (not empty, no space, TAB, LF, VT or `"`) holds `&`, `|`, `<`, `>` or `^`;
     ///   - one holding a `"` holds `&`, `|`, `<`, `>` or `^` (between its escaped inner quotes the text is outside
     ///     `cmd.exe`'s quotes);

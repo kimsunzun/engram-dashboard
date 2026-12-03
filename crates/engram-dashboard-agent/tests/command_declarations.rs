@@ -4,14 +4,15 @@ use engram_dashboard_agent::commands::{
     AgentAttachPresetArgs, AgentCancelQueuedInputArgs, AgentDetachPresetArgs, AgentDuplicateArgs,
     AgentInterruptArgs, AgentListArgs, AgentListQueuedInputsArgs, AgentMoveArgs, AgentNewArgs,
     AgentPresetsArgs, AgentRenameArgs, AgentReorderPresetsArgs, AgentResolveArgs,
-    AgentSetWorkspaceArgs, AgentSpawnArgs, LibraryAddMountArgs, LibraryCopyArgs, LibraryDeleteArgs,
-    LibraryEmptyTrashArgs, LibraryFoldersArgs, LibraryListArgs, LibraryListTrashArgs,
-    LibraryMoveArgs, LibraryNewFileArgs, LibraryNewFolderArgs, LibraryReadArgs,
-    LibraryReferenceGraphArgs, LibraryRefreshArgs, LibraryRelinkArgs, LibraryRelocateMountArgs,
-    LibraryRemoveMountArgs, LibraryRenameArgs, LibraryRenameMountArgs, LibraryRestoreArgs,
-    LibraryStatusArgs, PresetAddArgs, PresetCheckArgs, PresetGetArgs, PresetPreviewFolderArgs,
-    PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs, PresetSetBackendArgs, UsageGetArgs,
-    UsageRefreshArgs, COMMAND_SPECS, INPUT_AFFECTING, SHELL_ONLY,
+    AgentSetWorkspaceArgs, AgentSpawnArgs, HarnessListArgs, LibraryAddMountArgs, LibraryCopyArgs,
+    LibraryDeleteArgs, LibraryEmptyTrashArgs, LibraryFoldersArgs, LibraryListArgs,
+    LibraryListTrashArgs, LibraryMoveArgs, LibraryNewFileArgs, LibraryNewFolderArgs,
+    LibraryReadArgs, LibraryReferenceGraphArgs, LibraryRefreshArgs, LibraryRelinkArgs,
+    LibraryRelocateMountArgs, LibraryRemoveMountArgs, LibraryRenameArgs, LibraryRenameMountArgs,
+    LibraryRestoreArgs, LibraryStatusArgs, PresetAddArgs, PresetCheckArgs, PresetGetArgs,
+    PresetPreviewFolderArgs, PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs,
+    PresetSetBackendArgs, UsageGetArgs, UsageRefreshArgs, COMMAND_SPECS, INPUT_AFFECTING,
+    SHELL_ONLY,
 };
 use engram_dashboard_command::DeadlineClass;
 use engram_dashboard_command::{
@@ -42,6 +43,7 @@ fn declared_names_are_the_cli_verbs() {
             "agent.resolve",
             "agent.setWorkspace",
             "agent.spawn",
+            "harness.list",
             "library.addMount",
             "library.copy",
             "library.delete",
@@ -366,6 +368,8 @@ fn error_sets_are_golden() {
     // A backend without a field = NOT_FOUND (the same code as wire ⟳).
     assert_eq!(declared("usage.get"), vec![ErrorCode::NotFound]);
     assert_eq!(declared("usage.refresh"), vec![ErrorCode::NotFound]);
+    // ADR-0439: a listing has no target to miss and nothing to conflict with.
+    assert_eq!(declared("harness.list"), Vec::<ErrorCode>::new());
     // ADR-0379: `Unavailable` and `Conflict` refusals are CONFLICT; `library.status` refuses only from a daemon with
     //   no library; a refresh never refuses (a bad spelling is INVALID_ARGUMENT, from the table's set).
     for name in [
@@ -562,6 +566,11 @@ fn required_matches_what_deserialization_actually_demands() {
             "usage.refresh",
             parses::<UsageRefreshArgs>,
             json!({ "backend": "Codex" }),
+        ),
+        (
+            "harness.list",
+            parses::<HarnessListArgs>,
+            json!({ "icons": true }),
         ),
         ("library.status", parses::<LibraryStatusArgs>, json!({})),
         (

@@ -41,6 +41,22 @@ pub fn env_key_eq(a: &str, b: &str) -> bool {
     }
 }
 
+/// The value of the env the child will receive — order `env_set` (last wins) → `env_remove` → this process's own value; names
+///   compared by [`env_key_eq`] (case-insensitive on Windows).
+pub(crate) fn child_env(
+    env_set: &[(String, String)],
+    env_remove: &[String],
+    key: &str,
+) -> Option<std::ffi::OsString> {
+    if let Some((_, value)) = env_set.iter().rev().find(|(k, _)| env_key_eq(k, key)) {
+        return Some(value.into());
+    }
+    if env_remove.iter().any(|k| env_key_eq(k, key)) {
+        return None;
+    }
+    std::env::var_os(key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

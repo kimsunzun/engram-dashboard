@@ -86,6 +86,11 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
       Cancels one item of that list. outcome is cancelled (withdrawn at once) or requested (see the list for the result).
 
 Name clashes happen rarely. Then pointing by name is refused with CONFLICT, and candidates at the end of the message usually carry the ids of the clashing agents — pass one of those ids. An unknown name is NOT_FOUND, and candidates usually carry names you might pick (candidates: none if the registry is empty · no candidates at all if the agent vanished during the command).
+
+The agent harnesses (agent program kinds such as Claude Code or Codex) the daemon loaded from its plugin folders. This one does not need a dashboard window.
+
+  {tool} harness.list
+      One row per harness: id (the word other commands take; a plugin refused because its id is already taken is listed under that id as Error) · name · plugin · modes (terminal · chat) · folder · state (Loading · Ready · Error · Disabled) · error (why it is Error or Disabled)
 ## window
 {tool} window — windows · tabs · areas (splits), placing and moving agents in them, reading the layout.
 
@@ -214,6 +219,7 @@ The limits that the usage area (content Usage) draws can be read directly with t
       That backend's usage limits (5-hour · weekly · per-model weekly) and query state. In each row of windows, left_pct is the amount left and null means unknown
   {tool} usage.refresh --backend <Claude|Codex>
       Forces a new query and returns the same rows as usage.get. There is no call-interval limit — it queries again even if the previous query just finished, and if calls are too frequent the upstream may refuse (that refusal may show only as Failed, not as state Rejected). It gives the held value without querying (served = Cached) only while the upstream refusal period remains. Even if a value comes in during the refusal and state shows Ready, that period remains. If the query fails or does not finish within 5 seconds, served = Cached too (then the query did go out)
+
 ## settings
 {tool} settings — read and change shell settings. Changed values stay on disk and survive restarts. If no dashboard window is open, this whole family is UNKNOWN_COMMAND.
 

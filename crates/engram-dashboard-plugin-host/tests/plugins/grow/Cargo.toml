@@ -1,0 +1,11 @@
+[package]
+name = "test-plugin-grow"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+engram-dashboard-agent-harness-api.workspace = true

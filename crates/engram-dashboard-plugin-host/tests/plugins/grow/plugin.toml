@@ -1,0 +1,17 @@
+# `overrides` allocates until memory growth fails, so the plugin fails at load.
+id = "grow"
+version = "0.1.0"
+api = "0.1.0"
+wasm = "plugin.wasm"
+
+[[agent_harnesses]]
+id = "grow"
+name = "Grow"
+llm_create = { allowed = false, reason = "test plugin" }
+
+[agent_harnesses.mail]
+cli_entrance = false
+cli_mail = false
+mcp_terminal = "none"
+mcp_chat = "none"
+reads_messages = false

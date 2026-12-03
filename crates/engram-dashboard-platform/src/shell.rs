@@ -1,7 +1,8 @@
 //! OS rules for launching console programs — the default interactive shell · wrapping a CLI in that OS's console shell ·
-//! which path and text values survive that wrapping. Uses only std.
+//! which path and text values survive that wrapping · resolving a program as its child would and picking how to start it
+//! (`resolve_program` · `launch_command`). Uses only std.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 pub fn default_shell() -> &'static str {
@@ -71,6 +72,220 @@ pub fn text_is_cli_safe(text: &str) -> bool {
     !text
         .chars()
         .any(|c| CMD_UNSAFE_CHARS.contains(&c) || c.is_control())
+}
+
+/// A program resolved the way its child would find it ([`resolve_program`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedProgram {
+    pub path: PathBuf,
+    /// Windows: a script shim (`.cmd`, `.bat` or another `PATHEXT` type that is not `.exe` / `.com`) that only starts
+    /// through the console wrapping. Always `false` elsewhere.
+    pub shim: bool,
+}
+
+/// Resolves `program` with the `PATH` (on Windows also `PATHEXT`) of the child's final environment — `env_set` (last
+/// wins), then `env_remove`, then this process's own value. A program holding a path separator is taken relative to
+/// `cwd` and looked at only there; a bare name is looked for in each `PATH` entry in order (relative entries relative
+/// to `cwd`) — never in `cwd` itself. On Windows a name with an extension is tried as is, otherwise with each
+/// `PATHEXT` extension (the default list when unset or empty); elsewhere the file must be one this user may execute
+/// (`access(X_OK)`), so an earlier entry the user may not run does not hide a later one.
+/// `Err` = the reason, for the spawn's failure text.
+// ADR-0439
+pub fn resolve_program(
+    program: &str,
+    env_set: &[(String, String)],
+    env_remove: &[String],
+    cwd: &Path,
+) -> Result<ResolvedProgram, String> {
+    if program.is_empty() {
+        return Err("the program is empty".to_owned());
+    }
+    let has_separator = program.contains('/') || (cfg!(windows) && program.contains(['\\', ':']));
+    let found = if has_separator {
+        find_in(&cwd.join(program), env_set, env_remove)
+    } else {
+        let path = crate::env::child_env(env_set, env_remove, "PATH");
+        path.iter()
+            .flat_map(std::env::split_paths)
+            .filter(|entry| !entry.as_os_str().is_empty())
+            .find_map(|entry| find_in(&cwd.join(entry).join(program), env_set, env_remove))
+    };
+    found.ok_or_else(|| format!("{program:?} was not found on the PATH of the launch environment"))
+}
+
+#[cfg(windows)]
+fn find_in(
+    candidate: &Path,
+    env_set: &[(String, String)],
+    env_remove: &[String],
+) -> Option<ResolvedProgram> {
+    // `symlink_metadata` = an app execution alias (a reparse point under WindowsApps) counts without being followed.
+    let present = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir());
+    let classify = |path: PathBuf| {
+        let direct = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com"));
+        ResolvedProgram {
+            path,
+            shim: !direct,
+        }
+    };
+    if candidate.extension().is_some() && present(candidate) {
+        return Some(classify(candidate.to_path_buf()));
+    }
+    let pathext = crate::env::child_env(env_set, env_remove, "PATHEXT")
+        .map(|v| v.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut exts: Vec<&str> = pathext
+        .split(';')
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .collect();
+    if exts.is_empty() {
+        exts = DEFAULT_PATHEXT.split(';').collect();
+    }
+    exts.into_iter().find_map(|ext| {
+        let mut name = candidate.as_os_str().to_owned();
+        name.push(ext);
+        let path = PathBuf::from(name);
+        present(&path).then(|| classify(path))
+    })
+}
+
+#[cfg(windows)]
+const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC";
+
+#[cfg(unix)]
+fn find_in(
+    candidate: &Path,
+    _env_set: &[(String, String)],
+    _env_remove: &[String],
+) -> Option<ResolvedProgram> {
+    use std::os::unix::ffi::OsStrExt;
+    let is_file = std::fs::metadata(candidate).is_ok_and(|m| m.is_file());
+    // The mode bits alone say nothing about this user: `access` weighs owner, group, ACLs and a read-only mount.
+    let executable = std::ffi::CString::new(candidate.as_os_str().as_bytes())
+        // SAFETY: a NUL-terminated path for the duration of the call.
+        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0);
+    (is_file && executable).then(|| ResolvedProgram {
+        path: candidate.to_path_buf(),
+        shim: false,
+    })
+}
+
+/// How to start a resolved program ([`launch_command`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchCommand {
+    /// The program with its args, which the spawner quotes as usual.
+    Direct { program: String, args: Vec<String> },
+    /// `program` (`cmd.exe`) with `line` appended to its command line as is (Windows `raw_arg`) — quoting `line` again
+    /// breaks it.
+    ConsoleLine { program: String, line: String },
+}
+
+/// How to start a resolved program, as `launch-spec` in the agent harness WIT states: a direct binary runs as itself with
+/// the args as given; a Windows script shim runs as `cmd.exe /d /v:off /s /c "<program> <args>"` — each item quoted by
+/// [`argv_quoted`], the whole line inside one more pair of quotes — and then the launch is refused (`Err` = the reason,
+/// fail-closed) when the program path or any argument breaks [`console_line_refusal`]'s rule.
+// ADR-0439
+pub fn launch_command(
+    resolved: &ResolvedProgram,
+    args: Vec<String>,
+) -> Result<LaunchCommand, String> {
+    let Some(program) = resolved.path.to_str() else {
+        return Err(format!(
+            "the program path {:?} is not valid UTF-8",
+            resolved.path
+        ));
+    };
+    if !resolved.shim {
+        return Ok(LaunchCommand::Direct {
+            program: program.to_owned(),
+            args,
+        });
+    }
+    let items: Vec<&str> = std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .collect();
+    if let Some(reason) = console_line_refusal(&items) {
+        return Err(reason);
+    }
+    let line = items
+        .iter()
+        .map(|item| argv_quoted(item))
+        .collect::<Vec<_>>()
+        .join(" ");
+    // Without `/s`, `cmd.exe /c` keeps the quotes only when the line holds exactly two and no special character between
+    //   them, and otherwise strips the first and the last — a quoted program path then splits at its space (measured).
+    //   `/s` strips exactly the outer pair added here (the Node.js / cross-spawn convention); `/d` skips AutoRun; `/v:off`
+    //   keeps delayed expansion off even when the registry (`DelayedExpansion`) turns it on, so `!NAME!` stays as written.
+    Ok(LaunchCommand::ConsoleLine {
+        program: "cmd.exe".to_owned(),
+        line: format!("/d /v:off /s /c \"{line}\""),
+    })
+}
+
+/// One item quoted by the Windows argv convention (`ArgvQuote`, as portable-pty's `append_quoted` spells it): left as is
+/// unless it is empty or holds a space, TAB, LF, VT or `"`; otherwise inside quotes, with each inner `"` as `\"` and the
+/// backslashes right before an inner `"` or the closing quote doubled.
+fn argv_quoted(item: &str) -> String {
+    if !item.is_empty() && !item.contains([' ', '\t', '\n', '\u{b}', '"']) {
+        return item.to_owned();
+    }
+    let mut out = String::from('"');
+    let mut backslashes = 0;
+    for c in item.chars() {
+        if c == '\\' {
+            backslashes += 1;
+            continue;
+        }
+        let doubled = if c == '"' {
+            backslashes * 2 + 1
+        } else {
+            backslashes
+        };
+        out.extend(std::iter::repeat_n('\\', doubled));
+        backslashes = 0;
+        out.push(c);
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
+}
+
+/// Why `cmd.exe` would not pass these items (the program path, then each argument) through unchanged — `None` = they
+/// pass. `cmd.exe` reads its line itself: it only counts quotes (the `\"` escape of an argument's inner `"` means nothing
+/// to it), `& | < > ^` act outside its quotes, `%NAME%` expands even inside them and a control character cuts or bends
+/// the line. Refused, for every item alike:
+/// - an item [`argv_quoted`] leaves unquoted (not empty, no space, TAB, LF, VT or `"`) holding `& | < > ^`;
+/// - an item holding a `"` and one of `& | < > ^` (between its escaped quotes the text is outside `cmd.exe`'s quotes);
+/// - two or more `%` over the whole line (a lone `%` stays);
+/// - an item with an odd number of `"` (it flips the quoting of every later item);
+/// - an item holding a control character.
+// ADR-0092
+// ADR-0439
+pub fn console_line_refusal(items: &[&str]) -> Option<String> {
+    const ACTS: &[char] = &['&', '|', '<', '>', '^'];
+    let percents: usize = items.iter().map(|item| item.matches('%').count()).sum();
+    if percents >= 2 {
+        return Some("the command line holds two or more '%', which cmd.exe expands".to_owned());
+    }
+    for item in items {
+        let quoted = item.is_empty() || item.contains([' ', '\t', '\n', '\u{b}', '"']);
+        if item.chars().any(char::is_control) {
+            return Some(format!("{item:?} holds a control character"));
+        }
+        if item.matches('"').count() % 2 == 1 {
+            return Some(format!("{item:?} holds an odd number of '\"'"));
+        }
+        if item.contains(ACTS) && (!quoted || item.contains('"')) {
+            return Some(format!(
+                "{item:?} holds one of & | < > ^ where cmd.exe acts on it"
+            ));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -153,5 +368,271 @@ mod tests {
             assert_eq!(program, "cli");
             assert_eq!(wrapped, args);
         }
+    }
+
+    #[test]
+    fn console_line_refusal_follows_each_case_of_the_launch_spec_rule() {
+        for (items, refused) in [
+            (vec!["C:/npm/claude.cmd", "--flag", "a b"], false),
+            (vec!["C:/npm/claude.cmd", "priming <b> text"], false),
+            (vec!["C:/npm/claude.cmd", r"D:\R&D Projects"], false),
+            (vec!["C:/npm/claude.cmd", r"D:\100% Projects"], false),
+            (vec!["C:/npm/claude.cmd", "", "x"], false),
+            (vec!["C:/npm/claude.cmd", r#"say "hi" there"#], false),
+            (vec!["C:/npm/claude.cmd", "a&b"], true),
+            (vec!["C:/npm/claude.cmd", "a|b"], true),
+            (vec!["C:/npm/claude.cmd", "x>y"], true),
+            (vec!["C:/npm/claude.cmd", "a^b"], true),
+            (vec!["C:/R&D/claude.cmd"], true),
+            (vec!["C:/npm/claude.cmd", r#"say "a&b" now"#], true),
+            (vec!["C:/npm/claude.cmd", "100% a", "50% b"], true),
+            (vec!["C:/npm/claude.cmd", "%PATH%"], true),
+            (vec!["C:/npm/claude.cmd", r#"one " quote"#], true),
+            (vec!["C:/npm/claude.cmd", "line\nbreak"], true),
+            (vec!["C:/npm/claude.cmd", "tab\there"], true),
+        ] {
+            assert_eq!(console_line_refusal(&items).is_some(), refused, "{items:?}");
+        }
+    }
+
+    #[test]
+    fn launch_command_runs_a_direct_binary_as_is_and_wraps_only_a_shim() {
+        let args = vec!["a&b".to_owned()];
+        let direct = ResolvedProgram {
+            path: PathBuf::from("C:/bin/tool.exe"),
+            shim: false,
+        };
+        assert_eq!(
+            launch_command(&direct, args.clone()),
+            Ok(LaunchCommand::Direct {
+                program: "C:/bin/tool.exe".to_owned(),
+                args: args.clone()
+            })
+        );
+        let shim = ResolvedProgram {
+            path: PathBuf::from("C:/npm dir/tool.cmd"),
+            shim: true,
+        };
+        assert!(
+            launch_command(&shim, args).is_err(),
+            "a refused argument fails the launch"
+        );
+        assert_eq!(
+            launch_command(&shim, vec!["plain".to_owned(), "x y".to_owned()]),
+            Ok(LaunchCommand::ConsoleLine {
+                program: "cmd.exe".to_owned(),
+                line: r#"/d /v:off /s /c ""C:/npm dir/tool.cmd" plain "x y"""#.to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn argv_quoted_quotes_only_when_needed_and_doubles_backslashes_before_a_quote() {
+        for (item, quoted) in [
+            ("plain", "plain"),
+            (r"C:\dir\x", r"C:\dir\x"),
+            ("", r#""""#),
+            ("a b", r#""a b""#),
+            ("tab\there", "\"tab\there\""),
+            (r#"say "hi""#, r#""say \"hi\"""#),
+            (r"C:\a b\", r#""C:\a b\\""#),
+            (r#"a\"b"#, r#""a\\\"b""#),
+        ] {
+            assert_eq!(argv_quoted(item), quoted, "{item:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_program_uses_the_path_of_the_launch_env_not_the_working_folder() {
+        let root = std::env::temp_dir().join(format!("engram-resolve-{}", std::process::id()));
+        let bin = root.join("bin");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let name = if cfg!(windows) {
+            "probe-tool.cmd"
+        } else {
+            "probe-tool"
+        };
+        for dir in [&bin, &cwd] {
+            std::fs::write(dir.join(name), "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+            }
+        }
+        let env = vec![("PATH".to_owned(), bin.to_string_lossy().into_owned())];
+        let found = resolve_program("probe-tool", &env, &[], &cwd).unwrap();
+        assert!(
+            crate::fs::same_path(&found.path, &bin.join(name)),
+            "{found:?}"
+        );
+        assert_eq!(found.shim, cfg!(windows));
+        assert!(resolve_program("probe-tool", &[], &["PATH".to_owned()], &cwd).is_err());
+        let relative = resolve_program(&format!("./{name}"), &env, &[], &cwd).unwrap();
+        assert_eq!(relative.path, cwd.join(format!("./{name}")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A file whose mode has execute bits, but none this user holds, is skipped for a later `PATH` entry. (As root,
+    /// `access(X_OK)` passes any file with an execute bit, so the case cannot be made there.)
+    #[cfg(unix)]
+    #[test]
+    fn resolve_program_skips_a_file_this_user_may_not_execute() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: reads the effective user id.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("engram-resolve-x-{}", std::process::id()));
+        let (first, second) = (root.join("first"), root.join("second"));
+        for (dir, mode) in [(&first, 0o655), (&second, 0o755)] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("probe-tool"), "").unwrap();
+            std::fs::set_permissions(
+                dir.join("probe-tool"),
+                std::fs::Permissions::from_mode(mode),
+            )
+            .unwrap();
+        }
+        let path = std::env::join_paths([&first, &second]).unwrap();
+        let env = vec![("PATH".to_owned(), path.to_string_lossy().into_owned())];
+        let found = resolve_program("probe-tool", &env, &[], &root).unwrap();
+        assert_eq!(found.path, second.join("probe-tool"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Runs the real `cmd.exe` on the line [`launch_command`] builds for a probe `.cmd` in `program_dir`, passed as is
+    /// (`raw_arg`) after `switches_before` (`cmd.exe` switches placed ahead of the wrapping's own). The probe writes the
+    /// line it received (`%*`, before cmd parses it again) into a file under `root`. Answers that text, and whether a
+    /// marker command smuggled into the line ran.
+    #[cfg(windows)]
+    fn run_probe(
+        root: &Path,
+        program_dir: &Path,
+        switches_before: &str,
+        args: &[&str],
+    ) -> (Option<String>, bool) {
+        use std::os::windows::process::CommandExt;
+        // The rem-echo trick: with echo on, cmd prints the rem line after percent expansion and before it would act on
+        //   `&`, `|`, `<`, `>`, so the received text lands in the file as is.
+        let probe = "@echo off\r\nsetlocal DisableDelayedExpansion\r\nset prompt=$G\r\n>\"%PROBE_OUT%\" (\r\n  @echo on\r\n  @for %%a in (4) do (\r\n    rem #%*#\r\n  )\r\n)\r\n@echo off\r\n";
+        std::fs::create_dir_all(program_dir).unwrap();
+        let program = program_dir.join("probe.cmd");
+        std::fs::write(&program, probe).unwrap();
+        let out = root.join(format!("received-{}.txt", uuid::Uuid::new_v4()));
+        let marker = root.join("marker.txt");
+        let _ = std::fs::remove_file(&marker);
+        let resolved = ResolvedProgram {
+            path: program,
+            shim: true,
+        };
+        let args: Vec<String> = args
+            .iter()
+            .map(|a| a.replace("{marker}", &marker.to_string_lossy()))
+            .collect();
+        let Ok(LaunchCommand::ConsoleLine { program, line }) = launch_command(&resolved, args)
+        else {
+            panic!("the rule refused the items or did not wrap the shim");
+        };
+        let status = std::process::Command::new(program)
+            .raw_arg(format!("{switches_before}{line}"))
+            .env("PROBE_OUT", &out)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.code().is_some());
+        let received = std::fs::read_to_string(&out).ok().and_then(|text| {
+            let start = text.find('#')?;
+            let end = text.rfind('#')?;
+            (end > start).then(|| text[start + 1..end].to_owned())
+        });
+        (received, marker.exists())
+    }
+
+    /// Today's working launches pass the rule and reach the shim unchanged: `<` `>` inside a quoted text, folders like
+    /// `D:\R&D Projects` and `D:\100% Projects`, an empty argument and an even number of inner quotes.
+    #[cfg(windows)]
+    #[test]
+    fn wrapped_launches_the_rule_accepts_reach_a_real_cmd_shim_unchanged() {
+        let dir = std::env::temp_dir().join(format!("engram-shim-{}", uuid::Uuid::new_v4()));
+        let (received, smuggled) = run_probe(
+            &dir,
+            &dir,
+            "",
+            &[
+                "plain",
+                "priming <b> text",
+                r"D:\R&D Projects",
+                r"D:\100% Projects",
+                "",
+                r#"say "hi" there"#,
+                "a & echo x>{marker}",
+            ],
+        );
+        assert_eq!(
+            received.as_deref(),
+            Some(r#"plain "priming <b> text" "D:\R&D Projects" "D:\100% Projects" "" "say \"hi\" there" "a & echo x>"#)
+                .map(|prefix| format!("{prefix}{}\"", dir.join("marker.txt").display()))
+                .as_deref()
+        );
+        assert!(!smuggled, "a command inside a quoted argument ran");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A shim whose path holds a space, `&` or `%` starts and gets its arguments unchanged — without `/s`, `cmd.exe /c`
+    /// strips the first and last quote of such a line and splits the program path at its space.
+    #[cfg(windows)]
+    #[test]
+    fn a_shim_in_a_folder_with_a_space_ampersand_or_percent_starts_through_real_cmd() {
+        let dir = std::env::temp_dir().join(format!("engram-shim-{}", uuid::Uuid::new_v4()));
+        let cases: [(&str, &[&str], &str); 3] = [
+            ("a b", &["plain"], "plain"),
+            ("a b", &["x y"], r#""x y""#),
+            ("D R&D 100% x", &["plain"], "plain"),
+        ];
+        let received: Vec<_> = cases
+            .iter()
+            .map(|(folder, args, _)| run_probe(&dir, &dir.join(folder), "", args).0)
+            .collect();
+        let expected: Vec<_> = cases.iter().map(|c| Some(c.2.to_owned())).collect();
+        assert_eq!(received, expected);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `!NAME!` in an argument reaches the shim as written even when delayed expansion is on before the wrapping's own
+    /// switches — standing in for the registry's `DelayedExpansion`, which this test cannot set: the wrapping's `/v:off`
+    /// turns it off again (a later `/v` switch wins — measured). Without `/v:off` the shim receives the values.
+    #[cfg(windows)]
+    #[test]
+    fn an_exclamation_name_reaches_a_real_cmd_shim_as_written_with_delayed_expansion_on() {
+        let dir = std::env::temp_dir().join(format!("engram-shim-{}", uuid::Uuid::new_v4()));
+        let (received, _) = run_probe(&dir, &dir, "/v:on ", &["!PATH!", "a !OS! b"]);
+        assert_eq!(received.as_deref(), Some(r#"!PATH! "a !OS! b""#));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Why the rule refuses an unquoted `&`: real `cmd.exe` runs what follows it as a second command.
+    #[cfg(windows)]
+    #[test]
+    fn an_unquoted_ampersand_runs_a_second_command_in_real_cmd() {
+        assert!(console_line_refusal(&["C:/x/probe.cmd", "a&echo"]).is_some());
+        let dir = std::env::temp_dir().join(format!("engram-shim-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("marker.txt");
+        let status = {
+            use std::os::windows::process::CommandExt;
+            std::process::Command::new("cmd.exe")
+                .raw_arg(format!("/c echo a&echo x>\"{}\"", marker.display()))
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap()
+        };
+        assert!(status.success());
+        assert!(marker.exists(), "the second command did not run");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

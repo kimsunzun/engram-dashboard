@@ -17,6 +17,7 @@ pub mod data_dir;
 #[cfg(feature = "test-harness")]
 pub mod experiment;
 mod file_hooks;
+pub mod harnesses;
 pub mod identity;
 pub mod instance;
 mod link;
@@ -754,6 +755,12 @@ pub async fn run() -> Result<(), i32> {
         }
     };
 
+    // 5d) Agent harness plugins: read the manifests only — fast, so it may come before the publish; the modules compile
+    //   after the publish (8.5). ADR-0439
+    let harness_registry = Arc::new(engram_dashboard_plugin_host::HarnessRegistry::scan(
+        &harnesses::plugin_folders(&layout),
+    ));
+
     // 6) AgentManager wiring.
     let wiring = build_daemon_wiring(&layout, control, flush_tx.clone(), idle_coalescer.clone());
     // `wiring` keeps holding the registry and hands it to the accept loop together — untying it would allow a mismatched pair (ADR-0129 `DaemonWiring`).
@@ -772,6 +779,7 @@ pub async fn run() -> Result<(), i32> {
         Arc::new(multiview.clone()),
         wiring.usage.clone(),
         wiring.library_commands(),
+        Arc::new(harnesses::RegistryHarnesses(harness_registry.clone())),
     )));
 
     // 6.4) idle gate assembly — turn observation is loaded directly by the core from the output pump, so nothing to wire here.
@@ -854,6 +862,9 @@ pub async fn run() -> Result<(), i32> {
         "daemon started — {DAEMON_FILE} written"
     );
 
+    // 8.5) Compile the plugin modules off the start-up path, with wasmtime's cache in the data folder (ADR-0439).
+    harnesses::spawn_module_load(harness_registry.clone(), layout.wasm_cache_dir());
+
     // Do not revive a periodic job that republishes a vanished file (ADR-0135 decision 4): the file cannot be deleted while we hold it, and an app
     //   silently rewriting a file the user just deleted is reported as a bug in every precedent.
 
@@ -901,6 +912,8 @@ pub async fn run() -> Result<(), i32> {
     }
 
     flush_worker.shutdown().await;
+    // Plugin threads end once their queued calls are answered.
+    harness_registry.shutdown();
 
     // ADR-0086: graceful shutdown of the control channel MCP server (after agent cleanup — remaining sessions are cleaned up with it).
     if let Some(handle) = mcp_server_handle.take() {
@@ -1033,6 +1046,7 @@ async fn start_test_server_inner(
         Arc::new(multiview.clone()),
         wiring.usage.clone(),
         wiring.library_commands(),
+        Arc::new(harnesses::NoHarnesses),
     )));
     // This server does not wire the MCP control plane (Noop above), so the accept loop is the only consumer of the bus; the assembly uses the same function as production.
     let (command_bus, command_sweeper) = command_delivery::CommandBus::new(

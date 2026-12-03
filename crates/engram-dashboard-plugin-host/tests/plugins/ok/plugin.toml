@@ -1,0 +1,29 @@
+# Two harnesses; the guest answers `resume-failure-kind` for `ok-b` only.
+id = "ok"
+version = "0.1.0"
+api = "0.1.0"
+wasm = "plugin.wasm"
+
+[[agent_harnesses]]
+id = "ok-a"
+name = "OK A"
+llm_create = { allowed = false, reason = "test plugin" }
+
+[agent_harnesses.mail]
+cli_entrance = false
+cli_mail = false
+mcp_terminal = "none"
+mcp_chat = "none"
+reads_messages = false
+
+[[agent_harnesses]]
+id = "ok-b"
+name = "OK B"
+llm_create = { allowed = false, reason = "test plugin" }
+
+[agent_harnesses.mail]
+cli_entrance = false
+cli_mail = false
+mcp_terminal = "none"
+mcp_chat = "none"
+reads_messages = false

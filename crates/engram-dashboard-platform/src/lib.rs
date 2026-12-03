@@ -17,13 +17,14 @@
 //!   links — Windows junction, path keys and path comparison, folder-path normalization, the Win32 reserved-device-name test, file
 //!   identity, the network share a path is on, a rename that never replaces, clearing read-only below a folder without following
 //!   links, a folder's modified time, opening a file for reading without following its last name, a path as
-//!   forward-slash text) · [`spawn`] (windowless spawn,
+//!   forward-slash text, opening with the final path of the handle and listing a folder through it, whether a path is under
+//!   another) · [`spawn`] (windowless spawn,
 //!   tree-root spawn with a kill handle — Windows = suspended, put in the group, resume; preparing a child a group owner adopts;
 //! "program not found" verdict; spawning outside this process's Job — Windows WMI, unix `setsid`) · [`shell`] (interactive default
-//!   shell, wrapping a CLI in a console shell) · [`env`] (home dir, executable name/sibling path, env var name
+//!   shell, wrapping a CLI in a console shell, resolving a program as its child would and the refusal rule of that wrapping) · [`env`] (home dir, executable name/sibling path, env var name
 //! comparison) · [`window`] (identity, placement and z-order, restoring placement, topmost window under the cursor, diagnostics,
 //!   foreground checks, title bar chrome, snap overlay behind feature `snap-overlay`) ·
-//! [`input`] (cursor position, primary button, Esc state) · [`os`] (whether the host uses Windows path rules) · [`pty`]
+//! [`input`] (cursor position, primary button, Esc state) · [`os`] (whether the host uses Windows path rules, the host OS family) · [`pty`]
 //!   (whether closing a pseudo-terminal waits for its output to be read).
 //!   Module headers and public docs are the source of truth.
 //!
@@ -209,6 +210,8 @@
 //!   features: the plugin API a plugin module links (ADR-0438); it does not call this crate either.
 //! - **Pair** — transport → at least 1 line (its tokio dependency is unconditional). If the pattern breaks or the
 //!   `cargo tree` output form changes, the 0 expectations pass blind.
+//! - **Not a target** — plugin-host: it carries tokio through `wasmtime-wasi`, which is why the wasm host is its own crate
+//!   and not part of agent (ADR-0439).
 //! - ★**Do not remove the `^…␣` anchor of the pattern (including the trailing space)**★ — with `--prefix none` the crate name comes at the
 //!   very start of the line, so
 //!   the anchor is exact. Without it, the agent side bites `termios` (via portable-pty) and the 0 expectation breaks (measured).

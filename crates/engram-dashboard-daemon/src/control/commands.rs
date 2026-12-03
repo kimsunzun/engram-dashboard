@@ -15,12 +15,13 @@ use std::sync::Arc;
 use crate::conn_port::ConnId;
 use engram_dashboard_agent::commands::{
     make_table, resolve_in, AgentBackend, AgentCommandHost, AgentOutputFormat, AgentRosterRow,
-    LibraryAddMountOk, LibraryCommandHost, LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk,
-    LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict,
-    LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk,
-    LibraryRestoreOk, LibraryStatusOk, ListedBundleArg, PresetAddOk, PresetCheckOk,
-    PresetPreviewFolderOk, PresetSection, PresetSetBackendOk, PresetView, RefreshErrorRow,
-    RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow, INPUT_AFFECTING, SHELL_ONLY,
+    HarnessListHost, LibraryAddMountOk, LibraryCommandHost, LibraryCopyOk, LibraryEmptyTrashOk,
+    LibraryFoldersOk, LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind,
+    LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk,
+    LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk, ListedBundleArg, PresetAddOk,
+    PresetCheckOk, PresetPreviewFolderOk, PresetSection, PresetSetBackendOk, PresetView,
+    RefreshErrorRow, RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow,
+    INPUT_AFFECTING, SHELL_ONLY,
 };
 use engram_dashboard_agent::launch::{escape_controls, Reason};
 use engram_dashboard_agent::library_commands::{
@@ -60,15 +61,19 @@ use super::mcp_server::{CommandTableSlot, RosterBroadcastSlot};
 /// different books. Non-production assemblies plug in [`NoUsageLimits`].
 /// `library` must be the service `manager` launches through (production: `DaemonWiring.library`), or the bus edits one
 /// library and launches read another. Assemblies without one plug in [`NoLibrary`].
+/// `harnesses` = the plugin registry the daemon scanned (production: [`RegistryHarnesses`](crate::harnesses::RegistryHarnesses));
+/// assemblies that scan no plugin folder plug in [`NoHarnesses`](crate::harnesses::NoHarnesses).
 // ADR-0155
 // ADR-0231
 // ADR-0386
+// ADR-0439
 pub fn make_daemon_table(
     manager: Arc<AgentManager>,
     broadcast: Arc<RosterBroadcastSlot>,
     lease: Arc<dyn InputLease>,
     usage: Arc<dyn UsageCommandHost>,
     library: Arc<dyn LibraryCommandHost>,
+    harnesses: Arc<dyn HarnessListHost>,
 ) -> DaemonTable {
     DaemonTable {
         table: make_table(
@@ -76,6 +81,7 @@ pub fn make_daemon_table(
             Arc::new(LateRosterBroadcast(broadcast)),
             usage,
             library,
+            harnesses,
         ),
         roster: manager,
         lease,
@@ -751,7 +757,7 @@ mod tests {
     // ADR-0231
     #[test]
     fn the_daemon_table_holds_every_cli_agent_verb() {
-        const BUS_ONLY: [&str; 40] = [
+        const BUS_ONLY: [&str; 41] = [
             "agent.attachPreset",
             "agent.cancelQueuedInput",
             "agent.detachPreset",
@@ -762,6 +768,7 @@ mod tests {
             "agent.reorderPresets",
             "agent.resolve",
             "agent.setWorkspace",
+            "harness.list",
             "library.addMount",
             "library.copy",
             "library.delete",
@@ -799,6 +806,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         );
 
         let mut held: Vec<&str> = table.specs().map(|spec| spec.name).collect();
@@ -826,6 +834,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         );
         call(
             &table,
@@ -868,6 +877,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         );
 
         register_one(&table);
@@ -890,6 +900,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         )));
         slot
     }
@@ -1064,6 +1075,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         );
 
         let broadcast = Arc::new(CountingBroadcast::default());
@@ -1131,6 +1143,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         );
         let ids = names
             .iter()
@@ -1328,6 +1341,7 @@ mod tests {
             lease.clone(),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         );
 
         for target in [json!("   "), json!(5)] {
@@ -1364,6 +1378,7 @@ mod tests {
             lease.clone(),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         );
 
         let listed = call_daemon_command(
@@ -1401,6 +1416,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         )));
         let bus = DaemonLocalCommands::new(slot);
 
@@ -1440,6 +1456,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         );
         for name in INPUT_AFFECTING {
             let spec = table
@@ -1470,6 +1487,7 @@ mod tests {
             Arc::new(NoInputLeases),
             usage,
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         )
     }
 
@@ -1548,6 +1566,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         );
         let refusing = [
             ("library.status", json!({})),
@@ -1631,6 +1650,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         );
         let created = call(
             &table,
@@ -1678,6 +1698,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         );
 
         let err = call(
@@ -1723,6 +1744,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(crate::harnesses::NoHarnesses),
         );
         for folder in ["../x", "/abs", "a:b", "rules/"] {
             let err = call(&table, "library.refresh", json!({ "folder": folder }))
@@ -2137,6 +2159,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::clone(&library) as Arc<dyn LibraryCommandHost>,
+            Arc::new(crate::harnesses::NoHarnesses),
         )));
         (slot, library)
     }

@@ -97,6 +97,9 @@ engram-dashboard-command = { path = "../engram-dashboard-command" }
 #   bin `roundtrip-smoke` builds its service through the same `build_library_service` over `--builtin-dir` and
 #   reads the loaded built-in priming (`builtin::file_of`, `LibraryService::builtin_priming_text` — ADR-0370).
 engram-dashboard-asset-library = { path = "../engram-dashboard-asset-library" }
+# ADR-0439: the agent harness plugin host (manifest scan, wasmtime host, registry). The daemon adapts its registry to the
+#   agent crate's port (`harnesses.rs`); the agent crate never depends on it (it carries tokio through wasmtime-wasi — gate 7).
+engram-dashboard-plugin-host = { path = "../engram-dashboard-plugin-host" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
 # ★ADR-0129 slice 1 — `tokio-tungstenite` was moved down to [dev-dependencies]★: its use in this crate's production code

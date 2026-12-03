@@ -1,0 +1,16 @@
+# No `wasm` key: every function answers from this manifest.
+id = "manifest-only"
+version = "0.1.0"
+api = "0.1.0"
+
+[[agent_harnesses]]
+id = "manifest-only"
+name = "Manifest Only"
+llm_create = { allowed = false, reason = "test plugin" }
+
+[agent_harnesses.mail]
+cli_entrance = false
+cli_mail = false
+mcp_terminal = "none"
+mcp_chat = "none"
+reads_messages = false

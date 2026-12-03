@@ -1,0 +1,384 @@
+//! `PluginHarness` — the one host-side harness: every function has a default built from the manifest, and a call goes to
+//! the guest only for the (harness id, function) pairs the guest listed in `overrides()` (ADR-0438 decision 1). The host
+//! trait that answers the defaults arrives with the agent crate's `AgentHarness` (S52.3); here each export is a guest
+//! call that answers `None` when the guest does not answer that pair.
+// ADR-0438
+// ADR-0439
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use engram_dashboard_agent_harness_api as api;
+
+use crate::manifest::HarnessManifest;
+use crate::runtime::{CallError, PluginShared, PluginState};
+
+/// One harness of a plugin. Cheap to clone and owned, so a caller holds it with no registry lock while it waits on the
+/// plugin thread (ADR-0439 decision 3).
+#[derive(Clone)]
+pub struct PluginHarness {
+    manifest: HarnessManifest,
+    plugin_id: String,
+    shared: Arc<PluginShared>,
+}
+
+/// The answer of one export: `None` = the guest does not answer this pair (the manifest default applies); `Some(Err)` =
+/// the guest should answer but did not (loading, disabled, busy, late or trapped).
+pub type GuestAnswer<T> = Option<Result<T, CallError>>;
+
+macro_rules! guest_call {
+    ($self:ident, $function:literal, $deadline:ident, |$harness:ident, $store:ident, $id:ident| $call:expr) => {{
+        if !$self.overrides($function) {
+            return None;
+        }
+        let $id = $self.manifest.id.clone();
+        Some($self.shared.call($deadline, move |$harness, $store| $call))
+    }};
+}
+
+impl PluginHarness {
+    pub(crate) fn new(
+        manifest: HarnessManifest,
+        plugin_id: String,
+        shared: Arc<PluginShared>,
+    ) -> Self {
+        Self {
+            manifest,
+            plugin_id,
+            shared,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.manifest.id
+    }
+
+    pub fn manifest(&self) -> &HarnessManifest {
+        &self.manifest
+    }
+
+    pub fn plugin_id(&self) -> &str {
+        &self.plugin_id
+    }
+
+    /// The plugin's state, which is this harness's state.
+    pub fn state(&self) -> PluginState {
+        self.shared.state()
+    }
+
+    /// Whether the guest answers `function` (an export name as written in the WIT) for this harness. While the module's
+    /// pairs are not known (loading, or a load that failed) every pair counts as answered, so a call fails with the
+    /// plugin's state instead of silently taking a manifest default (fail-closed, ADR-0438 decision 5).
+    pub fn overrides(&self, function: &str) -> bool {
+        match self.shared.overrides.get() {
+            Some(pairs) => pairs.contains(&(self.manifest.id.clone(), function.to_owned())),
+            None => true,
+        }
+    }
+
+    /// The pairs of this harness the guest answers, by export name.
+    pub fn overridden_functions(&self) -> Vec<String> {
+        self.shared
+            .overrides
+            .get()
+            .map(|pairs| {
+                pairs
+                    .iter()
+                    .filter(|(harness, _)| *harness == self.manifest.id)
+                    .map(|(_, function)| function.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn materialize(
+        &self,
+        req: api::LaunchReq,
+        deadline: Instant,
+    ) -> GuestAnswer<Result<api::Materialized, String>> {
+        guest_call!(self, "materialize", deadline, |h, store, id| {
+            Ok(h.call_materialize(store, &id, &req.into())?.map(Into::into))
+        })
+    }
+
+    pub fn terminal_launch(
+        &self,
+        req: api::LaunchReq,
+        artifacts: api::Artifacts,
+        deadline: Instant,
+    ) -> GuestAnswer<Result<api::LaunchSpec, String>> {
+        guest_call!(self, "terminal-launch", deadline, |h, store, id| {
+            Ok(
+                h.call_terminal_launch(store, &id, &req.into(), &artifacts.into())?
+                    .map(Into::into),
+            )
+        })
+    }
+
+    pub fn chat_launch(
+        &self,
+        req: api::LaunchReq,
+        artifacts: api::Artifacts,
+        deadline: Instant,
+    ) -> GuestAnswer<Result<api::ChatSpec, String>> {
+        guest_call!(self, "chat-launch", deadline, |h, store, id| {
+            Ok(
+                h.call_chat_launch(store, &id, &req.into(), &artifacts.into())?
+                    .map(Into::into),
+            )
+        })
+    }
+
+    pub fn resume_failure_kind(
+        &self,
+        evidence: String,
+        deadline: Instant,
+    ) -> GuestAnswer<Option<String>> {
+        guest_call!(self, "resume-failure-kind", deadline, |h, store, id| {
+            h.call_resume_failure_kind(store, &id, &evidence)
+        })
+    }
+
+    pub fn permission_answer(
+        &self,
+        req: api::PermissionReq,
+        deadline: Instant,
+    ) -> GuestAnswer<Option<String>> {
+        guest_call!(self, "permission-answer", deadline, |h, store, id| {
+            h.call_permission_answer(store, &id, &req.into())
+        })
+    }
+
+    pub fn usage_probe_spec(
+        &self,
+        req: api::ProbeReq,
+        deadline: Instant,
+    ) -> GuestAnswer<Option<api::ProbeSpec>> {
+        guest_call!(self, "usage-probe-spec", deadline, |h, store, id| {
+            Ok(h.call_usage_probe_spec(store, &id, &req.into())?
+                .map(Into::into))
+        })
+    }
+
+    pub fn usage_parse(
+        &self,
+        output: api::ProbeOutput,
+        deadline: Instant,
+    ) -> GuestAnswer<Result<api::UsageObservation, api::ProbeError>> {
+        guest_call!(self, "usage-parse", deadline, |h, store, id| {
+            Ok(h.call_usage_parse(store, &id, &output.into())?
+                .map(Into::into)
+                .map_err(Into::into))
+        })
+    }
+
+    pub fn usage_from_meta(
+        &self,
+        meta_json: String,
+        profile_env: api::EnvList,
+        deadline: Instant,
+    ) -> GuestAnswer<Option<api::UsageObservation>> {
+        guest_call!(self, "usage-from-meta", deadline, |h, store, id| {
+            Ok(
+                h.call_usage_from_meta(store, &id, &meta_json, &profile_env)?
+                    .map(Into::into),
+            )
+        })
+    }
+
+    pub fn settings_loads(
+        &self,
+        mode: api::LaunchMode,
+        deadline: Instant,
+    ) -> GuestAnswer<api::ModeLoads> {
+        guest_call!(self, "settings-loads", deadline, |h, store, id| {
+            Ok(h.call_settings_loads(store, &id, mode.into())?.into())
+        })
+    }
+
+    pub fn settings_accepts_skill_name(
+        &self,
+        name: String,
+        mode: api::LaunchMode,
+        deadline: Instant,
+    ) -> GuestAnswer<bool> {
+        guest_call!(
+            self,
+            "settings-accepts-skill-name",
+            deadline,
+            |h, store, id| { h.call_settings_accepts_skill_name(store, &id, &name, mode.into()) }
+        )
+    }
+
+    pub fn settings_folder_entry_blocks(
+        &self,
+        folder: String,
+        deadline: Instant,
+    ) -> GuestAnswer<bool> {
+        guest_call!(
+            self,
+            "settings-folder-entry-blocks",
+            deadline,
+            |h, store, id| { h.call_settings_folder_entry_blocks(store, &id, &folder) }
+        )
+    }
+
+    pub fn settings_working_folder_blocks(
+        &self,
+        cwd: String,
+        mode: api::LaunchMode,
+        deadline: Instant,
+    ) -> GuestAnswer<Option<api::Reason>> {
+        guest_call!(
+            self,
+            "settings-working-folder-blocks",
+            deadline,
+            |h, store, id| {
+                Ok(
+                    h.call_settings_working_folder_blocks(store, &id, &cwd, mode.into())?
+                        .map(Into::into),
+                )
+            }
+        )
+    }
+
+    pub fn settings_notice_codes(
+        &self,
+        mode: api::LaunchMode,
+        deadline: Instant,
+    ) -> GuestAnswer<api::NoticeCodes> {
+        guest_call!(self, "settings-notice-codes", deadline, |h, store, id| {
+            Ok(h.call_settings_notice_codes(store, &id, mode.into())?
+                .into())
+        })
+    }
+
+    pub fn settings_folder_listing_at_launch(
+        &self,
+        mode: api::LaunchMode,
+        deadline: Instant,
+    ) -> GuestAnswer<bool> {
+        guest_call!(
+            self,
+            "settings-folder-listing-at-launch",
+            deadline,
+            |h, store, id| { h.call_settings_folder_listing_at_launch(store, &id, mode.into()) }
+        )
+    }
+
+    pub fn settings_folder_load_set(
+        &self,
+        folder: api::FolderListing,
+        mode: api::LaunchMode,
+        deadline: Instant,
+    ) -> GuestAnswer<api::FolderLoadSet> {
+        guest_call!(
+            self,
+            "settings-folder-load-set",
+            deadline,
+            |h, store, id| {
+                Ok(
+                    h.call_settings_folder_load_set(store, &id, &folder.into(), mode.into())?
+                        .into(),
+                )
+            }
+        )
+    }
+
+    pub fn settings_skill_format(
+        &self,
+        file_name: String,
+        folder_name: String,
+        text: String,
+        mode: api::LaunchMode,
+        deadline: Instant,
+    ) -> GuestAnswer<api::SkillFormat> {
+        guest_call!(self, "settings-skill-format", deadline, |h, store, id| {
+            Ok(h.call_settings_skill_format(
+                store,
+                &id,
+                &file_name,
+                &folder_name,
+                &text,
+                mode.into(),
+            )?
+            .into())
+        })
+    }
+
+    pub fn settings_command_line_args(
+        &self,
+        raw_json: String,
+        deadline: Instant,
+    ) -> GuestAnswer<Result<Vec<String>, api::Reason>> {
+        guest_call!(
+            self,
+            "settings-command-line-args",
+            deadline,
+            |h, store, id| {
+                Ok(h.call_settings_command_line_args(store, &id, &raw_json)?
+                    .map_err(Into::into))
+            }
+        )
+    }
+
+    pub fn settings_command_line_fits(
+        &self,
+        line: api::CommandLine,
+        deadline: Instant,
+    ) -> GuestAnswer<Result<Vec<api::Reason>, api::Reason>> {
+        guest_call!(
+            self,
+            "settings-command-line-fits",
+            deadline,
+            |h, store, id| {
+                Ok(h.call_settings_command_line_fits(store, &id, &line.into())?
+                    .map(|notices| notices.into_iter().map(Into::into).collect())
+                    .map_err(Into::into))
+            }
+        )
+    }
+
+    pub fn settings_instructions_append(
+        &self,
+        mode: api::LaunchMode,
+        deadline: Instant,
+    ) -> GuestAnswer<bool> {
+        guest_call!(
+            self,
+            "settings-instructions-append",
+            deadline,
+            |h, store, id| { h.call_settings_instructions_append(store, &id, mode.into()) }
+        )
+    }
+
+    pub fn settings_native_skill_roots(
+        &self,
+        places: api::NativePlaces,
+        mode: api::LaunchMode,
+        deadline: Instant,
+    ) -> GuestAnswer<api::NativeSkillRoots> {
+        guest_call!(
+            self,
+            "settings-native-skill-roots",
+            deadline,
+            |h, store, id| {
+                Ok(
+                    h.call_settings_native_skill_roots(store, &id, &places.into(), mode.into())?
+                        .into(),
+                )
+            }
+        )
+    }
+
+    pub fn settings_root_skills(
+        &self,
+        root: api::FolderListing,
+        deadline: Instant,
+    ) -> GuestAnswer<api::FolderLoadSet> {
+        guest_call!(self, "settings-root-skills", deadline, |h, store, id| {
+            Ok(h.call_settings_root_skills(store, &id, &root.into())?
+                .into())
+        })
+    }
+}

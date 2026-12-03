@@ -12,12 +12,12 @@ use uuid::Uuid;
 use engram_dashboard_agent::backend;
 use engram_dashboard_agent::commands::{
     make_table, AgentBackend, AgentCommandHost, AgentOutputFormat as DeclaredOutputFormat,
-    LibraryAddMountOk, LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind,
-    LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk,
-    LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk,
-    ListedBundleArg, PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection,
-    PresetSetBackendOk, PresetView, RosterChanged, TrashAddressRow, UsageCommandHost,
-    UsageVendorRow,
+    HarnessListHost, HarnessListing, LibraryAddMountOk, LibraryCopyOk, LibraryEmptyTrashOk,
+    LibraryFoldersOk, LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind,
+    LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk,
+    LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk, ListedBundleArg, PresetAddOk,
+    PresetCheckOk, PresetPreviewFolderOk, PresetSection, PresetSetBackendOk, PresetView,
+    RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow,
 };
 use engram_dashboard_agent::failure::AgentFailureKind;
 use engram_dashboard_agent::launch::{
@@ -1581,6 +1581,14 @@ impl UsageCommandHost for NoUsage {
     }
 }
 
+struct NoHarnesses;
+
+impl HarnessListHost for NoHarnesses {
+    fn list(&self) -> Vec<HarnessListing> {
+        Vec::new()
+    }
+}
+
 /// The library port of a table these tests never send a `library.*` command to.
 struct NoLibrary;
 
@@ -1838,6 +1846,7 @@ fn the_bus_spawn_delivers_the_notices_and_answers_a_block_with_its_reasons() {
         Arc::new(NoRoster),
         Arc::new(NoUsage),
         Arc::new(NoLibrary),
+        Arc::new(NoHarnesses),
     );
     let spawn = || {
         let mut args = json!({ "target": id.to_string() });

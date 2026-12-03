@@ -37,6 +37,14 @@ pub fn path_key(path: &Path) -> PathKey {
     PathKey(path.as_os_str().to_owned())
 }
 
+/// Whether `path` is `root` or below it — whole components compared after [`path_key`] folding, so the same spelling
+/// rules apply (the caller picks one spelling for both, such as two final paths of [`super::open_final`]).
+// ADR-0439
+pub fn is_within(path: &Path, root: &Path) -> bool {
+    std::path::PathBuf::from(path_key(path).0)
+        .starts_with(std::path::PathBuf::from(path_key(root).0))
+}
+
 /// Whether two paths are spelled the same except for case — exactly `path_key(a) == path_key(b)` (rules · the spelling the caller
 /// picks = [`path_key`]). It compares a pair; tables keyed by path use [`path_key`].
 pub fn same_path(a: &Path, b: &Path) -> bool {
@@ -85,6 +93,16 @@ fn upcase_unit(unit: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_within_compares_whole_components_with_case_folded_as_the_os_does() {
+        let root = Path::new("/data/engram");
+        assert!(is_within(Path::new("/data/engram"), root));
+        assert!(is_within(Path::new("/data/engram/plugins/x"), root));
+        assert!(!is_within(Path::new("/data/engram-other/x"), root));
+        assert!(!is_within(Path::new("/data"), root));
+        assert_eq!(is_within(Path::new("/DATA/Engram/x"), root), cfg!(windows));
+    }
 
     // (a, b, does NTFS read them as the same name) — measured 2026-11-01 (the volume set of the mapping comment above). On other
     //   OSes any spelling difference is a different name.

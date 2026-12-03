@@ -5,6 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use engram_dashboard_agent::commands::HarnessListHost;
 use engram_dashboard_agent::launch::{
     BlockReason, LaunchBlocked, LaunchKit, LaunchKitSource, LaunchPlan, LaunchPorts,
     NoopLaunchKits, PrepareError, Reason,
@@ -32,6 +33,8 @@ use engram_dashboard_daemon::control::mcp_server::{
     RosterBroadcastSlot,
 };
 use engram_dashboard_daemon::control::registry::ControlRegistry;
+use engram_dashboard_daemon::harnesses::{NoHarnesses, RegistryHarnesses};
+use engram_dashboard_plugin_host::{HarnessRegistry, HostEngine, PluginFolders};
 use futures_util::future::BoxFuture;
 
 // ── harness ────────────────────────────────────────────────────────────────────────
@@ -311,14 +314,20 @@ async fn fixture(tag: &str) -> Fixture {
 
 /// `with_table = false` reproduces an assembly where the table is not yet plugged in (the 503 contract); otherwise the table is plugged in as in production.
 async fn fixture_with_table(tag: &str, with_table: bool) -> Fixture {
-    fixture_assembled(tag, with_table, None).await
+    fixture_assembled(tag, with_table, None, Arc::new(NoHarnesses)).await
 }
 
 /// Builds the launch-kit source of a fixture from its profile registry (a race needs to change it mid-check).
 type KitsOf = Box<dyn FnOnce(Arc<ProfileRegistry>) -> Arc<dyn LaunchKitSource>>;
 
-/// `kits` = the manager's launch-kit source (`None` = the Noop default, today's launch).
-async fn fixture_assembled(tag: &str, with_table: bool, kits: Option<KitsOf>) -> Fixture {
+/// `kits` = the manager's launch-kit source (`None` = the Noop default, today's launch). `harnesses` = the harness
+/// registry port `harness.list` reads.
+async fn fixture_assembled(
+    tag: &str,
+    with_table: bool,
+    kits: Option<KitsOf>,
+    harnesses: Arc<dyn HarnessListHost>,
+) -> Fixture {
     let registry = Arc::new(ControlRegistry::new());
     let manager_slot = Arc::new(ManagerSlot::new());
     let broadcast = Arc::new(CountingBroadcast::default());
@@ -377,6 +386,7 @@ async fn fixture_assembled(tag: &str, with_table: bool, kits: Option<KitsOf>) ->
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            harnesses,
         )));
     }
 
@@ -1298,6 +1308,7 @@ async fn the_listing_carries_both_sources_with_the_help_bytes_intact() {
             "agent.resolve",
             "agent.setWorkspace",
             "agent.spawn",
+            "harness.list",
             "library.addMount",
             "library.copy",
             "library.delete",
@@ -2186,7 +2197,7 @@ async fn a_refused_launch_is_a_conflict_without_a_roster_tail() {
         ),
     ];
     for (tag, kits, args, ending) in cases {
-        let f = fixture_assembled(tag, true, Some(kits)).await;
+        let f = fixture_assembled(tag, true, Some(kits), Arc::new(NoHarnesses)).await;
         seed_shell_agent(&f.manager, "worker");
 
         let (status, body) = f
@@ -2208,4 +2219,173 @@ async fn a_refused_launch_is_a_conflict_without_a_roster_tail() {
         );
         f.shutdown_agents();
     }
+}
+
+// ── agent harnesses (`harness.list` — ADR-0439) ────────────────────────────────────────────
+
+/// Copies plugin-host's test plugins into a data folder's `plugins/`. A wasm plugin whose component is not built fails the
+/// test — run `node scripts/build-plugins.mjs`.
+fn plant_test_plugins(data_root: &std::path::Path, names: &[&str]) {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../engram-dashboard-plugin-host/tests/plugins");
+    for name in names {
+        let from = source.join(name);
+        let to = data_root.join("plugins").join(name);
+        std::fs::create_dir_all(&to).unwrap();
+        let manifest = std::fs::read_to_string(from.join("plugin.toml")).unwrap();
+        std::fs::write(to.join("plugin.toml"), &manifest).unwrap();
+        if manifest.lines().any(|line| line.starts_with("wasm = ")) {
+            let wasm = from.join("plugin.wasm");
+            assert!(
+                wasm.is_file(),
+                "{} is missing — run: node scripts/build-plugins.mjs",
+                wasm.display()
+            );
+            std::fs::copy(&wasm, to.join("plugin.wasm")).unwrap();
+        }
+    }
+}
+
+/// The daemon's start-up order over one data folder: scan, then compile the modules and read the icons (here waited for).
+fn scanned_registry(data_root: &std::path::Path) -> Arc<HarnessRegistry> {
+    let registry = Arc::new(HarnessRegistry::scan(&PluginFolders {
+        install: None,
+        data: data_root.join("plugins"),
+        data_root: data_root.to_path_buf(),
+    }));
+    registry.load_modules(&HostEngine::new(None).expect("engine"));
+    registry.load_icons();
+    registry
+}
+
+fn harness_rows(body: &serde_json::Value) -> Vec<(String, String)> {
+    body["harnesses"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no rows: {body}"))
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().unwrap().to_owned(),
+                row["state"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// AC7 on the control plane: `harness.list` through the production table lists the scanned plugins (good ones ready;
+/// broken ones — a bad manifest, a panic, a compute spin, an import loop, a memory grow — in error with their reason),
+/// the daemon keeps answering other commands, and a restart over the same folder reads it again.
+#[tokio::test]
+async fn harness_list_answers_the_scanned_plugins_and_a_restart_reads_the_folder_again() {
+    let data_root =
+        std::env::temp_dir().join(format!("engram-harness-list-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data_root);
+    plant_test_plugins(
+        &data_root,
+        &[
+            "ok",
+            "manifest-only",
+            "bad-manifest",
+            "panic",
+            "spin",
+            "spin-imports",
+            "grow",
+        ],
+    );
+
+    let registry = tokio::task::spawn_blocking({
+        let data_root = data_root.clone();
+        move || scanned_registry(&data_root)
+    })
+    .await
+    .unwrap();
+    let f = fixture_assembled(
+        "harness-list",
+        true,
+        None,
+        Arc::new(RegistryHarnesses(registry.clone())),
+    )
+    .await;
+    let (status, body) = f.call(serde_json::json!({ "name": "harness.list" })).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    let rows = harness_rows(&body);
+    for (id, state) in [
+        ("ok-a", "Ready"),
+        ("ok-b", "Ready"),
+        ("manifest-only", "Ready"),
+        ("bad-manifest", "Error"),
+        ("panic", "Error"),
+        ("spin", "Error"),
+        ("spin-imports", "Error"),
+        ("grow", "Error"),
+    ] {
+        assert!(
+            rows.contains(&(id.to_owned(), state.to_owned())),
+            "{id} {state}: {body}"
+        );
+    }
+    let error_of = |id: &str| {
+        body["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .and_then(|r| r["error"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    // Each reason names its cause: the panic trapped, fuel ran out, the grow hit the memory limit. The import loop is
+    //   cut by the 5 s wall-clock cap ("interrupt") — unless the guest's own work between the calls burns its fuel
+    //   first: past 100 messages a call the log import returns at once, so a fast machine may get there. Either trap
+    //   stops it.
+    for (id, causes) in [
+        ("panic", &["trapped"][..]),
+        ("spin", &["fuel"]),
+        ("spin-imports", &["interrupt", "fuel"]),
+        ("grow", &["forcing trap when growing memory"]),
+    ] {
+        let error = error_of(id);
+        assert!(
+            causes.iter().any(|cause| error.contains(cause)),
+            "{id}: {error}"
+        );
+    }
+    assert!(
+        body["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["icon"].is_null()),
+        "{body}"
+    );
+    // A broken plugin did not take the daemon down: other commands still answer.
+    let (status, listed) = f.call(serde_json::json!({ "name": "agent.list" })).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{listed}");
+    assert!(listed["agents"].is_array(), "{listed}");
+    registry.shutdown();
+    drop(f);
+
+    // A restart scans the folder again: a plugin added meanwhile is listed.
+    plant_test_plugins(&data_root, &["trap-call"]);
+    let registry = tokio::task::spawn_blocking({
+        let data_root = data_root.clone();
+        move || scanned_registry(&data_root)
+    })
+    .await
+    .unwrap();
+    let f = fixture_assembled(
+        "harness-list-2",
+        true,
+        None,
+        Arc::new(RegistryHarnesses(registry.clone())),
+    )
+    .await;
+    let (_, body) = f.call(serde_json::json!({ "name": "harness.list" })).await;
+    assert!(
+        harness_rows(&body).contains(&("trap-call".to_owned(), "Ready".to_owned())),
+        "{body}"
+    );
+    registry.shutdown();
+    drop(f);
+    let _ = std::fs::remove_dir_all(&data_root);
 }

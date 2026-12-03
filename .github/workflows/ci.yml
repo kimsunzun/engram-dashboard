@@ -132,6 +132,16 @@ jobs:
         with:
           key: backend
 
+      # ADR-0439: the plugin-host integration tests load the test plugins' wasm modules, which are build output (gitignored)
+      #   — without this step they fail with "run: node scripts/build-plugins.mjs". Both test steps that run them (the
+      #   workspace regression and `plugin-host gate 1`) come after it. The script also reads every module's
+      #   `engram:api-version` section and fails unless each copy equals the API crate's `API_VERSION` — the check that a
+      #   real guest built through `export_harness_plugin!` carries it (ADR-0438). Node = the runner's own, as for the Hangul
+      #   check in the gates job; the wasm32-wasip2 target comes from rust-toolchain.toml.
+      - name: 'plugin-host: build the test plugins (node scripts/build-plugins.mjs)'
+        shell: bash
+        run: node scripts/build-plugins.mjs --locked
+
       # `--locked` goes on everything below: when the committed Cargo.lock is stale, it fails instead of quietly re-resolving.
       #
       # ★2026-08-24: `--exclude engram-dashboard` was removed — the shell package is in this regression too★
@@ -301,6 +311,12 @@ jobs:
       - name: cargo test -p engram-dashboard-agent
         shell: bash
         run: cargo test --locked -p engram-dashboard-agent
+
+      # ADR-0439 (gate 1 of 3): the wasm plugin host crate stands on its own feature set too — the same stand-alone axis
+      #   as the crates above. Its integration tests need the modules the build-plugins step at the top of this job wrote.
+      - name: 'plugin-host gate 1: cargo test -p engram-dashboard-plugin-host'
+        shell: bash
+        run: cargo test --locked -p engram-dashboard-plugin-host
 
       # ADR-0311 decision 6 (gate 1 of 4): the asset-library crate stands up on its own — its dependency rule (exactly agent ·
       #   platform · command · base, no test feature) is its reason to be a separate crate. Invariants and gates = that
@@ -590,17 +606,34 @@ jobs:
             *) echo "FAIL — rg errored (exit $rc)"; exit 1 ;;
           esac
 
+      # ADR-0439 decision 1 (gate 3 of 3) · ADR-0003: the plugin-host crate is Tauri-free — the headless daemon links it.
+      #   Same check and limits as `asset-library gate 4` above; a direct `tauri*` dependency is caught by gate 2.
+      - name: 'plugin-host gate 3: no `use tauri` line in the plugin-host crate src'
+        shell: bash
+        run: |
+          set +e
+          d=crates/engram-dashboard-plugin-host/src
+          if [ ! -d "$d" ]; then echo "FAIL — gate target directory is missing: $d (renamed or moved?)"; exit 1; fi
+          hits=$(rg "^\s*use tauri" "$d/")
+          rc=$?
+          set -e
+          case "$rc" in
+            1) echo "PASS — 0 matches" ;;
+            0) echo "FAIL — expected 0 matches, found:"; printf '%s\n' "$hits"; exit 1 ;;
+            *) echo "FAIL — rg errored (exit $rc)"; exit 1 ;;
+          esac
+
       # ADR-0134: if a new crate name (`command`) is not in the alternation, messaging using the tool crate goes uncaught.
       #   ADR-0175's `base` · ADR-0266's `platform` · ADR-0177's `transport` are put in the alternation for the same reason.
       #   ★Every time a new workspace crate appears, add its name here, and remove deleted crates★ (the hand-written
       #   alternation is this regex's biggest hole, and the ceiling gate below covers that hole).
-      #   `asset_library` = ADR-0311 decision 6 (asset-library gate 3 of 4).
+      #   `asset_library` = ADR-0311 decision 6 (asset-library gate 3 of 4). `plugin_host` = ADR-0439.
       #   But a bin-only member with no lib target (`engram-dashboard-cli`) is not added — it is not a crate that can be called (ADR-0285). The day such a member gets a lib, add its name here.
       - name: 'Gate: messaging kernel isolation — no workspace crate refs'
         shell: bash
         run: |
           set +e
-          hits=$(rg "engram_dashboard_(agent|agent_harness_api|asset_library|base|daemon|protocol|command|platform|transport)" crates/engram-dashboard-messaging/src/)
+          hits=$(rg "engram_dashboard_(agent|agent_harness_api|asset_library|base|daemon|plugin_host|protocol|command|platform|transport)" crates/engram-dashboard-messaging/src/)
           rc=$?
           set -e
           case "$rc" in
@@ -973,23 +1006,27 @@ jobs:
       # ★Do not delete the pair (daemon → 1 or more lines)★ — if agent is renamed, its prefix changes or the pattern gets a typo, the 0-expectation line
       #   loses the name to match and passes blind. If the shell package is renamed, `cargo tree -p` dies and it is a FAIL.
       # ★Do not drop the `^…␣` anchor (trailing space)★ — without it other names with the same prefix get caught (the same as platform gate ⑦).
-      - name: 'shell gate 1: no agent crate in the shell release graph (shell = 0, daemon >= 1)'
+      # ADR-0439: the plugin-host crate (the wasm host — wasmtime) is held to the same rule and checked the same way, each
+      #   crate with its own pair: the shell owns no agents and no harnesses; the daemon wires the harness registry.
+      - name: 'shell gate 1: no agent or plugin-host crate in the shell release graph (shell = 0, daemon >= 1)'
         shell: bash
         run: |
           shell_agent_gate() {
-            local tree hits n rc
-            tree=$(cargo tree --locked -p engram-dashboard -e normal,build --target all --all-features --prefix none) || { echo "FAIL — cargo tree -p engram-dashboard errored"; return 1; }
-            rc=0; hits=$(printf '%s\n' "$tree" | rg '^engram-dashboard-agent ') || rc=$?
-            [ "$rc" -le 1 ] || { echo "FAIL — rg errored (exit $rc)"; return 1; }
-            if [ -n "$hits" ]; then echo "FAIL — the shell production graph (normal · build) has agent (ADR-0270 — the shell does not depend on agent):"; printf '%s\n' "$hits"; return 1; fi
-            echo "shell normal/build graph: 0 agent line(s)"
-            tree=$(cargo tree --locked -p engram-dashboard-daemon -e normal,build --target all --all-features --prefix none) || { echo "FAIL — cargo tree -p engram-dashboard-daemon errored"; return 1; }
-            rc=0; hits=$(printf '%s\n' "$tree" | rg '^engram-dashboard-agent ') || rc=$?
-            [ "$rc" -le 1 ] || { echo "FAIL — rg errored (exit $rc)"; return 1; }
-            if [ -z "$hits" ]; then echo "FAIL — pair: 0 agent lines in the daemon production graph too — did the crate name change or is the pattern broken? (then the 0-expectation above passes blind)"; return 1; fi
-            n=$(printf '%s\n' "$hits" | wc -l | tr -d '[:space:]')
-            echo "daemon normal/build graph: $n agent line(s)"
-            echo "PASS — no agent in the shell production graph (pair: daemon $n lines)"
+            local shell_tree daemon_tree crate hits n rc
+            shell_tree=$(cargo tree --locked -p engram-dashboard -e normal,build --target all --all-features --prefix none) || { echo "FAIL — cargo tree -p engram-dashboard errored"; return 1; }
+            daemon_tree=$(cargo tree --locked -p engram-dashboard-daemon -e normal,build --target all --all-features --prefix none) || { echo "FAIL — cargo tree -p engram-dashboard-daemon errored"; return 1; }
+            for crate in engram-dashboard-agent engram-dashboard-plugin-host; do
+              rc=0; hits=$(printf '%s\n' "$shell_tree" | rg "^$crate ") || rc=$?
+              [ "$rc" -le 1 ] || { echo "FAIL — rg errored (exit $rc)"; return 1; }
+              if [ -n "$hits" ]; then echo "FAIL — the shell production graph (normal · build) has $crate (ADR-0270 · ADR-0439 — the shell depends on neither):"; printf '%s\n' "$hits"; return 1; fi
+              echo "shell normal/build graph: 0 $crate line(s)"
+              rc=0; hits=$(printf '%s\n' "$daemon_tree" | rg "^$crate ") || rc=$?
+              [ "$rc" -le 1 ] || { echo "FAIL — rg errored (exit $rc)"; return 1; }
+              if [ -z "$hits" ]; then echo "FAIL — pair: 0 $crate lines in the daemon production graph too — did the crate name change or is the pattern broken? (then the 0-expectation above passes blind)"; return 1; fi
+              n=$(printf '%s\n' "$hits" | wc -l | tr -d '[:space:]')
+              echo "daemon normal/build graph: $n $crate line(s)"
+            done
+            echo "PASS — no agent or plugin-host in the shell production graph (pairs: daemon >= 1 each)"
           }
           shell_agent_gate
 
@@ -1344,6 +1381,50 @@ jobs:
           esac
           echo "PASS"
 
+      # ADR-0439 decision 1 (gate 2 of 3): the plugin-host package's direct workspace dependencies are exactly
+      #   agent-harness-api · base · platform · plugin-host (itself), and the same tree holds no direct `tauri*` package (the
+      #   headless daemon links this crate). The agent crate joins the list when the host implements the agent crate's
+      #   `AgentHarness` (S52.3); the agent crate never depends on this one — it reaches the registry through a port it defines.
+      #   Same shape and flags as `asset-library gate 2`; a name-set match, not a line count.
+      - name: 'plugin-host gate 2: direct workspace deps — exactly agent-harness-api · base · platform · plugin-host, no tauri'
+        shell: bash
+        run: |
+          set +e
+          tree=$(cargo tree --locked -p engram-dashboard-plugin-host --depth 1 --prefix none -e normal,dev,build --target all --all-features)
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then echo "FAIL — cargo tree exited $rc"; printf '%s\n' "$tree"; exit 1; fi
+          set +e
+          lines=$(printf '%s\n' "$tree" | rg "^engram-dashboard")
+          rgrc=$?
+          set -e
+          if [ "$rgrc" -gt 1 ]; then echo "FAIL — rg errored (exit $rgrc)"; exit 1; fi
+          got=$(printf '%s\n' "$lines" | awk 'NF { print $1 }' | sort -u)
+          want=$(sort -u <<'PLUGIN_HOST_DEPS'
+          engram-dashboard-agent-harness-api
+          engram-dashboard-base
+          engram-dashboard-platform
+          engram-dashboard-plugin-host
+          PLUGIN_HOST_DEPS
+          )
+          echo "found direct workspace dep(s):"
+          printf '%s\n' "$got"
+          if [ "$got" != "$want" ]; then
+            echo "FAIL — expected exactly these names(first column):"
+            printf '%s\n' "$want"
+            exit 1
+          fi
+          set +e
+          tauri=$(printf '%s\n' "$tree" | rg "^tauri")
+          trc=$?
+          set -e
+          case "$trc" in
+            1) echo "no direct tauri package" ;;
+            0) echo "FAIL — expected no direct tauri package, found:"; printf '%s\n' "$tauri"; exit 1 ;;
+            *) echo "FAIL — rg errored (exit $trc)"; exit 1 ;;
+          esac
+          echo "PASS"
+
       # ADR-0266 invariant 「production OS branching only inside the platform crate」 — PASS only if the list of `.rs` files outside platform that use OS cfg predicates
       #   is exactly the list below (pair: the same matcher hits 1 or more files inside platform). ★The list (heredoc) · the regex
       #   (`os_cfg_re`) · the file finder function (`os_cfg_files`) live only here★ — the local substitute (`.claude/skill-bindings/qa-verify.md` 「gates 잡」) runs this step as is. # hangul-ok
@@ -1617,8 +1698,9 @@ jobs:
           esac
 
       # TRD S21 trd-3 §2-4 (edge vocabulary gate ①, daemon half — 3-3 U6 · ADR-0129 · ADR-0310): the daemon's network row
-      #   (`crates/engram-dashboard-daemon/src/link/`) names neither the agent crate, the asset library nor the messaging
-      #   kernel — it reaches the upper layers only through the `conn_port` contract. It takes over the deleted net gates 1
+      #   (`crates/engram-dashboard-daemon/src/link/`) names neither the agent crate, the asset library, the messaging
+      #   kernel nor the plugin host (ADR-0439) — it reaches the upper layers only through the `conn_port` contract. A new
+      #   upper-layer crate joins the alternation below. It takes over the deleted net gates 1
       #   (no daemon · messaging names) and 2b (no agent runtime) for the code that moved out of net. PASS = 0 matches.
       # ★Comments are in scope (intended)★ — vocabulary leaks first through comments and test helpers. A comment that must
       #   name the wall writes the name with a parenthesized letter (`engram_dashboard_(a)gent`).
@@ -1626,13 +1708,13 @@ jobs:
       #   directory. A missing directory fails the same check.
       # ★Known limit★ — the wall is on crate names: a path through another daemon module (`crate::agent_conn::…`) is not
       #   caught, as in the shell half (`shell gate 4`).
-      - name: 'daemon gate 1: link vocabulary — no agent, asset-library or messaging crate names in daemon link'
+      - name: 'daemon gate 1: link vocabulary — no agent, asset-library, messaging or plugin-host crate names in daemon link'
         shell: bash
         run: |
           set +e
           d=crates/engram-dashboard-daemon/src/link
           if [ ! -f "$d/mod.rs" ]; then echo "FAIL — module root is not $d/mod.rs (moved or renamed? a root outside the directory escapes the scan)"; exit 1; fi
-          hits=$(rg -n "engram_dashboard_(agent|asset_library|messaging)" "$d/")
+          hits=$(rg -n "engram_dashboard_(agent|asset_library|messaging|plugin_host)" "$d/")
           rc=$?
           set -e
           case "$rc" in
@@ -1672,6 +1754,8 @@ jobs:
       #   3. agent-harness-api → 0 lines, all features — the plugin API a plugin module links (ADR-0438); `--all-features` takes in
       #      the `guest` feature's dependencies, the side that reaches the module.
       #   4. Pair: transport → at least 1 line (ADR-0278 form) — its tokio dependency is unconditional.
+      #   Not a target: plugin-host — the wasm host carries tokio through `wasmtime-wasi` (ADR-0439); it is a crate of its
+      #   own so that line 1 stays at 0.
       #   Targets · scope · limits canonical = the `crates/engram-dashboard-platform/src/lib.rs` header gate ⑦.
       # ★Do not drop the `^…␣` anchor (with its trailing space)★: as a bare substring the pattern catches ter(mio)s, the
       #   expectation stops being 0, and a person has to judge every run (= the gate is dead).

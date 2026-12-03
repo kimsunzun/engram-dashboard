@@ -1,5 +1,5 @@
 # Cargo workspace root (S12 phase 1). Static linking.
-# 12 members: protocol (boundary contract) · base (bottom foundation layer — logging and general helpers, leaf crate, ADR-0175 · ADR-0269) ·
+# 13 members: protocol (boundary contract) · base (bottom foundation layer — logging and general helpers, leaf crate, ADR-0175 · ADR-0269) ·
 #   platform (OS layer — operational code that varies by OS, 0 workspace crate dependencies, ADR-0266 · ADR-0275) ·
 #   agent (agent core, 0 Tauri imports — the old core, ADR-0175) · asset-library (the preset library — workspace
 #   dependencies exactly agent · platform · command · base, ADR-0311) · command (command-bus tooling — 0 workspace
@@ -8,6 +8,7 @@
 #   transport (reusable transport lib — 0 workspace crate dependencies, ADR-0177) ·
 #   daemon (agent host + assembly room) · cli (control-plane CLI engram.exe — bin only, ADR-0273) ·
 #   agent-harness-api (the plugin API a plugin module links — 0 workspace crate dependencies, ADR-0438) ·
+#   plugin-host (the agent harness plugin host — workspace dependencies exactly agent-harness-api · base · platform, ADR-0439) ·
 #   src-tauri (daemon client shell).
 [workspace]
 resolver = "2"
@@ -38,6 +39,9 @@ members = [
     # ADR-0436 · ADR-0438: the agent harness plugin API (WIT world + mirrored records + guest export helper) — leaf crate, 0 workspace
     #   crate dependencies, because a plugin module links it. Its invariant is defined in the header of that crate's lib.rs.
     "crates/engram-dashboard-agent-harness-api",
+    # ADR-0439: the agent harness plugin host (manifest scan, wasmtime host, registry) — its own crate because wasmtime-wasi
+    #   carries tokio and the agent crate must stay free of an async runtime. Its invariants are in the header of that crate's lib.rs.
+    "crates/engram-dashboard-plugin-host",
     "src-tauri",
 ]
 

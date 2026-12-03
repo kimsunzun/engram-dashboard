@@ -70,7 +70,8 @@ declare_commands! {
     //   the launch deadline class too. Hook components (ADR-0420) land in it as well: `LibraryKind` gains `Hook` ·
     //   `HookFile`, `library.folders` rows gain `hook`, every preset view gains `hooks`, `preset.save` /
     //   `preset.check` take an optional `hooks` and `preset.reorder` the section word `hooks`. The read
-    //   `library.referenceGraph` is added in it too (ADR-0427), its answer naming the narrowed-to node in `focus`.
+    //   `library.referenceGraph` is added in it too (ADR-0427), its answer naming the narrowed-to node in `focus`. So is
+    //   `harness.list` (ADR-0439).
     // v8: `agent.resolve` added (ADR-0307 · TRD S28 §6).
     // v7: the answer of `agent.list` gained `store` — the state of the two registry stores (agents · presets) (ADR-0291 R17 · D6).
     // v6: `agent.interrupt` (ADR-0237) · `usage.get`·`usage.refresh` (TRD S21 usage-limit-slot §1-6) added; two branches each raised it to
@@ -201,6 +202,28 @@ declare_commands! {
         state: String,
         /// Carried only on `cancelling` rows — otherwise `null`.
         cancel: Option<QueuedInputCancel>,
+    }
+
+    /// The load state of an agent harness — `Loading` | `Ready` | `Error` | `Disabled` (`harness.list`).
+    enum HarnessStateWord {
+        Loading,
+        Ready,
+        Error,
+        Disabled,
+    }
+
+    /// One row of `harness.list`.
+    struct HarnessRow {
+        id: String,
+        name: String,
+        plugin: String,
+        modes: Vec<String>,
+        folder: String,
+        state: HarnessStateWord,
+        /// Why the harness is `Error` or `Disabled` — otherwise `null`.
+        error: Option<String>,
+        /// The icon as a `data:` URI — only when the request asked for `icons`.
+        icon: Option<String>,
     }
 
     // ── Usage limits (`usage.*` — TRD S21 usage-limit-slot §1-6) ──────────────────────────────────────
@@ -1175,6 +1198,23 @@ declare_commands! {
         /// Upstream original text — ★`Debug` prints the original; do not put it into logs with `{:?}`★ (the doc of `UsageVendorRow.upstream`).
         upstream: Option<String>,
     } errors [NOT_FOUND];
+
+    // ADR-0439: the harness registry read through [`HarnessListHost`] — the daemon adapts the plugin host's registry.
+    /// The agent harnesses (agent program kinds such as Claude Code or Codex) the daemon found in its plugin folders,
+    /// one row each in scan order: `id` (the word other commands take; a plugin refused because its id is already taken
+    /// is listed under that id as `Error`), `name`, `plugin` (the plugin module that
+    /// carries it), `modes` (`terminal` · `chat`), `folder` (the plugin folder), `state` = `Loading` (its module is
+    /// still compiling) | `Ready` | `Error` (the plugin did not load — `error` says why) | `Disabled` (it trapped too
+    /// often and stays off until the daemon restarts — `error` says why). A plugin whose manifest cannot be read is
+    /// one row under its folder name. `icons` = true adds each harness's icon as a `data:` URI in `icon` — for the
+    /// screen; leave it off, an icon is not text.
+    #[effect(Read)]
+    #[since(9)]
+    "harness.list" => args HarnessListArgs {
+        icons: Option<bool>,
+    } -> ok HarnessListOk {
+        harnesses: Vec<HarnessRow>,
+    } errors [];
 
     // ADR-0386
     // A library refusal carries `args` = {code, args, line?}: `code` is the fixed reason, `args` its arguments. Every
@@ -2179,6 +2219,38 @@ pub trait UsageCommandHost: Send + Sync {
     fn refresh(&self, backend: &AgentBackend) -> Option<UsageVendorRow>;
 }
 
+/// The agent harness registry as this crate reads it (a port — ADR-0439 decision 1): plain rows, so this crate never
+/// depends on the plugin host (which carries an async runtime — gate 7). The daemon adapts the plugin host's registry;
+/// assemblies without one plug in a port answering no rows. Synchronous and quick — it reads states, never waits on a
+/// plugin.
+// ADR-0439
+pub trait HarnessListHost: Send + Sync {
+    fn list(&self) -> Vec<HarnessListing>;
+}
+
+/// One harness as [`HarnessListHost`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HarnessListing {
+    pub id: String,
+    pub name: String,
+    pub plugin: String,
+    pub modes: Vec<String>,
+    pub folder: String,
+    pub state: HarnessListState,
+    /// The icon as a `data:` URI — shared, not copied per row; `harness.list` copies it only into an answer that asks
+    /// for icons.
+    pub icon: Option<Arc<str>>,
+}
+
+/// A harness's load state; `Error` and `Disabled` carry the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HarnessListState {
+    Loading,
+    Ready,
+    Error(String),
+    Disabled(String),
+}
+
 /// Bus word → the vendor key of the usage field; `None` = no prober for that word.
 ///
 /// ★Same path as the wire entry★ — both find the prober with [`usage_probe_for`](crate::backend::usage_probe_for) and take its key as the field (wire-side pair: daemon `connection_core`); a key from the incoming spelling would hit different fields.
@@ -2459,14 +2531,18 @@ fn output_format(given: Option<AgentOutputFormat>) -> CoreAgentOutputFormat {
 /// ★`usage` is an argument for the same reason★: the daemon owns the real `usage.*`; assemblies outside production (smoke bins · tests) pass a port without fields, where `usage.*` answers `NOT_FOUND`.
 /// ★`library` likewise★: production passes asset-library's service; other assemblies pass a port that answers
 ///   `library-unavailable` (daemon `NoLibrary`).
+/// ★`harnesses` likewise★: production passes the daemon's adapter of the plugin registry; other assemblies pass a port
+///   with no rows (daemon `NoHarnesses`).
 /// Command growth changes the declaration block and one line here, not the assembly (the executable).
 // ADR-0155
 // ADR-0386
+// ADR-0439
 pub fn make_table(
     host: Arc<dyn AgentCommandHost>,
     notify: Arc<dyn RosterChanged>,
     usage: Arc<dyn UsageCommandHost>,
     library: Arc<dyn LibraryCommandHost>,
+    harnesses: Arc<dyn HarnessListHost>,
 ) -> CommandTable {
     let mut table = CommandTable::new(COMMAND_SPECS);
 
@@ -2589,9 +2665,53 @@ pub fn make_table(
             }),
         )
         .expect("could not plug usage.refresh into the table");
+    table
+        .insert(
+            "harness.list",
+            blocking_handler(move |args: HarnessListArgs| {
+                Ok::<_, CommandError>(verb_harness_list(harnesses.as_ref(), args))
+            }),
+        )
+        .expect("could not plug harness.list into the table");
     crate::library_commands::insert(&mut table, &host, library);
 
     table
+}
+
+fn verb_harness_list(harnesses: &dyn HarnessListHost, args: HarnessListArgs) -> HarnessListOk {
+    let icons = args.icons.unwrap_or(false);
+    let rows = harnesses
+        .list()
+        .into_iter()
+        .map(|listing| {
+            let HarnessListing {
+                id,
+                name,
+                plugin,
+                modes,
+                folder,
+                state,
+                icon,
+            } = listing;
+            let (state, error) = match state {
+                HarnessListState::Loading => (HarnessStateWord::Loading, None),
+                HarnessListState::Ready => (HarnessStateWord::Ready, None),
+                HarnessListState::Error(why) => (HarnessStateWord::Error, Some(why)),
+                HarnessListState::Disabled(why) => (HarnessStateWord::Disabled, Some(why)),
+            };
+            HarnessRow {
+                id,
+                name,
+                plugin,
+                modes,
+                folder,
+                state,
+                error,
+                icon: icon.filter(|_| icons).map(|icon| icon.to_string()),
+            }
+        })
+        .collect();
+    HarnessListOk { harnesses: rows }
 }
 
 fn verb_usage_get(
@@ -3915,6 +4035,69 @@ mod tests {
         }
     }
 
+    /// Fake harness registry port — answers the planted rows.
+    #[derive(Default)]
+    struct FakeHarnesses(Vec<HarnessListing>);
+
+    impl HarnessListHost for FakeHarnesses {
+        fn list(&self) -> Vec<HarnessListing> {
+            self.0.clone()
+        }
+    }
+
+    /// `harness.list` maps each state to its word with the reason in `error`, and carries icons only when asked.
+    #[test]
+    fn harness_list_answers_the_port_rows_with_icons_only_on_request() {
+        let listing = |id: &str, state| HarnessListing {
+            id: id.to_owned(),
+            name: id.to_uppercase(),
+            plugin: "p".to_owned(),
+            modes: vec!["terminal".to_owned()],
+            folder: "D:/plugins/p".to_owned(),
+            state,
+            icon: Some(Arc::from("data:image/svg+xml;base64,AA==")),
+        };
+        let table = make_table(
+            FakeHost::new() as Arc<dyn AgentCommandHost>,
+            Arc::new(FakeNotify::default()) as Arc<dyn RosterChanged>,
+            Arc::new(FakeUsage::default()) as Arc<dyn UsageCommandHost>,
+            crate::library_commands::fake::FakeLibrary::unplugged(),
+            Arc::new(FakeHarnesses(vec![
+                listing("a", HarnessListState::Loading),
+                listing("b", HarnessListState::Ready),
+                listing("c", HarnessListState::Error("bad manifest".to_owned())),
+                listing("d", HarnessListState::Disabled("3 traps".to_owned())),
+            ])) as Arc<dyn HarnessListHost>,
+        );
+        let out = call(&table, "harness.list", json!({})).expect("query succeeds");
+        let rows = out["harnesses"].as_array().expect("rows");
+        let states: Vec<_> = rows
+            .iter()
+            .map(|r| (r["state"].clone(), r["error"].clone()))
+            .collect();
+        assert_eq!(
+            states,
+            vec![
+                (json!("Loading"), json!(null)),
+                (json!("Ready"), json!(null)),
+                (json!("Error"), json!("bad manifest")),
+                (json!("Disabled"), json!("3 traps")),
+            ]
+        );
+        assert!(
+            rows.iter().all(|r| r["icon"].is_null()),
+            "icons without asking: {out}"
+        );
+        assert_eq!(rows[1]["name"], "B");
+        assert_eq!(rows[1]["modes"], json!(["terminal"]));
+        let with_icons =
+            call(&table, "harness.list", json!({ "icons": true })).expect("query succeeds");
+        assert_eq!(
+            with_icons["harnesses"][0]["icon"],
+            "data:image/svg+xml;base64,AA=="
+        );
+    }
+
     /// Fake usage port — records the received backend and returns the planted row (`None` = no field).
     #[derive(Default)]
     struct FakeUsage {
@@ -3954,6 +4137,7 @@ mod tests {
             Arc::clone(&notify) as Arc<dyn RosterChanged>,
             Arc::new(FakeUsage::default()) as Arc<dyn UsageCommandHost>,
             library,
+            Arc::new(FakeHarnesses::default()) as Arc<dyn HarnessListHost>,
         );
         (table, notify)
     }
@@ -4345,6 +4529,7 @@ mod tests {
                 "agent.resolve",
                 "agent.setWorkspace",
                 "agent.spawn",
+                "harness.list",
                 "library.addMount",
                 "library.copy",
                 "library.delete",
@@ -4513,6 +4698,7 @@ mod tests {
             Arc::new(FakeNotify::default()) as Arc<dyn RosterChanged>,
             Arc::new(FakeUsage::default()) as Arc<dyn UsageCommandHost>,
             crate::library_commands::fake::FakeLibrary::unplugged(),
+            Arc::new(FakeHarnesses::default()) as Arc<dyn HarnessListHost>,
         );
 
         let out = call(&table, "agent.list", json!({})).expect("query succeeds");
@@ -6356,6 +6542,7 @@ mod tests {
                 Arc::clone(&notify) as Arc<dyn RosterChanged>,
                 Arc::new(FakeUsage::default()) as Arc<dyn UsageCommandHost>,
                 crate::library_commands::fake::FakeLibrary::unplugged(),
+                Arc::new(FakeHarnesses::default()) as Arc<dyn HarnessListHost>,
             );
 
             let err = call(
@@ -6468,6 +6655,7 @@ mod tests {
                 Arc::clone(&notify) as Arc<dyn RosterChanged>,
                 Arc::new(FakeUsage::default()) as Arc<dyn UsageCommandHost>,
                 crate::library_commands::fake::FakeLibrary::unplugged(),
+                Arc::new(FakeHarnesses::default()) as Arc<dyn HarnessListHost>,
             );
 
             for (name, args) in [
@@ -8229,6 +8417,7 @@ mod tests {
             Arc::new(FakeNotify::default()) as Arc<dyn RosterChanged>,
             Arc::clone(usage) as Arc<dyn UsageCommandHost>,
             crate::library_commands::fake::FakeLibrary::unplugged(),
+            Arc::new(FakeHarnesses::default()) as Arc<dyn HarnessListHost>,
         )
     }
 
