@@ -564,6 +564,14 @@ jobs:
         shell: bash
         run: node scripts/check-hangul.mjs
 
+      # ADR-0441 · ADR-0448: agent harness ids (`claude` · `codex`) stay out of the code outside the places that exist for them — the
+      #   scope, the comment and test-code rules and the exception list format live in scripts/harness-word-gate.mjs; the list itself is
+      #   scripts/harness-word-gate.txt (each entry = path · reason · the stage that ends it). Exit 1 = an uncovered occurrence or an entry
+      #   that covers nothing; exit 2 = the list or the file walk failed — both fail the step.
+      - name: 'harness-word gate: no harness id outside the excepted places'
+        shell: bash
+        run: node scripts/harness-word-gate.mjs
+
       # ★The common trap of all grep gates below — the exit code is inverted★
       # rg ends with "0 if it finds a match, 1 if not, 2 or more on error". But the passing condition of these gates
       # is **0 matches**. So using rg's exit code as the step's success directly inverts the decision exactly.

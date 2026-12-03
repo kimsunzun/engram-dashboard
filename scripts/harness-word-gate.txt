@@ -1,0 +1,73 @@
+# Harness-word gate exceptions (scripts/harness-word-gate.mjs) — TRD S52.3 §3.6 · ADR-0441 · ADR-0448.
+# One entry per line: <target> · <reason> · <until>. <target> = a path (a whole file or folder that exists for the reason),
+#   <path>:<from>-<to> (lines), or <path>@<symbol> (the item declaring it). Built from `node scripts/harness-word-gate.mjs --all`.
+# An entry that covers no occurrence fails the gate — remove it with the code it excuses.
+
+# ── display tables — permanent ───────────────────────────────────────────────────────────────────────
+src/harness-display/ · display-table · permanent
+src/components/slot/richBranding.css · display-table · permanent
+src/styles/theme.css:1-3 · display-table · permanent
+src/styles/theme.css:38-40 · display-table · permanent
+
+# ── kept legacy command ids and their i18n keys — permanent ──────────────────────────────────────────
+src/commands/agentCommands.ts@agentlist.createAgent · legacy-command-id · permanent
+src/commands/agentCommands.ts@agentlist.createTerminal · legacy-command-id · permanent
+src/commands/agentCommands.ts@agentlist.createCodex · legacy-command-id · permanent
+src/commands/agentCommands.ts@agentlist.createCodexJson · legacy-command-id · permanent
+src/commands/agentCommands.ts@agentlist.createJson · legacy-command-id · permanent
+src/commands/agentCommands.ts:247-248 · legacy-command-id · permanent
+src/i18n/en.ts@createTerminal · legacy-command-id · permanent
+src/i18n/en.ts@createJson · legacy-command-id · permanent
+src/i18n/en.ts@createCodex · legacy-command-id · permanent
+src/i18n/en.ts@createCodexJson · legacy-command-id · permanent
+src/i18n/ko.ts@createCodex · legacy-command-id · permanent
+src/i18n/ko.ts@createCodexJson · legacy-command-id · permanent
+
+# ── native registrations and native per-harness code — until S52.3b ─────────────────────────────────
+crates/engram-dashboard-agent/src/backend/claude/ · native-harness · S52.3b
+crates/engram-dashboard-agent/src/backend/codex/ · native-harness · S52.3b
+crates/engram-dashboard-agent/src/backend/native.rs · native-harness · S52.3b
+crates/engram-dashboard-agent/src/backend/mod.rs:13-14 · native-harness · S52.3b
+crates/engram-dashboard-agent/src/backend/mod.rs:21-22 · native-harness · S52.3b
+crates/engram-dashboard-agent/src/backend/mod.rs@InputEncoder · native-harness · S52.3b
+crates/engram-dashboard-agent/src/backend/mod.rs@impl InputEncoder · native-harness · S52.3b
+crates/engram-dashboard-agent/src/backend/hooks.rs@BRACED · native-harness · S52.3b
+crates/engram-dashboard-agent/src/backend/hooks.rs@UNBRACED · native-harness · S52.3b
+
+# ── launch notice texts and hook-trust notices in launch.rs — until S52.5 ───────────────────────────
+crates/engram-dashboard-agent/src/launch.rs@CODEX_TERMINAL_OMITTED · launch-notice · S52.5
+crates/engram-dashboard-agent/src/launch.rs@CODEX_TERMINAL_FOLDER_OMITTED · launch-notice · S52.5
+crates/engram-dashboard-agent/src/launch.rs@CODEX_SAME_NAME_SKILLS · launch-notice · S52.5
+crates/engram-dashboard-agent/src/launch.rs@CODEX_HOOKS_LEFT_OFF · launch-notice · S52.5
+crates/engram-dashboard-agent/src/launch.rs@CODEX_RAW_HOOKS_TRUSTED · launch-notice · S52.5
+crates/engram-dashboard-agent/src/launch.rs@CODEX_HOOKS_UNTRUSTED · launch-notice · S52.5
+crates/engram-dashboard-agent/src/launch.rs@own_wording · launch-notice · S52.5
+
+# ── the usage chain — until S52.6 ────────────────────────────────────────────────────────────────────
+crates/engram-dashboard-protocol/src/domain.rs@enum AgentBackendKind · usage-chain · S52.6
+crates/engram-dashboard-protocol/src/domain.rs@impl AgentBackendKind · usage-chain · S52.6
+src-tauri/src/daemon_client/usage_interest.rs · usage-chain · S52.6
+src-tauri/src/layout/types.rs:50-52 · usage-chain · S52.6
+src-tauri/src/layout/tab_name.rs:58-59 · usage-chain · S52.6
+src-tauri/src/state/convert.rs:168-172 · usage-chain · S52.6
+src-tauri/src/state/convert.rs:697-701 · usage-chain · S52.6
+src-tauri/src/commands/layout.rs@set_usage_slot · usage-chain · S52.6
+src-tauri/src/layout/apply.rs@set_usage_slot · usage-chain · S52.6
+src-tauri/src/layout/apply.rs@set_usage_slot_at · usage-chain · S52.6
+src-tauri/src/layout/commands.rs:628-629 · usage-chain · S52.6
+src-tauri/src/layout/commands.rs:2169-2179 · usage-chain · S52.6
+src-tauri/src/layout/commands.rs@SlotContentWrite · usage-chain · S52.6
+src-tauri/src/layout/commands.rs@slot_content · usage-chain · S52.6
+src/api/types.ts@AgentBackendKind · usage-chain · S52.6
+src/commands/usageCommands.ts · usage-chain · S52.6
+src/commands/slotContentCommands.ts@slot.fill.usage · usage-chain · S52.6
+src/commands/tabCommands.ts@USAGE_SHOW_FIELDS · usage-chain · S52.6
+src/components/slot/UsageSlot.tsx · usage-chain · S52.6
+src/components/slot/VendorIcon.tsx · usage-chain · S52.6
+src/store/usageStore.ts · usage-chain · S52.6
+src/store/viewStore.ts@UsageShows · usage-chain · S52.6
+src/store/viewStore.ts:227-228 · usage-chain · S52.6
+src/i18n/en.ts@vendorClaude · usage-chain · S52.6
+src/i18n/en.ts@vendorCodex · usage-chain · S52.6
+src/i18n/ko.ts@vendorClaude · usage-chain · S52.6
+src/i18n/ko.ts@vendorCodex · usage-chain · S52.6
