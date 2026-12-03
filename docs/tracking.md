@@ -129,8 +129,8 @@ Full text before the simplification (investigation records · reverted attempts 
 
 ## Main
 
-### T-149. S53 tray-only launch — open decisions after the PRD+TRD review (rounds 1–3)
-- **Status:** TRD 0.3 (`docs/process/S53-tray-only-launch/trd.md`) at `f94ca693955e307cd2dc58b377f72afb7feda710`; review not closed. Round 3: risk-axis reviewer PASS; codex FIX. Two finding classes recurred in consecutive rounds, so per review flow they are raised to the user as classes (holds), not fixed case by case.
+### T-160. S53 tray-only launch — open decisions after the PRD+TRD review (rounds 1–3)
+- **Status:** The class holds (Class 1, Class 2), UD3 and H1–H5 were decided by the user on 2026-12-03 (`.claude/handoff/attachments/s53-trd-review-2026-12-03/user-decisions-2026-12-03.md`); TRD 0.4 (`docs/process/S53-tray-only-launch/trd.md`) is in progress. One open item: D7 — Quit vs a ready daemon that does not stop in time (or whose stop request is not delivered). The notes below are the round-3 record.
 - **Class 1 — UI build vs hide/show ordering:** round 1 hide during build → round 2 hide-then-show → round 3 a pop-out registered in the hold/hide gap can still appear after Hide (codex). Option: build every first-open window unheld and hidden, then apply one explicit show/hide at completion (removes the race class; cost: windows appear only after the whole build, H1-like brief empty frames).
 - **Class 2 — tray daemon state vs stop/quit flights:** round 1 progress source → round 2 start tracking + quit cutoff → round 3 a completed stop of daemon A masks a replacement daemon B for 5 s; Quit joining an existing stop flight can leave a daemon published before the cutoff running (codex). Option: drop the in-flight disabled state (label follows liveness only) and do not make Quit wait for an in-flight start (accept a rare orphan daemon, rediscovered at next boot).
 - **Other holds (provisional = TRD 0.3):** UD3 revised (runtime UI build failure → terminal Failed; release shows Tauri's modal WebView2 dialog), H1–H5 (TRD §16); codex round-3 hold: H5 must cover Tauri's dialog too.
