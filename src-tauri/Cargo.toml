@@ -29,6 +29,7 @@ doctest = false
 name = "lib_unit"
 path = "src/lib.rs"
 
+# engram-tray copies this name (`crates/engram-dashboard-tray-launch/src/main.rs` `APP_STEM`) — change both.
 [[bin]]
 name = "engram-dashboard"
 path = "src/main.rs"

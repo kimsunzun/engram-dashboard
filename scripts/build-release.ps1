@@ -2,9 +2,10 @@
 # scripts/build-release.ps1 — ADR-0100 release packaging (portable-folder-only).
 #
 # ★ADR-0100 invariant (this script owns it) — co-location★
-#   A release ships not as an installer/sidecar but as "only what is needed in one folder". The three exes, prompts/ and builtin/
+#   A release ships not as an installer/sidecar but as "only what is needed in one folder". The four exes, prompts/ and builtin/
 #   **must live together in the same directory (release/)** so that they can find each other at runtime:
 #     - The running app (engram-dashboard.exe) spawns the sibling engram-dashboard-daemon.exe.
+#     - The tray-only launcher (engram-tray.exe) starts the sibling engram-dashboard.exe with --hidden (ADR-0443).
 #     - The daemon finds the sibling engram.exe (control-plane CLI) with locate_send_exe(current_exe().parent()) (ADR-0086 F1).
 #       ★The source of truth for that file name is the agent's CLI_EXE_NAME★ — the manifest below is a hand copy of that value.
 #       A mismatch usually breaks loudly: if the [[bin]] is renamed, the --bin argument of the build step below fails, and if only the constant
@@ -54,7 +55,7 @@ $BuiltinSrc  = Join-Path $ProjectRoot $BuiltinDirName
 # $TargetRel (the cargo output release directory) is not hardcoded — it is fixed below by measuring with cargo metadata (FIX-2).
 
 # ── manifest: the exact set that goes into the release folder (single source). exe = from target/release, prompt = from prompts/, built-in = from builtin/, doc = from the step (0) output. ──
-$ExpectedExes    = @('engram-dashboard.exe', 'engram-dashboard-daemon.exe', 'engram.exe')
+$ExpectedExes    = @('engram-dashboard.exe', 'engram-dashboard-daemon.exe', 'engram.exe', 'engram-tray.exe')
 $ExpectedPrompts = @('engram-help.md')
 # Paths relative to builtin/, '/'-separated — the file names are the asset library's builtin::file_of (B14).
 # ADR-0368
@@ -151,15 +152,16 @@ if (-not (Test-Path (Join-Path $ProjectRoot 'dist\index.html'))) {
     Fail 'dist/index.html missing — the beforeBuildCommand (frontend build) of tauri build did not produce its output (risk of a failed embed)'
 }
 
-# ── (a) Release binaries: daemon + CLI ─────────────────────────────────────────────────────────
+# ── (a) Release binaries: daemon + CLI + tray launcher ─────────────────────────────────────────────────────────
 #   The daemon and the CLI are **two packages** separate from the UI app (engram-dashboard-daemon · engram-dashboard-cli — ADR-0273)
-#    — tauri build does not build them, so they are compiled separately.
+#    — tauri build does not build them, so they are compiled separately. The tray launcher (engram-dashboard-tray-launch → engram-tray.exe,
+#    ADR-0443) is a third package, built the same way with its own call.
 #   Build only with an **explicit --bin** (the measurement-only bins (saturation-pilot/roundtrip-smoke)
 #    are already excluded from the release graph by required-features=test-harness, but an explicit --bin shuts out any chance of them flowing in).
 #   ★--all-targets forbidden★: through the unification of the daemon crate's self-dev-dependency (test-harness · test-support), the
 #    yield-seam hook can get baked into the operational binary, and the daemon lib of that call is built holding even the in-process test server
 #    (Cargo.toml warning · ADR-0286). The commands below do not use --all-targets.
-#   ★Do not put the two calls in one Invoke-Step block★: Invoke-Step looks at $LASTEXITCODE only once after the block ends
+#   ★Do not put these calls in one Invoke-Step block★: Invoke-Step looks at $LASTEXITCODE only once after the block ends
 #    — the success of the later call covers up the failure of the earlier one, and the existence check below accepts a stale exe left by a previous build.
 #    Nor are they merged into one cargo call (two -p) — the shipped engram.exe must be built with the CLI package's own graph (the one
 #    that `-p engram-dashboard-cli` alone measures in tests), but with one call the features merge and it is built with the daemon's feature set. The two builds
@@ -172,6 +174,10 @@ Invoke-Step 'cargo build daemon (engram-dashboard-daemon)' {
 Invoke-Step 'cargo build cli (engram-dashboard-cli)' {
     & cargo build --release --manifest-path (Join-Path $ProjectRoot 'Cargo.toml') `
         -p engram-dashboard-cli --bin engram
+}
+Invoke-Step 'cargo build tray launcher (engram-dashboard-tray-launch)' {
+    & cargo build --release --manifest-path (Join-Path $ProjectRoot 'Cargo.toml') `
+        -p engram-dashboard-tray-launch --bin engram-tray
 }
 
 # ── Confirm output exe locations (no assuming — check that the actual files exist) ───────────────────────────────────

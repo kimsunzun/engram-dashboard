@@ -588,7 +588,7 @@ jobs:
       #   ★Every time a new workspace crate appears, add its name here, and remove deleted crates★ (the hand-written
       #   alternation is this regex's biggest hole, and the ceiling gate below covers that hole).
       #   `asset_library` = ADR-0311 decision 6 (asset-library gate 3 of 4).
-      #   But a bin-only member with no lib target (`engram-dashboard-cli`) is not added — it is not a crate that can be called (ADR-0285). The day such a member gets a lib, add its name here.
+      #   But a bin-only member with no lib target (`engram-dashboard-cli` · `engram-dashboard-tray-launch`) is not added — it is not a crate that can be called (ADR-0285). The day such a member gets a lib, add its name here.
       - name: 'Gate: messaging kernel isolation — no workspace crate refs'
         shell: bash
         run: |
@@ -1837,7 +1837,7 @@ jobs:
       # cannot reproduce what shipped. A person first makes the commit that raises the version, and puts the tag on that commit.
       # It sits before the expensive build — if it trips here, it ends in a few seconds.
       #
-      # ── What it checks (6 items) ──
+      # ── What it checks (7 items) ──
       #   1. src-tauri/tauri.conf.json — the Tauri product version. If present in the config, this value wins.
       #   2. src-tauri/Cargo.toml — ★it is **the fallback when tauri.conf.json has no version**, so it is
       #      load-bearing in itself★. Measured (tauri-utils 2.9.3 `src/config.rs` `Config::version` docs):
@@ -1851,11 +1851,12 @@ jobs:
       #      now, but it has a stand-alone shipped artifact, so it does not fall under the library criterion of 「deliberately left out」 below — it prevents a false version
       #      once something like `engram --version` appears later.
       #      ★If it is missed, it only shows up after the tag is pushed, and that tag is thrown away★ — this step runs only on tags.
-      #   5. package.json — ★it does not reach the artifact★. It is imported nowhere, and Tauri reads it only when
+      #   5. crates/engram-dashboard-tray-launch/Cargo.toml — the package that produces engram-tray.exe (ADR-0443). Same reason as 4.
+      #   6. package.json — ★it does not reach the artifact★. It is imported nowhere, and Tauri reads it only when
       #      tauri.conf.json's version **names a package.json path string explicitly** (the measured quote above).
       #      It is still checked not for the shipping path but for self-description consistency — if the repo root calls itself a different version,
       #      people get the wrong answer. This is not a shipping defect but a documentation defect, so its grade differs.
-      #   6. package-lock.json (only the root `version`) — the mirror value npm copies from package.json.
+      #   7. package-lock.json (only the root `version`) — the mirror value npm copies from package.json.
       #      The consistency check of `npm ci` looks only at dependency specs, not at this field → if only the version is raised and install is
       #      not run, it quietly stays diverged. Only the root key is asserted (2-space indent = root, structurally unique).
       #      There is one more copy, packages[""].version, but it is not checked separately — npm always writes the two together, so
@@ -1899,6 +1900,7 @@ jobs:
           check src-tauri/Cargo.toml                      "$(cargo_version     src-tauri/Cargo.toml)"
           check crates/engram-dashboard-daemon/Cargo.toml "$(cargo_version     crates/engram-dashboard-daemon/Cargo.toml)"
           check crates/engram-dashboard-cli/Cargo.toml    "$(cargo_version     crates/engram-dashboard-cli/Cargo.toml)"
+          check crates/engram-dashboard-tray-launch/Cargo.toml "$(cargo_version crates/engram-dashboard-tray-launch/Cargo.toml)"
           check package.json                              "$(json_root_version package.json)"
           check package-lock.json                         "$(json_root_version package-lock.json)"
           if [ "$fail" -ne 0 ]; then
@@ -1907,7 +1909,7 @@ jobs:
             echo "  version of the files that FAILed above to '$expected', put the tag on that commit and run again."
             exit 1
           fi
-          echo "PASS — all 6 product version declarations are $expected"
+          echo "PASS — all 7 product version declarations are $expected"
 
       - name: Resolve and assert pinned toolchain
         shell: bash
@@ -1981,7 +1983,7 @@ jobs:
       # process exit code. $ErrorActionPreference does not catch native exit codes, so there is an explicit check too.
       #
       # Why -OutDir is given: the staging folder name becomes the zip's root folder name. Staging into a folder with the version in its name
-      # means that when users unzip it, the 3 exes + prompts/ · builtin/ land together in one folder
+      # means that when users unzip it, the 4 exes + prompts/ · builtin/ land together in one folder
       # (= ADR-0100 co-location does not break in the user's hands).
       - name: Package portable release (scripts/build-release.ps1)
         shell: pwsh

@@ -1,0 +1,12 @@
+[package]
+name = "engram-dashboard-tray-launch"
+version = "0.4.0"
+edition = "2021"
+description = "Engram Dashboard tray-only launcher (engram-tray.exe) — starts the sibling engram-dashboard.exe with --hidden and exits. std only, bin only (ADR-0443)."
+
+# ADR-0443 decision 11: no dependencies at all — no workspace crate, no Tauri, no third-party crate. A bin inside `src-tauri`
+#   would share that package's tauri-build step and Tauri graph. No lib target: nothing calls this code.
+# The version is the product version: a shipped exe, so it is in the CI gate "product versions match the tag".
+[[bin]]
+name = "engram-tray"
+path = "src/main.rs"
