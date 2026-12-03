@@ -610,7 +610,7 @@ describe('harness-word gate — last round', () => {
     expect(scan({ 'src/a.css': css })).toEqual(['src/a.css:2'])
   })
 
-  it("an inline module's own #[path] redirects the declarations inside it; a cfg_attr path leaves them unsure", () => {
+  it('an inline module with #[path] or a cfg_attr path: the files its inner declarations could load are never test-only', () => {
     const files = {
       'src-tauri/src/lib.rs': [
         '#[path = "other"]',
@@ -623,11 +623,16 @@ describe('harness-word gate — last round', () => {
         '    #[cfg(test)]',
         '    mod tests;',
         '}',
+        'mod plain {',
+        '    #[cfg(test)]',
+        '    mod tests;',
+        '}',
       ].join('\n'),
-      'src-tauri/src/other/tests.rs': 'const A: &str = "claude";',
-      'src-tauri/src/inner/tests.rs': 'const B: &str = "codex";',
-      'src-tauri/src/plat/tests.rs': 'const C: &str = "codex";',
+      'src-tauri/src/inner/tests.rs': 'const A: &str = "claude";',
+      'src-tauri/src/other/tests.rs': 'const D: &str = "claude";',
+      'src-tauri/src/plat/tests.rs': 'const B: &str = "codex";',
+      'src-tauri/src/plain/tests.rs': 'const C: &str = "codex";',
     }
-    expect(scan(files)).toEqual(['src-tauri/src/inner/tests.rs:1', 'src-tauri/src/plat/tests.rs:1'])
+    expect(scan(files)).toEqual(['src-tauri/src/inner/tests.rs:1', 'src-tauri/src/other/tests.rs:1', 'src-tauri/src/plat/tests.rs:1'])
   })
 })

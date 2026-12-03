@@ -363,15 +363,16 @@ export function rustTestSpans(text, kind) {
     }
     return { path, altPaths, statement: k < 0 || ';{}'.includes(text[k]) }
   }
-  // Inline modules (`mod name { … }`): their names — or their own `#[path = "dir"]` — are directories for the declarations inside
-  //   them. One with a `cfg_attr` path has no certain directory, so the declarations inside it are not certainly test-only.
+  // Inline modules (`mod name { … }`): their names are directories for the declarations inside them. One carrying its own `#[path]`
+  //   or `cfg_attr(…, path = …)` is not modelled (rustc resolves those beside or under the file by rules not copied here), so the
+  //   declarations inside it are never test-only — the files they may load count.
   const inline = []
   const block = /(?<![\w#])mod\s+([A-Za-z_]\w*)\s*\{/g
   while ((m = block.exec(bare)) !== null) {
     if (!code(m.index)) continue
     const open = m.index + m[0].length - 1
     const h = header(m.index)
-    inline.push({ name: h.path ?? m[1], from: open, to: closeOf(open), unsure: h.altPaths.length > 0 })
+    inline.push({ name: m[1], from: open, to: closeOf(open), unsure: h.path !== null || h.altPaths.length > 0 })
   }
   const decl = /(?<![\w#])mod\s+([A-Za-z_]\w*)\s*;/g
   while ((m = decl.exec(bare)) !== null) {
