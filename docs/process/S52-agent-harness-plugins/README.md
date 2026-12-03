@@ -18,4 +18,5 @@ ADR for the settled direction (done: ADR-0436, ADR-0437) → Windows spike + Cla
 
 ## TRDs
 
-- `trd.md` — parent TRD (stages S52.1–S52.6), v9 2026-12-03, review passed (deep; v9 delta full); S52.1 and S52.2 implemented, S52.3 next (its stage TRD `trd-harness-id.md` first)
+- `trd.md` — parent TRD (stages S52.1–S52.6), v9 2026-12-03, review passed (deep; v9 delta full); S52.1 and S52.2 implemented, S52.3 next
+- `trd-harness-id.md` — stage TRD for S52.3 (S52.3a ids and the port, S52.3b the built-in plugin), v1 2026-12-03, review pending
