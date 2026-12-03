@@ -202,7 +202,8 @@ pub enum AgentBackendKind {
 }
 
 impl AgentBackendKind {
-    /// All wire words — ★the only place the spelling is written★ (the refusal message in `parse_backend` and `ALL` take them from here). Must equal what
+    /// All wire words — ★the only place the spelling is written★ (`ALL` and the refusal of an unknown word below take them from here). Harness ids
+    /// are not checked here — the daemon validates them. Must equal what
     /// `#[serde(rename_all = "lowercase")]` emits; measured by `tests::backend_kind_serializes_exactly_the_declared_words`.
     const WORDS: &'static [&'static str] = &["claude", "codex"];
 

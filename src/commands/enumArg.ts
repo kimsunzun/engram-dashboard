@@ -3,7 +3,6 @@
 import type { AgentOutputFormat } from '../api/types'
 
 /**
-/**
  * Returns the item of `declared` equal to `raw` ignoring case; `undefined` if not found or not a string.
  * ★The return is always an element of `declared`, not the caller's string★ — the wire value to the backend must be byte-identical to the declared spelling.
  * ★Exact match is checked first★ — even if two spellings differing only in case enter `declared`, a caller writing it exactly gets what they wrote.
@@ -24,12 +23,13 @@ const AGENT_MODES: readonly AgentOutputFormat[] = ['Terminal', 'StreamJson']
 
 /**
  * A render-mode argument of a create command (`agent.spawn` · `agent.spawnInto` · `agentlist.createAgent`): absent (`undefined` · `null`) =
- * `undefined` — the caller decides what that means; a mode word in any letter case = its declared spelling; anything else throws, naming the
- * command and its own argument `name`, before anything is sent.
+ * `undefined` — the caller decides what that means; a mode word in any letter case = its declared spelling; anything else throws before
+ * anything is sent, as `<prefix> invalid <name>: …` — `prefix` = the command's own error prefix (`agent.spawn:` · `[agent.spawnInto]`), `name` =
+ * its argument.
  */
-export function optionalModeArg(command: string, name: string, raw: unknown): AgentOutputFormat | undefined {
+export function optionalModeArg(prefix: string, name: string, raw: unknown): AgentOutputFormat | undefined {
   if (raw === undefined || raw === null) return undefined
   const matched = matchDeclaredSpelling(raw, AGENT_MODES)
   if (matched) return matched
-  throw new Error(`${command}: invalid ${name}: ${String(raw)} (valid: 'Terminal' | 'StreamJson')`)
+  throw new Error(`${prefix} invalid ${name}: ${String(raw)} (valid: 'Terminal' | 'StreamJson')`)
 }

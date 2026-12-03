@@ -44,7 +44,7 @@ async function createReservedProfile(harness: string, outputFormat: AgentOutputF
 //   (`optionalModeArg`: any letter case in, the declared spelling out — user decision 2026-09-23; a bad value throws, naming the argument).
 //   Unspecified defaults to 'StreamJson' (back-compat).
 function coerceOutputFormat(raw: unknown): AgentOutputFormat {
-  return optionalModeArg('agentlist.createAgent', 'outputFormat', raw) ?? 'StreamJson'
+  return optionalModeArg('agentlist.createAgent:', 'outputFormat', raw) ?? 'StreamJson'
 }
 
 register({
@@ -71,7 +71,7 @@ register({
     if (typeof harness !== 'string' || !harness.trim()) {
       throw new Error(`agent.spawn: harness is required: ${String(harness)}`)
     }
-    const mode = optionalModeArg('agent.spawn', 'mode', args?.mode)
+    const mode = optionalModeArg('agent.spawn:', 'mode', args?.mode)
     return agentClient.spawnAgent(cwd.trim(), harness.trim(), mode)
   },
 })

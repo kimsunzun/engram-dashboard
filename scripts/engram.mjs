@@ -281,7 +281,8 @@ try {
     const request_id = rid()
     const launch = { kind: 'Harness', harness, extra_args: [], ...(mode ? { mode } : {}) }
     conn.send({ SpawnByCwd: { cwd, launch, request_id } })
-    const reply = await conn.waitFor((m) => m.Spawned && m.Spawned.request_id === request_id)
+    const reply = await conn.waitFor((m) => (m.Spawned && m.Spawned.request_id === request_id) || (m.Error && m.Error.request_id === request_id))
+    if (reply.Error) throw new Error('SpawnByCwd failed: ' + reply.Error.message)
     console.log('spawned:', reply.Spawned.agent.id, reply.Spawned.agent.name)
   } else if (op === 'spawn-claude') {
     // Two steps: CreateProfile (register) → SpawnProfile (real spawn). Mode StreamJson = structured rendering (chat UI, ADR-0044) —

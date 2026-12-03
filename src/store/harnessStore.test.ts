@@ -11,7 +11,7 @@ const ROW: HarnessRow = { id: 'claude', name: 'Claude Code', source: 'Builtin', 
 beforeEach(() => {
   busCommand.mockReset()
   busCommand.mockResolvedValue({ harnesses: [ROW] })
-  useHarnessStore.setState({ rows: null })
+  useHarnessStore.setState({ rows: null, asked: false })
 })
 
 describe('harnessStore', () => {
@@ -47,6 +47,30 @@ describe('harnessStore', () => {
     answer({ harnesses: [ROW] })
     await first
     await vi.waitFor(() => expect(useHarnessStore.getState().rows).toEqual([next]))
+    expect(busCommand).toHaveBeenCalledTimes(2)
+  })
+
+  // The pull that is out fails: the follow-up still runs once, so the change is not lost with the failed answer.
+  it('a change notice while a pull is out that then fails → the follow-up pull still runs, and its rows are kept', async () => {
+    let fail: (err: Error) => void = () => {}
+    busCommand.mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = reject)))
+    const first = useHarnessStore.getState().refresh()
+    useHarnessStore.getState().changed()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    fail(new Error('connection lost'))
+    await expect(first).rejects.toThrow('connection lost')
+    await vi.waitFor(() => expect(useHarnessStore.getState().rows).toEqual([ROW]))
+    expect(busCommand).toHaveBeenCalledTimes(2)
+    warn.mockRestore()
+  })
+
+  // A view asked, but its first pull failed — the rows are still null; a later notice must still re-ask.
+  it('a change notice after a failed first pull asks again', async () => {
+    busCommand.mockRejectedValueOnce(new Error('connection lost'))
+    await expect(useHarnessStore.getState().refresh()).rejects.toThrow('connection lost')
+    expect(useHarnessStore.getState().rows).toBeNull()
+    useHarnessStore.getState().changed()
+    await vi.waitFor(() => expect(useHarnessStore.getState().rows).toEqual([ROW]))
     expect(busCommand).toHaveBeenCalledTimes(2)
   })
 

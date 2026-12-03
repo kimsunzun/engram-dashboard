@@ -315,7 +315,7 @@ register({
     // ADR-0448: the harness and mode words of the bus `agent.spawnInto --harness --mode`. The harness is passed on as given — the daemon is the
     //   one place that refuses a missing or unknown id; the mode folds to its declared spelling here (the shell reads it as an enum).
     const harness = typeof args?.harness === 'string' ? args.harness : null
-    const mode = optionalModeArg('agent.spawnInto', 'mode', args?.mode) ?? null
+    const mode = optionalModeArg('[agent.spawnInto]', 'mode', args?.mode) ?? null
     return invoke<string>('spawn_into', {
       window: resolveWindow('agent.spawnInto', args),
       tab,
