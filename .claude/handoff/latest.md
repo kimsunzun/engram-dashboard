@@ -1,60 +1,66 @@
-# S53 tray-only launch — PRD/TRD reviewed 3 rounds; stopped for two class-level user decisions before coding
+# S53 tray-only launch — TRD reviewed + ADRs written; coding U1·U2·U3·U8 done (U4–U7 + GUI QA left)
 
 ## First, know this
-- The user went to sleep and said: 「나 잘테니깐 할수있는데 까지 쭉 진행해. 한 30프로 남으면 핸드오프하고」. Nothing is coded yet. No merge to master was done or intended.
-- The PRD+TRD review is NOT closed: round 3 = risk-axis reviewer PASS, codex FIX (3 must). Two finding classes recurred across consecutive rounds, so per engram-review flow §4 they became holds raised to the user as classes (docs/tracking.md T-149). Do not start coding before the user picks.
+- The user is irritated by repeated questions on the same topic. **Do not re-ask decided topics.** In particular "Quit while the daemon is starting / attaching" is CLOSED: user's final words 「그냥 강제종료해 … 최종결론이 뭐야」 → Quit always ends the daemon (graceful request, kill at the 3 s+1 s bound; a starting daemon is killed at once; an attach-moment overlap may get a kill instead of a graceful stop — accepted; only a pid that is not our daemon is never touched). New edge cases in that area: fix silently in code if cheap, otherwise add to accepted residuals — never ask.
+- Only ask the user about things that change user-visible behavior/policy and are not yet decided (user-facing-rules §결정 규율).
+- All commits are local; nothing pushed (branch ahead 32 at save time).
 
 ## One-line state · next first action
-- State: S53 docs only — PRD 0.4, TRD 0.3, trd.html (Korean diagrams, reflects TRD 0.1 + nothing after), two research reports, tracking T-149.
-- Next first action (proposal): ask the user the two class decisions in T-149 (Class 1 UI build vs hide/show ordering; Class 2 tray daemon state vs stop/quit flights) plus UD3-revised and H1–H5, in plain user-scene terms; then have the TRD author apply them, re-review (codex new call — see thread note), write the ADR (/engram-adr), then /engram-implement coding units U1→U8.
+- State: PRD 0.5.2 / TRD 0.5.4 reviewed (deep, PASS with holds); ADR-0442…0446 written; failure-reporting convention doc + binding pointers; coding units U1, U8, U2, U3 committed, each with code review + full-regression QA PASS.
+- Next first action (proposal): decide the pre-UI command gate scope from the inventory (below), apply it to TRD U5 (re-review only that delta), then continue /engram-implement with U4 → U5 → U6 → U7, then GUI QA G1–G14 (+ run discovery::tests::real_wmi_spawn_smoke — user allowed it).
 
-## Repo state (measured 2026-12-03 04:02 before this handoff commit)
-- Worktree I:/Engram/apps/engram-dashboard-wt2, branch `v0.5.0/feat/tray-only-launch` (cut from origin/master 1c64af51), HEAD 7026ae70, ahead/behind origin 0/0, no tracked changes. Untracked: old `.claude/handoff/attachments/*` (pre-existing) + new `.claude/handoff/attachments/s53-trd-review-2026-12-03/` (review/collector files, untracked on purpose).
-- The previous branch `v0.5.0/chore/s48-followups` was fully merged into master; this worktree switched away from it.
-- Also committed in I:/Engram (separate repo): one global-feedback row (core/claude-global-shared/references/global-feedback.md).
+## Repo state (measured 2026-12-03 23:46 before this handoff commit)
+- Worktree I:/Engram/apps/engram-dashboard-wt2, branch `v0.5.0/feat/tray-only-launch`, HEAD `48daa2f0`, vs upstream: behind 0 / ahead 32 (unpushed), no tracked changes. Untracked: old .claude/handoff/attachments/* and history (pre-existing), root `bindings/` (pre-existing, Oct 20, not ours), `.claude/handoff/attachments/s53-trd-review-2026-12-03/` (review files, decisions, inventory — untracked on purpose).
+- Key commits: TRD/PRD revisions 926b6494…a8df2d05 · conventions c273dc76 · ADRs (worker) up to 5b3d23fc · U8 b4f340f7 · U1 923a2c9e · U2 5dc0555e · U3 162db1b1 · tracking 48daa2f0.
+- Also committed in I:/Engram (separate repo): feedback rows in core/claude-global-shared/skills/engram-qa/feedback.md (2) and engram-review/feedback.md (1, corrected).
 
 ## Verification state
-- Ran: nothing executable (docs only). Reviews: round 1 (lead FIX 5 must · risk FIX 3 must · codex FIX 5 must) → TRD 0.2; round 2 (lead PASS · risk FIX 1 · codex FIX 4) → TRD 0.3; round 3 (risk PASS · codex FIX 3 must + 1 hold + 1 batched; lead not re-called — had no must).
-- Not verified: anything at runtime (worker-thread build of static main, foreground on first-paint show, memory numbers AC6). trd.html not updated since TRD 0.1.
-- Gate status: TRD 0.3 = gate NOT passed (do not code from it as final).
+- Ran (per unit, by qa workers via scripts/run-detached.ps1): full regression = CI backend + gates + frontend locally; U3 also shell real-daemon lane (stop_smoke 4/4). Last: U3 PASS — workspace 7226 passed, lib_unit 1569, npm 3041, gates 34/34, mutation 2/2 caught. Re-run: qa binding 「전체 회귀」 (.claude/skill-bindings/qa-verify.md).
+- Not verified: anything at runtime (GUI scenes G1–G14 not run); production block_on start paths only by multi-thread tests; discovery::tests::real_wmi_spawn_smoke NOT run (user allowed it on 2026-12-03 — run in next QA); unix paths not executed (Windows host).
+- Uncommitted: none. Gate-not-passed diffs: none.
 
 ## Failed approaches (do-not)
-- Do not keep fixing Class 1 / Class 2 case by case — three rounds each produced new cases (that is why they are holds).
-- UD3(a) "retry on next open" is infeasible: a failed main stays in Tauri's manager (ghost entry) → `WindowLabelAlreadyExists`; tauri-runtime-wry decides WebView2 presence once per process.
-- Thread-name assertions cannot separate client-runtime async workers from tokio blocking-pool threads (same name `engram-daemon-client`).
+- Do not re-open the Quit-kill design or the stop-marker idea (no precedent; user's condition not met). Do not ask about attach/Quit/band-cause timing windows.
+- Do not keep patching recurring review classes case by case; for internal timing classes decide as main (feedback row logged).
+- Coder workers exceed 500k tokens on big units (U3 coder hit 604k) — use a fresh fix coder for review rounds.
 
 ## Resume command
-- `git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline origin/master..HEAD` and read `docs/tracking.md` T-149.
+- `git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline -12` and read `docs/tracking.md` T-160.
 
 ## Decisions
-User decided:
-- (묻지 않음) tray split research · 상황: tray lives in the app process (ADR-0026 reversed ADR-0023 split) · 선택지 없음 · 고른 것 「간단하게 리서칭 해봐」 → survey done (docs/research/tray-process-topology-survey-2026-12-02.md) · 추천과 — .
-- Topology · 상황: one client can face several daemons; a central tray vs per-folder pair · 선택지 A per-folder 1:1 ★ / B central tray · 고른 것 「한마디로 지금 1:1로 하고 hidden 만 집중하자는거지? 그래 그냥 그렇게 하자」 · 추천과 같음.
-- Hidden boot builds no UI · 상황: today --hidden builds main+pop-outs+spare hidden · 선택지 lazy UI in one process ★ / separate tray process · 고른 것 「그냥 히든모드에서는 클라 UI 로드 자체를 안하면 되는거 아님?」 then 「어 일단 아이콘 띄우기가 하나 있고, 그 상태에서 UI 실행하면 기존하고 동일한 룰로 가면됨」 · 추천과 같음.
-- Tray-only entry · 상황: portable folder, no installer/shortcuts (ADR-0100) · 선택지 engram-tray.exe ★ / Start-menu shortcuts / none · 고른 것 「engram-tray.exe로 트레이만 뜨는건 좋다 쳐」 (no objection afterwards) · 추천과 같음.
-- daemon.stop on the shell side · 선택지 move / 안 함 · 고른 것 「근데 개념적으로 셸쪽이 맞긴함.」 · 추천과 같음.
-- Tray menu · 상황: menu = Start daemon · Stop daemon · Start at sign-in (check item) · Quit; UI opens only by left click · 선택지 add Open item + one state-following daemon item / keep · 고른 것 「메뉴에도 있는게 좋을것같은데? 그리고 데몬 켜기 끄기가 아니라 한 메뉴로 안되나?」 then 「ㅇㅇ」 · 추천과 같음 (Claude agreed after user proposed; precedent Tailscale/Syncthing Tray).
-- UD1–UD4 defaults · told "no reply = defaults" · 고른 것 요지: no objection · UD3 later found infeasible → now a hold.
-- Proceed autonomously · 고른 것 「나 잘테니깐 할수있는데 까지 쭉 진행해. 한 30프로 남으면 핸드오프하고」.
+User decided (this session, 2026-12-03):
+- Class 1 (requests during UI build) · 선택지 guard / natural · 고른 것 「그냥 만드는 도중에 뭐가 들어오면 그냥 자연스럽게 놔둬」 · 추천과 갈림 (Claude first proposed build-hidden-then-show).
+- UI never starts the daemon; app (tray) process starts it at launch · 상황: convention survey (Podman/SyncTrayzor/Syncthing Tray/Rancher start at app launch, never on window open) · 고른 것 「결론은 UI가 데몬을 자동 실행시키는 구조는 아니라는거지?」→ yes · 추천과 같음.
+- Setting "Start daemon on launch" (default on) in the tray menu · 고른 것 「트레이 메뉴에 있게 하는걸 원했음」 · 추천과 같음.
+- Tray menu: 「메인 창 열기」(Open main window) · daemon item with 켜는 중…/끄는 중… disabled · ✓로그인 시 시작 · ✓시작 시 데몬 켜기 · 「종료」(Quit) · 고른 것 「메인 창 열기? 차라리 그게 좋지 않나?」, quit 「그냥 종료가 심플하려나」 · 추천과 갈림 (Claude proposed 「Engram 열기」/「Engram 종료」).
+- Display name stays "Engram" · 고른 것 「어 맞추고」.
+- Stop-end down push tagged with the daemon identity (fix the 5 s mis-display) · 고른 것 「A 고쳐」 · 추천과 같음.
+- UD3: UI build failure keeps tray + daemon, shows a restart notice · 고른 것 「UI 실패한다고 트레이를 왜 종료해 안내는 해야겠지」 · 추천과 같음.
+- Quit vs starting daemon: kill by captured pid + start time (Bazel precedent); stop-marker rejected (no precedent) · 조건: 「니 주장으로 하는곳이 많으면 진행해」 (not met) · then final 「그냥 강제종료해 … 최종결론이 뭐야」.
+- S2-D7 Quit vs ready daemon: kill at the Exit bound · 고른 것 「ㅇㅇ 그렇게해」 · 추천과 같음; 3 s grace to be measured in QA G14.
+- Failure-reporting rule: one convention doc docs/reference/failure-reporting-conventions.md, pointed to by implement/review bindings; CLAUDE.md gets no per-rule line · 고른 것 (codex consult, then research) 「ㅇㅇ 이해했음」.
+- Band 「Reconnect」 starts the daemon when it is off (A; convention SyncTrayzor/Podman in-window Start) · 고른 것 「A처럼 보통 켜주기가지 한다는거지?」→ 「ㅇㅇ」 · renaming to 「데몬 켜기」 when off: open, check code next session.
+- real_wmi test allowed · 「ㅇㅇ 실험은 허락해.」
+- CLAUDE.md wording: convention check order docs/reference → docs/research → OSS source (workers allowed) · 「문구는 너가 딱히 문제없음 수정하고」.
 Claude decided:
-- Review intensity deep (lifetime/concurrency/exit risk); codex as cross-family.
-- New crate `crates/engram-dashboard-tray-launch` (std only) for engram-tray.exe — to be reported to the user (CLAUDE.md 모듈 rule) when coding starts; CLAUDE.md 「모듈」 + qa binding need lines.
-- Stopped before coding because of the class holds (instead of provisional coding).
-Undecided (blockers): T-149 Class 1, Class 2; UD3 revised (terminal Failed); H1–H5 (TRD §16); codex round-3 hold: H5 must cover Tauri's own dialog.
+- Pre-UI LLM show answers at once (building/shown/failed), no wait (M28) — rounds 4–6 kept finding reply-timing cases.
+- Weak-rated ADR rejections kept as designed: tray item acts as rendered; no modal for failures nobody started; pre-UI window-creating commands build the UI hidden first.
+- U3 review holds (identity settle before Connected; stale cause after re-add; queue pairing) → fix in later units without asking.
+Undecided:
+- Pre-UI command gate scope (user wants ONE rule: any command needing the UI builds it hidden first; user asked 「리서치 해봐」). Inventory: `.claude/handoff/attachments/s53-trd-review-2026-12-03/pre-ui-command-inventory.md`. Findings: 36 shell bus verbs (① model-only 17, ② OS window 10 — 8 misbehave pre-UI, ③ 0, ④ read 9); 3 webview verbs on the bus (tab.next, slot.empty, referenceGraph.show — move into the shell block to empty class ③ on the bus); 48 in-page __engramCmd (9 true webview-state, unreachable pre-UI by design ADR-0167; agent.kill and connection.* have no bus verb). Gate points: wrap WindowHost + WindowControl ports in command_ports (commands/layout.rs) — every call except close builds the UI hidden first (also claim_spare; not window.close if_empty); slot.popout to an existing pop-out also needs the gate (TRD §5-5 misses it); per-label window verbs' "no OS window" answer (TRD) contradicts the one-rule wish → change. This is a direction the user already gave; next session: write it into TRD U5, re-review that delta, no new user question needed unless a user-visible trade-off appears.
+- 「Reconnect」 label when the daemon is off.
 
 ## In progress
 - None running.
 
-## Worker threads to continue
-- codex round-3 thread: session id `01a2381e-1f3e-7f00-947d-0a660b2f759c`, target trd.md @ f94ca693, tokens used 87,787, verdict file `.claude/handoff/attachments/s53-trd-review-2026-12-03/s53-trd-rereview3-codex.md`. After the TRD changes for the class decisions, the target's decisions change → prefer a new codex call.
-- Claude TRD author/reviewer agents from this session cannot be resumed in a new session.
+## Worker threads
+- codex threads used this session are past their targets; start new calls next session.
 
 ## Stop conditions
-- Any coding before the user answers T-149 Class 1/2 and UD3.
 - Pushing/merging to master (needs CI green + user ask).
+- Any change to a user-visible behavior not covered by the decisions above.
 
 ## Reference paths
-- docs/process/S53-tray-only-launch/{prd.md, trd.md, trd.html, README.md}
-- docs/research/tray-process-topology-survey-2026-12-02.md · docs/research/daemon-starter-layer-2026-12-02.md
-- docs/tracking.md T-149 (open decisions), T-81
-- .claude/handoff/attachments/s53-trd-review-2026-12-03/ (all review rounds, hidden-boot-facts.md code map)
+- docs/process/S53-tray-only-launch/{prd.md, trd.md} (TRD §5–§6, §9-1, §14 tests, §15 units, §16 decisions)
+- docs/decisions/0442–0446 · docs/reference/failure-reporting-conventions.md · docs/tracking.md T-160 (holds, carry-overs U4/U6/U9)
+- .claude/handoff/attachments/s53-trd-review-2026-12-03/ (user-decisions-2026-12-03.md, pre-ui-command-inventory.md, review rounds, u3-coder-summary.md)
