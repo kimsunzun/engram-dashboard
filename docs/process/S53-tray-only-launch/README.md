@@ -8,5 +8,5 @@ A `--hidden` launch (login autostart and a user-startable tray-only entry) shows
 
 ## Documents
 - `prd.md` — draft 0.5.1, user decisions of 2026-12-03 applied; one decision open.
-- `trd.md` — draft 0.5.1, review round 4 and round 5 (part A) fixes applied; decision pending: S2-D7; awaiting re-review.
+- `trd.md` — draft 0.5.2, review round 4 and round 5 (parts A and B) fixes applied; decision pending: S2-D7; awaiting re-review.
 - `trd.html` — stale: it reflects TRD 0.1, not the current `trd.md`.
