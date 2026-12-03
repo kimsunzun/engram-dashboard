@@ -487,7 +487,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::profile::{AgentCommand, AttachedPreset};
+    use crate::profile::{AgentLaunch, AttachedPreset};
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("engram-persist-test-{name}"));
@@ -498,7 +498,7 @@ mod tests {
     fn sample() -> AgentProfile {
         AgentProfile::new(
             "t".into(),
-            AgentCommand::Shell {
+            AgentLaunch::Program {
                 program: "cmd.exe".into(),
                 args: vec![],
             },
@@ -578,7 +578,7 @@ mod tests {
       "name": "C:\\work\\old",
       "display_name": "old",
       "parent_id": null,
-      "command": { "kind": "Claude", "extra_args": [], "output_format": "Terminal" },
+      "command": { "kind": "Harness", "harness": "claude", "mode": "Terminal", "extra_args": [] },
       "cwd": "C:\\work\\old",
       "env": [],
       "backend_session_id": "00000000-0000-0000-0000-0000000000b1",

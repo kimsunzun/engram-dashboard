@@ -5,7 +5,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use engram_dashboard_agent::commands::HarnessListHost;
+use engram_dashboard_agent::backend::native::NativeHarnesses;
+use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{
     BlockReason, LaunchBlocked, LaunchKit, LaunchKitSource, LaunchPlan, LaunchPorts,
     NoopLaunchKits, PrepareError, Reason,
@@ -13,7 +14,7 @@ use engram_dashboard_agent::launch::{
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::manager::MAX_ROSTER_SIZE;
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentProfile, ProfileRegistry, ProfileStore, StoreError,
+    AgentLaunch, AgentProfile, ProfileRegistry, ProfileStore, StoreError,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
@@ -33,7 +34,7 @@ use engram_dashboard_daemon::control::mcp_server::{
     RosterBroadcastSlot,
 };
 use engram_dashboard_daemon::control::registry::ControlRegistry;
-use engram_dashboard_daemon::harnesses::{NoHarnesses, RegistryHarnesses};
+use engram_dashboard_daemon::harnesses::DaemonHarnesses;
 use engram_dashboard_plugin_host::{HarnessRegistry, HostEngine, PluginFolders};
 use futures_util::future::BoxFuture;
 
@@ -314,7 +315,7 @@ async fn fixture(tag: &str) -> Fixture {
 
 /// `with_table = false` reproduces an assembly where the table is not yet plugged in (the 503 contract); otherwise the table is plugged in as in production.
 async fn fixture_with_table(tag: &str, with_table: bool) -> Fixture {
-    fixture_assembled(tag, with_table, None, Arc::new(NoHarnesses)).await
+    fixture_assembled(tag, with_table, None, Arc::new(NativeHarnesses)).await
 }
 
 /// Builds the launch-kit source of a fixture from its profile registry (a race needs to change it mid-check).
@@ -326,7 +327,7 @@ async fn fixture_assembled(
     tag: &str,
     with_table: bool,
     kits: Option<KitsOf>,
-    harnesses: Arc<dyn HarnessListHost>,
+    harnesses: Arc<dyn HarnessLookup>,
 ) -> Fixture {
     let registry = Arc::new(ControlRegistry::new());
     let manager_slot = Arc::new(ManagerSlot::new());
@@ -416,7 +417,7 @@ fn seed_shell_agent(manager: &Arc<AgentManager>, name: &str) -> AgentId {
     let cwd = std::env::temp_dir();
     let mut profile = AgentProfile::new(
         name.to_string(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: engram_dashboard_platform::shell::default_shell().to_string(),
             args: vec![],
         },
@@ -619,7 +620,7 @@ async fn spawn_with_cwd_registers_once_and_announces_once_after_the_start() {
     let f = fixture("spawn-create").await;
     let cwd = std::env::temp_dir().to_string_lossy().to_string();
     let (status, body) = f
-        .post(serde_json::json!({ "verb": "spawn", "cwd": cwd, "name": "newborn" }))
+        .post(serde_json::json!({ "verb": "spawn", "cwd": cwd, "name": "newborn", "backend": "claude" }))
         .await;
     assert_eq!(status, reqwest::StatusCode::OK, "{body}");
     // Once, after the activation, whether the start succeeded or not — the failure branch needs it most (the
@@ -854,7 +855,7 @@ async fn a_duplicate_name_is_refused_rather_than_guessed() {
     for _ in 0..2 {
         let mut p = AgentProfile::new(
             "twin".to_string(),
-            AgentCommand::Shell {
+            AgentLaunch::Program {
                 program: engram_dashboard_platform::shell::default_shell().to_string(),
                 args: vec![],
             },
@@ -1183,7 +1184,7 @@ async fn creating_agents_stops_at_the_runaway_ceiling() {
     for i in 0..(MAX_ROSTER_SIZE - 1) {
         let mut p = AgentProfile::new(
             format!("filler-{i}"),
-            AgentCommand::Shell {
+            AgentLaunch::Program {
                 program: engram_dashboard_platform::shell::default_shell().to_string(),
                 args: vec![],
             },
@@ -1209,7 +1210,7 @@ async fn creating_agents_stops_at_the_runaway_ceiling() {
 
     for body in [
         serde_json::json!({ "verb": "new", "cwd": cwd, "name": "one-too-many", "backend": "Claude" }),
-        serde_json::json!({ "verb": "spawn", "cwd": cwd, "name": "one-too-many" }),
+        serde_json::json!({ "verb": "spawn", "cwd": cwd, "name": "one-too-many", "backend": "claude" }),
     ] {
         let (status, resp) = f.post(body.clone()).await;
         assert_eq!(status, reqwest::StatusCode::OK);
@@ -1302,6 +1303,7 @@ async fn the_listing_carries_both_sources_with_the_help_bytes_intact() {
             "agent.listQueuedInputs",
             "agent.move",
             "agent.new",
+            "agent.newProgram",
             "agent.presets",
             "agent.rename",
             "agent.reorderPresets",
@@ -2197,7 +2199,7 @@ async fn a_refused_launch_is_a_conflict_without_a_roster_tail() {
         ),
     ];
     for (tag, kits, args, ending) in cases {
-        let f = fixture_assembled(tag, true, Some(kits), Arc::new(NoHarnesses)).await;
+        let f = fixture_assembled(tag, true, Some(kits), Arc::new(NativeHarnesses)).await;
         seed_shell_agent(&f.manager, "worker");
 
         let (status, body) = f
@@ -2303,7 +2305,7 @@ async fn harness_list_answers_the_scanned_plugins_and_a_restart_reads_the_folder
         "harness-list",
         true,
         None,
-        Arc::new(RegistryHarnesses(registry.clone())),
+        Arc::new(DaemonHarnesses(registry.clone())),
     )
     .await;
     let (status, body) = f.call(serde_json::json!({ "name": "harness.list" })).await;
@@ -2377,7 +2379,7 @@ async fn harness_list_answers_the_scanned_plugins_and_a_restart_reads_the_folder
         "harness-list-2",
         true,
         None,
-        Arc::new(RegistryHarnesses(registry.clone())),
+        Arc::new(DaemonHarnesses(registry.clone())),
     )
     .await;
     let (_, body) = f.call(serde_json::json!({ "name": "harness.list" })).await;

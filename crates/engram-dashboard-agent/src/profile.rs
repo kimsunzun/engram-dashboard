@@ -29,7 +29,7 @@ pub enum AgentOutputFormat {
     StreamJson,
 }
 
-/// Here only the branch tag and the user's extra arguments are kept.
+/// What an agent launches — an agent harness by id, or a plain program (R9). The profile file stores it as is.
 ///
 /// ★Name collision★ — `protocol::AgentCommand` is a different thing (the wire command sent to the daemon). Wire mirror =
 ///   `protocol::AgentSpawnCommand`;
@@ -37,33 +37,75 @@ pub enum AgentOutputFormat {
 ///
 /// A new variant makes an older build treat agent-profiles.json as damaged — it copies it to .corrupt and overwrites it with an
 ///   empty list on first save; bump the PROFILES schema_version so an older build refuses instead (persistence/mod.rs, ADR-0291).
+/// This shape replaced the per-backend variants with no migration and no schema bump: before a feature ships its data gets no
+///   migration (ADR-0398), so an old dev file is copied aside on first save.
+// ADR-0398
+// ADR-0441
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
-pub enum AgentCommand {
-    /// claude CLI. `extra_args` are the user's extra arguments excluding session arguments (`--session-id` etc.).
-    /// `output_format` is `#[serde(default)]`, so old profiles and existing callers are absorbed as Terminal with behavior unchanged.
-    Claude {
+pub enum AgentLaunch {
+    /// An agent harness. `harness` = its id (lowercase ASCII — folded on every read, so a hand-edited `Claude` reads as
+    ///   `claude`). `mode` = the output mode, fixed at creation (ADR-0044). `extra_args` = the user's extra arguments
+    ///   excluding those the harness assembles itself.
+    Harness {
+        #[serde(deserialize_with = "harness_id")]
+        harness: String,
+        mode: AgentOutputFormat,
         extra_args: Vec<String>,
-        #[serde(default)]
-        output_format: AgentOutputFormat,
     },
-    Shell {
-        program: String,
-        args: Vec<String>,
-    },
-    /// codex CLI. `extra_args` = the user's extra arguments excluding those the backend assembles (`--cd`·`-s`·`-a`). Stored JSON without
-    ///   `output_format`
-    /// deserializes as `Terminal`.
-    ///
-    /// ★Do not grow the fields carelessly★: this enum is `#[serde(tag = "kind")]`, so its shape sits in the profile file as is — a contract
-    ///   baked onto disk, so the less
-    /// frozen the cheaper. Sandbox / approval values are still at `--help` grade (TRD §2); typing them now would freeze them at that grade
-    ///   (ADR-0194).
-    Codex {
-        extra_args: Vec<String>,
-        #[serde(default)]
-        output_format: AgentOutputFormat,
-    },
+    /// A plain program — not a harness: dispatched to the native program implementation without the registry, and its
+    ///   word is [`PROGRAM_WORD`].
+    Program { program: String, args: Vec<String> },
+}
+
+/// The word a `Program` launch carries where a harness id would go (settings · usage · policy match nothing by it). Reserved: no
+///   harness may take it.
+// ADR-0441
+pub const PROGRAM_WORD: &str = "shell";
+
+/// A harness id as every entry reads it: ASCII case folded, surrounding spaces trimmed.
+// ADR-0441
+pub fn fold_harness_id(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase()
+}
+
+fn harness_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let raw = <String as Deserialize>::deserialize(d)?;
+    Ok(fold_harness_id(&raw))
+}
+
+impl AgentLaunch {
+    /// A harness launch; `harness` is folded like every other entry.
+    pub fn harness(harness: &str, mode: AgentOutputFormat, extra_args: Vec<String>) -> Self {
+        AgentLaunch::Harness {
+            harness: fold_harness_id(harness),
+            mode,
+            extra_args,
+        }
+    }
+
+    pub fn program(program: impl Into<String>, args: Vec<String>) -> Self {
+        AgentLaunch::Program {
+            program: program.into(),
+            args,
+        }
+    }
+
+    /// The harness id — `None` for a `Program` launch.
+    pub fn harness_id(&self) -> Option<&str> {
+        match self {
+            AgentLaunch::Harness { harness, .. } => Some(harness),
+            AgentLaunch::Program { .. } => None,
+        }
+    }
+
+    /// The output mode — `None` for a `Program` launch (a terminal by nature).
+    pub fn mode(&self) -> Option<AgentOutputFormat> {
+        match self {
+            AgentLaunch::Harness { mode, .. } => Some(*mode),
+            AgentLaunch::Program { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,7 +195,7 @@ pub struct AgentProfile {
     #[serde(default)]
     pub parent_id: Option<AgentId>,
 
-    pub command: AgentCommand,
+    pub command: AgentLaunch,
 
     /// ★The stored value is **raw**, not normalized (load-bearing)★: `"."`·`".."`, symlinks and differently-cased Windows paths sit as is;
     ///   each user of the value
@@ -272,7 +314,7 @@ impl AgentProfile {
     /// The session id is created by ProfileRegistry at the first spawn (not made here).
     pub fn new(
         name: String,
-        command: AgentCommand,
+        command: AgentLaunch,
         cwd: PathBuf,
         env: Vec<(String, String)>,
         auto_restore: bool,
@@ -1324,7 +1366,7 @@ fn same_attachments(p: &AgentProfile, a: &Attachments) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LaunchInputs {
     pub(crate) attachments: Attachments,
-    pub(crate) command: AgentCommand,
+    pub(crate) command: AgentLaunch,
     pub(crate) env: Vec<(String, String)>,
 }
 
@@ -1589,10 +1631,7 @@ mod tests {
     fn sample() -> AgentProfile {
         AgentProfile::new(
             "t".into(),
-            AgentCommand::Claude {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::Terminal,
-            },
+            AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]),
             PathBuf::from("."),
             vec![],
             true,
@@ -2847,7 +2886,7 @@ mod tests {
         let json = r#"{
             "id": "00000000-0000-0000-0000-000000000002",
             "name": "no-parent",
-            "command": { "kind": "Claude", "extra_args": [] },
+            "command": { "kind": "Harness", "harness": "claude", "mode": "Terminal", "extra_args": [] },
             "cwd": ".",
             "env": [],
             "backend_session_id": null,
@@ -2979,7 +3018,7 @@ mod tests {
         let legacy = r#"{
             "id": "00000000-0000-0000-0000-000000000001",
             "name": "legacy",
-            "command": { "kind": "Claude", "extra_args": [] },
+            "command": { "kind": "Harness", "harness": "claude", "mode": "Terminal", "extra_args": [] },
             "cwd": ".",
             "env": [],
             "backend_session_id": null,
@@ -3053,44 +3092,48 @@ mod tests {
         );
     }
 
-    // ── ADR-0044: output_format serde backward compatibility ─────────────────────────────────
+    // ── ADR-0441: the launch shape on disk ─────────────────────────────────────────────────────
+    /// The per-backend shape before harness ids does not read — no migration (ADR-0398); the store copies such a file aside.
     #[test]
-    fn claude_command_without_output_format_defaults_terminal() {
-        let legacy = r#"{ "kind": "Claude", "extra_args": ["--foo"] }"#;
-        let cmd: AgentCommand =
-            serde_json::from_str(legacy).expect("legacy claude cmd deserialize");
-        assert!(
-            matches!(
-                &cmd,
-                AgentCommand::Claude { output_format: AgentOutputFormat::Terminal, extra_args }
-                    if extra_args == &vec!["--foo".to_string()]
-            ),
-            "output_format absent → Terminal + extra_args preserved"
+    fn a_launch_of_the_per_backend_shape_does_not_read() {
+        for old in [
+            r#"{ "kind": "Claude", "extra_args": ["--foo"] }"#,
+            r#"{ "kind": "Codex", "extra_args": [], "output_format": "StreamJson" }"#,
+            r#"{ "kind": "Shell", "program": "cmd.exe", "args": [] }"#,
+        ] {
+            assert!(serde_json::from_str::<AgentLaunch>(old).is_err(), "{old}");
+        }
+    }
+
+    /// The profile file is an id entry too: a hand-edited id reads folded (ADR-0441 — every entry folds case and trims).
+    #[test]
+    fn a_stored_harness_id_reads_case_folded_and_trimmed() {
+        let stored = r#"{ "kind": "Harness", "harness": " Codex ", "mode": "Terminal", "extra_args": ["--foo"] }"#;
+        let launch: AgentLaunch = serde_json::from_str(stored).expect("stored launch deserialize");
+        assert_eq!(
+            launch,
+            AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec!["--foo".to_string()])
         );
+        assert_eq!(launch.harness_id(), Some("codex"));
     }
 
     #[test]
-    fn codex_command_without_output_format_defaults_terminal() {
-        let stored = r#"{ "kind": "Codex", "extra_args": ["--foo"] }"#;
-        let cmd: AgentCommand = serde_json::from_str(stored).expect("stored codex cmd deserialize");
-        assert!(
-            matches!(
-                &cmd,
-                AgentCommand::Codex { output_format: AgentOutputFormat::Terminal, extra_args }
-                    if extra_args == &vec!["--foo".to_string()]
-            ),
-            "output_format absent → Terminal + extra_args preserved"
+    fn a_program_launch_round_trips_and_has_no_harness() {
+        let launch = AgentLaunch::program("cmd.exe", vec!["/c".to_string()]);
+        let json = serde_json::to_value(&launch).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "kind": "Program", "program": "cmd.exe", "args": ["/c"] })
         );
+        assert_eq!(serde_json::from_value::<AgentLaunch>(json).unwrap(), launch);
+        assert_eq!((launch.harness_id(), launch.mode()), (None, None));
     }
 
     #[test]
     fn stream_json_command_roundtrips() {
-        let cmd = AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::StreamJson,
-        };
+        let cmd = AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]);
         let json = serde_json::to_string(&cmd).unwrap();
-        let back: AgentCommand = serde_json::from_str(&json).unwrap();
+        let back: AgentLaunch = serde_json::from_str(&json).unwrap();
         assert_eq!(cmd, back);
     }
 
@@ -3598,7 +3641,7 @@ mod tests {
         assert!(reg.update_with(id, |p| p.env.push(("ADDED".into(), "1".into()))));
         assert_eq!(reg.launch_inputs_unchanged(id, &seen), Some(false));
         let seen = LaunchInputs::of(&reg.get(id).unwrap());
-        assert!(reg.update_with(id, |p| p.command = AgentCommand::Shell {
+        assert!(reg.update_with(id, |p| p.command = AgentLaunch::Program {
             program: "other".into(),
             args: vec![],
         }));

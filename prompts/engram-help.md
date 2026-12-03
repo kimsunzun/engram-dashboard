@@ -60,8 +60,14 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
       presets are attached as agent.attachPreset attaches them: the agent is created with the ones that can be attached, and each one left out is in skipped with its code and args. A library preset named while the library cannot be read is CONFLICT library-unavailable, and nothing is created.
       After a timeout or an unknown outcome, check agent.list before calling again — a second call creates a second agent.
 
+  {tool} agent.newProgram --cwd <folder> --program <program> [--args <JSON array of arguments>] [--name <name>]
+      Registers a plain program (not an agent harness — no presets, no mail, nothing to resume) as a new agent, asleep. Start it with agent.spawn --target.
+
   {tool} agent.spawn --target <name|id>
       Starts it — fresh the first time, or resuming the previous session if there is one. If the launch is blocked, nothing starts: it returns CONFLICT and args.reasons carries the reasons — fix the listed items and start it again. A preset item that is not found, or one in a library mount that is not registered or not there, does not stop the start: it is left out and named in notices. notices in a success reply name what the start left out — on purpose, or because it was not found (the same bundle comes only once per agent).
+
+  {tool} agent.spawn --cwd <folder> --backend <claude|codex> [--output_format <Terminal|StreamJson>] [--name <name>]
+      Creates a new agent for the folder and starts it. backend is required (there is no default); output_format omitted = StreamJson.
 
   {tool} agent.rename --target <name|id> --name <new name>
       If the same name exists, a number is appended, and the name actually assigned comes back with outcome.
@@ -184,7 +190,7 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
       Attaches an agent that is already live to that area. Does not start a new one
   {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph> [--assign <agent>] [--show_claude <true|false>] [--show_codex <true|false>]
       Changes what the area shows. Give assign only for Agent, and the two show flags (whether to show that backend's usage limits) only for Usage. An omitted show field keeps its current value if the area is already Usage; otherwise it is true
-  {tool} agent.spawnInto --cwd <folder> --backend <claude|codex> [--window <window>] [--at <word> | --view_id <id> [--slot_id <id>]]
+  {tool} agent.spawnInto --cwd <folder> --backend <claude|codex> [--output_format <Terminal|StreamJson>] [--window <window>] [--at <word> | --view_id <id> [--slot_id <id>]]
       Starts a new agent and places it there. With at, it is the empty area the word points to in the visible tab of window (main if omitted) (CONFLICT if not empty). With no position at all, it creates a new tab in window (main if omitted). Reply = agent_id · notices (same as agent.spawn's notices — the same bundle comes only once per agent). If the launch is blocked it is CONFLICT, args.reasons carries the reasons, and nothing is created. If INTERNAL carries args.agent_id (and args.reasons if blocked), it was created but could not start — it is asleep and not placed in an area. Do not spawnInto again. If args.reasons is present, first fix the listed items. Then wake it with agent.spawn --target <agent_id> and place it with layout.setSlotContent <area> --content Agent --assign <agent_id>. <area> is the position given in the request (--view_id <id> --slot_id <id>, or the same --at <word> --window <window> · if only view_id was given, show that tab with tab.switch --view_id <id> and then use that tab's --at <word> --window <window>); if it was the new-tab form, first make an empty tab with tab.create --window <window>, then use --at top-left --window <window> (setSlotContent also replaces an occupied area). If only the placing fails after the start, it is CONFLICT, args.agent_id is that live agent, and notices, if any, are in args.notices — do not start it again; place it the same way
       Split an agent's area and start a new agent in the new half = slot.split --slot_of alpha --dir LeftRight (reply slot_id = new area) → layout.get --agent alpha --ids true (the tab of that line) → agent.spawnInto … --view_id <tab> --slot_id <new area>
 

@@ -545,7 +545,7 @@ mod tests {
     use std::sync::{Arc, Mutex, OnceLock, Weak};
 
     use engram_dashboard_agent::profile::{
-        AgentCommand, AgentProfile, AttachedPreset, ProfileRegistry, ProfileStore, StoreError,
+        AgentLaunch, AgentProfile, AttachedPreset, ProfileRegistry, ProfileStore, StoreError,
     };
     use engram_dashboard_agent::profile_edit::{ProfileEditError, ProfileEditPort, WorkspaceLock};
     use engram_dashboard_base::sync::lock;
@@ -709,7 +709,7 @@ mod tests {
     }
 
     fn agent(presets: &[&str]) -> AgentProfile {
-        let command = AgentCommand::Shell {
+        let command = AgentLaunch::Program {
             program: "sh".to_owned(),
             args: Vec::new(),
         };
@@ -763,7 +763,7 @@ mod tests {
             };
             let values = LibraryValues {
                 registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
-                backends: Arc::new(AgentBackends),
+                backends: Arc::new(AgentBackends::native()),
                 config,
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),

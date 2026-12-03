@@ -507,13 +507,14 @@ fn classify_error_text(text: &str) -> ProbeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::CallCtx;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     use crate::backend::claude::ClaudeBackend;
-    use crate::backend::AgentBackend;
+    use crate::backend::AgentHarness;
     use crate::launch::LaunchArtifacts;
-    use crate::profile::{AgentCommand, AgentOutputFormat, SpawnMode};
+    use crate::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
     use crate::usage::testing::{ChildScript, ScriptedSpawner, TempRoot};
     use crate::usage::{ExitInfo, ProbeSpawner};
 
@@ -1635,10 +1636,7 @@ mod tests {
     #[test]
     fn stream_json_core_args_match_the_agent_spawn() {
         let spawn = ClaudeBackend.build_spec(
-            &AgentCommand::Claude {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::StreamJson,
-            },
+            &AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
             SpawnMode::Fresh,
             None,
             None,
@@ -1646,7 +1644,8 @@ mod tests {
             vec![],
             None,
             &LaunchArtifacts::default(),
-        );
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec");
         assert!(
             spawn
                 .args

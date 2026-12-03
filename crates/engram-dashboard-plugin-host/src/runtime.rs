@@ -23,11 +23,11 @@ use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use engram_dashboard_agent_harness_api::{API_VERSION, API_VERSION_SECTION};
-use engram_dashboard_base::sync::lock;
+use engram_dashboard_base::sync::{lock, wait_timeout};
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
 use wasmtime::{Config, Engine, ResourceLimiter, Store, Trap};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
@@ -397,10 +397,58 @@ fn linker(engine: &Engine, component: &Component) -> wasmtime::Result<Linker<Hos
     Ok(linker)
 }
 
+/// The state changes of one registry's plugins: every change bumps one revision, wakes the waiters and then tells the
+/// listener the new revision (outside the lock). Shared by every plugin of the registry.
+// ADR-0441
+#[derive(Default)]
+pub(crate) struct StateSignal {
+    revision: Mutex<u64>,
+    changed: Condvar,
+    listener: OnceLock<Box<dyn Fn(u64) + Send + Sync>>,
+}
+
+impl StateSignal {
+    fn bump(&self) {
+        let revision = {
+            let mut revision = lock(&self.revision);
+            *revision += 1;
+            *revision
+        };
+        self.changed.notify_all();
+        if let Some(listener) = self.listener.get() {
+            listener(revision);
+        }
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        *lock(&self.revision)
+    }
+
+    /// Sets the listener — the first call wins; `false` = one was already set.
+    pub(crate) fn listen(&self, listener: Box<dyn Fn(u64) + Send + Sync>) -> bool {
+        self.listener.set(listener).is_ok()
+    }
+
+    /// Waits while `still` answers `true`, at most until `until`. `still` reads state under its own lock; a setter changes the
+    /// state before it takes this signal's lock, so a change between the check and the wait still wakes it.
+    pub(crate) fn wait_while(&self, until: Instant, still: impl Fn() -> bool) {
+        let mut guard = lock(&self.revision);
+        while still() {
+            let now = Instant::now();
+            if now >= until {
+                return;
+            }
+            guard = wait_timeout(&self.changed, guard, until - now).0;
+        }
+    }
+}
+
 /// The shared part of one plugin's runtime: its state as the registry lists it and its thread's queue.
 pub(crate) struct PluginShared {
     pub(crate) id: String,
     pub(crate) state: Mutex<PluginState>,
+    /// The registry's state-change signal ([`StateSignal`]).
+    signal: Arc<StateSignal>,
     /// The (harness id, export name) pairs the guest answers — set once `overrides()` answered at load.
     pub(crate) overrides: OnceLock<BTreeSet<(String, String)>>,
     queue: Mutex<Queue>,
@@ -427,10 +475,17 @@ pub enum PluginState {
 type Job = Box<dyn FnOnce(&mut Runtime) + Send>;
 
 impl PluginShared {
+    #[cfg(test)]
     pub(crate) fn new(id: &str, state: PluginState) -> Arc<Self> {
+        Self::with_signal(id, state, Arc::default())
+    }
+
+    /// A plugin of a registry whose state changes go to `signal`.
+    pub(crate) fn with_signal(id: &str, state: PluginState, signal: Arc<StateSignal>) -> Arc<Self> {
         Arc::new(Self {
             id: id.to_owned(),
             state: Mutex::new(state),
+            signal,
             overrides: OnceLock::new(),
             queue: Mutex::new(Queue::default()),
             waiting: Arc::new(AtomicUsize::new(0)),
@@ -441,8 +496,10 @@ impl PluginShared {
         lock(&self.state).clone()
     }
 
+    /// Sets the state, then signals the change (the state lock is released first — [`StateSignal::wait_while`]).
     pub(crate) fn set_state(&self, state: PluginState) {
         *lock(&self.state) = state;
+        self.signal.bump();
     }
 
     /// Ends the plugin thread once the calls already queued are answered, and keeps one from starting later.

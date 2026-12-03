@@ -12234,7 +12234,7 @@ mod tests {
     #[test]
     fn an_undelivered_change_is_sent_again_by_the_next_launch() {
         use crate::launch::{LaunchKit, LaunchPlan, MemLaunchFs};
-        use crate::profile::{AgentCommand, AgentOutputFormat};
+        use crate::profile::{AgentLaunch, AgentOutputFormat};
 
         let mut h = harness_with_context();
         let commits = Arc::new(Mutex::new(Vec::new()));
@@ -12289,10 +12289,7 @@ mod tests {
             instructions_hash: Some("k".to_string()),
             last_applied_instructions_hash: Some("h".to_string()),
         };
-        let command = AgentCommand::Codex {
-            extra_args: Vec::new(),
-            output_format: AgentOutputFormat::StreamJson,
-        };
+        let command = AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, Vec::new());
         let artifacts = super::super::launch::materialize(
             &command,
             &kit,

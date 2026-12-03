@@ -15,14 +15,14 @@
 //!
 //! ## Backend extensibility (invariant — TRD S25 step-7 §1-1)
 //!
-//! Adding a backend to agent (its `AgentCommand` variant, backend word and settings check in the registry) must make
+//! Adding a harness to the registry (its id, its launch and its settings view) must make
 //! tags, raw settings fields, the selection of what an agent loads, the hand-over checks and the notices work with no
 //! change here. So:
 //!
 //! - A backend tag and a raw-field name are strings, accepted only when the registry knows the word (ASCII
 //!   case-insensitive). There is no backend enum here.
 //! - The registry is reached only through [`backends::Backends`]; [`backends::AgentBackends`] is the only code here that
-//!   calls agent's settings-check registry.
+//!   calls the injected harness port (ADR-0441).
 //! - Every per-backend difference comes from a port answer; the code never branches on a backend word, and no backend
 //!   name appears in the source outside tests, doc comments describing today's port answers and built-in content.
 //!
@@ -204,11 +204,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::SystemTime;
 
+use engram_dashboard_agent::backend::CallCtx;
 use engram_dashboard_agent::launch::{
     backend_word, escape_controls, BlockReason, Reason, BUILTIN_UNAVAILABLE,
 };
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, StoreError,
+    AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, StoreError,
 };
 use engram_dashboard_agent::profile_edit::ProfileEditPort;
 use engram_dashboard_agent::types::AgentId;
@@ -857,11 +858,13 @@ impl LibraryService {
             Ok(())
         };
         let backends = &*self.values.backends;
+        // ADR-0441: one call context for this read.
+        let ctx = CallCtx::capped();
         let attached: Vec<(TagRule, &AssetRef)> = wants
             .iter()
             .flat_map(|want| {
                 let rule = TagRule::of(backends, want.backend.as_deref(), want.mode);
-                want.presets.iter().map(move |preset| (rule, preset))
+                want.presets.iter().map(move |preset| (rule.clone(), preset))
             })
             .collect();
         let reached = match library {
@@ -899,7 +902,7 @@ impl LibraryService {
                     unparsed: want.unparsed.clone(),
                     mounts: states.clone(),
                 })
-                .map(|target| resolve(&target, lookup, backends))
+                .map(|target| resolve(&target, lookup, backends, &ctx))
                 .collect();
             let extra = extra(state, lookup, &states);
             (state.mounts.clone(), resolved, extra)
@@ -1145,10 +1148,14 @@ impl LibraryService {
         )
     }
 
-    /// What `profile` attaches; `None` = its backend has no settings check (it takes no preset — B13).
+    /// What `profile` attaches; `None` = no harness the registry accepts has its word (it takes no preset — B13). A known
+    /// harness whose settings view cannot answer is the launch check's to refuse (ADR-0441), not a reason to drop the
+    /// presets here — so this asks only the no-wait known-id check.
     fn want_of(&self, profile: &AgentProfile) -> Option<Want> {
         let backend = backend_word(&profile.command);
-        self.values.backends.for_word(&backend)?;
+        if !self.values.backends.knows(&backend) {
+            return None;
+        }
         let mut presets = Vec::new();
         let mut unparsed = Vec::new();
         for attached in &profile.presets {
@@ -2619,25 +2626,17 @@ pub(crate) fn mount_read_only(path: &str) -> LibraryRefusal {
     )
 }
 
-/// The mode of an agent command (`command_field`). A command without one is `Terminal`, as the profile reads an
-/// absent `output_format`.
-fn output_format(command: &AgentCommand) -> AgentOutputFormat {
-    command_field(command, "output_format").unwrap_or_default()
+/// The mode of an agent launch. A program launch is `Terminal` (a terminal by nature).
+fn output_format(command: &AgentLaunch) -> AgentOutputFormat {
+    command.mode().unwrap_or_default()
 }
 
-/// The pass-through arguments of an agent command (`command_field`); none for a command without them.
-fn extra_args(command: &AgentCommand) -> Vec<String> {
-    command_field(command, "extra_args").unwrap_or_default()
-}
-
-/// A field of an agent command, read through the command's serde shape the way `agent::launch::backend_word` reads
-/// the backend word, so no backend variant is named here (TRD S25 step-7 §1-1). `None` = the command has no such
-/// field.
-fn command_field<T: serde::de::DeserializeOwned>(command: &AgentCommand, name: &str) -> Option<T> {
-    serde_json::to_value(command)
-        .ok()
-        .and_then(|value| value.get(name).cloned())
-        .and_then(|field| serde_json::from_value(field).ok())
+/// The pass-through arguments of a harness launch; none for a program launch.
+fn extra_args(command: &AgentLaunch) -> Vec<String> {
+    match command {
+        AgentLaunch::Harness { extra_args, .. } => extra_args.clone(),
+        AgentLaunch::Program { .. } => Vec::new(),
+    }
 }
 
 fn merge_from(gate: &Gate, noted: Numbers, slot: &Mutex<Option<Vec<Item>>>) {
@@ -3444,7 +3443,7 @@ mod tests {
     }
 
     fn agent(presets: &[&str]) -> AgentProfile {
-        let command = AgentCommand::Shell {
+        let command = AgentLaunch::Program {
             program: "sh".to_owned(),
             args: Vec::new(),
         };
@@ -3492,7 +3491,7 @@ mod tests {
         };
         let values = LibraryValues {
             registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
-            backends: Arc::new(AgentBackends),
+            backends: Arc::new(AgentBackends::native()),
             config,
             default_root: PathBuf::from("/default-library"),
             daemon_id: "test-daemon".to_owned(),
@@ -3570,7 +3569,7 @@ mod tests {
             LibraryConfig::mounted(Path::new("/state"), mounts.iter().map(mount).collect());
         let values = LibraryValues {
             registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
-            backends: Arc::new(AgentBackends),
+            backends: Arc::new(AgentBackends::native()),
             config,
             default_root: PathBuf::from("/default-library"),
             daemon_id: "test-daemon".to_owned(),
@@ -4349,10 +4348,7 @@ mod tests {
     #[test]
     fn a_read_entrance_does_not_stat_a_mount_only_another_backends_entry_reaches() {
         let codex = coded(
-            AgentCommand::Codex {
-                extra_args: Vec::new(),
-                output_format: AgentOutputFormat::StreamJson,
-            },
+            AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, Vec::new()),
             &["library/P.yaml"],
         );
         let ops = Arc::new(CountOps::default());
@@ -5638,17 +5634,14 @@ mod tests {
         }
     }
 
-    fn coded(command: AgentCommand, presets: &[&str]) -> AgentProfile {
+    fn coded(command: AgentLaunch, presets: &[&str]) -> AgentProfile {
         let mut profile = agent(presets);
         profile.command = command;
         profile
     }
 
     fn claude_json(presets: &[&str]) -> AgentProfile {
-        let command = AgentCommand::Claude {
-            extra_args: Vec::new(),
-            output_format: AgentOutputFormat::StreamJson,
-        };
+        let command = AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, Vec::new());
         coded(command, presets)
     }
 
@@ -6177,10 +6170,7 @@ claude: {changed: true}
             .file("s/SKILL.md", "---\nname: s\ndescription: \"\"\n---\n");
         let codex = |mode| {
             coded(
-                AgentCommand::Codex {
-                    extra_args: Vec::new(),
-                    output_format: mode,
-                },
+                AgentLaunch::harness("codex", mode, Vec::new()),
                 &["library/P.yaml"],
             )
         };
@@ -6349,7 +6339,7 @@ claude: {changed: true}
             );
             let values = LibraryValues {
                 registry,
-                backends: Arc::new(AgentBackends),
+                backends: Arc::new(AgentBackends::native()),
                 config: config::load(&self.state()),
                 default_root: self.default_root.clone(),
                 daemon_id: "daemon-1".to_owned(),
@@ -11266,7 +11256,7 @@ claude: {changed: true}
         let mounts = vec![mount("library", "/lib"), mount("team", "/team")];
         let values = LibraryValues {
             registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
-            backends: Arc::new(AgentBackends),
+            backends: Arc::new(AgentBackends::native()),
             config: LibraryConfig::mounted(Path::new("/state"), mounts),
             default_root: PathBuf::from("/default-library"),
             daemon_id: "test-daemon".to_owned(),

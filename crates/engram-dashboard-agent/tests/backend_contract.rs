@@ -16,7 +16,7 @@
 //!   cannot tell presence — [`assert_program_present`] stands before the real spawn.
 //!
 //! ★**This file does not write the argv of real spawns — it asks the backend**★: every real spawn launches the argv [`production_spec`]
-//!   draws through **the same path as operation** ([`AgentBackend::build_spec`]). The old shape hand-wrote arguments (`-s read-only -a never`),
+//!   draws through **the same path as operation** ([`AgentHarness::build_spec`]). The old shape hand-wrote arguments (`-s read-only -a never`),
 //!   so the bench measured none of the arguments operation uses (`--cd` · `-s workspace-write` · `-a on-request`). Now a changed operating
 //!   argv is launched **as changed** and this lane goes through it; no constant is matched against its copy inside this file.
 //!
@@ -77,11 +77,12 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use engram_dashboard_agent::backend::{
-    AgentBackend, ClaudeBackend, CodexBackend, InputEncoder, TransportShape, SUBMIT_PACING,
+    CallCtx,
+    AgentHarness, ClaudeBackend, CodexBackend, InputEncoder, TransportShape, SUBMIT_PACING,
 };
 use engram_dashboard_agent::launch::LaunchArtifacts;
 use engram_dashboard_agent::output_core::{OutputCore, TurnWiring};
-use engram_dashboard_agent::profile::{AgentCommand, AgentOutputFormat, SpawnMode};
+use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
 use engram_dashboard_agent::transport::pty::PtyTransport;
 use engram_dashboard_agent::transport::AgentTransport;
 use engram_dashboard_agent::types::{
@@ -249,16 +250,16 @@ struct HomeRedirect {
 
 struct BackendRow {
     name: &'static str,
-    backend: &'static dyn AgentBackend,
+    backend: &'static dyn AgentHarness,
     /// A command sample passed when asking the declarations.
-    sample: AgentCommand,
+    sample: AgentLaunch,
     /// A sample of the **second link** of the same backend. `None` = only one link.
     ///
     /// ★Questions grow here, not rows★ — the second link is the same program launched in another shape, so another `Declared` set would
     ///   copy answers into two places; [`declarations_are_the_same_across_a_backend_s_two_channels`] asks **whether the two answers do not
     ///   differ**, and
     /// the axes that must differ (link shape·encoding·translator) are measured by the questions below it.
-    alt_sample: Option<AgentCommand>,
+    alt_sample: Option<AgentLaunch>,
     declared: Declared,
     /// The declaration axis written **per link** = 「can it resume with the stored backend sid」. `.0` = for [`BackendRow::sample`], `.1` =
     ///   for [`BackendRow::alt_sample`] (`None` = no second link).
@@ -290,14 +291,8 @@ fn backend_table() -> Vec<BackendRow> {
         BackendRow {
             name: "claude",
             backend: &CLAUDE_BACKEND,
-            sample: AgentCommand::Claude {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::Terminal,
-            },
-            alt_sample: Some(AgentCommand::Claude {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::StreamJson,
-            }),
+            sample: AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]),
+            alt_sample: Some(AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![])),
             declared: Declared {
                 assigns_session_id: true,
                 supports_control_channel: true,
@@ -322,14 +317,8 @@ fn backend_table() -> Vec<BackendRow> {
         BackendRow {
             name: "codex",
             backend: &CODEX_BACKEND,
-            sample: AgentCommand::Codex {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::Terminal,
-            },
-            alt_sample: Some(AgentCommand::Codex {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::StreamJson,
-            }),
+            sample: AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec![]),
+            alt_sample: Some(AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![])),
             declared: Declared {
                 // ★A value stamped by measurement★ — codex issues the session id, so the caller cannot decide it (`session_id_flag: None`
                 //   is the counterpart); canonical reason: `backend/codex/`.
@@ -450,7 +439,7 @@ fn declaration_table_is_filled_for_every_backend() {
 }
 
 /// Compares every declaration column for one sample.
-fn assert_declared(name: &str, b: &'static dyn AgentBackend, sample: &AgentCommand, d: &Declared) {
+fn assert_declared(name: &str, b: &'static dyn AgentHarness, sample: &AgentLaunch, d: &Declared) {
     {
         let row_sample = sample;
         assert_eq!(
@@ -522,7 +511,7 @@ fn declarations_are_the_same_across_a_backend_s_two_channels() {
 ///   the two items above look only at [`Declared`], which assumes the two links are the same.
 ///
 /// ★It also catches mismatched pairs★: a second link written with its answer left empty (or the reverse) is quietly half measured.
-/// ★It measures the two fields **together**★ — the decision axis ([`AgentBackend::can_resume_stored_session`]) and the report field
+/// ★It measures the two fields **together**★ — the decision axis ([`AgentHarness::can_resume_stored_session`]) and the report field
 ///   (`capabilities().session.resume`); one alone lets the differing state pass green (symptom: 「or the reverse」).
 #[test]
 fn resume_eligibility_is_declared_per_channel() {
@@ -804,20 +793,19 @@ impl StatusSink for NoopStatusSink {
 /// A command with **caller passthrough arguments** put on `sample`. The backend decides where they attach in the argv; this function only
 ///   fills the "arguments the user wrote additionally" field.
 ///
-/// ★The exhaustive `match` is part of the contract★: a third backend adds a variant and the compiler stops here — a person decides once
-///   where the new row sends the passthrough field.
-fn with_extra(sample: &AgentCommand, extra: &[&str]) -> AgentCommand {
+/// ★The exhaustive `match` is part of the contract★: a new launch kind stops the compiler here — a person decides once where it
+///   sends the passthrough field (every harness takes it as `extra_args`).
+fn with_extra(sample: &AgentLaunch, extra: &[&str]) -> AgentLaunch {
     let mut c = sample.clone();
     let add = |v: &mut Vec<String>| v.extend(extra.iter().map(|s| (*s).to_string()));
     match &mut c {
-        AgentCommand::Claude { extra_args, .. } => add(extra_args),
-        AgentCommand::Codex { extra_args, .. } => add(extra_args),
-        AgentCommand::Shell { args, .. } => add(args),
+        AgentLaunch::Harness { extra_args, .. } => add(extra_args),
+        AgentLaunch::Program { args, .. } => add(args),
     }
     c
 }
 
-/// **The spec operation actually launches** — drawn through the same path as operation ([`AgentBackend::build_spec`]).
+/// **The spec operation actually launches** — drawn through the same path as operation ([`AgentHarness::build_spec`]).
 ///
 /// ★The only ground on which this file can say it 「measures operation」★: arguments written in this file would diverge from operation with
 ///   the bench green while measuring **something else** and no gate catching it (it happened — that paragraph of the header); receiving
@@ -839,7 +827,8 @@ fn production_spec(
         env.to_vec(),
         None,
         &LaunchArtifacts::default(),
-    )
+        &CallCtx::capped(),
+    ).expect("a native harness builds its spec")
 }
 
 /// A spec where **only the policy values** of the operating spec are overwritten with harmless ones. ★Every key-sending item launches with

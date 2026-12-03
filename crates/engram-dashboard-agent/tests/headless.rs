@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
-use engram_dashboard_agent::profile::{AgentCommand, AgentProfile, ProfileRegistry, SpawnMode};
+use engram_dashboard_agent::profile::{AgentLaunch, AgentProfile, ProfileRegistry, SpawnMode};
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo, AgentStatus, ControlChannel, ControlChannelNeeds, ControlEndpoint,
@@ -154,7 +154,7 @@ fn concurrent_same_id_spawn_does_not_clobber() {
     //   the token.
     let profile = AgentProfile::new(
         "race".into(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: default_shell().to_string(),
             args: vec![],
         },
@@ -263,7 +263,7 @@ fn shell_spawn_ignores_failing_control_channel() {
     let manager = make_manager_with(Arc::new(control.clone()));
     let profile = AgentProfile::new(
         "f3-shell".into(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: default_shell().to_string(),
             args: vec![],
         },
@@ -297,10 +297,7 @@ fn claude_spawn_fails_closed_on_provision_error() {
     let manager = make_manager_with(Arc::new(control.clone()));
     let profile = AgentProfile::new(
         "f3-claude".into(),
-        AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: engram_dashboard_agent::profile::AgentOutputFormat::Terminal,
-        },
+        AgentLaunch::harness("claude", engram_dashboard_agent::profile::AgentOutputFormat::Terminal, vec![]),
         PathBuf::from("."),
         vec![],
         false,
@@ -344,7 +341,7 @@ fn manager_spawn_write_resize_kill() {
 
     let profile = AgentProfile::new(
         "headless".into(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: default_shell().to_string(),
             args: vec![],
         },

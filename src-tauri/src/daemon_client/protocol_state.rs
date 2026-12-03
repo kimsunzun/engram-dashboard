@@ -172,6 +172,7 @@ pub fn event_reply_request_id(ev: &AgentEvent) -> Option<RequestId> {
         | AgentEvent::InputLeaseChanged { .. }
         | AgentEvent::ProfileListUpdated { .. }
         | AgentEvent::LibraryChanged { .. }
+        | AgentEvent::HarnessesChanged { .. }
         | AgentEvent::UsageLimitsUpdated { .. }
         // `CommandRequest` is an incoming request, so `None` (load-bearing): its envelope's request_id is the daemon's key, not mine — `Some` makes the receiving side read it as the reply it was waiting for and swallow the envelope, so the command is not executed and the sender hangs until the deadline.
         | AgentEvent::CommandRequest { .. } => None,
@@ -446,6 +447,11 @@ mod tests {
             event_reply_request_id(&AgentEvent::LibraryChanged {}),
             None,
             "LibraryChanged is a broadcast — bypasses matching"
+        );
+        assert_eq!(
+            event_reply_request_id(&AgentEvent::HarnessesChanged { revision: 1 }),
+            None,
+            "HarnessesChanged is a broadcast — bypasses matching"
         );
         // The ADR-0155 pair (ListCommands↔CommandList) is pinned by `list_commands_reply_request_id_pairing` below; SubscribeAck is agent_id based (no request_id).
         assert_eq!(

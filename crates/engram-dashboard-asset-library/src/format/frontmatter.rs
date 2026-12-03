@@ -120,6 +120,7 @@ fn parse<T: DeserializeOwned>(text: &str) -> Result<T, FrontMatterError> {
 #[cfg(test)]
 mod tests {
     use engram_dashboard_agent::backend::settings_check::SkillFormat;
+    use engram_dashboard_agent::backend::CallCtx;
     use engram_dashboard_agent::profile::AgentOutputFormat;
     use serde_json::json;
 
@@ -261,8 +262,9 @@ mod tests {
     /// Through [`crate::validate::check_skill`], so every golden row also pins that it passes this parser.
     fn codex_format(file: &str, folder: &str, text: &str) -> SkillFormat {
         crate::validate::check_skill(
-            AgentBackends
-                .for_word("codex")
+            &*AgentBackends::native()
+                .for_word("codex", &CallCtx::capped())
+                .ready()
                 .expect("codex is registered"),
             AgentOutputFormat::StreamJson,
             file,

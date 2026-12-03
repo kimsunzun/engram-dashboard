@@ -741,6 +741,10 @@ pub(crate) fn emit_broadcast(
         AgentEvent::LibraryChanged {} => {
             events.library_changed();
         }
+        // ADR-0441
+        AgentEvent::HarnessesChanged { revision } => {
+            events.harnesses_changed(*revision);
+        }
         // A failure outside every round trip — a reply-tagged `Error` never gets here (the reply path takes it first),
         //   so `request_id` is always `None`. Not emitted: no field says which view it belongs to.
         AgentEvent::Error {
@@ -1948,6 +1952,9 @@ mod tests {
         fn library_changed(&self) {
             self.push("library".into());
         }
+        fn harnesses_changed(&self, revision: u64) {
+            self.push(format!("harnesses:{revision}"));
+        }
         fn usage_limits_updated(
             &self,
             _snapshot: &UsageLimitSnapshot,
@@ -1980,7 +1987,9 @@ mod tests {
             &rec,
             &AgentEvent::ProfileListUpdated { profiles: vec![] },
         );
-        assert_eq!(rec.lines(), ["library", "profiles"]);
+        // ADR-0441: the harness broadcast rides the same path, with its revision.
+        emit_broadcast(&rec, &rec, &AgentEvent::HarnessesChanged { revision: 3 });
+        assert_eq!(rec.lines(), ["library", "profiles", "harnesses:3"]);
     }
 
     #[test]

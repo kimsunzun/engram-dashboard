@@ -34,14 +34,14 @@ use engram_dashboard_platform::fs::same_path;
 
 use super::hook_assembly::{HookAssembly, Subject, TrustEntry};
 use super::{cmdline, CODEX_SETTINGS_CHECK};
-use crate::backend::settings_check::{CommandLine, ConfigOrigin, SettingsCheck};
+use crate::backend::settings_check::{CommandLine, ConfigOrigin, SettingsView};
 use crate::launch::{
     HookTrust, LaunchArtifacts, LaunchFs, LaunchKit, Reason, SkillRef, SKILL_LINKS_DIR,
     SKILL_LINKS_PARENT,
 };
-use crate::profile::{AgentCommand, AgentOutputFormat};
+use crate::profile::{AgentLaunch, AgentOutputFormat};
 
-/// The codex [`crate::backend::AgentBackend::materialize`]. `read` reads the merged instructions file (a seam for
+/// The codex [`crate::backend::AgentHarness::materialize`]. `read` reads the merged instructions file (a seam for
 /// tests — the [`LaunchFs`] port is write-only).
 ///
 /// A kit that is not real → [`LaunchArtifacts::default`]. A real kit → `real` + from the hook assembly (both modes)
@@ -63,7 +63,7 @@ use crate::profile::{AgentCommand, AgentOutputFormat};
 /// per launch (the check's calls do not log it).
 /// `Err` after a partial write when a link fails; the caller's release removes the volatile folder.
 pub(super) fn materialize(
-    command: &AgentCommand,
+    command: &AgentLaunch,
     kit: &LaunchKit,
     cwd: &Path,
     fs: &dyn LaunchFs,
@@ -72,12 +72,13 @@ pub(super) fn materialize(
     if !kit.plan.real {
         return Ok(LaunchArtifacts::default());
     }
-    let AgentCommand::Codex {
+    let AgentLaunch::Harness {
         extra_args,
-        output_format,
+        mode: output_format,
+        ..
     } = command
     else {
-        unreachable!("CodexBackend handles only the Codex variant — a dispatch bug");
+        unreachable!("CodexBackend handles only harness launches — a dispatch bug");
     };
     let config = preset_config_args(kit)?;
     let text = instructions_text(kit, read)?;
@@ -306,6 +307,7 @@ fn described(reason: &Reason) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::CallCtx;
 
     use std::cell::Cell;
 
@@ -315,7 +317,7 @@ mod tests {
 
     use super::super::{CodexBackend, CODEX_PROGRAM};
     use crate::backend::hooks::HookRef;
-    use crate::backend::AgentBackend;
+    use crate::backend::AgentHarness;
     use crate::launch::{LaunchKitSource, MemLaunchFs, NoopLaunchKits, RawSetting, SourceRef};
     use crate::profile::{AgentProfile, SpawnMode};
     use crate::types::{CommandSpec, ControlEndpoint, ToolGrant, MCP_SERVER_NAME};
@@ -346,11 +348,8 @@ mod tests {
         vol().join("instructions.md")
     }
 
-    fn command(output_format: AgentOutputFormat) -> AgentCommand {
-        AgentCommand::Codex {
-            extra_args: vec!["--search".to_string()],
-            output_format,
-        }
+    fn command(output_format: AgentOutputFormat) -> AgentLaunch {
+        AgentLaunch::harness("codex", output_format, vec!["--search".to_string()])
     }
 
     fn noop_kit() -> LaunchKit {
@@ -526,12 +525,7 @@ mod tests {
 
         // The dispatch (confined, and with the std reader) reads the real file — absent here, so it fails closed.
         let confined = MemLaunchFs::default();
-        let through_dispatch = crate::backend::materialize(
-            &command(AgentOutputFormat::Terminal),
-            &kit,
-            &work(),
-            &confined,
-        );
+        let through_dispatch = crate::backend::materialize(crate::backend::native::native_harness(&command(AgentOutputFormat::Terminal)).expect("a native launch"), &command(AgentOutputFormat::Terminal), &kit, &work(), &confined, &crate::backend::CallCtx::capped()).map_err(|e| e.to_string());
         assert!(through_dispatch.is_err(), "{through_dispatch:?}");
         assert!(confined.paths().is_empty());
 
@@ -871,16 +865,12 @@ mod tests {
     // ADR-0420
     #[test]
     fn a_passthrough_hooks_argument_with_hook_inputs_fails_before_any_write() {
-        let passthrough = AgentCommand::Codex {
-            extra_args: vec!["-c".to_string(), "hooks.Stop=[]".to_string()],
-            output_format: AgentOutputFormat::Terminal,
-        };
+        let passthrough = AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec!["-c".to_string(), "hooks.Stop=[]".to_string()]);
         for output_format in MODES {
             let command = match &passthrough {
-                AgentCommand::Codex { extra_args, .. } => AgentCommand::Codex {
-                    extra_args: extra_args.clone(),
-                    output_format: output_format.clone(),
-                },
+                AgentLaunch::Harness { extra_args, .. } => {
+                    AgentLaunch::harness("codex", output_format.clone(), extra_args.clone())
+                }
                 _ => unreachable!(),
             };
             let mut kit = real_kit();
@@ -1215,7 +1205,8 @@ mod tests {
             Vec::new(),
             control,
             artifacts,
-        )
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec")
     }
 
     fn strings(words: &[&str]) -> Vec<String> {

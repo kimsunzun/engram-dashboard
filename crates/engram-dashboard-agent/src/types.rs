@@ -433,7 +433,7 @@ pub struct ReapMsg {
 
 /// Exit classification result (ADR-0019 §decide); reap_one applies it to the ProfileRegistry outside the lock.
 /// ★No delete disposition is intended (ADR-0083)★ — the reaper never auto-deletes a profile on any exit; deletion is only an explicit user
-///   command (AgentCommand::DeleteProfile / Tauri delete_profile) calling ProfileRegistry::try_remove directly, not through this enum.
+///   command (AgentLaunch::DeleteProfile / Tauri delete_profile) calling ProfileRegistry::try_remove directly, not through this enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Disposition {
     /// Every runtime exit (user kill · normal exit · crash · EOF · signal) → keep the profile + auto_restore=false
@@ -839,7 +839,7 @@ pub struct ControlChannelNeeds {
     /// true → the MCP endpoint bits (the MCP send grant; `mail_allowed` false). false → none of them. ★Not "can it use
     ///   MCP"★ — a program turning MCP on by another mechanism also has this false (canonical decision: each backend folder).
     pub accepts_mcp_config: bool,
-    /// Whether the daemon **will write the mcp-config file** for this spawn (`AgentBackend::writes_mcp_config_file`).
+    /// Whether the daemon **will write the mcp-config file** for this spawn (`AgentHarness::writes_mcp_config_file`).
     ///
     /// true → the daemon writes `<data_dir>/mcp-config/<id>-<epoch>.json` (a plaintext Bearer token), and a failed
     /// write is **fail-closed** (the spawn is aborted). false → no file, and `config_path` goes out as `None`.
@@ -848,7 +848,7 @@ pub struct ControlChannelNeeds {
     ///   that combination (canonical: the third-field item of the type doc).
     // ADR-0209
     pub writes_mcp_config_file: bool,
-    /// Whether this spawn **is assigned a mail channel** (`AgentBackend::uses_mail`). false → no send grant goes out, and the daemon
+    /// Whether this spawn **is assigned a mail channel** (`AgentHarness::uses_mail`). false → no send grant goes out, and the daemon
     ///   refuses this credential's mail requests. Mail teaching is not decided here — the priming comes only from the launch materials
     ///   (ADR-0370). ★It still receives the control verbs and the CLI entry★ (last item of the type doc).
     // ADR-0209

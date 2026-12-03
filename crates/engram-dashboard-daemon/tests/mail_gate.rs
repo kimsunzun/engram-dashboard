@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use engram_dashboard_agent::backend::{accepts_mcp_config, uses_mail, writes_mcp_config_file};
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, ProfileStore, StoreError,
+    AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, ProfileStore, StoreError,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
@@ -231,7 +231,7 @@ async fn fixture(tag: &str) -> Fixture {
         Arc::new(NoInputLeases),
         Arc::new(NoUsageLimits),
         Arc::new(NoLibrary),
-        Arc::new(engram_dashboard_daemon::harnesses::NoHarnesses),
+        Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
     )));
 
     // ★The decision is planted by hand — this fixture alone is not enough★: if `provision` derived it wrongly, the planted value would stay the same and everything stay green. That axis is covered on the production path by `a_credential_minted_by_the_real_provision_path_is_refused_end_to_end`. Planting here isolates per-route gate behavior from the derivation.
@@ -506,14 +506,11 @@ async fn a_credential_minted_by_the_real_provision_path_is_refused_end_to_end() 
     );
 
     // Pass the claude backend's real capability as is — a literal here would make the decision a test copy again. Both axes are read from the backend dispatch (ADR-0133 — two inputs).
-    let command = AgentCommand::Claude {
-        extra_args: vec![],
-        output_format: AgentOutputFormat::StreamJson,
-    };
+    let command = AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]);
     let needs = ControlChannelNeeds {
-        accepts_mcp_config: accepts_mcp_config(&command),
-        writes_mcp_config_file: writes_mcp_config_file(&command),
-        uses_mail: uses_mail(&command),
+        accepts_mcp_config: accepts_mcp_config(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
+        writes_mcp_config_file: writes_mcp_config_file(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
+        uses_mail: uses_mail(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
     };
     assert!(
         needs.accepts_mcp_config,
@@ -656,14 +653,11 @@ fn codex_mails_over_mcp_and_the_cli_mirror_closes() {
         engram_dashboard_daemon::control::mcp_config::McpDir::new(data_dir.join("mcp-config")),
         Some(std::path::PathBuf::from("C:/app/engram.exe")),
     );
-    let command = AgentCommand::Codex {
-        extra_args: vec![],
-        output_format: AgentOutputFormat::Terminal,
-    };
+    let command = AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec![]);
     let needs = ControlChannelNeeds {
-        accepts_mcp_config: accepts_mcp_config(&command),
-        writes_mcp_config_file: writes_mcp_config_file(&command),
-        uses_mail: uses_mail(&command),
+        accepts_mcp_config: accepts_mcp_config(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
+        writes_mcp_config_file: writes_mcp_config_file(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
+        uses_mail: uses_mail(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
     };
     assert!(needs.uses_mail, "premise: codex is inside the mail plane");
     assert!(

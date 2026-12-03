@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use engram_dashboard_agent::backend::{AgentBackend, ShellBackend};
+use engram_dashboard_agent::backend::{AgentHarness, ShellBackend};
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::output_core::{OutputCore, TurnWiring};
 use engram_dashboard_agent::persistence::FileProfileStore;
-use engram_dashboard_agent::profile::{AgentCommand, AgentProfile, ProfileRegistry, SpawnMode};
+use engram_dashboard_agent::profile::{AgentLaunch, AgentProfile, ProfileRegistry, SpawnMode};
 use engram_dashboard_agent::reaper::ReaperDeps;
 use engram_dashboard_agent::session::AgentSession;
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
@@ -73,7 +73,7 @@ fn make_manager(tag: &str) -> (AgentManager, CountingSink, Arc<ProfileRegistry>)
 fn exit_profile(code: i32) -> AgentProfile {
     AgentProfile::new(
         "reaper-test".into(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec!["/c".into(), format!("exit {code}")],
         },
@@ -87,7 +87,7 @@ fn exit_profile(code: i32) -> AgentProfile {
 fn exit_profile(code: i32) -> AgentProfile {
     AgentProfile::new(
         "reaper-test".into(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: "sh".into(),
             args: vec!["-c".into(), format!("exit {code}")],
         },
@@ -174,7 +174,7 @@ fn user_kill_keeps_profile_corpse_with_session_id() {
     let (manager, _sink, profiles) = make_manager("userkill");
     let profile = AgentProfile::new(
         "reaper-kill".into(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: engram_dashboard_platform::shell::default_shell().to_string(),
             args: vec![],
         },
@@ -228,7 +228,7 @@ fn shutdown_all_keeps_profiles_for_boot_restore() {
     let (manager, _sink, profiles) = make_manager("shutdown");
     let profile = AgentProfile::new(
         "reaper-shutdown".into(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: engram_dashboard_platform::shell::default_shell().to_string(),
             args: vec![],
         },
@@ -301,7 +301,7 @@ fn make_test_session(
     ));
     let intent = Arc::new(AtomicU8::new(TerminationIntent::None as u8));
     // It is ApiTransport, so the caps content is irrelevant — the shell caps are put in as a dummy satisfying the composition path.
-    let shell_cmd = engram_dashboard_agent::profile::AgentCommand::Shell {
+    let shell_cmd = engram_dashboard_agent::profile::AgentLaunch::Program {
         program: "cmd.exe".into(),
         args: vec![],
     };
@@ -316,7 +316,7 @@ fn make_test_session(
         engram_dashboard_agent::backend::InputEncoder::Raw,
         // ★Do not write it as a literal★: "live session value == backend-derived value" is the premise of the mail eligibility defense, so
         //   a harness holding the opposite of the real thing would break that premise in-tree first. Derived from the same command.
-        engram_dashboard_agent::backend::reads_messages(&shell_cmd),
+        engram_dashboard_agent::backend::reads_messages(engram_dashboard_agent::backend::native::native_harness(&shell_cmd).expect("a native launch")),
         core,
         Box::new(ApiTransport::new()),
     ))

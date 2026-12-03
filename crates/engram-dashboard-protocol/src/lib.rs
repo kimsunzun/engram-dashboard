@@ -93,5 +93,9 @@ pub use secret::Secret;
 /// - v9: `AgentEvent::LibraryChanged` (ADR-0426) — a new broadcast. Old daemon + new shell is the silent malfunction: a view
 ///   that re-asks on the signal never hears it and stays stale with nothing loud.
 ///
+/// - v10: harness ids (ADR-0441) — [`AgentSpawnCommand`] became `Harness { harness, mode, extra_args }` | `Program`, carried as
+///   `launch` by `SpawnByCwd` · `CreateProfile` and as the profile wire's `command`; `AgentEvent::HarnessesChanged` was added.
+///   Old peers cannot decode the new launch shape (the whole profile list) nor send the old one.
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;

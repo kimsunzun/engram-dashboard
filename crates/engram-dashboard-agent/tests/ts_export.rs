@@ -12,7 +12,7 @@ use engram_dashboard_agent::commands::{
     AgentCancelQueuedInputOk, AgentDetachPresetArgs, AgentDetachPresetOk, AgentDuplicateArgs,
     AgentDuplicateOk, AgentInterruptArgs, AgentInterruptOk, AgentListArgs, AgentListOk,
     AgentListQueuedInputsArgs, AgentListQueuedInputsOk, AgentMoveArgs, AgentMoveOk, AgentNewArgs,
-    AgentNewOk, AgentPresetsArgs, AgentPresetsOk, AgentRenameArgs, AgentRenameOk,
+    AgentNewOk, AgentNewProgramArgs, AgentNewProgramOk, AgentPresetsArgs, AgentPresetsOk, AgentRenameArgs, AgentRenameOk,
     AgentReorderPresetsArgs, AgentReorderPresetsOk, AgentResolveArgs, AgentResolveOk,
     AgentSetWorkspaceArgs, AgentSetWorkspaceOk, AgentSpawnArgs, AgentSpawnOk, HarnessListArgs,
     HarnessListOk, LibraryAddMountArgs, LibraryAddMountOk, LibraryCopyArgs, LibraryCopyOk,
@@ -169,6 +169,9 @@ fn export_typescript_bindings() {
     AgentDuplicateArgs::export_all_to(out)
         .expect("failed to export the AgentDuplicateArgs bindings");
     AgentDuplicateOk::export_all_to(out).expect("failed to export the AgentDuplicateOk bindings");
+    AgentNewProgramArgs::export_all_to(out)
+        .expect("failed to export the AgentNewProgramArgs bindings");
+    AgentNewProgramOk::export_all_to(out).expect("failed to export the AgentNewProgramOk bindings");
     LibraryMoveArgs::export_all_to(out).expect("failed to export the LibraryMoveArgs bindings");
     LibraryMoveOk::export_all_to(out).expect("failed to export the LibraryMoveOk bindings");
     LibraryRenameArgs::export_all_to(out).expect("failed to export the LibraryRenameArgs bindings");

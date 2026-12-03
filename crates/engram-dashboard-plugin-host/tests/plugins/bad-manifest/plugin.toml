@@ -7,7 +7,6 @@ unknown_key = true
 [[agent_harnesses]]
 id = "bad-manifest"
 name = "Bad Manifest"
-llm_create = { allowed = false, reason = "test plugin" }
 
 [agent_harnesses.mail]
 cli_entrance = false

@@ -33,10 +33,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use engram_dashboard_agent::backend::hooks::path_rule;
 use engram_dashboard_agent::backend::settings_check::{InstructionLoad, ModeLoads, SkillFormat};
-use engram_dashboard_agent::backend::SettingsCheck;
+use engram_dashboard_agent::backend::{CallCtx, SettingsView};
 use engram_dashboard_agent::launch::{
     escape_controls, BlockReason, LaunchBlocked, Notice, Reason, BUILTIN_UNAVAILABLE,
     FOLDER_ITEM_PREFIX,
@@ -45,7 +46,7 @@ use engram_dashboard_agent::profile::AgentOutputFormat;
 use engram_dashboard_platform::fs::{path_key, PathKey};
 use serde_json::{json, Map, Value};
 
-use crate::backends::Backends;
+use crate::backends::{known_id, Backends};
 use crate::builtin::Builtins;
 use crate::catalog::{key, Catalog, ItemContent, ItemKind};
 use crate::folder::FolderStatus;
@@ -395,18 +396,24 @@ impl Resolution {
 // ADR-0361
 // ADR-0387
 // ADR-0400 decision 19
-pub fn resolve(target: &Target, lookup: &dyn Lookup, backends: &dyn Backends) -> Resolution {
+pub fn resolve(
+    target: &Target,
+    lookup: &dyn Lookup,
+    backends: &dyn Backends,
+    ctx: &CallCtx,
+) -> Resolution {
     let agent = match (&target.backend, target.mode) {
-        (Some(word), Some(mode)) => backends.for_word(word).map(|check| Agent {
+        (Some(word), Some(mode)) => backends.for_word(word, ctx).ready().map(|check| Agent {
+            loads: check.loads(mode),
             check,
             mode,
-            loads: check.loads(mode),
         }),
         _ => None,
     };
     let mut walk = Walk {
         lookup,
         backends,
+        ctx,
         agent,
         states: &target.mounts,
         unusable: HashSet::new(),
@@ -469,11 +476,11 @@ impl Lookup for CatalogLookup<'_> {
 /// Which backend tags a resolution takes — one rule for the resolution and for what is read or stat'ed ahead of it
 /// (a launch's overlay, a read entrance's mount stats), so neither follows an entry the resolution leaves out: one
 /// preset on its own takes every tag; an agent only its backend's.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct TagRule<'l> {
     backends: &'l dyn Backends,
     /// The agent's backend; `None` = one preset on its own.
-    backend: Option<&'static str>,
+    backend: Option<String>,
 }
 
 impl<'l> TagRule<'l> {
@@ -485,7 +492,7 @@ impl<'l> TagRule<'l> {
         mode: Option<AgentOutputFormat>,
     ) -> Self {
         let backend = match (backend, mode) {
-            (Some(word), Some(_)) => backends.for_word(word).map(|check| check.backend()),
+            (Some(word), Some(_)) => known_id(backends, word),
             _ => None,
         };
         TagRule { backends, backend }
@@ -493,12 +500,9 @@ impl<'l> TagRule<'l> {
 
     /// Whether a tag or raw field named `word` belongs to this resolution.
     pub(crate) fn takes(&self, word: &str) -> bool {
-        match self.backend {
+        match &self.backend {
             None => true,
-            Some(backend) => self
-                .backends
-                .for_word(word)
-                .is_some_and(|check| check.backend() == backend),
+            Some(backend) => known_id(self.backends, word).is_some_and(|id| id == *backend),
         }
     }
 
@@ -522,9 +526,9 @@ impl<'l> TagRule<'l> {
 }
 
 /// The agent a resolution is for: its backend's check, its mode and what that mode loads.
-#[derive(Clone, Copy)]
-struct Agent<'l> {
-    check: &'l dyn SettingsCheck,
+#[derive(Clone)]
+struct Agent {
+    check: Arc<dyn SettingsView>,
     mode: AgentOutputFormat,
     loads: ModeLoads,
 }
@@ -574,13 +578,15 @@ struct LoadedSkill {
     file: PathBuf,
     via: Vec<String>,
     /// The backend word of each tag it is listed under; `None` = listed as common.
-    tags: BTreeSet<Option<&'static str>>,
+    tags: BTreeSet<Option<String>>,
 }
 
 struct Walk<'l> {
     lookup: &'l dyn Lookup,
     backends: &'l dyn Backends,
-    agent: Option<Agent<'l>>,
+    /// The one call context of this resolution (ADR-0441).
+    ctx: &'l CallCtx,
+    agent: Option<Agent>,
     states: &'l MountStates,
     /// The mounts whose ④ row is recorded, by name key.
     unusable: HashSet<PathKey>,
@@ -796,7 +802,7 @@ impl<'l> Walk<'l> {
     fn takes_backend(&self, word: &str) -> bool {
         TagRule {
             backends: self.backends,
-            backend: self.agent.map(|agent| agent.check.backend()),
+            backend: self.agent.as_ref().map(|agent| agent.check.backend().to_owned()),
         }
         .takes(word)
     }
@@ -817,7 +823,7 @@ impl<'l> Walk<'l> {
             self.out.include_priming = true;
             return;
         }
-        match self.agent.map(|agent| agent.loads.instructions) {
+        match self.agent.as_ref().map(|agent| agent.loads.instructions) {
             Some(InstructionLoad::BuiltinPrimingOnly) => self.omitted_instructions.push(spelling),
             Some(InstructionLoad::All) | None => self.out.instructions.push((spelling, file)),
         }
@@ -874,8 +880,7 @@ impl<'l> Walk<'l> {
         let tag = entry
             .backend
             .as_deref()
-            .and_then(|word| self.backends.for_word(word))
-            .map(|check| check.backend());
+            .and_then(|word| known_id(self.backends, word));
         let at = ref_key(&entry.target);
         // A skill listed again keeps its first place and joins the backends it is listed for there (U5).
         if let Some(loaded) = self.loaded.iter_mut().find(|skill| skill.at == at) {
@@ -898,12 +903,12 @@ impl<'l> Walk<'l> {
         let Some(file) = view.file else {
             return;
         };
-        if let Some(agent) = self.agent {
+        if let Some(agent) = self.agent.clone() {
             if !agent.loads.skills {
                 self.omitted_skills.push(name.clone());
                 return;
             }
-            let refusal = match check_skill(agent.check, agent.mode, file_name, folder, text) {
+            let refusal = match check_skill(&*agent.check, agent.mode, file_name, folder, text) {
                 SkillFormat::Invalid(refusal) => Some(refusal),
                 SkillFormat::Valid { .. } | SkillFormat::NotChecked => {
                     (!agent.check.accepts_skill_name(name, agent.mode))
@@ -946,7 +951,7 @@ impl<'l> Walk<'l> {
         let Some(dir) = view.file else {
             return;
         };
-        if let Some(agent) = self.agent.filter(|agent| !agent.loads.hooks) {
+        if let Some(agent) = self.agent.clone().filter(|agent| !agent.loads.hooks) {
             match agent.check.notice_codes(agent.mode).hooks_omitted {
                 Some(_) => self.omitted_hooks.push(spelling),
                 None => {
@@ -978,7 +983,7 @@ impl<'l> Walk<'l> {
         if !self.seen_folders.insert(folder_key.clone()) {
             return;
         }
-        if let Some(agent) = self.agent {
+        if let Some(agent) = self.agent.clone() {
             if agent.check.folder_entry_blocks(path) {
                 let args = json!({ "path": path.to_string_lossy() });
                 let refused = reason(FOLDER_PATH_CLI_UNSAFE, args, Some(folder.line));
@@ -1005,15 +1010,15 @@ impl<'l> Walk<'l> {
             Some(_) => vec![(0..loaded.len()).collect()],
             None => self
                 .backends
-                .all()
+                .all(self.ctx)
                 .iter()
-                .map(|check| {
+                .map(|(id, _)| {
                     (0..loaded.len())
                         .filter(|&i| {
                             loaded[i]
                                 .tags
                                 .iter()
-                                .any(|tag| tag.is_none_or(|tag| tag == check.backend()))
+                                .any(|tag| tag.as_deref().is_none_or(|tag| tag == id))
                         })
                         .collect()
                 })
@@ -1053,7 +1058,7 @@ impl<'l> Walk<'l> {
     /// backend gives a code for it (`args` = `{instructions: [paths], skills: [names]}`); then its `hooks_omitted` notice
     /// for the hooks its mode leaves out (`args` = `{hooks: [paths]}` — ADR-0420).
     fn omitted_notice(&mut self) {
-        let Some(agent) = self.agent else {
+        let Some(agent) = self.agent.clone() else {
             return;
         };
         let codes = agent.check.notice_codes(agent.mode);
@@ -1224,7 +1229,7 @@ mod tests {
             mounts: &mounts,
             builtins,
         };
-        resolve(target, &lookup, &lib.backends)
+        resolve(target, &lookup, &lib.backends, &CallCtx::capped())
     }
 
     /// `resolve` with no built-in folder.

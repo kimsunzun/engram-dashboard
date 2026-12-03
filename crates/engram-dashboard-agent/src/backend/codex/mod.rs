@@ -2,10 +2,10 @@
 //!
 //! ★The rule this folder sets = codex knowledge lives only in here (ADR-0004)★. The rationale, the gates and
 //! what the gates cannot see are written once in the `backend/claude/mod.rs` header — read it with the names
-//! swapped. The surfaces that leave this folder are the [`crate::backend::AgentBackend`] impl and two singletons,
-//! the usage probe [`CODEX_USAGE_PROBE`] and the settings check [`CODEX_SETTINGS_CHECK`] (why they are not trait
-//! slots is in that header too) — the session-id recovery polling also runs inside [`thread_lock`], and only this
-//! folder calls that module (ADR-0218 decision 11).
+//! swapped. The surfaces that leave this folder are the [`crate::backend::AgentHarness`] impl (its settings view
+//! included) and the usage probe singleton [`CODEX_USAGE_PROBE`] (why it is not a trait slot is in that header too) —
+//! the session-id recovery polling also runs inside [`thread_lock`], and only this folder calls that module (ADR-0218
+//! decision 11).
 //!
 //! ★The codex facts here were measured on codex-cli 0.153.4 (this PC, authenticated, 2026-09-08)★; later measurements carry their own version at their spot.
 //! `tests/backend_contract.rs` launches the argv `build_spec` emits as is — but that lane is `#[ignore]` (not CI), so it runs only when called.
@@ -61,12 +61,12 @@ use self::protocol::{
 };
 use self::transport::{AppServerOpen, CodexAppServerTransport};
 use crate::backend::{
-    inject_cli_entrance, AgentBackend, FirstTurnSink, InputEncoder, SessionIdSink, SpawnParts,
-    TransportShape, TurnClassifier,
+    inject_cli_entrance, AgentHarness, CallCtx, FirstTurnSink, HarnessCallError, InputEncoder,
+    SessionIdSink, SettingsView, SpawnParts, TransportShape, TurnClassifier,
 };
 use crate::failure::AgentFailureKind;
 use crate::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
-use crate::profile::{AgentCommand, AgentOutputFormat, SpawnMode};
+use crate::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
 use crate::transport::pty::PtyTransport;
 use crate::transport::{AgentTransport, LinkSink, OutputDecoder};
 use crate::turn::{TurnEndKind, TurnSignal};
@@ -79,14 +79,8 @@ use crate::types::{
 /// input encoding · output decoder) split together.
 ///
 /// ★Do not lift this predicate into `profile` (ADR-0004)★: codex's output-format axis would then drive the shared layer's link choice. Only the neutral axis value goes outward.
-fn is_app_server(command: &AgentCommand) -> bool {
-    matches!(
-        command,
-        AgentCommand::Codex {
-            output_format: AgentOutputFormat::StreamJson,
-            ..
-        }
-    )
+fn is_app_server(command: &AgentLaunch) -> bool {
+    command.mode() == Some(AgentOutputFormat::StreamJson)
 }
 
 /// Picks this spawn's **second handshake request**: `thread/resume` if `resume_session_id` is present, otherwise open a new thread. Absence = nothing to resume
@@ -313,7 +307,7 @@ const NEWLINE_REPLACEMENT: &str = "\\n";
 // ADR-0215
 const CMD_LINE_LIMIT_UTF16: usize = 8191;
 
-/// The **single decision** of whether to attach the daemon MCP server to this spawn; [`AgentBackend::build_spec`] (the attachment) and [`AgentBackend::precheck_control_endpoint`] (the fail-closed gate) read **this
+/// The **single decision** of whether to attach the daemon MCP server to this spawn; [`AgentHarness::build_spec`] (the attachment) and [`AgentHarness::precheck_control_endpoint`] (the fail-closed gate) read **this
 /// same value**. ★If each decided, the gate would go hollow★ — a spawn it passed as 「can attach」 could come up unattached with no signal. The one decision is [`mcp_attachment`].
 enum McpAttachment {
     /// Attach — the value to carry on `-c`.
@@ -332,7 +326,7 @@ enum McpAttachment {
 ///   decision arrives digested via [`ControlEndpoint::grants_mcp_send`]. A second reader would make two authorities and 「claude off, codex on」 would happen silently.
 ///
 /// ★This branch has no plaintext token file — but this function is not what guarantees it★: the token stays out of argv via [`MCP_BEARER_ENV_KEY`], and out of disk because
-///   [`AgentBackend::writes_mcp_config_file`] is false (the daemon's `control::provision` picks `mcp_config::write_config` by that one field; the file's content and lifetime:
+///   [`AgentHarness::writes_mcp_config_file`] is false (the daemon's `control::provision` picks `mcp_config::write_config` by that one field; the file's content and lifetime:
 ///   `control/mcp_config.rs`). That this function creates no file and that no file appears for that spawn are different statements.
 /// ★TOML literal string (single quotes)★ — no escapes, byte for byte, measured to survive `cmd.exe /c` + the `.cmd` shim (ADR-0210); a single quote itself cannot be held.
 /// ★A character that cannot be carried stops it instead of inventing an escape★ — a single quote · whitespace · control characters break the value or the TOML line, and `%` is expanded by cmd **even inside
@@ -415,7 +409,7 @@ fn passthrough_overrides_key(extra_args: &[String], key: &str) -> bool {
 /// ★Reachable today only for **nil**★: the field is `Uuid`, so a non-uuid string never gets here (profile deserialization refuses it earlier); nil (all zeros — hand-edited profile or init mistake)
 ///   has the uuid shape and passes the type gate.
 /// ★Do not merge it with claude★ — `--resume` fails on an unknown value there; sharing would make one backend's upstream bug everyone's assembly rule (ADR-0004).
-/// ★Not only for argv assembly — the session id recovery gate looks at it too★ (the terminal branch of [`AgentBackend::open_spawn`] · [`thread_lock::plan_capture`]); fixing only one side
+/// ★Not only for argv assembly — the session id recovery gate looks at it too★ (the terminal branch of [`AgentHarness::open_spawn`] · [`thread_lock::plan_capture`]); fixing only one side
 ///   yields 「argv is a new conversation but recovery is off」 and that incarnation's id is never written.
 // ADR-0218
 fn resume_argument(thread_id: Uuid) -> Option<String> {
@@ -453,35 +447,35 @@ fn sanitise_marker(raw: &str) -> String {
 
 pub struct CodexBackend;
 
-impl AgentBackend for CodexBackend {
+impl AgentHarness for CodexBackend {
     /// ★The caller cannot decide the session id (measured)★ — codex has no `--session-id`-like flag and issues the id itself. If true, the manager would issue our uuid and **persist it in the profile**,
     /// codex would never use it, and the resume decision would stand on that fake value, believing a new conversation was resumed.
     /// ★Do not turn it on for app-server mode — both shapes are false★: that mode's identifier (thread id) is also issued by codex; whether it **can be resumed** is the separate axis below.
     // ADR-0185
-    fn assigns_session_id(&self, _command: &AgentCommand) -> bool {
+    fn assigns_session_id(&self, _command: &AgentLaunch) -> bool {
         false
     }
 
-    /// ★Both modes resume — only the means differ★: app-server emits `thread/resume` with the stored thread id ([`AgentBackend::open_spawn`]); terminal mode launches carrying the same id as
-    /// subcommand + positional argument ([`RESUME_SUBCOMMAND`] · the terminal branch of [`AgentBackend::build_spec`]).
+    /// ★Both modes resume — only the means differ★: app-server emits `thread/resume` with the stored thread id ([`AgentHarness::open_spawn`]); terminal mode launches carrying the same id as
+    /// subcommand + positional argument ([`RESUME_SUBCOMMAND`] · the terminal branch of [`AgentHarness::build_spec`]).
     /// ★Do not make this look at [`is_app_server`]★: the question is **whether it can resume with the stored sid**, not through which link. Splitting by link would make terminal-mode codex launch as Fresh
     ///   even with a handle in the registry, and the recovered id ([`crate::profile::ProfileRegistry::observe_session_id`]) would never be used (ADR-0217).
     /// ★With **no** handle this field does not answer★ — [`crate::backend::can_resume_profile`] decides that together with the stored sid, and a spawn that still comes in as Resume is dropped to
-    ///   new-conversation argv by [`AgentBackend::build_spec`].
-    /// ★Turn it on **together with** the same predicate as `session.resume` of [`AgentBackend::capabilities`]★: either alone reports a never-resumed thread as 「resumed」 or a real resume as 「new conversation」.
+    ///   new-conversation argv by [`AgentHarness::build_spec`].
+    /// ★Turn it on **together with** the same predicate as `session.resume` of [`AgentHarness::capabilities`]★: either alone reports a never-resumed thread as 「resumed」 or a real resume as 「new conversation」.
     // ADR-0185
     // ADR-0208/ADR-0210
-    fn can_resume_stored_session(&self, _command: &AgentCommand) -> bool {
+    fn can_resume_stored_session(&self, _command: &AgentLaunch) -> bool {
         true
     }
 
-    /// ★True while [`AgentBackend::accepts_mcp_config`] is false — the two axes are separate (ADR-0133)★: this one asks **does it consume the control channel** (by MCP or the CLI entrance / credential env);
+    /// ★True while [`AgentHarness::accepts_mcp_config`] is false — the two axes are separate (ADR-0133)★: this one asks **does it consume the control channel** (by MCP or the CLI entrance / credential env);
     /// the field below asks only **can the mcp-config file be fed**.
     /// ★Reverting it to false makes `ENGRAM_TOKEN` · `ENGRAM_CONTROL_URL` vanish from codex spawn env★ — the assembly point (see [`crate::manager::AgentManager`]) skips provisioning, the endpoint comes as
     ///   `None`, and none of `build_spec`'s injection runs. Today's live consumers are the shell tools codex launches and MCP mail (the [`inject_cli_entrance`] doc has the credential condition); our hook
     ///   process is gone (ADR-0216), and codex overlaid none of its own env on it (0.155.0).
     /// ★This field **does not open mail**★: the daemon once derived mail-allowed from `!accepts_mcp_config` alone, so turning this on also opened send authorization (receiving closed by
-    ///   [`AgentBackend::reads_messages`]). The send axis is now the separate [`AgentBackend::uses_mail`] and the daemon derives one value from both. ★Removing that field or reverting it to the default
+    ///   [`AgentHarness::reads_messages`]). The send axis is now the separate [`AgentHarness::uses_mail`] and the daemon derives one value from both. ★Removing that field or reverting it to the default
     ///   brings the side effect back★ (it is on today **by declaration**).
     /// ★Without the `engram` executable the spawn **is not cut**★ — that fail-closed guards the pair 「CLI mail taught but no executable to call」, and a spawn outside the mail plane has no such pair (the daemon's
     ///   `control::provision` decides). Losing the control verbs remains, fail-open + warn.
@@ -498,7 +492,7 @@ impl AgentBackend for CodexBackend {
     /// points to that file — measured 0.155.0). But the daemon derives the **mail channel decision** from this field (`mail_allowed = uses_mail && !accepts_mcp_config`), so false here, for a backend using MCP for
     /// mail, would **leave the CLI mirror open** — the opposite of ADR-0209's 「MCP is the official one, CLI is the mirror」.
     /// ★Turning it on once brought a file along — paid off★: the daemon wrote the mcp-config JSON (plaintext Bearer token) and the session settings fragment, neither read by codex, and that write is fail-closed,
-    ///   so **a codex spawn could be cut over an unread file**. The derived axis was split: whether to write the file is decided by [`AgentBackend::writes_mcp_config_file`] alone; this field drives only
+    ///   so **a codex spawn could be cut over an unread file**. The derived axis was split: whether to write the file is decided by [`AgentHarness::writes_mcp_config_file`] alone; this field drives only
     ///   the mail channel decision. ★Removing that field or deriving it from this one brings the cost back★.
     /// ★The actual means of attachment is [`mcp_server_override`]★ — the single `-c mcp_servers.engram={…}` (measured 0.155.0, see the header).
     // ADR-0099
@@ -524,12 +518,14 @@ impl AgentBackend for CodexBackend {
     // ADR-0337
     fn materialize(
         &self,
-        command: &AgentCommand,
+        command: &AgentLaunch,
         kit: &LaunchKit,
         cwd: &Path,
         fs: &dyn LaunchFs,
-    ) -> Result<LaunchArtifacts, String> {
+        _ctx: &CallCtx,
+    ) -> Result<LaunchArtifacts, HarnessCallError> {
         launch::materialize(command, kit, cwd, fs, &|path| std::fs::read_to_string(path))
+            .map_err(HarnessCallError::Refused)
     }
 
     /// ★Once false — keep the reason it was dropped★: the old basis was 「this method does not receive `command`, so it cannot tell the two modes apart」. app-server mode emits turn signals (the link reads
@@ -549,7 +545,7 @@ impl AgentBackend for CodexBackend {
     /// send-entrance grants). Closing it while opening only `accepts_mcp_config` above leaves the agent holding the MCP
     /// tool with no grant for it.
     /// ★Separate from the control verbs★ — this opens mail; the CLI entrance (token · address) and control routes are opened by `supports_control_channel` above.
-    /// The receiving axis is open ([`AgentBackend::reads_messages`] is true: on the `messaging_host` delivery roster, so a `request`'s reply has somewhere to return), so ADR-0209 decision 4's 「receive first」 order holds.
+    /// The receiving axis is open ([`AgentHarness::reads_messages`] is true: on the `messaging_host` delivery roster, so a `request`'s reply has somewhere to return), so ADR-0209 decision 4's 「receive first」 order holds.
     ///   ★Closing the receiving axis while leaving only this open revives the asymmetry.★
     // ADR-0133
     // ADR-0209
@@ -560,7 +556,7 @@ impl AgentBackend for CodexBackend {
     /// ★Only app-server mode has a connection to set up★ — `turn/start` is allowed only after the handshake round trip; terminal mode is a PTY usable from process start (same as claude · shell).
     /// ★This declaration and the actual delivery **must not disagree**★ — true but not called: the supervisor waits until the backstop; false but called: nobody receives it. The test bench measures that pair.
     // ADR-0004
-    fn declares_link(&self, command: &AgentCommand) -> bool {
+    fn declares_link(&self, command: &AgentLaunch) -> bool {
         is_app_server(command)
     }
 
@@ -577,11 +573,15 @@ impl AgentBackend for CodexBackend {
     // ADR-0004
     // ADR-0082
     // ADR-0172
-    fn resume_failure_kind(&self, evidence: &str) -> Option<AgentFailureKind> {
+    fn resume_failure_kind(
+        &self,
+        evidence: &str,
+        _ctx: &CallCtx,
+    ) -> Result<Option<AgentFailureKind>, HarnessCallError> {
         if evidence.to_lowercase().contains(NO_ROLLOUT_MARKER) {
-            return Some(AgentFailureKind::NoConversationToResume);
+            return Ok(Some(AgentFailureKind::NoConversationToResume));
         }
-        None
+        Ok(None)
     }
 
     /// ★Fail-closed is set up in the same place as claude★ — there the daemon's `?` (mcp-config write failure) cuts it, but this backend writes no file (`writes_mcp_config_file` = false), so a failure to build the
@@ -595,23 +595,24 @@ impl AgentBackend for CodexBackend {
     // ADR-0209
     fn precheck_control_endpoint(
         &self,
-        _command: &AgentCommand,
+        _command: &AgentLaunch,
         control: Option<&ControlEndpoint>,
-    ) -> Result<(), String> {
+        _ctx: &CallCtx,
+    ) -> Result<(), HarnessCallError> {
         match mcp_attachment(control) {
             McpAttachment::Attach(_) | McpAttachment::NotWanted => Ok(()),
             McpAttachment::Unrepresentable(reason) => {
                 tracing::warn!("codex spawn fail-closed — {reason}");
-                Err(reason)
+                Err(HarnessCallError::Refused(reason))
             }
         }
     }
 
-    /// ★`session_id` is **still** not assembled — do not revive it★: `--session-id` does not exist ([`AgentBackend::assigns_session_id`] is false, so this field is always `None`); carrying it would push a
+    /// ★`session_id` is **still** not assembled — do not revive it★: `--session-id` does not exist ([`AgentHarness::assigns_session_id`] is false, so this field is always `None`); carrying it would push a
     /// uuid codex never uses onto the command line.
     /// ★What is resumed is `resume_session_id` — do not fold the two fields★: resume is **a subcommand + positional argument** ([`RESUME_SUBCOMMAND`]), a different assembly shape; folding makes
     ///   `assigns_session_id() == false` false.
-    /// ★Only terminal mode is assembled★ — app-server's resume is the second handshake request (`thread/resume`, picked by [`AgentBackend::open_spawn`]): the same value by different means, not twice.
+    /// ★Only terminal mode is assembled★ — app-server's resume is the second handshake request (`thread/resume`, picked by [`AgentHarness::open_spawn`]): the same value by different means, not twice.
     /// ★Resume without a handle **falls to new-conversation argv**★ — `codex resume` without an id brings up the **TUI picker** (0.155.0 `--help`: "picker by default"), pinning the PTY-attached agent to the first
     ///   screen forever. So the subcommand is dropped and argv is **byte-identical** to Fresh.
     ///   ★That regression is reported elsewhere, not here★: `resume_no_fallback` of [`crate::manager::AgentManager`] decides the same condition before spawn (`opens_a_new_conversation`), warns, and emits
@@ -621,7 +622,7 @@ impl AgentBackend for CodexBackend {
     // ADR-0208/ADR-0210
     fn build_spec(
         &self,
-        command: &AgentCommand,
+        command: &AgentLaunch,
         mode: SpawnMode,
         _session_id: Option<Uuid>,
         resume_session_id: Option<Uuid>,
@@ -629,11 +630,13 @@ impl AgentBackend for CodexBackend {
         mut env: Vec<(String, String)>,
         control: Option<ControlEndpoint>,
         artifacts: &LaunchArtifacts,
-    ) -> CommandSpec {
+        _ctx: &CallCtx,
+    ) -> Result<CommandSpec, HarnessCallError> {
         match command {
-            AgentCommand::Codex {
+            AgentLaunch::Harness {
                 extra_args,
-                output_format,
+                mode: output_format,
+                ..
             } => {
                 let mut args = Vec::with_capacity(8 + extra_args.len());
                 match output_format {
@@ -659,7 +662,7 @@ impl AgentBackend for CodexBackend {
                         args.push(APPROVAL_ON_REQUEST.to_string());
                     }
                     // ★Not carrying the policies and working folder here is intended★ — app-server takes them as `thread/start` parameters (`cwd` · `sandbox` · `approvalPolicy`, measured 0.154.0), built in
-                    //   [`AgentBackend::open_spawn`]; the process cwd stays `CommandSpec.cwd` (same value, different field).
+                    //   [`AgentHarness::open_spawn`]; the process cwd stays `CommandSpec.cwd` (same value, different field).
                     AgentOutputFormat::StreamJson => {
                         args.push(APP_SERVER_SUBCOMMAND.to_string());
                         args.push(APP_SERVER_STDIO_FLAG.to_string());
@@ -702,7 +705,7 @@ impl AgentBackend for CodexBackend {
                 // ADR-0128
                 // ADR-0209
                 // ★The two 「do not attach」 branches are **not told apart** here★ — [`McpAttachment::NotWanted`] and [`McpAttachment::Unrepresentable`] both mean the argument is not carried; cutting the
-                //   failure-to-build side as a spawn abort is [`AgentBackend::precheck_control_endpoint`]'s job, this function only builds arguments.
+                //   failure-to-build side as a spawn abort is [`AgentHarness::precheck_control_endpoint`]'s job, this function only builds arguments.
                 match mcp_attachment(control.as_ref()) {
                     McpAttachment::Attach(value) => {
                         let key = format!("{MCP_SERVER_OVERRIDE_PREFIX}{MCP_SERVER_NAME}");
@@ -728,7 +731,7 @@ impl AgentBackend for CodexBackend {
                 //   so the approval screen returns every release and **while it is up, terminal codex does not come up at all.**
                 //   Hook components (ADR-0420) are the user's own hooks, trusted per run in the hook lines above; they do not bring this one back (U3).
 
-                // ★Priming injection — only terminal mode is assembled here★: app-server carries the same content in the handshake JSON (`developerInstructions` of `thread/start`, [`AgentBackend::open_spawn`]) —
+                // ★Priming injection — only terminal mode is assembled here★: app-server carries the same content in the handshake JSON (`developerInstructions` of `thread/start`, [`AgentHarness::open_spawn`]) —
                 //   same value, different means per mode, like resume.
                 // ★Why modes are told apart★: this command line has an 8191-character cap the brief can eat whole; the JSON body has no cap (measured up to 8 MB), so carrying it on the command line in both modes
                 //   would burden app-server with the cap and the `%` · newline risks for nothing.
@@ -762,7 +765,7 @@ impl AgentBackend for CodexBackend {
 
                 // ADR-0086 step 2 (CLI entrance) — ★does not tell modes apart★: only three env values are planted, and what reads them is **the children codex launches** (shell tools · the user's own hooks) — both modes launch children.
                 // ★`config_path` **does not come — the declared result**★: it is a **file claude reads by path**, and codex has no such flag (0.155.0: no `--mcp-config`, no `--settings`, no `--config <file>`
-                //   for settings), so this folder declares [`AgentBackend::writes_mcp_config_file`] false and the daemon decides the write by that one field. MCP attachment is the single `-c` value above.
+                //   for settings), so this folder declares [`AgentHarness::writes_mcp_config_file`] false and the daemon decides the write by that one field. MCP attachment is the single `-c` value above.
                 //   ★Before that field was split off, **a plaintext token file nobody reads appeared** on every spawn★ (the derived axis served both 「uses MCP for mail」 and 「takes our mcp-config file」); reviving that
                 //   dual role (removing the field or deriving it from `accepts_mcp_config`) brings back the waste and the fail-closed abort risk.
                 //   ★The injection below ignores that field even if it comes as `Some` — keep that defence★: the control channel is not used by this backend alone, and copying claude's flags because 「it is Some」
@@ -784,27 +787,27 @@ impl AgentBackend for CodexBackend {
                     ));
                 }
                 let (program, args) = console_command(CODEX_PROGRAM, args);
-                CommandSpec {
+                Ok(CommandSpec {
                     program,
                     args,
                     env,
                     cwd,
-                }
+                })
             }
-            AgentCommand::Claude { .. } | AgentCommand::Shell { .. } => {
-                unreachable!("CodexBackend handles only the Codex variant. dispatch bug.")
+            AgentLaunch::Program { .. } => {
+                unreachable!("CodexBackend handles only harness launches. dispatch bug.")
             }
         }
     }
 
     /// `session.resume` is ★independent of the issuer★ — restore depends **solely** on the backend sid stored in the profile; codex receives and uses it (app-server via the `thread/start` response, terminal mode via
     /// the writer-lock name its child holds — [`thread_lock`] · ADR-0218), so both modes resume.
-    /// ★**The same predicate as [`AgentBackend::can_resume_stored_session`] above — do not touch only one side**★: that axis is where the activation entrance asks 「launch as Resume?」 and this field reports the
+    /// ★**The same predicate as [`AgentHarness::can_resume_stored_session`] above — do not touch only one side**★: that axis is where the activation entrance asks 「launch as Resume?」 and this field reports the
     /// result to consumers; a split reports a new thread as 「resumed」 or the reverse.
     /// `model.select` is false even though codex has `-m` — this field reports **what this spawn uses**, and we do not expose that field.
     // ADR-0185
     // ADR-0208/ADR-0210
-    fn capabilities(&self, _command: &AgentCommand) -> BackendCaps {
+    fn capabilities(&self, _command: &AgentLaunch) -> BackendCaps {
         BackendCaps {
             session: SessionCaps {
                 resume: true,
@@ -821,8 +824,8 @@ impl AgentBackend for CodexBackend {
 
     /// app-server mode requires a pipe through which envelopes flow **both ways** — the peer asks us too.
     ///
-    /// ★Only the reported value; the real thing is built by [`AgentBackend::open_spawn`]★ — both look at [`is_app_server`], so fixing one side makes them disagree.
-    fn transport_shape(&self, command: &AgentCommand) -> TransportShape {
+    /// ★Only the reported value; the real thing is built by [`AgentHarness::open_spawn`]★ — both look at [`is_app_server`], so fixing one side makes them disagree.
+    fn transport_shape(&self, command: &AgentLaunch) -> TransportShape {
         if is_app_server(command) {
             TransportShape::StdioBidiJson
         } else {
@@ -836,11 +839,11 @@ impl AgentBackend for CodexBackend {
     /// ★This is where `structured: true` and the `thread/start` policies are injected (ADR-0044/0030)★: the link knows neither what its bytes are nor which folder to open with which sandbox; this backend, which picked the
     ///   mode and policies, does.
     /// ★`sid_sink` is used by both branches — only the means differ★: app-server **receives** the identifier in the `thread/start` response and the link hands it over as is (before anything is sent with that session —
-    ///   [`AgentBackend::open_spawn`]'s ordering contract); the terminal branch has no response, so it polls the child's writer lock and puts that file name into the same verb ([`thread_lock`] · ADR-0218).
+    ///   [`AgentHarness::open_spawn`]'s ordering contract); the terminal branch has no response, so it polls the child's writer lock and puts that file name into the same verb ([`thread_lock`] · ADR-0218).
     ///   ★Do not revive a constructor that reads the PTY screen (ADR-0217)★ — recovery is decided by ownership. ★Do not create a second write path★ — the assembly point tied the incarnation guard to this verb, and
     ///   another branch touching the profile directly bypasses it (ADR-0218 decision 6).
     /// ★`thread/start` vs `thread/resume` is also picked here★ by the single `resume_session_id` the assembly point passed ([`thread_open`]); the link is not asked again (two deciding places otherwise).
-    /// ★`resume_session_id` is unused in the terminal branch — **not** because there is no handle★: that mode's resume already went out in argv ([`AgentBackend::build_spec`]); using it here would resume by two means.
+    /// ★`resume_session_id` is unused in the terminal branch — **not** because there is no handle★: that mode's resume already went out in argv ([`AgentHarness::build_spec`]); using it here would resume by two means.
     /// ★`artifacts` is read **only on the app-server branch, by the same rule**★ — what comes out of it is the open
     ///   plan ([`app_server_open`]: the instructions — the merged text on a real spawn, none on a Noop one —, the skill
     ///   roots and the first-turn context). The terminal branch already put its instructions and settings on the command
@@ -852,7 +855,7 @@ impl AgentBackend for CodexBackend {
     // ADR-0337
     fn open_spawn(
         &self,
-        command: &AgentCommand,
+        command: &AgentLaunch,
         spec: &CommandSpec,
         cols: u16,
         rows: u16,
@@ -933,7 +936,7 @@ impl AgentBackend for CodexBackend {
     }
 
     /// In app-server mode **the link** builds the envelope — there is nothing for the encoder to wrap.
-    fn input_encoder(&self, command: &AgentCommand) -> InputEncoder {
+    fn input_encoder(&self, command: &AgentLaunch) -> InputEncoder {
         if is_app_server(command) {
             InputEncoder::TransportFramed
         } else {
@@ -954,12 +957,26 @@ impl AgentBackend for CodexBackend {
     // ADR-0231
 
     /// ★If not declared, the translator is not assembled and the bytes flow as is, breaking the screen — no error and no warning★.
-    fn output_decoder(&self, command: &AgentCommand) -> Option<Box<dyn OutputDecoder>> {
+    fn output_decoder(&self, command: &AgentLaunch) -> Option<Box<dyn OutputDecoder>> {
         if is_app_server(command) {
             Some(Box::new(CodexAppServerDecoder::new()))
         } else {
             None
         }
+    }
+
+    fn settings_view(
+        &self,
+        _ctx: &CallCtx,
+    ) -> Result<Option<Arc<dyn SettingsView>>, HarnessCallError> {
+        Ok(Some(Arc::new(settings::CodexSettingsCheck)))
+    }
+
+    fn usage_probe(
+        &self,
+        _ctx: &CallCtx,
+    ) -> Result<Option<Arc<dyn crate::usage::UsageProbe>>, HarnessCallError> {
+        Ok(Some(Arc::new(usage_probe::CodexUsageProbe)))
     }
 }
 
@@ -1037,21 +1054,15 @@ mod tests {
     use super::*;
     use crate::types::{ToolGrant, TurnOutcome, CLI_EXE_ENV};
 
-    fn codex(extra_args: Vec<&str>) -> AgentCommand {
-        AgentCommand::Codex {
-            extra_args: extra_args.into_iter().map(String::from).collect(),
-            output_format: AgentOutputFormat::Terminal,
-        }
+    fn codex(extra_args: Vec<&str>) -> AgentLaunch {
+        AgentLaunch::harness("codex", AgentOutputFormat::Terminal, extra_args.into_iter().map(String::from).collect())
     }
 
-    fn codex_app_server(extra_args: Vec<&str>) -> AgentCommand {
-        AgentCommand::Codex {
-            extra_args: extra_args.into_iter().map(String::from).collect(),
-            output_format: AgentOutputFormat::StreamJson,
-        }
+    fn codex_app_server(extra_args: Vec<&str>) -> AgentLaunch {
+        AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, extra_args.into_iter().map(String::from).collect())
     }
 
-    fn spec(command: &AgentCommand, cwd: &str) -> CommandSpec {
+    fn spec(command: &AgentLaunch, cwd: &str) -> CommandSpec {
         CodexBackend.build_spec(
             command,
             SpawnMode::Fresh,
@@ -1061,7 +1072,8 @@ mod tests {
             vec![],
             None,
             &LaunchArtifacts::default(),
-        )
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec")
     }
 
     /// codex's own argv with the `console_command` wrapping stripped. On Windows it is wrapped in one layer as `cmd.exe /c codex …`
@@ -1168,7 +1180,8 @@ mod tests {
             vec![],
             None,
             &LaunchArtifacts::default(),
-        );
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec");
         assert!(
             !s.args.iter().any(|a| a.contains(&sid.to_string())),
             "the sid was carried in argv: {:?}",
@@ -1187,9 +1200,9 @@ mod tests {
 
     /// A spec drawn with the resume field filled — the issued field (`session_id`) is left empty.
     ///
-    /// ★The two fields are passed **separately** on purpose★ — folded into one, the value we issued could be carried in the argv of a backend whose [`AgentBackend::assigns_session_id`] is false, and the items below cannot see that.
+    /// ★The two fields are passed **separately** on purpose★ — folded into one, the value we issued could be carried in the argv of a backend whose [`AgentHarness::assigns_session_id`] is false, and the items below cannot see that.
     fn spec_resuming(
-        command: &AgentCommand,
+        command: &AgentLaunch,
         mode: SpawnMode,
         resume_session_id: Option<Uuid>,
         cwd: &str,
@@ -1203,7 +1216,8 @@ mod tests {
             vec![],
             None,
             &LaunchArtifacts::default(),
-        )
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec")
     }
 
     /// ★The subcommand and positional argument go out **attached at the very front**★ — if `resume` is pushed back clap reads it as the root's `[PROMPT]` and the resume quietly becomes a new conversation; if the id separates from the
@@ -1283,7 +1297,7 @@ mod tests {
         );
     }
 
-    /// ★app-server mode does not emit resume as argv★ — its means is the second handshake request (`thread/resume`, [`AgentBackend::open_spawn`]); carried here, the `app-server` subcommand gets an unknown argument and the launch fails.
+    /// ★app-server mode does not emit resume as argv★ — its means is the second handshake request (`thread/resume`, [`AgentHarness::open_spawn`]); carried here, the `app-server` subcommand gets an unknown argument and the launch fails.
     #[test]
     fn the_app_server_argv_is_unchanged_by_a_stored_handle() {
         let s = spec_resuming(
@@ -1353,7 +1367,7 @@ mod tests {
         }
     }
 
-    fn spec_with_control(command: &AgentCommand, control: Option<ControlEndpoint>) -> CommandSpec {
+    fn spec_with_control(command: &AgentLaunch, control: Option<ControlEndpoint>) -> CommandSpec {
         CodexBackend.build_spec(
             command,
             SpawnMode::Fresh,
@@ -1363,7 +1377,8 @@ mod tests {
             vec![],
             control,
             &LaunchArtifacts::default(),
-        )
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec")
     }
 
     fn env_value<'a>(spec: &'a CommandSpec, key: &str) -> Option<&'a str> {
@@ -1466,7 +1481,8 @@ mod tests {
             vec![],
             None,
             &LaunchArtifacts::default(),
-        );
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec");
         let argv = codex_argv(&s);
         assert!(
             !argv.iter().any(|a| a == RESUME_SUBCOMMAND),
@@ -1491,7 +1507,8 @@ mod tests {
             vec![],
             None,
             &LaunchArtifacts::default(),
-        );
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec");
         let argv = codex_argv(&s);
         assert!(
             !argv.iter().any(|a| a == RESUME_SUBCOMMAND),
@@ -1539,7 +1556,8 @@ mod tests {
                     vec![],
                     None,
                     &LaunchArtifacts::default(),
-                );
+                    &CallCtx::capped(),
+                ).expect("a native harness builds its spec");
                 let argv_resumes = codex_argv(&s)
                     .first()
                     .is_some_and(|a| a == RESUME_SUBCOMMAND);
@@ -1705,7 +1723,7 @@ mod tests {
             definition,
         }];
         let artifacts =
-            crate::backend::materialize(&codex(vec![]), &kit, &work, &MemLaunchFs::default())
+            crate::backend::materialize(crate::backend::native::native_harness(&codex(vec![])).expect("a native launch"), &codex(vec![]), &kit, &work, &MemLaunchFs::default(), &crate::backend::CallCtx::capped()).map_err(|e| e.to_string())
                 .expect("materialize");
         let argv = codex_argv(&CodexBackend.build_spec(
             &codex(vec![]),
@@ -1716,7 +1734,8 @@ mod tests {
             vec![],
             Some(endpoint()),
             &artifacts,
-        ));
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec"));
         let line = hook_override_value(&argv).expect("the component's SessionStart line");
         assert_eq!(Some(&line), artifacts.hook_args.get(1), "{argv:?}");
         let folder = engram_dashboard_platform::fs::forward_slash_text(&folder);
@@ -1769,7 +1788,8 @@ mod tests {
             vec![],
             Some(endpoint()),
             &LaunchArtifacts::default(),
-        );
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec");
         let argv = codex_argv(&s);
         assert_eq!(&argv[..1], &[RESUME_SUBCOMMAND.to_string()]);
         let passthrough = argv
@@ -1847,19 +1867,8 @@ mod tests {
             env: vec![],
             cwd: PathBuf::from("."),
         };
-        let open = |command: &AgentCommand| {
-            crate::backend::open_spawn(
-                command,
-                &probe,
-                80,
-                24,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &LaunchArtifacts::default(),
-            )
+        let open = |command: &AgentLaunch| {
+            crate::backend::open_spawn(crate::backend::native::native_harness(&command).expect("a native launch"), command, &probe, 80, 24, None, None, None, None, None, &LaunchArtifacts::default())
             .expect("open_spawn")
         };
 
@@ -2087,7 +2096,7 @@ mod tests {
     /// `thread/resume`) splits, which these four fields do not ask about.
     ///
     /// ★Writing all four is the point★ — if only one side of the resume axis and the caps report splits, a never-resumed thread is reported as 「resumed」 or the reverse, and measuring one field per mode would hide it.
-    /// ★Reverting terminal mode's two fields to `false` requires removing the argv assembly too★ — otherwise the activation entrance launches as Fresh while [`AgentBackend::build_spec`] stays prepared to resume: dead code.
+    /// ★Reverting terminal mode's two fields to `false` requires removing the argv assembly too★ — otherwise the activation entrance launches as Fresh while [`AgentHarness::build_spec`] stays prepared to resume: dead code.
     #[test]
     fn both_modes_declare_resume_and_neither_claims_to_issue_the_id() {
         for c in [codex(vec![]), codex_app_server(vec![])] {
@@ -2440,7 +2449,7 @@ mod tests {
     /// [`FakeHooksList`]) and `turn/start` (then echoes a
     /// user message on the thread it opened), and appends every line it receives to its log, in order
     /// ([`FakeAppServer::received`]). ★Not the real codex★ — what the tests measure is our side of the wire (the thread
-    /// id reaching the verb handed to [`AgentBackend::open_spawn`], what the handshake sends and in which order); the real
+    /// id reaching the verb handed to [`AgentHarness::open_spawn`], what the handshake sends and in which order); the real
     /// CLI does not matter for that (ADR-0012 isolation).
     /// ★Baked into a file, not passed as an argument★ — the script contains JSON `"`, which is chewed twice by Rust `Command` escaping and powershell command-line parsing.
     /// ★stdout is written as raw bytes★ — `Write-Output` drags encoding · BOM along with host settings, and one BOM byte makes the first line not JSON.
@@ -2513,18 +2522,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         };
         let (link_sink, delivered) = link_recorder();
 
-        let parts = crate::backend::open_spawn(
-            &codex_app_server(vec![]),
-            &fake.spec,
-            80,
-            24,
-            Some(sink),
-            None,
-            None,
-            Some(link_sink),
-            None,
-            &LaunchArtifacts::default(),
-        )
+        let parts = crate::backend::open_spawn(crate::backend::native::native_harness(&codex_app_server(vec![])).expect("a native launch"), &codex_app_server(vec![]), &fake.spec, 80, 24, Some(sink), None, None, Some(link_sink), None, &LaunchArtifacts::default())
         .expect("open_spawn");
 
         wait_for_the_fake_to_listen(&fake);
@@ -2586,18 +2584,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         };
         let (link_sink, delivered) = link_recorder();
 
-        let parts = crate::backend::open_spawn(
-            &codex_app_server(vec![]),
-            &fake.spec,
-            80,
-            24,
-            Some(sink),
-            None,
-            Some(resume_target),
-            Some(link_sink),
-            None,
-            &LaunchArtifacts::default(),
-        )
+        let parts = crate::backend::open_spawn(crate::backend::native::native_harness(&codex_app_server(vec![])).expect("a native launch"), &codex_app_server(vec![]), &fake.spec, 80, 24, Some(sink), None, Some(resume_target), Some(link_sink), None, &LaunchArtifacts::default())
         .expect("open_spawn");
 
         wait_for_the_fake_to_listen(&fake);
@@ -2691,18 +2678,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         //   the only place it is confirmed on a real link (the manager-side items measure only the decision logic with stand-ins).
         let (link_sink, delivered) = link_recorder();
 
-        let parts = crate::backend::open_spawn(
-            &codex_app_server(vec![]),
-            &fake.spec,
-            80,
-            24,
-            Some(sink),
-            None,
-            Some(resume_target),
-            Some(link_sink),
-            None,
-            &LaunchArtifacts::default(),
-        )
+        let parts = crate::backend::open_spawn(crate::backend::native::native_harness(&codex_app_server(vec![])).expect("a native launch"), &codex_app_server(vec![]), &fake.spec, 80, 24, Some(sink), None, Some(resume_target), Some(link_sink), None, &LaunchArtifacts::default())
         .expect("open_spawn");
 
         let events: Arc<Mutex<Vec<OutputEvent>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2772,7 +2748,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         );
         // And only if that reason goes as far as classification does the real cause, not the context default (early exit), remain in 「last failure」.
         assert_eq!(
-            CodexBackend.resume_failure_kind(&link_when_failed),
+            CodexBackend.resume_failure_kind(&link_when_failed, &CallCtx::capped()).expect("a native harness answers"),
             Some(crate::failure::AgentFailureKind::NoConversationToResume),
             "the connection reason was not classified — this branch has no early exit, so if the context default is stamped it is false: {link_when_failed}"
         );
@@ -2854,18 +2830,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         };
         let (link_sink, delivered) = link_recorder();
 
-        let parts = crate::backend::open_spawn(
-            &codex_app_server(vec![]),
-            &fake.spec,
-            80,
-            24,
-            Some(sink),
-            None,
-            None,
-            Some(link_sink),
-            None,
-            &LaunchArtifacts::default(),
-        )
+        let parts = crate::backend::open_spawn(crate::backend::native::native_harness(&codex_app_server(vec![])).expect("a native launch"), &codex_app_server(vec![]), &fake.spec, 80, 24, Some(sink), None, None, Some(link_sink), None, &LaunchArtifacts::default())
         .expect("open_spawn");
 
         let statuses: Arc<Mutex<Vec<AgentStatus>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2991,18 +2956,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         };
         let (link_sink, delivered) = link_recorder();
 
-        let parts = crate::backend::open_spawn(
-            &codex_app_server(vec![]),
-            &fake.spec,
-            80,
-            24,
-            Some(sink),
-            Some(first_turn),
-            None,
-            Some(link_sink),
-            None,
-            &LaunchArtifacts::default(),
-        )
+        let parts = crate::backend::open_spawn(crate::backend::native::native_harness(&codex_app_server(vec![])).expect("a native launch"), &codex_app_server(vec![]), &fake.spec, 80, 24, Some(sink), Some(first_turn), None, Some(link_sink), None, &LaunchArtifacts::default())
         .expect("open_spawn");
         assert!(
             matches!(parts.mid_turn, MidTurnPolicy::TransportOwned),
@@ -3179,7 +3133,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 url: bad.to_string(),
                 ..endpoint()
             };
-            let err = crate::backend::precheck_control_endpoint(&command, Some(&ep))
+            let err = crate::backend::precheck_control_endpoint(crate::backend::native::native_harness(&command).expect("a native launch"), &command, Some(&ep), &crate::backend::CallCtx::capped()).map_err(|e| e.to_string())
                 .expect_err("the attachment cannot be built but the spawn proceeds as is — it comes up with zero send entrances");
             assert!(
                 err.contains(bad),
@@ -3204,7 +3158,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         for command in [codex(vec![]), codex_app_server(vec![])] {
             // ① There is no control channel at all — a codex coming up without mail is normal.
             assert!(
-                crate::backend::precheck_control_endpoint(&command, None).is_ok(),
+                crate::backend::precheck_control_endpoint(crate::backend::native::native_harness(&command).expect("a native launch"), &command, None, &crate::backend::CallCtx::capped()).map_err(|e| e.to_string()).is_ok(),
                 "{command:?}: cut a spawn without a control channel"
             );
             // ② The daemon did not authorize the MCP send entrance (the operator turned it off) — it does not matter that the address cannot be carried.
@@ -3213,13 +3167,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 ..endpoint_without_mcp_send()
             };
             assert!(
-                crate::backend::precheck_control_endpoint(&command, Some(&off)).is_ok(),
+                crate::backend::precheck_control_endpoint(crate::backend::native::native_harness(&command).expect("a native launch"), &command, Some(&off), &crate::backend::CallCtx::capped()).map_err(|e| e.to_string()).is_ok(),
                 "{command:?}: cut a spawn with no intent to attach as unattachable — in a harness with the knob on, codex \
                  spawns die entirely"
             );
             // ③ An ordinary production spawn.
             assert!(
-                crate::backend::precheck_control_endpoint(&command, Some(&endpoint())).is_ok(),
+                crate::backend::precheck_control_endpoint(crate::backend::native::native_harness(&command).expect("a native launch"), &command, Some(&endpoint()), &crate::backend::CallCtx::capped()).map_err(|e| e.to_string()).is_ok(),
                 "{command:?}: cut the production endpoint"
             );
         }
@@ -3273,7 +3227,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         let mut ep = endpoint();
         ep.url = format!("{prefix}{}", "m".repeat(room + 1));
         assert!(CodexBackend
-            .precheck_control_endpoint(&codex(vec![]), Some(&ep))
+            .precheck_control_endpoint(&codex(vec![]), Some(&ep), &CallCtx::capped()).map_err(|e| e.to_string())
             .is_err());
     }
 
@@ -3388,7 +3342,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             vec![],
             Some(endpoint()),
             &artifacts,
-        );
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec");
         let values = config_override_values(&codex_argv(&s));
         let ours = values
             .iter()
@@ -3430,7 +3385,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             vec![],
             Some(endpoint()),
             &artifacts,
-        );
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec");
         let values = config_override_values(&codex_argv(&s));
         assert_eq!(
             values[..4],
@@ -4155,18 +4111,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             Arc::new(move |delivered: bool| reports.lock().unwrap().push(delivered))
         };
         let (link_sink, delivered) = link_recorder();
-        let parts = crate::backend::open_spawn(
-            &codex_app_server(vec![]),
-            &fake.spec,
-            80,
-            24,
-            None,
-            Some(first_turn),
-            Some(Uuid::new_v4()),
-            Some(link_sink),
-            None,
-            &real_json_artifacts(Some(MERGED), true),
-        )
+        let parts = crate::backend::open_spawn(crate::backend::native::native_harness(&codex_app_server(vec![])).expect("a native launch"), &codex_app_server(vec![]), &fake.spec, 80, 24, None, Some(first_turn), Some(Uuid::new_v4()), Some(link_sink), None, &real_json_artifacts(Some(MERGED), true))
         .expect("open_spawn");
         wait_for_the_fake_to_listen(&fake);
         parts.transport.start(Arc::new(OutputCore::new(
@@ -4252,7 +4197,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             env.clone(),
             None,
             &LaunchArtifacts::default(),
-        );
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec");
         assert_eq!(s.cwd, cwd);
         assert_eq!(s.env, env);
     }
@@ -4318,11 +4264,8 @@ mod terminal_capture_wiring {
     }
 
     /// Terminal-mode codex — the only shape in which recovery runs.
-    fn terminal_codex() -> AgentCommand {
-        AgentCommand::Codex {
-            extra_args: Vec::new(),
-            output_format: AgentOutputFormat::Terminal,
-        }
+    fn terminal_codex() -> AgentLaunch {
+        AgentLaunch::harness("codex", AgentOutputFormat::Terminal, Vec::new())
     }
 
     #[test]
@@ -4421,7 +4364,8 @@ mod terminal_capture_wiring {
             vec![],
             None,
             &LaunchArtifacts::default(),
-        );
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec");
         let argv = codex_argv(&resumed);
         assert_eq!(
             &argv[..2],

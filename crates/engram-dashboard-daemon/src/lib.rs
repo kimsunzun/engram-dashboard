@@ -36,6 +36,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use engram_dashboard_agent::commands::LibraryCommandHost;
+use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{LaunchPorts, StdLaunchFs};
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
@@ -217,6 +218,7 @@ impl DaemonWiring {
 
 fn build_daemon_wiring(
     layout: &DataLayout,
+    harnesses: Arc<dyn HarnessLookup>,
     control: Arc<dyn engram_dashboard_agent::types::ControlChannel>,
     flush_tx: tokio::sync::mpsc::UnboundedSender<messaging_host::FlushMsg>,
     idle_coalescer: Arc<messaging_host::IdleCoalescer>,
@@ -251,6 +253,7 @@ fn build_daemon_wiring(
             builtin_dir: data_dir::find_builtin_dir(),
             start,
         }),
+        harnesses,
         control,
         flush_tx,
         idle_coalescer,
@@ -327,11 +330,13 @@ pub fn build_library_service(
     launch_root: PathBuf,
     host: LibraryHost,
     start: LibraryStart,
+    harnesses: Arc<dyn HarnessLookup>,
 ) -> LibraryService {
     LibraryService::new(
         LibraryValues {
             registry,
-            backends: Arc::new(AgentBackends),
+            // ADR-0441: the library asks the same harness registry as the manager.
+            backends: Arc::new(AgentBackends::new(harnesses)),
             config: start.config,
             default_root: start.default_root,
             daemon_id: start.daemon_id,
@@ -365,6 +370,7 @@ fn build_daemon_wiring_with_store(
     store: Arc<dyn ProfileStore>,
     usage_inputs: UsageInputs,
     launch_inputs: Option<LaunchInputs>,
+    harnesses: Arc<dyn HarnessLookup>,
     control: Arc<dyn engram_dashboard_agent::types::ControlChannel>,
     flush_tx: tokio::sync::mpsc::UnboundedSender<messaging_host::FlushMsg>,
     idle_coalescer: Arc<messaging_host::IdleCoalescer>,
@@ -392,7 +398,9 @@ fn build_daemon_wiring_with_store(
     ));
     tracker.start();
 
-    let manager = AgentManager::new_with_control(status_sink, profiles.clone(), tracker, control);
+    // ADR-0441: one harness registry for the manager's activations and the library's settings answers.
+    let manager = AgentManager::new_with_control(status_sink, profiles.clone(), tracker, control)
+        .with_harnesses(harnesses.clone());
     let (manager, library) = match launch_inputs {
         Some(inputs) => {
             let library = Arc::new(build_library_service(
@@ -401,6 +409,7 @@ fn build_daemon_wiring_with_store(
                 inputs.launch_root,
                 LibraryHost::process(),
                 inputs.start,
+                harnesses,
             ));
             let manager = manager.with_launch_ports(LaunchPorts {
                 kits: library.clone(),
@@ -757,12 +766,24 @@ pub async fn run() -> Result<(), i32> {
 
     // 5d) Agent harness plugins: read the manifests only — fast, so it may come before the publish; the modules compile
     //   after the publish (8.5). ADR-0439
-    let harness_registry = Arc::new(engram_dashboard_plugin_host::HarnessRegistry::scan(
-        &harnesses::plugin_folders(&layout),
-    ));
+    let harness_registry = Arc::new(harnesses::scan_plugins(&layout));
+    // ADR-0441: the one registry the stack reaches harnesses through — native first, then the scanned plugins.
+    let harness_port: Arc<dyn HarnessLookup> =
+        Arc::new(harnesses::DaemonHarnesses(harness_registry.clone()));
 
     // 6) AgentManager wiring.
-    let wiring = build_daemon_wiring(&layout, control, flush_tx.clone(), idle_coalescer.clone());
+    let wiring = build_daemon_wiring(
+        &layout,
+        harness_port.clone(),
+        control,
+        flush_tx.clone(),
+        idle_coalescer.clone(),
+    );
+    // ADR-0441: every harness state change tells every connection to read `harness.list` again — set before the modules
+    //   start loading (8.5), so no change goes unannounced.
+    harness_registry.on_change(connection_core::harnesses_changed_port(Arc::new(
+        wiring.registry.clone(),
+    )));
     // `wiring` keeps holding the registry and hands it to the accept loop together — untying it would allow a mismatched pair (ADR-0129 `DaemonWiring`).
     let manager = wiring.manager.clone();
     manager_slot.set(manager.clone());
@@ -779,7 +800,7 @@ pub async fn run() -> Result<(), i32> {
         Arc::new(multiview.clone()),
         wiring.usage.clone(),
         wiring.library_commands(),
-        Arc::new(harnesses::RegistryHarnesses(harness_registry.clone())),
+        harness_port.clone(),
     )));
 
     // 6.4) idle gate assembly — turn observation is loaded directly by the core from the output pump, so nothing to wire here.
@@ -1028,6 +1049,7 @@ async fn start_test_server_inner(
         },
         // ADR-0311: real kits stay out of the WS tests — tests that need them build `LibraryService` themselves.
         None,
+        Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         control,
         flush_tx.clone(),
         idle_coalescer.clone(),
@@ -1046,7 +1068,7 @@ async fn start_test_server_inner(
         Arc::new(multiview.clone()),
         wiring.usage.clone(),
         wiring.library_commands(),
-        Arc::new(harnesses::NoHarnesses),
+        Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
     )));
     // This server does not wire the MCP control plane (Noop above), so the accept loop is the only consumer of the bus; the assembly uses the same function as production.
     let (command_bus, command_sweeper) = command_delivery::CommandBus::new(
@@ -1410,7 +1432,7 @@ mod tests {
     #[test]
     fn the_production_wiring_plugs_the_library_with_the_builtin_priming() {
         use engram_dashboard_agent::launch::LaunchKitSource;
-        use engram_dashboard_agent::profile::{AgentCommand, AgentOutputFormat, AgentProfile};
+        use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, AgentProfile};
 
         let temp = std::env::temp_dir().join(format!("engram-wiring-{}", uuid::Uuid::new_v4()));
         let layout = DataLayout::new(&temp);
@@ -1430,10 +1452,7 @@ mod tests {
 
         let profile = AgentProfile::new(
             "wired".into(),
-            AgentCommand::Claude {
-                extra_args: Vec::new(),
-                output_format: AgentOutputFormat::StreamJson,
-            },
+            AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, Vec::new()),
             work.clone(),
             Vec::new(),
             false,
@@ -1569,7 +1588,7 @@ mod tests {
     /// wiring's roster unmoved. A Default-slot detach needs no library root.
     #[test]
     fn the_production_wiring_plugs_the_manager_as_the_profile_edit_port() {
-        use engram_dashboard_agent::profile::{AgentCommand, AgentOutputFormat, AgentProfile};
+        use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, AgentProfile};
 
         let temp = std::env::temp_dir().join(format!("engram-wiring-{}", uuid::Uuid::new_v4()));
         let layout = DataLayout::new(&temp);
@@ -1585,10 +1604,7 @@ mod tests {
             .manager
             .try_create_agent(AgentProfile::new(
                 "port".into(),
-                AgentCommand::Claude {
-                    extra_args: Vec::new(),
-                    output_format: AgentOutputFormat::StreamJson,
-                },
+                AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, Vec::new()),
                 work,
                 Vec::new(),
                 false,
@@ -1632,6 +1648,7 @@ mod tests {
         let (wiring, _logged) = log_capture::capture_loud(|| {
             build_daemon_wiring(
                 layout,
+                Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
                 Arc::new(engram_dashboard_agent::types::NoopControlChannel),
                 flush_tx,
                 Arc::new(messaging_host::IdleCoalescer::new()),
@@ -1652,7 +1669,7 @@ mod tests {
         use engram_dashboard_agent::launch::BlockReason;
         use engram_dashboard_agent::manager::NoticeDelivery;
         use engram_dashboard_agent::profile::{
-            AgentCommand, AgentOutputFormat, AgentProfile, AttachedPreset,
+            AgentLaunch, AgentOutputFormat, AgentProfile, AttachedPreset,
         };
 
         let temp = std::env::temp_dir().join(format!("engram-wiring-{}", uuid::Uuid::new_v4()));
@@ -1673,10 +1690,7 @@ mod tests {
         let profile = || {
             let mut profile = AgentProfile::new(
                 "wired-preset".into(),
-                AgentCommand::Claude {
-                    extra_args: Vec::new(),
-                    output_format: AgentOutputFormat::StreamJson,
-                },
+                AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, Vec::new()),
                 temp.join("no-such-folder"),
                 Vec::new(),
                 false,

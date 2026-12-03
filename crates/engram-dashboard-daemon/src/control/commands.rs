@@ -14,8 +14,7 @@ use std::sync::Arc;
 
 use crate::conn_port::ConnId;
 use engram_dashboard_agent::commands::{
-    make_table, resolve_in, AgentBackend, AgentCommandHost, AgentOutputFormat, AgentRosterRow,
-    HarnessListHost, LibraryAddMountOk, LibraryCommandHost, LibraryCopyOk, LibraryEmptyTrashOk,
+    make_table, resolve_in, AgentCommandHost, AgentOutputFormat, AgentRosterRow, LibraryAddMountOk, LibraryCommandHost, LibraryCopyOk, LibraryEmptyTrashOk,
     LibraryFoldersOk, LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind,
     LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk,
     LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk, ListedBundleArg, PresetAddOk,
@@ -23,6 +22,7 @@ use engram_dashboard_agent::commands::{
     RefreshErrorRow, RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow,
     INPUT_AFFECTING, SHELL_ONLY,
 };
+use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{escape_controls, Reason};
 use engram_dashboard_agent::library_commands::{
     AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer, GraphFocus, LibraryReadView,
@@ -61,8 +61,9 @@ use super::mcp_server::{CommandTableSlot, RosterBroadcastSlot};
 /// different books. Non-production assemblies plug in [`NoUsageLimits`].
 /// `library` must be the service `manager` launches through (production: `DaemonWiring.library`), or the bus edits one
 /// library and launches read another. Assemblies without one plug in [`NoLibrary`].
-/// `harnesses` = the plugin registry the daemon scanned (production: [`RegistryHarnesses`](crate::harnesses::RegistryHarnesses));
-/// assemblies that scan no plugin folder plug in [`NoHarnesses`](crate::harnesses::NoHarnesses).
+/// `harnesses` = the daemon's harness registry (production: [`DaemonHarnesses`](crate::harnesses::DaemonHarnesses) — the same
+/// port the manager resolves through); assemblies that scan no plugin folder plug in the native-only
+/// [`NativeHarnesses`](engram_dashboard_agent::backend::native::NativeHarnesses).
 // ADR-0155
 // ADR-0231
 // ADR-0386
@@ -73,7 +74,7 @@ pub fn make_daemon_table(
     lease: Arc<dyn InputLease>,
     usage: Arc<dyn UsageCommandHost>,
     library: Arc<dyn LibraryCommandHost>,
-    harnesses: Arc<dyn HarnessListHost>,
+    harnesses: Arc<dyn HarnessLookup>,
 ) -> DaemonTable {
     DaemonTable {
         table: make_table(
@@ -135,11 +136,11 @@ impl InputLease for NoInputLeases {
 pub struct NoUsageLimits;
 
 impl UsageCommandHost for NoUsageLimits {
-    fn get(&self, _backend: &AgentBackend) -> Option<UsageVendorRow> {
+    fn get(&self, _backend: &str) -> Option<UsageVendorRow> {
         None
     }
 
-    fn refresh(&self, _backend: &AgentBackend) -> Option<UsageVendorRow> {
+    fn refresh(&self, _backend: &str) -> Option<UsageVendorRow> {
         None
     }
 }
@@ -757,13 +758,14 @@ mod tests {
     // ADR-0231
     #[test]
     fn the_daemon_table_holds_every_cli_agent_verb() {
-        const BUS_ONLY: [&str; 41] = [
+        const BUS_ONLY: [&str; 42] = [
             "agent.attachPreset",
             "agent.cancelQueuedInput",
             "agent.detachPreset",
             "agent.duplicate",
             "agent.interrupt",
             "agent.listQueuedInputs",
+            "agent.newProgram",
             "agent.presets",
             "agent.reorderPresets",
             "agent.resolve",
@@ -806,7 +808,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         );
 
         let mut held: Vec<&str> = table.specs().map(|spec| spec.name).collect();
@@ -834,7 +836,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         );
         call(
             &table,
@@ -877,7 +879,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         );
 
         register_one(&table);
@@ -900,7 +902,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         )));
         slot
     }
@@ -1075,7 +1077,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         );
 
         let broadcast = Arc::new(CountingBroadcast::default());
@@ -1143,7 +1145,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         );
         let ids = names
             .iter()
@@ -1341,7 +1343,7 @@ mod tests {
             lease.clone(),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         );
 
         for target in [json!("   "), json!(5)] {
@@ -1378,7 +1380,7 @@ mod tests {
             lease.clone(),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         );
 
         let listed = call_daemon_command(
@@ -1416,7 +1418,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         )));
         let bus = DaemonLocalCommands::new(slot);
 
@@ -1456,7 +1458,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         );
         for name in INPUT_AFFECTING {
             let spec = table
@@ -1487,7 +1489,7 @@ mod tests {
             Arc::new(NoInputLeases),
             usage,
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         )
     }
 
@@ -1542,7 +1544,7 @@ mod tests {
             .expect("a row, not OUTCOME_UNKNOWN");
         worker.join().expect("calling thread");
 
-        assert_eq!(row["backend"], "Claude");
+        assert_eq!(row["backend"], "claude", "the folded harness id (ADR-0441)");
         assert_eq!(
             row["served"], "Fresh",
             "it is the value the waited query brought: {row}"
@@ -1566,7 +1568,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         );
         let refusing = [
             ("library.status", json!({})),
@@ -1650,7 +1652,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         );
         let created = call(
             &table,
@@ -1698,7 +1700,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         );
 
         let err = call(
@@ -1744,7 +1746,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         );
         for folder in ["../x", "/abs", "a:b", "rules/"] {
             let err = call(&table, "library.refresh", json!({ "folder": folder }))
@@ -1768,7 +1770,7 @@ mod tests {
             assert_eq!(err.code(), ErrorCode::NotFound, "{name}");
             assert!(
                 err.message()
-                    .contains("this daemon keeps no usage limits for backend 'Claude'"),
+                    .contains("this daemon keeps no usage limits for backend 'claude'"),
                 "{name}: {err}"
             );
         }
@@ -2159,7 +2161,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::clone(&library) as Arc<dyn LibraryCommandHost>,
-            Arc::new(crate::harnesses::NoHarnesses),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         )));
         (slot, library)
     }

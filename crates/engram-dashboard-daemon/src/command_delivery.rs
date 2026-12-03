@@ -6210,11 +6210,10 @@ pub(crate) mod tests {
     /// A `usage.*` answer built with the real row type — if the field name (`upstream`) changes compilation stops here.
     fn usage_payload() -> serde_json::Value {
         use engram_dashboard_agent::commands::{
-            AgentBackend, UsageServedWord, UsageStateWord, UsageVendorRow, UsageWindowRow,
-            UsageWindowWord,
+            UsageServedWord, UsageStateWord, UsageVendorRow, UsageWindowRow, UsageWindowWord,
         };
         serde_json::to_value(UsageVendorRow {
-            backend: AgentBackend::Codex,
+            backend: "codex".to_owned(),
             account_key: "default".to_owned(),
             plan: None,
             windows: vec![UsageWindowRow {

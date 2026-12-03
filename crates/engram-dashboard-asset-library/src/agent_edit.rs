@@ -36,6 +36,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use engram_dashboard_agent::backend::CallCtx;
 use engram_dashboard_agent::launch::{backend_word, BlockReason, Notice, Reason};
 use engram_dashboard_agent::profile::{AgentOutputFormat, AgentProfile, AttachedPreset};
 use engram_dashboard_agent::profile_edit::{
@@ -167,7 +168,7 @@ impl RootSeen {
             .iter()
             .filter_map(|preset| AssetRef::parse(&preset.path).ok())
             .collect();
-        let refs: Vec<(TagRule, &AssetRef)> = refs.iter().map(|r| (rule, r)).collect();
+        let refs: Vec<(TagRule, &AssetRef)> = refs.iter().map(|r| (rule.clone(), r)).collect();
         reached_mounts(catalog, mounts, &refs)
             .into_iter()
             .filter(|mount| !self.seen.contains_key(&mount_key(mount)))
@@ -458,7 +459,7 @@ impl LibraryService {
             .chain(named.iter().map(String::as_str))
             .filter_map(|text| AssetRef::parse(text).ok())
             .collect();
-        let refs: Vec<(TagRule, &AssetRef)> = refs.iter().map(|r| (rule, r)).collect();
+        let refs: Vec<(TagRule, &AssetRef)> = refs.iter().map(|r| (rule.clone(), r)).collect();
         let reached = self
             .gate
             .with_read(|state| reached_mounts(&state.catalog, &state.mounts, &refs));
@@ -586,7 +587,7 @@ impl LibraryService {
                 unparsed: want.unparsed,
                 mounts: states,
             };
-            resolve(&target, lookup, &*self.values.backends)
+            resolve(&target, lookup, &*self.values.backends, &CallCtx::capped())
         })
     }
 }
@@ -856,7 +857,7 @@ mod tests {
 
     use engram_dashboard_agent::commands::store_command_error;
     use engram_dashboard_agent::profile::{
-        AgentCommand, ProfileRegistry, ProfileStore, Refusal, StoreError,
+        AgentLaunch, ProfileRegistry, ProfileStore, Refusal, StoreError,
     };
     use engram_dashboard_agent::profile_edit::PresetPathRename;
     use engram_dashboard_base::sync::lock;
@@ -1114,7 +1115,7 @@ mod tests {
             let config = config(&base, &state);
             let values = LibraryValues {
                 registry: Arc::clone(&registry),
-                backends: Arc::new(AgentBackends),
+                backends: Arc::new(AgentBackends::native()),
                 config,
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),
@@ -1173,10 +1174,7 @@ mod tests {
     fn claude(presets: &[&str], default_preset: bool) -> AgentProfile {
         let mut profile = AgentProfile::new(
             "a".to_owned(),
-            AgentCommand::Claude {
-                extra_args: Vec::new(),
-                output_format: AgentOutputFormat::StreamJson,
-            },
+            AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, Vec::new()),
             PathBuf::from("/work"),
             Vec::new(),
             false,
@@ -2532,7 +2530,7 @@ mod tests {
         let profile = claude(&["library/P.yaml", "library/M.yaml"], true);
         let agent = profile.id;
         let mut shell = claude(&["library/P.yaml"], true);
-        shell.command = AgentCommand::Shell {
+        shell.command = AgentLaunch::Program {
             program: "sh".to_owned(),
             args: Vec::new(),
         };

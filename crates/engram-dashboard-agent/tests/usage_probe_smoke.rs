@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use engram_dashboard_agent::backend::{output_decoder, usage_probe_for};
-use engram_dashboard_agent::profile::{AgentCommand, AgentOutputFormat};
+use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat};
 use engram_dashboard_agent::usage::{
     ExitInfo, OsProbeSpawner, ProbeChild, ProbeCommand, ProbeEnv, ProbeError, ProbeFailure,
     ProbeSpawner, ScratchDir, UsageObservation, UsageProbe, UsageSource, WindowObs, KILL_WAIT,
@@ -364,10 +364,7 @@ fn claude_stream_turn_rate_limit_event_through_the_passive_parser() {
         eprintln!("[claude turn]   values = {}", rate_limit_info_values(line));
     }
 
-    let mut decoder = output_decoder(&AgentCommand::Claude {
-        extra_args: vec![],
-        output_format: AgentOutputFormat::StreamJson,
-    })
+    let mut decoder = output_decoder(engram_dashboard_agent::backend::native::native_harness(&AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![])).expect("a native launch"), &AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]))
     .expect("stream-json decoder");
     for line in &lines {
         decoder.decode(format!("{line}\n").as_bytes());
@@ -410,10 +407,7 @@ fn codex_turn_rate_limits_updated_through_the_passive_parser() {
         eprintln!("[codex turn]   limitId = {}", codex_limit_id(line));
     }
 
-    let mut decoder = output_decoder(&AgentCommand::Codex {
-        extra_args: vec![],
-        output_format: AgentOutputFormat::StreamJson,
-    })
+    let mut decoder = output_decoder(engram_dashboard_agent::backend::native::native_harness(&AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![])).expect("a native launch"), &AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![]))
     .expect("app-server decoder");
     // In the production path the wait ticket takes our response and passes the remaining lines to the translator — response lines are not fed.
     for line in lines.iter().filter(|line| !is_rpc_response(line)) {

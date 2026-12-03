@@ -1494,7 +1494,7 @@ mod tests {
 
     use engram_dashboard_agent::launch::BlockReason;
     use engram_dashboard_agent::profile::{
-        AgentCommand, AgentProfile, AttachedPreset, ProfileRegistry, ProfileStore, Refusal,
+        AgentLaunch, AgentProfile, AttachedPreset, ProfileRegistry, ProfileStore, Refusal,
         StoreError,
     };
     use engram_dashboard_agent::profile_edit::{
@@ -1527,7 +1527,7 @@ mod tests {
     }
 
     fn agent(presets: &[&str], default_preset: bool) -> AgentProfile {
-        let command = AgentCommand::Shell {
+        let command = AgentLaunch::Program {
             program: "sh".to_owned(),
             args: Vec::new(),
         };
@@ -1602,7 +1602,7 @@ mod tests {
             let registry = Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles))));
             let values = LibraryValues {
                 registry: Arc::clone(&registry),
-                backends: Arc::new(AgentBackends),
+                backends: Arc::new(AgentBackends::native()),
                 config,
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),
@@ -3427,10 +3427,7 @@ mod tests {
 
     fn claude_agent(presets: &[&str]) -> AgentProfile {
         let mut profile = agent(presets, true);
-        profile.command = AgentCommand::Claude {
-            extra_args: Vec::new(),
-            output_format: CoreOutputFormat::Terminal,
-        };
+        profile.command = AgentLaunch::harness("claude", CoreOutputFormat::Terminal, Vec::new());
         profile
     }
 

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
+    AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
@@ -202,10 +202,7 @@ async fn spawn_json_agent(
 ) -> Option<(AgentInfo, String)> {
     let mut profile = AgentProfile::new(
         name.to_string(),
-        AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::StreamJson,
-        },
+        AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
         std::path::PathBuf::from("."),
         vec![],
         false,
@@ -325,7 +322,7 @@ async fn control_send_shell_recipient_is_not_a_mail_recipient() {
 
     let mut profile = AgentProfile::new(
         "sheller".to_string(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: engram_dashboard_platform::shell::default_shell().to_string(),
             args: vec![],
         },
@@ -755,12 +752,7 @@ mod obs_seam {
         let core = manager.wired_test_core(
             id,
             0,
-            engram_dashboard_agent::backend::turn_classifier(
-                &engram_dashboard_agent::profile::AgentCommand::Claude {
-                    extra_args: vec![],
-                    output_format: engram_dashboard_agent::profile::AgentOutputFormat::StreamJson,
-                },
-            ),
+            engram_dashboard_agent::backend::turn_classifier(engram_dashboard_agent::backend::native::native_harness(&engram_dashboard_agent::profile::AgentLaunch::harness("claude", engram_dashboard_agent::profile::AgentOutputFormat::StreamJson, vec![])).expect("a native launch")),
         );
         insert_seam_with_core(
             manager,

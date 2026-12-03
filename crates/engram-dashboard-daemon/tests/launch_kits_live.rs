@@ -36,7 +36,7 @@ use engram_dashboard_agent::launch::{LaunchPorts, Notice, StdLaunchFs};
 use engram_dashboard_agent::manager::{AgentManager, NoticeDelivery};
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentOutputFormat, AgentProfile, AttachedPreset, ProfileRegistry, SpawnMode,
+    AgentLaunch, AgentOutputFormat, AgentProfile, AttachedPreset, ProfileRegistry, SpawnMode,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
@@ -300,7 +300,7 @@ async fn live_mounts(root: &Path, mounts: &[(&str, &Path)]) -> Live {
     let library = Arc::new(LibraryService::new(
         LibraryValues {
             registry: profiles.clone(),
-            backends: Arc::new(AgentBackends),
+            backends: Arc::new(AgentBackends::native()),
             config: engram_dashboard_asset_library::config::load(&state),
             default_root: root.join("default-library"),
             daemon_id: Uuid::new_v4().to_string(),
@@ -416,7 +416,7 @@ impl Live {
     }
 }
 
-fn agent(name: &str, command: AgentCommand, cwd: &Path) -> AgentProfile {
+fn agent(name: &str, command: AgentLaunch, cwd: &Path) -> AgentProfile {
     AgentProfile::new(
         format!("{name}-{}", Uuid::new_v4().simple()),
         command,
@@ -426,17 +426,14 @@ fn agent(name: &str, command: AgentCommand, cwd: &Path) -> AgentProfile {
     )
 }
 
-fn claude() -> AgentCommand {
-    AgentCommand::Claude {
-        extra_args: Vec::new(),
-        output_format: AgentOutputFormat::StreamJson,
-    }
+fn claude() -> AgentLaunch {
+    AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, Vec::new())
 }
 
 /// A codex agent. The terminal one turns the startup update check off (a pass-through `-c`), as the codex lane's
 /// terminal scene does: the TUI's update modal would otherwise hold back the composer and its idle signal whenever
 /// `~/.codex` knows of a newer version — an environment state, not the launch under test.
-fn codex(output_format: AgentOutputFormat) -> AgentCommand {
+fn codex(output_format: AgentOutputFormat) -> AgentLaunch {
     let extra_args = match output_format {
         AgentOutputFormat::Terminal => vec![
             "-c".to_string(),
@@ -444,10 +441,7 @@ fn codex(output_format: AgentOutputFormat) -> AgentCommand {
         ],
         AgentOutputFormat::StreamJson => Vec::new(),
     };
-    AgentCommand::Codex {
-        extra_args,
-        output_format,
-    }
+    AgentLaunch::harness("codex", output_format, extra_args)
 }
 
 /// The command line of the live `cmd.exe` whose line holds the full path `needle` — the whole path, so a `cmd.exe`

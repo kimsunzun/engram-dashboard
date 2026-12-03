@@ -22,7 +22,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, TryLockError};
 
-use engram_dashboard_protocol::AgentBackendKind;
+use engram_dashboard_lib::layout::SpawnChoice;
 use uuid::Uuid;
 
 use engram_dashboard_lib::commands::popout::{popup_label, PopupCounter};
@@ -380,7 +380,7 @@ struct Spawner {
     calls: AtomicUsize,
     cwds: Mutex<Vec<String>>,
     /// Did the chosen backend reach the port — the call count alone cannot tell.
-    backends: Mutex<Vec<Option<AgentBackendKind>>>,
+    backends: Mutex<Vec<Option<SpawnChoice>>>,
     during: Mutex<Option<DuringOpen>>,
 }
 
@@ -422,7 +422,7 @@ impl AgentSpawner for Spawner {
     fn spawn_by_cwd<'a>(
         &'a self,
         cwd: String,
-        backend: Option<AgentBackendKind>,
+        backend: Option<SpawnChoice>,
     ) -> Pin<Box<dyn Future<Output = Result<SpawnedAgent, SpawnRefusal>> + Send + 'a>> {
         Box::pin(async move {
             // An await inside the lock would make the command future lose `Send` and not compile; this probe checks the same wall as the sibling port.
@@ -2499,11 +2499,14 @@ async fn spawn_into_creates_tab_and_places_agent() {
     assert_eq!(w.layout_events(), 1);
 }
 
-/// Blocks only unknown words — a typo passing would die in the daemon (new) or silently start another backend (old daemon unaware of the field). The rejection message takes its vocabulary from the wire enum.
+/// ★The shell keeps no id list of its own★ — an unknown id goes to the daemon as typed, which refuses it with the
+/// unknown-backend wording before anything starts (ADR-0441: one authority; a shell list could go stale). Its refusal
+/// comes back as is and nothing is placed.
 #[tokio::test]
-async fn spawn_into_rejects_an_unknown_backend_before_spawning() {
+async fn spawn_into_forwards_an_unknown_backend_to_the_daemon() {
     let w = World::new();
-    let spawner = Spawner::ok(&w.state, Uuid::new_v4());
+    let refusal = "unknown backend 'codx' (unknown variant `codx`, expected `claude` or `codex`). Not spawned.";
+    let spawner = Spawner::new(&w.state, Err(refusal.to_string().into()));
 
     let err = apply::spawn_into(
         &w.state,
@@ -2519,23 +2522,23 @@ async fn spawn_into_rejects_an_unknown_backend_before_spawning() {
     .await
     .unwrap_err();
 
-    assert!(err.message.contains("Not spawned"), "err={err}");
-    assert!(
-        err.message.contains("claude") && err.message.contains("codex"),
-        "must say what works: {err}"
+    assert_eq!(err.message, refusal, "the daemon's text comes back as is");
+    assert_eq!(
+        &*spawner.backends.lock().unwrap(),
+        &[Some(SpawnChoice {
+            backend: "codx".into(),
+            mode: None
+        })],
+        "the word reached the daemon as typed"
     );
-    assert_eq!(spawner.calls(), 0, "★rejected before the spawn★");
+    assert_eq!(w.resyncs(), 0, "nothing placed");
 }
 
-/// A known word goes to the port as is — green means the blanket rejection of ADR-0058 is really lifted. The shell does not look at policy (the daemon's `SpawnByCwd` handling does, ADR-0279), so every word the wire knows stands here; a word removed from the list is no longer measured anywhere.
+/// A word goes to the port as typed — the daemon folds and checks it (ADR-0441). The shell does not look at policy
+/// either (the daemon's `SpawnByCwd` handling does, ADR-0279).
 #[tokio::test]
 async fn spawn_into_forwards_a_known_backend() {
-    for (word, expected) in [
-        ("claude", AgentBackendKind::Claude),
-        (" claude ", AgentBackendKind::Claude),
-        ("codex", AgentBackendKind::Codex),
-        (" codex ", AgentBackendKind::Codex),
-    ] {
+    for word in ["claude", " claude ", "codex", " Codex "] {
         let w = World::new();
         let agent = Uuid::new_v4();
         let spawner = Spawner::ok(&w.state, agent);
@@ -2557,7 +2560,10 @@ async fn spawn_into_forwards_a_known_backend() {
         assert_eq!(id, agent.to_string());
         assert_eq!(
             &*spawner.backends.lock().unwrap(),
-            &[Some(expected)],
+            &[Some(SpawnChoice {
+                backend: word.to_string(),
+                mode: None
+            })],
             "{word}"
         );
     }
@@ -2709,6 +2715,7 @@ async fn spawn_into_takes_the_window_from_the_tab_and_refuses_a_foreign_one_befo
         Some(foreign_tab),
         None,
         None,
+        None,
         "C:/tmp".to_string(),
     )
     .await
@@ -2756,11 +2763,11 @@ async fn spawn_into_propagates_spawn_failure_untouched() {
     assert_eq!(w.resyncs(), 0);
 }
 
-/// A known word's policy rejection makes one trip to the daemon and returns as is with no layout (ADR-0279): the shell passes the word through only the port net, returns the port's `Err` message untouched and leaves the layout. `spawn_into_propagates_spawn_failure_untouched` has no word, so it cannot measure that. The message imitates a daemon policy refusal; the shell does not read it.
+/// A daemon refusal of a known word makes one trip to the daemon and returns as is with no layout (ADR-0279 · ADR-0441): the shell passes the word through only the port net, returns the port's `Err` message untouched and leaves the layout. `spawn_into_propagates_spawn_failure_untouched` has no word, so it cannot measure that. The message imitates the daemon's mode refusal; the shell does not read it.
 #[tokio::test]
 async fn spawn_into_passes_a_daemon_refusal_through_without_placing() {
     let w = World::new();
-    let refusal = "backend 'codex' is a known word, but this surface does not create it now — test reason. Not spawned.";
+    let refusal = "agent harness 'codex' does not launch in Terminal mode now (it launches in: chat) — nothing was created Not spawned.";
     let spawner = Spawner::new(&w.state, Err(refusal.to_string().into()));
 
     let err = apply::spawn_into(
@@ -2780,11 +2787,14 @@ async fn spawn_into_passes_a_daemon_refusal_through_without_placing() {
     assert_eq!(
         spawner.calls(),
         1,
-        "the shell does not look at the policy and asks the daemon"
+        "the shell does not check the harness and asks the daemon"
     );
     assert_eq!(
         &*spawner.backends.lock().unwrap(),
-        &[Some(AgentBackendKind::Codex)],
+        &[Some(SpawnChoice {
+            backend: "codex".into(),
+            mode: None
+        })],
         "the chosen word reached the port"
     );
     assert_eq!(err.message, refusal, "the daemon text comes back as is");
@@ -2825,6 +2835,7 @@ async fn spawn_into_passes_the_structured_daemon_refusal_through_without_placing
         None,
         None,
         Some("claude".to_string()),
+        None,
         "C:/tmp".to_string(),
     )
     .await
@@ -2865,6 +2876,7 @@ async fn the_spawn_notices_reach_the_caller_placed_or_not() {
         None,
         None,
         None,
+        None,
         "C:/tmp".to_string(),
     )
     .await
@@ -2885,6 +2897,7 @@ async fn the_spawn_notices_reach_the_caller_placed_or_not() {
         None,
         Some(main),
         Some(taken),
+        None,
         None,
         "C:/tmp".to_string(),
     )
@@ -6354,6 +6367,7 @@ async fn spawn_into_at_places_the_agent_in_the_slot_the_word_picks() {
         MAIN_WINDOW_LABEL,
         SpatialToken::TopRight,
         None,
+        None,
         "C:/work".into(),
     )
     .await
@@ -6384,6 +6398,7 @@ async fn spawn_into_at_places_the_agent_in_the_slot_the_word_picks() {
             window,
             token,
             None,
+            None,
             "C:/work".into(),
         )
         .await
@@ -6412,6 +6427,7 @@ async fn spawn_into_at_places_the_agent_in_the_slot_the_word_picks() {
         &raced,
         MAIN_WINDOW_LABEL,
         SpatialToken::TopLeft,
+        None,
         None,
         "C:/work".into(),
     );
@@ -6715,6 +6731,7 @@ async fn spawn_into_at_does_not_place_elsewhere_when_the_word_picks_another_slot
         &spawner,
         MAIN_WINDOW_LABEL,
         SpatialToken::Left,
+        None,
         None,
         "C:/work".into(),
     )

@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use engram_dashboard_agent::backend;
 use engram_dashboard_agent::commands::NEW_AGENT_OUTPUT_FORMAT;
 use engram_dashboard_agent::launch::LaunchArtifacts;
-use engram_dashboard_agent::profile::{AgentCommand, AgentOutputFormat, SpawnMode};
+use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
 use engram_dashboard_agent::types::{CommandSpec, ControlEndpoint, ToolGrant};
 use engram_dashboard_platform::shell::console_command;
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,7 @@ struct GoldenCase {
 /// (case name, command, per control-channel shape (name suffix, shape)) — the shape without a control channel (`no-endpoint`) is taken by every command separately.
 type Command = (
     &'static str,
-    AgentCommand,
+    AgentLaunch,
     Vec<(&'static str, ControlEndpoint)>,
 );
 
@@ -59,41 +59,29 @@ fn commands() -> Vec<Command> {
     vec![
         (
             "claude-terminal",
-            AgentCommand::Claude {
-                extra_args: strings(&["--model", "golden-model"]),
-                output_format: AgentOutputFormat::Terminal,
-            },
+            AgentLaunch::harness("claude", AgentOutputFormat::Terminal, strings(&["--model", "golden-model"])),
             claude_endpoints(),
         ),
         (
             "claude-json",
-            AgentCommand::Claude {
-                extra_args: strings(&["--model", "golden-model"]),
-                output_format: AgentOutputFormat::StreamJson,
-            },
+            AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, strings(&["--model", "golden-model"])),
             claude_endpoints(),
         ),
         (
             "codex-terminal",
-            AgentCommand::Codex {
-                extra_args: strings(&["-c", "model=golden-model"]),
-                output_format: AgentOutputFormat::Terminal,
-            },
+            AgentLaunch::harness("codex", AgentOutputFormat::Terminal, strings(&["-c", "model=golden-model"])),
             vec![("endpoint", codex_endpoint())],
         ),
         (
             "codex-json",
-            AgentCommand::Codex {
-                extra_args: strings(&["-c", "model=golden-model"]),
-                output_format: AgentOutputFormat::StreamJson,
-            },
+            AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, strings(&["-c", "model=golden-model"])),
             vec![("endpoint", codex_endpoint())],
         ),
         // shell gets no control channel in production (`supports_control_channel` = false, so the daemon does not provision one).
         //   This `endpoint` shape is not a production shape but a marker guarding 「shell ignores the control channel」.
         (
             "shell",
-            AgentCommand::Shell {
+            AgentLaunch::Program {
                 program: "golden-shell".to_string(),
                 args: strings(&["--login", "-i"]),
             },
@@ -107,30 +95,21 @@ fn commands() -> Vec<Command> {
 /// empty, so only the `no-endpoint` control-channel shape is generated — when a control channel puts the CLI entry on PATH it reads this
 /// process's PATH, which is not deterministic.
 // TRD S25 §5-2 4 「put those two paths in the golden」
-fn spawn_path_commands() -> Vec<(&'static str, AgentCommand)> {
+fn spawn_path_commands() -> Vec<(&'static str, AgentLaunch)> {
     vec![
         // The default command of `commands::create_and_start` — the received backend · the common default mode · no args.
         (
             "spawn-by-cwd/claude",
-            AgentCommand::Claude {
-                extra_args: Vec::new(),
-                output_format: NEW_AGENT_OUTPUT_FORMAT,
-            },
+            AgentLaunch::harness("claude", NEW_AGENT_OUTPUT_FORMAT, Vec::new()),
         ),
         (
             "spawn-by-cwd/codex",
-            AgentCommand::Codex {
-                extra_args: Vec::new(),
-                output_format: NEW_AGENT_OUTPUT_FORMAT,
-            },
+            AgentLaunch::harness("codex", NEW_AGENT_OUTPUT_FORMAT, Vec::new()),
         ),
         // Harness bins (`saturation_pilot` etc.) — claude JSON carrying `--model <m>`.
         (
             "smoke-bin/claude-json",
-            AgentCommand::Claude {
-                extra_args: vec!["--model".to_string(), "golden-model".to_string()],
-                output_format: AgentOutputFormat::StreamJson,
-            },
+            AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec!["--model".to_string(), "golden-model".to_string()]),
         ),
     ]
 }
@@ -200,38 +179,20 @@ fn actual_cases() -> Vec<(String, CommandSpec)> {
             let controls = std::iter::once(("no-endpoint", None))
                 .chain(endpoints.iter().map(|(n, ep)| (*n, Some(ep.clone()))));
             for (endpoint_name, control) in controls {
-                let session_id = backend::assigns_session_id(&command).then_some(match mode {
+                let session_id = backend::assigns_session_id(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch"), &command).then_some(match mode {
                     SpawnMode::Fresh => FRESH_SID,
                     SpawnMode::Resume => STORED_SID,
                 });
                 let resume_session_id = (mode == SpawnMode::Resume
-                    && backend::can_resume_stored_session(&command))
+                    && backend::can_resume_stored_session(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch"), &command))
                 .then_some(STORED_SID);
-                let spec = backend::build_command_spec(
-                    &command,
-                    mode,
-                    session_id,
-                    resume_session_id,
-                    PathBuf::from("/golden/work"),
-                    profile_env(),
-                    control,
-                    &LaunchArtifacts::default(),
-                );
+                let spec = backend::build_command_spec(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch"), &command, mode, session_id, resume_session_id, PathBuf::from("/golden/work"), profile_env(), control, &LaunchArtifacts::default(), &engram_dashboard_agent::backend::CallCtx::capped()).expect("a native harness builds its spec");
                 out.push((format!("{name}/{mode_name}/{endpoint_name}"), spec));
             }
         }
     }
     for (name, command) in spawn_path_commands() {
-        let spec = backend::build_command_spec(
-            &command,
-            SpawnMode::Fresh,
-            backend::assigns_session_id(&command).then_some(FRESH_SID),
-            None,
-            PathBuf::from("/golden/work"),
-            Vec::new(),
-            None,
-            &LaunchArtifacts::default(),
-        );
+        let spec = backend::build_command_spec(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch"), &command, SpawnMode::Fresh, backend::assigns_session_id(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch"), &command).then_some(FRESH_SID), None, PathBuf::from("/golden/work"), Vec::new(), None, &LaunchArtifacts::default(), &engram_dashboard_agent::backend::CallCtx::capped()).expect("a native harness builds its spec");
         out.push((format!("{name}/fresh/no-endpoint"), spec));
     }
     out

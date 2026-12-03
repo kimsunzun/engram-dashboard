@@ -552,15 +552,17 @@ async fn command_round_trips_and_their_failures_read_as_the_shell_texts() {
 async fn the_spawn_adapters_ask_for_delivery_as_built_and_keep_the_reply_structure() {
     use crate::commands::layout::{DaemonSpawner, OwnedSpawner};
     use crate::daemon_client::test_support::wire_agent;
-    use crate::layout::{AgentSpawner, SpawnRefusal, SpawnedAgent};
-    use engram_dashboard_protocol::AgentBackendKind;
+    use crate::layout::{AgentSpawner, SpawnChoice, SpawnRefusal, SpawnedAgent};
 
     let h = Harness::new(live());
     let endpoint = h.connected().await;
     let spawn = |bus: bool| {
         let client = h.client.clone();
         tokio::spawn(async move {
-            let backend = Some(AgentBackendKind::Claude);
+            let backend = Some(SpawnChoice {
+                backend: "claude".into(),
+                mode: None,
+            });
             if bus {
                 OwnedSpawner { client }
                     .spawn_by_cwd("C:/work".into(), backend)
@@ -4385,7 +4387,7 @@ async fn launch_requests_wait_the_launch_deadline_from_every_sender_and_every_ot
             "forward SpawnByCwd",
             forward(AgentCommand::SpawnByCwd {
                 cwd: "C:/work".into(),
-                backend: None,
+                launch: None,
                 request_id: RequestId::new(),
                 deliver_notices: false,
             }),

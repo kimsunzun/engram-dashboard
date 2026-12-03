@@ -1,4 +1,5 @@
-//! The claude implementation of the settings-check port ([`SettingsCheck`]) — [`CLAUDE_SETTINGS_CHECK`].
+//! The claude implementation of the settings view ([`SettingsView`]) — [`ClaudeSettingsCheck`], which the claude harness's
+//! [`crate::backend::AgentHarness::settings_view`] answers.
 //!
 //! [`merge`] is what the claude launch translation (`launch.rs`) writes as its one `--settings` file; claude judges
 //! the merged value by its own rules.
@@ -14,7 +15,7 @@ use serde_json::{Map, Value};
 use crate::backend::settings_check::{
     is, normal_parts, CommandLine, FolderEntry, FolderLoad, FolderLoadKind, FolderLoadSet,
     FolderUnsure, FrontMatterError, FrontMatterParser, InstructionLoad, ModeLoads, NativePlaces,
-    NativeSkillRoots, NoticeCodes, SettingsCheck, SkillFormat, SubagentFrontMatter, UnsureWhy,
+    NativeSkillRoots, NoticeCodes, SettingsView, SkillFormat, SubagentFrontMatter, UnsureWhy,
 };
 use crate::launch::{Notice, Reason};
 use crate::profile::AgentOutputFormat;
@@ -23,11 +24,9 @@ use crate::profile::AgentOutputFormat;
 /// NFKC normalization (claude 2.1.284 binary).
 const NFKC_COLONS: [char; 5] = [':', '\u{2A74}', '\u{FE13}', '\u{FE55}', '\u{FF1A}'];
 
-pub(crate) static CLAUDE_SETTINGS_CHECK: ClaudeSettingsCheck = ClaudeSettingsCheck;
-
 pub(crate) struct ClaudeSettingsCheck;
 
-impl SettingsCheck for ClaudeSettingsCheck {
+impl SettingsView for ClaudeSettingsCheck {
     fn backend(&self) -> &'static str {
         "claude"
     }
@@ -727,13 +726,13 @@ mod tests {
         for mode in MODES {
             for cwd in [r"C:\Work\R&D", r"C:\%A%\b", r"D:\plain"] {
                 assert_eq!(
-                    CLAUDE_SETTINGS_CHECK.working_folder_blocks(Path::new(cwd), mode),
+                    ClaudeSettingsCheck.working_folder_blocks(Path::new(cwd), mode),
                     None,
                     "{cwd} {mode:?}"
                 );
             }
             assert!(
-                !CLAUDE_SETTINGS_CHECK.folder_listing_at_launch(mode),
+                !ClaudeSettingsCheck.folder_listing_at_launch(mode),
                 "{mode:?}"
             );
         }
@@ -743,7 +742,7 @@ mod tests {
     #[test]
     fn claude_instructions_append_in_both_modes() {
         for mode in MODES {
-            assert!(CLAUDE_SETTINGS_CHECK.instructions_append(mode), "{mode:?}");
+            assert!(ClaudeSettingsCheck.instructions_append(mode), "{mode:?}");
         }
     }
 
@@ -752,7 +751,7 @@ mod tests {
     fn claude_loads_all_instructions_skills_and_hooks_in_both_modes() {
         for mode in MODES {
             assert_eq!(
-                CLAUDE_SETTINGS_CHECK.loads(mode),
+                ClaudeSettingsCheck.loads(mode),
                 ModeLoads {
                     instructions: InstructionLoad::All,
                     skills: true,
@@ -769,7 +768,7 @@ mod tests {
     fn claude_names_no_notice_code_in_both_modes() {
         for mode in MODES {
             assert_eq!(
-                CLAUDE_SETTINGS_CHECK.notice_codes(mode),
+                ClaudeSettingsCheck.notice_codes(mode),
                 NoticeCodes {
                     omitted: None,
                     folder_omitted: None,
@@ -786,7 +785,7 @@ mod tests {
         for mode in MODES {
             for name in ["Weird_Name", "a:b", "x".repeat(65).as_str(), "", "ok-name"] {
                 assert!(
-                    CLAUDE_SETTINGS_CHECK.accepts_skill_name(name, mode),
+                    ClaudeSettingsCheck.accepts_skill_name(name, mode),
                     "{name:?} {mode:?}"
                 );
             }
@@ -806,7 +805,7 @@ mod tests {
             (r"C:\a>b", true),
         ] {
             assert_eq!(
-                CLAUDE_SETTINGS_CHECK.folder_entry_blocks(Path::new(path)),
+                ClaudeSettingsCheck.folder_entry_blocks(Path::new(path)),
                 blocks,
                 "{path}"
             );
@@ -925,7 +924,7 @@ mod tests {
                 Some(None) | None => Err(io::Error::new(io::ErrorKind::InvalidData, "not utf-8")),
             }
         };
-        let set = CLAUDE_SETTINGS_CHECK.folder_load_set(entries, &read, &FakeParser, mode);
+        let set = ClaudeSettingsCheck.folder_load_set(entries, &read, &FakeParser, mode);
         (set, reads.into_inner())
     }
 

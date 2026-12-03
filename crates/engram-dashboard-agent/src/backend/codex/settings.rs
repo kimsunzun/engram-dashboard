@@ -1,4 +1,4 @@
-//! The codex implementation of the settings-check port ([`SettingsCheck`]) — [`CODEX_SETTINGS_CHECK`].
+//! The codex implementation of the settings-check port ([`SettingsView`]) — [`CODEX_SETTINGS_CHECK`].
 //!
 //! ★Codex behaviour copied by hand, read in the codex source (openai/codex, Apache-2.0) at `rust-v0.163.0`★: the `-c`
 //!   line split (`codex-rs/utils/cli/src/config_override.rs`), the `SKILL.md` front-matter split and repair
@@ -6,7 +6,7 @@
 //!   (`codex-rs/ext/skills/src/loader/discovery.rs` over the exec-server `walk`) and codex's own skill roots
 //!   (`codex-rs/ext/skills/src/host_roots.rs`). Codex updates itself; a drift shows as a valid skill blocked or a
 //!   bad one passed. The real-YAML golden of the skill format runs with the caller's parser, not here.
-//! ★The command-line check runs the hook assembly★ ([`SettingsCheck::command_line_fits`] → `cmdline::assembled`): its
+//! ★The command-line check runs the hook assembly★ ([`SettingsView::command_line_fits`] → `cmdline::assembled`): its
 //!   hash, trust-key and event rules are copied from codex `rust-v0.171.0` — `hook_assembly.rs` header (ADR-0420).
 // ADR-0334
 // ADR-0337
@@ -22,7 +22,7 @@ use super::thread_lock::{codex_home_from, CODEX_HOME_ENV};
 use crate::backend::settings_check::{
     is, normal_parts, CommandLine, FolderEntry, FolderLoad, FolderLoadKind, FolderLoadSet,
     FolderMalformed, FolderSkillName, FolderUnsure, FrontMatterParser, InstructionLoad, ModeLoads,
-    NativePlaces, NativeSkillRoots, NoticeCodes, SettingsCheck, SkillFormat, UnsureWhy,
+    NativePlaces, NativeSkillRoots, NoticeCodes, SettingsView, SkillFormat, UnsureWhy,
 };
 use crate::launch::{
     Notice, Reason, CODEX_SAME_NAME_SKILLS, CODEX_TERMINAL_FOLDER_OMITTED, CODEX_TERMINAL_OMITTED,
@@ -39,8 +39,8 @@ const SKILL_FILE: &str = "SKILL.md";
 const FALLBACK_SKILL_NAME: &str = "skill";
 
 /// The folder name of every skill root this port names (both folder-entry roots and every root of
-/// [`SettingsCheck::native_skill_roots`]) — the fallback name of a `SKILL.md` that lies directly in a root listed by
-/// [`SettingsCheck::root_skills`], whose listing does not carry the root's own name.
+/// [`SettingsView::native_skill_roots`]) — the fallback name of a `SKILL.md` that lies directly in a root listed by
+/// [`SettingsView::root_skills`], whose listing does not carry the root's own name.
 const SKILL_ROOT_FOLDER_NAME: &str = "skills";
 
 /// How many folder levels below a skill root codex descends (`MAX_SCAN_DEPTH`): the walk reads the root and every
@@ -63,7 +63,7 @@ pub(crate) static CODEX_SETTINGS_CHECK: CodexSettingsCheck = CodexSettingsCheck;
 
 pub(crate) struct CodexSettingsCheck;
 
-impl SettingsCheck for CodexSettingsCheck {
+impl SettingsView for CodexSettingsCheck {
     fn backend(&self) -> &'static str {
         "codex"
     }
@@ -336,7 +336,7 @@ pub(super) fn split_config_line(index: usize, line: &str) -> Result<(), Reason> 
     Ok(())
 }
 
-/// The codex skill check of [`SettingsCheck::skill_format`] — `Ok((name, description))`.
+/// The codex skill check of [`SettingsView::skill_format`] — `Ok((name, description))`.
 fn check_skill(
     file_name: &str,
     folder_name: &str,
@@ -529,7 +529,7 @@ fn entry_path(entry: &FolderEntry) -> (&Path, bool) {
     }
 }
 
-/// The codex JSON load set of one folder entry (see [`SettingsCheck::folder_load_set`]).
+/// The codex JSON load set of one folder entry (see [`SettingsView::folder_load_set`]).
 fn json_folder_load_set(
     entries: &[FolderEntry],
     read: &dyn Fn(&Path) -> std::io::Result<String>,

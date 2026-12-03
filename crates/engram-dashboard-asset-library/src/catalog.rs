@@ -30,6 +30,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use engram_dashboard_agent::backend::CallCtx;
 use engram_dashboard_agent::launch::Reason;
 use engram_dashboard_platform::fs::{path_key, same_path, PathKey};
 use serde::Deserialize;
@@ -528,7 +529,8 @@ pub(crate) fn yaml_item(bytes: &[u8], backends: &dyn Backends) -> Option<(ItemKi
     match &claimed {
         Sniff::Settings => match parse_settings(text) {
             Ok(doc) => {
-                let verdict = check_settings(&doc, backends);
+                // ADR-0441: no caller deadline reaches a scan, so the call cap per settings item.
+                let verdict = check_settings(&doc, backends, &CallCtx::capped());
                 Some((ItemKind::Settings, ItemContent::Settings { doc, verdict }))
             }
             Err(e) => broken(e.to_reason()),
@@ -2446,7 +2448,7 @@ mod measure {
             None,
             &catalog.tags(None),
             &read,
-            &AgentBackends,
+            &AgentBackends::native(),
             scan_time,
         );
         let built = started.elapsed();
@@ -2469,7 +2471,7 @@ mod measure {
             None,
             &catalog.tags(None),
             &read,
-            &AgentBackends,
+            &AgentBackends::native(),
             later,
         );
         let fresh = result
@@ -2491,7 +2493,7 @@ mod measure {
             None,
             &catalog.tags(None),
             &read,
-            &AgentBackends,
+            &AgentBackends::native(),
             later,
         );
         let steady_fresh = result

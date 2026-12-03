@@ -8,14 +8,14 @@
 
 use std::time::Duration;
 
-use engram_dashboard_agent::profile::{AgentCommand, AgentOutputFormat, AgentProfile, SpawnMode};
+use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, AgentProfile, SpawnMode};
 use engram_dashboard_agent::types::InputOrigin;
 use engram_dashboard_daemon::{
     start_test_server, start_test_server_with_keepalive, KeepaliveConfig, TestServerHandle,
 };
 use engram_dashboard_protocol::handshake::AuthFrame;
 use engram_dashboard_protocol::{
-    decode_frame, AgentBackendKind as WireBackendKind, AgentCommand as WireCommand, AgentEvent,
+    decode_frame, AgentCommand as WireCommand, AgentEvent,
     AgentOutputFormat as WireOutputFormat, RequestId, Secret, SubscribeAction, PROTOCOL_VERSION,
 };
 
@@ -503,12 +503,12 @@ async fn wait_for_size(handle: &TestServerHandle, id: Uuid, cols: u16, rows: u16
 /// Directly launches an interactive `cmd.exe` for deterministic output (without /c — a live shell).
 fn spawn_shell_agent(handle: &TestServerHandle) -> Uuid {
     #[cfg(windows)]
-    let command = AgentCommand::Shell {
+    let command = AgentLaunch::Program {
         program: "cmd.exe".into(),
         args: vec![],
     };
     #[cfg(not(windows))]
-    let command = AgentCommand::Shell {
+    let command = AgentLaunch::Program {
         program: "sh".into(),
         args: vec!["-i".into()],
     };
@@ -634,10 +634,7 @@ impl HeldCodex {
         .expect("PATH join");
         AgentProfile::new(
             name.into(),
-            AgentCommand::Codex {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::StreamJson,
-            },
+            AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![]),
             std::env::temp_dir(),
             vec![("PATH".into(), path.to_string_lossy().into_owned())],
             false,
@@ -675,12 +672,12 @@ impl Drop for HeldCodex {
 /// Zero production regression: registration uses only the manager's public API (`try_create_agent` — the single roster entrance, ADR-0119), not the start_test_server/run() wiring. Production `CreateProfile` uses the same verb, so it rides the name-uniqueness enforcement (ADR-0120) too.
 fn register_shell_profile(handle: &TestServerHandle) -> Uuid {
     #[cfg(windows)]
-    let command = AgentCommand::Shell {
+    let command = AgentLaunch::Program {
         program: "cmd.exe".into(),
         args: vec![],
     };
     #[cfg(not(windows))]
-    let command = AgentCommand::Shell {
+    let command = AgentLaunch::Program {
         program: "sh".into(),
         args: vec!["-i".into()],
     };
@@ -2106,11 +2103,13 @@ async fn case35_ws_create_profile() {
     c.send(&WireCommand::CreateProfile {
         name: "p35".into(),
         cwd: sent_cwd.clone(),
-        extra_args: vec!["--foo".into()],
         env: vec![],
         auto_restore: true,
-        output_format: WireOutputFormat::Terminal,
-        backend: Some(WireBackendKind::Claude),
+        launch: Some(engram_dashboard_protocol::AgentSpawnCommand::Harness {
+            harness: "claude".into(),
+            mode: None,
+            extra_args: vec!["--foo".into()],
+        }),
         request_id: req,
     })
     .await;
@@ -2122,9 +2121,9 @@ async fn case35_ws_create_profile() {
     );
     assert_eq!(created.cwd, sent_cwd, "the cwd attached to Created matches");
     assert!(
-        matches!(&created.command, engram_dashboard_protocol::AgentSpawnCommand::Claude { extra_args, output_format, .. }
-            if extra_args == &vec!["--foo".to_string()] && *output_format == WireOutputFormat::Terminal),
-        "a claude profile keeps extra_args + default output_format=Terminal"
+        matches!(&created.command, engram_dashboard_protocol::AgentSpawnCommand::Harness { harness, extra_args, mode }
+            if harness == "claude" && extra_args == &vec!["--foo".to_string()] && *mode == Some(WireOutputFormat::Terminal)),
+        "a claude profile keeps extra_args + default mode=Terminal"
     );
     assert!(created.auto_restore, "auto_restore is reflected");
     assert!(
@@ -2137,18 +2136,20 @@ async fn case35_ws_create_profile() {
     c.send(&WireCommand::CreateProfile {
         name: "p35-json".into(),
         cwd: sent_cwd.clone(),
-        extra_args: vec![],
         env: vec![],
         auto_restore: false,
-        output_format: WireOutputFormat::StreamJson,
-        backend: Some(WireBackendKind::Claude),
+        launch: Some(engram_dashboard_protocol::AgentSpawnCommand::Harness {
+            harness: "claude".into(),
+            mode: Some(WireOutputFormat::StreamJson),
+            extra_args: vec![],
+        }),
         request_id: req_json,
     })
     .await;
     let created_json = c.await_created(req_json).await;
     assert!(
-        matches!(&created_json.command, engram_dashboard_protocol::AgentSpawnCommand::Claude { output_format, .. }
-            if *output_format == WireOutputFormat::StreamJson),
+        matches!(&created_json.command, engram_dashboard_protocol::AgentSpawnCommand::Harness { mode, .. }
+            if *mode == Some(WireOutputFormat::StreamJson)),
         "a profile made as StreamJson must come back over the wire in json mode"
     );
     assert!(
@@ -2158,12 +2159,12 @@ async fn case35_ws_create_profile() {
                 .agent_snapshot(created_json.id)
                 .expect("the json profile is registered")
                 .command,
-            AgentCommand::Claude {
-                output_format: AgentOutputFormat::StreamJson,
+            AgentLaunch::Harness {
+                mode: AgentOutputFormat::StreamJson,
                 ..
             }
         ),
-        "the core registry profile must be in json mode (wire output_format→core mapping)"
+        "the core registry profile must be in json mode (wire mode→core mapping)"
     );
 
     server.shutdown().await;
@@ -2639,7 +2640,7 @@ mod real_process {
         // schema_version == 1 (`PROFILES` in persistence/mod.rs); shape pinned (regression detection).
         let profile = AgentProfile::new(
             "step7-restore-shell".into(),
-            AgentCommand::Shell {
+            AgentLaunch::Program {
                 program: "cmd.exe".into(),
                 args: vec![],
             },

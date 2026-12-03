@@ -5,16 +5,16 @@
 //! ★A folder, not a file★ — a bare `claude.rs` cannot say 「claude ends here」, so leaks into dispatch went unread as violations; it did leak (`backend/mod.rs` called this module directly for input encoding · synthetic echo ·
 //! output decoder · transcript seed).
 //!
-//! ★The surface that goes out = one [`crate::backend::AgentBackend`] implementation + two singletons: the usage probe
-//!   [`CLAUDE_USAGE_PROBE`] ([`crate::usage::UsageProbe`]) and the settings check [`CLAUDE_SETTINGS_CHECK`]
-//!   ([`crate::backend::SettingsCheck`])★: when the outside needs new knowledge, add a method to one of those traits
-//!   and implement it here — the outside does not call this module's items by name. The two singletons are not trait
-//!   slots because they run without an agent (no double dispatch), and the only place that may name them is the
-//!   registry in `backend/mod.rs` — outside the crate `pub(crate)` lets the compiler stop it, inside the crate the
-//!   isolation gate below watches.
+//! ★The surface that goes out = one [`crate::backend::AgentHarness`] implementation + the usage probe singleton
+//!   [`CLAUDE_USAGE_PROBE`] ([`crate::usage::UsageProbe`])★; the settings view ([`crate::backend::SettingsView`]) goes out
+//!   through [`crate::backend::AgentHarness::settings_view`]. When the outside needs new knowledge, add a method to one of
+//!   those traits and implement it here — the outside does not call this module's items by name. The usage probe
+//!   singleton stays apart from the harness while the usage wire keeps its vendor registry, and the only place that may
+//!   name it is the native registrations in `backend/native.rs` — outside the crate `pub(crate)` lets the compiler stop
+//!   it, inside the crate the isolation gate below watches.
 //! ★Isolation gate (common to the four backend folders — swap the name)★:
 //!   `rg -n --glob '*.rs' --glob '!**/backend/claude/**' "\bclaude::" crates/ src-tauri/`
-//!   ★Do not count hits★ — judge whether each is the **registry** of `backend/mod.rs` (`pub use claude::ClaudeBackend;`); the registry and dispatch table must write the name, any other hit is a violation.
+//!   ★Do not count hits★ — judge whether each is the **registry** (`pub use claude::ClaudeBackend;` in `backend/mod.rs`, the native registrations in `backend/native.rs`); the registry must write the name, any other hit is a violation.
 //!   ★What it cannot see★: ① **knowledge leaking without the vendor name** (a magic timeout, a bare `pid` field); ② the backend alphabet is hand-written, so **a new backend is invisible until its name is added**; ③ an alias
 //!   import (`use crate::backend::claude as c;`) and `#[path]` relocation leave no `claude::`.
 //!
@@ -27,7 +27,6 @@ mod settings;
 mod usage;
 mod usage_probe;
 
-pub(crate) use settings::CLAUDE_SETTINGS_CHECK;
 pub(crate) use usage_probe::CLAUDE_USAGE_PROBE;
 
 use std::collections::BTreeSet;
@@ -43,12 +42,12 @@ use uuid::Uuid;
 use leftover::{Cleaner, GateCell, LogTag};
 
 use crate::backend::{
-    inject_cli_entrance, AgentBackend, FirstTurnSink, InputEncoder, SessionIdSink, SpawnParts,
-    TransportShape, TurnClassifier,
+    inject_cli_entrance, AgentHarness, CallCtx, FirstTurnSink, HarnessCallError, InputEncoder,
+    SessionIdSink, SettingsView, SpawnParts, TransportShape, TurnClassifier,
 };
 use crate::failure::AgentFailureKind;
 use crate::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
-use crate::profile::{AgentCommand, AgentOutputFormat, SpawnMode};
+use crate::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
 use crate::session_tracker::SessionIdSource;
 use crate::transport::pty::PtyTransport;
 use crate::transport::stdio::{InterruptLine, StdioTransport};
@@ -69,20 +68,14 @@ const NO_AUTOUPDATE_ENV: (&str, &str) = ("DISABLE_AUTOUPDATER", "1");
 
 /// Whether claude launches with `--output-format stream-json` — the point where the four axes in this folder (link · input encoding · output decoder · transcript seed) split together.
 ///
-/// ★Do not move this predicate back to `profile`★ (ADR-0004): claude's output-format axis would drive the shared layer's link choice. Only a neutral axis value such as [`AgentBackend::transport_shape`] goes out.
-fn is_stream_json(command: &AgentCommand) -> bool {
-    matches!(
-        command,
-        AgentCommand::Claude {
-            output_format: AgentOutputFormat::StreamJson,
-            ..
-        }
-    )
+/// ★Do not move this predicate back to `profile`★ (ADR-0004): claude's output-format axis would drive the shared layer's link choice. Only a neutral axis value such as [`AgentHarness::transport_shape`] goes out.
+fn is_stream_json(command: &AgentLaunch) -> bool {
+    command.mode() == Some(AgentOutputFormat::StreamJson)
 }
 
 /// Mid-turn input policy — only JSON mode has the session classify and the vendor release ([`cancel_line`] is the cancel means). Terminal mode has neither a line decoder for per-entry acks nor a control channel for a cancel line.
 // ADR-0231
-fn mid_turn_policy(command: &AgentCommand) -> MidTurnPolicy {
+fn mid_turn_policy(command: &AgentLaunch) -> MidTurnPolicy {
     if is_stream_json(command) {
         MidTurnPolicy::SessionClassified { cancel_line }
     } else {
@@ -99,14 +92,14 @@ const NO_CONVERSATION_MARKER: &str = "no conversation found";
 
 pub struct ClaudeBackend;
 
-impl AgentBackend for ClaudeBackend {
+impl AgentHarness for ClaudeBackend {
     /// The caller sets it with `--session-id <uuid>` (measured) — both shapes are the same.
-    fn assigns_session_id(&self, _command: &AgentCommand) -> bool {
+    fn assigns_session_id(&self, _command: &AgentLaunch) -> bool {
         true
     }
 
     /// Resumes the saved sid with `--resume <uuid>` — both shapes are the same.
-    fn can_resume_stored_session(&self, _command: &AgentCommand) -> bool {
+    fn can_resume_stored_session(&self, _command: &AgentLaunch) -> bool {
         true
     }
 
@@ -150,17 +143,18 @@ impl AgentBackend for ClaudeBackend {
 
     fn materialize(
         &self,
-        _command: &AgentCommand,
+        _command: &AgentLaunch,
         kit: &LaunchKit,
         _cwd: &Path,
         fs: &dyn LaunchFs,
-    ) -> Result<LaunchArtifacts, String> {
-        launch::materialize(kit, fs)
+        _ctx: &CallCtx,
+    ) -> Result<LaunchArtifacts, HarnessCallError> {
+        launch::materialize(kit, fs).map_err(HarnessCallError::Refused)
     }
 
     fn build_spec(
         &self,
-        command: &AgentCommand,
+        command: &AgentLaunch,
         mode: SpawnMode,
         session_id: Option<Uuid>,
         _resume_session_id: Option<Uuid>,
@@ -168,11 +162,13 @@ impl AgentBackend for ClaudeBackend {
         mut env: Vec<(String, String)>,
         control: Option<ControlEndpoint>,
         artifacts: &LaunchArtifacts,
-    ) -> CommandSpec {
-        match command {
-            AgentCommand::Claude {
+        _ctx: &CallCtx,
+    ) -> Result<CommandSpec, HarnessCallError> {
+        Ok(match command {
+            AgentLaunch::Harness {
                 extra_args,
-                output_format,
+                mode: output_format,
+                ..
             } => {
                 let mut args = Vec::with_capacity(8 + extra_args.len());
                 // ADR-0341: the folder entries go first — `--add-dir` is variadic, and the always-present
@@ -301,7 +297,7 @@ impl AgentBackend for ClaudeBackend {
                 // ★Order invariant (load-bearing, ADR-0094 least privilege)★: `extra_args` (caller passthrough) is appended **before the `--allowedTools` injection**. `--allowedTools <tools...>` is **variadic** in claude (2.1.170) — it
                 //   absorbs every positional argv value after it as an "allowed tool" until the next `--flag`. extra_args after the grant group starting with a bare positional (e.g. `Bash`) would be sucked in as an **extra allowed
                 //   tool**, granting blanket Bash (an ADR-0094 violation). So extra_args goes first and the `--allowedTools` group is at the **very end**. Both modes feed the prompt through stdin (write_input) and
-                //   `AgentCommand::Claude` has no prompt field, so argv has **no trailing positional** and absorption after the group is structurally impossible.
+                //   `AgentLaunch::Harness` has no prompt field, so argv has **no trailing positional** and absorption after the group is structurally impossible.
                 args.extend(extra_args.iter().cloned());
                 // ADR-0094 / ADR-0106: blocking the built-in SendMessage — `--disallowedTools SendMessage`, injected **only when there is a control endpoint**.
                 //   ★Why★: the harness built-in `SendMessage` (PascalCase) collided with the **old name** of our MCP tool, `send_message` (engram, snake_case) — the spawned claude misread the priming, called the built-in, did not know the
@@ -337,22 +333,19 @@ impl AgentBackend for ClaudeBackend {
                     cwd,
                 }
             }
-            // dispatch sends only the Claude variant to ClaudeBackend, but Shell is also handled defensively.
-            AgentCommand::Shell { program, args } => CommandSpec {
+            // A `Program` launch is resolved by its kind and never reaches this harness, but it is handled defensively.
+            AgentLaunch::Program { program, args } => CommandSpec {
                 program: program.clone(),
                 args: args.clone(),
                 env,
                 cwd,
             },
-            AgentCommand::Codex { .. } => {
-                unreachable!("ClaudeBackend does not handle the Codex variant. dispatch bug.")
-            }
-        }
+        })
     }
 
     /// Terminal and json (stream-json) both resume losslessly with `--resume <sid>`, so resume=true and `command` (the mode) is not looked at. snapshot and model options are unsupported (console CLI).
     /// The signature keeps the contract that the backend is the source of the session caps (ADR-0030 type split).
-    fn capabilities(&self, _command: &AgentCommand) -> BackendCaps {
+    fn capabilities(&self, _command: &AgentLaunch) -> BackendCaps {
         let resume = true;
         BackendCaps {
             session: SessionCaps {
@@ -375,17 +368,21 @@ impl AgentBackend for ClaudeBackend {
     /// ★Do not bring back "an answer only comes in terminal mode (known and accepted)"★: a structured (stream-json) session still sends diagnostics to stderr, the caller captures it into a separate diagnostic buffer and merges it into
     ///   `evidence` (ADR-0172). stream-json is the default output format, so while that branch was silent this classifier was **effectively dead code for most agents**.
     /// ★claude emits this text only when it failed to resume★ — so a still-living session's diagnostics settle it (the trait doc's condition); adding text that could mix into the conversation body would break that.
-    fn resume_failure_kind(&self, evidence: &str) -> Option<AgentFailureKind> {
+    fn resume_failure_kind(
+        &self,
+        evidence: &str,
+        _ctx: &CallCtx,
+    ) -> Result<Option<AgentFailureKind>, HarnessCallError> {
         if evidence.to_lowercase().contains(NO_CONVERSATION_MARKER) {
-            return Some(AgentFailureKind::NoConversationToResume);
+            return Ok(Some(AgentFailureKind::NoConversationToResume));
         }
-        None
+        Ok(None)
     }
 
     /// stream-json requires a pipe — it streams line-based JSON to stdout, not a TUI.
     ///
-    /// ★Only the reported value; the real thing is built by [`AgentBackend::open_spawn`]★ — both look at [`is_stream_json`], so fixing one diverges them, and the declaration-table tripwire measures only this value.
-    fn transport_shape(&self, command: &AgentCommand) -> TransportShape {
+    /// ★Only the reported value; the real thing is built by [`AgentHarness::open_spawn`]★ — both look at [`is_stream_json`], so fixing one diverges them, and the declaration-table tripwire measures only this value.
+    fn transport_shape(&self, command: &AgentLaunch) -> TransportShape {
         if is_stream_json(command) {
             TransportShape::StdioNdjson
         } else {
@@ -398,12 +395,12 @@ impl AgentBackend for ClaudeBackend {
     /// ★The decision is [`is_stream_json`] alone — do not re-read `transport_shape` and match on it (ADR-0191)★ (a second switch on the shape value, the shape this decision removed).
     /// ★This is where `structured: true` is injected (ADR-0044/0030)★: the pipe does not know whether its bytes are line-based JSON, so [`StdioTransport`] receives the value and reports it in caps; this backend, which chose
     ///   `--output-format`, knows. The interrupt line function is plugged in for the same reason — the line shape and 「is a turn open now」 are this backend's knowledge (ADR-0238).
-    /// ★`sid_sink` is unused because this backend **does not fetch** the session id★ — we issue it ([`AgentBackend::assigns_session_id`]) and later drift is observed by the file watcher ([`AgentBackend::session_id_source`]).
+    /// ★`sid_sink` is unused because this backend **does not fetch** the session id★ — we issue it ([`AgentHarness::assigns_session_id`]) and later drift is observed by the file watcher ([`AgentHarness::session_id_source`]).
     // ADR-0044
     // ADR-0191
     fn open_spawn(
         &self,
-        command: &AgentCommand,
+        command: &AgentLaunch,
         spec: &CommandSpec,
         cols: u16,
         rows: u16,
@@ -415,7 +412,7 @@ impl AgentBackend for ClaudeBackend {
         // ★This backend has no link to set up — `declares_link()` is false, so the assembly point gives `None`
         //   in the first place. Receiving and ignoring it is the contract (the same shape as the `session_id` field).
         _link_sink: Option<LinkSink>,
-        // ★The control plane is translated **entirely into the command line** for this backend ([`AgentBackend::build_spec`]) — sending it in the link handshake too would send one value by two means. Only `agent_id` is read here, as
+        // ★The control plane is translated **entirely into the command line** for this backend ([`AgentHarness::build_spec`]) — sending it in the link handshake too would send one value by two means. Only `agent_id` is read here, as
         //   the attribution of leftover-cleanup logs.
         // ADR-0262
         control: Option<&ControlEndpoint>,
@@ -458,7 +455,7 @@ impl AgentBackend for ClaudeBackend {
         })
     }
 
-    fn input_encoder(&self, command: &AgentCommand) -> InputEncoder {
+    fn input_encoder(&self, command: &AgentLaunch) -> InputEncoder {
         if is_stream_json(command) {
             InputEncoder::ClaudeStreamJson
         } else {
@@ -470,7 +467,7 @@ impl AgentBackend for ClaudeBackend {
         wrap_user_turn(text, msg_uuid)
     }
 
-    /// ★Unconditionally `Some`★: called only through the tag chosen by `input_encoder` ([`crate::backend::backend_for_encoder`]); terminal mode is `Raw` and never reaches here — looking at the mode again would put one decision in two homes.
+    /// ★Unconditionally `Some`★: called only through the tag chosen by `input_encoder` ([`crate::backend::native::harness_for_encoder`]); terminal mode is `Raw` and never reaches here — looking at the mode again would put one decision in two homes.
     fn input_echo_event(&self, text: &str, msg_uuid: Uuid) -> Option<OutputEvent> {
         Some(OutputEvent::Structured {
             kind: "user".to_string(),
@@ -478,9 +475,9 @@ impl AgentBackend for ClaudeBackend {
         })
     }
 
-    /// ★Production spawns do not go through this method★ — [`AgentBackend::open_spawn`] builds the decoder holding the incarnation-shared ack value and the turn-open gate
+    /// ★Production spawns do not go through this method★ — [`AgentHarness::open_spawn`] builds the decoder holding the incarnation-shared ack value and the turn-open gate
     /// directly. The decoder going out from here holds an ack value nobody reads, and its gate slot is empty.
-    fn output_decoder(&self, command: &AgentCommand) -> Option<Box<dyn OutputDecoder>> {
+    fn output_decoder(&self, command: &AgentLaunch) -> Option<Box<dyn OutputDecoder>> {
         if is_stream_json(command) {
             Some(stream_decoder(
                 Arc::new(DeliveryAck::new()),
@@ -495,7 +492,7 @@ impl AgentBackend for ClaudeBackend {
     // ADR-0079
     fn resume_transcript_events(
         &self,
-        command: &AgentCommand,
+        command: &AgentLaunch,
         cwd: &std::path::Path,
         session_id: Uuid,
     ) -> Vec<OutputEvent> {
@@ -516,6 +513,20 @@ impl AgentBackend for ClaudeBackend {
     ) -> Option<Box<dyn SessionIdSource>> {
         session_file::ClaudeSessionIdSource::new(agent_id, child_pid, expected_sid)
             .map(|s| Box::new(s) as Box<dyn SessionIdSource>)
+    }
+
+    fn settings_view(
+        &self,
+        _ctx: &CallCtx,
+    ) -> Result<Option<Arc<dyn SettingsView>>, HarnessCallError> {
+        Ok(Some(Arc::new(settings::ClaudeSettingsCheck)))
+    }
+
+    fn usage_probe(
+        &self,
+        _ctx: &CallCtx,
+    ) -> Result<Option<Arc<dyn crate::usage::UsageProbe>>, HarnessCallError> {
+        Ok(Some(Arc::new(usage_probe::ClaudeUsageProbe)))
     }
 }
 
@@ -1889,7 +1900,7 @@ mod tests {
         }
     }
 
-    fn spec(command: &AgentCommand, mode: SpawnMode, sid: Option<Uuid>) -> CommandSpec {
+    fn spec(command: &AgentLaunch, mode: SpawnMode, sid: Option<Uuid>) -> CommandSpec {
         ClaudeBackend.build_spec(
             command,
             mode,
@@ -1899,11 +1910,12 @@ mod tests {
             vec![],
             None,
             &LaunchArtifacts::default(),
-        )
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec")
     }
 
     fn spec_with_control(
-        command: &AgentCommand,
+        command: &AgentLaunch,
         mode: SpawnMode,
         sid: Option<Uuid>,
         control: Option<ControlEndpoint>,
@@ -1917,14 +1929,12 @@ mod tests {
             vec![],
             control,
             &LaunchArtifacts::default(),
-        )
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec")
     }
 
-    fn terminal(extra: Vec<&str>) -> AgentCommand {
-        AgentCommand::Claude {
-            extra_args: extra.into_iter().map(String::from).collect(),
-            output_format: AgentOutputFormat::Terminal,
-        }
+    fn terminal(extra: Vec<&str>) -> AgentLaunch {
+        AgentLaunch::harness("claude", AgentOutputFormat::Terminal, extra.into_iter().map(String::from).collect())
     }
 
     #[test]
@@ -2227,7 +2237,7 @@ mod tests {
 
     /// build_spec helper injecting a profile env (initial env vector), to verify profile PATH first (FIX-1): spec_with_control always starts with an empty env, so build_spec is called directly (imitating the spawn path pushing profile.env first).
     fn spec_with_env(
-        command: &AgentCommand,
+        command: &AgentLaunch,
         control: Option<ControlEndpoint>,
         profile_env: Vec<(String, String)>,
     ) -> CommandSpec {
@@ -2240,7 +2250,8 @@ mod tests {
             profile_env,
             control,
             &LaunchArtifacts::default(),
-        )
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec")
     }
 
     fn path_entries(s: &CommandSpec) -> Vec<&str> {
@@ -2747,7 +2758,7 @@ mod tests {
         );
     }
 
-    fn terminal_extra(extra: Vec<&str>) -> AgentCommand {
+    fn terminal_extra(extra: Vec<&str>) -> AgentLaunch {
         terminal(extra)
     }
 
@@ -2792,10 +2803,7 @@ mod tests {
     #[test]
     fn claude_allowed_tools_group_is_last_and_exact_json_mode() {
         let s = spec_with_control(
-            &AgentCommand::Claude {
-                extra_args: vec!["Bash".to_string()],
-                output_format: AgentOutputFormat::StreamJson,
-            },
+            &AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec!["Bash".to_string()]),
             SpawnMode::Fresh,
             None,
             Some(ep_with_grants()),
@@ -2875,7 +2883,7 @@ mod tests {
     #[test]
     fn shell_passthrough_via_claude_backend() {
         let s = spec(
-            &AgentCommand::Shell {
+            &AgentLaunch::Program {
                 program: "cmd.exe".into(),
                 args: vec!["/c".into(), "echo hi".into()],
             },
@@ -2912,7 +2920,8 @@ mod tests {
             env.clone(),
             None,
             &LaunchArtifacts::default(),
-        );
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec");
         assert_eq!(s.cwd, cwd);
         assert_eq!(s.env, [env[0].clone(), owned(NO_AUTOUPDATE_ENV)]);
     }
@@ -2958,11 +2967,8 @@ mod tests {
     }
 
     // ── ADR-0044: json (stream-json) mode build_spec golden ─────────────────────────
-    fn json(extra: Vec<&str>) -> AgentCommand {
-        AgentCommand::Claude {
-            extra_args: extra.into_iter().map(String::from).collect(),
-            output_format: AgentOutputFormat::StreamJson,
-        }
+    fn json(extra: Vec<&str>) -> AgentLaunch {
+        AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, extra.into_iter().map(String::from).collect())
     }
 
     #[test]
@@ -3070,7 +3076,8 @@ mod tests {
             env,
             None,
             &LaunchArtifacts::default(),
-        );
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec");
         let vals: Vec<&str> = s
             .env
             .iter()
@@ -3096,7 +3103,8 @@ mod tests {
             env,
             None,
             &LaunchArtifacts::default(),
-        );
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec");
         let vals: Vec<&str> = s
             .env
             .iter()
@@ -4280,16 +4288,7 @@ mod tests {
         use crate::backend::build_command_spec;
 
         let sid = Uuid::new_v4();
-        let spec = build_command_spec(
-            &terminal(vec![]),
-            SpawnMode::Resume,
-            Some(sid),
-            None,
-            PathBuf::from("."),
-            vec![],
-            None,
-            &LaunchArtifacts::default(),
-        );
+        let spec = build_command_spec(crate::backend::native::native_harness(&terminal(vec![])).expect("a native launch"), &terminal(vec![]), SpawnMode::Resume, Some(sid), None, PathBuf::from("."), vec![], None, &LaunchArtifacts::default(), &crate::backend::CallCtx::capped()).expect("a native harness builds its spec");
 
         let pos = spec
             .args
@@ -6103,18 +6102,7 @@ mod tests {
             env: vec![],
             cwd: PathBuf::from("."),
         };
-        let parts = crate::backend::open_spawn(
-            &json(vec![]),
-            &probe,
-            80,
-            24,
-            None,
-            None,
-            None,
-            None,
-            None,
-            &LaunchArtifacts::default(),
-        )
+        let parts = crate::backend::open_spawn(crate::backend::native::native_harness(&json(vec![])).expect("a native launch"), &json(vec![]), &probe, 80, 24, None, None, None, None, None, &LaunchArtifacts::default())
         .expect("open_spawn");
         assert!(parts.transport.capabilities().control.interrupt);
         assert!(

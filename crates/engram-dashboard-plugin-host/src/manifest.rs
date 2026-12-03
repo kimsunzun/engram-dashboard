@@ -45,8 +45,6 @@ pub struct HarnessManifest {
     #[serde(default)]
     pub display: Option<Display>,
     #[serde(default)]
-    pub llm_create: Option<LlmCreate>,
-    #[serde(default)]
     pub mail: Option<Mail>,
     /// No table = no terminal mode.
     #[serde(default)]
@@ -64,14 +62,6 @@ pub struct Display {
     pub icon: Option<String>,
     #[serde(default)]
     pub accent: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LlmCreate {
-    pub allowed: bool,
-    #[serde(default)]
-    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -295,7 +285,6 @@ id = "claude"
 name = "Claude Code"
 cli = "claude"
 display = { icon = "claude.svg", accent = "#d97757" }
-llm_create = { allowed = true }
 [agent_harnesses.mail]
 cli_entrance = true
 cli_mail = true

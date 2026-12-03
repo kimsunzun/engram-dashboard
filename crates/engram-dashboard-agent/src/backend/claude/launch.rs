@@ -36,7 +36,7 @@ const SETTINGS_FILE: &str = "settings.json";
 const ADDED_DIRS_CLAUDE_MD_ENV: (&str, &str) =
     ("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1");
 
-/// The claude [`crate::backend::AgentBackend::materialize`].
+/// The claude [`crate::backend::AgentHarness::materialize`].
 ///
 /// A kit that is not real → [`LaunchArtifacts::default`]. A real kit → `real` + the instructions file as prepared +
 /// the plugin folder (only with ≥ 1 skill) + the merged settings file (only with ≥ 1 raw setting or hook component —
@@ -176,6 +176,7 @@ fn skill_links<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::CallCtx;
 
     use std::io;
 
@@ -186,9 +187,9 @@ mod tests {
 
     use super::super::{ClaudeBackend, CLAUDE_PROGRAM};
     use crate::backend::hooks::HookRef;
-    use crate::backend::AgentBackend;
+    use crate::backend::AgentHarness;
     use crate::launch::{LaunchKitSource, MemLaunchFs, NoopLaunchKits, RawSetting};
-    use crate::profile::{AgentCommand, AgentOutputFormat, AgentProfile, SpawnMode};
+    use crate::profile::{AgentLaunch, AgentOutputFormat, AgentProfile, SpawnMode};
     use crate::types::{CommandSpec, ControlEndpoint, ToolGrant};
 
     const FOLDER_ENV: &str = ADDED_DIRS_CLAUDE_MD_ENV.0;
@@ -208,11 +209,8 @@ mod tests {
         root().join("library").join(name)
     }
 
-    fn command(output_format: AgentOutputFormat) -> AgentCommand {
-        AgentCommand::Claude {
-            extra_args: vec!["stray".to_string()],
-            output_format,
-        }
+    fn command(output_format: AgentOutputFormat) -> AgentLaunch {
+        AgentLaunch::harness("claude", output_format, vec!["stray".to_string()])
     }
 
     fn noop_kit() -> LaunchKit {
@@ -295,7 +293,7 @@ mod tests {
         let fs = MemLaunchFs::default();
         let command = command(AgentOutputFormat::Terminal);
         let artifacts = ClaudeBackend
-            .materialize(&command, &kit, &root().join("work"), &fs)
+            .materialize(&command, &kit, &root().join("work"), &fs, &CallCtx::capped()).map_err(|e| e.to_string())
             .unwrap();
 
         let settings = vol().join("settings.json");
@@ -344,7 +342,7 @@ mod tests {
 
         let confined = MemLaunchFs::default();
         assert_eq!(
-            crate::backend::materialize(&command, &kit, &root().join("work"), &confined),
+            crate::backend::materialize(crate::backend::native::native_harness(&command).expect("a native launch"), &command, &kit, &root().join("work"), &confined, &crate::backend::CallCtx::capped()).map_err(|e| e.to_string()),
             Ok(artifacts)
         );
         assert_eq!(confined.paths(), fs.paths());
@@ -581,12 +579,7 @@ mod tests {
             dir: library("one"),
         }];
         let fs = MemLaunchFs::default();
-        let result = crate::backend::materialize(
-            &command(AgentOutputFormat::Terminal),
-            &kit,
-            &root().join("work"),
-            &fs,
-        );
+        let result = crate::backend::materialize(crate::backend::native::native_harness(&command(AgentOutputFormat::Terminal)).expect("a native launch"), &command(AgentOutputFormat::Terminal), &kit, &root().join("work"), &fs, &crate::backend::CallCtx::capped()).map_err(|e| e.to_string());
         assert!(result.is_err(), "{result:?}");
     }
 
@@ -680,7 +673,8 @@ mod tests {
             profile_env,
             control,
             &artifacts.unwrap(),
-        )
+            &CallCtx::capped(),
+        ).expect("a native harness builds its spec")
     }
 
     /// `template` split on spaces, with each `{NAME}` replaced by its path (paths may hold spaces).

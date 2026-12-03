@@ -6,7 +6,7 @@
 // ADR-0155
 
 use engram_dashboard_agent::commands::{
-    usage_vendor_of, AgentBackend, UsageCommandHost, UsageServedWord, UsageStateWord,
+    usage_vendor_of, UsageCommandHost, UsageServedWord, UsageStateWord,
     UsageVendorRow, UsageWindowRow, UsageWindowWord,
 };
 use engram_dashboard_protocol::{UsageStateDetail, UsageVendorState, UsageWindow};
@@ -25,11 +25,11 @@ const _: () = assert!(
 );
 
 impl UsageCommandHost for UsageService {
-    fn get(&self, backend: &AgentBackend) -> Option<UsageVendorRow> {
+    fn get(&self, backend: &str) -> Option<UsageVendorRow> {
         self.bus_request(backend, RequestKind::Get)
     }
 
-    fn refresh(&self, backend: &AgentBackend) -> Option<UsageVendorRow> {
+    fn refresh(&self, backend: &str) -> Option<UsageVendorRow> {
         self.bus_request(backend, RequestKind::Refresh)
     }
 }
@@ -38,17 +38,17 @@ impl UsageService {
     /// `None` = no prober for that word, or this service does not hold that cell (assembly with 0 probers).
     ///
     /// ★The wait cap ([`REPLY_WAIT_MAX`]) is measured from entering the handler, the bus deadline from the slot opening★ — the blocking pool delay in between is absorbed by the difference of the two constants (about 2 seconds). The slot deadline does not subtract that delay; if the pool lags beyond it, a TIMEOUT goes out instead of an answer — a residue knowingly left.
-    fn bus_request(&self, backend: &AgentBackend, kind: RequestKind) -> Option<UsageVendorRow> {
+    fn bus_request(&self, backend: &str, kind: RequestKind) -> Option<UsageVendorRow> {
         let vendor = usage_vendor_of(backend)?;
         let answer = self.request_blocking(vendor, kind)?;
-        Some(vendor_row(backend.clone(), answer))
+        Some(vendor_row(backend.to_owned(), answer))
     }
 }
 
-/// One answer sheet → bus row. `backend` = the request's word as is (the cell was found by that word's prober key, so it is the same backend).
+/// One answer sheet → bus row. `backend` = the request's harness id (the cell was found by its prober key, so it is the same harness).
 ///
 /// Window order = 5-hour · weekly · per-model (snapshot order). A state's fields (`next_attempt_in_secs`·`retry_in_secs`·detail) are carried only in that state — the macro enum is only a string enumeration, so a tag enum is unfolded into a word + optional fields (§1-6).
-pub(crate) fn vendor_row(backend: AgentBackend, answer: UsageAnswer) -> UsageVendorRow {
+pub(crate) fn vendor_row(backend: String, answer: UsageAnswer) -> UsageVendorRow {
     let UsageAnswer { snapshot, served } = answer;
     let mut windows = Vec::with_capacity(2 + snapshot.model_scoped.len());
     if let Some(window) = snapshot.five_hour {
@@ -209,13 +209,13 @@ mod tests {
     #[test]
     fn windows_keep_their_order_label_and_unknowns() {
         let row = vendor_row(
-            AgentBackend::Claude,
+            "claude".to_owned(),
             UsageAnswer {
                 snapshot: snapshot(UsageVendorState::Ready),
                 served: UsageServed::Fresh,
             },
         );
-        assert_eq!(row.backend, AgentBackend::Claude);
+        assert_eq!(row.backend, "claude");
         assert_eq!(row.account_key, "default");
         assert_eq!(row.plan.as_deref(), Some("max"));
         assert!(row.in_flight);
@@ -291,7 +291,7 @@ mod tests {
         for (state, word, next, retry) in cases {
             let ready = matches!(state, UsageVendorState::Ready);
             let row = vendor_row(
-                AgentBackend::Codex,
+                "codex".to_owned(),
                 UsageAnswer {
                     snapshot: snapshot(state),
                     served: UsageServed::Cached,

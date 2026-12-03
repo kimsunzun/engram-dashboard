@@ -16,6 +16,8 @@ pub mod backend;
 pub mod commands;
 // ADR-0172
 pub mod failure;
+// ADR-0441
+pub mod harness_lookup;
 // ADR-0231
 pub mod inputs_pending;
 // ADR-0334

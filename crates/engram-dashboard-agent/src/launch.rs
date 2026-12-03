@@ -19,7 +19,7 @@ use engram_dashboard_platform::fs::same_path;
 use serde_json::{Map, Number, Value};
 
 use crate::backend::hooks::HookRef;
-use crate::profile::{AgentCommand, AgentProfile};
+use crate::profile::{AgentLaunch, AgentProfile, PROGRAM_WORD};
 use crate::types::AgentId;
 
 // ── plan · materials ───────────────────────────────────────────────────────────────
@@ -149,7 +149,7 @@ pub struct SkillRef {
 pub struct RawSetting {
     pub preset: String,
     /// The settings asset it came from (its library path or built-in spelling) and the line of its raw field — the
-    /// origin of each argument [`crate::backend::SettingsCheck::command_line_args`] gives for `value`, the same
+    /// origin of each argument [`crate::backend::SettingsView::command_line_args`] gives for `value`, the same
     /// origin the launch check passes in [`crate::backend::settings_check::CommandLine::config_origins`].
     // ADR-0420
     pub source: String,
@@ -160,9 +160,9 @@ pub struct RawSetting {
 /// The launch plan [`LaunchKitSource::check`] produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
-    /// The agent backend word — the serde `kind` tag of [`AgentCommand`] in lowercase (`claude` · `codex` ·
-    /// `shell`). Every [`LaunchKitSource`] implementation fills it only through [`backend_word`] — building it per implementation would
-    /// split one backend into words differing in case · spelling.
+    /// The agent harness id (`claude` · `codex`), or `shell` for a program launch. Every [`LaunchKitSource`] implementation fills
+    /// it only through [`backend_word`] — building it per implementation would split one harness into words differing in case ·
+    /// spelling.
     pub backend: String,
     /// Instructions sources — in merge order.
     pub instructions: Vec<SourceRef>,
@@ -468,6 +468,12 @@ pub const MISSING_ITEM_SKIPPED: &str = "missing-item-skipped";
 // ADR-0387
 // ADR-0400 decision 19
 pub const LIBRARY_UNAVAILABLE_SKIPPED: &str = "library-unavailable-skipped";
+
+/// The reason a launch check or a preset edit gives when the agent's harness could not answer its settings questions
+/// (loading past the wait, failed, switched off) — `args` = `{harness, why}`. A launch fails closed on it; it is never
+/// read as an unknown word.
+// ADR-0441
+pub const AGENT_HARNESS_UNAVAILABLE: &str = "agent-harness-unavailable";
 
 /// Whether a notice code reports an item a launch left out because it was absent — the manager logs those at `warn`,
 /// every other notice at `info`.
@@ -1013,17 +1019,15 @@ impl LaunchKitSource for NoopLaunchKits {
     fn release(&self, _id: AgentId, _epoch: u32) {}
 }
 
-/// The only way to fill [`LaunchPlan::backend`] — `command`'s serde `kind` tag in lowercase.
-// No backend name is written here (ADR-0004).
-pub fn backend_word(command: &AgentCommand) -> String {
-    serde_json::to_value(command)
-        .ok()
-        .and_then(|v| {
-            v.get("kind")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase)
-        })
-        .unwrap_or_default()
+/// The only way to fill [`LaunchPlan::backend`] — the harness id of a harness launch, [`PROGRAM_WORD`] for a program (which
+///   matches no settings view).
+// No harness name is written here (ADR-0004).
+// ADR-0441
+pub fn backend_word(command: &AgentLaunch) -> String {
+    match command {
+        AgentLaunch::Harness { harness, .. } => harness.clone(),
+        AgentLaunch::Program { .. } => PROGRAM_WORD.to_owned(),
+    }
 }
 
 // ── placement port ─────────────────────────────────────────────────────────────────
@@ -1593,7 +1597,7 @@ mod tests {
 
     use crate::profile::AgentOutputFormat;
 
-    fn profile(command: AgentCommand) -> AgentProfile {
+    fn profile(command: AgentLaunch) -> AgentProfile {
         AgentProfile::new(
             "golden".to_string(),
             command,
@@ -1603,11 +1607,22 @@ mod tests {
         )
     }
 
-    fn claude() -> AgentCommand {
-        AgentCommand::Claude {
-            extra_args: vec!["--x".to_string()],
-            output_format: AgentOutputFormat::Terminal,
+    fn claude() -> AgentLaunch {
+        AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec!["--x".to_string()])
+    }
+
+    /// The plan's word is the harness id — the same for both modes and any stored spelling — and the program word for a
+    /// `Program` launch, which no settings view answers (ADR-0441).
+    #[test]
+    fn backend_word_is_the_harness_id_or_the_program_word() {
+        for mode in [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson] {
+            assert_eq!(backend_word(&AgentLaunch::harness(" Codex ", mode, vec![])), "codex");
         }
+        assert_eq!(backend_word(&claude()), "claude");
+        assert_eq!(
+            backend_word(&AgentLaunch::program("cmd.exe", vec![])),
+            crate::profile::PROGRAM_WORD
+        );
     }
 
     fn reason(code: &str, args: Value, line: Option<u32>) -> Reason {
@@ -1645,11 +1660,8 @@ mod tests {
 
     #[test]
     fn noop_check_plans_no_real_kit_and_names_the_command_variant() {
-        let codex = AgentCommand::Codex {
-            extra_args: Vec::new(),
-            output_format: AgentOutputFormat::StreamJson,
-        };
-        let shell = AgentCommand::Shell {
+        let codex = AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, Vec::new());
+        let shell = AgentLaunch::Program {
             program: "sh".to_string(),
             args: Vec::new(),
         };

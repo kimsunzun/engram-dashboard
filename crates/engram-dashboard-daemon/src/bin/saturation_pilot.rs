@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
+    AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
@@ -721,7 +721,7 @@ async fn wire(tag: &str) -> Result<Wiring, String> {
             Arc::new(engram_dashboard_daemon::control::commands::NoInputLeases),
             Arc::new(engram_dashboard_daemon::control::commands::NoUsageLimits),
             Arc::new(engram_dashboard_daemon::control::commands::NoLibrary),
-            std::sync::Arc::new(engram_dashboard_daemon::harnesses::NoHarnesses),
+            std::sync::Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         ),
     ));
     let messaging = Arc::new(
@@ -751,11 +751,12 @@ fn spawn_pilot_agent(
 ) -> Option<AgentInfo> {
     let profile = AgentProfile::new(
         format!("pilot-{}", &AgentId::new_v4().to_string()[..8]),
-        AgentCommand::Claude {
-            // ★Model pin★: `--model` through extra_args (no backend code change — ADR-0090 d3).
-            extra_args: vec!["--model".to_string(), model.to_string()],
-            output_format: AgentOutputFormat::StreamJson,
-        },
+        // ★Model pin★: `--model` through extra_args (no harness code change — ADR-0090 d3).
+        AgentLaunch::harness(
+            "claude",
+            AgentOutputFormat::StreamJson,
+            vec!["--model".to_string(), model.to_string()],
+        ),
         workspace.to_path_buf(),
         vec![],
         false,

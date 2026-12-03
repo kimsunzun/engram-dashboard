@@ -615,7 +615,7 @@ where
             Ok(s) => Some(s.to_string()),
             Err(_) => {
                 tracing::warn!(
-                    "control channel malformed Mcp-Session-Id header refused (400, ADR-0086 Codex LOW)"
+                    "control channel malformed Mcp-Session-Id header refused (400, ADR-0086 review LOW)"
                 );
                 return bad_request();
             }

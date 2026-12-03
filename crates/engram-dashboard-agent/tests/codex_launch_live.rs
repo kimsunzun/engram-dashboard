@@ -41,7 +41,7 @@ use engram_dashboard_agent::launch::{
 use engram_dashboard_agent::manager::{AgentManager, NoticeDelivery};
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
+    AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
@@ -502,11 +502,8 @@ fn manager_with(kits: Arc<LiveKits>) -> (AgentManager, Arc<ProfileRegistry>) {
     (manager, profiles)
 }
 
-fn codex(output_format: AgentOutputFormat) -> AgentCommand {
-    AgentCommand::Codex {
-        extra_args: Vec::new(),
-        output_format,
-    }
+fn codex(output_format: AgentOutputFormat) -> AgentLaunch {
+    AgentLaunch::harness("codex", output_format, Vec::new())
 }
 
 fn kill_and_reap(manager: &AgentManager, id: AgentId) {
@@ -1095,7 +1092,7 @@ fn hash_rule_hook(dir: &Path) -> HookRef {
 
 /// A real kit for `backend::materialize` — the hook component and the raw lines, nothing else (no instructions file,
 /// no skills, so nothing is read or written).
-fn hook_kit(command: &AgentCommand, hooks: Vec<HookRef>, raw_lines: &[&str]) -> LaunchKit {
+fn hook_kit(command: &AgentLaunch, hooks: Vec<HookRef>, raw_lines: &[&str]) -> LaunchKit {
     LaunchKit {
         plan: LaunchPlan {
             backend: backend_word(command),
@@ -1129,7 +1126,7 @@ fn hook_artifacts(
     kit: &LaunchKit,
     work: &Path,
 ) -> LaunchArtifacts {
-    backend::materialize(&codex(output_format), kit, work, &StdLaunchFs).expect("materialize")
+    backend::materialize(engram_dashboard_agent::backend::native::native_harness(&codex(output_format)).expect("a native launch"), &codex(output_format), kit, work, &StdLaunchFs, &engram_dashboard_agent::backend::CallCtx::capped()).map_err(|e| e.to_string()).expect("materialize")
 }
 
 /// A raw JSON-RPC client on `codex app-server --stdio <args>`, spawned the way Engram wraps the CLI

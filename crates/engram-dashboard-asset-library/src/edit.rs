@@ -44,16 +44,20 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use engram_dashboard_agent::backend::settings_check::FolderLoadSet;
-use engram_dashboard_agent::backend::SettingsCheck;
-use engram_dashboard_agent::launch::{escape_controls, BlockReason, Notice, Reason};
+use engram_dashboard_agent::backend::{CallCtx, SettingsView};
+use engram_dashboard_agent::launch::{
+    escape_controls, BlockReason, Notice, Reason, AGENT_HARNESS_UNAVAILABLE,
+};
 use engram_dashboard_agent::profile::AgentOutputFormat;
 use engram_dashboard_platform::fs::{normalize_folder, path_key, PathKey};
 use engram_dashboard_platform::shell::path_is_cli_safe;
 use serde_json::{json, Value};
 
+use crate::backends::{known_id, SettingsAnswer};
 use crate::catalog::{
     key, preset_refs, yaml_file, yaml_item, Catalog, Item, ItemContent, ItemKind,
 };
@@ -515,7 +519,7 @@ impl LibraryService {
         };
         PendingView {
             base,
-            resolution: resolve(&target, &lookup, &*self.values.backends),
+            resolution: resolve(&target, &lookup, &*self.values.backends, &CallCtx::capped()),
         }
     }
 
@@ -703,22 +707,16 @@ impl LibraryService {
     ) -> Result<PartialEdit, LibraryRefusal> {
         let word = match backend {
             None => None,
-            Some(word) => Some(
-                self.values
-                    .backends
-                    .for_word(word)
-                    .map(SettingsCheck::backend)
-                    .ok_or_else(|| {
-                        LibraryRefusal::new(
-                            RefusalClass::InvalidArgument,
-                            BACKEND_TAG_UNKNOWN,
-                            json!({ "backend": escape_controls(word) }),
-                        )
-                    })?,
-            ),
+            Some(word) => Some(known_id(&*self.values.backends, word).ok_or_else(|| {
+                LibraryRefusal::new(
+                    RefusalClass::InvalidArgument,
+                    BACKEND_TAG_UNKNOWN,
+                    json!({ "backend": escape_controls(word) }),
+                )
+            })?),
         };
         let ((applied, skipped), pending) = self.edit(preset, root_generation, None, |edit| {
-            Ok(set_backend(edit.doc, items, word))
+            Ok(set_backend(edit.doc, items, word.as_deref()))
         })?;
         Ok(PartialEdit {
             applied,
@@ -936,7 +934,7 @@ impl LibraryService {
 
     /// The folder preview: `folder` normalized, the verdict a folder `add` would give it (the same checks and codes),
     /// and — when it stat'ed `Ok` — per backend (`backend`, or every registered one) and mode (`mode`, or both), what
-    /// the backend loads from it ([`SettingsCheck::folder_load_set`] over one bounded listing and bounded reads). Read
+    /// the backend loads from it ([`SettingsView::folder_load_set`] over one bounded listing and bounded reads). Read
     /// only, on one read budget, no library lock and no catalog. A `backend` word the registry does not know refuses
     /// `InvalidArgument` · `backend-tag-unknown`; a listing with no answer for the folder `Internal` ·
     /// [`FOLDER_LISTING_UNANSWERED`].
@@ -948,16 +946,27 @@ impl LibraryService {
         mode: Option<AgentOutputFormat>,
     ) -> Result<FolderPreview, LibraryRefusal> {
         let backends = &*self.values.backends;
-        let checks: Vec<&dyn SettingsCheck> = match backend {
-            None => backends.all(),
-            Some(word) => vec![backends.for_word(word).ok_or_else(|| {
-                LibraryRefusal::new(
-                    RefusalClass::InvalidArgument,
-                    BACKEND_TAG_UNKNOWN,
-                    json!({ "backend": escape_controls(word) }),
-                )
-            })?],
+        // ADR-0441: one call context for this preview; a harness that cannot answer refuses with its reason — never an
+        //   unknown-word problem.
+        let ctx = CallCtx::capped();
+        let answers = match backend {
+            None => backends.all(&ctx),
+            Some(word) => vec![(word.to_owned(), backends.for_word(word, &ctx))],
         };
+        let mut checks: Vec<Arc<dyn SettingsView>> = Vec::new();
+        for (word, answer) in answers {
+            match answer {
+                SettingsAnswer::Ready(view) => checks.push(view),
+                SettingsAnswer::Unknown => {
+                    return Err(LibraryRefusal::new(
+                        RefusalClass::InvalidArgument,
+                        BACKEND_TAG_UNKNOWN,
+                        json!({ "backend": escape_controls(&word) }),
+                    ))
+                }
+                SettingsAnswer::Unavailable(why) => return Err(harness_unavailable(&word, &why)),
+            }
+        }
         let modes = match mode {
             Some(mode) => vec![mode],
             None => vec![AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson],
@@ -1361,10 +1370,7 @@ impl LibraryService {
 
     /// The registry's own spelling of a known backend word.
     fn canonical_word(&self, word: &str) -> String {
-        match self.values.backends.for_word(word) {
-            Some(check) => check.backend().to_owned(),
-            None => word.to_owned(),
-        }
+        known_id(&*self.values.backends, word).unwrap_or_else(|| word.to_owned())
     }
 
     /// Why `target` (tagged `backend`) cannot be listed in `list` of library preset `own` — an unallowed or unknown tag,
@@ -1383,7 +1389,7 @@ impl LibraryService {
             if !list.takes_tags() {
                 return Some(BACKEND_TAG_NOT_ALLOWED);
             }
-            if self.values.backends.for_word(word).is_none() {
+            if !self.values.backends.knows(word) {
                 return Some(BACKEND_TAG_UNKNOWN);
             }
         }
@@ -1808,7 +1814,7 @@ fn reorder_folders(doc: &PresetDoc, order: &[String]) -> Result<Vec<FolderItem>,
 fn set_backend(
     doc: &PresetDoc,
     items: &[String],
-    word: Option<&'static str>,
+    word: Option<&str>,
 ) -> (PresetLists, (Vec<String>, Vec<Skipped>)) {
     let mut lists = as_read(doc);
     let (mut applied, mut skipped) = (Vec::new(), Vec::new());
@@ -2138,6 +2144,17 @@ fn read_refused(path: &LibPath, e: &io::Error) -> LibraryRefusal {
     }
 }
 
+/// A preset edit or preview whose harness could not answer its settings questions — the notice with the reason, never an
+/// unknown-word problem.
+// ADR-0441
+fn harness_unavailable(word: &str, why: &str) -> LibraryRefusal {
+    LibraryRefusal::new(
+        RefusalClass::Unavailable,
+        AGENT_HARNESS_UNAVAILABLE,
+        json!({ "harness": escape_controls(word), "why": escape_controls(why) }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -2147,7 +2164,7 @@ mod tests {
     use std::time::Duration;
 
     use engram_dashboard_agent::profile::{
-        AgentCommand, AgentProfile, AttachedPreset, ProfileRegistry, ProfileStore, StoreError,
+        AgentLaunch, AgentProfile, AttachedPreset, ProfileRegistry, ProfileStore, StoreError,
     };
     use engram_dashboard_base::sync::lock;
     use engram_dashboard_platform::fs::{link_dir, same_path, unlink_dir};
@@ -2336,7 +2353,7 @@ mod tests {
     }
 
     fn agent(presets: &[&str], default_preset: bool) -> AgentProfile {
-        let command = AgentCommand::Shell {
+        let command = AgentLaunch::Program {
             program: "sh".to_owned(),
             args: Vec::new(),
         };
@@ -2517,7 +2534,7 @@ mod tests {
         };
         let values = LibraryValues {
             registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles.to_vec())))),
-            backends: Arc::new(AgentBackends),
+            backends: Arc::new(AgentBackends::native()),
             config,
             default_root: base.join("default-library"),
             daemon_id: "test-daemon".to_owned(),

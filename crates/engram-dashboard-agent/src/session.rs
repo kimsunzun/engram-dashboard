@@ -733,7 +733,7 @@ impl AgentSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{AgentBackend, ClaudeBackend, ShellBackend};
+    use crate::backend::{AgentHarness, ClaudeBackend, ShellBackend};
     use crate::queued_input::{CancelAnswer, ListedState};
     use crate::transport::stdio::StdioTransport;
     use crate::types::{ControlCaps, InputCaps, OutputCaps, TransportCaps};
@@ -851,7 +851,7 @@ mod tests {
             captured: captured.clone(),
             fail_from,
         });
-        let shell_cmd = crate::profile::AgentCommand::Shell {
+        let shell_cmd = crate::profile::AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -1130,7 +1130,7 @@ mod tests {
             Arc::new(NoopStatusSink),
             crate::output_core::TurnWiring::detached(),
         ));
-        let shell_cmd = crate::profile::AgentCommand::Shell {
+        let shell_cmd = crate::profile::AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -1226,10 +1226,7 @@ mod tests {
         // json mode = structured carrier → structured=true injected into StdioTransport (in production the backend building that link
         //   puts in the same value — ADR-0191).
         let (transport, _pid) = StdioTransport::open(&spec, true, None).expect("open");
-        let json_cmd = crate::profile::AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: crate::profile::AgentOutputFormat::StreamJson,
-        };
+        let json_cmd = crate::profile::AgentLaunch::harness("claude", crate::profile::AgentOutputFormat::StreamJson, vec![]);
         let session = AgentSession::new(
             id,
             PathBuf::from("."),
@@ -1330,7 +1327,7 @@ mod tests {
             Arc::new(NoopStatusSink),
             crate::output_core::TurnWiring::detached(),
         ));
-        let shell_cmd = crate::profile::AgentCommand::Shell {
+        let shell_cmd = crate::profile::AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -1774,7 +1771,7 @@ mod tests {
             }),
         );
         let captured = Arc::new(Mutex::new(Vec::new()));
-        let shell_cmd = crate::profile::AgentCommand::Shell {
+        let shell_cmd = crate::profile::AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -1948,7 +1945,7 @@ mod tests {
             crate::output_core::TurnWiring::detached(),
         ));
         let probe = Arc::new(Probe::default());
-        let shell_cmd = crate::profile::AgentCommand::Shell {
+        let shell_cmd = crate::profile::AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -2368,7 +2365,7 @@ mod tests {
                 trace: trace.clone(),
             });
             let ack = Arc::new(DeliveryAck::new());
-            let shell_cmd = crate::profile::AgentCommand::Shell {
+            let shell_cmd = crate::profile::AgentLaunch::Program {
                 program: "cmd.exe".into(),
                 args: vec![],
             };

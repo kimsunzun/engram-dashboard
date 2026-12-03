@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use engram_dashboard_agent::backend::{AgentBackend, InputEncoder, ShellBackend};
+use engram_dashboard_agent::backend::{AgentHarness, InputEncoder, ShellBackend};
 use engram_dashboard_agent::output_core::{OutputCore, TurnWiring};
 use engram_dashboard_agent::session::AgentSession;
 use engram_dashboard_agent::transport::stdio::StdioTransport;
@@ -85,12 +85,12 @@ fn session_over(spec: CommandSpec) -> (AgentSession, TextSink) {
     let transport: Box<dyn AgentTransport> = Box::new(transport);
     transport.start(core.clone());
 
-    let shell_cmd = engram_dashboard_agent::profile::AgentCommand::Shell {
+    let shell_cmd = engram_dashboard_agent::profile::AgentLaunch::Program {
         program: spec.program.clone(),
         args: vec![],
     };
     let backend_caps = ShellBackend.capabilities(&shell_cmd);
-    let reads_messages = engram_dashboard_agent::backend::reads_messages(&shell_cmd);
+    let reads_messages = engram_dashboard_agent::backend::reads_messages(engram_dashboard_agent::backend::native::native_harness(&shell_cmd).expect("a native launch"));
     let session = AgentSession::new(
         id,
         PathBuf::from("."),

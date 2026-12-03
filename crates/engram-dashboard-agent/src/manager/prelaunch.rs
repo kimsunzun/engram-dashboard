@@ -239,7 +239,7 @@ mod tests {
     use crate::log_capture::Capture;
     use crate::profile::scripted_store::ScriptedStore;
     use crate::profile::{
-        AgentCommand, AgentOutputFormat, AgentProfile, AttachedPreset, ProfileRegistry,
+        AgentLaunch, AgentOutputFormat, AgentProfile, AttachedPreset, ProfileRegistry,
         RestoreOutcome, SpawnMode,
     };
     use crate::profile_edit::Attachments;
@@ -636,39 +636,27 @@ mod tests {
     }
 
     /// The golden's five commands — the name is the head of the golden case name.
-    fn golden_commands() -> Vec<(&'static str, AgentCommand)> {
+    fn golden_commands() -> Vec<(&'static str, AgentLaunch)> {
         vec![
             (
                 "claude-terminal",
-                AgentCommand::Claude {
-                    extra_args: strings(&["--model", "golden-model"]),
-                    output_format: AgentOutputFormat::Terminal,
-                },
+                AgentLaunch::harness("claude", AgentOutputFormat::Terminal, strings(&["--model", "golden-model"])),
             ),
             (
                 "claude-json",
-                AgentCommand::Claude {
-                    extra_args: strings(&["--model", "golden-model"]),
-                    output_format: AgentOutputFormat::StreamJson,
-                },
+                AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, strings(&["--model", "golden-model"])),
             ),
             (
                 "codex-terminal",
-                AgentCommand::Codex {
-                    extra_args: strings(&["-c", "model=golden-model"]),
-                    output_format: AgentOutputFormat::Terminal,
-                },
+                AgentLaunch::harness("codex", AgentOutputFormat::Terminal, strings(&["-c", "model=golden-model"])),
             ),
             (
                 "codex-json",
-                AgentCommand::Codex {
-                    extra_args: strings(&["-c", "model=golden-model"]),
-                    output_format: AgentOutputFormat::StreamJson,
-                },
+                AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, strings(&["-c", "model=golden-model"])),
             ),
             (
                 "shell",
-                AgentCommand::Shell {
+                AgentLaunch::Program {
                     program: "golden-shell".to_string(),
                     args: strings(&["--login", "-i"]),
                 },
@@ -677,28 +665,19 @@ mod tests {
     }
 
     /// The three commands of the on-the-spot creation paths — daemon `SpawnByCwd` (received backend · common default mode · no args) · smoke bin.
-    fn spawn_path_commands() -> Vec<(&'static str, AgentCommand)> {
+    fn spawn_path_commands() -> Vec<(&'static str, AgentLaunch)> {
         vec![
             (
                 "spawn-by-cwd/claude",
-                AgentCommand::Claude {
-                    extra_args: Vec::new(),
-                    output_format: crate::commands::NEW_AGENT_OUTPUT_FORMAT,
-                },
+                AgentLaunch::harness("claude", crate::commands::NEW_AGENT_OUTPUT_FORMAT, Vec::new()),
             ),
             (
                 "spawn-by-cwd/codex",
-                AgentCommand::Codex {
-                    extra_args: Vec::new(),
-                    output_format: crate::commands::NEW_AGENT_OUTPUT_FORMAT,
-                },
+                AgentLaunch::harness("codex", crate::commands::NEW_AGENT_OUTPUT_FORMAT, Vec::new()),
             ),
             (
                 "smoke-bin/claude-json",
-                AgentCommand::Claude {
-                    extra_args: strings(&["--model", "golden-model"]),
-                    output_format: AgentOutputFormat::StreamJson,
-                },
+                AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, strings(&["--model", "golden-model"])),
             ),
         ]
     }
@@ -714,7 +693,7 @@ mod tests {
         ]
     }
 
-    fn profile_of(command: AgentCommand, env: Vec<(String, String)>) -> AgentProfile {
+    fn profile_of(command: AgentLaunch, env: Vec<(String, String)>) -> AgentProfile {
         AgentProfile::new(
             "golden".to_string(),
             command,
@@ -724,7 +703,7 @@ mod tests {
         )
     }
 
-    fn claude_terminal() -> AgentCommand {
+    fn claude_terminal() -> AgentLaunch {
         golden_commands().remove(0).1
     }
 
@@ -884,7 +863,7 @@ mod tests {
             let rig = Rig::noop();
             let mut p = profile_of(command.clone(), golden_env());
             p.presets = attachments(true, &["/team/a.md"]).presets;
-            if backend::can_resume_stored_session(&command) {
+            if backend::can_resume_stored_session(crate::backend::native::native_harness(&command).expect("a native launch"), &command) {
                 p.backend_session_id = Some(STORED_SID);
             }
             rig.manager.profiles.upsert(p.clone());
@@ -1739,7 +1718,7 @@ mod tests {
         let rig = kits.rig();
         *sync::lock(&rig.manager.spec_probe) = None;
         let mut p = profile_of(
-            AgentCommand::Shell {
+            AgentLaunch::Program {
                 program: engram_dashboard_platform::shell::default_shell().to_string(),
                 args: Vec::new(),
             },
@@ -2277,9 +2256,9 @@ mod tests {
                 "letreread=self.profiles.get(profile.id)",
                 "fresh_spawn_release_session_id(",
                 "self.control.provision(",
-                "letartifacts=backend::materialize(&profile.command,&kit,&cwd,&*self.launch.fs)",
+                "letartifacts=backend::materialize(harness,&profile.command,&kit,&cwd,&*self.launch.fs,&call)",
                 "backend::build_command_spec(",
-                "control_endpoint.clone(),&artifacts,);",
+                "control_endpoint.clone(),&artifacts,&call,)",
                 "self.probe_spec(&spec,&artifacts)?;",
                 "control_endpoint.as_ref(),&artifacts,)?;",
                 "launch_lease:kit_guard.lease(),",

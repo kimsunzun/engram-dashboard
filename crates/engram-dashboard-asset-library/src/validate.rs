@@ -1,6 +1,6 @@
 //! The checks of one settings asset and one library skill before Engram hands them over: whether the command line can
 //! carry a settings asset's raw field, and whether the backend loads a skill file. Both are answers of the backend's
-//! [`SettingsCheck`] reached through [`Backends`]; nothing here branches on a backend word.
+//! [`SettingsView`] reached through [`Backends`]; nothing here branches on a backend word.
 //!
 //! ★No value check★: no key, type, range or value inside a raw field is judged — not against a schema, not by a rule
 //!   of this crate. A wrong value is the CLI's to handle by its own rules, as when the CLI runs alone.
@@ -10,11 +10,11 @@
 // TRD S25 step-7 §3-6
 
 use engram_dashboard_agent::backend::settings_check::SkillFormat;
-use engram_dashboard_agent::backend::SettingsCheck;
-use engram_dashboard_agent::launch::Reason;
+use engram_dashboard_agent::backend::{CallCtx, SettingsView};
+use engram_dashboard_agent::launch::{escape_controls, Reason, AGENT_HARNESS_UNAVAILABLE};
 use engram_dashboard_agent::profile::AgentOutputFormat;
 
-use crate::backends::Backends;
+use crate::backends::{Backends, SettingsAnswer};
 use crate::format::{SettingsDoc, YamlFrontMatter};
 
 /// What [`check_settings`] found in one settings asset.
@@ -26,18 +26,25 @@ pub struct SettingsVerdict {
 }
 
 /// Checks every raw field of `doc` whose name `backends` knows (ASCII case-insensitive), each on its own, with that
-/// backend's [`SettingsCheck::command_line_args`]. A refusal takes the field's line — the port sees only the value, so
-/// a line it gives is not one of the file. A field no backend knows is not checked (a later backend may claim it).
-pub fn check_settings(doc: &SettingsDoc, backends: &dyn Backends) -> SettingsVerdict {
+/// backend's [`SettingsView::command_line_args`]. A refusal takes the field's line — the port sees only the value, so
+/// a line it gives is not one of the file. A field no backend knows is not checked (a later backend may claim it). A
+/// field whose harness cannot answer now is the [`AGENT_HARNESS_UNAVAILABLE`] notice on that line — never read as an
+/// unknown word (ADR-0441).
+pub fn check_settings(doc: &SettingsDoc, backends: &dyn Backends, ctx: &CallCtx) -> SettingsVerdict {
     let problems = doc
         .raw
         .iter()
         .filter_map(|field| {
-            let reason = backends
-                .for_word(&field.name)?
-                .command_line_args(&field.value)
-                .err()?;
             let line = Some(field.line);
+            let reason = match backends.for_word(&field.name, ctx) {
+                SettingsAnswer::Unknown => return None,
+                SettingsAnswer::Unavailable(why) => Reason {
+                    code: AGENT_HARNESS_UNAVAILABLE.to_owned(),
+                    args: serde_json::json!({ "harness": escape_controls(&field.name), "why": escape_controls(&why) }),
+                    line: None,
+                },
+                SettingsAnswer::Ready(view) => view.command_line_args(&field.value).err()?,
+            };
             Some((field.name.clone(), Reason { line, ..reason }))
         })
         .collect();
@@ -47,7 +54,7 @@ pub fn check_settings(doc: &SettingsDoc, backends: &dyn Backends) -> SettingsVer
 /// The backend's format check of one library skill in `mode`, with the library's front-matter parser
 /// ([`YamlFrontMatter`]). `file_name` = the file's own name, `folder` = the skill folder's name, `text` = the whole file.
 pub fn check_skill(
-    backend: &dyn SettingsCheck,
+    backend: &dyn SettingsView,
     mode: AgentOutputFormat,
     file_name: &str,
     folder: &str,
@@ -79,15 +86,13 @@ mod tests {
             .collect()
     }
 
-    fn codex() -> &'static dyn SettingsCheck {
-        AgentBackends
-            .for_word("codex")
+    fn codex() -> std::sync::Arc<dyn SettingsView> {
+        AgentBackends::native().for_word("codex", &CallCtx::capped()).ready()
             .expect("codex is registered")
     }
 
-    fn claude() -> &'static dyn SettingsCheck {
-        AgentBackends
-            .for_word("claude")
+    fn claude() -> std::sync::Arc<dyn SettingsView> {
+        AgentBackends::native().for_word("claude", &CallCtx::capped()).ready()
             .expect("claude is registered")
     }
 
@@ -118,7 +123,7 @@ mod tests {
                 json!({ "index": 0, "line": "p0.v=a&b" }),
             ),
         ] {
-            let verdict = check_settings(&settings(body), &AgentBackends);
+            let verdict = check_settings(&settings(body), &AgentBackends::native(), &CallCtx::capped());
             assert_eq!(
                 verdict.problems,
                 vec![(
@@ -138,7 +143,7 @@ mod tests {
     fn a_codex_field_the_command_line_can_carry_is_no_problem() {
         for body in ["codex: []\n", "codex: [model=o3, \"p0.q='a b'\"]\n"] {
             assert_eq!(
-                check_settings(&settings(body), &AgentBackends),
+                check_settings(&settings(body), &AgentBackends::native(), &CallCtx::capped()),
                 SettingsVerdict::default(),
                 "{body:?}"
             );
@@ -156,7 +161,7 @@ mod tests {
             "claude: null\n",
         ] {
             assert_eq!(
-                check_settings(&settings(body), &AgentBackends),
+                check_settings(&settings(body), &AgentBackends::native(), &CallCtx::capped()),
                 SettingsVerdict::default(),
                 "{body:?}"
             );
@@ -179,7 +184,7 @@ mod tests {
         ));
         assert_eq!(doc.raw.len(), 2);
         assert_eq!(
-            check_settings(&doc, &AgentBackends),
+            check_settings(&doc, &AgentBackends::native(), &CallCtx::capped()),
             SettingsVerdict { problems: vec![] }
         );
     }
@@ -194,11 +199,11 @@ mod tests {
             ["later-backend", "other"]
         );
         assert_eq!(
-            check_settings(&doc, &WordBackends::new(&["word-a", "word-b"])),
+            check_settings(&doc, &WordBackends::new(&["word-a", "word-b"]), &CallCtx::capped()),
             SettingsVerdict::default()
         );
         assert_eq!(
-            check_settings(&doc, &AgentBackends),
+            check_settings(&doc, &AgentBackends::native(), &CallCtx::capped()),
             SettingsVerdict::default()
         );
     }
@@ -212,7 +217,7 @@ mod tests {
 
         let doc = settings("codex: [foo]\nFakeBE:\n  unsafe: true\nclaude: {permissions: 5}\n");
         assert_eq!(
-            problems(&check_settings(&doc, &backends)),
+            problems(&check_settings(&doc, &backends, &CallCtx::capped())),
             vec![
                 ("codex", "codex-config-line-invalid", Some(3)),
                 ("FakeBE", "fakebe-line-unsafe", Some(4)),
@@ -220,9 +225,9 @@ mod tests {
         );
 
         let fine = settings("fakebe: {safe: 1}\n");
-        assert_eq!(check_settings(&fine, &backends), SettingsVerdict::default());
+        assert_eq!(check_settings(&fine, &backends, &CallCtx::capped()), SettingsVerdict::default());
         assert!(
-            check_settings(&doc, &AgentBackends)
+            check_settings(&doc, &AgentBackends::native(), &CallCtx::capped())
                 .problems
                 .iter()
                 .all(|(field, _)| field == "codex"),
@@ -236,7 +241,7 @@ mod tests {
         let backends = Registry::real_and(vec![Scripted::new("fakebe")]);
         let doc = settings("fakebe: {unsafe: 9}\n");
         assert_eq!(
-            problems(&check_settings(&doc, &backends)),
+            problems(&check_settings(&doc, &backends, &CallCtx::capped())),
             vec![("fakebe", "fakebe-line-unsafe", Some(3))]
         );
     }
@@ -250,7 +255,7 @@ mod tests {
     fn check_skill_runs_the_port_with_the_library_parser() {
         let empty = "---\nname: s\ndescription: \"\"\n---\nbody\n";
         let invalid = check_skill(
-            codex(),
+            &*codex(),
             AgentOutputFormat::StreamJson,
             "SKILL.md",
             "s",
@@ -262,7 +267,7 @@ mod tests {
         );
         assert_eq!(
             check_skill(
-                claude(),
+                &*claude(),
                 AgentOutputFormat::StreamJson,
                 "SKILL.md",
                 "s",
@@ -271,7 +276,7 @@ mod tests {
             SkillFormat::NotChecked
         );
         assert_eq!(
-            check_skill(codex(), AgentOutputFormat::Terminal, "SKILL.md", "s", empty),
+            check_skill(&*codex(), AgentOutputFormat::Terminal, "SKILL.md", "s", empty),
             SkillFormat::NotChecked,
             "the mode reaches the port"
         );

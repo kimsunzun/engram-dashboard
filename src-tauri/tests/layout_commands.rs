@@ -36,6 +36,7 @@ use engram_dashboard_lib::daemon_client::protocol_state::{
     command_request_id, decls_from_wire, envelope_from_wire, event_reply_request_id,
 };
 use engram_dashboard_lib::layout::apply;
+use engram_dashboard_lib::layout::SpawnChoice;
 use engram_dashboard_lib::layout::commands::{
     make_table, LayoutGetArgs, LayoutPorts, RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs,
     SettingsResetArgs, SettingsSchemaArgs, SettingsSetArgs, SlotPopoutArgs, SplitListArgs,
@@ -282,7 +283,7 @@ impl WindowControl for Control {
 
 type SpawnRequest = (
     String,
-    Option<engram_dashboard_protocol::AgentBackendKind>,
+    Option<SpawnChoice>,
     oneshot::Sender<Result<SpawnedAgent, SpawnRefusal>>,
 );
 
@@ -295,7 +296,7 @@ impl AgentSpawner for DaemonSpawner {
     fn spawn_by_cwd<'a>(
         &'a self,
         cwd: String,
-        backend: Option<engram_dashboard_protocol::AgentBackendKind>,
+        backend: Option<SpawnChoice>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<SpawnedAgent, SpawnRefusal>> + Send + 'a>,
     > {
@@ -773,7 +774,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // Rises with any declaration change (answer shape, vocabulary, error declarations), not only when the name count grows.
     // ADR-0219 · ADR-0227 · ADR-0276 · ADR-0225 · ADR-0291 · ADR-0308 · ADR-0314
     // TRD S21 usage-limit-slot §1-7 · TRD S21-storage §5-4 · §5-6 · §5-7 · §6-5 · §6-7 · TRD S26-window-chrome §3-2 · §4-5 · §5-3 · §6-1 · §6-6 · TRD S28 §4 · §7 · TRD S25-preset-library §5-2 1
-    assert_eq!(CATALOG_VERSION, 23);
+    // ADR-0441: generation 24 — `agent.spawnInto` gained `output_format`.
+    assert_eq!(CATALOG_VERSION, 24);
     assert_eq!(COMMAND_SPECS.len(), 36);
     for since in [
         TabMoveArgs::SPEC.since,
@@ -4366,23 +4368,17 @@ async fn a_placement_failure_after_the_spawn_carries_its_notices() {
     );
 }
 
-/// The shell settles the spelling before it sends (the daemon's creation body settles it again — `new_profile`), so it
-/// is measured here at the shell's side: the backend word by the wire enum's deserialization (`AgentBackendKind`), the
-/// cwd by base `normalize_spelling`.
+/// The shell settles the cwd spelling before it sends (the daemon's creation body settles it again — `new_profile`), so
+/// it is measured here at the shell's side by base `normalize_spelling`; the backend word and its mode go as typed — the
+/// daemon folds and checks the id (ADR-0441).
 #[tokio::test]
 async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
-    for (word, want) in [
-        ("codex", engram_dashboard_protocol::AgentBackendKind::Codex),
-        ("Codex", engram_dashboard_protocol::AgentBackendKind::Codex),
-        ("CODEX", engram_dashboard_protocol::AgentBackendKind::Codex),
-        (
-            "Claude",
-            engram_dashboard_protocol::AgentBackendKind::Claude,
-        ),
-        (
-            "CLAUDE",
-            engram_dashboard_protocol::AgentBackendKind::Claude,
-        ),
+    for (word, mode) in [
+        ("codex", None),
+        ("Codex", Some("Terminal")),
+        ("CODEX", Some("StreamJson")),
+        ("Claude", None),
+        ("CLAUDE", None),
     ] {
         let (mut world, ports) = World::build();
         let receiver = InboundReceiver::new(
@@ -4399,6 +4395,7 @@ async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
                     "window": MAIN_WINDOW_LABEL,
                     "cwd": r#""C:\work\engram""#,
                     "backend": word,
+                    "output_format": mode,
                 }),
                 request_id,
             ),
@@ -4414,7 +4411,11 @@ async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
             cwd, "C:/work/engram",
             "{word}: the cwd spelling was not carried over"
         );
-        assert_eq!(backend, Some(want), "{word}: read as a different backend");
+        let want = SpawnChoice {
+            backend: word.to_string(),
+            mode: mode.map(|m| serde_json::from_value(json!(m)).expect("a mode word")),
+        };
+        assert_eq!(backend, Some(want), "{word}: not forwarded as typed");
         answer
             .send(Ok(started("agent-1")))
             .expect("puts in the spawn answer");
@@ -4424,8 +4425,10 @@ async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
     }
 }
 
+/// ★The shell keeps no id list★ — an unknown word goes to the daemon, whose refusal (the unknown-backend wording, plain
+/// text) comes back as the command's `CONFLICT` with nothing placed (ADR-0441: the daemon is the one authority).
 #[tokio::test]
-async fn spawn_into_still_refuses_a_backend_word_it_does_not_know() {
+async fn spawn_into_forwards_a_backend_word_it_does_not_know_to_the_daemon() {
     let (mut world, ports) = World::build();
     let receiver = InboundReceiver::new(
         make_table(ports),
@@ -4443,12 +4446,25 @@ async fn spawn_into_still_refuses_a_backend_word_it_does_not_know() {
         world.mail.sink(request_id),
     );
 
-    world.mail.settle(1).await;
-    error_of(world.mail.only());
-    assert!(
-        world.spawn_requests.try_recv().is_err(),
-        "a spawn went out with a rejected word"
+    let (_, backend, answer) = tokio::time::timeout(Duration::from_secs(5), world.spawn_requests.recv())
+        .await
+        .expect("did not get as far as the spawn")
+        .expect("the spawn request comes");
+    assert_eq!(
+        backend,
+        Some(SpawnChoice {
+            backend: "codx".into(),
+            mode: None
+        })
     );
+    let refusal = "unknown backend 'codx' (unknown variant `codx`, expected `claude` or `codex`). Not spawned.";
+    answer
+        .send(Err(refusal.to_string().into()))
+        .expect("puts in the spawn answer");
+    world.mail.settle(1).await;
+    let error = error_of(world.mail.only());
+    assert_eq!(error.code(), ErrorCode::Conflict, "{error:?}");
+    assert!(error.message().contains(refusal), "{error:?}");
 }
 
 // ── (B) Does not die by blowing up ───────────────────────────────────────────────────

@@ -11,8 +11,7 @@ use uuid::Uuid;
 
 use engram_dashboard_agent::backend;
 use engram_dashboard_agent::commands::{
-    make_table, AgentBackend, AgentCommandHost, AgentOutputFormat as DeclaredOutputFormat,
-    HarnessListHost, HarnessListing, LibraryAddMountOk, LibraryCopyOk, LibraryEmptyTrashOk,
+    make_table, AgentCommandHost, AgentOutputFormat as DeclaredOutputFormat, LibraryAddMountOk, LibraryCopyOk, LibraryEmptyTrashOk,
     LibraryFoldersOk, LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind,
     LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk,
     LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk, ListedBundleArg, PresetAddOk,
@@ -32,7 +31,7 @@ use engram_dashboard_agent::library_commands::{
 use engram_dashboard_agent::manager::{Activated, AgentManager, NoticeDelivery};
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, ProfileStore, RestoreOutcome,
+    AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, ProfileStore, RestoreOutcome,
     SpawnMode,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
@@ -111,7 +110,7 @@ fn make_manager_with_store(
 ///   `cmd.exe /c` on Windows, a file run by `sh` elsewhere.
 /// ★A script file, not an inline compound command★: portable-pty `CommandBuilder` quotes `>`·`&` individually and breaks them through
 ///   ConPTY (measured); the shell parses a file directly, deterministically.
-fn shell_script(name: &str, windows: &str, unix: &str) -> (AgentCommand, PathBuf) {
+fn shell_script(name: &str, windows: &str, unix: &str) -> (AgentLaunch, PathBuf) {
     let (file, body, program, mut args) = if cfg!(windows) {
         (
             format!("{name}.cmd"),
@@ -126,7 +125,7 @@ fn shell_script(name: &str, windows: &str, unix: &str) -> (AgentCommand, PathBuf
     std::fs::write(&path, body).expect("write the script");
     args.push(path.to_string_lossy().into_owned());
     (
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: program.into(),
             args,
         },
@@ -607,7 +606,7 @@ fn an_unspawnable_profile_records_a_spawn_failure() {
 
     let profile = AgentProfile::new(
         "activate-nonexistent".into(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             // A nonexistent executable — PTY open fails and spawn ends in Err.
             program: format!("engram-not-a-real-program-{}.exe", Uuid::new_v4()),
             args: vec![],
@@ -791,20 +790,14 @@ fn a_fresh_spawn_persists_no_session_id_and_moves_the_old_handle_to_history() {
 
     let codex = AgentProfile::new(
         "codex-app-server".into(),
-        AgentCommand::Codex {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::StreamJson,
-        },
+        AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![]),
         nowhere.clone(),
         vec![],
         false,
     );
     let mut claude = AgentProfile::new(
         "claude-terminal".into(),
-        AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::Terminal,
-        },
+        AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]),
         nowhere,
         vec![],
         false,
@@ -864,20 +857,8 @@ fn a_fresh_spawn_persists_no_session_id_and_moves_the_old_handle_to_history() {
 fn fresh_claude_spec_carries_the_minted_session_id() {
     let minted = ProfileRegistry::mint_session_id();
     for output_format in [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson] {
-        let command = AgentCommand::Claude {
-            extra_args: vec![],
-            output_format,
-        };
-        let spec = backend::build_command_spec(
-            &command,
-            SpawnMode::Fresh,
-            Some(minted),
-            None,
-            std::env::temp_dir(),
-            vec![],
-            None,
-            &LaunchArtifacts::default(),
-        );
+        let command = AgentLaunch::harness("claude", output_format, vec![]);
+        let spec = backend::build_command_spec(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch"), &command, SpawnMode::Fresh, Some(minted), None, std::env::temp_dir(), vec![], None, &LaunchArtifacts::default(), &engram_dashboard_agent::backend::CallCtx::capped()).expect("a native harness builds its spec");
         let at = spec
             .args
             .iter()
@@ -913,18 +894,9 @@ fn a_resume_whose_handle_is_gone_is_refused_before_any_process() {
         make_manager_with_control("handle-gone", Arc::new(FailingControl));
 
     let commands = [
-        AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::Terminal,
-        },
-        AgentCommand::Codex {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::StreamJson,
-        },
-        AgentCommand::Codex {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::Terminal,
-        },
+        AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]),
+        AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![]),
+        AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec![]),
     ];
     for command in commands {
         let p = AgentProfile::new(
@@ -1029,10 +1001,7 @@ fn claude_on_fake_path(name: &str, fake_dir: &std::path::Path) -> (AgentProfile,
     .into_owned();
     let profile = AgentProfile::new(
         name.into(),
-        AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::Terminal,
-        },
+        AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]),
         cwd.clone(),
         vec![("PATH".into(), path)],
         false,
@@ -1573,19 +1542,11 @@ impl RosterChanged for NoRoster {
 struct NoUsage;
 
 impl UsageCommandHost for NoUsage {
-    fn get(&self, _backend: &AgentBackend) -> Option<UsageVendorRow> {
+    fn get(&self, _backend: &str) -> Option<UsageVendorRow> {
         None
     }
-    fn refresh(&self, _backend: &AgentBackend) -> Option<UsageVendorRow> {
+    fn refresh(&self, _backend: &str) -> Option<UsageVendorRow> {
         None
-    }
-}
-
-struct NoHarnesses;
-
-impl HarnessListHost for NoHarnesses {
-    fn list(&self) -> Vec<HarnessListing> {
-        Vec::new()
     }
 }
 
@@ -1846,7 +1807,7 @@ fn the_bus_spawn_delivers_the_notices_and_answers_a_block_with_its_reasons() {
         Arc::new(NoRoster),
         Arc::new(NoUsage),
         Arc::new(NoLibrary),
-        Arc::new(NoHarnesses),
+        Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
     );
     let spawn = || {
         let mut args = json!({ "target": id.to_string() });
@@ -2073,10 +2034,7 @@ fn a_create_in_a_missing_folder_leaves_an_asleep_row_marked_spawn_failed() {
     let (manager, _sink, profiles) = make_manager("create-missing-cwd");
     let (fake_dir, args_log) = fake_claude_dir("create-missing-cwd");
     let (mut profile, made_cwd) = claude_on_fake_path("create-missing-cwd", &fake_dir);
-    profile.command = AgentCommand::Claude {
-        extra_args: vec![],
-        output_format: AgentOutputFormat::StreamJson,
-    };
+    profile.command = AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]);
     profile.cwd = std::env::temp_dir().join(format!("engram-missing-cwd-{}", Uuid::new_v4()));
     assert!(!profile.cwd.exists(), "premise: the folder is missing");
     let id = profile.id;

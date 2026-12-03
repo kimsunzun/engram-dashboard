@@ -6,7 +6,6 @@ api = "0.1.0"
 [[agent_harnesses]]
 id = "manifest-only"
 name = "Manifest Only"
-llm_create = { allowed = false, reason = "test plugin" }
 
 [agent_harnesses.mail]
 cli_entrance = false

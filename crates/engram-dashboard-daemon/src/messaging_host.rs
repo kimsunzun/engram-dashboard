@@ -941,7 +941,7 @@ mod tests {
         use engram_dashboard_agent::persistence::FileProfileStore;
         #[cfg(windows)]
         use engram_dashboard_agent::profile::SpawnMode;
-        use engram_dashboard_agent::profile::{AgentCommand, AgentProfile, ProfileRegistry};
+        use engram_dashboard_agent::profile::{AgentLaunch, AgentProfile, ProfileRegistry};
         use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
         use engram_dashboard_agent::types::{AgentInfo, AgentStatus, StatusSink};
         #[cfg(windows)]
@@ -981,7 +981,7 @@ mod tests {
         fn profile(base: &str, canonical: &str) -> AgentProfile {
             let mut p = AgentProfile::new(
                 base.to_string(),
-                AgentCommand::Shell {
+                AgentLaunch::Program {
                     program: engram_dashboard_platform::shell::default_shell().to_string(),
                     args: vec![],
                 },

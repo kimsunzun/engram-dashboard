@@ -7,7 +7,6 @@ wasm = "plugin.wasm"
 [[agent_harnesses]]
 id = "panic"
 name = "Panic"
-llm_create = { allowed = false, reason = "test plugin" }
 
 [agent_harnesses.mail]
 cli_entrance = false

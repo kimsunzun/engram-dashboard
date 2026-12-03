@@ -17,15 +17,17 @@ use std::time::{Duration, Instant};
 
 use engram_dashboard_base::sync;
 
-use crate::backend;
+use crate::backend::native::NativeHarnesses;
+use crate::backend::{self, AgentHarness, CallCtx};
 use crate::failure::AgentFailureKind;
+use crate::harness_lookup::{HarnessHandle, HarnessLookup};
 use crate::inputs_pending::InputsPendingTable;
 #[cfg(test)]
 use crate::launch::LaunchArtifacts;
 use crate::launch::{LaunchKitGuard, LaunchLease, LaunchPorts, LaunchScope, Notice};
 use crate::output_core::{OutputCore, QueuedWiring, TurnWiring};
 use crate::profile::{
-    AgentCommand, AgentProfile, ProfileRegistry, RestoreOutcome, RestoreReport, SpawnMode,
+    AgentLaunch, AgentProfile, ProfileRegistry, RestoreOutcome, RestoreReport, SpawnMode,
     StoreError, StoreStatus,
 };
 use crate::queued_input::{QueuedInputs, QueuedListing};
@@ -494,7 +496,7 @@ impl Entry {
 ///
 /// ★The enumeration of 2 is **managed by hand**★: first-submission draw ([`backend::assigns_session_id`]) · link connection
 /// ([`backend::declares_link`] — the handshake response feeds the latch) · control plane ([`backend::supports_control_channel`]). A fourth
-/// path must be added here — the compiler cannot catch the omission. Today: claude · gemini · codex true, shell false.
+/// path must be added here — the compiler cannot catch the omission. Today: claude · codex true, shell false.
 /// ★codex's terminal mode is true **by chance**★ — its field is on for MCP mail (ADR-0214) while the real fill path is the child's writer
 /// lock (ADR-0218); turning that field off for mail reasons would **silently** flip this to false. App-server mode stands on `declares_link`.
 /// ★Without it (do not bring back)★: the previous incarnation's value stays in the field `resume_session_id` reads, so **the resume rewinds
@@ -506,17 +508,21 @@ impl Entry {
 // ADR-0217
 // ADR-0218
 // ADR-0226
-pub(crate) fn fresh_spawn_release_session_id(command: &AgentCommand, mode: SpawnMode) -> bool {
+pub(crate) fn fresh_spawn_release_session_id(
+    harness: &dyn AgentHarness,
+    command: &AgentLaunch,
+    mode: SpawnMode,
+) -> bool {
     matches!(mode, SpawnMode::Fresh)
-        && (backend::assigns_session_id(command)
-            || backend::supports_control_channel(command)
-            || backend::declares_link(command))
+        && (backend::assigns_session_id(harness, command)
+            || backend::supports_control_channel(harness)
+            || backend::declares_link(harness, command))
 }
 
 /// The **resume handle** this spawn hands to the backend — ★`None` on Fresh even if a value is stored★. This line makes 「`resume_session_id`
 /// exists ⟺ resuming incarnation」 hold for two consumers that look at different arguments (argv assembly looks at `(mode, handle)`, the
 /// reclamation decision at the handle only); only this place could produce "Fresh with a handle". Not passing the mode to the backend is the
-/// `AgentBackend::open_spawn` contract, and this function is what makes that inexpressibility real.
+/// `AgentHarness::open_spawn` contract, and this function is what makes that inexpressibility real.
 // ADR-0185
 // ADR-0218
 fn resume_handle_for(mode: SpawnMode, stored: Option<uuid::Uuid>) -> Option<uuid::Uuid> {
@@ -534,11 +540,12 @@ fn resume_handle_for(mode: SpawnMode, stored: Option<uuid::Uuid>) -> Option<uuid
 // ADR-0185
 // ADR-0226
 fn session_id_to_hand_over(
-    command: &AgentCommand,
+    harness: &dyn AgentHarness,
+    command: &AgentLaunch,
     mode: SpawnMode,
     stored_handle: Option<uuid::Uuid>,
 ) -> Option<uuid::Uuid> {
-    if !backend::assigns_session_id(command) {
+    if !backend::assigns_session_id(harness, command) {
         return None;
     }
     match mode {
@@ -703,6 +710,11 @@ pub struct AgentManager {
     // ADR-0334
     launch: LaunchPorts,
 
+    /// The harness registry port — default = [`NativeHarnesses`] (the native harnesses only); the daemon plugs its registry. An
+    ///   activation resolves its harness here once and hands the handle down; profile-level questions (resume) ask here too.
+    // ADR-0441
+    harnesses: Arc<dyn HarnessLookup>,
+
     /// Test only — when filled, the spawn sends the command it assembled and the materials on it here and stops before launching the process
     /// (measures argv without a real CLI).
     #[cfg(test)]
@@ -839,6 +851,7 @@ impl AgentManager {
             turns,
             inputs_pending,
             launch: LaunchPorts::noop(),
+            harnesses: Arc::new(NativeHarnesses),
             #[cfg(test)]
             spec_probe: Mutex::new(None),
         }
@@ -849,6 +862,82 @@ impl AgentManager {
     pub fn with_launch_ports(mut self, launch: LaunchPorts) -> Self {
         self.launch = launch;
         self
+    }
+
+    /// Swaps the harness registry port — call before sharing (`Arc`).
+    // ADR-0441
+    pub fn with_harnesses(mut self, harnesses: Arc<dyn HarnessLookup>) -> Self {
+        self.harnesses = harnesses;
+        self
+    }
+
+    /// The harness registry port this manager resolves launches through.
+    pub fn harnesses(&self) -> Arc<dyn HarnessLookup> {
+        self.harnesses.clone()
+    }
+
+    /// The harness `profile` launches — a `Program` by its kind, a harness through the port (which may wait for a loading
+    ///   harness, so never on an async task). An unavailable harness is a `SpawnFailed` naming it and the reason.
+    // ADR-0441
+    fn resolve_harness(&self, profile: &AgentProfile) -> Result<HarnessHandle, PtyError> {
+        crate::harness_lookup::resolve(
+            self.harnesses.as_ref(),
+            &profile.command,
+            &Self::launch_call_ctx(),
+        )
+        .map_err(|why| {
+            PtyError::SpawnFailed(format!(
+                "agent harness '{}' unavailable: {why}",
+                profile.command.harness_id().unwrap_or_default()
+            ))
+        })
+    }
+
+    /// The context of a launch's harness calls (the port's loading wait included): the launch reply bound from now — no
+    ///   caller deadline reaches the manager, so each launch measures that budget from where it starts.
+    // ADR-0360
+    // ADR-0441
+    fn launch_call_ctx() -> CallCtx {
+        CallCtx::until(Instant::now() + Duration::from_secs(crate::types::LAUNCH_REPLY_BOUND_SECS))
+    }
+
+    /// [`AgentManager::resolve_harness`] for an activation entry: an unavailable harness fails the wake and is recorded as
+    ///   that entry's last failure — the agent stays asleep and shows why, never a silent fresh start (ADR-0082).
+    // ADR-0172
+    // ADR-0441
+    fn resolve_for_activation(&self, profile: &AgentProfile) -> Result<HarnessHandle, PtyError> {
+        self.resolve_harness(profile).inspect_err(|e| {
+            self.note_activation_result(profile.id, None, Some(spawn_error_kind(e)));
+        })
+    }
+
+    /// Whether this stored profile resumes its stored session — the profile-level resume question, asked through the port
+    ///   ([`backend::can_resume_profile`]). `Err` = its harness is unavailable (the reason).
+    // ADR-0185
+    // ADR-0441
+    pub fn can_resume_profile(&self, profile: &AgentProfile) -> Result<bool, PtyError> {
+        let harness = self.resolve_harness(profile)?;
+        Ok(backend::can_resume_profile(harness.harness(), profile))
+    }
+
+    /// The mode a wake of this stored profile starts in (ADR-0076): `Resume` when asked, or when its harness resumes the stored
+    ///   session ([`AgentManager::can_resume_profile`]); else `Fresh`. `Err` = its harness is unavailable — recorded as the
+    ///   entry's last failure, so the agent stays asleep and shows why (ADR-0082). Blocking (it may wait for a loading harness).
+    // ADR-0185
+    // ADR-0441
+    pub fn activation_mode(
+        &self,
+        profile: &AgentProfile,
+        resume_requested: bool,
+    ) -> Result<SpawnMode, PtyError> {
+        let harness = self.resolve_for_activation(profile)?;
+        Ok(
+            if resume_requested || backend::can_resume_profile(harness.harness(), profile) {
+                SpawnMode::Resume
+            } else {
+                SpawnMode::Fresh
+            },
+        )
     }
 
     pub fn turns(&self) -> Arc<TurnObservations> {
@@ -1309,7 +1398,8 @@ impl AgentManager {
         profile: &AgentProfile,
         mode: SpawnMode,
     ) -> Result<SpawnOutcome, PtyError> {
-        self.spawn_agent_watching_link(profile, mode, Entry::Caller)
+        let harness = self.resolve_harness(profile)?;
+        self.spawn_agent_watching_link(&harness, profile, mode, Entry::Caller)
             .map(|(o, _, _)| o)
     }
 
@@ -1330,10 +1420,13 @@ impl AgentManager {
     // ADR-0341
     fn spawn_agent_watching_link(
         &self,
+        harness: &HarnessHandle,
         profile: &AgentProfile,
         mode: SpawnMode,
         entry: Entry,
     ) -> Result<(SpawnOutcome, Option<LinkWatch>, Option<LaunchNotices>), PtyError> {
+        // ADR-0441: `harness` is the one the activation entry resolved — every harness call of this launch goes to it.
+        let harness = harness.harness();
         // ★The reservation is taken **before the roster lookup** — do not revert the order★: on a link declaring a connection it lives **until the
         //   connection outcome** ([`LinkWatch`]), while the session is on the roster but **not yet known to take input**. Looking up first would let a
         //   second request answer `Moot(Some(..))` 「it is up」, and when the first then fails and collects it the second caller **holds as alive an
@@ -1381,6 +1474,8 @@ impl AgentManager {
         // ADR-0360: the folder budgets are per launch.
         // ADR-0334
         let scope = self.launch.kits.begin_launch();
+        // ADR-0441: one deadline for this launch's harness calls, from the launch budget.
+        let call = Self::launch_call_ctx();
         // Preprocessing reads the roster entry, so an absent id (on-the-spot creation) is inserted first (the pre-insert check runs inside).
         // TRD S25 §1-5 (ga) 0
         let inserted = self.ensure_registered(&scope, profile, entry)?;
@@ -1462,7 +1557,7 @@ impl AgentManager {
         //   - Resume: **only reads** the stored sid. Who gets our sid: [`session_id_to_hand_over`].
         // ★`None` = 「the profile vanished」 — cut, do not swallow★ (deleted after the marker settled).
         // ADR-0226
-        if fresh_spawn_release_session_id(&profile.command, mode) {
+        if fresh_spawn_release_session_id(harness, &profile.command, mode) {
             entry
                 .release_session_id(&self.profiles, profile.id)
                 .map_err(PtyError::Store)?
@@ -1497,7 +1592,7 @@ impl AgentManager {
         // ADR-0226
         if mode == SpawnMode::Resume
             && stored_handle.is_none()
-            && backend::can_resume_stored_session(&profile.command)
+            && backend::can_resume_stored_session(harness, &profile.command)
         {
             return Err(PtyError::SpawnFailed(format!(
                 "the resume handle vanished during spawn (agent {}) — not launching the process",
@@ -1506,8 +1601,8 @@ impl AgentManager {
         }
         let resume_session_id = resume_handle_for(mode, stored_handle);
 
-        let assigns_sid = backend::assigns_session_id(&profile.command);
-        let sid = session_id_to_hand_over(&profile.command, mode, stored_handle);
+        let assigns_sid = backend::assigns_session_id(harness, &profile.command);
+        let sid = session_id_to_hand_over(harness, &profile.command, mode, stored_handle);
 
         // ADR-0086 ★Called right before spec assembly★ — `build_command_spec` must inject the endpoint the backend's way (claude=`--mcp-config`); the
         //   marker is the value settled above, so a token is issued per incarnation (lifetime = (AgentId,epoch)).
@@ -1517,7 +1612,7 @@ impl AgentManager {
         // ★Fail-closed (FIX 2)★: for a calling backend, `Err` (CSPRNG/file write failure) **aborts the spawn** (no agent running without a control
         //   channel). `Ok(None)` = legitimately not using one (Noop) → proceed. `Ok(Some)` → armed with ProvisionGuard below, so any failure before
         //   session registration reclaims the token/config; a non-calling backend (supports_control_channel=false) flows as `None`, outside fail-closed.
-        let control_endpoint = if backend::supports_control_channel(&profile.command) {
+        let control_endpoint = if backend::supports_control_channel(harness) {
             // ADR-0099: hand the backend's MCP capability to provision so the channel's physical wiring, the grants
             //   and the mail permission split together (consistency invariant = taught channels ⊆ wired channels —
             //   made one-directional by ADR-0126 decision 4). Priming does not split here: it comes only from the
@@ -1530,9 +1625,9 @@ impl AgentManager {
             // ★The third axis too★: deriving 「does it read the file we wrote」 from 「uses mail through MCP」 would hand a backend that enables MCP another way
             //   a plaintext token file it never reads (ADR-0209 · `backend::writes_mcp_config_file`).
             let needs = crate::types::ControlChannelNeeds {
-                accepts_mcp_config: backend::accepts_mcp_config(&profile.command),
-                writes_mcp_config_file: backend::writes_mcp_config_file(&profile.command),
-                uses_mail: backend::uses_mail(&profile.command),
+                accepts_mcp_config: backend::accepts_mcp_config(harness),
+                writes_mcp_config_file: backend::writes_mcp_config_file(harness),
+                uses_mail: backend::uses_mail(harness),
             };
             self.control
                 .provision(profile.id, epoch, needs)
@@ -1556,13 +1651,12 @@ impl AgentManager {
         //   entries, every request an unanswerable contract. ★Placed **after** the guard is armed★ so the issued token and file are reclaimed. Backend
         //   dispatch (ADR-0004).
         // ADR-0209
-        backend::precheck_control_endpoint(&profile.command, control_endpoint.as_ref()).map_err(
-            |e| {
+        backend::precheck_control_endpoint(harness, &profile.command, control_endpoint.as_ref(), &call)
+            .map_err(|e| {
                 PtyError::SpawnFailed(format!(
                     "backend cannot use the provisioned control channel (fail-closed): {e}"
                 ))
-            },
-        )?;
+            })?;
 
         // ★`sid` is not passed as is — this field is **the stored backend sid** (ADR-0185 two axes)★: `sid` is filled only for issuing backends, so for codex
         //   it is always `None` even when a resumable value exists.
@@ -1577,14 +1671,16 @@ impl AgentManager {
         // TRD S25 §1-5 (na) 6
         // TODO(TRD S25 §5-2 4 (a)): `command` · `env` of `build_command_spec` · `materialize` still come from the reread roster — when a path that
         //   writes `command` · `env` appears, take them from the plan or redo the comparison.
-        let artifacts = backend::materialize(&profile.command, &kit, &cwd, &*self.launch.fs)
-            .map_err(|e| {
+        let artifacts =
+            backend::materialize(harness, &profile.command, &kit, &cwd, &*self.launch.fs, &call)
+                .map_err(|e| {
                 PtyError::SpawnFailed(format!(
                     "launch-material placement failed: {e} (agent {})",
                     profile.id
                 ))
             })?;
         let spec = backend::build_command_spec(
+            harness,
             &profile.command,
             mode,
             sid,
@@ -1593,7 +1689,14 @@ impl AgentManager {
             profile.env.clone(),
             control_endpoint.clone(),
             &artifacts,
-        );
+            &call,
+        )
+        .map_err(|e| {
+            PtyError::SpawnFailed(format!(
+                "launch command assembly failed: {e} (agent {})",
+                profile.id
+            ))
+        })?;
         #[cfg(test)]
         self.probe_spec(&spec, &artifacts)?;
 
@@ -1601,7 +1704,7 @@ impl AgentManager {
         //   and shell has no conversation, so other backends return an empty Vec.
         let seed_events = match mode {
             SpawnMode::Resume => match sid {
-                Some(s) => backend::resume_transcript_events(&profile.command, &cwd, s),
+                Some(s) => backend::resume_transcript_events(harness, &profile.command, &cwd, s),
                 None => Vec::new(),
             },
             SpawnMode::Fresh => Vec::new(),
@@ -1617,7 +1720,7 @@ impl AgentManager {
         //   `epoch` above so a record after this spawn died cannot overwrite the next incarnation.
         // ★The delivery port only for backends declaring a connection★ — elsewhere the supervisor would wait on a channel nobody calls (claude · shell ·
         //   stdio · codex terminal get `None` and stay byte-identical). ★The marker is stamped **here**★ (`link_verdict_sink` has the reason).
-        let (link_sink, link_rx) = if backend::declares_link(&profile.command) {
+        let (link_sink, link_rx) = if backend::declares_link(harness, &profile.command) {
             let (tx, rx) = std::sync::mpsc::channel();
             (Some(link_verdict_sink(tx, epoch)), Some(rx))
         } else {
@@ -1637,6 +1740,7 @@ impl AgentManager {
             latch.offer(&s.to_string());
         }
         let parts = backend::open_spawn(
+            harness,
             &profile.command,
             &spec,
             DEFAULT_COLS,
@@ -1688,7 +1792,7 @@ impl AgentManager {
         if let (Some(s), Some(pid)) = (sid, child_pid) {
             if assigns_sid {
                 if let Some(source) =
-                    backend::session_id_source(&profile.command, profile.id, pid, s)
+                    backend::session_id_source(harness, profile.id, pid, s)
                 {
                     self.tracker.watch(profile.id, source);
                 }
@@ -1804,9 +1908,11 @@ impl AgentManager {
             });
         }
 
+        // ADR-0441: the activation resolves its harness once here and hands it down to the spawn and the resume verdict.
+        let harness = self.resolve_for_activation(profile)?;
         if mode == SpawnMode::Fresh {
             // ★The record is made inside it — writing here would make two clearing points★ (only the place that saw the outcome knows what happened; as the Resume branch leaving it to `resume_no_fallback`).
-            let outcome = self.spawn_fresh_settled(profile, Entry::Caller);
+            let outcome = self.spawn_fresh_settled(&harness, profile, Entry::Caller);
             // If moot, return the session someone else launched (is launching); if not on the roster yet, look once more.
             // ★The text when still missing is not "a nonexistent agent"★: the profile exists and **another request is launching it**; `NotFound` would
             //   misidentify the cause to the caller and the LLM.
@@ -1835,7 +1941,8 @@ impl AgentManager {
 
         // A refusal before launch (save · launch block · preparation race) is returned in its original form — the same answer as the
         //   Fresh branch's `?` (ADR-0291 R17 · ADR-0334).
-        let (outcome, spawned, launched) = self.resume_no_fallback(profile, Entry::Caller)?;
+        let (outcome, spawned, launched) =
+            self.resume_no_fallback(&harness, profile, Entry::Caller)?;
         match outcome {
             // Success and failure were already recorded inside `resume_no_fallback` (the only place knowing what happened); recording here would make two
             //   clearing points.
@@ -2030,10 +2137,11 @@ impl AgentManager {
     // ADR-0341
     fn spawn_fresh_settled(
         &self,
+        harness: &HarnessHandle,
         profile: &AgentProfile,
         entry: Entry,
     ) -> Result<(SpawnOutcome, Option<LaunchNotices>), PtyError> {
-        let attempt = self.spawn_agent_watching_link(profile, SpawnMode::Fresh, entry);
+        let attempt = self.spawn_agent_watching_link(harness, profile, SpawnMode::Fresh, entry);
         let (result, watch, launched) = match attempt {
             Ok((outcome, watch, launched)) => (Ok(outcome), watch, launched),
             Err(e) => (Err(e), None, None),
@@ -2298,13 +2406,23 @@ impl AgentManager {
     // ADR-0291 R17 (E1 · E3)
     fn restore_one(&self, profile: &AgentProfile) -> RestoreOutcome {
         // ADR-0185: the resume axis — **does not ask who issued** the stored sid (that axis is `assigns_session_id` at spawn). One rule with the other activation entries, held by dispatch.
-        let resumable = backend::can_resume_profile(profile);
+        // ADR-0441: the profile-level question and the activation share one handle; an unavailable harness fails this restore
+        //   with its reason (recorded — ADR-0082: no silent fresh start).
+        let harness = match self.resolve_for_activation(profile) {
+            Ok(harness) => harness,
+            Err(e) => {
+                return RestoreOutcome::Failed {
+                    reason: e.to_string(),
+                }
+            }
+        };
+        let resumable = backend::can_resume_profile(harness.harness(), profile);
 
         if !resumable {
             // ADR-0172: boot restore follows the same discipline — clear if launched, record on the spot if failed.
             // ★The **same verb** as manual activation (ADR-0201/0202)★: a codex profile without a resume handle also lands here, and a refused `thread/start` would
             //   leave the unseen-outcome hole for **every profile** at once; per-entry decisions would let one fall behind.
-            let outcome = self.spawn_fresh_settled(profile, Entry::Internal);
+            let outcome = self.spawn_fresh_settled(&harness, profile, Entry::Internal);
             return match outcome {
                 // moot (already up) folds into the same report ("that entry is up") — the restore report vocabulary has no 「nothing to do」 (adding one is a wire change, separate).
                 Ok(_) => RestoreOutcome::Started,
@@ -2315,7 +2433,7 @@ impl AgentManager {
         }
 
         // Boot restore answers no caller, so its launch notices are only logged — never recorded (ADR-0341).
-        match self.resume_no_fallback(profile, Entry::Internal) {
+        match self.resume_no_fallback(&harness, profile, Entry::Internal) {
             Ok((outcome, _, _)) => outcome,
             // A refusal before launch (the internal entry gets no save `Err`, only a launch block · preparation race · working-folder change) is folded into the restore report text.
             Err(refused) => RestoreOutcome::Failed {
@@ -2352,6 +2470,7 @@ impl AgentManager {
     // ADR-0341
     fn resume_no_fallback(
         &self,
+        harness: &HarnessHandle,
         profile: &AgentProfile,
         entry: Entry,
     ) -> Result<(RestoreOutcome, Option<AgentInfo>, Option<LaunchNotices>), PtyError> {
@@ -2361,7 +2480,7 @@ impl AgentManager {
         //   ★No clash with 「no new conversation」 (ADR-0082)★ — that guards requests **with a conversation to resume**; this is normal creation. This is the front door filtering the common case; the race where the
         //   field empties before spawn's handle read is refused by spawn before launching (same predicate). Backends not resuming with the stored handle (shell) are not caught and take the old way.
         // ADR-0226
-        let opens_a_new_conversation = backend::can_resume_stored_session(&profile.command)
+        let opens_a_new_conversation = backend::can_resume_stored_session(harness.harness(), &profile.command)
             && self
                 .profiles
                 .get(profile.id)
@@ -2374,7 +2493,7 @@ impl AgentManager {
                 "resume requested but there is no stored handle — opening a new conversation (the outcome is reported as `Started`, not `Resumed`)"
             );
             // The record is made inside the new-conversation path — writing here again would make two clearing points.
-            return match self.spawn_fresh_settled(profile, entry) {
+            return match self.spawn_fresh_settled(harness, profile, entry) {
                 Ok((outcome, launched)) => {
                     Ok((RestoreOutcome::Started, outcome.into_info(), launched))
                 }
@@ -2389,7 +2508,7 @@ impl AgentManager {
             };
         }
 
-        let attempt = self.spawn_agent_watching_link(profile, SpawnMode::Resume, entry);
+        let attempt = self.spawn_agent_watching_link(harness, profile, SpawnMode::Resume, entry);
         let (outcome, watch, launched) = match attempt {
             // ADR-0172 · ADR-0386: lost to a working-folder change — nothing was tried, so nothing is recorded.
             Err(PtyError::WorkingFolderChanging) => return Err(PtyError::WorkingFolderChanging),
@@ -2442,7 +2561,7 @@ impl AgentManager {
             ),
             None => self.early_activation_verdict(
                 profile.id,
-                &profile.command,
+                harness.harness(),
                 EARLY_EXIT_WINDOW,
                 LINK_RESOLUTION_BACKSTOP,
             ),
@@ -2463,7 +2582,7 @@ impl AgentManager {
                     );
                 } else {
                     // If the kind cannot be recognized from the evidence, the contextual default — 「early exit right after resume」 (retryable).
-                    let kind = backend::resume_failure_kind(&profile.command, &evidence)
+                    let kind = backend::resume_failure_kind(harness.harness(), &evidence, &CallCtx::capped())
                         .unwrap_or(AgentFailureKind::EarlyExitAfterResume);
                     self.note_activation_result(profile.id, Some(spawned.epoch), Some(kind));
                     tracing::warn!(
@@ -2498,7 +2617,7 @@ impl AgentManager {
             //   never runs, so `tear_down_failed_activation` below collects it with the existing 2 verbs (its doc: why the manager). It does not conflict with
             //   ADR-0082 「kill nothing」 (an observed corpse vs an incarnation whose terminal point never stood).
             EarlyVerdict::LinkFailed { reason } => {
-                let kind = backend::resume_failure_kind(&profile.command, &reason)
+                let kind = backend::resume_failure_kind(harness.harness(), &reason, &CallCtx::capped())
                     .unwrap_or(AgentFailureKind::EarlyExitAfterResume);
                 let reason = format!("resume connection failed: {reason}");
                 // ★★Cleanup **first** — before the record★★: the record takes the profile mutex, which the session id record path may hold **across a disk write**; reversed,
@@ -2582,12 +2701,12 @@ impl AgentManager {
     /// ★The first lookup failure is not "no session"★: the child may have died and been collected between `spawn_agent` returning and here; the tail is missed and the
     /// classification falls to the retryable contextual default (fail-open) — causes are not told apart.
     /// ★The two evidence kinds are exclusive, passed merged★: PTY sessions merge stderr into the console ring, pipe sessions keep it in the diagnostic buffer; both empty →
-    /// contextual default. `command` is received because what the text means is backend knowledge (ADR-0004).
+    /// contextual default. `harness` (the activation's) is received because what the text means is harness knowledge (ADR-0004).
     // ADR-0172
     fn early_activation_verdict(
         &self,
         id: AgentId,
-        command: &AgentCommand,
+        harness: &dyn AgentHarness,
         window: Duration,
         // ★This branch is only for links without a connection axis, so it does not use the backstop★ — the argument keeps the two decisions' call shape the same; being unused is the contract.
         _link_backstop: Duration,
@@ -2621,7 +2740,9 @@ impl AgentManager {
                     evidence: Self::terminal_evidence(&session),
                 };
             }
-            if let Some(kind) = backend::resume_failure_kind(command, &session.diagnostic_tail()) {
+            if let Some(kind) =
+                backend::resume_failure_kind(harness, &session.diagnostic_tail(), &CallCtx::capped())
+            {
                 return EarlyVerdict::Diagnosed(kind);
             }
             if Instant::now() >= deadline {
@@ -3187,10 +3308,7 @@ mod tests {
         )));
         let p = AgentProfile::new(
             "raw".into(),
-            AgentCommand::Codex {
-                extra_args: vec![],
-                output_format: crate::profile::AgentOutputFormat::StreamJson,
-            },
+            AgentLaunch::harness("codex", crate::profile::AgentOutputFormat::StreamJson, vec![]),
             std::path::PathBuf::from("."),
             vec![],
             true,
@@ -3205,46 +3323,40 @@ mod tests {
 
     use uuid::Uuid;
 
-    fn codex(output_format: crate::profile::AgentOutputFormat) -> AgentCommand {
-        AgentCommand::Codex {
-            extra_args: vec![],
-            output_format,
-        }
+    fn codex(output_format: crate::profile::AgentOutputFormat) -> AgentLaunch {
+        AgentLaunch::harness("codex", output_format, vec![])
     }
 
     /// ★Decision table — split by **reading** the backend declarations (not a literal copy)★. Not measured: that this predicate is carried on `spawn_agent` (needs a real process).
     #[test]
     fn fresh_spawn_releases_the_handle_only_where_something_can_refill_it() {
         use crate::profile::AgentOutputFormat as Fmt;
-        let shell = AgentCommand::Shell {
+        let shell = AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
-        let claude = AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: Fmt::Terminal,
-        };
+        let claude = AgentLaunch::harness("claude", Fmt::Terminal, vec![]);
 
         // The two shapes with the issuing axis off and a report path — they clear.
         for c in [codex(Fmt::Terminal), codex(Fmt::StreamJson)] {
             assert!(
-                fresh_spawn_release_session_id(&c, SpawnMode::Fresh),
+                fresh_spawn_release_session_id(crate::backend::native::native_harness(&c).expect("a native launch"), &c, SpawnMode::Fresh),
                 "{c:?}: Fresh must start from an empty field"
             );
             // ★Resume **never** clears★ — that field is the handle to resume (ADR-0083).
             assert!(
-                !fresh_spawn_release_session_id(&c, SpawnMode::Resume),
+                !fresh_spawn_release_session_id(crate::backend::native::native_harness(&c).expect("a native launch"), &c, SpawnMode::Resume),
                 "{c:?}: Resume erased the handle"
             );
         }
 
         // There is no report path at all — clearing would make a hand-planted value disappear with nobody filling it.
-        assert!(!fresh_spawn_release_session_id(&shell, SpawnMode::Fresh));
-        assert!(!fresh_spawn_release_session_id(&shell, SpawnMode::Resume));
+        assert!(!fresh_spawn_release_session_id(crate::backend::native::native_harness(&shell).expect("a native launch"), &shell, SpawnMode::Fresh));
+        assert!(!fresh_spawn_release_session_id(crate::backend::native::native_harness(&shell).expect("a native launch"), &shell, SpawnMode::Resume));
 
         // The side we issue for — the new value is written only at the first submission, so Fresh also starts from an empty field (ADR-0226).
-        assert!(fresh_spawn_release_session_id(&claude, SpawnMode::Fresh));
-        assert!(!fresh_spawn_release_session_id(&claude, SpawnMode::Resume));
+        assert!(fresh_spawn_release_session_id(crate::backend::native::native_harness(&claude).expect("a native launch"), &claude, SpawnMode::Fresh));
+        assert!(!fresh_spawn_release_session_id(crate::backend::native::native_harness(&claude).expect("a native launch"), &claude, SpawnMode::Resume));
     }
 
     /// The cleared field is filled right away by the commit port — the value the Fresh commit compares against is the `None` after clearing.
@@ -3436,14 +3548,14 @@ mod tests {
     fn only_a_backend_that_assigns_ids_gets_one_handed_over() {
         use crate::profile::AgentOutputFormat as Fmt;
         let stored = Some(Uuid::new_v4());
-        let shell = AgentCommand::Shell {
+        let shell = AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
         for c in [codex(Fmt::Terminal), codex(Fmt::StreamJson), shell] {
             for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
                 assert_eq!(
-                    session_id_to_hand_over(&c, mode, stored),
+                    session_id_to_hand_over(crate::backend::native::native_harness(&c).expect("a native launch"), &c, mode, stored),
                     None,
                     "{c:?} {mode:?}: a sid went out to a backend we do not issue for"
                 );
@@ -3451,16 +3563,13 @@ mod tests {
         }
 
         for format in [Fmt::Terminal, Fmt::StreamJson] {
-            let claude = AgentCommand::Claude {
-                extra_args: vec![],
-                output_format: format,
-            };
+            let claude = AgentLaunch::harness("claude", format, vec![]);
             assert_eq!(
-                session_id_to_hand_over(&claude, SpawnMode::Resume, stored),
+                session_id_to_hand_over(crate::backend::native::native_harness(&claude).expect("a native launch"), &claude, SpawnMode::Resume, stored),
                 stored,
                 "{claude:?}: Resume hands over the stored value read"
             );
-            let minted = session_id_to_hand_over(&claude, SpawnMode::Fresh, stored);
+            let minted = session_id_to_hand_over(crate::backend::native::native_harness(&claude).expect("a native launch"), &claude, SpawnMode::Fresh, stored);
             assert!(
                 minted.is_some() && minted != stored,
                 "{claude:?}: Fresh must be a newly drawn value (no reuse of the stored value — ADR-0076): {minted:?}"
@@ -3590,18 +3699,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn stream_json_backend_hands_over_structured_pipe() {
-        let parts = backend::open_spawn(
-            &claude_stream_json_command(),
-            &probe_spec(),
-            DEFAULT_COLS,
-            DEFAULT_ROWS,
-            None,
-            None,
-            None,
-            None,
-            None,
-            &LaunchArtifacts::default(),
-        )
+        let parts = backend::open_spawn(crate::backend::native::native_harness(&claude_stream_json_command()).expect("a native launch"), &claude_stream_json_command(), &probe_spec(), DEFAULT_COLS, DEFAULT_ROWS, None, None, None, None, None, &LaunchArtifacts::default())
         .expect("open_spawn");
         let caps = parts.transport.capabilities();
         assert!(
@@ -3616,18 +3714,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn terminal_backend_hands_over_pty() {
-        let parts = backend::open_spawn(
-            &claude_terminal_command(),
-            &probe_spec(),
-            DEFAULT_COLS,
-            DEFAULT_ROWS,
-            None,
-            None,
-            None,
-            None,
-            None,
-            &LaunchArtifacts::default(),
-        )
+        let parts = backend::open_spawn(crate::backend::native::native_harness(&claude_terminal_command()).expect("a native launch"), &claude_terminal_command(), &probe_spec(), DEFAULT_COLS, DEFAULT_ROWS, None, None, None, None, None, &LaunchArtifacts::default())
         .expect("open_spawn");
         let caps = parts.transport.capabilities();
         assert!(
@@ -4022,7 +4109,7 @@ mod tests {
             panic!("the delivered failure was not read as a failure");
         };
         assert_eq!(
-            backend::resume_failure_kind(&codex_app_server_command(), &reason),
+            backend::resume_failure_kind(crate::backend::native::native_harness(&codex_app_server_command()).expect("a native launch"), &reason, &crate::backend::CallCtx::capped()),
             Some(AgentFailureKind::NoConversationToResume),
             "the reason does not reach the classification — then the contextual default is stamped as the last failure instead of the cause"
         );
@@ -4526,6 +4613,92 @@ mod tests {
         assert!(manager.profiles.set_last_failure(id, None, Some(EARLIER)));
     }
 
+    /// A registry answering every id with one unavailability — what a plugin harness that failed, was switched off or is
+    /// still loading looks like to the manager.
+    struct Unavailable(crate::harness_lookup::HarnessUnavailable);
+
+    impl HarnessLookup for Unavailable {
+        fn get(
+            &self,
+            _: &str,
+            _: &CallCtx,
+        ) -> Result<HarnessHandle, crate::harness_lookup::HarnessUnavailable> {
+            Err(self.0.clone())
+        }
+        fn known(&self, _: &str) -> Result<(), crate::harness_lookup::HarnessUnavailable> {
+            Err(self.0.clone())
+        }
+        fn list(&self) -> Vec<crate::harness_lookup::HarnessListing> {
+            Vec::new()
+        }
+    }
+
+    /// ★An unavailable harness fails the wake with its reason and records it — never a silent fresh start★ (ADR-0082 ·
+    /// ADR-0441): every activation entry (caller activation, the wake-mode question, boot restore) answers the reason, the
+    /// entry's last failure is recorded and nothing launches.
+    #[test]
+    fn an_unavailable_harness_fails_the_wake_with_its_reason_and_records_it() {
+        use crate::harness_lookup::HarnessUnavailable;
+        for unavailable in [
+            HarnessUnavailable::Unknown,
+            HarnessUnavailable::Loading,
+            HarnessUnavailable::NotYetSupported,
+            HarnessUnavailable::Error("bad manifest".into()),
+            HarnessUnavailable::Disabled("3 traps".into()),
+        ] {
+            let manager = bare_manager().with_harnesses(Arc::new(Unavailable(unavailable.clone())));
+            let mut profile = claude_profile_that_cannot_launch();
+            profile.backend_session_id = Some(Uuid::new_v4());
+            manager.profiles.upsert(profile.clone());
+            let reason = format!("agent harness 'claude' unavailable: {unavailable}");
+
+            for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
+                seed_earlier_failure(&manager, profile.id);
+                let err = manager
+                    .activate_profile(&profile, mode)
+                    .expect_err("an unavailable harness");
+                assert_eq!(err.to_string(), PtyError::SpawnFailed(reason.clone()).to_string(), "{mode:?}");
+                assert_eq!(
+                    last_failure_of(&manager, profile.id),
+                    Some(AgentFailureKind::SpawnFailed),
+                    "{unavailable:?} {mode:?}: recorded"
+                );
+            }
+            seed_earlier_failure(&manager, profile.id);
+            assert!(manager.activation_mode(&profile, false).is_err(), "{unavailable:?}");
+            assert_eq!(last_failure_of(&manager, profile.id), Some(AgentFailureKind::SpawnFailed));
+            match manager.restore_one(&profile) {
+                RestoreOutcome::Failed { reason: got } => assert_eq!(got, PtyError::SpawnFailed(reason.clone()).to_string()),
+                other => panic!("{unavailable:?}: {other:?}"),
+            }
+            assert!(manager.list_agents().is_empty(), "{unavailable:?}: nothing launched");
+            let _ = std::fs::remove_dir(&profile.cwd);
+        }
+    }
+
+    /// The wake mode asks the harness: a resumable harness with a stored id resumes, an explicit resume resumes, a
+    /// `Program` launch (no lookup) starts fresh.
+    #[test]
+    fn the_wake_mode_asks_the_harness_and_an_explicit_resume_wins() {
+        let manager = bare_manager();
+        let mut claude = claude_profile_that_cannot_launch();
+        assert_eq!(manager.activation_mode(&claude, false).unwrap(), SpawnMode::Fresh);
+        claude.backend_session_id = Some(Uuid::new_v4());
+        assert_eq!(manager.activation_mode(&claude, false).unwrap(), SpawnMode::Resume);
+        let mut program = claude.clone();
+        program.command = AgentLaunch::program("cmd.exe", vec![]);
+        let none = manager.with_harnesses(Arc::new(Unavailable(
+            crate::harness_lookup::HarnessUnavailable::Unknown,
+        )));
+        assert_eq!(
+            none.activation_mode(&program, false).unwrap(),
+            SpawnMode::Fresh,
+            "a program launch never asks the registry"
+        );
+        assert_eq!(none.activation_mode(&program, true).unwrap(), SpawnMode::Resume);
+        let _ = std::fs::remove_dir(&claude.cwd);
+    }
+
     /// The caller activation's in-flight check answers the working-folder variant for both modes — nothing launched,
     /// nothing recorded.
     #[test]
@@ -4573,11 +4746,11 @@ mod tests {
             Err(PtyError::WorkingFolderChanging)
         ));
         assert!(matches!(
-            manager.spawn_fresh_settled(&fresh, Entry::Caller),
+            manager.spawn_fresh_settled(&manager.resolve_harness(&fresh).unwrap(), &fresh, Entry::Caller),
             Err(PtyError::WorkingFolderChanging)
         ));
         assert!(matches!(
-            manager.resume_no_fallback(&resume, Entry::Caller),
+            manager.resume_no_fallback(&manager.resolve_harness(&resume).unwrap(), &resume, Entry::Caller),
             Err(PtyError::WorkingFolderChanging)
         ));
         for p in [&fresh, &resume] {
@@ -4711,7 +4884,7 @@ mod tests {
             .next()
             .expect("up to the next function");
         assert!(
-            activate.contains("self.spawn_fresh_settled(profile, Entry::Caller)"),
+            activate.contains("self.spawn_fresh_settled(&harness, profile, Entry::Caller)"),
             "the Fresh branch of manual activation went back to a verb that does not run the decision, or does not carry the caller entry: {activate}"
         );
 
@@ -4723,23 +4896,23 @@ mod tests {
             .next()
             .expect("up to the next function");
         assert!(
-            restore.contains("self.spawn_fresh_settled(profile, Entry::Internal)"),
+            restore.contains("self.spawn_fresh_settled(&harness, profile, Entry::Internal)"),
             "the non-resume branch of boot restore went back to a verb that does not run the decision, or does not carry the internal entry: {restore}"
         );
 
         // ★The two entries pass **different entry values** to **the same verb** (ADR-0291 E3)★ — per-entry launch copies would bring back 「the decision splits per entry and one falls behind」 (ADR-0082 · ADR-0201 · ADR-0202).
         assert!(
-            activate.contains(".resume_no_fallback(profile, Entry::Caller)"),
+            activate.contains(".resume_no_fallback(&harness, profile, Entry::Caller)"),
             "the resume branch of manual activation does not carry the caller entry: {activate}"
         );
         assert!(
-            restore.contains(".resume_no_fallback(profile, Entry::Internal)"),
+            restore.contains(".resume_no_fallback(&harness, profile, Entry::Internal)"),
             "the resume branch of boot restore does not carry the internal entry: {restore}"
         );
         let spawn_agent =
             squashed_production_body("pub fn spawn_agent(", "fn spawn_agent_watching_link(");
         assert!(
-            spawn_agent.contains("self.spawn_agent_watching_link(profile,mode,Entry::Caller)"),
+            spawn_agent.contains("self.spawn_agent_watching_link(&harness,profile,mode,Entry::Caller)"),
             "the instant creation entry does not carry the caller entry: {spawn_agent}"
         );
         for (name, body) in [
@@ -4770,14 +4943,14 @@ mod tests {
         // The two verbs pass the received value as is, and the shared body uses that value to choose the entry of ① registration · ③ clearing.
         let fresh = squashed_production_body("fn spawn_fresh_settled(", "fn spawn_session(");
         assert!(
-            fresh.contains("self.spawn_agent_watching_link(profile,SpawnMode::Fresh,entry)"),
+            fresh.contains("self.spawn_agent_watching_link(harness,profile,SpawnMode::Fresh,entry)"),
             "the Fresh verb does not pass the received entry: {fresh}"
         );
         let resume =
             squashed_production_body("fn resume_no_fallback(", "fn tear_down_failed_activation(");
         for call in [
-            "self.spawn_fresh_settled(profile,entry)",
-            "self.spawn_agent_watching_link(profile,SpawnMode::Resume,entry)",
+            "self.spawn_fresh_settled(harness,profile,entry)",
+            "self.spawn_agent_watching_link(harness,profile,SpawnMode::Resume,entry)",
         ] {
             assert!(
                 resume.contains(call),
@@ -5034,32 +5207,23 @@ mod tests {
             other => panic!("premise: observed as a failure — got {other:?}"),
         };
         assert_eq!(
-            backend::resume_failure_kind(&codex_app_server_command(), &carried),
+            backend::resume_failure_kind(crate::backend::native::native_harness(&codex_app_server_command()).expect("a native launch"), &carried, &crate::backend::CallCtx::capped()),
             Some(AgentFailureKind::NoConversationToResume),
             "the delivered reason did not get out of the decision — the contextual default (early exit) is stamped as the last failure instead of the cause: verdict={verdict:?}"
         );
     }
 
-    fn codex_app_server_command() -> crate::profile::AgentCommand {
-        crate::profile::AgentCommand::Codex {
-            extra_args: vec![],
-            output_format: crate::profile::AgentOutputFormat::StreamJson,
-        }
+    fn codex_app_server_command() -> crate::profile::AgentLaunch {
+        crate::profile::AgentLaunch::harness("codex", crate::profile::AgentOutputFormat::StreamJson, vec![])
     }
 
-    fn claude_terminal_command() -> crate::profile::AgentCommand {
-        crate::profile::AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: crate::profile::AgentOutputFormat::Terminal,
-        }
+    fn claude_terminal_command() -> crate::profile::AgentLaunch {
+        crate::profile::AgentLaunch::harness("claude", crate::profile::AgentOutputFormat::Terminal, vec![])
     }
 
     #[cfg(windows)]
-    fn claude_stream_json_command() -> crate::profile::AgentCommand {
-        crate::profile::AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: crate::profile::AgentOutputFormat::StreamJson,
-        }
+    fn claude_stream_json_command() -> crate::profile::AgentLaunch {
+        crate::profile::AgentLaunch::harness("claude", crate::profile::AgentOutputFormat::StreamJson, vec![])
     }
 
     // ── ADR-0172: the decision also stands on **evidence**, not only death ────────────────────────────────
@@ -5080,7 +5244,7 @@ mod tests {
         //   out "passing by hitting the deadline" (cost: a slow red on regression).
         let verdict = manager.early_activation_verdict(
             id,
-            &claude_terminal_command(),
+            crate::backend::native::native_harness(&claude_terminal_command()).expect("a native launch"),
             Duration::from_secs(30),
             LINK_RESOLUTION_BACKSTOP,
         );
@@ -5121,7 +5285,7 @@ mod tests {
 
         let verdict = manager.early_activation_verdict(
             id,
-            &claude_terminal_command(),
+            crate::backend::native::native_harness(&claude_terminal_command()).expect("a native launch"),
             Duration::from_millis(250),
             LINK_RESOLUTION_BACKSTOP,
         );
@@ -5152,7 +5316,7 @@ mod tests {
 
         let verdict = manager.early_activation_verdict(
             id,
-            &claude_terminal_command(),
+            crate::backend::native::native_harness(&claude_terminal_command()).expect("a native launch"),
             Duration::from_secs(5),
             LINK_RESOLUTION_BACKSTOP,
         );
@@ -5171,7 +5335,7 @@ mod tests {
             ),
         };
         assert_eq!(
-            backend::resume_failure_kind(&claude_terminal_command(), &evidence),
+            backend::resume_failure_kind(crate::backend::native::native_harness(&claude_terminal_command()).expect("a native launch"), &evidence, &crate::backend::CallCtx::capped()),
             Some(AgentFailureKind::NoConversationToResume),
             "even with the console ring empty, stderr must set up the classification — got evidence {evidence:?}"
         );
@@ -5442,7 +5606,7 @@ mod tests {
     pub(super) fn agent_profile(cwd: &str, display_name: Option<&str>) -> AgentProfile {
         let mut p = AgentProfile::new(
             "raw".into(),
-            crate::profile::AgentCommand::Shell {
+            crate::profile::AgentLaunch::Program {
                 program: engram_dashboard_platform::shell::default_shell().to_string(),
                 args: vec![],
             },
@@ -6750,7 +6914,7 @@ mod tests {
 
         let manager = bare_manager();
         let mut draft = agent_profile(&std::env::temp_dir().to_string_lossy(), Some("tail-probe"));
-        draft.command = AgentCommand::Shell {
+        draft.command = AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec!["/c".into(), batch.to_string_lossy().to_string()],
         };
@@ -6764,7 +6928,7 @@ mod tests {
         // ★A shell profile, so the diagnostic buffer is empty (the PTY merges stderr into the console)★ — the evidence here is solely **the console tail**, which this test measures.
         let EarlyVerdict::Terminal { status, evidence } = manager.early_activation_verdict(
             profile.id,
-            &claude_terminal_command(),
+            crate::backend::native::native_harness(&claude_terminal_command()).expect("a native launch"),
             Duration::from_secs(10),
             LINK_RESOLUTION_BACKSTOP,
         ) else {
@@ -6783,7 +6947,7 @@ mod tests {
         );
         // That tail actually continues into the classification (claude vocabulary — runs only dispatch without a real claude).
         assert_eq!(
-            backend::resume_failure_kind(&claude_terminal_command(), &evidence),
+            backend::resume_failure_kind(crate::backend::native::native_harness(&claude_terminal_command()).expect("a native launch"), &evidence, &crate::backend::CallCtx::capped()),
             Some(AgentFailureKind::NoConversationToResume),
             "the tail read from the real session must be classified as no conversation to resume"
         );
@@ -6859,7 +7023,7 @@ mod tests {
         // Reading but not passing would let a state where only the order above matches and the value is `None` pass green.
         let spec_call_end = code[spec_built..]
             .iter()
-            .position(|l| l.starts_with(");"))
+            .position(|l| *l == ")" || l.starts_with(");"))
             .expect("end of the spec assembly call");
         let spec_call = &code[spec_built..spec_built + spec_call_end];
         assert!(
@@ -6941,6 +7105,42 @@ mod tests {
             .replace(",)", ")")
     }
 
+    /// A launch's harness calls answer within the launch budget: [`AgentManager::launch_call_ctx`] is the launch reply bound
+    /// from now, and both the activation's resolve and the spawn body take their context from it — not the shorter call cap
+    /// of a caller without a budget.
+    // ADR-0360
+    // ADR-0441
+    #[test]
+    fn a_launch_takes_its_harness_call_deadline_from_the_launch_budget() {
+        let bound = Duration::from_secs(crate::types::LAUNCH_REPLY_BOUND_SECS);
+        assert!(
+            bound > crate::backend::CALL_CAP,
+            "the premise: the budget is longer than the call cap"
+        );
+        let before = Instant::now();
+        let ctx = AgentManager::launch_call_ctx();
+        let after = Instant::now();
+        assert!(
+            ctx.deadline() >= before + bound && ctx.deadline() <= after + bound,
+            "the deadline is the launch reply bound from now"
+        );
+        let resolve = squashed_production_body("fn resolve_harness(", "fn launch_call_ctx(");
+        assert!(
+            resolve.contains("&Self::launch_call_ctx())"),
+            "the activation's resolve does not take the launch budget: {resolve}"
+        );
+        let spawning =
+            squashed_production_body("fn spawn_agent_watching_link(", "pub fn activate_profile(");
+        assert!(
+            spawning.contains("letcall=Self::launch_call_ctx();"),
+            "the spawn body does not take the launch budget"
+        );
+        assert!(
+            !spawning.contains("CallCtx::capped()") && !resolve.contains("CallCtx::capped()"),
+            "a launch fell back to the call cap"
+        );
+    }
+
     /// ★The queued input registry is carried on the spawn path (ADR-0231)★ — wiring pinned in the source: the core gets this incarnation's new registry + the manager's waiting-list table, registered **before** the sessions
     /// map insert. Omitting either compiles; the symptom is the user list invisible to mail (mail reaches stdin before user text).
     #[test]
@@ -7004,7 +7204,7 @@ mod tests {
         //   measured by `only_a_backend_that_assigns_ids_gets_one_handed_over`.
         assert!(
             spawning
-                .contains("letsid=session_id_to_hand_over(&profile.command,mode,stored_handle);"),
+                .contains("letsid=session_id_to_hand_over(harness,&profile.command,mode,stored_handle);"),
             "the sid to put into the latch does not go through the issuing-axis decision (`session_id_to_hand_over`)"
         );
         let offer = spawning.find("ifletSome(s)=sid{latch.offer(").expect(
@@ -7551,10 +7751,7 @@ mod tests {
         let path = dir.to_string_lossy().to_string();
         AgentProfile::new(
             "raw".into(),
-            AgentCommand::Claude {
-                extra_args: vec![],
-                output_format: crate::profile::AgentOutputFormat::Terminal,
-            },
+            AgentLaunch::harness("claude", crate::profile::AgentOutputFormat::Terminal, vec![]),
             dir,
             vec![("PATH".into(), path)],
             false,
@@ -7735,10 +7932,7 @@ mod tests {
             let (tx, specs) = std::sync::mpsc::channel();
             *engram_dashboard_base::sync::lock(&manager.spec_probe) = Some(tx);
             let mut profile = agent_profile("C:/hash/work", Some("hash"));
-            profile.command = AgentCommand::Codex {
-                extra_args: Vec::new(),
-                output_format: crate::profile::AgentOutputFormat::StreamJson,
-            };
+            profile.command = AgentLaunch::harness("codex", crate::profile::AgentOutputFormat::StreamJson, Vec::new());
             profile.last_applied_instructions_hash = Some(stored.to_string());
             manager.profiles.upsert(profile.clone());
             profile.last_applied_instructions_hash = Some(caller_copy.to_string());

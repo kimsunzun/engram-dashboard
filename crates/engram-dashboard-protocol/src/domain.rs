@@ -166,46 +166,32 @@ pub enum EnvelopeFormat {
     Colon,
 }
 
-/// Wire mirror of agent `profile::AgentCommand`.
+/// Wire mirror of agent `profile::AgentLaunch` — what an agent launches: an agent harness by id, or a plain program. Carried by
+/// the profile wire (`AgentProfile.command`) and by the two create packets (`SpawnByCwd.launch` · `CreateProfile.launch`).
+// ADR-0441
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, TS)]
 #[serde(tag = "kind")]
 #[ts(export)]
 pub enum AgentSpawnCommand {
-    /// extra_args are the user's additional arguments excluding session arguments.
-    /// output_format is `#[serde(default)]`, so an old packet without this field is absorbed as Terminal.
-    Claude {
-        extra_args: Vec<String>,
+    /// An agent harness. `harness` = its id (`harness.list`; any case — the daemon folds it and refuses an id it does not
+    /// accept with the unknown-backend wording). `mode`: absent = the door's default (a create packet only — the profile wire
+    /// always carries it). `extra_args` = the user's additional arguments excluding those the harness assembles; absent = none.
+    Harness {
+        harness: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        mode: Option<AgentOutputFormat>,
         #[serde(default)]
-        output_format: AgentOutputFormat,
-    },
-    Shell {
-        program: String,
-        args: Vec<String>,
-    },
-    /// extra_args are the user's additional arguments excluding the interactive arguments (`--cd`·`-s`·`-a`) — that assembly is done by the core's
-    /// codex backend, and this wire carries the list as is.
-    /// output_format has the same contract as sibling `Claude` (`#[serde(default)]` → Terminal if absent), but
-    /// **what it splits is different**: in codex this value splits the interactive TUI and the resident JSON server (`codex app-server`)
-    /// (core `backend::codex::is_app_server`).
-    Codex {
         extra_args: Vec<String>,
-        #[serde(default)]
-        output_format: AgentOutputFormat,
     },
+    /// A plain program — not a harness.
+    Program { program: String, args: Vec<String> },
 }
 
-/// The field with which a spawn packet picks **which backend to launch**. If `AgentSpawnCommand` is 「what, with which arguments」,
-/// this is a narrow vocabulary that picks only 「which program」 — used by an entry point that cannot decide the arguments yet (`SpawnByCwd`).
-///
-/// ★Absence means error (user decision 2026-09-07)★: the daemon refuses a packet that leaves this field empty. With a default,
-/// every new spawn entry point would fail to tell apart **not choosing** and **choosing claude**, and that silent
-/// default would become 「an agent different from the requested one started」.
-/// ★Why the spelling is lowercase★: this value must be the same word as the string coming from the invoke surface (the `backend` argument of `spawn_into`),
-/// and that spot was already written as `"claude"` (the same reason as sibling `EnvelopeFormat`).
-/// ★The accepted spelling is case-insensitive · **the emitted spelling is lowercase only**★: what fills this field
-/// is a word typed by hand by a person·LLM (`backend` of `agent.spawnInto`, the frontend's `SpawnByCwd`), and there
-/// `Claude` is not a typo but the same meaning. Conversely, widening the emitting side would make the profile file and the ts-rs union
-/// diverge, so [`Serialize`](serde::Serialize) stays as the derive.
+/// The usage wire's vendor word (`UsageSubscribe.vendors` · `UsageLimitSnapshot.vendor` · `RefreshUsageLimits`) — kept as a closed
+/// vocabulary until the usage wire is rewritten; the spawn packets carry harness ids ([`AgentSpawnCommand`]).
+/// ★The accepted spelling is case-insensitive and trimmed · **the emitted spelling is lowercase only**★ (every id entry folds,
+/// ADR-0441); widening the emitting side would make the ts-rs union diverge, so [`Serialize`](serde::Serialize) stays as the derive.
 // `Ord` = declaration order — no meaning, used only as the key of an ordered set (the shell's usage interest `BTreeSet`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, TS)]
 #[serde(rename_all = "lowercase")]
@@ -232,7 +218,7 @@ impl AgentBackendKind {
 impl<'de> serde::Deserialize<'de> for AgentBackendKind {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let raw = <String as serde::Deserialize>::deserialize(d)?;
-        let folded = raw.to_ascii_lowercase();
+        let folded = raw.trim().to_ascii_lowercase();
         AgentBackendKind::ALL
             .iter()
             .find(|(_, word)| *word == folded)
@@ -536,28 +522,30 @@ impl std::fmt::Debug for UsageStateDetail {
 mod tests {
     use super::*;
 
-    /// An old packet without `output_format` (old daemon). `#[serde(default)]` covers only old daemon → new shell: without it the whole `ProfileList` fails to deserialize
-    /// (failure unit: v4 entry of [`crate::PROTOCOL_VERSION`]); the opposite direction relies on serde's unknown-field tolerance, not measured here.
+    /// A harness launch without `mode` (a create packet leaving the door's default) reads as `None` — never as a pinned mode.
+    // ADR-0441
     #[test]
     fn codex_spawn_command_without_output_format_defaults_to_terminal() {
-        let legacy = r#"{ "kind": "Codex", "extra_args": ["--foo"] }"#;
-        let cmd: AgentSpawnCommand = serde_json::from_str(legacy).expect("deserialize old packet");
+        let packet = r#"{ "kind": "Harness", "harness": "codex", "extra_args": ["--foo"] }"#;
+        let cmd: AgentSpawnCommand = serde_json::from_str(packet).expect("deserialize packet");
         assert_eq!(
             cmd,
-            AgentSpawnCommand::Codex {
+            AgentSpawnCommand::Harness {
+                harness: "codex".to_string(),
+                mode: None,
                 extra_args: vec!["--foo".to_string()],
-                output_format: AgentOutputFormat::Terminal,
             }
         );
     }
 
-    /// Carried values come back as is — with the item above alone, it would be green even if this type **pinned** `Terminal`.
+    /// Carried values come back as is — with the item above alone, it would be green even if this type **pinned** a mode.
     #[test]
     fn codex_spawn_command_roundtrips_both_modes() {
         for mode in [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson] {
-            let cmd = AgentSpawnCommand::Codex {
+            let cmd = AgentSpawnCommand::Harness {
+                harness: "codex".to_string(),
+                mode: Some(mode),
                 extra_args: vec![],
-                output_format: mode,
             };
             let json = serde_json::to_string(&cmd).expect("serialize");
             assert_eq!(
@@ -568,16 +556,18 @@ mod tests {
         }
     }
 
-    /// Hand-typed words are case-insensitive (`agent.spawnInto` / `SpawnByCwd` carry strings typed by a person·LLM).
+    /// The usage wire's vendor word folds case and trims like every id entry (ADR-0441).
     #[test]
     fn backend_kind_accepts_any_casing() {
         for (raw, want) in [
             ("claude", AgentBackendKind::Claude),
             ("Claude", AgentBackendKind::Claude),
             ("CLAUDE", AgentBackendKind::Claude),
+            (" claude ", AgentBackendKind::Claude),
             ("codex", AgentBackendKind::Codex),
             ("Codex", AgentBackendKind::Codex),
             ("CODEX", AgentBackendKind::Codex),
+            ("codex\t", AgentBackendKind::Codex),
         ] {
             let got: AgentBackendKind =
                 serde_json::from_value(serde_json::Value::String(raw.to_string()))

@@ -13,7 +13,7 @@
 //!   them).
 //!
 //! Callers reach it without an agent (checking a settings asset, previewing a folder), so it is not an
-//! [`super::AgentBackend`] method — the same reason as [`super::usage_probes`].
+//! [`super::AgentHarness`] method — the same reason as [`super::usage_probes`].
 // ADR-0359
 // ADR-0334
 // ADR-0004
@@ -30,7 +30,7 @@ use crate::launch::{Notice, Reason};
 use crate::profile::AgentOutputFormat;
 
 /// One backend's settings knowledge. Implementations are stateless singletons.
-pub trait SettingsCheck: Send + Sync {
+pub trait SettingsView: Send + Sync {
     /// The backend word this check belongs to — the same spelling as [`crate::launch::backend_word`] (lowercase).
     fn backend(&self) -> &'static str;
 
@@ -123,7 +123,7 @@ pub trait SettingsCheck: Send + Sync {
     ) -> NativeSkillRoots;
 
     /// The skills this backend loads from one skill root, predicted from a listing of that root (paths relative to
-    /// the root) — the same walk and format check as the skill roots inside [`SettingsCheck::folder_load_set`].
+    /// the root) — the same walk and format check as the skill roots inside [`SettingsView::folder_load_set`].
     /// Fills `loads` (`Skill` rows only), `skill_names`, `malformed` and `unsure`.
     fn root_skills(
         &self,
@@ -133,7 +133,7 @@ pub trait SettingsCheck: Send + Sync {
     ) -> FolderLoadSet;
 }
 
-/// The notice codes of [`SettingsCheck::notice_codes`]. `None` = this backend · mode never emits that notice.
+/// The notice codes of [`SettingsView::notice_codes`]. `None` = this backend · mode never emits that notice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NoticeCodes {
     /// Library instructions or skills this mode does not load (e.g. [`crate::launch::CODEX_TERMINAL_OMITTED`]).
@@ -147,7 +147,7 @@ pub struct NoticeCodes {
     pub hooks_omitted: Option<&'static str>,
 }
 
-/// Where a backend's own skill folders are looked for ([`SettingsCheck::native_skill_roots`]).
+/// Where a backend's own skill folders are looked for ([`SettingsView::native_skill_roots`]).
 pub struct NativePlaces<'a> {
     pub home: &'a Path,
     /// The agent's normalized working folder.
@@ -156,7 +156,7 @@ pub struct NativePlaces<'a> {
     pub env: &'a dyn Fn(&str) -> Option<String>,
 }
 
-/// The candidates of [`SettingsCheck::native_skill_roots`]. All empty = no native roots to look at.
+/// The candidates of [`SettingsView::native_skill_roots`]. All empty = no native roots to look at.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NativeSkillRoots {
     /// Roots read as they are (absolute).
@@ -167,7 +167,7 @@ pub struct NativeSkillRoots {
     pub project_markers: Vec<String>,
 }
 
-/// The result of [`SettingsCheck::skill_format`].
+/// The result of [`SettingsView::skill_format`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkillFormat {
     /// The backend loads the skill without a format check.
@@ -178,14 +178,14 @@ pub enum SkillFormat {
     Invalid(Reason),
 }
 
-/// One launch command line as [`SettingsCheck::command_line_fits`] counts it.
+/// One launch command line as [`SettingsView::command_line_fits`] counts it.
 pub struct CommandLine<'a> {
     pub mode: AgentOutputFormat,
     /// The normalized working folder (codex terminal puts it on the line with `--cd`).
     pub cwd: &'a Path,
     /// The agent's pass-through arguments (`command.extra_args`).
     pub extra_args: &'a [String],
-    /// What [`SettingsCheck::command_line_args`] returned for the attached raw values, concatenated in attach
+    /// What [`SettingsView::command_line_args`] returned for the attached raw values, concatenated in attach
     /// order — every argument (flags included) those values give, as returned.
     pub config_args: &'a [String],
     /// The origin of each argument of `config_args`, at the same index — built in the same loop, so the two have the
@@ -209,17 +209,17 @@ pub struct ConfigOrigin {
     pub line: Option<u32>,
 }
 
-/// The `args` key of a [`SettingsCheck::command_line_fits`] refusal or notice that names a hook component (its
+/// The `args` key of a [`SettingsView::command_line_fits`] refusal or notice that names a hook component (its
 /// library path).
 // ADR-0420
 pub const SUBJECT_HOOK_ARG: &str = "hook";
 
-/// The `args` key of a [`SettingsCheck::command_line_fits`] refusal or notice that names a settings asset (a
+/// The `args` key of a [`SettingsView::command_line_fits`] refusal or notice that names a settings asset (a
 /// [`ConfigOrigin::source`]); the reason's `line` is the field's line.
 // ADR-0420
 pub const SUBJECT_SOURCE_ARG: &str = "source";
 
-/// What a [`SettingsCheck::command_line_fits`] refusal is about — the entry the caller carries it on, read from its
+/// What a [`SettingsView::command_line_fits`] refusal is about — the entry the caller carries it on, read from its
 /// `args` only.
 // ADR-0420
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -348,7 +348,7 @@ pub struct FrontMatterError {
     pub line: Option<u32>,
 }
 
-/// The result of [`SettingsCheck::folder_load_set`].
+/// The result of [`SettingsView::folder_load_set`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FolderLoadSet {
     /// Files the backend loads, in listing order.
@@ -371,7 +371,7 @@ pub struct FolderLoadSet {
     /// The rows of `loads` the launch itself carries from this folder in this mode — an `Instructions` row joins the
     /// merged instructions, a `SkillRoot` row is passed as an extra skill root. Empty when the backend reads the folder
     /// itself (it gets the folder path) or loads nothing from it in this mode, and in a
-    /// [`SettingsCheck::root_skills`] answer. An `Instructions` row is carried only after `read` of that file
+    /// [`SettingsView::root_skills`] answer. An `Instructions` row is carried only after `read` of that file
     /// succeeded — the launch check takes the file's text from that read.
     // ADR-0341
     pub carried: Vec<FolderLoad>,

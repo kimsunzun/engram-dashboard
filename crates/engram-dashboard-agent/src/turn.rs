@@ -7,7 +7,7 @@
 //!   idle; input locking wants another bound), and policy here would force one consumer's judgment on all.
 //!
 //! ★The event→signal **mapping is not here** (ADR-0004/0110 decision 4)★: which output event is turn progress is backend knowledge
-//!   (`backend::AgentBackend::turn_classifier`); this module knows only the signal vocabulary (`TurnSignal`) and accumulation.
+//!   (`backend::AgentHarness::turn_classifier`); this module knows only the signal vocabulary (`TurnSignal`) and accumulation.
 //!
 //! ★The write path = `OutputCore::emit` alone, but with **two callers** (load-bearing)★: ① the output pump thread ② the input echo path
 //!   (`AgentSession::write_input_observed` — the injecting thread: the mail flush lane's blocking thread · the MCP HTTP handler · the Tauri

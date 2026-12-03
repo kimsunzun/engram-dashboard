@@ -152,7 +152,7 @@ impl ListName {
 }
 
 /// A settings file: `raw` = every top-level key other than `kind` · `version` · `description`, in file order. Which
-/// field belongs to a backend is decided later by `Backends::for_word(name)`; a name no backend knows is kept.
+/// field belongs to a backend is decided later by `Backends::for_word(name, ctx)`; a name no backend knows is kept.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsDoc {
     pub version: u32,
@@ -495,7 +495,7 @@ fn read_item(
             None,
             problem(BACKEND_TAG_NOT_ALLOWED, json!({ "backend": word })),
         ),
-        Some(word) if backends.for_word(word).is_some() => (Some(word.clone()), None),
+        Some(word) if backends.knows(word) => (Some(word.clone()), None),
         Some(word) => {
             return (
                 None,
@@ -993,7 +993,7 @@ mod tests {
             &preset(
                 "skills:\n- {path: a, backend: CODEX}\n- {path: b, backend: claude}\n- {path: c, backend: fakebe}\n",
             ),
-            &AgentBackends,
+            &AgentBackends::native(),
         )
         .unwrap();
         assert_eq!(doc.skills.len(), 2);

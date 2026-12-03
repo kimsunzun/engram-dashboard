@@ -1,26 +1,27 @@
-//! AgentBackend — a trait producing per-backend command specs + free-function dispatch.
+//! Agent harnesses — the [`AgentHarness`] trait ([`harness`]), the native implementations and the dispatch helpers over a
+//!   resolved harness.
 //!
 //! The transport (PtyTransport) does not know claude/codex; only the `backend/<name>/` folder knows which program is which.
 //!
-//! ★This file names no backend's item★: a backend name is written only in the **registry** (`pub mod` · `pub use` ·
-//! static singletons · the usage-probe table [`usage_probes`] · the settings-check table [`settings_checks`]) and the
-//! **two dispatch tables** (`backend_for` · `backend_for_encoder`). Every piece of backend knowledge comes out only
-//! through [`AgentBackend`] methods and the [`UsageProbe`] · [`SettingsCheck`] implementations. The gate is in the
+//! ★This file names no harness's item★: a harness name is written only in `pub mod` · `pub use` and in [`native`] (the native
+//! registrations, the usage-probe table and the encoder exception). Every piece of harness knowledge comes out only through
+//! [`AgentHarness`] methods and the [`UsageProbe`] · [`SettingsView`] implementations. The gate is in the
 //! `backend/claude/mod.rs` header.
 //!
 //! tauri import 0.
 
 pub mod claude;
 pub mod codex;
-pub mod gemini;
+pub mod harness;
 pub mod hooks;
+pub mod native;
 pub mod settings_check;
 pub mod shell;
 
 pub use claude::ClaudeBackend;
 pub use codex::CodexBackend;
-pub use gemini::GeminiBackend;
-pub use settings_check::SettingsCheck;
+pub use harness::{AgentHarness, CallCtx, HarnessCallError, CALL_CAP};
+pub use settings_check::SettingsView;
 pub use shell::ShellBackend;
 
 use std::path::{Path, PathBuf};
@@ -30,9 +31,8 @@ use uuid::Uuid;
 
 use crate::failure::AgentFailureKind;
 use crate::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
-use crate::profile::{AgentCommand, AgentProfile, SpawnMode};
+use crate::profile::{AgentLaunch, AgentProfile, SpawnMode};
 use crate::session_tracker::SessionIdSource;
-use crate::transport::pty::PtyTransport;
 use crate::transport::{AgentTransport, LinkSink, OutputDecoder};
 use crate::turn::TurnSignal;
 use crate::types::{
@@ -158,7 +158,7 @@ pub(crate) fn inject_cli_entrance(env: &mut Vec<(String, String)>, endpoint: &Co
 /// ★This shape keeps `ProfileRegistry` out of `backend/` (ADR-0004)★: visible here, the link would know the profile schema; the assembly
 ///   point wraps its recording means in this verb.
 /// ★No backend in the name is part of the contract★ — a name "for codex" leaks the same isolation. ★One verb is part of the contract★ — no
-///   second verb asking "was it recorded"; the call **order** stands in its place (see [`AgentBackend::open_spawn`]).
+///   second verb asking "was it recorded"; the call **order** stands in its place (see [`AgentHarness::open_spawn`]).
 ///
 /// No return: **a failure does not go back to the caller** — the recording side swallows it into a log, so 「it was persisted」 must not be
 ///   inferred from this port returning.
@@ -185,442 +185,7 @@ pub type SessionIdSink = Arc<dyn Fn(&str) + Send + Sync>;
 // ADR-0231
 // ADR-0337
 pub type FirstTurnSink = Arc<dyn Fn(bool) + Send + Sync>;
-
-/// Implemented as a unit struct and used as &'static — stateless.
-pub trait AgentBackend: Send + Sync {
-    /// Whether **we** draw the session id and hand it to this program at spawn.
-    ///
-    /// If true, the manager draws a uuid on every Fresh, passes it as the `session_id` of [`AgentBackend::build_spec`], and persists it to
-    ///   the profile **at the first submission** (ADR-0226 — not at spawn). The sid drift observer takes it as its reference too.
-    ///
-    /// ★Do not read false as 「there is no session」★: the program may **issue its own** id; planting our uuid would leave a value the
-    ///   program never uses in the profile and the resume decision on that fake value. Whether it can resume is the separate axis
-    /// ([`AgentBackend::can_resume_stored_session`]).
-    // ADR-0185
-    fn assigns_session_id(&self, command: &AgentCommand) -> bool;
-
-    /// **Can this command be resumed with the backend sid stored in the profile**.
-    ///
-    /// Boot restore and the activation entry decide 「Resume or Fresh」 from this together with whether a sid exists. It **does not ask who
-    ///   issued** the sid (ADR-0185), only whether the stored value is used for resuming.
-    ///
-    /// ★It receives `command`★: even one program **differs by the shape it is launched in** — an argument-less predicate would apply one
-    ///   shape's value to the other.
-    // ADR-0185
-    fn can_resume_stored_session(&self, command: &AgentCommand) -> bool;
-
-    /// Whether this backend **consumes** the daemon control channel (MCP entry) (ADR-0086 F3).
-    /// If true, the manager calls provision before spawn (token + mcp-config) and passes the endpoint to build_spec
-    ///   (claude=`--mcp-config`). If false, the manager **does not touch provision** — a backend like shell does not touch the registry,
-    ///   so a config-write failure
-    /// cannot abort a spawn that never needed MCP.
-    ///
-    /// ★fail-closed applies only to backends that **call** provision★: for a true backend a provision Err aborts the spawn (no agent
-    ///   secretly running without a control channel).
-    fn supports_control_channel(&self) -> bool;
-
-    /// Whether this backend (program) **attaches the daemon control channel through MCP** (ADR-0099 → ADR-0209). Today claude = true
-    ///   (mcp-config file via `--mcp-config`) · codex = true (command-line override) · shell · gemini stub = false.
-    /// ★The name says 「does it accept a config」 but today's meaning is closer to 「does it use mail through MCP」 — kept knowingly
-    ///   (combination table below); 「does it consume a file」 is a separate field★.
-    /// ★Backend knowledge (ADR-0004)★: "which program consumes MCP how" is declared here — the manager does not branch with `matches!`.
-    ///
-    /// This flag drives the provision's grants and **mail permission** (`mail_allowed`). True →
-    /// `DaemonControlChannel::provision` puts the MCP bits on the endpoint (with the MCP send grant when the backend
-    /// uses mail) and refuses CLI mail;
-    /// false → no MCP bits, and CLI mail is allowed when the backend uses mail (ADR-0133). It does not decide priming —
-    /// the priming comes only from the launch materials (ADR-0370). Consistency invariant: the mail channel the priming
-    /// teaches **=** the mail channel the spawn can use — teaching a channel it cannot use brings back the send freeze,
-    /// and not teaching one it can use leaves an uncontrolled bypass surface. The control-CLI wiring goes to every spawn
-    /// regardless of this axis.
-    ///
-    /// ★**This field no longer decides the mcp-config file write — do not revert**★ (ADR-0209 · the `writes_mcp_config_file` gate of
-    ///   `control/mod.rs`): 「does it read the file we wrote」 is [`AgentBackend::writes_mcp_config_file`], and the write and its
-    ///   fail-closed `?` hang only on
-    /// that field; otherwise turning this on to match the mail axis gave codex **a plaintext Bearer token JSON nobody opens** on every spawn.
-    ///
-    /// ★All four combinations of the two fields are legitimate — especially `(true, false)`★:
-    ///   - `(true, true)` = claude. Mail through MCP, and that entry is a file we wrote (`--mcp-config`).
-    ///   - **`(true, false)` = codex. Mail through MCP but never opens that file** — attached by command-line override (`-c
-    ///   mcp_servers.<server>=…`), token in **an env that value names**; no copy can appear on disk, which is the worth of this combination.
-    ///   - `(false, false)` = shell · gemini stub. Outside the mail plane or unmeasured.
-    ///   - `(false, true)` is used by none (the file is for the MCP entry).
-    /// ★A backend that turns on only the first field and **does not look at** the second silently gets no MCP★: the second defaults to
-    ///   `false`, so a backend that **must read** the file but does not declare it gets no file, `config_path` is `None`, its
-    ///   `--mcp-config` injection runs not one
-    /// line, and the symptom is the silence of 「no tools」. A new backend must **answer both together**.
-    ///
-    /// ★false picks 「no priming」, not 「another priming」 — do not revive a variant axis★: the CLI-only copy
-    ///   (`prompts/agent-priming-cli.md`) was deleted in commit `2ef6902`. A non-MCP spawn gets no instructions, and the
-    ///   consistency invariant above holds by **teaching nothing** (a document that describes a missing tool is a lie;
-    ///   silence is not — ADR-0209 decision 3). The priming comes only from the launch materials, and the tripwire
-    ///   `tests::every_backend_with_a_settings_check_has_what_the_priming_teaches` keeps every backend that can take it
-    ///   MCP- and mail-capable (ADR-0370).
-    ///
-    /// ★Relation to `supports_control_channel`★: that is "does it **call** provision"; this is "among the channels provision attaches,
-    ///   **can it plug in MCP**" — orthogonal. Claude and codex are both true here (codex's attachment is not a file — table above), shell
-    ///   · gemini stub both false;
-    /// "control channel only through the CLI" would be the former true, the latter false.
-    // ADR-0126
-    // ADR-0133
-    // ADR-0209
-    fn accepts_mcp_config(&self) -> bool;
-
-    /// Whether this backend **reads the mcp-config file the daemon wrote, by path** (claude=true — `--mcp-config <path>`).
-    ///
-    /// ★Split off the field above — do not fold it back★: the field above effectively means 「does it use mail through MCP」 (the daemon
-    ///   derives `mail_allowed` from it — ADR-0133); this asks only 「do we write a plaintext Bearer token JSON to disk」. Folded, codex got
-    ///   **a plaintext token file
-    ///   nobody reads** on every spawn (default ACL · deleted on revoke) and the fail-closed write could **cut a spawn over a file nobody
-    ///   reads**.
-    /// ★Default = false (writes no secret)★, opposite to the fail-open of the two mail axes below because the costs differ: a wrong false
-    ///   is **a missing file** (that backend's MCP does not attach and the contract table breaks on that row — loud); a wrong true is **a
-    ///   plaintext token
-    ///   on disk + a spawn-abort risk** (quiet). No secrets for unknown backends.
-    /// ★A backend that declared true keeps fail-closed★ — without this file its MCP entry physically disappears, so continuing on a write
-    ///   failure would run an agent without a control channel.
-    // ADR-0086
-    // ADR-0099
-    // ADR-0209
-    fn writes_mcp_config_file(&self) -> bool {
-        false
-    }
-
-    /// Places this incarnation's materials `kit` in the shape this backend carries — disk writes only through `fs`, only inside the
-    /// volatile folder (never in the working folder). The returned value goes as `artifacts` to the same incarnation's
-    /// [`AgentBackend::build_spec`] · [`AgentBackend::open_spawn`].
-    ///
-    /// `cwd` = the same normalized working folder [`AgentBackend::build_spec`] receives.
-    /// `Err(reason)` = the spawn is aborted — what was written meanwhile is reclaimed with the volatile folder by [`crate::launch::LaunchKitSource::release`].
-    /// ★Default = nothing to carry · no writes★ — only `real` is `kit.plan.real` as is; the rest is
-    ///   `LaunchArtifacts::default()`. A backend that does not translate materials carries nothing even when given real ones.
-    // ADR-0334
-    fn materialize(
-        &self,
-        _command: &AgentCommand,
-        kit: &LaunchKit,
-        _cwd: &Path,
-        _fs: &dyn LaunchFs,
-    ) -> Result<LaunchArtifacts, String> {
-        Ok(LaunchArtifacts {
-            real: kit.plan.real,
-            ..LaunchArtifacts::default()
-        })
-    }
-
-    /// cwd and env are passed as values the manager normalized.
-    ///
-    /// `control` (ADR-0086): the control channel endpoint the daemon issued (an abstract descriptor). If present the backend injects it
-    ///   into the command line its program's way (claude=`--mcp-config <path>` — that knowledge is `backend/claude/` alone, ADR-0004);
-    ///   None, or a backend not using
-    ///   the control channel (shell), ignores it.
-    ///
-    /// `resume_session_id` = the stored backend sid this spawn **will resume**; `None` = no resume (Fresh, no stored value, or this
-    ///   backend's resume axis off).
-    /// ★**Not the `session_id` above — do not fold them**★: that is a value we issue ([`AgentBackend::assigns_session_id`]); this is a
-    ///   value the other side issued and we recorded ([`SessionIdSink`]). Folding would falsify `assigns_session_id() == false`, since a
-    ///   value we passed would be
-    ///   carried in the argv of a backend whose issuing axis is off.
-    /// ★**The same value** as the field of the same name in [`AgentBackend::open_spawn`]★ — only **what is done** differs: a backend
-    ///   resuming by command line (codex terminal) assembles argv here, one whose link requests the resume (codex app-server) picks the
-    ///   first request there.
-    /// ★Looking at the mode together is legitimate here, unlike `open_spawn`★: this place receives `mode`, and **Fresh and Resume argv
-    ///   differ anyway** (claude's `--session-id` ↔ `--resume`); the assembly point passes this field empty on Fresh.
-    ///
-    /// `artifacts` = this incarnation's [`AgentBackend::materialize`] result. With nothing to carry (the default) the argv is
-    ///   byte-identical to the golden `tests/launch_argv_golden.rs`.
-    // ADR-0185
-    // ADR-0208
-    // ADR-0334
-    fn build_spec(
-        &self,
-        command: &AgentCommand,
-        mode: SpawnMode,
-        session_id: Option<Uuid>,
-        resume_session_id: Option<Uuid>,
-        cwd: PathBuf,
-        env: Vec<(String, String)>,
-        control: Option<ControlEndpoint>,
-        artifacts: &LaunchArtifacts,
-    ) -> CommandSpec;
-
-    /// Whether this spawn **can be set up** with the control endpoint the daemon issued. `Err(reason)` = fail-closed (spawn aborted).
-    ///
-    /// ★Cannot be done inside [`AgentBackend::build_spec`]★: it only returns a `CommandSpec` and has no way to say 「could not build the
-    ///   arguments」 — the spawn would launch with silently missing arguments. The assembly point asks this **before** assembly and cuts
-    ///   the spawn on `Err`
-    ///   (the issued token is reclaimed by its provision guard).
-    /// ★Default = `Ok(())`★ — most backends have no such state, and claude's daemon-side `?` (mcp-config write failure) already cuts it.
-    ///   Only backends with **failures the daemon cannot see** need it — codex's MCP attachment value (no file written, so the daemon
-    ///   cannot cut it).
-    /// ★Do not cut 「not authorized」 here★ — a spawn the daemon gave no mail entry is **normal** (operator turned it off or the backend is
-    ///   outside the mail plane); cutting it would kill that combination. This measures only 「must attach but cannot」.
-    // ADR-0004
-    // ADR-0209
-    fn precheck_control_endpoint(
-        &self,
-        _command: &AgentCommand,
-        _control: Option<&ControlEndpoint>,
-    ) -> Result<(), String> {
-        Ok(())
-    }
-
-    /// The caps this backend (program) decides — session (resume) · model. The final Capabilities are composed by
-    ///   `Capabilities::compose(transport_caps, backend_caps)` with the input/output/control the transport makes.
-    ///
-    /// It receives `command` (FIX 5): even one program (claude) has **caps that differ by mode**, so the backend is the source of the
-    ///   session caps (ADR-0030) and reports honestly from command (type split kept — output/control stay the transport's).
-    fn capabilities(&self, command: &AgentCommand) -> BackendCaps;
-
-    /// The **physical link shape** this backend requires for `command`.
-    ///
-    /// ★Why the backend (ADR-0004)★: "through which link must this program be launched" is per-program knowledge.
-    /// ★Do not bring a decision predicate back to the shared layer★: the assembly point asking the `AgentCommand` payload would let one
-    ///   backend's output-format axis drive everyone's link choice.
-    /// ★Not the render mode axis★: what the program draws (terminal TUI ↔ structured stream) is an axis of its command payload; this is
-    ///   what that choice requires of **our link**. Even tied 1:1 inside one backend, do not merge the vocabularies — a new backend would
-    ///   report its render mode
-    ///   under our link's name.
-    /// ★Default = `Pty`★: a backend that declares nothing launches as a terminal.
-    // ADR-0004
-    // ADR-0044
-    fn transport_shape(&self, _command: &AgentCommand) -> TransportShape {
-        TransportShape::Pty
-    }
-
-    /// Whether this backend's link must set up a connection (the doc of the public wrapper [`declares_link`] is canonical).
-    /// ★Default = `false`★ — a backend that declares nothing gets no delivery port and takes the old decision path.
-    // ADR-0004
-    fn declares_link(&self, _command: &AgentCommand) -> bool {
-        false
-    }
-
-    /// This backend **builds the physical link itself** to launch `command` and hands it out at once with the other values session
-    ///   assembly needs.
-    ///
-    /// ★Why the backend (ADR-0191)★: "with which link implementation is this program launched" is per-program knowledge; the assembly
-    ///   point matching [`TransportShape`] to pick a constructor would make **two deciding places** (`backend_for` + that match) and know
-    ///   backend-only link types (ADR-0004).
-    /// ★The assembly point does not know the returned link's actual type★ (`Box<dyn AgentTransport>`).
-    /// ★Aspects are gathered in one dispatch★: caps, encoder, turn classifier and mail eligibility stay owned by their own methods and are
-    ///   **only gathered** here, so the assembly point does not ride the same switch per aspect.
-    /// ★The link implementation hardcoding `output.structured` is still forbidden (ADR-0044/0030)★ — the backend that chose the structured
-    ///   pipe injects it. `cols`/`rows` are for terminal links only (a pipe ignores them).
-    ///
-    /// `sid_sink` = where a backend whose other side **issues** the session id sends it back ([`SessionIdSink`]); `None` = the assembly
-    ///   point gave no recording means. ★A backend that does not receive the id itself ignores it★ (claude observes its own file via the
-    ///   observer path).
-    /// ★Order contract★: this port is called **before anything is sent through that session**, so no second verb asking back "was it
-    ///   recorded" is needed (why one verb — [`SessionIdSink`]).
-    ///
-    /// `first_turn_sink` = where to announce the moment a turn actually happened ([`FirstTurnSink`]). ★Only a backend reporting
-    ///   `MidTurnPolicy::TransportOwned` plugs it into its link — the rest ignore it★ (pairing discipline: that type's doc).
-    ///
-    /// `resume_session_id` = the stored backend sid this spawn **will resume**; `None` = no resume.
-    /// ★**Not the `session_id` of [`AgentBackend::build_spec`] — do not fold them**★: that is a value we issue
-    ///   ([`AgentBackend::assigns_session_id`]), this one the other side issued and we recorded ([`SessionIdSink`]).
-    /// ★Not receiving the mode is intended★ — the assembly point passes this field empty on Fresh; both mode and value would make 「Fresh
-    ///   but with a value to resume」 expressible and interpreted differently per backend.
-    /// ★A backend resuming by command line (claude) ignores it★ (`build_spec` assembles `--resume <sid>`); it is for a backend **whose
-    ///   link requests the resume**.
-    /// ★Default = PTY + the values each aspect reports★: a backend not building its own link launches as a terminal (as the
-    ///   [`AgentBackend::transport_shape`] default); other fields carry their own methods' output.
-    /// ★But this default **does not read** `transport_shape`★: reporting a pipe while not implementing this method silently launches a
-    ///   terminal, and the declaration-table tripwire (`tests::expected_codec_axis`) measures only the reported value, so it cannot see
-    ///   that mismatch.
-    ///
-    /// `control` = the **same endpoint** [`AgentBackend::build_spec`] received — for a backend whose channel needs
-    ///   control-plane data when it opens (claude's leftover cleaner reads the agent id from it).
-    /// ★Do not send again here what `build_spec` already put on the command line★ — when one spawn sends the same
-    ///   value by two means, our behavior hangs on how the other side merges them. Each mode has one assembly point
-    ///   (the same rule that splits `resume_session_id` between argv and the handshake).
-    /// ★Most backends ignore this field★ — a backend that translates everything into the command line is done in
-    ///   `build_spec`.
-    ///
-    /// `artifacts` = the **same** [`AgentBackend::materialize`] result [`AgentBackend::build_spec`] received — for a backend
-    ///   with materials to carry over its channel. A backend that puts everything on the command line ignores it.
-    // ADR-0004
-    // ADR-0191
-    // ADR-0215
-    // ADR-0334
-    fn open_spawn(
-        &self,
-        command: &AgentCommand,
-        spec: &CommandSpec,
-        cols: u16,
-        rows: u16,
-        sid_sink: Option<SessionIdSink>,
-        first_turn_sink: Option<FirstTurnSink>,
-        resume_session_id: Option<Uuid>,
-        // Where the connection's outcome is delivered — comes only to backends whose `declares_link()` is true.
-        _link_sink: Option<LinkSink>,
-        control: Option<&ControlEndpoint>,
-        artifacts: &LaunchArtifacts,
-    ) -> Result<SpawnParts, PtyError> {
-        // This default fetches no session id, has no link-owned turn, no link resume, and no handshake control data or materials —
-        //   dropped explicitly instead of underscore names (names must match the doc above: rustdoc renders the signature).
-        let _ = (
-            sid_sink,
-            first_turn_sink,
-            resume_session_id,
-            control,
-            artifacts,
-        );
-        let (transport, child_pid) = PtyTransport::open(spec, cols, rows)?;
-        Ok(SpawnParts {
-            transport: Box::new(transport),
-            child_pid,
-            backend_caps: self.capabilities(command),
-            encoder: self.input_encoder(command),
-            turn_classifier: self.turn_classifier(),
-            reads_messages: self.reads_messages(),
-            mid_turn: MidTurnPolicy::None,
-            delivery_ack: Arc::new(DeliveryAck::new()),
-        })
-    }
-
-    /// This backend's **turn-signal classifier** (the backend-knowledge share of the ADR-0113 fact layer).
-    ///
-    /// ★Why the backend (ADR-0004 · ADR-0110 decision 4)★: "which output events are turn progress and which are turn ends" is per-program.
-    ///   `OutputEvent::Structured` is **a per-backend escape hatch** whose `kind` meaning differs per backend — interpreting it in the
-    ///   shared layer would
-    ///   force one backend's convention on all (a backend emitting structured meta lines would be "in a turn" forever with no end signal).
-    /// ★One shared signal vocabulary (`TurnSignal`)★: only the **mapping** differs per backend; a per-backend signal enum would make
-    ///   consumers know the backend.
-    /// ★Default = no signal (fail-open)★: unobserved is absorbed by the consumer as "deliver immediately", while a progress signal without
-    ///   grounds creates an "in a turn" that cannot be woken — so the default is silence.
-    // ADR-0004
-    // ADR-0113
-    fn turn_classifier(&self) -> TurnClassifier {
-        no_turn_signals
-    }
-
-    /// When resuming failed, **can the cause be recognized from that program's output** (ADR-0172 classification entry).
-    ///
-    /// `evidence` = the text that incarnation left (best-effort — may be empty). The caller passes **the two streams merged**: console
-    ///   tail (PTY) + diagnostic stderr tail (pipe); they fill exclusively by transport, so the implementation only looks at the text.
-    /// `None` = not settled from this text alone → the caller falls back to the contextual default.
-    ///
-    /// ★Why the backend (ADR-0004)★: "what this text means" is per-program; the manager reading the string would leak that.
-    /// ★Default = unknown (fail-open)★.
-    /// ★Also called for live sessions★: the caller settles from the diagnostic stream without waiting for exit
-    ///   (`EarlyVerdict::Diagnosed`), so declare **only text that program can emit only when it failed** — text that could appear in the
-    ///   conversation body would stamp a successful activation a failure.
-    // ADR-0004
-    // ADR-0172
-    fn resume_failure_kind(&self, _evidence: &str) -> Option<AgentFailureKind> {
-        None
-    }
-
-    /// Whether this backend **is a reader of mail** = eligibility for the recipient list of agent-to-agent mail.
-    ///
-    /// ★Not the "turn observability" axis (does not revert ADR-0116 decisions 1·7)★: terminal claude without structured output **still
-    ///   receives**. What is decided is **what the input is interpreted as** — shell **executes** input as commands, so an envelope
-    ///   reaching it is executed, not read
-    ///   (the body is LLM free text; `&`·`|`·`;` would parse as a separate command).
-    /// ★Default = true (fail-open)★: for a new CLI backend reading mail is the normal side, and cutting delivery on unknown would make
-    ///   mail silently vanish; only an execution channel declares false.
-    // ADR-0004
-    fn reads_messages(&self) -> bool {
-        true
-    }
-
-    /// Whether this backend **is assigned a mail channel** = the sending pair of [`AgentBackend::reads_messages`].
-    ///
-    /// ★Do not bring back the state without this field★: the daemon derived mail availability from `!accepts_mcp_config` **alone**, so a
-    ///   backend 「using the control channel but not mail」 got **send authorization opened with it** while receiving stayed false — an
-    ///   asymmetry declared nowhere.
-    /// ★This axis is **stated by the backend** (ADR-0004)★: whether a program comes and goes on the mail plane is per-program fact. The
-    ///   daemon derives **one value** (`mail_allowed`) from this and `accepts_mcp_config` (the single derivation point of ADR-0133 decision 2).
-    /// ★Default = true (fail-open)★ as the receiving field above; only a backend outside the mail plane declares false.
-    /// ★`false` means "cannot use mail", not "cannot use control"★ — control verbs are open to everyone (ADR-0132 decision 5).
-    // ADR-0004
-    // ADR-0133
-    // ADR-0209
-    fn uses_mail(&self) -> bool {
-        true
-    }
-
-    /// The **input encoding tag** this backend uses for `command`; the session receives it once at spawn and keeps it.
-    ///
-    /// ★Why the backend (ADR-0004)★: "how this program reads stdin" is per-program; picking the tag from the command shape in the dispatch
-    ///   layer would leak it.
-    /// ★Default = `Raw`★: a made-up envelope on an unknown program's stdin would make it unable to read the input, so undeclared backends
-    ///   pass bytes through.
-    // ADR-0004
-    // ADR-0044
-    fn input_encoder(&self, _command: &AgentCommand) -> InputEncoder {
-        InputEncoder::Raw
-    }
-
-    /// Wraps one text turn into this backend's structured input line — the real thing behind [`InputEncoder::encode`].
-    ///
-    /// `msg_uuid` **must be the same** as the value passed to [`AgentBackend::input_echo_event`] (generated once, passed to both — the
-    ///   dedup key).
-    /// ★Default = no wrapping★: for a `Raw` backend [`backend_for_encoder`] gives `None` and this path is never taken; a placeholder
-    ///   keeping the contract total, emitting the same bytes as `Raw`.
-    fn wrap_input_turn(&self, text: &str, _msg_uuid: Uuid) -> Vec<u8> {
-        text.as_bytes().to_vec()
-    }
-
-    /// The input-time user echo event the session layer emits right after input succeeds. `None` = none made.
-    ///
-    /// ★The event shape must equal what that backend's decoder makes for a replay★ — the frontend merges the two by uuid, and a divergence
-    ///   leaves two on screen; the implementation owns the shape.
-    /// ★Default = none★: where the PTY echoes locally, a synthetic echo would duplicate.
-    // ADR-0044
-    // ADR-0045
-    fn input_echo_event(&self, _text: &str, _msg_uuid: Uuid) -> Option<OutputEvent> {
-        None
-    }
-
-    /// The output refining decoder plugged in before pump→core. `None` = bytes pass straight through.
-    ///
-    /// The output-direction pair of [`AgentBackend::input_encoder`] — the side that wraps also owns the side that unwraps. ★Default =
-    ///   none★ (terminal and plain text unchanged).
-    // ADR-0004
-    // ADR-0044
-    fn output_decoder(&self, _command: &AgentCommand) -> Option<Box<dyn OutputDecoder>> {
-        None
-    }
-
-    /// The event list restoring this command's past conversation on a resume spawn. An empty Vec = no seed.
-    ///
-    /// The transcript's file layout and format belong to the implementation; the manager only calls this. ★Default = empty Vec★ (fresh
-    ///   buffer behavior).
-    // ADR-0004
-    // ADR-0079
-    fn resume_transcript_events(
-        &self,
-        _command: &AgentCommand,
-        _cwd: &std::path::Path,
-        _session_id: Uuid,
-    ) -> Vec<OutputEvent> {
-        Vec::new()
-    }
-
-    /// Whether **a change of this incarnation's session id can be recognized from outside** — and if so, that observer.
-    ///
-    /// The sid we set at spawn can change inside the program (claude switches with `/clear`·`/resume` while the process stays — spike
-    ///   measurement); unfollowed, the next restore revives the old session. Where and how to read it (file path · JSON schema · PID
-    ///   workaround) belongs to the
-    /// implementation; the runner ([`crate::session_tracker`]) has only the period, registry and callback.
-    ///
-    /// `agent_id` is only the correlation key of the implementation's diagnostic logs.
-    /// ★Default = `None` (no observation)★: an observer without grounds would read someone else's file and write a wrong sid into the
-    ///   profile. ★`None` is not a failure★: restore works with the originally set sid (best-effort).
-    // ADR-0004
-    fn session_id_source(
-        &self,
-        _agent_id: AgentId,
-        _child_pid: u32,
-        _expected_sid: Uuid,
-    ) -> Option<Box<dyn SessionIdSource>> {
-        None
-    }
-}
-
-/// The bundle a backend hands out **in one dispatch** to assemble one spawn ([`AgentBackend::open_spawn`]).
+/// The bundle a backend hands out **in one dispatch** to assemble one spawn ([`AgentHarness::open_spawn`]).
 ///
 /// ★The caps ownership split stays (ADR-0030)★: `backend_caps` is only the backend's share, composed with the link's input/output/control
 ///   caps by `Capabilities::compose` in the session layer; merging in advance would lose which side reported what.
@@ -644,7 +209,7 @@ pub struct SpawnParts {
 /// The output event → turn signal mapping function (ADR-0113). The backend hands out its own function and `OutputCore` holds the pointer
 ///   for the session's lifetime, calling it on every event.
 ///
-/// ★Why a function pointer★: emit is the hot path on every agent output — dispatching by `AgentCommand` per event would need a command
+/// ★Why a function pointer★: emit is the hot path on every agent output — dispatching by `AgentLaunch` per event would need a command
 ///   copy or manager retrace, and `Box<dyn Fn>` allocates. The backend is a stateless unit struct, so the mapping is a pure function taken
 ///   once at spawn:
 ///   zero allocation, locking and lookup.
@@ -655,36 +220,11 @@ pub fn no_turn_signals(_event: &OutputEvent) -> Option<TurnSignal> {
     None
 }
 
-// ── Static singletons ────────────────────────────────────────────────────────────────
+// ── Native registrations ────────────────────────────────────────────────────────────
 
-static CLAUDE_BACKEND: ClaudeBackend = ClaudeBackend;
-static SHELL_BACKEND: ShellBackend = ShellBackend;
-static CODEX_BACKEND: CodexBackend = CodexBackend;
-
-// When wiring a new variant: tests::expected_channel_matrix (tripwire) forces a conscious capability declaration — ADR-0099
-fn backend_for(c: &AgentCommand) -> &'static dyn AgentBackend {
-    match c {
-        AgentCommand::Claude { .. } => &CLAUDE_BACKEND,
-        AgentCommand::Shell { .. } => &SHELL_BACKEND,
-        AgentCommand::Codex { .. } => &CODEX_BACKEND,
-    }
-}
-
-/// The **backend that owns** the encoding tag — the encoder-axis pair of `backend_for` (the command axis); the session layer holds only
-///   the tag, not the command, so it is traced back here.
-///
-/// `None` = that tag has no backend knowledge (bytes pass through).
-/// ★A backend name is written only in this table, `backend_for` right above, [`usage_probes`] ·
-///   [`settings_checks`] below and the singleton declarations★ — a backend name outside them means the
-///   `backend/<name>/` folder isolation leaked (ADR-0004).
-fn backend_for_encoder(e: InputEncoder) -> Option<&'static dyn AgentBackend> {
-    match e {
-        InputEncoder::Raw => None,
-        InputEncoder::ClaudeStreamJson => Some(&CLAUDE_BACKEND),
-        // A tag whose envelope is made by the link, so the backend has nothing to wrap — `encode` passes through, and there is no echo.
-        InputEncoder::TransportFramed => None,
-    }
-}
+// The native harnesses (claude · codex), the `Program` implementation and the encoder exception live in [`native`] — the one
+//   place this module's dispatch names a harness. Callers reach a harness through the injected port
+//   ([`crate::harness_lookup::HarnessLookup`]) or the handle their activation resolved; the functions below take that harness.
 
 // ── Usage prober registry ───────────────────────────────────────────────────────
 
@@ -693,96 +233,114 @@ fn backend_for_encoder(e: InputEncoder) -> Option<&'static dyn AgentBackend> {
 /// ★A new key must be an `AgentBackendKind` wire word★ — daemon `usage_service::book::wire_vendor` drops any other with a warning; the shell
 ///   `SlotContent::Usage` `show_*` fields, `usage_interest::interest_from_layout` and TS `SHOW_FIELD` (`usageCommands.ts`) must gain it too.
 ///
-/// ★Not a field of [`AgentBackend`] on purpose★ — the query runs without an agent; as a trait field it would be a two-layer dispatch that
-///   fabricates a command and goes through `backend_for`. Keys are distinct (a test measures it).
+/// ★Kept apart from the harness registry until the usage wire is rewritten★ (it keeps `AgentBackendKind`); a native harness's
+///   [`AgentHarness::usage_probe`] answers the same prober. Keys are distinct (a test measures it).
 // ADR-0004
 // ADR-0246
+// ADR-0441
 pub fn usage_probes() -> [&'static dyn UsageProbe; 2] {
-    [&claude::CLAUDE_USAGE_PROBE, &codex::CODEX_USAGE_PROBE]
+    native::usage_probes()
 }
 
-/// Word → that vendor's prober; `None` = no prober for that word. ASCII case-insensitive — the wire (`"claude"`) and the bus (`"Claude"`,
-///   the word of `agent.new`) reach one prober.
+/// Word → that vendor's prober; `None` = no prober for that word. ASCII case folded and trimmed — the wire (`"claude"`) and the bus
+///   (any spelling of the id) reach one prober.
 /// ★The entry key comes from the returned prober's [`UsageProbe::key`], not the incoming word★ — a key from the incoming spelling would
 ///   hit different entries.
+// ADR-0441
 pub fn usage_probe_for(word: &str) -> Option<&'static dyn UsageProbe> {
+    let word = word.trim();
     usage_probes()
         .into_iter()
         .find(|probe| probe.key().as_str().eq_ignore_ascii_case(word))
 }
 
-// ── Settings-check registry ────────────────────────────────────────────────────
+// ── Dispatch over a resolved harness ───────────────────────────────────────────────
 
-/// Every backend settings check — the caller (asset-library) gets each backend's settings knowledge only from here.
-/// A word with no entry gets no settings check — today claude and codex have one.
-// ADR-0334
-pub fn settings_checks() -> [&'static dyn SettingsCheck; 2] {
-    [&claude::CLAUDE_SETTINGS_CHECK, &codex::CODEX_SETTINGS_CHECK]
-}
-
-/// Backend word → its settings check, ASCII case-insensitive (the same entrances as [`usage_probe_for`]).
-/// `None` = that word has no settings check.
-pub fn settings_check_for(word: &str) -> Option<&'static dyn SettingsCheck> {
-    settings_checks()
-        .into_iter()
-        .find(|check| check.backend().eq_ignore_ascii_case(word))
-}
-
-// ── Free-function dispatch ─────────────────────────────────────────────────────────
-
-pub fn assigns_session_id(c: &AgentCommand) -> bool {
-    backend_for(c).assigns_session_id(c)
-}
-
-pub fn can_resume_stored_session(c: &AgentCommand) -> bool {
-    backend_for(c).can_resume_stored_session(c)
-}
-
-/// Whether this profile **can be resumed with the stored sid** = the resume axis ∧ a stored sid exists.
+/// Whether this profile **can be resumed with the stored sid** = the resume axis of its harness ∧ a stored sid exists.
 ///
-/// ★Keeps the activation entries from each writing this rule★: boot restore, the command bus and WS all call here; a copy could transcribe
-///   one of the two terms and only that entry would silently decide differently.
+/// ★Keeps the activation entries from each writing this rule★: boot restore, the command bus and WS all call here (through
+///   [`crate::manager::AgentManager::can_resume_profile`], which resolves the harness); a copy could transcribe one of the two terms and
+///   only that entry would silently decide differently.
 /// ★Does not know an explicit resume request★ — the calling entry decides whether to add it.
 // ADR-0185
-pub fn can_resume_profile(p: &AgentProfile) -> bool {
-    can_resume_stored_session(&p.command) && p.backend_session_id.is_some()
+pub fn can_resume_profile(harness: &dyn AgentHarness, p: &AgentProfile) -> bool {
+    harness.can_resume_stored_session(&p.command) && p.backend_session_id.is_some()
 }
 
-pub fn supports_control_channel(c: &AgentCommand) -> bool {
-    backend_for(c).supports_control_channel()
-}
-
-pub fn accepts_mcp_config(c: &AgentCommand) -> bool {
-    backend_for(c).accepts_mcp_config()
-}
-
-pub fn writes_mcp_config_file(c: &AgentCommand) -> bool {
-    backend_for(c).writes_mcp_config_file()
-}
-
-pub fn uses_mail(c: &AgentCommand) -> bool {
-    backend_for(c).uses_mail()
-}
-
-/// Canonical doc = [`AgentBackend::materialize`]. ★This call may write to disk★ (through `fs`, only inside the volatile folder).
+/// Canonical doc = [`AgentHarness::materialize`]. ★This call may write to disk★ (through `fs`, only inside the volatile folder).
 ///
-/// ★The backend is never handed `fs` as is★ — it gets a port confined to `kit.volatile_dir`. A write anywhere else (the working
+/// ★The harness is never handed `fs` as is★ — it gets a port confined to `kit.volatile_dir`. A write anywhere else (the working
 ///   folder included) fails the placement (`place_in_volatile`).
 // ADR-0334
 // TRD S25 §1-5 (na) 6
 pub fn materialize(
-    c: &AgentCommand,
+    harness: &dyn AgentHarness,
+    c: &AgentLaunch,
     kit: &LaunchKit,
     cwd: &Path,
     fs: &dyn LaunchFs,
-) -> Result<LaunchArtifacts, String> {
+    ctx: &CallCtx,
+) -> Result<LaunchArtifacts, HarnessCallError> {
     crate::launch::place_in_volatile(kit, fs, |confined| {
-        backend_for(c).materialize(c, kit, cwd, confined)
+        match harness.materialize(c, kit, cwd, confined, ctx) {
+            // A refusal joins the blocked-write text as today; an unavailable harness passes through as itself.
+            Err(HarnessCallError::Refused(reason)) => Err(reason),
+            answered => Ok(answered),
+        }
     })
+    .unwrap_or_else(|reason| Err(HarnessCallError::Refused(reason)))
 }
 
+/// The fail-closed gate **right before** assembly (canonical doc = [`AgentHarness::precheck_control_endpoint`]).
+///
+/// ★The assembly point must call this **after** the provision guard is armed★ — so a cut here reclaims the token and file already issued.
+pub fn precheck_control_endpoint(
+    harness: &dyn AgentHarness,
+    c: &AgentLaunch,
+    control: Option<&ControlEndpoint>,
+    ctx: &CallCtx,
+) -> Result<(), HarnessCallError> {
+    harness.precheck_control_endpoint(c, control, ctx)
+}
+
+/// Whether this harness's link can be used only **after setting up a connection** = whether there is an axis to deliver the outcome.
+///
+/// ★The assembly point decides by this **whether to lay down** the delivery port★ — a port to a harness without the axis would make the
+///   supervisor wait on a channel nobody calls. A `false` harness (claude · shell · stdio · codex terminal) keeps the old path byte for byte.
+/// ★Why the harness (ADR-0004)★: 「usable right after launch, or needs a round trip」 is per-program; the manager matching the launch would leak it.
+pub fn declares_link(harness: &dyn AgentHarness, c: &AgentLaunch) -> bool {
+    harness.declares_link(c)
+}
+
+pub fn assigns_session_id(harness: &dyn AgentHarness, c: &AgentLaunch) -> bool {
+    harness.assigns_session_id(c)
+}
+
+pub fn can_resume_stored_session(harness: &dyn AgentHarness, c: &AgentLaunch) -> bool {
+    harness.can_resume_stored_session(c)
+}
+
+pub fn supports_control_channel(harness: &dyn AgentHarness) -> bool {
+    harness.supports_control_channel()
+}
+
+pub fn accepts_mcp_config(harness: &dyn AgentHarness) -> bool {
+    harness.accepts_mcp_config()
+}
+
+pub fn writes_mcp_config_file(harness: &dyn AgentHarness) -> bool {
+    harness.writes_mcp_config_file()
+}
+
+pub fn uses_mail(harness: &dyn AgentHarness) -> bool {
+    harness.uses_mail()
+}
+
+/// Canonical doc = [`AgentHarness::build_spec`].
+#[allow(clippy::too_many_arguments)]
 pub fn build_command_spec(
-    c: &AgentCommand,
+    harness: &dyn AgentHarness,
+    c: &AgentLaunch,
     mode: SpawnMode,
     session_id: Option<Uuid>,
     resume_session_id: Option<Uuid>,
@@ -790,8 +348,9 @@ pub fn build_command_spec(
     env: Vec<(String, String)>,
     control: Option<ControlEndpoint>,
     artifacts: &LaunchArtifacts,
-) -> CommandSpec {
-    backend_for(c).build_spec(
+    ctx: &CallCtx,
+) -> Result<CommandSpec, HarnessCallError> {
+    harness.build_spec(
         c,
         mode,
         session_id,
@@ -800,29 +359,22 @@ pub fn build_command_spec(
         env,
         control,
         artifacts,
+        ctx,
     )
 }
 
-/// The fail-closed gate **right before** assembly (canonical doc = [`AgentBackend::precheck_control_endpoint`]).
-///
-/// ★The assembly point must call this **after** the provision guard is armed★ — so a cut here reclaims the token and file already issued.
-pub fn precheck_control_endpoint(
-    c: &AgentCommand,
-    control: Option<&ControlEndpoint>,
-) -> Result<(), String> {
-    backend_for(c).precheck_control_endpoint(c, control)
+pub fn transport_shape(harness: &dyn AgentHarness, c: &AgentLaunch) -> TransportShape {
+    harness.transport_shape(c)
 }
 
-pub fn transport_shape(c: &AgentCommand) -> TransportShape {
-    backend_for(c).transport_shape(c)
-}
-
-/// The real link and the aspect values on it are owned by [`AgentBackend::open_spawn`]; this function is only dispatch — a new backend
-///   implements that method in its own folder and this function is untouched (swappability). ★This call launches the child process★ — unlike the
-/// dispatches around it it has side effects, and if it fails that spawn does not hold.
+/// The real link and the aspect values on it are owned by [`AgentHarness::open_spawn`]; this function only forwards — a new harness
+///   implements that method in its own folder and this function is untouched (swappability). ★This call launches the child process★ —
+///   unlike the calls around it it has side effects, and if it fails that spawn does not hold.
 // ADR-0191
+#[allow(clippy::too_many_arguments)]
 pub fn open_spawn(
-    c: &AgentCommand,
+    harness: &dyn AgentHarness,
+    c: &AgentLaunch,
     spec: &CommandSpec,
     cols: u16,
     rows: u16,
@@ -833,7 +385,7 @@ pub fn open_spawn(
     control: Option<&ControlEndpoint>,
     artifacts: &LaunchArtifacts,
 ) -> Result<SpawnParts, PtyError> {
-    backend_for(c).open_spawn(
+    harness.open_spawn(
         c,
         spec,
         cols,
@@ -847,34 +399,33 @@ pub fn open_spawn(
     )
 }
 
-/// Whether this backend's link can be used only **after setting up a connection** = whether there is an axis to deliver the outcome.
-///
-/// ★The assembly point decides by this **whether to lay down** the delivery port★ — a port to a backend without the axis would make the
-///   supervisor wait on a channel nobody calls. A `false` backend (claude · shell · stdio · codex terminal) keeps the old path byte for byte.
-/// ★Why the backend (ADR-0004)★: 「usable right after launch, or needs a round trip」 is per-program; the manager matching command would leak it.
-pub fn declares_link(c: &AgentCommand) -> bool {
-    backend_for(c).declares_link(c)
+pub fn turn_classifier(harness: &dyn AgentHarness) -> TurnClassifier {
+    harness.turn_classifier()
 }
 
-pub fn turn_classifier(c: &AgentCommand) -> TurnClassifier {
-    backend_for(c).turn_classifier()
-}
-
-pub fn resume_failure_kind(c: &AgentCommand, evidence: &str) -> Option<AgentFailureKind> {
-    backend_for(c).resume_failure_kind(evidence)
-}
-
-pub fn reads_messages(c: &AgentCommand) -> bool {
-    backend_for(c).reads_messages()
+pub fn reads_messages(harness: &dyn AgentHarness) -> bool {
+    harness.reads_messages()
 }
 
 pub fn session_id_source(
-    c: &AgentCommand,
+    harness: &dyn AgentHarness,
     agent_id: AgentId,
     child_pid: u32,
     expected_sid: Uuid,
 ) -> Option<Box<dyn SessionIdSource>> {
-    backend_for(c).session_id_source(agent_id, child_pid, expected_sid)
+    harness.session_id_source(agent_id, child_pid, expected_sid)
+}
+
+/// The kind a failed resume is classified as from `evidence` (canonical doc = [`AgentHarness::resume_failure_kind`]). A harness that
+///   could not answer classifies as [`AgentFailureKind::Other`] (ADR-0441).
+pub fn resume_failure_kind(
+    harness: &dyn AgentHarness,
+    evidence: &str,
+    ctx: &CallCtx,
+) -> Option<AgentFailureKind> {
+    harness
+        .resume_failure_kind(evidence, ctx)
+        .unwrap_or(Some(AgentFailureKind::Other))
 }
 
 // ── Input encoding (ADR-0044/0004) ────────────────────────────────────────────────
@@ -883,11 +434,11 @@ pub fn session_id_source(
 ///   keeps it, and applies it on every write_input.
 ///
 /// ★Design intent★: the transport always writes only raw bytes (a dumb pipe — ADR-0044); wrapping a text turn into a claude JSON line is
-///   the backend's knowledge. The session holds only this tag and the schema lives only inside the [`AgentBackend::wrap_input_turn`]
+///   the backend's knowledge. The session holds only this tag and the schema lives only inside the [`AgentHarness::wrap_input_turn`]
 ///   implementation
 /// (ADR-0004 isolation — neither this module nor the session nor the transport knows the shape).
-/// The physical link shape the backend requires — a **reported value**. The real link is built by [`AgentBackend::open_spawn`], and even
-///   there this value is not matched again to pick a constructor (ADR-0191 — the only deciding switch is `backend_for`); today the only
+/// The physical link shape the backend requires — a **reported value**. The real link is built by [`AgentHarness::open_spawn`], and even
+///   there this value is not matched again to pick a constructor (ADR-0191 — the only deciding switch is the resolved harness); today the only
 ///   reader is the
 /// declaration-table tripwire (`tests::expected_codec_axis`).
 ///
@@ -917,7 +468,7 @@ pub enum InputEncoder {
     Raw,
     /// claude stream-json: wraps one text turn into a user JSON line (`\n`-terminated) (schema = `backend/claude/`).
     ClaudeStreamJson,
-    /// The envelope **is made by the link** — the encoder passes bytes through as is ([`backend_for_encoder`] is `None`).
+    /// The envelope **is made by the link** — the encoder passes bytes through as is ([`native::harness_for_encoder`] is `None`).
     ///
     /// ★`Raw` is not reused★: `Raw` imitates a human keyboard through a PTY, so [`InputEncoder::submit_sequence`] emits a CR and the
     ///   session emits it **as a `send_input` call separate from the body** ([`crate::session::AgentSession::submit_input_observed`]);
@@ -932,7 +483,7 @@ impl InputEncoder {
     ///   synthetic echo and the replay merge by
     ///   uuid. Raw (terminal · shell) ignores it — byte-identical.
     pub fn encode(&self, bytes: &[u8], msg_uuid: Uuid) -> Vec<u8> {
-        match backend_for_encoder(*self) {
+        match native::harness_for_encoder(*self) {
             None => bytes.to_vec(),
             // ※from_utf8_lossy (FIX 6b): non-UTF8 input may be replaced with U+FFFD and corrupted, but structured input is
             //   a text chat message, so UTF-8 is a premise (MVP = text chat, ADR-0044) → allowed.
@@ -956,7 +507,7 @@ impl InputEncoder {
         bytes: &[u8],
         msg_uuid: Uuid,
     ) -> Option<crate::types::OutputEvent> {
-        backend_for_encoder(*self)?.input_echo_event(&String::from_utf8_lossy(bytes), msg_uuid)
+        native::harness_for_encoder(*self)?.input_echo_event(&String::from_utf8_lossy(bytes), msg_uuid)
     }
 
     /// The submit (turn start) bytes that must be sent once more **as a separate write** after the encoded body. `None` = the one body
@@ -1018,35 +569,34 @@ impl InputEncoder {
 ///   this defect back.
 pub const SUBMIT_PACING: std::time::Duration = std::time::Duration::from_millis(500);
 
-pub fn input_encoder(c: &AgentCommand) -> InputEncoder {
-    backend_for(c).input_encoder(c)
+pub fn input_encoder(harness: &dyn AgentHarness, c: &AgentLaunch) -> InputEncoder {
+    harness.input_encoder(c)
 }
 
 // ── Output refining (ADR-0044/0004/0045) — the symmetric pair of the input encoder ──────────────────────────
 
 /// The output refining decoder plugged in before pump→core. None = bytes pass straight through (terminal and plain text unchanged).
 ///
-/// ★Symmetry★: the output-direction pair of `input_encoder`. Decision and real decoder are owned by [`AgentBackend::output_decoder`]; this
-///   function is only dispatch — the session knows only the encoder tag, the transport only `dyn OutputDecoder` (ADR-0004). A new backend
-///   implements that method in its
-/// own folder and this function is untouched.
-pub fn output_decoder(c: &AgentCommand) -> Option<Box<dyn OutputDecoder>> {
-    backend_for(c).output_decoder(c)
+/// ★Symmetry★: the output-direction pair of `input_encoder`. Decision and real decoder are owned by [`AgentHarness::output_decoder`]; this
+///   function only forwards — the session knows only the encoder tag, the transport only `dyn OutputDecoder` (ADR-0004).
+pub fn output_decoder(harness: &dyn AgentHarness, c: &AgentLaunch) -> Option<Box<dyn OutputDecoder>> {
+    harness.output_decoder(c)
 }
 
-// ── ADR-0079: `.jsonl` transcript → past event seed on resume (backend dispatch) ──────
+// ── ADR-0079: `.jsonl` transcript → past event seed on resume ──────
 
-/// ADR-0079: the list of `OutputEvent`s restoring this command's past conversation on a resume spawn. An empty Vec = no seed.
+/// ADR-0079: the list of `OutputEvent`s restoring this launch's past conversation on a resume spawn. An empty Vec = no seed.
 ///
-/// ★Backend knowledge isolation (ADR-0004)★: the transcript's file layout, format and seed decision belong to
-///   [`AgentBackend::resume_transcript_events`]; this function is only dispatch and the manager does not know path rules. The
-///   resume-direction pair of `output_decoder` (live refining).
+/// ★Harness knowledge isolation (ADR-0004)★: the transcript's file layout, format and seed decision belong to
+///   [`AgentHarness::resume_transcript_events`]; the manager does not know path rules. The resume-direction pair of
+///   `output_decoder` (live refining).
 pub fn resume_transcript_events(
-    c: &AgentCommand,
+    harness: &dyn AgentHarness,
+    c: &AgentLaunch,
     cwd: &std::path::Path,
     session_id: Uuid,
 ) -> Vec<crate::types::OutputEvent> {
-    backend_for(c).resume_transcript_events(c, cwd, session_id)
+    harness.resume_transcript_events(c, cwd, session_id)
 }
 
 #[cfg(test)]
@@ -1054,9 +604,97 @@ mod tests {
     use super::*;
     use crate::profile::AgentOutputFormat;
 
-    // ── ADR-0099 tripwire: forces a conscious capability declaration when wiring a new AgentCommand variant ──────
+    /// The native kinds the tripwires below declare rows for — the no-wildcard axis now that a launch carries an id: a native
+    ///   registration without a row panics in [`kind`] (measured by `every_native_registration_has_a_declared_row`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        Claude,
+        Codex,
+        Program,
+    }
+
+    fn kind(c: &AgentLaunch) -> Kind {
+        match c {
+            AgentLaunch::Program { .. } => Kind::Program,
+            AgentLaunch::Harness { harness, .. } => match harness.as_str() {
+                "claude" => Kind::Claude,
+                "codex" => Kind::Codex,
+                other => panic!("no declared row for the native harness {other:?} — add one to every tripwire below"),
+            },
+        }
+    }
+
+    #[test]
+    fn every_native_registration_has_a_declared_row() {
+        for registration in native::registrations() {
+            let launch = AgentLaunch::harness(registration.id, AgentOutputFormat::Terminal, vec![]);
+            kind(&launch);
+        }
+    }
+
+    // The harness each sample launch resolves to — what the registry hands an activation of it (ADR-0441). The helpers below keep
+    //   each tripwire asking by launch.
+    fn harness(c: &AgentLaunch) -> &'static dyn AgentHarness {
+        native::native_harness(c).expect("a native launch")
+    }
+    fn assigns_session_id(c: &AgentLaunch) -> bool {
+        harness(c).assigns_session_id(c)
+    }
+    fn can_resume_stored_session(c: &AgentLaunch) -> bool {
+        harness(c).can_resume_stored_session(c)
+    }
+    fn can_resume_profile(p: &AgentProfile) -> bool {
+        super::can_resume_profile(harness(&p.command), p)
+    }
+    fn supports_control_channel(c: &AgentLaunch) -> bool {
+        harness(c).supports_control_channel()
+    }
+    fn accepts_mcp_config(c: &AgentLaunch) -> bool {
+        harness(c).accepts_mcp_config()
+    }
+    fn writes_mcp_config_file(c: &AgentLaunch) -> bool {
+        harness(c).writes_mcp_config_file()
+    }
+    fn uses_mail(c: &AgentLaunch) -> bool {
+        harness(c).uses_mail()
+    }
+    fn transport_shape(c: &AgentLaunch) -> TransportShape {
+        harness(c).transport_shape(c)
+    }
+    fn turn_classifier(c: &AgentLaunch) -> TurnClassifier {
+        harness(c).turn_classifier()
+    }
+    fn reads_messages(c: &AgentLaunch) -> bool {
+        harness(c).reads_messages()
+    }
+    fn input_encoder(c: &AgentLaunch) -> InputEncoder {
+        harness(c).input_encoder(c)
+    }
+    fn output_decoder(c: &AgentLaunch) -> Option<Box<dyn OutputDecoder>> {
+        harness(c).output_decoder(c)
+    }
+    fn resume_failure_kind(c: &AgentLaunch, evidence: &str) -> Option<AgentFailureKind> {
+        super::resume_failure_kind(harness(c), evidence, &CallCtx::capped())
+    }
+    fn materialize(
+        c: &AgentLaunch,
+        kit: &LaunchKit,
+        cwd: &Path,
+        fs: &dyn LaunchFs,
+    ) -> Result<LaunchArtifacts, String> {
+        super::materialize(harness(c), c, kit, cwd, fs, &CallCtx::capped()).map_err(|e| e.to_string())
+    }
+    /// Every native harness's settings view, in registration order.
+    fn settings_views() -> Vec<Arc<dyn SettingsView>> {
+        native::registrations()
+            .iter()
+            .filter_map(|r| (r.harness)().settings_view(&CallCtx::capped()).expect("native"))
+            .collect()
+    }
+
+    // ── ADR-0099 tripwire: forces a conscious capability declaration when wiring a new AgentLaunch variant ──────
     //
-    // ★ Never add a wildcard ★ — a new AgentCommand variant must give a compile error here and force a visit to the checklist below (a
+    // ★ Never add a wildcard ★ — a new AgentLaunch variant must give a compile error here and force a visit to the checklist below (a
     //   list whose update is forced by compilation does not rot).
     //
     // Checklist when wiring a new variant:
@@ -1073,11 +711,11 @@ mod tests {
     //   plaintext token JSON on
     //      every spawn and a write failure cuts the spawn (fail-closed) — pure loss for a backend that does not read it.
     //   Reference: ADR-0099.
-    fn expected_channel_matrix(c: &AgentCommand) -> (bool, bool, bool) {
+    fn expected_channel_matrix(c: &AgentLaunch) -> (bool, bool, bool) {
         // (supports_control_channel, accepts_mcp_config, writes_mcp_config_file) — values measured in the CLI spike
-        match c {
-            AgentCommand::Claude { .. } => (true, true, true),
-            AgentCommand::Shell { .. } => (false, false, false),
+        match (kind(c), c.mode()) {
+            (Kind::Claude, _) => (true, true, true),
+            (Kind::Program, _) => (false, false, false),
             // ★The second field of this row **is a wrong value by its name — turned on knowingly**★: codex cannot consume the mcp-config
             //   file we make (no flag points at it — measured 0.155.0), but the daemon derives the mail channel decision (`mail_allowed`)
             //   from this one field, so false would
@@ -1085,25 +723,19 @@ mod tests {
             // ★So the third field is false — do not copy the second★: writing a file nobody reads (plaintext token JSON on every spawn ·
             //   spawn aborted by the write's failure) was removed by splitting this field; true brings it back.
             // ADR-0209
-            AgentCommand::Codex { .. } => (true, true, false),
+            (Kind::Codex, _) => (true, true, false),
         }
     }
 
     #[test]
     fn backend_channel_matrix_is_consciously_declared() {
-        let variants: Vec<AgentCommand> = vec![
-            AgentCommand::Claude {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::Terminal,
-            },
-            AgentCommand::Shell {
+        let variants: Vec<AgentLaunch> = vec![
+            AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]),
+            AgentLaunch::Program {
                 program: "cmd.exe".into(),
                 args: vec![],
             },
-            AgentCommand::Codex {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::Terminal,
-            },
+            AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec![]),
         ];
 
         for c in &variants {
@@ -1141,20 +773,14 @@ mod tests {
     #[test]
     fn every_backend_with_a_settings_check_has_what_the_priming_teaches() {
         let variants = [
-            AgentCommand::Claude {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::Terminal,
-            },
-            AgentCommand::Shell {
+            AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]),
+            AgentLaunch::Program {
                 program: "cmd.exe".into(),
                 args: vec![],
             },
-            AgentCommand::Codex {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::Terminal,
-            },
+            AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec![]),
         ];
-        for check in settings_checks() {
+        for check in settings_views() {
             let command = variants
                 .iter()
                 .find(|c| crate::launch::backend_word(c).eq_ignore_ascii_case(check.backend()))
@@ -1179,7 +805,7 @@ mod tests {
     // ADR-0420
     #[test]
     fn every_mode_that_loads_no_hooks_names_them() {
-        for check in settings_checks() {
+        for check in settings_views() {
             for mode in [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson] {
                 if check.loads(mode).hooks {
                     continue;
@@ -1199,11 +825,8 @@ mod tests {
     #[test]
     fn turn_classifier_dispatch_maps_claude_events_and_silences_shell() {
         use crate::types::OutputEvent;
-        let json = AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::StreamJson,
-        };
-        let shell = AgentCommand::Shell {
+        let json = AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]);
+        let shell = AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -1244,11 +867,8 @@ mod tests {
 
     #[test]
     fn resume_failure_dispatch_reads_claudes_marker_and_stays_silent_elsewhere() {
-        let claude = AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::Terminal,
-        };
-        let shell = AgentCommand::Shell {
+        let claude = AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]);
+        let shell = AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -1281,15 +901,9 @@ mod tests {
 
     #[test]
     fn input_encoder_dispatch_by_mode() {
-        let term = AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::Terminal,
-        };
-        let json = AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::StreamJson,
-        };
-        let shell = AgentCommand::Shell {
+        let term = AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]);
+        let json = AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]);
+        let shell = AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -1321,23 +935,23 @@ mod tests {
     //   If unsure, leave it false and raise it to the user.
     const BACKEND_VARIANTS: usize = 3;
 
-    fn variant_slot(c: &AgentCommand) -> usize {
-        match c {
-            AgentCommand::Claude { .. } => 0,
-            AgentCommand::Shell { .. } => 1,
-            AgentCommand::Codex { .. } => 2,
+    fn variant_slot(c: &AgentLaunch) -> usize {
+        match (kind(c), c.mode()) {
+            (Kind::Claude, _) => 0,
+            (Kind::Program, _) => 1,
+            (Kind::Codex, _) => 2,
         }
     }
 
-    fn expected_reads_messages(c: &AgentCommand) -> bool {
-        match c {
-            AgentCommand::Claude { .. } => true,
-            AgentCommand::Shell { .. } => false,
+    fn expected_reads_messages(c: &AgentLaunch) -> bool {
+        match (kind(c), c.mode()) {
+            (Kind::Claude, _) => true,
+            (Kind::Program, _) => false,
             // ★Once false on 「turns cannot be observed, so busy times cannot be told apart」 — ADR-0116 decision 7 rejected that premise★
             //   (「cannot observe, so cannot deliver」 was a rejected alternative). Terminal claude already receives in the same place, and
             //   by the criterion above codex **reads and
             //   interprets** input, so true. Canonical reasoning: that method's doc in `backend/codex/`.
-            AgentCommand::Codex { .. } => true,
+            (Kind::Codex, _) => true,
         }
     }
 
@@ -1346,30 +960,18 @@ mod tests {
     /// ★Deleting one line makes **that mode drop out of those tripwires entirely while everything stays green**★ (measured by deleting the
     ///   codex app-server line) — variant slot coverage does not count modes. A separate gate measures the list itself:
     ///   [`the_sample_list_covers_every_mode_of_every_backend`].
-    fn mail_eligibility_samples() -> Vec<AgentCommand> {
-        let per_variant: [AgentCommand; BACKEND_VARIANTS] = [
-            AgentCommand::Claude {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::Terminal,
-            },
-            AgentCommand::Shell {
+    fn mail_eligibility_samples() -> Vec<AgentLaunch> {
+        let per_variant: [AgentLaunch; BACKEND_VARIANTS] = [
+            AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]),
+            AgentLaunch::Program {
                 program: "cmd.exe".into(),
                 args: vec![],
             },
-            AgentCommand::Codex {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::Terminal,
-            },
+            AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec![]),
         ];
         let mut all = per_variant.to_vec();
-        all.push(AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::StreamJson,
-        });
-        all.push(AgentCommand::Codex {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::StreamJson,
-        });
+        all.push(AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]));
+        all.push(AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![]));
         all
     }
 
@@ -1380,25 +982,14 @@ mod tests {
     ///   filled. A new variant or [`AgentOutputFormat`] value gives a compile error in the match below.
     const BACKEND_MODES: usize = 5;
 
-    fn mode_slot(c: &AgentCommand) -> usize {
-        match c {
-            AgentCommand::Claude {
-                output_format: AgentOutputFormat::Terminal,
-                ..
-            } => 0,
-            AgentCommand::Claude {
-                output_format: AgentOutputFormat::StreamJson,
-                ..
-            } => 1,
-            AgentCommand::Shell { .. } => 2,
-            AgentCommand::Codex {
-                output_format: AgentOutputFormat::Terminal,
-                ..
-            } => 3,
-            AgentCommand::Codex {
-                output_format: AgentOutputFormat::StreamJson,
-                ..
-            } => 4,
+    fn mode_slot(c: &AgentLaunch) -> usize {
+        match (kind(c), c.mode()) {
+            (Kind::Claude, Some(AgentOutputFormat::Terminal)) => 0,
+            (Kind::Claude, Some(AgentOutputFormat::StreamJson)) => 1,
+            (Kind::Program, _) => 2,
+            (Kind::Codex, Some(AgentOutputFormat::Terminal)) => 3,
+            (Kind::Codex, Some(AgentOutputFormat::StreamJson)) => 4,
+            (Kind::Claude | Kind::Codex, None) => unreachable!("a harness launch carries a mode"),
         }
     }
 
@@ -1445,28 +1036,17 @@ mod tests {
     //   recorded. ★A place
     // writing the terminal mode as (false, false) is stale★ — it resumes with `codex resume <id>` (ADR-0208).
     // ADR-0185
-    fn expected_session_axes(c: &AgentCommand) -> (bool, bool) {
+    fn expected_session_axes(c: &AgentLaunch) -> (bool, bool) {
         // (assigns_session_id, can_resume_stored_session)
-        match c {
-            AgentCommand::Claude {
-                output_format: AgentOutputFormat::Terminal,
-                ..
-            } => (true, true),
-            AgentCommand::Claude {
-                output_format: AgentOutputFormat::StreamJson,
-                ..
-            } => (true, true),
-            AgentCommand::Shell { .. } => (false, false),
-            AgentCommand::Codex {
-                output_format: AgentOutputFormat::Terminal,
-                ..
-            } => (false, true),
+        match (kind(c), c.mode()) {
+            (Kind::Claude, Some(AgentOutputFormat::Terminal)) => (true, true),
+            (Kind::Claude, Some(AgentOutputFormat::StreamJson)) => (true, true),
+            (Kind::Program, _) => (false, false),
+            (Kind::Codex, Some(AgentOutputFormat::Terminal)) => (false, true),
             // ★The first row where the two fields differ★ — codex issues (①), and we send `thread/resume` with the thread id we recorded
             //   (②). Canonical reasoning: those two methods' comments in `backend/codex/`.
-            AgentCommand::Codex {
-                output_format: AgentOutputFormat::StreamJson,
-                ..
-            } => (false, true),
+            (Kind::Codex, Some(AgentOutputFormat::StreamJson)) => (false, true),
+            (Kind::Claude | Kind::Codex, None) => unreachable!("a harness launch carries a mode"),
         }
     }
 
@@ -1494,7 +1074,7 @@ mod tests {
     #[test]
     fn a_stored_sid_alone_does_not_make_a_profile_resumable() {
         let sid = Some(Uuid::new_v4());
-        let profile = |c: AgentCommand, s: Option<Uuid>| {
+        let profile = |c: AgentLaunch, s: Option<Uuid>| {
             let mut p =
                 AgentProfile::new("t".into(), c, std::path::PathBuf::from("."), vec![], false);
             p.backend_session_id = s;
@@ -1504,7 +1084,7 @@ mod tests {
         // ★The only sample with the axis off is now shell★ — the codex terminal mode left this place (with ADR-0208 that mode also
         //   resumes with `codex resume <id>`). Shell has no resume concept at all, so this place does not become empty.
         let not_resumable = profile(
-            AgentCommand::Shell {
+            AgentLaunch::Program {
                 program: "cmd.exe".into(),
                 args: vec![],
             },
@@ -1520,10 +1100,7 @@ mod tests {
         //   silently turned off.
         for output_format in [AgentOutputFormat::StreamJson, AgentOutputFormat::Terminal] {
             let resumable_codex = profile(
-                AgentCommand::Codex {
-                    extra_args: vec![],
-                    output_format: output_format.clone(),
-                },
+                AgentLaunch::harness("codex", output_format.clone(), vec![]),
                 sid,
             );
             assert!(
@@ -1533,19 +1110,13 @@ mod tests {
         }
 
         let resumable = profile(
-            AgentCommand::Claude {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::Terminal,
-            },
+            AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]),
             sid,
         );
         assert!(can_resume_profile(&resumable));
 
         let no_sid = profile(
-            AgentCommand::Claude {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::Terminal,
-            },
+            AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]),
             None,
         );
         assert!(
@@ -1557,7 +1128,7 @@ mod tests {
     // ── Codec-axis tripwire: a new variant or new output mode must declare its I/O codec consciously ──────────
     //
     // ★Do not add a wildcard★ — this axis's defaults (`Raw` · no decoder) are fail-open and compile without declaration; `Raw` on a
-    //   program requiring structured stdin **cannot read the input at all** with no runtime signal. A new `AgentCommand` variant or
+    //   program requiring structured stdin **cannot read the input at all** with no runtime signal. A new `AgentLaunch` variant or
     // `AgentOutputFormat` value gives a compile error in the match below.
     //
     // How to fill it — with values measured in a CLI spike: ① input_encoder (how that program reads stdin; `Raw` if nothing to wrap) · ②
@@ -1570,36 +1141,25 @@ mod tests {
     // ★Not covered = the resume transcript seed★: `resume_transcript_events` has the same fail-open default (empty Vec), but deciding
     //   needs an actual transcript file, so "no seed" and "empty because no file" cannot be told apart here; the transcript unit tests of
     //   `backend/claude/` carry that net.
-    fn expected_codec_axis(c: &AgentCommand) -> (InputEncoder, bool, TransportShape) {
+    fn expected_codec_axis(c: &AgentLaunch) -> (InputEncoder, bool, TransportShape) {
         // (input_encoder, whether there is an output_decoder, transport_shape)
-        match c {
-            AgentCommand::Claude {
-                output_format: AgentOutputFormat::Terminal,
-                ..
-            } => (InputEncoder::Raw, false, TransportShape::Pty),
-            AgentCommand::Claude {
-                output_format: AgentOutputFormat::StreamJson,
-                ..
-            } => (
+        match (kind(c), c.mode()) {
+            (Kind::Claude, Some(AgentOutputFormat::Terminal)) => (InputEncoder::Raw, false, TransportShape::Pty),
+            (Kind::Claude, Some(AgentOutputFormat::StreamJson)) => (
                 InputEncoder::ClaudeStreamJson,
                 true,
                 TransportShape::StdioNdjson,
             ),
-            AgentCommand::Shell { .. } => (InputEncoder::Raw, false, TransportShape::Pty),
-            AgentCommand::Codex {
-                output_format: AgentOutputFormat::Terminal,
-                ..
-            } => (InputEncoder::Raw, false, TransportShape::Pty),
+            (Kind::Program, _) => (InputEncoder::Raw, false, TransportShape::Pty),
+            (Kind::Codex, Some(AgentOutputFormat::Terminal)) => (InputEncoder::Raw, false, TransportShape::Pty),
             // ★This row's point: the app-server mode's encoder is not `Raw`★ — `Raw` would make the session emit a CR **as a separate
             //   call** after the body, and the envelope-building link would read it as one more body and open an empty turn.
-            AgentCommand::Codex {
-                output_format: AgentOutputFormat::StreamJson,
-                ..
-            } => (
+            (Kind::Codex, Some(AgentOutputFormat::StreamJson)) => (
                 InputEncoder::TransportFramed,
                 true,
                 TransportShape::StdioBidiJson,
             ),
+            (Kind::Claude | Kind::Codex, None) => unreachable!("a harness launch carries a mode"),
         }
     }
 
@@ -1662,7 +1222,7 @@ mod tests {
                 //   tells PTY (false · ADR-0245) from pipes.
                 TransportShape::StdioBidiJson => (false, false),
             };
-            let parts = open_spawn(
+            let parts = harness(c).open_spawn(
                 c,
                 &probe,
                 80,
@@ -1830,15 +1390,9 @@ mod tests {
     // ── S15 B3: output_decoder dispatch (symmetric to the input encoder) ──────────────────────
     #[test]
     fn output_decoder_dispatch_by_mode() {
-        let term = AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::Terminal,
-        };
-        let json = AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::StreamJson,
-        };
-        let shell = AgentCommand::Shell {
+        let term = AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]);
+        let json = AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]);
+        let shell = AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -1859,10 +1413,7 @@ mod tests {
     #[test]
     fn output_decoder_produces_structured_events_through_trait_object() {
         use crate::types::OutputEvent;
-        let json = AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::StreamJson,
-        };
+        let json = AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]);
         let mut dec = output_decoder(&json).expect("json → decoder");
         let mut ev = dec.decode(b"{\"type\":\"result\",\"subtype\":\"success\"}\n");
         ev.extend(dec.flush());
@@ -1875,24 +1426,12 @@ mod tests {
 
     // ── Usage prober registry ──────────────────────────────────────────────────────
 
-    /// All backend words `agent.new` accepts (serialized spelling). ★Do not put a wildcard in the match★ — when the declaration vocabulary
-    /// gains a word, compilation breaks here, making you decide whether to give that backend a usage prober.
+    /// Every id `agent.new` creates — the native registrations. A new registration fails the pairing below, making you decide
+    /// whether to give that harness a usage prober.
     fn agent_new_backend_words() -> Vec<String> {
-        use crate::commands::AgentBackend;
-        let all = [AgentBackend::Claude, AgentBackend::Codex];
-        for backend in &all {
-            match backend {
-                AgentBackend::Claude | AgentBackend::Codex => {}
-            }
-        }
-        all.iter()
-            .map(|backend| {
-                serde_json::to_value(backend)
-                    .expect("serialize")
-                    .as_str()
-                    .expect("a unit variant serializes as a word")
-                    .to_owned()
-            })
+        native::registrations()
+            .iter()
+            .map(|r| r.id.to_owned())
             .collect()
     }
 
@@ -1930,8 +1469,11 @@ mod tests {
     }
 
     #[test]
-    fn usage_probe_for_ignores_ascii_case_and_refuses_unknown_words() {
-        for spellings in [["claude", "Claude", "CLAUDE"], ["codex", "Codex", "CODEX"]] {
+    fn usage_probe_for_folds_case_and_trims_and_refuses_unknown_words() {
+        for spellings in [
+            ["claude", "Claude", "CLAUDE", " claude"],
+            ["codex", "Codex", "CODEX", "codex "],
+        ] {
             let canonical = usage_probe_for(spellings[0])
                 .unwrap_or_else(|| panic!("{}", spellings[0]))
                 .key();
@@ -1940,7 +1482,7 @@ mod tests {
                 assert_eq!(probe.key(), canonical, "{word}");
             }
         }
-        for unknown in ["", "codx", "gemini", "shell", " claude", "claude "] {
+        for unknown in ["", "codx", "gemini", "shell", "cl aude"] {
             assert!(
                 usage_probe_for(unknown).is_none(),
                 "unknown word {unknown:?}"
@@ -1972,65 +1514,17 @@ mod tests {
 
     // ── settings-check registry (ADR-0334) ──
 
+    /// Each native harness's settings view answers its own id (`SettingsView::backend` is the id the asset library matches) —
+    ///   the views are distinct per harness.
     #[test]
-    fn each_settings_check_key_is_the_backend_word_of_its_backend() {
-        let claude_word = crate::launch::backend_word(&AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::Terminal,
-        });
-        let codex_word = crate::launch::backend_word(&AgentCommand::Codex {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::Terminal,
-        });
-        let keys: Vec<&str> = settings_checks().iter().map(|c| c.backend()).collect();
-        assert_eq!(keys, [claude_word.as_str(), codex_word.as_str()]);
-        assert!(std::ptr::addr_eq(
-            settings_checks()[0],
-            &claude::CLAUDE_SETTINGS_CHECK as &dyn SettingsCheck,
-        ));
-        assert!(std::ptr::addr_eq(
-            settings_checks()[1],
-            &codex::CODEX_SETTINGS_CHECK as &dyn SettingsCheck,
-        ));
-    }
-
-    #[test]
-    fn settings_check_keys_are_unique() {
-        let checks = settings_checks();
-        for (i, a) in checks.iter().enumerate() {
-            for b in &checks[i + 1..] {
-                assert!(
-                    !a.backend().eq_ignore_ascii_case(b.backend()),
-                    "{}",
-                    a.backend()
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn settings_check_for_ignores_ascii_case_and_refuses_unknown_words() {
-        for (word, backend) in [
-            ("claude", "claude"),
-            ("Claude", "claude"),
-            ("CLAUDE", "claude"),
-            ("codex", "codex"),
-            ("Codex", "codex"),
-            ("CODEX", "codex"),
-        ] {
-            let check = settings_check_for(word).unwrap_or_else(|| panic!("{word}"));
-            assert_eq!(check.backend(), backend, "{word}");
-        }
-        for unknown in [
-            "",
-            "shell",
-            "gemini",
-            " claude",
-            "claude ",
-            "claud",
-            "codex-cli",
-        ] {
-            assert!(settings_check_for(unknown).is_none(), "{unknown:?}");
+    fn each_native_settings_view_is_keyed_by_its_harness_id() {
+        let ids: Vec<&str> = native::registrations().iter().map(|r| r.id).collect();
+        let keys: Vec<String> = settings_views().iter().map(|v| v.backend().to_owned()).collect();
+        assert_eq!(keys, ids);
+        for (r, launch) in native::registrations().iter().map(|r| {
+            (r, AgentLaunch::harness(r.id, AgentOutputFormat::Terminal, vec![]))
+        }) {
+            assert_eq!(crate::launch::backend_word(&launch), r.id);
         }
     }
 
@@ -2062,7 +1556,7 @@ mod tests {
         }
     }
 
-    fn noop_kit_for(command: &AgentCommand, cwd: &Path) -> LaunchKit {
+    fn noop_kit_for(command: &AgentLaunch, cwd: &Path) -> LaunchKit {
         use crate::launch::{LaunchKitSource, NoopLaunchKits};
 
         let profile = AgentProfile::new(
@@ -2096,25 +1590,16 @@ mod tests {
                 "{command:?}"
             );
         }
-
-        // gemini is not wired into dispatch (its file header), so its implementation is called directly — the default implementation does not read the command.
-        let stand_in = mail_eligibility_samples().remove(0);
-        let fs = RecordingFs::default();
-        assert_eq!(
-            GeminiBackend.materialize(&stand_in, &noop_kit_for(&stand_in, &cwd), &cwd, &fs),
-            Ok(LaunchArtifacts::default())
-        );
-        assert_eq!(*fs.writes.lock().unwrap(), Vec::<PathBuf>::new());
     }
 
     /// An empty real kit places nothing and writes nothing on every backend, but `real` is carried as planned — the
-    /// default `materialize` and the claude and codex overrides (which have nothing to place from an empty kit) alike.
+    /// default `materialize` (the program launch) and the claude and codex overrides (which have nothing to place from an empty kit) alike.
     #[test]
     fn the_default_materialize_carries_real_and_nothing_else() {
         // A fixed cmd-safe absolute path: the codex terminal override guards the working folder, and the temp folder
         //   may hold `&` or `%`. An empty kit touches no disk.
         let cwd = std::path::absolute("/engram-fake/default-materialize").unwrap();
-        let real_kit = |command: &AgentCommand| {
+        let real_kit = |command: &AgentLaunch| {
             let mut kit = noop_kit_for(command, &cwd);
             kit.plan.real = true;
             kit
@@ -2136,13 +1621,5 @@ mod tests {
                 "{command:?}"
             );
         }
-
-        let stand_in = mail_eligibility_samples().remove(0);
-        let fs = RecordingFs::default();
-        assert_eq!(
-            GeminiBackend.materialize(&stand_in, &real_kit(&stand_in), &cwd, &fs),
-            Ok(carried)
-        );
-        assert_eq!(*fs.writes.lock().unwrap(), Vec::<PathBuf>::new());
     }
 }

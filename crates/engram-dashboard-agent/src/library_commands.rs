@@ -2482,6 +2482,9 @@ mod tests {
         ) -> Result<StartedAgent, PtyError> {
             unreachable!("not a library call")
         }
+        fn activation_mode(&self, _: &AgentProfile) -> Result<SpawnMode, PtyError> {
+            unreachable!("not a library call")
+        }
         fn create_and_activate(
             &self,
             _: &AgentProfile,

@@ -44,7 +44,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use engram_dashboard_base::sync;
-use engram_dashboard_protocol::AgentBackendKind;
+use engram_dashboard_protocol::AgentOutputFormat;
 use uuid::Uuid;
 
 use super::dock::{DockAnchor, DockSide};
@@ -193,15 +193,32 @@ pub trait LabelSource: Send + Sync {
 /// The refusal goes out to the caller as is (fail-loud). Reading the reply (which frame is success) is the
 /// implementation's job — that is a transport contract this service does not know.
 ///
-/// `backend` is **the wire vocabulary as is**: a vocabulary of its own here could let the word the shell passes and
-/// the word the daemon knows drift apart, and that drift shows only as a different backend starting silently.
-/// `None` = not chosen — **the daemon refuses it** (the shell invents no default).
+/// `choice` = what to start, passed on unchecked: the daemon is the one authority on harness ids (it folds the id and
+/// refuses one it does not accept with the unknown-backend wording — ADR-0441); a list of its own here could drift from
+/// the daemon's. `None` = not chosen — **the daemon refuses it** (the shell invents no default).
 pub trait AgentSpawner: Send + Sync {
     fn spawn_by_cwd<'a>(
         &'a self,
         cwd: String,
-        backend: Option<AgentBackendKind>,
+        choice: Option<SpawnChoice>,
     ) -> Pin<Box<dyn Future<Output = Result<SpawnedAgent, SpawnRefusal>> + Send + 'a>>;
+}
+
+/// What a by-cwd spawn starts: the harness id as typed and its mode (`None` = the harness's default).
+// ADR-0441
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnChoice {
+    pub backend: String,
+    pub mode: Option<AgentOutputFormat>,
+}
+
+impl SpawnChoice {
+    /// The choice a `backend` argument makes — a blank or absent one chooses nothing (the daemon refuses that).
+    pub fn of(backend: Option<String>, mode: Option<AgentOutputFormat>) -> Option<Self> {
+        backend
+            .filter(|word| !word.trim().is_empty())
+            .map(|backend| SpawnChoice { backend, mode })
+    }
 }
 
 /// A started agent. `notices` = the daemon's launch notice rows (`AgentEvent::Spawned.notices`, `[]` when absent),
@@ -832,22 +849,15 @@ pub fn set_usage_slot(
 // ## ★Failure visibility (§5 — spawn-first)★
 // Even if the later placement fails (occupied slot · invalid view/window · lock acquisition failure), **the agent is not killed** (no hard rollback): it is alive in the daemon and can be re-attached by listing. Every early-return after the spawn embeds the living agent id with `alive_err`, so no agent is invisible.
 //
-// ## backend — the shell blocks only unknown words (a typo net)
-// A typo (`codx`) would otherwise cost one spawn round trip before the daemon rejects it, and an old daemon would ignore the field
-// and quietly start a different backend (ADR-0058 protects against exactly that). The net is not a promise that the backend comes
-// up (the daemon decides). The vocabulary is asked from the wire vocabulary itself, not written by hand, so it cannot diverge.
-// An unspecified backend is not blocked here: the daemon refuses absence and issues the text naming the field to fill.
+// ## backend — the daemon decides, the shell forwards
+// The id goes to the daemon as typed: it folds it and refuses an id it does not accept now with the unknown-backend wording
+//   ("unknown backend '…' (…). Not spawned.") before anything starts — the one authority, so no list here can go stale
+//   (ADR-0441; the shell's own typo net was removed). An unspecified backend is refused by the daemon too, with the text
+//   naming the field to fill.
 //
-// ## ★The policy axis (even for a known word, is it created now) is not in the shell — the daemon's `SpawnByCwd` handler bears it★
-// The daemon asks the backend creation policy (agent's `LLM_BACKEND_POLICY`) before the spawn (ADR-0279); that rejection returns through the `?` of 1) the spawn step, never reaches 2) placement, and the layout does not change. The daemon's text goes without a prefix.
-// ★Do not revive the policy check here★: it would make the shell depend on the agent crate again (ADR-0270 decision 1 · CI gate `shell gate 1`).
-// ★Do not lump the two rejections into one text★: the daemon's policy rejection says "a known word, but … not created", this net says "does not know …"; lumped, the caller would try to fix a typo that is not there.
-/// Typo net — ★the vocabulary is not written by hand★: the decision and the "what works" text both come from the wire enum (serde's unknown-variant error lists the expected words), so this and the daemon cannot diverge.
-// ADR-0270 · ADR-0279 (TRD §6)
-fn parse_backend(word: &str) -> Result<AgentBackendKind, String> {
-    serde_json::from_value::<AgentBackendKind>(serde_json::Value::String(word.to_string()))
-        .map_err(|e| format!("unknown backend '{word}' ({e}). Not spawned."))
-}
+// ## ★Every refusal of the spawn is the daemon's — the shell checks nothing about the harness★
+// The daemon's `SpawnByCwd` handler refuses before anything starts (an unknown id, a missing one, a mode the harness does not launch in — ADR-0279 · ADR-0441 · ADR-0448); that rejection returns through the `?` of 1) the spawn step, never reaches 2) placement, and the layout does not change. The daemon's text goes without a prefix.
+// ★Do not add a harness check here★: it would make the shell depend on the agent crate again (ADR-0270 decision 1 · CI gate `shell gate 1`).
 
 pub async fn spawn_into(
     state: &LayoutState,
@@ -869,6 +879,7 @@ pub async fn spawn_into(
         tab,
         slot,
         backend,
+        None,
         cwd,
     )
     .await
@@ -888,13 +899,11 @@ pub async fn spawn_into_placed(
     tab: Option<Uuid>,
     slot: Option<Uuid>,
     backend: Option<String>,
+    mode: Option<AgentOutputFormat>,
     cwd: String,
 ) -> Result<Wrote<SpawnedAgent>, SpawnRefusal> {
     // ── 0) Pre-spawn validation (before the agent exists, so alive_err is unnecessary) ──────────────
-    let backend = match backend.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
-        None => None,
-        Some(word) => Some(parse_backend(word)?),
-    };
+    let choice = SpawnChoice::of(backend, mode);
     if tab.is_none() && slot.is_some() {
         return Err(
             "cannot specify a particular slot for a tab that will be newly created — omit slot or specify tab. Not spawned."
@@ -909,7 +918,7 @@ pub async fn spawn_into_placed(
     };
     let window = window.as_str();
 
-    spawn_then_place(state, subs, events, spawner, window, backend, cwd, |mgr| {
+    spawn_then_place(state, subs, events, spawner, window, choice, cwd, |mgr| {
         let view_id = match tab {
             Some(v) => {
                 if mgr.owner_of(v).map(|l| l.as_str()) != Some(window) {
@@ -974,12 +983,10 @@ pub async fn spawn_into_at(
     window: &str,
     at: SpatialToken,
     backend: Option<String>,
+    mode: Option<AgentOutputFormat>,
     cwd: String,
 ) -> Result<Wrote<SpawnedAgent>, SpawnAtError> {
-    let backend = match backend.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
-        None => None,
-        Some(word) => Some(parse_backend(word).map_err(|e| SpawnAtError::Failed(e.into()))?),
-    };
+    let choice = SpawnChoice::of(backend, mode);
     let target = Target::At {
         token: at,
         window: Some(window.to_string()),
@@ -988,7 +995,7 @@ pub async fn spawn_into_at(
         let mgr = lock_for(state).map_err(SpawnAtError::Unplaced)?;
         spawn_slot_at(&mgr, &target).map_err(SpawnAtError::Unplaced)?
     };
-    spawn_then_place(state, subs, events, spawner, window, backend, cwd, |mgr| {
+    spawn_then_place(state, subs, events, spawner, window, choice, cwd, |mgr| {
         let now = spawn_slot_at(mgr, &target).map_err(|e| e.to_string())?;
         if now != checked {
             return Err(format!(
@@ -1024,12 +1031,12 @@ async fn spawn_then_place(
     events: &dyn LayoutEvents,
     spawner: &dyn AgentSpawner,
     window: &str,
-    backend: Option<AgentBackendKind>,
+    choice: Option<SpawnChoice>,
     cwd: String,
     place: impl FnOnce(&mut ViewManager) -> Result<(ViewId, Uuid), String>,
 ) -> Result<Wrote<SpawnedAgent>, SpawnRefusal> {
     // ── 1) Spawn (async, no lock — daemon round trip) ──────────────────────────────────────────
-    let spawned = spawner.spawn_by_cwd(cwd, backend).await?;
+    let spawned = spawner.spawn_by_cwd(cwd, choice).await?;
     let agent_id = spawned.id.clone();
 
     // ── 2) Placement (one critical section under the lock) ────────────────────────────────────────────────────────

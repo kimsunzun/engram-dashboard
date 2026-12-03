@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
-use engram_dashboard_agent::profile::{AgentCommand, AgentProfile, ProfileRegistry, SpawnMode};
+use engram_dashboard_agent::profile::{AgentLaunch, AgentProfile, ProfileRegistry, SpawnMode};
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo, AgentStatus, ControlChannel, ControlChannelNeeds, StatusSink,
@@ -171,10 +171,7 @@ async fn claude_spawn_fails_closed_when_provision_errors() {
         make_manager_with_control_channel("claude-fail-closed", Arc::new(FailingControl)).await;
     let profile = AgentProfile::new(
         "claude-fail-closed".into(),
-        AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: engram_dashboard_agent::profile::AgentOutputFormat::Terminal,
-        },
+        AgentLaunch::harness("claude", engram_dashboard_agent::profile::AgentOutputFormat::Terminal, vec![]),
         PathBuf::from("."),
         vec![],
         false,
@@ -216,7 +213,7 @@ async fn shell_spawn_succeeds_with_failing_control_channel() {
         make_manager_with_control_channel("shell-succeeds", Arc::new(FailingControl)).await;
     let profile = AgentProfile::new(
         "shell-succeeds".into(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: engram_dashboard_platform::shell::default_shell().to_string(),
             args: vec![],
         },
@@ -302,7 +299,7 @@ async fn kill_revokes_token_before_pump_join() {
 
     let profile = AgentProfile::new(
         "kill-revoke".into(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: engram_dashboard_platform::shell::default_shell().to_string(),
             args: vec![],
         },

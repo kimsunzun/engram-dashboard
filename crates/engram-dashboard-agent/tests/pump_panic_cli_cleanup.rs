@@ -33,7 +33,7 @@ mod on_windows {
     use engram_dashboard_agent::manager::AgentManager;
     use engram_dashboard_agent::persistence::FileProfileStore;
     use engram_dashboard_agent::profile::{
-        AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
+        AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
     };
     use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
     use engram_dashboard_agent::types::{
@@ -164,7 +164,7 @@ while ($true) {
             let only_fakes = vec![("PATH".to_string(), cli_dir.to_string_lossy().into_owned())];
             let (command, env) = match self {
                 Pump::Pty => (
-                    AgentCommand::Shell {
+                    AgentLaunch::Program {
                         program: "cmd.exe".into(),
                         args: vec![
                             "/c".into(),
@@ -174,17 +174,11 @@ while ($true) {
                     vec![],
                 ),
                 Pump::Stdio => (
-                    AgentCommand::Claude {
-                        extra_args: vec![],
-                        output_format: AgentOutputFormat::StreamJson,
-                    },
+                    AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
                     only_fakes,
                 ),
                 Pump::Codex => (
-                    AgentCommand::Codex {
-                        extra_args: vec![],
-                        output_format: AgentOutputFormat::StreamJson,
-                    },
+                    AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![]),
                     only_fakes,
                 ),
             };

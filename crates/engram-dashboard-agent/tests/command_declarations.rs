@@ -37,6 +37,7 @@ fn declared_names_are_the_cli_verbs() {
             "agent.listQueuedInputs",
             "agent.move",
             "agent.new",
+            "agent.newProgram",
             "agent.presets",
             "agent.rename",
             "agent.reorderPresets",
@@ -88,7 +89,7 @@ fn the_read_verb_is_in_the_v1_list() {
             .iter()
             .filter(|s| s.effect == Effect::Write)
             .count()
-            == 30 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setBackend` · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`
+            == 31 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setBackend` · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`; one in v10 — `agent.newProgram`
     );
 }
 
@@ -284,11 +285,12 @@ fn the_library_list_advertises_the_seven_kinds() {
     );
 }
 
-/// The generation is 9 now — `agent.new`'s `preset` field and `store.presets` in the `agent.list` reply were removed (TRD
-/// S25-preset-library §5-2 1). It is bumped by hand when a declaration changes, so the value is pinned here.
+/// The generation is 10 now — the `backend` fields became harness ids, `agent.spawn` gained `backend` · `output_format`,
+/// `agent.newProgram` was added and the `harness.list` row grew (ADR-0441). It is bumped by hand when a declaration
+/// changes, so the value is pinned here.
 #[test]
-fn the_catalog_generation_is_9() {
-    assert_eq!(engram_dashboard_agent::commands::CATALOG_VERSION, 9);
+fn the_catalog_generation_is_10() {
+    assert_eq!(engram_dashboard_agent::commands::CATALOG_VERSION, 10);
 }
 
 /// ★The input-moving command list holds only this crate's `Write` declarations★ — a missing name or a query slipping in would make the
@@ -840,12 +842,10 @@ fn the_create_verb_advertises_its_required_fields_and_closed_vocabularies() {
             .collect()
     };
     assert_eq!(vocabulary("output_format"), vec!["Terminal", "StreamJson"]);
-    assert_eq!(
-        vocabulary("backend"),
-        vec!["Claude", "Codex"],
-        "the passing values and the advertisement must be the same — if the advertisement is narrower than the policy, the caller reads what works as not working, \
-         and if wider, it chooses values that will be rejected"
-    );
+    // ADR-0441: `backend` is a harness id — an open string the registry checks (an unknown id is refused naming the ids that
+    //   work), so the schema advertises no closed list that could fall behind the registry.
+    assert!(vocabulary("backend").is_empty(), "{schema}");
+    assert_eq!(properties["backend"]["type"], "string", "{schema}");
 }
 
 /// ★`null` means 「detach to root」 and absence is a rejection★ — only with these three split does a single typo field not silently run as a

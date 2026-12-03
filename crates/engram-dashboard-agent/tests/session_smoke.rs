@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use engram_dashboard_agent::backend::{AgentBackend, ShellBackend};
+use engram_dashboard_agent::backend::{AgentHarness, ShellBackend};
 use engram_dashboard_agent::output_core::{OutputCore, TurnWiring};
 use engram_dashboard_agent::session::AgentSession;
 use engram_dashboard_agent::transport::pty::PtyTransport;
@@ -107,7 +107,7 @@ fn session_compose_resize_exiting_kill() {
     // intent 0 = TerminationIntent::None — this smoke does not use set_intent.
     let intent = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
     // This smoke launches default_shell, so the backend caps are also by shell (resume=false).
-    let shell_cmd = engram_dashboard_agent::profile::AgentCommand::Shell {
+    let shell_cmd = engram_dashboard_agent::profile::AgentLaunch::Program {
         program: "cmd.exe".into(),
         args: vec![],
     };
@@ -115,7 +115,7 @@ fn session_compose_resize_exiting_kill() {
     let encoder = engram_dashboard_agent::backend::InputEncoder::Raw;
     // ★Do not write it as a literal★: if the harness holds the opposite value from the real one, the premise of the mail
     //   eligibility defense, "live session value == backend-derived value", breaks in-tree first. Derive it from the same command.
-    let reads_messages = engram_dashboard_agent::backend::reads_messages(&shell_cmd);
+    let reads_messages = engram_dashboard_agent::backend::reads_messages(engram_dashboard_agent::backend::native::native_harness(&shell_cmd).expect("a native launch"));
     let session = AgentSession::new(
         id,
         cwd,

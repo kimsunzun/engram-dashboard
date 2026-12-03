@@ -7,7 +7,6 @@ wasm = "plugin.wasm"
 [[agent_harnesses]]
 id = "spin"
 name = "Spin"
-llm_create = { allowed = false, reason = "test plugin" }
 
 [agent_harnesses.mail]
 cli_entrance = false

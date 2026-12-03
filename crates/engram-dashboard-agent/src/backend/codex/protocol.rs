@@ -511,7 +511,7 @@ pub(crate) struct HookListed {
 
 /// The second request of the handshake — open a new thread, or resume a saved one.
 ///
-/// ★The one place that chooses is [`crate::backend::AgentBackend::open_spawn`] in `backend/codex/mod.rs`★ — the path emits what it
+/// ★The one place that chooses is [`crate::backend::AgentHarness::open_spawn`] in `backend/codex/mod.rs`★ — the path emits what it
 ///   received; a path deciding again from its own state would make
 /// two deciders (the shape ADR-0191 withdrew from path selection).
 // ADR-0185

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use crate::harness::PluginHarness;
 use crate::imports::PluginImports;
 use crate::manifest::{self, Manifest};
-use crate::runtime::{self, CallError, HostEngine, PluginShared, PluginState};
+use crate::runtime::{self, CallError, HostEngine, PluginShared, PluginState, StateSignal};
 
 const SHUT_DOWN_BEFORE_LOAD: &str = "the plugin host shut down before the module loaded";
 
@@ -63,6 +63,9 @@ pub struct HarnessRow {
     /// The icon as a `data:` URI, once the icons are read ([`HarnessRegistry::load_icons`]), when the manifest names one
     /// and it could be read. Harnesses naming the same file share one.
     pub icon: Option<Arc<str>>,
+    /// Whether this row is the harness the registry admitted under `id` — `false` for a row of a plugin refused for a taken
+    /// or reserved id, or whose manifest could not be read.
+    pub admitted: bool,
 }
 
 struct Plugin {
@@ -77,6 +80,8 @@ struct Plugin {
 pub struct HarnessRegistry {
     plugins: Vec<Plugin>,
     harnesses: BTreeMap<String, PluginHarness>,
+    /// Every plugin's state changes ([`HarnessRegistry::revision`] · [`HarnessRegistry::on_change`]).
+    signal: Arc<StateSignal>,
     data_root_final: Option<PathBuf>,
     /// Set by [`HarnessRegistry::shutdown`]: no module starts loading after it.
     shut_down: AtomicBool,
@@ -86,6 +91,14 @@ impl HarnessRegistry {
     /// Reads every manifest under `folders` — no module is compiled. Plugins with a module are `Loading`; manifest-only
     /// plugins are `Ready`; a bad manifest, an unsupported api or a taken id is `Error`.
     pub fn scan(folders: &PluginFolders) -> Self {
+        Self::scan_reserving(folders, &[])
+    }
+
+    /// [`HarnessRegistry::scan`] where the harness ids in `reserved` belong to the host (its built-in harnesses): a plugin
+    /// claiming one is that plugin's `Error` ("taken by a built-in harness"), and its manifest supplies nothing for it.
+    // ADR-0441
+    pub fn scan_reserving(folders: &PluginFolders, reserved: &[&str]) -> Self {
+        let signal = Arc::new(StateSignal::default());
         let started = Instant::now();
         let mut plugins = Vec::new();
         let mut harnesses = BTreeMap::new();
@@ -112,14 +125,14 @@ impl HarnessRegistry {
             let (manifest, state) = match manifest::read_manifest(&folder) {
                 Err(why) => (None, PluginState::Error(why)),
                 Ok(manifest) => {
-                    let state = admit(&manifest, &plugin_ids, &harnesses, origin);
+                    let state = admit(&manifest, &plugin_ids, &harnesses, origin, reserved);
                     (Some(manifest), state)
                 }
             };
             let id = manifest
                 .as_ref()
                 .map_or(folder_name.clone(), |m| m.id.clone());
-            let shared = PluginShared::new(&id, state.clone());
+            let shared = PluginShared::with_signal(&id, state.clone(), signal.clone());
             if manifest.as_ref().is_some_and(|m| m.wasm.is_none()) {
                 // A manifest-only plugin answers every function from its manifest.
                 let _ = shared.overrides.set(BTreeSet::new());
@@ -163,6 +176,7 @@ impl HarnessRegistry {
         Self {
             plugins,
             harnesses,
+            signal,
             data_root_final,
             shut_down: AtomicBool::new(false),
         }
@@ -272,6 +286,28 @@ impl HarnessRegistry {
         self.harnesses.get(id).cloned()
     }
 
+    /// The state of harness `id` once it is no longer `Loading`, or `Loading` when `until` comes first; `None` = no admitted
+    /// harness has this id. Blocks the calling thread — never call it on an async task. A state change ends the wait.
+    // ADR-0441
+    pub fn wait_while_loading(&self, id: &str, until: Instant) -> Option<PluginState> {
+        let harness = self.harnesses.get(id)?;
+        self.signal
+            .wait_while(until, || harness.state() == PluginState::Loading);
+        Some(harness.state())
+    }
+
+    /// How many plugin state changes happened since the scan — it only grows.
+    pub fn revision(&self) -> u64 {
+        self.signal.revision()
+    }
+
+    /// Calls `listener` with the new revision after every plugin state change (loaded, failed, disabled), on the thread that
+    /// changed it — keep it short and non-blocking. One listener per registry; `false` = one was already set.
+    // ADR-0441
+    pub fn on_change(&self, listener: impl Fn(u64) + Send + Sync + 'static) -> bool {
+        self.signal.listen(Box::new(listener))
+    }
+
     /// Every plugin's harnesses, in scan order; a plugin whose manifest could not be read is one row under its folder
     /// name. A harness of a plugin refused for a taken id is listed with that plugin's error.
     pub fn list(&self) -> Vec<HarnessRow> {
@@ -287,6 +323,7 @@ impl HarnessRegistry {
                     folder: plugin.folder.clone(),
                     state,
                     icon: None,
+                    admitted: false,
                 }),
                 Some(manifest) => rows.extend(manifest.agent_harnesses.iter().map(|harness| {
                     HarnessRow {
@@ -301,6 +338,10 @@ impl HarnessRegistry {
                             .get()
                             .and_then(|icons| icons.get(&harness.id))
                             .cloned(),
+                        admitted: self
+                            .harnesses
+                            .get(&harness.id)
+                            .is_some_and(|admitted| admitted.plugin_id() == manifest.id),
                     }
                 })),
             }
@@ -323,13 +364,25 @@ impl Drop for HarnessRegistry {
     }
 }
 
-/// Whether a parsed manifest may join: a supported api and no id an earlier plugin holds.
+/// Whether a parsed manifest may join: a supported api, no harness id the host reserves and no id an earlier plugin holds.
 fn admit(
     manifest: &Manifest,
     plugin_ids: &BTreeSet<String>,
     harnesses: &BTreeMap<String, PluginHarness>,
     origin: Origin,
+    reserved: &[&str],
 ) -> PluginState {
+    // ADR-0441: the built-in harnesses' ids are the host's.
+    if let Some(harness) = manifest
+        .agent_harnesses
+        .iter()
+        .find(|h| reserved.contains(&h.id.as_str()))
+    {
+        return PluginState::Error(format!(
+            "harness id {:?} is taken by a built-in harness",
+            harness.id
+        ));
+    }
     let taken_by = match origin {
         Origin::Install => "another plugin in the install folder",
         Origin::Data => "a plugin in the install folder or earlier in the data folder",
@@ -522,6 +575,62 @@ mod tests {
         // A module that cannot be read is a load error, not a hang.
         registry.load_modules(&HostEngine::new(None).unwrap());
         assert!(matches!(harness.state(), PluginState::Error(why) if why.contains("plugin.wasm")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A plugin claiming a reserved (built-in) harness id is that plugin's error, its other harnesses with it; the id
+    /// stays free of any plugin harness (ADR-0441).
+    #[test]
+    fn a_plugin_claiming_a_reserved_id_is_an_error_and_admits_nothing() {
+        let root = temp_dir("reserved");
+        let f = folders(&root);
+        plugin(&f.data, "a", "a", &["claude", "mine"], "");
+        plugin(&f.data, "b", "b", &["other"], "");
+        let registry = HarnessRegistry::scan_reserving(&f, &["claude", "codex"]);
+        let rows = registry.list();
+        assert!(
+            matches!(state_of(&rows, "claude", "a"), PluginState::Error(why) if why.contains("built-in")),
+            "{rows:?}"
+        );
+        assert!(matches!(state_of(&rows, "mine", "a"), PluginState::Error(_)));
+        assert_eq!(state_of(&rows, "other", "b"), PluginState::Ready);
+        assert!(registry.get("claude").is_none() && registry.get("mine").is_none());
+        assert!(registry.get("other").is_some());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The loading wait ends at the deadline with `Loading`, or earlier at the state change, which also bumps the revision
+    /// and reaches the listener (ADR-0441).
+    #[test]
+    fn the_loading_wait_ends_at_the_deadline_or_at_the_state_change() {
+        let root = temp_dir("wait");
+        let f = folders(&root);
+        plugin(&f.data, "w", "w", &["wh"], "wasm = \"plugin.wasm\"\n");
+        let registry = Arc::new(HarnessRegistry::scan(&f));
+        assert_eq!(registry.wait_while_loading("nope", Instant::now()), None);
+
+        let started = Instant::now();
+        let state = registry.wait_while_loading("wh", started + Duration::from_millis(100));
+        assert_eq!(state, Some(PluginState::Loading));
+        assert!(started.elapsed() >= Duration::from_millis(100));
+
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = heard.clone();
+        assert!(registry.on_change(move |revision| sink.lock().unwrap().push(revision)));
+        assert!(!registry.on_change(|_| {}), "one listener per registry");
+        let before = registry.revision();
+        let failing = registry.clone();
+        let changer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            failing.fail_loading("gave up");
+        });
+        let started = Instant::now();
+        let state = registry.wait_while_loading("wh", started + Duration::from_secs(30));
+        changer.join().unwrap();
+        assert_eq!(state, Some(PluginState::Error("gave up".to_owned())));
+        assert!(started.elapsed() < Duration::from_secs(30), "the change ended the wait");
+        assert_eq!(registry.revision(), before + 1);
+        assert_eq!(*heard.lock().unwrap(), vec![before + 1]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

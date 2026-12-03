@@ -211,7 +211,7 @@ mod tests {
         PrepareError,
     };
     use crate::profile::scripted_store::{Outcome, ScriptedStore, FAILURES};
-    use crate::profile::{AgentCommand, AttachedPreset, RestartPolicy};
+    use crate::profile::{AgentLaunch, AttachedPreset, RestartPolicy};
 
     /// A folder that exists — the stat passes — in the spelling the manager stores (`\` → `/`).
     fn existing_folder() -> String {
@@ -649,10 +649,7 @@ mod tests {
     fn worn_original(manager: &AgentManager, parent: Option<AgentId>) -> AgentProfile {
         let mut p = AgentProfile::new(
             "raw-name".into(),
-            AgentCommand::Codex {
-                extra_args: vec!["--x".into()],
-                output_format: crate::profile::AgentOutputFormat::Terminal,
-            },
+            AgentLaunch::harness("codex", crate::profile::AgentOutputFormat::Terminal, vec!["--x".into()]),
             "C:/work/bob".into(),
             vec![("K".into(), "v".into())],
             true,

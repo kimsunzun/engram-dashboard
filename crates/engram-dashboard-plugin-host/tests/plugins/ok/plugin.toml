@@ -7,7 +7,6 @@ wasm = "plugin.wasm"
 [[agent_harnesses]]
 id = "ok-a"
 name = "OK A"
-llm_create = { allowed = false, reason = "test plugin" }
 
 [agent_harnesses.mail]
 cli_entrance = false
@@ -19,7 +18,6 @@ reads_messages = false
 [[agent_harnesses]]
 id = "ok-b"
 name = "OK B"
-llm_create = { allowed = false, reason = "test plugin" }
 
 [agent_harnesses.mail]
 cli_entrance = false

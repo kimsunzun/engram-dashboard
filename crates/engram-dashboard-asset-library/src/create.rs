@@ -465,7 +465,7 @@ mod tests {
             };
             let values = LibraryValues {
                 registry: Arc::new(ProfileRegistry::new(Arc::new(NoAgents))),
-                backends: Arc::new(AgentBackends),
+                backends: Arc::new(AgentBackends::native()),
                 config,
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),

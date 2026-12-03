@@ -238,6 +238,7 @@ fn stand_in(id: BuiltinId, why: String, unread: bool) -> Entry {
 pub(crate) mod tests {
     use std::fs;
 
+    use engram_dashboard_agent::backend::CallCtx;
     use engram_dashboard_agent::types::MCP_SERVER_NAME;
     use serde_json::json;
     use tempfile::TempDir;
@@ -274,7 +275,7 @@ pub(crate) mod tests {
     #[test]
     fn each_builtin_is_read_from_its_own_file_under_the_folder() {
         let dir = full();
-        let builtins = Builtins::new(Some(dir.path()), &AgentBackends);
+        let builtins = Builtins::new(Some(dir.path()), &AgentBackends::native());
         for id in BuiltinId::ALL {
             assert_eq!(builtins.view(id).stand_in, None, "{id:?}");
         }
@@ -331,7 +332,7 @@ pub(crate) mod tests {
     #[test]
     fn the_repo_builtin_folder_reads_without_a_stand_in() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin");
-        let builtins = Builtins::new(Some(&dir), &AgentBackends);
+        let builtins = Builtins::new(Some(&dir), &AgentBackends::native());
         for id in BuiltinId::ALL {
             assert_eq!(builtins.view(id).stand_in, None, "{id:?}");
         }
@@ -387,11 +388,10 @@ pub(crate) mod tests {
         use engram_dashboard_agent::profile::AgentOutputFormat;
 
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin");
-        let builtins = Builtins::new(Some(&dir), &AgentBackends);
+        let builtins = Builtins::new(Some(&dir), &AgentBackends::native());
         assert_eq!(builtins.view(BuiltinId::Priming).stand_in, None);
         let merged = crate::launch::merge_instructions(Some(builtins.priming_text()), &[]);
-        let check = AgentBackends
-            .for_word("codex")
+        let check = AgentBackends::native().for_word("codex", &CallCtx::capped()).ready()
             .expect("codex has a settings check");
         let line = CommandLine {
             mode: AgentOutputFormat::Terminal,
@@ -439,7 +439,7 @@ pub(crate) mod tests {
 
     #[test]
     fn without_a_folder_every_builtin_is_an_empty_stand_in_with_no_file() {
-        let builtins = Builtins::new(None, &AgentBackends);
+        let builtins = Builtins::new(None, &AgentBackends::native());
         for id in BuiltinId::ALL {
             let view = builtins.view(id);
             assert_eq!(view.file, None, "{id:?}");
@@ -470,7 +470,7 @@ pub(crate) mod tests {
             ),
             (file_of(BuiltinId::DefaultSettings), "a: 1\n"),
         ]);
-        let builtins = Builtins::new(Some(dir.path()), &AgentBackends);
+        let builtins = Builtins::new(Some(dir.path()), &AgentBackends::native());
         let preset = builtins.view(BuiltinId::DefaultPreset);
         assert_eq!(*preset.kind, ItemKind::Preset, "not broken");
         let ItemContent::Preset { doc, .. } = preset.content else {
@@ -479,7 +479,7 @@ pub(crate) mod tests {
         assert!(doc.presets.is_empty() && doc.instructions.is_empty());
         assert_eq!(preset.file, None);
         let Some((_, ItemContent::Broken { reason })) =
-            yaml_item(b"kind: preset\nversion: [\n", &AgentBackends)
+            yaml_item(b"kind: preset\nversion: [\n", &AgentBackends::native())
         else {
             panic!("the reader refuses it")
         };

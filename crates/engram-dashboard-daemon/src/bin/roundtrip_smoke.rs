@@ -78,7 +78,7 @@ use engram_dashboard_agent::launch::{
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
+    AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
@@ -564,6 +564,7 @@ async fn run() -> i32 {
         data_dir.join("launch"),
         LibraryHost::process(),
         library_start(&data_dir),
+        Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
     ));
     let profile_a = agent_profile(NAME_A, &args.model, &ws_a);
     let profile_b = agent_profile(NAME_B, &args.model, &ws_b);
@@ -696,7 +697,7 @@ async fn run() -> i32 {
             Arc::new(engram_dashboard_daemon::control::commands::NoInputLeases),
             Arc::new(engram_dashboard_daemon::control::commands::NoUsageLimits),
             library,
-            std::sync::Arc::new(engram_dashboard_daemon::harnesses::NoHarnesses),
+            std::sync::Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         ),
     ));
     // MessagingService assembly (3-way send branch · flush), wrapping the manager as a DeliveryPort. No flush sink is wired (NoopStatus), so parking scenarios take only the direct path; the seed goes to a live recipient (delivered).
@@ -1106,10 +1107,7 @@ fn agent_profile(name: &str, model: &str, workspace: &Path) -> AgentProfile {
     // (ADR-0101 WYSIWYA).
     let mut profile = AgentProfile::new(
         name.to_string(),
-        AgentCommand::Claude {
-            extra_args: vec!["--model".to_string(), model.to_string()],
-            output_format: AgentOutputFormat::StreamJson,
-        },
+        AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec!["--model".to_string(), model.to_string()]),
         workspace.to_path_buf(),
         vec![],
         false,
@@ -1516,6 +1514,7 @@ mod tests {
                 env: Arc::new(|_| None),
             },
             library_start(root),
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
         )
     }
 

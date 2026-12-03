@@ -58,9 +58,9 @@ use engram_dashboard_agent::backend::settings_check::{
     CommandLine, ConfigOrigin, FolderLoadKind, FolderLoadSet, NativePlaces, RefusalSubject,
     UnsureWhy,
 };
-use engram_dashboard_agent::backend::SettingsCheck;
+use engram_dashboard_agent::backend::{CallCtx, SettingsView};
 use engram_dashboard_agent::launch::{
-    backend_word, escape_controls, BlockReason, LaunchBlocked, LaunchFs, LaunchKit,
+    backend_word, escape_controls, BlockReason, LaunchBlocked, LaunchFs, LaunchKit, AGENT_HARNESS_UNAVAILABLE,
     LaunchKitSource, LaunchPlan, LaunchScope, NoopLaunchKits, Notice, PrepareError, RawSetting,
     Reason, SkillRef, SourceRef, StdLaunchFs, FOLDER_ITEM_PREFIX, FOLDER_LISTING_PARTIAL,
     FOLDER_LISTING_SKIPPED, LIBRARY_UNAVAILABLE_SKIPPED, MISSING_ITEM_SKIPPED,
@@ -73,6 +73,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::backends::SettingsAnswer;
 use crate::catalog::{key, Item, ItemContent, ScanItem};
 use crate::folder::{slash_path, FolderListing, FolderStatus, LaunchIo, Need};
 use crate::format::YamlFrontMatter;
@@ -625,8 +626,28 @@ impl LibraryService {
     ) -> Result<LaunchPlan, LaunchBlocked> {
         let backends = &*self.values.backends;
         let word = backend_word(&profile.command);
+        // ADR-0441: one call context for this launch check; a harness that cannot answer fails the check closed with its
+        //   reason — never read as a harness without settings (which would launch with no presets).
+        let ctx = CallCtx::capped();
         // B13: a backend with no settings check takes no preset.
-        let (Some(check), Some(want)) = (backends.for_word(&word), self.want_of(profile)) else {
+        let check = match backends.for_word(&word, &ctx) {
+            SettingsAnswer::Ready(check) => check,
+            SettingsAnswer::Unknown => return NoopLaunchKits.check(profile),
+            SettingsAnswer::Unavailable(why) => {
+                return Err(LaunchBlocked {
+                    reasons: vec![BlockReason::Broken {
+                        item: word.clone(),
+                        via: Vec::new(),
+                        reason: Reason {
+                            code: AGENT_HARNESS_UNAVAILABLE.to_owned(),
+                            args: json!({ "harness": escape_controls(&word), "why": escape_controls(&why) }),
+                            line: None,
+                        },
+                    }],
+                })
+            }
+        };
+        let Some(want) = self.want_of(profile) else {
             return NoopLaunchKits.check(profile);
         };
         let mode = output_format(&profile.command);
@@ -656,7 +677,7 @@ impl LibraryService {
                     builtins: &self.builtins,
                 },
             };
-            resolve(&target, &lookup, backends)
+            resolve(&target, &lookup, backends, &ctx)
         });
         // ADR-0361
         // ADR-0387 · ADR-0400 decision 19: a launch's ④ rows are mounts that exist but cannot be read (an absent
@@ -678,7 +699,7 @@ impl LibraryService {
             self.hand_off_merge(noted, overlay.items.clone());
         }
 
-        let (listed, mut notices) = self.folder_phase(io, check, mode, &mut resolution);
+        let (listed, mut notices) = self.folder_phase(io, &*check, mode, &mut resolution);
 
         // B30: a launch already blocked runs no advisory IO; its working folder is the profile's own spelling. Skipped
         //   rows do not block (ADR-0387).
@@ -689,7 +710,7 @@ impl LibraryService {
         };
         if let (Some(code), Some(cwd)) = (codes.same_name, &canonical) {
             let names =
-                self.same_names(io, check, mode, profile, cwd, &mounts, &resolution, &listed);
+                self.same_names(io, &*check, mode, profile, cwd, &mounts, &resolution, &listed);
             notices.extend(
                 names
                     .into_iter()
@@ -1104,7 +1125,7 @@ impl LibraryService {
     fn folder_phase(
         &self,
         io: &LaunchIo,
-        check: &dyn SettingsCheck,
+        check: &dyn SettingsView,
         mode: AgentOutputFormat,
         resolution: &mut Resolution,
     ) -> (Vec<Listed>, Vec<Notice>) {
@@ -1210,7 +1231,7 @@ impl LibraryService {
     fn same_names(
         &self,
         io: &LaunchIo,
-        check: &dyn SettingsCheck,
+        check: &dyn SettingsView,
         mode: AgentOutputFormat,
         profile: &AgentProfile,
         cwd: &Path,
@@ -1291,7 +1312,7 @@ impl LibraryService {
     fn native_roots(
         &self,
         io: &LaunchIo,
-        check: &dyn SettingsCheck,
+        check: &dyn SettingsView,
         mode: AgentOutputFormat,
         profile: &AgentProfile,
         cwd: &Path,
@@ -1733,7 +1754,7 @@ mod tests {
         BUILTIN_UNAVAILABLE, CODEX_SAME_NAME_SKILLS, CODEX_TERMINAL_OMITTED,
     };
     use engram_dashboard_agent::profile::{
-        AgentCommand, AttachedPreset, ProfileRegistry, ProfileStore, StoreError,
+        AgentLaunch, AttachedPreset, ProfileRegistry, ProfileStore, StoreError,
     };
     use engram_dashboard_base::sync::write;
 
@@ -2107,7 +2128,7 @@ mod tests {
     impl Default for Setup {
         fn default() -> Self {
             Setup {
-                backends: Arc::new(AgentBackends),
+                backends: Arc::new(AgentBackends::native()),
                 waits: waits(10_000, 2_000),
                 list_cap: LIST_CAP,
                 merges: Merges::Run,
@@ -2655,22 +2676,16 @@ mod tests {
         format!("---\nname: {name}\ndescription: does {name}\n---\nbody\n")
     }
 
-    fn codex(mode: AgentOutputFormat) -> AgentCommand {
-        AgentCommand::Codex {
-            extra_args: Vec::new(),
-            output_format: mode,
-        }
+    fn codex(mode: AgentOutputFormat) -> AgentLaunch {
+        AgentLaunch::harness("codex", mode, Vec::new())
     }
 
-    fn claude(mode: AgentOutputFormat) -> AgentCommand {
-        AgentCommand::Claude {
-            extra_args: Vec::new(),
-            output_format: mode,
-        }
+    fn claude(mode: AgentOutputFormat) -> AgentLaunch {
+        AgentLaunch::harness("claude", mode, Vec::new())
     }
 
     /// An agent attaching `presets` (and not the built-in default preset) in `cwd`.
-    fn agent(command: AgentCommand, presets: &[&str], cwd: &Path) -> AgentProfile {
+    fn agent(command: AgentLaunch, presets: &[&str], cwd: &Path) -> AgentProfile {
         let mut profile = AgentProfile::new(
             "a".to_owned(),
             command,
@@ -3213,7 +3228,7 @@ mod tests {
         fake.refuse_holding = Some("Engram launch note");
         let leaked: &'static Scripted = Box::leak(Box::new(fake));
         let w = World::with(Setup {
-            backends: Arc::new(Registry(vec![leaked as &'static dyn SettingsCheck])),
+            backends: Arc::new(Registry::of(vec![leaked as &'static dyn SettingsView])),
             ..Setup::default()
         });
         w.put(
@@ -3253,7 +3268,7 @@ mod tests {
         fake.refuse_holding = Some("PRIMING");
         let leaked: &'static Scripted = Box::leak(Box::new(fake));
         let w = World::with(Setup {
-            backends: Arc::new(Registry(vec![leaked as &'static dyn SettingsCheck])),
+            backends: Arc::new(Registry::of(vec![leaked as &'static dyn SettingsView])),
             ..Setup::default()
         });
         w.put(
@@ -3284,7 +3299,7 @@ mod tests {
             let lines = Arc::clone(&fake.lines);
             let leaked: &'static Scripted = Box::leak(Box::new(fake));
             let w = World::with(Setup {
-                backends: Arc::new(Registry(vec![leaked as &'static dyn SettingsCheck])),
+                backends: Arc::new(Registry::of(vec![leaked as &'static dyn SettingsView])),
                 ..Setup::default()
             });
             w.put(
@@ -3337,9 +3352,9 @@ mod tests {
         let codex: &'static Scripted = Box::leak(Box::new(codex));
         let claude: &'static Scripted = Box::leak(Box::new(Scripted::new("claude")));
         let w = World::with(Setup {
-            backends: Arc::new(Registry(vec![
-                codex as &'static dyn SettingsCheck,
-                claude as &'static dyn SettingsCheck,
+            backends: Arc::new(Registry::of(vec![
+                codex as &'static dyn SettingsView,
+                claude as &'static dyn SettingsView,
             ])),
             ..Setup::default()
         });
@@ -3573,7 +3588,7 @@ mod tests {
             let config = Arc::clone(&fake.config);
             let leaked: &'static Scripted = Box::leak(Box::new(fake));
             let w = World::with(Setup {
-                backends: Arc::new(Registry(vec![leaked as &'static dyn SettingsCheck])),
+                backends: Arc::new(Registry::of(vec![leaked as &'static dyn SettingsView])),
                 ..Setup::default()
             });
             w.put(
@@ -3640,7 +3655,7 @@ mod tests {
     #[test]
     fn a_backend_with_no_settings_check_gets_the_noop_plan_and_kit() {
         let w = World::new();
-        let shell = AgentCommand::Shell {
+        let shell = AgentLaunch::Program {
             program: "sh".to_owned(),
             args: Vec::new(),
         };
@@ -3773,7 +3788,7 @@ mod tests {
             "lib/P.yaml",
             &preset(&["library/rules/a.md"], &[], &[], &[&folder]),
         );
-        let shell = AgentCommand::Shell {
+        let shell = AgentLaunch::Program {
             program: "sh".to_owned(),
             args: Vec::new(),
         };
@@ -4650,7 +4665,7 @@ mod tests {
         let lines = Arc::clone(&fake.lines);
         let leaked: &'static Scripted = Box::leak(Box::new(fake));
         let w = World::with(Setup {
-            backends: Arc::new(Registry(vec![leaked as &'static dyn SettingsCheck])),
+            backends: Arc::new(Registry::of(vec![leaked as &'static dyn SettingsView])),
             ..Setup::default()
         });
         let f = w.folder("f", &[("RULES.md", "F rules")]);
@@ -4734,7 +4749,9 @@ mod tests {
             let profile = with_default(agent(command.clone(), &["library/P.yaml"], &cwd));
             let plan = w.svc.check(&profile).unwrap();
             let kit = w.svc.prepare(plan, profile.id, 1).unwrap();
-            let artifacts = materialize(&command, &kit, &cwd, &StdLaunchFs)
+            let harness = engram_dashboard_agent::backend::native::native_harness(&command)
+                .expect("a native launch");
+            let artifacts = materialize(harness, &command, &kit, &cwd, &StdLaunchFs, &CallCtx::capped())
                 .unwrap_or_else(|e| panic!("{command:?}: {e}"));
             assert!(artifacts.real, "{command:?}");
             w.svc.release(profile.id, 1);
