@@ -198,7 +198,7 @@ Main decided (ADR after this review where later work relies on them):
 
 User decisions waiting (hold — the TRD goes ahead with the default):
 - **Claude settings sources in chat.** `["project","local"]` (default) keeps mail working under a user allowlist like `allowedMcpServers: []` but drops user-level settings and `~/.claude/CLAUDE.md` in chat mode; `["user","project","local"]` keeps them but mail can be blocked by that allowlist.
-- **Terms gate before shipping** (ADR-0437): who confirms the Claude terms question before the release — not a legal conclusion here.
+- **Terms gate before shipping** (ADR-0437): dropped by the user 2026-12-04 (「우리같은 앱이 얼마나 많은데」) — peers ship the same shape (Zed runs Claude Code over the ACP adapter with the user's own sign-in); keep not redistributing the CLI binary (use the user's installed CLI).
 - **Harness kinds needing a new host mechanism** (another session-id source) wait for an Engram release; an API-only harness joins only as an external ACP process.
 
 Open, settled in the stage TRDs — the S52.5 stage TRD must also close the cancel-sweep edge cases the parent review kept finding (draining pending birth events and confirming the old turn's children are gone before the next prompt; the sweep/hold timing), reviewed there with the bridge code in view: the ACP Rust types crate; how chat `extra_args` reach each adapter; the HTTP client crate; the settings-* record shapes; where codex's post-open hook check goes under ACP; the ACP link's share of the launch budget (ADR-0360).
