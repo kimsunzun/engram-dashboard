@@ -28,6 +28,33 @@ use tauri::Manager;
 /// The process exit code of a start that could not create the main window (setup ⑧).
 const STARTUP_FAILED_EXIT_CODE: i32 = 1;
 
+/// The argv token of a tray-only launch (sign-in autostart registration · `engram-tray.exe`). Matched exactly.
+/// engram-tray copies this value (`crates/engram-dashboard-tray-launch/src/main.rs` `HIDDEN_ARG`) — change both.
+const HIDDEN_ARG: &str = "--hidden";
+
+fn is_hidden_launch<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> bool {
+    args.into_iter().any(|a| a.as_ref() == HIDDEN_ARG)
+}
+
+/// The single-instance callback: a relaunch with `--hidden` does nothing, any other relaunch calls `show`.
+// ADR-0443: a `--hidden` relaunch never hides an open UI nor opens a closed one; any other relaunch is a person's launch.
+fn on_relaunch(argv: &[String], show: impl FnOnce()) {
+    if is_hidden_launch(argv) {
+        tracing::info!("relaunch with --hidden ignored");
+    } else {
+        show();
+    }
+}
+
+/// `RunEvent::ExitRequested`: `code: None` calls only `prevent`; `code: Some(_)` calls only `mark_exiting` and the exit goes on.
+// ADR-0443: zero windows never end the app — `None` is raised only when the last window is destroyed (tauri-runtime-wry 2.11.3), and a prevented request is not an exit, so it sets no exiting marker (the spare pool keeps rebuilding). Only `app.exit` (tray Quit · `quit_app` · boot main failure) exits.
+fn on_exit_request(code: Option<i32>, prevent: impl FnOnce(), mark_exiting: impl FnOnce()) {
+    match code {
+        None => prevent(),
+        Some(_) => mark_exiting(),
+    }
+}
+
 // Daemon agent list → the tab auto-name ledger; the connection task calls it after the frontend notice. The layout must be the same instance as human clicks and the bus (ADR-0035: one layout authority). (TRD S26-window-chrome §4-3)
 struct LayoutAgentNames {
     layout: crate::layout::LayoutState,
@@ -61,7 +88,7 @@ pub fn run() {
     engram_dashboard_base::panic::install_hook();
 
     // ADR-0029: a boot launch (autostart registration arguments include --hidden) keeps only the tray resident, without a window.
-    let hidden = std::env::args().any(|a| a == "--hidden");
+    let hidden = is_hidden_launch(std::env::args());
 
     // ── Screen state (TRD S21-storage §6) — the boot-stage plugin · user setup · exit see the same instance ──
     let layout = crate::layout::LayoutState::new();
@@ -85,9 +112,14 @@ pub fn run() {
     let mut builder = tauri::Builder::default();
     // The single-instance plugin is registered first (plugin convention), always (ADR-0029).
     // ★"Global single" = the bundle identifier★: the plugin names the Windows mutex `{identifier}-sim` (tauri-plugin-single-instance 2.4.2 `platform_impl/windows.rs:67`), so two builds sharing the identifier kill each other. The dev build splits the identifier through the `src-tauri/tauri.dev.conf.json` overlay and coexists with the release. ★Do not unify the two identifiers★.
-    // A second run is a person running the app again — the same "press" branch as a tray press. (TRD S26-window-chrome §6-2)
-    builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-        crate::tray::actions::show_main_ui(app, crate::layout::window_ctl::Activation::TrayClick);
+    // A second run without `--hidden` is a person running the app again — the same show as a tray click (`on_relaunch`). (TRD S26-window-chrome §6-2)
+    builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        on_relaunch(&argv, || {
+            crate::tray::actions::show_main_ui(
+                app,
+                crate::layout::window_ctl::Activation::TrayClick,
+            )
+        });
     }));
     // ★Right after the single instance★: log init, shell run lock, state file decision and model fill happen after the gate and before any window (canonical = that module's head). (TRD S21-storage §6-5)
     builder = builder.plugin(crate::state::boot_plugin::init(
@@ -107,7 +139,7 @@ pub fn run() {
     // ★Plugin registration ≠ activation★: default OFF, enabled only via the set_autostart command / tray toggle (writes the registry Run entry).
     builder = builder.plugin(tauri_plugin_autostart::init(
         tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-        Some(vec!["--hidden"]),
+        Some(vec![HIDDEN_ARG]),
     ));
 
     // ADR-0102: ★LayoutState must be managed pre-build (in the builder), not in setup()★. A webview loads JS as soon as its window exists and invokes `list_tabs`; with the state unregistered the command fails and main has no recovery path (`window:tabs-updated` fires only on tab changes), so it sticks on the loading placeholder forever (this happened when registration was in setup() and Tauri created the settings window before setup()). Registered in the builder, the state exists before any window regardless of order inside setup(). `LayoutState::new()` needs no app handle or runtime, so this is possible.
@@ -478,9 +510,16 @@ pub fn run() {
         .expect("error while building tauri application")
         // ADR-0029: no in-proc agents, so nothing to reap at exit (the daemon handles its own agents). Here: the normal exit write of the screen state, releasing the shell run lock, and deciding the exit code if the start failed — the tray's exit item (`app.exit(0)`) also emits this event. (TRD S21-storage §6-6)
         .run(move |handle, event| {
-            // While exiting, a vanished spare window is not rebuilt. Nothing blocks exit (`rg "prevent[_]exit" src-tauri/src/` → 0 lines), so a request is the exit — if a blocking path appears, move this marker to `Exit` only. (TRD S21-slot-docking §3-9)
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                crate::commands::spare::on_app_exiting(handle);
+            // While exiting, a vanished spare window is not rebuilt: the marker is set on an exit request that goes on (`on_exit_request`) and at `Exit`, never on a prevented one. (TRD S21-slot-docking §3-9)
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
+                on_exit_request(
+                    *code,
+                    || {
+                        api.prevent_exit();
+                        tracing::warn!("ExitRequested code=None prevented; app keeps running");
+                    },
+                    || crate::commands::spare::on_app_exiting(handle),
+                );
             }
             if let tauri::RunEvent::Exit = event {
                 crate::commands::spare::on_app_exiting(handle);
@@ -491,4 +530,76 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn argv(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
+    /// (prevent calls, mark_exiting calls) for one exit request.
+    fn exit_request_calls(code: Option<i32>) -> (u32, u32) {
+        let prevented = Cell::new(0);
+        let marked = Cell::new(0);
+        on_exit_request(
+            code,
+            || prevented.set(prevented.get() + 1),
+            || marked.set(marked.get() + 1),
+        );
+        (prevented.get(), marked.get())
+    }
+
+    fn relaunch_shows(args: &[&str]) -> bool {
+        let shown = Cell::new(false);
+        on_relaunch(&argv(args), || shown.set(true));
+        shown.get()
+    }
+
+    #[test]
+    fn exit_request_without_a_code_is_prevented_and_sets_no_exiting_marker() {
+        assert_eq!(exit_request_calls(None), (1, 0));
+    }
+
+    #[test]
+    fn exit_request_with_a_code_proceeds_and_sets_the_exiting_marker() {
+        for code in [0, STARTUP_FAILED_EXIT_CODE] {
+            assert_eq!(exit_request_calls(Some(code)), (0, 1), "code {code}");
+        }
+    }
+
+    #[test]
+    fn relaunch_with_hidden_does_not_show() {
+        assert!(!relaunch_shows(&[
+            "C:\\Engram\\engram-dashboard.exe",
+            "--hidden"
+        ]));
+        assert!(!relaunch_shows(&[
+            "engram-dashboard.exe",
+            "--other",
+            "--hidden"
+        ]));
+    }
+
+    #[test]
+    fn relaunch_without_hidden_shows() {
+        assert!(relaunch_shows(&["C:\\Engram\\engram-dashboard.exe"]));
+        assert!(relaunch_shows(&["engram-dashboard.exe", "--other"]));
+        assert!(relaunch_shows(&[]));
+    }
+
+    #[test]
+    fn only_the_exact_hidden_token_counts_as_hidden() {
+        for token in ["--hidden=1", "--HIDDEN", "-hidden", "hidden", " --hidden"] {
+            assert!(
+                relaunch_shows(&["engram-dashboard.exe", token]),
+                "{token:?}"
+            );
+            assert!(!is_hidden_launch([token]), "{token:?}");
+        }
+        assert!(is_hidden_launch(["engram-dashboard.exe", "--hidden"]));
+    }
 }
