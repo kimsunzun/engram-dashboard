@@ -1,6 +1,6 @@
 # Failure reporting conventions (engram-dashboard)
 
-**Status:** draft (2026-12-03) — ADR pending.
+**Status:** accepted (2026-12-03) — ADR-0446.
 
 How a failure is surfaced, decided by who initiated the action. Out of scope (stays case by case): the wording, whether and how to retry, and which recovery path a surface offers.
 
