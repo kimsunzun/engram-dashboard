@@ -267,8 +267,9 @@ function fileIsTestOnly(text, code) {
 /**
  * The character ranges of Rust `text` (classes `kind`) that are whole items under a test-only cfg (see `wholeItemEnd`; an attribute
  * inside a macro body excludes nothing), and every file-loading module declaration (`mod name;` → `{ name }`, with `#[path = "…"]` →
- * `{ path }`, plus each `cfg_attr(…, path = "…")` path as a production loader) with `test` = it certainly is test-only and `inline` =
- * the inline modules it sits in. `whole` = the file's own inner attribute is `#![cfg(test)]`.
+ * `{ path }`, plus each `cfg_attr(…, path = "…")` path as a production loader) with `test` = it certainly is test-only, `unsure` =
+ * where it loads from is not computed exactly (a macro body, an inline module with a path attribute, a `cfg_attr` path) and
+ * `inline` = the inline modules it sits in. `whole` = the file's own inner attribute is `#![cfg(test)]`.
  */
 export function rustTestSpans(text, kind) {
   const spans = []
@@ -383,8 +384,8 @@ export function rustTestSpans(text, kind) {
     const within = around.map((b) => b.name)
     const unsure = inMacro(m.index) || h.altPaths.length > 0 || around.some((b) => b.unsure)
     const test = !unsure && spans.some(([s, e]) => m.index >= s && m.index < e)
-    mods.push(h.path ? { path: h.path, test, inline: within } : { name: m[1], test, inline: within })
-    for (const p of h.altPaths) mods.push({ path: p, test: false, inline: within })
+    mods.push(h.path ? { path: h.path, test, unsure, inline: within } : { name: m[1], test, unsure, inline: within })
+    for (const p of h.altPaths) mods.push({ path: p, test: false, unsure: true, inline: within })
   }
   return { spans, mods, whole: false }
 }
@@ -516,13 +517,19 @@ export function testOnlyModules(files, read) {
   }
 }
 
+/** The crate source root of a repository-relative path: everything up to its first `src/` folder (`crates/<name>/src/`, `src-tauri/src/`). */
+const crateOf = (rel) => /^(.*?(?:^|\/)src\/)/.exec(rel)?.[1] ?? ''
+
 /** Scans the in-scope files of `files` (repository-relative) with `read(rel)`. Returns `[{ file, line, text }]`. */
 export function scanFiles(files, read) {
   const texts = new Map()
   const spans = new Map()
   const testFiles = testOnlyModules(files, read)
-  // A file a `mod` declaration loads is test code only when every declaration that may load it is test-only.
+  // A file a `mod` declaration loads is test code only when every declaration that may load it is test-only — and only in a crate
+  //   with no unsure declaration (inside a macro body or an inline module with a path attribute, or with a `cfg_attr` path): the gate
+  //   cannot compute where those load from, so their real target could look loaded by test-only declarations alone.
   const loads = new Map()
+  const unsureCrates = new Set()
   for (const rel of files) {
     if (isOutOfScope(rel)) continue
     const text = read(rel)
@@ -531,10 +538,13 @@ export function scanFiles(files, read) {
       const r = rustTestSpans(text, lexRust(text))
       if (r.whole) testFiles.add(rel)
       spans.set(rel, r.spans)
-      for (const d of r.mods) for (const p of modPaths(rel, d)) loads.set(p, (loads.get(p) ?? true) && d.test)
+      for (const d of r.mods) {
+        if (d.unsure) unsureCrates.add(crateOf(rel))
+        for (const p of modPaths(rel, d)) loads.set(p, (loads.get(p) ?? true) && d.test)
+      }
     }
   }
-  for (const [p, onlyTest] of loads) if (onlyTest) testFiles.add(p)
+  for (const [p, onlyTest] of loads) if (onlyTest && !unsureCrates.has(crateOf(p))) testFiles.add(p)
   const hits = []
   for (const [rel, text] of texts) {
     if (testFiles.has(rel)) continue

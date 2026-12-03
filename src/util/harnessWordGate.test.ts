@@ -623,16 +623,66 @@ describe('harness-word gate — last round', () => {
         '    #[cfg(test)]',
         '    mod tests;',
         '}',
-        'mod plain {',
-        '    #[cfg(test)]',
-        '    mod tests;',
-        '}',
       ].join('\n'),
       'src-tauri/src/inner/tests.rs': 'const A: &str = "claude";',
       'src-tauri/src/other/tests.rs': 'const D: &str = "claude";',
       'src-tauri/src/plat/tests.rs': 'const B: &str = "codex";',
-      'src-tauri/src/plain/tests.rs': 'const C: &str = "codex";',
     }
     expect(scan(files)).toEqual(['src-tauri/src/inner/tests.rs:1', 'src-tauri/src/other/tests.rs:1', 'src-tauri/src/plat/tests.rs:1'])
+  })
+})
+
+describe('harness-word gate — a crate with an unsure mod declaration', () => {
+  // Each crate has a declaration whose real target the gate cannot compute, plus a test-only alias to that same file: the alias
+  //   alone must not make the file test code.
+  it('a cfg_attr windows alias: the real target counts', () => {
+    const files = {
+      'src-tauri/src/lib.rs': [
+        '#[cfg_attr(windows, path = "win")]',
+        'mod plat {',
+        '    mod shared;',
+        '}',
+        '#[cfg(test)]',
+        '#[path = "win/shared.rs"]',
+        'mod shared_alias;',
+      ].join('\n'),
+      'src-tauri/src/win/shared.rs': 'const A: &str = "claude";',
+    }
+    expect(scan(files)).toEqual(['src-tauri/src/win/shared.rs:1'])
+  })
+
+  it('an inline #[path = "shared"] module in parent.rs: the real target counts', () => {
+    const files = {
+      'src-tauri/src/lib.rs': 'mod parent;\n#[cfg(test)]\n#[path = "shared/helper.rs"]\nmod helper_alias;',
+      'src-tauri/src/parent.rs': '#[path = "shared"]\nmod nested {\n    mod helper;\n}',
+      'src-tauri/src/shared/helper.rs': 'const A: &str = "codex";',
+    }
+    expect(scan(files)).toEqual(['src-tauri/src/shared/helper.rs:1'])
+  })
+
+  it('a crate-root #[path = "shared"] mod nested { mod helper; }: the real target counts', () => {
+    const files = {
+      'src-tauri/src/lib.rs': [
+        '#[path = "shared"]',
+        'mod nested {',
+        '    mod helper;',
+        '}',
+        '#[cfg(test)]',
+        '#[path = "shared/helper.rs"]',
+        'mod helper_alias;',
+      ].join('\n'),
+      'src-tauri/src/shared/helper.rs': 'const A: &str = "claude";',
+    }
+    expect(scan(files)).toEqual(['src-tauri/src/shared/helper.rs:1'])
+  })
+
+  it('a crate without one keeps excluding files only test-only declarations load', () => {
+    const files = {
+      'src-tauri/src/lib.rs': '#[cfg(test)]\nmod tests;',
+      'src-tauri/src/tests.rs': 'const A: &str = "claude";',
+      'crates/engram-dashboard-agent/src/lib.rs': '#[path = "shared"]\nmod nested {\n    mod helper;\n}\n#[cfg(test)]\nmod tests;',
+      'crates/engram-dashboard-agent/src/tests.rs': 'const B: &str = "codex";',
+    }
+    expect(scan(files)).toEqual(['crates/engram-dashboard-agent/src/tests.rs:1'])
   })
 })
