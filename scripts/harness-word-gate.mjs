@@ -9,10 +9,11 @@
 // Scope (the tracked files under these roots): crates/engram-dashboard-agent/src · crates/engram-dashboard-daemon/src (not bin/ ·
 //   experiment/) · crates/engram-dashboard-protocol/src · crates/engram-dashboard-asset-library/src · src-tauri/src · src/.
 // Out of scope — test code: whole Rust items under a test-only cfg (`#[cfg(test)]`, or `any(…)` of `test` and the dev-only features
-//   `test-support` · `test-harness` — see `testOnly` · `wholeItemEnd`), files only test-only `mod` declarations load, files whose
-//   file-level inner attribute is `#![cfg(test)]`, TS/JS modules in a `tests/` · `testing/` · `fixtures/` folder that only test code can
-//   load (see `testOnlyModules`), `*.test.ts(x)`, fixture data (`fixtures/*.json(l)`, `*.fixture.*`), `*_golden.json`, the vitest setup
-//   file, and `src/lab/`. Where the gate cannot be sure a line is test code it counts it — a field, variant, match arm or literal field
+//   `test-support` · `test-harness` — see `testOnly` · `wholeItemEnd`), files whose file-level inner attribute is `#![cfg(test)]`,
+//   TS/JS modules in a `tests/` · `testing/` · `fixtures/` folder that only test code can load (see `testOnlyModules`), `*.test.ts(x)`,
+//   fixture data (`fixtures/*.json(l)`, `*.fixture.*`), `*_golden.json`, the vitest setup file, and `src/lab/`. A Rust file that exists
+//   only as a test module is not inferred from `mod` declarations: the exception list names it (reason test-module), and the gate
+//   checks that a test-only `mod` declaration carries its name. Where the gate cannot be sure a line is test code it counts it — a field, variant, match arm or literal field
 //   under a test-only cfg counts: a counted test line only needs an entry, a hidden production line is a hole.
 // Comments: an occurrence inside a comment does not count (Rust/TS `//` · `/* */`, CSS `/* */`, TOML `#`); code, string and JSX text
 //   count — Rust attributes included. YAML is lexed as all code: no scanned root holds a YAML file, so its block scalars are not modelled.
@@ -22,7 +23,8 @@
 //   `<path>:<from>-<to>` or `<path>:<line>` (lines, inclusive), or `<path>@<symbol>` (the item that declares <symbol>, from its
 //   declaring line to the end of the item — see `symbolRange`); where entries overlap, the most specific owns the line (lines or a
 //   symbol, then a file, then the longest folder). <reason> = a key of REASONS, <until> = its stage. An entry that covers
-//   no occurrence fails the gate too, so the list cannot outlive the code it excuses.
+//   no occurrence fails the gate too, so the list cannot outlive the code it excuses — except a test-module entry, which the
+//   declaration check above keeps honest instead.
 //
 // The rules live in `isOutOfScope` · `classify` · `rustTestSpans` · `testOnlyModules` · `scanText` · `parseExceptions` · `symbolRange` ·
 //   `covers`; the test (`src/util/harnessWordGate.test.ts`) exercises them. Node standard library only — no dependencies.
@@ -50,6 +52,7 @@ export const REASONS = new Map([
   ['display-table', ['permanent']],
   ['legacy-command-id', ['permanent']],
   ['asset-format', ['permanent']],
+  ['test-module', ['permanent']],
   ['native-harness', ['S52.3b', 'S52.5']],
   ['launch-notice', ['S52.5']],
   ['usage-chain', ['S52.6']],
@@ -266,19 +269,17 @@ function fileIsTestOnly(text, code) {
 
 /**
  * The character ranges of Rust `text` (classes `kind`) that are whole items under a test-only cfg (see `wholeItemEnd`; an attribute
- * inside a macro body excludes nothing), and every file-loading module declaration (`mod name;` → `{ name }`, with `#[path = "…"]` →
- * `{ path }`, plus each `cfg_attr(…, path = "…")` path as a production loader) with `test` = it certainly is test-only, `unsure` =
- * where it loads from is not computed exactly (a macro body, an inline module with a path attribute, a `cfg_attr` path) and
- * `inline` = the inline modules it sits in. `whole` = the file's own inner attribute is `#![cfg(test)]`.
+ * inside a macro body excludes nothing), and `testMods` = the names of the `mod name;` declarations inside those ranges (all of them in
+ * a test-only file). `whole` = the file's own inner attribute is `#![cfg(test)]`. Which file a declaration loads is not inferred
+ * (path resolution has too many forms) — test-module files are named in the exception list (reason test-module).
  */
 export function rustTestSpans(text, kind) {
   const spans = []
-  const mods = []
   const code = (i) => kind[i] !== COMMENT && kind[i] !== STRING
-  if (fileIsTestOnly(text, code)) return { spans: [[0, text.length]], mods, whole: true }
   // Comments blanked to spaces (positions kept), so `mod live /* x */ ;` reads as a declaration.
   let bare = ''
   for (let k = 0; k < text.length; k++) bare += kind[k] === COMMENT ? ' ' : text[k]
+  if (fileIsTestOnly(text, code)) return { spans: [[0, text.length]], testMods: declaredMods(bare, code, null), whole: true }
   // The closing bracket that matches the opening one at `k`, over code; -1 = none.
   const closeOf = (k) => {
     const open = text[k]
@@ -290,8 +291,7 @@ export function rustTestSpans(text, kind) {
     }
     return -1
   }
-  // Macro invocation and macro_rules! bodies: what an attribute there applies to is the macro's business, so it excludes nothing
-  //   and a `mod` there is a possible production loader.
+  // Macro invocation and macro_rules! bodies: what an attribute there applies to is the macro's business, so it excludes nothing.
   const macros = []
   const macro = /(?<![\w$])[A-Za-z_]\w*\s*!\s*(?:[A-Za-z_]\w*\s*)?[({[]/g
   let m
@@ -324,84 +324,19 @@ export function rustTestSpans(text, kind) {
     spans.push([m.index, end])
     attr.lastIndex = end
   }
-  const prevCode = (k) => {
-    while (k >= 0 && (!code(k) || /\s/.test(text[k]))) k--
-    return k
-  }
-  // The opening bracket matching the closing one at `k`, walking back over code.
-  const openOf = (k, open, close) => {
-    for (let d = 0; k >= 0; k--) {
-      if (!code(k)) continue
-      if (text[k] === close) d++
-      else if (text[k] === open && --d === 0) return k
-    }
-    return -1
-  }
-  // The visibility and outer attributes before the `mod` at `at`: `path` = its `#[path = "…"]`, `altPaths` = the paths of its
-  //   `cfg_attr(…, path = "…")`, `statement` = it stands where a statement may start.
-  const header = (at) => {
-    let k = prevCode(at - 1)
-    if (text[k] === ')') {
-      const o = openOf(k, '(', ')')
-      const p = prevCode(o - 1)
-      if (o !== -1 && text.slice(p - 2, p + 1) === 'pub') k = prevCode(p - 3)
-    } else if (text.slice(k - 2, k + 1) === 'pub' && !/[\w]/.test(text[k - 3] ?? '')) k = prevCode(k - 3)
-    let path = null
-    const altPaths = []
-    while (text[k] === ']') {
-      const o = openOf(k, '[', ']')
-      const h = o < 1 ? -1 : prevCode(o - 1)
-      if (text[h] === '!' && text[prevCode(h - 1)] === '#') return { path, altPaths, statement: true } // an inner attribute ends right before
-      if (text[h] !== '#') break
-      const a = bare.slice(o, k + 1)
-      const p = /^\[\s*path\s*=\s*"([^"]+)"\s*\]$/.exec(a)
-      if (p) path = p[1]
-      else if (/^\[\s*cfg_attr\b/.test(a)) {
-        // `cfg_attr(…, path = "…")` loads that file in some builds and the plain path in others: both may be production.
-        for (const q of a.matchAll(/\bpath\s*=\s*"([^"]+)"/g)) altPaths.push(q[1])
-      }
-      k = prevCode(h - 1)
-    }
-    return { path, altPaths, statement: k < 0 || ';{}'.includes(text[k]) }
-  }
-  // Inline modules (`mod name { … }`): their names are directories for the declarations inside them. One carrying its own `#[path]`
-  //   or `cfg_attr(…, path = …)` is not modelled (rustc resolves those beside or under the file by rules not copied here), so the
-  //   declarations inside it are never test-only — the files they may load count.
-  const inline = []
-  const block = /(?<![\w#])mod\s+([A-Za-z_]\w*)\s*\{/g
-  while ((m = block.exec(bare)) !== null) {
-    if (!code(m.index)) continue
-    const open = m.index + m[0].length - 1
-    const h = header(m.index)
-    inline.push({ name: m[1], from: open, to: closeOf(open), unsure: h.path !== null || h.altPaths.length > 0 })
-  }
-  const decl = /(?<![\w#])mod\s+([A-Za-z_]\w*)\s*;/g
-  while ((m = decl.exec(bare)) !== null) {
-    if (!code(m.index)) continue
-    const h = header(m.index)
-    if (!h.statement) continue
-    const around = inline.filter((b) => m.index > b.from && (b.to === -1 || m.index < b.to))
-    const within = around.map((b) => b.name)
-    const unsure = inMacro(m.index) || h.altPaths.length > 0 || around.some((b) => b.unsure)
-    const test = !unsure && spans.some(([s, e]) => m.index >= s && m.index < e)
-    mods.push(h.path ? { path: h.path, test, unsure, inline: within } : { name: m[1], test, unsure, inline: within })
-    for (const p of h.altPaths) mods.push({ path: p, test: false, unsure: true, inline: within })
-  }
-  return { spans, mods, whole: false }
+  return { spans, testMods: declaredMods(bare, code, spans), whole: false }
 }
 
-/**
- * The files a `mod` declaration in Rust file `rel` may load. Inside inline modules (`decl.inline`) their names are directories under
- * the file's own module directory — for `#[path]` too; a top-level `#[path]` is relative to the file's directory.
- */
-export function modPaths(rel, decl) {
-  const dir = posix.dirname(rel)
-  const base = posix.basename(rel, '.rs')
-  const own = ['lib', 'main', 'mod'].includes(base) ? dir : posix.join(dir, base)
-  const inline = decl.inline ?? []
-  if (decl.path) return [posix.normalize(inline.length ? posix.join(own, ...inline, decl.path) : posix.join(dir, decl.path))]
-  const at = posix.join(own, ...inline)
-  return [posix.join(at, decl.name + '.rs'), posix.join(at, decl.name, 'mod.rs')]
+// The names of the `mod name;` declarations in comment-blanked Rust text `bare` that lie in one of `spans` (none = anywhere) — a plain
+//   textual read, enough to check a test-module entry against (a human reviews the list).
+function declaredMods(bare, code, spans) {
+  const names = new Set()
+  const decl = /(?<![\w#])mod\s+([A-Za-z_]\w*)\s*;/g
+  let m
+  while ((m = decl.exec(bare)) !== null) {
+    if (code(m.index) && (!spans || spans.some(([s, e]) => m.index >= s && m.index < e))) names.add(m[1])
+  }
+  return names
 }
 
 // ── Scanning ──────────────────────────────────────────────────────────────────────────────────────────
@@ -517,19 +452,14 @@ export function testOnlyModules(files, read) {
   }
 }
 
-/** The crate source root of a repository-relative path: everything up to its first `src/` folder (`crates/<name>/src/`, `src-tauri/src/`). */
-const crateOf = (rel) => /^(.*?(?:^|\/)src\/)/.exec(rel)?.[1] ?? ''
-
-/** Scans the in-scope files of `files` (repository-relative) with `read(rel)`. Returns `[{ file, line, text }]`. */
-export function scanFiles(files, read) {
+/**
+ * Scans the in-scope files of `files` (repository-relative) with `read(rel)`. Returns `[{ file, line, text }]`. `testMods`, when
+ * given, collects the names of the test-only `mod name;` declarations met.
+ */
+export function scanFiles(files, read, testMods = new Set()) {
   const texts = new Map()
   const spans = new Map()
   const testFiles = testOnlyModules(files, read)
-  // A file a `mod` declaration loads is test code only when every declaration that may load it is test-only — and only in a crate
-  //   with no unsure declaration (inside a macro body or an inline module with a path attribute, or with a `cfg_attr` path): the gate
-  //   cannot compute where those load from, so their real target could look loaded by test-only declarations alone.
-  const loads = new Map()
-  const unsureCrates = new Set()
   for (const rel of files) {
     if (isOutOfScope(rel)) continue
     const text = read(rel)
@@ -538,13 +468,9 @@ export function scanFiles(files, read) {
       const r = rustTestSpans(text, lexRust(text))
       if (r.whole) testFiles.add(rel)
       spans.set(rel, r.spans)
-      for (const d of r.mods) {
-        if (d.unsure) unsureCrates.add(crateOf(rel))
-        for (const p of modPaths(rel, d)) loads.set(p, (loads.get(p) ?? true) && d.test)
-      }
+      for (const n of r.testMods) testMods.add(n)
     }
   }
-  for (const [p, onlyTest] of loads) if (onlyTest && !unsureCrates.has(crateOf(p))) testFiles.add(p)
   const hits = []
   for (const [rel, text] of texts) {
     if (testFiles.has(rel)) continue
@@ -586,6 +512,11 @@ export function parseExceptions(text) {
       else entries.push({ target, path: range[1], from, to, reason, until, lineNo: at })
     } else if (sym) entries.push({ target, path: sym[1], symbol: sym[2], reason, until, lineNo: at })
     else entries.push({ target, path: target, reason, until, lineNo: at })
+    const last = entries[entries.length - 1]
+    if (reason === 'test-module' && last?.lineNo === at && (last.from !== undefined || last.symbol !== undefined || !last.path.endsWith('.rs'))) {
+      entries.pop()
+      errors.push(`exception list line ${at}: a test-module entry names one .rs file: ${target}`)
+    }
   })
   return { entries, errors }
 }
@@ -698,7 +629,17 @@ export function gate(files, read, listText) {
     e.range = symbolRange(e.path, text, e.symbol)
     if (e.range === null) errors.push(`exception list line ${e.lineNo}: no item declares '${e.symbol}' in ${e.path}`)
   }
-  const hits = scanFiles(files, read)
+  const testMods = new Set()
+  const hits = scanFiles(files, read, testMods)
+  // A test-module entry names a file that exists only as a test module: some test-only `mod` declaration must carry its name (the stem,
+  //   or the folder of a `mod.rs`). It stands for that file whether or not the file holds an occurrence.
+  for (const e of entries) {
+    if (e.reason !== 'test-module') continue
+    const stem = posix.basename(e.path, '.rs')
+    const name = stem === 'mod' ? posix.basename(posix.dirname(e.path)) : stem
+    if (!files.includes(e.path)) errors.push(`exception list line ${e.lineNo}: test-module ${e.path} is not a tracked file`)
+    else if (!testMods.has(name)) errors.push(`exception list line ${e.lineNo}: test-module ${e.path}: no test-only \`mod ${name};\` declares it`)
+  }
   const used = new Set()
   const uncovered = []
   const covered = []
@@ -710,7 +651,7 @@ export function gate(files, read, listText) {
       covered.push({ ...h, entry: e })
     } else uncovered.push(h)
   }
-  const stale = entries.filter((e) => !used.has(e) && e.range !== null)
+  const stale = entries.filter((e) => !used.has(e) && e.range !== null && e.reason !== 'test-module')
   return { uncovered, covered, stale, errors }
 }
 

@@ -82,3 +82,22 @@ src/i18n/en.ts@vendorCodex · usage-chain · S52.6
 src/i18n/ko.ts@vendorClaude · usage-chain · S52.6
 src/i18n/ko.ts@vendorCodex · usage-chain · S52.6
 src/styles/theme.css:46-48 · usage-chain · S52.6
+
+# ── files that exist only as test modules (each loaded by a test-only `mod` declaration of its name) — permanent ───────────────
+crates/engram-dashboard-agent/src/log_capture.rs · test-module · permanent
+crates/engram-dashboard-agent/src/usage/testing.rs · test-module · permanent
+crates/engram-dashboard-daemon/src/log_capture.rs · test-module · permanent
+crates/engram-dashboard-daemon/src/panic_hook_tests.rs · test-module · permanent
+crates/engram-dashboard-daemon/src/test_doubles.rs · test-module · permanent
+crates/engram-dashboard-daemon/src/link/server/tests.rs · test-module · permanent
+crates/engram-dashboard-daemon/src/usage_service/fakes.rs · test-module · permanent
+src-tauri/src/daemon_client/connection/tests.rs · test-module · permanent
+src-tauri/src/daemon_client/link/test_log.rs · test-module · permanent
+src-tauri/src/daemon_client/link/stop/tests.rs · test-module · permanent
+src-tauri/src/daemon_client/test_support.rs · test-module · permanent
+src-tauri/src/daemon_client/shutdown/tests.rs · test-module · permanent
+src-tauri/src/discovery/tests.rs · test-module · permanent
+src-tauri/src/layout/bands/golden.rs · test-module · permanent
+src-tauri/src/layout/bands/tests.rs · test-module · permanent
+src-tauri/src/settings/tests.rs · test-module · permanent
+src-tauri/src/spare/tests.rs · test-module · permanent

@@ -30,7 +30,6 @@ type Entry = { target: string; reason: string }
 const nodeRequire = createRequire(join(process.cwd(), 'package.json'))
 const gateModule = nodeRequire(join(process.cwd(), 'scripts', 'harness-word-gate.mjs')) as {
   isOutOfScope: (rel: string) => boolean
-  modPaths: (rel: string, decl: { name?: string; path?: string; inline?: string[] }) => string[]
   main: (argv: string[], root?: string) => number
   scanFiles: (files: string[], read: (rel: string) => string) => Hit[]
   parseExceptions: (text: string) => { entries: Entry[]; errors: string[] }
@@ -41,7 +40,7 @@ const gateModule = nodeRequire(join(process.cwd(), 'scripts', 'harness-word-gate
     list: string,
   ) => { uncovered: Hit[]; covered: (Hit & { entry: Entry })[]; stale: Entry[]; errors: string[] }
 }
-const { isOutOfScope, modPaths, main, scanFiles, parseExceptions, symbolRange, gate } = gateModule
+const { isOutOfScope, main, scanFiles, parseExceptions, symbolRange, gate } = gateModule
 
 /** Scans in-memory files; returns `file:line` of each counted occurrence. */
 function scan(files: Record<string, string>): string[] {
@@ -86,16 +85,6 @@ describe('harness-word gate — what counts', () => {
       'const C: &str = "codex";',
     ].join('\n')
     expect(scan({ 'src-tauri/src/a.rs': rs })).toEqual(['src-tauri/src/a.rs:1', 'src-tauri/src/a.rs:9'])
-  })
-
-  it('a file a test-only `mod` declaration loads, and a `#![cfg(test)]` file, are test code as a whole', () => {
-    const files = {
-      'src-tauri/src/client.rs': '#[cfg(test)]\nmod tests;\nfn a() {}',
-      'src-tauri/src/client/tests.rs': 'const A: &str = "claude";',
-      'src-tauri/src/helpers.rs': '#![cfg(test)]\nconst B: &str = "codex";',
-      'src-tauri/src/other.rs': 'const C: &str = "codex";',
-    }
-    expect(scan(files)).toEqual(['src-tauri/src/other.rs:1'])
   })
 
   it('test files, fixtures, the lab and paths outside the roots are out of scope', () => {
@@ -248,32 +237,6 @@ describe('harness-word gate — test-only Rust code is excluded only as whole it
     expect(scan({ 'src-tauri/src/a.rs': rs })).toEqual(['src-tauri/src/a.rs:9'])
   })
 
-  it('a `mod name;` loads a file only where a statement may start', () => {
-    const files = {
-      'src-tauri/src/client.rs': '#[cfg(test)]\nuse probe::mod prod;\n#[cfg(test)]\n/// docs\n#[allow(dead_code)]\npub(crate) mod helpers;',
-      'src-tauri/src/client/prod.rs': 'const A: &str = "claude";',
-      'src-tauri/src/client/helpers.rs': 'const B: &str = "codex";',
-    }
-    expect(scan(files)).toEqual(['src-tauri/src/client/prod.rs:1'])
-  })
-
-  it('a file is test code only when every declaration that may load it is test-only', () => {
-    const files = {
-      'src-tauri/src/lib.rs': [
-        '#[cfg(test)]',
-        '#[path = "live.rs"]',
-        'mod test_live;',
-        '#[cfg(not(test))]',
-        'mod live;',
-        '#[cfg(test)]',
-        'mod only_test;',
-      ].join('\n'),
-      'src-tauri/src/live.rs': 'const A: &str = "claude";',
-      'src-tauri/src/only_test.rs': 'const B: &str = "codex";',
-    }
-    expect(scan(files)).toEqual(['src-tauri/src/live.rs:1'])
-  })
-
   it('any(test, X) is test-only only when every other arm is a dev-only feature', () => {
     const rs = [
       '#[cfg(any(test, windows))]',
@@ -298,21 +261,6 @@ describe('harness-word gate — test-only Rust code is excluded only as whole it
       'src-tauri/src/whole.rs': '//! Test helpers.\n#![allow(dead_code)]\n#![cfg(test)]\nconst B: &str = "claude";',
     }
     expect(scan(files)).toEqual(['src-tauri/src/inline.rs:4'])
-  })
-
-  it('the file a test-only `mod` loads: `name.rs` or `name/mod.rs` beside `mod.rs` · `lib.rs`, under the stem otherwise, or `#[path]`', () => {
-    expect(modPaths('src-tauri/src/foo/mod.rs', { name: 'tests' })).toEqual(['src-tauri/src/foo/tests.rs', 'src-tauri/src/foo/tests/mod.rs'])
-    expect(modPaths('src-tauri/src/lib.rs', { name: 'tests' })).toEqual(['src-tauri/src/tests.rs', 'src-tauri/src/tests/mod.rs'])
-    expect(modPaths('src-tauri/src/bar.rs', { name: 'tests' })).toEqual(['src-tauri/src/bar/tests.rs', 'src-tauri/src/bar/tests/mod.rs'])
-    expect(modPaths('src-tauri/src/bar.rs', { path: 'probe_tests.rs' })).toEqual(['src-tauri/src/probe_tests.rs'])
-    const files = {
-      'src-tauri/src/foo/mod.rs': '#[cfg(test)]\nmod tests;',
-      'src-tauri/src/foo/tests/mod.rs': 'const A: &str = "claude";',
-      'src-tauri/src/bar.rs': '#[cfg(test)]\n#[path = "probe_tests.rs"]\nmod tests;',
-      'src-tauri/src/probe_tests.rs': 'const B: &str = "codex";',
-      'src-tauri/src/bar/tests.rs': 'const C: &str = "codex";',
-    }
-    expect(scan(files)).toEqual(['src-tauri/src/bar/tests.rs:1'])
   })
 })
 
@@ -506,55 +454,10 @@ describe('harness-word gate — the command line', () => {
 })
 
 describe('harness-word gate — review round 3: unsure counts', () => {
-  it('a mod declaration with a comment before its semicolon still loads its file', () => {
-    const files = {
-      'src-tauri/src/lib.rs': '#[cfg(test)]\n#[path = "live.rs"]\nmod test_live;\nmod live /* production */ ;',
-      'src-tauri/src/live.rs': 'const A: &str = "claude";',
-    }
-    expect(scan(files)).toEqual(['src-tauri/src/live.rs:1'])
-  })
 
-  it('a cfg_attr path is a possible production loader of that file', () => {
-    const files = {
-      'src-tauri/src/lib.rs': [
-        '#[cfg(test)]',
-        '#[path = "probe.rs"]',
-        'mod test_probe;',
-        '#[cfg_attr(feature = "ws", path = "probe.rs")]',
-        'mod other;',
-      ].join('\n'),
-      'src-tauri/src/probe.rs': 'const A: &str = "claude";',
-    }
-    expect(scan(files)).toEqual(['src-tauri/src/probe.rs:1'])
-  })
-
-  it('a mod declaration inside an inline module loads a file under that module\'s directory', () => {
-    expect(modPaths('src-tauri/src/lib.rs', { name: 'tests', inline: ['outer'] })).toEqual([
-      'src-tauri/src/outer/tests.rs',
-      'src-tauri/src/outer/tests/mod.rs',
-    ])
-    expect(modPaths('src-tauri/src/bar.rs', { path: 'x.rs', inline: ['inner'] })).toEqual(['src-tauri/src/bar/inner/x.rs'])
-    const files = {
-      'src-tauri/src/lib.rs': 'mod outer {\n    #[cfg(test)]\n    mod tests;\n}',
-      'src-tauri/src/outer/tests.rs': 'const A: &str = "claude";',
-      'src-tauri/src/tests.rs': 'const B: &str = "codex";',
-    }
-    expect(scan(files)).toEqual(['src-tauri/src/tests.rs:1'])
-  })
-
-  it('a test-only cfg inside a macro invocation body excludes nothing, and a mod there is a production loader', () => {
-    const files = {
-      'src-tauri/src/lib.rs': [
-        'publish! {',
-        '    #[cfg(test)]',
-        '    fn live() -> &\'static str { "claude" }',
-        '    #[cfg(test)]',
-        '    mod emitted;',
-        '}',
-      ].join('\n'),
-      'src-tauri/src/emitted.rs': 'const A: &str = "codex";',
-    }
-    expect(scan(files)).toEqual(['src-tauri/src/lib.rs:3', 'src-tauri/src/emitted.rs:1'])
+  it('a test-only cfg inside a macro invocation body excludes nothing', () => {
+    const rs = ['publish! {', '    #[cfg(test)]', '    fn live() -> &\'static str { "claude" }', '}'].join('\n')
+    expect(scan({ 'src-tauri/src/lib.rs': rs })).toEqual(['src-tauri/src/lib.rs:3'])
   })
 
   it('a testing/ module named through string escapes or from an .mts module counts; import /* c */ (id) leaves no module certain', () => {
@@ -609,80 +512,44 @@ describe('harness-word gate — last round', () => {
     const css = ['.a { background: url(a\\).png/*x); }', '.tint-codex { color: red; }'].join('\n')
     expect(scan({ 'src/a.css': css })).toEqual(['src/a.css:2'])
   })
-
-  it('an inline module with #[path] or a cfg_attr path: the files its inner declarations could load are never test-only', () => {
-    const files = {
-      'src-tauri/src/lib.rs': [
-        '#[path = "other"]',
-        'mod inner {',
-        '    #[cfg(test)]',
-        '    mod tests;',
-        '}',
-        '#[cfg_attr(windows, path = "win")]',
-        'mod plat {',
-        '    #[cfg(test)]',
-        '    mod tests;',
-        '}',
-      ].join('\n'),
-      'src-tauri/src/inner/tests.rs': 'const A: &str = "claude";',
-      'src-tauri/src/other/tests.rs': 'const D: &str = "claude";',
-      'src-tauri/src/plat/tests.rs': 'const B: &str = "codex";',
-    }
-    expect(scan(files)).toEqual(['src-tauri/src/inner/tests.rs:1', 'src-tauri/src/other/tests.rs:1', 'src-tauri/src/plat/tests.rs:1'])
-  })
 })
 
-describe('harness-word gate — a crate with an unsure mod declaration', () => {
-  // Each crate has a declaration whose real target the gate cannot compute, plus a test-only alias to that same file: the alias
-  //   alone must not make the file test code.
-  it('a cfg_attr windows alias: the real target counts', () => {
-    const files = {
-      'src-tauri/src/lib.rs': [
-        '#[cfg_attr(windows, path = "win")]',
-        'mod plat {',
-        '    mod shared;',
-        '}',
-        '#[cfg(test)]',
-        '#[path = "win/shared.rs"]',
-        'mod shared_alias;',
+describe('harness-word gate — test-module entries name the files that exist only as test modules', () => {
+  const files: Record<string, string> = {
+    'src-tauri/src/client.rs': '#[cfg(test)]\nmod tests;\n#[cfg(test)]\nmod quiet;',
+    'src-tauri/src/client/tests.rs': 'const A: &str = "claude";',
+    'src-tauri/src/client/quiet.rs': 'const B: u8 = 1;',
+    'src-tauri/src/helpers.rs': '#![cfg(test)]\nconst C: &str = "codex";',
+  }
+  const run = (list: string) => gate(Object.keys(files), (rel) => files[rel], list)
+
+  it('a test-module entry covers its file, with or without an occurrence in it; a #![cfg(test)] file needs none', () => {
+    const { uncovered, covered, stale, errors } = run(
+      ['src-tauri/src/client/tests.rs · test-module · permanent', 'src-tauri/src/client/quiet.rs · test-module · permanent'].join('\n'),
+    )
+    expect(errors).toEqual([])
+    expect(uncovered).toEqual([])
+    expect(stale).toEqual([])
+    expect(covered.map((h) => `${h.file}:${h.line}`)).toEqual(['src-tauri/src/client/tests.rs:1'])
+  })
+
+  it('a test-module entry no test-only mod declaration names, or naming no .rs file, is an error', () => {
+    const extra: Record<string, string> = { ...files, 'src-tauri/src/client/live.rs': 'const D: u8 = 1;', 'src-tauri/src/x.ts': '' }
+    const { errors } = gate(
+      Object.keys(extra),
+      (rel) => extra[rel],
+      [
+        'src-tauri/src/client/live.rs · test-module · permanent',
+        'src-tauri/src/x.ts · test-module · permanent',
+        'src-tauri/src/client/tests.rs:1 · test-module · permanent',
       ].join('\n'),
-      'src-tauri/src/win/shared.rs': 'const A: &str = "claude";',
-    }
-    expect(scan(files)).toEqual(['src-tauri/src/win/shared.rs:1'])
+    )
+    expect(errors).toHaveLength(3)
+    expect(errors.some((e) => e.includes('line 1') && e.includes('no test-only `mod live;` declares it'))).toBe(true)
   })
 
-  it('an inline #[path = "shared"] module in parent.rs: the real target counts', () => {
-    const files = {
-      'src-tauri/src/lib.rs': 'mod parent;\n#[cfg(test)]\n#[path = "shared/helper.rs"]\nmod helper_alias;',
-      'src-tauri/src/parent.rs': '#[path = "shared"]\nmod nested {\n    mod helper;\n}',
-      'src-tauri/src/shared/helper.rs': 'const A: &str = "codex";',
-    }
-    expect(scan(files)).toEqual(['src-tauri/src/shared/helper.rs:1'])
-  })
-
-  it('a crate-root #[path = "shared"] mod nested { mod helper; }: the real target counts', () => {
-    const files = {
-      'src-tauri/src/lib.rs': [
-        '#[path = "shared"]',
-        'mod nested {',
-        '    mod helper;',
-        '}',
-        '#[cfg(test)]',
-        '#[path = "shared/helper.rs"]',
-        'mod helper_alias;',
-      ].join('\n'),
-      'src-tauri/src/shared/helper.rs': 'const A: &str = "claude";',
-    }
-    expect(scan(files)).toEqual(['src-tauri/src/shared/helper.rs:1'])
-  })
-
-  it('a crate without one keeps excluding files only test-only declarations load', () => {
-    const files = {
-      'src-tauri/src/lib.rs': '#[cfg(test)]\nmod tests;',
-      'src-tauri/src/tests.rs': 'const A: &str = "claude";',
-      'crates/engram-dashboard-agent/src/lib.rs': '#[path = "shared"]\nmod nested {\n    mod helper;\n}\n#[cfg(test)]\nmod tests;',
-      'crates/engram-dashboard-agent/src/tests.rs': 'const B: &str = "codex";',
-    }
-    expect(scan(files)).toEqual(['crates/engram-dashboard-agent/src/tests.rs:1'])
+  it('an unlisted file only a test-only mod declaration loads counts', () => {
+    const { uncovered } = run('')
+    expect(uncovered.map((h) => `${h.file}:${h.line}`)).toEqual(['src-tauri/src/client/tests.rs:1'])
   })
 })
