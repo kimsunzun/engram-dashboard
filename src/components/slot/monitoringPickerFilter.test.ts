@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import type { AgentCommand, AgentInfo, AgentProfile, AgentStatus } from '../../api/types'
+import type { AgentInfo, AgentLaunch, AgentProfile, AgentStatus } from '../../api/types'
 import { filterMonitoringCandidates, runningAgents } from './monitoringPickerFilter'
 
 function agent(id: string, cwd: string, status: AgentStatus = { type: 'Running' }): AgentInfo {
@@ -26,7 +26,7 @@ function profile(
   id: string,
   { display_name = null, name = '', cwd = 'C:/x' }: { display_name?: string | null; name?: string; cwd?: string } = {},
 ): AgentProfile {
-  const command: AgentCommand = { kind: 'Shell', program: 'sh', args: [] }
+  const command: AgentLaunch = { kind: 'Program', program: 'sh', args: [] }
   return {
     id,
     name,
@@ -111,7 +111,7 @@ describe('filterMonitoringCandidates — running ∩ query', () => {
       agent('a', 'C:/work/alpha'), // Has a profile but display_name=null
       agent('b', 'C:/work/beta'), // ad-hoc with no matching profile
     ]
-    // profile.name is deliberately set to the full cwd path — the real createClaudeProfile behavior.
+    // profile.name is deliberately set to the full cwd path — the real createHarnessProfile behavior.
     const profiles = [profile('a', { display_name: null, name: 'C:/work/alpha', cwd: 'C:/work/alpha' })]
     expect(filterMonitoringCandidates(list, profiles, '').map(c => c.name)).toEqual(['alpha', 'beta'])
   })

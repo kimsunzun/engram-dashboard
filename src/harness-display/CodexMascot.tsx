@@ -1,7 +1,7 @@
 // CodexMascot — the codex-side marker drawn in the JSON-mode empty state; a sibling of ClaudeMascot following its render technique (dot grid → horizontal run merge → viewBox in cell units).
 // ★Why a separate file instead of editing ClaudeMascot★: that one has a single call site, so touching it changes the claude panel too; the two markers point to different products, so each owns its shape and color.
 // ★Do not copy a vendor logo★: it uses the prompt symbol (`>_`) instead of the trademark. Selection criterion = ADR-0062 "shape is the primary signal" — it does not overlap Clawd's blocky silhouette, so they stay distinct even on e-ink (color neutralized).
-// ★Grid size 26×17 = ClaudeMascot's★ — the footprint is matched so the empty-state group does not move up or down by backend; only the shape differs, cell size and alignment rules are identical.
+// ★Grid size 26×17 = ClaudeMascot's★ — the footprint is matched so the empty-state group does not move up or down by harness; only the shape differs, cell size and alignment rules are identical.
 
 /**
  * Marker dot layout. `█` = filled cell, any other character (space) = empty cell.
@@ -63,8 +63,8 @@ export function CodexMascot() {
   const rows = MASCOT_ROWS.length
   return (
     <svg
-      data-rich-mascot="1" // Same surface as the sibling — 「did the empty-state marker show up?」 is checked by this attribute regardless of backend.
-      data-rich-brand="codex" // Which backend it is (a stable token — richBranding.ts is where it is defined).
+      data-rich-mascot="1" // Same surface as the sibling — 「did the empty-state marker show up?」 is checked by this attribute regardless of harness.
+      data-rich-brand="codex" // Which harness it is (a stable token — harnessDisplay.ts is where it is defined).
       aria-hidden
       width={MASCOT_COLS * MASCOT_CELL_PX}
       height={rows * MASCOT_CELL_PX}

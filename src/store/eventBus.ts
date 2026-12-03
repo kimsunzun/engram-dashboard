@@ -3,6 +3,7 @@
 import { agentClient } from '../api/clientFactory'
 import { list as cmdList, run as cmdRun } from '../commands/registry'
 import { useAgentStore } from './agentStore'
+import { useHarnessStore } from './harnessStore'
 import { useUsageStore } from './usageStore'
 import { initMainWindowFromBackend, subscribeViewEvents } from './viewStore'
 
@@ -30,6 +31,8 @@ export async function refreshProfiles(): Promise<void> {
 async function resyncAfterReconnect(): Promise<void> {
   // ★Usage is pulled again too★: the same snapshot twice is harmless (store merge rule filters it), and it fills the gap if the boot pull exhausted its retries or broadcasts were missed while disconnected. Runs after the usage broadcast hookup, so "hook up first, pull later" holds.
   void useUsageStore.getState().pull()
+  // A harness notice dropped while disconnected — re-ask if a view holds the rows.
+  useHarnessStore.getState().changed()
   try {
     const agents = await agentClient.getAgents()
     useAgentStore.getState().setAgents(agents)
@@ -114,6 +117,13 @@ export function initEventBus(): Promise<void> {
       unlistenFns.push(
         agentClient.onProfileListUpdated(profiles => {
           useAgentStore.getState().setProfiles(profiles)
+        }),
+      )
+
+      // ADR-0441: a harness changed state — the rows a view pulled are asked again (`harnessStore`).
+      unlistenFns.push(
+        agentClient.onHarnessesChanged(() => {
+          useHarnessStore.getState().changed()
         }),
       )
 

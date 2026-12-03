@@ -31,12 +31,14 @@ import type {
   ViewPhase,
   ViewResetFn,
 } from './agentClient'
+import type { AgentCommand as WireCommand } from '../../crates/engram-dashboard-protocol/bindings/AgentCommand'
 import type { QueuedInputRow } from '../../crates/engram-dashboard-protocol/bindings/QueuedInputRow'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 import type { InboundMessage, Transport } from './transport'
 import type {
   AgentBackendKind,
   AgentInfo,
+  AgentLaunch,
   AgentProfile,
   AgentStatus,
   AgentOutputFormat,
@@ -131,6 +133,13 @@ function refusesCause(band: Band | null): boolean {
   return band !== null && (band.kind === 'version' || band.refused)
 }
 
+/** A harness launch as the create packets carry it — `mode` omitted = the harness's default (the key is left out, not sent empty). */
+function harnessLaunch(harness: string, mode: AgentOutputFormat | undefined, extraArgs: string[]): AgentLaunch {
+  return mode === undefined
+    ? { kind: 'Harness', harness, extra_args: extraArgs }
+    : { kind: 'Harness', harness, mode, extra_args: extraArgs }
+}
+
 // ViewOutputState (§5 LLM control surface — ADR-0046): the type lives in agentClient.ts (the LLM discovers it by type).
 
 export class ProtocolClient implements AgentClient {
@@ -149,6 +158,7 @@ export class ProtocolClient implements AgentClient {
   private profileListCbs = new Set<(profiles: AgentProfile[]) => void>()
   private usageCbs = new Set<(snapshot: UsageLimitSnapshot, socketEpoch: number) => void>()
   private libraryCbs = new Set<() => void>()
+  private harnessCbs = new Set<(revision: number) => void>()
 
   private offMessage: (() => void) | null = null
   private offState: (() => void) | null = null
@@ -686,6 +696,11 @@ export class ProtocolClient implements AgentClient {
       for (const cb of this.libraryCbs) cb()
       return
     }
+    if ('HarnessesChanged' in msg) {
+      const revision = (msg.HarnessesChanged as { revision: number }).revision
+      for (const cb of this.harnessCbs) cb(revision)
+      return
+    }
     // ADR-0272: the reply of `busCommand`, the pair of the `Command` envelope it sends — without this branch that promise never resolves
     //   (`AgentEvent::CommandReply` doc in messages.rs). The correlation key is inside `reply`: the envelope's `request_id`.
     if ('CommandReply' in msg) {
@@ -889,8 +904,10 @@ export class ProtocolClient implements AgentClient {
    * Resending an activation of the same id before the answer arrives is forbidden too (two requests land together in the daemon's check/register window).
    * Canonical contract: 「the call contract of the activation set」 at the head of `AgentCommand` in `crates/engram-dashboard-protocol/src/messages.rs`.
    */
-  spawnAgent(cwd: string, backend: AgentBackendKind): Promise<AgentInfo> {
-    return this.sendCommand<AgentInfo>((request_id) => ({ SpawnByCwd: { cwd, backend, request_id } }))
+  spawnAgent(cwd: string, harness: string, mode?: AgentOutputFormat): Promise<AgentInfo> {
+    return this.sendCommand<AgentInfo>((request_id): WireCommand => ({
+      SpawnByCwd: { cwd, launch: harnessLaunch(harness, mode, []), request_id },
+    }))
   }
   killAgent(agentId: string): Promise<void> {
     return this.sendCommand<void>((request_id) => ({ Kill: { agent_id: agentId, request_id } }))
@@ -935,44 +952,22 @@ export class ProtocolClient implements AgentClient {
   listProfiles(): Promise<AgentProfile[]> {
     return this.sendCommand<AgentProfile[]>((request_id) => ({ ListProfiles: { request_id } }))
   }
-  createClaudeProfile(
+  createHarnessProfile(
     name: string,
     cwd: string,
+    harness: string,
     extraArgs: string[],
     env: [string, string][],
     autoRestore: boolean,
-    outputFormat: AgentOutputFormat = 'Terminal',
+    mode?: AgentOutputFormat,
   ): Promise<AgentProfile> {
-    return this.sendCommand<AgentProfile>((request_id) => ({
+    return this.sendCommand<AgentProfile>((request_id): WireCommand => ({
       CreateProfile: {
         name,
         cwd,
-        extra_args: extraArgs,
         env,
         auto_restore: autoRestore,
-        output_format: outputFormat,
-        backend: 'claude',
-        request_id,
-      },
-    }))
-  }
-  createCodexProfile(
-    name: string,
-    cwd: string,
-    extraArgs: string[],
-    env: [string, string][],
-    autoRestore: boolean,
-    outputFormat: AgentOutputFormat = 'Terminal',
-  ): Promise<AgentProfile> {
-    return this.sendCommand<AgentProfile>((request_id) => ({
-      CreateProfile: {
-        name,
-        cwd,
-        extra_args: extraArgs,
-        env,
-        auto_restore: autoRestore,
-        output_format: outputFormat,
-        backend: 'codex',
+        launch: harnessLaunch(harness, mode, extraArgs),
         request_id,
       },
     }))
@@ -1058,6 +1053,12 @@ export class ProtocolClient implements AgentClient {
     this.libraryCbs.add(cb)
     return () => {
       this.libraryCbs.delete(cb)
+    }
+  }
+  onHarnessesChanged(cb: (revision: number) => void): () => void {
+    this.harnessCbs.add(cb)
+    return () => {
+      this.harnessCbs.delete(cb)
     }
   }
 

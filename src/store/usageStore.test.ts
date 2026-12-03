@@ -304,6 +304,7 @@ describe('eventBus — broadcast hookup first, pull later', () => {
       onStatusChanged: off,
       onRestoreResult: off,
       onProfileListUpdated: off,
+      onHarnessesChanged: off,
       onConnectionStateChange: (cb: (s: ConnectionState) => void) => {
         cb('connected')
         return () => {}

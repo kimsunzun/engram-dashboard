@@ -560,7 +560,7 @@ async fn the_spawn_adapters_ask_for_delivery_as_built_and_keep_the_reply_structu
         let client = h.client.clone();
         tokio::spawn(async move {
             let backend = Some(SpawnChoice {
-                backend: "claude".into(),
+                harness: "claude".into(),
                 mode: None,
             });
             if bus {

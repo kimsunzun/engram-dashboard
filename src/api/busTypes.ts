@@ -13,3 +13,7 @@ export type { ReasonRow } from '../../crates/engram-dashboard-agent/bindings/Rea
 // ADR-0426: `library.refresh` — the reference graph's Refresh button.
 export type { LibraryRefreshArgs } from '../../crates/engram-dashboard-agent/bindings/LibraryRefreshArgs'
 export type { LibraryRefreshOk } from '../../crates/engram-dashboard-agent/bindings/LibraryRefreshOk'
+// ADR-0441: `harness.list` — the agent harnesses and whether a create may pick each now.
+export type { HarnessListArgs } from '../../crates/engram-dashboard-agent/bindings/HarnessListArgs'
+export type { HarnessListOk } from '../../crates/engram-dashboard-agent/bindings/HarnessListOk'
+export type { HarnessRow } from '../../crates/engram-dashboard-agent/bindings/HarnessRow'

@@ -7,6 +7,8 @@ import type { QueuedInputRow } from '../../crates/engram-dashboard-protocol/bind
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type {
+  HarnessListArgs,
+  HarnessListOk,
   LibraryReferenceGraphArgs,
   LibraryReferenceGraphOk,
   LibraryRefreshArgs,
@@ -52,6 +54,8 @@ export interface BusCommands {
   'library.referenceGraph': { args: LibraryReferenceGraphArgs; ok: LibraryReferenceGraphOk }
   // ADR-0426: the reference graph's Refresh button — the scan's changed signal then re-fetches the graph.
   'library.refresh': { args: LibraryRefreshArgs; ok: LibraryRefreshOk }
+  // ADR-0441: the harness rows (`store/harnessStore.ts`).
+  'harness.list': { args: HarnessListArgs; ok: HarnessListOk }
 }
 
 /**
@@ -228,6 +232,10 @@ export interface AgentClient {
    * A connection the daemon skipped while its queue was full gets none, so a view also asks again on its own triggers.
    */
   onLibraryChanged(cb: () => void): () => void
+  /**
+   * An agent harness changed state (the daemon's `HarnessesChanged`) — `revision` only; a view showing harnesses asks `harness.list` again. A connection the daemon skipped while its queue was full gets none.
+   */
+  onHarnessesChanged(cb: (revision: number) => void): () => void
 
   // ── usage ────────────────────────────────────────────────────────────────
   /**
@@ -242,8 +250,8 @@ export interface AgentClient {
   getUsageSnapshot(): Promise<UsageSnapshotPull>
 
   // ── commands ──────────────────────────────────────────────────────────────────
-  /** ad-hoc spawn — only cwd and backend, no profile beforehand (the daemon makes a profile on the spot and puts it on the roster). `backend` is **required** — without it the daemon refuses (no default). */
-  spawnAgent(cwd: string, backend: AgentBackendKind): Promise<AgentInfo>
+  /** ad-hoc spawn — only cwd and harness, no profile beforehand (the daemon makes a profile on the spot and puts it on the roster). `harness` is **required** (ADR-0448 — no creation door picks one); `mode` omitted = the harness's default. */
+  spawnAgent(cwd: string, harness: string, mode?: AgentOutputFormat): Promise<AgentInfo>
   killAgent(agentId: string): Promise<void>
   interruptAgent(agentId: string): Promise<void>
   writeStdin(agentId: string, data: Uint8Array): Promise<void>
@@ -268,27 +276,17 @@ export interface AgentClient {
   // ── profile CRUD ────────────────────────────────────────────────────────────
   listProfiles(): Promise<AgentProfile[]>
   /**
-   * claude profile creation. outputFormat picks the render mode (ADR-0044): 'Terminal'=PTY (xterm), 'StreamJson'=headless NDJSON (RichSlot). Default 'Terminal' (wire is `#[serde(default)]`).
-   * The §5 control surface (cdp/console) spawns json agents with this argument.
+   * Registers a profile that launches agent harness `harness` (any id — the daemon refuses one it does not accept) and does not spawn it.
+   * `mode` picks the render mode, fixed at creation (ADR-0044 · ADR-0078): 'Terminal'=PTY (xterm), 'StreamJson'=headless NDJSON (RichSlot). Omitted = the harness's default (the daemon picks it).
    */
-  createClaudeProfile(
+  createHarnessProfile(
     name: string,
     cwd: string,
+    harness: string,
     extraArgs: string[],
     env: [string, string][],
     autoRestore: boolean,
-    outputFormat?: AgentOutputFormat,
-  ): Promise<AgentProfile>
-  /**
-   * codex profile creation — like `createClaudeProfile`, only registers, does not spawn. outputFormat: 'Terminal'=interactive TUI, 'StreamJson'=resident JSON server (codex app-server). Default 'Terminal'.
-   */
-  createCodexProfile(
-    name: string,
-    cwd: string,
-    extraArgs: string[],
-    env: [string, string][],
-    autoRestore: boolean,
-    outputFormat?: AgentOutputFormat,
+    mode?: AgentOutputFormat,
   ): Promise<AgentProfile>
   deleteProfile(agentId: string): Promise<void>
   spawnProfile(agentId: string, resume: boolean): Promise<AgentInfo>

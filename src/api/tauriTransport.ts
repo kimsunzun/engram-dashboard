@@ -244,6 +244,12 @@ export class TauriTransport implements Transport {
           this.messageCb?.({ kind: 'control', event: { LibraryChanged: {} } })
         }),
       )
+      // The payload is the daemon's `revision` alone (`daemon_client/events.rs`).
+      registered.push(
+        await listen<number>('harnesses-changed', (e) => {
+          this.messageCb?.({ kind: 'control', event: { HarnessesChanged: { revision: e.payload } } })
+        }),
+      )
       // The shell emits to every webview; the target is picked by the payload's `labels` (windows that have a usage slot) — dropped if its own label is not in it.
       //   The label is given by Tauri (inferred from the hash route, every window other than `#/popup?window=` would read as `main`).
       //   `socketEpoch` is a shell-added field, camelCase so it does not mix with the daemon wire (`subscribed` is used by the shell only for the check, not carried).

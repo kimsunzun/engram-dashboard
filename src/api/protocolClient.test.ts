@@ -159,13 +159,15 @@ describe('request_id pending matching', () => {
     const c = new ProtocolClient(t)
     const p = c.spawnAgent('C:/work', 'codex')
     await Promise.resolve()
-    const sent = t.lastSent<{ request_id: string; cwd: string; backend: string }>('SpawnByCwd')!
-    expect(sent.cwd).toBe('C:/work')
-    // The picked word must be carried in the envelope — otherwise the daemon refuses (no default).
-    expect(sent.backend).toBe('codex')
-    // The webview does not show `Spawned.notices` yet, so it must not ask the daemon to record them as shown
-    // (ADR-0348 — absent = false; TRD S25 step 20 §7-1, step 11 turns it on).
-    expect(sent).not.toHaveProperty('deliver_notices')
+    const sent = t.lastSent<{ request_id: string; cwd: string; launch: unknown }>('SpawnByCwd')!
+    // The whole packet as the v10 wire reads it: the picked harness rides in `launch` (no default — the daemon refuses a missing one), no mode
+    //   = the harness's default. The webview does not show `Spawned.notices` yet, so it must not ask the daemon to record them as shown
+    //   (ADR-0348 — absent = false; TRD S25 step 20 §7-1, step 11 turns it on).
+    expect(sent).toEqual({
+      cwd: 'C:/work',
+      launch: { kind: 'Harness', harness: 'codex', extra_args: [] },
+      request_id: sent.request_id,
+    })
     t.control({ Spawned: { request_id: sent.request_id, agent: { id: 'a1' } } })
     expect(await p).toEqual({ id: 'a1' })
   })
@@ -306,43 +308,51 @@ describe('profile rename (wire command/reply matching)', () => {
 //
 // ★Does not overlap `agentCommands.test.ts`★ — that one mocks the client and never sees the `CreateProfile` envelope assembled here; whether the backend word and mode go out to the socket is measured only here.
 describe('profile creation (CreateProfile envelope)', () => {
-  it('createCodexProfile(outputFormat) → carries backend=codex + the picked mode as is', async () => {
+  it('createHarnessProfile → the whole v10 packet: the harness, its mode and extra args inside launch', async () => {
     const t = new MockTransport()
     const c = new ProtocolClient(t)
     const profile = { id: 'p1' } as AgentProfile
-    const p = c.createCodexProfile('n', 'C:/work', ['--foo'], [], false, 'StreamJson')
+    const p = c.createHarnessProfile('n', 'C:/work', 'codex', ['--foo'], [['K', 'v']], true, 'StreamJson')
     await Promise.resolve()
-    const sent = t.lastSent<{
-      request_id: string
-      backend: string
-      output_format: string
-      extra_args: string[]
-    }>('CreateProfile')!
-    expect(sent.backend).toBe('codex')
-    expect(sent.output_format).toBe('StreamJson')
-    expect(sent.extra_args).toEqual(['--foo'])
+    const sent = t.lastSent<{ request_id: string }>('CreateProfile')!
+    expect(sent).toEqual({
+      name: 'n',
+      cwd: 'C:/work',
+      env: [['K', 'v']],
+      auto_restore: true,
+      launch: { kind: 'Harness', harness: 'codex', mode: 'StreamJson', extra_args: ['--foo'] },
+      request_id: sent.request_id,
+    })
     t.control({ Created: { request_id: sent.request_id, profile } })
     await expect(p).resolves.toEqual(profile)
   })
 
-  // An old caller giving no mode — if this loses `Terminal`, that caller silently switches to app-server.
-  it('createCodexProfile (mode omitted) → output_format=Terminal', async () => {
+  // A mode the caller leaves out is left out of the packet — the daemon picks the harness's default; an empty or made-up mode would be refused.
+  it('createHarnessProfile (mode omitted) → launch carries no mode key', async () => {
     const t = new MockTransport()
     const c = new ProtocolClient(t)
-    void c.createCodexProfile('n', 'C:/work', [], [], false)
+    void c.createHarnessProfile('n', 'C:/work', 'claude', [], [], false)
     await Promise.resolve()
-    expect(t.lastSent<{ output_format: string }>('CreateProfile')!.output_format).toBe('Terminal')
+    const launch = t.lastSent<{ launch: Record<string, unknown> }>('CreateProfile')!.launch
+    expect(launch).toEqual({ kind: 'Harness', harness: 'claude', extra_args: [] })
+    expect(launch).not.toHaveProperty('mode')
   })
+})
 
-  // Sibling — these two together catch an edit that wrongly pins one side's word on the other.
-  it('createClaudeProfile(outputFormat) → backend=claude + the picked mode', async () => {
+// ── the v9 packet shape never goes out (PROTOCOL_VERSION 10) ───────────────────────────────────
+// The v9 create packets put `backend` · `output_format` · `extra_args` beside `cwd`; a v10 daemon ignores those keys and refuses the packet
+//   for its missing `launch` — the app could not create agents while every type still checked. This walks both create packets.
+describe('create packets carry no v9 keys', () => {
+  it.each([
+    ['SpawnByCwd', (c: ProtocolClient): unknown => c.spawnAgent('C:/work', 'claude', 'Terminal')],
+    ['CreateProfile', (c: ProtocolClient): unknown => c.createHarnessProfile('n', 'C:/work', 'claude', [], [], false, 'Terminal')],
+  ] as const)('%s', async (name, send) => {
     const t = new MockTransport()
-    const c = new ProtocolClient(t)
-    void c.createClaudeProfile('n', 'C:/work', [], [], false, 'StreamJson')
+    send(new ProtocolClient(t))
     await Promise.resolve()
-    const sent = t.lastSent<{ backend: string; output_format: string }>('CreateProfile')!
-    expect(sent.backend).toBe('claude')
-    expect(sent.output_format).toBe('StreamJson')
+    const sent = t.lastSent<Record<string, unknown>>(name)!
+    for (const v9 of ['backend', 'output_format', 'extra_args']) expect(sent).not.toHaveProperty(v9)
+    expect(sent.launch).toEqual({ kind: 'Harness', harness: 'claude', mode: 'Terminal', extra_args: [] })
   })
 })
 

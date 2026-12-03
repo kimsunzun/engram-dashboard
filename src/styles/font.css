@@ -7,8 +7,4 @@
   --font-ui:           'Segoe UI Variable Text', 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
   --font-terminal:     'Cascadia Code', monospace;
   --font-code:         'Fira Code', monospace;
-  --font-claude-prose: 'Inter', sans-serif;
-  --font-claude-code:  'JetBrains Mono', monospace;
-  --font-claude-path:  'Cascadia Code', monospace;
-  --font-claude-header:'Inter', sans-serif;
 }

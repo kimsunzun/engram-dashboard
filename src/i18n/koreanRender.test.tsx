@@ -198,7 +198,7 @@ function agent(id: string): AgentInfo {
 function profile(id: string, displayName: string | null): AgentProfile {
   return {
     id, name: '', display_name: displayName, parent_id: null,
-    command: { kind: 'Claude', extra_args: [], output_format: 'Terminal' },
+    command: { kind: 'Harness', harness: 'claude', mode: 'Terminal', extra_args: [] },
     cwd: 'C:/work/beta', env: [], backend_session_id: null, old_session_ids: [], epoch: 0, auto_restore: false,
     restart_policy: 'Never', restart_count: 0, failed_reason: null, last_failure: null,
     created_at: 0, last_active: 0, last_start_at: null,

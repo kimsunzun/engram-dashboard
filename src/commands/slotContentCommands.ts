@@ -7,6 +7,7 @@ import { open } from '@tauri-apps/plugin-dialog'
 
 import { t } from '../i18n'
 import { agentClient } from '../api/clientFactory'
+import { DEFAULT_HARNESS } from '../harness-display/harnessDisplay'
 import { useMonitoringPickerStore } from '../store/monitoringPickerStore'
 import { useViewStore } from '../store/viewStore'
 import { register } from './registry'
@@ -72,11 +73,11 @@ register({
     const picked = await open({ directory: true, multiple: false, title: t('dialog.pickAgentCwd') })
     const cwd = typeof picked === 'string' ? picked : null
     if (!cwd) return // cancelled — no-op
-    // ★claude is named explicitly★ — the backend field of the spawn packet has no default (the daemon refuses its absence),
-    //   so the caller must say what it picked. That this command cannot pick codex is not a blank but a placement matter —
-    //   the door where a human picks the backend is on the tree side (`agentlist.create*`), and this command is out of the menu
-    //   (ADR-0067 — comment below).
-    const agent = await agentClient.spawnAgent(cwd, 'claude')
+    // ★The harness is named explicitly★ — the spawn packet has no default harness (ADR-0448 — the daemon refuses its absence),
+    //   so the caller says what it picked: this window's default (`harness-display/`). That this command picks no other harness is not a
+    //   blank but a placement matter — the door where a human picks the harness is on the tree side (`agentlist.create*`), and this command
+    //   is out of the menu (ADR-0067 — comment below). The mode is the harness's default.
+    const agent = await agentClient.spawnAgent(cwd, DEFAULT_HARNESS)
     // ADR-0035: assignment is a backend-authoritative invoke too (assign_agent) — reflected by emit with no optimistic update.
     return useViewStore.getState().assignAgent(viewId, slotId, agent.id)
   },

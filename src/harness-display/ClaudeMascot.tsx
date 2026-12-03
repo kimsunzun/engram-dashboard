@@ -64,7 +64,7 @@ export function ClaudeMascot() {
   return (
     <svg
       data-rich-mascot="1" // The measurement script finds it by this attribute.
-      data-rich-brand="claude" // Which backend it is (a stable token — richBranding.ts is where it is defined). Shape and color are unchanged.
+      data-rich-brand="claude" // Which harness it is (a stable token — harnessDisplay.ts is where it is defined). Shape and color are unchanged.
       aria-hidden
       width={MASCOT_COLS * MASCOT_CELL_PX}
       height={rows * MASCOT_CELL_PX}

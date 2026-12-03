@@ -2526,7 +2526,7 @@ async fn spawn_into_forwards_an_unknown_backend_to_the_daemon() {
     assert_eq!(
         &*spawner.backends.lock().unwrap(),
         &[Some(SpawnChoice {
-            backend: "codx".into(),
+            harness: "codx".into(),
             mode: None
         })],
         "the word reached the daemon as typed"
@@ -2561,7 +2561,7 @@ async fn spawn_into_forwards_a_known_backend() {
         assert_eq!(
             &*spawner.backends.lock().unwrap(),
             &[Some(SpawnChoice {
-                backend: word.to_string(),
+                harness: word.to_string(),
                 mode: None
             })],
             "{word}"
@@ -2792,7 +2792,7 @@ async fn spawn_into_passes_a_daemon_refusal_through_without_placing() {
     assert_eq!(
         &*spawner.backends.lock().unwrap(),
         &[Some(SpawnChoice {
-            backend: "codex".into(),
+            harness: "codex".into(),
             mode: None
         })],
         "the chosen word reached the port"

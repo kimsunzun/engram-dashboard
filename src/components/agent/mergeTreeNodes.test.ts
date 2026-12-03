@@ -42,7 +42,7 @@ function profile(
     name,
     display_name: displayName,
     parent_id: parentId,
-    command: { kind: 'Claude', extra_args: [], output_format: 'Terminal' },
+    command: { kind: 'Harness', harness: 'claude', mode: 'Terminal', extra_args: [] },
     cwd: 'C:/x',
     env: [],
     backend_session_id: null,

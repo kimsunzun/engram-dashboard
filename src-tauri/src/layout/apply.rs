@@ -208,16 +208,16 @@ pub trait AgentSpawner: Send + Sync {
 // ADR-0441
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnChoice {
-    pub backend: String,
+    pub harness: String,
     pub mode: Option<AgentOutputFormat>,
 }
 
 impl SpawnChoice {
-    /// The choice a `backend` argument makes — a blank or absent one chooses nothing (the daemon refuses that).
-    pub fn of(backend: Option<String>, mode: Option<AgentOutputFormat>) -> Option<Self> {
-        backend
+    /// The choice a `harness` argument makes — a blank or absent one chooses nothing (the daemon refuses that).
+    pub fn of(harness: Option<String>, mode: Option<AgentOutputFormat>) -> Option<Self> {
+        harness
             .filter(|word| !word.trim().is_empty())
-            .map(|backend| SpawnChoice { backend, mode })
+            .map(|harness| SpawnChoice { harness, mode })
     }
 }
 
@@ -849,10 +849,10 @@ pub fn set_usage_slot(
 // ## ★Failure visibility (§5 — spawn-first)★
 // Even if the later placement fails (occupied slot · invalid view/window · lock acquisition failure), **the agent is not killed** (no hard rollback): it is alive in the daemon and can be re-attached by listing. Every early-return after the spawn embeds the living agent id with `alive_err`, so no agent is invisible.
 //
-// ## backend — the daemon decides, the shell forwards
+// ## harness — the daemon decides, the shell forwards
 // The id goes to the daemon as typed: it folds it and refuses an id it does not accept now with the unknown-harness wording
 //   ("unknown harness '…' (…). Not spawned.") before anything starts — the one authority, so no list here can go stale
-//   (ADR-0441; the shell's own typo net was removed). An unspecified backend is refused by the daemon too, with the text
+//   (ADR-0441; the shell's own typo net was removed). An unspecified harness is refused by the daemon too, with the text
 //   naming the field to fill.
 //
 // ## ★Every refusal of the spawn is the daemon's — the shell checks nothing about the harness★
@@ -867,7 +867,7 @@ pub async fn spawn_into(
     window: &str,
     tab: Option<Uuid>,
     slot: Option<Uuid>,
-    backend: Option<String>,
+    harness: Option<String>,
     cwd: String,
 ) -> Result<String, SpawnRefusal> {
     spawn_into_placed(
@@ -878,7 +878,7 @@ pub async fn spawn_into(
         Some(window),
         tab,
         slot,
-        backend,
+        harness,
         None,
         cwd,
     )
@@ -898,12 +898,12 @@ pub async fn spawn_into_placed(
     window: Option<&str>,
     tab: Option<Uuid>,
     slot: Option<Uuid>,
-    backend: Option<String>,
+    harness: Option<String>,
     mode: Option<AgentOutputFormat>,
     cwd: String,
 ) -> Result<Wrote<SpawnedAgent>, SpawnRefusal> {
     // ── 0) Pre-spawn validation (before the agent exists, so alive_err is unnecessary) ──────────────
-    let choice = SpawnChoice::of(backend, mode);
+    let choice = SpawnChoice::of(harness, mode);
     if tab.is_none() && slot.is_some() {
         return Err(
             "cannot specify a particular slot for a tab that will be newly created — omit slot or specify tab. Not spawned."
@@ -982,11 +982,11 @@ pub async fn spawn_into_at(
     spawner: &dyn AgentSpawner,
     window: &str,
     at: SpatialToken,
-    backend: Option<String>,
+    harness: Option<String>,
     mode: Option<AgentOutputFormat>,
     cwd: String,
 ) -> Result<Wrote<SpawnedAgent>, SpawnAtError> {
-    let choice = SpawnChoice::of(backend, mode);
+    let choice = SpawnChoice::of(harness, mode);
     let target = Target::At {
         token: at,
         window: Some(window.to_string()),

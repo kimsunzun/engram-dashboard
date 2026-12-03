@@ -108,9 +108,9 @@ impl AgentSpawner for DaemonSpawner<'_> {
                 .client
                 .send_command_with_origin(AgentCommand::SpawnByCwd {
                     cwd,
-                    launch: choice.map(|SpawnChoice { backend, mode }| {
+                    launch: choice.map(|SpawnChoice { harness, mode }| {
                         AgentSpawnCommand::Harness {
-                            harness: backend,
+                            harness,
                             mode,
                             extra_args: Vec::new(),
                         }
@@ -572,8 +572,8 @@ pub async fn spawn_into(
     window: String,
     tab: Option<Uuid>,
     slot: Option<Uuid>,
-    backend: Option<String>,
-    output_format: Option<AgentOutputFormat>,
+    harness: Option<String>,
+    mode: Option<AgentOutputFormat>,
     cwd: String,
 ) -> Result<String, String> {
     let window = resolve_window(&state, &window)?;
@@ -592,8 +592,8 @@ pub async fn spawn_into(
         Some(&window),
         tab,
         slot,
-        backend,
-        output_format,
+        harness,
+        mode,
         cwd,
     )
     .await

@@ -4412,7 +4412,7 @@ async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
             "{word}: the cwd spelling was not carried over"
         );
         let want = SpawnChoice {
-            backend: word.to_string(),
+            harness: word.to_string(),
             mode: mode.map(|m| serde_json::from_value(json!(m)).expect("a mode word")),
         };
         assert_eq!(backend, Some(want), "{word}: not forwarded as typed");
@@ -4454,7 +4454,7 @@ async fn spawn_into_forwards_a_backend_word_it_does_not_know_to_the_daemon() {
     assert_eq!(
         backend,
         Some(SpawnChoice {
-            backend: "codx".into(),
+            harness: "codx".into(),
             mode: None
         })
     );

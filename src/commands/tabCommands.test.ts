@@ -500,3 +500,28 @@ describe('tab.next (Ctrl+Tab cycling)', () => {
     expect(switchTabSpy).not.toHaveBeenCalled()
   })
 })
+
+// ADR-0448: the webview `agent.spawnInto` speaks the bus words — `harness` · `mode` reach the shell's `spawn_into` under those names.
+describe('agent.spawnInto → spawn_into', () => {
+  it('passes harness as given and mode in its declared spelling, under the shell argument names harness · mode', async () => {
+    await run('agent.spawnInto', { cwd: 'C:/work', harness: 'codex', mode: 'streamjson' })
+    expect(invoke).toHaveBeenCalledWith('spawn_into', {
+      window: 'main',
+      tab: null,
+      slot: null,
+      harness: 'codex',
+      mode: 'StreamJson',
+      cwd: 'C:/work',
+    })
+  })
+
+  it('no harness and no mode go as null — the daemon refuses the missing harness, the mode is the harness default', async () => {
+    await run('agent.spawnInto', { cwd: 'C:/work' })
+    expect(invoke).toHaveBeenCalledWith('spawn_into', expect.objectContaining({ harness: null, mode: null }))
+  })
+
+  it('an invalid mode throws before the spawn', () => {
+    expect(() => run('agent.spawnInto', { cwd: 'C:/work', harness: 'claude', mode: 'chat' })).toThrow(/mode must be/)
+    expect(invoke).not.toHaveBeenCalledWith('spawn_into', expect.anything())
+  })
+})

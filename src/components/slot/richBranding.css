@@ -1,4 +1,5 @@
-/* RichSlot backend tint — swaps the theme variables inside the panel at the slot root only (on top of the ADR-0047 tokens).
+/* RichSlot harness tint — swaps the theme variables inside the panel at the slot root only (on top of the ADR-0047 tokens).
+   The class a harness takes is named in `harness-display/harnessDisplay.ts`; the values stay here, per theme.
    ★The css beside a component is imported by that component★ — same style as chat.css · agentGlyph.css · scroll-area.css.
 
    ★Why theme.css · index.css are not touched★: changing `--bg` there would tint all three themes, every slot and even the terminal.
@@ -28,7 +29,7 @@
 }
 
 /* ★e-ink is a theme that neutralizes color★ (theme.css — `--accent: #000`, `--status-*` neutralized). Only in that theme
-   the wash is removed and the theme color is left as is. Backend distinction is carried by the title text and the marker **shape**, not color
+   the wash is removed and the theme color is left as is. Harness distinction is carried by the title text and the marker **shape**, not color
    (ADR-0062 「shape is the primary signal」) so nothing is lost when color drops out here. */
 :root[data-theme='e-ink'] .rich-tint-codex {
   --bg: var(--rich-base-bg);

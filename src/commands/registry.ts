@@ -77,7 +77,7 @@ export interface Command {
    *
    * ★Check before writing — this field is an exception to §5, and an exception needs a reason★: 「a UI the LLM cannot get past is in the way」 is **not** a reason (a defect to fix). A legitimate reason is 「a **policy decision** that a human must be there, whose canonical source lives elsewhere」.
    *
-   * ★Today **no command** uses this field★ — its only users, the two codex creation doors, lifted the gate (reason = the head comment of `agentCommands` · canonical source = `commands::LLM_BACKEND_POLICY` in `engram-dashboard-agent`).
+   * ★Today **no command** uses this field★ — its only users, the two codex creation doors, lifted the gate, and ADR-0448 removed the per-harness LLM creation policy (the head comment of `agentCommands`).
    * ★Even so do not remove this field★: it is the means to close on the day a policy decision recurs. The gate's behavior is still measured by `registry.test.ts` with a synthetic command.
    *
    * ★On a different axis from `help`★ — no `help` = **not advertised** on the daemon registry, and that does not block execution (the bus bridge's `settle` calls `run` as long as there is a name). Removing the advertisement is not closing it.

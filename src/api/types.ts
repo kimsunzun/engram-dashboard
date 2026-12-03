@@ -1,5 +1,7 @@
 // Rust backend type mirror — LLD §3 / frontend-integration-lld.md §1; discriminated unions match the backend #[serde(tag="type")].
 
+import type { AgentSpawnCommand } from '../../crates/engram-dashboard-protocol/bindings/AgentSpawnCommand'
+
 export type AgentStatus =
   | { type: 'Running' }
   | { type: 'Exiting' }
@@ -87,17 +89,14 @@ export interface AgentStatusChanged {
 export type AgentOutputFormat = 'Terminal' | 'StreamJson'
 
 /**
- * Agent launch command — matches the backend #[serde(tag="kind")].
- * ★Name collision★: the Rust `protocol` has a same-named type meaning something else (the wire command to the daemon). The counterpart of this type is `AgentSpawnCommand` — import `AgentSpawnCommand.ts`, not `AgentCommand.ts`, when wiring generated bindings (tsc catches it only if a test fixture builds this value).
+ * What an agent launches — an agent harness by id (`mode` omitted = the harness's default) or a plain program. The profile's `command` and the two create packets (`SpawnByCwd.launch` · `CreateProfile.launch`) carry it.
+ * The generated wire type itself (`AgentSpawnCommand` — not the protocol's `AgentCommand`, which is the command to the daemon).
+ * ★Not for renderer selection★ — `capabilities.output.structured` alone decides which slot launches (terminal · rich · DOM). Labelling **within** one renderer (title · mark · tint) reads the harness id here through `harness-display/`.
  */
-export type AgentCommand =
-  | { kind: 'Claude'; extra_args: string[]; output_format: AgentOutputFormat }
-  | { kind: 'Shell'; program: string; args: string[] }
-  | { kind: 'Codex'; extra_args: string[]; output_format: AgentOutputFormat }
+export type AgentLaunch = AgentSpawnCommand
 
 /**
- * The backend a spawn packet picks — mirror of wire `AgentBackendKind`. ★Absence is an error, not a default★: the daemon refuses a spawn packet without this word (not picking is told apart from picking claude).
- * ★Not for renderer selection★ — `capabilities.output.structured` alone decides which slot launches (terminal · rich · DOM); branching here would make two places decide the same capability. Backend labelling **within** one renderer (title · mark · tint) is not banned, but it uses the profile's `command.kind` (`components/slot/richBranding.ts`), not this type — this is the value the spawn packet carries, not what the screen reads.
+ * The usage wire's vendor word (`UsageSubscribe` · `UsageLimitSnapshot.vendor` · `RefreshUsageLimits`) — mirror of wire `AgentBackendKind`, a closed vocabulary until the usage wire is rewritten. The spawn packets carry harness ids ([`AgentLaunch`]), not this.
  */
 export type AgentBackendKind = 'claude' | 'codex'
 
@@ -120,7 +119,7 @@ export interface AgentProfile {
   display_name: string | null
   /** Parent profile id of the tree hierarchy (ADR-0072): Some(pid) → child of pid, null → root. One level only (the parent must be a root) — validated by backend ProfileRegistry::try_reparent + write boundary normalization. Mirror of wire `AgentProfile.parent_id` (#[serde(default)] — null when the key is absent). */
   parent_id: string | null
-  command: AgentCommand
+  command: AgentLaunch
   cwd: string
   env: [string, string][]
   backend_session_id: string | null

@@ -791,6 +791,16 @@ describe('TauriTransport library and profile-list broadcasts', () => {
     emit('profile-list-updated', [{ id: 'p1' }])
     expect(seen).toEqual([[{ id: 'p1' }]])
   })
+
+  it('harnesses-changed listen → control HarnessesChanged{revision} → onHarnessesChanged with that revision', async () => {
+    const t = new TauriTransport()
+    const c = new ProtocolClient(t)
+    const seen: number[] = []
+    c.onHarnessesChanged((revision) => seen.push(revision))
+    await t.start()
+    emit('harnesses-changed', 7)
+    expect(seen).toEqual([7])
+  })
 })
 
 // ADR-0272: a bus command rides forward_daemon_command, and its reply comes back as that invoke's return.

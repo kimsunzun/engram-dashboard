@@ -1,19 +1,19 @@
-// Rich slot backend notation regression — do title · marker · color tone tell claude and codex apart?
-// Why: rich mode drew the two backends identically, so the screen gave no signal of who you talk to. The basis is the profile's `command.kind` alone, and **with no profile the claude notation stays** (regression-free default — ad-hoc sessions and mocks that do not fill the profile take that path).
-// Observation surface: empty-state title text · the marker's `data-rich-brand` · the root's `data-rich-brand` + tone class. ★The root token is measured separately★: once a conversation starts the title and marker fold away together (ADR-0145) and the root attribute is the only DOM telling the backend.
+// Rich slot harness notation regression — do title · marker · color tone tell claude, codex and an unknown harness apart?
+// Why: rich mode drew the two harnesses identically, so the screen gave no signal of who you talk to. The basis is the harness id of the profile's launch alone, and **with no profile the claude notation stays** (regression-free default — ad-hoc sessions and mocks that do not fill the profile take that path).
+// Observation surface: empty-state title text · the marker's `data-rich-brand` · the root's `data-rich-brand` + tone class. ★The root token is measured separately★: once a conversation starts the title and marker fold away together (ADR-0145) and the root attribute is the only DOM telling the harness.
 // Strategy: stub agentClient (clientFactory) and agentStore as in RichSlot.test.tsx, and fire the restore-complete signal ('live') to open the empty state.
 
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { OutputChunk, ViewPhase } from '../../api/agentClient'
+import type { OutputChunk, ViewPhase } from '../api/agentClient'
 
 // ── subscribeOutput callback capture (only the state callback is used — the signal that opens the empty-state gate). ──
 const captured = vi.hoisted(() => ({
   onState: null as ((s: ViewPhase) => void) | null,
 }))
 
-vi.mock('../../api/clientFactory', () => ({
+vi.mock('../api/clientFactory', () => ({
   agentClient: {
     // ADR-0046 signature (viewId, agentId, onChunk, onState?, onReset?).
     subscribeOutput: vi.fn(
@@ -45,22 +45,24 @@ const agentStoreState = vi.hoisted(() => ({
   agentsLoaded: false,
   profiles: undefined as unknown[] | undefined,
 }))
-vi.mock('../../store/agentStore', () => ({
+vi.mock('../store/agentStore', () => ({
   useAgentStore: (selector: (s: typeof agentStoreState) => unknown) => selector(agentStoreState),
 }))
 
 // ── Test subject ────────────────────────────────────────────────────────────────
-import RichSlot from './RichSlot'
-import { richBranding } from './richBranding'
+import RichSlot from '../components/slot/RichSlot'
+import type { AgentLaunch } from '../api/types'
+import { harnessDisplay, launchHarness } from './harnessDisplay'
 
 const AGENT = 'aaaa-bbbb-cccc-dddd'
 
+/** A harness launch as the profile wire carries it. */
+function harnessLaunch(harness: string): AgentLaunch {
+  return { kind: 'Harness', harness, mode: 'StreamJson', extra_args: [] }
+}
+
 /** Minimal profile shape — fills only the fields the slot reads (id·command·cwd·display_name). */
-function profile(kind: 'Claude' | 'Codex' | 'Shell'): unknown {
-  const command =
-    kind === 'Shell'
-      ? { kind: 'Shell', program: 'pwsh', args: [] }
-      : { kind, extra_args: [], output_format: 'StreamJson' }
+function profile(command: AgentLaunch): unknown {
   return { id: AGENT, name: 'C:/work', display_name: null, cwd: 'C:/work', command }
 }
 
@@ -99,33 +101,43 @@ afterEach(() => {
   cleanup()
 })
 
-describe('richBranding — pure mapping', () => {
-  it('only a Codex profile is told apart as codex notation', () => {
-    const b = richBranding('Codex')
+describe('harnessDisplay — pure mapping', () => {
+  it('the codex harness is told apart as codex notation', () => {
+    const b = harnessDisplay('codex')
     expect(b.brand).toBe('codex')
     expect(b.title).toBe('Codex')
     expect(b.tintClass).toBe('rich-tint-codex')
   })
 
-  it('a Claude profile is the existing notation as is (title string unchanged — a product name so it does not go through i18n)', () => {
-    const b = richBranding('Claude')
+  it('the claude harness is the existing notation as is (title string unchanged — a product name so it does not go through i18n)', () => {
+    const b = harnessDisplay('claude')
     expect(b.brand).toBe('claude')
     expect(b.title).toBe('Claude Code')
     // No tone = the look until now. If a class appears here, every existing screen diverges.
     expect(b.tintClass).toBe('')
   })
 
-  // ★Default convention★: what is not known is not changed to a neutral notation — a screen that changes with nothing learned is worse.
-  it('profile absence (null·undefined) and unknown kinds fall to claude notation', () => {
-    expect(richBranding(null).brand).toBe('claude')
-    expect(richBranding(undefined).brand).toBe('claude')
-    expect(richBranding('Shell').brand).toBe('claude')
+  // ★Default convention★: no profile and a plain program are not changed to a neutral notation — a screen that changes with nothing learned is worse.
+  it('no harness (no profile · a plain program) falls to claude notation', () => {
+    expect(harnessDisplay(null).brand).toBe('claude')
+    expect(harnessDisplay(undefined).brand).toBe('claude')
+    expect(launchHarness({ kind: 'Program', program: 'pwsh', args: [] })).toBeNull()
+    expect(launchHarness(undefined)).toBeNull()
+  })
+
+  it('an id this table does not know gets a neutral look — its id as title and token, no marker, no tone', () => {
+    const b = harnessDisplay('gemini')
+    expect(b).toEqual({ brand: 'gemini', title: 'gemini', Mascot: null, tintClass: '' })
+  })
+
+  it('the harness of a launch is its id', () => {
+    expect(launchHarness(harnessLaunch('codex'))).toBe('codex')
   })
 })
 
 describe('RichSlot — empty state notation', () => {
   it('codex profile: title · marker · tint all go codex', async () => {
-    agentStoreState.profiles = [profile('Codex')]
+    agentStoreState.profiles = [profile(harnessLaunch('codex'))]
     await renderEmpty()
 
     expect(screen.getByText('Codex')).toBeTruthy()
@@ -136,7 +148,7 @@ describe('RichSlot — empty state notation', () => {
   })
 
   it('claude profile: no notation changes at all (no tint class)', async () => {
-    agentStoreState.profiles = [profile('Claude')]
+    agentStoreState.profiles = [profile(harnessLaunch('claude'))]
     await renderEmpty()
 
     expect(screen.getByText('Claude Code')).toBeTruthy()
@@ -152,19 +164,29 @@ describe('RichSlot — empty state notation', () => {
     expect(root().className).not.toContain('rich-tint-codex')
   })
 
+  it('an unknown harness: its id as the title, no marker, no tint, its id as the root token', async () => {
+    agentStoreState.profiles = [profile(harnessLaunch('gemini'))]
+    await renderEmpty()
+    expect(screen.getByText('gemini')).toBeTruthy()
+    expect(screen.queryByText('Claude Code')).toBeNull()
+    expect(mascot()).toBeNull()
+    expect(root().className).not.toContain('rich-tint-codex')
+    expect(root().getAttribute('data-rich-brand')).toBe('gemini')
+  })
+
   // The marker is pure decoration so it is hidden from the accessibility tree (ADR-0146 invariant) — the codex marker bears the same discipline as its sibling.
   it('the codex marker is also aria-hidden and still hits the existing marker selector', async () => {
-    agentStoreState.profiles = [profile('Codex')]
+    agentStoreState.profiles = [profile(harnessLaunch('codex'))]
     await renderEmpty()
     expect(mascot()).not.toBeNull()
     expect(mascot()?.getAttribute('aria-hidden')).toBe('true')
   })
 })
 
-describe('RichSlot — the backend is also observed during a conversation', () => {
+describe('RichSlot — the harness is also observed during a conversation', () => {
   // When the empty state closes the title and marker disappear together — the only basis in that span is the root token.
   it('even when not the empty state the root token · tint remain', async () => {
-    agentStoreState.profiles = [profile('Codex')]
+    agentStoreState.profiles = [profile(harnessLaunch('codex'))]
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
     act(() => captured.onState!('buffering')) // Restoring = the span where the empty-state gate is closed
