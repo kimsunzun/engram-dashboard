@@ -1,7 +1,7 @@
 # ADR-0442: The app process owns daemon start — it starts the daemon at launch when the setting is on, windows only attach, explicit starts go through one serialized start
 
 - Status: Accepted (2026-12-03, basis: TODO)
-- Related: Supersedes ADR-0025 · TODO other related
+- Related: Supersedes ADR-0025 · TODO other related · Amends ADR-0021 (decision 1 spawn moments, the Consequences boot ensure lines and the decision 5 stop surface)
 
 ## Context
 TODO — what problem had to be solved.
