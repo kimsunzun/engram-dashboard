@@ -1,7 +1,7 @@
 # ADR-0438: Plugin harness runtime contract: per-harness overrides, pure guest calls under fuel and a 5 s cap, a secret rule, named host mechanisms
 
-- Status: Accepted (2026-12-03, basis: S52 parent TRD `docs/process/S52-agent-harness-plugins/trd.md` v8 — deep review PASS (Claude lead + API-contract lens, Codex cross-family) after 8 rounds; spike `spike-2026-12-02.md`)
-- Related: Amends ADR-0436 (agents.json migration in Consequences) · ADR-0437 · ADR-0082 (resume policy) · ADR-0209 (fail-closed control channel) · ADR-0231 (queued-input acks) · ADR-0367 (backend words) · ADR-0398 (unreleased formats)
+- Status: Accepted (2026-12-03, basis: S52 parent TRD `docs/process/S52-agent-harness-plugins/trd.md` v8 — deep review PASS (Claude lead + API-contract lens, Codex cross-family) after 8 rounds; spike `spike-2026-12-02.md`) · partly replaced by ADR-0439 (decisions 4 and 5 file check and fallbacks)
+- Related: Amends ADR-0436 (agents.json migration in Consequences) · ADR-0437 · ADR-0082 (resume policy) · ADR-0209 (fail-closed control channel) · ADR-0231 (queued-input acks) · ADR-0367 (backend words) · ADR-0398 (unreleased formats) · Amended by ADR-0439 (decisions 4 and 5 file check and fallbacks)
 
 ## Context
 ADR-0436 made every agent harness a plugin module but left the contract open. The S52 TRD review showed what that contract has to carry (today's 22-method backend seam, launch kits, usage probes, settings checks, mail axes) and what it must never allow (a plugin stalling or crashing the daemon, a bearer token reaching a guest, a launch without its control channel). Later stages and third-party plugins build on these rules.
