@@ -1,58 +1,68 @@
 # TRD — Tray-only launch without loading the UI (S53)
 
-- Status: draft 0.3 · 2026-12-03 · canonical ADR: none yet — written after the PRD+TRD review (§13) · PRD: `prd.md` 0.4 (R1–R10 · AC1–AC9).
+- Status: draft 0.4 · 2026-12-03 · decision pending: S2-D7 only (§16) — conflicts found while applying the decisions are listed in §16 for confirmation · canonical ADR: none yet — written after the PRD+TRD review (§13) · PRD: `prd.md` 0.5 (R1–R13 · AC1–AC12) · tracking: T-160 · applies the user decisions of 2026-12-03 (S2-D1 … S2-D10, §16).
 
 ## 1. Scope and relation to the PRD
 
 | PRD | Where |
 |---|---|
 | R1 no WebView window in a `--hidden` boot | §4 |
-| R2 tray + daemon ensured + shell link up in that boot | §4 · §6 |
+| R2 the shell starts the daemon at app start in every launch mode (setting on) and links to it | §4 · §6 |
 | R3 first UI open builds main + saved pop-outs like a launch; spare prewarm after the windows are built | §5 |
 | R4 survive zero windows, exit only on explicit quit | §7 |
-| R5 unchanged behavior once windows exist | §5-1 (phase `Built` = today's code path) · §5-2 (hide during a build) |
-| R6 user-startable tray-only entry (D1 = `engram-tray.exe`) | §9 |
+| R5 unchanged behavior once windows exist; requests during the first build act on the windows that exist | §5-1 · §5-2 |
+| R6 user-startable tray-only entry (PRD D1 = `engram-tray.exe`) | §9 |
 | R7 `--hidden` relaunch while running = no-op | §8 |
 | R8 show-UI reachable by the LLM on the existing surface | §5-2 (`window.showAll` · invoke `show_main_ui`) |
 | R9 `daemon.stop` on the shell side of the bus | §10 |
-| R10 tray menu: Open item, one state-following daemon item | §9-1 · §6-1 |
+| R10 tray menu (Open main window, one four-state daemon item, two check items, quit) | §9-1 · §6-1 |
+| R11 setting "Start daemon on launch" (default on): tray check item, settings key, LLM path, en · ko | §6-3 |
+| R12 no UI path starts the daemon on its own; explicit start requests go to the shell's one start | §6-4 |
+| R13 Quit vs a daemon still starting | §6-2 |
 
-Out of scope (PRD §2): splitting the tray process (T-81), freeing the UI again after it was opened, changing the per-window boot start of a normal launch (T-85 / ADR-0350 decision 5).
+Out of scope (PRD §2): splitting the tray process (T-81), freeing the UI again after it was opened, a settings screen (none exists — §16 C1).
 
 ## 2. Facts this design rests on (read in code, 2026-12-03)
 
 - F1. Boot setup builds main + every saved pop-out (`state::placement::restore_windows`), then the spare (`commands::spare::spawn_spare_build`), and a `--hidden` boot only hides them at the end of setup (`tray::actions::hide_main_ui`). The restore coordinator ports are attached after the restored pop-outs on purpose (`lib.rs` setup — `open_restored_popouts` is boot-only).
-- F2. The shell never connects at boot (`TODO(T6/connect)` in `lib.rs` setup). Only a window's frontend starts and connects (`App.tsx` → `bootstrapDaemonIfNeeded` → `daemon_start` + `daemon_connect`), in every window (T-85).
+- F2. The shell never starts or connects at boot (`TODO(T6/connect)` in `lib.rs` setup). Every window's frontend starts the daemon at boot (`App.tsx` → `bootstrapDaemonIfNeeded` → `DaemonControl.start` = invoke `daemon_start` + `daemon_connect`), main, pop-outs and the spare alike (T-85). The complete list of spawn-capable paths is in §6-4.
 - F3. tauri-runtime-wry 2.11.3: `RunEvent::ExitRequested { code: None }` is raised in exactly one place — a `Destroyed` window event that empties the runtime window table. `AppHandle::exit(c)` sends `Message::RequestExit(c)` → `ExitRequested { code: Some(c) }`. `ExitRequestApi::prevent_exit` is ignored only for `RESTART_EXIT_CODE` (tauri 2.11.3 `app.rs`). Starting with zero windows raises nothing. The shell never prevents exit today, and its `ExitRequested` arm marks the spare pool as exiting.
 - F4. Every show path (tray left click, single-instance relaunch, bus `window.showAll`, invoke `show_main_ui`) ends in `tray::actions::show_main_ui`, which only iterates existing windows — with no window it does nothing.
 - F5. `daemon.stop` (and `connection.status` · `connection.reconnect`) is registered in the frontend registry without `help`. `ViewCommandBridge::report` drops entries without `help.effect`, so these names are never advertised and a bus call for them is `UNKNOWN_COMMAND` even with the UI open. Today they are reachable only in-page (`window.__engramCmd` — cdp). R9 therefore puts `daemon.stop` on the bus for the first time.
 - F6. A bus command reaches the shell through the daemon and its reply goes back through the same daemon (`send_command_outcome` on the connection it came on). The daemon's seat deadline is 7 s (`CommandDeliveries::DEFAULT_DEADLINE`); a `StopPlan::User` flight is bounded at 13 s and its outcome is known only once the daemon is gone. The `engram` CLI runs only inside daemon-spawned agents (`ENGRAM_TOKEN`), and a daemon stop ends those agents.
-- F7. The tray 「Start daemon」 action = `discovery::ensure_daemon` (WMI spawn if absent) then `DaemonClient::ensure_in_background` (attach-only, retries in the background), on a `spawn_blocking` worker, then a tray icon refresh. It is not under the command path's `ensure_lock`; the daemon's folder lock (`daemon.json` held with a deny-write share — ADR-0134 · ADR-0135, `daemon/src/instance.rs`) keeps one daemon per data folder.
-- F8. The boot band hold (`connection.rs` header) ends when main's boot start answers, when any handle connects, or after 60 s — a hidden boot with a shell connect ends it by "any handle connects".
+- F7. Tray 「Start daemon」 = `discovery::ensure_daemon` (spawn if absent) then `DaemonClient::ensure_in_background` (attach-only), on a `spawn_blocking` worker, then a tray icon refresh. It is outside the command path's `ensure_lock` (`commands/discovery.rs` — that lock only serializes the window invokes); the daemon's folder lock (`daemon.json` held with a deny-write share — ADR-0134 · ADR-0135) keeps one daemon per data folder.
+- F8. The boot band hold (`connection.rs` header) holds every band of a never-connected handle until main's boot start answers (`BootStartWatch` on main's `daemon_start` / `daemon_connect`), any handle connects, or 60 s from client construction.
 - F9. ADR-0029 contains no sentence saying a `--hidden` boot keeps only the tray. That sentence is the `lib.rs` comment above `let hidden`, which cites ADR-0029. After this change the comment becomes true; it is re-anchored to the new ADR (§13).
-- F10. `window.create` is plugged with `blocking_handler`, whose body runs during the first poll on the client runtime's async worker (`RuntimeSpawner`); `offloaded_handler` and `targeted_handler` run their bodies on the blocking pool (`layout/commands.rs` — the `offloaded_handler` doc). tokio names blocking-pool threads with the runtime's `thread_name`, so the client's async workers and its blocking threads are all named `engram-daemon-client`; a thread-name check cannot tell them apart. No other `blocking_handler` verb reaches `WindowHost::open` / `open_at` (`tab.create` only edits the model).
-- F11. A main window the runtime could not create (missing WebView2 runtime) is still attached to Tauri's manager table: `build()` returns `Ok`, the runtime only logs the failure, and the entry is removed only on a runtime `Destroyed` that never comes (tauri 2.11.3 `manager/window.rs` `attach_window` · `app.rs` → `manager/mod.rs` `on_window_close`). A second build of `main` fails with `WindowLabelAlreadyExists`. In release builds tauri-runtime-wry shows its own "Could not find the WebView2 Runtime." dialog first (ADR-0283 Rationale).
-- F12. The tray knows only liveness (`LivenessState`: last `alive` + a suppression window); no start or stop keeps an in-flight state. Each tray `MenuItem` has one fixed id, and `TrayItems::relabel(lang)` writes one fixed label per item. `quit_app` runs on the main thread and blocks up to the `StopPlan::Exit` bound (4 s) before `app.exit(0)`.
+- F10. `window.create` is plugged with `blocking_handler`, whose body runs during the first poll on the client runtime's async worker (`RuntimeSpawner`); `offloaded_handler` and `targeted_handler` run their bodies on the blocking pool (`layout/commands.rs` — the `offloaded_handler` doc). tokio names blocking-pool threads with the runtime's `thread_name`, so a thread-name check cannot tell the client's async workers from its blocking threads. No other `blocking_handler` verb reaches `WindowHost::open` / `open_at`.
+- F11. A main window the runtime could not create (missing WebView2 runtime) stays attached to Tauri's manager table: `build()` returns `Ok`, the runtime only logs the failure, and the entry is removed only on a runtime `Destroyed` that never comes (tauri 2.11.3 `manager/window.rs` `attach_window` · `manager/mod.rs` `on_window_close`). A second build of `main` fails with `WindowLabelAlreadyExists`. In release builds tauri-runtime-wry shows its own modal "Could not find the WebView2 Runtime." dialog first (ADR-0283 Rationale); the app cannot suppress it.
+- F12. The tray knows only liveness (`LivenessState`: last `alive` + a suppression window). The liveness probe (`discovery::daemon_status`) reports pid and port but not the daemon's start time; `force_daemon_down` suppresses every `alive` for 5 s whichever daemon it comes from. Each tray `MenuItem` has one fixed id and one fixed label per language (`ui_text::tray_label`); today's ko labels are 「데몬 켜기」 · 「데몬 끄기」 · 「부팅 시 자동 시작」 · 「완전 종료」. `quit_app` runs on the main thread and blocks up to the `StopPlan::Exit` bound (3 s + 1 s) before `app.exit(0)`; `Exit` never kills (ADR-0350 decision 3).
+- F13. The daemon launch returns no identity: Windows = WMI `Win32_Process.Create`, of whose out-parameters only `ReturnValue` is read (platform `spawn/wmi.rs`); unix = a direct `setsid` spawn whose child handle goes to a reaper thread (platform `spawn.rs` `spawn_detached`). `spawn_outside_job` is documented "no pid, no waiting". `daemon.json` carries the daemon's pid and its process start time (`DaemonInfo.start_time`, scale of `platform::process::process_creation_time`), and `platform::process::terminate_if_same(pid, start_time)` is the identity-checked kill the `User` stop already uses.
+- F14. A fresh daemon launches no agent before or after it publishes `daemon.json`: boot restore is off (daemon `lib.rs` step 9 — `restore_all` not called). So a daemon that has not published yet owns no agents.
+- F15. Shell settings: one schema table (`settings/registry.rs` — key · kind · default · description), loaded read-only before the builder (`lib.rs` `SettingsService::load_from_dir`), written by `set_and_notify` / `reset_and_notify` from both the human path (invoke `settings_set`) and the LLM path (bus `settings.set` · `settings.get` · `settings.reset` · `settings.schema`); per-key change hooks are `SettingsEvents` methods (`theme_default_changed` · `ui_language_changed`). There is no settings screen (ADR-0372: settings are changed through the LLM settings commands). The sign-in autostart is not a setting: it is the autostart plugin's registry entry, read into the tray check at build and flipped by the tray toggle or invoke `set_autostart`.
+- F16. Agent processes live in a per-agent group the daemon owns: Windows = an anonymous Job with `KILL_ON_JOB_CLOSE` created inside the daemon (agent `transport/spawn.rs` → platform `group`), so the daemon's exit — graceful or killed — closes the Job handle and the OS ends the agents (pinned by the ignored real-process test `ignored_daemon_kill_cleans_pty_child`, daemon `tests/ws_e2e.rs`). A graceful `StopDaemon` ends them too (`kill_agents` is ignored, always kill — daemon `connection_core.rs`). Unix = the agent's own process group, signalled by the owner's drop; a killed daemon runs no drop — what happens to unix agents then is not verified.
 
 ## 3. Module boundaries
 
 | Module | Change |
 |---|---|
-| `src-tauri/src/ui_host.rs` (new) | `UiHost`: whether the WebView UI exists, and the one entry that builds it (`build_ui`). Pure phase/merge core + a thin Tauri shell (ADR-0012 seam for tests). |
-| `src-tauri/src/lib.rs` | Setup split by boot mode (§4); the window-building block moves into `build_ui`; `run` callback exit policy (§7); single-instance callback (§8); invoke list loses `daemon_shutdown` (§10). |
-| `state/placement.rs` | `restore_windows` takes the reveal mode instead of `boot_hidden`: pop-outs are held for first paint only when revealing (§5-3). `open_static` / `build_static` reused as they are. |
-| `daemon_client/mod.rs` · `daemon_client/shutdown.rs` | The daemon operation in flight (`DaemonOp`, §6-1): the stopper's supervisor publishes `Stopping` for a flight's life and its end; start tokens publish `Starting`; the shared ensure wrapper. Boot band hold re-armed for a `Launch` build (§5-8). |
-| `daemon_client/connection.rs` | Re-arming the boot band hold (§5-8). |
-| `tray/actions.rs` · `tray/mod.rs` · `tray/core.rs` · `ui_text.rs` | `show_main_ui` asks `UiHost` first (§5-2); the start action is reachable from setup and takes its start token on the dispatching thread (§6 · §6-1); `quit_app` sets the exiting flag and waits for an in-flight start (§5-9 · §6-2); menu change and one render function (§9-1). |
+| `src-tauri/src/ui_host.rs` (new) | `UiHost`: whether the WebView UI exists, and the one entry that builds it (`build_ui`). Pure phase core + a thin Tauri shell (ADR-0012 seam for tests). |
+| `src-tauri/src/lib.rs` | Setup split by boot mode (§4); the window-building block moves into `build_ui`; the launch daemon start in every mode (§6); `run` callback exit policy (§7); single-instance callback (§8); invoke list loses `daemon_shutdown` (§10). |
+| `state/placement.rs` | `restore_windows` takes the reveal mode instead of `boot_hidden`: pop-outs are held for first paint only when revealing (§5-3). |
+| `daemon_client/mod.rs` · `daemon_client/shutdown.rs` (+ a new start module) | The one daemon start (§6-1): serialized, start tokens publish `Starting`, records the identity of each daemon it spawned until it publishes; `DaemonOp` (`Stopping` owned by the stopper's supervisor, the end of each flight with the stopped daemon's identity); the last start failure cause; the boot band hold ended by the launch start (§6). |
+| `daemon_client/connection.rs` · `daemon_client/link/endpoint.rs` | The link loses its spawn: connect is attach-only (§6-4); the boot hold's end condition (§6). |
+| `discovery/mod.rs` | The launch reports the spawned process identity and "spawn call in flight" to its caller (§6-2). |
+| `crates/engram-dashboard-platform` `spawn.rs` · `spawn/wmi.rs` | `spawn_outside_job` returns the new process id (Windows: the `ProcessId` out-parameter; unix: the child's pid) (§6-2). OS branches stay in this crate. |
+| `settings/registry.rs` · `settings/mod.rs` · `commands/settings.rs` | New key `daemon.startOnLaunch` and its change hook (§6-3). |
+| `tray/actions.rs` · `tray/mod.rs` · `tray/core.rs` · `ui_text.rs` | `show_main_ui` / `hide_main_ui` ask `UiHost` first (§5-2); the menu of §9-1 with one render function; the setting check item (§6-3); the stop-end down push scoped to the stopped daemon (§9-2); `quit_app` (§5-9 · §6-2). |
 | `layout/apply.rs` | New-window paths call `WindowHost::ensure_ui` before label issue and phase A (§5-5). |
 | `commands/layout.rs` · `layout/commands.rs` | Pre-UI window-creating calls materialize the UI hidden first (§5-5); `window.create` re-plugged as `offloaded_handler` (§5-4); `daemon.stop` declared in the shell table with a stop port, async handler (§10). |
 | `commands/state.rs` | invoke `restore_answer` waits for `Built` (§5-5). |
-| `commands/discovery.rs` | `daemon_shutdown` invoke deleted (§10); `ensure_internal` takes a start token and goes through the shared ensure wrapper (§6-1). |
-| Frontend | `daemon.stop` registration, `shutdownDaemon`, the `connection.stopCmd` text (en · ko) and their tests deleted (§10). `bootstrapDaemonIfNeeded` unchanged. |
+| `commands/discovery.rs` | `daemon_start` = an explicit start request to the one start (§6-4); `discover_daemon` · `daemon_connect` attach only; `BootStartWatch` and `ensure_lock` removed (the one start serializes); `daemon_shutdown` deleted (§10). |
+| Frontend | Window boot attaches only (`bootstrapDaemonIfNeeded` no longer starts — §6-4); the start failure cause comes from the shell's status (§6-1); `daemon.stop` registration, `shutdownDaemon`, the `connection.stopCmd` text and their tests deleted (§10). |
 | `crates/engram-dashboard-tray-launch` (new crate) | bin `engram-tray`; std only, no workspace or Tauri dependency (§9). ★Adding a crate is reported to the user (CLAUDE.md).★ |
 | `scripts/build-release.ps1` · `.github/workflows/ci.yml` · root `Cargo.toml` | ship `engram-tray.exe`; version gate; member count comment (§9). |
 
-Untouched: daemon, protocol, agent, transport, command crates; wire formats; persisted formats.
+Untouched: daemon, protocol, agent, transport, command crates; wire formats. Persisted: one new shell settings key (§11).
 
 ## 4. Boot split (R1 · R2)
 
@@ -65,7 +75,8 @@ Untouched: daemon, protocol, agent, transport, command crates; wire formats; per
 | `build_ui(Reveal::Launch)` = ⑧ main · ⑨ pop-outs + theme push · titles · ⑩ resync · restore ports attach · spare build | yes, on the main thread inside setup; main failure → exit 1 (ADR-0283, unchanged) | **no** — `UiHost` stays `Absent` |
 | mark every model window hidden in usage interest | no | yes (§5-6) |
 | tray + liveness observer + `DaemonOp` subscriber (§9-1) | yes | yes |
-| shell daemon start + attach | no (frontend does it, F2) | **yes** (§6) |
+| launch daemon start (setting on) or attach only (setting off) — §6 | **yes** | **yes** |
+| window boot start | **removed** — windows attach only (§6-4) | — (no window) |
 | final `hide_main_ui` | — | **deleted** (nothing to hide) |
 
 Normal boot keeps today's order except that the spare build moves from after the tray into the tail of `build_ui` (it already runs on a worker, does not wait for first paint today, and the tray does not look at windows). R3's "spare after the windows are built" is that order.
@@ -74,35 +85,33 @@ Normal boot keeps today's order except that the spare build moves from after the
 
 ### 5-1. `UiHost` state
 - Phases: `Absent` → `Building` → `Built`, or `Building` → `Failed` (§5-7). `Built` and `Failed` are terminal for the process (the UI is never freed — PRD non-goal), so every code path that runs today runs unchanged once `Built` (R5).
-- Held with it: the pending intent while `Building` (the last of show / hide, with the strongest show `Activation` requested — `TrayClick` over `NoSteal`), whether a hide was recorded during this build, a completion signal waiters block on with a deadline, and an "exiting" flag (§5-9).
+- Held with it: the build's reveal mode, a pending show while a `Hidden` build runs (with the strongest show `Activation` requested — `TrayClick` over `NoSteal`), a completion signal waiters block on with a deadline, and an "exiting" flag (§5-9).
 - Build inputs: `UiHost` captures, in setup, the same instances setup uses today — webview environment, layout state, theme control (one instance: a second would break the push-order lock in `EffectiveThemes`), router, daemon client, the restore coordinator and its ports. `build_ui` uses only these; nothing is re-created.
-- Readers: `tray::actions::show_main_ui` and `hide_main_ui` (all show and hide paths), the bus window port (`OwnedWindowHost::open` / `open_at`), the bus `restore.answer` handler, invoke `restore_answer`, setup, the run callback (exiting flag). Per-window commands keep reading the OS window table as today.
+- Readers: `tray::actions::show_main_ui` and `hide_main_ui` (all show and hide paths), the bus window port (`OwnedWindowHost::open` / `open_at` via `ensure_ui`), the bus `restore.answer` handler, invoke `restore_answer`, setup, the run callback (exiting flag). Per-window commands keep reading the OS window table as today.
 
-### 5-2. Requests
+### 5-2. Requests (S2-D1)
+Show and hide requests that arrive while a build runs act on the windows that exist at that moment, through today's show and hide paths; windows built later follow the normal reveal of that build. There is no hide record and no hold withdrawal beyond what today's hide path does to the windows it sees.
+
 | Request | From | `Absent` | `Building` | `Built` | `Failed` |
 |---|---|---|---|---|---|
-| `Show(TrayClick)` | tray left click · tray 「Open Engram」 · single-instance relaunch | start `build_ui(Reveal::Launch)` | pending intent = show | today's show path | restart box (§5-7) |
-| `Show(NoSteal)` | bus `window.showAll` · invoke `show_main_ui` | start `build_ui(Reveal::Launch)` (focus = UD2) | pending intent = show | today's show path | reply `false`, log (no box — not a person's click) |
-| `Hide` | main X · bus `window.hideAll` · invoke `hide_main_ui` | no-op | pending intent = hide; hide recorded | today's hide path | no-op |
+| `Show(TrayClick)` | tray left click · tray 「Open main window」 · single-instance relaunch | start `build_ui(Reveal::Launch)` | today's show path on the existing windows; a `Hidden` build also keeps a pending show | today's show path | restart box (§5-7) |
+| `Show(NoSteal)` | bus `window.showAll` · invoke `show_main_ui` | start `build_ui(Reveal::Launch)` (focus = UD2) | as above | today's show path | reply `false`, log (no box — S2-D9) |
+| `Hide` | main X · bus `window.hideAll` · invoke `hide_main_ui` | no-op | today's hide path on the existing windows; clears a pending show | today's hide path | no-op |
 | `Materialize` | pre-UI window-creating command (§5-5) | start `build_ui(Reveal::Hidden)`, wait | wait | return at once | `Err` at once, no box |
 
 Four requests × four phases; the exiting flag (§5-9) overrides every cell with "nothing".
-- Show and hide requests and the phase change to `Built` all run on the main thread (tray and X handlers, the single-instance callback, `TauriWindowControl` main-thread jobs, the completion job of §5-3), so they are totally ordered: a request is either before the completion job (it becomes the pending intent) or after it (it takes the `Built` path). No request can land between "`Built` published" and "intent applied".
-- Pending intent: the last request wins (show then hide = hide; hide then show = show); the show keeps the strongest `Activation` requested during the build.
-- What the completion job does with it:
-  - `Launch` build, intent show, no hide recorded → nothing: the windows are still held and the first-paint gate shows them.
-  - `Launch` build, intent show, a hide was recorded (hide then show) → today's show path with the kept `Activation`. The hide withdrew holds, so first paint will not reveal them; the explicit show does (a window that has not painted yet may show its background for a moment — the H1 kind).
-  - Intent hide (any build) → today's hide path over all windows, withdrawing any hold left.
-  - `Hidden` build, intent show → today's show path with the kept `Activation` (H1).
-- Hide during a `Launch` build: the hide is recorded under the `UiHost` lock first, then today's hide path runs at once on the windows that exist. Every hold `build_ui` registers is registered first and then checked against the record under the `UiHost` lock; if a hide is recorded, the hold is withdrawn at once (and the window hidden, one main-thread job). So a hold registered before the hide is withdrawn by the hide pass, and one registered after it is withdrawn by the check. The first-paint notice needs the page to load (0.8–1.1 s measured for a dev launch), so it cannot reveal a window between registration and check; if it ever did, the check's job hides it. No pop-out appears on its own after main X (ADR-0229).
+- One build per process: only `Absent` starts a build; a show during a build never starts a second one.
+- Show-merge (`Hidden` build only): a `Launch` build reveals its windows at first paint by itself, so a show during it needs nothing kept. A `Hidden` build builds its windows unheld and hidden, so a show during it is kept (strongest `Activation`) and applied by the completion job over all windows (today's show path, H1).
+- Show and hide requests and the completion job all run on the main thread (tray and X handlers, the single-instance callback, `TauriWindowControl` main-thread jobs, the completion job of §5-3), so they are totally ordered: a show is either before the completion job (kept as the pending show) or after it (takes the `Built` path).
+- Known limit (S2-D1): a hide during a `Launch` build hides only the windows that exist then; a pop-out built after it is revealed at its first paint. The user hides again or clicks the icon. Precedent: Electron `menubar` has no guard for clicks or hides during its lazy build.
 - The show reply (`window.showAll` → main is foreground) is `false` while the build runs — a plain fact, as for a window waiting for first paint.
 
 ### 5-3. `build_ui(reveal)` — the one sequence
-Order (today's setup ⑧ → spare, moved as one block): ⑧ main from the config declaration at the saved placement (`open_static` / `build_static`) → ⑨ saved pop-outs + one theme push (`open_restored_popouts` — still boot-only: it runs once per process, before any other window can exist) → OS titles (`sync_titles`) → ⑩ subscription resync → restore coordinator ports attached → **completion job** on the main thread (one job: publish `Built`, take the pending intent, apply it — §5-2) → spare build.
-- `Reveal::Launch`: main and pop-outs are held for first paint and shown by the first-paint gate, exactly like a visible boot today — unless a hide is recorded (§5-2).
-- `Reveal::Hidden`: main built hidden with `focused(false)` (today's `--hidden` main); pop-outs are **built unheld** instead of today's "hold, then withdraw with `hide_main_ui`" (the `lib.rs` setup comment tagged F13). The withdrawal only worked because setup ran on the main thread ahead of any first-paint show; from a worker it would race the first-paint notice. This also removes ADR-0283 known limit ③ (a hidden-boot pop-out flashing and taking the foreground for ~0.3 s).
+Order (today's setup ⑧ → spare, moved as one block): ⑧ main from the config declaration at the saved placement (`open_static` / `build_static`) → ⑨ saved pop-outs + one theme push (`open_restored_popouts` — still boot-only: it runs once per process, before any other window can exist) → OS titles (`sync_titles`) → ⑩ subscription resync → restore coordinator ports attached → **completion job** on the main thread (one job: publish `Built`, take the pending show, apply it — §5-2) → spare build.
+- `Reveal::Launch`: main and pop-outs are held for first paint and shown by the first-paint gate, exactly like a visible boot today.
+- `Reveal::Hidden`: main built hidden with `focused(false)` (today's `--hidden` main); pop-outs are **built unheld** instead of today's "hold, then withdraw with `hide_main_ui`" (the `lib.rs` setup comment tagged F13 there). The withdrawal only worked because setup ran on the main thread ahead of any first-paint show; from a worker it would race the first-paint notice. This also removes ADR-0283 known limit ③ (a hidden-boot pop-out flashing and taking the foreground for ~0.3 s).
 - The restore ports stay attached after ⑨ (F1's ordering contract holds in both callers).
-- In a normal boot (setup on the main thread, before any event) the completion job runs inline; there is no pending intent.
+- In a normal boot (setup on the main thread, before any event) the completion job runs inline; there is no pending show.
 - Main failure: the caller decides — boot setup exits (ADR-0283); a runtime build applies §5-7.
 
 ### 5-4. Threads
@@ -119,57 +128,92 @@ Shell paths that create an OS window: the bus window port (`window.create`, a sl
 - Deadline per caller: the caller passes the time it may wait = daemon seat deadline (7 s) − hop margin (`VIEW_HOP_MARGIN`) − its own work after `Materialize` (`window.create`: one window build; `restore.answer` accept: the writer wait of up to 2 s plus its window builds). Past it `ensure_ui` returns `Err` ("the UI is still being built — retry") before the command changes anything; the build continues. A committed change never misses the seat deadline because of the wait.
 - `restore.answer` with `accept = true` from the bus materializes first, in the verb before it hands the answer to the coordinator (the ports are attached inside `build_ui`); `accept = false` needs no window.
 - invoke `restore_answer` (main's modal): main's webview can run while the worker is still in ⑨/⑩, before the ports are attached, where an accept answers `INTERNAL`. The invoke (async, offloaded) therefore waits for `Built` with the same bound before answering; past it, today's `INTERNAL` answer (copy kept, can answer again).
+- The wait is the only blocking point a window-creating command gains; it runs on the caller's blocking-pool thread with no layout lock held (§12).
 - Per-label window-state actions (`window.show` · `window.raise` · `window.maximize` …) before the UI exists keep today's "no OS window" answers; the LLM opens the UI with `window.showAll` first.
 
 ### 5-6. Usage interest and output routing
 - Model windows with no OS window count as visible (`daemon_client/usage_interest.rs` header), which would keep the daemon usage subscription on in tray-only mode. The hidden boot marks every model window hidden (`usage_window_visibility(label, false)`, before the link comes up). A `Launch` build marks the model windows visible before building (show order: interest first, OS after — `for_each_ui_window`); if the build fails, it puts the hidden marks back. A `Hidden` build leaves the marks; a later show clears them through today's show path.
 - Output routing (note, no change): in tray-only mode an LLM layout command still runs the subscription resync on each model change, so the router subscribes agent output for model windows that have no channel yet; the frames are dropped at the shell (no channel). Harmless traffic, bounded by the agents shown in model windows; it ends when the UI exists (H2).
 
-### 5-7. Runtime build failure (main could not be created) — UD3 revised
-ADR-0283 (exit 1) stays for a normal boot. "Return to `Absent` and retry on the next open" cannot work: a main the runtime did not create stays in Tauri's window table (F11), so every retry fails with `WindowLabelAlreadyExists` and the dead `main` entry is iterated by the show and hide paths. Provisional design (awaiting the user — §16 UD3):
-- The runtime build enters `Failed`, terminal for the process. The tray and daemon management keep working (Start / Stop, autostart, Quit); the daemon link stays up.
-- First failure: when the cause is the missing WebView2 runtime (`webview_version()` fails — the case where tauri-runtime-wry already showed its own dialog in a release build), the shell adds no box; for any other cause the shell shows one native box saying the UI could not open and to restart Engram (debug builds, which get no Tauri dialog, also get the shell box).
-- Tauri's missing-runtime dialog (release) is a modal `dialog::error` raised inside window creation on the main thread: while it is open the event loop waits — tray clicks and Quit included. That matches boot today but is new inside a tray-only session; the user sees one modal and an unresponsive tray until they close it.
-- A first failure caused by an LLM's `Materialize` shows the same first-failure box although no person asked (hold H5).
-- Later person-initiated opens (`TrayClick` row): one shell box per open — "The Engram window could not be opened in this session. Restart Engram." (en · ko) — at most one box on screen at a time (a click while a box is open does nothing more). Per open, not once per process: a click with no visible answer is the frozen app ADR-0283 decision 5 rejected, and the box is cheap. LLM paths (`Show(NoSteal)`, `Materialize`) get no box; they answer at once (`false` / `Err` with the same sentence).
+### 5-7. Runtime build failure (main could not be created) — S2-D8 · S2-D9
+ADR-0283 (exit 1) stays for a normal boot. "Return to `Absent` and retry on the next open" cannot work: a main the runtime did not create stays in Tauri's window table (F11), so every retry fails with `WindowLabelAlreadyExists`, and for a missing runtime tauri-runtime-wry decides "not installed" once per process anyway. Decided (S2-D8 — a UI failure does not end the tray; the user is told):
+- The runtime build enters `Failed`, terminal for the process. The tray and daemon management keep working (daemon item, check items, Quit); the daemon link stays up.
+- First failure caused by a person's open (the `TrayClick` row): when the cause is the missing WebView2 runtime in a release build (`webview_version()` fails — tauri-runtime-wry has already shown its own dialog), the shell adds no box; for any other cause, and in debug builds (no Tauri dialog), the shell shows one native box: "The Engram window could not be opened in this session. Restart Engram." (en · ko).
+- First failure caused by an LLM or bus request (`Show(NoSteal)`, `Materialize`): no shell box; the caller gets the error answer at once (`false` / `Err` with the same sentence); the next person's open shows the restart box (S2-D9 — VS Code UX guidelines, Notifications: no modal dialog for an action the user did not start; project pattern ADR-0270 · ADR-0281 · ADR-0302).
+- Later person-initiated opens: one restart box per open, at most one on screen at a time (a click while a box is open does nothing more). Per open, not once per process: a click with no visible answer is the frozen app ADR-0283 decision 5 rejected, and the box is cheap. LLM paths never get a box.
+- Known limit: Tauri's own release missing-runtime dialog is a modal raised inside window creation on the main thread; while it is open the event loop waits — tray clicks and Quit included — until the user closes it. The app cannot suppress it (tauri-runtime-wry `WebviewRuntimeNotInstalled` handling), and it appears whoever caused the build, an LLM's `Materialize` included. Same as boot today; new inside a tray-only session.
 - Dead entry: show and hide paths skip `main` in `Failed` (they iterate an empty set).
 - Relation to ADR-0283 decision 5: that decision rejected "continue with the tray alone" because a windowless process holding the locks looks frozen and relaunching does nothing. Here the tray is visible and still manages the daemon, and every person's open gets an answer naming the remedy (restart), so the process is not frozen; ending the app would also drop the daemon management the mode exists for. The new ADR cites the rejected alternative.
 - Waiters get `Err` at once. Pop-out failures keep today's rule (removed from the model, logged). Usage marks are restored (§5-6).
 
-### 5-8. Daemon start and the band on the first UI open
-- Main's frontend still runs `bootstrapDaemonIfNeeded` when the UI is first built (R3 "exactly as a normal launch"; ADR-0025). If the daemon is running, `daemon_start` attaches and `daemon_connect` answers at once. If the user stopped it from the tray in this session, the first open starts it again (UD4).
-- Band hold: the boot hold ends 60 s after the client is constructed (`BOOT_START_CAP`), so a UI opened hours later with no daemon link would show band ① until main's boot start answers, which a normal launch does not. A `Launch` build therefore re-arms the hold when the link is not connected at build start, with the boot bounds (until main's boot start answers, any handle connects, or the cap measured from the re-arm). With the link connected nothing changes.
-- Order and first read: the re-arm is an actor step taken at build start, before ⑧ posts main, and it republishes the connection status with the band withheld (the hold's rule) — so a down band published earlier in tray-only mode is replaced before any webview exists. The new webview's first `daemon_connection_state` pull therefore returns "not connected, no band"; band ① comes back only if main's boot start fails or the re-armed cap passes, exactly as at a launch.
+### 5-8. The daemon and the band on a UI open (S2-D2)
+- Opening the UI never starts the daemon (§6-4): the windows' frontends attach only. With a daemon running the new windows see the shell's link as it is; with none they show today's disconnected state (band ① in every window, with 「Reconnect」 in main).
+- No band re-arm: the boot hold belongs to the launch start (§6), not to a window, so a UI opened later shows the link's current status at once, as any window does today after a stop. A UI opened while the launch start still runs sees no band (the hold is still on).
+- The reason of a failed start (an unwritable data folder — ADR-0134 decision 4) reaches the windows with the shell's connection status (§6-1), so a UI opened after a failed launch start shows that cause under band ① (H3).
 
 ### 5-9. Exit while building
-- The exiting flag is set in two places: at the start of `quit_app` (the click, before the stop wait) and on `ExitRequested { code: Some(_) }` (other exits — boot failure; the same place as the spare marker, §7). Setting it at the click matters: a relaunch's `WM_COPYDATA` is a cross-process sent message and a tray click is queued input, and both are dispatched before tao's posted `RequestExit` that `app.exit(0)` sends — so a flag set only at `ExitRequested` would let them start a build during quit.
+- The exiting flag is set in two places: at the start of `quit_app` (the click, before the quit's daemon handling of §6-2) and on `ExitRequested { code: Some(_) }` (other exits — boot failure; the same place as the spare marker, §7). Setting it at the click matters: a relaunch's `WM_COPYDATA` is a cross-process sent message and a tray click is queued input, and both are dispatched before tao's posted `RequestExit` that `app.exit(0)` sends — so a flag set only at `ExitRequested` would let them start a build during quit.
 - From then on `UiHost` starts no build, shows no §5-7 box and changes no model; a running build stops before its next step.
 - Model writes inside a running build: `open_restored_popouts` removes a pop-out whose `open` failed from the model. Once the flag is set, failures are exit failures, not pop-out failures: the removal checks the flag right before it writes and skips it, so a build cut by quit never drops the saved pop-outs from the layout the saver writes at `RunEvent::Exit`.
 - Window calls of a running build may block until the process ends; they are not retried.
 
-## 6. Shell boot daemon start (R2)
-- Where: the `TODO(T6/connect)` site in setup, after the tray and the observer (the action refreshes the tray icon when it ends), only when `hidden`.
-- What: the tray start action itself (F7) — the start token of §6-1 is taken on the dispatching thread (setup, main thread), then `ensure_daemon` + `ensure_in_background` run on a `spawn_blocking` worker that owns the token. No new starter, no new spawn rule: a boot connection is one of ADR-0021 decision 1's explicit spawn points. The command table is installed before it, so the first `LinkUp` registers the shell commands (`window.*` · `settings.*` · `restore.*` · `daemon.stop`).
-- Hidden boot only (not every boot): a normal boot already has main's boot start, which the band hold watches (`BootStartWatch`); a second starter there would race it outside `ensure_lock` (a debug daemon flashes a console per losing spawn) and touches T-85 / ADR-0350 decision 5, which the PRD keeps out of scope.
-- Duplicate-start safety: a hidden-boot start racing a fast first open (main's `daemon_start`) can WMI-spawn twice; the folder lock keeps one daemon and the loser exits (ADR-0134 · ADR-0135 — same accepted gap as tray Start vs boot start, `commands/discovery.rs` `ensure_lock` comment). The link attaches to the winner through `daemon.json`.
-- Failure: logged; the link keeps retrying in the background; the tray icon shows the daemon down; no band (no window). No auto-restart (ADR-0021). The reason is not shown to the user until the UI is opened (hold H3).
-- The `lib.rs` comment "App-startup connect is deferred to T6/connect" and the TODO are rewritten: normal boot = the frontend starts; hidden boot = the shell starts.
+## 6. Daemon start belongs to the app process (R2 · R11 · R12 — S2-D2)
+- Rule: the shell (the app process, which owns the tray) owns daemon start. It starts the daemon once at app process start, in every launch mode — normal launch, `--hidden`, `engram-tray.exe` (which launches `--hidden`), sign-in autostart — when `daemon.startOnLaunch` is on (default, §6-3). The UI never starts or stops the daemon on its own (§6-4).
+- Where: setup, at the `TODO(T6/connect)` site after the tray and the observer (the start refreshes the tray icon when it ends), the same place in both boot modes. The command table is installed before it, so the first `LinkUp` registers the shell commands (`window.*` · `settings.*` · `restore.*` · `daemon.stop`).
+- What: setting on → the one start of §6-1 with origin `Launch` (token taken on the main thread in setup, ensure and attach on a `spawn_blocking` worker). Setting off → attach only (`ensure_in_background`): a daemon left running from an earlier session (agents outlive the app) is still linked; none is started.
+- The setting is read once, there, from the settings loaded before the builder; a change takes effect at the next launch (the tray check follows at once — §6-3).
+- Boot band hold: it now covers the launch start instead of main's boot start — every band of a never-connected handle is held from client construction until the launch start answers (its ensure failed, or the attach after it answered), any handle connects, or the cap (60 s from construction). Setting off → no launch start; the hold ends in setup and a window opened with no daemon shows ① at once. `BootStartWatch` (main's `daemon_start` / `daemon_connect` hooks) is deleted.
+- Failure: logged; the link keeps retrying attach in the background; the tray icon shows the daemon down; the cause is kept for the windows (§6-1 — H3). No auto-restart (ADR-0021).
+- One starter per process also closes T-85 (a new window starting a daemon the user stopped) and the "launch start racing a window start" double spawn.
+- Convention: Podman Desktop (engine autostart at app start, setting default true), SyncTrayzor (`StartSyncthingAutomatically`, default true), Rancher Desktop (always at app start); Syncthing Tray has the same option defaulting to false. None starts the service when a window opens; none restarts a user-stopped service on reopen.
+- The `lib.rs` comment "App-startup connect is deferred to T6/connect" and the TODO are rewritten: the shell starts (setting) or attaches at launch; windows attach.
 
-
-### 6-1. The daemon operation in flight (R10 source)
-- `DaemonOp` = `Idle | Starting | Stopping`, one `watch` held by `DaemonClient` (the shell's one daemon authority; no Tauri, so it stays testable on the in-memory link). It also carries the end of the last stop flight (`Closed` · `Killed` · other) for the tray (§9-1).
-- `Starting` = at least one start token alive (a counter). A token is taken by the dispatcher of every ensure and held until that ensure returns (daemon published or failed); the background attach after it is not "starting".
-  - One shared ensure wrapper (`DaemonClient`-side, around `discovery::ensure_daemon`) takes the token as an argument, so no entry can ensure without one. Entries: tray Start and the §6 hidden-boot start (token taken on the main thread by the menu handler / setup, moved into the worker), and the window invokes `daemon_start` · `discover_daemon` (`ensure_internal` takes the token on entry, before it queues on `ensure_lock`). So a UI-open boot start (UD4) shows `Starting` too.
-- `Stopping`: set by the stopper's supervisor when it starts a flight, whatever its origin — tray Stop, bus `daemon.stop` (§10), quit's `Exit` stop; joiners do not change it. Cleared by the supervisor on every end — outcome, flight-deadline expiry (it aborts the flight task) and task failure — and by a drop guard if the supervisor itself is dropped (runtime shutdown), so an expired flight never leaves the item disabled.
+### 6-1. The one start and the daemon operation in flight
+- One start entry, `DaemonClient`-side, around `discovery::ensure_daemon`, with origins `Launch` (§6) · `Tray` (the daemon item) · `Request` (invoke `daemon_start` — §6-4). It takes a start token as an argument (no ensure without one), serializes ensures process-wide (a second start waits for the first, then finds the published daemon and attaches — this replaces `ensure_lock` and now covers the tray too, so the tray-vs-window double spawn of F7 is gone), runs the ensure, records spawned identities (§6-2), attaches on success (attach-only add), and on failure keeps the cause and logs.
+- Token handover: callers on a non-async thread (setup, the tray menu handler) take the token on the dispatching thread and move it into the worker, so the item shows `Starting` before the worker runs; invoke `daemon_start` takes it on entry.
+- `DaemonOp` = `Idle | Starting | Stopping`, one `watch` held by `DaemonClient` (no Tauri, testable on the in-memory link). `Starting` = at least one start token alive (a counter), held until the ensure returns (daemon published or failed); the background attach after it is not "starting".
+- `Stopping`: set by the stopper's supervisor when it starts a flight, whatever its origin — tray Stop, bus `daemon.stop` (§10), quit's `Exit` stop; joiners do not change it. Cleared by the supervisor on every end — outcome, flight-deadline expiry (it aborts the flight task) and task failure — and by a drop guard if the supervisor itself is dropped (runtime shutdown), so an expired flight never leaves the item disabled. The watch also carries the end of the last flight: flight id, outcome, and the stopped daemon's identity (pid + start time as resolved at flight start) — §9-2.
 - If both would apply (a start racing a stop), `Stopping` wins for display; the operations themselves are already safe together (flights join; a start after a stop is attach or spawn by `daemon.json`).
-- Display only (ADR-0352 decision 2 stays for behavior): `DaemonOp` refuses no ensure, makes nothing wait and holds no band. The only behavior attached to it is the tray item (R10 — Start is unavailable in the menu during a stop, which ADR-0352 d2 said it would not be; amended in §13) and quit's wait (§6-2).
+- Display only (ADR-0352 decision 2 stays for behavior): `DaemonOp` refuses no ensure, makes nothing wait and holds no band. Behavior attached to it: the tray item (§9-1) and quit (§6-2).
+- Start failure cause: the shell's connection status (`ConnectionStatus`) carries the cause of the last failed start (the untranslated cause band ① shows — ADR-0134 decision 4), cleared when a link connects. The frontend's `connectionError` takes it from there; `DaemonControl.start` no longer records it itself — one writer, the shell, whichever start failed (launch, tray, request).
 
-### 6-2. Quit during an in-flight start
-- `quit_app` sets the exiting flag (§5-9) and takes the `Exit` flight's start instant at the click (`started` — the stop entry already takes it from the caller). The `Exit` plan's deadlines from `started`: graceful = +3 s, flight = +4 s; the stop's one dial needs `graceful − now − DIAL_RESERVE (500 ms)` > 0 (`shutdown.rs` `dial`), and the target is resolved from `daemon.json` once, at flight start.
-- So the wait for `Starting` ends at a cutoff that leaves the dial a usable window: `START_WAIT_CUTOFF` = +1.5 s from the click (= 3 s grace − 0.5 s dial reserve − 1 s for resolve + connect + send). Then the stop runs with `started` = the click; quit stays within today's 4 s.
-- Publication before the cutoff: the stop resolves the new daemon and sends `StopDaemon` (dial window ≥ 1 s) — a daemon spawned by this session is not orphaned.
-- Publication after the cutoff (start slower than 1.5 s): the stop resolves `no_target` and the app exits; that daemon outlives the app (accepted residual, the same as a daemon started by anyone just before an exit). Logged as one line naming the start still in flight.
-- The wait runs on the main thread like today's blocking stop; `ensure_daemon` needs no main-thread work, so it cannot deadlock.
+### 6-2. Quit vs a daemon still starting (R13 — S2-D6)
+- Ready = `daemon.json` names the daemon this app spawned (pid and start time equal the captured identity) and it is live. A stale `daemon.json` from an older daemon never matches the captured identity → not ready.
+- Capture at spawn: the platform launch returns the new process's pid — Windows: `Win32_Process.Create`'s `ProcessId` out-parameter, read with `ReturnValue`; unix: the child's pid, read before the reaper thread takes the handle. The start entry then reads that pid's creation time and keeps the identity only if that time is not earlier than an instant taken just before the launch call (a pid reused in between, or a process already gone, gives no identity — nothing to kill). OS branches stay in the platform crate (CLAUDE.md 「플랫폼 중립」); the rule above is platform-neutral.
+- The start entry keeps the number of launch calls in flight (the platform launch call, not the whole ensure poll) and the identities it spawned that have not published (dropped when `daemon.json` names them, when the process is gone, or at quit).
+- Quit, after setting the exiting flag (§5-9), on the main thread:
+  1. A launch call in flight → wait for it to return (no fixed cutoff; the call returns once the OS has created the process or refused).
+  2. Each spawned, not-published identity still alive → identity-checked kill (`terminate_if_same(pid, start time)`), one log line. Such a daemon owns no agents (F14). This is an exception to "`Exit` never kills" (ADR-0350 decision 3 — §13).
+  3. The `Exit` stop as today for the live daemon `daemon.json` names (graceful, joining a flight in flight). What happens when it does not stop in time or the request cannot be delivered is S2-D7 (§16, open).
+  Step 2 runs before 3: a daemon that publishes between 2's read and 3's target resolve is stopped by 3; a daemon killed in 2 right after it published still owned no agents.
+- Removed: `START_WAIT_CUTOFF` (+1.5 s) and its derivation from the `Exit` grace and `DIAL_RESERVE`, and the residual "a daemon published after the cutoff outlives the app".
+- Precedent: the Ollama app keeps the server handle from spawn (terminate, then kill after 5 s); SyncTrayzor ignores a stop unless the process is running, then kills it.
+
+### 6-3. Setting "Start daemon on launch" (R11 — S2-D3)
+- Storage: one row in the shell settings schema table — key `daemon.startOnLaunch`, kind choice `true` | `false` (the table has no boolean kind; a choice covers it), default `true`, description "start the local daemon when the app starts (any launch mode); takes effect at the next app start". It lives in the shell settings file next to `ui.language`.
+- Reader at startup: setup reads the effective value from the settings service loaded before the builder (read-only, before any window), at the launch start site (§6). Nothing else reads it at startup.
+- Tray check item 「Start daemon on launch」 (ko 「시작 시 데몬 켜기」): initial check = the effective value at tray build; a click writes the inverted value through the same write as `settings.set` (`set_and_notify`, on a `spawn_blocking` worker — the write waits for the disk); the check follows the write's notification, not the click. A failed write leaves the check as it was (logged).
+- Change hook: a new `SettingsEvents` method beside `ui_language_changed`, fired when this key's effective value changes from any writer (tray click, invoke `settings_set`, bus `settings.set` · `settings.reset`); the tray side posts `set_checked` to the main thread, as the language relabel does.
+- LLM path: the existing settings commands — `settings.get daemon.startOnLaunch`, `settings.set daemon.startOnLaunch false`, `settings.reset`, `settings.schema`. No new command (CLAUDE.md 「LLM-우선 제어」).
+- Settings screen: none exists (ADR-0372) — §16 C1.
+- Off: the tray comes up alone; the daemon starts only through the tray daemon item or an explicit start request (§6-4). A daemon already running is still attached.
+
+### 6-4. UI paths attach only (R12 — S2-D2)
+Every daemon-spawn-capable path reachable from a window, the tray or a command, read in code:
+
+| Path | Today | After |
+|---|---|---|
+| Window boot: `App.tsx` boot effect → `bootstrapDaemonIfNeeded` → `DaemonControl.start` (invoke `daemon_start`, then `TauriTransport.start` → invoke `daemon_connect`) — every window | spawns | **attach only**: the boot attaches (`ensureReady` → invoke `daemon_ensure`) and pulls the status; it never calls `daemon_start`. |
+| invoke `daemon_connect` → `DaemonClient::connect` → link `connect` → `EndpointSource::ensure` → `discovery::ensure_daemon` | spawns | **attach only**: `connect` keeps "already live → `Ok`" and otherwise adds an attach-only handle; `EndpointSource::ensure` is deleted — the link has no spawn path left. |
+| invoke `discover_daemon` → `ensure_internal` (only caller: `WsTransport.start`, the test/trace carrier) | spawns | **attach only**: answers the live daemon's address, or "no daemon running". |
+| invoke `daemon_start` → `ensure_internal` | spawns | **stays, as an explicit start request**: it runs the one start (§6-1, origin `Request`). |
+| Its callers: band 「Reconnect」 (main only), LLM in-page `connection.reconnect`, cdp `window.__ENGRAM_DAEMON__.start()` | spawn | **stay** — a person's or an LLM's explicit request, executed by the shell (ADR-0350 decision 2 · ADR-0021 decision 1). §16 C2. |
+| Tray daemon item (Start) | spawns | stays — the shell's own start (origin `Tray`). |
+| Launch start | — | new (§6). |
+| Tray attach after a start · the `User` stop's re-add · link redials · the command path (`ensureReady` / `daemon_ensure`) · agent commands · `layout::apply` new-window paths and `ensure_ui` (a UI build, not a daemon start) | attach only | unchanged. |
+
+- So opening the UI — tray click, the Open item, relaunch, `window.showAll` / invoke `show_main_ui`, a pre-UI `Materialize` — never starts the daemon.
+- LLM start paths: with the UI open, invoke `daemon_start` or in-page `connection.reconnect`. In tray-only mode with no daemon there is none: the bus lives in the daemon and cdp needs a webview; the start is the tray item only (known limit, §17).
 
 ## 7. Zero-window survival (R4)
 - `ExitRequested { code: None }` (last window destroyed — F3) → `prevent_exit`, always, in both boot modes. Only `code: Some(_)` (`app.exit` — tray Quit / `quit_app` · boot main failure) proceeds.
@@ -180,7 +224,7 @@ ADR-0283 (exit 1) stays for a normal boot. "Return to `Absent` and retry on the 
 ## 8. Single-instance callback (R7 · AC4 · AC7)
 argv contains the exact token `--hidden` → no-op (one log line). Otherwise → `Show(TrayClick)` (a person's launch — today's branch). A relaunch with `--hidden` therefore never hides an open UI nor opens a closed one.
 
-## 9. `engram-tray.exe` (R6 · D1)
+## 9. `engram-tray.exe` (R6 · PRD D1)
 - Place: new crate `crates/engram-dashboard-tray-launch`, bin target `engram-tray`. A bin in `src-tauri` would share that package's `tauri-build` manifest/resource step and Tauri dependency graph; a separate crate links std only.
 - Behavior: resolve the sibling `engram-dashboard` + `std::env::consts::EXE_SUFFIX` next to `current_exe()` (the ADR-0100 co-location invariant), spawn it with `--hidden`, do not wait, exit 0. If the app already runs, the single-instance gate makes that launch a no-op (§8).
 - No console window: `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`, the same attribute as `src-tauri/src/main.rs` (an attribute, not an OS branch in logic).
@@ -189,19 +233,33 @@ argv contains the exact token `--hidden` → no-op (one log line). Otherwise →
 - Version: it is a shipped exe, so it joins the CI gate "product versions match the tag" (`.github/workflows/ci.yml`) with the same version policy as `engram-dashboard-cli`. Root `Cargo.toml` header "11 members" becomes 12. It is bin-only, so the messaging alternation gate needs no entry (ADR-0285).
 - Autostart keeps registering `engram-dashboard.exe --hidden` (unchanged).
 
-## 9-1. Tray menu (R10 — user decision 2026-12-03)
-- Order: 「Open Engram」 · the daemon item · separator · autostart toggle · separator · quit.
-- 「Open Engram」 (ko 「Engram 열기」) = `Show(TrayClick)`, the left-click action (§5-2).
-- One daemon item replaces the 「Start daemon」 / 「Stop daemon」 pair. Precedent: Tailscale Linux systray shows one of Connect / Disconnect by state (`client/systray/systray.go`), Syncthing Tray flips one Start/Stop button.
-- Item state = pure `(liveness, DaemonOp) → DaemonItem { action: Start | Stop, enabled }` in `tray/core.rs`: `Stopping` → Stop, disabled · `Starting` → Start, disabled · `Idle` + alive → Stop, enabled · `Idle` + dead or not yet probed → Start, enabled. Liveness = `LivenessState`'s last value (observer probe + the stop's immediate "down", ADR-0028).
-- Label = pure `ui_text::tray_label(lang, item)` — "Stop daemon" / "Start daemon" (ko 「데몬 끄기」 / 「데몬 켜기」).
-- One render function on the main thread, `TrayItems::render(lang, item)`, is the only writer of the daemon item's text and enabled state. It is called by the `ui.language` hook (with the current item) and by every item change (with the current language), so a language change can never reset the label to the other state's text.
+## 9-1. Tray menu (R10 — S2-D4)
+| Order | en | ko | Kind |
+|---|---|---|---|
+| 1 | Open main window | 메인 창 열기 | item = `Show(TrayClick)`; left click does the same |
+| 2 | Start daemon · Starting daemon… · Stop daemon · Stopping daemon… | 데몬 켜기 · 데몬 켜는 중… · 데몬 끄기 · 데몬 끄는 중… | one item, four states (the two "…" states disabled) |
+| — | separator | | |
+| 3 | Start at sign-in | 로그인 시 시작 | check item (existing; today's ko label 「부팅 시 자동 시작」 — §16 C3) |
+| 4 | Start daemon on launch | 시작 시 데몬 켜기 | check item (new, §6-3) |
+| — | separator | | |
+| 5 | Quit Engram | Engram 종료 | item (existing; today's ko label 「완전 종료」 — §16 C3) |
+
+- Item state = pure `(liveness, DaemonOp) → DaemonItem` in `tray/core.rs`: `Stopping` → Stopping (disabled) · `Starting` → Starting (disabled) · `Idle` + alive → Stop · `Idle` + dead or not yet probed → Start. Liveness = `LivenessState`'s last value (observer probe + the stop-end down push, §9-2).
+- Labels = pure `ui_text` functions per item and state, both languages; names follow Rancher Desktop ("Open main window" / 「메인 창 열기」, "Quit Rancher Desktop") and Ollama ("Quit Ollama"); the display name stays "Engram".
+- One render function on the main thread is the only writer of every menu item's text, enabled state and check mark. It is called by the `ui.language` hook (with the current item), by every item change (with the current language) and by the check hooks, so a language change can never reset a state label.
 - Item changes come from the `DaemonOp` watch (a subscriber posts a render when it changes) and from `publish_daemon_liveness` when the liveness value changes.
-- Immediate "down" after any stop: the subscriber reads the flight end carried by `DaemonOp` and, for `Closed` / `Killed`, calls `force_daemon_down` (the one liveness push, ADR-0028) whatever the stop's origin; other ends trigger a probe (`refresh_tray_icon`). This replaces the tray-only `AfterStop::ForceDown` branch, so after a bus `daemon.stop` or quit's stop the item does not read 「Stop daemon」 for up to one 3 s probe.
-- One menu id (`daemon_toggle`). Click dispatch acts on the item last rendered — the action the user read: Start → the start action (§6), Stop → the tray stop (`StopPlan::User`). If `DaemonOp` is not `Idle` at click time (a stale click), the click is a no-op with a log line. A stale label is harmless either way: Stop with no daemon ends `no_target`; Start with a live daemon attaches. A fresh probe at click time is not used: it could turn a click on 「Stop daemon」 into a start.
-- `MenuAction` gains `OpenUi` and `ToggleDaemon`; `StartDaemon` / `StopDaemon` leave the menu (their functions stay as the dispatch targets).
-- LLM path: the same actions stay reachable — open = `window.showAll`, start = invoke `daemon_start`, stop = bus `daemon.stop` (ADR-0026 invariant 4); no new command.
-- Stale text to fix (U7): `tray/core.rs` header and `build_tray` doc ("No menu item for UI show·hide"), ADR-0229 Context ("The tray menu has no 「UI 보이기·숨기기」 item").
+- One menu id (`daemon_toggle`). A click acts on the item last rendered — the action the user read: Start → the one start (origin `Tray`), Stop → the tray stop (`StopPlan::User`). If `DaemonOp` is not `Idle` at click time (a stale click), it is a no-op with a log line. A stale label is harmless: Stop with no daemon ends `no_target`; Start with a live daemon attaches. A fresh probe at click time is not used: it could turn a click on 「Stop daemon」 into a start.
+- Precedent for one state-following item and the disabled transitional states: SyncTrayzor (CanStart / CanStop), WireGuard (disabled while Activating), Rancher Desktop (a "starting" state line), Tailscale Linux systray (one of Connect / Disconnect).
+- `MenuAction` gains `OpenMainWindow`, `ToggleDaemon`, `ToggleStartOnLaunch`; `StartDaemon` / `StopDaemon` leave the menu (their functions stay as the dispatch targets).
+- LLM paths for every item: open = `window.showAll`; start = invoke `daemon_start` / in-page `connection.reconnect` (UI open — §6-4); stop = bus `daemon.stop`; start at sign-in = invoke `set_autostart` / `get_autostart` (existing, cdp); start daemon on launch = `settings.set` (§6-3); quit = invoke `quit_app`.
+- Stale text to fix (U9): `tray/core.rs` header and `build_tray` doc ("No menu item for UI show·hide"), ADR-0229 Context ("The tray menu has no 「UI 보이기·숨기기」 item").
+
+## 9-2. The stop-end "down" push carries the stopped daemon (S2-D5)
+- The `DaemonOp` subscriber reads each flight end once (it remembers the last flight id it applied) and, for `Closed` / `Killed`, pushes "daemon X is down" with X = the stopped daemon's identity; other ends trigger a probe. Whatever the stop's origin (tray, bus `daemon.stop`, quit). This replaces the tray-only `AfterStop::ForceDown` branch.
+- Liveness carries identity: the probe reports the live daemon's pid and start time (`daemon_status` also returns the start time it read from `daemon.json`); `LivenessState` keeps the last observation with its identity and the suppression window with the identity it is for.
+- The push for X is ignored when the last known live daemon is a different one (Y): it is about a daemon the tray is not showing. Otherwise it publishes down and suppresses `alive` observations of X only, for the existing window (5 s); an `alive` observation of any other identity passes at once and ends the suppression.
+- So a window or tray start of daemon B while A's stop finishes cannot leave the item on 「Start daemon」 while B runs, and a flight end applied twice changes nothing.
+- The transitional states of §9-1 stay.
 
 ## 10. `daemon.stop` on the shell side (R9)
 - Registration: declared in the one shell declaration block (`layout/commands.rs` — "shell commands outside the layout also live here"), with a stop port on the ports struct; production = `DaemonClient::stop_daemon_with_reason(StopPlan::User, StopOrigin::Command)` (the one stop path, `daemon_client/shutdown.rs`). `CATALOG_VERSION` is bumped. Answer = `{ outcome, reason }` with the same words (`closed` · `killed` · `timeout` · `no_target`; snake_case reasons). Errors: none beyond the table's own.
@@ -213,73 +271,87 @@ argv contains the exact token `--hidden` → no-op (one log line). Otherwise →
 - Tests that move: `connectionCommands.test.ts` `daemon.stop` cases → `tests/layout_commands.rs` (fake stop port: reply passthrough of each outcome/reason; no confirm); `daemonControl.test.ts` `shutdownDaemon` cases deleted; `commands/discovery.rs` reply-shape test moves with the type.
 
 ## 11. Data shapes
-- Wire: the shell's command registration gains `daemon.stop` (catalog version bump). No protocol or persisted format change.
-- In-memory: `UiHost` (phase · pending intent with its strongest `Activation` · hide-recorded mark · completion signal · exiting flag · build inputs); `DaemonOp` watch (op · start-token count · last stop end); the last rendered `DaemonItem`. Not persisted.
+- Wire: the shell's command registration gains `daemon.stop` (catalog version bump). No protocol change.
+- Persisted: the shell settings file may hold the new key `daemon.startOnLaunch` (additive; written only when set). No other persisted change.
+- Shell ↔ own frontend (same build, not persisted): `ConnectionStatus` gains the last start failure cause (§6-1); `DaemonShutdownReply` as §10.
+- Platform API: the detached launch returns the new process id (§6-2).
+- In-memory: `UiHost` (phase · reveal · pending show with its strongest `Activation` · completion signal · exiting flag · build inputs); the start entry (serialization · launch calls in flight · spawned, not-published identities · last failure cause); `DaemonOp` watch (op · start-token count · last stop end = flight id, outcome, stopped identity); `LivenessState` (last observation with identity · suppression with identity); the last rendered menu state. Not persisted.
 - Process args: `--hidden` keeps its meaning; `engram-tray.exe` takes no arguments.
 
 ## 12. Concurrency summary
-- Lock order: `UiHost` holds a leaf lock — no window call, log or other lock under it. `build_ui` takes the layout lock only inside existing functions (no OS call under it — `state/placement.rs` header). `WindowHost::open` / `open_at` are called with no layout lock held (`layout/apply.rs`), so a `Materialize` inside the port cannot deadlock on it.
-- One build per process: the `Absent` → `Building` transition is the only start; concurrent show and hide requests merge into the pending intent (§5-2).
-- Show, hide and the completion job are main-thread steps, totally ordered (§5-2). Hold registration and the hide record meet under the `UiHost` lock: record-then-pass on the hide side, register-then-check on the build side (§5-2); no first-paint call is made under that lock.
-- Tray Quit during a build: §5-9.
-- ⑨ still runs before any non-restored window exists (§5-5), so its boot-only contract holds.
-- `DaemonOp` is written by the stopper's supervisor and the start tokens, read by the tray subscriber and `quit_app`; the menu render runs only on the main thread.
+- Lock order: `UiHost` holds a leaf lock — no window call, log or other lock under it. `build_ui` takes the layout lock only inside existing functions (no OS call under it — `state/placement.rs` header).
+- The `Materialize` wait: `WindowHost::ensure_ui` is called by each `layout::apply` new-window path before the label is issued and before phase A, with no layout lock held, on the blocking-pool thread of an `offloaded_handler` / `targeted_handler` body (§5-4 · §5-5). It is the only new blocking wait in a command path; `open` / `open_at` never wait, so a `Materialize` cannot deadlock on the layout lock or on the client runtime's async workers.
+- One build per process: the `Absent` → `Building` transition is the only start; show and hide requests during a build act on existing windows (§5-2).
+- Show, hide and the completion job are main-thread steps, totally ordered (§5-2); no first-paint call is made under the `UiHost` lock.
+- The one start: one ensure at a time process-wide; the serialization is held across the ensure's poll on a blocking worker (or the invoke's `spawn_blocking`), never on the main thread — setup and the tray handler only take the token there. Quit waits on the main thread only for the launch-call counter (§6-2), which no main-thread work holds up.
+- `DaemonOp` is written by the stopper's supervisor and the start tokens, read by the tray subscriber and `quit_app`; the menu render runs only on the main thread. `LivenessState`'s locks stay leaves (no `set_icon` / emit under them — ADR-0006).
+- Settings: the tray check writes on a worker; the hook only posts to the main thread.
+- Tray Quit during a build: §5-9. ⑨ still runs before any non-restored window exists (§5-5), so its boot-only contract holds.
 
 ## 13. Docs
-- New ADR after review (decisions later work leans on): hidden boot builds no window and the shell starts the daemon in that boot; on-demand UI build with one entry, the pending-intent and `Materialize` rules, the `Failed` phase; `ExitRequested { code: None }` prevented; single-instance `--hidden` = no-op; quit waits for an in-flight start; the tray menu (Open item, one daemon item from `DaemonOp`); `engram-tray.exe`; `daemon.stop` on the shell table. Split into two ADRs if review prefers (boot/UI/tray vs `daemon.stop`).
+- New ADR after review (decisions later work leans on): the app process owns daemon start (start at launch in every mode per setting; UI attaches only; explicit start requests go to the one serialized start); the setting `daemon.startOnLaunch`; the tray menu (Open main window, four-state daemon item, two check items); hidden boot builds no window; on-demand UI build with one entry, the request rules during a build, `Materialize`, `Failed`; `ExitRequested { code: None }` prevented; single-instance `--hidden` = no-op; quit vs a daemon still starting (spawn identity, kill of a not-yet-published daemon); the stop-end down push scoped to the stopped daemon; `engram-tray.exe`; `daemon.stop` on the shell table. Split into two ADRs if review prefers (start ownership + tray vs UI build).
 - Amended by it:
-  - ADR-0025 (the shell is a second boot starter in a hidden boot) · ADR-0021 decision 5 surface (`daemon_shutdown` gone; bus `daemon.stop`).
-  - ADR-0283 decision 2 sentence ("In a `--hidden` boot, main is created hidden") and decision 5 (a runtime build failure does not end the app — `Failed`, with the rejected alternative engaged, §5-7).
-  - ADR-0229: the 2026-10-04 note (restored pop-outs hidden by the end-of-setup hide) and Context ("The tray menu has no 「UI 보이기·숨기기」 item").
-  - ADR-0302 decision 5 exceptions: an LLM's first UI open takes the foreground like a launch (UD2 accepted); a show requested during a build is applied at completion.
+  - ADR-0025 (replaced in substance): "the UI ensures once at boot" → "the app process starts the daemon at launch (setting); the UI only attaches". ADR-0024 C3 ("the UI must not ensure") returns in this form; ADR-0025's rejected alternative is re-engaged with the setting as the answer to its "UI on but no daemon" concern.
+  - ADR-0021 decision 1 (explicit spawn moments: app launch per setting, the tray item, explicit start requests — no longer "opening the dashboard" or a window's boot connection) and its Consequences lines on `bootstrapDaemonIfNeeded`; decision 5 surface (`daemon_shutdown` gone; bus `daemon.stop`).
+  - ADR-0350 decision 2 (「Reconnect」 still starts — now through the shell's one start), decision 3 and its Consequences ("`Exit` never kills" gains the not-yet-published exception — §6-2; S2-D7 may change more), decision 5 (main-only boot start → no window boot start).
+  - ADR-0134 decision 4 (the start failure reason reaches the window through the shell's status, from any start).
+  - ADR-0352 decision 2 (a published `DaemonOp` exists; the tray item shows Starting / Stopping disabled — display only).
+  - ADR-0430 (and ADR-0271 if it fixes the launch signature): the detached launch returns the process id.
+  - ADR-0283 decision 2 sentence ("In a `--hidden` boot, main is created hidden") and decision 5 (a runtime build failure does not end the app — `Failed`, §5-7).
+  - ADR-0229: the 2026-10-04 note (restored pop-outs hidden by the end-of-setup hide) and Context (no UI item in the tray menu).
+  - ADR-0302 decision 5 exceptions: an LLM's first UI open takes the foreground like a launch (UD2); a show requested during a `Hidden` build is applied at completion.
   - ADR-0299 (the spare is built at the end of the first UI build in a hidden boot).
   - ADR-0100 (exe list gains `engram-tray.exe`).
-  - ADR-0352 decision 2 (a published `DaemonOp::Stopping` exists and tray Start is unavailable in the menu during a stop — display only: no ensure refusal, no wait, no band hold; §6-1).
-  - ADR-0350 decision 3 (the LLM path no longer includes in-page `daemon.stop`) · ADR-0344 decision 7 (the stop is no longer reachable through `__engramCmd`; the bus `daemon.stop` replaces it) · ADR-0356 decision 4 and Consequences ("`daemon_shutdown` stays — it serves the LLM `daemon.stop`" no longer holds).
-- ADR-0029: no wording fix needed in the ADR (F9). Fix the `lib.rs` comment that cites it.
-- `src/commands/connectionCommands.ts` header (it cites ADR-0344 d7 · ADR-0345 d5 for keeping the three names off the bus) is rewritten for the two that stay.
-- `docs/reference/architecture.md` 「Windows」: "the shell creates it at boot at the saved position" → "at boot, or at the first UI open after a `--hidden` boot (`ui_host`)". Crate dependency diagram: add `tray-launch ─▶ workspace deps 0`. Invariants: none.
+  - ADR-0344 decision 7 · ADR-0356 decision 4 and Consequences (the in-page `daemon.stop` / `daemon_shutdown` go; the bus `daemon.stop` replaces them).
+  - ADR-0026: no decision text changes (Quit stays the real exit); its line "the tray menu (daemon on/off · UI show/hide · full exit)" now matches the menu again.
+- ADR-0029: no wording fix needed (F9). Fix the `lib.rs` comment that cites it.
+- `src/commands/connectionCommands.ts` header (cites ADR-0344 d7 · ADR-0345 d5 for keeping the three names off the bus) is rewritten for the two that stay; `src/api/agentClient.ts` "exactly one writer — `DaemonControl.start()`" of the connection error becomes the shell's status; `commands/discovery.rs` `ensure_lock` comment goes with the lock.
+- `docs/reference/architecture.md`: 「Windows」 "the shell creates it at boot at the saved position" → "at boot, or at the first UI open after a `--hidden` boot (`ui_host`)"; the daemon start owner (app process at launch; windows attach); crate dependency diagram: add `tray-launch ─▶ workspace deps 0`.
 - `CLAUDE.md` 「모듈」 gets the new crate (main writes it — Korean instruction file). qa binding 「모듈별 명령」 gets `cargo test -p engram-dashboard-tray-launch`.
-- `docs/tracking.md` T-85: note that a first UI open after a tray-only boot runs main's boot start (§5-8).
+- `docs/tracking.md`: T-85 closes with this change (no window starts the daemon); T-160 is this topic's open-decision entry.
 
 ## 14. Test plan
-qa binding rows: Rust source (full regression) · frontend `src/**` (full regression + GUI) · Tauri command / IPC reply change — `daemon_shutdown` removed (full regression + GUI) · `src-tauri/src/daemon_client/shutdown.rs` (`DaemonOp` published by the stopper — full regression + shell real-daemon lane `stop_smoke`) · `.claude/skill-bindings/qa.md` edit (full regression). No claude · codex lane path is touched.
+qa binding rows: Rust source (full regression) · frontend `src/**` (full regression + GUI) · Tauri command / IPC reply change — `daemon_shutdown` removed, `ConnectionStatus` field (full regression + GUI) · `src-tauri/src/daemon_client/shutdown.rs` (`DaemonOp` published by the stopper — full regression + shell real-daemon lane `stop_smoke`) · platform crate `spawn` (full regression + the ignored real-launch tests `real_wmi_*`) · `.claude/skill-bindings/qa.md` edit (full regression). No claude · codex lane path is touched.
 
 Automated (`cargo test -p engram-dashboard --test lib_unit` unless noted):
-- `UiHost` core: request × phase table of §5-2 (four requests × four phases, plus the exiting flag overriding all); pending intent last-wins (show→hide, hide→show) with the strongest `Activation` kept; one build start under concurrent requests; pending show runs once; a request after the completion job takes the `Built` path and is never overridden by the older intent.
-- Hide during a `Launch` build: windows built after the hide are unheld; a hold registered after the hide record is withdrawn by the check; at completion the hide runs over all windows (seam host records holds and hides).
-- Hide then show during a `Launch` build: at completion the windows end **shown** (explicit show path with the kept `Activation`), not left to first paint.
-- Failure: `Failed` is terminal — a second `Show` / `Materialize` does not build again; `Materialize` answers `Err` at once; box decision (first failure with a missing runtime → no shell box; other cause → one box; later `TrayClick` → one box per open, none while one is open; `NoSteal` / `Materialize` → none); usage marks restored.
-- Exiting flag: set at `quit_app` entry and at `ExitRequested { Some }`; afterwards no build starts and no box is shown; a relaunch or tray click handled during quit's stop does nothing; `open_restored_popouts` skips its model removal when the flag is set (a build cut by quit keeps the saved pop-outs in the model).
-- `build_ui` order through seams (extends the `open_boot_windows` tests): main → pop-outs → titles → resync → restore attach → completion job (`Built` + intent in one step) → spare; pop-outs held iff `Launch` and no hide pending; main failure stops before pop-outs.
-- Boot plan per mode (§4 table as a pure function).
-- Exit decision: `None` → prevent, no marker; `Some(0)` · `Some(1)` → proceed + markers.
-- Single-instance argv decision.
-- Materialize: each new-window path (`create_window`, `move_slot` to a new window, dock `Create`) calls `ensure_ui` before label issue; a timeout returns `Err` and never reaches phase A — no `prepare_detached_view`, no resync, no prewarm claim (seam host + recording subscription sync); `restore.answer` accept materializes before the coordinator; invoke `restore_answer` waits for `Built`.
-- Handler kinds: every verb whose body reaches `WindowHost::open` / `open_at` is `offloaded_handler` or `targeted_handler` (`window.create` included).
-- Band hold re-arm (`daemon_client_*` / `lib_unit` on the in-memory link): with a down band already published, the re-arm republishes the status with no band, and the first `daemon_connection_state` read after it returns "not connected, no band"; band ① returns when main's boot start fails or the re-armed cap passes; with a link connected nothing is re-armed.
-- `DaemonOp`: the supervisor shows `Stopping` for a flight's life (all origins) and clears it on outcome, on expiry (flight aborted at the deadline) and on task failure; joiners do not change it; the flight end is published. `Starting` is a counter of tokens: tray / hidden-boot token taken on the dispatching thread before the worker runs; `ensure_internal` (window `daemon_start` · `discover_daemon`) takes one on entry; cleared on success and failure; no ensure without a token (type-level).
-- Quit (manual clock, seam client): with `Starting` in flight and publication before `START_WAIT_CUTOFF` (+1.5 s) → the stop is sent (closed); publication between the cutoff and exit → `no_target`, the residual log line, total ≤ 4 s from the click; quit dispatched before the start worker runs still sees `Starting`.
-- Item after a stop: a bus-origin and an exit-origin flight ending `Closed` / `Killed` push the immediate down (no 「Stop daemon」 render in between); `Timeout` / `NoTarget` trigger a probe.
-- Tray menu (pure, `tray/core.rs` · `ui_text.rs`): `(liveness, DaemonOp) → DaemonItem` table; labels exist and differ in en and ko; dispatch (`DaemonItem` × `DaemonOp` → start / stop / no-op); render keeps the item on a language change and the language on an item change; `MenuAction::ALL` and ids (`open_ui`, `daemon_toggle`, autostart, quit).
+- `UiHost` core: request × phase table of §5-2 (four requests × four phases, plus the exiting flag overriding all); one build start under concurrent requests; a show during a `Launch` build runs today's show path on the existing windows and keeps nothing; a show during a `Hidden` build is applied once at completion with the strongest `Activation`; a hide during a `Hidden` build clears it; a request after the completion job takes the `Built` path.
+- Failure: `Failed` is terminal — a second `Show` / `Materialize` does not build again; `Materialize` answers `Err` at once; box decision (person's first open with a missing runtime → no shell box; other cause → one box; first failure from `NoSteal` / `Materialize` → no box and the next `TrayClick` shows the restart box; later `TrayClick` → one box per open, none while one is open); usage marks restored.
+- Exiting flag: set at `quit_app` entry and at `ExitRequested { Some }`; afterwards no build starts and no box is shown; a relaunch or tray click handled during quit does nothing; `open_restored_popouts` skips its model removal when the flag is set.
+- `build_ui` order through seams (extends the `open_boot_windows` tests): main → pop-outs → titles → resync → restore attach → completion job → spare; pop-outs held iff `Launch`; main failure stops before pop-outs.
+- Boot plan per mode × setting (§4 table + §6 as a pure function): start or attach-only; no window boot start in either mode.
+- Exit decision: `None` → prevent, no marker; `Some(0)` · `Some(1)` → proceed + markers. Single-instance argv decision.
+- Materialize: each new-window path calls `ensure_ui` before label issue; a timeout returns `Err` and never reaches phase A (no `prepare_detached_view`, no resync, no prewarm claim); `restore.answer` accept materializes before the coordinator; invoke `restore_answer` waits for `Built`. Handler kinds: every verb reaching `open` / `open_at` is `offloaded_handler` or `targeted_handler`.
+- The one start (seam spawner + manual clock): token required (type-level); two concurrent starts spawn once; the second attaches; the failure cause is kept and cleared on connect; `Starting` shows from the dispatching thread before the worker runs and clears on success and failure.
+- No spawn from UI paths (counting spawner): `daemon_connect`, `discover_daemon`, `daemon_ensure` and the link's redials never call the spawner; only the one start does. Frontend: the boot effect never invokes `daemon_start` (it invokes `daemon_ensure`); 「Reconnect」 and `connection.reconnect` still invoke `daemon_start`; `connectionError` follows the status's cause.
+- Boot band hold: held until the launch start answers (fails, or its attach answers), any handle connects, or the cap; setting off → no hold.
+- Spawn identity (pure, discovery + platform seams): the identity is kept only with a creation time not earlier than the pre-launch instant; a stale `daemon.json` never matches; a published matching record clears the not-published entry.
+- Quit (manual clock, seam client): a launch call in flight is waited for; a spawned, not-published, live identity is killed with the identity check; a published live daemon gets the `Exit` stop; a daemon published between the two steps is stopped by step 3; no fixed cutoff remains.
+- `DaemonOp` stopping: the supervisor shows `Stopping` for a flight's life (all origins) and clears it on outcome, expiry and task failure; joiners do not change it; the flight end carries id, outcome and the stopped identity.
+- Stop-end push (§9-2, pure `LivenessState` core): a `Closed` end for A while the last live identity is B → ignored; for A while A is shown → down + suppression of A only; an alive of B during A's suppression passes; the same flight end twice → applied once; `Timeout` / `NoTarget` → probe.
+- Tray menu (pure, `tray/core.rs` · `ui_text.rs`): `(liveness, DaemonOp) → DaemonItem` table (four states); labels of every item and state exist and differ in en and ko; dispatch (item × `DaemonOp` → start / stop / no-op); render keeps the state on a language change and the language on a state change; `MenuAction::ALL`, ids and order of §9-1.
+- Setting: the key's schema row (choices, default `true`); its hook fires on a changing set and reset of that key only; the tray check follows the hook; the launch reads the effective value.
 - `tests/layout_commands.rs`: `daemon.stop` declaration (help present, catalog, async kind), reply passthrough via a fake stop port, webview report of `daemon.stop` refused as reserved.
-- Frontend: `connectionCommands.test.ts` keeps two commands; `daemonControl.test.ts` without `shutdownDaemon`.
+- Platform crate (`cargo test -p engram-dashboard-platform`): the unix launch returns the child's pid; the ignored real WMI launch returns a pid whose creation time is readable.
+- Frontend: `connectionCommands.test.ts` keeps two commands; `daemonControl.test.ts` without `shutdownDaemon` and without the cause write; `clientFactory.test.ts` boot attach-only.
 - `cargo test -p engram-dashboard-tray-launch`: sibling path resolution, `--hidden` argument.
 - Shell real-daemon lane: `stop_smoke`.
 
 GUI (qa-verify, release build — daemon restart scenes are release-only; isolated data folder with a saved layout of main + 2 pop-outs):
 | Scene | Checks |
 |---|---|
-| G1 hidden boot (AC1) | no `msedgewebview2.exe` in the app's descendant tree; app log shows tray built; daemon pid alive. |
-| G2 shell link (AC2) | daemon log: the shell's registration on `LinkUp`; a shell command (`window.list`) answered from an agent's `engram` CLI. Channel = an agent left from a prior normal launch (agents outlive the app) — one claude turn (cost, qa announces); fallback evidence = the daemon log line. |
+| G1 hidden boot (AC1 · AC2) | setting on, no daemon: no `msedgewebview2.exe` in the app's descendant tree; tray built; daemon pid alive; the item read 「Starting daemon…」 then 「Stop daemon」 (render log). |
+| G2 shell link (AC2) | daemon log: the shell's registration on `LinkUp`; a shell command (`window.list`) answered from an agent's `engram` CLI (an agent left from a prior normal launch — one claude turn, qa announces; fallback = the daemon log line). |
 | G3 first open (AC3) | relaunch-equivalent and tray click: main + 2 pop-outs at saved places, first paint as a visible boot, spare built after. Tray click is a native click — [unknown] whether qa-verify can drive it; relaunch calls the same function and is the automated proxy. |
 | G4 relaunch (AC4) | from G1, launch without `--hidden`: UI shows, one `engram-dashboard.exe`. |
 | G5 survival (AC5) | G1 left 5 min: alive. After opening, main X: alive, windows hidden. Pre-UI `window.create` then close that pop-out: alive. |
 | G6 memory (AC6) | below. |
 | G7 tray entry (AC7) | UI open → run `engram-tray.exe`: window count and visibility unchanged. From nothing → `engram-tray.exe` = G1. |
-| G8 stop (AC8) | G1 + `daemon.stop` from an agent's CLI: daemon gone, tray icon down, app alive, still no webview. |
-| G9 regression | normal launch: first paint, restore modal after a crash copy, X hides all, tray click shows all. |
-| G10 tray menu (AC9) | proxy = the app log line each render writes (`tray daemon item` · action · enabled · lang): G1 boot → Start disabled then Stop enabled; bus `daemon.stop` → Stop disabled then Start enabled; `settings.set ui.language ko` (from an agent) → Korean label of the same state. Native menu (Open item at the top, autostart and quit present, click behavior) = one manual check with a screenshot — the native popup is not cdp-clickable. |
+| G8 stop (AC8) | G1 + `daemon.stop` from an agent's CLI: daemon gone, tray icon down, item 「Start daemon」, app alive, still no webview. |
+| G9 regression (normal launch) | the daemon starts once (one spawn in the shell log, none from a window); first paint; restore modal after a crash copy; X hides all; tray click shows all. |
+| G10 tray menu (AC9) | proxy = the render log line (item · state · enabled · lang): G1 boot → Starting then Stop; bus `daemon.stop` → Stopping then Start; `settings.set ui.language ko` → Korean labels of the same state. Native menu (order of §9-1, check marks, click behavior) = one manual check with a screenshot — the native popup is not cdp-clickable. |
+| G11 setting off (AC10) | `settings.set daemon.startOnLaunch false` (check mark clears), quit (daemon stopped), `--hidden` launch: no daemon, gray icon, 「Start daemon」; normal launch: band ① in main; set it back `true`: check mark set. |
+| G12 reopen after stop (AC11) | normal launch, tray 「Stop daemon」, X, tray click: windows show band ①; no daemon process appears. |
+| G13 quit during start (AC12) | debug build may be used for this scene only (slow publish): launch with no daemon and quit at once: no daemon process remains; app log shows the not-published kill or the `Exit` stop. |
 
 AC6 memory method: release build, same data folder and saved layout for both runs. Launch per qa (`launch-detached.ps1`, take its `PID=`) with `--hidden`, idle 30 s, then sum `WorkingSetSize` over the app process and all its descendants (recursive `Win32_Process.ParentProcessId` walk from that PID — the WebView2 browser and its renderer/GPU children); the daemon is WMI-spawned and not a descendant, so it is excluded. Report app-only, WebView2-sum and total, median of 3 runs. Before = a build of the merge-base with master (`1c64af51`); after = the change. Also record the after-build total right after the first UI open (expected near the before number).
 
@@ -287,65 +359,84 @@ AC6 memory method: release build, same data folder and saved layout for both run
 Each unit ends with its qa rows green. File overlap → sequential.
 1. U1 — exit policy (§7) + single-instance argv (§8). `lib.rs` only, pure decisions + tests.
 2. U2 — `UiHost` + `build_ui` extraction; normal boot calls it; behavior unchanged. `lib.rs` · `ui_host.rs` · `state/placement.rs`.
-3. U3 — hidden boot (§4 · §5-6 · §6 — the start lands without its token; U5 adds it, so U3's QA does not look for `Starting`), show and hide paths through `UiHost` with the pending intent (§5-2), pop-out hold by reveal (§5-3), `Failed` (§5-7), exiting flag (§5-9), band hold re-arm (§5-8). `lib.rs` · `ui_host.rs` · `state/placement.rs` · `tray/actions.rs` · `tray/mod.rs` · `daemon_client/connection.rs` · `daemon_client/mod.rs`.
-4. U4 — Materialize for pre-UI window-creating commands with per-caller deadlines, `ensure_ui` before label issue and phase A; `window.create` re-plugged; invoke `restore_answer` waits (§5-4 · §5-5). `ui_host.rs` · `layout/apply.rs` · `commands/layout.rs` · `commands/popout.rs` · `layout/commands.rs` · `commands/state.rs`.
-5. U5 — `DaemonOp` with start tokens on every ensure entry and the supervisor-owned `Stopping` (§6-1), quit wait (§6-2), tray menu and the immediate down for every stop (§9-1). `daemon_client/mod.rs` · `daemon_client/shutdown.rs` · `commands/discovery.rs` · `tray/*` · `ui_text.rs` · `lib.rs`.
-6. U6 — `daemon.stop` move (§10). `layout/commands.rs` · `commands/layout.rs` · `commands/discovery.rs` · `lib.rs` · frontend files · i18n · bindings.
-7. U7 — `engram-tray` crate + release script + CI version gate + workspace member (§9). Files disjoint from U1–U6; may run in parallel.
-8. U8 — ADR(s) and doc edits (§13, the stale texts of §9-1); comments anchored to the new ADR land with the code units.
-Order: U1 → U2 → U3 → U4 → U5 → U6; U7 any time; GUI QA after U6 (+U7).
+3. U3 — daemon start ownership (§6 · §6-1 starting half · §6-2 capture · §6-3 key and launch read · §6-4): platform launch returns the pid; the one start with tokens, serialization, spawn identities and the failure cause; the launch start in every mode; windows attach only; the link loses its spawn; the boot hold tied to the launch start. Normal launch behavior changes here (G9). Platform `spawn.rs` · `spawn/wmi.rs` · `discovery/mod.rs` · `daemon_client/*` · `commands/discovery.rs` · `settings/*` · `lib.rs` · frontend `App.tsx` · `api/*` · `ConnectionNotice.tsx`.
+4. U4 — hidden boot (§4 · §5-6), show and hide through `UiHost` (§5-2), pop-out hold by reveal (§5-3), `Failed` (§5-7), exiting flag (§5-9). `lib.rs` · `ui_host.rs` · `state/placement.rs` · `tray/actions.rs` · `tray/mod.rs`.
+5. U5 — Materialize for pre-UI window-creating commands with per-caller deadlines, `ensure_ui` before label issue and phase A; `window.create` re-plugged; invoke `restore_answer` waits (§5-4 · §5-5). `ui_host.rs` · `layout/apply.rs` · `commands/layout.rs` · `commands/popout.rs` · `layout/commands.rs` · `commands/state.rs`.
+6. U6 — tray: menu of §9-1 with the render function, the setting check item and its hook (§6-3), supervisor-owned `Stopping` and the flight end (§6-1), the stop-end push (§9-2), quit (§6-2). `daemon_client/shutdown.rs` · `daemon_client/mod.rs` · `tray/*` · `ui_text.rs` · `discovery/mod.rs` (status start time) · `commands/settings.rs` · `lib.rs`.
+7. U7 — `daemon.stop` move (§10). `layout/commands.rs` · `commands/layout.rs` · `commands/discovery.rs` · `lib.rs` · frontend files · i18n · bindings.
+8. U8 — `engram-tray` crate + release script + CI version gate + workspace member (§9). Files disjoint from U1–U7; may run in parallel.
+9. U9 — ADR(s) and doc edits (§13, the stale texts of §9-1); comments anchored to the new ADR land with the code units.
+Order: U1 → U2 → U3 → U4 → U5 → U6 → U7; U8 any time; GUI QA after U7 (+U8). U6's quit step 3 lands with today's `Exit` behavior; S2-D7's answer, if it changes `Exit`, is a delta to U6.
 
 ## 16. Decisions
 
-### User decision needed
-- UD1–UD4: defaults (a) accepted — the user raised no objection when told the defaults would be used (2026-12-03). UD3 is revised below and waits for the user again.
-- UD1. `daemon.stop` over the bus cannot return its reply to a bus caller (F6 · §10): (a) **accepted** — keep R9 as fixed; the daemon stops, a CLI/MCP caller sees a cut or refusal and an agent caller is ended with the daemon · (b) answer "stopping" before the flight — reply shape changes (reopens R9) · (c) keep `daemon.stop` in-page only — AC8 dropped.
-- UD2. An LLM's first UI open (`window.showAll` / invoke `show_main_ui` with no window): (a) **accepted** — the windows appear at first paint and take the foreground like a launch (R3 literal; an ADR-0302 exception, §13) · (b) no foreground steal — a non-activating first-paint show for main.
-- UD3 — **revised, on hold**: (a) as written ("one box, stay in the tray, retry on the next open") is infeasible — a failed main stays in Tauri's window table, so a retry always fails (F11 · §5-7). Provisional default = `Failed` terminal for the process: tray and daemon management keep working; the first failure shows only Tauri's runtime dialog when it has shown one (else one shell box); every later open from a person shows one box "restart Engram"; LLM paths answer at once without a box. Note for the user: in a release build the missing-runtime dialog is modal and blocks the tray (Quit included) until it is closed — as at boot today, new inside a tray-only session · (b) end the app like the boot rule (ADR-0283) · (c) measure whether `destroy()` on the dead handle clears the entry, then retry — cannot help the missing-runtime case at all: tauri-runtime-wry decides "runtime installed" once at runtime start, so a retry in the same process fails again. Awaiting the user.
-- UD4. After 「Stop daemon」 in tray-only mode, the first UI open starts the daemon again (main's boot start, ADR-0025): (a) **accepted** — keep (same as opening the app; T-85 unchanged) · (b) skip main's boot start when the user stopped the daemon in this session.
-- Hold H1 (provisional: current design). A show requested during a `Hidden` build (an LLM's `Materialize` in progress, then a tray click) runs today's show path on windows that were built unheld, so a window can appear for a moment before its content paints (ADR-0299 decision 3). Alternative: upgrade the build when the show merges — hold the windows not yet built and arm the built ones through the first-paint gate (`arm` keeps an early paint). Cost: a second hold path. Awaiting the user.
-- Hold H2 (provisional: current design). In tray-only mode LLM layout commands still resubscribe agent output for model windows with no channel (§5-6 note). Alternative: skip the router resync until the UI exists. Cost: one more `UiHost` reader in the resync path. Awaiting the user.
-- Hold H3 (provisional: current design). A hidden-boot daemon start that fails (e.g. an unwritable data folder — ADR-0134 decision 4 / ADR-0135 show the reason in the window) is only logged; the user sees a gray icon and no reason until the UI opens. Alternative: show the failure reason in the native refusal box once. Cost: a box at login when the folder is broken. Awaiting the user.
+### User decisions 2026-12-03 (session 2) — applied in this revision
+- S2-D1. Requests during a UI build get no special handling: they act on the windows that exist; later windows follow the build's reveal (§5-2). Removed: hide record, hold withdrawal by check, register-then-check, pending hide intent. Kept: one build per process, show-merge for a `Hidden` build. Known limit written (§5-2).
+- S2-D2. The app process owns daemon start: start once at app process start in every launch mode when the setting is on; the UI never starts or stops the daemon on its own; opening the UI never starts it (§6 · §6-4). UD4 is moot.
+- S2-D3. Setting "Start daemon on launch", default on: tray check item, settings key with the LLM path on the existing settings commands, en · ko (§6-3); settings screen — C1.
+- S2-D4. Tray menu exactly as §9-1 (labels, four daemon states, order, left click = Open main window).
+- S2-D5. The stop-end down push carries the stopped daemon's identity, is ignored when the known live daemon differs, and is consumed once (§9-2).
+- S2-D6. Quit vs a daemon still starting: identity captured at spawn; published → graceful; spawned, not published → identity-checked kill; launch call in flight → wait for it; `START_WAIT_CUTOFF` removed (§6-2).
+- S2-D8. UD3: `Failed` terminal; tray and daemon keep working; person-initiated opens show the restart box; Tauri's own WebView2 modal = known limit (§5-7).
+- S2-D9. H5: a first failure caused by an LLM / bus request shows no shell box; the caller gets the error; the next person-initiated open shows the restart box (§5-7).
+- S2-D10. H1–H4 keep the provisional designs (below, now decided).
+- Earlier (2026-12-03, session 1): UD1 (a) accepted — `daemon.stop` over the bus keeps R9's reply shape although a bus caller usually gets a cut or refusal instead of the outcome (§10); UD2 (a) accepted — an LLM's first UI open (`window.showAll` / invoke `show_main_ui` with no window) shows the windows at first paint and takes the foreground like a launch (an ADR-0302 exception, §13).
 
-- Hold H4 (provisional: current design). A bus `restore.answer` accept before the UI exists has under 2 s left for a cold `Materialize` (7 s − 3 s hop margin − 2 s writer wait − its window builds), so in practice the first pre-UI accept answers "retry" (nothing changes; the retry succeeds). GUI scenes expect it. Alternative: a longer seat class for that verb on the daemon side. Cost: a daemon change for one rare path. Awaiting the user.
-- Hold H5 (provisional: current design). The first-failure shell box (§5-7) is shown whoever started the build, so an LLM's `Materialize` in an unattended tray-only session can pop a native box with no person present (later LLM paths are box-free). Alternative: no box when the first failure came from `Materialize`; the next person's open shows the restart box. Cost: the failure stays invisible until someone opens the UI. Awaiting the user.
+### Hold — awaiting the user
+- S2-D7. Quit vs a ready daemon that does not stop in time, or whose stop request was not delivered. Today: `Exit` = 3 s graceful + 1 s, never kills — a request that could not be delivered (dial failure) leaves the daemon running after Quit; a delivered but slow stop lets it exit on its own later (only a hung daemon remains).
+  - Default (proposed, **awaiting the user**): Exit plan = graceful within its bound; if the daemon is still alive at the bound, or the stop request could not be delivered, identity-checked kill (precedent: Ollama app — terminate, kill after 5 s; SyncTrayzor — kill after 2 s).
+  - What a kill does to agents (F16): on Windows the agents end with the daemon either way — they sit in a `KILL_ON_JOB_CLOSE` Job the daemon owns, and a graceful stop ends them too (`kill_agents` ignored). The difference is the daemon's own orderly shutdown (exit broadcasts, its shutdown steps) that a kill skips. On unix a killed daemon runs no group-owner drop, so whether its agents end is not verified.
+  - Alternative: keep "never kills" (today) — a stuck or unreachable daemon outlives the app.
+
+### Decided holds (S2-D10 · S2-D9)
+- H1 (decided: current design). A show requested during a `Hidden` build runs today's show path on windows that were built unheld, so a window can appear for a moment before its content paints (ADR-0299 decision 3). Electron's docs allow show-immediately with a background color for heavy apps.
+- H2 (decided: current design). In tray-only mode LLM layout commands still resubscribe agent output for model windows with no channel (§5-6 note).
+- H3 (decided: current design). A launch start that fails (e.g. an unwritable data folder) is logged; the tray icon stays gray; the cause shows under band ① when the UI is opened (§6-1 · §5-8). Matches the failure-reporting convention (no box for a failure the user did not start at that moment).
+- H4 (decided: current design). A bus `restore.answer` accept before the UI exists has under 2 s left for a cold `Materialize`, so in practice the first pre-UI accept answers "retry" (nothing changes; the retry succeeds). GUI scenes expect it.
+- H5 → S2-D9.
+
+### Conflicts found while applying the decisions (reported, not decided)
+- C1. S2-D3 asks for the setting on "the settings screen" too; there is no settings screen (ADR-0372 — settings change through the LLM settings commands; a language picker screen was deferred by the user). This revision ships the tray item and the settings key; a screen item waits for a settings screen.
+- C2. S2-D2 says the UI never starts the daemon. Three explicit start requests exist today and are kept, executed by the shell's one start: the band 「Reconnect」 (main), the LLM in-page `connection.reconnect` and cdp `__ENGRAM_DAEMON__.start()` (ADR-0350 decision 2; S2-D3 itself names "UI/LLM explicit start paths that exist today"). If the literal reading is wanted, they become attach-only and band ① points to the tray item.
+- C3. S2-D4 lists 「로그인 시 시작」 and 「Engram 종료」 as existing labels; today's ko labels are 「부팅 시 자동 시작」 and 「완전 종료」 (en labels match). This revision changes the ko labels to the decided text.
+- C4. S2-D6 names ADR-0026 for the "Exit never kills" amendment; that rule is ADR-0350 decision 3 (and its Consequences). §13 amends ADR-0350; ADR-0026 needs no text change.
 
 ### Main decided (default)
-- M1. Shell boot start only in a `--hidden` boot — no second starter beside main's in normal boot; T-85 untouched. Cost: two starters exist by mode.
-- M2. That start = the tray start action as is (start token taken on the dispatching thread) — no new path; not serialized with `ensure_lock` (folder lock keeps one daemon; debug console flash possible).
+- M1. The launch start runs in both boot modes at one setup site, after the tray and the observer; setting off = attach only.
+- M2. One start entry for every start (launch, tray, explicit request): token, process-wide serialization (replaces `ensure_lock`), spawn identity record, failure cause; the link keeps no spawn path.
 - M3. `UiHost` managed in the builder, captures setup's instances, read only by show/hide paths, the bus window port, `restore.answer` (bus and invoke) and the run callback.
-- M4. One `build_ui` for boot and runtime (main thread vs worker) — one sequence; cost: the runtime-worker case of the static main is unmeasured.
+- M4. One `build_ui` for boot and runtime (main thread vs worker); cost: the runtime-worker case of the static main is unmeasured.
 - M5. Restore ports stay attached inside `build_ui` after ⑨; invoke `restore_answer` waits for `Built`.
-- M6. Pre-UI window-creating commands materialize the UI hidden first (alternative `CONFLICT` rejected, §5-5) — same command behavior in both modes; cost: WebView memory once an LLM opens a window.
-- M7. Hidden builds do not hold pop-outs (replaces hold + withdraw) — no first-paint race from a worker; removes ADR-0283 known limit ③.
-- M8. Usage interest: hidden boot marks model windows hidden; `Launch` build marks them visible first and restores the marks on failure.
-- M9. `ExitRequested { code: None }` always prevented; spare marker on `Some` + `Exit`; `UiHost` exiting flag at `quit_app` entry and on `Some` (sent and queued messages run before the posted exit); `open_restored_popouts` skips its model removal once exiting. Cost: a future main destroy would leave a windowless app (tray still there).
+- M6. Pre-UI window-creating commands materialize the UI hidden first (alternative `CONFLICT` rejected, §5-5); cost: WebView memory once an LLM opens a window.
+- M7. Hidden builds do not hold pop-outs (replaces hold + withdraw); removes ADR-0283 known limit ③.
+- M8. Usage interest: hidden boot marks model windows hidden; a `Launch` build marks them visible first and restores the marks on failure.
+- M9. `ExitRequested { code: None }` always prevented; spare marker on `Some` + `Exit`; `UiHost` exiting flag at `quit_app` entry and on `Some`; `open_restored_popouts` skips its model removal once exiting. Cost: a future main destroy would leave a windowless app (tray still there).
 - M10. Single-instance: `--hidden` = no-op, else `TrayClick` show.
-- M11. Pending intent while building = last of show / hide wins with the strongest `Activation`; completion = one main-thread job (publish `Built` + apply the intent), ordered with every show / hide request; a show after a recorded hide runs today's show path explicitly; a hide unholds later windows (register-then-check under the `UiHost` lock) and re-hides at completion.
+- M11. During a build, show and hide act on existing windows; only a `Hidden` build keeps a pending show (strongest `Activation`), applied by the one main-thread completion job; a hide clears it.
 - M12. Runtime builds only on a worker; handlers only post. `Materialize` callers = `offloaded_handler` / `targeted_handler` bodies only (`window.create` re-plugged); no thread-name assertion.
-- M13. `Materialize` deadline per caller (seat deadline − hop margin − the caller's own work); give up before changing anything.
-- M14. A `Launch` build re-arms the boot band hold when the link is down — first open shows bands like a launch.
-- M15. `DaemonOp` (`Idle | Starting | Stopping`) in `DaemonClient`, display only (ADR-0352 d2 behavior kept): `Stopping` owned by the stopper's supervisor for every flight and cleared on every end incl. expiry; `Starting` = start tokens taken by the dispatcher of every ensure (tray, hidden boot, window `daemon_start` / `discover_daemon`) through one shared ensure wrapper.
-- M16. Daemon item click acts on the last rendered item, no-op while an operation runs; no fresh probe (it could turn a 「Stop」 click into a start).
-- M17. One main-thread render of the daemon item from (language, item) — language and state changes cannot overwrite each other.
-- M18. Quit waits for an in-flight start until `START_WAIT_CUTOFF` (+1.5 s from the click), leaving the `Exit` stop ≥ 1 s of dial window before its 3 s grace; total within today's 4 s; a later publication is the accepted residual.
-- M19. `Failed` box: per person's open, at most one on screen; none for LLM paths.
+- M13. `Materialize` deadline per caller (seat deadline − hop margin − the caller's own work); give up before changing anything; the wait sits in `WindowHost::ensure_ui` before label issue and phase A.
+- M14. The boot band hold is tied to the launch start; no re-arm on a later UI open.
+- M15. `DaemonOp` (`Idle | Starting | Stopping`) in `DaemonClient`, display only (ADR-0352 decision 2 behavior kept); `Stopping` owned by the stopper's supervisor and cleared on every end; the flight end carries the stopped identity.
+- M16. Daemon item click acts on the last rendered item, no-op while an operation runs; no fresh probe.
+- M17. One main-thread render of every menu item from (language, item, checks).
+- M18. The start failure cause travels in the shell's connection status (one writer); the frontend no longer records it.
+- M19. Spawn identity kept only with a creation time not earlier than the pre-launch instant.
 - M20. `engram-tray` = separate std-only crate; sibling path; failure = exit code only; joins the CI version gate.
-- M21. `daemon.stop` in the shell declaration block, async handler, help says the reply usually does not arrive; frontend registration, `shutdownDaemon`, `daemon_shutdown` invoke and its text removed — one surface.
+- M21. `daemon.stop` in the shell declaration block, async handler, help says the reply usually does not arrive; frontend registration, `shutdownDaemon`, `daemon_shutdown` invoke and its text removed.
 - M22. Per-label window actions before the UI exists keep today's answers; only the show family builds.
-- M23. The `Materialize` wait sits in `WindowHost::ensure_ui`, called by each new-window path before label issue and phase A — a timeout never needs a rollback.
-- M24. Every stop end (`Closed` / `Killed`) pushes the immediate down through `force_daemon_down`, whatever the origin (replaces the tray-only branch).
-- M25. A `Launch` build's band re-arm republishes the status with no band before main is built, so the first webview read never sees a stale down band.
+- M23. The setting is a choice `true` | `false` row in the existing schema table; its tray check follows the settings notification, not the click.
 
 ## 17. Risks
-- Building the static main from a worker at runtime is unmeasured (§5-4) — first GUI check in U3; fallback = post the build as one main-thread job from the top of the event loop.
+- Building the static main from a worker at runtime is unmeasured (§5-4) — first GUI check in U4; fallback = post the build as one main-thread job from the top of the event loop.
 - Tray click → first paint is several hundred ms later; whether Windows still lets that show take the foreground is unknown (GUI). Single-instance relaunch has the same gap today for a hidden UI.
 - `Materialize` on a large saved layout can use up a caller's deadline (§5-5): the LLM gets "retry" while the UI finishes building; the retry succeeds.
 - `daemon.stop` reply loss (UD1).
-- Hidden-boot start vs a fast first open: two WMI spawns, one survives (§6).
-- Quit with a start that publishes after `START_WAIT_CUTOFF` (+1.5 s) leaves that daemon running after the app exits (§6-2 residual, logged).
+- A launch call that never returns (a hung WMI service) makes Quit wait with it (§6-2 has no cutoff by decision); the user can end the process.
+- Quit with a ready daemon that does not stop: S2-D7 open; until decided, today's residual (the daemon may outlive the app).
+- Normal launches change behavior in U3 (no window boot start; one shell start): a regression there shows as "daemon not started" in every window — G9 covers it.
+- In tray-only mode with no daemon the LLM has no start path (§6-4).
 - `prevent_exit` on `None` turns any future "destroy main" bug into a windowless resident app instead of an exit.
-- The menu state follows liveness probed every 3 s; between a probe and an external daemon start or death the label can lag (a stale click is harmless, §9-1).
+- The menu follows liveness probed every 3 s; between a probe and an external daemon start or death the label can lag (a stale click is harmless, §9-1).
 - The tray-launch crate adds a release artifact; the release gate (`$ExpectedExes`) catches a missing one.
 
 ## 18. Review record
