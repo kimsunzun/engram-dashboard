@@ -802,7 +802,10 @@ impl<'l> Walk<'l> {
     fn takes_backend(&self, word: &str) -> bool {
         TagRule {
             backends: self.backends,
-            backend: self.agent.as_ref().map(|agent| agent.check.backend().to_owned()),
+            backend: self
+                .agent
+                .as_ref()
+                .map(|agent| agent.check.backend().to_owned()),
         }
         .takes(word)
     }

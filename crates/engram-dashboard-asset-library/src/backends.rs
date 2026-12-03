@@ -97,7 +97,9 @@ impl Backends for AgentBackends {
     fn for_word(&self, word: &str, ctx: &CallCtx) -> SettingsAnswer {
         match self.0.get(word, ctx) {
             // A plugin harness that cannot launch yet answers like a word no harness has, as before plugins.
-            Err(HarnessUnavailable::Unknown | HarnessUnavailable::NotYetSupported) => SettingsAnswer::Unknown,
+            Err(HarnessUnavailable::Unknown | HarnessUnavailable::NotYetSupported) => {
+                SettingsAnswer::Unknown
+            }
             Err(other) => SettingsAnswer::Unavailable(other.to_string()),
             Ok(handle) => match handle.harness().settings_view(ctx) {
                 Ok(Some(view)) => SettingsAnswer::Ready(view),
@@ -136,10 +138,10 @@ pub(crate) mod fake {
         SkillFormat,
     };
     use engram_dashboard_agent::backend::{CallCtx, SettingsView};
-    use std::sync::Arc;
     use engram_dashboard_agent::launch::{Notice, Reason};
     use engram_dashboard_agent::profile::AgentOutputFormat;
     use serde_json::Value;
+    use std::sync::Arc;
 
     use super::{Backends, SettingsAnswer};
 
@@ -262,7 +264,11 @@ pub(crate) mod fake {
                 .into_iter()
                 .filter_map(|(_, lookup)| lookup.ready())
                 .collect();
-            views.extend(extra.into_iter().map(|check| Arc::new(check) as Arc<dyn SettingsView>));
+            views.extend(
+                extra
+                    .into_iter()
+                    .map(|check| Arc::new(check) as Arc<dyn SettingsView>),
+            );
             Self(views)
         }
 
@@ -288,13 +294,20 @@ pub(crate) mod fake {
             self.0
                 .iter()
                 .find(|check| check.backend().eq_ignore_ascii_case(word.trim()))
-                .map_or(SettingsAnswer::Unknown, |check| SettingsAnswer::Ready(check.clone()))
+                .map_or(SettingsAnswer::Unknown, |check| {
+                    SettingsAnswer::Ready(check.clone())
+                })
         }
 
         fn all(&self, _: &CallCtx) -> Vec<(String, SettingsAnswer)> {
             self.0
                 .iter()
-                .map(|check| (check.backend().to_owned(), SettingsAnswer::Ready(check.clone())))
+                .map(|check| {
+                    (
+                        check.backend().to_owned(),
+                        SettingsAnswer::Ready(check.clone()),
+                    )
+                })
                 .collect()
         }
     }
@@ -341,7 +354,8 @@ pub(crate) mod fake {
             parser: &dyn FrontMatterParser,
             mode: AgentOutputFormat,
         ) -> SkillFormat {
-            self.0.skill_format(file_name, folder_name, text, parser, mode)
+            self.0
+                .skill_format(file_name, folder_name, text, parser, mode)
         }
         fn command_line_args(&self, raw: &Value) -> Result<Vec<String>, Reason> {
             self.0.command_line_args(raw)
@@ -608,9 +622,14 @@ mod tests {
     fn all_is_the_agent_registry_in_its_order() {
         let ours = AgentBackends::native().all(&CallCtx::capped());
         let ids: Vec<&str> = registrations().iter().map(|r| r.id).collect();
-        assert_eq!(ours.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ids);
+        assert_eq!(
+            ours.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ids
+        );
         for (id, lookup) in ours {
-            let view = lookup.ready().unwrap_or_else(|| panic!("{id}: a native view"));
+            let view = lookup
+                .ready()
+                .unwrap_or_else(|| panic!("{id}: a native view"));
             assert_eq!(view.backend(), id, "a view answers its own id");
         }
     }
@@ -643,7 +662,10 @@ mod tests {
         for word in ["", "nope", " ", "engram", "shell"] {
             assert!(!backends.knows(word), "{word:?}");
             assert!(
-                matches!(backends.for_word(word, &CallCtx::capped()), SettingsAnswer::Unknown),
+                matches!(
+                    backends.for_word(word, &CallCtx::capped()),
+                    SettingsAnswer::Unknown
+                ),
                 "{word:?}"
             );
         }
@@ -669,13 +691,25 @@ mod tests {
     #[test]
     fn the_seam_answers_unknown_unavailable_or_ready() {
         let ctx = CallCtx::capped();
-        for unknown in [HarnessUnavailable::Unknown, HarnessUnavailable::NotYetSupported] {
+        for unknown in [
+            HarnessUnavailable::Unknown,
+            HarnessUnavailable::NotYetSupported,
+        ] {
             let backends = AgentBackends::new(Arc::new(Answers(unknown.clone())));
-            assert!(matches!(backends.for_word("x", &ctx), SettingsAnswer::Unknown), "{unknown:?}");
+            assert!(
+                matches!(backends.for_word("x", &ctx), SettingsAnswer::Unknown),
+                "{unknown:?}"
+            );
         }
         for (unavailable, why) in [
-            (HarnessUnavailable::Loading, "the agent harness is still loading"),
-            (HarnessUnavailable::Error("bad manifest".into()), "bad manifest"),
+            (
+                HarnessUnavailable::Loading,
+                "the agent harness is still loading",
+            ),
+            (
+                HarnessUnavailable::Error("bad manifest".into()),
+                "bad manifest",
+            ),
             (HarnessUnavailable::Disabled("3 traps".into()), "3 traps"),
         ] {
             let backends = AgentBackends::new(Arc::new(Answers(unavailable)));

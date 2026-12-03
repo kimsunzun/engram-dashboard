@@ -297,7 +297,11 @@ fn claude_spawn_fails_closed_on_provision_error() {
     let manager = make_manager_with(Arc::new(control.clone()));
     let profile = AgentProfile::new(
         "f3-claude".into(),
-        AgentLaunch::harness("claude", engram_dashboard_agent::profile::AgentOutputFormat::Terminal, vec![]),
+        AgentLaunch::harness(
+            "claude",
+            engram_dashboard_agent::profile::AgentOutputFormat::Terminal,
+            vec![],
+        ),
         PathBuf::from("."),
         vec![],
         false,

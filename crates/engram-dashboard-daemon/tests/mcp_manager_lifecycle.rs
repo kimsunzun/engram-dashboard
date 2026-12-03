@@ -171,7 +171,11 @@ async fn claude_spawn_fails_closed_when_provision_errors() {
         make_manager_with_control_channel("claude-fail-closed", Arc::new(FailingControl)).await;
     let profile = AgentProfile::new(
         "claude-fail-closed".into(),
-        AgentLaunch::harness("claude", engram_dashboard_agent::profile::AgentOutputFormat::Terminal, vec![]),
+        AgentLaunch::harness(
+            "claude",
+            engram_dashboard_agent::profile::AgentOutputFormat::Terminal,
+            vec![],
+        ),
         PathBuf::from("."),
         vec![],
         false,

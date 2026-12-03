@@ -864,7 +864,9 @@ impl LibraryService {
             .iter()
             .flat_map(|want| {
                 let rule = TagRule::of(backends, want.backend.as_deref(), want.mode);
-                want.presets.iter().map(move |preset| (rule.clone(), preset))
+                want.presets
+                    .iter()
+                    .map(move |preset| (rule.clone(), preset))
             })
             .collect();
         let reached = match library {

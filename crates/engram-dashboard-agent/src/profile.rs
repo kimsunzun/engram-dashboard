@@ -3112,7 +3112,11 @@ mod tests {
         let launch: AgentLaunch = serde_json::from_str(stored).expect("stored launch deserialize");
         assert_eq!(
             launch,
-            AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec!["--foo".to_string()])
+            AgentLaunch::harness(
+                "codex",
+                AgentOutputFormat::Terminal,
+                vec!["--foo".to_string()]
+            )
         );
         assert_eq!(launch.harness_id(), Some("codex"));
     }

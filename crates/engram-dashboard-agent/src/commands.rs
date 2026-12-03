@@ -2491,7 +2491,11 @@ pub fn make_table(
 
     let list = Arc::clone(&host);
     let resolve = Arc::clone(&host);
-    let spawn = (Arc::clone(&host), Arc::clone(&notify), Arc::clone(&harnesses));
+    let spawn = (
+        Arc::clone(&host),
+        Arc::clone(&notify),
+        Arc::clone(&harnesses),
+    );
     let new = (
         Arc::clone(&host),
         Arc::clone(&notify),
@@ -2502,7 +2506,11 @@ pub fn make_table(
     let rename = (Arc::clone(&host), Arc::clone(&notify));
     let move_ = (Arc::clone(&host), Arc::clone(&notify));
     let set_workspace = (Arc::clone(&host), Arc::clone(&notify));
-    let duplicate = (Arc::clone(&host), Arc::clone(&notify), Arc::clone(&harnesses));
+    let duplicate = (
+        Arc::clone(&host),
+        Arc::clone(&notify),
+        Arc::clone(&harnesses),
+    );
     let list_queued = Arc::clone(&host);
     let cancel_queued = Arc::clone(&host);
     let interrupt = Arc::clone(&host);
@@ -3038,7 +3046,8 @@ pub fn create_and_start(
         let text = unknown_id_text(&word, &door_ids(req.harnesses));
         return Err(CreateRefused::UnknownHarness { word, text });
     }
-    let mode = create_mode(req.harnesses, &id, req.mode).map_err(|reason| CreateRefused::Mode { reason })?;
+    let mode = create_mode(req.harnesses, &id, req.mode)
+        .map_err(|reason| CreateRefused::Mode { reason })?;
     let profile = new_profile(&req.cwd, req.name, AgentLaunch::harness(&id, mode, vec![]));
     let id = profile.id;
     match host.create_and_activate(&profile, req.delivery) {
@@ -3204,7 +3213,11 @@ fn verb_new_program(
     notify: &dyn RosterChanged,
     args: AgentNewProgramArgs,
 ) -> Result<AgentNewProgramOk, CommandError> {
-    let (cwd, name, program) = (args.cwd.as_str(), args.name.as_deref(), args.program.as_str());
+    let (cwd, name, program) = (
+        args.cwd.as_str(),
+        args.name.as_deref(),
+        args.program.as_str(),
+    );
     reject_blanks(&[
         ("cwd", Some(cwd), Blank::NeedsValue),
         ("name", name, Blank::OrOmit),
@@ -4093,7 +4106,8 @@ mod tests {
             &self,
             id: &str,
             ctx: &crate::backend::CallCtx,
-        ) -> Result<crate::harness_lookup::HarnessHandle, crate::harness_lookup::HarnessUnavailable> {
+        ) -> Result<crate::harness_lookup::HarnessHandle, crate::harness_lookup::HarnessUnavailable>
+        {
             self.known(id)?;
             crate::backend::native::NativeHarnesses.get(id, ctx)
         }
@@ -4409,7 +4423,11 @@ mod tests {
             // The native harness answers, as the manager's port would.
             let resumes = crate::backend::native::native_harness(&profile.command)
                 .is_some_and(|harness| crate::backend::can_resume_profile(harness, profile));
-            Ok(if resumes { SpawnMode::Resume } else { SpawnMode::Fresh })
+            Ok(if resumes {
+                SpawnMode::Resume
+            } else {
+                SpawnMode::Fresh
+            })
         }
 
         /// The real split: a refusal before the add registers nothing; after the add every start failure leaves the
@@ -4984,8 +5002,12 @@ mod tests {
         *host.start_fails.lock().unwrap() = true;
         let (table, notify) = wiring(&host);
 
-        let err = call(&table, "agent.spawn", json!({ "backend": "claude", "cwd": "C:/work/gamma" }))
-            .expect_err("start fails");
+        let err = call(
+            &table,
+            "agent.spawn",
+            json!({ "backend": "claude", "cwd": "C:/work/gamma" }),
+        )
+        .expect_err("start fails");
         assert_eq!(err.code(), ErrorCode::Internal);
         assert_eq!(
             host.rows.lock().unwrap().len(),
@@ -5306,7 +5328,8 @@ mod tests {
         let (table, notify) = wiring(&host);
         let before = host.profiles.lock().unwrap().len();
 
-        let err = call(&table, "agent.duplicate", json!({ "target": "sh" })).expect_err("a program");
+        let err =
+            call(&table, "agent.duplicate", json!({ "target": "sh" })).expect_err("a program");
 
         assert_eq!(
             (err.code(), err.message()),
@@ -5402,7 +5425,8 @@ mod tests {
             for (key, value) in args.as_object().unwrap() {
                 request[key] = value.clone();
             }
-            call(&table, "agent.spawn", request.clone()).unwrap_or_else(|e| panic!("{request}: {e:?}"));
+            call(&table, "agent.spawn", request.clone())
+                .unwrap_or_else(|e| panic!("{request}: {e:?}"));
             let creates = host.creates.lock().unwrap();
             assert_eq!(creates[0].0.command, expected, "{request}");
         }
@@ -5554,8 +5578,12 @@ mod tests {
         assert_eq!(stored.cwd, PathBuf::from("C:/work/p"));
         assert_eq!(*notify.calls.lock().unwrap(), 1);
 
-        let err = call(&table, "agent.newProgram", json!({ "cwd": "C:/x", "program": " " }))
-            .expect_err("a blank program");
+        let err = call(
+            &table,
+            "agent.newProgram",
+            json!({ "cwd": "C:/x", "program": " " }),
+        )
+        .expect_err("a blank program");
         assert_eq!(err.code(), ErrorCode::InvalidArgument);
     }
 
@@ -5683,8 +5711,12 @@ mod tests {
             line: None,
         };
         *host.start_notices.lock().unwrap() = vec![lined.clone(), bare.clone()];
-        let out =
-            call(&table, "agent.spawn", json!({ "backend": "claude", "cwd": "C:/work/gamma" })).expect("create + start");
+        let out = call(
+            &table,
+            "agent.spawn",
+            json!({ "backend": "claude", "cwd": "C:/work/gamma" }),
+        )
+        .expect("create + start");
 
         let mut bare_row = notice_row(&bare);
         bare_row["line"] = serde_json::Value::Null;
@@ -5747,8 +5779,12 @@ mod tests {
         *host.create_fails.lock().unwrap() = Some(PtyError::LaunchRaced);
         let (table, notify) = wiring(&host);
 
-        let err = call(&table, "agent.spawn", json!({ "backend": "claude", "cwd": "C:/work/gamma" }))
-            .expect_err("the launch raced before the add");
+        let err = call(
+            &table,
+            "agent.spawn",
+            json!({ "backend": "claude", "cwd": "C:/work/gamma" }),
+        )
+        .expect_err("the launch raced before the add");
 
         let message = err.message();
         assert_eq!(err.code(), ErrorCode::Conflict, "{message}");
@@ -5785,8 +5821,12 @@ mod tests {
         let harnesses = FakeHarnesses(rows);
         for word in ["gemini", " Gemini ", "claud"] {
             let host = FakeHost::new();
-            let refused = create_and_start(host.as_ref(), &FakeNotify::default(), new_agent(word, &harnesses))
-                .expect_err("refused at the door");
+            let refused = create_and_start(
+                host.as_ref(),
+                &FakeNotify::default(),
+                new_agent(word, &harnesses),
+            )
+            .expect_err("refused at the door");
             let expected = format!(
                 "unknown variant `{}`, expected `claude` or `codex`",
                 word.trim()
@@ -5804,8 +5844,12 @@ mod tests {
         }
         for word in ["claude", "CODEX", " Claude "] {
             let host = FakeHost::new();
-            create_and_start(host.as_ref(), &FakeNotify::default(), new_agent(word, &harnesses))
-                .unwrap_or_else(|e| panic!("{word:?}: {e:?}"));
+            create_and_start(
+                host.as_ref(),
+                &FakeNotify::default(),
+                new_agent(word, &harnesses),
+            )
+            .unwrap_or_else(|e| panic!("{word:?}: {e:?}"));
             assert_eq!(
                 host.creates.lock().unwrap()[0].0.command.harness_id(),
                 Some(word.trim().to_ascii_lowercase().as_str())
@@ -6072,8 +6116,14 @@ mod tests {
         for id in ["claude", "codex"] {
             for (given, built) in [
                 (None, NEW_AGENT_OUTPUT_FORMAT),
-                (Some(CoreAgentOutputFormat::Terminal), CoreAgentOutputFormat::Terminal),
-                (Some(CoreAgentOutputFormat::StreamJson), CoreAgentOutputFormat::StreamJson),
+                (
+                    Some(CoreAgentOutputFormat::Terminal),
+                    CoreAgentOutputFormat::Terminal,
+                ),
+                (
+                    Some(CoreAgentOutputFormat::StreamJson),
+                    CoreAgentOutputFormat::StreamJson,
+                ),
             ] {
                 let host = FakeHost::new();
                 create_and_start(
@@ -6341,7 +6391,9 @@ mod tests {
     /// (`CommandTable::call`).
     #[test]
     fn new_accepts_the_backend_word_in_any_casing() {
-        for word in ["claude", "Claude", "CLAUDE", " claude ", "codex", "Codex", "CODEX", "codex\t"] {
+        for word in [
+            "claude", "Claude", "CLAUDE", " claude ", "codex", "Codex", "CODEX", "codex\t",
+        ] {
             let host = FakeHost::new();
             let (table, _notify) = wiring(&host);
 
@@ -6396,7 +6448,8 @@ mod tests {
                 .iter()
                 .find(|spec| spec.name == name)
                 .unwrap_or_else(|| panic!("{name}"));
-            let schema: serde_json::Value = serde_json::from_str(spec.args_schema).expect("schema JSON");
+            let schema: serde_json::Value =
+                serde_json::from_str(spec.args_schema).expect("schema JSON");
             let declared = &schema["properties"][field];
             assert!(
                 declared["type"] == "string" || declared["anyOf"][0]["type"] == "string",
@@ -7038,7 +7091,10 @@ mod tests {
                 ),
                 ("agent.rename", json!({ "target": "alpha", "name": "beta" })),
                 ("agent.move", json!({ "target": "alpha", "parent": "lead" })),
-                ("agent.spawn", json!({ "backend": "claude", "cwd": "C:/bus-store/gamma" })),
+                (
+                    "agent.spawn",
+                    json!({ "backend": "claude", "cwd": "C:/bus-store/gamma" }),
+                ),
                 ("agent.spawn", json!({ "target": "alpha" })),
             ] {
                 let err = call(&table, name, args.clone())
@@ -7599,7 +7655,12 @@ mod tests {
 
         // **Both** ways the text points at actually work.
         call(&table, "agent.spawn", json!({ "target": "alpha" })).expect("the wake way");
-        call(&table, "agent.spawn", json!({ "backend": "claude", "cwd": "C:/work/new" })).expect("the create way");
+        call(
+            &table,
+            "agent.spawn",
+            json!({ "backend": "claude", "cwd": "C:/work/new" }),
+        )
+        .expect("the create way");
     }
 
     /// ★`move` points out the two blank fields **at once**★ — rejecting only `parent` first would make the caller hear about `target` only on the next trip after fixing it
@@ -7724,8 +7785,12 @@ mod tests {
             );
             assert_eq!(woken["created"], false);
 
-            let born = call(&table, "agent.spawn", json!({ "backend": "claude", "cwd": "C:/work/beta" }))
-                .expect("create and launch");
+            let born = call(
+                &table,
+                "agent.spawn",
+                json!({ "backend": "claude", "cwd": "C:/work/beta" }),
+            )
+            .expect("create and launch");
             assert_eq!(
                 born["state"], AGENT_STATE_SLEEPING,
                 "the create path uses the same derivation: {terminal:?}"
@@ -8693,7 +8758,10 @@ mod tests {
         );
         assert_eq!(
             *usage.calls.lock().unwrap(),
-            vec![("get", "claude".to_owned()), ("refresh", "codex".to_owned())],
+            vec![
+                ("get", "claude".to_owned()),
+                ("refresh", "codex".to_owned())
+            ],
             "the port receives the folded id"
         );
     }
@@ -8722,7 +8790,12 @@ mod tests {
                 "{name}"
             );
         }
-        assert!(usage.calls.lock().unwrap().iter().all(|(_, id)| id == "codex"));
+        assert!(usage
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, id)| id == "codex"));
     }
 
     /// ★Any bus spelling of an id reaches the same field key as the wire word (lowercase)★ — every native harness. Building the key

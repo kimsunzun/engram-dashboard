@@ -36,7 +36,6 @@ use engram_dashboard_lib::daemon_client::protocol_state::{
     command_request_id, decls_from_wire, envelope_from_wire, event_reply_request_id,
 };
 use engram_dashboard_lib::layout::apply;
-use engram_dashboard_lib::layout::SpawnChoice;
 use engram_dashboard_lib::layout::commands::{
     make_table, LayoutGetArgs, LayoutPorts, RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs,
     SettingsResetArgs, SettingsSchemaArgs, SettingsSetArgs, SlotPopoutArgs, SplitListArgs,
@@ -50,6 +49,7 @@ use engram_dashboard_lib::layout::tab_name::effective_tab_name;
 use engram_dashboard_lib::layout::window_ctl::{
     Activation, Applied, OsWindowState, WindowAction, WindowControl,
 };
+use engram_dashboard_lib::layout::SpawnChoice;
 use engram_dashboard_lib::layout::{
     tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, SlotContent, SpareClaim,
     SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied, SplitRatioOutcome, SubscriptionSync,
@@ -4446,10 +4446,11 @@ async fn spawn_into_forwards_a_backend_word_it_does_not_know_to_the_daemon() {
         world.mail.sink(request_id),
     );
 
-    let (_, backend, answer) = tokio::time::timeout(Duration::from_secs(5), world.spawn_requests.recv())
-        .await
-        .expect("did not get as far as the spawn")
-        .expect("the spawn request comes");
+    let (_, backend, answer) =
+        tokio::time::timeout(Duration::from_secs(5), world.spawn_requests.recv())
+            .await
+            .expect("did not get as far as the spawn")
+            .expect("the spawn request comes");
     assert_eq!(
         backend,
         Some(SpawnChoice {

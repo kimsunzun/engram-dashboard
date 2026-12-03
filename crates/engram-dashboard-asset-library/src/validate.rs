@@ -30,7 +30,11 @@ pub struct SettingsVerdict {
 /// a line it gives is not one of the file. A field no backend knows is not checked (a later backend may claim it). A
 /// field whose harness cannot answer now is the [`AGENT_HARNESS_UNAVAILABLE`] notice on that line — never read as an
 /// unknown word (ADR-0441).
-pub fn check_settings(doc: &SettingsDoc, backends: &dyn Backends, ctx: &CallCtx) -> SettingsVerdict {
+pub fn check_settings(
+    doc: &SettingsDoc,
+    backends: &dyn Backends,
+    ctx: &CallCtx,
+) -> SettingsVerdict {
     let problems = doc
         .raw
         .iter()
@@ -87,12 +91,16 @@ mod tests {
     }
 
     fn codex() -> std::sync::Arc<dyn SettingsView> {
-        AgentBackends::native().for_word("codex", &CallCtx::capped()).ready()
+        AgentBackends::native()
+            .for_word("codex", &CallCtx::capped())
+            .ready()
             .expect("codex is registered")
     }
 
     fn claude() -> std::sync::Arc<dyn SettingsView> {
-        AgentBackends::native().for_word("claude", &CallCtx::capped()).ready()
+        AgentBackends::native()
+            .for_word("claude", &CallCtx::capped())
+            .ready()
             .expect("claude is registered")
     }
 
@@ -123,7 +131,11 @@ mod tests {
                 json!({ "index": 0, "line": "p0.v=a&b" }),
             ),
         ] {
-            let verdict = check_settings(&settings(body), &AgentBackends::native(), &CallCtx::capped());
+            let verdict = check_settings(
+                &settings(body),
+                &AgentBackends::native(),
+                &CallCtx::capped(),
+            );
             assert_eq!(
                 verdict.problems,
                 vec![(
@@ -143,7 +155,11 @@ mod tests {
     fn a_codex_field_the_command_line_can_carry_is_no_problem() {
         for body in ["codex: []\n", "codex: [model=o3, \"p0.q='a b'\"]\n"] {
             assert_eq!(
-                check_settings(&settings(body), &AgentBackends::native(), &CallCtx::capped()),
+                check_settings(
+                    &settings(body),
+                    &AgentBackends::native(),
+                    &CallCtx::capped()
+                ),
                 SettingsVerdict::default(),
                 "{body:?}"
             );
@@ -161,7 +177,11 @@ mod tests {
             "claude: null\n",
         ] {
             assert_eq!(
-                check_settings(&settings(body), &AgentBackends::native(), &CallCtx::capped()),
+                check_settings(
+                    &settings(body),
+                    &AgentBackends::native(),
+                    &CallCtx::capped()
+                ),
                 SettingsVerdict::default(),
                 "{body:?}"
             );
@@ -199,7 +219,11 @@ mod tests {
             ["later-backend", "other"]
         );
         assert_eq!(
-            check_settings(&doc, &WordBackends::new(&["word-a", "word-b"]), &CallCtx::capped()),
+            check_settings(
+                &doc,
+                &WordBackends::new(&["word-a", "word-b"]),
+                &CallCtx::capped()
+            ),
             SettingsVerdict::default()
         );
         assert_eq!(
@@ -225,7 +249,10 @@ mod tests {
         );
 
         let fine = settings("fakebe: {safe: 1}\n");
-        assert_eq!(check_settings(&fine, &backends, &CallCtx::capped()), SettingsVerdict::default());
+        assert_eq!(
+            check_settings(&fine, &backends, &CallCtx::capped()),
+            SettingsVerdict::default()
+        );
         assert!(
             check_settings(&doc, &AgentBackends::native(), &CallCtx::capped())
                 .problems
@@ -276,7 +303,13 @@ mod tests {
             SkillFormat::NotChecked
         );
         assert_eq!(
-            check_skill(&*codex(), AgentOutputFormat::Terminal, "SKILL.md", "s", empty),
+            check_skill(
+                &*codex(),
+                AgentOutputFormat::Terminal,
+                "SKILL.md",
+                "s",
+                empty
+            ),
             SkillFormat::NotChecked,
             "the mode reaches the port"
         );

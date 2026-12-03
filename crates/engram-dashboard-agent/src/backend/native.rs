@@ -9,9 +9,12 @@
 
 use std::sync::Arc;
 
-use super::{claude, codex, AgentHarness, CallCtx, ClaudeBackend, CodexBackend, InputEncoder, ShellBackend};
+use super::{
+    claude, codex, AgentHarness, CallCtx, ClaudeBackend, CodexBackend, InputEncoder, ShellBackend,
+};
 use crate::harness_lookup::{
-    HarnessHandle, HarnessListState, HarnessListing, HarnessLookup, HarnessSource, HarnessUnavailable,
+    HarnessHandle, HarnessListState, HarnessListing, HarnessLookup, HarnessSource,
+    HarnessUnavailable,
 };
 use crate::profile::{fold_harness_id, AgentLaunch, PROGRAM_WORD};
 use crate::usage::UsageProbe;
@@ -161,16 +164,25 @@ mod tests {
             ("codex", "codex"),
             ("Codex\t", "codex"),
         ] {
-            assert_eq!(NativeHarnesses.get(word, &ctx).expect(word).id(), id, "{word:?}");
+            assert_eq!(
+                NativeHarnesses.get(word, &ctx).expect(word).id(),
+                id,
+                "{word:?}"
+            );
             assert_eq!(NativeHarnesses.known(word), Ok(()), "{word:?}");
         }
         for unknown in ["", "shell", "gemini", "claud", "codex-cli", "cl aude"] {
             assert_eq!(
-                NativeHarnesses.get(unknown, &ctx).map(|h| h.id().to_owned()),
+                NativeHarnesses
+                    .get(unknown, &ctx)
+                    .map(|h| h.id().to_owned()),
                 Err(HarnessUnavailable::Unknown),
                 "{unknown:?}"
             );
-            assert_eq!(NativeHarnesses.known(unknown), Err(HarnessUnavailable::Unknown));
+            assert_eq!(
+                NativeHarnesses.known(unknown),
+                Err(HarnessUnavailable::Unknown)
+            );
         }
     }
 
@@ -209,7 +221,10 @@ mod tests {
     #[test]
     fn native_rows_are_builtin_ready_and_selectable() {
         let rows = NativeHarnesses.list();
-        assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["claude", "codex"]);
+        assert_eq!(
+            rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["claude", "codex"]
+        );
         for row in &rows {
             assert_eq!(row.source, HarnessSource::Builtin);
             assert_eq!(row.state, HarnessListState::Ready);
@@ -232,7 +247,13 @@ mod tests {
             unknown_id_text("y", &three),
             "unknown variant `y`, expected one of `claude`, `codex`, `x`"
         );
-        assert_eq!(unknown_id_text("y", &three[..1]), "unknown variant `y`, expected `claude`");
-        assert_eq!(unknown_id_text("y", &[]), "unknown variant `y`, there are no variants");
+        assert_eq!(
+            unknown_id_text("y", &three[..1]),
+            "unknown variant `y`, expected `claude`"
+        );
+        assert_eq!(
+            unknown_id_text("y", &[]),
+            "unknown variant `y`, there are no variants"
+        );
     }
 }

@@ -316,7 +316,10 @@ fn make_test_session(
         engram_dashboard_agent::backend::InputEncoder::Raw,
         // ★Do not write it as a literal★: "live session value == backend-derived value" is the premise of the mail eligibility defense, so
         //   a harness holding the opposite of the real thing would break that premise in-tree first. Derived from the same command.
-        engram_dashboard_agent::backend::reads_messages(engram_dashboard_agent::backend::native::native_harness(&shell_cmd).expect("a native launch")),
+        engram_dashboard_agent::backend::reads_messages(
+            engram_dashboard_agent::backend::native::native_harness(&shell_cmd)
+                .expect("a native launch"),
+        ),
         core,
         Box::new(ApiTransport::new()),
     ))

@@ -1608,7 +1608,11 @@ mod tests {
     }
 
     fn claude() -> AgentLaunch {
-        AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec!["--x".to_string()])
+        AgentLaunch::harness(
+            "claude",
+            AgentOutputFormat::Terminal,
+            vec!["--x".to_string()],
+        )
     }
 
     /// The plan's word is the harness id — the same for both modes and any stored spelling — and the program word for a
@@ -1616,7 +1620,10 @@ mod tests {
     #[test]
     fn backend_word_is_the_harness_id_or_the_program_word() {
         for mode in [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson] {
-            assert_eq!(backend_word(&AgentLaunch::harness(" Codex ", mode, vec![])), "codex");
+            assert_eq!(
+                backend_word(&AgentLaunch::harness(" Codex ", mode, vec![])),
+                "codex"
+            );
         }
         assert_eq!(backend_word(&claude()), "claude");
         assert_eq!(

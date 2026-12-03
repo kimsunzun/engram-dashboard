@@ -11,12 +11,12 @@ use uuid::Uuid;
 
 use engram_dashboard_agent::backend;
 use engram_dashboard_agent::commands::{
-    make_table, AgentCommandHost, AgentOutputFormat as DeclaredOutputFormat, LibraryAddMountOk, LibraryCopyOk, LibraryEmptyTrashOk,
-    LibraryFoldersOk, LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind,
-    LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk,
-    LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk, ListedBundleArg, PresetAddOk,
-    PresetCheckOk, PresetPreviewFolderOk, PresetSection, PresetSetBackendOk, PresetView,
-    RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow,
+    make_table, AgentCommandHost, AgentOutputFormat as DeclaredOutputFormat, LibraryAddMountOk,
+    LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind, LibraryListOk,
+    LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk,
+    LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk, ListedBundleArg,
+    PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection, PresetSetBackendOk,
+    PresetView, RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow,
 };
 use engram_dashboard_agent::failure::AgentFailureKind;
 use engram_dashboard_agent::launch::{
@@ -858,7 +858,20 @@ fn fresh_claude_spec_carries_the_minted_session_id() {
     let minted = ProfileRegistry::mint_session_id();
     for output_format in [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson] {
         let command = AgentLaunch::harness("claude", output_format, vec![]);
-        let spec = backend::build_command_spec(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch"), &command, SpawnMode::Fresh, Some(minted), None, std::env::temp_dir(), vec![], None, &LaunchArtifacts::default(), &engram_dashboard_agent::backend::CallCtx::capped()).expect("a native harness builds its spec");
+        let spec = backend::build_command_spec(
+            engram_dashboard_agent::backend::native::native_harness(&command)
+                .expect("a native launch"),
+            &command,
+            SpawnMode::Fresh,
+            Some(minted),
+            None,
+            std::env::temp_dir(),
+            vec![],
+            None,
+            &LaunchArtifacts::default(),
+            &engram_dashboard_agent::backend::CallCtx::capped(),
+        )
+        .expect("a native harness builds its spec");
         let at = spec
             .args
             .iter()

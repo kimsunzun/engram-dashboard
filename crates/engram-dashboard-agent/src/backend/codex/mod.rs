@@ -1055,25 +1055,35 @@ mod tests {
     use crate::types::{ToolGrant, TurnOutcome, CLI_EXE_ENV};
 
     fn codex(extra_args: Vec<&str>) -> AgentLaunch {
-        AgentLaunch::harness("codex", AgentOutputFormat::Terminal, extra_args.into_iter().map(String::from).collect())
+        AgentLaunch::harness(
+            "codex",
+            AgentOutputFormat::Terminal,
+            extra_args.into_iter().map(String::from).collect(),
+        )
     }
 
     fn codex_app_server(extra_args: Vec<&str>) -> AgentLaunch {
-        AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, extra_args.into_iter().map(String::from).collect())
+        AgentLaunch::harness(
+            "codex",
+            AgentOutputFormat::StreamJson,
+            extra_args.into_iter().map(String::from).collect(),
+        )
     }
 
     fn spec(command: &AgentLaunch, cwd: &str) -> CommandSpec {
-        CodexBackend.build_spec(
-            command,
-            SpawnMode::Fresh,
-            None,
-            None,
-            PathBuf::from(cwd),
-            vec![],
-            None,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec")
+        CodexBackend
+            .build_spec(
+                command,
+                SpawnMode::Fresh,
+                None,
+                None,
+                PathBuf::from(cwd),
+                vec![],
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec")
     }
 
     /// codex's own argv with the `console_command` wrapping stripped. On Windows it is wrapped in one layer as `cmd.exe /c codex …`
@@ -1171,17 +1181,19 @@ mod tests {
     #[test]
     fn session_id_never_reaches_the_command_line() {
         let sid = Uuid::new_v4();
-        let s = CodexBackend.build_spec(
-            &codex(vec![]),
-            SpawnMode::Resume,
-            Some(sid),
-            None,
-            PathBuf::from("."),
-            vec![],
-            None,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec");
+        let s = CodexBackend
+            .build_spec(
+                &codex(vec![]),
+                SpawnMode::Resume,
+                Some(sid),
+                None,
+                PathBuf::from("."),
+                vec![],
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec");
         assert!(
             !s.args.iter().any(|a| a.contains(&sid.to_string())),
             "the sid was carried in argv: {:?}",
@@ -1207,17 +1219,19 @@ mod tests {
         resume_session_id: Option<Uuid>,
         cwd: &str,
     ) -> CommandSpec {
-        CodexBackend.build_spec(
-            command,
-            mode,
-            None,
-            resume_session_id,
-            PathBuf::from(cwd),
-            vec![],
-            None,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec")
+        CodexBackend
+            .build_spec(
+                command,
+                mode,
+                None,
+                resume_session_id,
+                PathBuf::from(cwd),
+                vec![],
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec")
     }
 
     /// ★The subcommand and positional argument go out **attached at the very front**★ — if `resume` is pushed back clap reads it as the root's `[PROMPT]` and the resume quietly becomes a new conversation; if the id separates from the
@@ -1368,17 +1382,19 @@ mod tests {
     }
 
     fn spec_with_control(command: &AgentLaunch, control: Option<ControlEndpoint>) -> CommandSpec {
-        CodexBackend.build_spec(
-            command,
-            SpawnMode::Fresh,
-            None,
-            None,
-            PathBuf::from("C:/workspace"),
-            vec![],
-            control,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec")
+        CodexBackend
+            .build_spec(
+                command,
+                SpawnMode::Fresh,
+                None,
+                None,
+                PathBuf::from("C:/workspace"),
+                vec![],
+                control,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec")
     }
 
     fn env_value<'a>(spec: &'a CommandSpec, key: &str) -> Option<&'a str> {
@@ -1472,17 +1488,19 @@ mod tests {
         let live = Uuid::new_v4();
         assert_eq!(resume_argument(live), Some(live.hyphenated().to_string()));
 
-        let s = CodexBackend.build_spec(
-            &codex(vec![]),
-            SpawnMode::Resume,
-            None,
-            Some(Uuid::nil()),
-            PathBuf::from("C:/workspace"),
-            vec![],
-            None,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec");
+        let s = CodexBackend
+            .build_spec(
+                &codex(vec![]),
+                SpawnMode::Resume,
+                None,
+                Some(Uuid::nil()),
+                PathBuf::from("C:/workspace"),
+                vec![],
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec");
         let argv = codex_argv(&s);
         assert!(
             !argv.iter().any(|a| a == RESUME_SUBCOMMAND),
@@ -1498,17 +1516,19 @@ mod tests {
     /// looked only at 「is there a handle」 and was off — **nobody wrote that incarnation's thread id**. Closed by making both decisions look at [`resume_argument`].
     #[test]
     fn a_handle_we_refuse_to_resume_with_is_still_captured() {
-        let s = CodexBackend.build_spec(
-            &codex(vec![]),
-            SpawnMode::Resume,
-            None,
-            Some(Uuid::nil()),
-            PathBuf::from("C:/workspace"),
-            vec![],
-            None,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec");
+        let s = CodexBackend
+            .build_spec(
+                &codex(vec![]),
+                SpawnMode::Resume,
+                None,
+                Some(Uuid::nil()),
+                PathBuf::from("C:/workspace"),
+                vec![],
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec");
         let argv = codex_argv(&s);
         assert!(
             !argv.iter().any(|a| a == RESUME_SUBCOMMAND),
@@ -1547,17 +1567,19 @@ mod tests {
                     SpawnMode::Resume => stored,
                     SpawnMode::Fresh => None,
                 };
-                let s = CodexBackend.build_spec(
-                    &codex(vec![]),
-                    mode,
-                    None,
-                    resume,
-                    PathBuf::from("C:/workspace"),
-                    vec![],
-                    None,
-                    &LaunchArtifacts::default(),
-                    &CallCtx::capped(),
-                ).expect("a native harness builds its spec");
+                let s = CodexBackend
+                    .build_spec(
+                        &codex(vec![]),
+                        mode,
+                        None,
+                        resume,
+                        PathBuf::from("C:/workspace"),
+                        vec![],
+                        None,
+                        &LaunchArtifacts::default(),
+                        &CallCtx::capped(),
+                    )
+                    .expect("a native harness builds its spec");
                 let argv_resumes = codex_argv(&s)
                     .first()
                     .is_some_and(|a| a == RESUME_SUBCOMMAND);
@@ -1722,20 +1744,31 @@ mod tests {
             dir: folder.clone(),
             definition,
         }];
-        let artifacts =
-            crate::backend::materialize(crate::backend::native::native_harness(&codex(vec![])).expect("a native launch"), &codex(vec![]), &kit, &work, &MemLaunchFs::default(), &crate::backend::CallCtx::capped()).map_err(|e| e.to_string())
-                .expect("materialize");
-        let argv = codex_argv(&CodexBackend.build_spec(
+        let artifacts = crate::backend::materialize(
+            crate::backend::native::native_harness(&codex(vec![])).expect("a native launch"),
             &codex(vec![]),
-            SpawnMode::Fresh,
-            None,
-            None,
-            work,
-            vec![],
-            Some(endpoint()),
-            &artifacts,
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec"));
+            &kit,
+            &work,
+            &MemLaunchFs::default(),
+            &crate::backend::CallCtx::capped(),
+        )
+        .map_err(|e| e.to_string())
+        .expect("materialize");
+        let argv = codex_argv(
+            &CodexBackend
+                .build_spec(
+                    &codex(vec![]),
+                    SpawnMode::Fresh,
+                    None,
+                    None,
+                    work,
+                    vec![],
+                    Some(endpoint()),
+                    &artifacts,
+                    &CallCtx::capped(),
+                )
+                .expect("a native harness builds its spec"),
+        );
         let line = hook_override_value(&argv).expect("the component's SessionStart line");
         assert_eq!(Some(&line), artifacts.hook_args.get(1), "{argv:?}");
         let folder = engram_dashboard_platform::fs::forward_slash_text(&folder);
@@ -1779,17 +1812,19 @@ mod tests {
     ///   one, and that is not a regression. The real invariant is only **after the pass-through**.
     #[test]
     fn a_resuming_spawn_still_carries_our_override_after_the_passthrough() {
-        let s = CodexBackend.build_spec(
-            &codex(vec!["-m", "gpt-5"]),
-            SpawnMode::Resume,
-            None,
-            Some(Uuid::new_v4()),
-            PathBuf::from("C:/workspace"),
-            vec![],
-            Some(endpoint()),
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec");
+        let s = CodexBackend
+            .build_spec(
+                &codex(vec!["-m", "gpt-5"]),
+                SpawnMode::Resume,
+                None,
+                Some(Uuid::new_v4()),
+                PathBuf::from("C:/workspace"),
+                vec![],
+                Some(endpoint()),
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec");
         let argv = codex_argv(&s);
         assert_eq!(&argv[..1], &[RESUME_SUBCOMMAND.to_string()]);
         let passthrough = argv
@@ -1868,7 +1903,19 @@ mod tests {
             cwd: PathBuf::from("."),
         };
         let open = |command: &AgentLaunch| {
-            crate::backend::open_spawn(crate::backend::native::native_harness(&command).expect("a native launch"), command, &probe, 80, 24, None, None, None, None, None, &LaunchArtifacts::default())
+            crate::backend::open_spawn(
+                crate::backend::native::native_harness(&command).expect("a native launch"),
+                command,
+                &probe,
+                80,
+                24,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &LaunchArtifacts::default(),
+            )
             .expect("open_spawn")
         };
 
@@ -2522,7 +2569,20 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         };
         let (link_sink, delivered) = link_recorder();
 
-        let parts = crate::backend::open_spawn(crate::backend::native::native_harness(&codex_app_server(vec![])).expect("a native launch"), &codex_app_server(vec![]), &fake.spec, 80, 24, Some(sink), None, None, Some(link_sink), None, &LaunchArtifacts::default())
+        let parts = crate::backend::open_spawn(
+            crate::backend::native::native_harness(&codex_app_server(vec![]))
+                .expect("a native launch"),
+            &codex_app_server(vec![]),
+            &fake.spec,
+            80,
+            24,
+            Some(sink),
+            None,
+            None,
+            Some(link_sink),
+            None,
+            &LaunchArtifacts::default(),
+        )
         .expect("open_spawn");
 
         wait_for_the_fake_to_listen(&fake);
@@ -2584,7 +2644,20 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         };
         let (link_sink, delivered) = link_recorder();
 
-        let parts = crate::backend::open_spawn(crate::backend::native::native_harness(&codex_app_server(vec![])).expect("a native launch"), &codex_app_server(vec![]), &fake.spec, 80, 24, Some(sink), None, Some(resume_target), Some(link_sink), None, &LaunchArtifacts::default())
+        let parts = crate::backend::open_spawn(
+            crate::backend::native::native_harness(&codex_app_server(vec![]))
+                .expect("a native launch"),
+            &codex_app_server(vec![]),
+            &fake.spec,
+            80,
+            24,
+            Some(sink),
+            None,
+            Some(resume_target),
+            Some(link_sink),
+            None,
+            &LaunchArtifacts::default(),
+        )
         .expect("open_spawn");
 
         wait_for_the_fake_to_listen(&fake);
@@ -2678,7 +2751,20 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         //   the only place it is confirmed on a real link (the manager-side items measure only the decision logic with stand-ins).
         let (link_sink, delivered) = link_recorder();
 
-        let parts = crate::backend::open_spawn(crate::backend::native::native_harness(&codex_app_server(vec![])).expect("a native launch"), &codex_app_server(vec![]), &fake.spec, 80, 24, Some(sink), None, Some(resume_target), Some(link_sink), None, &LaunchArtifacts::default())
+        let parts = crate::backend::open_spawn(
+            crate::backend::native::native_harness(&codex_app_server(vec![]))
+                .expect("a native launch"),
+            &codex_app_server(vec![]),
+            &fake.spec,
+            80,
+            24,
+            Some(sink),
+            None,
+            Some(resume_target),
+            Some(link_sink),
+            None,
+            &LaunchArtifacts::default(),
+        )
         .expect("open_spawn");
 
         let events: Arc<Mutex<Vec<OutputEvent>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2830,7 +2916,20 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         };
         let (link_sink, delivered) = link_recorder();
 
-        let parts = crate::backend::open_spawn(crate::backend::native::native_harness(&codex_app_server(vec![])).expect("a native launch"), &codex_app_server(vec![]), &fake.spec, 80, 24, Some(sink), None, None, Some(link_sink), None, &LaunchArtifacts::default())
+        let parts = crate::backend::open_spawn(
+            crate::backend::native::native_harness(&codex_app_server(vec![]))
+                .expect("a native launch"),
+            &codex_app_server(vec![]),
+            &fake.spec,
+            80,
+            24,
+            Some(sink),
+            None,
+            None,
+            Some(link_sink),
+            None,
+            &LaunchArtifacts::default(),
+        )
         .expect("open_spawn");
 
         let statuses: Arc<Mutex<Vec<AgentStatus>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2956,7 +3055,20 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         };
         let (link_sink, delivered) = link_recorder();
 
-        let parts = crate::backend::open_spawn(crate::backend::native::native_harness(&codex_app_server(vec![])).expect("a native launch"), &codex_app_server(vec![]), &fake.spec, 80, 24, Some(sink), Some(first_turn), None, Some(link_sink), None, &LaunchArtifacts::default())
+        let parts = crate::backend::open_spawn(
+            crate::backend::native::native_harness(&codex_app_server(vec![]))
+                .expect("a native launch"),
+            &codex_app_server(vec![]),
+            &fake.spec,
+            80,
+            24,
+            Some(sink),
+            Some(first_turn),
+            None,
+            Some(link_sink),
+            None,
+            &LaunchArtifacts::default(),
+        )
         .expect("open_spawn");
         assert!(
             matches!(parts.mid_turn, MidTurnPolicy::TransportOwned),
@@ -3158,7 +3270,14 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         for command in [codex(vec![]), codex_app_server(vec![])] {
             // ① There is no control channel at all — a codex coming up without mail is normal.
             assert!(
-                crate::backend::precheck_control_endpoint(crate::backend::native::native_harness(&command).expect("a native launch"), &command, None, &crate::backend::CallCtx::capped()).map_err(|e| e.to_string()).is_ok(),
+                crate::backend::precheck_control_endpoint(
+                    crate::backend::native::native_harness(&command).expect("a native launch"),
+                    &command,
+                    None,
+                    &crate::backend::CallCtx::capped()
+                )
+                .map_err(|e| e.to_string())
+                .is_ok(),
                 "{command:?}: cut a spawn without a control channel"
             );
             // ② The daemon did not authorize the MCP send entrance (the operator turned it off) — it does not matter that the address cannot be carried.
@@ -3173,7 +3292,14 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             );
             // ③ An ordinary production spawn.
             assert!(
-                crate::backend::precheck_control_endpoint(crate::backend::native::native_harness(&command).expect("a native launch"), &command, Some(&endpoint()), &crate::backend::CallCtx::capped()).map_err(|e| e.to_string()).is_ok(),
+                crate::backend::precheck_control_endpoint(
+                    crate::backend::native::native_harness(&command).expect("a native launch"),
+                    &command,
+                    Some(&endpoint()),
+                    &crate::backend::CallCtx::capped()
+                )
+                .map_err(|e| e.to_string())
+                .is_ok(),
                 "{command:?}: cut the production endpoint"
             );
         }
@@ -3227,7 +3353,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         let mut ep = endpoint();
         ep.url = format!("{prefix}{}", "m".repeat(room + 1));
         assert!(CodexBackend
-            .precheck_control_endpoint(&codex(vec![]), Some(&ep), &CallCtx::capped()).map_err(|e| e.to_string())
+            .precheck_control_endpoint(&codex(vec![]), Some(&ep), &CallCtx::capped())
+            .map_err(|e| e.to_string())
             .is_err());
     }
 
@@ -3330,20 +3457,22 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             ),
             ..LaunchArtifacts::default()
         };
-        let s = CodexBackend.build_spec(
-            &codex(vec![
-                CONFIG_OVERRIDE_FLAG,
-                "developer_instructions='theirs'",
-            ]),
-            SpawnMode::Fresh,
-            None,
-            None,
-            PathBuf::from("C:/workspace"),
-            vec![],
-            Some(endpoint()),
-            &artifacts,
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec");
+        let s = CodexBackend
+            .build_spec(
+                &codex(vec![
+                    CONFIG_OVERRIDE_FLAG,
+                    "developer_instructions='theirs'",
+                ]),
+                SpawnMode::Fresh,
+                None,
+                None,
+                PathBuf::from("C:/workspace"),
+                vec![],
+                Some(endpoint()),
+                &artifacts,
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec");
         let values = config_override_values(&codex_argv(&s));
         let ours = values
             .iter()
@@ -3376,17 +3505,19 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             instructions_override: Some("developer_instructions='p'".to_string()),
             ..LaunchArtifacts::default()
         };
-        let s = CodexBackend.build_spec(
-            &codex(vec![CONFIG_OVERRIDE_FLAG, "theirs=1"]),
-            SpawnMode::Fresh,
-            None,
-            None,
-            PathBuf::from("C:/workspace"),
-            vec![],
-            Some(endpoint()),
-            &artifacts,
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec");
+        let s = CodexBackend
+            .build_spec(
+                &codex(vec![CONFIG_OVERRIDE_FLAG, "theirs=1"]),
+                SpawnMode::Fresh,
+                None,
+                None,
+                PathBuf::from("C:/workspace"),
+                vec![],
+                Some(endpoint()),
+                &artifacts,
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec");
         let values = config_override_values(&codex_argv(&s));
         assert_eq!(
             values[..4],
@@ -4111,7 +4242,20 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             Arc::new(move |delivered: bool| reports.lock().unwrap().push(delivered))
         };
         let (link_sink, delivered) = link_recorder();
-        let parts = crate::backend::open_spawn(crate::backend::native::native_harness(&codex_app_server(vec![])).expect("a native launch"), &codex_app_server(vec![]), &fake.spec, 80, 24, None, Some(first_turn), Some(Uuid::new_v4()), Some(link_sink), None, &real_json_artifacts(Some(MERGED), true))
+        let parts = crate::backend::open_spawn(
+            crate::backend::native::native_harness(&codex_app_server(vec![]))
+                .expect("a native launch"),
+            &codex_app_server(vec![]),
+            &fake.spec,
+            80,
+            24,
+            None,
+            Some(first_turn),
+            Some(Uuid::new_v4()),
+            Some(link_sink),
+            None,
+            &real_json_artifacts(Some(MERGED), true),
+        )
         .expect("open_spawn");
         wait_for_the_fake_to_listen(&fake);
         parts.transport.start(Arc::new(OutputCore::new(
@@ -4188,17 +4332,19 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     fn cwd_and_env_are_forwarded() {
         let cwd = PathBuf::from("C:/workspace");
         let env = vec![("BAR".to_string(), "baz".to_string())];
-        let s = CodexBackend.build_spec(
-            &codex(vec![]),
-            SpawnMode::Fresh,
-            None,
-            None,
-            cwd.clone(),
-            env.clone(),
-            None,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec");
+        let s = CodexBackend
+            .build_spec(
+                &codex(vec![]),
+                SpawnMode::Fresh,
+                None,
+                None,
+                cwd.clone(),
+                env.clone(),
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec");
         assert_eq!(s.cwd, cwd);
         assert_eq!(s.env, env);
     }
@@ -4355,17 +4501,19 @@ mod terminal_capture_wiring {
     fn a_resume_terminal_spawn_captures_nothing() {
         let thread_id = Uuid::new_v4();
         // Half ①: the **real** argv launched with this handle is a resume.
-        let resumed = CodexBackend.build_spec(
-            &terminal_codex(),
-            SpawnMode::Resume,
-            None,
-            Some(thread_id),
-            std::env::temp_dir(),
-            vec![],
-            None,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec");
+        let resumed = CodexBackend
+            .build_spec(
+                &terminal_codex(),
+                SpawnMode::Resume,
+                None,
+                Some(thread_id),
+                std::env::temp_dir(),
+                vec![],
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec");
         let argv = codex_argv(&resumed);
         assert_eq!(
             &argv[..2],

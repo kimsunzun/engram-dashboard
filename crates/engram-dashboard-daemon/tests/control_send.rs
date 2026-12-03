@@ -752,7 +752,16 @@ mod obs_seam {
         let core = manager.wired_test_core(
             id,
             0,
-            engram_dashboard_agent::backend::turn_classifier(engram_dashboard_agent::backend::native::native_harness(&engram_dashboard_agent::profile::AgentLaunch::harness("claude", engram_dashboard_agent::profile::AgentOutputFormat::StreamJson, vec![])).expect("a native launch")),
+            engram_dashboard_agent::backend::turn_classifier(
+                engram_dashboard_agent::backend::native::native_harness(
+                    &engram_dashboard_agent::profile::AgentLaunch::harness(
+                        "claude",
+                        engram_dashboard_agent::profile::AgentOutputFormat::StreamJson,
+                        vec![],
+                    ),
+                )
+                .expect("a native launch"),
+            ),
         );
         insert_seam_with_core(
             manager,

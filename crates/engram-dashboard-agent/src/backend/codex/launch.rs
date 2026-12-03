@@ -525,7 +525,16 @@ mod tests {
 
         // The dispatch (confined, and with the std reader) reads the real file — absent here, so it fails closed.
         let confined = MemLaunchFs::default();
-        let through_dispatch = crate::backend::materialize(crate::backend::native::native_harness(&command(AgentOutputFormat::Terminal)).expect("a native launch"), &command(AgentOutputFormat::Terminal), &kit, &work(), &confined, &crate::backend::CallCtx::capped()).map_err(|e| e.to_string());
+        let through_dispatch = crate::backend::materialize(
+            crate::backend::native::native_harness(&command(AgentOutputFormat::Terminal))
+                .expect("a native launch"),
+            &command(AgentOutputFormat::Terminal),
+            &kit,
+            &work(),
+            &confined,
+            &crate::backend::CallCtx::capped(),
+        )
+        .map_err(|e| e.to_string());
         assert!(through_dispatch.is_err(), "{through_dispatch:?}");
         assert!(confined.paths().is_empty());
 
@@ -865,7 +874,11 @@ mod tests {
     // ADR-0420
     #[test]
     fn a_passthrough_hooks_argument_with_hook_inputs_fails_before_any_write() {
-        let passthrough = AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec!["-c".to_string(), "hooks.Stop=[]".to_string()]);
+        let passthrough = AgentLaunch::harness(
+            "codex",
+            AgentOutputFormat::Terminal,
+            vec!["-c".to_string(), "hooks.Stop=[]".to_string()],
+        );
         for output_format in MODES {
             let command = match &passthrough {
                 AgentLaunch::Harness { extra_args, .. } => {
@@ -1196,17 +1209,19 @@ mod tests {
         control: Option<ControlEndpoint>,
         artifacts: &LaunchArtifacts,
     ) -> CommandSpec {
-        CodexBackend.build_spec(
-            &command(output_format),
-            mode,
-            None,
-            Some(SID),
-            work(),
-            Vec::new(),
-            control,
-            artifacts,
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec")
+        CodexBackend
+            .build_spec(
+                &command(output_format),
+                mode,
+                None,
+                Some(SID),
+                work(),
+                Vec::new(),
+                control,
+                artifacts,
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec")
     }
 
     fn strings(words: &[&str]) -> Vec<String> {

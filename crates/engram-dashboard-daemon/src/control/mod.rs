@@ -599,9 +599,18 @@ mod tests {
             let (channel, data_dir) =
                 provision_test_channel_with_send(Some(PathBuf::from(CLI_EXE_NAME)));
             let needs = ControlChannelNeeds {
-                accepts_mcp_config: accepts_mcp_config(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
-                writes_mcp_config_file: writes_mcp_config_file(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
-                uses_mail: uses_mail(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
+                accepts_mcp_config: accepts_mcp_config(
+                    engram_dashboard_agent::backend::native::native_harness(&command)
+                        .expect("a native launch"),
+                ),
+                writes_mcp_config_file: writes_mcp_config_file(
+                    engram_dashboard_agent::backend::native::native_harness(&command)
+                        .expect("a native launch"),
+                ),
+                uses_mail: uses_mail(
+                    engram_dashboard_agent::backend::native::native_harness(&command)
+                        .expect("a native launch"),
+                ),
             };
             assert!(
                 needs.accepts_mcp_config,
@@ -660,9 +669,18 @@ mod tests {
 
         let command = AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec![]);
         let needs = ControlChannelNeeds {
-            accepts_mcp_config: accepts_mcp_config(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
-            writes_mcp_config_file: writes_mcp_config_file(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
-            uses_mail: uses_mail(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
+            accepts_mcp_config: accepts_mcp_config(
+                engram_dashboard_agent::backend::native::native_harness(&command)
+                    .expect("a native launch"),
+            ),
+            writes_mcp_config_file: writes_mcp_config_file(
+                engram_dashboard_agent::backend::native::native_harness(&command)
+                    .expect("a native launch"),
+            ),
+            uses_mail: uses_mail(
+                engram_dashboard_agent::backend::native::native_harness(&command)
+                    .expect("a native launch"),
+            ),
         };
         // Feed it to the real backend — the contract is "does it reach argv", not "was it carried in the endpoint".
         let attaches_mcp = |ep: ControlEndpoint| -> bool {
@@ -677,7 +695,8 @@ mod tests {
                     Some(ep),
                     &engram_dashboard_agent::launch::LaunchArtifacts::default(),
                     &engram_dashboard_agent::backend::CallCtx::capped(),
-                ).expect("a native harness builds its spec")
+                )
+                .expect("a native harness builds its spec")
                 .args
                 .iter()
                 .any(|a| a.contains("mcp_servers."))
@@ -725,17 +744,19 @@ mod tests {
         use engram_dashboard_agent::backend::{AgentHarness, ClaudeBackend};
         use engram_dashboard_agent::launch::LaunchArtifacts;
         use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
-        ClaudeBackend.build_spec(
-            &AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
-            SpawnMode::Fresh,
-            Some(id),
-            None,
-            PathBuf::from("."),
-            profile_env,
-            Some(ep),
-            &LaunchArtifacts::default(),
-            &engram_dashboard_agent::backend::CallCtx::capped(),
-        ).expect("a native harness builds its spec")
+        ClaudeBackend
+            .build_spec(
+                &AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
+                SpawnMode::Fresh,
+                Some(id),
+                None,
+                PathBuf::from("."),
+                profile_env,
+                Some(ep),
+                &LaunchArtifacts::default(),
+                &engram_dashboard_agent::backend::CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec")
     }
 
     /// Checks end to end that the two branches get the same wiring (real backend, down to the spawn env). Not covered: the boot sibling exe search (`lib.rs::locate_send_exe`).

@@ -1226,7 +1226,11 @@ mod tests {
         // json mode = structured carrier → structured=true injected into StdioTransport (in production the backend building that link
         //   puts in the same value — ADR-0191).
         let (transport, _pid) = StdioTransport::open(&spec, true, None).expect("open");
-        let json_cmd = crate::profile::AgentLaunch::harness("claude", crate::profile::AgentOutputFormat::StreamJson, vec![]);
+        let json_cmd = crate::profile::AgentLaunch::harness(
+            "claude",
+            crate::profile::AgentOutputFormat::StreamJson,
+            vec![],
+        );
         let session = AgentSession::new(
             id,
             PathBuf::from("."),

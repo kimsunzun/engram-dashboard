@@ -6,8 +6,8 @@
 // ADR-0155
 
 use engram_dashboard_agent::commands::{
-    usage_vendor_of, UsageCommandHost, UsageServedWord, UsageStateWord,
-    UsageVendorRow, UsageWindowRow, UsageWindowWord,
+    usage_vendor_of, UsageCommandHost, UsageServedWord, UsageStateWord, UsageVendorRow,
+    UsageWindowRow, UsageWindowWord,
 };
 use engram_dashboard_protocol::{UsageStateDetail, UsageVendorState, UsageWindow};
 

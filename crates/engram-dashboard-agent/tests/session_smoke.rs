@@ -115,7 +115,10 @@ fn session_compose_resize_exiting_kill() {
     let encoder = engram_dashboard_agent::backend::InputEncoder::Raw;
     // ★Do not write it as a literal★: if the harness holds the opposite value from the real one, the premise of the mail
     //   eligibility defense, "live session value == backend-derived value", breaks in-tree first. Derive it from the same command.
-    let reads_messages = engram_dashboard_agent::backend::reads_messages(engram_dashboard_agent::backend::native::native_harness(&shell_cmd).expect("a native launch"));
+    let reads_messages = engram_dashboard_agent::backend::reads_messages(
+        engram_dashboard_agent::backend::native::native_harness(&shell_cmd)
+            .expect("a native launch"),
+    );
     let session = AgentSession::new(
         id,
         cwd,

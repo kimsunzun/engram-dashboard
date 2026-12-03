@@ -77,8 +77,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use engram_dashboard_agent::backend::{
-    CallCtx,
-    AgentHarness, ClaudeBackend, CodexBackend, InputEncoder, TransportShape, SUBMIT_PACING,
+    AgentHarness, CallCtx, ClaudeBackend, CodexBackend, InputEncoder, TransportShape, SUBMIT_PACING,
 };
 use engram_dashboard_agent::launch::LaunchArtifacts;
 use engram_dashboard_agent::output_core::{OutputCore, TurnWiring};
@@ -818,17 +817,19 @@ fn production_spec(
     env: &[(String, String)],
     extra: &[&str],
 ) -> CommandSpec {
-    row.backend.build_spec(
-        &with_extra(&row.sample, extra),
-        SpawnMode::Fresh,
-        None,
-        None,
-        cwd.to_path_buf(),
-        env.to_vec(),
-        None,
-        &LaunchArtifacts::default(),
-        &CallCtx::capped(),
-    ).expect("a native harness builds its spec")
+    row.backend
+        .build_spec(
+            &with_extra(&row.sample, extra),
+            SpawnMode::Fresh,
+            None,
+            None,
+            cwd.to_path_buf(),
+            env.to_vec(),
+            None,
+            &LaunchArtifacts::default(),
+            &CallCtx::capped(),
+        )
+        .expect("a native harness builds its spec")
 }
 
 /// A spec where **only the policy values** of the operating spec are overwritten with harmless ones. ★Every key-sending item launches with

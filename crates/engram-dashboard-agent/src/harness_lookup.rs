@@ -77,7 +77,9 @@ impl HarnessHandle {
 
 impl std::fmt::Debug for HarnessHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HarnessHandle").field("id", &self.id).finish()
+        f.debug_struct("HarnessHandle")
+            .field("id", &self.id)
+            .finish()
     }
 }
 

@@ -1126,7 +1126,17 @@ fn hook_artifacts(
     kit: &LaunchKit,
     work: &Path,
 ) -> LaunchArtifacts {
-    backend::materialize(engram_dashboard_agent::backend::native::native_harness(&codex(output_format)).expect("a native launch"), &codex(output_format), kit, work, &StdLaunchFs, &engram_dashboard_agent::backend::CallCtx::capped()).map_err(|e| e.to_string()).expect("materialize")
+    backend::materialize(
+        engram_dashboard_agent::backend::native::native_harness(&codex(output_format))
+            .expect("a native launch"),
+        &codex(output_format),
+        kit,
+        work,
+        &StdLaunchFs,
+        &engram_dashboard_agent::backend::CallCtx::capped(),
+    )
+    .map_err(|e| e.to_string())
+    .expect("materialize")
 }
 
 /// A raw JSON-RPC client on `codex app-server --stdio <args>`, spawned the way Engram wraps the CLI

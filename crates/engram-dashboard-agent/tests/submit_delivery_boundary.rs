@@ -90,7 +90,10 @@ fn session_over(spec: CommandSpec) -> (AgentSession, TextSink) {
         args: vec![],
     };
     let backend_caps = ShellBackend.capabilities(&shell_cmd);
-    let reads_messages = engram_dashboard_agent::backend::reads_messages(engram_dashboard_agent::backend::native::native_harness(&shell_cmd).expect("a native launch"));
+    let reads_messages = engram_dashboard_agent::backend::reads_messages(
+        engram_dashboard_agent::backend::native::native_harness(&shell_cmd)
+            .expect("a native launch"),
+    );
     let session = AgentSession::new(
         id,
         PathBuf::from("."),

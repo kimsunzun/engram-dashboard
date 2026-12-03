@@ -147,7 +147,8 @@ mod tests {
     use engram_dashboard_agent::harness_lookup::door_ids;
 
     fn temp(tag: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("engram-harnesses-{tag}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("engram-harnesses-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         root
     }
@@ -183,8 +184,14 @@ mod tests {
         let registry = registry(&root);
         registry.load_icons();
         let rows = DaemonHarnesses(registry.clone()).list();
-        let plugin_rows: Vec<_> = rows.iter().filter(|r| r.source == HarnessSource::Plugin).collect();
-        let (a, b) = (plugin_rows[0].icon.clone().unwrap(), plugin_rows[1].icon.clone().unwrap());
+        let plugin_rows: Vec<_> = rows
+            .iter()
+            .filter(|r| r.source == HarnessSource::Plugin)
+            .collect();
+        let (a, b) = (
+            plugin_rows[0].icon.clone().unwrap(),
+            plugin_rows[1].icon.clone().unwrap(),
+        );
         assert!(Arc::ptr_eq(&a, &b), "{rows:?}");
         assert!(Arc::ptr_eq(&a, registry.list()[0].icon.as_ref().unwrap()));
         drop(registry);
@@ -211,7 +218,9 @@ mod tests {
         let ctx = CallCtx::capped();
         let rows = harnesses.list();
         assert_eq!(
-            rows.iter().map(|r| (r.id.as_str(), r.source)).collect::<Vec<_>>(),
+            rows.iter()
+                .map(|r| (r.id.as_str(), r.source))
+                .collect::<Vec<_>>(),
             [
                 ("claude", HarnessSource::Builtin),
                 ("codex", HarnessSource::Builtin),
@@ -222,15 +231,30 @@ mod tests {
         let gemini = &rows[2];
         assert!(!gemini.selectable && gemini.selectable_why.as_deref() == Some(LATER_VERSION));
         assert!(gemini.modes.is_empty(), "no mode launches yet");
-        assert_eq!((gemini.plugin.as_deref(), gemini.state.clone()), (Some("good"), HarnessListState::Ready));
+        assert_eq!(
+            (gemini.plugin.as_deref(), gemini.state.clone()),
+            (Some("good"), HarnessListState::Ready)
+        );
         let thief = &rows[3];
         assert!(matches!(&thief.state, HarnessListState::Error(why) if why.contains("built-in")));
 
-        assert_eq!(harnesses.get(" Claude ", &ctx).map(|h| h.id().to_owned()), Ok("claude".into()));
+        assert_eq!(
+            harnesses.get(" Claude ", &ctx).map(|h| h.id().to_owned()),
+            Ok("claude".into())
+        );
         assert_eq!(harnesses.known("CODEX"), Ok(()));
-        assert_eq!(harnesses.get("gemini", &ctx).map(|_| ()), Err(HarnessUnavailable::NotYetSupported));
-        assert_eq!(harnesses.known("Gemini"), Err(HarnessUnavailable::NotYetSupported));
-        assert_eq!(harnesses.get("nope", &ctx).map(|_| ()), Err(HarnessUnavailable::Unknown));
+        assert_eq!(
+            harnesses.get("gemini", &ctx).map(|_| ()),
+            Err(HarnessUnavailable::NotYetSupported)
+        );
+        assert_eq!(
+            harnesses.known("Gemini"),
+            Err(HarnessUnavailable::NotYetSupported)
+        );
+        assert_eq!(
+            harnesses.get("nope", &ctx).map(|_| ()),
+            Err(HarnessUnavailable::Unknown)
+        );
         assert_eq!(harnesses.known("nope"), Err(HarnessUnavailable::Unknown));
         assert_eq!(door_ids(&harnesses), ["claude", "codex"]);
         std::fs::remove_dir_all(&root).unwrap();
@@ -250,13 +274,20 @@ mod tests {
         let harnesses = DaemonHarnesses(registry.clone());
         let started = Instant::now();
         let short = CallCtx::until(started + std::time::Duration::from_millis(100));
-        assert_eq!(harnesses.get("wh", &short).map(|_| ()), Err(HarnessUnavailable::Loading));
+        assert_eq!(
+            harnesses.get("wh", &short).map(|_| ()),
+            Err(HarnessUnavailable::Loading)
+        );
         let waited = started.elapsed();
         assert!(
             waited >= std::time::Duration::from_millis(100) && waited < LOADING_WAIT,
             "the caller's deadline bounds the wait: {waited:?}"
         );
-        assert_eq!(harnesses.known("wh"), Err(HarnessUnavailable::NotYetSupported), "no wait at a door");
+        assert_eq!(
+            harnesses.known("wh"),
+            Err(HarnessUnavailable::NotYetSupported),
+            "no wait at a door"
+        );
 
         let failing = registry.clone();
         let changer = std::thread::spawn(move || {
@@ -267,7 +298,10 @@ mod tests {
         let answer = harnesses.get("wh", &CallCtx::capped()).map(|_| ());
         changer.join().unwrap();
         assert_eq!(answer, Err(HarnessUnavailable::Error("gave up".into())));
-        assert!(started.elapsed() < LOADING_WAIT, "the change ended the wait");
+        assert!(
+            started.elapsed() < LOADING_WAIT,
+            "the change ended the wait"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

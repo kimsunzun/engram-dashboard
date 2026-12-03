@@ -1901,17 +1901,19 @@ mod tests {
     }
 
     fn spec(command: &AgentLaunch, mode: SpawnMode, sid: Option<Uuid>) -> CommandSpec {
-        ClaudeBackend.build_spec(
-            command,
-            mode,
-            sid,
-            None,
-            PathBuf::from("."),
-            vec![],
-            None,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec")
+        ClaudeBackend
+            .build_spec(
+                command,
+                mode,
+                sid,
+                None,
+                PathBuf::from("."),
+                vec![],
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec")
     }
 
     fn spec_with_control(
@@ -1920,21 +1922,27 @@ mod tests {
         sid: Option<Uuid>,
         control: Option<ControlEndpoint>,
     ) -> CommandSpec {
-        ClaudeBackend.build_spec(
-            command,
-            mode,
-            sid,
-            None,
-            PathBuf::from("."),
-            vec![],
-            control,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec")
+        ClaudeBackend
+            .build_spec(
+                command,
+                mode,
+                sid,
+                None,
+                PathBuf::from("."),
+                vec![],
+                control,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec")
     }
 
     fn terminal(extra: Vec<&str>) -> AgentLaunch {
-        AgentLaunch::harness("claude", AgentOutputFormat::Terminal, extra.into_iter().map(String::from).collect())
+        AgentLaunch::harness(
+            "claude",
+            AgentOutputFormat::Terminal,
+            extra.into_iter().map(String::from).collect(),
+        )
     }
 
     #[test]
@@ -2241,17 +2249,19 @@ mod tests {
         control: Option<ControlEndpoint>,
         profile_env: Vec<(String, String)>,
     ) -> CommandSpec {
-        ClaudeBackend.build_spec(
-            command,
-            SpawnMode::Fresh,
-            None,
-            None,
-            PathBuf::from("."),
-            profile_env,
-            control,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec")
+        ClaudeBackend
+            .build_spec(
+                command,
+                SpawnMode::Fresh,
+                None,
+                None,
+                PathBuf::from("."),
+                profile_env,
+                control,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec")
     }
 
     fn path_entries(s: &CommandSpec) -> Vec<&str> {
@@ -2803,7 +2813,11 @@ mod tests {
     #[test]
     fn claude_allowed_tools_group_is_last_and_exact_json_mode() {
         let s = spec_with_control(
-            &AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec!["Bash".to_string()]),
+            &AgentLaunch::harness(
+                "claude",
+                AgentOutputFormat::StreamJson,
+                vec!["Bash".to_string()],
+            ),
             SpawnMode::Fresh,
             None,
             Some(ep_with_grants()),
@@ -2911,17 +2925,19 @@ mod tests {
     fn cwd_and_env_are_forwarded() {
         let cwd = PathBuf::from("C:/workspace");
         let env = vec![("FOO".to_string(), "bar".to_string())];
-        let s = ClaudeBackend.build_spec(
-            &terminal(vec![]),
-            SpawnMode::Fresh,
-            None,
-            None,
-            cwd.clone(),
-            env.clone(),
-            None,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec");
+        let s = ClaudeBackend
+            .build_spec(
+                &terminal(vec![]),
+                SpawnMode::Fresh,
+                None,
+                None,
+                cwd.clone(),
+                env.clone(),
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec");
         assert_eq!(s.cwd, cwd);
         assert_eq!(s.env, [env[0].clone(), owned(NO_AUTOUPDATE_ENV)]);
     }
@@ -2968,7 +2984,11 @@ mod tests {
 
     // ── ADR-0044: json (stream-json) mode build_spec golden ─────────────────────────
     fn json(extra: Vec<&str>) -> AgentLaunch {
-        AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, extra.into_iter().map(String::from).collect())
+        AgentLaunch::harness(
+            "claude",
+            AgentOutputFormat::StreamJson,
+            extra.into_iter().map(String::from).collect(),
+        )
     }
 
     #[test]
@@ -3067,17 +3087,19 @@ mod tests {
     #[test]
     fn json_mode_profile_max_thinking_tokens_wins() {
         let env = vec![("MAX_THINKING_TOKENS".to_string(), "1234".to_string())];
-        let s = ClaudeBackend.build_spec(
-            &json(vec![]),
-            SpawnMode::Fresh,
-            None,
-            None,
-            PathBuf::from("."),
-            env,
-            None,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec");
+        let s = ClaudeBackend
+            .build_spec(
+                &json(vec![]),
+                SpawnMode::Fresh,
+                None,
+                None,
+                PathBuf::from("."),
+                env,
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec");
         let vals: Vec<&str> = s
             .env
             .iter()
@@ -3094,17 +3116,19 @@ mod tests {
     #[test]
     fn json_mode_profile_lowercase_key_follows_the_os_key_rule() {
         let env = vec![("max_thinking_tokens".to_string(), "1234".to_string())];
-        let s = ClaudeBackend.build_spec(
-            &json(vec![]),
-            SpawnMode::Fresh,
-            None,
-            None,
-            PathBuf::from("."),
-            env,
-            None,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec");
+        let s = ClaudeBackend
+            .build_spec(
+                &json(vec![]),
+                SpawnMode::Fresh,
+                None,
+                None,
+                PathBuf::from("."),
+                env,
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec");
         let vals: Vec<&str> = s
             .env
             .iter()
@@ -4288,7 +4312,19 @@ mod tests {
         use crate::backend::build_command_spec;
 
         let sid = Uuid::new_v4();
-        let spec = build_command_spec(crate::backend::native::native_harness(&terminal(vec![])).expect("a native launch"), &terminal(vec![]), SpawnMode::Resume, Some(sid), None, PathBuf::from("."), vec![], None, &LaunchArtifacts::default(), &crate::backend::CallCtx::capped()).expect("a native harness builds its spec");
+        let spec = build_command_spec(
+            crate::backend::native::native_harness(&terminal(vec![])).expect("a native launch"),
+            &terminal(vec![]),
+            SpawnMode::Resume,
+            Some(sid),
+            None,
+            PathBuf::from("."),
+            vec![],
+            None,
+            &LaunchArtifacts::default(),
+            &crate::backend::CallCtx::capped(),
+        )
+        .expect("a native harness builds its spec");
 
         let pos = spec
             .args
@@ -6102,7 +6138,19 @@ mod tests {
             env: vec![],
             cwd: PathBuf::from("."),
         };
-        let parts = crate::backend::open_spawn(crate::backend::native::native_harness(&json(vec![])).expect("a native launch"), &json(vec![]), &probe, 80, 24, None, None, None, None, None, &LaunchArtifacts::default())
+        let parts = crate::backend::open_spawn(
+            crate::backend::native::native_harness(&json(vec![])).expect("a native launch"),
+            &json(vec![]),
+            &probe,
+            80,
+            24,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &LaunchArtifacts::default(),
+        )
         .expect("open_spawn");
         assert!(parts.transport.capabilities().control.interrupt);
         assert!(

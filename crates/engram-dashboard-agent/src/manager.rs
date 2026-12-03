@@ -1651,12 +1651,17 @@ impl AgentManager {
         //   entries, every request an unanswerable contract. ★Placed **after** the guard is armed★ so the issued token and file are reclaimed. Backend
         //   dispatch (ADR-0004).
         // ADR-0209
-        backend::precheck_control_endpoint(harness, &profile.command, control_endpoint.as_ref(), &call)
-            .map_err(|e| {
-                PtyError::SpawnFailed(format!(
-                    "backend cannot use the provisioned control channel (fail-closed): {e}"
-                ))
-            })?;
+        backend::precheck_control_endpoint(
+            harness,
+            &profile.command,
+            control_endpoint.as_ref(),
+            &call,
+        )
+        .map_err(|e| {
+            PtyError::SpawnFailed(format!(
+                "backend cannot use the provisioned control channel (fail-closed): {e}"
+            ))
+        })?;
 
         // ★`sid` is not passed as is — this field is **the stored backend sid** (ADR-0185 two axes)★: `sid` is filled only for issuing backends, so for codex
         //   it is always `None` even when a resumable value exists.
@@ -1671,14 +1676,20 @@ impl AgentManager {
         // TRD S25 §1-5 (na) 6
         // TODO(TRD S25 §5-2 4 (a)): `command` · `env` of `build_command_spec` · `materialize` still come from the reread roster — when a path that
         //   writes `command` · `env` appears, take them from the plan or redo the comparison.
-        let artifacts =
-            backend::materialize(harness, &profile.command, &kit, &cwd, &*self.launch.fs, &call)
-                .map_err(|e| {
-                PtyError::SpawnFailed(format!(
-                    "launch-material placement failed: {e} (agent {})",
-                    profile.id
-                ))
-            })?;
+        let artifacts = backend::materialize(
+            harness,
+            &profile.command,
+            &kit,
+            &cwd,
+            &*self.launch.fs,
+            &call,
+        )
+        .map_err(|e| {
+            PtyError::SpawnFailed(format!(
+                "launch-material placement failed: {e} (agent {})",
+                profile.id
+            ))
+        })?;
         let spec = backend::build_command_spec(
             harness,
             &profile.command,
@@ -1791,9 +1802,7 @@ impl AgentManager {
         //   reference value, so the resume axis would attach it to one without.
         if let (Some(s), Some(pid)) = (sid, child_pid) {
             if assigns_sid {
-                if let Some(source) =
-                    backend::session_id_source(harness, profile.id, pid, s)
-                {
+                if let Some(source) = backend::session_id_source(harness, profile.id, pid, s) {
                     self.tracker.watch(profile.id, source);
                 }
             }
@@ -2480,12 +2489,13 @@ impl AgentManager {
         //   ★No clash with 「no new conversation」 (ADR-0082)★ — that guards requests **with a conversation to resume**; this is normal creation. This is the front door filtering the common case; the race where the
         //   field empties before spawn's handle read is refused by spawn before launching (same predicate). Backends not resuming with the stored handle (shell) are not caught and take the old way.
         // ADR-0226
-        let opens_a_new_conversation = backend::can_resume_stored_session(harness.harness(), &profile.command)
-            && self
-                .profiles
-                .get(profile.id)
-                .and_then(|p| p.backend_session_id)
-                .is_none();
+        let opens_a_new_conversation =
+            backend::can_resume_stored_session(harness.harness(), &profile.command)
+                && self
+                    .profiles
+                    .get(profile.id)
+                    .and_then(|p| p.backend_session_id)
+                    .is_none();
         if opens_a_new_conversation {
             // It is info because it is a normal lifecycle — the set outcome of a request with no conversation to resume (D1).
             tracing::info!(
@@ -2582,8 +2592,12 @@ impl AgentManager {
                     );
                 } else {
                     // If the kind cannot be recognized from the evidence, the contextual default — 「early exit right after resume」 (retryable).
-                    let kind = backend::resume_failure_kind(harness.harness(), &evidence, &CallCtx::capped())
-                        .unwrap_or(AgentFailureKind::EarlyExitAfterResume);
+                    let kind = backend::resume_failure_kind(
+                        harness.harness(),
+                        &evidence,
+                        &CallCtx::capped(),
+                    )
+                    .unwrap_or(AgentFailureKind::EarlyExitAfterResume);
                     self.note_activation_result(profile.id, Some(spawned.epoch), Some(kind));
                     tracing::warn!(
                         agent = %profile.id,
@@ -2617,8 +2631,9 @@ impl AgentManager {
             //   never runs, so `tear_down_failed_activation` below collects it with the existing 2 verbs (its doc: why the manager). It does not conflict with
             //   ADR-0082 「kill nothing」 (an observed corpse vs an incarnation whose terminal point never stood).
             EarlyVerdict::LinkFailed { reason } => {
-                let kind = backend::resume_failure_kind(harness.harness(), &reason, &CallCtx::capped())
-                    .unwrap_or(AgentFailureKind::EarlyExitAfterResume);
+                let kind =
+                    backend::resume_failure_kind(harness.harness(), &reason, &CallCtx::capped())
+                        .unwrap_or(AgentFailureKind::EarlyExitAfterResume);
                 let reason = format!("resume connection failed: {reason}");
                 // ★★Cleanup **first** — before the record★★: the record takes the profile mutex, which the session id record path may hold **across a disk write**; reversed,
                 //   that stall would become 「never kills the child」 — the backstop exists for exactly that stall. (The old reason 「kill first sets `Killed`, indistinguishable
@@ -2740,9 +2755,11 @@ impl AgentManager {
                     evidence: Self::terminal_evidence(&session),
                 };
             }
-            if let Some(kind) =
-                backend::resume_failure_kind(harness, &session.diagnostic_tail(), &CallCtx::capped())
-            {
+            if let Some(kind) = backend::resume_failure_kind(
+                harness,
+                &session.diagnostic_tail(),
+                &CallCtx::capped(),
+            ) {
                 return EarlyVerdict::Diagnosed(kind);
             }
             if Instant::now() >= deadline {
@@ -3308,7 +3325,11 @@ mod tests {
         )));
         let p = AgentProfile::new(
             "raw".into(),
-            AgentLaunch::harness("codex", crate::profile::AgentOutputFormat::StreamJson, vec![]),
+            AgentLaunch::harness(
+                "codex",
+                crate::profile::AgentOutputFormat::StreamJson,
+                vec![],
+            ),
             std::path::PathBuf::from("."),
             vec![],
             true,
@@ -3340,23 +3361,47 @@ mod tests {
         // The two shapes with the issuing axis off and a report path — they clear.
         for c in [codex(Fmt::Terminal), codex(Fmt::StreamJson)] {
             assert!(
-                fresh_spawn_release_session_id(crate::backend::native::native_harness(&c).expect("a native launch"), &c, SpawnMode::Fresh),
+                fresh_spawn_release_session_id(
+                    crate::backend::native::native_harness(&c).expect("a native launch"),
+                    &c,
+                    SpawnMode::Fresh
+                ),
                 "{c:?}: Fresh must start from an empty field"
             );
             // ★Resume **never** clears★ — that field is the handle to resume (ADR-0083).
             assert!(
-                !fresh_spawn_release_session_id(crate::backend::native::native_harness(&c).expect("a native launch"), &c, SpawnMode::Resume),
+                !fresh_spawn_release_session_id(
+                    crate::backend::native::native_harness(&c).expect("a native launch"),
+                    &c,
+                    SpawnMode::Resume
+                ),
                 "{c:?}: Resume erased the handle"
             );
         }
 
         // There is no report path at all — clearing would make a hand-planted value disappear with nobody filling it.
-        assert!(!fresh_spawn_release_session_id(crate::backend::native::native_harness(&shell).expect("a native launch"), &shell, SpawnMode::Fresh));
-        assert!(!fresh_spawn_release_session_id(crate::backend::native::native_harness(&shell).expect("a native launch"), &shell, SpawnMode::Resume));
+        assert!(!fresh_spawn_release_session_id(
+            crate::backend::native::native_harness(&shell).expect("a native launch"),
+            &shell,
+            SpawnMode::Fresh
+        ));
+        assert!(!fresh_spawn_release_session_id(
+            crate::backend::native::native_harness(&shell).expect("a native launch"),
+            &shell,
+            SpawnMode::Resume
+        ));
 
         // The side we issue for — the new value is written only at the first submission, so Fresh also starts from an empty field (ADR-0226).
-        assert!(fresh_spawn_release_session_id(crate::backend::native::native_harness(&claude).expect("a native launch"), &claude, SpawnMode::Fresh));
-        assert!(!fresh_spawn_release_session_id(crate::backend::native::native_harness(&claude).expect("a native launch"), &claude, SpawnMode::Resume));
+        assert!(fresh_spawn_release_session_id(
+            crate::backend::native::native_harness(&claude).expect("a native launch"),
+            &claude,
+            SpawnMode::Fresh
+        ));
+        assert!(!fresh_spawn_release_session_id(
+            crate::backend::native::native_harness(&claude).expect("a native launch"),
+            &claude,
+            SpawnMode::Resume
+        ));
     }
 
     /// The cleared field is filled right away by the commit port — the value the Fresh commit compares against is the `None` after clearing.
@@ -3555,7 +3600,12 @@ mod tests {
         for c in [codex(Fmt::Terminal), codex(Fmt::StreamJson), shell] {
             for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
                 assert_eq!(
-                    session_id_to_hand_over(crate::backend::native::native_harness(&c).expect("a native launch"), &c, mode, stored),
+                    session_id_to_hand_over(
+                        crate::backend::native::native_harness(&c).expect("a native launch"),
+                        &c,
+                        mode,
+                        stored
+                    ),
                     None,
                     "{c:?} {mode:?}: a sid went out to a backend we do not issue for"
                 );
@@ -3565,11 +3615,21 @@ mod tests {
         for format in [Fmt::Terminal, Fmt::StreamJson] {
             let claude = AgentLaunch::harness("claude", format, vec![]);
             assert_eq!(
-                session_id_to_hand_over(crate::backend::native::native_harness(&claude).expect("a native launch"), &claude, SpawnMode::Resume, stored),
+                session_id_to_hand_over(
+                    crate::backend::native::native_harness(&claude).expect("a native launch"),
+                    &claude,
+                    SpawnMode::Resume,
+                    stored
+                ),
                 stored,
                 "{claude:?}: Resume hands over the stored value read"
             );
-            let minted = session_id_to_hand_over(crate::backend::native::native_harness(&claude).expect("a native launch"), &claude, SpawnMode::Fresh, stored);
+            let minted = session_id_to_hand_over(
+                crate::backend::native::native_harness(&claude).expect("a native launch"),
+                &claude,
+                SpawnMode::Fresh,
+                stored,
+            );
             assert!(
                 minted.is_some() && minted != stored,
                 "{claude:?}: Fresh must be a newly drawn value (no reuse of the stored value — ADR-0076): {minted:?}"
@@ -3699,7 +3759,20 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn stream_json_backend_hands_over_structured_pipe() {
-        let parts = backend::open_spawn(crate::backend::native::native_harness(&claude_stream_json_command()).expect("a native launch"), &claude_stream_json_command(), &probe_spec(), DEFAULT_COLS, DEFAULT_ROWS, None, None, None, None, None, &LaunchArtifacts::default())
+        let parts = backend::open_spawn(
+            crate::backend::native::native_harness(&claude_stream_json_command())
+                .expect("a native launch"),
+            &claude_stream_json_command(),
+            &probe_spec(),
+            DEFAULT_COLS,
+            DEFAULT_ROWS,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &LaunchArtifacts::default(),
+        )
         .expect("open_spawn");
         let caps = parts.transport.capabilities();
         assert!(
@@ -3714,7 +3787,20 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn terminal_backend_hands_over_pty() {
-        let parts = backend::open_spawn(crate::backend::native::native_harness(&claude_terminal_command()).expect("a native launch"), &claude_terminal_command(), &probe_spec(), DEFAULT_COLS, DEFAULT_ROWS, None, None, None, None, None, &LaunchArtifacts::default())
+        let parts = backend::open_spawn(
+            crate::backend::native::native_harness(&claude_terminal_command())
+                .expect("a native launch"),
+            &claude_terminal_command(),
+            &probe_spec(),
+            DEFAULT_COLS,
+            DEFAULT_ROWS,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &LaunchArtifacts::default(),
+        )
         .expect("open_spawn");
         let caps = parts.transport.capabilities();
         assert!(
@@ -4657,7 +4743,11 @@ mod tests {
                 let err = manager
                     .activate_profile(&profile, mode)
                     .expect_err("an unavailable harness");
-                assert_eq!(err.to_string(), PtyError::SpawnFailed(reason.clone()).to_string(), "{mode:?}");
+                assert_eq!(
+                    err.to_string(),
+                    PtyError::SpawnFailed(reason.clone()).to_string(),
+                    "{mode:?}"
+                );
                 assert_eq!(
                     last_failure_of(&manager, profile.id),
                     Some(AgentFailureKind::SpawnFailed),
@@ -4665,13 +4755,24 @@ mod tests {
                 );
             }
             seed_earlier_failure(&manager, profile.id);
-            assert!(manager.activation_mode(&profile, false).is_err(), "{unavailable:?}");
-            assert_eq!(last_failure_of(&manager, profile.id), Some(AgentFailureKind::SpawnFailed));
+            assert!(
+                manager.activation_mode(&profile, false).is_err(),
+                "{unavailable:?}"
+            );
+            assert_eq!(
+                last_failure_of(&manager, profile.id),
+                Some(AgentFailureKind::SpawnFailed)
+            );
             match manager.restore_one(&profile) {
-                RestoreOutcome::Failed { reason: got } => assert_eq!(got, PtyError::SpawnFailed(reason.clone()).to_string()),
+                RestoreOutcome::Failed { reason: got } => {
+                    assert_eq!(got, PtyError::SpawnFailed(reason.clone()).to_string())
+                }
                 other => panic!("{unavailable:?}: {other:?}"),
             }
-            assert!(manager.list_agents().is_empty(), "{unavailable:?}: nothing launched");
+            assert!(
+                manager.list_agents().is_empty(),
+                "{unavailable:?}: nothing launched"
+            );
             let _ = std::fs::remove_dir(&profile.cwd);
         }
     }
@@ -4682,9 +4783,15 @@ mod tests {
     fn the_wake_mode_asks_the_harness_and_an_explicit_resume_wins() {
         let manager = bare_manager();
         let mut claude = claude_profile_that_cannot_launch();
-        assert_eq!(manager.activation_mode(&claude, false).unwrap(), SpawnMode::Fresh);
+        assert_eq!(
+            manager.activation_mode(&claude, false).unwrap(),
+            SpawnMode::Fresh
+        );
         claude.backend_session_id = Some(Uuid::new_v4());
-        assert_eq!(manager.activation_mode(&claude, false).unwrap(), SpawnMode::Resume);
+        assert_eq!(
+            manager.activation_mode(&claude, false).unwrap(),
+            SpawnMode::Resume
+        );
         let mut program = claude.clone();
         program.command = AgentLaunch::program("cmd.exe", vec![]);
         let none = manager.with_harnesses(Arc::new(Unavailable(
@@ -4695,7 +4802,10 @@ mod tests {
             SpawnMode::Fresh,
             "a program launch never asks the registry"
         );
-        assert_eq!(none.activation_mode(&program, true).unwrap(), SpawnMode::Resume);
+        assert_eq!(
+            none.activation_mode(&program, true).unwrap(),
+            SpawnMode::Resume
+        );
         let _ = std::fs::remove_dir(&claude.cwd);
     }
 
@@ -4746,11 +4856,19 @@ mod tests {
             Err(PtyError::WorkingFolderChanging)
         ));
         assert!(matches!(
-            manager.spawn_fresh_settled(&manager.resolve_harness(&fresh).unwrap(), &fresh, Entry::Caller),
+            manager.spawn_fresh_settled(
+                &manager.resolve_harness(&fresh).unwrap(),
+                &fresh,
+                Entry::Caller
+            ),
             Err(PtyError::WorkingFolderChanging)
         ));
         assert!(matches!(
-            manager.resume_no_fallback(&manager.resolve_harness(&resume).unwrap(), &resume, Entry::Caller),
+            manager.resume_no_fallback(
+                &manager.resolve_harness(&resume).unwrap(),
+                &resume,
+                Entry::Caller
+            ),
             Err(PtyError::WorkingFolderChanging)
         ));
         for p in [&fresh, &resume] {
@@ -4912,7 +5030,8 @@ mod tests {
         let spawn_agent =
             squashed_production_body("pub fn spawn_agent(", "fn spawn_agent_watching_link(");
         assert!(
-            spawn_agent.contains("self.spawn_agent_watching_link(&harness,profile,mode,Entry::Caller)"),
+            spawn_agent
+                .contains("self.spawn_agent_watching_link(&harness,profile,mode,Entry::Caller)"),
             "the instant creation entry does not carry the caller entry: {spawn_agent}"
         );
         for (name, body) in [
@@ -4943,7 +5062,8 @@ mod tests {
         // The two verbs pass the received value as is, and the shared body uses that value to choose the entry of ① registration · ③ clearing.
         let fresh = squashed_production_body("fn spawn_fresh_settled(", "fn spawn_session(");
         assert!(
-            fresh.contains("self.spawn_agent_watching_link(harness,profile,SpawnMode::Fresh,entry)"),
+            fresh
+                .contains("self.spawn_agent_watching_link(harness,profile,SpawnMode::Fresh,entry)"),
             "the Fresh verb does not pass the received entry: {fresh}"
         );
         let resume =
@@ -5214,16 +5334,28 @@ mod tests {
     }
 
     fn codex_app_server_command() -> crate::profile::AgentLaunch {
-        crate::profile::AgentLaunch::harness("codex", crate::profile::AgentOutputFormat::StreamJson, vec![])
+        crate::profile::AgentLaunch::harness(
+            "codex",
+            crate::profile::AgentOutputFormat::StreamJson,
+            vec![],
+        )
     }
 
     fn claude_terminal_command() -> crate::profile::AgentLaunch {
-        crate::profile::AgentLaunch::harness("claude", crate::profile::AgentOutputFormat::Terminal, vec![])
+        crate::profile::AgentLaunch::harness(
+            "claude",
+            crate::profile::AgentOutputFormat::Terminal,
+            vec![],
+        )
     }
 
     #[cfg(windows)]
     fn claude_stream_json_command() -> crate::profile::AgentLaunch {
-        crate::profile::AgentLaunch::harness("claude", crate::profile::AgentOutputFormat::StreamJson, vec![])
+        crate::profile::AgentLaunch::harness(
+            "claude",
+            crate::profile::AgentOutputFormat::StreamJson,
+            vec![],
+        )
     }
 
     // ── ADR-0172: the decision also stands on **evidence**, not only death ────────────────────────────────
@@ -5244,7 +5376,8 @@ mod tests {
         //   out "passing by hitting the deadline" (cost: a slow red on regression).
         let verdict = manager.early_activation_verdict(
             id,
-            crate::backend::native::native_harness(&claude_terminal_command()).expect("a native launch"),
+            crate::backend::native::native_harness(&claude_terminal_command())
+                .expect("a native launch"),
             Duration::from_secs(30),
             LINK_RESOLUTION_BACKSTOP,
         );
@@ -5285,7 +5418,8 @@ mod tests {
 
         let verdict = manager.early_activation_verdict(
             id,
-            crate::backend::native::native_harness(&claude_terminal_command()).expect("a native launch"),
+            crate::backend::native::native_harness(&claude_terminal_command())
+                .expect("a native launch"),
             Duration::from_millis(250),
             LINK_RESOLUTION_BACKSTOP,
         );
@@ -5316,7 +5450,8 @@ mod tests {
 
         let verdict = manager.early_activation_verdict(
             id,
-            crate::backend::native::native_harness(&claude_terminal_command()).expect("a native launch"),
+            crate::backend::native::native_harness(&claude_terminal_command())
+                .expect("a native launch"),
             Duration::from_secs(5),
             LINK_RESOLUTION_BACKSTOP,
         );
@@ -6928,7 +7063,8 @@ mod tests {
         // ★A shell profile, so the diagnostic buffer is empty (the PTY merges stderr into the console)★ — the evidence here is solely **the console tail**, which this test measures.
         let EarlyVerdict::Terminal { status, evidence } = manager.early_activation_verdict(
             profile.id,
-            crate::backend::native::native_harness(&claude_terminal_command()).expect("a native launch"),
+            crate::backend::native::native_harness(&claude_terminal_command())
+                .expect("a native launch"),
             Duration::from_secs(10),
             LINK_RESOLUTION_BACKSTOP,
         ) else {
@@ -6947,7 +7083,12 @@ mod tests {
         );
         // That tail actually continues into the classification (claude vocabulary — runs only dispatch without a real claude).
         assert_eq!(
-            backend::resume_failure_kind(crate::backend::native::native_harness(&claude_terminal_command()).expect("a native launch"), &evidence, &crate::backend::CallCtx::capped()),
+            backend::resume_failure_kind(
+                crate::backend::native::native_harness(&claude_terminal_command())
+                    .expect("a native launch"),
+                &evidence,
+                &crate::backend::CallCtx::capped()
+            ),
             Some(AgentFailureKind::NoConversationToResume),
             "the tail read from the real session must be classified as no conversation to resume"
         );
@@ -7751,7 +7892,11 @@ mod tests {
         let path = dir.to_string_lossy().to_string();
         AgentProfile::new(
             "raw".into(),
-            AgentLaunch::harness("claude", crate::profile::AgentOutputFormat::Terminal, vec![]),
+            AgentLaunch::harness(
+                "claude",
+                crate::profile::AgentOutputFormat::Terminal,
+                vec![],
+            ),
             dir,
             vec![("PATH".into(), path)],
             false,
@@ -7932,7 +8077,11 @@ mod tests {
             let (tx, specs) = std::sync::mpsc::channel();
             *engram_dashboard_base::sync::lock(&manager.spec_probe) = Some(tx);
             let mut profile = agent_profile("C:/hash/work", Some("hash"));
-            profile.command = AgentLaunch::harness("codex", crate::profile::AgentOutputFormat::StreamJson, Vec::new());
+            profile.command = AgentLaunch::harness(
+                "codex",
+                crate::profile::AgentOutputFormat::StreamJson,
+                Vec::new(),
+            );
             profile.last_applied_instructions_hash = Some(stored.to_string());
             manager.profiles.upsert(profile.clone());
             profile.last_applied_instructions_hash = Some(caller_copy.to_string());

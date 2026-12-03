@@ -555,7 +555,9 @@ pub enum AgentEvent {
     /// harnesses asks `harness.list` again. `revision` only grows within one daemon run; a receiver may skip a revision it
     /// already read.
     // ADR-0441
-    HarnessesChanged { revision: u64 },
+    HarnessesChanged {
+        revision: u64,
+    },
 
     /// GetSnapshot response (dedicated reply) — the replay buffer snapshot at that moment.
     /// request_id echo to match concurrent queries of the same agent exactly (removes the old agent_id piggyback matching).
@@ -1616,7 +1618,8 @@ mod tests {
     #[test]
     fn the_launch_union_reads_ids_with_optional_mode_and_extra_args() {
         let bare: AgentSpawnCommand =
-            serde_json::from_str(r#"{"kind":"Harness","harness":"Codex"}"#).expect("a bare harness launch");
+            serde_json::from_str(r#"{"kind":"Harness","harness":"Codex"}"#)
+                .expect("a bare harness launch");
         assert_eq!(
             bare,
             AgentSpawnCommand::Harness {
@@ -1637,15 +1640,22 @@ mod tests {
         };
         let json = serde_json::to_value(&full).unwrap();
         assert_eq!(json["mode"], "StreamJson");
-        assert_eq!(serde_json::from_value::<AgentSpawnCommand>(json).unwrap(), full);
+        assert_eq!(
+            serde_json::from_value::<AgentSpawnCommand>(json).unwrap(),
+            full
+        );
         let program: AgentSpawnCommand =
-            serde_json::from_str(r#"{"kind":"Program","program":"cmd.exe","args":["/c"]}"#).unwrap();
+            serde_json::from_str(r#"{"kind":"Program","program":"cmd.exe","args":["/c"]}"#)
+                .unwrap();
         assert!(matches!(program, AgentSpawnCommand::Program { .. }));
         for old in [
             r#"{"kind":"Claude","extra_args":[]}"#,
             r#"{"kind":"Shell","program":"cmd.exe","args":[]}"#,
         ] {
-            assert!(serde_json::from_str::<AgentSpawnCommand>(old).is_err(), "{old}");
+            assert!(
+                serde_json::from_str::<AgentSpawnCommand>(old).is_err(),
+                "{old}"
+            );
         }
     }
 

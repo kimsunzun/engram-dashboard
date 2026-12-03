@@ -391,7 +391,9 @@ pub(crate) mod tests {
         let builtins = Builtins::new(Some(&dir), &AgentBackends::native());
         assert_eq!(builtins.view(BuiltinId::Priming).stand_in, None);
         let merged = crate::launch::merge_instructions(Some(builtins.priming_text()), &[]);
-        let check = AgentBackends::native().for_word("codex", &CallCtx::capped()).ready()
+        let check = AgentBackends::native()
+            .for_word("codex", &CallCtx::capped())
+            .ready()
             .expect("codex has a settings check");
         let line = CommandLine {
             mode: AgentOutputFormat::Terminal,

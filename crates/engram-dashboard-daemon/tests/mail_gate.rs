@@ -508,9 +508,18 @@ async fn a_credential_minted_by_the_real_provision_path_is_refused_end_to_end() 
     // Pass the claude backend's real capability as is — a literal here would make the decision a test copy again. Both axes are read from the backend dispatch (ADR-0133 — two inputs).
     let command = AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]);
     let needs = ControlChannelNeeds {
-        accepts_mcp_config: accepts_mcp_config(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
-        writes_mcp_config_file: writes_mcp_config_file(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
-        uses_mail: uses_mail(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
+        accepts_mcp_config: accepts_mcp_config(
+            engram_dashboard_agent::backend::native::native_harness(&command)
+                .expect("a native launch"),
+        ),
+        writes_mcp_config_file: writes_mcp_config_file(
+            engram_dashboard_agent::backend::native::native_harness(&command)
+                .expect("a native launch"),
+        ),
+        uses_mail: uses_mail(
+            engram_dashboard_agent::backend::native::native_harness(&command)
+                .expect("a native launch"),
+        ),
     };
     assert!(
         needs.accepts_mcp_config,
@@ -655,9 +664,18 @@ fn codex_mails_over_mcp_and_the_cli_mirror_closes() {
     );
     let command = AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec![]);
     let needs = ControlChannelNeeds {
-        accepts_mcp_config: accepts_mcp_config(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
-        writes_mcp_config_file: writes_mcp_config_file(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
-        uses_mail: uses_mail(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch")),
+        accepts_mcp_config: accepts_mcp_config(
+            engram_dashboard_agent::backend::native::native_harness(&command)
+                .expect("a native launch"),
+        ),
+        writes_mcp_config_file: writes_mcp_config_file(
+            engram_dashboard_agent::backend::native::native_harness(&command)
+                .expect("a native launch"),
+        ),
+        uses_mail: uses_mail(
+            engram_dashboard_agent::backend::native::native_harness(&command)
+                .expect("a native launch"),
+        ),
     };
     assert!(needs.uses_mail, "premise: codex is inside the mail plane");
     assert!(

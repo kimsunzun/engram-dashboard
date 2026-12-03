@@ -620,7 +620,9 @@ fn create_profile_launch(
     launch: WireSpawnCommand,
 ) -> Result<CoreSpawnCommand, String> {
     match launch {
-        WireSpawnCommand::Program { program, args } => Ok(CoreSpawnCommand::Program { program, args }),
+        WireSpawnCommand::Program { program, args } => {
+            Ok(CoreSpawnCommand::Program { program, args })
+        }
         WireSpawnCommand::Harness {
             harness,
             mode,
@@ -1597,7 +1599,11 @@ impl ConnectionCore {
                     reply(
                         sink,
                         request_id,
-                        Err(unknown_harness_text(self.harnesses.as_ref(), &harness, "Not spawned.")),
+                        Err(unknown_harness_text(
+                            self.harnesses.as_ref(),
+                            &harness,
+                            "Not spawned.",
+                        )),
                     );
                     return DispatchFlow::Continue;
                 }
@@ -1636,7 +1642,11 @@ impl ConnectionCore {
                     //   plugin switched off) is refused here with the same wording.
                     Ok(Err(CreateRefused::UnknownHarness { word, .. })) => AgentEvent::Error {
                         request_id: Some(request_id),
-                        message: unknown_harness_text(self.harnesses.as_ref(), &word, "Not spawned."),
+                        message: unknown_harness_text(
+                            self.harnesses.as_ref(),
+                            &word,
+                            "Not spawned.",
+                        ),
                         launch_blocked: None,
                         created_agent_id: None,
                     },
@@ -2484,7 +2494,9 @@ pub fn library_changed_port(fanout: Arc<dyn FrameFanout>) -> Box<dyn Fn() + Send
 /// The harness registry's change listener over the all-connection fanout (ADR-0441): each change sends one
 /// [`AgentEvent::HarnessesChanged`] with the registry's revision to every connection. Called on the thread that changed the
 /// state (the module loader, a plugin thread) — the fanout never blocks.
-pub fn harnesses_changed_port(fanout: Arc<dyn FrameFanout>) -> impl Fn(u64) + Send + Sync + 'static {
+pub fn harnesses_changed_port(
+    fanout: Arc<dyn FrameFanout>,
+) -> impl Fn(u64) + Send + Sync + 'static {
     move |revision| {
         if let Some(text) = event_json(&AgentEvent::HarnessesChanged { revision }) {
             fanout.broadcast_text(text);
@@ -5835,12 +5847,17 @@ mod tests {
             &self,
             id: &str,
             ctx: &engram_dashboard_agent::backend::CallCtx,
-        ) -> Result<engram_dashboard_agent::harness_lookup::HarnessHandle, engram_dashboard_agent::harness_lookup::HarnessUnavailable>
-        {
+        ) -> Result<
+            engram_dashboard_agent::harness_lookup::HarnessHandle,
+            engram_dashboard_agent::harness_lookup::HarnessUnavailable,
+        > {
             engram_dashboard_agent::backend::native::NativeHarnesses.get(id, ctx)
         }
 
-        fn known(&self, id: &str) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
+        fn known(
+            &self,
+            id: &str,
+        ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
             engram_dashboard_agent::backend::native::NativeHarnesses.known(id)
         }
 
@@ -5941,7 +5958,11 @@ mod tests {
                 },
             };
             core.dispatch(command, &session, &mock).await;
-            let tail = if door == "SpawnByCwd" { "Not spawned." } else { "Not created." };
+            let tail = if door == "SpawnByCwd" {
+                "Not spawned."
+            } else {
+                "Not created."
+            };
             match mock.events().as_slice() {
                 [AgentEvent::Error {
                     request_id,
@@ -5964,7 +5985,11 @@ mod tests {
         }
         assert!(core.manager.agent_snapshots().is_empty(), "nothing stored");
         // `door_ids` reads the list once per refusal; nothing after the door (the mode check, another read) is reached.
-        assert_eq!(lists.load(Ordering::SeqCst), 2, "the registry was read past the door after an unknown id");
+        assert_eq!(
+            lists.load(Ordering::SeqCst),
+            2,
+            "the registry was read past the door after an unknown id"
+        );
     }
 
     /// The chosen word goes all the way to the run command on disk — a break here launches claude when codex was chosen.
@@ -6064,7 +6089,11 @@ mod tests {
                 WireAgentOutputFormat::Terminal,
             ),
         ] {
-            let wire = spawn_command_to_wire(&CoreSpawnCommand::harness("codex", core_mode, vec!["--foo".into()]));
+            let wire = spawn_command_to_wire(&CoreSpawnCommand::harness(
+                "codex",
+                core_mode,
+                vec!["--foo".into()],
+            ));
             assert_eq!(
                 wire,
                 WireSpawnCommand::Harness {

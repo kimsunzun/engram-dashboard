@@ -60,10 +60,11 @@ use engram_dashboard_agent::backend::settings_check::{
 };
 use engram_dashboard_agent::backend::{CallCtx, SettingsView};
 use engram_dashboard_agent::launch::{
-    backend_word, escape_controls, BlockReason, LaunchBlocked, LaunchFs, LaunchKit, AGENT_HARNESS_UNAVAILABLE,
+    backend_word, escape_controls, BlockReason, LaunchBlocked, LaunchFs, LaunchKit,
     LaunchKitSource, LaunchPlan, LaunchScope, NoopLaunchKits, Notice, PrepareError, RawSetting,
-    Reason, SkillRef, SourceRef, StdLaunchFs, FOLDER_ITEM_PREFIX, FOLDER_LISTING_PARTIAL,
-    FOLDER_LISTING_SKIPPED, LIBRARY_UNAVAILABLE_SKIPPED, MISSING_ITEM_SKIPPED,
+    Reason, SkillRef, SourceRef, StdLaunchFs, AGENT_HARNESS_UNAVAILABLE, FOLDER_ITEM_PREFIX,
+    FOLDER_LISTING_PARTIAL, FOLDER_LISTING_SKIPPED, LIBRARY_UNAVAILABLE_SKIPPED,
+    MISSING_ITEM_SKIPPED,
 };
 use engram_dashboard_agent::profile::{AgentOutputFormat, AgentProfile};
 use engram_dashboard_agent::types::AgentId;
@@ -709,8 +710,16 @@ impl LibraryService {
             None
         };
         if let (Some(code), Some(cwd)) = (codes.same_name, &canonical) {
-            let names =
-                self.same_names(io, &*check, mode, profile, cwd, &mounts, &resolution, &listed);
+            let names = self.same_names(
+                io,
+                &*check,
+                mode,
+                profile,
+                cwd,
+                &mounts,
+                &resolution,
+                &listed,
+            );
             notices.extend(
                 names
                     .into_iter()
@@ -4751,8 +4760,15 @@ mod tests {
             let kit = w.svc.prepare(plan, profile.id, 1).unwrap();
             let harness = engram_dashboard_agent::backend::native::native_harness(&command)
                 .expect("a native launch");
-            let artifacts = materialize(harness, &command, &kit, &cwd, &StdLaunchFs, &CallCtx::capped())
-                .unwrap_or_else(|e| panic!("{command:?}: {e}"));
+            let artifacts = materialize(
+                harness,
+                &command,
+                &kit,
+                &cwd,
+                &StdLaunchFs,
+                &CallCtx::capped(),
+            )
+            .unwrap_or_else(|e| panic!("{command:?}: {e}"));
             assert!(artifacts.real, "{command:?}");
             w.svc.release(profile.id, 1);
             assert!(!volatile_dir(&w.at("launch"), profile.id, 1).exists());

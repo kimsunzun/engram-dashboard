@@ -15,8 +15,8 @@ use engram_dashboard_daemon::{
 };
 use engram_dashboard_protocol::handshake::AuthFrame;
 use engram_dashboard_protocol::{
-    decode_frame, AgentCommand as WireCommand, AgentEvent,
-    AgentOutputFormat as WireOutputFormat, RequestId, Secret, SubscribeAction, PROTOCOL_VERSION,
+    decode_frame, AgentCommand as WireCommand, AgentEvent, AgentOutputFormat as WireOutputFormat,
+    RequestId, Secret, SubscribeAction, PROTOCOL_VERSION,
 };
 
 use futures_util::{SinkExt, StreamExt};

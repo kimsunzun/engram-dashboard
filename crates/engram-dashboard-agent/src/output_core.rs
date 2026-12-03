@@ -1519,7 +1519,14 @@ mod tests {
             status_sink,
             TurnWiring::new(
                 turns.clone(),
-                crate::backend::turn_classifier(crate::backend::native::native_harness(&AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![])).expect("a native launch")),
+                crate::backend::turn_classifier(
+                    crate::backend::native::native_harness(&AgentLaunch::harness(
+                        "claude",
+                        AgentOutputFormat::StreamJson,
+                        vec![],
+                    ))
+                    .expect("a native launch"),
+                ),
             ),
         );
         (core, turns, id)
@@ -1794,7 +1801,14 @@ mod tests {
         use crate::profile::{AgentLaunch, AgentOutputFormat};
         let id = uuid::Uuid::new_v4();
         let turns = Arc::new(TurnObservations::new());
-        let classify = crate::backend::turn_classifier(crate::backend::native::native_harness(&AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![])).expect("a native launch"));
+        let classify = crate::backend::turn_classifier(
+            crate::backend::native::native_harness(&AgentLaunch::harness(
+                "claude",
+                AgentOutputFormat::StreamJson,
+                vec![],
+            ))
+            .expect("a native launch"),
+        );
         let wiring = |t: &Arc<TurnObservations>| TurnWiring::new(t.clone(), classify);
 
         // The earlier incarnation (epoch 0) — runs for a while and then terminates.
@@ -1844,10 +1858,13 @@ mod tests {
             MockStatusSink::new(),
             TurnWiring::new(
                 turns.clone(),
-                crate::backend::turn_classifier(crate::backend::native::native_harness(&AgentLaunch::Program {
-                    program: "cmd.exe".into(),
-                    args: vec![],
-                }).expect("a native launch")),
+                crate::backend::turn_classifier(
+                    crate::backend::native::native_harness(&AgentLaunch::Program {
+                        program: "cmd.exe".into(),
+                        args: vec![],
+                    })
+                    .expect("a native launch"),
+                ),
             ),
         );
         core.emit(delta());
@@ -2797,7 +2814,14 @@ mod queued_tests {
 
     fn claude_classifier() -> TurnClassifier {
         use crate::profile::{AgentLaunch, AgentOutputFormat};
-        crate::backend::turn_classifier(crate::backend::native::native_harness(&AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![])).expect("a native launch"))
+        crate::backend::turn_classifier(
+            crate::backend::native::native_harness(&AgentLaunch::harness(
+                "claude",
+                AgentOutputFormat::StreamJson,
+                vec![],
+            ))
+            .expect("a native launch"),
+        )
     }
 
     /// A classifier where the receipt that empties the list is also a turn end — built to tell whether the turn-end doorbell comes before

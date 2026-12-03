@@ -649,7 +649,11 @@ mod tests {
     fn worn_original(manager: &AgentManager, parent: Option<AgentId>) -> AgentProfile {
         let mut p = AgentProfile::new(
             "raw-name".into(),
-            AgentLaunch::harness("codex", crate::profile::AgentOutputFormat::Terminal, vec!["--x".into()]),
+            AgentLaunch::harness(
+                "codex",
+                crate::profile::AgentOutputFormat::Terminal,
+                vec!["--x".into()],
+            ),
             "C:/work/bob".into(),
             vec![("K".into(), "v".into())],
             true,

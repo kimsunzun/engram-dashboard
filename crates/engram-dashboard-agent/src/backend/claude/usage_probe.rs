@@ -1635,17 +1635,19 @@ mod tests {
     ///   changed) this test breaks so the query side is fixed too; the query arguments are not derived from the spawn.
     #[test]
     fn stream_json_core_args_match_the_agent_spawn() {
-        let spawn = ClaudeBackend.build_spec(
-            &AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
-            SpawnMode::Fresh,
-            None,
-            None,
-            PathBuf::from("."),
-            vec![],
-            None,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec");
+        let spawn = ClaudeBackend
+            .build_spec(
+                &AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
+                SpawnMode::Fresh,
+                None,
+                None,
+                PathBuf::from("."),
+                vec![],
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec");
         assert!(
             spawn
                 .args

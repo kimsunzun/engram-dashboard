@@ -21,8 +21,8 @@ use crate::layout::apply;
 use crate::layout::window_arg;
 use crate::layout::{
     AgentSpawner, LayoutEvents, LayoutState, MoveFailed, NewWindow, SlotContent, SpareClaim,
-    SpawnChoice, SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied, SubscriptionSync, UiMetrics,
-    ViewManager, ViewSnapshot, WindowHost, WindowPlace, WindowTabsPayload,
+    SpawnChoice, SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied, SubscriptionSync,
+    UiMetrics, ViewManager, ViewSnapshot, WindowHost, WindowPlace, WindowTabsPayload,
 };
 use crate::output_router::{OutputRouter, SubscriptionDelta};
 use crate::settings::SettingsService;
@@ -108,10 +108,12 @@ impl AgentSpawner for DaemonSpawner<'_> {
                 .client
                 .send_command_with_origin(AgentCommand::SpawnByCwd {
                     cwd,
-                    launch: choice.map(|SpawnChoice { backend, mode }| AgentSpawnCommand::Harness {
-                        harness: backend,
-                        mode,
-                        extra_args: Vec::new(),
+                    launch: choice.map(|SpawnChoice { backend, mode }| {
+                        AgentSpawnCommand::Harness {
+                            harness: backend,
+                            mode,
+                            extra_args: Vec::new(),
+                        }
                     }),
                     request_id: RequestId::new(),
                     deliver_notices: self.deliver_notices,

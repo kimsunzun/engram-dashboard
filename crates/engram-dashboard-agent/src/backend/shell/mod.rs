@@ -91,17 +91,19 @@ mod tests {
     use super::*;
 
     fn spec(command: &AgentLaunch) -> CommandSpec {
-        ShellBackend.build_spec(
-            command,
-            SpawnMode::Fresh,
-            None,
-            None,
-            PathBuf::from("."),
-            vec![],
-            None,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec")
+        ShellBackend
+            .build_spec(
+                command,
+                SpawnMode::Fresh,
+                None,
+                None,
+                PathBuf::from("."),
+                vec![],
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec")
     }
 
     #[test]
@@ -127,20 +129,22 @@ mod tests {
     fn cwd_and_env_are_forwarded() {
         let cwd = PathBuf::from("C:/workspace");
         let env = vec![("BAR".to_string(), "baz".to_string())];
-        let s = ShellBackend.build_spec(
-            &AgentLaunch::Program {
-                program: "bash".into(),
-                args: vec![],
-            },
-            SpawnMode::Fresh,
-            None,
-            None,
-            cwd.clone(),
-            env.clone(),
-            None,
-            &LaunchArtifacts::default(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec");
+        let s = ShellBackend
+            .build_spec(
+                &AgentLaunch::Program {
+                    program: "bash".into(),
+                    args: vec![],
+                },
+                SpawnMode::Fresh,
+                None,
+                None,
+                cwd.clone(),
+                env.clone(),
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec");
         assert_eq!(s.cwd, cwd);
         assert_eq!(s.env, env);
     }

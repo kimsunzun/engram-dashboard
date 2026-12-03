@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::{
-    no_turn_signals, InputEncoder, SessionIdSink, FirstTurnSink, SettingsView, SpawnParts, TransportShape,
-    TurnClassifier,
+    no_turn_signals, FirstTurnSink, InputEncoder, SessionIdSink, SettingsView, SpawnParts,
+    TransportShape, TurnClassifier,
 };
 use crate::failure::AgentFailureKind;
 use crate::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
@@ -22,7 +22,10 @@ use crate::profile::{AgentLaunch, SpawnMode};
 use crate::session_tracker::SessionIdSource;
 use crate::transport::pty::PtyTransport;
 use crate::transport::{LinkSink, OutputDecoder};
-use crate::types::{AgentId, BackendCaps, CommandSpec, ControlEndpoint, DeliveryAck, MidTurnPolicy, OutputEvent, PtyError};
+use crate::types::{
+    AgentId, BackendCaps, CommandSpec, ControlEndpoint, DeliveryAck, MidTurnPolicy, OutputEvent,
+    PtyError,
+};
 use crate::usage::UsageProbe;
 
 /// The cap of one harness call when the caller carries no deadline of its own — the plugin host's call cap.
@@ -73,7 +76,9 @@ impl std::fmt::Display for HarnessCallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             HarnessCallError::Refused(reason) => f.write_str(reason),
-            HarnessCallError::Unavailable(reason) => write!(f, "agent harness unavailable: {reason}"),
+            HarnessCallError::Unavailable(reason) => {
+                write!(f, "agent harness unavailable: {reason}")
+            }
         }
     }
 }
@@ -530,7 +535,10 @@ pub trait AgentHarness: Send + Sync {
     /// ★Default = none★.
     // ADR-0367
     // ADR-0441
-    fn settings_view(&self, _ctx: &CallCtx) -> Result<Option<Arc<dyn SettingsView>>, HarnessCallError> {
+    fn settings_view(
+        &self,
+        _ctx: &CallCtx,
+    ) -> Result<Option<Arc<dyn SettingsView>>, HarnessCallError> {
         Ok(None)
     }
 
@@ -542,4 +550,3 @@ pub trait AgentHarness: Send + Sync {
         Ok(None)
     }
 }
-

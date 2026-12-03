@@ -59,22 +59,38 @@ fn commands() -> Vec<Command> {
     vec![
         (
             "claude-terminal",
-            AgentLaunch::harness("claude", AgentOutputFormat::Terminal, strings(&["--model", "golden-model"])),
+            AgentLaunch::harness(
+                "claude",
+                AgentOutputFormat::Terminal,
+                strings(&["--model", "golden-model"]),
+            ),
             claude_endpoints(),
         ),
         (
             "claude-json",
-            AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, strings(&["--model", "golden-model"])),
+            AgentLaunch::harness(
+                "claude",
+                AgentOutputFormat::StreamJson,
+                strings(&["--model", "golden-model"]),
+            ),
             claude_endpoints(),
         ),
         (
             "codex-terminal",
-            AgentLaunch::harness("codex", AgentOutputFormat::Terminal, strings(&["-c", "model=golden-model"])),
+            AgentLaunch::harness(
+                "codex",
+                AgentOutputFormat::Terminal,
+                strings(&["-c", "model=golden-model"]),
+            ),
             vec![("endpoint", codex_endpoint())],
         ),
         (
             "codex-json",
-            AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, strings(&["-c", "model=golden-model"])),
+            AgentLaunch::harness(
+                "codex",
+                AgentOutputFormat::StreamJson,
+                strings(&["-c", "model=golden-model"]),
+            ),
             vec![("endpoint", codex_endpoint())],
         ),
         // shell gets no control channel in production (`supports_control_channel` = false, so the daemon does not provision one).
@@ -109,7 +125,11 @@ fn spawn_path_commands() -> Vec<(&'static str, AgentLaunch)> {
         // Harness bins (`saturation_pilot` etc.) — claude JSON carrying `--model <m>`.
         (
             "smoke-bin/claude-json",
-            AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec!["--model".to_string(), "golden-model".to_string()]),
+            AgentLaunch::harness(
+                "claude",
+                AgentOutputFormat::StreamJson,
+                vec!["--model".to_string(), "golden-model".to_string()],
+            ),
         ),
     ]
 }
@@ -179,20 +199,60 @@ fn actual_cases() -> Vec<(String, CommandSpec)> {
             let controls = std::iter::once(("no-endpoint", None))
                 .chain(endpoints.iter().map(|(n, ep)| (*n, Some(ep.clone()))));
             for (endpoint_name, control) in controls {
-                let session_id = backend::assigns_session_id(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch"), &command).then_some(match mode {
+                let session_id = backend::assigns_session_id(
+                    engram_dashboard_agent::backend::native::native_harness(&command)
+                        .expect("a native launch"),
+                    &command,
+                )
+                .then_some(match mode {
                     SpawnMode::Fresh => FRESH_SID,
                     SpawnMode::Resume => STORED_SID,
                 });
                 let resume_session_id = (mode == SpawnMode::Resume
-                    && backend::can_resume_stored_session(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch"), &command))
+                    && backend::can_resume_stored_session(
+                        engram_dashboard_agent::backend::native::native_harness(&command)
+                            .expect("a native launch"),
+                        &command,
+                    ))
                 .then_some(STORED_SID);
-                let spec = backend::build_command_spec(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch"), &command, mode, session_id, resume_session_id, PathBuf::from("/golden/work"), profile_env(), control, &LaunchArtifacts::default(), &engram_dashboard_agent::backend::CallCtx::capped()).expect("a native harness builds its spec");
+                let spec = backend::build_command_spec(
+                    engram_dashboard_agent::backend::native::native_harness(&command)
+                        .expect("a native launch"),
+                    &command,
+                    mode,
+                    session_id,
+                    resume_session_id,
+                    PathBuf::from("/golden/work"),
+                    profile_env(),
+                    control,
+                    &LaunchArtifacts::default(),
+                    &engram_dashboard_agent::backend::CallCtx::capped(),
+                )
+                .expect("a native harness builds its spec");
                 out.push((format!("{name}/{mode_name}/{endpoint_name}"), spec));
             }
         }
     }
     for (name, command) in spawn_path_commands() {
-        let spec = backend::build_command_spec(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch"), &command, SpawnMode::Fresh, backend::assigns_session_id(engram_dashboard_agent::backend::native::native_harness(&command).expect("a native launch"), &command).then_some(FRESH_SID), None, PathBuf::from("/golden/work"), Vec::new(), None, &LaunchArtifacts::default(), &engram_dashboard_agent::backend::CallCtx::capped()).expect("a native harness builds its spec");
+        let spec = backend::build_command_spec(
+            engram_dashboard_agent::backend::native::native_harness(&command)
+                .expect("a native launch"),
+            &command,
+            SpawnMode::Fresh,
+            backend::assigns_session_id(
+                engram_dashboard_agent::backend::native::native_harness(&command)
+                    .expect("a native launch"),
+                &command,
+            )
+            .then_some(FRESH_SID),
+            None,
+            PathBuf::from("/golden/work"),
+            Vec::new(),
+            None,
+            &LaunchArtifacts::default(),
+            &engram_dashboard_agent::backend::CallCtx::capped(),
+        )
+        .expect("a native harness builds its spec");
         out.push((format!("{name}/fresh/no-endpoint"), spec));
     }
     out

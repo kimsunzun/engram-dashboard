@@ -1766,7 +1766,9 @@ async fn verb_spawn_into(
 
 /// The declared mode word → the wire mode the daemon reads.
 // ADR-0441
-fn spawn_mode(given: Option<SpawnOutputFormat>) -> Option<engram_dashboard_protocol::AgentOutputFormat> {
+fn spawn_mode(
+    given: Option<SpawnOutputFormat>,
+) -> Option<engram_dashboard_protocol::AgentOutputFormat> {
     given.map(|given| match given {
         SpawnOutputFormat::Terminal => engram_dashboard_protocol::AgentOutputFormat::Terminal,
         SpawnOutputFormat::StreamJson => engram_dashboard_protocol::AgentOutputFormat::StreamJson,

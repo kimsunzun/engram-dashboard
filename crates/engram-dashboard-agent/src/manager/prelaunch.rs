@@ -640,19 +640,35 @@ mod tests {
         vec![
             (
                 "claude-terminal",
-                AgentLaunch::harness("claude", AgentOutputFormat::Terminal, strings(&["--model", "golden-model"])),
+                AgentLaunch::harness(
+                    "claude",
+                    AgentOutputFormat::Terminal,
+                    strings(&["--model", "golden-model"]),
+                ),
             ),
             (
                 "claude-json",
-                AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, strings(&["--model", "golden-model"])),
+                AgentLaunch::harness(
+                    "claude",
+                    AgentOutputFormat::StreamJson,
+                    strings(&["--model", "golden-model"]),
+                ),
             ),
             (
                 "codex-terminal",
-                AgentLaunch::harness("codex", AgentOutputFormat::Terminal, strings(&["-c", "model=golden-model"])),
+                AgentLaunch::harness(
+                    "codex",
+                    AgentOutputFormat::Terminal,
+                    strings(&["-c", "model=golden-model"]),
+                ),
             ),
             (
                 "codex-json",
-                AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, strings(&["-c", "model=golden-model"])),
+                AgentLaunch::harness(
+                    "codex",
+                    AgentOutputFormat::StreamJson,
+                    strings(&["-c", "model=golden-model"]),
+                ),
             ),
             (
                 "shell",
@@ -669,15 +685,27 @@ mod tests {
         vec![
             (
                 "spawn-by-cwd/claude",
-                AgentLaunch::harness("claude", crate::commands::NEW_AGENT_OUTPUT_FORMAT, Vec::new()),
+                AgentLaunch::harness(
+                    "claude",
+                    crate::commands::NEW_AGENT_OUTPUT_FORMAT,
+                    Vec::new(),
+                ),
             ),
             (
                 "spawn-by-cwd/codex",
-                AgentLaunch::harness("codex", crate::commands::NEW_AGENT_OUTPUT_FORMAT, Vec::new()),
+                AgentLaunch::harness(
+                    "codex",
+                    crate::commands::NEW_AGENT_OUTPUT_FORMAT,
+                    Vec::new(),
+                ),
             ),
             (
                 "smoke-bin/claude-json",
-                AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, strings(&["--model", "golden-model"])),
+                AgentLaunch::harness(
+                    "claude",
+                    AgentOutputFormat::StreamJson,
+                    strings(&["--model", "golden-model"]),
+                ),
             ),
         ]
     }
@@ -863,7 +891,10 @@ mod tests {
             let rig = Rig::noop();
             let mut p = profile_of(command.clone(), golden_env());
             p.presets = attachments(true, &["/team/a.md"]).presets;
-            if backend::can_resume_stored_session(crate::backend::native::native_harness(&command).expect("a native launch"), &command) {
+            if backend::can_resume_stored_session(
+                crate::backend::native::native_harness(&command).expect("a native launch"),
+                &command,
+            ) {
                 p.backend_session_id = Some(STORED_SID);
             }
             rig.manager.profiles.upsert(p.clone());

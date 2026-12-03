@@ -592,7 +592,10 @@ mod tests {
             matches!(state_of(&rows, "claude", "a"), PluginState::Error(why) if why.contains("built-in")),
             "{rows:?}"
         );
-        assert!(matches!(state_of(&rows, "mine", "a"), PluginState::Error(_)));
+        assert!(matches!(
+            state_of(&rows, "mine", "a"),
+            PluginState::Error(_)
+        ));
         assert_eq!(state_of(&rows, "other", "b"), PluginState::Ready);
         assert!(registry.get("claude").is_none() && registry.get("mine").is_none());
         assert!(registry.get("other").is_some());
@@ -628,7 +631,10 @@ mod tests {
         let state = registry.wait_while_loading("wh", started + Duration::from_secs(30));
         changer.join().unwrap();
         assert_eq!(state, Some(PluginState::Error("gave up".to_owned())));
-        assert!(started.elapsed() < Duration::from_secs(30), "the change ended the wait");
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the change ended the wait"
+        );
         assert_eq!(registry.revision(), before + 1);
         assert_eq!(*heard.lock().unwrap(), vec![before + 1]);
         std::fs::remove_dir_all(&root).unwrap();

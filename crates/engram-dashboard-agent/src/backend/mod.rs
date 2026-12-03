@@ -507,7 +507,8 @@ impl InputEncoder {
         bytes: &[u8],
         msg_uuid: Uuid,
     ) -> Option<crate::types::OutputEvent> {
-        native::harness_for_encoder(*self)?.input_echo_event(&String::from_utf8_lossy(bytes), msg_uuid)
+        native::harness_for_encoder(*self)?
+            .input_echo_event(&String::from_utf8_lossy(bytes), msg_uuid)
     }
 
     /// The submit (turn start) bytes that must be sent once more **as a separate write** after the encoded body. `None` = the one body
@@ -579,7 +580,10 @@ pub fn input_encoder(harness: &dyn AgentHarness, c: &AgentLaunch) -> InputEncode
 ///
 /// ★Symmetry★: the output-direction pair of `input_encoder`. Decision and real decoder are owned by [`AgentHarness::output_decoder`]; this
 ///   function only forwards — the session knows only the encoder tag, the transport only `dyn OutputDecoder` (ADR-0004).
-pub fn output_decoder(harness: &dyn AgentHarness, c: &AgentLaunch) -> Option<Box<dyn OutputDecoder>> {
+pub fn output_decoder(
+    harness: &dyn AgentHarness,
+    c: &AgentLaunch,
+) -> Option<Box<dyn OutputDecoder>> {
     harness.output_decoder(c)
 }
 
@@ -682,13 +686,18 @@ mod tests {
         cwd: &Path,
         fs: &dyn LaunchFs,
     ) -> Result<LaunchArtifacts, String> {
-        super::materialize(harness(c), c, kit, cwd, fs, &CallCtx::capped()).map_err(|e| e.to_string())
+        super::materialize(harness(c), c, kit, cwd, fs, &CallCtx::capped())
+            .map_err(|e| e.to_string())
     }
     /// Every native harness's settings view, in registration order.
     fn settings_views() -> Vec<Arc<dyn SettingsView>> {
         native::registrations()
             .iter()
-            .filter_map(|r| (r.harness)().settings_view(&CallCtx::capped()).expect("native"))
+            .filter_map(|r| {
+                (r.harness)()
+                    .settings_view(&CallCtx::capped())
+                    .expect("native")
+            })
             .collect()
     }
 
@@ -970,8 +979,16 @@ mod tests {
             AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec![]),
         ];
         let mut all = per_variant.to_vec();
-        all.push(AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]));
-        all.push(AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![]));
+        all.push(AgentLaunch::harness(
+            "claude",
+            AgentOutputFormat::StreamJson,
+            vec![],
+        ));
+        all.push(AgentLaunch::harness(
+            "codex",
+            AgentOutputFormat::StreamJson,
+            vec![],
+        ));
         all
     }
 
@@ -1144,14 +1161,18 @@ mod tests {
     fn expected_codec_axis(c: &AgentLaunch) -> (InputEncoder, bool, TransportShape) {
         // (input_encoder, whether there is an output_decoder, transport_shape)
         match (kind(c), c.mode()) {
-            (Kind::Claude, Some(AgentOutputFormat::Terminal)) => (InputEncoder::Raw, false, TransportShape::Pty),
+            (Kind::Claude, Some(AgentOutputFormat::Terminal)) => {
+                (InputEncoder::Raw, false, TransportShape::Pty)
+            }
             (Kind::Claude, Some(AgentOutputFormat::StreamJson)) => (
                 InputEncoder::ClaudeStreamJson,
                 true,
                 TransportShape::StdioNdjson,
             ),
             (Kind::Program, _) => (InputEncoder::Raw, false, TransportShape::Pty),
-            (Kind::Codex, Some(AgentOutputFormat::Terminal)) => (InputEncoder::Raw, false, TransportShape::Pty),
+            (Kind::Codex, Some(AgentOutputFormat::Terminal)) => {
+                (InputEncoder::Raw, false, TransportShape::Pty)
+            }
             // ★This row's point: the app-server mode's encoder is not `Raw`★ — `Raw` would make the session emit a CR **as a separate
             //   call** after the body, and the envelope-building link would read it as one more body and open an empty turn.
             (Kind::Codex, Some(AgentOutputFormat::StreamJson)) => (
@@ -1222,19 +1243,20 @@ mod tests {
                 //   tells PTY (false · ADR-0245) from pipes.
                 TransportShape::StdioBidiJson => (false, false),
             };
-            let parts = harness(c).open_spawn(
-                c,
-                &probe,
-                80,
-                24,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &LaunchArtifacts::default(),
-            )
-            .expect("open_spawn");
+            let parts = harness(c)
+                .open_spawn(
+                    c,
+                    &probe,
+                    80,
+                    24,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &LaunchArtifacts::default(),
+                )
+                .expect("open_spawn");
             let caps = parts.transport.capabilities();
             let actual = (caps.output.terminal_bytes, caps.control.resize);
             parts.transport.shutdown();
@@ -1519,10 +1541,16 @@ mod tests {
     #[test]
     fn each_native_settings_view_is_keyed_by_its_harness_id() {
         let ids: Vec<&str> = native::registrations().iter().map(|r| r.id).collect();
-        let keys: Vec<String> = settings_views().iter().map(|v| v.backend().to_owned()).collect();
+        let keys: Vec<String> = settings_views()
+            .iter()
+            .map(|v| v.backend().to_owned())
+            .collect();
         assert_eq!(keys, ids);
         for (r, launch) in native::registrations().iter().map(|r| {
-            (r, AgentLaunch::harness(r.id, AgentOutputFormat::Terminal, vec![]))
+            (
+                r,
+                AgentLaunch::harness(r.id, AgentOutputFormat::Terminal, vec![]),
+            )
         }) {
             assert_eq!(crate::launch::backend_word(&launch), r.id);
         }

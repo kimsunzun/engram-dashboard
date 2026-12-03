@@ -293,7 +293,14 @@ mod tests {
         let fs = MemLaunchFs::default();
         let command = command(AgentOutputFormat::Terminal);
         let artifacts = ClaudeBackend
-            .materialize(&command, &kit, &root().join("work"), &fs, &CallCtx::capped()).map_err(|e| e.to_string())
+            .materialize(
+                &command,
+                &kit,
+                &root().join("work"),
+                &fs,
+                &CallCtx::capped(),
+            )
+            .map_err(|e| e.to_string())
             .unwrap();
 
         let settings = vol().join("settings.json");
@@ -342,7 +349,15 @@ mod tests {
 
         let confined = MemLaunchFs::default();
         assert_eq!(
-            crate::backend::materialize(crate::backend::native::native_harness(&command).expect("a native launch"), &command, &kit, &root().join("work"), &confined, &crate::backend::CallCtx::capped()).map_err(|e| e.to_string()),
+            crate::backend::materialize(
+                crate::backend::native::native_harness(&command).expect("a native launch"),
+                &command,
+                &kit,
+                &root().join("work"),
+                &confined,
+                &crate::backend::CallCtx::capped()
+            )
+            .map_err(|e| e.to_string()),
             Ok(artifacts)
         );
         assert_eq!(confined.paths(), fs.paths());
@@ -579,7 +594,16 @@ mod tests {
             dir: library("one"),
         }];
         let fs = MemLaunchFs::default();
-        let result = crate::backend::materialize(crate::backend::native::native_harness(&command(AgentOutputFormat::Terminal)).expect("a native launch"), &command(AgentOutputFormat::Terminal), &kit, &root().join("work"), &fs, &crate::backend::CallCtx::capped()).map_err(|e| e.to_string());
+        let result = crate::backend::materialize(
+            crate::backend::native::native_harness(&command(AgentOutputFormat::Terminal))
+                .expect("a native launch"),
+            &command(AgentOutputFormat::Terminal),
+            &kit,
+            &root().join("work"),
+            &fs,
+            &crate::backend::CallCtx::capped(),
+        )
+        .map_err(|e| e.to_string());
         assert!(result.is_err(), "{result:?}");
     }
 
@@ -664,17 +688,19 @@ mod tests {
         profile_env: Vec<(String, String)>,
     ) -> CommandSpec {
         let (artifacts, _) = materialized(kit);
-        ClaudeBackend.build_spec(
-            &command(output_format),
-            mode,
-            Some(SID),
-            None,
-            root().join("work"),
-            profile_env,
-            control,
-            &artifacts.unwrap(),
-            &CallCtx::capped(),
-        ).expect("a native harness builds its spec")
+        ClaudeBackend
+            .build_spec(
+                &command(output_format),
+                mode,
+                Some(SID),
+                None,
+                root().join("work"),
+                profile_env,
+                control,
+                &artifacts.unwrap(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec")
     }
 
     /// `template` split on spaces, with each `{NAME}` replaced by its path (paths may hold spaces).

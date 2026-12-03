@@ -1107,7 +1107,11 @@ fn agent_profile(name: &str, model: &str, workspace: &Path) -> AgentProfile {
     // (ADR-0101 WYSIWYA).
     let mut profile = AgentProfile::new(
         name.to_string(),
-        AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec!["--model".to_string(), model.to_string()]),
+        AgentLaunch::harness(
+            "claude",
+            AgentOutputFormat::StreamJson,
+            vec!["--model".to_string(), model.to_string()],
+        ),
         workspace.to_path_buf(),
         vec![],
         false,
