@@ -275,19 +275,22 @@ try {
     const st = (s) => (typeof s === 'string' ? s : JSON.stringify(s))
     for (const a of agents) console.log(`${a.id}\t${a.label}\t${st(a.status)}\t${a.cwd}`)
   } else if (op === 'spawn') {
-    const cwd = rest[0]
-    if (!cwd) throw new Error('usage: engram spawn <cwd>')
+    // v10 wire: the harness is required (the daemon refuses a packet without `launch`); a mode left out = the harness's default.
+    const [cwd, harness, mode] = rest
+    if (!cwd || !harness) throw new Error('usage: engram spawn <cwd> <harness> [Terminal|StreamJson]')
     const request_id = rid()
-    conn.send({ SpawnByCwd: { cwd, request_id } })
+    const launch = { kind: 'Harness', harness, extra_args: [], ...(mode ? { mode } : {}) }
+    conn.send({ SpawnByCwd: { cwd, launch, request_id } })
     const reply = await conn.waitFor((m) => m.Spawned && m.Spawned.request_id === request_id)
     console.log('spawned:', reply.Spawned.agent.id, reply.Spawned.agent.name)
   } else if (op === 'spawn-claude') {
-    // ★claude takes 2 steps★: CreateProfile (register) → SpawnProfile (real spawn). SpawnByCwd (= spawn) is an empty shell (cmd.exe),
-    //   so an agent-to-agent message demo needs claude. output_format StreamJson = structured rendering (chat UI, ADR-0044).
+    // Two steps: CreateProfile (register) → SpawnProfile (real spawn). Mode StreamJson = structured rendering (chat UI, ADR-0044) —
+    //   CreateProfile's own default is Terminal, so it is named.
     const cwd = rest[0]
     if (!cwd) throw new Error('usage: engram spawn-claude <cwd>')
     const rid1 = rid()
-    conn.send({ CreateProfile: { name: cwd, cwd, extra_args: [], env: [], auto_restore: false, output_format: 'StreamJson', request_id: rid1 } })
+    const launch = { kind: 'Harness', harness: 'claude', mode: 'StreamJson', extra_args: [] }
+    conn.send({ CreateProfile: { name: cwd, cwd, env: [], auto_restore: false, launch, request_id: rid1 } })
     const created = await conn.waitFor((m) => (m.Created && m.Created.request_id === rid1) || (m.Error && m.Error.request_id === rid1))
     if (created.Error) throw new Error('CreateProfile failed: ' + created.Error.message)
     const profileId = created.Created.profile.id
@@ -332,7 +335,7 @@ try {
     conn.send(JSON.parse(json))
     await new Promise((r) => setTimeout(r, 3000))
   } else {
-    console.log('engram <list | spawn <cwd> | spawn-claude <cwd> | send <name|id> <text...> | reparent <childProfileId> <parentProfileId|null> | raw <json>>')
+    console.log('engram <list | spawn <cwd> <harness> [mode] | spawn-claude <cwd> | send <name|id> <text...> | reparent <childProfileId> <parentProfileId|null> | raw <json>>')
   }
   process.exit(0)
 } catch (e) {

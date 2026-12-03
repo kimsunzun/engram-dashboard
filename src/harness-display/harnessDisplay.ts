@@ -1,5 +1,5 @@
-// The one frontend place that names agent harness ids (TRD S52.3 §3.5): the display of each known id (title · marker · panel tone class) and the
-//   ids the existing create commands route to. Everything else reads a harness id as an opaque word and asks here how to show it.
+// ADR-0441 · ADR-0448: the one frontend place that names agent harness ids — the display of each known id (title · marker · panel tone class)
+//   and the ids the create commands route to. Everything else reads a harness id as an opaque word and asks here how to show it.
 // ★Notation, not renderer★: who you talk to (title · marker · tone), not what to draw — renderer selection stays the single field
 //   `capabilities.output.structured` (`api/types.ts` AgentLaunch).
 // ★No control surface added★: display values derived from the profile's launch — no setting, no screen state, no command; the way to change
@@ -14,10 +14,10 @@ import type { AgentLaunch } from '../api/types'
 import { ClaudeMascot } from './ClaudeMascot'
 import { CodexMascot } from './CodexMascot'
 
-/** The built-in harness ids the existing create commands route to (`agentlist.createAgent` · `createTerminal` · `createJson` → claude, `createCodex` · `createCodexJson` → codex). */
+/** The built-in harness ids the labelled create commands route to: `agentlist.createAgent` · `createTerminal` · `createJson` (the "Claude Code" items) → claude, `createCodex` · `createCodexJson` (the "Codex" items) → codex. */
 export const BUILTIN_HARNESS = { claude: 'claude', codex: 'codex' } as const
 
-/** The harness a create command of this window starts when its caller names none — `slot.createAgentHere` and the claude create-menu commands. The frontend `agent.spawn` has no default (ADR-0448). */
+/** The harness `slot.createAgentHere` starts — a create door whose label names no harness. The frontend `agent.spawn` has no default (ADR-0448). */
 export const DEFAULT_HARNESS: string = BUILTIN_HARNESS.claude
 
 export interface HarnessDisplay {

@@ -277,7 +277,7 @@ export interface AgentClient {
   listProfiles(): Promise<AgentProfile[]>
   /**
    * Registers a profile that launches agent harness `harness` (any id — the daemon refuses one it does not accept) and does not spawn it.
-   * `mode` picks the render mode, fixed at creation (ADR-0044 · ADR-0078): 'Terminal'=PTY (xterm), 'StreamJson'=headless NDJSON (RichSlot). Omitted = the harness's default (the daemon picks it).
+   * `mode` picks the render mode, fixed at creation (ADR-0044 · ADR-0078): 'Terminal'=PTY (xterm), 'StreamJson'=headless NDJSON (RichSlot). Omitted = `'Terminal'` (the daemon's default for `CreateProfile` — unlike `spawnAgent`, whose omitted mode is the harness's default).
    */
   createHarnessProfile(
     name: string,

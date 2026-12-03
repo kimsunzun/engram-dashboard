@@ -327,7 +327,7 @@ describe('profile creation (CreateProfile envelope)', () => {
     await expect(p).resolves.toEqual(profile)
   })
 
-  // A mode the caller leaves out is left out of the packet — the daemon picks the harness's default; an empty or made-up mode would be refused.
+  // A mode the caller leaves out is left out of the packet — the daemon fills `CreateProfile`'s default (`Terminal`); an empty or made-up mode would be refused.
   it('createHarnessProfile (mode omitted) → launch carries no mode key', async () => {
     const t = new MockTransport()
     const c = new ProtocolClient(t)

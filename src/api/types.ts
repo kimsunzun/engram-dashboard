@@ -89,7 +89,7 @@ export interface AgentStatusChanged {
 export type AgentOutputFormat = 'Terminal' | 'StreamJson'
 
 /**
- * What an agent launches — an agent harness by id (`mode` omitted = the harness's default) or a plain program. The profile's `command` and the two create packets (`SpawnByCwd.launch` · `CreateProfile.launch`) carry it.
+ * What an agent launches — an agent harness by id or a plain program. A harness `mode` left out is filled by the daemon per packet (`SpawnByCwd` the harness's default, `CreateProfile` `Terminal`); a stored profile carries it. The profile's `command` and the two create packets (`SpawnByCwd.launch` · `CreateProfile.launch`) carry it.
  * The generated wire type itself (`AgentSpawnCommand` — not the protocol's `AgentCommand`, which is the command to the daemon).
  * ★Not for renderer selection★ — `capabilities.output.structured` alone decides which slot launches (terminal · rich · DOM). Labelling **within** one renderer (title · mark · tint) reads the harness id here through `harness-display/`.
  */

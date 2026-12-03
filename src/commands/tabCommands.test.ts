@@ -521,7 +521,7 @@ describe('agent.spawnInto → spawn_into', () => {
   })
 
   it('an invalid mode throws before the spawn', () => {
-    expect(() => run('agent.spawnInto', { cwd: 'C:/work', harness: 'claude', mode: 'chat' })).toThrow(/mode must be/)
+    expect(() => run('agent.spawnInto', { cwd: 'C:/work', harness: 'claude', mode: 'chat' })).toThrow(/agent\.spawnInto: invalid mode: chat/)
     expect(invoke).not.toHaveBeenCalledWith('spawn_into', expect.anything())
   })
 })

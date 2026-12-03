@@ -11,7 +11,7 @@ import type {
   WindowControlOutcome,
 } from '../api/layoutTypes'
 import { t } from '../i18n'
-import { matchDeclaredSpelling } from './enumArg'
+import { matchDeclaredSpelling, optionalModeArg } from './enumArg'
 import { register } from './registry'
 import { readWindowLabelFromHash, useViewStore } from '../store/viewStore'
 import type { WindowTabsPayload } from '../store/viewStore'
@@ -222,16 +222,6 @@ function optionalUuidArg(v: unknown, name: string): string | null {
   return v
 }
 
-const SPAWN_MODES = ['Terminal', 'StreamJson'] as const
-
-/** The `mode` of `agent.spawnInto`: unspecified = null (the harness's default); present but not a mode → throw before invoke, like optionalUuidArg. */
-function optionalModeArg(v: unknown): (typeof SPAWN_MODES)[number] | null {
-  if (v === undefined || v === null) return null
-  const matched = matchDeclaredSpelling(v, SPAWN_MODES)
-  if (!matched) throw new Error(`[agent.spawnInto] mode must be Terminal or StreamJson (got: ${JSON.stringify(v)})`)
-  return matched
-}
-
 // SlotContent union tag whitelist (set_slot_content validation — ADR-0060/0063). ★Order = declared spelling★: whatever letter case the caller uses, the tag sent to the backend folds to an element of this array (CLI and this surface must agree).
 const SLOT_CONTENT_TYPES = ['empty', 'agent', 'agent_list', 'usage', 'reference_graph'] as const
 
@@ -325,7 +315,7 @@ register({
     // ADR-0448: the harness and mode words of the bus `agent.spawnInto --harness --mode`. The harness is passed on as given — the daemon is the
     //   one place that refuses a missing or unknown id; the mode folds to its declared spelling here (the shell reads it as an enum).
     const harness = typeof args?.harness === 'string' ? args.harness : null
-    const mode = optionalModeArg(args?.mode)
+    const mode = optionalModeArg('agent.spawnInto', 'mode', args?.mode) ?? null
     return invoke<string>('spawn_into', {
       window: resolveWindow('agent.spawnInto', args),
       tab,

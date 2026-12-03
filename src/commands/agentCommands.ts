@@ -10,8 +10,8 @@ import { agentClient } from '../api/clientFactory'
 import { INPUT_LOCKED_REFUSAL } from '../api/agentClient'
 import { refreshProfiles } from '../store/eventBus'
 import { pendingInterrupt, useInterruptStore } from '../store/interruptStore'
-import { BUILTIN_HARNESS, DEFAULT_HARNESS } from '../harness-display/harnessDisplay'
-import { matchDeclaredSpelling } from './enumArg'
+import { BUILTIN_HARNESS } from '../harness-display/harnessDisplay'
+import { optionalModeArg } from './enumArg'
 import { register } from './registry'
 import { registerSlotMenu } from './slotMenu'
 
@@ -40,21 +40,11 @@ async function createReservedProfile(harness: string, outputFormat: AgentOutputF
 //   trust modal blocks a non-human caller) died by measurement — that modal is TUI-only. `agentCommands.test.ts` measures that both
 //   entry points make the same profile.
 
-// ★ADR-0078★: AgentOutputFormat boundary validator — a compile-time union is no runtime defence, so narrow to an allowlist
-//   of valid values. Unspecified (undefined/null) defaults to 'StreamJson' (back-compat). Specified but neither of the two valid values
-//   → an explicit throw instead of a silent no-op or passing it to the backend (includes the bad value — §5 LLM/cdp debugging).
-// ★Callers may use any letter case; the outgoing value may not★: removes the mismatch where the same word works via the CLI
-//   but not via this surface (user decision 2026-09-23 — the same decision as the Rust-side `AgentBackendKind` deserialization and the command bus enum
-//   folding). What goes out after folding here is always the declared spelling below, so the wire value is byte-identical to before.
-const VALID_OUTPUT_FORMATS: readonly AgentOutputFormat[] = ['Terminal', 'StreamJson']
-function coerceMode(command: string, raw: unknown): AgentOutputFormat {
-  const matched = matchDeclaredSpelling(raw, VALID_OUTPUT_FORMATS)
-  if (matched) return matched
-  throw new Error(`${command}: invalid mode: ${String(raw)} (valid: 'Terminal' | 'StreamJson')`)
-}
+// ★ADR-0078★: the outputFormat of `agentlist.createAgent` — a compile-time union is no runtime defence, so the shared check narrows it
+//   (`optionalModeArg`: any letter case in, the declared spelling out — user decision 2026-09-23; a bad value throws, naming the argument).
+//   Unspecified defaults to 'StreamJson' (back-compat).
 function coerceOutputFormat(raw: unknown): AgentOutputFormat {
-  if (raw === undefined || raw === null) return 'StreamJson'
-  return coerceMode('agentlist.createAgent', raw)
+  return optionalModeArg('agentlist.createAgent', 'outputFormat', raw) ?? 'StreamJson'
 }
 
 register({
@@ -81,7 +71,7 @@ register({
     if (typeof harness !== 'string' || !harness.trim()) {
       throw new Error(`agent.spawn: harness is required: ${String(harness)}`)
     }
-    const mode = args?.mode === undefined || args?.mode === null ? undefined : coerceMode('agent.spawn', args.mode)
+    const mode = optionalModeArg('agent.spawn', 'mode', args?.mode)
     return agentClient.spawnAgent(cwd.trim(), harness.trim(), mode)
   },
 })
@@ -198,7 +188,7 @@ register({
   //   allowlist (AgentOutputFormat is a compile-time union, no runtime enum): unspecified → default,
   //   a bad value → an explicit throw instead of silently flowing to the backend (the same fail-loud as agent.spawn/rename — includes the bad value
   //   for LLM/cdp debugging).
-  run: async (args) => createReservedProfile(DEFAULT_HARNESS, coerceOutputFormat(args?.outputFormat)),
+  run: async (args) => createReservedProfile(BUILTIN_HARNESS.claude, coerceOutputFormat(args?.outputFormat)),
 })
 
 register({
@@ -206,7 +196,7 @@ register({
   title: () => t('agent.createTerminal'),
   category: 'agent',
   // ★ADR-0078★: creation with the render mode fixed to Terminal (xterm PTY) — submenu leaf. The mode is settled at creation time and immutable afterwards.
-  run: async () => createReservedProfile(DEFAULT_HARNESS, 'Terminal'),
+  run: async () => createReservedProfile(BUILTIN_HARNESS.claude, 'Terminal'),
 })
 
 register({
@@ -239,7 +229,7 @@ register({
   title: () => t('agent.createJson'),
   category: 'agent',
   // ★ADR-0078★: creation with the render mode fixed to StreamJson (headless NDJSON→RichSlot) — submenu leaf. Settled at creation time, immutable.
-  run: async () => createReservedProfile(DEFAULT_HARNESS, 'StreamJson'),
+  run: async () => createReservedProfile(BUILTIN_HARNESS.claude, 'StreamJson'),
 })
 
 // ★ADR-0078★: the agent_list pane menu "Create agent" as a one-level submenu container — the render mode is picked *at creation time*

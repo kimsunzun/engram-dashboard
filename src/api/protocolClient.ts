@@ -133,7 +133,7 @@ function refusesCause(band: Band | null): boolean {
   return band !== null && (band.kind === 'version' || band.refused)
 }
 
-/** A harness launch as the create packets carry it — `mode` omitted = the harness's default (the key is left out, not sent empty). */
+/** A harness launch as the create packets carry it. `mode` omitted = the key is left out, not sent empty — the daemon fills it per packet: `SpawnByCwd` the harness's default, `CreateProfile` `Terminal`. */
 function harnessLaunch(harness: string, mode: AgentOutputFormat | undefined, extraArgs: string[]): AgentLaunch {
   return mode === undefined
     ? { kind: 'Harness', harness, extra_args: extraArgs }

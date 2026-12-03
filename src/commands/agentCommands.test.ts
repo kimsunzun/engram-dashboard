@@ -74,7 +74,7 @@ describe('agent.spawn routing', () => {
   })
 
   it('an invalid mode → throw, nothing sent', () => {
-    expect(() => run('agent.spawn', { cwd: 'C:/x', harness: 'claude', mode: 'chat' })).toThrow(/invalid mode/)
+    expect(() => run('agent.spawn', { cwd: 'C:/x', harness: 'claude', mode: 'chat' })).toThrow(/agent\.spawn: invalid mode: chat/)
     expect(clientMock.spawnAgent).not.toHaveBeenCalled()
   })
 
@@ -247,7 +247,7 @@ describe('agent_list creation-family routing', () => {
 
   it('createAgent (parametric): invalid outputFormat → explicit throw + no profile made', async () => {
     // Validation comes before the dialog (open), so neither the folder pick nor createHarnessProfile runs.
-    await expect(run('agentlist.createAgent', { outputFormat: 'invalid' })).rejects.toThrow(/invalid/)
+    await expect(run('agentlist.createAgent', { outputFormat: 'invalid' })).rejects.toThrow(/invalid outputFormat: invalid/)
     expect(clientMock.createHarnessProfile).not.toHaveBeenCalled()
     expect(clientMock.spawnAgent).not.toHaveBeenCalled()
   })

@@ -105,7 +105,7 @@ for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; sour
 
 - 명령 목록은 앱에게 묻는다: `node scripts/cdp.mjs eval "window.__engramCmd.list().map(c=>c.id).sort()"`.
 - 실행 = `window.__engramCmd.run('<id>', { … })`.
-- 에이전트 띄우기 = `run('agent.spawnInto', { cwd: '<$QA_TMP 아래 폴더>', backend: 'claude' | 'codex' })` → 새 AgentId. 끄기 = `run('agent.kill', { agentId })`.
+- 에이전트 띄우기 = `run('agent.spawnInto', { cwd: '<$QA_TMP 아래 폴더>', harness: 'claude' | 'codex', mode?: 'Terminal' | 'StreamJson' })` → 새 AgentId. `harness` 는 꼭 준다 — 빼면 데몬이 거부한다. `mode` 를 빼면 그 harness 의 기본이다(내장 둘 = `'StreamJson'`). 끄기 = `run('agent.kill', { agentId })`.
 - 칸에 에이전트 올리기 = `run('layout.setSlotContent', { viewId, slotId, content: { type: 'agent', agent_id } })` — `viewId` · `slotId` 는 DOM 의 `[data-view-id]` · `[data-slot-id]`.
 - 챗(JSON) 에이전트 출력은 칸에 올린 뒤 그 칸 DOM 에서 읽는다 — 칸 없는 view 로 구독하면 `buffering` 에 멈춘다.
 - 터미널 칸 글자 = `run('slot.domMode.enable', { slotId })` 뒤 그 칸 `innerText`(평문만 · 부른 창에서만). 되돌리기 = `slot.domMode.disable`.
@@ -115,9 +115,9 @@ for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; sour
 ### 클라이언트 탈출구 — `window.__ENGRAM_AGENT__`
 
 - 창마다 하나이고 릴리스 빌드에도 있다. 레지스트리에 없는 프로필 일을 여기서 한다.
-- `createClaudeProfile(name, cwd, extraArgs, env, autoRestore, outputFormat?)` · `createCodexProfile(…같은 인자)` → 프로필. `spawnProfile(id, resume)` · `deleteProfile(id)` · `setProfileAutoRestore(id, bool)`.
+- `createHarnessProfile(name, cwd, harness, extraArgs, env, autoRestore, mode?)` → 프로필. `harness` 는 `'claude'` · `'codex'` 처럼 꼭 준다. `spawnProfile(id, resume)` · `deleteProfile(id)` · `setProfileAutoRestore(id, bool)`.
 - `env` 는 객체가 아니라 `[키, 값]` 쌍의 배열이다 — 없으면 `[]` 를 넘긴다.
-- `outputFormat` 을 빼면 `'Terminal'` 이다 — 레지스트리 경로의 기본(`'StreamJson'`)과 다르다.
+- `mode` 를 빼면 `'Terminal'` 이다(데몬의 `CreateProfile` 기본) — 레지스트리 `agentlist.createAgent` 의 기본(`'StreamJson'`) · `agent.spawnInto` 의 기본(harness 기본)과 다르다.
 - `window.__engram`(store 스냅샷)은 DEV 빌드에만 있다.
 - view 캐시(`useViewStore`)는 `__engram` 에 없다 — `performance.getEntriesByType('resource')` 에서 페이지가 받은 `/src/store/viewStore.ts…` URL 을 찾아 그 URL 그대로 `import()` 한다(DEV). 쿼리를 뗀 URL 은 빈 새 스토어를 연다.
 

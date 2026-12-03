@@ -1,4 +1,6 @@
-// The one place that folds an enum word from the command argument bag to its **declared spelling**. ★Only letter case is folded — the valid set is not widened★: the value going out is always the spelling in `declared`; an unknown word still falls to `undefined` and each call site does its own rejection (wording · condition).
+// The one place that folds an enum word from the command argument bag to its **declared spelling**. ★Only letter case is folded — the valid set is not widened★: the value going out is always the spelling in `declared`; an unknown word still falls to `undefined` and each call site does its own rejection (wording · condition) — except the render mode, whose check the create commands share (`optionalModeArg`).
+
+import type { AgentOutputFormat } from '../api/types'
 
 /**
 /**
@@ -15,4 +17,19 @@ export function matchDeclaredSpelling<T extends string>(
   if (declared.includes(raw as T)) return raw as T
   const folded = raw.toLowerCase()
   return declared.find(d => d.toLowerCase() === folded)
+}
+
+/** The render modes an agent launches in (ADR-0044 · ADR-0078), in their declared spelling. */
+const AGENT_MODES: readonly AgentOutputFormat[] = ['Terminal', 'StreamJson']
+
+/**
+ * A render-mode argument of a create command (`agent.spawn` · `agent.spawnInto` · `agentlist.createAgent`): absent (`undefined` · `null`) =
+ * `undefined` — the caller decides what that means; a mode word in any letter case = its declared spelling; anything else throws, naming the
+ * command and its own argument `name`, before anything is sent.
+ */
+export function optionalModeArg(command: string, name: string, raw: unknown): AgentOutputFormat | undefined {
+  if (raw === undefined || raw === null) return undefined
+  const matched = matchDeclaredSpelling(raw, AGENT_MODES)
+  if (matched) return matched
+  throw new Error(`${command}: invalid ${name}: ${String(raw)} (valid: 'Terminal' | 'StreamJson')`)
 }

@@ -35,6 +35,21 @@ describe('harnessStore', () => {
     expect(busCommand).toHaveBeenCalledTimes(2)
   })
 
+  // The first pull is out (rows still null) when a harness changes: its answer may be older than the change, so one more pull follows.
+  it('a change notice while the first pull is out → one more pull after it lands, and its rows win', async () => {
+    let answer: (ok: { harnesses: HarnessRow[] }) => void = () => {}
+    busCommand.mockImplementationOnce(() => new Promise(resolve => (answer = resolve)))
+    const next: HarnessRow = { ...ROW, selectable: false, state: 'Disabled' }
+    busCommand.mockResolvedValueOnce({ harnesses: [next] })
+    const first = useHarnessStore.getState().refresh()
+    useHarnessStore.getState().changed()
+    expect(busCommand).toHaveBeenCalledTimes(1)
+    answer({ harnesses: [ROW] })
+    await first
+    await vi.waitFor(() => expect(useHarnessStore.getState().rows).toEqual([next]))
+    expect(busCommand).toHaveBeenCalledTimes(2)
+  })
+
   it('a failed re-ask keeps the rows held and only warns', async () => {
     await useHarnessStore.getState().refresh()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
