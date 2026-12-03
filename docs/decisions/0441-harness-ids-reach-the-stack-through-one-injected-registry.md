@@ -1,7 +1,7 @@
 # ADR-0441: Harness ids reach the stack through one injected registry port with owned handles, case-folded ids, reserved built-in ids and door refusals that keep today's wording
 
-- Status: Accepted (2026-12-03, basis: S52.3 stage TRD `docs/process/S52-agent-harness-plugins/trd-harness-id.md` v4 — deep review PASS (Claude lead + behaviour-neutrality lens, Codex cross-family) after 4 rounds) · partly replaced by ADR-0448 (decisions 3 and 6 door wording and policy home)
-- Related: Amends ADR-0348 (decision 4 policy home) · Amends ADR-0367 (decisions 1 and 3 settings seam) · ADR-0436 · ADR-0438 · ADR-0439 · ADR-0440 · ADR-0398 · ADR-0082 · ADR-0209 · ADR-0279 · ADR-0311 · Amended by ADR-0448 (decisions 3 and 6 door wording and policy home) · Amends ADR-0279 (decision 2 shell word check)
+- Status: Accepted (2026-12-03, basis: S52.3 stage TRD `docs/process/S52-agent-harness-plugins/trd-harness-id.md` v4 — deep review PASS (Claude lead + behaviour-neutrality lens, Codex cross-family) after 4 rounds) · partly replaced by ADR-0448 (decisions 3, 6 and 7 door wording, policy home and bus names)
+- Related: Amends ADR-0348 (decision 4 policy home) · Amends ADR-0367 (decisions 1 and 3 settings seam) · ADR-0436 · ADR-0438 · ADR-0439 · ADR-0440 · ADR-0398 · ADR-0082 · ADR-0209 · ADR-0279 · ADR-0311 · Amended by ADR-0448 (decisions 3, 6 and 7 door wording, policy home and bus names) · Amends ADR-0279 (decision 2 shell word check)
 
 ## Context
 S52.3 moves every place that turns a backend word or an `AgentCommand` variant into behaviour onto harness ids: protocol `AgentBackendKind`, the agent command enum and `LLM_BACKEND_POLICY`, the daemon's spawn conversions, `backend_for` and the usage/settings registries, the asset library's `AgentBackends`. The stage is split: S52.3a moves the ids with no behaviour change (today's claude/codex code registered as native harnesses), S52.3b moves the terminal policy into the built-in plugin.
