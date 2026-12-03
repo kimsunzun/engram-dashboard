@@ -155,8 +155,6 @@ export class ProtocolClient implements AgentClient {
 
   private lastState: ConnectionState
 
-  // ADR-0134: failure reason on the same surface as the connection state; held here because subscribers must be notified even when the state string does not change (the transport knows only state transitions).
-  private connError: string | null = null
   private stateCbs = new Set<(state: ConnectionState) => void>()
 
   constructor(transport: Transport) {
@@ -167,7 +165,6 @@ export class ProtocolClient implements AgentClient {
       const prev = this.lastState
       this.lastState = s
       if (s === 'connected' && prev !== 'connected') {
-        this.connError = null
         // Views are not revived here: socket up ≠ agent exists. Re-requests come from the roster observation (observeRoster) — pushed by broadcast or pulled by getAgents of eventBus.resyncAfterReconnect.
       } else if (s !== 'connected' && prev === 'connected') {
         const lost = new Error('connection lost')
@@ -175,8 +172,6 @@ export class ProtocolClient implements AgentClient {
         this.pending.clear()
         this.detachAllViews()
       }
-      // TRD S21 trd-3-2-u5 R21: a cause never shows under band ② or ① `refused` — drop it when one arrives.
-      if (refusesCause(transport.connectionBand)) this.connError = null
       this.notifyState()
     })
   }
@@ -190,18 +185,11 @@ export class ProtocolClient implements AgentClient {
     return this.transport.connectionBand
   }
 
+  // ADR-0442: the shell is the one writer of the cause (its `ConnectionStatus`); it is read through, never kept here.
   get connectionError(): string | null {
-    return this.connError
-  }
-
-  reportConnectionError(reason: string | null): void {
-    // ★Not recorded while connected, under ② or under ① `refused` (load-bearing)★: the clears are transitions into those states, so a cause written while one holds would wait for a clear that never comes
-    //   (contract on `AgentClient.reportConnectionError`).
-    const blocked = this.transport.connectionState === 'connected' || refusesCause(this.transport.connectionBand)
-    const next = blocked ? null : reason
-    if (this.connError === next) return
-    this.connError = next
-    this.notifyState()
+    // TRD S21 trd-3-2-u5 R21: a cause never shows while connected, under band ② or under ① `refused`.
+    if (this.transport.connectionState === 'connected' || refusesCause(this.transport.connectionBand)) return null
+    return this.transport.connectionCause ?? null
   }
 
   onConnectionStateChange(cb: (state: ConnectionState) => void): () => void {

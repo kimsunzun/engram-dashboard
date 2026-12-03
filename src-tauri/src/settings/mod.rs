@@ -29,6 +29,10 @@ pub const THEME_DEFAULT: &str = "theme.default";
 // ADR-0372
 pub const UI_LANGUAGE: &str = "ui.language";
 
+/// Whether the app starts the daemon when it starts (`"true"` | `"false"`) — read once at the launch start site; a change takes effect at the next app start.
+// ADR-0442
+pub const DAEMON_START_ON_LAUNCH: &str = "daemon.startOnLaunch";
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SettingsError {
     #[error("{0}")]
@@ -410,6 +414,11 @@ impl SettingsService {
     pub fn effective(&self, key: &str) -> Option<String> {
         let def = registry::find(key)?;
         Some(self.lock_state().effective(def).to_string())
+    }
+
+    /// The effective [`DAEMON_START_ON_LAUNCH`] — only `"false"` turns it off.
+    pub fn starts_daemon_on_launch(&self) -> bool {
+        self.effective(DAEMON_START_ON_LAUNCH).as_deref() != Some("false")
     }
 
     /// Called while holding `io` — on failure memory · `rev` stay. A newer-version file = `Conflict` · cannot read the current file = `Unreadable` · write failure = `Internal`.

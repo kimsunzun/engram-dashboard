@@ -2578,7 +2578,7 @@ async fn settings_get_answers_from_the_shared_service() {
         .expect("success reply");
     assert_eq!(all["rev"], 0);
     let items = all["items"].as_array().expect("items");
-    assert_eq!(items.len(), 13);
+    assert_eq!(items.len(), 14);
     assert_eq!(
         items[0],
         json!({"key": "theme.default", "value": "dark", "is_default": true})
@@ -3022,7 +3022,7 @@ async fn settings_schema_describes_the_keys() {
         .await
         .outcome
         .expect("success reply");
-    assert_eq!(all["items"].as_array().expect("items").len(), 13);
+    assert_eq!(all["items"].as_array().expect("items").len(), 14);
 }
 
 /// ADR-0373: the LLM path of a `ui.language` write reaches the language hook, which here does what production does to the layout (`apply::language_changed`), so `tab.list` answers in the new language.

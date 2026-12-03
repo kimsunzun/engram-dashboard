@@ -315,7 +315,8 @@ pub enum DetachedSpawnError {
     Io(io::Error),
 }
 
-/// Launches `exe` so that it outlives this process and its session. It returns only whether it launched — no pid, no waiting.
+/// Launches `exe` so that it outlives this process and its session, without waiting for it. `Ok` = it launched, with the new
+///   process's identity, or `None` when that could not be established — a `None` is never a kill target (ADR-0445).
 ///
 /// Unix: spawns `exe` directly, with no arguments, stdin/stdout/stderr on the null device, the working folder set to `exe`'s folder
 ///   (so it does not pin ours; `exe` must therefore be absolute — a relative path with a folder part would resolve against the new
@@ -324,7 +325,8 @@ pub enum DetachedSpawnError {
 ///   (closing would also close std's exec-error pipe and turn a failed exec into a false success): Linux `close_range`; elsewhere, or
 ///   where `close_range` is missing, a loop up to the descriptor limit read before the spawn, capped — a descriptor above that bound
 ///   can reach the child (accepted, ADR-0430). A waiter thread, created before the spawn, reaps the child when it exits, so it does not
-///   stay a zombie under this process; if the thread cannot be created nothing is spawned.
+///   stay a zombie under this process; if the thread cannot be created nothing is spawned. The identity is the child's pid and
+///   start time, read before the child goes to the waiter — an unreaped child's pid cannot be reused.
 ///
 /// Windows = WMI `Win32_Process.Create`, outside the Job this process is in. The launched process's parent is the WMI
 ///   provider (WmiPrvSE), not this process, so it does not inherit this process's Job (including
@@ -336,8 +338,14 @@ pub enum DetachedSpawnError {
 ///   (measured 2026-06-19); a windowless launch works only through the exe's subsystem.
 /// - On the calling thread COM is initialized as a multithreaded apartment and released before returning; if the thread was already
 ///   initialized in another apartment mode it calls into that apartment and does not release.
-// ADR-0021, ADR-0271, ADR-0430
-pub fn spawn_outside_job(exe: &Path, console: bool) -> Result<(), DetachedSpawnError> {
+/// - Identity = `Create`'s `ProcessId` out-parameter, accepted only if that pid's image is `exe` and it was created no later than the
+///   instant `Create` returned ([`crate::process::launched_identity`]) — a child that already ended and whose pid another program
+///   took fails one of the two. No `ProcessId` in the answer → `None`.
+// ADR-0021, ADR-0271, ADR-0430, ADR-0445
+pub fn spawn_outside_job(
+    exe: &Path,
+    console: bool,
+) -> Result<Option<crate::process::ProcessIdentity>, DetachedSpawnError> {
     #[cfg(windows)]
     {
         // ★Do not pass `CREATE_NO_WINDOW` (0x0800_0000)★ — WMI rejects it with `rv` 21 (Invalid Parameter) (measured 2026-06-17,
@@ -345,10 +353,7 @@ pub fn spawn_outside_job(exe: &Path, console: bool) -> Result<(), DetachedSpawnE
         //   allowed set. `CREATE_NEW_CONSOLE` is accepted.
         const CREATE_NEW_CONSOLE: i32 = 0x0000_0010;
         let create_flags = console.then_some(CREATE_NEW_CONSOLE);
-        match wmi::create(exe, create_flags)? {
-            0 => Ok(()),
-            rv => Err(DetachedSpawnError::Refused { rv }),
-        }
+        launched(wmi::create(exe, create_flags)?, exe)
     }
     #[cfg(unix)]
     {
@@ -357,10 +362,26 @@ pub fn spawn_outside_job(exe: &Path, console: bool) -> Result<(), DetachedSpawnE
     }
 }
 
+/// What one WMI `Create` answer means for [`spawn_outside_job`] — the rules are in its doc.
+#[cfg(windows)]
+fn launched(
+    created: wmi::Created,
+    exe: &Path,
+) -> Result<Option<crate::process::ProcessIdentity>, DetachedSpawnError> {
+    match created.rv {
+        0 => Ok(created
+            .pid
+            .and_then(|pid| crate::process::launched_identity(pid, exe, created.returned_at))),
+        rv => Err(DetachedSpawnError::Refused { rv }),
+    }
+}
+
 /// The unix body of [`spawn_outside_job`] — the rules are in its doc.
 // ADR-0430
 #[cfg(unix)]
-fn spawn_detached(exe: &Path) -> Result<(), DetachedSpawnError> {
+fn spawn_detached(
+    exe: &Path,
+) -> Result<Option<crate::process::ProcessIdentity>, DetachedSpawnError> {
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     let mut cmd = Command::new(exe);
@@ -395,9 +416,13 @@ fn spawn_detached(exe: &Path) -> Result<(), DetachedSpawnError> {
         .map_err(DetachedSpawnError::Io)?;
     // A failed spawn drops `hand_over`, and the thread ends on the closed channel.
     let child = cmd.spawn().map_err(DetachedSpawnError::Io)?;
+    // ADR-0445: read while we still own the unreaped child — once the waiter reaps it, its pid can pass to another process.
+    let pid = child.id();
+    let identity = crate::process::process_creation_time(pid)
+        .map(|start_time| crate::process::ProcessIdentity { pid, start_time });
     // The thread waits on `take` until it receives, so the channel is open.
     let _ = hand_over.send(child);
-    Ok(())
+    Ok(identity)
 }
 
 /// The upper bound of the descriptor loop in [`spawn_detached`]'s child — read here because `getrlimit` is not async-signal-safe.
@@ -459,7 +484,7 @@ fn mark_inherited_close_on_exec(bound: libc::c_int) {
 /// diagnostic tests' job. `Err(Refused)` = a needed WMI object was empty and it stopped before launching (`rv` = `u32::MAX`).
 #[cfg(any(test, feature = "test-support"))]
 pub fn wmi_create_raw(exe: &Path, create_flags: Option<i32>) -> Result<u32, DetachedSpawnError> {
-    wmi::create(exe, create_flags)
+    wmi::create(exe, create_flags).map(|created| created.rv)
 }
 
 #[cfg(test)]
@@ -500,6 +525,23 @@ mod tests {
         path
     }
 
+    // ADR-0445: a `Create` answer without `ProcessId` launched a daemon with no identity — never a kill target; a refusal stays one.
+    #[cfg(windows)]
+    #[test]
+    fn a_create_answer_without_a_process_id_launches_with_no_identity() {
+        let exe = std::env::current_exe().expect("this test");
+        let answer = |rv, pid| wmi::Created {
+            rv,
+            pid,
+            returned_at: u64::MAX,
+        };
+        assert!(matches!(launched(answer(0, None), &exe), Ok(None)));
+        assert!(matches!(
+            launched(answer(9, None), &exe),
+            Err(DetachedSpawnError::Refused { rv: 9 })
+        ));
+    }
+
     /// ADR-0430: the detached child starts in its own folder, leads a new session (so it leaves ours), and is reaped by the waiter
     ///   once it ends — its number does not stay behind as a zombie of this process.
     #[cfg(unix)]
@@ -515,7 +557,7 @@ mod tests {
         );
         crate::testing::wait_until("the script to launch", || {
             match spawn_outside_job(&exe, false) {
-                Ok(()) => Some(()),
+                Ok(_) => Some(()),
                 // `ETXTBSY`: another test thread forked while the script's write descriptor was open here, and that child holds it until
                 //   its own exec — a known race of executing a file just written in a multithreaded process.
                 Err(DetachedSpawnError::Io(e)) if e.raw_os_error() == Some(libc::ETXTBSY) => None,
@@ -580,7 +622,7 @@ mod tests {
         });
         crate::testing::wait_until("the launch", || {
             match spawn_outside_job(Path::new(&exe), false) {
-                Ok(()) => Some(()),
+                Ok(_) => Some(()),
                 // The exe was just written by the outer test — see the same arm in the session test above.
                 Err(DetachedSpawnError::Io(e)) if e.raw_os_error() == Some(libc::ETXTBSY) => None,
                 Err(e) => panic!("launch: {e:?}"),
@@ -663,6 +705,30 @@ mod tests {
                 (presence(pid, start) == Presence::Gone).then_some(())
             });
         }
+    }
+
+    /// ADR-0445: the launch returns the child's own pid and start time.
+    #[cfg(unix)]
+    #[test]
+    fn a_detached_launch_returns_the_childs_pid_and_start_time() {
+        let dir = scratch_dir("identity");
+        let exe = pid_writing_sleeper(&dir);
+        let launched = crate::testing::wait_until("the launch", || {
+            match spawn_outside_job(&exe, false) {
+                Ok(identity) => Some(identity),
+                // The exe was just written — see the same arm in the session test above.
+                Err(DetachedSpawnError::Io(e)) if e.raw_os_error() == Some(libc::ETXTBSY) => None,
+                Err(e) => panic!("launch: {e:?}"),
+            }
+        });
+        let (pid, start) = read_identity(&dir);
+        end_launched(pid, start);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(start.is_some(), "the child's start time could not be read");
+        assert_eq!(
+            launched,
+            start.map(|start_time| crate::process::ProcessIdentity { pid, start_time })
+        );
     }
 
     /// ADR-0430 (R2): the launched daemon outlives the process that launched it.

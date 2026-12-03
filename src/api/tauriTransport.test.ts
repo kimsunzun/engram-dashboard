@@ -42,8 +42,8 @@ function emit(name: string, payload: unknown): void {
 }
 
 /** The shell's `ConnectionStatus` payload (src-tauri binding) — what the event carries and the pull returns. */
-function status(state: string, band: unknown = null): unknown {
-  return { state, band }
+function status(state: string, band: unknown = null, cause: unknown = null): unknown {
+  return { state, band, cause }
 }
 
 // ★Yield many microtasks★: doConnect chains registerListeners (7× await listen) → daemon_connect invoke → connected emit → applyConnectionState → registerOutputChannel (async); blocking the middle with a gate needs several microtask ticks to reach the gate point.
@@ -439,6 +439,24 @@ describe('TauriTransport connection status DTO', () => {
     expect(t.connectionState).toBe('down')
     expect(t.connectionBand).toBeNull()
     warnSpy.mockRestore()
+  })
+
+  // ADR-0442: the shell's start failure cause rides on the status; a cause change alone notifies like a band change.
+  it('reads the cause from the event and the pull and notifies a cause change alone', async () => {
+    const t = new TauriTransport()
+    h.state.connectionStateReply = status('down', { kind: 'not_connected', refused: false }, 'folder problem')
+    await t.init()
+    expect(t.connectionCause).toBe('folder problem')
+    const seen: string[] = []
+    t.onConnectionStateChange((s) => seen.push(s))
+    emit('daemon-connection-state', status('down', { kind: 'not_connected', refused: false }, 'another problem'))
+    expect(t.connectionCause).toBe('another problem')
+    expect(seen).toEqual(['down', 'down'])
+    emit('daemon-connection-state', status('down', { kind: 'not_connected', refused: false }, 'another problem'))
+    // Nothing changed — no notification.
+    expect(seen).toEqual(['down', 'down'])
+    emit('daemon-connection-state', status('down', { kind: 'not_connected', refused: false }, 42))
+    expect(t.connectionCause).toBeNull()
   })
 
   it('an explicit close shows no band', async () => {

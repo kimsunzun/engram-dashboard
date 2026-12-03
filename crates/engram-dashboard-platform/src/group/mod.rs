@@ -29,8 +29,11 @@ mod windows;
 
 #[cfg(windows)]
 pub(crate) use self::windows::resume_suspended_process;
+// `process::launched_identity` reads a launched pid's image and creation time through one handle (ADR-0445).
 #[cfg(all(windows, any(test, feature = "test-support")))]
-pub(crate) use self::windows::{creation_time, image_path, signaled_within};
+pub(crate) use self::windows::signaled_within;
+#[cfg(windows)]
+pub(crate) use self::windows::{creation_time, image_path};
 
 /// The `Err` kind [`GroupRef::watch_births`] and [`GroupRef::unwatch_births`] return when the owner is already gone and there is no group
 ///   — not an OS failure, so kept separate; OS failures in creating, attaching or

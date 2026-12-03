@@ -4,7 +4,7 @@ import { installUiSettings } from './theme/uiSettings'
 import AppLayout from './components/layout/AppLayout'
 import PopoutPage from './pages/PopoutPage'
 import { initEventBus } from './store/eventBus'
-import { agentClient, bootstrapDaemonIfNeeded } from './api/clientFactory'
+import { agentClient, attachDaemonAtBoot } from './api/clientFactory'
 import { retryAsync } from './util/retryInvoke'
 import { useAgentStore } from './store/agentStore'
 // ADR-0055/0064: a single import of the command + slot menu contribution registration manifest — at boot every register(...)·
@@ -50,13 +50,13 @@ function App() {
   useEffect(() => installNativeScrollActivity(), [])
 
   useEffect(() => {
-    // ADR-0021 §1: one explicit ensure at boot — in daemon mode it launches the daemon (an explicit start, not a side effect of a
-    // command). The command path (ensureReady) is attach-only, so without this the daemon does not come up at boot.
-    // Only after start fills the cache (host:port) can the later getAgents/subscription attaches connect, so it is awaited first.
+    // ADR-0442: a window's boot only attaches — the app process starts the daemon at launch (setting `daemon.startOnLaunch`), and no
+    // window starts it on its own (a window that did revived a daemon the user had stopped). The attach is awaited first so the pulls below
+    // find the link already tried.
     void (async () => {
-      await bootstrapDaemonIfNeeded()
+      await attachDaemonAtBoot()
       void initEventBus()
-      // ADR-0102: the boot pull is wrapped in retries — the same pattern as bootstrapDaemonIfNeeded.
+      // ADR-0102: the boot pull is wrapped in retries.
       // Right after the daemon connects, IPC can be momentarily not ready, so a one-shot failure would turn straight into a blank.
       // ★Profiles are retried too★: the tree stays empty until it receives the first list (AgentList), so a single failure means a stuck empty area.
       bootPull('getAgents', () => agentClient.getAgents(), agents => useAgentStore.getState().setAgents(agents))
@@ -66,7 +66,7 @@ function App() {
   }, [])
 
   // The boundary sits inside this component and outside the router — wrapping this component would make 「Redraw」 remount it and rerun the boot effect
-  //   above (daemon ensure · list · profile queries). Only the routed screen needs redrawing.
+  //   above (daemon attach · list · profile queries). Only the routed screen needs redrawing.
   return (
     <RootErrorBoundary>
       <HashRouter>

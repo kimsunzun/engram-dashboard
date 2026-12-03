@@ -65,6 +65,24 @@ fn on_exit_request(code: Option<i32>, prevent: impl FnOnce(), mark_exiting: impl
     }
 }
 
+/// What the launch does about the daemon — the same in every launch mode (ADR-0442).
+#[derive(Debug, PartialEq, Eq)]
+enum LaunchDaemon {
+    /// The one start, origin `Launch`.
+    Start,
+    /// No start — attach to a daemon left running.
+    AttachOnly,
+}
+
+/// `start_on_launch` = the effective `daemon.startOnLaunch`, read once from the settings loaded before the builder.
+fn launch_daemon_plan(start_on_launch: bool) -> LaunchDaemon {
+    if start_on_launch {
+        LaunchDaemon::Start
+    } else {
+        LaunchDaemon::AttachOnly
+    }
+}
+
 // Daemon agent list → the tab auto-name ledger; the connection task calls it after the frontend notice. The layout must be the same instance as human clicks and the bus (ADR-0035: one layout authority). (TRD S26-window-chrome §4-3)
 struct LayoutAgentNames {
     layout: crate::layout::LayoutState,
@@ -251,7 +269,7 @@ pub fn run() {
 
             // ── DaemonClient (single authority of the daemon WS connection) registration ──────────
             // A client owning a dedicated multithreaded runtime (setup is outside a tokio context — `DaemonClient::new_real_with_owned_runtime`).
-            // ★App-startup connect is deferred to T6/connect★: only the cmd plane is wired here; the frontend/boot sequence calls connect/ensure.
+            // Only the cmd plane is wired here; the launch start (or attach) runs after the tray below — windows only attach (ADR-0442).
             match crate::daemon_client::DaemonClient::new_real_with_owned_runtime(
                 router.clone(),
                 registry.clone(),
@@ -315,12 +333,27 @@ pub fn run() {
                 app.handle().exit(STARTUP_FAILED_EXIT_CODE);
                 return Ok(());
             }
-            // TODO(T6/connect): set up the connection automatically at boot via DaemonClient.ensure()/connect().
             if let Err(e) = tray::build_tray(app) {
                 tracing::warn!("failed to create the tray (the app continues): {e}");
             }
             // ADR-0028: daemon liveness cycle (external changes reach the tray and emit too); after build_tray settles the initial icon it pushes only changes.
             tray::spawn_daemon_observer(&app.handle().clone());
+
+            // ADR-0442: the app process starts the daemon at launch in every launch mode when `daemon.startOnLaunch` is on — the token is taken here on the main thread, the start runs on a worker and refreshes the tray icon when it answered; off → it only attaches to a daemon left running. After the command table (the first `LinkUp` registers the shell commands) and after the tray.
+            if let Some(client) = app.try_state::<std::sync::Arc<crate::daemon_client::DaemonClient>>() {
+                let client = client.inner().clone();
+                match launch_daemon_plan(settings.starts_daemon_on_launch()) {
+                    LaunchDaemon::Start => {
+                        let token = client.start_token();
+                        let app = app.handle().clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            client.launch_start_blocking(token);
+                            crate::tray::actions::refresh_tray_icon(&app);
+                        });
+                    }
+                    LaunchDaemon::AttachOnly => client.attach_at_launch(),
+                }
+            }
 
             // `--hidden`: main was not raised at first paint (⑧); here the raise ⑨ gave the popouts is withdrawn (F13 — otherwise the first-paint notice or deadline shows only the popouts while main stays in the tray) and those windows leave the usage interest — one hide path (ADR-0229). The first-paint show decides on the main thread right before showing and this setup is on the main thread too, so it runs only after this withdrawal.
             if hidden {
@@ -564,6 +597,12 @@ mod tests {
         assert!(relaunch_shows(&["C:\\Engram\\engram-dashboard.exe"]));
         assert!(relaunch_shows(&["engram-dashboard.exe", "--other"]));
         assert!(relaunch_shows(&[]));
+    }
+
+    #[test]
+    fn the_launch_starts_the_daemon_only_when_the_setting_is_on() {
+        assert_eq!(launch_daemon_plan(true), LaunchDaemon::Start);
+        assert_eq!(launch_daemon_plan(false), LaunchDaemon::AttachOnly);
     }
 
     #[test]

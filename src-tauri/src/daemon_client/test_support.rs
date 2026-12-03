@@ -56,7 +56,7 @@ impl RecordingEvents {
 
 const STATUS_TAG: &str = "status:";
 
-/// One emitted status as the record writes it: `status:<state word>:<band>` — the state's serialized word (what the frontend receives) and the band as `none` · `not_connected` · `refused` · `version` · `version_can_stop`.
+/// One emitted status as the record writes it: `status:<state word>:<band>` — the state's serialized word (what the frontend receives) and the band as `none` · `not_connected` · `refused` · `version` · `version_can_stop` — then `:<cause>` when a start failure cause rides along.
 pub(crate) fn status_line(status: &ConnectionStatus) -> String {
     let word = serde_json::to_value(status.state).expect("a state word");
     let band = match status.band {
@@ -66,7 +66,11 @@ pub(crate) fn status_line(status: &ConnectionStatus) -> String {
         Some(Band::Version { can_stop: false }) => "version",
         Some(Band::Version { can_stop: true }) => "version_can_stop",
     };
-    format!("{STATUS_TAG}{}:{band}", word.as_str().expect("a string"))
+    let line = format!("{STATUS_TAG}{}:{band}", word.as_str().expect("a string"));
+    match &status.cause {
+        Some(cause) => format!("{line}:{cause}"),
+        None => line,
+    }
 }
 
 pub(crate) fn status_lines(lines: &[String]) -> Vec<String> {

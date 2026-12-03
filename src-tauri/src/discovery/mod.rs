@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use engram_dashboard_base::writable::{probe_write_in, retry_if_vanished};
+use engram_dashboard_platform::process::ProcessIdentity;
 use engram_dashboard_protocol::{DaemonInfo, PROTOCOL_VERSION};
 
 pub mod layout;
@@ -58,7 +59,7 @@ fn unwritable(dir: &Path, e: &std::io::Error) -> DiscoveryError {
 ///
 /// Known limit: what is deleted is the **path** we created, not the directory object (ABA: someone deletes and recreates it under the same name, then our `remove_dir` deletes theirs). Accepted because `remove_dir` deletes only empty directories, and that victim's probe meets `NotFound` and recovers through [`retry_if_vanished`].
 ///
-/// ★Overlapping calls are real★: the tray "turn daemon on" and the boot ensure are not serialized (`src-tauri/src/commands/discovery.rs`), and since this check undoes its own folder, another's probe can trip with `NotFound` — hence [`retry_if_vanished`].
+/// ★Overlapping checks★: this process runs one ensure at a time (the one start, `daemon_client::start` — ADR-0442), but a check another process runs on the same folder is not serialized with it, and since this check undoes its own folder, the other's probe can trip with `NotFound` — hence [`retry_if_vanished`].
 pub fn check_data_dir_writable(dir: &Path) -> Result<(), DiscoveryError> {
     retry_if_vanished(|| check_data_dir_writable_once(dir)).map_err(|e| unwritable(dir, &e))
 }
@@ -135,6 +136,9 @@ pub enum DiscoveryError {
     DataDirUnwritable { path: String, reason: String },
     #[error("io: {0}")]
     Io(String),
+    /// The launch admission is closed (Quit — ADR-0445): nothing was spawned.
+    #[error("the app is quitting — no daemon is started")]
+    LaunchClosed,
 }
 
 // ── injection boundary (trait) ─────────────────────────────────────────────────────────────
@@ -150,8 +154,19 @@ pub trait DaemonReader {
 }
 
 pub trait Spawner {
-    /// Spawn an absolute-path exe.
-    fn spawn(&self, exe: &Path) -> Result<(), DiscoveryError>;
+    /// Spawn an absolute-path exe. `Ok` carries the new process's identity, or `None` when it could not be established.
+    fn spawn(&self, exe: &Path) -> Result<Option<ProcessIdentity>, DiscoveryError>;
+}
+
+/// The admission around the one platform launch call of an ensure: [`LaunchGate::launch`] runs `launch` (or refuses to) and learns
+///   its answer — the spawned identity, "none" or the failure. The caller of [`ensure_daemon`] owns it (the one start).
+// ADR-0445
+pub trait LaunchGate {
+    /// Runs `launch` once if admitted and returns its result; refused → [`DiscoveryError::LaunchClosed`] without calling it.
+    fn launch(
+        &self,
+        launch: &mut dyn FnMut() -> Result<Option<ProcessIdentity>, DiscoveryError>,
+    ) -> Result<Option<ProcessIdentity>, DiscoveryError>;
 }
 
 /// Polling clock: the current time is the base clock plus a sleep that **blocks the thread** (this module is synchronous).
@@ -194,6 +209,7 @@ pub(crate) fn check_acceptable(info: &DaemonInfo, liveness: &dyn PidLiveness) ->
 /// So this function **only reads**; even a wrong decision does not break someone else's file.
 ///
 /// `pre_spawn` = a gate that runs only just before the spawn (the pre-check spot of ADR-0134 decision 4). ★The attach path does not pass it★: attaching to a running daemon needs only reading, and failing because the folder briefly became unwritable would be the worse failure.
+/// `launch` = the admission the spawn call goes through (ADR-0445) — after `pre_spawn`, right around `spawner`.
 #[allow(clippy::too_many_arguments)]
 fn ensure_with(
     reader: &dyn DaemonReader,
@@ -202,6 +218,7 @@ fn ensure_with(
     clock: &dyn Clock,
     exe: &Path,
     pre_spawn: &mut dyn FnMut() -> Result<(), DiscoveryError>,
+    launch: &dyn LaunchGate,
     timeout: Duration,
 ) -> Result<DaemonInfo, DiscoveryError> {
     // Safety net: keep the old DaemonInfo decided dead. If polling times out (possibly the existing daemon was alive, e.g. a single-instance lock conflict), re-check it and return it if live. A broken file's content cannot be trusted, so it is not kept (None).
@@ -240,7 +257,7 @@ fn ensure_with(
     // (b) spawn — one gate before it.
     pre_spawn()?;
     tracing::info!(exe = %exe.display(), "spawning the daemon");
-    spawner.spawn(exe)?;
+    launch.launch(&mut || spawner.spawn(exe))?;
 
     // (c) polling — wait for a new daemon.json until the timeout.
     let deadline = clock.now() + timeout;
@@ -379,11 +396,13 @@ pub fn read_live_daemon(data_dir: &Path) -> Option<DaemonInfo> {
 
 /// `data_dir` = the daemon.json directory (default_data_dir() shared by app and daemon).
 /// `daemon_exe` = path of the daemon executable (made absolute internally with dunce::canonicalize).
+/// `launch` = the admission of the one start (ADR-0445) — the only caller is `daemon_client::start` (ADR-0442).
 pub fn ensure_daemon(
     data_dir: &Path,
     daemon_exe: &Path,
     timeout: Duration,
     console: bool,
+    launch: &dyn LaunchGate,
 ) -> Result<DaemonInfo, DiscoveryError> {
     let daemon_path = DataLayout::new(data_dir).daemon_file();
 
@@ -421,6 +440,7 @@ pub fn ensure_daemon(
         &clock,
         &exe_abs,
         &mut pre_spawn,
+        launch,
         timeout,
     )
 }
@@ -505,7 +525,7 @@ struct WmiSpawner {
 }
 
 impl Spawner for WmiSpawner {
-    fn spawn(&self, exe: &Path) -> Result<(), DiscoveryError> {
+    fn spawn(&self, exe: &Path) -> Result<Option<ProcessIdentity>, DiscoveryError> {
         use engram_dashboard_platform::spawn::{spawn_outside_job, DetachedSpawnError};
         spawn_outside_job(exe, self.console).map_err(|e| match e {
             DetachedSpawnError::Refused { rv } => DiscoveryError::SpawnFailed { rv },

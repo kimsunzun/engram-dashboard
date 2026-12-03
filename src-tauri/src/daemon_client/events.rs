@@ -14,7 +14,7 @@ use super::ConnectionStatus;
 /// Notification port from the daemon connection to the frontend. Called only while no lock is held (ADR-0006). The implementation swallows failures: a window that does not exist yet or a closed channel is no reason to roll back the connection; the frontend recovers on the next broadcast or re-query (same contract as `crate::layout::LayoutEvents`).
 /// These are all the emits the connection task makes — do not widen it with anything else: the port would stop being "what the connection task tells the frontend" and become an "AppHandle stand-in", dragging in things that cannot be set up without a window. A new method is admitted only as a 1:1 relay of one daemon broadcast ([`Self::library_changed`] is one). [`Self::usage_limits_updated`] is the same kind, and its added `labels` · `socket_epoch` are only what the call site hands over — a pure module's result and its own socket marker; matching and re-sending live outside the port (the call site and `super::usage_interest`), the port receives only computed values (TRD S21 usage-limit-slot §6 #23).
 pub(crate) trait DaemonEvents: Send + Sync {
-    /// The link's connection status changed — `(state, band)`, either part. The payload is the frontend contract: the serialized [`ConnectionStatus`] (`src/api/tauriTransport.ts` parses it; the `daemon_connection_state` pull returns the same value).
+    /// The link's connection status changed — `(state, band, cause)`, any part. The payload is the frontend contract: the serialized [`ConnectionStatus`] (`src/api/tauriTransport.ts` parses it; the `daemon_connection_state` pull returns the same value).
     fn connection_status(&self, status: &ConnectionStatus);
 
     /// The full agent list was updated. The frontend's terminal decision stands on this alone (not status_changed — ADR-0005 「status notification split」).
@@ -179,29 +179,41 @@ mod tests {
                 ConnectionStatus {
                     state: ConnectionState::Connected,
                     band: None,
+                    cause: None,
                 },
-                r#"{"state":"connected","band":null}"#,
+                r#"{"state":"connected","band":null,"cause":null}"#,
             ),
             (
                 ConnectionStatus {
                     state: ConnectionState::Reconnecting,
                     band: Some(Band::NotConnected { refused: false }),
+                    cause: None,
                 },
-                r#"{"state":"reconnecting","band":{"kind":"not_connected","refused":false}}"#,
+                r#"{"state":"reconnecting","band":{"kind":"not_connected","refused":false},"cause":null}"#,
             ),
             (
                 ConnectionStatus {
                     state: ConnectionState::Down,
                     band: Some(Band::NotConnected { refused: true }),
+                    cause: None,
                 },
-                r#"{"state":"down","band":{"kind":"not_connected","refused":true}}"#,
+                r#"{"state":"down","band":{"kind":"not_connected","refused":true},"cause":null}"#,
             ),
             (
                 ConnectionStatus {
                     state: ConnectionState::Down,
                     band: Some(Band::Version { can_stop: true }),
+                    cause: None,
                 },
-                r#"{"state":"down","band":{"kind":"version","can_stop":true}}"#,
+                r#"{"state":"down","band":{"kind":"version","can_stop":true},"cause":null}"#,
+            ),
+            (
+                ConnectionStatus {
+                    state: ConnectionState::Down,
+                    band: Some(Band::NotConnected { refused: false }),
+                    cause: Some("cannot write to the data folder".to_owned()),
+                },
+                r#"{"state":"down","band":{"kind":"not_connected","refused":false},"cause":"cannot write to the data folder"}"#,
             ),
         ];
         for (status, wire) in golden {

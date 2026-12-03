@@ -138,14 +138,6 @@ impl LinkSource {
 }
 
 impl EndpointSource for LinkSource {
-    fn ensure(&self, _timeout: Duration) -> Result<Endpoint, String> {
-        self.found
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| "no daemon in this test".to_owned())
-    }
-
     fn current(&self) -> Current {
         self.reads.fetch_add(1, Ordering::SeqCst);
         if let Some(current) = self.current.lock().unwrap().clone() {
@@ -307,6 +299,10 @@ async fn connected_link(s: &Stage) -> Arc<MemoryEndpoint> {
         key: DaemonKey::new("local"),
         address: Address::new("ws://127.0.0.1:5123"),
         credential: Secret::new("t".repeat(64)),
+        daemon: engram_dashboard_platform::process::ProcessIdentity {
+            pid: PID,
+            start_time: START,
+        },
     });
     let connect = {
         let client = s.client.clone();
@@ -864,6 +860,10 @@ async fn version_band_then_a_live_daemon_for_the_re_add(s: &Stage) {
         key: DaemonKey::new("local"),
         address: Address::new("ws://127.0.0.1:5123"),
         credential: Secret::new("t".repeat(64)),
+        daemon: engram_dashboard_platform::process::ProcessIdentity {
+            pid: PID,
+            start_time: START,
+        },
     });
 }
 

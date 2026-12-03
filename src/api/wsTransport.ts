@@ -146,7 +146,7 @@ export class WsTransport implements Transport {
   }
 
   // The command/subscribe path (ProtocolClient.sendCommand/subscribeOutput/resizePty) calls it before every call.
-  // ★Invariant★: this path never spawns — only openSocket(false) (reopen from the cache), so a key press/window resize after the user turns the daemon off cannot revive it (B-1). Spawn happens only in an explicit start();
+  // ★Invariant★: this path never spawns — only openSocket(false) (reopen from the cache), so a key press/window resize after the user turns the daemon off cannot revive it (B-1). Only the shell's one start spawns (ADR-0442);
   //   resetting closedByUser/attempt is also start's job, not here.
   ensureReady(): Promise<void> {
     // Ahead of the closed / no-cache rejections: their "daemon_start" recovery cannot work without a token.
@@ -170,8 +170,8 @@ export class WsTransport implements Transport {
     return this.connectPromise
   }
 
-  // ── Explicit spawn entry point (ADR-0021 §1) ───────────────────────────────────────────────
-// Only boot connect / the user's daemon_start (DaemonControl.start → client.connect → here) calls it. Spawns the daemon (if absent) with discover_daemon and fills the cache. Resets the reconnect state stopped by an earlier close()/exhaustion
+  // ── Explicit connect entry point (ADR-0021 §1) ───────────────────────────────────────────────
+// Only the user's start (DaemonControl.start → client.connect → here) calls it. Reads the live daemon's address with discover_daemon (it never spawns — ADR-0442) and fills the cache. Resets the reconnect state stopped by an earlier close()/exhaustion
 // (clear closedByUser + attempt 0 + clean up the timer in progress) so it can come alive again.
   start(): Promise<void> {
     if (this.ws && this.ws.readyState === WebSocket.OPEN && this._state === 'connected') {
@@ -193,7 +193,7 @@ export class WsTransport implements Transport {
    * Opens one socket, sends Auth, waits for Hello. Resolves on success, rejects on failure (the caller handles it).
    *
    * ADR-0021 ensure / reconnect split:
-   *  - allowDiscover=true (explicit connect): calls discover_daemon (spawns if none) → keeps the result in cachedInfo.
+   *  - allowDiscover=true (explicit connect): calls discover_daemon (the live daemon's address; never spawns — ADR-0442) → keeps the result in cachedInfo.
    *  - allowDiscover=false (reconnect loop): **never discovers or spawns.** Re-reads the current daemon.json through read_daemon_info (no spawn, never wakes a daemon) and **follows a moved daemon** (hot swap · crash respawn — new port);
    *    with no live daemon it makes a last try on the cached host/port, and rejects if there is none (exhausted → down).
    */

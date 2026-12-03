@@ -10,7 +10,6 @@ pub mod actions;
 pub mod core;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -24,6 +23,7 @@ use actions::{AutostartCheck, TrayDaemonClient, TRAY_ID};
 use core::{IconState, MenuAction};
 
 use crate::daemon_client::shutdown::{StopOrigin, StopOutcome, StopPlan};
+use crate::daemon_client::start::{StartOrigin, StartToken};
 use crate::daemon_client::DaemonClient;
 use crate::ui_language::TrayMenuText;
 use crate::ui_text::{tray_label, Lang};
@@ -35,8 +35,6 @@ pub struct TrayIcons {
 }
 
 const ICON_ICO: &[u8] = include_bytes!("../../icons/icon.ico");
-
-const ENSURE_TIMEOUT: Duration = Duration::from_secs(5);
 
 // Create the two tray icon sets. Color = .ico decode via Tauri `Image::from_bytes` (image-ico feature, no separate image crate); gray = the decoded RGBA converted with `core::to_grayscale_rgba` and rebuilt with `Image::new_owned`.
 fn build_icons() -> tauri::Result<TrayIcons> {
@@ -205,7 +203,7 @@ pub fn spawn_daemon_observer(app: &AppHandle) {
 }
 
 // Menu click id → MenuAction → action; every action calls only `actions` (shared side effects).
-// Daemon on/off blocks for seconds (ensure_daemon WMI polling · the stop flight's bound) and `on_menu_event` is on the main thread, so a direct call would freeze the tray · windows — it goes to a `spawn_blocking` worker and on completion updates the icon with `refresh_tray_icon` (main-thread `set_icon`).
+// Daemon on/off blocks for seconds (the one start's search · the stop flight's bound) and `on_menu_event` is on the main thread, so a direct call would freeze the tray · windows — it goes to a `spawn_blocking` worker and on completion updates the icon with `refresh_tray_icon` (main-thread `set_icon`).
 fn dispatch_menu(app: &AppHandle, menu_id: &str) {
     let Some(action) = core::action_for_menu_id(menu_id) else {
         tracing::warn!("[tray] unknown menu id: {menu_id}");
@@ -226,20 +224,25 @@ enum DaemonOp {
 
 fn spawn_daemon_action(app: &AppHandle, op: DaemonOp) {
     let app = app.clone();
+    let client = app
+        .try_state::<Arc<DaemonClient>>()
+        .map(|client| client.inner().clone());
+    // ADR-0442: taken here on the main thread, so the start shows as starting before the worker runs.
+    let token = match op {
+        DaemonOp::Start => client.as_ref().map(|client| client.start_token()),
+        DaemonOp::Stop => None,
+    };
     // A worker panic is not guarded (intentional): in the production shell the hook turns a panic in the closure below into a shell exit (ADR-0292), so an RAII drop guard (SignalOnDrop) to revive the icon update has no place. In a test build without the hook a panic before set/refresh only misses that click's icon update, and the next on/off click's probe recovers the state.
     tauri::async_runtime::spawn_blocking(move || {
-        let client = app
-            .try_state::<Arc<DaemonClient>>()
-            .map(|client| client.inner().clone());
-        let client = client
+        let tray_client = client
             .as_ref()
             .map(|client| client as &dyn TrayDaemonClient);
         match op {
             DaemonOp::Start => {
-                start_daemon(client, launch_daemon);
+                start_daemon(tray_client, || launch_daemon(client.as_deref(), token));
                 actions::refresh_tray_icon(&app);
             }
-            DaemonOp::Stop => match stop_daemon(client) {
+            DaemonOp::Stop => match stop_daemon(tray_client) {
                 AfterStop::ForceDown => actions::force_daemon_down(&app),
                 AfterStop::Probe => actions::refresh_tray_icon(&app),
             },
@@ -247,37 +250,34 @@ fn spawn_daemon_action(app: &AppHandle, op: DaemonOp) {
     });
 }
 
-/// Tray 「Start daemon」 (R10): `launch`, then the attach even if the launch failed or timed out — a daemon that comes up later is found by the link's background retries. A stop in flight is not waited out (`daemon_client::shutdown`).
+/// Tray 「Start daemon」 (R10): `launch` = the one start, which attaches to the daemon it found; after a failed or timed-out start the link attaches in the background — a daemon that comes up later is found by its retries. A stop in flight is not waited out (`daemon_client::shutdown`).
 fn start_daemon(
     client: Option<&dyn TrayDaemonClient>,
     launch: impl FnOnce() -> Result<DaemonInfo, String>,
 ) {
     match launch() {
-        Ok(info) => tracing::info!(
-            pid = info.pid,
-            port = info.port,
-            "[tray] daemon ensure done"
-        ),
-        Err(e) => tracing::warn!("[tray] {e}"),
-    }
-    match client {
-        Some(client) => client.attach_in_background(),
-        None => tracing::warn!("[tray] no daemon client — not attaching after the start"),
+        Ok(info) => tracing::info!(pid = info.pid, port = info.port, "[tray] daemon start done"),
+        Err(e) => {
+            tracing::warn!("[tray] {e}");
+            match client {
+                Some(client) => client.attach_in_background(),
+                None => tracing::warn!("[tray] no daemon client — not attaching after the start"),
+            }
+        }
     }
 }
 
-/// Finds the daemon exe and starts it if none runs — blocks up to [`ENSURE_TIMEOUT`]. `Err` = the log text. Never spawn the daemon directly with `std::process::Command` (ADR-0024 C1): `ensure_daemon` spawns only via WMI (`Win32_Process.Create`), as a child of WmiPrvSE that does not inherit the app Job (KILL_ON_JOB_CLOSE) — the detached/breakaway requirement is met automatically; a direct spawn would kill the daemon with the app on exit.
-fn launch_daemon() -> Result<DaemonInfo, String> {
-    let exe = crate::discovery::locate_daemon_exe()
-        .map_err(|e| format!("daemon exe lookup failed: {e}"))?;
-    // console=false: windowless. Never log the token (discovery guarantees it).
-    crate::discovery::ensure_daemon(
-        &crate::discovery::default_data_dir(),
-        &exe,
-        ENSURE_TIMEOUT,
-        false,
-    )
-    .map_err(|e| format!("daemon ensure failed: {e}"))
+/// The one start, origin `Tray` (ADR-0442) — blocks up to the start's bound. `Err` = the log text. Never spawn the daemon directly with `std::process::Command` (ADR-0024 C1): the start spawns only through the platform's detached launch (WMI `Win32_Process.Create` on Windows), as a child of WmiPrvSE that does not inherit the app Job (KILL_ON_JOB_CLOSE); a direct spawn would kill the daemon with the app on exit.
+fn launch_daemon(
+    client: Option<&DaemonClient>,
+    token: Option<StartToken>,
+) -> Result<DaemonInfo, String> {
+    let (Some(client), Some(token)) = (client, token) else {
+        return Err("no daemon client — the daemon is not started".to_owned());
+    };
+    client
+        .start_blocking(token, StartOrigin::Tray)
+        .map_err(|e| format!("daemon start failed: {e}"))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -357,21 +357,33 @@ mod tests {
         }
     }
 
+    // ADR-0442: the one start attaches to the daemon it found; only a failed start leaves the attach to the link's background retries.
     #[test]
-    fn start_launches_then_attaches_even_after_a_failed_launch() {
-        let launched: [Result<DaemonInfo, String>; 2] = [
-            Ok(crate::discovery::tests::info(1001, PROTOCOL_VERSION)),
-            Err("daemon ensure failed: timed out".into()),
+    fn start_attaches_in_the_background_only_after_a_failed_start() {
+        let launched: [(Result<DaemonInfo, String>, &[&str]); 2] = [
+            (
+                Ok(crate::discovery::tests::info(1001, PROTOCOL_VERSION)),
+                &["launch"],
+            ),
+            (
+                Err("daemon start failed: timed out".into()),
+                &["launch", "attach"],
+            ),
         ];
-        for launch in launched {
+        for (launch, expected) in launched {
             let client = FakeClient::new(StopOutcome::NoTarget);
             let calls = client.calls.clone();
             start_daemon(Some(&client), move || {
                 calls.lock().unwrap().push("launch".into());
                 launch
             });
-            assert_eq!(client.calls(), ["launch", "attach"]);
+            assert_eq!(client.calls(), expected);
         }
+    }
+
+    #[test]
+    fn the_tray_start_without_a_client_starts_nothing() {
+        assert!(launch_daemon(None, None).is_err());
     }
 
     #[test]

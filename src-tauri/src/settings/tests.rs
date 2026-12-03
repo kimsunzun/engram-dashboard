@@ -363,7 +363,7 @@ fn get_returns_items_in_table_order_with_default_flags() {
     let svc = service(&files);
     let all = svc.get(None).unwrap();
     assert_eq!(all.rev, 0);
-    assert_eq!(all.items.len(), 13);
+    assert_eq!(all.items.len(), 14);
     assert_eq!(all.items[0].key, "theme.default");
     let line = all
         .items
@@ -388,7 +388,7 @@ fn get_returns_items_in_table_order_with_default_flags() {
 #[test]
 fn schema_describes_each_key() {
     let svc = service(&MemFiles::default());
-    assert_eq!(svc.schema(None).unwrap().len(), 13);
+    assert_eq!(svc.schema(None).unwrap().len(), 14);
     let theme = svc.schema(Some("theme.default")).unwrap();
     assert_eq!(
         theme,
@@ -574,6 +574,19 @@ fn the_ui_language_key_constant_names_a_key_whose_choices_are_the_shell_language
     assert_eq!(schema[0].key, UI_LANGUAGE);
     assert_eq!(schema[0].choices, Some(codes));
     assert_eq!(schema[0].default, crate::ui_text::Lang::default().code());
+}
+
+// ADR-0442: the launch reads the effective value — the stored one, else the default.
+#[test]
+fn the_launch_reads_the_effective_start_on_launch_value() {
+    assert!(
+        service(&MemFiles::default()).starts_daemon_on_launch(),
+        "default on"
+    );
+    let off = service(&MemFiles::with_text(r#"{"daemon.startOnLaunch":"false"}"#));
+    assert!(!off.starts_daemon_on_launch());
+    let on = service(&MemFiles::with_text(r#"{"daemon.startOnLaunch":"true"}"#));
+    assert!(on.starts_daemon_on_launch());
 }
 
 #[test]

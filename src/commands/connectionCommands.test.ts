@@ -24,7 +24,6 @@ vi.mock('../api/clientFactory', () => ({
   agentClient: new Proxy({}, { get: () => vi.fn(async () => undefined) }),
   getAgentClient: vi.fn(),
   getDaemonControl: vi.fn(),
-  bootstrapDaemonIfNeeded: vi.fn(async () => undefined),
 }))
 
 const IDS = ['connection.status', 'connection.reconnect', 'daemon.stop']

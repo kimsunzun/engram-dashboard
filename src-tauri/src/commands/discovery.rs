@@ -1,22 +1,12 @@
 //! discovery commands — thin wrappers by which the LLM/frontend calls daemon discovery (§5 control surface). ADR-0029: mode removed → no AppState; data_dir comes from `default_data_dir()` (no arguments; debug = repo root walk-up, release = `data` under the exe folder), the same folder as the daemon (daemon.json shared).
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::async_runtime::Mutex;
-use tauri::Manager;
-
 use crate::daemon_client::shutdown::{StopOrigin, StopOutcome, StopPlan, StopReason, StopResult};
+use crate::daemon_client::start::{SpawnOptions, StartOrigin};
 use crate::daemon_client::{ConnectionStatus, DaemonClient};
-use crate::discovery::{self, locate_daemon_exe};
-
-// The ensure (spawn included) serialization lock — process-global (OnceLock + tokio async Mutex).
-// Why: a window's WebView calls discover_daemon/daemon_start (=ensure_internal) at boot, and StrictMode calls it twice, so calls overlap (more with several windows). With no daemon.json yet each call WMI-spawns a daemon on its own → the daemon lock keeps only 1 alive and the rest exit at once; a debug daemon is a console app, so the losers flash several console windows. Serialized by this lock, only the first call spawns + publishes daemon.json and later calls find it in `ensure_daemon` and attach without spawning. The result (1 live daemon) is the same; only the multiple WMI spawns disappear. If one is already alive, ensure returns attach at once so the lock is held briefly (an async Mutex, so awaiting `spawn_blocking` inside it does not block the executor).
-// Scope limit (load-bearing): it serializes only the command path (discover_daemon/daemon_start=ensure_internal). The tray's start-daemon item (`tray/mod.rs` spawn_daemon_action) is a synchronous `spawn_blocking` worker calling `discovery::ensure_daemon` directly, so tray-start and boot ensure occurring together are outside serialization and may multi-spawn. Even so, consistency down to the final 1 is guaranteed by the daemon's single-instance lock (holding daemon.json in the data folder, daemon instance.rs — ADR-0134/0135): this lock is not a consistency mechanism but an addendum removing the console flicker (UX) of simultaneous multi-WebView ensure at boot. Binding the tray path too would mean pushing the lock into `crate::discovery::ensure_daemon` or routing the tray through the command — large cost for a one-off user click separated in time from the boot race, so for now it is delegated to that lock.
-fn ensure_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
+use crate::discovery;
 
 /// The daemon's address as handed to the WebView by `discover_daemon` · `daemon_start` · `read_daemon_info`.
 ///
@@ -43,11 +33,16 @@ impl From<engram_dashboard_protocol::DaemonInfo> for DaemonInfoDto {
     }
 }
 
-// Discovers the daemon (WMI spawn if absent) and returns the connection info; 5 s if timeout_ms is unspecified. Console visibility is daemon_start (console=true).
+/// The live daemon's address, or an error when none runs — it never spawns (ADR-0442: only the one start does). Only caller: `WsTransport.start` (the test/trace carrier).
 #[tauri::command]
-pub async fn discover_daemon(timeout_ms: Option<u64>) -> Result<DaemonInfoDto, String> {
-    ensure_internal(timeout_ms, false, || {}).await
+pub fn discover_daemon() -> Result<DaemonInfoDto, String> {
+    discovery::read_live_daemon(&discovery::default_data_dir())
+        .map(DaemonInfoDto::from)
+        .ok_or_else(|| NO_DAEMON.to_owned())
 }
+
+/// `discover_daemon`'s answer when no live daemon is recorded.
+const NO_DAEMON: &str = "no daemon running — start it with daemon_start or the tray";
 
 // Decided by daemon.json + PID liveness.
 #[derive(serde::Serialize)]
@@ -57,52 +52,54 @@ pub struct DaemonStatusDto {
     pub port: Option<u16>,
 }
 
-// ADR-0021 §5: explicit daemon start (ensure): attach (return its connection info) if alive, else spawn; `console=true` spawns with a console window (debug logs visible). Separated from reconnect: only this command triggers a spawn — the frontend reconnect loop does not call it. From the main window it is also the boot start the shell's band hold waits for (`BootStartWatch`).
+// ADR-0442: an explicit start request (origin `Request`) — the shell's one start: attach (return its connection info) if a daemon runs, else spawn it, serialized with every other start and through the launch admission; `console=true` spawns with a console window (debug logs visible), `timeout_ms` bounds the wait for a new daemon (default 5 s, at most 60 s). Callers: the band 「Reconnect」, the LLM in-page `connection.reconnect`, cdp `__ENGRAM_DAEMON__.start()` (all `DaemonControl.start`). No window path starts the daemon on its own; the reconnect loop never calls this.
 #[tauri::command]
 pub async fn daemon_start(
-    window: tauri::Window,
+    client: tauri::State<'_, Arc<DaemonClient>>,
     timeout_ms: Option<u64>,
     console: Option<bool>,
 ) -> Result<DaemonInfoDto, String> {
-    let client = window.app_handle().try_state::<Arc<DaemonClient>>();
-    let watch = BootStartWatch::of(window.label(), client.as_deref().map(Arc::as_ref));
-    let started = ensure_internal(timeout_ms, console.unwrap_or(false), || {
-        watch.search_began(search_timeout(timeout_ms))
-    })
-    .await;
-    watch.start_answered(&started);
-    started
+    request_start(client.inner(), timeout_ms, console).await
 }
 
-/// What a window's boot start tells the shell's band hold (TRD S21 trd-3-2-u5 R20 · R24) — only the main window's: a popout's or the spare's start says nothing about the cold boot. The search's start bounds the hold; a failed `daemon_start` or a returned `daemon_connect` ends it, before the answer reaches the window.
-pub(crate) struct BootStartWatch<'a>(Option<&'a DaemonClient>);
+/// The longest wait for a new daemon's record a `daemon_start` request may ask for — a longer one is cut to it. The start holds the
+///   process-wide start serialization (and the tray item shows "starting") for that long, so a caller cannot pin it indefinitely.
+const REQUEST_TIMEOUT_MAX: Duration = Duration::from_secs(60);
 
-impl<'a> BootStartWatch<'a> {
-    pub(crate) fn of(label: &str, client: Option<&'a DaemonClient>) -> Self {
-        Self(client.filter(|_| label == crate::layout::MAIN_WINDOW_LABEL))
+/// The wait a request start uses: `timeout_ms`, at most [`REQUEST_TIMEOUT_MAX`]; none given → the start's own bound.
+fn request_timeout(timeout_ms: Option<u64>) -> Duration {
+    let Some(ms) = timeout_ms else {
+        return crate::daemon_client::start::START_TIMEOUT;
+    };
+    let asked = Duration::from_millis(ms);
+    if asked > REQUEST_TIMEOUT_MAX {
+        tracing::debug!(
+            timeout_ms = ms,
+            max_secs = REQUEST_TIMEOUT_MAX.as_secs(),
+            "daemon_start: timeout cut to the maximum"
+        );
+        return REQUEST_TIMEOUT_MAX;
     }
-
-    pub(crate) fn search_began(&self, timeout: Duration) {
-        if let Some(client) = self.0 {
-            client.boot_start_began(timeout);
-        }
-    }
-
-    pub(crate) fn start_answered<T>(&self, started: &Result<T, String>) {
-        if let (Some(client), Err(_)) = (self.0, started) {
-            client.boot_start_answered("the main window's daemon_start failed");
-        }
-    }
-
-    pub(crate) fn connect_answered(&self) {
-        if let Some(client) = self.0 {
-            client.boot_start_answered("the main window's daemon_connect answered");
-        }
-    }
+    asked
 }
 
-fn search_timeout(timeout_ms: Option<u64>) -> Duration {
-    Duration::from_millis(timeout_ms.unwrap_or(5000))
+/// The body of `daemon_start`: the token is taken on entry.
+async fn request_start(
+    client: &DaemonClient,
+    timeout_ms: Option<u64>,
+    console: Option<bool>,
+) -> Result<DaemonInfoDto, String> {
+    let token = client.start_token();
+    let options = SpawnOptions {
+        console: console.unwrap_or(false),
+        timeout: request_timeout(timeout_ms),
+    };
+    client
+        .start(token, StartOrigin::Request, options)
+        .await
+        .map(DaemonInfoDto::from)
+        // Security: the error message has no token (`DiscoveryError` holds none); the start already logged it.
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -116,22 +113,17 @@ pub fn daemon_status() -> Result<DaemonStatusDto, String> {
     })
 }
 
-// Reads the live daemon's address from daemon.json. Never spawns (ADR-0021: reconnect never wakes a daemon — it only follows one that moved to a new address). No daemon or a dead one → None. For hot-swap tracking on reconnect: when stop → daemon_start (full replacement) or a crash respawn brings the daemon up on a new port, the frontend reconnect loop (wsTransport) re-reads daemon.json through this command instead of its cached old address. Read-only, so apart from discover_daemon (which spawns). daemon.json missing/broken/dead PID/version mismatch → Ok(None) (conservative); a live compatible daemon → Ok(Some(DTO)).
+// Reads the live daemon's address from daemon.json. Never spawns (ADR-0021: reconnect never wakes a daemon — it only follows one that moved to a new address). No daemon or a dead one → None. For hot-swap tracking on reconnect: when stop → daemon_start (full replacement) or a crash respawn brings the daemon up on a new port, the frontend reconnect loop (wsTransport) re-reads daemon.json through this command instead of its cached old address. daemon.json missing/broken/dead PID/version mismatch → Ok(None) (conservative); a live compatible daemon → Ok(Some(DTO)).
 #[tauri::command]
 pub fn read_daemon_info() -> Result<Option<DaemonInfoDto>, String> {
     let data_dir = discovery::default_data_dir();
     Ok(discovery::read_live_daemon(&data_dir).map(DaemonInfoDto::from))
 }
 
-// T7c: the TauriTransport.start() entry point (spawn allowed) — the frontend calls it with invoke (corresponds to WsTransport.openSocket(true)).
+// T7c: the TauriTransport.start() entry point — attach-only (ADR-0442: no window path starts the daemon; `daemon_start` is the explicit start).
 #[tauri::command]
-pub async fn daemon_connect(
-    window: tauri::Window,
-    client: tauri::State<'_, Arc<DaemonClient>>,
-) -> Result<(), String> {
-    let answer = client.connect().await;
-    BootStartWatch::of(window.label(), Some(client.inner().as_ref())).connect_answered();
-    answer.map_err(|e| e.to_string())
+pub async fn daemon_connect(client: tauri::State<'_, Arc<DaemonClient>>) -> Result<(), String> {
+    client.connect().await.map_err(|e| e.to_string())
 }
 
 // T7c: the TauriTransport.ensureReady() entry point (attach-only, no-spawn) — the frontend calls it with invoke (corresponds to WsTransport.ensureReady()).
@@ -183,37 +175,6 @@ pub async fn daemon_shutdown(
     Ok(end.into())
 }
 
-/// `on_search` runs once the search is about to run — after the wait for another window's search.
-async fn ensure_internal(
-    timeout_ms: Option<u64>,
-    console: bool,
-    on_search: impl FnOnce(),
-) -> Result<DaemonInfoDto, String> {
-    let data_dir = discovery::default_data_dir();
-    let exe = locate_daemon_exe().map_err(|e| {
-        tracing::error!("daemon executable not found: {e}");
-        e.to_string()
-    })?;
-    let timeout = search_timeout(timeout_ms);
-
-    // Multi-spawn serialization: lines up simultaneous multi-WebView ensure with a process-global lock (see `ensure_lock`); it covers only the ensure (spawn included) section — the first call spawns + publishes daemon.json, later calls only attach. Unrelated to ADR-0024 C1 (no direct daemon spawn) — the WMI path is unchanged.
-    let _guard = ensure_lock().lock().await;
-    on_search();
-
-    // Blocking (polling · sleep): use the tauri runtime's spawn_blocking (via tauri::async_runtime, no direct tokio dependency) to protect the async executor.
-    tauri::async_runtime::spawn_blocking(move || {
-        discovery::ensure_daemon(&data_dir, &exe, timeout, console)
-    })
-    .await
-    .map_err(|e| format!("discover_daemon join failed: {e}"))?
-    .map(DaemonInfoDto::from)
-    // Security: the error message has no token (DiscoveryError does not include it). Do not stop at passing only a string to the frontend: in release the cause would exist only as a banner and vanish when the banner closes — leave it at the default level so the log file explains the banner.
-    .map_err(|e| {
-        tracing::warn!("daemon ensure failed — passing the string to the frontend: {e}");
-        e.to_string()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,21 +200,27 @@ mod tests {
     // ADR-0310: D23 ① — pins the three commands' return type to `DaemonInfoDto`; returning anything else (e.g. the protocol `DaemonInfo`, which serializes the token) stops this module compiling.
     #[test]
     fn the_three_commands_return_the_tokenless_dto() {
-        fn returns_dto<A, Fut>(_: impl Fn(Option<u64>, A) -> Fut)
+        let _: fn() -> Result<DaemonInfoDto, String> = discover_daemon;
+        // `daemon_start` answers what `request_start` answers.
+        fn returns_dto<'a, Fut>(_: fn(&'a DaemonClient, Option<u64>, Option<bool>) -> Fut)
         where
             Fut: std::future::Future<Output = Result<DaemonInfoDto, String>>,
         {
         }
-        returns_dto(|timeout_ms, ()| discover_daemon(timeout_ms));
-        // `daemon_start` takes the calling window first.
-        fn returns_dto_from_a_window<Fut>(
-            _: impl Fn(tauri::Window, Option<u64>, Option<bool>) -> Fut,
-        ) where
-            Fut: std::future::Future<Output = Result<DaemonInfoDto, String>>,
-        {
-        }
-        returns_dto_from_a_window(daemon_start);
+        returns_dto(request_start);
         let _: fn() -> Result<Option<DaemonInfoDto>, String> = read_daemon_info;
+    }
+
+    #[test]
+    fn a_request_waits_at_most_60_s_for_a_new_daemon() {
+        assert_eq!(
+            request_timeout(None),
+            crate::daemon_client::start::START_TIMEOUT
+        );
+        assert_eq!(request_timeout(Some(1_500)), Duration::from_millis(1_500));
+        assert_eq!(request_timeout(Some(60_000)), Duration::from_secs(60));
+        assert_eq!(request_timeout(Some(60_001)), Duration::from_secs(60));
+        assert_eq!(request_timeout(Some(u64::MAX)), Duration::from_secs(60));
     }
 
     // TRD S21 trd-3-2-u5 §4-4: the reply `daemon.stop` hands the LLM — outcome word and optional reason, no status.

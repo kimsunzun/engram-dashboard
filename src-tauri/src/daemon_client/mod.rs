@@ -1,7 +1,7 @@
 //! DaemonClient — the shell's single authority over the daemon WS connection (S14 module ①, ADR-0036): one connection however many windows (the frontend reaches the daemon through the shell, not a WS per window — `src/api/wsTransport.ts`); owns its setup, handshake and life.
 //! Protocol semantics are `protocol_state.rs`; output routing is `output_router` / `output_channel`.
 //! - The connection runs on the driver in `connection.rs` over the transport crate (`link/`); its module doc holds the concurrency model (one actor owns the routing; callers' round trips run on their own tasks).
-//! - `connect` (explicit, may spawn the daemon) and `ensure` (attach-only, never spawns) stay apart — ADR-0021.
+//! - `connect` and `ensure` only attach; the one start (`start` — token, serialization, launch admission) is the only path that spawns the daemon — ADR-0442.
 //! - States: connected / down / reconnecting — no connecting state.
 
 // ADR-0310: the driver on the transport crate (TRD S21 trd-3 §6-2 U3) — every client runs on it.
@@ -23,12 +23,14 @@ pub mod replay_events;
 pub mod replay_flight;
 // ADR-0343: the one stop path (single flight · identity-checked kill) — TRD S21 trd-3-2-u5 §3-3.
 pub mod shutdown;
+// ADR-0442 · ADR-0445: the one start (token · serialization · launch admission · spawned identities).
+pub mod start;
 // Usage interest (layout → daemon subscription set) + subscription reconciliation · cache state machine (pure — TRD S21 usage-limit-slot §1-7).
 pub mod usage_interest;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use engram_dashboard_base::sync;
 use engram_dashboard_protocol::{AgentCommand, AgentEvent, AgentId, AgentInfo};
@@ -48,6 +50,7 @@ use link::endpoint::LocalEndpointSource;
 use link::DaemonKey;
 use refusal::{RefusalAlerts, TauriRefusalBox};
 use shutdown::{StopPorts, Stopper};
+use start::{StartPorts, Starter};
 // The assembly that discards the box is also harness-only (`refusal::NoRefusalNotice` doc).
 #[cfg(test)]
 use refusal::{NoRefusalNotice, RefusalNotice};
@@ -73,19 +76,24 @@ pub enum ConnectionState {
 
 /// What the frontend gets about the daemon link — the payload of the `daemon-connection-state` event and the reply of
 /// the `daemon_connection_state` pull (TRD S21 trd-3-2-u5 §4-2). Routing (`link/route.rs`) is its only producer and
-/// emits it when `(state, band)` changes — a band can change while `state` keeps its word.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+/// emits it when `(state, band, cause)` changes — a band or a cause can change while `state` keeps its word.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 #[ts(export)]
 pub struct ConnectionStatus {
     pub state: ConnectionState,
     /// The connection band the windows show; `null` = none.
     pub band: Option<Band>,
+    /// Why the last daemon start failed, untranslated (e.g. an unwritable data folder — ADR-0134 decision 4); `null` = none.
+    /// Any start writes it — launch, tray or request (ADR-0442); a new start attempt and a link that connects clear it.
+    /// Windows show it only under a plain band ①.
+    pub cause: Option<String>,
 }
 
 impl ConnectionStatus {
     pub const DOWN: Self = Self {
         state: ConnectionState::Down,
         band: None,
+        cause: None,
     };
 }
 
@@ -137,16 +145,10 @@ struct NoDaemonAnywhere;
 
 #[cfg(test)]
 impl link::endpoint::EndpointSource for NoDaemonAnywhere {
-    fn ensure(&self, _timeout: Duration) -> Result<link::endpoint::Endpoint, String> {
-        Err("this test client never finds a daemon".to_owned())
-    }
-
     fn current(&self) -> link::endpoint::Current {
         link::endpoint::Current::Absent
     }
 }
-
-const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Thread name of the client's own runtime — blocking waits on that runtime must not run on its threads (`shutdown::DaemonClient::stop_daemon_blocking`).
 pub(crate) const CLIENT_THREAD_NAME: &str = "engram-daemon-client";
@@ -189,6 +191,8 @@ pub struct DaemonClient {
     /// The driver on the transport crate (`connection`): connect, ensure, close, command round trips, fire-and-forget sends, unsubscribe, replay requests and usage nudges go there; `status_rx` is its watch.
     link: connection::LinkClient,
     stopper: Arc<Stopper>,
+    /// The one start (ADR-0442): serialization, start tokens, launch admission.
+    starter: Starter,
 }
 
 impl DaemonClient {
@@ -204,7 +208,7 @@ impl DaemonClient {
         refusal_notice: Arc<dyn RefusalNotice>,
     ) -> Self {
         let stop = shutdown::inert_ports(inner.clone());
-        Self::new_on_link_with_stop(
+        Self::new_on_link_with_ports(
             rt,
             inner,
             source,
@@ -213,6 +217,7 @@ impl DaemonClient {
             names,
             refusal_notice,
             stop,
+            start::inert_ports(),
         )
     }
 
@@ -228,6 +233,33 @@ impl DaemonClient {
         refusal_notice: Arc<dyn RefusalNotice>,
         stop: StopPorts,
     ) -> Self {
+        Self::new_on_link_with_ports(
+            rt,
+            inner,
+            source,
+            clock,
+            events,
+            names,
+            refusal_notice,
+            stop,
+            start::inert_ports(),
+        )
+    }
+
+    /// [`Self::new_on_link`] with the stop path's and the start's ports given.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_on_link_with_ports(
+        rt: Handle,
+        inner: Arc<dyn engram_dashboard_transport::Dialer>,
+        source: Arc<dyn link::endpoint::EndpointSource>,
+        clock: Arc<dyn engram_dashboard_transport::Clock>,
+        events: Arc<dyn DaemonEvents>,
+        names: Arc<dyn AgentNamesSink>,
+        refusal_notice: Arc<dyn RefusalNotice>,
+        stop: StopPorts,
+        start: StartPorts,
+    ) -> Self {
         Self::on_link(
             rt,
             None,
@@ -240,6 +272,7 @@ impl DaemonClient {
             Arc::new(OutputRouter::new()),
             WindowChannelRegistry::default(),
             stop,
+            start,
         )
     }
 
@@ -271,6 +304,7 @@ impl DaemonClient {
         router: Arc<OutputRouter>,
         registry: WindowChannelRegistry,
         stop: StopPorts,
+        start: StartPorts,
     ) -> Self {
         Self::around_link(
             rt,
@@ -281,6 +315,7 @@ impl DaemonClient {
             router,
             registry,
             stop,
+            start,
             |rt, ports| connection::LinkClient::start(rt, inner, source, clock, ports),
         )
     }
@@ -296,10 +331,12 @@ impl DaemonClient {
         router: Arc<OutputRouter>,
         registry: WindowChannelRegistry,
         stop: StopPorts,
+        start_ports: StartPorts,
         start: impl FnOnce(&Handle, connection::Ports) -> connection::LinkClient,
     ) -> Self {
         let inbound = Arc::new(InboundSlot::new());
         let usage = SharedUsageInterest::default();
+        let (attached, attached_rx) = tokio::sync::mpsc::unbounded_channel();
         let link = start(
             &rt,
             connection::Ports {
@@ -310,9 +347,11 @@ impl DaemonClient {
                 inbound: inbound.clone(),
                 refusals: refusals.clone(),
                 usage: usage.clone(),
+                attached,
             },
         );
         let stopper = Stopper::new(rt.clone(), stop, link.control(), link.clock());
+        let starter = Starter::new(rt.clone(), start_ports, link.clock(), attached_rx);
         Self {
             rt,
             _owned_rt: owned_rt,
@@ -326,6 +365,7 @@ impl DaemonClient {
             usage,
             link,
             stopper,
+            starter,
         }
     }
 
@@ -352,7 +392,7 @@ impl DaemonClient {
             router,
             registry,
         );
-        // TRD S21 trd-3-2-u5 R20: before any window exists, so no window's attach precedes it.
+        // ADR-0442: held until the launch start answers (or `attach_at_launch` with the setting off) — before any window exists, so no window's attach precedes it.
         client.link.hold_bands_for_boot_start();
         Ok(client)
     }
@@ -370,6 +410,7 @@ impl DaemonClient {
         registry: WindowChannelRegistry,
     ) -> Self {
         let stop = StopPorts::local(&data_dir);
+        let start = StartPorts::local(&data_dir);
         Self::on_link(
             rt,
             owned_rt,
@@ -385,6 +426,7 @@ impl DaemonClient {
             router,
             registry,
             stop,
+            start,
         )
     }
 
@@ -411,21 +453,11 @@ impl DaemonClient {
     }
 
     pub fn status(&self) -> ConnectionStatus {
-        *self.status_rx.borrow()
+        self.status_rx.borrow().clone()
     }
 
     pub fn subscribe_status(&self) -> watch::Receiver<ConnectionStatus> {
         self.status_rx.clone()
-    }
-
-    /// The main window's boot daemon search began with `timeout`: no never-connected band is held past that search plus a margin, and the 60 s cap no longer applies (TRD S21 trd-3-2-u5 R20 · R24). Nothing once the hold is over. Call once the search really runs.
-    pub fn boot_start_began(&self, timeout: Duration) {
-        self.link.bound_boot_start(timeout);
-    }
-
-    /// The main window's boot start answered (`daemon_start` failed or `daemon_connect` returned): the cold-boot band hold ends (TRD S21 trd-3-2-u5 R20). Call before the answer reaches the frontend, so an attach the frontend then makes routes after the hold ended.
-    pub fn boot_start_answered(&self, why: &'static str) {
-        self.link.end_boot_start_hold(why);
     }
 
     /// Usage-interest state — the webview pull reads the cache. The side that changes the interest calls the recompute set ([`Self::usage_layout_changed`] · [`Self::usage_window_destroyed`] · [`Self::usage_window_visibility`]) instead, where result handling (nudge · shrink timer) lives. Lock order: [`SharedUsageInterest`].
@@ -437,7 +469,7 @@ impl DaemonClient {
         &self.refusals
     }
 
-    /// Explicit connect (ADR-0021 §1 — may start a daemon; wsTransport `start()`). Contract: `LinkClient::connect`.
+    /// Attach-only connect (ADR-0442 — never starts a daemon; the transport's `start()`): "already connected" answers at once. Contract: `LinkClient::connect`.
     pub async fn connect(&self) -> Result<(), HandshakeError> {
         self.link.connect().await
     }
