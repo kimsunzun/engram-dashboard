@@ -73,6 +73,9 @@ struct Plugin {
     folder: PathBuf,
     folder_name: String,
     manifest: Option<Manifest>,
+    /// Whether the scan admitted this plugin — its plugin id and harness ids are its own in the registry. Fixed by the
+    /// scan: a later load error keeps it admitted.
+    admitted: bool,
     /// Harness id → icon data URI; set by [`HarnessRegistry::load_icons`].
     icons: OnceLock<BTreeMap<String, Arc<str>>>,
 }
@@ -139,19 +142,14 @@ impl HarnessRegistry {
                 // A manifest-only plugin answers every function from its manifest.
                 let _ = shared.overrides.set(BTreeSet::new());
             }
-            if let Some(manifest) = &manifest {
-                if !matches!(state, PluginState::Error(_)) {
-                    plugin_ids.insert(manifest.id.clone());
-                    for harness in &manifest.agent_harnesses {
-                        harnesses.insert(
-                            harness.id.clone(),
-                            PluginHarness::new(
-                                harness.clone(),
-                                manifest.id.clone(),
-                                shared.clone(),
-                            ),
-                        );
-                    }
+            let admitted = manifest.is_some() && !matches!(state, PluginState::Error(_));
+            if let Some(manifest) = manifest.as_ref().filter(|_| admitted) {
+                plugin_ids.insert(manifest.id.clone());
+                for harness in &manifest.agent_harnesses {
+                    harnesses.insert(
+                        harness.id.clone(),
+                        PluginHarness::new(harness.clone(), manifest.id.clone(), shared.clone()),
+                    );
                 }
             }
             if let PluginState::Error(why) = &state {
@@ -162,6 +160,7 @@ impl HarnessRegistry {
                 folder,
                 folder_name,
                 manifest,
+                admitted,
                 icons: OnceLock::new(),
             });
         }
@@ -313,25 +312,17 @@ impl HarnessRegistry {
 
     /// Every admitted harness, in scan order, with its plugin's state. A plugin that admitted nothing — its manifest could
     /// not be read, or it was refused (a taken or reserved id, an unsupported api) — is one diagnostic row carrying its
-    /// error: under its folder name (its folder path when that name is a reserved or admitted harness id), with no mode and
-    /// nothing from its manifest. So a refused manifest never shadows or repeats an admitted id.
+    /// error: under its folder name (its folder path when that name is a reserved or admitted harness id, or an earlier
+    /// diagnostic row's id), with no mode and nothing from its manifest. So a refused manifest — even one repeating the
+    /// admitted plugin's ids — never shadows or repeats an admitted id, and no two rows share an id.
     // ADR-0441
     pub fn list(&self) -> Vec<HarnessRow> {
         let mut rows = Vec::new();
+        let mut diagnostic_ids = BTreeSet::new();
         for plugin in &self.plugins {
             let state = plugin.shared.state();
-            let admitted = |id: &str, manifest: &Manifest| {
-                self.harnesses
-                    .get(id)
-                    .is_some_and(|harness| harness.plugin_id() == manifest.id)
-            };
             match &plugin.manifest {
-                Some(manifest)
-                    if manifest
-                        .agent_harnesses
-                        .iter()
-                        .all(|harness| admitted(&harness.id, manifest)) =>
-                {
+                Some(manifest) if plugin.admitted => {
                     rows.extend(manifest.agent_harnesses.iter().map(|harness| {
                         HarnessRow {
                             id: harness.id.clone(),
@@ -351,12 +342,14 @@ impl HarnessRegistry {
                 }
                 manifest => {
                     let taken = self.reserved.contains(&plugin.folder_name)
-                        || self.harnesses.contains_key(&plugin.folder_name);
+                        || self.harnesses.contains_key(&plugin.folder_name)
+                        || diagnostic_ids.contains(&plugin.folder_name);
                     let id = if taken {
                         plugin.folder.display().to_string()
                     } else {
                         plugin.folder_name.clone()
                     };
+                    diagnostic_ids.insert(id.clone());
                     rows.push(HarnessRow {
                         name: id.clone(),
                         id,
@@ -655,6 +648,45 @@ mod tests {
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].id, f.data.join("claude").display().to_string());
         assert!(matches!(&rows[0].state, PluginState::Error(_)));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A refused copy of an admitted plugin — another folder, the same plugin id and harness id — is one diagnostic row,
+    /// never a second row of the admitted harness (ADR-0441).
+    #[test]
+    fn a_refused_copy_of_an_admitted_plugin_is_not_listed_as_admitted() {
+        let root = temp_dir("same-ids");
+        let f = folders(&root);
+        plugin(f.install.as_ref().unwrap(), "a", "alpha", &["one"], "");
+        plugin(&f.data, "a-copy", "alpha", &["one"], "");
+        let rows = HarnessRegistry::scan(&f).list();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let one: Vec<_> = rows.iter().filter(|r| r.id == "one").collect();
+        assert_eq!(one.len(), 1, "{rows:?}");
+        assert!(one[0].admitted && one[0].folder.starts_with(f.install.as_ref().unwrap()));
+        let copy = rows.iter().find(|r| r.id == "a-copy").unwrap();
+        assert!(!copy.admitted && copy.modes.is_empty(), "{copy:?}");
+        assert!(matches!(&copy.state, PluginState::Error(why) if why.contains("plugin id")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Two unreadable plugin folders of one name (install and data) are two diagnostic rows with distinct ids — the second
+    /// under its folder path (ADR-0441).
+    #[test]
+    fn unreadable_folders_of_one_name_get_distinct_diagnostic_ids() {
+        let root = temp_dir("same-folder");
+        let f = folders(&root);
+        for dir in [f.install.clone().unwrap(), f.data.clone()] {
+            std::fs::create_dir_all(dir.join("broken")).unwrap();
+            std::fs::write(dir.join("broken").join("plugin.toml"), "id = 3").unwrap();
+        }
+        let rows = HarnessRegistry::scan(&f).list();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].id, "broken");
+        assert_eq!(rows[1].id, f.data.join("broken").display().to_string());
+        assert!(rows
+            .iter()
+            .all(|r| !r.admitted && matches!(r.state, PluginState::Error(_))));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

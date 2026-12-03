@@ -477,7 +477,7 @@ pub trait AgentHarness: Send + Sync {
     ///
     /// `msg_uuid` **must be the same** as the value passed to [`AgentHarness::input_echo_event`] (generated once, passed to both — the
     ///   dedup key).
-    /// ★Default = no wrapping★: for a `Raw` backend [`backend_for_encoder`] gives `None` and this path is never taken; a placeholder
+    /// ★Default = no wrapping★: for a `Raw` backend [`crate::backend::native::harness_for_encoder`] gives `None` and this path is never taken; a placeholder
     ///   keeping the contract total, emitting the same bytes as `Raw`.
     fn wrap_input_turn(&self, text: &str, _msg_uuid: Uuid) -> Vec<u8> {
         text.as_bytes().to_vec()

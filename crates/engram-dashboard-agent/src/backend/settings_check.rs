@@ -177,12 +177,14 @@ pub trait SettingsView: Send + Sync {
 
 /// The [`SettingsView`] of a view `$ty` that cannot fail — its answers are its own inherent methods of the same names and
 ///   arguments (without the context), and every call answers `Ok` with that value. The native harnesses use it (a native
-///   view has no deadline to miss and does not trap), and so can test views.
+///   view has no deadline to miss and does not trap), and so can test views. A `$ty` without its own `backend` does not
+///   compile: the call would resolve to this trait method and recurse.
 // ADR-0441
 #[macro_export]
 macro_rules! infallible_settings_view {
     ($ty:ty) => {
         impl $crate::backend::settings_check::SettingsView for $ty {
+            #[deny(unconditional_recursion)]
             fn backend(&self) -> &'static str {
                 <$ty>::backend(self)
             }

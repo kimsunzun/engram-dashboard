@@ -2767,7 +2767,7 @@ async fn spawn_into_propagates_spawn_failure_untouched() {
 #[tokio::test]
 async fn spawn_into_passes_a_daemon_refusal_through_without_placing() {
     let w = World::new();
-    let refusal = "agent harness 'codex' does not launch in Terminal mode now (it launches in: chat) — nothing was created Not spawned.";
+    let refusal = "agent harness 'codex' does not launch in Terminal mode now (it launches in: StreamJson). Not spawned.";
     let spawner = Spawner::new(&w.state, Err(refusal.to_string().into()));
 
     let err = apply::spawn_into(

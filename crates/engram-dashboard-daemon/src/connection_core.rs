@@ -28,12 +28,13 @@ use engram_dashboard_agent::types::{
     AgentId, AgentInfo as CoreAgentInfo, AgentStatus as CoreStatus, CancelError, InputOrigin,
     OutputSink, PtyError, ReplayKind, SinkId, SubscribeReply,
 };
-// Production `SpawnByCwd` has no default harness (an empty field is refused with `MISSING_HARNESS`); only test fixtures spawn a shell.
+// Production never picks the user's shell: `SpawnByCwd` runs the harness or program it is sent (none = `MISSING_HARNESS`); only test
+//   fixtures spawn the default shell.
 #[cfg(test)]
 use engram_dashboard_platform::shell::default_shell;
 
 use engram_dashboard_agent::backend::usage_probe_for;
-use engram_dashboard_agent::commands::{store_command_error, store_error_reason};
+use engram_dashboard_agent::commands::{create_mode, store_command_error, store_error_reason};
 use engram_dashboard_agent::failure::AgentFailureKind as CoreFailureKind;
 use engram_dashboard_agent::persistence::PROFILES_FILE;
 use engram_dashboard_agent::profile::StoreError;
@@ -612,7 +613,7 @@ fn unknown_harness_text(harnesses: &dyn HarnessLookup, word: &str, tail: &str) -
 const CREATE_PROFILE_DEFAULT_MODE: CoreAgentOutputFormat = CoreAgentOutputFormat::Terminal;
 
 /// The wire launch → the core launch a `CreateProfile` stores. `Err` = the refusal text: an id the registry does not accept
-/// now (no wait), a mode it does not launch in, or a blank program — nothing is stored either way.
+/// now (no wait), a mode it does not launch in ([`create_mode`]'s reason), or a blank program — nothing is stored either way.
 /// ★Both arms carry what they were given★: a mode left out takes `CreateProfile`'s own default
 /// ([`CREATE_PROFILE_DEFAULT_MODE`]); `SpawnByCwd` does not come here — the agent crate's creation body holds its default.
 // ADR-0441
@@ -636,26 +637,10 @@ fn create_profile_launch(
                 return Err(unknown_harness_text(harnesses, &harness, "Not created."));
             }
             let mode = mode.map_or(CREATE_PROFILE_DEFAULT_MODE, output_format_from_wire);
-            let launches = harnesses
-                .list()
-                .into_iter()
-                .find(|row| row.id == id)
-                .is_some_and(|row| row.modes.iter().any(|m| m == mode_word(mode)));
-            if !launches {
-                return Err(format!(
-                    "agent harness '{id}' does not launch in {mode:?} mode now. Not created."
-                ));
-            }
+            let mode = create_mode(harnesses, &id, Some(mode))
+                .map_err(|reason| format!("{reason}. Not created."))?;
             Ok(CoreSpawnCommand::harness(&id, mode, extra_args))
         }
-    }
-}
-
-/// The `harness.list` mode word of an output mode.
-fn mode_word(mode: CoreAgentOutputFormat) -> &'static str {
-    match mode {
-        CoreAgentOutputFormat::Terminal => "terminal",
-        CoreAgentOutputFormat::StreamJson => "chat",
     }
 }
 
@@ -1665,7 +1650,7 @@ impl ConnectionCore {
                     },
                     Ok(Err(CreateRefused::Mode { reason })) => AgentEvent::Error {
                         request_id: Some(request_id),
-                        message: format!("{reason} Not spawned."),
+                        message: format!("{reason}. Not spawned."),
                         launch_blocked: None,
                         created_agent_id: None,
                     },
@@ -6038,6 +6023,97 @@ mod tests {
                             "unknown backend '{w}' (unknown variant `{w}`, expected `claude` or `codex`). {tail}",
                             w = word.trim()
                         ),
+                        "{door}"
+                    );
+                }
+                other => panic!("{door}: one Error expected: {other:?}"),
+            }
+        }
+        assert!(core.manager.agent_snapshots().is_empty(), "nothing stored");
+        assert!(core.manager.list_agents().is_empty(), "nothing started");
+    }
+
+    /// The native registry where claude launches only in chat.
+    struct ChatOnlyClaude;
+
+    impl HarnessLookup for ChatOnlyClaude {
+        fn get(
+            &self,
+            id: &str,
+            ctx: &engram_dashboard_agent::backend::CallCtx,
+        ) -> Result<
+            engram_dashboard_agent::harness_lookup::HarnessHandle,
+            engram_dashboard_agent::harness_lookup::HarnessUnavailable,
+        > {
+            engram_dashboard_agent::backend::native::NativeHarnesses.get(id, ctx)
+        }
+
+        fn known(
+            &self,
+            id: &str,
+        ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
+            engram_dashboard_agent::backend::native::NativeHarnesses.known(id)
+        }
+
+        fn list(&self) -> Vec<engram_dashboard_agent::harness_lookup::HarnessListing> {
+            let mut rows = engram_dashboard_agent::backend::native::native_listings();
+            for row in rows.iter_mut().filter(|row| row.id == "claude") {
+                row.modes = vec!["chat".into()];
+            }
+            rows
+        }
+    }
+
+    /// Both wire doors refuse a mode the harness does not launch in with the reason in the caller's mode words, then what
+    /// the door did not do — nothing stored or started (ADR-0441).
+    // ADR-0441
+    #[tokio::test]
+    async fn the_wire_doors_refuse_a_mode_in_the_callers_words() {
+        let (core, _rx) = test_core();
+        let core = core.with_harnesses(Arc::new(ChatOnlyClaude));
+        for door in ["SpawnByCwd", "CreateProfile"] {
+            let launch = Some(WireSpawnCommand::Harness {
+                harness: "claude".into(),
+                mode: Some(WireAgentOutputFormat::Terminal),
+                extra_args: vec![],
+            });
+            let req = rid();
+            let (command, tail) = match door {
+                "SpawnByCwd" => (
+                    AgentCommand::SpawnByCwd {
+                        cwd: missing_cwd(),
+                        launch,
+                        request_id: req,
+                        deliver_notices: false,
+                    },
+                    "Not spawned.",
+                ),
+                _ => (
+                    AgentCommand::CreateProfile {
+                        name: "p".into(),
+                        cwd: missing_cwd(),
+                        env: vec![],
+                        auto_restore: false,
+                        launch,
+                        request_id: req,
+                    },
+                    "Not created.",
+                ),
+            };
+            let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+            let mock = MockOutboundSink::new(tx);
+            core.dispatch(command, &ConnectionSession::new(1), &mock)
+                .await;
+            match mock.events().as_slice() {
+                [AgentEvent::Error {
+                    request_id,
+                    message,
+                    ..
+                }] => {
+                    assert_eq!(*request_id, Some(req), "{door}");
+                    assert_eq!(
+                        message.as_str(),
+                        format!("agent harness 'claude' does not launch in Terminal mode now (it launches in: StreamJson). {tail}"),
                         "{door}"
                     );
                 }

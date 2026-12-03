@@ -4082,9 +4082,9 @@ async fn spawn_into_keeps_the_code_the_daemon_answered_with() {
             "the agent was not created or started: writing agent-profiles.json failed: disk full",
         ),
         (
-            "the backend field is empty",
+            "the agent harness is required — name it by its id from harness.list; there is no default, so nothing was created.",
             ErrorCode::Conflict,
-            "the backend field is empty",
+            "the agent harness is required — name it by its id from harness.list; there is no default, so nothing was created.",
         ),
     ] {
         let (mut world, ports) = World::build();

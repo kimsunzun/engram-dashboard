@@ -2432,11 +2432,12 @@ fn door_id(harnesses: &dyn HarnessLookup, raw: &str) -> Result<String, CommandEr
     }
 }
 
-/// The mode a create runs `id` in — `given` when the harness launches in it now, else a refusal before anything is stored;
-/// unspecified = the harness's default (chat when it has it — the built-ins' default, [`NEW_AGENT_OUTPUT_FORMAT`] — else its one
-/// mode).
+/// The mode a create runs `id` in — `given` when the harness launches in it now; unspecified = the harness's default (chat when
+/// it has it — the built-ins' default, [`NEW_AGENT_OUTPUT_FORMAT`] — else its one mode). `Err` = why not, checked before
+/// anything is stored: one clause naming the modes in the words the caller sends (`Terminal` · `StreamJson`), with no end
+/// — each door adds what it did not do.
 // ADR-0441
-fn create_mode(
+pub fn create_mode(
     harnesses: &dyn HarnessLookup,
     id: &str,
     given: Option<CoreAgentOutputFormat>,
@@ -2454,10 +2455,24 @@ fn create_mode(
     let launches = |mode| modes.iter().any(|m| m == word(mode));
     match given {
         Some(mode) if launches(mode) => Ok(mode),
-        Some(mode) => Err(format!(
-            "agent harness '{id}' does not launch in {mode:?} mode now (it launches in: {}) — nothing was created",
-            if modes.is_empty() { "none".to_owned() } else { modes.join(", ") }
-        )),
+        Some(mode) => {
+            let available: Vec<String> = [
+                CoreAgentOutputFormat::Terminal,
+                CoreAgentOutputFormat::StreamJson,
+            ]
+            .into_iter()
+            .filter(|m| launches(*m))
+            .map(|m| format!("{m:?}"))
+            .collect();
+            Err(format!(
+                "agent harness '{id}' does not launch in {mode:?} mode now (it launches in: {})",
+                if available.is_empty() {
+                    "none".to_owned()
+                } else {
+                    available.join(", ")
+                }
+            ))
+        }
         None if launches(NEW_AGENT_OUTPUT_FORMAT) => Ok(NEW_AGENT_OUTPUT_FORMAT),
         None => modes
             .iter()
@@ -2465,7 +2480,7 @@ fn create_mode(
                 "terminal" => Some(CoreAgentOutputFormat::Terminal),
                 _ => None,
             })
-            .ok_or_else(|| format!("agent harness '{id}' launches in no mode now — nothing was created")),
+            .ok_or_else(|| format!("agent harness '{id}' launches in no mode now")),
     }
 }
 
@@ -3052,7 +3067,7 @@ pub enum CreateRefused {
     UnknownHarness { word: String, text: String },
     /// A program launch whose program is blank — [`blank_program_refusal`]'s text; nothing registered.
     BlankProgram { text: String },
-    /// The harness does not launch in the requested mode now — nothing registered.
+    /// The harness does not launch in the requested mode now — [`create_mode`]'s reason; nothing registered.
     // ADR-0441
     Mode { reason: String },
     /// Refused or failed with nothing registered now. In practice: a store refusal or write failure, the roster
@@ -3154,6 +3169,11 @@ pub fn created_but_not_started(name: &str, id: AgentId, error: &PtyError) -> Str
     )
 }
 
+/// The bus answer of a [`create_mode`] refusal — nothing was created.
+fn mode_refusal(reason: String) -> CommandError {
+    CommandError::invalid_argument(format!("{reason} — nothing was created."))
+}
+
 /// The bus answer of a [`create_and_start`] refusal. `cwd` names the folder in a block's text.
 // Every failure after the add answers INTERNAL with `args.agent_id`: the agent stays registered, and a CONFLICT would
 //   release the request id so a same-id retry creates an undeletable duplicate. A refusal before the add is a
@@ -3165,7 +3185,7 @@ fn spawn_create_refusal(refused: CreateRefused, cwd: &str) -> CommandError {
         CreateRefused::UnknownHarness { text, .. } | CreateRefused::BlankProgram { text } => {
             CommandError::invalid_argument(text)
         }
-        CreateRefused::Mode { reason } => CommandError::invalid_argument(reason),
+        CreateRefused::Mode { reason } => mode_refusal(reason),
         CreateRefused::NotCreated(PtyError::LaunchBlocked(blocked)) => CommandError::of(
             ErrorCode::Conflict,
             format!(
@@ -3221,8 +3241,8 @@ fn verb_new(
     //   one creation body [`create_and_start`] (daemon `SpawnByCwd` · bus `agent.spawn --cwd` · ADR-0348). The frontend
     //   `commands/registry.ts` is not a sibling door.
     let id = door_id(harnesses, &args.backend)?;
-    let mode = create_mode(harnesses, &id, output_format(args.output_format))
-        .map_err(CommandError::invalid_argument)?;
+    let mode =
+        create_mode(harnesses, &id, output_format(args.output_format)).map_err(mode_refusal)?;
     let profile = new_profile(
         cwd,
         name.map(str::to_string),
@@ -5624,6 +5644,37 @@ mod tests {
         assert_eq!(*notify.calls.lock().unwrap(), 0);
     }
 
+    /// Both bus creation doors refuse a mode the harness does not launch in with one sentence in the caller's mode words —
+    /// nothing registered (ADR-0441).
+    #[test]
+    fn the_bus_doors_refuse_a_mode_in_the_callers_words() {
+        for verb in ["agent.new", "agent.spawn"] {
+            let mut rows = crate::backend::native::native_listings();
+            rows.iter_mut()
+                .find(|row| row.id == "claude")
+                .unwrap()
+                .modes = vec!["chat".to_owned()];
+            let host = FakeHost::new();
+            let (table, notify) = wiring_with_harnesses(&host, FakeHarnesses(rows));
+            let err = call(
+                &table,
+                verb,
+                json!({ "cwd": "C:/x", "backend": "claude", "output_format": "Terminal" }),
+            )
+            .expect_err("claude launches only in chat here");
+            assert_eq!(
+                (err.code(), err.message()),
+                (
+                    ErrorCode::InvalidArgument,
+                    "agent harness 'claude' does not launch in Terminal mode now (it launches in: StreamJson) — nothing was created."
+                ),
+                "{verb}"
+            );
+            assert!(host.rows.lock().unwrap().is_empty(), "{verb}");
+            assert_eq!(*notify.calls.lock().unwrap(), 0, "{verb}");
+        }
+    }
+
     /// `agent.newProgram` registers a plain program asleep — no id check, a `Program` launch with its arguments.
     // ADR-0441
     #[test]
@@ -6028,7 +6079,11 @@ mod tests {
             new_agent_in("claude", Some(CoreAgentOutputFormat::Terminal), &harnesses),
         )
         .expect_err("claude launches only in chat here");
-        assert!(matches!(refused, CreateRefused::Mode { .. }), "{refused:?}");
+        assert!(
+            matches!(&refused, CreateRefused::Mode { reason }
+                if reason == "agent harness 'claude' does not launch in Terminal mode now (it launches in: StreamJson)"),
+            "{refused:?}"
+        );
         assert!(host.creates.lock().unwrap().is_empty());
     }
 
