@@ -1,7 +1,7 @@
 # ADR-0448: Every creation door names its harness, the LLM surface says harness instead of backend, and there is no LLM creation policy
 
 - Status: Accepted (2026-12-04, basis: user decisions in the 2026-12-04 S52.3 review conversation — 「안적으면 거절해. 뭘띄우는지 알아야되잖아.」 · 「애초에 backend 라는 단어 자체를 나올 여지를 없애면 예외처리가 필요없잖아」 · 「구지 없어도 될것같은데」 → 「ㅇㅇ 없애도록해」; recorded in `docs/process/S52-agent-harness-plugins/trd-harness-id.md` §3.4 and §5)
-- Related: Amends ADR-0348 (decision 3 bus spawn backend and decision 4 policy doors) · Amends ADR-0441 (decision 6 policy home) · Amends ADR-0279 (decisions 1, 3 and 4 policy wall) · ADR-0436 · ADR-0437 · `crates/engram-dashboard-agent/src/commands.rs` (`verb_spawn` · `create_and_start` · `LLM_BACKEND_POLICY` · `llm_creation_refusal`) · `crates/engram-dashboard-daemon/src/connection_core.rs` (`SpawnByCwd` arm) · `crates/engram-dashboard-cli/src/bin/engram.rs` (`unknown_argument`) · `prompts/engram-help.md`
+- Related: Amends ADR-0348 (decision 3 bus spawn backend and decision 4 policy doors) · Amends ADR-0441 (decisions 3 and 6 door wording and policy home) · Amends ADR-0279 (decisions 1, 3 and 4 policy wall) · ADR-0436 · ADR-0437 · `crates/engram-dashboard-agent/src/commands.rs` (`verb_spawn` · `create_and_start` · `LLM_BACKEND_POLICY` · `llm_creation_refusal`) · `crates/engram-dashboard-daemon/src/connection_core.rs` (`SpawnByCwd` arm) · `crates/engram-dashboard-cli/src/bin/engram.rs` (`unknown_argument`) · `prompts/engram-help.md`
 
 ## Context
 S52.3 moves agent creation from two fixed backends (claude, codex) to harness ids that plugins can add. Three leftovers of the two-backend era came up in the 2026-12-04 review of the open questions in the stage TRD:
