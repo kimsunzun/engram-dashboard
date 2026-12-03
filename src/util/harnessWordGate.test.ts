@@ -545,11 +545,50 @@ describe('harness-word gate — test-module entries name the files that exist on
       ].join('\n'),
     )
     expect(errors).toHaveLength(3)
-    expect(errors.some((e) => e.includes('line 1') && e.includes('no test-only `mod live;` declares it'))).toBe(true)
+    expect(errors.some((e) => e.includes('line 1') && e.includes('no test-only `mod live;`'))).toBe(true)
   })
 
   it('an unlisted file only a test-only mod declaration loads counts', () => {
     const { uncovered } = run('')
     expect(uncovered.map((h) => `${h.file}:${h.line}`)).toEqual(['src-tauri/src/client/tests.rs:1'])
+  })
+})
+
+describe('harness-word gate — a test-module entry is tied to its own declaration', () => {
+  const check = (files: Record<string, string>, list: string) => gate(Object.keys(files), (rel) => files[rel], list).errors
+
+  it('valid: the parent module file, mod.rs, or the crate root holds a test-only mod of that name', () => {
+    const files = {
+      'src-tauri/src/lib.rs': '#[cfg(test)]\nmod helpers;',
+      'src-tauri/src/helpers.rs': '',
+      'src-tauri/src/a/mod.rs': '#[cfg(test)]\npub(crate) mod tests;',
+      'src-tauri/src/a/tests/mod.rs': '',
+      'src-tauri/src/b.rs': '#[cfg(test)]\n/// docs\nmod tests;',
+      'src-tauri/src/b/tests.rs': '',
+    }
+    const list = ['src-tauri/src/helpers.rs', 'src-tauri/src/a/tests/mod.rs', 'src-tauri/src/b/tests.rs']
+      .map((p) => `${p} · test-module · permanent`)
+      .join('\n')
+    expect(check(files, list)).toEqual([])
+  })
+
+  it('the real declaration losing #[cfg(test)] makes the entry an error, even with another test-only mod tests elsewhere', () => {
+    const files = {
+      'src-tauri/src/conn.rs': 'mod tests;',
+      'src-tauri/src/conn/tests.rs': 'const A: &str = "claude";',
+      'src-tauri/src/other.rs': '#[cfg(test)]\nmod tests;',
+    }
+    expect(check(files, 'src-tauri/src/conn/tests.rs · test-module · permanent')).toHaveLength(1)
+  })
+
+  it('a macro token that looks like a declaration, or a declaration with #[path], does not validate', () => {
+    const files = {
+      'src-tauri/src/lib.rs': '#![cfg(test)]\nconst S: &str = stringify!(mod live;);',
+      'src-tauri/src/live.rs': '',
+      'src-tauri/src/c.rs': '#[cfg(test)]\n#[path = "c/tests.rs"]\nmod tests;',
+      'src-tauri/src/c/tests.rs': '',
+    }
+    const list = ['src-tauri/src/live.rs · test-module · permanent', 'src-tauri/src/c/tests.rs · test-module · permanent'].join('\n')
+    expect(check(files, list)).toHaveLength(2)
   })
 })

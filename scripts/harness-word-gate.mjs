@@ -13,7 +13,7 @@
 //   TS/JS modules in a `tests/` · `testing/` · `fixtures/` folder that only test code can load (see `testOnlyModules`), `*.test.ts(x)`,
 //   fixture data (`fixtures/*.json(l)`, `*.fixture.*`), `*_golden.json`, the vitest setup file, and `src/lab/`. A Rust file that exists
 //   only as a test module is not inferred from `mod` declarations: the exception list names it (reason test-module), and the gate
-//   checks that a test-only `mod` declaration carries its name. Where the gate cannot be sure a line is test code it counts it — a field, variant, match arm or literal field
+//   checks its parent module file holds a test-only `mod <name>;` without a path attribute (plain Rust path rules — see `gate`). Where the gate cannot be sure a line is test code it counts it — a field, variant, match arm or literal field
 //   under a test-only cfg counts: a counted test line only needs an entry, a hidden production line is a hole.
 // Comments: an occurrence inside a comment does not count (Rust/TS `//` · `/* */`, CSS `/* */`, TOML `#`); code, string and JSX text
 //   count — Rust attributes included. YAML is lexed as all code: no scanned root holds a YAML file, so its block scalars are not modelled.
@@ -279,7 +279,7 @@ export function rustTestSpans(text, kind) {
   // Comments blanked to spaces (positions kept), so `mod live /* x */ ;` reads as a declaration.
   let bare = ''
   for (let k = 0; k < text.length; k++) bare += kind[k] === COMMENT ? ' ' : text[k]
-  if (fileIsTestOnly(text, code)) return { spans: [[0, text.length]], testMods: declaredMods(bare, code, null), whole: true }
+  if (fileIsTestOnly(text, code)) return { spans: [[0, text.length]], testMods: declaredMods(text, bare, code, null), whole: true }
   // The closing bracket that matches the opening one at `k`, over code; -1 = none.
   const closeOf = (k) => {
     const open = text[k]
@@ -324,17 +324,59 @@ export function rustTestSpans(text, kind) {
     spans.push([m.index, end])
     attr.lastIndex = end
   }
-  return { spans, testMods: declaredMods(bare, code, spans), whole: false }
+  return { spans, testMods: declaredMods(text, bare, code, spans), whole: false }
 }
 
-// The names of the `mod name;` declarations in comment-blanked Rust text `bare` that lie in one of `spans` (none = anywhere) — a plain
-//   textual read, enough to check a test-module entry against (a human reviews the list).
-function declaredMods(bare, code, spans) {
+/**
+ * The names of the test-only file-level `mod name;` declarations of Rust `text` (`bare` = comment-blanked): at bracket depth 0 (not in
+ * an inline module, a fn or a macro body), carrying no attribute with a `path =` (`#[path]` · `cfg_attr(…, path = …)` are not
+ * modelled), and inside one of `spans` (`null` = the whole file is test-only). A plain read, enough to tie a test-module entry to
+ * its declaration (a human reviews the list).
+ */
+function declaredMods(text, bare, code, spans) {
   const names = new Set()
+  const found = []
   const decl = /(?<![\w#])mod\s+([A-Za-z_]\w*)\s*;/g
   let m
   while ((m = decl.exec(bare)) !== null) {
-    if (code(m.index) && (!spans || spans.some(([s, e]) => m.index >= s && m.index < e))) names.add(m[1])
+    if (code(m.index) && (!spans || spans.some(([s, e]) => m.index >= s && m.index < e))) found.push(m)
+  }
+  if (found.length === 0) return names
+  const depthAt = new Map()
+  let depth = 0
+  let next = 0
+  for (let k = 0; k < text.length && next < found.length; k++) {
+    if (k === found[next].index) depthAt.set(found[next++].index, depth)
+    if (!code(k)) continue
+    if ('{(['.includes(text[k])) depth++
+    else if ('})]'.includes(text[k])) depth--
+  }
+  const prevCode = (k) => {
+    while (k >= 0 && (!code(k) || /\s/.test(text[k]))) k--
+    return k
+  }
+  const openOf = (k) => {
+    for (let d = 0; k >= 0; k--) {
+      if (!code(k)) continue
+      if (text[k] === ']') d++
+      else if (text[k] === '[' && --d === 0) return k
+    }
+    return -1
+  }
+  for (const d of found) {
+    if (depthAt.get(d.index) !== 0) continue
+    let k = prevCode(d.index - 1)
+    const vis = /pub\s*(?:\([^)]*\))?$/.exec(bare.slice(Math.max(0, k - 40), k + 1))
+    if (vis) k = prevCode(k - vis[0].length)
+    let path = false
+    while (text[k] === ']') {
+      const o = openOf(k)
+      const h = o < 1 ? -1 : prevCode(o - 1)
+      if (text[h] !== '#') break // `#!` (an inner attribute) or no attribute: the declaration's own attributes end here
+      if (/\bpath\s*=/.test(bare.slice(o, k + 1))) path = true
+      k = prevCode(h - 1)
+    }
+    if (!path) names.add(d[1])
   }
   return names
 }
@@ -454,9 +496,9 @@ export function testOnlyModules(files, read) {
 
 /**
  * Scans the in-scope files of `files` (repository-relative) with `read(rel)`. Returns `[{ file, line, text }]`. `testMods`, when
- * given, collects the names of the test-only `mod name;` declarations met.
+ * given, collects per Rust file the names of its test-only file-level `mod name;` declarations (see `declaredMods`).
  */
-export function scanFiles(files, read, testMods = new Set()) {
+export function scanFiles(files, read, testMods = new Map()) {
   const texts = new Map()
   const spans = new Map()
   const testFiles = testOnlyModules(files, read)
@@ -468,7 +510,7 @@ export function scanFiles(files, read, testMods = new Set()) {
       const r = rustTestSpans(text, lexRust(text))
       if (r.whole) testFiles.add(rel)
       spans.set(rel, r.spans)
-      for (const n of r.testMods) testMods.add(n)
+      testMods.set(rel, r.testMods)
     }
   }
   const hits = []
@@ -629,16 +671,22 @@ export function gate(files, read, listText) {
     e.range = symbolRange(e.path, text, e.symbol)
     if (e.range === null) errors.push(`exception list line ${e.lineNo}: no item declares '${e.symbol}' in ${e.path}`)
   }
-  const testMods = new Set()
+  const testMods = new Map()
   const hits = scanFiles(files, read, testMods)
-  // A test-module entry names a file that exists only as a test module: some test-only `mod` declaration must carry its name (the stem,
-  //   or the folder of a `mod.rs`). It stands for that file whether or not the file holds an occurrence.
+  // A test-module entry names a file that exists only as a test module. Plain Rust path rules tie it to its declaration: `a/b/c.rs` and
+  //   `a/b/c/mod.rs` need a test-only `mod c;` without a path attribute in `a/b.rs` or `a/b/mod.rs` — or, right under a crate's `src/`,
+  //   in `src/lib.rs` or `src/main.rs`. A file only a `#[path]` declaration loads cannot be listed (resolve it by hand). The entry
+  //   stands for the file whether or not it holds an occurrence.
   for (const e of entries) {
     if (e.reason !== 'test-module') continue
     const stem = posix.basename(e.path, '.rs')
-    const name = stem === 'mod' ? posix.basename(posix.dirname(e.path)) : stem
+    const modDir = stem === 'mod' ? posix.dirname(e.path) : posix.join(posix.dirname(e.path), stem)
+    const name = posix.basename(modDir)
+    const parent = posix.dirname(modDir)
+    const declaring = /(^|\/)src$/.test(parent) ? [`${parent}/lib.rs`, `${parent}/main.rs`] : [`${parent}.rs`, `${parent}/mod.rs`]
     if (!files.includes(e.path)) errors.push(`exception list line ${e.lineNo}: test-module ${e.path} is not a tracked file`)
-    else if (!testMods.has(name)) errors.push(`exception list line ${e.lineNo}: test-module ${e.path}: no test-only \`mod ${name};\` declares it`)
+    else if (!declaring.some((f) => testMods.get(f)?.has(name)))
+      errors.push(`exception list line ${e.lineNo}: test-module ${e.path}: no test-only \`mod ${name};\` without #[path] in ${declaring.join(' or ')}`)
   }
   const used = new Set()
   const uncovered = []
