@@ -1,4 +1,4 @@
-# Harness-word gate exceptions (scripts/harness-word-gate.mjs) — TRD S52.3 §3.6 · ADR-0441 · ADR-0448.
+# ADR-0441 · ADR-0448: the harness-word gate's exception list (scripts/harness-word-gate.mjs).
 # One entry per line: <target> · <reason> · <until>. <target> = a path (a whole file or folder that exists for the reason),
 #   <path>:<from>-<to> (lines), or <path>@<symbol> (the item declaring it). Built from `node scripts/harness-word-gate.mjs --all`.
 # An entry that covers no occurrence fails the gate — remove it with the code it excuses.
@@ -6,18 +6,17 @@
 # ── display tables — permanent ───────────────────────────────────────────────────────────────────────
 src/harness-display/ · display-table · permanent
 src/components/slot/richBranding.css · display-table · permanent
-src/styles/theme.css:1-3 · display-table · permanent
-src/styles/theme.css:38-40 · display-table · permanent
+src/styles/theme.css:5-7 · display-table · permanent
+src/i18n/en.ts@createTerminal · display-table · permanent
+src/i18n/en.ts@createJson · display-table · permanent
 
 # ── kept legacy command ids and their i18n keys — permanent ──────────────────────────────────────────
-src/commands/agentCommands.ts@agentlist.createAgent · legacy-command-id · permanent
-src/commands/agentCommands.ts@agentlist.createTerminal · legacy-command-id · permanent
+src/commands/agentCommands.ts:191 · legacy-command-id · permanent
+src/commands/agentCommands.ts:199 · legacy-command-id · permanent
 src/commands/agentCommands.ts@agentlist.createCodex · legacy-command-id · permanent
 src/commands/agentCommands.ts@agentlist.createCodexJson · legacy-command-id · permanent
-src/commands/agentCommands.ts@agentlist.createJson · legacy-command-id · permanent
+src/commands/agentCommands.ts:232 · legacy-command-id · permanent
 src/commands/agentCommands.ts:247-248 · legacy-command-id · permanent
-src/i18n/en.ts@createTerminal · legacy-command-id · permanent
-src/i18n/en.ts@createJson · legacy-command-id · permanent
 src/i18n/en.ts@createCodex · legacy-command-id · permanent
 src/i18n/en.ts@createCodexJson · legacy-command-id · permanent
 src/i18n/ko.ts@createCodex · legacy-command-id · permanent
@@ -29,10 +28,15 @@ crates/engram-dashboard-agent/src/backend/codex/ · native-harness · S52.3b
 crates/engram-dashboard-agent/src/backend/native.rs · native-harness · S52.3b
 crates/engram-dashboard-agent/src/backend/mod.rs:13-14 · native-harness · S52.3b
 crates/engram-dashboard-agent/src/backend/mod.rs:21-22 · native-harness · S52.3b
-crates/engram-dashboard-agent/src/backend/mod.rs@InputEncoder · native-harness · S52.3b
-crates/engram-dashboard-agent/src/backend/mod.rs@impl InputEncoder · native-harness · S52.3b
-crates/engram-dashboard-agent/src/backend/hooks.rs@BRACED · native-harness · S52.3b
-crates/engram-dashboard-agent/src/backend/hooks.rs@UNBRACED · native-harness · S52.3b
+
+# ── native mechanisms named for S52.5 (InputEncoder::ClaudeStreamJson) — until S52.5 ─────────────────
+crates/engram-dashboard-agent/src/backend/mod.rs@enum InputEncoder · native-harness · S52.5
+crates/engram-dashboard-agent/src/backend/mod.rs@fn submit_sequence · native-harness · S52.5
+crates/engram-dashboard-agent/src/backend/mod.rs@fn submits_turn · native-harness · S52.5
+
+# ── third-party asset-format tokens (hooks.json's plugin-root variable, ADR-0420) — permanent ────────
+crates/engram-dashboard-agent/src/backend/hooks.rs@BRACED · asset-format · permanent
+crates/engram-dashboard-agent/src/backend/hooks.rs@UNBRACED · asset-format · permanent
 
 # ── launch notice texts and hook-trust notices in launch.rs — until S52.5 ───────────────────────────
 crates/engram-dashboard-agent/src/launch.rs@CODEX_TERMINAL_OMITTED · launch-notice · S52.5
@@ -55,7 +59,7 @@ src-tauri/src/commands/layout.rs@set_usage_slot · usage-chain · S52.6
 src-tauri/src/layout/apply.rs@set_usage_slot · usage-chain · S52.6
 src-tauri/src/layout/apply.rs@set_usage_slot_at · usage-chain · S52.6
 src-tauri/src/layout/commands.rs:628-629 · usage-chain · S52.6
-src-tauri/src/layout/commands.rs:2169-2179 · usage-chain · S52.6
+src-tauri/src/layout/commands.rs@verb_set_slot_content · usage-chain · S52.6
 src-tauri/src/layout/commands.rs@SlotContentWrite · usage-chain · S52.6
 src-tauri/src/layout/commands.rs@slot_content · usage-chain · S52.6
 src/api/types.ts@AgentBackendKind · usage-chain · S52.6
@@ -71,3 +75,4 @@ src/i18n/en.ts@vendorClaude · usage-chain · S52.6
 src/i18n/en.ts@vendorCodex · usage-chain · S52.6
 src/i18n/ko.ts@vendorClaude · usage-chain · S52.6
 src/i18n/ko.ts@vendorCodex · usage-chain · S52.6
+src/styles/theme.css:46-48 · usage-chain · S52.6

@@ -64,10 +64,14 @@ const STRING = 2
 const REGEX_AFTER = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '>', '~', '^'])
 const REGEX_AFTER_WORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'instanceof', 'yield', 'await'])
 
-export function lexJs(text) {
+/**
+ * Lexes JS/TS. `opts.jsx` (for `.tsx` · `.jsx`) reads JSX elements: the text between tags is text (class 2 — a `//` or `/*` there
+ * opens no comment), attribute strings are strings, and `{…}` inside an element is code again.
+ */
+export function lexJs(text, opts = {}) {
   const kind = new Uint8Array(text.length)
   const tokens = []
-  const braceStack = [] // one entry per open `{`: true = it opened a template `${`
+  const braceStack = [] // one entry per open `{`: true = it opened a template `${`, 'jsx' = a JSX expression container
   let i = 0
   const n = text.length
   const prevSignificant = () => tokens[tokens.length - 1]
@@ -103,78 +107,182 @@ export function lexJs(text) {
     kind.fill(STRING, start, n)
     i = n
   }
-  while (i < n) {
-    const c = text[i]
-    if (c === '/' && text[i + 1] === '/') {
-      const e = text.indexOf('\n', i)
-      const end = e === -1 ? n : e
-      kind.fill(COMMENT, i, end)
-      i = end
-    } else if (c === '/' && text[i + 1] === '*') {
-      const e = text.indexOf('*/', i + 2)
-      const end = e === -1 ? n : e + 2
-      kind.fill(COMMENT, i, end)
-      i = end
-    } else if (c === '"' || c === "'") {
-      const start = i
-      let j = i + 1
-      while (j < n && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1
-      i = Math.min(j + 1, n)
-      kind.fill(STRING, start, i)
-      tokens.push({ type: 'string', start, end: i })
-    } else if (c === '`') {
-      const start = i
-      i++
-      readTemplate(start)
-    } else if (c === '}' && braceStack.length > 0 && braceStack[braceStack.length - 1]) {
-      braceStack.pop()
-      const start = i
-      i++
-      readTemplate(start)
-    } else if (c === '/' && regexAllowed()) {
-      const start = i
-      let j = i + 1
-      let inClass = false
-      let closed = false
-      while (j < n && text[j] !== '\n') {
-        const d = text[j]
-        if (d === '\\') {
-          if (text[j + 1] === '\n') break
-          j += 2
-          continue
+  // A JSX element may start where an expression may: after the punctuation or keyword a regex may follow, with a tag name or `>`.
+  const jsxAllowed = () => {
+    if (!opts.jsx || !/[A-Za-z>]/.test(text[i + 1] ?? '')) return false
+    const p = prevSignificant()
+    if (!p) return true
+    if (p.type === 'punct') return REGEX_AFTER.has(p.value)
+    if (p.type === 'ident') return REGEX_AFTER_WORDS.has(p.value)
+    return false
+  }
+  // Reads one tag from `<` past its `>`: 'open' · 'self' (`/>`) · 'close' (`</…>`) · null (not a tag — a TS generic `<T,>` · the end).
+  const readTag = () => {
+    i++
+    const closing = text[i] === '/'
+    if (closing) i++
+    const nameStart = i
+    while (i < n && /[\w.:-]/.test(text[i])) i++
+    if (!closing && i > nameStart && text[i] === '<') {
+      // type arguments of a generic component: `<Tree<Node> …>`
+      for (let d = 0; i < n; i++) {
+        if (text[i] === '<') d++
+        else if (text[i] === '>' && --d === 0) {
+          i++
+          break
         }
-        if (d === '[') inClass = true
-        else if (d === ']') inClass = false
-        else if (d === '/' && !inClass) { closed = true; break }
-        j++
       }
-      if (closed) {
-        j++
-        while (j < n && /[a-z]/i.test(text[j])) j++
-        i = j
-        tokens.push({ type: 'regex', start, end: i })
+    }
+    let k = i
+    while (k < n && /\s/.test(text[k])) k++
+    if (!closing && i > nameStart && (text[k] === ',' || /^extends\b/.test(text.slice(k, k + 8)))) return null
+    while (i < n) {
+      const c = text[i]
+      if (c === '>') {
+        i++
+        return closing ? 'close' : 'open'
+      }
+      if (c === '/' && text[i + 1] === '>') {
+        i += 2
+        return 'self'
+      }
+      if (c === '{') {
+        braceStack.push('jsx')
+        i++
+        lexCode()
+      } else if (c === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) {
+        // a comment between attributes
+        const line = text[i + 1] === '/'
+        const e = line ? text.indexOf('\n', i) : text.indexOf('*/', i + 2)
+        const end = e === -1 ? n : line ? e : e + 2
+        kind.fill(COMMENT, i, end)
+        i = end
+      } else if (c === '"' || c === "'") {
+        const e = text.indexOf(c, i + 1)
+        const end = e === -1 ? n : e + 1
+        kind.fill(STRING, i, end)
+        i = end
+      } else i++
+    }
+    return null
+  }
+  // Reads a JSX element from its `<`; false = it was not one (classes, tokens and position restored).
+  const readElement = () => {
+    const start = i
+    const saved = { tokens: tokens.length, braces: braceStack.length }
+    const fail = () => {
+      kind.fill(0, start, n)
+      tokens.length = saved.tokens
+      braceStack.length = saved.braces
+      i = start
+      return false
+    }
+    const first = readTag()
+    if (first === null || first === 'close') return fail()
+    let depth = first === 'open' ? 1 : 0
+    while (depth > 0) {
+      if (i >= n) return fail()
+      const c = text[i]
+      if (c === '{') {
+        braceStack.push('jsx')
+        i++
+        lexCode()
+      } else if (c === '<') {
+        const t = readTag()
+        if (t === null) return fail()
+        if (t === 'open') depth++
+        else if (t === 'close') depth--
       } else {
-        // No closing `/` on the line — not a regex after all (a division or JSX text): read the slash as punctuation.
-        tokens.push({ type: 'punct', start, end: start + 1, value: '/' })
-        i = start + 1
+        kind[i] = STRING
+        i++
       }
-    } else if (/[A-Za-z_$]/.test(c)) {
-      const start = i
-      while (i < n && /[\w$]/.test(text[i])) i++
-      tokens.push({ type: 'ident', start, end: i, value: text.slice(start, i) })
-    } else if (/\s/.test(c)) {
-      i++
-    } else if (/[0-9]/.test(c)) {
-      const start = i
-      while (i < n && /[\w.]/.test(text[i])) i++
-      tokens.push({ type: 'number', start, end: i })
-    } else {
-      if (c === '{') braceStack.push(false)
-      else if (c === '}') braceStack.pop()
-      tokens.push({ type: 'punct', start: i, end: i + 1, value: c })
-      i++
+    }
+    tokens.push({ type: 'jsx', start, end: i })
+    return true
+  }
+  // Lexes code from `i` to the end, or past the `}` that closes the JSX expression container on top of `braceStack`.
+  const lexCode = () => {
+    while (i < n) {
+      const c = text[i]
+      if (c === '/' && text[i + 1] === '/') {
+        const e = text.indexOf('\n', i)
+        const end = e === -1 ? n : e
+        kind.fill(COMMENT, i, end)
+        i = end
+      } else if (c === '<' && jsxAllowed() && readElement()) {
+        // a JSX element, read whole
+      } else if (c === '}' && braceStack[braceStack.length - 1] === 'jsx') {
+        braceStack.pop()
+        tokens.push({ type: 'punct', start: i, end: i + 1, value: c })
+        i++
+        return
+      } else if (c === '/' && text[i + 1] === '*') {
+        const e = text.indexOf('*/', i + 2)
+        const end = e === -1 ? n : e + 2
+        kind.fill(COMMENT, i, end)
+        i = end
+      } else if (c === '"' || c === "'") {
+        const start = i
+        let j = i + 1
+        while (j < n && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1
+        i = Math.min(j + 1, n)
+        kind.fill(STRING, start, i)
+        tokens.push({ type: 'string', start, end: i })
+      } else if (c === '`') {
+        const start = i
+        i++
+        readTemplate(start)
+      } else if (c === '}' && braceStack.length > 0 && braceStack[braceStack.length - 1]) {
+        braceStack.pop()
+        const start = i
+        i++
+        readTemplate(start)
+      } else if (c === '/' && regexAllowed()) {
+        const start = i
+        let j = i + 1
+        let inClass = false
+        let closed = false
+        while (j < n && text[j] !== '\n') {
+          const d = text[j]
+          if (d === '\\') {
+            if (text[j + 1] === '\n') break
+            j += 2
+            continue
+          }
+          if (d === '[') inClass = true
+          else if (d === ']') inClass = false
+          else if (d === '/' && !inClass) { closed = true; break }
+          j++
+        }
+        if (closed) {
+          j++
+          while (j < n && /[a-z]/i.test(text[j])) j++
+          i = j
+          tokens.push({ type: 'regex', start, end: i })
+        } else {
+          // No closing `/` on the line — not a regex after all (a division or JSX text): read the slash as punctuation.
+          tokens.push({ type: 'punct', start, end: start + 1, value: '/' })
+          i = start + 1
+        }
+      } else if (/[A-Za-z_$]/.test(c)) {
+        const start = i
+        while (i < n && /[\w$]/.test(text[i])) i++
+        tokens.push({ type: 'ident', start, end: i, value: text.slice(start, i) })
+      } else if (/\s/.test(c)) {
+        i++
+      } else if (/[0-9]/.test(c)) {
+        const start = i
+        while (i < n && /[\w.]/.test(text[i])) i++
+        tokens.push({ type: 'number', start, end: i })
+      } else {
+        if (c === '{') braceStack.push(false)
+        else if (c === '}') braceStack.pop()
+        tokens.push({ type: 'punct', start: i, end: i + 1, value: c })
+        i++
+      }
     }
   }
+  lexCode()
   return kind
 }
 

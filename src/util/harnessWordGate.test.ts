@@ -1,18 +1,28 @@
-// Regression net for the harness-word gate (`scripts/harness-word-gate.mjs`, TRD S52.3 §3.6 · ADR-0441 · ADR-0448): which occurrences of
-//   a harness id count (code and strings, not comments; not test code) and how the exception list covers them. The gate's functions are
-//   pure over a file list and a reader, so each case is an in-memory file.
+// ADR-0441 · ADR-0448: regression net for the harness-word gate (`scripts/harness-word-gate.mjs`) — which occurrences of a harness id
+//   count (code and strings, not comments; not test code) and how the exception list covers them. The gate's functions are pure over a
+//   file list and a reader, so each case is an in-memory file; the command line (`main`) runs over a planted temp repository.
 // Placement exception = the same as `checkHangul.test.ts` (the target is in `scripts/`, and vitest only collects `src/**`).
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 
 // Node standard modules, declared at this file's scope only (the same way as `checkHangul.test.ts`).
 declare function require(id: string): {
   join(...parts: string[]): string
+  dirname(path: string): string
   createRequire(filename: string): (id: string) => unknown
+  mkdtempSync(prefix: string): string
+  mkdirSync(path: string, opts: { recursive: boolean }): void
+  writeFileSync(path: string, data: string): void
+  rmSync(path: string, opts: { recursive: boolean; force: boolean }): void
+  tmpdir(): string
+  spawnSync(cmd: string, args: string[], opts: { cwd: string }): { status: number | null }
 }
 declare const process: { cwd(): string }
 
-const { join } = require('node:path')
+const { join, dirname } = require('node:path')
 const { createRequire } = require('node:module')
+const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { spawnSync } = require('node:child_process')
 
 type Hit = { file: string; line: number; text: string }
 type Entry = { target: string; reason: string }
@@ -20,6 +30,8 @@ type Entry = { target: string; reason: string }
 const nodeRequire = createRequire(join(process.cwd(), 'package.json'))
 const gateModule = nodeRequire(join(process.cwd(), 'scripts', 'harness-word-gate.mjs')) as {
   isOutOfScope: (rel: string) => boolean
+  modPaths: (rel: string, decl: { name?: string; path?: string }) => string[]
+  main: (argv: string[], root?: string) => number
   scanFiles: (files: string[], read: (rel: string) => string) => Hit[]
   parseExceptions: (text: string) => { entries: Entry[]; errors: string[] }
   symbolRange: (rel: string, text: string, symbol: string) => [number, number] | null
@@ -29,7 +41,7 @@ const gateModule = nodeRequire(join(process.cwd(), 'scripts', 'harness-word-gate
     list: string,
   ) => { uncovered: Hit[]; covered: Hit[]; stale: Entry[]; errors: string[] }
 }
-const { isOutOfScope, scanFiles, parseExceptions, symbolRange, gate } = gateModule
+const { isOutOfScope, modPaths, main, scanFiles, parseExceptions, symbolRange, gate } = gateModule
 
 /** Scans in-memory files; returns `file:line` of each counted occurrence. */
 function scan(files: Record<string, string>): string[] {
@@ -91,7 +103,6 @@ describe('harness-word gate — what counts', () => {
       'src/a.test.ts',
       'src/b.test.tsx',
       'src/lab/terminal/x.tsx',
-      'src/x/testing/golden.ts',
       'crates/engram-dashboard-agent/src/x/fixtures/a.jsonl',
       'src/i18n/a.fixture.ts',
       'src-tauri/src/x_golden.json',
@@ -102,7 +113,16 @@ describe('harness-word gate — what counts', () => {
     ]) {
       expect(isOutOfScope(rel), rel).toBe(true)
     }
-    for (const rel of ['src/a.ts', 'src-tauri/src/a.rs', 'crates/engram-dashboard-daemon/src/a.rs']) {
+    for (const rel of [
+      'src/a.ts',
+      'src-tauri/src/a.rs',
+      'crates/engram-dashboard-daemon/src/a.rs',
+      // fixture data is `fixtures/*.json(l)`: a recording elsewhere, or code in a test-named folder, is not out of scope by its path
+      'src/a.jsonl',
+      'src/x/testing/golden.ts',
+      'src/x/tests/a.ts',
+      'crates/engram-dashboard-agent/src/x/fixtures/a.rs',
+    ]) {
       expect(isOutOfScope(rel), rel).toBe(false)
     }
   })
@@ -151,5 +171,243 @@ describe('harness-word gate — the exception list', () => {
     const files: Record<string, string> = { 'src/a.ts': "const a = 'claude'" }
     const { errors } = gate(Object.keys(files), (rel) => files[rel], 'src/a.ts@missing · usage-chain · S52.6')
     expect(errors).toHaveLength(1)
+  })
+})
+
+describe('harness-word gate — test-only Rust items end where the item ends', () => {
+  it('a test-only struct field ends at its comma — the items after the struct count', () => {
+    const rs = [
+      'struct S {',
+      '    #[cfg(test)]',
+      '    probe: HashMap<String, u8>,',
+      '    name: &\'static str,',
+      '}',
+      'impl S {',
+      '    fn id() -> &\'static str { "claude" }',
+      '}',
+      'struct T {',
+      '    #[cfg(test)]',
+      '    last: u8',
+      '}',
+      'const B: &str = "codex";',
+    ].join('\n')
+    expect(scan({ 'src-tauri/src/a.rs': rs })).toEqual(['src-tauri/src/a.rs:7', 'src-tauri/src/a.rs:13'])
+  })
+
+  it('a test-only enum variant, match arm and struct-literal field end at their comma — the code after them counts', () => {
+    const rs = [
+      'enum E {',
+      '    #[cfg(test)]',
+      '    Probe(u8),',
+      '    Real,',
+      '}',
+      'fn pick(e: E) -> &\'static str {',
+      '    match e {',
+      '        #[cfg(test)]',
+      '        E::Probe(_) => { "claude-probe" }',
+      '        E::Real => "codex",',
+      '    }',
+      '}',
+      'fn make() -> S {',
+      '    S {',
+      '        #[cfg(test)]',
+      '        probe: 1,',
+      '        name: "claude",',
+      '    }',
+      '}',
+    ].join('\n')
+    expect(scan({ 'src-tauri/src/a.rs': rs })).toEqual(['src-tauri/src/a.rs:10', 'src-tauri/src/a.rs:17'])
+  })
+
+  it('a test-only fn keeps its generic and where-clause commas — the whole fn is test code', () => {
+    const rs = [
+      '#[cfg(test)]',
+      'fn helper<T>(x: T) -> Result<(), String>',
+      'where',
+      '    T: Clone,',
+      '{',
+      '    let _ = "claude";',
+      '    Ok(())',
+      '}',
+      'const A: &str = "codex";',
+    ].join('\n')
+    expect(scan({ 'src-tauri/src/a.rs': rs })).toEqual(['src-tauri/src/a.rs:9'])
+  })
+
+  it('only a span that is exactly a `mod name;` declaration marks a file as test code', () => {
+    const files = {
+      'src-tauri/src/client.rs': '#[cfg(test)]\nuse probe::mod prod;\n#[cfg(test)]\n/// docs\n#[allow(dead_code)]\npub(crate) mod helpers;',
+      'src-tauri/src/client/prod.rs': 'const A: &str = "claude";',
+      'src-tauri/src/client/helpers.rs': 'const B: &str = "codex";',
+    }
+    expect(scan(files)).toEqual(['src-tauri/src/client/prod.rs:1'])
+  })
+
+  it('any(test, X) is test-only only when every other arm is a dev-only feature', () => {
+    const rs = [
+      '#[cfg(any(test, windows))]',
+      'const A: &str = "claude";',
+      '#[cfg(any(test, target_os = "windows"))]',
+      'const B: &str = "claude";',
+      '#[cfg(any(test, feature = "ws"))]',
+      'const C: &str = "claude";',
+      '#[cfg(any(test, feature = "test-harness"))]',
+      'const D: &str = "codex";',
+      '#[cfg(all(test, windows))]',
+      'const E: &str = "codex";',
+      '#[cfg(feature = "test-support")]',
+      'const F: &str = "codex";',
+    ].join('\n')
+    expect(scan({ 'src-tauri/src/a.rs': rs })).toEqual(['src-tauri/src/a.rs:2', 'src-tauri/src/a.rs:4', 'src-tauri/src/a.rs:6'])
+  })
+
+  it('#![cfg(test)] marks the file only as its own inner attribute, not inside an inline module', () => {
+    const files = {
+      'src-tauri/src/inline.rs': 'mod inner {\n    #![cfg(test)]\n}\nconst A: &str = "codex";',
+      'src-tauri/src/whole.rs': '//! Test helpers.\n#![allow(dead_code)]\n#![cfg(test)]\nconst B: &str = "claude";',
+    }
+    expect(scan(files)).toEqual(['src-tauri/src/inline.rs:4'])
+  })
+
+  it('the file a test-only `mod` loads: `name.rs` or `name/mod.rs` beside `mod.rs` · `lib.rs`, under the stem otherwise, or `#[path]`', () => {
+    expect(modPaths('src-tauri/src/foo/mod.rs', { name: 'tests' })).toEqual(['src-tauri/src/foo/tests.rs', 'src-tauri/src/foo/tests/mod.rs'])
+    expect(modPaths('src-tauri/src/lib.rs', { name: 'tests' })).toEqual(['src-tauri/src/tests.rs', 'src-tauri/src/tests/mod.rs'])
+    expect(modPaths('src-tauri/src/bar.rs', { name: 'tests' })).toEqual(['src-tauri/src/bar/tests.rs', 'src-tauri/src/bar/tests/mod.rs'])
+    expect(modPaths('src-tauri/src/bar.rs', { path: 'probe_tests.rs' })).toEqual(['src-tauri/src/probe_tests.rs'])
+    const files = {
+      'src-tauri/src/foo/mod.rs': '#[cfg(test)]\nmod tests;',
+      'src-tauri/src/foo/tests/mod.rs': 'const A: &str = "claude";',
+      'src-tauri/src/bar.rs': '#[cfg(test)]\n#[path = "probe_tests.rs"]\nmod tests;',
+      'src-tauri/src/probe_tests.rs': 'const B: &str = "codex";',
+      'src-tauri/src/bar/tests.rs': 'const C: &str = "codex";',
+    }
+    expect(scan(files)).toEqual(['src-tauri/src/bar/tests.rs:1'])
+  })
+})
+
+describe('harness-word gate — comments by language', () => {
+  it('TOML: `#` outside strings is a comment, inside a basic, literal or multi-line string it is text; YAML is all code', () => {
+    const toml = ['# claude', 'a = "x # codex"', "b = 'y # claude'", 'c = """', '# codex', '"""', 'd = 1 # claude'].join('\n')
+    const yaml = ['# claude', 'message: |', '  # codex'].join('\n')
+    expect(scan({ 'src/a.toml': toml, 'src/b.yaml': yaml })).toEqual([
+      'src/a.toml:2',
+      'src/a.toml:3',
+      'src/a.toml:5',
+      'src/b.yaml:1',
+      'src/b.yaml:3',
+    ])
+  })
+
+  it('TSX: JSX text is text — a `//` or `/*` in it opens no comment; comments in braces and between attributes stay comments', () => {
+    const tsx = [
+      'const a = <a>https://claude.ai</a>',
+      'const b = <code>prompts/*.md</code>',
+      "const c = 'codex'",
+      'const d = (',
+      '  <Tree<Node>',
+      '    // a comment between attributes naming claude',
+      '    data={x}',
+      '  >',
+      '    {/* codex */}',
+      '    Claude',
+      '  </Tree>',
+      ')',
+      'const e = n < 2 ? 1 : 0 // codex',
+    ].join('\n')
+    expect(scan({ 'src/a.tsx': tsx })).toEqual(['src/a.tsx:1', 'src/a.tsx:3', 'src/a.tsx:10'])
+  })
+
+  it('a TS module in a test-named folder is out of scope only when test code alone imports it', () => {
+    const files: Record<string, string> = {
+      'src/x/a.test.ts': "import { h } from './testing/helper'\nimport { al } from '@/x/testing/alias'",
+      'src/x/testing/helper.ts': "import { c } from './chain'\nexport const h = 'claude'",
+      'src/x/testing/chain.ts': "export const c = 'claude'",
+      'src/x/testing/alias.ts': "export const al = 'claude'",
+      'src/x/main.ts': "import { p } from './testing/prod'",
+      'src/x/testing/prod.ts': "export const p = 'codex'",
+      'src/x/testing/orphan.ts': "export const o = 'codex'",
+    }
+    expect(scan(files)).toEqual(['src/x/testing/prod.ts:1', 'src/x/testing/orphan.ts:1'])
+  })
+})
+
+describe('harness-word gate — entries and their resolution', () => {
+  it('asset-format is a permanent reason; native-harness may end at S52.3b or S52.5', () => {
+    const { entries, errors } = parseExceptions(
+      [
+        'src/a.rs · asset-format · permanent',
+        'src/b.rs · native-harness · S52.3b',
+        'src/c.rs · native-harness · S52.5',
+        'src/d.rs · asset-format · S52.5',
+      ].join('\n'),
+    )
+    expect(entries.map((e) => e.target)).toEqual(['src/a.rs', 'src/b.rs', 'src/c.rs'])
+    expect(errors).toHaveLength(1)
+  })
+
+  it('a symbol resolves only on a declaration in code — not on declaration text inside a string or a comment', () => {
+    const ts = ['const note = "const usage = codex"', '// const usage = 0', 'const other = 1', 'const usage = 2'].join('\n')
+    expect(symbolRange('x.ts', ts, 'usage')).toEqual([4, 4])
+    const rs = ['const NOTE: &str = "fn probe() {}";', 'fn probe() {', '}'].join('\n')
+    expect(symbolRange('x.rs', rs, 'probe')).toEqual([2, 3])
+  })
+
+  it('a folder entry covers the files under it and no sibling sharing its prefix', () => {
+    const files: Record<string, string> = {
+      'src/x/a.ts': "const a = 'claude'",
+      'src/x/y/b.ts': "const b = 'codex'",
+      'src/xy/c.ts': "const c = 'codex'",
+    }
+    const { uncovered, covered } = gate(Object.keys(files), (rel) => files[rel], 'src/x/ · display-table · permanent')
+    expect(covered.map((h) => h.file)).toEqual(['src/x/a.ts', 'src/x/y/b.ts'])
+    expect(uncovered.map((h) => h.file)).toEqual(['src/xy/c.ts'])
+  })
+
+  it('a symbol entry whose file cannot be read reports the read error', () => {
+    const files: Record<string, string> = { 'src/a.ts': "const a = 'claude'" }
+    const read = (rel: string) => {
+      if (rel in files) return files[rel]
+      throw new Error(`EACCES: ${rel}`)
+    }
+    const { errors } = gate(Object.keys(files), read, 'src/gone.ts@thing · usage-chain · S52.6\nsrc/a.ts:1 · usage-chain · S52.6')
+    expect(errors).toEqual(['exception list line 1: cannot read src/gone.ts: EACCES: src/gone.ts'])
+  })
+})
+
+describe('harness-word gate — the command line', () => {
+  const roots: string[] = []
+  afterAll(() => {
+    for (const r of roots) rmSync(r, { recursive: true, force: true })
+  })
+  /** A git repository with `files` added to its index (the gate lists tracked files). */
+  function repo(files: Record<string, string>): string {
+    const root = mkdtempSync(join(tmpdir(), 'harness-word-gate-'))
+    roots.push(root)
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, rel)), { recursive: true })
+      writeFileSync(join(root, rel), text)
+    }
+    expect(spawnSync('git', ['init', '-q'], { cwd: root }).status).toBe(0)
+    expect(spawnSync('git', ['add', '-A'], { cwd: root }).status).toBe(0)
+    return root
+  }
+  function run(argv: string[], root: string): number {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      return main(argv, root)
+    } finally {
+      log.mockRestore()
+      err.mockRestore()
+    }
+  }
+
+  it('exits 0 when every occurrence is covered, 1 on an uncovered one, 2 on a bad argument, a missing list or a bad list line', () => {
+    const src = { 'src/a.ts': "const a = 'claude'" }
+    expect(run([], repo({ ...src, 'scripts/harness-word-gate.txt': 'src/a.ts:1 · usage-chain · S52.6' }))).toBe(0)
+    expect(run([], repo({ ...src, 'scripts/harness-word-gate.txt': '' }))).toBe(1)
+    expect(run(['--bogus'], repo({ ...src, 'scripts/harness-word-gate.txt': '' }))).toBe(2)
+    expect(run([], repo(src))).toBe(2)
+    expect(run([], repo({ ...src, 'scripts/harness-word-gate.txt': 'src/a.ts · convenience · permanent' }))).toBe(2)
   })
 })
