@@ -7,6 +7,6 @@ A `--hidden` launch (login autostart and a user-startable tray-only entry) shows
 - Related ADRs: 0021 · 0025 · 0026 · 0029 · 0134 · 0229 · 0283 · 0299 · 0302 · 0350 · 0352 · 0372 · 0430.
 
 ## Documents
-- `prd.md` — draft 0.5.1, user decisions of 2026-12-03 applied; one decision open.
-- `trd.md` — draft 0.5.3, review rounds 4–6 fixes applied; decision pending: S2-D7; awaiting re-review.
+- `prd.md` — draft 0.5.2, user decisions of 2026-12-03 applied; no decision open.
+- `trd.md` — draft 0.5.4, review rounds 4–6 fixes and the user decisions after the review applied; decision pending: none.
 - `trd.html` — stale: it reflects TRD 0.1, not the current `trd.md`.
