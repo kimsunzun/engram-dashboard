@@ -1,6 +1,6 @@
 # S52 TRD — agent harnesses as plugin modules, chat mode on ACP
 
-- Status: v8 · 2026-12-03 · canon ADR-0436, ADR-0437 · PRD `prd.md` (approved) · spike `spike-2026-12-02.md`
+- Status: v9 · 2026-12-03 · canon ADR-0436, ADR-0437 · PRD `prd.md` (approved) · spike `spike-2026-12-02.md`
 - Reference to update: `docs/reference/architecture.md` (crate map, the harness registry and the ACP bridge as cross-crate contracts) — in S52.3 and S52.5.
 
 ## 1. Scope and relation to the PRD
@@ -20,7 +20,8 @@ crates/engram-dashboard-agent-harness-api   (new, leaf: no workspace deps)
   src/guest.rs  [feature guest] the guest trait `AgentHarnessPlugin` (the wit-bindgen export trait, re-exported) + export helper (writes the version section)
 crates/engram-dashboard-agent  (host base)
   harness.rs  the host trait AgentHarness (uses host types: ControlEndpoint, LaunchKit, SpawnParts …) — replaces AgentBackend
-  plugin/     manifest, folder scan, wasmtime host, PluginHarness, HarnessRegistry
+crates/engram-dashboard-plugin-host   (new in S52.2: wasmtime + wasmtime-wasi)
+  manifest, folder scan, wasmtime host, PluginHarness, HarnessRegistry
   acp/        the ACP bridge (S52.5)
   runtime/    Node + adapter store (S52.4)
 plugins/builtin-agent-harnesses   (wasm32-wasip2 crate, NOT a workspace member)
@@ -28,6 +29,7 @@ src/harnessDisplay.ts             the one frontend table allowed to name harness
 ```
 
 - Two traits, one per side: the api crate holds the plugin-side trait `AgentHarnessPlugin` (what R2 and ADR-0436 decision 4 call the harness trait); the host-side `AgentHarness` lives in the agent crate because it uses host types (review: host internals must not leak into the plugin API).
+- The wasm host is its own crate, not the agent crate's `plugin/` (amends ADR-0436 decision 4): `wasmtime-wasi` 51 depends on tokio unconditionally (`rt`, `time`; its sync bindings run an inner tokio runtime), and the agent crate must stay free of an async runtime (CI platform gate 7, ADR-0282). The plugin-host crate is Tauri-free and depends on `agent-harness-api`, `base` and `platform`; from S52.3 it also depends on the agent crate to implement `AgentHarness`, and the agent crate reaches the registry only through a port it defines. The daemon wires the two. The host program resolve and the Windows shim-wrapping rule of `launch-spec` are OS-bound and live in the platform crate (ADR-0266), next to the console wrapping.
 - The daemon and the manager see harnesses only through `HarnessRegistry` → `&dyn AgentHarness`. No code branches on a harness id outside the exceptions of the grep gate (§5, S52.3).
 - Harness ids of the built-ins stay the words used today: `claude` and `codex` (display names "Claude Code", "Codex"). The asset library, `builtin/settings/default.yaml` sections, preset tags and `prompts/engram-help.md` already key on these words (ADR-0367), so nothing there changes.
 - `src/harnessDisplay.ts` holds icons, mascots and accents for known ids; unknown ids get the manifest `display` values (icon sent as a data URI in `harness.list`) or a neutral look.
@@ -134,11 +136,12 @@ Plugin load errors, traps, disabled plugins, download failures and retries at wa
 - Done when: workspace build + tests green on the new toolchain; the wasm build succeeds in CI.
 
 ### S52.2 — plugin loader, wasm host, registry
-- Handed over from S52.1: a component carries the `engram:api-version` section twice — the loader requires every copy to be equal (else load error); conversions between the mirror records and the wit-bindgen types use exhaustive destructuring so drift fails to compile; build a real guest through `export_harness_plugin!` in CI and check its section; implement the host program resolve and the Windows shim wrapping exactly as the `launch-spec` comment states and test the refusal rule against real `cmd.exe` (the rule's edge cases were moved here from review — decision pending, `docs/tracking.md` T-134).
-- `plugin/`: manifest parser (§3.3), scan (§4.1), wasmtime host (§3.2), `PluginHarness`, `HarnessRegistry` (id → harness + state loading/ready/error/disabled).
+- Handed over from S52.1: a component carries the `engram:api-version` section twice — the loader requires every copy to be equal (else load error); conversions between the mirror records and the wit-bindgen types use exhaustive destructuring so drift fails to compile; build a real guest through `export_harness_plugin!` in CI and check its section; implement the host program resolve and the Windows shim wrapping (platform crate, §2) exactly as the `launch-spec` comment states and test the refusal rule against real `cmd.exe` (the rule's edge cases were moved here from review — decision pending, `docs/tracking.md` T-134).
+- Re-review needed (v9: the wasm host moves to the new crate `engram-dashboard-plugin-host`, §2).
+- `crates/engram-dashboard-plugin-host`: manifest parser (§3.3), scan (§4.1), wasmtime host (§3.2), `PluginHarness`, `HarnessRegistry` (id → harness + state loading/ready/error/disabled).
 - Bus command `harness.list` (id, name, plugin, modes, folder, state, error; icons only for the UI view, not in LLM text output) per `docs/reference/llm-command-conventions.md`.
-- Test plugins under `crates/engram-dashboard-agent/tests/plugins/` built by `scripts/build-plugins.mjs` (own target dir, short path — spike W6 `LNK1104`): `ok` (two harnesses, one override for one of them), `panic`, `spin`, `spin-imports` (an import loop — the 5 s cap), `grow`, `manifest-only`, `bad-manifest`, `api-mismatch`, `reads-data-dir` (the import refuses).
-- Done when: registry-level AC7 in an agent-crate integration test and through `harness.list` on a running daemon (good plugins listed; panic/spin/grow give an error, the daemon and other plugins keep answering; a restart re-reads the folder). The UI half of AC7 and "other agents keep running" are checked in S52.3, once spawn uses the registry.
+- Test plugins under `crates/engram-dashboard-plugin-host/tests/plugins/` built by `scripts/build-plugins.mjs` (own target dir, short path — spike W6 `LNK1104`): `ok` (two harnesses, one override for one of them), `panic`, `spin`, `spin-imports` (an import loop — the 5 s cap), `grow`, `manifest-only`, `bad-manifest`, `api-mismatch`, `reads-data-dir` (the import refuses).
+- Done when: registry-level AC7 in a plugin-host integration test and through `harness.list` on a running daemon (good plugins listed; panic/spin/grow give an error, the daemon and other plugins keep answering; a restart re-reads the folder). The UI half of AC7 and "other agents keep running" are checked in S52.3, once spawn uses the registry.
 
 ### S52.3 — harness ids through the stack (stage TRD `trd-harness-id.md`)
 - Handed over from S52.1: `folder-listing.texts` is passed whole and can exceed the 64 MiB store — decide lazy reads vs a byte cap with a partial notice; `FrontMatterParser` moved to the guest may diverge from the host's parser — decide placement; guests size the command line assuming wrapping on Windows; the host refusal is stricter than today for `extra_args` (two-or-more `%`, odd `"`) — record it as an intended change (T-102).
