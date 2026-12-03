@@ -20,6 +20,7 @@ How a failure is surfaced, decided by who initiated the action. Out of scope (st
 ## Exceptions and known limits
 
 - **Exception — ADR-0281 (with ADR-0270 decision 4):** when the daemon refuses the shell's command registration, the shell shows a native error box (non-blocking) although no person initiated it, and the LLM is not told (the cause stays in the log). User decision; it departs from rules c and e.
+- **Exception — the `engram-tray.exe` launcher (S53):** when it cannot find or start `engram-dashboard.exe` it ends with exit code 1 and shows nothing, although a person launched it. It links std only and has no UI, so no box is possible; departs from rule a.
 - **Known limit — framework-owned dialogs we cannot suppress:** in release builds Tauri shows its own modal when the WebView2 runtime is missing (`tauri-runtime-wry` `WebviewRuntimeNotInstalled`), also on a UI build an LLM or background request started.
 
 ## Evidence
