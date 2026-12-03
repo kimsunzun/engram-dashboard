@@ -80,7 +80,6 @@ id = "claude"
 name = "Claude Code"
 cli = "claude"                                # optional; resolved on PATH
 display = { icon = "claude.svg", accent = "#d97757" }   # optional; harnessDisplay.ts wins for known ids
-llm_create = { allowed = true }               # or { allowed = false, reason = "…" }
 [agent_harnesses.mail]
 cli_entrance = true                           # supports_control_channel
 cli_mail = true                               # uses_mail: may send mail through the engram CLI
@@ -149,7 +148,7 @@ Plugin load errors, traps, disabled plugins, download failures and retries at wa
 - Done when: registry-level AC7 in a plugin-host integration test and through `harness.list` on a running daemon (good plugins listed; panic/spin/grow give an error, the daemon and other plugins keep answering; a restart re-reads the folder). The UI half of AC7 and "other agents keep running" are checked in S52.3, once spawn uses the registry.
 
 ### S52.3 — harness ids through the stack (stage TRD `trd-harness-id.md`)
-- Stage TRD `trd-harness-id.md` v1 (2026-12-03) — split into S52.3a (ids and the port) and S52.3b (the built-in plugin); the item's text and hand-overs moved there.
+- Stage TRD `trd-harness-id.md` v4 (2026-12-03, reviewed) with the 2026-12-04 user decisions (ADR-0448) — split into S52.3a (ids and the port) and S52.3b (the built-in plugin); the item's text and hand-overs moved there.
 
 ### S52.4 — runtime store (§4.2)
 - `runtime/`: pinned Node + adapters from `runtime.lock.toml`, background prefetch after publish, progress push + `runtime.status`, `AgentStatus::Preparing`, override folder, logs.
@@ -198,8 +197,9 @@ Main decided (ADR after this review where later work relies on them):
 
 User decisions waiting (hold — the TRD goes ahead with the default):
 - **Claude settings sources in chat.** `["project","local"]` (default) keeps mail working under a user allowlist like `allowedMcpServers: []` but drops user-level settings and `~/.claude/CLAUDE.md` in chat mode; `["user","project","local"]` keeps them but mail can be blocked by that allowlist.
-- **Terms gate before shipping** (ADR-0437): dropped by the user 2026-12-04 (「우리같은 앱이 얼마나 많은데」) — peers ship the same shape (Zed runs Claude Code over the ACP adapter with the user's own sign-in); keep not redistributing the CLI binary (use the user's installed CLI).
 - **Harness kinds needing a new host mechanism** (another session-id source) wait for an Engram release; an API-only harness joins only as an external ACP process.
+
+Closed: **Terms gate before shipping** (ADR-0437): dropped (ADR-0449) by the user 2026-12-04 (「우리같은 앱이 얼마나 많은데」) — peers ship the same shape (Zed runs Claude Code over the ACP adapter with the user's own sign-in); keep not redistributing the CLI binary (use the user's installed CLI).
 
 Open, settled in the stage TRDs — the S52.5 stage TRD must also close the cancel-sweep edge cases the parent review kept finding (draining pending birth events and confirming the old turn's children are gone before the next prompt; the sweep/hold timing), reviewed there with the bridge code in view: the ACP Rust types crate; how chat `extra_args` reach each adapter; the HTTP client crate; the settings-* record shapes; where codex's post-open hook check goes under ACP; the ACP link's share of the launch budget (ADR-0360).
 
