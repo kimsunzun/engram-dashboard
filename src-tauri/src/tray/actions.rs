@@ -24,6 +24,7 @@ use crate::layout::window_ctl::{self, Activation, WindowOps};
 use crate::layout::{LayoutState, MAIN_WINDOW_LABEL};
 use crate::spare::pool::TrayShow;
 use crate::spare::SpareState;
+use crate::ui_host::{self, UiHost, UiRequest};
 
 pub const TRAY_ID: &str = "engram-main-tray";
 
@@ -45,7 +46,8 @@ pub struct AutostartCheck(pub CheckMenuItem<Wry>);
 // - Click (`TrayClick`): windows already up are also raised above other apps, focus goes last to main so main is on top and the popouts right below. A window waiting for first paint has that wait withdrawn and is shown (a person pressed it — §2-4 invariant 5).
 // - Not stealing focus (`NoSteal`): [`show_main_ui_no_steal`]. Call it only from the main thread — it makes a raw Win32 raise (`SetWindowPos` in `raise_without_activation`); bus · invoke come in as main-thread work of `commands::window_ctl::TauriWindowControl`.
 // A failure on one window (e.g. a popout closed after the list was taken) must not stop the rest and main — no `?`. Prewarm pool windows are shown in neither branch; only one that left the pool by adoption in the meantime is shown like a normal window ([`show_ui_windows`]).
-// ADR-0229 · ADR-0299 · ADR-0302
+// Both branches and [`hide_main_ui`] ask `ui_host::gate` first: with no UI a show starts the one UI build (its windows show at first paint, like a launch); during the build show and hide act on the windows that exist; in `Failed` only a person's show answers, with the restart box.
+// ADR-0229 · ADR-0299 · ADR-0302 · ADR-0443
 pub(crate) fn show_main_ui(app: &AppHandle, how: Activation) {
     match how {
         Activation::TrayClick => show_main_ui_on_click(app),
@@ -59,6 +61,9 @@ pub(crate) fn show_main_ui(app: &AppHandle, how: Activation) {
 // The between-window order (main last) is load-bearing too: all four activate the window (tao 0.35 Windows = `SW_SHOW` · `SW_RESTORE` · `SW_MAXIMIZE`/`SW_RESTORE` of applying the desire · `SetForegroundWindow`), so anything done after main takes the focus from it. Order: [`core::ui_windows`].
 // ADR-0229 · ADR-0299
 fn show_main_ui_on_click(app: &AppHandle) {
+    if !ui_host::gate(app, UiRequest::Show(Activation::TrayClick)) {
+        return;
+    }
     let windows = app.webview_windows();
     let show = |label: &str| {
         let Some(w) = windows.get(label) else {
@@ -85,8 +90,12 @@ fn show_main_ui_on_click(app: &AppHandle) {
 
 /// Show all windows without stealing focus (`Activation::NoSteal` — TRD S26-window-chrome §6-2): the click branch's window order (skip prewarmed windows · pool-leavers first · main last), `window_ctl::show_one_no_steal` per window — windows waiting for first paint are skipped (§2-4 invariant 5; their first-paint gate shows them), others are raised without activation, shown, unminimized, with the recorded maximize desire applied. Focus goes only to main, and only when our process already holds the foreground.
 /// Call from the main thread: `ops` makes a raw Win32 raise, and the per-window wait decision · show must not interleave with the first-paint show (§5-2). Bus · invoke call it as main-thread work of `commands::window_ctl::TauriWindowControl`.
-// ADR-0299
+/// The `ui_host::gate` is asked here, not in the callers, so `window.raise`'s `ShowAllThenRaise` follows it too (in `Failed` it skips the dead main).
+// ADR-0299 · ADR-0443
 pub(crate) fn show_main_ui_no_steal(app: &AppHandle, ops: &dyn WindowOps) {
+    if !ui_host::gate(app, UiRequest::Show(Activation::NoSteal)) {
+        return;
+    }
     let windows = app.webview_windows();
     with_usage_visibility(app, |usage| {
         show_ui_windows_no_steal(
@@ -144,9 +153,12 @@ fn show_ui_windows<'a>(
     );
 }
 
-// Hide all of main and the popout windows (not destruction — the WebView stays resident and [`show_main_ui`] brings it back). Main's X comes here too. Targets equal [`show_main_ui`]'s — a hidden window show cannot bring back could never be recovered.
-// ADR-0229 · ADR-0299
+// Hide all of main and the popout windows (not destruction — the WebView stays resident and [`show_main_ui`] brings it back). Main's X comes here too. Targets equal [`show_main_ui`]'s — a hidden window show cannot bring back could never be recovered. With no UI or a failed one it does nothing (`ui_host::gate`); during the build it hides the windows that exist then, but a popout built later and a window created but not yet held for first paint (its hold is armed after the hide) are revealed at first paint, and that reveal marks the window visible in usage interest again (`first_paint`), overtaking the hide (known limit, ADR-0443 decision 5).
+// ADR-0229 · ADR-0299 · ADR-0443
 pub fn hide_main_ui(app: &AppHandle) {
+    if !ui_host::gate(app, UiRequest::Hide) {
+        return;
+    }
     let windows = app.webview_windows();
     let labels: Vec<&str> = windows.keys().map(String::as_str).collect();
     with_usage_visibility(app, |usage| {
@@ -261,15 +273,31 @@ pub(crate) fn for_each_ui_window<'a>(
     }
 }
 
-// Quit the whole app — stop the daemon on the one stop path's `Exit` plan, then exit whatever the outcome (ADR-0026). `Exit` waits at most 4 s on this thread and never kills (TRD S21 trd-3-2-u5 §3-3): the daemon is detached and outlives the app if the stop does not land (ADR-0024). The stop runs on the daemon client's runtime, the only runtime the shell owns — with no client (setup failed to build it) there is no stop, only the exit (R10).
+// Quit the whole app — set the UI exiting flag, stop the daemon on the one stop path's `Exit` plan, then exit whatever the outcome (ADR-0026). `Exit` waits at most 4 s on this thread and never kills (TRD S21 trd-3-2-u5 §3-3): the daemon is detached and outlives the app if the stop does not land (ADR-0024). The stop runs on the daemon client's runtime, the only runtime the shell owns — with no client (setup failed to build it) there is no stop, only the exit (R10).
 pub fn quit_app(app: &AppHandle) {
+    let ui = app.try_state::<Arc<UiHost>>();
     let client = app.try_state::<Arc<DaemonClient>>();
-    stop_before_exit(
+    quit_in_order(
+        || {
+            if let Some(ui) = &ui {
+                ui.mark_exiting();
+            }
+        },
         client
             .as_ref()
             .map(|client| client.inner() as &dyn TrayDaemonClient),
     );
     app.exit(0);
+}
+
+// The order of [`quit_app`] before its exit: the exiting flag first, then the daemon stop.
+// ADR-0443 decision 9: a relaunch's `WM_COPYDATA` (a cross-process sent message) and a queued tray click are dispatched before tao's posted `RequestExit` that `app.exit(0)` sends — a flag set only at `ExitRequested` would let them start a UI build during quit.
+fn quit_in_order(
+    mark_exiting: impl FnOnce(),
+    client: Option<&dyn TrayDaemonClient>,
+) -> Option<StopOutcome> {
+    mark_exiting();
+    stop_before_exit(client)
 }
 
 /// What the tray's daemon on / off and quit ask of the daemon client — a seam so their order is tested without a runtime or a daemon (ADR-0012); the real one is the `Arc<DaemonClient>` impl, each call blocking or firing as the [`DaemonClient`] method it names.
@@ -404,6 +432,37 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(outcome, Some(StopOutcome::NoTarget));
+    }
+
+    /// A client that writes its stop into a log shared with the exiting mark.
+    struct OrderClient<'a>(&'a RefCell<Vec<String>>);
+
+    impl TrayDaemonClient for OrderClient<'_> {
+        fn stop(&self, plan: StopPlan, origin: StopOrigin) -> StopOutcome {
+            self.0
+                .borrow_mut()
+                .push(format!("stop:{plan:?}:{origin:?}"));
+            StopOutcome::NoTarget
+        }
+
+        fn attach_in_background(&self) {
+            self.0.borrow_mut().push("attach".into());
+        }
+    }
+
+    // Covers the helper's order only. That `quit_app` passes `UiHost::mark_exiting` in is not observed by any test or GUI scene (G13 checks the daemon shutdown, not this flag) — code review only.
+    #[test]
+    fn quit_in_order_marks_exiting_before_the_daemon_stop() {
+        let log = RefCell::new(Vec::new());
+        quit_in_order(
+            || log.borrow_mut().push("exiting".into()),
+            Some(&OrderClient(&log)),
+        );
+        assert_eq!(log.into_inner(), ["exiting", "stop:Exit:AppExit"]);
+
+        let marked = Cell::new(false);
+        assert_eq!(quit_in_order(|| marked.set(true), None), None);
+        assert!(marked.get(), "set even with no client");
     }
 
     #[test]

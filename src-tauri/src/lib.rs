@@ -37,12 +37,21 @@ fn is_hidden_launch<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> bool {
     args.into_iter().any(|a| a.as_ref() == HIDDEN_ARG)
 }
 
-/// The reveal of the boot's UI build: a `--hidden` launch builds hidden, any other launch reveals at first paint.
-fn boot_reveal(hidden: bool) -> crate::ui_host::Reveal {
+/// What setup does about the UI in each launch mode — the rest of setup is the same in both.
+#[derive(Debug, PartialEq, Eq)]
+enum BootUi {
+    /// Build the UI inside setup, on the main thread (`ui_host`).
+    Build,
+    /// Build no window; mark every model window hidden in usage interest. The first show builds the UI.
+    TrayOnly,
+}
+
+// ADR-0443 decision 2: a `--hidden` launch builds no WebView window — no main, no restored pop-out, no spare.
+fn boot_ui(hidden: bool) -> BootUi {
     if hidden {
-        crate::ui_host::Reveal::Hidden
+        BootUi::TrayOnly
     } else {
-        crate::ui_host::Reveal::Launch
+        BootUi::Build
     }
 }
 
@@ -115,7 +124,7 @@ pub fn run() {
     // ADR-0292
     engram_dashboard_base::panic::install_hook();
 
-    // ADR-0029: a boot launch (autostart registration arguments include --hidden) keeps only the tray resident, without a window.
+    // ADR-0443: a tray-only launch (`--hidden` — sign-in autostart · `engram-tray.exe`) keeps only the tray resident, without a window.
     let hidden = is_hidden_launch(std::env::args());
 
     // ── Screen state (TRD S21-storage §6) — the boot-stage plugin · user setup · exit see the same instance ──
@@ -220,6 +229,7 @@ pub fn run() {
     // ADR-0443: whether the UI exists and its one build entry — managed before any window; setup hands it the build inputs.
     let ui_host = std::sync::Arc::new(crate::ui_host::UiHost::default());
     let setup_ui_host = ui_host.clone();
+    let exit_ui_host = ui_host.clone();
     builder = builder.manage(ui_host);
 
     let exit_session = state_session.clone();
@@ -314,7 +324,7 @@ pub fn run() {
             }
 
             // ── Boot stages ⑧ ⑨ ⑩, the restore ports and the spare: the one UI build (`ui_host`) ──
-            // The first window is created here (`"create": false` in the config). With `--hidden`, main is not shown even at first paint, and popouts are kept hidden by the hide below withdrawing their first-paint wait (F13). (TRD S21-storage §4 · §6-5)
+            // The first window is created here or by the first show (`"create": false` in the config). (TRD S21-storage §4 · §6-5)
             setup_ui_host.provide(crate::ui_host::UiBuildInputs {
                 app: app.handle().clone(),
                 webview_env: setup_webview_env.clone(),
@@ -325,13 +335,28 @@ pub fn run() {
                     .try_state::<std::sync::Arc<crate::daemon_client::DaemonClient>>()
                     .map(|client| client.inner().clone()),
                 restore: setup_restore.clone(),
+                webview_runtime_found: tauri::webview_version().is_ok(),
             });
-            if setup_ui_host.build_ui(boot_reveal(hidden)).is_err() {
-                // ADR-0283
-                // If main cannot be created the app ends: an exit request, not a panic, so the exit event (`RunEvent::Exit`, `run` below) does the writer `Final` and the shell run lock release, and the set marker decides the exit code. Setup ends here since the remaining stages are of no use to an app about to end.
-                setup_startup_failed.store(true, std::sync::atomic::Ordering::SeqCst);
-                app.handle().exit(STARTUP_FAILED_EXIT_CODE);
-                return Ok(());
+            match boot_ui(hidden) {
+                BootUi::Build => {
+                    if setup_ui_host.build_ui()
+                        == Err(crate::ui_host::BuildUiError::MainWindowFailed)
+                    {
+                        // ADR-0283
+                        // If main cannot be created the app ends: an exit request, not a panic, so the exit event (`RunEvent::Exit`, `run` below) does the writer `Final` and the shell run lock release, and the set marker decides the exit code. Setup ends here since the remaining stages are of no use to an app about to end.
+                        setup_startup_failed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        app.handle().exit(STARTUP_FAILED_EXIT_CODE);
+                        return Ok(());
+                    }
+                }
+                // Before the launch start below, so the first usage subscription the link sends is already off.
+                BootUi::TrayOnly => {
+                    if let Some(client) =
+                        app.try_state::<std::sync::Arc<crate::daemon_client::DaemonClient>>()
+                    {
+                        crate::ui_host::mark_model_windows(&setup_layout, &client, false);
+                    }
+                }
             }
             if let Err(e) = tray::build_tray(app) {
                 tracing::warn!("failed to create the tray (the app continues): {e}");
@@ -353,11 +378,6 @@ pub fn run() {
                     }
                     LaunchDaemon::AttachOnly => client.attach_at_launch(),
                 }
-            }
-
-            // `--hidden`: main was not raised at first paint (⑧); here the raise ⑨ gave the popouts is withdrawn (F13 — otherwise the first-paint notice or deadline shows only the popouts while main stays in the tray) and those windows leave the usage interest — one hide path (ADR-0229). The first-paint show decides on the main thread right before showing and this setup is on the main thread too, so it runs only after this withdrawal.
-            if hidden {
-                crate::tray::actions::hide_main_ui(app.handle());
             }
             Ok(())
         })
@@ -518,7 +538,7 @@ pub fn run() {
         .expect("error while building tauri application")
         // ADR-0029: no in-proc agents, so nothing to reap at exit (the daemon handles its own agents). Here: the normal exit write of the screen state, releasing the shell run lock, and deciding the exit code if the start failed — the tray's exit item (`app.exit(0)`) also emits this event. (TRD S21-storage §6-6)
         .run(move |handle, event| {
-            // While exiting, a vanished spare window is not rebuilt: the marker is set on an exit request that goes on (`on_exit_request`) and at `Exit`, never on a prevented one. (TRD S21-slot-docking §3-9)
+            // While exiting, a vanished spare window is not rebuilt and `UiHost` starts no build: both markers are set on an exit request that goes on (`on_exit_request`) and at `Exit`, never on a prevented one. (TRD S21-slot-docking §3-9)
             if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
                 on_exit_request(
                     *code,
@@ -526,11 +546,15 @@ pub fn run() {
                         api.prevent_exit();
                         tracing::warn!("ExitRequested code=None prevented; app keeps running");
                     },
-                    || crate::commands::spare::on_app_exiting(handle),
+                    || {
+                        crate::commands::spare::on_app_exiting(handle);
+                        exit_ui_host.mark_exiting();
+                    },
                 );
             }
             if let tauri::RunEvent::Exit = event {
                 crate::commands::spare::on_app_exiting(handle);
+                exit_ui_host.mark_exiting();
                 exit_session.shutdown();
                 // An exit request's code does not become the process exit code (tauri-runtime-wry 2.11.3 ends it with `ControlFlow::Exit`, tao 0.35 = code 0), so exit directly here. Plugins' exit handling (releasing the single-instance mutex) ran before this callback; the only thing skipped is Tauri's later `cleanup_before_exit` (tray icon removal, hiding windows), and this path ends setup before creating the tray and has no main, so there is nothing to remove.
                 if startup_failed.load(std::sync::atomic::Ordering::SeqCst) {
@@ -605,10 +629,11 @@ mod tests {
         assert_eq!(launch_daemon_plan(false), LaunchDaemon::AttachOnly);
     }
 
+    // The setup arms behind the mapping (TrayOnly builds nothing, Build builds inline) are checked by GUI scenes G1 and G9.
     #[test]
-    fn a_hidden_launch_builds_the_ui_hidden_and_any_other_launch_reveals_it() {
-        assert_eq!(boot_reveal(true), crate::ui_host::Reveal::Hidden);
-        assert_eq!(boot_reveal(false), crate::ui_host::Reveal::Launch);
+    fn boot_ui_maps_a_hidden_launch_to_tray_only_and_any_other_launch_to_build() {
+        assert_eq!(boot_ui(true), BootUi::TrayOnly);
+        assert_eq!(boot_ui(false), BootUi::Build);
     }
 
     #[test]

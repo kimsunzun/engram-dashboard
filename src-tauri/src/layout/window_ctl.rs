@@ -21,7 +21,8 @@ pub enum WindowAction {
 /// Branches of show-all-windows (TRD §6-2) — both skip the prewarmed window.
 /// - `TrayClick` = only a person's hand (tray icon click · the single instance's second launch): also withdraws the wait of a window waiting for first paint, shows it and focuses per window (main last — the click grants foreground permission).
 /// - `NoSteal` = everything else (bus `window.showAll` · `window.raise` of a hidden window · invoke `show_main_ui`): skips windows waiting for first paint and runs [`show_one_no_steal`] per window — focus goes only to main, and only when our process already holds the foreground.
-// ADR-0302
+/// - Exception for both: with no UI yet (a tray-only launch), the show starts the one UI build instead, and its windows are shown and activated at first paint like a launch (`ui_host::gate`).
+// ADR-0302 · ADR-0443
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Activation {
     TrayClick,
@@ -542,7 +543,7 @@ mod tests {
             (Unmaximize, awaiting(false, false), Plan::Settle(false)),
             (Unmaximize, awaiting(false, true), Plan::Defer(false)),
             (Raise, awaiting(false, false), Plan::Pending),
-            // hidden (hide all · --hidden)
+            // hidden (hide all)
             (Minimize, hidden(false, false), hidden_refused),
             (Minimize, hidden(true, false), hidden_refused),
             (Maximize, hidden(false, false), Plan::Defer(true)),

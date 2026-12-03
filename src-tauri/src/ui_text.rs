@@ -1,4 +1,4 @@
-//! Shell-made UI text in both UI languages — tray menu labels, the command-refusal box, and the words of automatic tab names. Pure: every function takes the [`Lang`] explicitly; nothing here knows Tauri.
+//! Shell-made UI text in both UI languages — tray menu labels, the command-refusal box, the UI restart box, and the words of automatic tab names. Pure: every function takes the [`Lang`] explicitly; nothing here knows Tauri.
 //! There is no process-global language: the layout's language is a `ViewManager` field (changed under the layout lock, bumping the version when an automatic tab name changes), and the tray and the refusal box read the effective `ui.language` setting when needed. A global would make parallel tests share one language and let a late settings hook apply an older value last.
 //! The frontend has its own tables (`src/i18n/en.ts` · `ko.ts`) — the shell does not read them; the one word pinned equal on both sides is the `Foreign` tab-name word, by `layout::tab_name`'s test against `slot.foreignContent`.
 // ADR-0372 — the shell keeps its own small en/ko table
@@ -85,6 +85,22 @@ pub(crate) fn refusal_body(lang: Lang, lead: &str, daemon_message: &str) -> Stri
         Lang::Ko => format!(
             "{lead}\n\n데몬 답:\n{daemon_message}\n\n원인이 된 명령 선언을 고친 뒤 다시 빌드하세요." // hangul-ok: the Korean UI table
         ),
+    }
+}
+
+pub(crate) const fn ui_failed_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Engram — Window could not open",
+        Lang::Ko => "Engram — 창을 열 수 없음", // hangul-ok: the Korean UI table
+    }
+}
+
+/// The restart box after the UI build failed — the English sentence is also the error an LLM show gets in that state.
+// ADR-0443 decision 8
+pub(crate) const fn ui_failed_body(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "The Engram window could not be opened in this session. Restart Engram.",
+        Lang::Ko => "이번 세션에서는 Engram 창을 열 수 없습니다. Engram을 다시 시작하세요.", // hangul-ok: the Korean UI table
     }
 }
 
@@ -183,6 +199,22 @@ mod tests {
             assert!(body.contains(":\nDAEMON\n\n"), "{lang:?}: {body}");
         }
         assert_ne!(refusal_title(Lang::En), refusal_title(Lang::Ko));
+    }
+
+    #[test]
+    fn the_ui_restart_box_exists_in_both_languages() {
+        for lang in Lang::ALL {
+            assert_distinct_and_filled(
+                &[ui_failed_title(lang), ui_failed_body(lang)],
+                &format!("{lang:?} restart box"),
+            );
+        }
+        assert_ne!(ui_failed_title(Lang::En), ui_failed_title(Lang::Ko));
+        assert_ne!(ui_failed_body(Lang::En), ui_failed_body(Lang::Ko));
+        assert_eq!(
+            ui_failed_body(Lang::En),
+            "The Engram window could not be opened in this session. Restart Engram."
+        );
     }
 
     #[test]

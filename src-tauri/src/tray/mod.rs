@@ -158,7 +158,7 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
         // Menu = right click; left click (single) opens the UI (`on_tray_icon_event` below), so the menu must not appear on it (user request). The default is true, so false is explicit (Tauri 2.11: `menu_on_left_click` is deprecated → `show_menu_on_left_click`).
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| dispatch_menu(app, event.id.as_ref()))
-        // Tray left click (single) = bring back all UI windows (user request, ADR-0229). Only Left + Up (release) is handled — a click fires Down and Up, so Up alone avoids showing twice; right click/Enter/Move/Leave are ignored. `show_main_ui` shares the actions function with the command · single-instance relaunch (CLAUDE.md 「LLM-우선 제어」). A person's // hangul-ok
+        // Tray left click (single) = bring back all UI windows, or build the UI on the first click after a tray-only launch (user request, ADR-0229 · ADR-0443). Only Left + Up (release) is handled — a click fires Down and Up, so Up alone avoids showing twice; right click/Enter/Move/Leave are ignored. `show_main_ui` shares the actions function with the command · single-instance relaunch (CLAUDE.md 「LLM-우선 제어」). A person's // hangul-ok
         // press, so it is the 「click」 branch (TRD S26-window-chrome §6-2 「which branch is whose」).
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
