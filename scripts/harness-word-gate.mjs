@@ -55,6 +55,7 @@ export const REASONS = new Map([
   ['usage-chain', ['S52.6']],
 ])
 
+const JS_FILE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/
 const COMMENT = 1
 const STRING = 2
 
@@ -70,11 +71,19 @@ export function isOutOfScope(rel) {
   return rel === 'src/i18n/vitest.setup.ts'
 }
 
+// CSS: `/* */` comments, quoted strings, and unquoted `url(…)` contents — raw text up to the closing paren (a `/*` there is no comment).
 function lexCss(text) {
   const kind = new Uint8Array(text.length)
   let i = 0
   while (i < text.length) {
-    if (text[i] === '/' && text[i + 1] === '*') {
+    const url = /^url\(\s*(?=[^\s'"])/i.exec(text.slice(i, i + 64))
+    if (url && !/[\w-]/.test(text[i - 1] ?? '')) {
+      const start = i + url[0].length
+      const e = text.indexOf(')', start)
+      const end = e === -1 ? text.length : e
+      kind.fill(STRING, start, end)
+      i = end
+    } else if (text[i] === '/' && text[i + 1] === '*') {
       const e = text.indexOf('*/', i + 2)
       const end = e === -1 ? text.length : e + 2
       kind.fill(COMMENT, i, end)
@@ -124,7 +133,7 @@ function lexToml(text) {
 /** Per-UTF-16-unit classes of `text` by the file's language (1 = comment, 2 = string); `null` = a language without comments. */
 export function classify(rel, text) {
   if (/\.rs$/.test(rel)) return lexRust(text)
-  if (/\.(ts|tsx|js|mjs|jsx)$/.test(rel)) return lexJs(text, { jsx: /\.(tsx|jsx)$/.test(rel) })
+  if (JS_FILE.test(rel)) return lexJs(text, { jsx: /\.(tsx|jsx)$/.test(rel) })
   if (/\.css$/.test(rel)) return lexCss(text)
   if (/\.toml$/.test(rel)) return lexToml(text)
   return null
@@ -254,19 +263,46 @@ function fileIsTestOnly(text, code) {
 }
 
 /**
- * The character ranges of Rust `text` (classes `kind`) that are whole items under a test-only cfg (see `wholeItemEnd`), and every
- * file-loading module declaration (`mod name;` → `{ name }`, with `#[path = "…"]` → `{ path }`) with `test` = it lies in such a
- * range. `whole` = the file's own inner attribute is `#![cfg(test)]`.
+ * The character ranges of Rust `text` (classes `kind`) that are whole items under a test-only cfg (see `wholeItemEnd`; an attribute
+ * inside a macro body excludes nothing), and every file-loading module declaration (`mod name;` → `{ name }`, with `#[path = "…"]` →
+ * `{ path }`, plus each `cfg_attr(…, path = "…")` path as a production loader) with `test` = it certainly is test-only and `inline` =
+ * the inline modules it sits in. `whole` = the file's own inner attribute is `#![cfg(test)]`.
  */
 export function rustTestSpans(text, kind) {
   const spans = []
   const mods = []
   const code = (i) => kind[i] !== COMMENT && kind[i] !== STRING
   if (fileIsTestOnly(text, code)) return { spans: [[0, text.length]], mods, whole: true }
-  const attr = /#\s*\[\s*cfg\s*\(/g
+  // Comments blanked to spaces (positions kept), so `mod live /* x */ ;` reads as a declaration.
+  let bare = ''
+  for (let k = 0; k < text.length; k++) bare += kind[k] === COMMENT ? ' ' : text[k]
+  // The closing bracket that matches the opening one at `k`, over code; -1 = none.
+  const closeOf = (k) => {
+    const open = text[k]
+    const close = { '{': '}', '(': ')', '[': ']' }[open]
+    for (let d = 0; k < text.length; k++) {
+      if (!code(k)) continue
+      if (text[k] === open) d++
+      else if (text[k] === close && --d === 0) return k
+    }
+    return -1
+  }
+  // Macro invocation and macro_rules! bodies: what an attribute there applies to is the macro's business, so it excludes nothing
+  //   and a `mod` there is a possible production loader.
+  const macros = []
+  const macro = /(?<![\w$])[A-Za-z_]\w*\s*!\s*(?:[A-Za-z_]\w*\s*)?[({[]/g
   let m
-  while ((m = attr.exec(text)) !== null) {
+  while ((m = macro.exec(bare)) !== null) {
     if (!code(m.index)) continue
+    if (!/^macro_rules\s*!/.test(m[0]) && /!\s*[A-Za-z_]/.test(m[0])) continue // `a! b {` is no invocation
+    const open = m.index + m[0].length - 1
+    const close = closeOf(open)
+    macros.push([open, close === -1 ? text.length : close])
+  }
+  const inMacro = (k) => macros.some(([a, b]) => k > a && k < b)
+  const attr = /#\s*\[\s*cfg\s*\(/g
+  while ((m = attr.exec(text)) !== null) {
+    if (!code(m.index) || inMacro(m.index)) continue
     let depth = 0
     let j = m.index + 1
     for (; j < text.length; j++) {
@@ -298,8 +334,16 @@ export function rustTestSpans(text, kind) {
     }
     return -1
   }
+  // Inline modules (`mod name { … }`), whose names are directories for the declarations inside them.
+  const inline = []
+  const block = /(?<![\w#])mod\s+([A-Za-z_]\w*)\s*\{/g
+  while ((m = block.exec(bare)) !== null) {
+    if (!code(m.index)) continue
+    const open = m.index + m[0].length - 1
+    inline.push({ name: m[1], from: open, to: closeOf(open) })
+  }
   const decl = /(?<![\w#])mod\s+([A-Za-z_]\w*)\s*;/g
-  while ((m = decl.exec(text)) !== null) {
+  while ((m = decl.exec(bare)) !== null) {
     if (!code(m.index)) continue
     let k = prevCode(m.index - 1)
     if (text[k] === ')') {
@@ -308,6 +352,8 @@ export function rustTestSpans(text, kind) {
       if (o !== -1 && text.slice(p - 2, p + 1) === 'pub') k = prevCode(p - 3)
     } else if (text.slice(k - 2, k + 1) === 'pub' && !/[\w]/.test(text[k - 3] ?? '')) k = prevCode(k - 3)
     let path = null
+    let unsure = inMacro(m.index)
+    const altPaths = []
     let boundary = false
     while (text[k] === ']') {
       const o = openOf(k, '[', ']')
@@ -317,25 +363,38 @@ export function rustTestSpans(text, kind) {
         break
       }
       if (text[h] !== '#') break
-      const p = /^\[\s*path\s*=\s*"([^"]+)"\s*\]$/.exec(text.slice(o, k + 1))
+      const a = bare.slice(o, k + 1)
+      const p = /^\[\s*path\s*=\s*"([^"]+)"\s*\]$/.exec(a)
       if (p) path = p[1]
+      else if (/^\[\s*cfg_attr\b/.test(a)) {
+        // `cfg_attr(…, path = "…")` loads that file in some builds and the plain path in others: both may be production.
+        for (const q of a.matchAll(/\bpath\s*=\s*"([^"]+)"/g)) altPaths.push(q[1])
+        if (altPaths.length) unsure = true
+      }
       k = prevCode(h - 1)
     }
     // a declaration stands where a statement may start
     if (!boundary && k >= 0 && !';{}'.includes(text[k])) continue
-    const test = spans.some(([s, e]) => m.index >= s && m.index < e)
-    mods.push(path ? { path, test } : { name: m[1], test })
+    const test = !unsure && spans.some(([s, e]) => m.index >= s && m.index < e)
+    const within = inline.filter((b) => m.index > b.from && (b.to === -1 || m.index < b.to)).map((b) => b.name)
+    mods.push(path ? { path, test, inline: within } : { name: m[1], test, inline: within })
+    for (const p of altPaths) mods.push({ path: p, test: false, inline: within })
   }
   return { spans, mods, whole: false }
 }
 
-/** The files a `mod` declaration in Rust file `rel` may load. */
+/**
+ * The files a `mod` declaration in Rust file `rel` may load. Inside inline modules (`decl.inline`) their names are directories under
+ * the file's own module directory — for `#[path]` too; a top-level `#[path]` is relative to the file's directory.
+ */
 export function modPaths(rel, decl) {
   const dir = posix.dirname(rel)
   const base = posix.basename(rel, '.rs')
-  if (decl.path) return [posix.normalize(posix.join(dir, decl.path))]
   const own = ['lib', 'main', 'mod'].includes(base) ? dir : posix.join(dir, base)
-  return [posix.join(own, decl.name + '.rs'), posix.join(own, decl.name, 'mod.rs')]
+  const inline = decl.inline ?? []
+  if (decl.path) return [posix.normalize(inline.length ? posix.join(own, ...inline, decl.path) : posix.join(dir, decl.path))]
+  const at = posix.join(own, ...inline)
+  return [posix.join(at, decl.name + '.rs'), posix.join(at, decl.name, 'mod.rs')]
 }
 
 // ── Scanning ──────────────────────────────────────────────────────────────────────────────────────────
@@ -365,7 +424,6 @@ export function scanText(rel, text, skip = []) {
   return hits
 }
 
-const JS_FILE = /\.(ts|tsx|js|jsx|mjs)$/
 const TEST_FOLDER = /(^|\/)(tests|testing|fixtures)\//
 
 /**
@@ -385,7 +443,7 @@ export function testOnlyModules(files, read) {
     if (spec.startsWith('.')) base = posix.normalize(posix.join(posix.dirname(from), spec))
     else if (spec.startsWith('@/')) base = 'src/' + spec.slice(2)
     else return null
-    for (const ext of ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx']) if (candidates.has(base + ext)) return base + ext
+    for (const ext of ['', '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '/index.ts', '/index.tsx']) if (candidates.has(base + ext)) return base + ext
     return null
   }
   const stemRes = new Map(
@@ -418,15 +476,19 @@ export function testOnlyModules(files, read) {
     }
     let strings = ''
     for (let k = 0; k < text.length; k++) strings += kind[k] === STRING ? text[k] : kind[k - 1] === STRING ? '\n' : ''
+    strings = decodeEscapes(strings)
+    // Comments blanked to spaces, so `import /* c */ (id)` reads as a call.
+    let bare = ''
+    for (let k = 0; k < text.length; k++) bare += kind[k] === COMMENT ? ' ' : text[k]
     let computed = false
     const dyn = /\b(?:import|require)\s*\(|\bimport\.meta\.glob\b/g
     let m
-    while ((m = dyn.exec(text)) !== null) {
+    while ((m = dyn.exec(bare)) !== null) {
       if (kind[m.index] !== 0) continue
       if (m[0].endsWith('glob')) computed = true
       else {
-        // computed unless the argument is one plain string literal: `import('./a')`
-        const arg = /^\s*(['"])[^'"\n]*\1\s*[,)]/.exec(text.slice(m.index + m[0].length, m.index + m[0].length + 400))
+        // computed unless the argument is one plain string literal without escapes: `import('./a')`
+        const arg = /^\s*(['"])[^'"\n\\]*\1\s*[,)]/.exec(bare.slice(m.index + m[0].length, m.index + m[0].length + 400))
         if (!arg) computed = true
       }
     }
@@ -509,6 +571,13 @@ export function parseExceptions(text) {
     else entries.push({ target, path: target, reason, until, lineNo: at })
   })
   return { entries, errors }
+}
+
+/** JS string text with its escapes decoded (4-digit and braced unicode escapes, `x` hex escapes, `\\/` → `/`), so an escaped path still names its file. */
+function decodeEscapes(s) {
+  return s.replace(/\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([\s\S]))/g, (_, cp, u, x, ch) =>
+    cp || u || x ? String.fromCodePoint(parseInt(cp || u || x, 16)) : ch,
+  )
 }
 
 const escapeRe = (s) => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&')

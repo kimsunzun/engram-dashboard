@@ -30,7 +30,7 @@ type Entry = { target: string; reason: string }
 const nodeRequire = createRequire(join(process.cwd(), 'package.json'))
 const gateModule = nodeRequire(join(process.cwd(), 'scripts', 'harness-word-gate.mjs')) as {
   isOutOfScope: (rel: string) => boolean
-  modPaths: (rel: string, decl: { name?: string; path?: string }) => string[]
+  modPaths: (rel: string, decl: { name?: string; path?: string; inline?: string[] }) => string[]
   main: (argv: string[], root?: string) => number
   scanFiles: (files: string[], read: (rel: string) => string) => Hit[]
   parseExceptions: (text: string) => { entries: Entry[]; errors: string[] }
@@ -502,5 +502,94 @@ describe('harness-word gate — the command line', () => {
     expect(run(['--bogus'], repo({ ...src, 'scripts/harness-word-gate.txt': '' }))).toBe(2)
     expect(run([], repo(src))).toBe(2)
     expect(run([], repo({ ...src, 'scripts/harness-word-gate.txt': 'src/a.ts · convenience · permanent' }))).toBe(2)
+  })
+})
+
+describe('harness-word gate — review round 3: unsure counts', () => {
+  it('a mod declaration with a comment before its semicolon still loads its file', () => {
+    const files = {
+      'src-tauri/src/lib.rs': '#[cfg(test)]\n#[path = "live.rs"]\nmod test_live;\nmod live /* production */ ;',
+      'src-tauri/src/live.rs': 'const A: &str = "claude";',
+    }
+    expect(scan(files)).toEqual(['src-tauri/src/live.rs:1'])
+  })
+
+  it('a cfg_attr path is a possible production loader of that file', () => {
+    const files = {
+      'src-tauri/src/lib.rs': [
+        '#[cfg(test)]',
+        '#[path = "probe.rs"]',
+        'mod test_probe;',
+        '#[cfg_attr(feature = "ws", path = "probe.rs")]',
+        'mod other;',
+      ].join('\n'),
+      'src-tauri/src/probe.rs': 'const A: &str = "claude";',
+    }
+    expect(scan(files)).toEqual(['src-tauri/src/probe.rs:1'])
+  })
+
+  it('a mod declaration inside an inline module loads a file under that module\'s directory', () => {
+    expect(modPaths('src-tauri/src/lib.rs', { name: 'tests', inline: ['outer'] })).toEqual([
+      'src-tauri/src/outer/tests.rs',
+      'src-tauri/src/outer/tests/mod.rs',
+    ])
+    expect(modPaths('src-tauri/src/bar.rs', { path: 'x.rs', inline: ['inner'] })).toEqual(['src-tauri/src/bar/inner/x.rs'])
+    const files = {
+      'src-tauri/src/lib.rs': 'mod outer {\n    #[cfg(test)]\n    mod tests;\n}',
+      'src-tauri/src/outer/tests.rs': 'const A: &str = "claude";',
+      'src-tauri/src/tests.rs': 'const B: &str = "codex";',
+    }
+    expect(scan(files)).toEqual(['src-tauri/src/tests.rs:1'])
+  })
+
+  it('a test-only cfg inside a macro invocation body excludes nothing, and a mod there is a production loader', () => {
+    const files = {
+      'src-tauri/src/lib.rs': [
+        'publish! {',
+        '    #[cfg(test)]',
+        '    fn live() -> &\'static str { "claude" }',
+        '    #[cfg(test)]',
+        '    mod emitted;',
+        '}',
+      ].join('\n'),
+      'src-tauri/src/emitted.rs': 'const A: &str = "codex";',
+    }
+    expect(scan(files)).toEqual(['src-tauri/src/lib.rs:3', 'src-tauri/src/emitted.rs:1'])
+  })
+
+  it('a testing/ module named through string escapes or from an .mts module counts; import /* c */ (id) leaves no module certain', () => {
+    const testing = (names: string[]) =>
+      Object.fromEntries(names.map((n) => [`src/x/testing/${n}.ts`, `export const ${n} = 'claude'`])) as Record<string, string>
+    const fromTest = (names: string[]) => ({
+      'src/x/a.test.ts': names.map((n) => `import { ${n} } from './testing/${n}'`).join('\n'),
+    })
+    const names = ['unicode', 'hexed', 'braced', 'fromMts', 'onlyTest']
+    const files: Record<string, string> = {
+      ...testing(names),
+      ...fromTest(names),
+      'src/x/main.ts': [
+        "const u = './testing/\u0075nicode'",
+        "const h = './testing/\x68exed'",
+        "const b = './testing/\u{62}raced'",
+      ].join('\n'),
+      'src/x/side.mts': "import { fromMts } from './testing/fromMts'",
+    }
+    expect(scan(files)).toEqual(names.slice(0, 4).map((n) => `src/x/testing/${n}.ts:1`))
+    const opaque: Record<string, string> = {
+      ...testing(['helper']),
+      ...fromTest(['helper']),
+      'src/x/main.ts': 'export const load = (id: string) => import /* c */ (id)',
+    }
+    expect(scan(opaque)).toEqual(['src/x/testing/helper.ts:1'])
+  })
+
+  it('a Rust raw C string is a string — a /* inside it opens no comment', () => {
+    const rs = ['const A: &CStr = cr#"a "b /* c"#;', 'const B: &str = "codex";'].join('\n')
+    expect(scan({ 'src-tauri/src/a.rs': rs })).toEqual(['src-tauri/src/a.rs:2'])
+  })
+
+  it('CSS: unquoted url(...) content is raw text — a /* inside it opens no comment', () => {
+    const css = ['.a { background: url(data:image/svg+xml;utf8,<svg>/*</svg>); }', '.tint-codex { color: red; }'].join('\n')
+    expect(scan({ 'src/a.css': css })).toEqual(['src/a.css:2'])
   })
 })

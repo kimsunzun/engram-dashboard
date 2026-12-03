@@ -305,17 +305,17 @@ export function lexRust(text) {
         if (text[i] === '/' && text[i + 1] === '*') { depth++; i += 2 } else if (text[i] === '*' && text[i + 1] === '/') { depth--; i += 2 } else i++
       }
       kind.fill(COMMENT, start, i)
-    } else if (/[rb]/.test(c) && /^b?r#*"/.test(text.slice(i, i + 260)) && !/[\w]/.test(text[i - 1] ?? '')) {
-      // raw string: r"…", r#"…"#, br#"…"#
-      const m = /^b?r(#*)"/.exec(text.slice(i, i + 260))
+    } else if (/[rbc]/.test(c) && /^[bc]?r#*"/.test(text.slice(i, i + 260)) && !/[\w]/.test(text[i - 1] ?? '')) {
+      // raw string: r"…", r#"…"#, br#"…"#, cr#"…"# (C string)
+      const m = /^[bc]?r(#*)"/.exec(text.slice(i, i + 260))
       const close = '"' + m[1]
       const start = i
       const e = text.indexOf(close, i + m[0].length)
       i = e === -1 ? n : e + close.length
       kind.fill(STRING, start, i)
-    } else if (c === '"' || (c === 'b' && text[i + 1] === '"' && !/[\w]/.test(text[i - 1] ?? ''))) {
+    } else if (c === '"' || ((c === 'b' || c === 'c') && text[i + 1] === '"' && !/[\w]/.test(text[i - 1] ?? ''))) {
       const start = i
-      let j = c === 'b' ? i + 2 : i + 1
+      let j = c === '"' ? i + 1 : i + 2
       while (j < n && text[j] !== '"') j += text[j] === '\\' ? 2 : 1
       i = Math.min(j + 1, n)
       kind.fill(STRING, start, i)
