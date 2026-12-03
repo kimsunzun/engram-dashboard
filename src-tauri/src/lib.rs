@@ -15,6 +15,7 @@ pub mod state;
 pub mod tab_drop;
 pub mod theme;
 mod tray;
+mod ui_host;
 // The shell-made UI text in both UI languages, and applying a `ui.language` change to it (ADR-0373).
 mod ui_language;
 pub mod ui_text;
@@ -34,6 +35,15 @@ const HIDDEN_ARG: &str = "--hidden";
 
 fn is_hidden_launch<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> bool {
     args.into_iter().any(|a| a.as_ref() == HIDDEN_ARG)
+}
+
+/// The reveal of the boot's UI build: a `--hidden` launch builds hidden, any other launch reveals at first paint.
+fn boot_reveal(hidden: bool) -> crate::ui_host::Reveal {
+    if hidden {
+        crate::ui_host::Reveal::Hidden
+    } else {
+        crate::ui_host::Reveal::Launch
+    }
 }
 
 /// The single-instance callback: a relaunch with `--hidden` does nothing, any other relaunch calls `show`.
@@ -151,7 +161,7 @@ pub fn run() {
     builder = builder.manage(crate::state::placement::DeferredMaximize::default());
     // The restore status, for the same reason (ADR-0102): a window's first `restore_status` pull sees the value boot stage ⑥ decided.
     builder = builder.manage(restore);
-    // The coordinator, for the same reason (ADR-0102). The window port, notices and subscription source need an `AppHandle`, so they are plugged in at the end of setup; an accept before that is `INTERNAL` (copy kept, can answer again) and a refusal stands without the port (`RestoreCoordinator` docs).
+    // The coordinator, for the same reason (ADR-0102). The window port, notices and subscription source need an `AppHandle`, so they are plugged in by the UI build after the restored pop-outs (`ui_host`); an accept before that is `INTERNAL` (copy kept, can answer again) and a refusal stands without the port (`RestoreCoordinator` docs).
     let setup_restore = restore_coordinator.clone();
     builder = builder.manage(restore_coordinator);
     // Windows built hidden that wait for the first-paint notice; must exist before any window is created (otherwise they show right away) and before the prewarm pool, which holds its handle (the app handle is plugged in at the start of setup).
@@ -188,6 +198,11 @@ pub fn run() {
     let webview_env = std::sync::Arc::new(crate::webview_env::WebviewEnv::resolve());
     let setup_webview_env = webview_env.clone();
     builder = builder.manage(webview_env);
+
+    // ADR-0443: whether the UI exists and its one build entry — managed before any window; setup hands it the build inputs.
+    let ui_host = std::sync::Arc::new(crate::ui_host::UiHost::default());
+    let setup_ui_host = ui_host.clone();
+    builder = builder.manage(ui_host);
 
     let exit_session = state_session.clone();
     // The marker that the start failed — setup ⑧ sets it and the exit event reads it (`run` below).
@@ -280,72 +295,32 @@ pub fn run() {
                 }
             }
 
-            // ── Boot stages ⑧ ⑨: create the static window (main) at the saved position · restored popout windows · theme once ──
+            // ── Boot stages ⑧ ⑨ ⑩, the restore ports and the spare: the one UI build (`ui_host`) ──
             // The first window is created here (`"create": false` in the config). With `--hidden`, main is not shown even at first paint, and popouts are kept hidden by the hide below withdrawing their first-paint wait (F13). (TRD S21-storage §4 · §6-5)
-            if crate::state::placement::restore_windows(
-                app.handle(),
-                &setup_webview_env,
-                hidden,
-                &setup_layout,
-                &theme_control,
-            )
-            .is_err()
-            {
+            setup_ui_host.provide(crate::ui_host::UiBuildInputs {
+                app: app.handle().clone(),
+                webview_env: setup_webview_env.clone(),
+                layout: setup_layout.clone(),
+                themes: theme_control,
+                router: router.clone(),
+                client: app
+                    .try_state::<std::sync::Arc<crate::daemon_client::DaemonClient>>()
+                    .map(|client| client.inner().clone()),
+                restore: setup_restore.clone(),
+            });
+            if setup_ui_host.build_ui(boot_reveal(hidden)).is_err() {
                 // ADR-0283
                 // If main cannot be created the app ends: an exit request, not a panic, so the exit event (`RunEvent::Exit`, `run` below) does the writer `Final` and the shell run lock release, and the set marker decides the exit code. Setup ends here since the remaining stages are of no use to an app about to end.
                 setup_startup_failed.store(true, std::sync::atomic::Ordering::SeqCst);
                 app.handle().exit(STARTUP_FAILED_EXIT_CODE);
                 return Ok(());
             }
-            // Apply the OS title once to each built window, after ⑨ removed the popouts it could not open from the model. Without it the title stays at the build-time "Engram" until the next tab change. (TRD S26-window-chrome §4-4 ③)
-            if let Err(e) = crate::layout::apply::sync_titles(
-                &setup_layout,
-                &crate::commands::layout::TauriEvents { app: app.handle() },
-            ) {
-                tracing::warn!("could not apply the window titles after boot (applied on the next tab change): {e}");
-            }
-
-            // ── Boot stage ⑩: recompute the derived tables (router · usage interest) once with the final window set ──
-            // The boot-stage plugin runs before this client and could not call it, and it must follow ⑨ (popout removal). Without it, agent output of restored slots goes to no window until the next layout change.
-            if let Some(client) = app.try_state::<std::sync::Arc<crate::daemon_client::DaemonClient>>() {
-                match setup_layout.0.lock() {
-                    Ok(mgr) => crate::layout::SubscriptionSync::resync(
-                        &crate::commands::layout::RouterSubs {
-                            router: &router,
-                            client: &client,
-                        },
-                        &mgr,
-                    ),
-                    Err(_) => {
-                        tracing::error!("the layout lock is poisoned, so the post-boot subscription recompute could not run")
-                    }
-                }
-            }
-            // ── Restore coordinator port (TRD S21-storage §6-7) ──────────────────────────────────────────
-            // ★Plugged in after ⑨ · ⑩★: ⑨ (`open_restored_popouts`) is boot-only; an accept committed before it would fail recreating the window the accept already created, remove that popout from the model and orphan the OS window (docs in `state::placement`).
-            setup_restore.attach(crate::state::restore::RestorePorts {
-                windows: std::sync::Arc::new(crate::state::placement::TauriRestoreWindows::new(
-                    app.handle().clone(),
-                )),
-                events: std::sync::Arc::new(crate::commands::layout::OwnedEvents {
-                    app: app.handle().clone(),
-                }),
-                subs: std::sync::Arc::new(crate::commands::layout::AppSubscriptions {
-                    app: app.handle().clone(),
-                }),
-                themes: theme_control,
-            });
             // TODO(T6/connect): set up the connection automatically at boot via DaemonClient.ensure()/connect().
             if let Err(e) = tray::build_tray(app) {
                 tracing::warn!("failed to create the tray (the app continues): {e}");
             }
             // ADR-0028: daemon liveness cycle (external changes reach the tray and emit too); after build_tray settles the initial icon it pushes only changes.
             tray::spawn_daemon_observer(&app.handle().clone());
-
-            // ── Spare window — build one in advance and keep it waiting hidden ──
-            // ★Built on a worker thread★: the event loop creates windows after this setup returns. The spare is written to the pool before it is built so the `--hidden` hide and the tray below do not see it, and it comes after main (⑧) so the first window does not change.
-            // ADR-0295 · ADR-0299 (TRD S21-slot-docking §3-9)
-            crate::commands::spare::spawn_spare_build(app.handle());
 
             // `--hidden`: main was not raised at first paint (⑧); here the raise ⑨ gave the popouts is withdrawn (F13 — otherwise the first-paint notice or deadline shows only the popouts while main stays in the tray) and those windows leave the usage interest — one hide path (ADR-0229). The first-paint show decides on the main thread right before showing and this setup is on the main thread too, so it runs only after this withdrawal.
             if hidden {
@@ -589,6 +564,12 @@ mod tests {
         assert!(relaunch_shows(&["C:\\Engram\\engram-dashboard.exe"]));
         assert!(relaunch_shows(&["engram-dashboard.exe", "--other"]));
         assert!(relaunch_shows(&[]));
+    }
+
+    #[test]
+    fn a_hidden_launch_builds_the_ui_hidden_and_any_other_launch_reveals_it() {
+        assert_eq!(boot_reveal(true), crate::ui_host::Reveal::Hidden);
+        assert_eq!(boot_reveal(false), crate::ui_host::Reveal::Launch);
     }
 
     #[test]
