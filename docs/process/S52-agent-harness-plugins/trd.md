@@ -1,7 +1,7 @@
 # S52 TRD — agent harnesses as plugin modules, chat mode on ACP
 
 - Status: v9 · 2026-12-03 · canon ADR-0436, ADR-0437 · PRD `prd.md` (approved) · spike `spike-2026-12-02.md`
-- Reference to update: `docs/reference/architecture.md` (crate map, the harness registry and the ACP bridge as cross-crate contracts) — in S52.3 and S52.5.
+- Reference to update: `docs/reference/architecture.md` (crate map, the harness registry and the ACP bridge as cross-crate contracts) — the crate map line for the plugin-host crate in S52.2, the rest in S52.3 and S52.5.
 
 ## 1. Scope and relation to the PRD
 
@@ -18,19 +18,20 @@ crates/engram-dashboard-agent-harness-api   (new, leaf: no workspace deps)
   wit/agent-harness.wit        package engram:agent-harness@0.1.0 — the guest contract
   src/lib.rs                   Rust records mirroring the WIT records (serde), used by host and guest
   src/guest.rs  [feature guest] the guest trait `AgentHarnessPlugin` (the wit-bindgen export trait, re-exported) + export helper (writes the version section)
-crates/engram-dashboard-agent  (host base)
+crates/engram-dashboard-agent  (host base, no async runtime — gate 7)
   harness.rs  the host trait AgentHarness (uses host types: ControlEndpoint, LaunchKit, SpawnParts …) — replaces AgentBackend
-crates/engram-dashboard-plugin-host   (new in S52.2: wasmtime + wasmtime-wasi)
-  manifest, folder scan, wasmtime host, PluginHarness, HarnessRegistry
   acp/        the ACP bridge (S52.5)
   runtime/    Node + adapter store (S52.4)
+crates/engram-dashboard-plugin-host   (new in S52.2: wasmtime + wasmtime-wasi)
+  manifest, folder scan, wasmtime host, PluginHarness, HarnessRegistry, the `harness.list` declaration
 plugins/builtin-agent-harnesses   (wasm32-wasip2 crate, NOT a workspace member)
 src/harnessDisplay.ts             the one frontend table allowed to name harness ids (display only, neutral fallback)
 ```
 
 - Two traits, one per side: the api crate holds the plugin-side trait `AgentHarnessPlugin` (what R2 and ADR-0436 decision 4 call the harness trait); the host-side `AgentHarness` lives in the agent crate because it uses host types (review: host internals must not leak into the plugin API).
-- The wasm host is its own crate, not the agent crate's `plugin/` (amends ADR-0436 decision 4): `wasmtime-wasi` 51 depends on tokio unconditionally (`rt`, `time`; its sync bindings run an inner tokio runtime), and the agent crate must stay free of an async runtime (CI platform gate 7, ADR-0282). The plugin-host crate is Tauri-free and depends on `agent-harness-api`, `base` and `platform`; from S52.3 it also depends on the agent crate to implement `AgentHarness`, and the agent crate reaches the registry only through a port it defines. The daemon wires the two. The host program resolve and the Windows shim-wrapping rule of `launch-spec` are OS-bound and live in the platform crate (ADR-0266), next to the console wrapping.
-- The daemon and the manager see harnesses only through `HarnessRegistry` → `&dyn AgentHarness`. No code branches on a harness id outside the exceptions of the grep gate (§5, S52.3).
+- The wasm host is its own crate, not the agent crate's `plugin/` (amends ADR-0436 decision 4): `wasmtime-wasi` 51 depends on tokio unconditionally (`rt`, `time`) and on `futures`, and the agent crate must stay free of an async runtime (CI platform gate 7, ADR-0282). Rejected: keeping the host in the agent crate with `wasmtime` without default features and a hand-written WASI surface (random, clocks, empty environment, a stderr sink, the rest as traps) — real maintenance for no gain; relaxing gate 7 — it guards the synchronous agent crate and the CLI graph. The plugin-host crate is Tauri-free and depends on `agent-harness-api`, `base`, `platform` and `command` (it declares `harness.list` next to its producer, ADR-0155; its `bindings/` folder joins the CI binding gate); `wasmtime-wasi` with `default-features = false, features = ["p2"]`; from S52.3 it also depends on the agent crate to implement `AgentHarness`, and the agent crate reaches the registry only through a port it defines. The daemon wires the two. The host program resolve and the Windows shim-wrapping rule of `launch-spec` are OS-bound and live in the platform crate (ADR-0266), next to the console wrapping; platform takes no workspace dependency (platform gate 1), so it works on a plain program, args and env, not on the api `launch-spec` record.
+- From S52.3 tests that go through the real registry live in the plugin-host crate or the daemon: an agent-crate dev-dependency on plugin-host would be a cycle with two copies of the agent crate's types.
+- Only the daemon sees `HarnessRegistry`; the manager (agent crate) sees harnesses through the agent crate's port → `&dyn AgentHarness`, and the asset library's settings view (`AgentBackends` in `build_library_service`, used as the manager's launch-kit provider) reads the same registry (S52.3). No code branches on a harness id outside the exceptions of the grep gate (§5, S52.3).
 - Harness ids of the built-ins stay the words used today: `claude` and `codex` (display names "Claude Code", "Codex"). The asset library, `builtin/settings/default.yaml` sections, preset tags and `prompts/engram-help.md` already key on these words (ADR-0367), so nothing there changes.
 - `src/harnessDisplay.ts` holds icons, mascots and accents for known ids; unknown ids get the manifest `display` values (icon sent as a data URI in `harness.list`) or a neutral look.
 - `PluginHarness` is the one host-side implementation: each function has a default built from the manifest; a call goes to the guest only when the guest lists that (harness id, function) pair in `overrides()`.
@@ -65,7 +66,7 @@ Every export takes the harness id first, so one module can serve several harness
 ### 3.2 Runtime limits (review: probes must not run inside a guest call)
 - wasmtime 51, `concurrency_support(false)`, one `Store` per plugin behind a mutex, `StoreLimits` 64 MiB, `trap_on_grow_failure`. Two budgets per call: **fuel** for guest compute (about 200 ms worth, value set in S52.2 from a measurement — host import time never consumes it, so a slow disk cannot trap a guest on compute) and a generous **wall-clock cap of 5 s** per call via the epoch deadline, which bounds import loops (`log` or `list-dir` in a loop) and keeps the plugin mutex from being held for long. Either one exhausted is a trap. A running host import cannot be cut short, so the worst call is 5 s plus one import (≤ 1 s). A cap trap where file imports (`read-file`, `list-dir`) used most of the time is reported but not counted toward disabling (a slow disk must not switch off a plugin); fuel traps and every other cap trap count. Every export is pure and short; processes (probes, CLIs, adapters) are always run by the host from what the guest returned.
 - A trap marks the instance dead; the next call re-instantiates from the cached `InstancePre`. Three traps within a minute disable that plugin until the daemon restarts. Running agents keep their sessions; only `permission-answer` (→ the first allow option) and the usage functions (→ no data) fall back to defaults. Launch-side calls (`materialize`, `terminal-launch`, `chat-launch`) of a disabled or loading plugin fail the spawn — never a launch without its control channel (ADR-0209).
-- Guest calls are blocking; async callers (bus handlers, the ACP bridge) go through `spawn_blocking`. The plugin mutex serialises calls; a call is bounded by its fuel and the 5 s cap. Import timeouts, a stuck-helper refusal and a secret-rule refusal are errors with a visible reason (log + `harness.list` state), not traps, and do not count toward disabling.
+- Guest calls are blocking and run on a thread the plugin-host crate owns per plugin, never on the caller's thread: `wasmtime-wasi`'s sync bindings `block_on` the current tokio runtime (a call on a tokio worker panics with "Cannot start a runtime from within a runtime" once the guest reaches a blocking WASI call, such as a panic message to stderr) and otherwise start a process-wide one. Callers block on the reply; async callers in the daemon still use `spawn_blocking`. The plugin mutex serialises calls; a call is bounded by its fuel and the 5 s cap. Import timeouts, a stuck-helper refusal and a secret-rule refusal are errors with a visible reason (log + `harness.list` state), not traps, and do not count toward disabling.
 
 ### 3.3 Plugin manifest `plugin.toml` (TOML, ours; unknown keys = load error for that plugin)
 ```toml
@@ -138,8 +139,9 @@ Plugin load errors, traps, disabled plugins, download failures and retries at wa
 ### S52.2 — plugin loader, wasm host, registry
 - Handed over from S52.1: a component carries the `engram:api-version` section twice — the loader requires every copy to be equal (else load error); conversions between the mirror records and the wit-bindgen types use exhaustive destructuring so drift fails to compile; build a real guest through `export_harness_plugin!` in CI and check its section; implement the host program resolve and the Windows shim wrapping (platform crate, §2) exactly as the `launch-spec` comment states and test the refusal rule against real `cmd.exe` (the rule's edge cases were moved here from review — decision pending, `docs/tracking.md` T-134).
 - Re-review needed (v9: the wasm host moves to the new crate `engram-dashboard-plugin-host`, §2).
-- `crates/engram-dashboard-plugin-host`: manifest parser (§3.3), scan (§4.1), wasmtime host (§3.2), `PluginHarness`, `HarnessRegistry` (id → harness + state loading/ready/error/disabled).
-- Bus command `harness.list` (id, name, plugin, modes, folder, state, error; icons only for the UI view, not in LLM text output) per `docs/reference/llm-command-conventions.md`.
+- `crates/engram-dashboard-plugin-host`: crate header, root `Cargo.toml` member list, a crate-map line in `architecture.md`; manifest parser (§3.3), scan (§4.1), wasmtime host (§3.2), `PluginHarness`, `HarnessRegistry` (id → harness + state loading/ready/error/disabled).
+- Bus command `harness.list` (id, name, plugin, modes, folder, state, error; icons only for the UI view, not in LLM text output) per `docs/reference/llm-command-conventions.md`, declared in the plugin-host crate; the daemon's table assembly (`make_daemon_table`) takes its specs next to the agent crate's, and its handler reads the registry the daemon holds.
+- CI: the plugin-host crate joins the per-crate gates — a workspace-dependency ceiling (exactly api · base · platform · command in S52.2), the Tauri-free check, the binding gate, the fixed crate-name lists of the messaging and daemon-link isolation checks and the shell/daemon release-graph check; it is not in gate 7's zero list. A `cargo test -p engram-dashboard-plugin-host` row in the qa binding table.
 - Test plugins under `crates/engram-dashboard-plugin-host/tests/plugins/` built by `scripts/build-plugins.mjs` (own target dir, short path — spike W6 `LNK1104`): `ok` (two harnesses, one override for one of them), `panic`, `spin`, `spin-imports` (an import loop — the 5 s cap), `grow`, `manifest-only`, `bad-manifest`, `api-mismatch`, `reads-data-dir` (the import refuses).
 - Done when: registry-level AC7 in a plugin-host integration test and through `harness.list` on a running daemon (good plugins listed; panic/spin/grow give an error, the daemon and other plugins keep answering; a restart re-reads the folder). The UI half of AC7 and "other agents keep running" are checked in S52.3, once spawn uses the registry.
 
@@ -154,11 +156,12 @@ Plugin load errors, traps, disabled plugins, download failures and retries at wa
 
 ### S52.4 — runtime store (§4.2)
 - `runtime/`: pinned Node + adapters from `runtime.lock.toml`, background prefetch after publish, progress push + `runtime.status`, `AgentStatus::Preparing`, override folder, logs.
-- HTTP client: one blocking client with rustls (crate chosen in the stage; none in production today).
+- HTTP client: one blocking client with rustls (crate chosen in the stage; none in production today), bounded by gate 7 while `runtime/` is in the agent crate (`reqwest::blocking` runs tokio inside).
 - Done when: a clean data folder gets Node + adapters without user action; progress visible through `runtime.status` and its push; a failure shows its reason; an integration test runs against a local file server. The slot's progress view is checked in S52.5, the first stage where chat uses the store.
 
 ### S52.5 — the ACP bridge and chat mode (stage TRD `trd-acp-bridge.md`)
 - Handed over from S52.1: `chat-launch` cannot know the adapter install path — add a runtime ref to `launch-req` or let the host fill the program.
+- Bounded by gate 7: the bridge is in the agent crate, so the ACP types crate must be tokio- and `futures-util`-free (a schema-only crate or our own serde types) and guest calls go through the plugin-host thread (§3.2) behind the agent crate's port; platform gate 4's exact file list changes in the same change that removes the codex app-server transport.
 - `acp/`: an ACP v1 client on the codex chat link's shape (`StdioBidiJson` + `TransportOwned`): initialize → `session/new` (mcpServers = mail endpoint with the bearer header, `systemPrompt` append = priming, `_meta` from `chat-launch`) or `session/load` → the `config-options` (such as the full-access mode) applied and read back before the first prompt, on both new and loaded sessions; a refused option fails the start → prompt.
 - Mapping: `session/update` → `OutputEvent` (text, thinking, tool call/result with neutral category from ACP `kind`, plan); `usage_update` → context usage + `usage-from-meta` for live limits; the `session/prompt` response → `TurnEnd` and the per-turn tokens from its `usage`; the sessionId → `SessionIdSink`.
 - Mid-turn input stays in our queue until `TurnEnd` (per-item acks, ADR-0231); cancel per §4.4; permission requests → `permission-answer`, default the first allow option.
