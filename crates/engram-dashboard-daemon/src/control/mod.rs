@@ -196,7 +196,7 @@ impl ControlChannel for DaemonControlChannel {
         // ADR-0209
         if needs.uses_mail && !accepts_mcp_config && self.send_exe.is_none() {
             let msg = format!(
-                "non-MCP backend with no `{CLI_EXE_NAME}` binary — zero physical send channels while the daemon authorises CLI mail for this credential (pairing invariant violation)"
+                "non-MCP harness with no `{CLI_EXE_NAME}` binary — zero physical send channels while the daemon authorises CLI mail for this credential (pairing invariant violation)"
             );
             tracing::warn!(agent = %id, epoch, "control channel provision fail-closed (ADR-0099): {msg}");
             // No reclaim code: this branch is true only when !accepts_mcp_config, so write_config did not run and no token is issued — nothing to undo.

@@ -89,7 +89,7 @@ fn the_read_verb_is_in_the_v1_list() {
             .iter()
             .filter(|s| s.effect == Effect::Write)
             .count()
-            == 31 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setHarness` · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`; one in v10 — `agent.newProgram`
+            == 31 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setBackend` (since v10 `setHarness`) · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`; one in v10 — `agent.newProgram`
     );
 }
 
@@ -190,24 +190,25 @@ fn the_file_verbs_are_declared_in_generation_9_with_their_effect_and_deadline() 
     }
 }
 
-/// The eight preset commands (ADR-0386) — all in catalog 9 and ordinary; the five that rewrite a preset file are
-/// `Write`, the view, the draft check and the folder preview are `Read`.
+/// The eight preset commands (ADR-0386) — catalog 9 and ordinary, except `preset.setHarness`: the name exists since
+/// catalog 10 (v9's `setBackend`, renamed — ADR-0448). The five that rewrite a preset file are `Write`, the view, the
+/// draft check and the folder preview are `Read`.
 #[test]
 fn the_preset_verbs_are_declared_in_generation_9_with_their_effect() {
     let cases = [
-        ("preset.get", Effect::Read),
-        ("preset.check", Effect::Read),
-        ("preset.add", Effect::Write),
-        ("preset.remove", Effect::Write),
-        ("preset.reorder", Effect::Write),
-        ("preset.setHarness", Effect::Write),
-        ("preset.save", Effect::Write),
-        ("preset.previewFolder", Effect::Read),
+        ("preset.get", Effect::Read, 9),
+        ("preset.check", Effect::Read, 9),
+        ("preset.add", Effect::Write, 9),
+        ("preset.remove", Effect::Write, 9),
+        ("preset.reorder", Effect::Write, 9),
+        ("preset.setHarness", Effect::Write, 10),
+        ("preset.save", Effect::Write, 9),
+        ("preset.previewFolder", Effect::Read, 9),
     ];
-    for (name, effect) in cases {
+    for (name, effect, since) in cases {
         let spec = spec_of(name).unwrap_or_else(|| panic!("{name} declaration"));
         assert_eq!(spec.effect, effect, "{name}");
-        assert_eq!(spec.since, 9, "{name}");
+        assert_eq!(spec.since, since, "{name}");
         assert_eq!(spec.deadline, DeadlineClass::Ordinary, "{name}");
     }
 }

@@ -1799,8 +1799,9 @@ declare_commands! {
     /// conflicts and problems a launch of it would meet, and `save_refuses` = a save of this draft would be refused
     /// (each mismatch is a `broken` problem with `args` `{path, list}`). `folders` or `hooks` omitted = the file's
     /// folders or hooks stay, judged as they are.
-    /// CONFLICT `library-unavailable` (with `mount` when the preset's mount cannot be read) · `mount-read-only` (a
-    /// path in the built-in mount `engram`).
+    /// An entry carrying the tag under its old key refuses the whole call, INVALID_ARGUMENT `tag-key-renamed` `{list,
+    /// index, key, fix}`. CONFLICT `library-unavailable` (with `mount` when the preset's mount cannot be read) ·
+    /// `mount-read-only` (a path in the built-in mount `engram`).
     #[effect(Read)]
     #[since(9)]
     "preset.check" => args PresetCheckArgs {
@@ -1905,12 +1906,13 @@ declare_commands! {
         agents: u32,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// Sets the harness of `items` in instructions, skills and hooks (`harness` unspecified = every harness). Applies
-    /// what it can: an item the preset does not list, or lists only in presets or settings, is in `skipped`. An unknown
-    /// harness id refuses the whole call, INVALID_ARGUMENT `harness-tag-unknown`. NOT_FOUND `not-found`; CONFLICT
-    /// `library-unavailable` · `mount-read-only` · `root-generation-stale` · `library-write-failed`.
+    /// Sets the harness of `items` in instructions, skills and hooks (`harness` unspecified = every harness); an entry
+    /// still carrying the tag under its old key loses that key. Applies what it can: an item the preset does not list,
+    /// or lists only in presets or settings, is in `skipped`. An unknown harness id refuses the whole call,
+    /// INVALID_ARGUMENT `harness-tag-unknown`. NOT_FOUND `not-found`; CONFLICT `library-unavailable` ·
+    /// `mount-read-only` · `root-generation-stale` · `library-write-failed`.
     #[effect(Write)]
-    #[since(9)]
+    #[since(10)]
     "preset.setHarness" => args PresetSetHarnessArgs {
         path: String,
         items: Vec<String>,
@@ -1925,8 +1927,9 @@ declare_commands! {
 
     /// Replaces the four lists (and `hooks` and `folders`, when given — omitted = they stay) with the draft, all or
     /// nothing: any mismatch (not a path, an unknown harness id, one item twice in a list, an item of another kind, a cycle, a
-    /// relative folder …) refuses the whole save, INVALID_ARGUMENT `preset-save-refused` listing each. A missing item
-    /// is allowed. `base_rev` (optional) = the `rev` you read; CONFLICT `rev-mismatch` = the file changed since.
+    /// relative folder …) refuses the whole save, INVALID_ARGUMENT `preset-save-refused` listing each; an entry carrying
+    /// the tag under its old key refuses it first, INVALID_ARGUMENT `tag-key-renamed` `{list, index, key, fix}`. A
+    /// missing item is allowed. `base_rev` (optional) = the `rev` you read; CONFLICT `rev-mismatch` = the file changed since.
     /// NOT_FOUND `not-found`; CONFLICT `library-unavailable` · `mount-read-only` · `root-generation-stale` ·
     /// `library-write-failed`.
     #[effect(Write)]
@@ -2408,7 +2411,7 @@ pub const NEW_AGENT_OUTPUT_FORMAT: CoreAgentOutputFormat = CoreAgentOutputFormat
 //   and was removed (ADR-0448 decision 3). A creation limit, if one is ever needed, is a caller-side design in a new ADR,
 //   not a per-harness flag.
 // ★Every door refuses an id the registry does not accept now★ — unknown, or a plugin harness that cannot launch yet —
-//   with the old unknown-backend wording ([`crate::harness_lookup::unknown_id_text`]), before anything is registered and
+//   with the unknown-harness wording ([`crate::harness_lookup::unknown_id_text`]), before anything is registered and
 //   with no wait (ADR-0441 decision 3 · ADR-0448 decision 4). The doors:
 //   ① `agent.new` ([`verb_new`]).
 //   ② the daemon `SpawnByCwd` arm (`engram-dashboard-daemon` `connection_core.rs`) — checks, then hands its registry to
@@ -2421,7 +2424,7 @@ pub const NEW_AGENT_OUTPUT_FORMAT: CoreAgentOutputFormat = CoreAgentOutputFormat
 //   harness — no id check.
 
 /// The id check every creation door runs first: folded like every entry, `Ok(id)` when the registry accepts it now, else
-/// `INVALID_ARGUMENT` with the old unknown-backend wording (a plugin harness that cannot launch yet is refused the same way).
+/// `INVALID_ARGUMENT` with the unknown-harness wording (a plugin harness that cannot launch yet is refused the same way).
 // ADR-0441
 fn door_id(harnesses: &dyn HarnessLookup, raw: &str) -> Result<String, CommandError> {
     let id = fold_harness_id(raw);
@@ -2731,7 +2734,7 @@ fn verb_harness_list(harnesses: &dyn HarnessLookup, args: HarnessListArgs) -> Ha
     HarnessListOk { harnesses: rows }
 }
 
-// ADR-0441: an id the registry does not accept is refused with the old unknown-backend wording (it was a deserialization refusal of
+// ADR-0441: an id the registry does not accept is refused with the unknown-harness wording (it was a deserialization refusal of
 //   the closed vocabulary); a known harness without a usage field is `NOT_FOUND`.
 fn verb_usage_get(
     usage: &dyn UsageCommandHost,
@@ -2754,8 +2757,8 @@ fn verb_usage_refresh(
         .ok_or_else(|| no_usage_limits(&id))
 }
 
-/// A harness without a field — **the same code and the same sentence** as the same absence of wire ⟳ (`no_usage_text` of daemon
-/// `connection_core`).
+/// A harness without a field — the same code (`NOT_FOUND`) as the same absence of wire ⟳ (`no_usage_text` of daemon
+/// `connection_core`); the wire's sentence still says "backend" until S52.6 rewrites the usage wire.
 fn no_usage_limits(id: &str) -> CommandError {
     CommandError::not_found(format!(
         "this daemon keeps no usage limits for harness '{id}'"
@@ -3063,7 +3066,7 @@ pub fn blank_program_refusal(program: &str) -> Option<String> {
 // ADR-0348
 #[derive(Debug)]
 pub enum CreateRefused {
-    /// The registry does not accept the id now — the old unknown-backend wording (`text`, [`unknown_id_text`]); nothing
+    /// The registry does not accept the id now — the unknown-harness wording (`text`, [`unknown_id_text`]); nothing
     /// registered, no last failure, the host was not called.
     // ADR-0441
     UnknownHarness { word: String, text: String },
@@ -3239,7 +3242,7 @@ fn verb_new(
     ])?;
     // ★No default★ — unspecified is rejected by deserialization (`AgentNewArgs::harness` doc). Do not bring back a default: with
     //   two harnesses it silently folds 「did not choose」 into one (already removed from the spawn packet for the same reason).
-    // ADR-0441: an id the registry does not accept now keeps the old unknown-backend wording, with no wait. Sibling door: the
+    // ADR-0441: an id the registry does not accept now keeps the unknown-harness wording, with no wait. Sibling door: the
     //   one creation body [`create_and_start`] (daemon `SpawnByCwd` · bus `agent.spawn --cwd` · ADR-0348). The frontend
     //   `commands/registry.ts` is not a sibling door.
     let id = door_id(harnesses, &args.harness)?;
@@ -5434,7 +5437,7 @@ mod tests {
     }
 
     /// The original's harness passes the door check: an unknown id and a plugin harness that cannot launch yet are refused
-    /// with the unknown-backend wording before the host is called — no profile behind, nothing announced; a native original
+    /// with the unknown-harness wording before the host is called — no profile behind, nothing announced; a native original
     /// is copied (ADR-0441 decision 3 · ADR-0448 decision 4).
     // ADR-0448
     #[test]
@@ -5486,7 +5489,7 @@ mod tests {
     }
 
     /// The bus cwd arm creates the harness and mode it is given (any spelling of the id; no mode = the harness's default),
-    /// refuses an unknown id with the unknown-backend wording before the host, and refuses `harness` · `mode` on a
+    /// refuses an unknown id with the unknown-harness wording before the host, and refuses `harness` · `mode` on a
     /// wake.
     // ADR-0441
     #[test]
@@ -5609,7 +5612,7 @@ mod tests {
         assert_eq!(*notify.calls.lock().unwrap(), 0);
     }
 
-    /// `agent.new` refuses a plugin harness that cannot launch yet exactly like an unknown id — with the unknown-backend
+    /// `agent.new` refuses a plugin harness that cannot launch yet exactly like an unknown id — with the unknown-harness
     /// wording, registering nothing (ADR-0441: no profile that could never wake).
     #[test]
     fn new_refuses_a_plugin_harness_that_cannot_launch_yet_like_an_unknown_id() {
@@ -5934,7 +5937,7 @@ mod tests {
     }
 
     /// An id the registry does not accept — unknown, or a plugin harness that cannot launch yet — is refused at the door
-    /// with the old unknown-backend wording; the host is not called. Any spelling of a native id creates it.
+    /// with the unknown-harness wording; the host is not called. Any spelling of a native id creates it.
     // ADR-0441
     #[test]
     fn the_body_refuses_an_unknown_or_not_yet_supported_id_at_the_door() {
@@ -6669,7 +6672,7 @@ mod tests {
         assert_eq!(
             err.message(),
             "unknown variant `codx`, expected `claude` or `codex`",
-            "the old unknown-backend wording (ADR-0441)"
+            "the unknown-harness wording (ADR-0441)"
         );
         assert!(host.profiles.lock().unwrap().is_empty());
     }
@@ -9024,7 +9027,7 @@ mod tests {
                     .contains("this daemon keeps no usage limits for harness 'codex'"),
                 "{name}: {err}"
             );
-            // ADR-0441: an id the registry does not accept keeps the old unknown-backend refusal, before the port is asked.
+            // ADR-0441: an id the registry does not accept keeps the unknown-harness refusal, before the port is asked.
             let err = call(&table, name, json!({ "harness": "gemini" })).expect_err("unknown");
             assert_eq!(
                 (err.code(), err.message()),

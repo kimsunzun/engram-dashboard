@@ -296,7 +296,7 @@ The library is one tree of mounts: a mount is a folder registered under a name (
   folders:
     - D:\work\shared-skills
 
-An entry with harness goes only to that harness (instructions, skills and hooks only); an entry still carrying the tag under its old key is a line problem (tag-key-renamed) until that key is renamed to harness:. folders lists absolute folder paths, inside or outside a mount — a folder entry is not a library item and is not named by a library path; preset.previewFolder shows what each harness loads from one.
+An entry with harness goes only to that harness (instructions, skills and hooks only); an entry still carrying the tag under its old key is a line problem (tag-key-renamed; its fix says what to do) that stops a start — preset.setHarness on that entry, or a preset.save that keeps it, drops the old key; in presets and settings remove the key by hand. folders lists absolute folder paths, inside or outside a mount — a folder entry is not a library item and is not named by a library path; preset.previewFolder shows what each harness loads from one.
 
 A hook folder holds hooks.json — {"hooks": {"<Event>": [{"matcher": "…", "hooks": [{"type": "command", "command": "…"}]}]}}, the shape claude and codex share, plus an optional top-level "description" that library.list shows; any other shape is broken (hook-shape-invalid) — and its scripts, which run where they are. In every string ${CLAUDE_PLUGIN_ROOT} (or $CLAUDE_PLUGIN_ROOT) becomes the hook folder's path with / separators; CLAUDE_PLUGIN_DATA is not supported. Write node "${CLAUDE_PLUGIN_ROOT}/x.js", in double quotes (claude runs hooks in Git Bash, codex in PowerShell on Windows); a placeholder in single quotes or unquoted is your own risk. When the placeholder is used, a hook folder path holding a backtick, a $ anywhere but at the end of a folder name above the hook folder (//srv/team$/… passes), a typographic double quote (“ ” „) or text that is not UTF-8 — off Windows also ", \ or a control character — is refused (hook-path-unsafe). SessionStart also runs on a resume (matcher "startup" = fresh starts only). claude skips a handler with a field of the wrong type without a word; tag a hook that uses one harness's fields with that harness. After writing hook files with your own tools, run library.refresh.
 
@@ -377,11 +377,11 @@ Emptying the trash and deleting for good are done by the user in the library scr
       Adds after that entry (at the end if omitted). Adds what it can: each item it could not add is in skipped with its code and args. One bad folder refuses the whole call
   {tool} preset.remove --path <path> (--items <list> | --folders <list>)
   {tool} preset.setHarness --path <path> --items <list> [--harness <id>]
-      harness omitted = every harness
+      harness omitted = every harness. It drops the tag's old key from each entry it names
   {tool} preset.reorder --path <path> --section <presets|instructions|skills|hooks|settings|folders> --order <list> --base_rev <rev>
       order = every entry preset.get shows in that section, each once. The section words are lowercase, as the preset file spells its keys
   {tool} preset.save --path <path> --presets <entries> --instructions <entries> --skills <entries> [--hooks <entries>] --settings <entries> [--folders <list>] [--base_rev <rev>]
-      Replaces the lists, all or nothing. <entries> = a JSON array of {"path": "…", "harness": "…"} (harness may be left out). hooks or folders omitted = they stay
+      Replaces the lists, all or nothing. <entries> = a JSON array of {"path": "…", "harness": "…"} (harness may be left out; an entry carrying the tag under its old key refuses the call, tag-key-renamed). hooks or folders omitted = they stay
   {tool} preset.check --path <path> --presets <entries> --instructions <entries> --skills <entries> [--hooks <entries>] --settings <entries> [--folders <list>]
       Judges that draft as preset.save would, without writing; hooks or folders omitted = the file's, judged as they are
   {tool} preset.previewFolder --folder <absolute folder> [--harness <id>]

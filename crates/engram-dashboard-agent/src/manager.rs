@@ -1692,7 +1692,7 @@ impl AgentManager {
         )
         .map_err(|e| {
             PtyError::SpawnFailed(format!(
-                "backend cannot use the provisioned control channel (fail-closed): {e}"
+                "the harness cannot use the provisioned control channel (fail-closed): {e}"
             ))
         })?;
 

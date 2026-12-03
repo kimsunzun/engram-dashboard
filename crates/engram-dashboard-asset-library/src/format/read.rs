@@ -10,6 +10,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use engram_dashboard_agent::launch::Reason;
+use engram_dashboard_agent::library_commands::{tag_key_fix, TAG_KEY_RENAMED};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::json;
 use serde_saphyr::Spanned;
@@ -184,8 +185,6 @@ const ITEM_SHAPE_INVALID: &str = "item-shape-invalid";
 pub const ITEM_PATH_INVALID: &str = "item-path-invalid";
 pub(crate) const HARNESS_TAG_UNKNOWN: &str = "harness-tag-unknown";
 pub(crate) const HARNESS_TAG_NOT_ALLOWED: &str = "harness-tag-not-allowed";
-/// A preset entry carrying the tag under its old key `backend` (ADR-0448): `args {list, index, key, renamed_to}`.
-pub(crate) const TAG_KEY_RENAMED: &str = "tag-key-renamed";
 pub(crate) const FOLDER_PATH_RELATIVE: &str = "folder-path-relative";
 
 /// Reads a preset file. `Err` = the file cannot be read as a preset: YAML refused (`yaml-syntax`), more than one
@@ -514,7 +513,7 @@ fn read_item(
                 index,
                 line,
                 TAG_KEY_RENAMED,
-                json!({ "key": "backend", "renamed_to": "harness" }),
+                json!({ "key": "backend", "fix": tag_key_fix(list.takes_tags()) }),
             ))
         }
         _ => problem,
@@ -969,7 +968,7 @@ mod tests {
         );
         assert_eq!(
             doc.line_problems[0].args,
-            json!({ "list": "instructions", "index": 0, "key": "backend", "renamed_to": "harness" })
+            json!({ "list": "instructions", "index": 0, "key": "backend", "fix": "rename the key to harness" })
         );
     }
 

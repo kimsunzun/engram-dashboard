@@ -962,7 +962,9 @@ pub(crate) fn insert(
     table
         .insert(
             "preset.check",
-            blocking_handler(move |args: PresetCheckArgs| verb_preset_check(check.as_ref(), args)),
+            blocking_handler(move |args: EntryArgs<PresetCheckArgs>| {
+                verb_preset_check(check.as_ref(), refuse_old_tag_key("preset.check", args)?)
+            }),
         )
         .expect("could not plug preset.check into the table");
     let add = Arc::clone(&library);
@@ -1003,7 +1005,9 @@ pub(crate) fn insert(
     table
         .insert(
             "preset.save",
-            blocking_handler(move |args: PresetSaveArgs| verb_preset_save(save.as_ref(), args)),
+            blocking_handler(move |args: EntryArgs<PresetSaveArgs>| {
+                verb_preset_save(save.as_ref(), refuse_old_tag_key("preset.save", args)?)
+            }),
         )
         .expect("could not plug preset.save into the table");
     let preview = Arc::clone(&library);
@@ -1833,6 +1837,70 @@ pub(crate) fn refusal_error(command: &'static str, refusal: PortRefusal) -> Comm
                 ),
             ),
         ),
+    }
+}
+
+/// A preset entry that carries the tag under its old key `backend` (ADR-0448) — `args {list, index, key, fix}`: the
+/// preset file's line problem, and the refusal of a `preset.save` / `preset.check` entry ([`EntryArgs`]).
+pub const TAG_KEY_RENAMED: &str = "tag-key-renamed";
+
+/// The `fix` of a [`TAG_KEY_RENAMED`] — rename the key in a list that takes a tag, else remove it.
+pub fn tag_key_fix(takes_tags: bool) -> &'static str {
+    match takes_tags {
+        true => "rename the key to harness",
+        false => "remove the key — this list takes no tag",
+    }
+}
+
+/// The entry lists of `preset.save` / `preset.check` and whether each takes a tag.
+const ENTRY_LISTS: [(&str, bool); 5] = [
+    ("presets", false),
+    ("instructions", true),
+    ("skills", true),
+    ("hooks", true),
+    ("settings", false),
+];
+
+/// A `preset.save` / `preset.check` call's arguments plus the first entry that carries the tag under its old key
+/// `backend`, read from the raw arguments. The bus ignores fields it does not declare, so without this such an entry
+/// would be saved untagged and load into every harness (ADR-0448).
+struct EntryArgs<A> {
+    args: A,
+    old_tag_key: Option<Reason>,
+}
+
+impl<'de, A: serde::de::DeserializeOwned> serde::Deserialize<'de> for EntryArgs<A> {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let raw = Value::deserialize(de)?;
+        let old_tag_key = ENTRY_LISTS.iter().find_map(|&(list, takes_tags)| {
+            let index = raw
+                .get(list)?
+                .as_array()?
+                .iter()
+                .position(|entry| entry.get("backend").is_some())?;
+            Some(Reason {
+                code: TAG_KEY_RENAMED.to_owned(),
+                args: serde_json::json!({
+                    "list": list, "index": index, "key": "backend", "fix": tag_key_fix(takes_tags),
+                }),
+                line: None,
+            })
+        });
+        let args = serde_json::from_value(raw).map_err(serde::de::Error::custom)?;
+        Ok(Self { args, old_tag_key })
+    }
+}
+
+/// The refusal of an [`EntryArgs`] entry carrying the old tag key — nothing is judged or saved.
+fn refuse_old_tag_key<A>(command: &str, entry_args: EntryArgs<A>) -> Result<A, CommandError> {
+    match entry_args.old_tag_key {
+        Some(reason) => Err(coded_error(
+            command,
+            PortClass::InvalidArgument,
+            &reason,
+            false,
+        )),
+        None => Ok(entry_args.args),
     }
 }
 
@@ -3587,6 +3655,47 @@ mod tests {
             let table = table(Vec::new(), Arc::clone(&library));
             call(&table, name, args).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             assert_eq!(library.calls(), vec![(method, given)], "{name}");
+        }
+    }
+
+    /// An entry carrying the tag under its old key `backend` refuses `preset.save` and `preset.check` with
+    /// `tag-key-renamed` before the port is asked — the bus ignores the field, so it would otherwise save untagged and
+    /// load into every harness (ADR-0448). The `fix` says rename in a tag list and remove elsewhere.
+    #[test]
+    fn an_entry_with_the_old_tag_key_refuses_save_and_check_before_the_port() {
+        let lists = |instructions: Value, settings: Value| {
+            json!({
+                "path": "p.yaml", "presets": [], "instructions": instructions, "skills": [],
+                "settings": settings, "base_rev": "r1",
+            })
+        };
+        let cases = [
+            (
+                lists(
+                    json!([{ "path": "a.md" }, { "path": "b.md", "backend": "codex" }]),
+                    json!([]),
+                ),
+                json!({ "list": "instructions", "index": 1, "key": "backend", "fix": "rename the key to harness" }),
+            ),
+            (
+                lists(json!([]), json!([{ "path": "s.yaml", "backend": "codex" }])),
+                json!({ "list": "settings", "index": 0, "key": "backend", "fix": "remove the key — this list takes no tag" }),
+            ),
+        ];
+        for name in ["preset.save", "preset.check"] {
+            for (args, want) in &cases {
+                let library = FakeLibrary::answering(Ok(preset_view()));
+                let table = table(Vec::new(), Arc::clone(&library));
+                let err = call(&table, name, args.clone()).expect_err("refused");
+                assert_eq!(err.code(), ErrorCode::InvalidArgument, "{name}");
+                assert_eq!(
+                    err.args().and_then(|a| a.get("code")),
+                    Some(&json!(TAG_KEY_RENAMED)),
+                    "{name}"
+                );
+                assert_eq!(err.args().and_then(|a| a.get("args")), Some(want), "{name}");
+                assert!(library.calls().is_empty(), "{name}: the port was asked");
+            }
         }
     }
 

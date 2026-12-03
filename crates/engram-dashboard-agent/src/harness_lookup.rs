@@ -92,7 +92,7 @@ pub trait HarnessLookup: Send + Sync {
     fn get(&self, id: &str, ctx: &CallCtx) -> Result<HarnessHandle, HarnessUnavailable>;
 
     /// The no-wait door check: `Ok` = the creation doors accept this id now. `Err` is `Unknown` or `NotYetSupported` — the doors
-    ///   answer both with the unknown-backend wording ([`unknown_id_text`]).
+    ///   answer both with the unknown-harness wording ([`unknown_id_text`]).
     fn known(&self, id: &str) -> Result<(), HarnessUnavailable>;
 
     /// Every harness, built-in first, then the scanned plugins in scan order (a plugin that admitted no harness — an
@@ -151,7 +151,7 @@ pub enum HarnessListState {
     Disabled(String),
 }
 
-/// The ids the creation doors accept now, in listing order — what the unknown-backend wording lists.
+/// The ids the creation doors accept now, in listing order — what the unknown-harness wording lists.
 pub fn door_ids(lookup: &dyn HarnessLookup) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for row in lookup.list() {
@@ -162,7 +162,7 @@ pub fn door_ids(lookup: &dyn HarnessLookup) -> Vec<String> {
     ids
 }
 
-/// Today's unknown-backend wording — the shape serde gave an unknown word of the old closed vocabulary, so a door refusing an
+/// Today's unknown-harness wording — the shape serde gave an unknown word of the old closed vocabulary, so a door refusing an
 ///   unknown id reads as before (e.g. ``unknown variant `gemini`, expected `claude` or `codex` ``).
 // ADR-0441
 pub fn unknown_id_text(word: &str, known: &[String]) -> String {

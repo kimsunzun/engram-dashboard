@@ -787,6 +787,18 @@ mod tests {
     // ADR-0386
     // ADR-0387
     // ADR-0419
+    /// ADR-0448: the help file the LLM reads every session never says "backend" — no flag, field, verb or key under the
+    /// old name, so no caller learns it.
+    #[test]
+    fn the_help_file_never_says_backend() {
+        let text = shipped_file();
+        let hits: Vec<&str> = text
+            .lines()
+            .filter(|line| line.to_ascii_lowercase().contains("backend"))
+            .collect();
+        assert!(hits.is_empty(), "{hits:#?}");
+    }
+
     #[test]
     fn the_library_screen_teaches_every_library_command_and_the_edit_rules() {
         let _env = env_guard();

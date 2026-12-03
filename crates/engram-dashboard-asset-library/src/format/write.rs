@@ -60,6 +60,9 @@ pub struct PresetLists {
     /// Unmodeled entries ([`super::read::Unmodeled`]) the caller removes on purpose, as `(list, index)`; every other
     /// unmodeled entry is kept.
     pub drop_unmodeled: Vec<(ListName, u32)>,
+    /// Entries whose leftover `backend` key (the tag's old name, ADR-0448) the caller drops because it writes their tag
+    /// on purpose (`setHarness`), as `(list, index)` of the entry as read; every other entry keeps the key.
+    pub drop_old_tag_key: Vec<(ListName, u32)>,
 }
 
 /// One folder entry to write: `path` as it is to be stored. The caller passes an untouched entry's original spelling
@@ -448,6 +451,7 @@ impl<'de> Visitor<'de> for ScanVisitor {
 /// Replaces the six list nodes of the top-level map `entries` (see [`rewrite_lists`] for absent and `null` keys).
 fn replace_lists(entries: &mut Vec<(Node, Node)>, doc: &PresetDoc, lists: &PresetLists) {
     let dropped: HashSet<(ListName, u32)> = lists.drop_unmodeled.iter().copied().collect();
+    let old_tag_keys: HashSet<(ListName, u32)> = lists.drop_old_tag_key.iter().copied().collect();
     let kept = |list: ListName| -> Vec<u32> {
         doc.unmodeled
             .iter()
@@ -487,10 +491,17 @@ fn replace_lists(entries: &mut Vec<(Node, Node)>, doc: &PresetDoc, lists: &Prese
             );
             let wanted = wanted
                 .iter()
-                .map(|item| Wanted {
-                    origin: item.origin,
-                    spelling: item.target.spelling(),
-                    render: Box::new(move |base| item_node(base, item, list.takes_tags())),
+                .map(|item| {
+                    let drop_old_tag_key = item
+                        .origin
+                        .is_some_and(|origin| old_tag_keys.contains(&(list, origin.index)));
+                    Wanted {
+                        origin: item.origin,
+                        spelling: item.target.spelling(),
+                        render: Box::new(move |base| {
+                            item_node(base, item, list.takes_tags(), drop_old_tag_key)
+                        }),
+                    }
                 })
                 .collect();
             (
@@ -624,14 +635,20 @@ fn build_list(
 
 /// An item written from its original node: a map keeps every key in order with `path` and `harness` set from the item
 /// (`harness` added after `path`, or removed — a map left with only `path` after losing its tag becomes a string); a
-/// string node or no node gives the item's spelling, or `{path, harness}` with a tag. Writing a tag also drops a
-/// leftover `backend` key (the tag's old name — the reader's `tag-key-renamed` line problem, ADR-0448); any other
-/// rewrite keeps it, so the entry stays a line problem instead of turning untagged.
+/// string node or no node gives the item's spelling, or `{path, harness}` with a tag. `drop_old_tag_key` drops a
+/// leftover `backend` key (the tag's old name — the reader's `tag-key-renamed` line problem, ADR-0448): only a tag the
+/// caller writes on purpose does; any other rewrite keeps it, so the entry stays a line problem instead of turning
+/// untagged.
 ///
 /// In a list that takes no tags (`tags_modeled = false` — `presets` · `settings`) the item's tag is not written
 /// and the original node's `harness` key is left as it is: the reader models such a tag as `None` (a line problem),
 /// and a rewrite must not drop it (ADR-0358 — only formatting may be lost).
-fn item_node(base: Option<&Node>, item: &PresetItem, tags_modeled: bool) -> Node {
+fn item_node(
+    base: Option<&Node>,
+    item: &PresetItem,
+    tags_modeled: bool,
+    drop_old_tag_key: bool,
+) -> Node {
     let spelling = Node::Str(item.target.spelling());
     let find = |entries: &[(Node, Node)], key: &str| {
         entries.iter().position(|(k, _)| k.as_str() == Some(key))
@@ -653,9 +670,11 @@ fn item_node(base: Option<&Node>, item: &PresetItem, tags_modeled: bool) -> Node
     if !tags_modeled {
         return Node::Map(entries);
     }
-    if item.backend.is_some() {
+    let mut removed = false;
+    if drop_old_tag_key {
         if let Some(at) = find(&entries, "backend") {
             entries.remove(at);
+            removed = true;
             if at < path_at {
                 path_at -= 1;
             }
@@ -669,11 +688,12 @@ fn item_node(base: Option<&Node>, item: &PresetItem, tags_modeled: bool) -> Node
         ),
         (None, Some(at)) => {
             entries.remove(at);
-            if entries.len() == 1 {
-                return spelling;
-            }
+            removed = true;
         }
         (None, None) => {}
+    }
+    if removed && entries.len() == 1 {
+        return spelling;
     }
     Node::Map(entries)
 }
@@ -729,6 +749,7 @@ mod tests {
                 })
                 .collect(),
             drop_unmodeled: Vec::new(),
+            drop_old_tag_key: Vec::new(),
         }
     }
 
@@ -836,26 +857,35 @@ mod tests {
         );
     }
 
-    /// Writing a tag drops a leftover `backend` key (the tag's old name, ADR-0448); a rewrite that writes no tag keeps it,
-    /// so the entry stays the reader's line problem instead of turning untagged.
+    /// A leftover `backend` key (the tag's old name, ADR-0448) goes only when the caller drops it on purpose
+    /// (`drop_old_tag_key` — it writes the tag); any other rewrite keeps it, also on an entry that already has a
+    /// `harness` tag, so the entry stays the reader's line problem instead of turning untagged.
     #[test]
-    fn writing_a_tag_drops_a_leftover_backend_key_and_other_rewrites_keep_it() {
-        let text = "kind: preset\nversion: 1\ninstructions:\n- {backend: codex, path: rules/a.md, note: keep}\n- rules/b.md\n";
+    fn a_leftover_backend_key_goes_only_when_the_caller_drops_it() {
+        let text = "kind: preset\nversion: 1\ninstructions:\n- {backend: codex, path: rules/a.md, note: keep}\n- {path: rules/c.md, harness: claude, backend: codex}\n- rules/b.md\n";
         let mut lists = as_read(text);
         lists.instructions.rotate_left(1);
         assert_eq!(
             write(text, &lists),
-            "kind: preset\nversion: 1\ninstructions:\n- rules/b.md\n- backend: codex\n  path: rules/a.md\n  note: keep\n",
-            "a reorder keeps the leftover key"
+            "kind: preset\nversion: 1\ninstructions:\n- path: rules/c.md\n  harness: claude\n  backend: codex\n- rules/b.md\n- backend: codex\n  path: rules/a.md\n  note: keep\n",
+            "a reorder keeps both leftover keys"
         );
         let mut lists = as_read(text);
         lists.instructions[0].backend = Some("codex".to_owned());
-        assert_eq!(
-            write(text, &lists),
-            "kind: preset\nversion: 1\ninstructions:\n- path: rules/a.md\n  harness: codex\n  note: keep\n- rules/b.md\n",
-            "setting the tag writes harness and drops backend"
+        assert!(
+            write(text, &lists)
+                .contains("- backend: codex\n  path: rules/a.md\n  harness: codex\n"),
+            "a tag change without the drop keeps the leftover key: {}",
+            write(text, &lists)
         );
-        assert!(doc(&write(text, &lists)).line_problems.is_empty());
+        lists.drop_old_tag_key = vec![(ListName::Instructions, 0), (ListName::Instructions, 1)];
+        let dropped = write(text, &lists);
+        assert_eq!(
+            dropped,
+            "kind: preset\nversion: 1\ninstructions:\n- path: rules/a.md\n  harness: codex\n  note: keep\n- path: rules/c.md\n  harness: claude\n- rules/b.md\n",
+            "the drop removes the old key, with or without a tag change"
+        );
+        assert!(doc(&dropped).line_problems.is_empty());
     }
 
     #[test]

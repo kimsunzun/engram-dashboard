@@ -320,7 +320,7 @@ impl HarnessRegistry {
     /// Every admitted harness, in scan order, with its plugin's state. A plugin that admitted nothing — its manifest could
     /// not be read, or it was refused (a taken or reserved id, an unsupported api) — is one diagnostic row carrying its
     /// error: under its folder name (its folder path when that name is a reserved or admitted harness id, or an earlier
-    /// diagnostic row's id; the path numbered if even that is taken), with no mode and nothing from its manifest. So a refused manifest — even one repeating the
+    /// diagnostic row's id), with no mode and nothing from its manifest. So a refused manifest — even one repeating the
     /// admitted plugin's ids — never shadows or repeats an admitted id, and no two rows share an id.
     // ADR-0441
     pub fn list(&self) -> Vec<HarnessRow> {
@@ -353,17 +353,12 @@ impl HarnessRegistry {
                             && !self.harnesses.contains_key(id)
                             && !diagnostic_ids.contains(id)
                     };
-                    let path = plugin.folder.display().to_string();
-                    let mut id = if free(&plugin.folder_name) {
+                    // A folder path is never taken: each folder is scanned once, and no harness id holds a separator.
+                    let id = if free(&plugin.folder_name) {
                         plugin.folder_name.clone()
                     } else {
-                        path.clone()
+                        plugin.folder.display().to_string()
                     };
-                    let mut n = 2;
-                    while !free(&id) {
-                        id = format!("{path} ({n})");
-                        n += 1;
-                    }
                     diagnostic_ids.insert(id.clone());
                     rows.push(HarnessRow {
                         name: id.clone(),

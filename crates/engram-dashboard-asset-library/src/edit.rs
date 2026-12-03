@@ -52,6 +52,7 @@ use engram_dashboard_agent::backend::{CallCtx, HarnessCallError, SettingsView};
 use engram_dashboard_agent::launch::{
     escape_controls, BlockReason, Notice, Reason, AGENT_HARNESS_UNAVAILABLE,
 };
+use engram_dashboard_agent::library_commands::TAG_KEY_RENAMED;
 use engram_dashboard_agent::profile::AgentOutputFormat;
 use engram_dashboard_platform::fs::{normalize_folder, path_key, PathKey};
 use engram_dashboard_platform::shell::path_is_cli_safe;
@@ -73,7 +74,7 @@ use crate::format::{
 use crate::gate::{State, NOT_FOUND};
 use crate::launch::{sha256_hex, FolderReads, LIBRARY_READ_FAILED};
 use crate::mounts::{admits_inside, in_builtin, Mounts};
-use crate::path::{AssetRef, BuiltinId, FolderRef, LibPath, PresetItem};
+use crate::path::{AssetRef, BuiltinId, FolderRef, ItemOrigin, LibPath, PresetItem};
 use crate::refs::{default_slot_count, referrers_of};
 use crate::resolve::{
     ref_key, resolve, CatalogLookup, ItemView, Looked, Lookup, MountStates, Problem, RefKey,
@@ -696,8 +697,8 @@ impl LibraryService {
     /// `instructions`, `skills` and `hooks` (partial apply): an item the preset does not list is skipped `not-found`,
     /// one only in `presets` / `settings` `harness-tag-not-allowed`, a spelling that is not a reference `item-path-invalid`. A
     /// harness id the registry does not know refuses the whole call `InvalidArgument` · `harness-tag-unknown` before
-    /// the change. A tag that is already set writes nothing. Plus the refusals every edit can answer (module
-    /// header).
+    /// the change. A tag that is already set writes nothing, unless the entry still carries the old key `backend`: the
+    /// call drops it (ADR-0448). Plus the refusals every edit can answer (module header).
     pub fn preset_set_backend(
         &self,
         preset: &LibPath,
@@ -1429,6 +1430,7 @@ impl LibraryService {
     ) -> (PresetLists, Vec<SaveMismatch>) {
         let mut refused = Vec::new();
         let mut lists = PresetLists::default();
+        let mut old_tag_keys = Vec::new();
         for list in ITEM_LISTS {
             let given = match list {
                 ListName::Presets => &draft.presets,
@@ -1475,6 +1477,12 @@ impl LibraryService {
                     .iter()
                     .filter(|entry| ref_key(&entry.target) == target_key)
                     .find_map(|entry| entry.origin.filter(|origin| used.insert(*origin)));
+                // ADR-0448: a supplied tag list states each entry's tag, so a kept entry's leftover old key goes.
+                if let (Some(doc), Some(origin)) = (doc, origin) {
+                    if list.takes_tags() && old_tag_key(doc, list, origin) {
+                        old_tag_keys.push((list, origin.index));
+                    }
+                }
                 kept.push(PresetItem {
                     target,
                     backend: backend.map(|word| self.canonical_word(word)),
@@ -1484,6 +1492,7 @@ impl LibraryService {
             }
             *list_mut(&mut lists, list) = kept;
         }
+        lists.drop_old_tag_key = old_tag_keys;
         // ADR-0338: a supplied list replaces the file's whole list — the entries the reader could not model too.
         lists.drop_unmodeled = doc
             .map(|doc| {
@@ -1819,13 +1828,16 @@ fn reorder_folders(doc: &PresetDoc, order: &[String]) -> Result<Vec<FolderItem>,
 }
 
 /// The `setHarness` over the file as read (see [`LibraryService::preset_set_backend`]); `word` is the registry's
-/// spelling. A tag equal to the one asked, ASCII case aside, is left as written.
+/// spelling. A tag equal to the one asked, ASCII case aside, is left as written. An entry still carrying the tag under
+/// its old key `backend` (the reader's [`TAG_KEY_RENAMED`] line problem) loses that key — the explicit call writes the
+/// tag state, so the problem clears (ADR-0448).
 fn set_backend(
     doc: &PresetDoc,
     items: &[String],
     word: Option<&str>,
 ) -> (PresetLists, (Vec<String>, Vec<Skipped>)) {
     let mut lists = as_read(doc);
+    let mut old_tag_keys = Vec::new();
     let (mut applied, mut skipped) = (Vec::new(), Vec::new());
     for item in items {
         let wanted = match parse_ref(item) {
@@ -1853,6 +1865,12 @@ fn set_backend(
                 if !same {
                     entry.backend = word.map(str::to_owned);
                 }
+                if let Some(origin) = entry
+                    .origin
+                    .filter(|&origin| old_tag_key(doc, list, origin))
+                {
+                    old_tag_keys.push((list, origin.index));
+                }
             }
         }
         if found {
@@ -1873,7 +1891,18 @@ fn set_backend(
         };
         skipped.push(skip(item, code, word));
     }
+    lists.drop_old_tag_key = old_tag_keys;
     (lists, (applied, skipped))
+}
+
+/// Whether the entry of `list` read at `origin` still carries the tag under its old key `backend` — the reader's
+/// [`TAG_KEY_RENAMED`] line problem (ADR-0448).
+fn old_tag_key(doc: &PresetDoc, list: ListName, origin: ItemOrigin) -> bool {
+    doc.line_problems.iter().any(|problem| {
+        problem.code == TAG_KEY_RENAMED
+            && problem.args["list"] == list.key()
+            && problem.args["index"] == origin.index
+    })
 }
 
 /// The lists of `doc` as read — what every edit starts from: every modeled item with its origin, every folder entry
@@ -1894,11 +1923,12 @@ pub(crate) fn as_read(doc: &PresetDoc) -> PresetLists {
             })
             .collect(),
         drop_unmodeled: Vec::new(),
+        drop_old_tag_key: Vec::new(),
     }
 }
 
 /// Whether `a` and `b` write the same lists: per item its spelling, tag and origin (not its line), per folder its
-/// path and origin, and the dropped unmodeled entries.
+/// path and origin, the dropped unmodeled entries and the dropped old tag keys.
 fn same_lists(a: &PresetLists, b: &PresetLists) -> bool {
     let items =
         |list: &[PresetItem]| -> Vec<(String, Option<String>, Option<crate::path::ItemOrigin>)> {
@@ -1911,6 +1941,7 @@ fn same_lists(a: &PresetLists, b: &PresetLists) -> bool {
         .all(|list| items(lists_ref(a, list)) == items(lists_ref(b, list)))
         && a.folders == b.folders
         && a.drop_unmodeled == b.drop_unmodeled
+        && a.drop_old_tag_key == b.drop_old_tag_key
 }
 
 pub(crate) fn doc_list(doc: &PresetDoc, list: ListName) -> &[PresetItem] {
@@ -4103,6 +4134,67 @@ mod tests {
         assert_eq!(set.applied, ["library/rules/a.md"]);
         assert_eq!(set.view.instructions[0].backend, None);
         assert!(!w.text("P.yaml").contains("codex"));
+    }
+
+    /// An explicit `setHarness` writes the tag state and drops a leftover `backend` key (ADR-0448): to "every harness" on
+    /// an entry that has only the old key, and to the tag an entry already has beside it. Each is applied and written,
+    /// and the line problem clears.
+    #[test]
+    fn set_harness_drops_a_leftover_backend_key_even_when_the_tag_does_not_change() {
+        let w = World::new();
+        library(
+            &w,
+            "instructions:\n- {path: library/rules/a.md, backend: codex}\n- {path: library/rules/b.md, harness: claude, backend: codex}\n",
+        );
+        let set = w
+            .svc
+            .preset_set_backend(
+                &lp("library/P.yaml"),
+                &strings(&["library/rules/a.md"]),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(set.applied, ["library/rules/a.md"]);
+        let set = w
+            .svc
+            .preset_set_backend(
+                &lp("library/P.yaml"),
+                &strings(&["library/rules/b.md"]),
+                Some("claude"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(set.applied, ["library/rules/b.md"]);
+        assert_eq!(w.writes(), 2);
+        let text = w.text("P.yaml");
+        assert!(!text.contains("backend"), "{text}");
+        assert!(text.contains("- library/rules/a.md\n"), "{text}");
+        assert!(text.contains("harness: claude"), "{text}");
+    }
+
+    /// A save states the tag of every entry of a supplied tag list, so a kept entry's leftover `backend` key goes
+    /// (ADR-0448).
+    #[test]
+    fn a_save_drops_a_kept_entrys_leftover_backend_key() {
+        let w = World::new();
+        library(
+            &w,
+            "instructions:\n- {path: library/rules/a.md, backend: codex, note: kept}\n",
+        );
+        let draft = PresetDraft {
+            instructions: vec![tagged("library/rules/a.md", "codex")],
+            ..PresetDraft::default()
+        };
+        w.svc
+            .preset_save(&lp("library/P.yaml"), &draft, None, None)
+            .unwrap();
+        let text = w.text("P.yaml");
+        assert!(!text.contains("backend"), "{text}");
+        assert!(
+            text.contains("harness: codex") && text.contains("note: kept"),
+            "{text}"
+        );
     }
 
     #[test]
