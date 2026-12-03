@@ -129,13 +129,14 @@ Full text before the simplification (investigation records · reverted attempts 
 
 ## Main
 
-### T-160. S53 tray-only launch — open decisions after the PRD+TRD review (rounds 1–3)
-- **Status:** The class holds (Class 1, Class 2), UD3 and H1–H5 were decided by the user on 2026-12-03 (`.claude/handoff/attachments/s53-trd-review-2026-12-03/user-decisions-2026-12-03.md`); TRD 0.4 (`docs/process/S53-tray-only-launch/trd.md`) is in progress. One open item: D7 — Quit vs a ready daemon that does not stop in time (or whose stop request is not delivered). The notes below are the round-3 record.
-- **Class 1 — UI build vs hide/show ordering:** round 1 hide during build → round 2 hide-then-show → round 3 a pop-out registered in the hold/hide gap can still appear after Hide (codex). Option: build every first-open window unheld and hidden, then apply one explicit show/hide at completion (removes the race class; cost: windows appear only after the whole build, H1-like brief empty frames).
-- **Class 2 — tray daemon state vs stop/quit flights:** round 1 progress source → round 2 start tracking + quit cutoff → round 3 a completed stop of daemon A masks a replacement daemon B for 5 s; Quit joining an existing stop flight can leave a daemon published before the cutoff running (codex). Option: drop the in-flight disabled state (label follows liveness only) and do not make Quit wait for an in-flight start (accept a rare orphan daemon, rediscovered at next boot).
-- **Other holds (provisional = TRD 0.3):** UD3 revised (runtime UI build failure → terminal Failed; release shows Tauri's modal WebView2 dialog), H1–H5 (TRD §16); codex round-3 hold: H5 must cover Tauri's dialog too.
-- **Pending doc edits (round-3 권장/batched):** §12 lock-order summary → `ensure_ui` call sites, never under the layout lock; docking with `NewWindowPlan::Reuse` before the UI exists → call `ensure_ui` too (or list it with per-label "no OS window" answers).
-- **Review files:** session scratchpad (may be cleared) — codex round-3 session id `01a2381e-1f3e-7f00-947d-0a660b2f759c` (tokens used 87,787).
+### T-160. S53 tray-only launch — open decisions after the PRD+TRD review
+- **Status:** PRD+TRD review passed with holds on 2026-12-03 (deep, rounds 4–7; TRD 0.5.3 at `3fe5d1f2`, `docs/process/S53-tray-only-launch/trd.md` §18). The round 1–3 class holds, UD3 and H1–H5 were decided by the user on 2026-12-03 (TRD §16 S2-D1…S2-D10); the user kept the pid-kill Quit design after a convention check (Bazel precedent). Next: ADRs, then coding (U1–U9).
+- **Open — S2-D7 (user):** Quit vs a ready daemon that does not stop within the Exit bound or whose stop request is not delivered. Default written in TRD §16 (reuse the User plan's identity-checked kill with Exit's bound; unix keeps "never kills" until a real-process test exists).
+- **Holds — recurring-class findings (codex round 7), default = TRD 0.5.3 as written; proposed fixes to apply in coding and verify in code review:**
+  - Show reply (class: LLM pre-UI show reply, rounds 4–7): the `Built` branch must answer `shown`/`focused` only after the show job ran on the main thread (keep today's window_control adapter ordering); other phases answer at once.
+  - Tray check toggle (class: tray check concurrency, rounds 5–7): the main-thread render reads the current effective value when it runs (never a value carried from the toggle), so an older toggle cannot overwrite a newer mark; the sign-in toggle's lock also wraps the `set_autostart` IPC setter.
+  - Tray Start failure routing (class: visibility, rounds 5–7): "a window is visible" comes from completed show/hide (visibility) events, not usage-interest marks (a `Launch` build marks windows visible before first paint); add a test for a failure before first paint.
+- **Review files:** `.claude/handoff/attachments/s53-trd-review-2026-12-03/` (untracked) — codex thread `01a23b46-9865-7262-9ec5-01d84927be63` (last tokens used 168,389; exceeds 200k → next codex call is a new thread).
 
 ### T-148. Frontend module split
 - **Status:** Decision pending (user) — owned: the user is reviewing whether to do it (2026-08-26) and the scope is not settled. Other sessions must not start it. Moved from the former todo list (2026-12-01).

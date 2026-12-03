@@ -500,4 +500,4 @@ Order: U1 → U2 → U3 → U4 → U5 → U6 → U7; U8 any time; GUI QA after U
 - The tray-launch crate adds a release artifact; the release gate (`$ExpectedExes`) catches a missing one.
 
 ## 18. Review record
-- Pending.
+- 2026-12-03 · deep (lead + risk axis + codex) · PASS with holds · reviewed at `3fe5d1f2` (TRD 0.5.3). Holds: S2-D7 (§16) and three recurring-class items recorded in `docs/tracking.md` T-160.
