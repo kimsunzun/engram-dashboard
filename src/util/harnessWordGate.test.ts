@@ -567,10 +567,11 @@ describe('harness-word gate — review round 3: unsure counts', () => {
     const files: Record<string, string> = {
       ...testing(names),
       ...fromTest(names),
+      // The backslashes stay in the planted text (doubled here), so the gate's own escape decoder is what reads them.
       'src/x/main.ts': [
-        "const u = './testing/\u0075nicode'",
-        "const h = './testing/\x68exed'",
-        "const b = './testing/\u{62}raced'",
+        "const u = './testing/\\u0075nicode'",
+        "const h = './testing/\\x68exed'",
+        "const b = './testing/\\u{62}raced'",
       ].join('\n'),
       'src/x/side.mts': "import { fromMts } from './testing/fromMts'",
     }
@@ -591,5 +592,42 @@ describe('harness-word gate — review round 3: unsure counts', () => {
   it('CSS: unquoted url(...) content is raw text — a /* inside it opens no comment', () => {
     const css = ['.a { background: url(data:image/svg+xml;utf8,<svg>/*</svg>); }', '.tint-codex { color: red; }'].join('\n')
     expect(scan({ 'src/a.css': css })).toEqual(['src/a.css:2'])
+  })
+})
+
+describe('harness-word gate — last round', () => {
+  it('an undecodable escape (a code point past U+10FFFF in String.raw) never throws and leaves no module certain', () => {
+    const files: Record<string, string> = {
+      'src/x/testing/helper.ts': "export const helper = 'claude'",
+      'src/x/a.test.ts': "import { helper } from './testing/helper'",
+      'src/x/main.ts': 'export const p = String.raw`./other/\\u{110000}`',
+    }
+    expect(scan(files)).toEqual(['src/x/testing/helper.ts:1'])
+  })
+
+  it('CSS: an escaped ) inside an unquoted url(...) does not end it', () => {
+    const css = ['.a { background: url(a\\).png/*x); }', '.tint-codex { color: red; }'].join('\n')
+    expect(scan({ 'src/a.css': css })).toEqual(['src/a.css:2'])
+  })
+
+  it("an inline module's own #[path] redirects the declarations inside it; a cfg_attr path leaves them unsure", () => {
+    const files = {
+      'src-tauri/src/lib.rs': [
+        '#[path = "other"]',
+        'mod inner {',
+        '    #[cfg(test)]',
+        '    mod tests;',
+        '}',
+        '#[cfg_attr(windows, path = "win")]',
+        'mod plat {',
+        '    #[cfg(test)]',
+        '    mod tests;',
+        '}',
+      ].join('\n'),
+      'src-tauri/src/other/tests.rs': 'const A: &str = "claude";',
+      'src-tauri/src/inner/tests.rs': 'const B: &str = "codex";',
+      'src-tauri/src/plat/tests.rs': 'const C: &str = "codex";',
+    }
+    expect(scan(files)).toEqual(['src-tauri/src/inner/tests.rs:1', 'src-tauri/src/plat/tests.rs:1'])
   })
 })

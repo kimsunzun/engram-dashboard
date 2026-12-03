@@ -71,7 +71,8 @@ export function isOutOfScope(rel) {
   return rel === 'src/i18n/vitest.setup.ts'
 }
 
-// CSS: `/* */` comments, quoted strings, and unquoted `url(…)` contents — raw text up to the closing paren (a `/*` there is no comment).
+// CSS: `/* */` comments, quoted strings, and unquoted `url(…)` contents — raw text up to the closing paren, backslash escapes
+//   honoured (a `/*` there is no comment).
 function lexCss(text) {
   const kind = new Uint8Array(text.length)
   let i = 0
@@ -79,8 +80,9 @@ function lexCss(text) {
     const url = /^url\(\s*(?=[^\s'"])/i.exec(text.slice(i, i + 64))
     if (url && !/[\w-]/.test(text[i - 1] ?? '')) {
       const start = i + url[0].length
-      const e = text.indexOf(')', start)
-      const end = e === -1 ? text.length : e
+      let end = start
+      while (end < text.length && text[end] !== ')') end += text[end] === '\\' ? 2 : 1 // `\)` is part of the url
+      end = Math.min(end, text.length)
       kind.fill(STRING, start, end)
       i = end
     } else if (text[i] === '/' && text[i + 1] === '*') {
@@ -334,34 +336,21 @@ export function rustTestSpans(text, kind) {
     }
     return -1
   }
-  // Inline modules (`mod name { … }`), whose names are directories for the declarations inside them.
-  const inline = []
-  const block = /(?<![\w#])mod\s+([A-Za-z_]\w*)\s*\{/g
-  while ((m = block.exec(bare)) !== null) {
-    if (!code(m.index)) continue
-    const open = m.index + m[0].length - 1
-    inline.push({ name: m[1], from: open, to: closeOf(open) })
-  }
-  const decl = /(?<![\w#])mod\s+([A-Za-z_]\w*)\s*;/g
-  while ((m = decl.exec(bare)) !== null) {
-    if (!code(m.index)) continue
-    let k = prevCode(m.index - 1)
+  // The visibility and outer attributes before the `mod` at `at`: `path` = its `#[path = "…"]`, `altPaths` = the paths of its
+  //   `cfg_attr(…, path = "…")`, `statement` = it stands where a statement may start.
+  const header = (at) => {
+    let k = prevCode(at - 1)
     if (text[k] === ')') {
       const o = openOf(k, '(', ')')
       const p = prevCode(o - 1)
       if (o !== -1 && text.slice(p - 2, p + 1) === 'pub') k = prevCode(p - 3)
     } else if (text.slice(k - 2, k + 1) === 'pub' && !/[\w]/.test(text[k - 3] ?? '')) k = prevCode(k - 3)
     let path = null
-    let unsure = inMacro(m.index)
     const altPaths = []
-    let boundary = false
     while (text[k] === ']') {
       const o = openOf(k, '[', ']')
       const h = o < 1 ? -1 : prevCode(o - 1)
-      if (text[h] === '!' && text[prevCode(h - 1)] === '#') {
-        boundary = true // an inner attribute ends right before
-        break
-      }
+      if (text[h] === '!' && text[prevCode(h - 1)] === '#') return { path, altPaths, statement: true } // an inner attribute ends right before
       if (text[h] !== '#') break
       const a = bare.slice(o, k + 1)
       const p = /^\[\s*path\s*=\s*"([^"]+)"\s*\]$/.exec(a)
@@ -369,16 +358,32 @@ export function rustTestSpans(text, kind) {
       else if (/^\[\s*cfg_attr\b/.test(a)) {
         // `cfg_attr(…, path = "…")` loads that file in some builds and the plain path in others: both may be production.
         for (const q of a.matchAll(/\bpath\s*=\s*"([^"]+)"/g)) altPaths.push(q[1])
-        if (altPaths.length) unsure = true
       }
       k = prevCode(h - 1)
     }
-    // a declaration stands where a statement may start
-    if (!boundary && k >= 0 && !';{}'.includes(text[k])) continue
+    return { path, altPaths, statement: k < 0 || ';{}'.includes(text[k]) }
+  }
+  // Inline modules (`mod name { … }`): their names — or their own `#[path = "dir"]` — are directories for the declarations inside
+  //   them. One with a `cfg_attr` path has no certain directory, so the declarations inside it are not certainly test-only.
+  const inline = []
+  const block = /(?<![\w#])mod\s+([A-Za-z_]\w*)\s*\{/g
+  while ((m = block.exec(bare)) !== null) {
+    if (!code(m.index)) continue
+    const open = m.index + m[0].length - 1
+    const h = header(m.index)
+    inline.push({ name: h.path ?? m[1], from: open, to: closeOf(open), unsure: h.altPaths.length > 0 })
+  }
+  const decl = /(?<![\w#])mod\s+([A-Za-z_]\w*)\s*;/g
+  while ((m = decl.exec(bare)) !== null) {
+    if (!code(m.index)) continue
+    const h = header(m.index)
+    if (!h.statement) continue
+    const around = inline.filter((b) => m.index > b.from && (b.to === -1 || m.index < b.to))
+    const within = around.map((b) => b.name)
+    const unsure = inMacro(m.index) || h.altPaths.length > 0 || around.some((b) => b.unsure)
     const test = !unsure && spans.some(([s, e]) => m.index >= s && m.index < e)
-    const within = inline.filter((b) => m.index > b.from && (b.to === -1 || m.index < b.to)).map((b) => b.name)
-    mods.push(path ? { path, test, inline: within } : { name: m[1], test, inline: within })
-    for (const p of altPaths) mods.push({ path: p, test: false, inline: within })
+    mods.push(h.path ? { path: h.path, test, inline: within } : { name: m[1], test, inline: within })
+    for (const p of h.altPaths) mods.push({ path: p, test: false, inline: within })
   }
   return { spans, mods, whole: false }
 }
@@ -476,11 +481,12 @@ export function testOnlyModules(files, read) {
     }
     let strings = ''
     for (let k = 0; k < text.length; k++) strings += kind[k] === STRING ? text[k] : kind[k - 1] === STRING ? '\n' : ''
-    strings = decodeEscapes(strings)
+    const decoded = decodeEscapes(strings)
     // Comments blanked to spaces, so `import /* c */ (id)` reads as a call.
     let bare = ''
     for (let k = 0; k < text.length; k++) bare += kind[k] === COMMENT ? ' ' : text[k]
-    let computed = false
+    // an undecodable escape leaves the module unsure, like a computed import
+    let computed = decoded === null
     const dyn = /\b(?:import|require)\s*\(|\bimport\.meta\.glob\b/g
     let m
     while ((m = dyn.exec(bare)) !== null) {
@@ -492,7 +498,7 @@ export function testOnlyModules(files, read) {
         if (!arg) computed = true
       }
     }
-    production.push({ rel, strings, computed })
+    production.push({ rel, strings: decoded ?? '', computed })
   }
   if (production.some((p) => p.computed)) return new Set()
   // Shrink to a fixed point: reachable from test code through the set (a chain of test-support modules), and named by no module
@@ -573,11 +579,23 @@ export function parseExceptions(text) {
   return { entries, errors }
 }
 
-/** JS string text with its escapes decoded (4-digit and braced unicode escapes, `x` hex escapes, `\\/` → `/`), so an escaped path still names its file. */
+/**
+ * JS string text with its escapes decoded (4-digit and braced unicode escapes, `x` hex escapes, `\\/` → `/`), so an escaped path still
+ * names its file. `null` = an escape that decodes to no character (a malformed `\\u` · `\\x`, a code point past U+10FFFF — legal in
+ * `String.raw`) — the caller is then unsure what the text names. Never throws.
+ */
 function decodeEscapes(s) {
-  return s.replace(/\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([\s\S]))/g, (_, cp, u, x, ch) =>
-    cp || u || x ? String.fromCodePoint(parseInt(cp || u || x, 16)) : ch,
-  )
+  let bad = false
+  const out = s.replace(/\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([ux])|([\s\S]))/g, (_, cp, u, x, malformed, ch) => {
+    if (ch !== undefined) return ch
+    const n = malformed ? NaN : parseInt(cp || u || x, 16)
+    if (!(n <= 0x10ffff)) {
+      bad = true
+      return ''
+    }
+    return String.fromCodePoint(n)
+  })
+  return bad ? null : out
 }
 
 const escapeRe = (s) => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&')
