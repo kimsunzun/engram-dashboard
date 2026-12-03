@@ -55,8 +55,8 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
   {tool} agent.resolve --targets <JSON array — 1~8 names|ids>
       Resolves names · ids in one go (sleeping ones included). In request order: target, id, name, live(true|false). If any one does not resolve, it stops and names that position (targets[i]).
 
-  {tool} agent.new --backend <claude|codex> --cwd <folder> [--name <name>] [--presets <JSON array of presets>]
-      Only creates — the agent joins the registry asleep and agent_id is returned. The backend is chosen at creation; no command changes it.
+  {tool} agent.new --harness <id> --cwd <folder> [--mode <Terminal|StreamJson>] [--name <name>] [--presets <JSON array of presets>]
+      Only creates — the agent joins the registry asleep and agent_id is returned. harness = an id from harness.list (claude, codex, …); it is chosen at creation and no command changes it. mode omitted = the harness's default (StreamJson for claude and codex).
       presets are attached as agent.attachPreset attaches them: the agent is created with the ones that can be attached, and each one left out is in skipped with its code and args. A library preset named while the library cannot be read is CONFLICT library-unavailable, and nothing is created.
       After a timeout or an unknown outcome, check agent.list before calling again — a second call creates a second agent.
 
@@ -66,8 +66,8 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
   {tool} agent.spawn --target <name|id>
       Starts it — fresh the first time, or resuming the previous session if there is one. If the launch is blocked, nothing starts: it returns CONFLICT and args.reasons carries the reasons — fix the listed items and start it again. A preset item that is not found, or one in a library mount that is not registered or not there, does not stop the start: it is left out and named in notices. notices in a success reply name what the start left out — on purpose, or because it was not found (the same bundle comes only once per agent).
 
-  {tool} agent.spawn --cwd <folder> --backend <claude|codex> [--output_format <Terminal|StreamJson>] [--name <name>]
-      Creates a new agent for the folder and starts it. backend is required (there is no default); output_format omitted = StreamJson.
+  {tool} agent.spawn --cwd <folder> --harness <id> [--mode <Terminal|StreamJson>] [--name <name>]
+      Creates a new agent for the folder and starts it. harness is required (there is no default); mode omitted = the harness's default (StreamJson for claude and codex).
 
   {tool} agent.rename --target <name|id> --name <new name>
       If the same name exists, a number is appended, and the name actually assigned comes back with outcome.
@@ -79,7 +79,7 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
       Changes the working folder; the agent keeps its name. Only an asleep agent that has never conversed: otherwise CONFLICT workspace-locked, and args.args.reason is running · preparing · conversed · changing. A folder that is not absolute, does not exist, is not a folder, could not be read, did not answer in time or is on a network share that is not reachable is INVALID_ARGUMENT workspace-not-found, and args.args.why says which.
 
   {tool} agent.duplicate --target <name|id>
-      Registers a copy beside it (the same parent), asleep, named with the next number (bob → bob(1)): the same backend, mode, folder, env and presets, without its conversation or history. After a timeout or an unknown outcome, check agent.list before calling again — a second call creates a second copy.
+      Registers a copy beside it (the same parent), asleep, named with the next number (bob → bob(1)): the same harness, mode, folder, env and presets, without its conversation or history. After a timeout or an unknown outcome, check agent.list before calling again — a second call creates a second copy.
 
   The presets attached to an agent (agent.presets · agent.attachPreset · agent.detachPreset · agent.reorderPresets) are in {tool} help library.
 
@@ -189,8 +189,8 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
   {tool} slot.assignAgent <area> --assign <agent>
       Attaches an agent that is already live to that area. Does not start a new one
   {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph> [--assign <agent>] [--show_claude <true|false>] [--show_codex <true|false>]
-      Changes what the area shows. Give assign only for Agent, and the two show flags (whether to show that backend's usage limits) only for Usage. An omitted show field keeps its current value if the area is already Usage; otherwise it is true
-  {tool} agent.spawnInto --cwd <folder> --backend <claude|codex> [--output_format <Terminal|StreamJson>] [--window <window>] [--at <word> | --view_id <id> [--slot_id <id>]]
+      Changes what the area shows. Give assign only for Agent, and the two show flags (whether to show that harness's usage limits) only for Usage. An omitted show field keeps its current value if the area is already Usage; otherwise it is true
+  {tool} agent.spawnInto --cwd <folder> --harness <id> [--mode <Terminal|StreamJson>] [--window <window>] [--at <word> | --view_id <id> [--slot_id <id>]]
       Starts a new agent and places it there. With at, it is the empty area the word points to in the visible tab of window (main if omitted) (CONFLICT if not empty). With no position at all, it creates a new tab in window (main if omitted). Reply = agent_id · notices (same as agent.spawn's notices — the same bundle comes only once per agent). If the launch is blocked it is CONFLICT, args.reasons carries the reasons, and nothing is created. If INTERNAL carries args.agent_id (and args.reasons if blocked), it was created but could not start — it is asleep and not placed in an area. Do not spawnInto again. If args.reasons is present, first fix the listed items. Then wake it with agent.spawn --target <agent_id> and place it with layout.setSlotContent <area> --content Agent --assign <agent_id>. <area> is the position given in the request (--view_id <id> --slot_id <id>, or the same --at <word> --window <window> · if only view_id was given, show that tab with tab.switch --view_id <id> and then use that tab's --at <word> --window <window>); if it was the new-tab form, first make an empty tab with tab.create --window <window>, then use --at top-left --window <window> (setSlotContent also replaces an occupied area). If only the placing fails after the start, it is CONFLICT, args.agent_id is that live agent, and notices, if any, are in args.notices — do not start it again; place it the same way
       Split an agent's area and start a new agent in the new half = slot.split --slot_of alpha --dir LeftRight (reply slot_id = new area) → layout.get --agent alpha --ids true (the tab of that line) → agent.spawnInto … --view_id <tab> --slot_id <new area>
 
@@ -221,9 +221,9 @@ Arguments are accepted only in the --flag value form; --flag=value is refused. T
 
 The limits that the usage area (content Usage) draws can be read directly with the two below. These two do not need a dashboard window.
 
-  {tool} usage.get --backend <Claude|Codex>
-      That backend's usage limits (5-hour · weekly · per-model weekly) and query state. In each row of windows, left_pct is the amount left and null means unknown
-  {tool} usage.refresh --backend <Claude|Codex>
+  {tool} usage.get --harness <claude|codex>
+      That harness's usage limits (5-hour · weekly · per-model weekly) and query state. In each row of windows, left_pct is the amount left and null means unknown
+  {tool} usage.refresh --harness <claude|codex>
       Forces a new query and returns the same rows as usage.get. There is no call-interval limit — it queries again even if the previous query just finished, and if calls are too frequent the upstream may refuse (that refusal may show only as Failed, not as state Rejected). It gives the held value without querying (served = Cached) only while the upstream refusal period remains. Even if a value comes in during the refusal and state shows Ready, that period remains. If the query fails or does not finish within 5 seconds, served = Cached too (then the query did go out)
 
 ## settings
@@ -276,7 +276,7 @@ The library is one tree of mounts: a mount is a folder registered under a name (
   instruction   a .md file. Its text goes into the agent instructions
   skill         a folder holding SKILL.md
   hook          a folder holding hooks.json (and no SKILL.md)
-  settings      a .yaml file with kind: settings, version: 1, description: and one key per backend (claude · codex) holding that backend's own settings
+  settings      a .yaml file with kind: settings, version: 1, description: and one key per harness (claude · codex) holding that harness's own settings
   preset        a .yaml file with kind: preset — lists of the items above and of other presets
 
   kind: preset
@@ -286,7 +286,7 @@ The library is one tree of mounts: a mount is a folder registered under a name (
     - default_library/base.yaml
   instructions:
     - default_library/rules/style.md
-    - {path: default_library/rules/codex-only.md, backend: codex}
+    - {path: default_library/rules/codex-only.md, harness: codex}
   skills:
     - team/skills/review
   hooks:
@@ -296,9 +296,9 @@ The library is one tree of mounts: a mount is a folder registered under a name (
   folders:
     - D:\work\shared-skills
 
-An entry with backend goes only to that backend (instructions, skills and hooks only). folders lists absolute folder paths, inside or outside a mount — a folder entry is not a library item and is not named by a library path; preset.previewFolder shows what each backend loads from one.
+An entry with harness goes only to that harness (instructions, skills and hooks only); an entry still carrying the tag under its old key is a line problem (tag-key-renamed) until that key is renamed to harness:. folders lists absolute folder paths, inside or outside a mount — a folder entry is not a library item and is not named by a library path; preset.previewFolder shows what each harness loads from one.
 
-A hook folder holds hooks.json — {"hooks": {"<Event>": [{"matcher": "…", "hooks": [{"type": "command", "command": "…"}]}]}}, the shape claude and codex share, plus an optional top-level "description" that library.list shows; any other shape is broken (hook-shape-invalid) — and its scripts, which run where they are. In every string ${CLAUDE_PLUGIN_ROOT} (or $CLAUDE_PLUGIN_ROOT) becomes the hook folder's path with / separators; CLAUDE_PLUGIN_DATA is not supported. Write node "${CLAUDE_PLUGIN_ROOT}/x.js", in double quotes (claude runs hooks in Git Bash, codex in PowerShell on Windows); a placeholder in single quotes or unquoted is your own risk. When the placeholder is used, a hook folder path holding a backtick, a $ anywhere but at the end of a folder name above the hook folder (//srv/team$/… passes), a typographic double quote (“ ” „) or text that is not UTF-8 — off Windows also ", \ or a control character — is refused (hook-path-unsafe). SessionStart also runs on a resume (matcher "startup" = fresh starts only). claude skips a handler with a field of the wrong type without a word; tag a hook that uses one backend's fields with that backend. After writing hook files with your own tools, run library.refresh.
+A hook folder holds hooks.json — {"hooks": {"<Event>": [{"matcher": "…", "hooks": [{"type": "command", "command": "…"}]}]}}, the shape claude and codex share, plus an optional top-level "description" that library.list shows; any other shape is broken (hook-shape-invalid) — and its scripts, which run where they are. In every string ${CLAUDE_PLUGIN_ROOT} (or $CLAUDE_PLUGIN_ROOT) becomes the hook folder's path with / separators; CLAUDE_PLUGIN_DATA is not supported. Write node "${CLAUDE_PLUGIN_ROOT}/x.js", in double quotes (claude runs hooks in Git Bash, codex in PowerShell on Windows); a placeholder in single quotes or unquoted is your own risk. When the placeholder is used, a hook folder path holding a backtick, a $ anywhere but at the end of a folder name above the hook folder (//srv/team$/… passes), a typographic double quote (“ ” „) or text that is not UTF-8 — off Windows also ", \ or a control character — is refused (hook-path-unsafe). SessionStart also runs on a resume (matcher "startup" = fresh starts only). claude skips a handler with a field of the wrong type without a word; tag a hook that uses one harness's fields with that harness. After writing hook files with your own tools, run library.refresh.
 
 codex gets only type command handlers of its 14 events (PreModelRequest · PostModelRequest · PreToolUse · PermissionRequest · PostToolUse · PreCompact · PostCompact · SessionStart · SessionEnd · UserPromptSubmit · SubagentStart · SubagentStop · Stop · Interrupt); a handler of another event (such as Notification) or another type, a handler where a field codex reads has the wrong type (commandWindows and command_windows both set counts too) or the command is blank, and a group whose matcher is not a string are left off for codex and named in notices (codex-hooks-left-off); a field codex does not know (a claude-only one) is dropped without a notice, and null counts as absent. Engram trusts what it hands codex for that run only, so an edit to a hook is trusted at the next launch. The hooks lines of a codex settings asset are merged with the hook components and trusted too (notice codex-raw-hooks-trusted); a float or a date anywhere in such a line, or a line codex cannot read as a hooks table, refuses the launch (codex-hooks-unreadable). In terminal mode a hook string with an odd number of double quotes refuses the launch (codex-hook-line-refused). A matcher or command holding % & ^ | < > ! goes on the codex terminal line escaped and runs as written; a hook folder path holding two % expands as a variable only under codex's cmd fallback (when codex knows no session shell). A group whose matcher is not a valid regex is written and trusted but does not run in codex; in JSON mode the run notice names it not-listed.
 
@@ -373,19 +373,19 @@ Emptying the trash and deleting for good are done by the user in the library scr
 
   {tool} preset.get --path <path|engram/default>
       The lists, each entry with its state, folders, conflicts, problems, rev and how many agents attach it
-  {tool} preset.add --path <path> (--items <list> [--backend <claude|codex>] | --folders <list>) [--after <entry>]
+  {tool} preset.add --path <path> (--items <list> [--harness <id>] | --folders <list>) [--after <entry>]
       Adds after that entry (at the end if omitted). Adds what it can: each item it could not add is in skipped with its code and args. One bad folder refuses the whole call
   {tool} preset.remove --path <path> (--items <list> | --folders <list>)
-  {tool} preset.setBackend --path <path> --items <list> [--backend <claude|codex>]
-      backend omitted = every backend
+  {tool} preset.setHarness --path <path> --items <list> [--harness <id>]
+      harness omitted = every harness
   {tool} preset.reorder --path <path> --section <presets|instructions|skills|hooks|settings|folders> --order <list> --base_rev <rev>
       order = every entry preset.get shows in that section, each once. The section words are lowercase, as the preset file spells its keys
   {tool} preset.save --path <path> --presets <entries> --instructions <entries> --skills <entries> [--hooks <entries>] --settings <entries> [--folders <list>] [--base_rev <rev>]
-      Replaces the lists, all or nothing. <entries> = a JSON array of {"path": "…", "backend": "…"} (backend may be left out). hooks or folders omitted = they stay
+      Replaces the lists, all or nothing. <entries> = a JSON array of {"path": "…", "harness": "…"} (harness may be left out). hooks or folders omitted = they stay
   {tool} preset.check --path <path> --presets <entries> --instructions <entries> --skills <entries> [--hooks <entries>] --settings <entries> [--folders <list>]
       Judges that draft as preset.save would, without writing; hooks or folders omitted = the file's, judged as they are
-  {tool} preset.previewFolder --folder <absolute folder> [--backend <claude|codex>]
-      What each backend would load from that folder. Reads only
+  {tool} preset.previewFolder --folder <absolute folder> [--harness <id>]
+      What each harness would load from that folder. Reads only
 
   {tool} agent.presets --target <name|id>
       The agent's presets: default_preset (the Default slot), presets in call order, base_rev, and the folders, conflicts, problems and notices a start would meet. A start leaves out the items that are not found; a folder entry or a mount it cannot read stops it
@@ -395,7 +395,7 @@ Emptying the trash and deleting for good are done by the user in the library scr
       engram/default turns the Default slot off, only with yes
   {tool} agent.reorderPresets --target <name|id> --order <list> --base_rev <base_rev>
       order = every preset agent.presets shows, each once
-  {tool} agent.new --backend <claude|codex> --cwd <folder> --presets <list>
+  {tool} agent.new --harness <id> --cwd <folder> --presets <list>
       Creates the agent with the presets that can be attached; the rest are in skipped ({tool} help agent)
 
 root_generation (optional; every edit above takes it except addMount, removeMount and relocateMount — renameMount takes the plan's) = the value library.status replied; the edit refuses with CONFLICT root-generation-stale if a mount changed since, and applies nothing.

@@ -108,6 +108,11 @@ impl HarnessRegistry {
         let mut plugins = Vec::new();
         let mut harnesses = BTreeMap::new();
         let mut plugin_ids = BTreeSet::new();
+        // One folder is scanned once: a data folder that is the install folder would list each plugin twice.
+        let data_is_install = folders
+            .install
+            .as_ref()
+            .is_some_and(|install| same_folder(install, &folders.data));
         let found = folders
             .install
             .iter()
@@ -117,7 +122,9 @@ impl HarnessRegistry {
                     .map(|f| (f, Origin::Install))
             })
             .chain(
-                plugin_folders(&folders.data)
+                (!data_is_install)
+                    .then(|| plugin_folders(&folders.data))
+                    .unwrap_or_default()
                     .into_iter()
                     .map(|f| (f, Origin::Data)),
             )
@@ -313,7 +320,7 @@ impl HarnessRegistry {
     /// Every admitted harness, in scan order, with its plugin's state. A plugin that admitted nothing — its manifest could
     /// not be read, or it was refused (a taken or reserved id, an unsupported api) — is one diagnostic row carrying its
     /// error: under its folder name (its folder path when that name is a reserved or admitted harness id, or an earlier
-    /// diagnostic row's id), with no mode and nothing from its manifest. So a refused manifest — even one repeating the
+    /// diagnostic row's id; the path numbered if even that is taken), with no mode and nothing from its manifest. So a refused manifest — even one repeating the
     /// admitted plugin's ids — never shadows or repeats an admitted id, and no two rows share an id.
     // ADR-0441
     pub fn list(&self) -> Vec<HarnessRow> {
@@ -341,14 +348,22 @@ impl HarnessRegistry {
                     }))
                 }
                 manifest => {
-                    let taken = self.reserved.contains(&plugin.folder_name)
-                        || self.harnesses.contains_key(&plugin.folder_name)
-                        || diagnostic_ids.contains(&plugin.folder_name);
-                    let id = if taken {
-                        plugin.folder.display().to_string()
-                    } else {
-                        plugin.folder_name.clone()
+                    let free = |id: &str| {
+                        !self.reserved.iter().any(|r| r == id)
+                            && !self.harnesses.contains_key(id)
+                            && !diagnostic_ids.contains(id)
                     };
+                    let path = plugin.folder.display().to_string();
+                    let mut id = if free(&plugin.folder_name) {
+                        plugin.folder_name.clone()
+                    } else {
+                        path.clone()
+                    };
+                    let mut n = 2;
+                    while !free(&id) {
+                        id = format!("{path} ({n})");
+                        n += 1;
+                    }
                     diagnostic_ids.insert(id.clone());
                     rows.push(HarnessRow {
                         name: id.clone(),
@@ -429,6 +444,14 @@ fn admit(
         };
     }
     PluginState::Loading
+}
+
+/// Whether `a` and `b` name one folder — compared as canonical paths when both resolve, else as given.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 /// The plugin folders directly under `dir` — subfolders holding a `plugin.toml`, in name order. A missing `dir` has
@@ -687,6 +710,26 @@ mod tests {
         assert!(rows
             .iter()
             .all(|r| !r.admitted && matches!(r.state, PluginState::Error(_))));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A data folder that is the install folder (spelled differently) is scanned once: a malformed plugin in it is one
+    /// diagnostic row, not two rows of one id (ADR-0441).
+    #[test]
+    fn a_data_folder_that_is_the_install_folder_is_scanned_once() {
+        let root = temp_dir("same-root");
+        let install = root.join("plugins");
+        std::fs::create_dir_all(install.join("claude")).unwrap();
+        std::fs::create_dir_all(root.join("x")).unwrap();
+        std::fs::write(install.join("claude").join("plugin.toml"), "id = 3").unwrap();
+        let f = PluginFolders {
+            install: Some(install.clone()),
+            data: root.join("x").join("..").join("plugins"),
+            data_root: root.clone(),
+        };
+        let rows = HarnessRegistry::scan_reserving(&f, &["claude"]).list();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].id, install.join("claude").display().to_string());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

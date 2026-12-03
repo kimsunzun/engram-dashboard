@@ -1384,15 +1384,15 @@ mod tests {
         let lib = library(&[
             (
                 "A.yaml",
-                &preset("presets:\n  - library/C.yaml\ninstructions:\n  - library/a1.md\n  - {path: library/a2.md, backend: codex}\n"),
+                &preset("presets:\n  - library/C.yaml\ninstructions:\n  - library/a1.md\n  - {path: library/a2.md, harness: codex}\n"),
             ),
             (
                 "B.yaml",
-                &preset("instructions:\n  - {path: library/b2.md, backend: codex}\n  - library/b1.md\n"),
+                &preset("instructions:\n  - {path: library/b2.md, harness: codex}\n  - library/b1.md\n"),
             ),
             (
                 "C.yaml",
-                &preset("instructions:\n  - {path: library/c2.md, backend: Codex}\n  - library/c1.md\n"),
+                &preset("instructions:\n  - {path: library/c2.md, harness: Codex}\n  - library/c1.md\n"),
             ),
             ("a1.md", "1"),
             ("a2.md", "2"),
@@ -1456,12 +1456,35 @@ mod tests {
         );
     }
 
+    /// A leftover `backend` key on an entry (ADR-0448) refuses the launch as a broken row — the entry does not load as a
+    /// common item into every harness.
+    #[test]
+    fn a_leftover_backend_key_refuses_the_launch() {
+        let lib = library(&[
+            (
+                "P.yaml",
+                &preset("instructions:\n  - {path: library/a.md, backend: codex}\n"),
+            ),
+            ("a.md", "a"),
+        ]);
+        let resolution = run(&lib, &agent("claude", J, &["library/P.yaml"]));
+        assert_eq!(
+            problems(&resolution.problems),
+            [row("library/P.yaml", "tag-key-renamed")]
+        );
+        assert!(
+            matches!(&resolution.problems[0], BlockReason::Broken { .. }),
+            "{:?}",
+            resolution.problems
+        );
+    }
+
     #[test]
     fn missing_broken_wrong_kind_and_line_problems_are_rows_with_their_chain() {
         let lib = library(&[
             (
                 "P.yaml",
-                &preset("presets:\n  - library/N.yaml\n  - {path: library/Q.yaml, backend: codex}\n  - library/bad.yaml\n"),
+                &preset("presets:\n  - library/N.yaml\n  - {path: library/Q.yaml, harness: codex}\n  - library/bad.yaml\n"),
             ),
             (
                 "N.yaml",
@@ -1478,7 +1501,7 @@ mod tests {
         assert_eq!(
             problems(&resolution.problems),
             [
-                row("library/P.yaml", "backend-tag-not-allowed"),
+                row("library/P.yaml", "harness-tag-not-allowed"),
                 row("library/gone.md", NOT_FOUND),
                 row("library/a.md", WRONG_KIND),
                 row("library/bad.yaml", "yaml-syntax"),
@@ -1658,7 +1681,7 @@ mod tests {
         let lib = library(&[
             (
                 "P.yaml",
-                &preset("presets:\n  - library/N.yaml\nskills:\n  - library/s1\n  - {path: library/s3, backend: codex}\n  - {path: library/s4, backend: claude}\n"),
+                &preset("presets:\n  - library/N.yaml\nskills:\n  - library/s1\n  - {path: library/s3, harness: codex}\n  - {path: library/s4, harness: claude}\n"),
             ),
             ("N.yaml", &preset("skills:\n  - library/s2\n")),
             ("s1/SKILL.md", &skill("dup", "one")),
@@ -1707,7 +1730,7 @@ mod tests {
         let lib = library(&[
             (
                 "P.yaml",
-                &preset("skills:\n  - library/empty\n  - library/Upper\n  - {path: library/odd, backend: gamma}\n"),
+                &preset("skills:\n  - library/empty\n  - library/Upper\n  - {path: library/odd, harness: gamma}\n"),
             ),
             (
                 "empty/SKILL.md",
@@ -1745,7 +1768,7 @@ mod tests {
     fn alone_a_same_name_pair_collides_only_when_some_backend_loads_both() {
         let item = |path: &str, tag: Option<&str>| match tag {
             None => format!("  - library/{path}\n"),
-            Some(tag) => format!("  - {{path: library/{path}, backend: {tag}}}\n"),
+            Some(tag) => format!("  - {{path: library/{path}, harness: {tag}}}\n"),
         };
         for (first, second, collides) in [
             (None, None, true),
@@ -1833,7 +1856,7 @@ mod tests {
         let lib = library(&[
             (
                 "P.yaml",
-                &preset("instructions:\n  - {path: library/k.md, backend: codex}\nskills:\n  - {path: library/s, backend: codex}\nsettings:\n  - library/c.yaml\n"),
+                &preset("instructions:\n  - {path: library/k.md, harness: codex}\nskills:\n  - {path: library/s, harness: codex}\nsettings:\n  - library/c.yaml\n"),
             ),
             ("k.md", "k"),
             ("s/SKILL.md", &skill("s", "d")),
@@ -1851,7 +1874,7 @@ mod tests {
         let lib = library(&[
             (
                 "P.yaml",
-                &preset("presets:\n  - library/N.yaml\ninstructions:\n  - library/a.md\n  - {path: library/k.md, backend: codex}\n  - {path: library/l.md, backend: claude}\nskills:\n  - library/s\n"),
+                &preset("presets:\n  - library/N.yaml\ninstructions:\n  - library/a.md\n  - {path: library/k.md, harness: codex}\n  - {path: library/l.md, harness: claude}\nskills:\n  - library/s\n"),
             ),
             (
                 "N.yaml",
@@ -1892,7 +1915,7 @@ mod tests {
         let lib = library(&[
             (
                 "P.yaml",
-                &preset("instructions:\n  - library/c.md\n  - {path: library/g.md, backend: GAMMA}\n  - {path: library/k.md, backend: claude}\nsettings:\n  - library/s.yaml\n"),
+                &preset("instructions:\n  - library/c.md\n  - {path: library/g.md, harness: GAMMA}\n  - {path: library/k.md, harness: claude}\nsettings:\n  - library/s.yaml\n"),
             ),
             ("c.md", "c"),
             ("g.md", "g"),
@@ -2345,11 +2368,11 @@ mod tests {
             ),
             (
                 "A.yaml",
-                &preset("skills:\n  - {path: library/s1, backend: claude}\n"),
+                &preset("skills:\n  - {path: library/s1, harness: claude}\n"),
             ),
             (
                 "B.yaml",
-                &preset("skills:\n  - library/s1\n  - {path: library/s2, backend: codex}\n"),
+                &preset("skills:\n  - library/s1\n  - {path: library/s2, harness: codex}\n"),
             ),
             ("s1/SKILL.md", &skill("dup", "1")),
             ("s2/SKILL.md", &skill("dup", "2")),
@@ -2418,7 +2441,7 @@ mod tests {
             (
                 "P.yaml",
                 &preset(&format!(
-                    "instructions:\n  - library/a.md\nskills:\n  - library/bad-one\n  - {{path: library/s, backend: gamma}}\nfolders:\n  - '{blocked}'\n"
+                    "instructions:\n  - library/a.md\nskills:\n  - library/bad-one\n  - {{path: library/s, harness: gamma}}\nfolders:\n  - '{blocked}'\n"
                 )),
             ),
             ("a.md", "a"),
@@ -2473,7 +2496,7 @@ mod tests {
             (
                 "P.yaml",
                 &preset(
-                    "presets:\n  - library/N.yaml\nhooks:\n  - {path: library/h2, backend: gamma}\n  - library/h1\n  - library/h4\n  - {path: library/h3, backend: codex}\n  - library/bad\n  - library/gone\n  - library/a.md\n",
+                    "presets:\n  - library/N.yaml\nhooks:\n  - {path: library/h2, harness: gamma}\n  - library/h1\n  - library/h4\n  - {path: library/h3, harness: codex}\n  - library/bad\n  - library/gone\n  - library/a.md\n",
                 ),
             ),
             ("N.yaml", &preset("hooks:\n  - library/h4\n")),

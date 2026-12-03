@@ -246,10 +246,10 @@ mod tests {
     /// backends panics, and only `for_word` is asked.
     #[test]
     fn a_raw_field_whose_name_no_backend_knows_is_kept_and_not_judged() {
-        let doc = settings("later-backend: {unsafe: 1}\nother: [foo]\n");
+        let doc = settings("later-harness: {unsafe: 1}\nother: [foo]\n");
         assert_eq!(
             doc.raw.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
-            ["later-backend", "other"]
+            ["later-harness", "other"]
         );
         assert_eq!(
             check_settings(

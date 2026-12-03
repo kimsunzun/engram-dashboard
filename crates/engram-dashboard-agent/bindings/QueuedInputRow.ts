@@ -11,7 +11,7 @@ export type QueuedInputRow = {
 id: string, text: string, 
 /**
  * `queued` | `sent` (the link handed it over and waits for the echo) | `unconfirmed` (the link handed it over but it is unknown whether it was accepted —
- * mail waits for that outcome · ★no backend emits it today★ — ADR-0235) | `cancelling` (pending cancel — stays on the list until
+ * mail waits for that outcome · ★no harness emits it today★ — ADR-0235) | `cancelling` (pending cancel — stays on the list until
  * the outcome happens).
  */
 state: string, 

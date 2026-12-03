@@ -174,7 +174,7 @@ pub enum EnvelopeFormat {
 #[ts(export)]
 pub enum AgentSpawnCommand {
     /// An agent harness. `harness` = its id (`harness.list`; any case — the daemon folds it and refuses an id it does not
-    /// accept with the unknown-backend wording). `mode`: absent = the door's default (a create packet only — the profile wire
+    /// accept with the unknown-harness wording). `mode`: absent = the door's default (a create packet only — the profile wire
     /// always carries it). `extra_args` = the user's additional arguments excluding those the harness assembles; absent = none.
     Harness {
         harness: String,

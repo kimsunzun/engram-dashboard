@@ -7,7 +7,7 @@ export type UsageRefreshOk = {
 /**
  * The harness id, as `harness.list` writes it.
  */
-backend: string, account_key: string, plan?: string | null, windows: Array<UsageWindowRow>, in_flight: boolean, served: UsageServedWord, state: UsageStateWord, next_attempt_in_secs?: bigint | null, retry_in_secs?: bigint | null, detail_kind?: string | null, detail_code?: bigint | null, 
+harness: string, account_key: string, plan?: string | null, windows: Array<UsageWindowRow>, in_flight: boolean, served: UsageServedWord, state: UsageStateWord, next_attempt_in_secs?: bigint | null, retry_in_secs?: bigint | null, detail_kind?: string | null, detail_code?: bigint | null, 
 /**
  * Upstream original text — ★`Debug` prints the original; do not put it into logs with `{:?}`★ (the doc of `UsageVendorRow.upstream`).
  */

@@ -2,9 +2,9 @@
 
 export type PresetAddArgs = { path: string, items?: Array<string> | null, 
 /**
- * With `items` only. Unspecified = every backend.
+ * With `items` only. Unspecified = every harness.
  */
-backend?: string | null, folders?: Array<string> | null, after?: string | null, 
+harness?: string | null, folders?: Array<string> | null, after?: string | null, 
 /**
  * The value `library.status` answered — refuses if a mount changed since. Unspecified = the current mounts.
  */

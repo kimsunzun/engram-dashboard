@@ -4364,7 +4364,7 @@ mod tests {
         );
         store.mem("/lib").file(
             "P.yaml",
-            "kind: preset\nversion: 1\ninstructions:\n  - library/a.md\n  - {path: team/a.md, backend: claude}\n",
+            "kind: preset\nversion: 1\ninstructions:\n  - library/a.md\n  - {path: team/a.md, harness: claude}\n",
         );
         store.mem("/lib").file("a.md", "a");
         svc.first_scan_join().unwrap();
@@ -11472,7 +11472,7 @@ claude: {changed: true}
             "P.yaml",
             &preset(
                 "presets:\n  - library/Q.yaml\n  - library/gone.yaml\ninstructions:\n  - library/a.md\n\
-                 \x20 - {path: library/b.md, backend: codex}\n  - library/missing.md\n  - library/Q.yaml\n\
+                 \x20 - {path: library/b.md, harness: codex}\n  - library/missing.md\n  - library/Q.yaml\n\
                  \x20 - library/skills/s/ref.md\nskills:\n  - library/skills/s/SKILL.md\n",
             ),
         );
@@ -11947,7 +11947,7 @@ claude: {changed: true}
             "P.yaml",
             &preset(
                 "presets:\n  - 7\ninstructions:\n  - library/a.md\n  - library//typo.md\n\
-                 settings:\n  - {path: library/q.yaml, backend: codex}\nfolders:\n  - 5\n",
+                 settings:\n  - {path: library/q.yaml, harness: codex}\nfolders:\n  - 5\n",
             ),
         );
         lib.file("a.md", "a");
@@ -12012,8 +12012,8 @@ claude: {changed: true}
             [(
                 Via::Item,
                 None,
-                Some("backend-tag-not-allowed"),
-                Some(&json!({ "list": "settings", "index": 0, "backend": "codex" })),
+                Some("harness-tag-not-allowed"),
+                Some(&json!({ "list": "settings", "index": 0, "harness": "codex" })),
                 Some(9)
             )]
         );
@@ -12044,7 +12044,7 @@ claude: {changed: true}
             "T.yaml",
             &preset(
                 "presets:\n  - library/P.yaml\n  - team/U.yaml\ninstructions:\n  - team/gone.md\n\
-                 skills:\n  - library/a.md\nsettings:\n  - {path: library/q.yaml, backend: codex}\n",
+                 skills:\n  - library/a.md\nsettings:\n  - {path: library/q.yaml, harness: codex}\n",
             ),
         );
         team.file("U.yaml", &preset("presets:\n  - team/T.yaml\n"));
@@ -12066,7 +12066,7 @@ claude: {changed: true}
         assert_eq!(code(&walked, t, "library/a.md"), some("wrong-kind"));
         assert_eq!(
             code(&walked, t, "library/q.yaml"),
-            some("backend-tag-not-allowed")
+            some("harness-tag-not-allowed")
         );
 
         lock(&ops.0).insert(PathBuf::from("/team"), FolderStatus::Missing);
@@ -12109,7 +12109,7 @@ claude: {changed: true}
         lib.file(
             "P.yaml",
             &preset(
-                "presets:\n  - {path: library/Q.yaml, backend: codex}\nsettings:\n  - {path: library/gone.yaml, backend: codex}\n",
+                "presets:\n  - {path: library/Q.yaml, harness: codex}\nsettings:\n  - {path: library/gone.yaml, harness: codex}\n",
             ),
         );
         lib.file("Q.yaml", &preset("presets:\n  - library/P.yaml\n"));
@@ -12121,8 +12121,8 @@ claude: {changed: true}
             [(
                 Via::Nest,
                 None,
-                Some("backend-tag-not-allowed"),
-                Some(&json!({ "list": "presets", "index": 0, "backend": "codex" })),
+                Some("harness-tag-not-allowed"),
+                Some(&json!({ "list": "presets", "index": 0, "harness": "codex" })),
                 Some(4)
             )]
         );

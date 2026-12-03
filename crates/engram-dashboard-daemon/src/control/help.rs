@@ -870,7 +870,7 @@ mod tests {
 
         let pointer = format!("{CLI_EXE_NAME} help {HELP_TOPIC_LIBRARY}");
         for taught in [
-            "agent.new --backend",
+            "agent.new --harness",
             "--presets",
             "agent.setWorkspace --target",
             "agent.duplicate --target",

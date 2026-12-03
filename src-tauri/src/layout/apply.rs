@@ -194,7 +194,7 @@ pub trait LabelSource: Send + Sync {
 /// implementation's job — that is a transport contract this service does not know.
 ///
 /// `choice` = what to start, passed on unchecked: the daemon is the one authority on harness ids (it folds the id and
-/// refuses one it does not accept with the unknown-backend wording — ADR-0441); a list of its own here could drift from
+/// refuses one it does not accept with the unknown-harness wording — ADR-0441); a list of its own here could drift from
 /// the daemon's. `None` = not chosen — **the daemon refuses it** (the shell invents no default).
 pub trait AgentSpawner: Send + Sync {
     fn spawn_by_cwd<'a>(
@@ -850,8 +850,8 @@ pub fn set_usage_slot(
 // Even if the later placement fails (occupied slot · invalid view/window · lock acquisition failure), **the agent is not killed** (no hard rollback): it is alive in the daemon and can be re-attached by listing. Every early-return after the spawn embeds the living agent id with `alive_err`, so no agent is invisible.
 //
 // ## backend — the daemon decides, the shell forwards
-// The id goes to the daemon as typed: it folds it and refuses an id it does not accept now with the unknown-backend wording
-//   ("unknown backend '…' (…). Not spawned.") before anything starts — the one authority, so no list here can go stale
+// The id goes to the daemon as typed: it folds it and refuses an id it does not accept now with the unknown-harness wording
+//   ("unknown harness '…' (…). Not spawned.") before anything starts — the one authority, so no list here can go stale
 //   (ADR-0441; the shell's own typo net was removed). An unspecified backend is refused by the daemon too, with the text
 //   naming the field to fill.
 //

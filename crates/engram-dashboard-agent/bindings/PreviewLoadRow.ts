@@ -3,11 +3,11 @@ import type { AgentOutputFormat } from "./AgentOutputFormat";
 import type { PreviewSetRow } from "./PreviewSetRow";
 
 /**
- * One backend and mode of a folder preview.
+ * One harness and mode of a folder preview.
  */
-export type PreviewLoadRow = { backend: string, mode: AgentOutputFormat, 
+export type PreviewLoadRow = { harness: string, mode: AgentOutputFormat, 
 /**
- * The backend reads the folder itself at launch, so the set is a prediction.
+ * The harness reads the folder itself at launch, so the set is a prediction.
  */
 predicted: boolean, set: PreviewSetRow, 
 /**

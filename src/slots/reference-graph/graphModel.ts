@@ -43,7 +43,7 @@ export function indexGraph(reply: LibraryReferenceGraphOk): GraphIndex {
   const out = new Map<string, GraphEdge[]>()
   const inn = new Map<string, GraphEdge[]>()
   for (const row of reply.edges) {
-    const base = JSON.stringify([row.from, row.to, row.via, row.backend ?? null])
+    const base = JSON.stringify([row.from, row.to, row.via, row.harness ?? null])
     const n = seen.get(base) ?? 0
     seen.set(base, n + 1)
     const edge = { id: n === 0 ? base : `${base}#${n}`, row }

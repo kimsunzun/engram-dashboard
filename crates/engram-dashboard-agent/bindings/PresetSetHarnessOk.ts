@@ -2,4 +2,4 @@
 import type { PresetView } from "./PresetView";
 import type { SkippedRow } from "./SkippedRow";
 
-export type PresetSetBackendOk = { applied: Array<string>, skipped: Array<SkippedRow>, view: PresetView, };
+export type PresetSetHarnessOk = { applied: Array<string>, skipped: Array<SkippedRow>, view: PresetView, };

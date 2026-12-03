@@ -15,7 +15,7 @@ use engram_dashboard_agent::commands::{
     LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind, LibraryListOk,
     LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk,
     LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk, ListedBundleArg,
-    PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection, PresetSetBackendOk,
+    PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection, PresetSetHarnessOk,
     PresetView, RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow,
 };
 use engram_dashboard_agent::failure::AgentFailureKind;
@@ -1678,13 +1678,13 @@ impl LibraryCommandHost for NoLibrary {
     ) -> Result<PresetView, PortRefusal> {
         Self::refused()
     }
-    fn preset_set_backend(
+    fn preset_set_harness(
         &self,
         _: &str,
         _: &[String],
         _: Option<&str>,
         _: Option<u64>,
-    ) -> Result<PresetSetBackendOk, PortRefusal> {
+    ) -> Result<PresetSetHarnessOk, PortRefusal> {
         Self::refused()
     }
     fn preset_save(

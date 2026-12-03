@@ -7,9 +7,9 @@ export type UsageVendorRow = {
 /**
  * The harness id, as `harness.list` writes it.
  */
-backend: string, 
+harness: string, 
 /**
- * The account within the same backend — always `"default"` for now (the daemon's default login).
+ * The account within the same harness — always `"default"` for now (the daemon's default login).
  */
 account_key: string, plan?: string | null, 
 /**

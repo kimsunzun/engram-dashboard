@@ -25,12 +25,12 @@ const _: () = assert!(
 );
 
 impl UsageCommandHost for UsageService {
-    fn get(&self, backend: &str) -> Option<UsageVendorRow> {
-        self.bus_request(backend, RequestKind::Get)
+    fn get(&self, harness: &str) -> Option<UsageVendorRow> {
+        self.bus_request(harness, RequestKind::Get)
     }
 
-    fn refresh(&self, backend: &str) -> Option<UsageVendorRow> {
-        self.bus_request(backend, RequestKind::Refresh)
+    fn refresh(&self, harness: &str) -> Option<UsageVendorRow> {
+        self.bus_request(harness, RequestKind::Refresh)
     }
 }
 
@@ -38,17 +38,17 @@ impl UsageService {
     /// `None` = no prober for that word, or this service does not hold that cell (assembly with 0 probers).
     ///
     /// ★The wait cap ([`REPLY_WAIT_MAX`]) is measured from entering the handler, the bus deadline from the slot opening★ — the blocking pool delay in between is absorbed by the difference of the two constants (about 2 seconds). The slot deadline does not subtract that delay; if the pool lags beyond it, a TIMEOUT goes out instead of an answer — a residue knowingly left.
-    fn bus_request(&self, backend: &str, kind: RequestKind) -> Option<UsageVendorRow> {
-        let vendor = usage_vendor_of(backend)?;
+    fn bus_request(&self, harness: &str, kind: RequestKind) -> Option<UsageVendorRow> {
+        let vendor = usage_vendor_of(harness)?;
         let answer = self.request_blocking(vendor, kind)?;
-        Some(vendor_row(backend.to_owned(), answer))
+        Some(vendor_row(harness.to_owned(), answer))
     }
 }
 
-/// One answer sheet → bus row. `backend` = the request's harness id (the cell was found by its prober key, so it is the same harness).
+/// One answer sheet → bus row. `harness` = the request's harness id (the cell was found by its prober key, so it is the same harness).
 ///
 /// Window order = 5-hour · weekly · per-model (snapshot order). A state's fields (`next_attempt_in_secs`·`retry_in_secs`·detail) are carried only in that state — the macro enum is only a string enumeration, so a tag enum is unfolded into a word + optional fields (§1-6).
-pub(crate) fn vendor_row(backend: String, answer: UsageAnswer) -> UsageVendorRow {
+pub(crate) fn vendor_row(harness: String, answer: UsageAnswer) -> UsageVendorRow {
     let UsageAnswer { snapshot, served } = answer;
     let mut windows = Vec::with_capacity(2 + snapshot.model_scoped.len());
     if let Some(window) = snapshot.five_hour {
@@ -96,7 +96,7 @@ pub(crate) fn vendor_row(backend: String, answer: UsageAnswer) -> UsageVendorRow
         None => (None, None, None),
     };
     UsageVendorRow {
-        backend,
+        harness,
         account_key: snapshot.account_key,
         plan: snapshot.plan,
         windows,
@@ -215,7 +215,7 @@ mod tests {
                 served: UsageServed::Fresh,
             },
         );
-        assert_eq!(row.backend, "claude");
+        assert_eq!(row.harness, "claude");
         assert_eq!(row.account_key, "default");
         assert_eq!(row.plan.as_deref(), Some("max"));
         assert!(row.in_flight);

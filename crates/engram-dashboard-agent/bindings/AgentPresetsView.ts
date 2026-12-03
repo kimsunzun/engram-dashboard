@@ -19,13 +19,13 @@ presets: Array<string>, cwd: string,
 /**
  * Why the working folder cannot be changed now — `running` | `preparing` | `conversed`; `null` = it can.
  */
-workspace_lock?: string | null, backend: string, mode: AgentOutputFormat, 
+workspace_lock?: string | null, harness: string, mode: AgentOutputFormat, 
 /**
  * The attachments' edition — pass it as `base_rev` to `agent.reorderPresets`.
  */
 base_rev: string, 
 /**
- * `false` = its backend takes no preset (no settings check): the rows below stay empty and a launch ignores
+ * `false` = its harness takes no preset (no settings check): the rows below stay empty and a launch ignores
  * the presets.
  */
 takes_presets: boolean, 

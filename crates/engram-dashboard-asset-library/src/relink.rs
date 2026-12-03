@@ -1100,13 +1100,13 @@ mod tests {
         w.put(
             "P.yaml",
             &preset(&format!(
-                "instructions:\n- path: library/old/a.md\n  backend: codex\n  note: kept\n- library/new/a.md\nfolders:\n- '{folder}'\n"
+                "instructions:\n- path: library/old/a.md\n  harness: codex\n  note: kept\n- library/new/a.md\nfolders:\n- '{folder}'\n"
             )),
         );
         w.put(
             "Q.yaml",
             &preset(
-                "instructions:\n- library/new/a.md\n- path: library/old/a.md\n  backend: codex\n",
+                "instructions:\n- library/new/a.md\n- path: library/old/a.md\n  harness: codex\n",
             ),
         );
 
@@ -1523,7 +1523,7 @@ mod tests {
         w.put("new/h/hooks.json", r#"{"hooks": {}}"#);
         w.put(
             "P.yaml",
-            &preset("hooks:\n- library/old/h\n- {path: library/old/g, backend: codex}\n"),
+            &preset("hooks:\n- library/old/h\n- {path: library/old/g, harness: codex}\n"),
         );
         w.scan();
 

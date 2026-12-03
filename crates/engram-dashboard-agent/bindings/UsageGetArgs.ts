@@ -4,4 +4,4 @@ export type UsageGetArgs = {
 /**
  * Whose limits — a harness id, the same word as `agent.new`.
  */
-backend: string, };
+harness: string, };

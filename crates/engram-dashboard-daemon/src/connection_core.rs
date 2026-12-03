@@ -598,13 +598,14 @@ pub(crate) fn core_agents_to_wire(agents: Vec<CoreAgentInfo>) -> Vec<WireAgentIn
 }
 
 /// The refusal of a spawn packet naming an id the registry does not accept now — the unknown-backend wording the shell's
-/// `agent.spawnInto` used to give before forwarding (the daemon is the one authority now — ADR-0441). `tail` = what the
-/// door did not do (`Not spawned.` · `Not created.`).
+/// `agent.spawnInto` used to give before forwarding (the daemon is the one authority now — ADR-0441), with "backend"
+/// reworded to "harness" (ADR-0448). `tail` = what the door did not do (`Not spawned.` · `Not created.`).
 // ADR-0441
+// ADR-0448
 fn unknown_harness_text(harnesses: &dyn HarnessLookup, word: &str, tail: &str) -> String {
     let word = word.trim();
     format!(
-        "unknown backend '{word}' ({}). {tail}",
+        "unknown harness '{word}' ({}). {tail}",
         unknown_id_text(word, &door_ids(harnesses))
     )
 }
@@ -1580,7 +1581,7 @@ impl ConnectionCore {
                         extra_args,
                     }) => {
                         // ADR-0441: the daemon is the one authority on ids — an id the registry does not accept now is
-                        //   refused here, without waiting, with the unknown-backend wording the shell used to give.
+                        //   refused here, without waiting, with the unknown-harness wording (the shell's old unknown-backend text, reworded — ADR-0448).
                         if self.harnesses.known(&harness).is_err() {
                             reply(
                                 sink,
@@ -4924,7 +4925,7 @@ mod tests {
                         "preset.remove",
                         "preset.reorder",
                         "preset.save",
-                        "preset.setBackend",
+                        "preset.setHarness",
                         "tab.create",
                         "usage.get",
                         "usage.refresh"
@@ -6020,7 +6021,7 @@ mod tests {
                     assert_eq!(
                         message.as_str(),
                         format!(
-                            "unknown backend '{w}' (unknown variant `{w}`, expected `claude` or `codex`). {tail}",
+                            "unknown harness '{w}' (unknown variant `{w}`, expected `claude` or `codex`). {tail}",
                             w = word.trim()
                         ),
                         "{door}"
@@ -6125,7 +6126,7 @@ mod tests {
     }
 
     /// The wire doors refuse an id the registry does not accept now — unknown, or a plugin harness that cannot launch yet —
-    /// with the unknown-backend wording the shell used to give, without storing anything; any spelling of a native id passes
+    /// with the unknown-harness wording, without storing anything; any spelling of a native id passes
     /// the door (ADR-0441).
     #[tokio::test]
     async fn the_wire_doors_refuse_an_unknown_id_with_the_old_wording() {
@@ -6171,7 +6172,7 @@ mod tests {
                     assert_eq!(
                         message.as_str(),
                         format!(
-                            "unknown backend '{}' (unknown variant `{}`, expected `claude` or `codex`). {tail}",
+                            "unknown harness '{}' (unknown variant `{}`, expected `claude` or `codex`). {tail}",
                             word.trim(),
                             word.trim()
                         ),
@@ -7895,7 +7896,7 @@ mod tests {
         core.dispatch(
             bus_command_with(
                 "agent.new",
-                serde_json::json!({ "cwd": "C:/work/bus", "name": "from-bus", "backend": "Claude" }),
+                serde_json::json!({ "cwd": "C:/work/bus", "name": "from-bus", "harness": "Claude" }),
                 made,
             ),
             &session,

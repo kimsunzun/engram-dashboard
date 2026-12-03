@@ -113,7 +113,7 @@ pub enum AgentCommand {
     ///
     /// `launch` is `#[serde(default)]` so a packet without it decodes; **the handler refuses its absence** (`MISSING_HARNESS`) —
     /// the decision not to have a silent default harness (user decision 2026-09-07). A harness `mode` left out = the harness's
-    /// default. An id the daemon does not accept now is refused with the unknown-backend wording before anything is created.
+    /// default. An id the daemon does not accept now is refused with the unknown-harness wording before anything is created.
     ///
     /// ★Contract of waiting for the answer = 「the call contract of the activation set」 at the head of this enum★.
     // ADR-0441
@@ -136,7 +136,7 @@ pub enum AgentCommand {
 
     /// Create a profile (does not spawn — register · persist only). ※No credentials in env (persisted in plain text).
     /// `launch` absent = error (the same contract as sibling `SpawnByCwd.launch`); a harness `mode` left out = `Terminal` (this
-    /// packet's default since before harness ids). An id the daemon does not accept now is refused with the unknown-backend wording
+    /// packet's default since before harness ids). An id the daemon does not accept now is refused with the unknown-harness wording
     /// and nothing is stored.
     // ADR-0441
     CreateProfile {

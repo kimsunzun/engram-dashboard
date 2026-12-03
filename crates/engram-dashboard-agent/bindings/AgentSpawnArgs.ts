@@ -15,10 +15,10 @@ cwd?: string | null,
  */
 name?: string | null, 
 /**
- * With `cwd`: the harness id to create (as `agent.new`'s `backend`). ★Required with `cwd`★ — there is no default.
+ * With `cwd`: the harness id to create (as `agent.new`'s `harness`). ★Required with `cwd`★ — there is no default.
  */
-backend?: string | null, 
+harness?: string | null, 
 /**
  * With `cwd`: `Terminal` | `StreamJson`. Unspecified = the harness's default (built-ins: `StreamJson`).
  */
-output_format?: AgentOutputFormat | null, };
+mode?: AgentOutputFormat | null, };

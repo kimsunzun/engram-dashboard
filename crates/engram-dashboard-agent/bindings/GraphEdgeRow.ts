@@ -10,12 +10,12 @@ export type GraphEdgeRow = { from: string, to: string,
  */
 via: string, 
 /**
- * The preset entry's backend tag; left out when the entry is common.
+ * The preset entry's harness tag; left out when the entry is common.
  */
-backend?: string | null, 
+harness?: string | null, 
 /**
  * What the launch check says of this reference: `not-found` · `wrong-kind` · `preset-cycle` ·
  * `builtin-in-library-preset` · `folder-path-relative` · `item-path-invalid`, or else the preset entry's own
- * line problem (`backend-tag-not-allowed` · `item-shape-invalid` · …).
+ * line problem (`harness-tag-not-allowed` · `item-shape-invalid` · …).
  */
 problem?: ReasonRow | null, };

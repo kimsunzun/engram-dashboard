@@ -398,7 +398,7 @@ function GraphView({ slotId }: { slotId: string }) {
       const quiet =
         e.row.via === 'default' || (from !== undefined && inUnusableMount(from)) || (to !== undefined && inUnusableMount(to))
       const stroke = problem ? 'var(--graph-problem)' : v.lit ? 'var(--graph-edge-lit)' : 'var(--graph-edge)'
-      const label = [problem ? '⚠' : '', e.row.backend ?? ''].filter(s => s !== '').join(' ')
+      const label = [problem ? '⚠' : '', e.row.harness ?? ''].filter(s => s !== '').join(' ')
       return {
         id: e.id,
         type: 'routed' as const,

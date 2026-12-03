@@ -502,7 +502,7 @@ async fn new_registers_a_sleeping_agent_and_refreshes_the_clients() {
     let f = fixture("new").await;
     let cwd = std::env::temp_dir().to_string_lossy().to_string();
     let (status, body) = f
-        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "name": "fresh-one", "backend": "Claude" }))
+        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "name": "fresh-one", "harness": "Claude" }))
         .await;
     assert_eq!(status, reqwest::StatusCode::OK);
     // The success body is flat — the return is declared per command so it is not wrapped one more level (ADR-0155).
@@ -538,14 +538,14 @@ async fn new_falls_back_to_the_folder_name_and_appends_a_number_when_it_is_taken
     let cwd = dir.to_string_lossy().to_string();
 
     let (_, first) = f
-        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "backend": "Claude" }))
+        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "harness": "Claude" }))
         .await;
     assert_eq!(
         first["name"], base,
         "with no name given it is the folder name: {first}"
     );
     let (_, second) = f
-        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "backend": "Claude" }))
+        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "harness": "Claude" }))
         .await;
     // Returns the confirmed name, not the requested one (ADR-0120/0123) — otherwise it diverges from the screen and the address.
     assert_eq!(
@@ -620,7 +620,7 @@ async fn spawn_with_cwd_registers_once_and_announces_once_after_the_start() {
     let f = fixture("spawn-create").await;
     let cwd = std::env::temp_dir().to_string_lossy().to_string();
     let (status, body) = f
-        .post(serde_json::json!({ "verb": "spawn", "cwd": cwd, "name": "newborn", "backend": "claude" }))
+        .post(serde_json::json!({ "verb": "spawn", "cwd": cwd, "name": "newborn", "harness": "claude" }))
         .await;
     assert_eq!(status, reqwest::StatusCode::OK, "{body}");
     // Once, after the activation, whether the start succeeded or not — the failure branch needs it most (the
@@ -1203,14 +1203,14 @@ async fn creating_agents_stops_at_the_runaway_ceiling() {
 
     // The last slot passes — also checks the boundary blocks at "greater or equal", not "less than".
     let (_, last) = f
-        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "name": "last-one", "backend": "Claude" }))
+        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "name": "last-one", "harness": "Claude" }))
         .await;
     assert_eq!(last["name"], "last-one", "{last}");
     assert_eq!(f.manager.roster().len(), MAX_ROSTER_SIZE);
 
     for body in [
-        serde_json::json!({ "verb": "new", "cwd": cwd, "name": "one-too-many", "backend": "Claude" }),
-        serde_json::json!({ "verb": "spawn", "cwd": cwd, "name": "one-too-many", "backend": "claude" }),
+        serde_json::json!({ "verb": "new", "cwd": cwd, "name": "one-too-many", "harness": "Claude" }),
+        serde_json::json!({ "verb": "spawn", "cwd": cwd, "name": "one-too-many", "harness": "claude" }),
     ] {
         let (status, resp) = f.post(body.clone()).await;
         assert_eq!(status, reqwest::StatusCode::OK);
@@ -1337,7 +1337,7 @@ async fn the_listing_carries_both_sources_with_the_help_bytes_intact() {
             "preset.remove",
             "preset.reorder",
             "preset.save",
-            "preset.setBackend",
+            "preset.setHarness",
             "tab.create",
             "usage.get",
             "usage.refresh"
@@ -1524,7 +1524,7 @@ async fn the_catalog_routes_refuse_a_body_past_the_limit() {
             .header("Authorization", format!("Bearer {}", f.token))
             // If the cap does not apply this body creates one agent — the roster comparison below catches it.
             .body(format!(
-                r#"{{"name":"agent.new","args":{{"cwd":"C:/","name":"past-the-limit","backend":"Claude"}},"pad":"{over}"}}"#
+                r#"{{"name":"agent.new","args":{{"cwd":"C:/","name":"past-the-limit","harness":"Claude"}},"pad":"{over}"}}"#
             ))
             .send()
             .await;
@@ -1563,7 +1563,7 @@ async fn a_full_name_call_runs_a_daemon_owned_command() {
     let (status, body) = f
         .call(serde_json::json!({
             "name": "agent.new",
-            "args": { "cwd": cwd, "name": "by-full-name", "backend": "Claude" }
+            "args": { "cwd": cwd, "name": "by-full-name", "harness": "Claude" }
         }))
         .await;
     assert_eq!(status, reqwest::StatusCode::OK, "{body}");

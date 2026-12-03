@@ -8345,7 +8345,7 @@ mod tests {
         world.put("lib/r/P.yaml", &preset("instructions:\n- library/r/a.md\n"));
         world.put(
             "lib2/Q.yaml",
-            &preset("instructions:\n- path: library/r/a.md\n  backend: codex\n- team/r/a.md\n"),
+            &preset("instructions:\n- path: library/r/a.md\n  harness: codex\n- team/r/a.md\n"),
         );
         world.scan();
 
@@ -8358,7 +8358,7 @@ mod tests {
         let q = world.text("lib2/Q.yaml");
         assert_eq!(q.matches("team/r/a.md").count(), 1, "{q}");
         assert!(
-            q.contains("backend: codex"),
+            q.contains("harness: codex"),
             "the first place stays, with its tag: {q}"
         );
         assert!(!q.contains("library/r"), "{q}");

@@ -26,8 +26,8 @@ use engram_dashboard_agent::commands::{
     LibraryRenameMountOk, LibraryRenameOk, LibraryRestoreArgs, LibraryRestoreOk, LibraryStatusArgs,
     LibraryStatusOk, PresetAddArgs, PresetAddOk, PresetCheckArgs, PresetCheckOk, PresetGetArgs,
     PresetGetOk, PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk,
-    PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk, PresetSetBackendArgs,
-    PresetSetBackendOk, UsageGetArgs, UsageRefreshArgs, UsageRefreshOk, UsageVendorRow,
+    PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk, PresetSetHarnessArgs,
+    PresetSetHarnessOk, UsageGetArgs, UsageRefreshArgs, UsageRefreshOk, UsageVendorRow,
     CATALOG_VERSION,
 };
 use engram_dashboard_command::{catalog_json, command_specs, CommandSpec};
@@ -138,10 +138,10 @@ fn export_typescript_bindings() {
     PresetRemoveOk::export_all_to(out).expect("failed to export the PresetRemoveOk bindings");
     PresetReorderArgs::export_all_to(out).expect("failed to export the PresetReorderArgs bindings");
     PresetReorderOk::export_all_to(out).expect("failed to export the PresetReorderOk bindings");
-    PresetSetBackendArgs::export_all_to(out)
-        .expect("failed to export the PresetSetBackendArgs bindings");
-    PresetSetBackendOk::export_all_to(out)
-        .expect("failed to export the PresetSetBackendOk bindings");
+    PresetSetHarnessArgs::export_all_to(out)
+        .expect("failed to export the PresetSetHarnessArgs bindings");
+    PresetSetHarnessOk::export_all_to(out)
+        .expect("failed to export the PresetSetHarnessOk bindings");
     PresetSaveArgs::export_all_to(out).expect("failed to export the PresetSaveArgs bindings");
     PresetSaveOk::export_all_to(out).expect("failed to export the PresetSaveOk bindings");
     PresetPreviewFolderArgs::export_all_to(out)

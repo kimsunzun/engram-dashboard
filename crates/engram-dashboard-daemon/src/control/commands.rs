@@ -19,7 +19,7 @@ use engram_dashboard_agent::commands::{
     LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk,
     LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk,
     ListedBundleArg, PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection,
-    PresetSetBackendOk, PresetView, RefreshErrorRow, RosterChanged, TrashAddressRow,
+    PresetSetHarnessOk, PresetView, RefreshErrorRow, RosterChanged, TrashAddressRow,
     UsageCommandHost, UsageVendorRow, INPUT_AFFECTING, SHELL_ONLY,
 };
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
@@ -136,11 +136,11 @@ impl InputLease for NoInputLeases {
 pub struct NoUsageLimits;
 
 impl UsageCommandHost for NoUsageLimits {
-    fn get(&self, _backend: &str) -> Option<UsageVendorRow> {
+    fn get(&self, _harness: &str) -> Option<UsageVendorRow> {
         None
     }
 
-    fn refresh(&self, _backend: &str) -> Option<UsageVendorRow> {
+    fn refresh(&self, _harness: &str) -> Option<UsageVendorRow> {
         None
     }
 }
@@ -292,7 +292,7 @@ impl LibraryCommandHost for NoLibrary {
         &self,
         _path: &str,
         _entries: &PresetEntries,
-        _backend: Option<&str>,
+        _harness: Option<&str>,
         _after: Option<&str>,
         _root_generation: Option<u64>,
     ) -> Result<PresetAddOk, PortRefusal> {
@@ -316,13 +316,13 @@ impl LibraryCommandHost for NoLibrary {
     ) -> Result<PresetView, PortRefusal> {
         Self::refused()
     }
-    fn preset_set_backend(
+    fn preset_set_harness(
         &self,
         _path: &str,
         _items: &[String],
-        _backend: Option<&str>,
+        _harness: Option<&str>,
         _root_generation: Option<u64>,
-    ) -> Result<PresetSetBackendOk, PortRefusal> {
+    ) -> Result<PresetSetHarnessOk, PortRefusal> {
         Self::refused()
     }
     fn preset_save(
@@ -337,7 +337,7 @@ impl LibraryCommandHost for NoLibrary {
     fn preview_folder(
         &self,
         _folder: &str,
-        _backend: Option<&str>,
+        _harness: Option<&str>,
         _mode: Option<AgentOutputFormat>,
     ) -> Result<PresetPreviewFolderOk, PortRefusal> {
         Self::refused()
@@ -738,12 +738,12 @@ mod tests {
         call_daemon_command(table, name, &mut args, "test", None).expect("a name in the table")
     }
 
-    /// A verb that adds one roster entry — the cheapest place to hang a notification (no launch, no backend).
+    /// A verb that adds one roster entry — the cheapest place to hang a notification (no launch, no harness).
     fn register_one(table: &DaemonTable) {
         call(
             table,
             "agent.new",
-            json!({ "cwd": "C:/work/probe", "backend": "Claude" }),
+            json!({ "cwd": "C:/work/probe", "harness": "Claude" }),
         )
         .expect("registration succeeded");
     }
@@ -798,7 +798,7 @@ mod tests {
             "preset.remove",
             "preset.reorder",
             "preset.save",
-            "preset.setBackend",
+            "preset.setHarness",
             "usage.get",
             "usage.refresh",
         ];
@@ -841,7 +841,7 @@ mod tests {
         call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/work/probe", "backend": "Claude" }),
+            json!({ "cwd": "C:/work/probe", "harness": "Claude" }),
         )
         .expect("registration succeeded");
         // The spelling the manager stores (`normalize_spelling`: `\` → `/`).
@@ -1153,7 +1153,7 @@ mod tests {
                 let ok = call(
                     &real,
                     "agent.new",
-                    json!({ "cwd": format!("C:/work/{name}"), "name": name, "backend": "Claude" }),
+                    json!({ "cwd": format!("C:/work/{name}"), "name": name, "harness": "Claude" }),
                 )
                 .expect("registration succeeded");
                 ok["agent_id"]
@@ -1526,7 +1526,7 @@ mod tests {
         let caller = Arc::clone(&table);
         // Imitates a blocking pool thread — the entrance is called from a thread outside the runtime.
         let worker = std::thread::spawn(move || {
-            let mut args = json!({ "backend": "Claude" });
+            let mut args = json!({ "harness": "Claude" });
             let outcome = call_daemon_command(&caller, "usage.get", &mut args, "bus", Some(1))
                 .expect("a name of this table");
             let _ = answered.send(outcome);
@@ -1544,7 +1544,7 @@ mod tests {
             .expect("a row, not OUTCOME_UNKNOWN");
         worker.join().expect("calling thread");
 
-        assert_eq!(row["backend"], "claude", "the folded harness id (ADR-0441)");
+        assert_eq!(row["harness"], "claude", "the folded harness id (ADR-0441)");
         assert_eq!(
             row["served"], "Fresh",
             "it is the value the waited query brought: {row}"
@@ -1611,7 +1611,7 @@ mod tests {
                 json!({ "path": "p.yaml", "section": "skills", "order": [], "base_rev": "r" }),
             ),
             (
-                "preset.setBackend",
+                "preset.setHarness",
                 json!({ "path": "p.yaml", "items": ["a.md"] }),
             ),
             (
@@ -1657,7 +1657,7 @@ mod tests {
         let created = call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/work/probe", "backend": "Claude" }),
+            json!({ "cwd": "C:/work/probe", "harness": "Claude" }),
         )
         .expect("registration succeeded");
         let target = created["agent_id"].clone();
@@ -1706,7 +1706,7 @@ mod tests {
         let err = call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/work/probe", "backend": "Claude", "presets": ["engram/default", "p.yaml"] }),
+            json!({ "cwd": "C:/work/probe", "harness": "Claude", "presets": ["engram/default", "p.yaml"] }),
         )
         .expect_err("a library preset with no library");
         assert_eq!(err.code(), ErrorCode::Conflict);
@@ -1720,7 +1720,7 @@ mod tests {
             &table,
             "agent.new",
             json!({
-                "cwd": "C:/work/probe", "backend": "Claude", "presets": ["engram/default"],
+                "cwd": "C:/work/probe", "harness": "Claude", "presets": ["engram/default"],
                 "root_generation": 123_456,
             }),
         )
@@ -1766,11 +1766,11 @@ mod tests {
         let table = usage_table(Arc::new(NoUsageLimits));
         for name in ["usage.get", "usage.refresh"] {
             let err =
-                call(&table, name, json!({ "backend": "Claude" })).expect_err("there is no cell");
+                call(&table, name, json!({ "harness": "Claude" })).expect_err("there is no cell");
             assert_eq!(err.code(), ErrorCode::NotFound, "{name}");
             assert!(
                 err.message()
-                    .contains("this daemon keeps no usage limits for backend 'claude'"),
+                    .contains("this daemon keeps no usage limits for harness 'claude'"),
                 "{name}: {err}"
             );
         }
@@ -1813,7 +1813,7 @@ mod tests {
 
         for (name, mut args) in [
             ("agent.listQueuedInputs", json!({ "target": "alpha" })),
-            ("usage.get", json!({ "backend": "Claude" })),
+            ("usage.get", json!({ "harness": "Claude" })),
             ("agent.rename", json!({ "target": "alpha", "name": "beta" })),
         ] {
             let contained = call_daemon_command(&table, name, &mut args, "test", None)
@@ -1990,11 +1990,11 @@ mod tests {
             &self,
             path: &str,
             entries: &PresetEntries,
-            backend: Option<&str>,
+            harness: Option<&str>,
             after: Option<&str>,
             root_generation: Option<u64>,
         ) -> Result<PresetAddOk, PortRefusal> {
-            NoLibrary.preset_add(path, entries, backend, after, root_generation)
+            NoLibrary.preset_add(path, entries, harness, after, root_generation)
         }
         fn preset_remove(
             &self,
@@ -2014,14 +2014,14 @@ mod tests {
         ) -> Result<PresetView, PortRefusal> {
             NoLibrary.preset_reorder(path, section, order, base_rev, root_generation)
         }
-        fn preset_set_backend(
+        fn preset_set_harness(
             &self,
             path: &str,
             items: &[String],
-            backend: Option<&str>,
+            harness: Option<&str>,
             root_generation: Option<u64>,
-        ) -> Result<PresetSetBackendOk, PortRefusal> {
-            NoLibrary.preset_set_backend(path, items, backend, root_generation)
+        ) -> Result<PresetSetHarnessOk, PortRefusal> {
+            NoLibrary.preset_set_harness(path, items, harness, root_generation)
         }
         fn preset_save(
             &self,
@@ -2035,10 +2035,10 @@ mod tests {
         fn preview_folder(
             &self,
             folder: &str,
-            backend: Option<&str>,
+            harness: Option<&str>,
             mode: Option<AgentOutputFormat>,
         ) -> Result<PresetPreviewFolderOk, PortRefusal> {
-            NoLibrary.preview_folder(folder, backend, mode)
+            NoLibrary.preview_folder(folder, harness, mode)
         }
         fn agent_presets(&self, agent: AgentId) -> Result<AgentPresetsPortView, PortRefusal> {
             NoLibrary.agent_presets(agent)

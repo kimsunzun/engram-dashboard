@@ -11,7 +11,7 @@ use engram_dashboard_agent::commands::{
     LibraryRelocateMountArgs, LibraryRemoveMountArgs, LibraryRenameArgs, LibraryRenameMountArgs,
     LibraryRestoreArgs, LibraryStatusArgs, PresetAddArgs, PresetCheckArgs, PresetGetArgs,
     PresetPreviewFolderArgs, PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs,
-    PresetSetBackendArgs, UsageGetArgs, UsageRefreshArgs, COMMAND_SPECS, INPUT_AFFECTING,
+    PresetSetHarnessArgs, UsageGetArgs, UsageRefreshArgs, COMMAND_SPECS, INPUT_AFFECTING,
     SHELL_ONLY,
 };
 use engram_dashboard_command::DeadlineClass;
@@ -72,7 +72,7 @@ fn declared_names_are_the_cli_verbs() {
             "preset.remove",
             "preset.reorder",
             "preset.save",
-            "preset.setBackend",
+            "preset.setHarness",
             "usage.get",
             "usage.refresh"
         ]
@@ -89,7 +89,7 @@ fn the_read_verb_is_in_the_v1_list() {
             .iter()
             .filter(|s| s.effect == Effect::Write)
             .count()
-            == 31 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setBackend` · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`; one in v10 — `agent.newProgram`
+            == 31 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setHarness` · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`; one in v10 — `agent.newProgram`
     );
 }
 
@@ -200,7 +200,7 @@ fn the_preset_verbs_are_declared_in_generation_9_with_their_effect() {
         ("preset.add", Effect::Write),
         ("preset.remove", Effect::Write),
         ("preset.reorder", Effect::Write),
-        ("preset.setBackend", Effect::Write),
+        ("preset.setHarness", Effect::Write),
         ("preset.save", Effect::Write),
         ("preset.previewFolder", Effect::Read),
     ];
@@ -285,7 +285,7 @@ fn the_library_list_advertises_the_seven_kinds() {
     );
 }
 
-/// The generation is 10 now — the `backend` fields became harness ids, `agent.spawn` gained `backend` · `output_format`,
+/// The generation is 10 now — the `harness` fields carry harness ids, `agent.spawn` gained `harness` · `mode`,
 /// `agent.newProgram` was added and the `harness.list` row grew (ADR-0441). It is bumped by hand when a declaration
 /// changes, so the value is pinned here.
 #[test]
@@ -367,7 +367,7 @@ fn error_sets_are_golden() {
         declared("agent.interrupt"),
         vec![ErrorCode::NotFound, ErrorCode::Conflict]
     );
-    // A backend without a field = NOT_FOUND (the same code as wire ⟳).
+    // A harness without a field = NOT_FOUND (the same code as wire ⟳).
     assert_eq!(declared("usage.get"), vec![ErrorCode::NotFound]);
     assert_eq!(declared("usage.refresh"), vec![ErrorCode::NotFound]);
     // ADR-0439: a listing has no target to miss and nothing to conflict with.
@@ -403,7 +403,7 @@ fn error_sets_are_golden() {
         "preset.add",
         "preset.remove",
         "preset.reorder",
-        "preset.setBackend",
+        "preset.setHarness",
         "preset.save",
     ] {
         assert_eq!(
@@ -518,8 +518,8 @@ fn required_matches_what_deserialization_actually_demands() {
             json!({
                 "cwd": "C:/work/x",
                 "name": "beta",
-                "output_format": "StreamJson",
-                "backend": "Claude",
+                "mode": "StreamJson",
+                "harness": "Claude",
                 "presets": ["p.yaml"],
                 "root_generation": 3,
             }),
@@ -562,12 +562,12 @@ fn required_matches_what_deserialization_actually_demands() {
         (
             "usage.get",
             parses::<UsageGetArgs>,
-            json!({ "backend": "Claude" }),
+            json!({ "harness": "Claude" }),
         ),
         (
             "usage.refresh",
             parses::<UsageRefreshArgs>,
-            json!({ "backend": "Codex" }),
+            json!({ "harness": "Codex" }),
         ),
         (
             "harness.list",
@@ -640,7 +640,7 @@ fn required_matches_what_deserialization_actually_demands() {
             "preset.check",
             parses::<PresetCheckArgs>,
             json!({
-                "path": "p.yaml", "presets": [], "instructions": [{ "path": "a.md", "backend": "codex" }],
+                "path": "p.yaml", "presets": [], "instructions": [{ "path": "a.md", "harness": "codex" }],
                 "skills": [], "settings": [], "folders": ["C:/f"],
             }),
         ),
@@ -648,7 +648,7 @@ fn required_matches_what_deserialization_actually_demands() {
             "preset.add",
             parses::<PresetAddArgs>,
             json!({
-                "path": "p.yaml", "items": ["a.md"], "backend": "codex", "folders": ["C:/f"],
+                "path": "p.yaml", "items": ["a.md"], "harness": "codex", "folders": ["C:/f"],
                 "after": "b.md", "root_generation": 3,
             }),
         ),
@@ -666,9 +666,9 @@ fn required_matches_what_deserialization_actually_demands() {
             }),
         ),
         (
-            "preset.setBackend",
-            parses::<PresetSetBackendArgs>,
-            json!({ "path": "p.yaml", "items": ["a.md"], "backend": "codex", "root_generation": 3 }),
+            "preset.setHarness",
+            parses::<PresetSetHarnessArgs>,
+            json!({ "path": "p.yaml", "items": ["a.md"], "harness": "codex", "root_generation": 3 }),
         ),
         (
             "preset.save",
@@ -681,7 +681,7 @@ fn required_matches_what_deserialization_actually_demands() {
         (
             "preset.previewFolder",
             parses::<PresetPreviewFolderArgs>,
-            json!({ "folder": "C:/f", "backend": "codex", "mode": "Terminal" }),
+            json!({ "folder": "C:/f", "harness": "codex", "mode": "Terminal" }),
         ),
         (
             "library.move",
@@ -789,9 +789,9 @@ fn required_matches_what_deserialization_actually_demands() {
 
 /// ★**The advertisement** carries the way to register without a dialog★ (ADR-0156 — the advertisement is the usage).
 ///
-/// The caller is the LLM and sees only this schema: it must carry that the working folder (`cwd`) and the backend are required and
+/// The caller is the LLM and sees only this schema: it must carry that the working folder (`cwd`) and the harness are required and
 /// that the two fields are **closed vocabularies**, for it to choose its own arguments.
-/// ★`backend` is required (2026-09-08)★ — the silent claude default was removed, and `required` must carry that so the caller knows
+/// ★`harness` is required (2026-09-08)★ — the silent claude default was removed, and `required` must carry that so the caller knows
 ///   before calling.
 #[test]
 fn the_create_verb_advertises_its_required_fields_and_closed_vocabularies() {
@@ -805,10 +805,10 @@ fn the_create_verb_advertises_its_required_fields_and_closed_vocabularies() {
     assert_eq!(
         fields,
         vec![
-            "backend",
             "cwd",
+            "harness",
+            "mode",
             "name",
-            "output_format",
             "presets",
             "root_generation"
         ],
@@ -822,8 +822,8 @@ fn the_create_verb_advertises_its_required_fields_and_closed_vocabularies() {
         .collect();
     assert_eq!(
         required,
-        vec!["cwd", "backend"],
-        "the required fields are `cwd` · `backend`: {schema}"
+        vec!["cwd", "harness"],
+        "the required fields are `cwd` · `harness`: {schema}"
     );
 
     // A closed vocabulary is carried as **a value list** — a bare name would not let the caller choose what to put.
@@ -841,11 +841,11 @@ fn the_create_verb_advertises_its_required_fields_and_closed_vocabularies() {
             .map(|value| value.as_str().expect("string").to_string())
             .collect()
     };
-    assert_eq!(vocabulary("output_format"), vec!["Terminal", "StreamJson"]);
-    // ADR-0441: `backend` is a harness id — an open string the registry checks (an unknown id is refused naming the ids that
+    assert_eq!(vocabulary("mode"), vec!["Terminal", "StreamJson"]);
+    // ADR-0441: `harness` is a harness id — an open string the registry checks (an unknown id is refused naming the ids that
     //   work), so the schema advertises no closed list that could fall behind the registry.
-    assert!(vocabulary("backend").is_empty(), "{schema}");
-    assert_eq!(properties["backend"]["type"], "string", "{schema}");
+    assert!(vocabulary("harness").is_empty(), "{schema}");
+    assert_eq!(properties["harness"]["type"], "string", "{schema}");
 }
 
 /// ★`null` means 「detach to root」 and absence is a rejection★ — only with these three split does a single typo field not silently run as a

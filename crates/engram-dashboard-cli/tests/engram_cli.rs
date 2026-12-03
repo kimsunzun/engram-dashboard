@@ -1847,6 +1847,52 @@ fn engram_catalog_and_call_argument_errors_never_touch_the_network() {
     }
 }
 
+/// ADR-0448: the old flag names are gone with no alias — `--backend` and `--output_format` on `agent.new` (its real declaration)
+///   get the ordinary unknown-argument `BAD_ARGS`, which names the declared `--harness` and `--mode`; nothing is called.
+#[test]
+fn the_old_backend_flags_are_unknown_arguments_with_no_alias() {
+    let spec = &engram_dashboard_agent::commands::AgentNewArgs::SPEC;
+    let args: serde_json::Value = serde_json::from_str(spec.args_schema).expect("args schema");
+    let ok: serde_json::Value = serde_json::from_str(spec.ok_schema).expect("ok schema");
+    let catalog = catalog_response(vec![catalog_row(
+        spec.name,
+        &schema_blob(spec.name, spec.summary, args, ok),
+        true,
+    )]);
+    for old in ["--backend", "--output_format"] {
+        let (host, port, stub) = spawn_scripted_stub(vec![catalog]);
+        let url = format!("http://{host}:{port}");
+        let (stdout, code) = run_cli(
+            &url,
+            &[
+                "agent.new",
+                "--cwd",
+                "C:/x",
+                "--harness",
+                "claude",
+                old,
+                "x",
+            ],
+            None,
+        );
+        let requests = stub.join().expect("stub join");
+        assert_eq!(code, 1, "{old}: {stdout}");
+        let v: serde_json::Value = serde_json::from_str(stdout.trim()).expect("stdout json");
+        assert_eq!(v["code"], "BAD_ARGS", "{old}: {stdout}");
+        let hint = v["hint"].as_str().unwrap_or_default();
+        assert!(
+            hint.contains(&format!("{old} is not an argument of agent.new"))
+                && hint.contains("--harness")
+                && hint.contains("--mode"),
+            "{old}: {hint}"
+        );
+        assert!(
+            !requests.iter().any(|r| r.contains("POST /control/call")),
+            "{old}: the command was called: {requests:?}"
+        );
+    }
+}
+
 /// ★help does not receive the discovery list — the table-of-contents screen only points to `engram commands`★: otherwise one screen would
 ///   take two round trips and a list failure would look like a help failure;
 ///   the script has one screen, so a second round trip would fail the connection and break exit 0.

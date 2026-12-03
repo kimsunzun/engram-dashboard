@@ -65,7 +65,8 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 //   the launch deadline class (ADR-0369).
 // Generation 23: the slot kind `ReferenceGraph` joins `SlotContentKind` and the row `SlotKind`, and the `layout.setSlotContent` /
 //   `layout.get` summaries list it (ADR-0428).
-// Generation 24: `agent.spawnInto` gains `output_format`, and its `backend` is any harness id the daemon checks (ADR-0441).
+// Generation 24: `agent.spawnInto` gains `mode`, and `backend` is renamed `harness` — any harness id the daemon checks
+//   (ADR-0441 · ADR-0448).
 // ADR-0291
 // ADR-0227
 // ADR-0225
@@ -645,9 +646,8 @@ declare_commands! {
     /// Without view_id it creates a new tab and puts it there — in that case slot_id cannot be given. With at (spatial words top-left · top-right ·
     /// bottom-left · bottom-right · left · right · up · down) it goes into the empty area that word picks in window's visible tab —
     /// cannot be given with view_id · slot_id; NOT_FOUND if it picks nothing · CONFLICT if not empty (both refused before spawn).
-    /// backend = a harness id (harness.list; any case) — an id the daemon does not accept is refused before spawn, and if
-    /// omitted the daemon refuses (there is no default). output_format = Terminal | StreamJson — omitted = the harness's
-    /// default.
+    /// harness = a harness id (harness.list; any case) — an id the daemon does not accept is refused before spawn, and if
+    /// omitted the daemon refuses (there is no default). mode = Terminal | StreamJson — omitted = the harness's default.
     /// window = window_id or a label within the same run (numbers are not accepted) — if omitted, the window of that tab when view_id is given, otherwise main.
     /// If view_id is not a tab of window, CONFLICT before spawn.
     /// Answer = agent_id · layout (the area rows of the tab it was placed in — layout.get rows shape · no ids) · notices (the same set comes
@@ -662,8 +662,8 @@ declare_commands! {
         cwd: String,
         view_id: Option<String>,
         slot_id: Option<String>,
-        backend: Option<String>,
-        output_format: Option<SpawnOutputFormat>,
+        harness: Option<String>,
+        mode: Option<SpawnOutputFormat>,
         at: Option<String>,
     } -> ok AgentSpawnIntoOk {
         agent_id: String,
@@ -1715,7 +1715,7 @@ async fn verb_spawn_into(
     let at = optional_text("at", args.at.as_deref())?
         .map(|word| Ok::<_, CommandError>((spatial_token("at", word)?, word)))
         .transpose()?;
-    // ★backend is passed on as given★: the apply service folds a blank one into "none chosen" ([`apply::SpawnChoice::of`]) and the daemon is the only place that refuses an id — a missing one with the missing-harness text, an unknown one with the unknown wording (ADR-0441 · ADR-0448).
+    // ★harness is passed on as given★: the apply service folds a blank one into "none chosen" ([`apply::SpawnChoice::of`]) and the daemon is the only place that refuses an id — a missing one with the missing-harness text, an unknown one with the unknown wording (ADR-0441 · ADR-0448).
     let placed = match at {
         // The word picks an area, so accepting it together with tab · area ids would leave it unknown which one wins.
         Some(_) if tab.is_some() || slot.is_some() => {
@@ -1730,8 +1730,8 @@ async fn verb_spawn_into(
             ports.spawner.as_ref(),
             window.as_deref().unwrap_or(MAIN_WINDOW_LABEL),
             token,
-            args.backend,
-            spawn_mode(args.output_format),
+            args.harness,
+            spawn_mode(args.mode),
             cwd,
         )
         .await
@@ -1750,8 +1750,8 @@ async fn verb_spawn_into(
             window.as_deref(),
             tab,
             slot,
-            args.backend,
-            spawn_mode(args.output_format),
+            args.harness,
+            spawn_mode(args.mode),
             cwd,
         )
         .await

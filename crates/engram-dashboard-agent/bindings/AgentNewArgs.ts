@@ -5,15 +5,15 @@ export type AgentNewArgs = { cwd: string, name?: string | null,
 /**
  * Unspecified = the harness's default (built-ins: StreamJson).
  */
-output_format?: AgentOutputFormat | null, 
+mode?: AgentOutputFormat | null, 
 /**
  * Which agent harness to run — its id (`harness.list`; any case). ★**Required. Unspecified is rejected**★ (2026-09-08).
  *
- * Unspecified used to mean `Claude`. Since there came to be two backends, that silent default folds **not choosing**
+ * Unspecified used to mean `Claude`. Since there came to be two harnesses, that silent default folds **not choosing**
  * and **choosing claude** into the same value — it is the shape already removed from the spawn packet for the same reason
  * (`MISSING_HARNESS`), and leaving only this door would split that decision per entry.
  */
-backend: string, 
+harness: string, 
 /**
  * Library presets to attach — the Default slot (`engram/default`) is on for every new agent. Unspecified = the
  * Default slot only.

@@ -2,7 +2,7 @@
 import type { FolderLoadKindWord } from "./FolderLoadKindWord";
 
 /**
- * An entry the backend may load whose answer could not be predicted.
+ * An entry the harness may load whose answer could not be predicted.
  */
 export type PreviewUnsureRow = { 
 /**

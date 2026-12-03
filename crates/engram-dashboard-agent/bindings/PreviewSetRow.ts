@@ -5,18 +5,18 @@ import type { PreviewSkillNameRow } from "./PreviewSkillNameRow";
 import type { PreviewUnsureRow } from "./PreviewUnsureRow";
 
 /**
- * What one backend in one mode loads from a folder.
+ * What one harness in one mode loads from a folder.
  */
 export type PreviewSetRow = { loads: Array<PreviewItemRow>, 
 /**
- * What another mode of the same backend loads and this one does not.
+ * What another mode of the same harness loads and this one does not.
  */
 omitted: Array<PreviewItemRow>, 
 /**
- * The rows of `loads` the launch carries itself (the rest the backend reads from the folder).
+ * The rows of `loads` the launch carries itself (the rest the harness reads from the folder).
  */
 carried: Array<PreviewItemRow>, unsure: Array<PreviewUnsureRow>, 
 /**
- * Skills that fail the backend's format check — the backend skips them.
+ * Skills that fail the harness's format check — the harness skips them.
  */
 malformed: Array<PathReasonRow>, skill_names: Array<PreviewSkillNameRow>, };

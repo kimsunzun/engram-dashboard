@@ -6213,7 +6213,7 @@ pub(crate) mod tests {
             UsageServedWord, UsageStateWord, UsageVendorRow, UsageWindowRow, UsageWindowWord,
         };
         serde_json::to_value(UsageVendorRow {
-            backend: "codex".to_owned(),
+            harness: "codex".to_owned(),
             account_key: "default".to_owned(),
             plan: None,
             windows: vec![UsageWindowRow {

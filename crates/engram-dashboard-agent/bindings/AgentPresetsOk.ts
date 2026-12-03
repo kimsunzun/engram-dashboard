@@ -4,4 +4,4 @@ import type { AgentOutputFormat } from "./AgentOutputFormat";
 import type { LaunchNoticeRow } from "./LaunchNoticeRow";
 import type { ProblemRow } from "./ProblemRow";
 
-export type AgentPresetsOk = { agent_id: string, name: string, default_preset: boolean, presets: Array<string>, cwd: string, workspace_lock?: string | null, backend: string, mode: AgentOutputFormat, base_rev: string, takes_presets: boolean, folders: Array<AgentFolderRow>, conflicts: Array<ProblemRow>, problems: Array<ProblemRow>, notices: Array<LaunchNoticeRow>, };
+export type AgentPresetsOk = { agent_id: string, name: string, default_preset: boolean, presets: Array<string>, cwd: string, workspace_lock?: string | null, harness: string, mode: AgentOutputFormat, base_rev: string, takes_presets: boolean, folders: Array<AgentFolderRow>, conflicts: Array<ProblemRow>, problems: Array<ProblemRow>, notices: Array<LaunchNoticeRow>, };

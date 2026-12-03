@@ -2711,8 +2711,8 @@ mod tests {
         w.put(
             "lib/P.yaml",
             &format!(
-                "kind: preset\nversion: 1\ninstructions:\n  - library/rules/a.md\n  - {{path: team/a.md, backend: \
-                 claude}}\nskills:\n  - {{path: team/skills/x, backend: claude}}\nfolders:\n  - '{}'\n",
+                "kind: preset\nversion: 1\ninstructions:\n  - library/rules/a.md\n  - {{path: team/a.md, harness: \
+                 claude}}\nskills:\n  - {{path: team/skills/x, harness: claude}}\nfolders:\n  - '{}'\n",
                 folder.display()
             ),
         );
@@ -3501,7 +3501,7 @@ mod tests {
         );
         w.put(
             "lib/P.yaml",
-            "kind: preset\nversion: 1\npresets:\n  - library/N.yaml\nhooks:\n  - {path: library/hooks/b, backend: codex}\n  - library/hooks/a\n  - library/hooks/n\n  - {path: library/hooks/c, backend: claude}\n",
+            "kind: preset\nversion: 1\npresets:\n  - library/N.yaml\nhooks:\n  - {path: library/hooks/b, harness: codex}\n  - library/hooks/a\n  - library/hooks/n\n  - {path: library/hooks/c, harness: claude}\n",
         );
         let expected = ["library/hooks/n", "library/hooks/a", "library/hooks/b"];
         let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));

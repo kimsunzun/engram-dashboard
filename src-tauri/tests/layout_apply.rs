@@ -2500,12 +2500,12 @@ async fn spawn_into_creates_tab_and_places_agent() {
 }
 
 /// ★The shell keeps no id list of its own★ — an unknown id goes to the daemon as typed, which refuses it with the
-/// unknown-backend wording before anything starts (ADR-0441: one authority; a shell list could go stale). Its refusal
+/// unknown-harness wording before anything starts (ADR-0441: one authority; a shell list could go stale). Its refusal
 /// comes back as is and nothing is placed.
 #[tokio::test]
 async fn spawn_into_forwards_an_unknown_backend_to_the_daemon() {
     let w = World::new();
-    let refusal = "unknown backend 'codx' (unknown variant `codx`, expected `claude` or `codex`). Not spawned.";
+    let refusal = "unknown harness 'codx' (unknown variant `codx`, expected `claude` or `codex`). Not spawned.";
     let spawner = Spawner::new(&w.state, Err(refusal.to_string().into()));
 
     let err = apply::spawn_into(

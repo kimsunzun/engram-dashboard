@@ -1,4 +1,4 @@
-//! Preset views and edits: the `preset.get` view, the preset edits (`add` · `remove` · `reorder` · `setBackend` ·
+//! Preset views and edits: the `preset.get` view, the preset edits (`add` · `remove` · `reorder` · `setHarness` ·
 //! `save`), the draft check (`check`) and the folder preview (`previewFolder`) — inherent [`LibraryService`] methods
 //! answering crate-local types.
 //!
@@ -63,7 +63,7 @@ use crate::catalog::{
 };
 use crate::folder::{FolderStatus, LaunchIo, Need};
 use crate::format::read::{
-    BACKEND_TAG_NOT_ALLOWED, BACKEND_TAG_UNKNOWN, FOLDER_PATH_RELATIVE, ITEM_PATH_INVALID,
+    FOLDER_PATH_RELATIVE, HARNESS_TAG_NOT_ALLOWED, HARNESS_TAG_UNKNOWN, ITEM_PATH_INVALID,
     WRONG_KIND,
 };
 use crate::format::{
@@ -222,7 +222,7 @@ pub struct PresetFolder {
     pub status: Option<FolderStatus>,
 }
 
-/// A partial edit's answer (`add` items · `setBackend`): what was applied, what was skipped and why, and the view
+/// A partial edit's answer (`add` items · `setHarness`): what was applied, what was skipped and why, and the view
 /// after the edit. A folder `add` lists the normalized paths.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartialEdit {
@@ -694,8 +694,8 @@ impl LibraryService {
 
     /// Sets the backend tag of each item in `preset` (`None` = common), every entry with the item's key in
     /// `instructions`, `skills` and `hooks` (partial apply): an item the preset does not list is skipped `not-found`,
-    /// one only in `presets` / `settings` `backend-tag-not-allowed`, a spelling that is not a reference `item-path-invalid`. A
-    /// `backend` word the registry does not know refuses the whole call `InvalidArgument` · `backend-tag-unknown` before
+    /// one only in `presets` / `settings` `harness-tag-not-allowed`, a spelling that is not a reference `item-path-invalid`. A
+    /// harness id the registry does not know refuses the whole call `InvalidArgument` · `harness-tag-unknown` before
     /// the change. A tag that is already set writes nothing. Plus the refusals every edit can answer (module
     /// header).
     pub fn preset_set_backend(
@@ -710,8 +710,8 @@ impl LibraryService {
             Some(word) => Some(known_id(&*self.values.backends, word).ok_or_else(|| {
                 LibraryRefusal::new(
                     RefusalClass::InvalidArgument,
-                    BACKEND_TAG_UNKNOWN,
-                    json!({ "backend": escape_controls(word) }),
+                    HARNESS_TAG_UNKNOWN,
+                    json!({ "harness": escape_controls(word) }),
                 )
             })?),
         };
@@ -935,8 +935,8 @@ impl LibraryService {
     /// The folder preview: `folder` normalized, the verdict a folder `add` would give it (the same checks and codes),
     /// and — when it stat'ed `Ok` — per backend (`backend`, or every registered one) and mode (`mode`, or both), what
     /// the backend loads from it ([`SettingsView::folder_load_set`] over one bounded listing and bounded reads). Read
-    /// only, on one read budget, no library lock and no catalog. A `backend` word the registry does not know refuses
-    /// `InvalidArgument` · `backend-tag-unknown`; a listing with no answer for the folder `Internal` ·
+    /// only, on one read budget, no library lock and no catalog. A harness id the registry does not know refuses
+    /// `InvalidArgument` · `harness-tag-unknown`; a listing with no answer for the folder `Internal` ·
     /// [`FOLDER_LISTING_UNANSWERED`].
     // ADR-0341
     pub fn preview_folder(
@@ -960,8 +960,8 @@ impl LibraryService {
                 SettingsAnswer::Unknown => {
                     return Err(LibraryRefusal::new(
                         RefusalClass::InvalidArgument,
-                        BACKEND_TAG_UNKNOWN,
-                        json!({ "backend": escape_controls(&word) }),
+                        HARNESS_TAG_UNKNOWN,
+                        json!({ "harness": escape_controls(&word) }),
                     ))
                 }
                 SettingsAnswer::Unavailable(why) => return Err(harness_unavailable(&word, &why)),
@@ -1396,10 +1396,10 @@ impl LibraryService {
     ) -> Option<&'static str> {
         if let Some(word) = backend {
             if !list.takes_tags() {
-                return Some(BACKEND_TAG_NOT_ALLOWED);
+                return Some(HARNESS_TAG_NOT_ALLOWED);
             }
             if !self.values.backends.knows(word) {
-                return Some(BACKEND_TAG_UNKNOWN);
+                return Some(HARNESS_TAG_UNKNOWN);
             }
         }
         if list == ListName::Presets && matches!(target, AssetRef::BuiltIn(_)) {
@@ -1818,7 +1818,7 @@ fn reorder_folders(doc: &PresetDoc, order: &[String]) -> Result<Vec<FolderItem>,
     Ok(reordered)
 }
 
-/// The `setBackend` over the file as read (see [`LibraryService::preset_set_backend`]); `word` is the registry's
+/// The `setHarness` over the file as read (see [`LibraryService::preset_set_backend`]); `word` is the registry's
 /// spelling. A tag equal to the one asked, ASCII case aside, is left as written.
 fn set_backend(
     doc: &PresetDoc,
@@ -1868,7 +1868,7 @@ fn set_backend(
                     .any(|entry| ref_key(&entry.target) == wanted)
             });
         let code = match elsewhere {
-            true => BACKEND_TAG_NOT_ALLOWED,
+            true => HARNESS_TAG_NOT_ALLOWED,
             false => NOT_FOUND,
         };
         skipped.push(skip(item, code, word));
@@ -2099,11 +2099,11 @@ pub(crate) fn read_path(text: &str) -> Result<LibPath, LibraryRefusal> {
     })
 }
 
-/// A skip with `code`: `args` = `{backend}` for a tag code (given `backend`), else `{path}`.
+/// A skip with `code`: `args` = `{path, harness}` for a tag code (given a tag), else `{path}`.
 pub(crate) fn skip(item: &str, code: &str, backend: Option<&str>) -> Skipped {
     let args = match (code, backend) {
-        (BACKEND_TAG_NOT_ALLOWED | BACKEND_TAG_UNKNOWN, Some(word)) => {
-            json!({ "path": escape_controls(item), "backend": escape_controls(word) })
+        (HARNESS_TAG_NOT_ALLOWED | HARNESS_TAG_UNKNOWN, Some(word)) => {
+            json!({ "path": escape_controls(item), "harness": escape_controls(word) })
         }
         _ => json!({ "path": escape_controls(item) }),
     };
@@ -2835,8 +2835,8 @@ mod tests {
             [
                 ("library/a//b", ITEM_PATH_INVALID),
                 ("library/gone.md", NOT_FOUND),
-                ("library/rules/a.md", BACKEND_TAG_UNKNOWN),
-                ("library/S.yaml", BACKEND_TAG_NOT_ALLOWED),
+                ("library/rules/a.md", HARNESS_TAG_UNKNOWN),
+                ("library/S.yaml", HARNESS_TAG_NOT_ALLOWED),
                 ("engram/default", BUILTIN_IN_LIBRARY_PRESET),
                 ("library/Q.yaml", PRESET_CYCLE),
                 ("library/P.yaml", PRESET_CYCLE),
@@ -2905,7 +2905,7 @@ mod tests {
         let w = World::new();
         library(
             &w,
-            "instructions:\n- library/rules/a.md\n- library/rules/b.md\n- path: library/rules/a.md\n  backend: codex\n",
+            "instructions:\n- library/rules/a.md\n- library/rules/b.md\n- path: library/rules/a.md\n  harness: codex\n",
         );
         let remove = RemoveEntries::Items(strings(&["library/rules/a.md"]));
         let view = w
@@ -2991,7 +2991,7 @@ mod tests {
         assert!(!text.contains(&format!("{f1}{sep}")), "{text}");
     }
 
-    // ── setBackend ──────────────────────────────────────────────────────────────────────────────────────────
+    // ── setHarness ──────────────────────────────────────────────────────────────────────────────────────────
 
     #[test]
     fn set_backend_applies_per_item_skips_what_it_cannot_tag_and_keeps_an_entrys_other_keys() {
@@ -3015,7 +3015,7 @@ mod tests {
         assert_eq!(
             skips(&set),
             [
-                ("library/S.yaml", BACKEND_TAG_NOT_ALLOWED),
+                ("library/S.yaml", HARNESS_TAG_NOT_ALLOWED),
                 ("library/gone.md", NOT_FOUND)
             ]
         );
@@ -3032,12 +3032,12 @@ mod tests {
         ));
         assert_eq!(
             code(&unknown),
-            (RefusalClass::InvalidArgument, BACKEND_TAG_UNKNOWN)
+            (RefusalClass::InvalidArgument, HARNESS_TAG_UNKNOWN)
         );
         assert_eq!(w.writes(), writes);
     }
 
-    // ADR-0420: an `add` puts a hook folder into `hooks`, the list of its kind, and `setBackend` tags it there.
+    // ADR-0420: an `add` puts a hook folder into `hooks`, the list of its kind, and `setHarness` tags it there.
     #[test]
     fn add_puts_a_hook_into_hooks_and_set_backend_tags_it() {
         let w = World::new();
@@ -3062,7 +3062,7 @@ mod tests {
         assert_eq!(set.view.hooks[0].backend.as_deref(), Some("claude"));
         let text = w.text("P.yaml");
         assert!(
-            text.contains("hooks:\n- path: library/hooks/h\n  backend: claude\n"),
+            text.contains("hooks:\n- path: library/hooks/h\n  harness: claude\n"),
             "{text}"
         );
     }
@@ -3116,10 +3116,10 @@ mod tests {
             [
                 ("presets", BUILTIN_IN_LIBRARY_PRESET),
                 ("presets", PRESET_CYCLE),
-                ("presets", BACKEND_TAG_NOT_ALLOWED),
+                ("presets", HARNESS_TAG_NOT_ALLOWED),
                 ("instructions", ITEM_PATH_INVALID),
                 ("instructions", ITEM_DUPLICATE),
-                ("instructions", BACKEND_TAG_UNKNOWN),
+                ("instructions", HARNESS_TAG_UNKNOWN),
                 ("skills", WRONG_KIND),
                 ("hooks", WRONG_KIND),
                 ("folders", FOLDER_PATH_RELATIVE),
@@ -3359,7 +3359,7 @@ mod tests {
         library(
             &w,
             &format!(
-                "instructions:\n- path: library/rules/a.md\n  backend: codex\n- library/rules/b.md\nfolders:\n- '{f1}'\n"
+                "instructions:\n- path: library/rules/a.md\n  harness: codex\n- library/rules/b.md\nfolders:\n- '{f1}'\n"
             ),
         );
         let view = w.view("library/P.yaml");
@@ -3676,7 +3676,7 @@ mod tests {
         let unknown = refused(w.svc.preview_folder(&good, Some("nobody"), None));
         assert_eq!(
             code(&unknown),
-            (RefusalClass::InvalidArgument, BACKEND_TAG_UNKNOWN)
+            (RefusalClass::InvalidArgument, HARNESS_TAG_UNKNOWN)
         );
     }
 
@@ -3967,7 +3967,7 @@ mod tests {
         let w = World::new();
         library(
             &w,
-            "hooks:\n- library/h\n- path: library/h\n  backend: fakebe\n",
+            "hooks:\n- library/h\n- path: library/h\n  harness: fakebe\n",
         );
         w.put("h/hooks.json", r#"{"hooks": {}}"#);
         let omitted = PresetDraft {
@@ -3984,7 +3984,7 @@ mod tests {
                 | BlockReason::Conflict { reason, .. }
                 | BlockReason::LibraryUnavailable { reason } => Some(reason),
             })
-            .filter(|reason| reason.code == BACKEND_TAG_UNKNOWN)
+            .filter(|reason| reason.code == HARNESS_TAG_UNKNOWN)
             .map(|reason| &reason.args)
             .collect();
         assert_eq!(unknown_tag.len(), 1, "{:?}", checked.problems);
@@ -3995,7 +3995,7 @@ mod tests {
             .preset_save(&lp("library/P.yaml"), &omitted, None, None)
             .unwrap();
         let text = w.text("P.yaml");
-        assert!(text.contains("backend: fakebe"), "{text}");
+        assert!(text.contains("harness: fakebe"), "{text}");
         assert!(text.contains("library/rules/a.md"), "{text}");
 
         let given = PresetDraft {
@@ -4089,7 +4089,7 @@ mod tests {
         let w = World::new();
         library(
             &w,
-            "instructions:\n- path: library/rules/a.md\n  backend: codex\n",
+            "instructions:\n- path: library/rules/a.md\n  harness: codex\n",
         );
         let set = w
             .svc
@@ -4197,7 +4197,7 @@ mod tests {
     #[test]
     fn check_shows_the_problem_of_a_tag_the_save_keeps_from_the_file() {
         let w = World::new();
-        library(&w, "settings:\n- path: library/S.yaml\n  backend: codex\n");
+        library(&w, "settings:\n- path: library/S.yaml\n  harness: codex\n");
         let draft = PresetDraft {
             settings: vec![item("library/S.yaml")],
             ..PresetDraft::default()
@@ -4205,14 +4205,14 @@ mod tests {
         let checked = w.svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
         assert!(checked.problems.iter().any(|problem| matches!(
             problem,
-            BlockReason::Broken { reason, .. } if reason.code == BACKEND_TAG_NOT_ALLOWED
+            BlockReason::Broken { reason, .. } if reason.code == HARNESS_TAG_NOT_ALLOWED
         )));
         assert!(!checked.save_refuses);
         w.svc
             .preset_save(&lp("library/P.yaml"), &draft, None, None)
             .unwrap();
         assert!(
-            w.text("P.yaml").contains("backend: codex"),
+            w.text("P.yaml").contains("harness: codex"),
             "the save keeps the entry as written (ADR-0358)"
         );
     }

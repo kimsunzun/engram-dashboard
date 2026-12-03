@@ -44,9 +44,9 @@ describe('diffGraph', () => {
     expect(diffGraph(before, indexGraph(fewer)).structural).toBe(true)
   })
 
-  it('a backend tag change on an edge is structural (it is part of the edge id)', () => {
+  it('a harness tag change on an edge is structural (it is part of the edge id)', () => {
     const reply = sampleReply()
-    reply.edges = reply.edges.map(e => (e.to === 'lib/hooks/h1' ? { ...e, backend: 'codex' } : e))
+    reply.edges = reply.edges.map(e => (e.to === 'lib/hooks/h1' ? { ...e, harness: 'codex' } : e))
     expect(diffGraph(before, indexGraph(reply)).structural).toBe(true)
   })
 })

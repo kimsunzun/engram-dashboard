@@ -7,7 +7,7 @@
 //! ★Hosted by the daemon, declared by the core★ (ADR-0029 + TRD §2-3).
 //!
 //! ★`usage.*` (the two usage-limit verbs) are declared here too — their bodies are not★: this crate produces the vocabulary
-//!   (the harness-id `backend` field · row types), so the declaration lives here (ADR-0155 decision 1) and the daemon's usage service plugs the real
+//!   (the harness-id `harness` field · row types), so the declaration lives here (ADR-0155 decision 1) and the daemon's usage service plugs the real
 //!   thing in through [`UsageCommandHost`] (TRD S21 usage-limit-slot §3 #18).
 //!
 //! ★`library.*`, `preset.*` and the agent-preset commands are declared here too — their bodies are asset-library's★: this
@@ -58,9 +58,11 @@ use crate::usage::UsageVendorKey;
 //   daemon then bounces that client's whole registration (`refuse_names_i_answer`), leaving it 0 commands on every reconnect (ADR-0270).
 declare_commands! {
     // v10: harness ids (ADR-0441) — the `backend` of `agent.new` and `usage.*` became a harness id string (any case, trimmed;
-    //   an unknown id keeps the old refusal wording), `agent.spawn` gained `backend` (required with `cwd` — ADR-0448)
-    //   and `output_format` for `cwd`, `agent.newProgram` was added, and `harness.list` rows gained `source` ·
-    //   `selectable` · `selectable_why` with `plugin` · `folder` optional.
+    //   an unknown id keeps the old refusal wording), `agent.spawn` gained it (required with `cwd` — ADR-0448) and the
+    //   mode for `cwd`, `agent.newProgram` was added, and `harness.list` rows gained `source` · `selectable` ·
+    //   `selectable_why` with `plugin` · `folder` optional. The same unreleased generation renames the LLM surface
+    //   (ADR-0448, no alias): `backend` → `harness` and `output_format` → `mode` in every argument and reply field,
+    //   `preset.setBackend` → `preset.setHarness`, and the codes `backend-tag-*` → `harness-tag-*`.
     // v9 (2026-11-01): the old presets (working-folder bookmarks) were removed — `agent.new` lost its `preset` field
     //   and `cwd` became required (`NOT_FOUND` left its advertised errors), and the `agent.list` answer lost
     //   `store.presets` (TRD S25-preset-library §5-2 1). The same unreleased generation: the `agent.spawn` answer
@@ -180,7 +182,7 @@ declare_commands! {
         id: String,
         text: String,
         /// `queued` | `sent` (the link handed it over and waits for the echo) | `unconfirmed` (the link handed it over but it is unknown whether it was accepted —
-        /// mail waits for that outcome · ★no backend emits it today★ — ADR-0235) | `cancelling` (pending cancel — stays on the list until
+        /// mail waits for that outcome · ★no harness emits it today★ — ADR-0235) | `cancelling` (pending cancel — stays on the list until
         /// the outcome happens).
         state: String,
         /// Carried only on `cancelling` rows — otherwise `null`.
@@ -444,11 +446,11 @@ declare_commands! {
         to: String,
         /// `attach` · `default` (the Default slot) · `nest` · `item` · `folder`.
         via: String,
-        /// The preset entry's backend tag; left out when the entry is common.
-        backend: Option<String>,
+        /// The preset entry's harness tag; left out when the entry is common.
+        harness: Option<String>,
         /// What the launch check says of this reference: `not-found` · `wrong-kind` · `preset-cycle` ·
         /// `builtin-in-library-preset` · `folder-path-relative` · `item-path-invalid`, or else the preset entry's own
-        /// line problem (`backend-tag-not-allowed` · `item-shape-invalid` · …).
+        /// line problem (`harness-tag-not-allowed` · `item-shape-invalid` · …).
         problem: Option<ReasonRow>,
     }
 
@@ -679,15 +681,15 @@ declare_commands! {
     struct PresetEntryArg {
         /// A library path or a built-in (`engram/…`).
         path: String,
-        /// The backend word the entry is for (instructions, skills and hooks only); `null` = every backend.
-        backend: Option<String>,
+        /// The harness id the entry is for (instructions, skills and hooks only); `null` = every harness.
+        harness: Option<String>,
     }
 
     /// One entry of a preset list as the file holds it, in file order (a duplicate included).
     struct PresetEntryRow {
         path: String,
-        /// `null` = every backend.
-        backend: Option<String>,
+        /// `null` = every harness.
+        harness: Option<String>,
         /// Its line in the file.
         line: u32,
         /// Why the entry does not read — `not-found` (also for an item in a mount that is not there),
@@ -699,7 +701,7 @@ declare_commands! {
     }
 
     // ADR-0341
-    /// One folder entry of a preset — an absolute folder the backend loads natively (not a library item).
+    /// One folder entry of a preset — an absolute folder the harness loads natively (not a library item).
     struct FolderRow {
         /// The normalized path; a relative entry (a line problem) as the file spells it.
         path: String,
@@ -798,7 +800,7 @@ declare_commands! {
         agents: u32,
     }
 
-    /// What a backend loads a folder file as — `SkillRoot` = a folder it walks for skills by itself.
+    /// What a harness loads a folder file as — `SkillRoot` = a folder it walks for skills by itself.
     enum FolderLoadKindWord {
         Instructions,
         Rule,
@@ -815,7 +817,7 @@ declare_commands! {
         kind: FolderLoadKindWord,
     }
 
-    /// An entry the backend may load whose answer could not be predicted.
+    /// An entry the harness may load whose answer could not be predicted.
     struct PreviewUnsureRow {
         /// Relative to the folder, `/`-separated.
         path: String,
@@ -830,31 +832,31 @@ declare_commands! {
         line: Option<u32>,
     }
 
-    /// The name a backend gives a loaded skill.
+    /// The name a harness gives a loaded skill.
     struct PreviewSkillNameRow {
         /// The skill's `SKILL.md`, relative to the folder.
         path: String,
         name: String,
     }
 
-    /// What one backend in one mode loads from a folder.
+    /// What one harness in one mode loads from a folder.
     struct PreviewSetRow {
         loads: Vec<PreviewItemRow>,
-        /// What another mode of the same backend loads and this one does not.
+        /// What another mode of the same harness loads and this one does not.
         omitted: Vec<PreviewItemRow>,
-        /// The rows of `loads` the launch carries itself (the rest the backend reads from the folder).
+        /// The rows of `loads` the launch carries itself (the rest the harness reads from the folder).
         carried: Vec<PreviewItemRow>,
         unsure: Vec<PreviewUnsureRow>,
-        /// Skills that fail the backend's format check — the backend skips them.
+        /// Skills that fail the harness's format check — the harness skips them.
         malformed: Vec<PathReasonRow>,
         skill_names: Vec<PreviewSkillNameRow>,
     }
 
-    /// One backend and mode of a folder preview.
+    /// One harness and mode of a folder preview.
     struct PreviewLoadRow {
-        backend: String,
+        harness: String,
         mode: AgentOutputFormat,
-        /// The backend reads the folder itself at launch, so the set is a prediction.
+        /// The harness reads the folder itself at launch, so the set is a prediction.
         predicted: bool,
         set: PreviewSetRow,
         /// Why a file read got no answer (e.g. `timeout`, budget spent) — the reason only, not the file; the set may
@@ -901,11 +903,11 @@ declare_commands! {
         cwd: String,
         /// Why the working folder cannot be changed now — `running` | `preparing` | `conversed`; `null` = it can.
         workspace_lock: Option<String>,
-        backend: String,
+        harness: String,
         mode: AgentOutputFormat,
         /// The attachments' edition — pass it as `base_rev` to `agent.reorderPresets`.
         base_rev: String,
-        /// `false` = its backend takes no preset (no settings check): the rows below stay empty and a launch ignores
+        /// `false` = its harness takes no preset (no settings check): the rows below stay empty and a launch ignores
         /// the presets.
         takes_presets: bool,
         /// The folder entries its presets reach, in expansion order.
@@ -971,10 +973,10 @@ declare_commands! {
         cwd: Option<String>,
         /// Used only when creating anew — does not apply to waking.
         name: Option<String>,
-        /// With `cwd`: the harness id to create (as `agent.new`'s `backend`). ★Required with `cwd`★ — there is no default.
-        backend: Option<String>,
+        /// With `cwd`: the harness id to create (as `agent.new`'s `harness`). ★Required with `cwd`★ — there is no default.
+        harness: Option<String>,
         /// With `cwd`: `Terminal` | `StreamJson`. Unspecified = the harness's default (built-ins: `StreamJson`).
-        output_format: Option<AgentOutputFormat>,
+        mode: Option<AgentOutputFormat>,
     } -> ok AgentSpawnOk {
         agent_id: String,
         name: String,
@@ -996,13 +998,13 @@ declare_commands! {
         cwd: String,
         name: Option<String>,
         /// Unspecified = the harness's default (built-ins: StreamJson).
-        output_format: Option<AgentOutputFormat>,
+        mode: Option<AgentOutputFormat>,
         /// Which agent harness to run — its id (`harness.list`; any case). ★**Required. Unspecified is rejected**★ (2026-09-08).
         ///
-        /// Unspecified used to mean `Claude`. Since there came to be two backends, that silent default folds **not choosing**
+        /// Unspecified used to mean `Claude`. Since there came to be two harnesses, that silent default folds **not choosing**
         /// and **choosing claude** into the same value — it is the shape already removed from the spawn packet for the same reason
         /// (`MISSING_HARNESS`), and leaving only this door would split that decision per entry.
-        backend: String,
+        harness: String,
         /// Library presets to attach — the Default slot (`engram/default`) is on for every new agent. Unspecified = the
         /// Default slot only.
         presets: Option<Vec<String>>,
@@ -1099,7 +1101,7 @@ declare_commands! {
     /// we hold it or handed it to the agent and wait for the outcome. codex hands it over by steer when the running turn's tool ends, or to the next turn if the turn
     /// ends without a tool · claude hands it to the CLI queue right away) | `sent` (codex handed it to the agent and waits for the echo saying it was received
     /// — cancelling does not remove it) | `unconfirmed` (handed over but unknown whether it was accepted —
-    /// it stays on the list and mail waits for that outcome, and cancelling removes it right away · ★no backend emits it today★ — that stage of codex
+    /// it stays on the list and mail waits for that outcome, and cancelling removes it right away · ★no harness emits it today★ — that stage of codex
     /// was removed, ADR-0235) | `cancelling` (a cancel was requested — stays until the agent produces an outcome).
     /// `cancel.answer` = `none` (no answer yet) | `not_removed` (the agent answered it could not remove it, or the request failed) ·
     /// `cancel.vendor_closed` = the agent already closed that entry.
@@ -1143,7 +1145,7 @@ declare_commands! {
         outcome: String,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// The usage limits of one backend (5-hour · weekly · per-model weekly) — the values the daemon holds. If the next automatic query time has passed,
+    /// The usage limits of one harness (5-hour · weekly · per-model weekly) — the values the daemon holds. If the next automatic query time has passed,
     /// it launches a query here (or attaches to one in progress) and waits up to 5 seconds for it to end — past that it answers with the held value with
     /// `in_flight` = true and the query continues. `served` = `Fresh` (a value fetched by the query this request waited for) |
     /// `Cached`. `state` = `Ready` | `NotInstalled` | `NeedsLogin` | `Unavailable` (this account has no limit info — no windows
@@ -1151,17 +1153,17 @@ declare_commands! {
     /// until `retry_in_secs` passes, even `usage.refresh` does not query). Even on failure, the windows are the last known values.
     /// The cause of an abnormal state = `detail_kind` (category word) · `detail_code` (the number upstream gave) · `upstream` (upstream
     /// original text — secrets masked · 200 chars). A window's `left_pct` = the amount left (`used_pct` is the amount used), and `null` means unknown (not
-    /// 0). Time fields are relative seconds as of the moment of answering, and only `resets_at` is epoch seconds. A backend whose field this daemon does not hold is
+    /// 0). Time fields are relative seconds as of the moment of answering, and only `resets_at` is epoch seconds. A harness whose field this daemon does not hold is
     /// NOT_FOUND.
     #[effect(Read)]
     #[since(6)]
     "usage.get" => args UsageGetArgs {
         /// Whose limits — a harness id, the same word as `agent.new`.
-        backend: String,
+        harness: String,
     } -> ok UsageVendorRow {
         /// The harness id, as `harness.list` writes it.
-        backend: String,
-        /// The account within the same backend — always `"default"` for now (the daemon's default login).
+        harness: String,
+        /// The account within the same harness — always `"default"` for now (the daemon's default login).
         account_key: String,
         plan: Option<String>,
         /// Only the windows the vendor gave — in the order 5-hour · weekly · per-model weekly. Windows with unknown utilization (`used_pct: null`) are carried too.
@@ -1192,18 +1194,18 @@ declare_commands! {
     /// and if frequent, upstream may refuse (that refusal may show only as `Failed`, not `Rejected`). Answering with the held value (`Cached`)
     /// without querying = the upstream refusal period remains (even if a value came in during the refusal and `state` is
     /// `Ready`, the period remains — `retry_in_secs` is not carried then). Even if the query fails or does not end within 5 seconds, it is
-    /// `Cached` (the query did go out then). The meaning of the fields is the same as `usage.get`. A backend whose field this daemon does not hold is NOT_FOUND.
+    /// `Cached` (the query did go out then). The meaning of the fields is the same as `usage.get`. A harness whose field this daemon does not hold is NOT_FOUND.
     #[effect(Write)]
     #[since(6)]
     "usage.refresh" => args UsageRefreshArgs {
         /// Whose limits — a harness id, the same word as `agent.new`.
-        backend: String,
+        harness: String,
     } -> ok UsageRefreshOk {
         // ★The fields must not differ by a character from `UsageVendorRow`★ — the macro builds a new return struct per command, so two
         //   commands cannot share a type. The pairing is `From<UsageVendorRow>` (destructuring — compilation stops on
         //   divergence) and the test comparing the two return schemas' bytes. Field meanings: the `UsageVendorRow` doc.
         /// The harness id, as `harness.list` writes it.
-        backend: String,
+        harness: String,
         account_key: String,
         plan: Option<String>,
         windows: Vec<UsageWindowRow>,
@@ -1818,9 +1820,9 @@ declare_commands! {
         problems: Vec<ProblemRow>,
     } errors [CONFLICT];
 
-    /// Adds `items` (each into the list of its kind, `backend` for all of them) or absolute `folders` — one of the two —
+    /// Adds `items` (each into the list of its kind, `harness` for all of them) or absolute `folders` — one of the two —
     /// after the `after` entry (else at the end). Applies what it can: each item it cannot add is in `skipped` with why
-    /// (`not-found`, `wrong-kind`, `already-present`, `preset-cycle`, a backend word it does not take …). A bad folder
+    /// (`not-found`, `wrong-kind`, `already-present`, `preset-cycle`, a harness id it does not take …). A bad folder
     /// refuses the whole call, INVALID_ARGUMENT `preset-folders-refused` naming each. NOT_FOUND `not-found` = no such
     /// preset file; CONFLICT `library-unavailable` · `mount-read-only` · `root-generation-stale` ·
     /// `library-write-failed`.
@@ -1829,8 +1831,8 @@ declare_commands! {
     "preset.add" => args PresetAddArgs {
         path: String,
         items: Option<Vec<String>>,
-        /// With `items` only. Unspecified = every backend.
-        backend: Option<String>,
+        /// With `items` only. Unspecified = every harness.
+        harness: Option<String>,
         folders: Option<Vec<String>>,
         after: Option<String>,
         /// The value `library.status` answered — refuses if a mount changed since. Unspecified = the current mounts.
@@ -1903,26 +1905,26 @@ declare_commands! {
         agents: u32,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// Sets the backend of `items` in instructions, skills and hooks (`backend` unspecified = every backend). Applies
+    /// Sets the harness of `items` in instructions, skills and hooks (`harness` unspecified = every harness). Applies
     /// what it can: an item the preset does not list, or lists only in presets or settings, is in `skipped`. An unknown
-    /// backend word refuses the whole call, INVALID_ARGUMENT `backend-tag-unknown`. NOT_FOUND `not-found`; CONFLICT
+    /// harness id refuses the whole call, INVALID_ARGUMENT `harness-tag-unknown`. NOT_FOUND `not-found`; CONFLICT
     /// `library-unavailable` · `mount-read-only` · `root-generation-stale` · `library-write-failed`.
     #[effect(Write)]
     #[since(9)]
-    "preset.setBackend" => args PresetSetBackendArgs {
+    "preset.setHarness" => args PresetSetHarnessArgs {
         path: String,
         items: Vec<String>,
-        backend: Option<String>,
+        harness: Option<String>,
         /// The value `library.status` answered — refuses if a mount changed since. Unspecified = the current mounts.
         root_generation: Option<u64>,
-    } -> ok PresetSetBackendOk {
+    } -> ok PresetSetHarnessOk {
         applied: Vec<String>,
         skipped: Vec<SkippedRow>,
         view: PresetView,
     } errors [NOT_FOUND, CONFLICT];
 
     /// Replaces the four lists (and `hooks` and `folders`, when given — omitted = they stay) with the draft, all or
-    /// nothing: any mismatch (not a path, an unknown backend word, one item twice in a list, an item of another kind, a cycle, a
+    /// nothing: any mismatch (not a path, an unknown harness id, one item twice in a list, an item of another kind, a cycle, a
     /// relative folder …) refuses the whole save, INVALID_ARGUMENT `preset-save-refused` listing each. A missing item
     /// is allowed. `base_rev` (optional) = the `rev` you read; CONFLICT `rev-mismatch` = the file changed since.
     /// NOT_FOUND `not-found`; CONFLICT `library-unavailable` · `mount-read-only` · `root-generation-stale` ·
@@ -1960,16 +1962,16 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     /// What a folder entry would load: the absolute `folder` normalized (`path`, `null` = not absolute), why
-    /// `preset.add` would refuse it (`refused`), and per backend (`backend`, unspecified = every one) and mode (`mode`,
-    /// unspecified = both) what that backend loads from it. `truncated` = the listing stopped at its cap, `skipped` =
+    /// `preset.add` would refuse it (`refused`), and per harness (`harness`, unspecified = every one) and mode (`mode`,
+    /// unspecified = both) what that harness loads from it. `truncated` = the listing stopped at its cap, `skipped` =
     /// entries it could not read, `unlisted` = why a folder that exists could not be listed. Reads only.
-    /// INVALID_ARGUMENT `backend-tag-unknown`; CONFLICT `library-unavailable` only from a daemon that runs no library.
+    /// INVALID_ARGUMENT `harness-tag-unknown`; CONFLICT `library-unavailable` only from a daemon that runs no library.
     // ADR-0341
     #[effect(Read)]
     #[since(9)]
     "preset.previewFolder" => args PresetPreviewFolderArgs {
         folder: String,
-        backend: Option<String>,
+        harness: Option<String>,
         mode: Option<AgentOutputFormat>,
     } -> ok PresetPreviewFolderOk {
         path: Option<String>,
@@ -1986,7 +1988,7 @@ declare_commands! {
     //   CONFLICT with candidates when it points at none or several); NOT_FOUND `not-found` `{agent}` = the agent was
     //   deleted meanwhile; INTERNAL `profile-edit-unavailable` = this daemon cannot write agents' presets.
 
-    /// An agent's presets: the Default slot, the attached presets, its working folder and why it is locked, its backend
+    /// An agent's presets: the Default slot, the attached presets, its working folder and why it is locked, its harness
     /// and mode, `base_rev`, and the folders, conflicts, problems and notices a launch would meet — it leaves out the
     /// `missing` problem rows (and the `library_unavailable` row of a library mount that is not registered or not
     /// there) and refuses on the others.
@@ -2003,7 +2005,7 @@ declare_commands! {
         presets: Vec<String>,
         cwd: String,
         workspace_lock: Option<String>,
-        backend: String,
+        harness: String,
         mode: AgentOutputFormat,
         base_rev: String,
         takes_presets: bool,
@@ -2053,7 +2055,7 @@ declare_commands! {
         presets: Vec<String>,
         cwd: String,
         workspace_lock: Option<String>,
-        backend: String,
+        harness: String,
         mode: AgentOutputFormat,
         base_rev: String,
         takes_presets: bool,
@@ -2083,7 +2085,7 @@ declare_commands! {
         presets: Vec<String>,
         cwd: String,
         workspace_lock: Option<String>,
-        backend: String,
+        harness: String,
         mode: AgentOutputFormat,
         base_rev: String,
         takes_presets: bool,
@@ -2264,7 +2266,7 @@ pub fn usage_vendor_of(backend: &str) -> Option<UsageVendorKey> {
 impl From<UsageVendorRow> for UsageRefreshOk {
     fn from(row: UsageVendorRow) -> Self {
         let UsageVendorRow {
-            backend,
+            harness,
             account_key,
             plan,
             windows,
@@ -2278,7 +2280,7 @@ impl From<UsageVendorRow> for UsageRefreshOk {
             upstream,
         } = row;
         Self {
-            backend,
+            harness,
             account_key,
             plan,
             windows,
@@ -2736,7 +2738,7 @@ fn verb_usage_get(
     harnesses: &dyn HarnessLookup,
     args: UsageGetArgs,
 ) -> Result<UsageVendorRow, CommandError> {
-    let id = door_id(harnesses, &args.backend)?;
+    let id = door_id(harnesses, &args.harness)?;
     usage.get(&id).ok_or_else(|| no_usage_limits(&id))
 }
 
@@ -2745,7 +2747,7 @@ fn verb_usage_refresh(
     harnesses: &dyn HarnessLookup,
     args: UsageRefreshArgs,
 ) -> Result<UsageRefreshOk, CommandError> {
-    let id = door_id(harnesses, &args.backend)?;
+    let id = door_id(harnesses, &args.harness)?;
     usage
         .refresh(&id)
         .map(UsageRefreshOk::from)
@@ -2756,7 +2758,7 @@ fn verb_usage_refresh(
 /// `connection_core`).
 fn no_usage_limits(id: &str) -> CommandError {
     CommandError::not_found(format!(
-        "this daemon keeps no usage limits for backend '{id}'"
+        "this daemon keeps no usage limits for harness '{id}'"
     ))
 }
 
@@ -2883,10 +2885,10 @@ fn verb_spawn(
         args.cwd.as_deref(),
         args.name.as_deref(),
     );
-    // ADR-0441: `backend` · `output_format` pick what `cwd` creates — waking keeps the agent's own.
-    if target.is_some() && (args.backend.is_some() || args.output_format.is_some()) {
+    // ADR-0441: `harness` · `mode` pick what `cwd` creates — waking keeps the agent's own.
+    if target.is_some() && (args.harness.is_some() || args.mode.is_some()) {
         return Err(CommandError::invalid_argument(
-            "backend and output_format apply only when creating with cwd — waking an existing agent keeps its own, so drop them",
+            "harness and mode apply only when creating with cwd — waking an existing agent keeps its own, so drop them",
         ));
     }
     // ★The constraint of this verb is **a combination**, not one field★: all three are `Option` by declaration but a call needs `target`
@@ -2916,10 +2918,10 @@ fn verb_spawn(
             "name does not apply when waking an existing agent ({token}) — changing a name is a separate verb, so drop this field"
         ))),
         (Some(token), None) => wake_existing(host, notify, token),
-        // ADR-0448: no creation door picks the harness for the caller — without `backend` nothing is created.
+        // ADR-0448: no creation door picks the harness for the caller — without `harness` nothing is created.
         (None, Some(cwd)) => {
-            // A blank `backend` is no choice either — the same answer as the shell's `agent.spawnInto` gives it.
-            let Some(word) = args.backend.as_deref().filter(|word| !word.trim().is_empty()) else {
+            // A blank `harness` is no choice either — the same answer as the shell's `agent.spawnInto` gives it.
+            let Some(word) = args.harness.as_deref().filter(|word| !word.trim().is_empty()) else {
                 return Err(CommandError::invalid_argument(MISSING_HARNESS));
             };
             create_and_start(
@@ -2930,7 +2932,7 @@ fn verb_spawn(
                     name: name.map(str::to_string),
                     launch: NewLaunch::Harness {
                         harness: word.to_string(),
-                        mode: output_format(args.output_format),
+                        mode: output_format(args.mode),
                         extra_args: Vec::new(),
                     },
                     harnesses,
@@ -3235,14 +3237,13 @@ fn verb_new(
         ("cwd", Some(cwd), Blank::NeedsValue),
         ("name", name, Blank::OrOmit),
     ])?;
-    // ★No default★ — unspecified is rejected by deserialization (`AgentNewArgs::backend` doc). Do not bring back a default: with
+    // ★No default★ — unspecified is rejected by deserialization (`AgentNewArgs::harness` doc). Do not bring back a default: with
     //   two harnesses it silently folds 「did not choose」 into one (already removed from the spawn packet for the same reason).
     // ADR-0441: an id the registry does not accept now keeps the old unknown-backend wording, with no wait. Sibling door: the
     //   one creation body [`create_and_start`] (daemon `SpawnByCwd` · bus `agent.spawn --cwd` · ADR-0348). The frontend
     //   `commands/registry.ts` is not a sibling door.
-    let id = door_id(harnesses, &args.backend)?;
-    let mode =
-        create_mode(harnesses, &id, output_format(args.output_format)).map_err(mode_refusal)?;
+    let id = door_id(harnesses, &args.harness)?;
+    let mode = create_mode(harnesses, &id, output_format(args.mode)).map_err(mode_refusal)?;
     let profile = new_profile(
         cwd,
         name.map(str::to_string),
@@ -4765,7 +4766,7 @@ mod tests {
                 "preset.remove",
                 "preset.reorder",
                 "preset.save",
-                "preset.setBackend",
+                "preset.setHarness",
                 "usage.get",
                 "usage.refresh"
             ]
@@ -5057,7 +5058,7 @@ mod tests {
         let out = call(
             &table,
             "agent.spawn",
-            json!({ "backend": "claude", "cwd": r#"C:\work\gamma"#, "name": "gamma" }),
+            json!({ "harness": "claude", "cwd": r#"C:\work\gamma"#, "name": "gamma" }),
         )
         .expect("create + launch");
         assert_eq!(out["created"], true);
@@ -5090,7 +5091,7 @@ mod tests {
         let err = call(
             &table,
             "agent.spawn",
-            json!({ "backend": "claude", "cwd": "C:/work/gamma" }),
+            json!({ "harness": "claude", "cwd": "C:/work/gamma" }),
         )
         .expect_err("start fails");
         assert_eq!(err.code(), ErrorCode::Internal);
@@ -5485,22 +5486,22 @@ mod tests {
     }
 
     /// The bus cwd arm creates the harness and mode it is given (any spelling of the id; no mode = the harness's default),
-    /// refuses an unknown id with the unknown-backend wording before the host, and refuses `backend` · `output_format` on a
+    /// refuses an unknown id with the unknown-backend wording before the host, and refuses `harness` · `mode` on a
     /// wake.
     // ADR-0441
     #[test]
     fn the_bus_cwd_arm_creates_the_backend_and_mode_it_is_given() {
         for (args, expected) in [
             (
-                json!({ "backend": "CLAUDE" }),
+                json!({ "harness": "CLAUDE" }),
                 AgentLaunch::harness("claude", NEW_AGENT_OUTPUT_FORMAT, vec![]),
             ),
             (
-                json!({ "backend": " Codex ", "output_format": "Terminal" }),
+                json!({ "harness": " Codex ", "mode": "Terminal" }),
                 AgentLaunch::harness("codex", CoreAgentOutputFormat::Terminal, vec![]),
             ),
             (
-                json!({ "backend": "claude", "output_format": "StreamJson" }),
+                json!({ "harness": "claude", "mode": "StreamJson" }),
                 AgentLaunch::harness("claude", CoreAgentOutputFormat::StreamJson, vec![]),
             ),
         ] {
@@ -5521,7 +5522,7 @@ mod tests {
         let err = call(
             &table,
             "agent.spawn",
-            json!({ "cwd": "C:/work/gamma", "backend": "gemini" }),
+            json!({ "cwd": "C:/work/gamma", "harness": "gemini" }),
         )
         .expect_err("unknown");
         assert_eq!(
@@ -5537,13 +5538,13 @@ mod tests {
         let err = call(
             &table,
             "agent.spawn",
-            json!({ "target": "gamma", "backend": "codex" }),
+            json!({ "target": "gamma", "harness": "codex" }),
         )
         .expect_err("a wake takes no backend");
         assert_eq!(err.code(), ErrorCode::InvalidArgument, "{}", err.message());
     }
 
-    /// ★Without `backend` the bus cwd arm creates nothing★ — the missing-harness refusal, before the registry or the host is
+    /// ★Without `harness` the bus cwd arm creates nothing★ — the missing-harness refusal, before the registry or the host is
     /// asked; a blank one is no choice either (the shell's `agent.spawnInto` answers it the same); no creation door picks a
     /// harness for the caller (ADR-0448 decision 1).
     // ADR-0448
@@ -5553,8 +5554,8 @@ mod tests {
         let (table, notify) = wiring(&host);
         for request in [
             json!({ "cwd": "C:/work/gamma", "name": "gamma" }),
-            json!({ "cwd": "C:/work/gamma", "name": "gamma", "backend": "" }),
-            json!({ "cwd": "C:/work/gamma", "name": "gamma", "backend": "  " }),
+            json!({ "cwd": "C:/work/gamma", "name": "gamma", "harness": "" }),
+            json!({ "cwd": "C:/work/gamma", "name": "gamma", "harness": "  " }),
         ] {
             let err = call(&table, "agent.spawn", request.clone())
                 .expect_err("not choosing is not choosing a harness");
@@ -5584,7 +5585,7 @@ mod tests {
             let err = call(
                 &table,
                 "agent.spawn",
-                json!({ "cwd": "C:/work/gamma", "backend": word }),
+                json!({ "cwd": "C:/work/gamma", "harness": word }),
             )
             .expect_err(word);
             assert_eq!(
@@ -5630,7 +5631,7 @@ mod tests {
         let err = call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/x", "backend": "Gemini" }),
+            json!({ "cwd": "C:/x", "harness": "Gemini" }),
         )
         .expect_err("not yet");
         assert_eq!(
@@ -5659,7 +5660,7 @@ mod tests {
             let err = call(
                 &table,
                 verb,
-                json!({ "cwd": "C:/x", "backend": "claude", "output_format": "Terminal" }),
+                json!({ "cwd": "C:/x", "harness": "claude", "mode": "Terminal" }),
             )
             .expect_err("claude launches only in chat here");
             assert_eq!(
@@ -5781,7 +5782,7 @@ mod tests {
             let err = call(
                 &table,
                 "agent.spawn",
-                json!({ "backend": "claude", "cwd": "C:/work/gamma", "name": "gamma" }),
+                json!({ "harness": "claude", "cwd": "C:/work/gamma", "name": "gamma" }),
             )
             .expect_err("the launch is refused after the create");
 
@@ -5822,7 +5823,7 @@ mod tests {
 
         let lined = Reason {
             code: "omitted".into(),
-            args: json!({ "names": ["a.md"], "backend": "codex" }),
+            args: json!({ "names": ["a.md"], "harness": "codex" }),
             line: Some(4),
         };
         let bare = Reason {
@@ -5834,7 +5835,7 @@ mod tests {
         let out = call(
             &table,
             "agent.spawn",
-            json!({ "backend": "claude", "cwd": "C:/work/gamma" }),
+            json!({ "harness": "claude", "cwd": "C:/work/gamma" }),
         )
         .expect("create + start");
 
@@ -5883,7 +5884,7 @@ mod tests {
         let err = call(
             &table,
             "agent.spawn",
-            json!({ "backend": "claude", "cwd": r#"C:\work\gamma"#, "name": "gamma" }),
+            json!({ "harness": "claude", "cwd": r#"C:\work\gamma"#, "name": "gamma" }),
         )
         .expect_err("the launch is blocked before the add");
 
@@ -5914,7 +5915,7 @@ mod tests {
         let err = call(
             &table,
             "agent.spawn",
-            json!({ "backend": "claude", "cwd": "C:/work/gamma" }),
+            json!({ "harness": "claude", "cwd": "C:/work/gamma" }),
         )
         .expect_err("the launch raced before the add");
 
@@ -6429,7 +6430,7 @@ mod tests {
         let out = call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/work/delta", "backend": "Claude" }),
+            json!({ "cwd": "C:/work/delta", "harness": "Claude" }),
         )
         .expect("register");
         assert_eq!(out["state"], "sleeping");
@@ -6460,7 +6461,7 @@ mod tests {
             &table,
             "agent.new",
             json!({
-                "cwd": "C:/work/delta", "backend": "Claude",
+                "cwd": "C:/work/delta", "harness": "Claude",
                 "presets": ["team/P.yaml", "M.yaml", "Q.yaml"], "root_generation": 41,
             }),
         )
@@ -6509,7 +6510,7 @@ mod tests {
         let out = call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/work/delta", "backend": "Claude", "presets": ["team/P.yaml"] }),
+            json!({ "cwd": "C:/work/delta", "harness": "Claude", "presets": ["team/P.yaml"] }),
         )
         .expect("register");
 
@@ -6575,7 +6576,7 @@ mod tests {
                 &table,
                 "agent.new",
                 json!({
-                    "cwd": "C:/work/delta", "backend": "Claude", "presets": ["P.yaml"],
+                    "cwd": "C:/work/delta", "harness": "Claude", "presets": ["P.yaml"],
                     "root_generation": 3,
                 }),
             )
@@ -6613,7 +6614,7 @@ mod tests {
         let out = call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/work/delta", "backend": "Claude", "root_generation": 99 }),
+            json!({ "cwd": "C:/work/delta", "harness": "Claude", "root_generation": 99 }),
         )
         .expect("register");
 
@@ -6639,7 +6640,7 @@ mod tests {
             let out = call(
                 &table,
                 "agent.new",
-                json!({ "cwd": "C:/work/delta", "backend": word }),
+                json!({ "cwd": "C:/work/delta", "harness": word }),
             )
             .unwrap_or_else(|e| panic!("backend '{word}' must be accepted: {e:?}"));
             assert_eq!(out["state"], "sleeping", "{word}");
@@ -6661,7 +6662,7 @@ mod tests {
         let err = call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/work/delta", "backend": "codx" }),
+            json!({ "cwd": "C:/work/delta", "harness": "codx" }),
         )
         .expect_err("an unknown word is rejected");
         assert_eq!(err.code(), ErrorCode::InvalidArgument);
@@ -6673,15 +6674,15 @@ mod tests {
         assert!(host.profiles.lock().unwrap().is_empty());
     }
 
-    /// The `backend` fields take a harness id string now — the generated schema carries no closed word list.
+    /// The `harness` fields take a harness id string — the generated schema carries no closed word list.
     // ADR-0441
     #[test]
-    fn the_backend_fields_take_a_harness_id_string() {
+    fn the_harness_fields_take_a_harness_id_string() {
         for (name, field) in [
-            ("agent.new", "backend"),
-            ("agent.spawn", "backend"),
-            ("usage.get", "backend"),
-            ("usage.refresh", "backend"),
+            ("agent.new", "harness"),
+            ("agent.spawn", "harness"),
+            ("usage.get", "harness"),
+            ("usage.refresh", "harness"),
         ] {
             let spec = COMMAND_SPECS
                 .iter()
@@ -6707,7 +6708,7 @@ mod tests {
             call(
                 &table,
                 verb,
-                json!({ "cwd": r#""C:\work\delta""#, "backend": "Claude" }),
+                json!({ "cwd": r#""C:\work\delta""#, "harness": "Claude" }),
             )
             .unwrap_or_else(|e| panic!("{verb}: {e:?}"));
 
@@ -6780,7 +6781,7 @@ mod tests {
             let err = call(
                 &table,
                 "agent.new",
-                json!({ "cwd": "C:/work/delta", "backend": "Claude" }),
+                json!({ "cwd": "C:/work/delta", "harness": "Claude" }),
             )
             .expect_err("registration fails");
             assert_eq!(err.code(), expected, "{label}");
@@ -6837,7 +6838,7 @@ mod tests {
         let host = FakeHost::new();
         let (table, notify) = wiring(&host);
 
-        let err = call(&table, "agent.new", json!({ "backend": "Claude" }))
+        let err = call(&table, "agent.new", json!({ "harness": "Claude" }))
             .expect_err("no place to create");
         assert_eq!(err.code(), ErrorCode::InvalidArgument);
         assert!(err.message().contains("cwd"), "{}", err.message());
@@ -6862,7 +6863,7 @@ mod tests {
         let err = table
             .check_args(
                 "agent.new",
-                &json!({ "cwd": "C:/work/x", "preset": "bookmark-1", "backend": "Claude" }),
+                &json!({ "cwd": "C:/work/x", "preset": "bookmark-1", "harness": "Claude" }),
             )
             .expect_err("a field not in the declaration");
         assert_eq!(err.code(), ErrorCode::InvalidArgument);
@@ -6894,7 +6895,7 @@ mod tests {
         call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/x", "name": "silent", "backend": "Claude" }),
+            json!({ "cwd": "C:/x", "name": "silent", "harness": "Claude" }),
         )
         .expect("unspecified");
         assert_eq!(format_of("silent"), NEW_AGENT_OUTPUT_FORMAT);
@@ -6902,7 +6903,7 @@ mod tests {
         call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/x", "name": "typed", "output_format": "Terminal", "backend": "Claude" }),
+            json!({ "cwd": "C:/x", "name": "typed", "mode": "Terminal", "harness": "Claude" }),
         )
         .expect("explicit");
         assert_eq!(format_of("typed"), CoreAgentOutputFormat::Terminal);
@@ -6911,7 +6912,7 @@ mod tests {
         call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/x", "name": "folded", "output_format": "terminal", "backend": "Claude" }),
+            json!({ "cwd": "C:/x", "name": "folded", "mode": "terminal", "harness": "Claude" }),
         )
         .expect("a value differing only in spelling");
         assert_eq!(format_of("folded"), CoreAgentOutputFormat::Terminal);
@@ -6919,7 +6920,7 @@ mod tests {
         let err = call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/x", "output_format": "Ndjson", "backend": "Claude" }),
+            json!({ "cwd": "C:/x", "mode": "Ndjson", "harness": "Claude" }),
         )
         .expect_err("a value outside the vocabulary");
         assert_eq!(err.code(), ErrorCode::InvalidArgument);
@@ -6949,8 +6950,8 @@ mod tests {
 
         // Sweeps the branches where rejections happen, per verb — the codes differ but all must be 「before touching anything」.
         let rejections = [
-            ("agent.new", json!({ "cwd": "   ", "backend": "Claude" })),
-            ("agent.new", json!({ "backend": "Claude" })),
+            ("agent.new", json!({ "cwd": "   ", "harness": "Claude" })),
+            ("agent.new", json!({ "harness": "Claude" })),
             ("agent.rename", json!({ "target": "ghost", "name": "beta" })),
             ("agent.rename", json!({ "target": "alpha", "name": "  " })),
             ("agent.move", json!({ "target": "ghost", "parent": null })),
@@ -6977,7 +6978,7 @@ mod tests {
         for (name, args) in [
             (
                 "agent.new",
-                json!({ "cwd": "C:/work/delta", "backend": "Claude" }),
+                json!({ "cwd": "C:/work/delta", "harness": "Claude" }),
             ),
             ("agent.rename", json!({ "target": "alpha", "name": "beta" })),
             ("agent.move", json!({ "target": "alpha", "parent": "lead" })),
@@ -7068,7 +7069,7 @@ mod tests {
         let err = call(
             &table,
             "agent.spawn",
-            json!({ "backend": "claude", "cwd": "C:/work/gamma", "name": "gamma" }),
+            json!({ "harness": "claude", "cwd": "C:/work/gamma", "name": "gamma" }),
         )
         .expect_err("the create comes back as a save refusal");
 
@@ -7218,7 +7219,7 @@ mod tests {
             let err = call(
                 &table,
                 "agent.spawn",
-                json!({ "backend": "claude", "cwd": "C:/work/gamma", "name": "gamma" }),
+                json!({ "harness": "claude", "cwd": "C:/work/gamma", "name": "gamma" }),
             )
             .expect_err("the launch comes back as a save refusal");
 
@@ -7331,13 +7332,13 @@ mod tests {
             for (name, args) in [
                 (
                     "agent.new",
-                    json!({ "cwd": "C:/bus-store/delta", "backend": "Claude" }),
+                    json!({ "cwd": "C:/bus-store/delta", "harness": "Claude" }),
                 ),
                 ("agent.rename", json!({ "target": "alpha", "name": "beta" })),
                 ("agent.move", json!({ "target": "alpha", "parent": "lead" })),
                 (
                     "agent.spawn",
-                    json!({ "backend": "claude", "cwd": "C:/bus-store/gamma" }),
+                    json!({ "harness": "claude", "cwd": "C:/bus-store/gamma" }),
                 ),
                 ("agent.spawn", json!({ "target": "alpha" })),
             ] {
@@ -7414,7 +7415,7 @@ mod tests {
                 CoreAgentOutputFormat::StreamJson => AgentOutputFormat::StreamJson,
             }
         }
-        let formats = advertised("output_format");
+        let formats = advertised("mode");
         assert!(
             !formats.is_empty(),
             "if the advertisement is empty, this sweep is disarmed"
@@ -7477,7 +7478,7 @@ mod tests {
                 call(
                     &table,
                     "agent.new",
-                    json!({ "cwd": "C:/x", "backend": word, "output_format": spelled }),
+                    json!({ "cwd": "C:/x", "harness": word, "mode": spelled }),
                 )
                 .unwrap_or_else(|e| panic!("{word}/{spelled}: rejected — {}", e.message()));
 
@@ -7500,7 +7501,7 @@ mod tests {
             let err = call(
                 &table,
                 "agent.new",
-                json!({ "cwd": "C:/x", "backend": outside }),
+                json!({ "cwd": "C:/x", "harness": outside }),
             )
             .expect_err("an id the registry does not accept");
             assert_eq!(err.code(), ErrorCode::InvalidArgument, "{outside}");
@@ -7527,7 +7528,7 @@ mod tests {
     /// ★Not giving the field at all is a rejection — it does not silently become claude★. Unspecified used to mean `Claude`; with two backends that default folds 「did not choose」 and 「chose claude」 into one value (already removed from the spawn packet — the daemon's
     /// `MISSING_HARNESS`), and leaving only this door would split that decision per entry.
     #[test]
-    fn new_refuses_an_unspecified_backend_instead_of_defaulting() {
+    fn new_refuses_an_unspecified_harness_instead_of_defaulting() {
         let host = FakeHost::new();
         let (table, notify) = wiring(&host);
 
@@ -7535,7 +7536,7 @@ mod tests {
             .expect_err("not choosing is not choosing claude");
         assert_eq!(err.code(), ErrorCode::InvalidArgument);
         assert!(
-            err.message().contains("backend"),
+            err.message().contains("harness"),
             "must say which field is empty: {}",
             err.message()
         );
@@ -7756,7 +7757,7 @@ mod tests {
         let required = call(
             &table,
             "agent.new",
-            json!({ "cwd": "   ", "backend": "Claude" }),
+            json!({ "cwd": "   ", "harness": "Claude" }),
         )
         .expect_err("the field deciding where to create is blank")
         .message()
@@ -7786,7 +7787,7 @@ mod tests {
         let optional = call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/x", "name": " ", "backend": "Claude" }),
+            json!({ "cwd": "C:/x", "name": " ", "harness": "Claude" }),
         )
         .expect_err("an optional field is blank")
         .message()
@@ -7809,7 +7810,7 @@ mod tests {
         call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/x", "backend": "Claude" }),
+            json!({ "cwd": "C:/x", "harness": "Claude" }),
         )
         .expect("following the omit guidance works");
     }
@@ -7902,7 +7903,7 @@ mod tests {
         call(
             &table,
             "agent.spawn",
-            json!({ "backend": "claude", "cwd": "C:/work/new" }),
+            json!({ "harness": "claude", "cwd": "C:/work/new" }),
         )
         .expect("the create way");
     }
@@ -8032,7 +8033,7 @@ mod tests {
             let born = call(
                 &table,
                 "agent.spawn",
-                json!({ "backend": "claude", "cwd": "C:/work/beta" }),
+                json!({ "harness": "claude", "cwd": "C:/work/beta" }),
             )
             .expect("create and launch");
             assert_eq!(
@@ -8952,7 +8953,7 @@ mod tests {
 
     fn usage_row() -> UsageVendorRow {
         UsageVendorRow {
-            backend: "claude".to_owned(),
+            harness: "claude".to_owned(),
             account_key: "default".to_owned(),
             plan: Some("max".to_owned()),
             windows: vec![UsageWindowRow {
@@ -8983,9 +8984,9 @@ mod tests {
         *usage.row.lock().unwrap() = Some(usage_row());
         let table = usage_table(&usage);
 
-        let got = call(&table, "usage.get", json!({ "backend": "Claude" })).expect("success");
+        let got = call(&table, "usage.get", json!({ "harness": "Claude" })).expect("success");
         let refreshed =
-            call(&table, "usage.refresh", json!({ "backend": "Codex" })).expect("success");
+            call(&table, "usage.refresh", json!({ "harness": "Codex" })).expect("success");
 
         assert_eq!(
             got,
@@ -9016,15 +9017,15 @@ mod tests {
         let usage = Arc::new(FakeUsage::default());
         let table = usage_table(&usage);
         for name in ["usage.get", "usage.refresh"] {
-            let err = call(&table, name, json!({ "backend": "Codex" })).expect_err("no field");
+            let err = call(&table, name, json!({ "harness": "Codex" })).expect_err("no field");
             assert_eq!(err.code(), ErrorCode::NotFound, "{name}");
             assert!(
                 err.message()
-                    .contains("this daemon keeps no usage limits for backend 'codex'"),
+                    .contains("this daemon keeps no usage limits for harness 'codex'"),
                 "{name}: {err}"
             );
             // ADR-0441: an id the registry does not accept keeps the old unknown-backend refusal, before the port is asked.
-            let err = call(&table, name, json!({ "backend": "gemini" })).expect_err("unknown");
+            let err = call(&table, name, json!({ "harness": "gemini" })).expect_err("unknown");
             assert_eq!(
                 (err.code(), err.message()),
                 (
