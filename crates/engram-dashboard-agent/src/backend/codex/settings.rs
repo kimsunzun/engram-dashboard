@@ -22,7 +22,7 @@ use super::thread_lock::{codex_home_from, CODEX_HOME_ENV};
 use crate::backend::settings_check::{
     is, normal_parts, CommandLine, FolderEntry, FolderLoad, FolderLoadKind, FolderLoadSet,
     FolderMalformed, FolderSkillName, FolderUnsure, FrontMatterParser, InstructionLoad, ModeLoads,
-    NativePlaces, NativeSkillRoots, NoticeCodes, SettingsView, SkillFormat, UnsureWhy,
+    NativePlaces, NativeSkillRoots, NoticeCodes, SkillFormat, UnsureWhy,
 };
 use crate::launch::{
     Notice, Reason, CODEX_SAME_NAME_SKILLS, CODEX_TERMINAL_FOLDER_OMITTED, CODEX_TERMINAL_OMITTED,
@@ -63,8 +63,8 @@ pub(crate) static CODEX_SETTINGS_CHECK: CodexSettingsCheck = CodexSettingsCheck;
 
 pub(crate) struct CodexSettingsCheck;
 
-impl SettingsView for CodexSettingsCheck {
-    fn backend(&self) -> &'static str {
+impl CodexSettingsCheck {
+    pub(crate) fn backend(&self) -> &'static str {
         "codex"
     }
 
@@ -72,7 +72,7 @@ impl SettingsView for CodexSettingsCheck {
     /// (`hook_assembly.rs`).
     // ADR-0337
     // ADR-0420
-    fn loads(&self, mode: AgentOutputFormat) -> ModeLoads {
+    pub(crate) fn loads(&self, mode: AgentOutputFormat) -> ModeLoads {
         match mode {
             AgentOutputFormat::StreamJson => ModeLoads {
                 instructions: InstructionLoad::All,
@@ -89,7 +89,7 @@ impl SettingsView for CodexSettingsCheck {
 
     /// Engram's rule for a library skill a codex JSON agent loads: 1–64 characters of `[a-z0-9-]`. The terminal
     /// mode loads no library skills, so no name is an error there (M24-3).
-    fn accepts_skill_name(&self, name: &str, mode: AgentOutputFormat) -> bool {
+    pub(crate) fn accepts_skill_name(&self, name: &str, mode: AgentOutputFormat) -> bool {
         match mode {
             AgentOutputFormat::StreamJson => {
                 (1..=MAX_SKILL_NAME_CHARS).contains(&name.len())
@@ -103,7 +103,7 @@ impl SettingsView for CodexSettingsCheck {
 
     /// codex puts no folder path on its command line — the skill roots travel in JSON.
     // ADR-0341
-    fn folder_entry_blocks(&self, _folder: &Path) -> bool {
+    pub(crate) fn folder_entry_blocks(&self, _folder: &Path) -> bool {
         false
     }
 
@@ -111,7 +111,11 @@ impl SettingsView for CodexSettingsCheck {
     /// [`cmdline::cwd_reaches_codex_unchanged`], the same function the terminal launch translation applies. JSON
     /// passes the folder in JSON.
     // ADR-0353
-    fn working_folder_blocks(&self, cwd: &Path, mode: AgentOutputFormat) -> Option<Reason> {
+    pub(crate) fn working_folder_blocks(
+        &self,
+        cwd: &Path,
+        mode: AgentOutputFormat,
+    ) -> Option<Reason> {
         match mode {
             AgentOutputFormat::Terminal if !cmdline::cwd_reaches_codex_unchanged(cwd) => {
                 Some(reason(
@@ -131,7 +135,7 @@ impl SettingsView for CodexSettingsCheck {
     // ADR-0341
     // ADR-0355
     // ADR-0420
-    fn notice_codes(&self, mode: AgentOutputFormat) -> NoticeCodes {
+    pub(crate) fn notice_codes(&self, mode: AgentOutputFormat) -> NoticeCodes {
         match mode {
             AgentOutputFormat::Terminal => NoticeCodes {
                 omitted: Some(CODEX_TERMINAL_OMITTED),
@@ -148,7 +152,7 @@ impl SettingsView for CodexSettingsCheck {
 
     /// JSON carries rows from the listing; the terminal mode names from it what it omits.
     // ADR-0341
-    fn folder_listing_at_launch(&self, _mode: AgentOutputFormat) -> bool {
+    pub(crate) fn folder_listing_at_launch(&self, _mode: AgentOutputFormat) -> bool {
         true
     }
 
@@ -163,7 +167,7 @@ impl SettingsView for CodexSettingsCheck {
     /// codex through the root. The terminal mode loads nothing from the folder; its `omitted` is the JSON `loads`,
     /// computed by the same code, so the omission notice and the JSON launch cannot disagree.
     // ADR-0341
-    fn folder_load_set(
+    pub(crate) fn folder_load_set(
         &self,
         entries: &[FolderEntry],
         read: &dyn Fn(&Path) -> std::io::Result<String>,
@@ -198,7 +202,7 @@ impl SettingsView for CodexSettingsCheck {
     /// caller's parser, once more after codex's repair when the first parse fails (the error reported is the first
     /// one); the name (whitespace collapsed, else the folder name) has at most 64 characters; the description is
     /// not blank. The terminal mode loads no library skills.
-    fn skill_format(
+    pub(crate) fn skill_format(
         &self,
         file_name: &str,
         folder_name: &str,
@@ -217,14 +221,14 @@ impl SettingsView for CodexSettingsCheck {
         }
     }
 
-    fn command_line_args(&self, raw: &Value) -> Result<Vec<String>, Reason> {
+    pub(crate) fn command_line_args(&self, raw: &Value) -> Result<Vec<String>, Reason> {
         cmdline::config_args(raw)
     }
 
     /// The hook assembly's notices (`codex-hooks-left-off`, `codex-raw-hooks-trusted`) when its line fits — the same
     /// [`cmdline::assembled`] `materialize` calls, so the check counts what goes on the line.
     // ADR-0420
-    fn command_line_fits(&self, line: &CommandLine<'_>) -> Result<Vec<Notice>, Reason> {
+    pub(crate) fn command_line_fits(&self, line: &CommandLine<'_>) -> Result<Vec<Notice>, Reason> {
         cmdline::assembled(line).map(|assembly| assembly.notices)
     }
 
@@ -235,7 +239,7 @@ impl SettingsView for CodexSettingsCheck {
     ///
     /// Not visible here: codex's bundled system skills, the admin config layer, plugin roots and project-root
     /// markers set in the user's codex config. The terminal mode loads no Engram skills, so it needs no notice.
-    fn native_skill_roots(
+    pub(crate) fn native_skill_roots(
         &self,
         places: &NativePlaces<'_>,
         mode: AgentOutputFormat,
@@ -266,7 +270,7 @@ impl SettingsView for CodexSettingsCheck {
 
     /// codex walks its own roots with the same discovery as an extra root (`discover_skills`, hidden folders
     /// skipped, directory links followed except in the bundled system root).
-    fn root_skills(
+    pub(crate) fn root_skills(
         &self,
         entries: &[FolderEntry],
         read: &dyn Fn(&Path) -> std::io::Result<String>,
@@ -289,7 +293,15 @@ impl SettingsView for CodexSettingsCheck {
         }
         set
     }
+
+    /// Codex instructions replace the user's own in both modes (the trait default).
+    pub(crate) fn instructions_append(&self, _mode: AgentOutputFormat) -> bool {
+        false
+    }
 }
+
+// ADR-0441: the native view answers `Ok` with these values.
+crate::infallible_settings_view!(CodexSettingsCheck);
 
 pub(super) fn reason(code: &str, args: Value, line: Option<u32>) -> Reason {
     Reason {

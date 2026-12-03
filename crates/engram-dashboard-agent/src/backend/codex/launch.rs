@@ -34,7 +34,7 @@ use engram_dashboard_platform::fs::same_path;
 
 use super::hook_assembly::{HookAssembly, Subject, TrustEntry};
 use super::{cmdline, CODEX_SETTINGS_CHECK};
-use crate::backend::settings_check::{CommandLine, ConfigOrigin, SettingsView};
+use crate::backend::settings_check::{CommandLine, ConfigOrigin};
 use crate::launch::{
     HookTrust, LaunchArtifacts, LaunchFs, LaunchKit, Reason, SkillRef, SKILL_LINKS_DIR,
     SKILL_LINKS_PARENT,

@@ -519,6 +519,30 @@ pub(crate) fn fresh_spawn_release_session_id(
             || backend::declares_link(harness, command))
 }
 
+/// One activation's launch budget — the launch reply bound from now. An activation entry (a wake, a spawn, a boot restore)
+///   starts it once and hands it to everything that activation asks its harness: the mode decision, the resolve, the spawn
+///   body and the resume-failure classification — no second independent deadline. No caller deadline reaches the manager,
+///   so the budget is measured from where the activation starts.
+// ADR-0360
+// ADR-0441
+pub fn launch_budget() -> CallCtx {
+    CallCtx::until(Instant::now() + Duration::from_secs(crate::types::LAUNCH_REPLY_BOUND_SECS))
+}
+
+/// The harness an activation runs and that activation's launch budget — resolved once at the activation entry and handed
+///   down, so every harness call of one activation answers within one deadline.
+// ADR-0441
+struct LaunchHarness {
+    handle: HarnessHandle,
+    call: CallCtx,
+}
+
+impl LaunchHarness {
+    fn harness(&self) -> &dyn AgentHarness {
+        self.handle.harness()
+    }
+}
+
 /// The **resume handle** this spawn hands to the backend — ★`None` on Fresh even if a value is stored★. This line makes 「`resume_session_id`
 /// exists ⟺ resuming incarnation」 hold for two consumers that look at different arguments (argv assembly looks at `(mode, handle)`, the
 /// reclamation decision at the handle only); only this place could produce "Fresh with a handle". Not passing the mode to the backend is the
@@ -876,61 +900,70 @@ impl AgentManager {
         self.harnesses.clone()
     }
 
-    /// The harness `profile` launches — a `Program` by its kind, a harness through the port (which may wait for a loading
-    ///   harness, so never on an async task). An unavailable harness is a `SpawnFailed` naming it and the reason.
+    /// The harness `profile` launches, with the activation's launch budget `call` — a `Program` by its kind, a harness
+    ///   through the port (which may wait for a loading harness up to `call`, so never on an async task). An unavailable
+    ///   harness is a `SpawnFailed` naming it and the reason.
     // ADR-0441
-    fn resolve_harness(&self, profile: &AgentProfile) -> Result<HarnessHandle, PtyError> {
-        crate::harness_lookup::resolve(
-            self.harnesses.as_ref(),
-            &profile.command,
-            &Self::launch_call_ctx(),
-        )
-        .map_err(|why| {
-            PtyError::SpawnFailed(format!(
-                "agent harness '{}' unavailable: {why}",
-                profile.command.harness_id().unwrap_or_default()
-            ))
-        })
-    }
-
-    /// The context of a launch's harness calls (the port's loading wait included): the launch reply bound from now — no
-    ///   caller deadline reaches the manager, so each launch measures that budget from where it starts.
-    // ADR-0360
-    // ADR-0441
-    fn launch_call_ctx() -> CallCtx {
-        CallCtx::until(Instant::now() + Duration::from_secs(crate::types::LAUNCH_REPLY_BOUND_SECS))
+    fn resolve_harness(
+        &self,
+        profile: &AgentProfile,
+        call: &CallCtx,
+    ) -> Result<LaunchHarness, PtyError> {
+        crate::harness_lookup::resolve(self.harnesses.as_ref(), &profile.command, call)
+            .map(|handle| LaunchHarness {
+                handle,
+                call: *call,
+            })
+            .map_err(|why| {
+                PtyError::SpawnFailed(format!(
+                    "agent harness '{}' unavailable: {why}",
+                    profile.command.harness_id().unwrap_or_default()
+                ))
+            })
     }
 
     /// [`AgentManager::resolve_harness`] for an activation entry: an unavailable harness fails the wake and is recorded as
     ///   that entry's last failure — the agent stays asleep and shows why, never a silent fresh start (ADR-0082).
     // ADR-0172
     // ADR-0441
-    fn resolve_for_activation(&self, profile: &AgentProfile) -> Result<HarnessHandle, PtyError> {
-        self.resolve_harness(profile).inspect_err(|e| {
+    fn resolve_for_activation(
+        &self,
+        profile: &AgentProfile,
+        call: &CallCtx,
+    ) -> Result<LaunchHarness, PtyError> {
+        self.resolve_harness(profile, call).inspect_err(|e| {
             self.note_activation_result(profile.id, None, Some(spawn_error_kind(e)));
         })
     }
 
     /// Whether this stored profile resumes its stored session — the profile-level resume question, asked through the port
-    ///   ([`backend::can_resume_profile`]). `Err` = its harness is unavailable (the reason).
+    ///   within the activation's launch budget `call` ([`backend::can_resume_profile`]). `Err` = its harness is
+    ///   unavailable (the reason).
     // ADR-0185
     // ADR-0441
-    pub fn can_resume_profile(&self, profile: &AgentProfile) -> Result<bool, PtyError> {
-        let harness = self.resolve_harness(profile)?;
+    pub fn can_resume_profile(
+        &self,
+        profile: &AgentProfile,
+        call: &CallCtx,
+    ) -> Result<bool, PtyError> {
+        let harness = self.resolve_harness(profile, call)?;
         Ok(backend::can_resume_profile(harness.harness(), profile))
     }
 
     /// The mode a wake of this stored profile starts in (ADR-0076): `Resume` when asked, or when its harness resumes the stored
-    ///   session ([`AgentManager::can_resume_profile`]); else `Fresh`. `Err` = its harness is unavailable — recorded as the
-    ///   entry's last failure, so the agent stays asleep and shows why (ADR-0082). Blocking (it may wait for a loading harness).
+    ///   session ([`AgentManager::can_resume_profile`]); else `Fresh`. `call` = the activation's launch budget
+    ///   ([`launch_budget`]) — the caller hands the same one to [`AgentManager::activate_profile_within`]. `Err` = its
+    ///   harness is unavailable — recorded as the entry's last failure, so the agent stays asleep and shows why (ADR-0082).
+    ///   Blocking (it may wait for a loading harness).
     // ADR-0185
     // ADR-0441
     pub fn activation_mode(
         &self,
         profile: &AgentProfile,
         resume_requested: bool,
+        call: &CallCtx,
     ) -> Result<SpawnMode, PtyError> {
-        let harness = self.resolve_for_activation(profile)?;
+        let harness = self.resolve_for_activation(profile, call)?;
         Ok(
             if resume_requested || backend::can_resume_profile(harness.harness(), profile) {
                 SpawnMode::Resume
@@ -1398,7 +1431,7 @@ impl AgentManager {
         profile: &AgentProfile,
         mode: SpawnMode,
     ) -> Result<SpawnOutcome, PtyError> {
-        let harness = self.resolve_harness(profile)?;
+        let harness = self.resolve_harness(profile, &launch_budget())?;
         self.spawn_agent_watching_link(&harness, profile, mode, Entry::Caller)
             .map(|(o, _, _)| o)
     }
@@ -1420,12 +1453,14 @@ impl AgentManager {
     // ADR-0341
     fn spawn_agent_watching_link(
         &self,
-        harness: &HarnessHandle,
+        harness: &LaunchHarness,
         profile: &AgentProfile,
         mode: SpawnMode,
         entry: Entry,
     ) -> Result<(SpawnOutcome, Option<LinkWatch>, Option<LaunchNotices>), PtyError> {
-        // ADR-0441: `harness` is the one the activation entry resolved — every harness call of this launch goes to it.
+        // ADR-0441: `harness` is the one the activation entry resolved — every harness call of this launch goes to it, within
+        //   that activation's launch budget.
+        let call = harness.call;
         let harness = harness.harness();
         // ★The reservation is taken **before the roster lookup** — do not revert the order★: on a link declaring a connection it lives **until the
         //   connection outcome** ([`LinkWatch`]), while the session is on the roster but **not yet known to take input**. Looking up first would let a
@@ -1474,8 +1509,6 @@ impl AgentManager {
         // ADR-0360: the folder budgets are per launch.
         // ADR-0334
         let scope = self.launch.kits.begin_launch();
-        // ADR-0441: one deadline for this launch's harness calls, from the launch budget.
-        let call = Self::launch_call_ctx();
         // Preprocessing reads the roster entry, so an absent id (on-the-spot creation) is inserted first (the pre-insert check runs inside).
         // TRD S25 §1-5 (ga) 0
         let inserted = self.ensure_registered(&scope, profile, entry)?;
@@ -1882,6 +1915,20 @@ impl AgentManager {
         mode: SpawnMode,
         delivery: NoticeDelivery,
     ) -> Result<Activated, PtyError> {
+        self.activate_profile_within(profile, mode, delivery, &launch_budget())
+    }
+
+    /// [`AgentManager::activate_profile_reporting`] within a launch budget the caller already started — a caller that decided
+    ///   the mode first ([`AgentManager::activation_mode`]) hands the same `call` here, so one activation runs on one deadline.
+    // ADR-0360
+    // ADR-0441
+    pub fn activate_profile_within(
+        &self,
+        profile: &AgentProfile,
+        mode: SpawnMode,
+        delivery: NoticeDelivery,
+        call: &CallCtx,
+    ) -> Result<Activated, PtyError> {
         // ★Before answering 「it is up」, check 「an activation without an outcome yet」 — do not revert the order★: on a link declaring a connection the
         //   incarnation on the roster may not yet take input ([`LinkWatch`]) and the request opening that interval holds the reservation; answering `Ok`
         //   (running) to a second activation would let it **hold as alive an agent about to die** when the first fails and collects it.
@@ -1917,8 +1964,9 @@ impl AgentManager {
             });
         }
 
-        // ADR-0441: the activation resolves its harness once here and hands it down to the spawn and the resume verdict.
-        let harness = self.resolve_for_activation(profile)?;
+        // ADR-0441: the activation resolves its harness once here, within its launch budget, and hands both down to the spawn
+        //   and the resume verdict.
+        let harness = self.resolve_for_activation(profile, call)?;
         if mode == SpawnMode::Fresh {
             // ★The record is made inside it — writing here would make two clearing points★ (only the place that saw the outcome knows what happened; as the Resume branch leaving it to `resume_no_fallback`).
             let outcome = self.spawn_fresh_settled(&harness, profile, Entry::Caller);
@@ -2146,7 +2194,7 @@ impl AgentManager {
     // ADR-0341
     fn spawn_fresh_settled(
         &self,
-        harness: &HarnessHandle,
+        harness: &LaunchHarness,
         profile: &AgentProfile,
         entry: Entry,
     ) -> Result<(SpawnOutcome, Option<LaunchNotices>), PtyError> {
@@ -2417,7 +2465,7 @@ impl AgentManager {
         // ADR-0185: the resume axis — **does not ask who issued** the stored sid (that axis is `assigns_session_id` at spawn). One rule with the other activation entries, held by dispatch.
         // ADR-0441: the profile-level question and the activation share one handle; an unavailable harness fails this restore
         //   with its reason (recorded — ADR-0082: no silent fresh start).
-        let harness = match self.resolve_for_activation(profile) {
+        let harness = match self.resolve_for_activation(profile, &launch_budget()) {
             Ok(harness) => harness,
             Err(e) => {
                 return RestoreOutcome::Failed {
@@ -2479,7 +2527,7 @@ impl AgentManager {
     // ADR-0341
     fn resume_no_fallback(
         &self,
-        harness: &HarnessHandle,
+        harness: &LaunchHarness,
         profile: &AgentProfile,
         entry: Entry,
     ) -> Result<(RestoreOutcome, Option<AgentInfo>, Option<LaunchNotices>), PtyError> {
@@ -2572,6 +2620,7 @@ impl AgentManager {
             None => self.early_activation_verdict(
                 profile.id,
                 harness.harness(),
+                &harness.call,
                 EARLY_EXIT_WINDOW,
                 LINK_RESOLUTION_BACKSTOP,
             ),
@@ -2592,12 +2641,9 @@ impl AgentManager {
                     );
                 } else {
                     // If the kind cannot be recognized from the evidence, the contextual default — 「early exit right after resume」 (retryable).
-                    let kind = backend::resume_failure_kind(
-                        harness.harness(),
-                        &evidence,
-                        &CallCtx::capped(),
-                    )
-                    .unwrap_or(AgentFailureKind::EarlyExitAfterResume);
+                    let kind =
+                        backend::resume_failure_kind(harness.harness(), &evidence, &harness.call)
+                            .unwrap_or(AgentFailureKind::EarlyExitAfterResume);
                     self.note_activation_result(profile.id, Some(spawned.epoch), Some(kind));
                     tracing::warn!(
                         agent = %profile.id,
@@ -2631,9 +2677,8 @@ impl AgentManager {
             //   never runs, so `tear_down_failed_activation` below collects it with the existing 2 verbs (its doc: why the manager). It does not conflict with
             //   ADR-0082 「kill nothing」 (an observed corpse vs an incarnation whose terminal point never stood).
             EarlyVerdict::LinkFailed { reason } => {
-                let kind =
-                    backend::resume_failure_kind(harness.harness(), &reason, &CallCtx::capped())
-                        .unwrap_or(AgentFailureKind::EarlyExitAfterResume);
+                let kind = backend::resume_failure_kind(harness.harness(), &reason, &harness.call)
+                    .unwrap_or(AgentFailureKind::EarlyExitAfterResume);
                 let reason = format!("resume connection failed: {reason}");
                 // ★★Cleanup **first** — before the record★★: the record takes the profile mutex, which the session id record path may hold **across a disk write**; reversed,
                 //   that stall would become 「never kills the child」 — the backstop exists for exactly that stall. (The old reason 「kill first sets `Killed`, indistinguishable
@@ -2722,6 +2767,8 @@ impl AgentManager {
         &self,
         id: AgentId,
         harness: &dyn AgentHarness,
+        // The activation's launch budget — the resume-failure classification answers within it.
+        call: &CallCtx,
         window: Duration,
         // ★This branch is only for links without a connection axis, so it does not use the backstop★ — the argument keeps the two decisions' call shape the same; being unused is the contract.
         _link_backstop: Duration,
@@ -2755,11 +2802,9 @@ impl AgentManager {
                     evidence: Self::terminal_evidence(&session),
                 };
             }
-            if let Some(kind) = backend::resume_failure_kind(
-                harness,
-                &session.diagnostic_tail(),
-                &CallCtx::capped(),
-            ) {
+            if let Some(kind) =
+                backend::resume_failure_kind(harness, &session.diagnostic_tail(), call)
+            {
                 return EarlyVerdict::Diagnosed(kind);
             }
             if Instant::now() >= deadline {
@@ -4756,7 +4801,9 @@ mod tests {
             }
             seed_earlier_failure(&manager, profile.id);
             assert!(
-                manager.activation_mode(&profile, false).is_err(),
+                manager
+                    .activation_mode(&profile, false, &launch_budget())
+                    .is_err(),
                 "{unavailable:?}"
             );
             assert_eq!(
@@ -4784,12 +4831,16 @@ mod tests {
         let manager = bare_manager();
         let mut claude = claude_profile_that_cannot_launch();
         assert_eq!(
-            manager.activation_mode(&claude, false).unwrap(),
+            manager
+                .activation_mode(&claude, false, &launch_budget())
+                .unwrap(),
             SpawnMode::Fresh
         );
         claude.backend_session_id = Some(Uuid::new_v4());
         assert_eq!(
-            manager.activation_mode(&claude, false).unwrap(),
+            manager
+                .activation_mode(&claude, false, &launch_budget())
+                .unwrap(),
             SpawnMode::Resume
         );
         let mut program = claude.clone();
@@ -4798,12 +4849,14 @@ mod tests {
             crate::harness_lookup::HarnessUnavailable::Unknown,
         )));
         assert_eq!(
-            none.activation_mode(&program, false).unwrap(),
+            none.activation_mode(&program, false, &launch_budget())
+                .unwrap(),
             SpawnMode::Fresh,
             "a program launch never asks the registry"
         );
         assert_eq!(
-            none.activation_mode(&program, true).unwrap(),
+            none.activation_mode(&program, true, &launch_budget())
+                .unwrap(),
             SpawnMode::Resume
         );
         let _ = std::fs::remove_dir(&claude.cwd);
@@ -4857,7 +4910,7 @@ mod tests {
         ));
         assert!(matches!(
             manager.spawn_fresh_settled(
-                &manager.resolve_harness(&fresh).unwrap(),
+                &manager.resolve_harness(&fresh, &launch_budget()).unwrap(),
                 &fresh,
                 Entry::Caller
             ),
@@ -4865,7 +4918,7 @@ mod tests {
         ));
         assert!(matches!(
             manager.resume_no_fallback(
-                &manager.resolve_harness(&resume).unwrap(),
+                &manager.resolve_harness(&resume, &launch_budget()).unwrap(),
                 &resume,
                 Entry::Caller
             ),
@@ -5378,6 +5431,7 @@ mod tests {
             id,
             crate::backend::native::native_harness(&claude_terminal_command())
                 .expect("a native launch"),
+            &launch_budget(),
             Duration::from_secs(30),
             LINK_RESOLUTION_BACKSTOP,
         );
@@ -5420,6 +5474,7 @@ mod tests {
             id,
             crate::backend::native::native_harness(&claude_terminal_command())
                 .expect("a native launch"),
+            &launch_budget(),
             Duration::from_millis(250),
             LINK_RESOLUTION_BACKSTOP,
         );
@@ -5452,6 +5507,7 @@ mod tests {
             id,
             crate::backend::native::native_harness(&claude_terminal_command())
                 .expect("a native launch"),
+            &launch_budget(),
             Duration::from_secs(5),
             LINK_RESOLUTION_BACKSTOP,
         );
@@ -7065,6 +7121,7 @@ mod tests {
             profile.id,
             crate::backend::native::native_harness(&claude_terminal_command())
                 .expect("a native launch"),
+            &launch_budget(),
             Duration::from_secs(10),
             LINK_RESOLUTION_BACKSTOP,
         ) else {
@@ -7246,40 +7303,116 @@ mod tests {
             .replace(",)", ")")
     }
 
-    /// A launch's harness calls answer within the launch budget: [`AgentManager::launch_call_ctx`] is the launch reply bound
-    /// from now, and both the activation's resolve and the spawn body take their context from it — not the shorter call cap
-    /// of a caller without a budget.
+    /// One activation, one launch budget: [`launch_budget`] is the launch reply bound from now; the activation entries start
+    /// it once (a wake through [`AgentManager::activate_profile_reporting`], [`AgentManager::spawn_agent`], boot restore)
+    /// or take the caller's ([`AgentManager::activation_mode`] · [`AgentManager::activate_profile_within`]), and every
+    /// harness call of that activation — the resolve, the spawn body, the resume-failure classification — answers within
+    /// that same one. Pinned in the source: a fresh budget or the shorter call cap anywhere below the entries fails here.
     // ADR-0360
     // ADR-0441
     #[test]
-    fn a_launch_takes_its_harness_call_deadline_from_the_launch_budget() {
+    fn one_activation_runs_its_harness_calls_on_one_launch_budget() {
         let bound = Duration::from_secs(crate::types::LAUNCH_REPLY_BOUND_SECS);
         assert!(
             bound > crate::backend::CALL_CAP,
             "the premise: the budget is longer than the call cap"
         );
         let before = Instant::now();
-        let ctx = AgentManager::launch_call_ctx();
+        let ctx = launch_budget();
         let after = Instant::now();
         assert!(
             ctx.deadline() >= before + bound && ctx.deadline() <= after + bound,
             "the deadline is the launch reply bound from now"
         );
-        let resolve = squashed_production_body("fn resolve_harness(", "fn launch_call_ctx(");
+
+        let src = include_str!("manager.rs");
+        let production = src.split("mod tests {").next().expect("production section");
         assert!(
-            resolve.contains("&Self::launch_call_ctx())"),
-            "the activation's resolve does not take the launch budget: {resolve}"
-        );
-        let spawning =
-            squashed_production_body("fn spawn_agent_watching_link(", "pub fn activate_profile(");
-        assert!(
-            spawning.contains("letcall=Self::launch_call_ctx();"),
-            "the spawn body does not take the launch budget"
-        );
-        assert!(
-            !spawning.contains("CallCtx::capped()") && !resolve.contains("CallCtx::capped()"),
+            !production.contains("CallCtx::capped()"),
             "a launch fell back to the call cap"
         );
+        // Exactly the three entries that start a budget of their own.
+        for (start, end) in [
+            (
+                "pub fn activate_profile_reporting(",
+                "pub fn activate_profile_within(",
+            ),
+            ("pub fn spawn_agent(", "fn spawn_agent_watching_link("),
+            ("fn restore_one(", "fn resume_no_fallback("),
+        ] {
+            assert!(
+                squashed_production_body(start, end).contains("&launch_budget()"),
+                "{start} starts no launch budget"
+            );
+        }
+        assert_eq!(
+            production.matches("launch_budget()").count(),
+            4,
+            "a launch budget is started somewhere other than the definition and the three entries"
+        );
+        // Everything below the entries takes the budget it is handed.
+        for (start, end, call) in [
+            (
+                "fn resolve_harness(",
+                "fn resolve_for_activation(",
+                "crate::harness_lookup::resolve(self.harnesses.as_ref(),&profile.command,call)",
+            ),
+            (
+                "fn resolve_for_activation(",
+                "pub fn can_resume_profile(",
+                "self.resolve_harness(profile,call)",
+            ),
+            (
+                "pub fn can_resume_profile(",
+                "pub fn activation_mode(",
+                "self.resolve_harness(profile,call)",
+            ),
+            (
+                "pub fn activation_mode(",
+                "pub fn turns(",
+                "self.resolve_for_activation(profile,call)",
+            ),
+            (
+                "pub fn activate_profile_within(",
+                "pub fn create_and_activate(",
+                "self.resolve_for_activation(profile,call)",
+            ),
+            (
+                "fn spawn_agent_watching_link(",
+                "pub fn activate_profile(",
+                "letcall=harness.call;",
+            ),
+            (
+                "fn resume_no_fallback(",
+                "fn tear_down_failed_activation(",
+                "resume_failure_kind(harness.harness(),&reason,&harness.call)",
+            ),
+            (
+                "fn resume_no_fallback(",
+                "fn tear_down_failed_activation(",
+                "resume_failure_kind(harness.harness(),&evidence,&harness.call)",
+            ),
+            (
+                "fn resume_no_fallback(",
+                "fn tear_down_failed_activation(",
+                "self.early_activation_verdict(profile.id,harness.harness(),&harness.call,",
+            ),
+            (
+                "fn early_activation_verdict(",
+                "fn link_activation_verdict(",
+                "resume_failure_kind(harness,&session.diagnostic_tail(),call)",
+            ),
+        ] {
+            let body = squashed_production_body(start, end);
+            assert!(
+                body.contains(call),
+                "{start} does not use the budget it is handed: {body}"
+            );
+            assert!(
+                !body.contains("launch_budget()"),
+                "{start} starts a second, independent budget"
+            );
+        }
     }
 
     /// ★The queued input registry is carried on the spawn path (ADR-0231)★ — wiring pinned in the source: the core gets this incarnation's new registry + the manager's waiting-list table, registered **before** the sessions

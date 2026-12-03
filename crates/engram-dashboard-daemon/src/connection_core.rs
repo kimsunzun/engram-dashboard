@@ -13,12 +13,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use engram_dashboard_agent::commands::{
-    create_and_start, created_but_not_started, CreateRefused, NewAgent, MISSING_HARNESS,
+    blank_program_refusal, create_and_start, created_but_not_started, CreateRefused, NewAgent,
+    NewLaunch, MISSING_HARNESS,
 };
 use engram_dashboard_agent::harness_lookup::{door_ids, unknown_id_text, HarnessLookup};
 use engram_dashboard_agent::launch::{notice_row, Notice};
-use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::manager::RenameOutcome as CoreRenameOutcome;
+use engram_dashboard_agent::manager::{launch_budget, AgentManager};
 use engram_dashboard_agent::manager::{Activated, NoticeDelivery};
 use engram_dashboard_agent::profile::RestoreReport as CoreRestoreReport;
 use engram_dashboard_agent::profile::SpawnMode;
@@ -611,7 +612,7 @@ fn unknown_harness_text(harnesses: &dyn HarnessLookup, word: &str, tail: &str) -
 const CREATE_PROFILE_DEFAULT_MODE: CoreAgentOutputFormat = CoreAgentOutputFormat::Terminal;
 
 /// The wire launch → the core launch a `CreateProfile` stores. `Err` = the refusal text: an id the registry does not accept
-/// now (no wait), or a mode it does not launch in — nothing is stored either way.
+/// now (no wait), a mode it does not launch in, or a blank program — nothing is stored either way.
 /// ★Both arms carry what they were given★: a mode left out takes `CreateProfile`'s own default
 /// ([`CREATE_PROFILE_DEFAULT_MODE`]); `SpawnByCwd` does not come here — the agent crate's creation body holds its default.
 // ADR-0441
@@ -620,9 +621,11 @@ fn create_profile_launch(
     launch: WireSpawnCommand,
 ) -> Result<CoreSpawnCommand, String> {
     match launch {
-        WireSpawnCommand::Program { program, args } => {
-            Ok(CoreSpawnCommand::Program { program, args })
-        }
+        // A blank program is refused like `agent.newProgram` refuses it — a profile that runs nothing never wakes.
+        WireSpawnCommand::Program { program, args } => match blank_program_refusal(&program) {
+            Some(text) => Err(format!("{text} Not created.")),
+            None => Ok(CoreSpawnCommand::Program { program, args }),
+        },
         WireSpawnCommand::Harness {
             harness,
             mode,
@@ -1576,39 +1579,44 @@ impl ConnectionCore {
                 request_id,
                 deliver_notices,
             } => {
-                let (harness, mode) = match launch {
+                // ADR-0441: the launch shape is carried as sent — a harness with its mode and extra arguments, or a program
+                //   (resolved by its kind, never through the registry).
+                let launch = match launch {
                     None => {
                         reply(sink, request_id, Err(MISSING_HARNESS.to_string()));
                         return DispatchFlow::Continue;
                     }
-                    Some(WireSpawnCommand::Program { .. }) => {
-                        reply(
-                            sink,
-                            request_id,
-                            Err("SpawnByCwd creates an agent harness — register a program with CreateProfile, then start it. Not spawned.".to_string()),
-                        );
-                        return DispatchFlow::Continue;
+                    Some(WireSpawnCommand::Program { program, args }) => {
+                        NewLaunch::Program { program, args }
                     }
-                    Some(WireSpawnCommand::Harness { harness, mode, .. }) => {
-                        (harness, mode.map(output_format_from_wire))
+                    Some(WireSpawnCommand::Harness {
+                        harness,
+                        mode,
+                        extra_args,
+                    }) => {
+                        // ADR-0441: the daemon is the one authority on ids — an id the registry does not accept now is
+                        //   refused here, without waiting, with the unknown-backend wording the shell used to give.
+                        if self.harnesses.known(&harness).is_err() {
+                            reply(
+                                sink,
+                                request_id,
+                                Err(unknown_harness_text(
+                                    self.harnesses.as_ref(),
+                                    &harness,
+                                    "Not spawned.",
+                                )),
+                            );
+                            return DispatchFlow::Continue;
+                        }
+                        NewLaunch::Harness {
+                            harness,
+                            mode: mode.map(output_format_from_wire),
+                            extra_args,
+                        }
                     }
                 };
-                // ADR-0441: the daemon is the one authority on ids — an id the registry does not accept now is refused here,
-                //   without waiting, with the unknown-backend wording the shell used to give.
-                if self.harnesses.known(&harness).is_err() {
-                    reply(
-                        sink,
-                        request_id,
-                        Err(unknown_harness_text(
-                            self.harnesses.as_ref(),
-                            &harness,
-                            "Not spawned.",
-                        )),
-                    );
-                    return DispatchFlow::Continue;
-                }
-                // The body checks the id and the mode before anything is registered, so a refusal leaves no profile and
-                //   writes no last failure (ADR-0172).
+                // The body checks the launch (the id and the mode, or a blank program) before anything is registered, so
+                //   a refusal leaves no profile and writes no last failure (ADR-0172).
                 // ADR-0270
                 let harnesses = self.harnesses.clone();
                 let roster = RosterFanout::new(self.fanout.clone(), manager.clone());
@@ -1624,8 +1632,7 @@ impl ConnectionCore {
                         NewAgent {
                             cwd,
                             name: None,
-                            backend: harness,
-                            mode,
+                            launch,
                             harnesses: harnesses.as_ref(),
                             delivery: delivery_for(deliver_notices),
                         },
@@ -1647,6 +1654,12 @@ impl ConnectionCore {
                             &word,
                             "Not spawned.",
                         ),
+                        launch_blocked: None,
+                        created_agent_id: None,
+                    },
+                    Ok(Err(CreateRefused::BlankProgram { text })) => AgentEvent::Error {
+                        request_id: Some(request_id),
+                        message: format!("{text} Not spawned."),
                         launch_blocked: None,
                         created_agent_id: None,
                     },
@@ -1818,12 +1831,16 @@ impl ConnectionCore {
                         //   harness fails this wake with its reason (recorded — ADR-0082).
                         let mgr = manager.clone();
                         let profile_for_task = profile.clone();
+                        // ADR-0441: one launch budget for this wake — the mode decision and the activation answer within
+                        //   the same deadline.
                         let started = tokio::task::spawn_blocking(move || {
-                            let mode = mgr.activation_mode(&profile_for_task, resume)?;
-                            mgr.activate_profile_reporting(
+                            let call = launch_budget();
+                            let mode = mgr.activation_mode(&profile_for_task, resume, &call)?;
+                            mgr.activate_profile_within(
                                 &profile_for_task,
                                 mode,
                                 NoticeDelivery::Withheld,
+                                &call,
                             )
                         })
                         .await
@@ -2764,7 +2781,9 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(_, l)| {
-                (l.contains(".activate_profile(") || l.contains(".activate_profile_reporting("))
+                (l.contains(".activate_profile(")
+                    || l.contains(".activate_profile_reporting(")
+                    || l.contains(".activate_profile_within("))
                     && !l.trim_start().starts_with("//")
             })
             .map(|(i, _)| i)
@@ -5806,8 +5825,8 @@ mod tests {
                 assert_eq!(*request_id, Some(req));
                 assert_eq!(message.as_str(), MISSING_HARNESS);
                 assert!(
-                    message.contains("`launch`") && message.contains("harness.list"),
-                    "must say which field and where the ids are: {message}"
+                    message.contains("required") && message.contains("harness.list"),
+                    "must say the harness is required and where the ids are: {message}"
                 );
             }
             other => panic!("expected an Error: {other:?}"),
@@ -5924,6 +5943,109 @@ mod tests {
     fn the_production_core_checks_ids_through_the_managers_registry() {
         let (core, _rx) = test_core();
         assert!(Arc::ptr_eq(&core.harnesses, &core.manager.harnesses()));
+    }
+
+    /// The native registry plus a plugin harness `gemini` that is listed but cannot launch yet (`NotYetSupported`).
+    struct WithANotYetSupportedPlugin;
+
+    impl HarnessLookup for WithANotYetSupportedPlugin {
+        fn get(
+            &self,
+            id: &str,
+            ctx: &engram_dashboard_agent::backend::CallCtx,
+        ) -> Result<
+            engram_dashboard_agent::harness_lookup::HarnessHandle,
+            engram_dashboard_agent::harness_lookup::HarnessUnavailable,
+        > {
+            self.known(id)?;
+            engram_dashboard_agent::backend::native::NativeHarnesses.get(id, ctx)
+        }
+
+        fn known(
+            &self,
+            id: &str,
+        ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
+            if fold_harness_id(id) == "gemini" {
+                return Err(
+                    engram_dashboard_agent::harness_lookup::HarnessUnavailable::NotYetSupported,
+                );
+            }
+            engram_dashboard_agent::backend::native::NativeHarnesses.known(id)
+        }
+
+        fn list(&self) -> Vec<engram_dashboard_agent::harness_lookup::HarnessListing> {
+            let mut rows = engram_dashboard_agent::backend::native::native_listings();
+            rows.push(engram_dashboard_agent::harness_lookup::HarnessListing {
+                id: "gemini".into(),
+                name: "Gemini".into(),
+                source: engram_dashboard_agent::harness_lookup::HarnessSource::Plugin,
+                selectable: false,
+                selectable_why: Some("available in a later version".into()),
+                modes: vec![],
+                plugin: Some("g".into()),
+                folder: Some("D:/plugins/g".into()),
+                state: engram_dashboard_agent::harness_lookup::HarnessListState::Ready,
+                icon: None,
+            });
+            rows
+        }
+    }
+
+    /// The wire doors refuse a plugin harness that cannot launch yet exactly like an unknown id — no profile, nothing
+    /// started (ADR-0441 decision 3).
+    // ADR-0441
+    #[tokio::test]
+    async fn the_wire_doors_refuse_a_not_yet_supported_harness_like_an_unknown_id() {
+        let (core, _rx) = test_core();
+        let core = core.with_harnesses(Arc::new(WithANotYetSupportedPlugin));
+        for (door, word) in [("SpawnByCwd", "Gemini"), ("CreateProfile", " gemini ")] {
+            let req = rid();
+            let command = match door {
+                "SpawnByCwd" => AgentCommand::SpawnByCwd {
+                    cwd: missing_cwd(),
+                    launch: wire_launch(word),
+                    request_id: req,
+                    deliver_notices: false,
+                },
+                _ => AgentCommand::CreateProfile {
+                    name: "p".into(),
+                    cwd: missing_cwd(),
+                    env: vec![],
+                    auto_restore: false,
+                    launch: wire_launch(word),
+                    request_id: req,
+                },
+            };
+            let tail = if door == "SpawnByCwd" {
+                "Not spawned."
+            } else {
+                "Not created."
+            };
+            let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+            let mock = MockOutboundSink::new(tx);
+            core.dispatch(command, &ConnectionSession::new(1), &mock)
+                .await;
+            match mock.events().as_slice() {
+                [AgentEvent::Error {
+                    request_id,
+                    message,
+                    ..
+                }] => {
+                    assert_eq!(*request_id, Some(req), "{door}");
+                    assert_eq!(
+                        message.as_str(),
+                        format!(
+                            "unknown backend '{w}' (unknown variant `{w}`, expected `claude` or `codex`). {tail}",
+                            w = word.trim()
+                        ),
+                        "{door}"
+                    );
+                }
+                other => panic!("{door}: one Error expected: {other:?}"),
+            }
+        }
+        assert!(core.manager.agent_snapshots().is_empty(), "nothing stored");
+        assert!(core.manager.list_agents().is_empty(), "nothing started");
     }
 
     /// The wire doors refuse an id the registry does not accept now — unknown, or a plugin harness that cannot launch yet —
@@ -8113,6 +8235,114 @@ mod tests {
                 ["ProfileListUpdated", "AgentListUpdated"],
                 "the roster is announced once"
             );
+        }
+
+        /// `SpawnByCwd` carries the launch shape as sent into the stored profile: a harness with its extra arguments, and a
+        /// program by its kind (no registry lookup) — the row left by a block after the add shows what the start ran with.
+        // ADR-0441
+        #[tokio::test]
+        async fn a_ws_spawn_by_cwd_carries_extra_args_and_programs_into_the_stored_launch() {
+            for (launch, stored) in [
+                (
+                    WireSpawnCommand::Harness {
+                        harness: " Codex ".into(),
+                        mode: Some(WireAgentOutputFormat::Terminal),
+                        extra_args: vec!["--foo".into(), "bar baz".into()],
+                    },
+                    CoreSpawnCommand::harness(
+                        "codex",
+                        CoreAgentOutputFormat::Terminal,
+                        vec!["--foo".into(), "bar baz".into()],
+                    ),
+                ),
+                (
+                    WireSpawnCommand::Program {
+                        program: "cmd.exe".into(),
+                        args: vec!["/k".into(), "echo hi".into()],
+                    },
+                    CoreSpawnCommand::program("cmd.exe", vec!["/k".into(), "echo hi".into()]),
+                ),
+            ] {
+                let (core, _fanout) = test_core_with_kits(Arc::new(BlocksAfterTheAdd {
+                    blocked: blocked(),
+                    passed_once: StdMutex::default(),
+                }));
+                let events = dispatch_events(
+                    &core,
+                    AgentCommand::SpawnByCwd {
+                        cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                        launch: Some(launch),
+                        request_id: rid(),
+                        deliver_notices: false,
+                    },
+                )
+                .await;
+                assert!(
+                    matches!(
+                        events.as_slice(),
+                        [AgentEvent::Error {
+                            created_agent_id: Some(_),
+                            ..
+                        }]
+                    ),
+                    "{stored:?}: {events:?}"
+                );
+                let rows = core.manager.agent_snapshots();
+                let [row] = rows.as_slice() else {
+                    panic!("one registered row expected: {rows:?}");
+                };
+                assert_eq!(row.command, stored);
+                assert!(core.manager.list_agents().is_empty(), "nothing started");
+            }
+        }
+
+        /// A blank program is refused at both creation packets like `agent.newProgram` refuses it — nothing stored.
+        // ADR-0441
+        #[tokio::test]
+        async fn a_ws_blank_program_is_refused_at_both_creation_packets() {
+            for door in ["SpawnByCwd", "CreateProfile"] {
+                let (core, _fanout) = test_core_with_kits(Arc::new(BlocksAfterTheAdd {
+                    blocked: blocked(),
+                    passed_once: StdMutex::default(),
+                }));
+                let launch = Some(WireSpawnCommand::Program {
+                    program: "  ".into(),
+                    args: vec![],
+                });
+                let command = match door {
+                    "SpawnByCwd" => AgentCommand::SpawnByCwd {
+                        cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                        launch,
+                        request_id: rid(),
+                        deliver_notices: false,
+                    },
+                    _ => AgentCommand::CreateProfile {
+                        name: "p".into(),
+                        cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                        env: vec![],
+                        auto_restore: false,
+                        launch,
+                        request_id: rid(),
+                    },
+                };
+                let tail = if door == "SpawnByCwd" {
+                    "Not spawned."
+                } else {
+                    "Not created."
+                };
+                match dispatch_events(&core, command).await.as_slice() {
+                    [AgentEvent::Error { message, .. }] => assert_eq!(
+                        message.as_str(),
+                        format!("{} {tail}", blank_program_refusal("  ").expect("blank")),
+                        "{door}"
+                    ),
+                    other => panic!("{door}: one Error expected: {other:?}"),
+                }
+                assert!(
+                    core.manager.agent_snapshots().is_empty(),
+                    "{door}: nothing stored"
+                );
+            }
         }
 
         /// A WS create blocked before the add names no agent, leaves no row and announces nothing.

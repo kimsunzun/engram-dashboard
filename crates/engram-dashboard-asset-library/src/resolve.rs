@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 use engram_dashboard_agent::backend::hooks::path_rule;
 use engram_dashboard_agent::backend::settings_check::{InstructionLoad, ModeLoads, SkillFormat};
-use engram_dashboard_agent::backend::{CallCtx, SettingsView};
+use engram_dashboard_agent::backend::{CallCtx, HarnessCallError, SettingsView};
 use engram_dashboard_agent::launch::{
     escape_controls, BlockReason, LaunchBlocked, Notice, Reason, BUILTIN_UNAVAILABLE,
     FOLDER_ITEM_PREFIX,
@@ -46,7 +46,7 @@ use engram_dashboard_agent::profile::AgentOutputFormat;
 use engram_dashboard_platform::fs::{path_key, PathKey};
 use serde_json::{json, Map, Value};
 
-use crate::backends::{known_id, Backends};
+use crate::backends::{harness_unavailable_reason, known_id, Backends};
 use crate::builtin::Builtins;
 use crate::catalog::{key, Catalog, ItemContent, ItemKind};
 use crate::folder::FolderStatus;
@@ -402,14 +402,21 @@ pub fn resolve(
     backends: &dyn Backends,
     ctx: &CallCtx,
 ) -> Resolution {
-    let agent = match (&target.backend, target.mode) {
-        (Some(word), Some(mode)) => backends.for_word(word, ctx).ready().map(|check| Agent {
-            loads: check.loads(mode),
-            check,
-            mode,
-        }),
-        _ => None,
-    };
+    // ADR-0441: a harness that cannot say what its mode loads fails the resolution closed (one ② row below).
+    let mut unanswered = None;
+    let agent =
+        match (&target.backend, target.mode) {
+            (Some(word), Some(mode)) => backends.for_word(word, ctx).ready().and_then(|check| {
+                match check.loads(mode, ctx) {
+                    Ok(loads) => Some(Agent { check, mode, loads }),
+                    Err(why) => {
+                        unanswered = Some((check.backend(), why));
+                        None
+                    }
+                }
+            }),
+            _ => None,
+        };
     let mut walk = Walk {
         lookup,
         backends,
@@ -423,8 +430,12 @@ pub fn resolve(
         omitted_instructions: Vec::new(),
         omitted_skills: Vec::new(),
         omitted_hooks: Vec::new(),
+        harness_failed: false,
         out: Resolution::default(),
     };
+    if let Some((harness, why)) = unanswered {
+        walk.answered::<()>(harness, Err(why));
+    }
     let default = AssetRef::BuiltIn(BuiltinId::DefaultPreset);
     let roots = target
         .default_preset
@@ -600,6 +611,8 @@ struct Walk<'l> {
     omitted_skills: Vec<String>,
     /// Hooks this mode does not load, as spelled.
     omitted_hooks: Vec<String>,
+    /// The agent's harness failed a settings call — its one ② row is recorded.
+    harness_failed: bool,
     out: Resolution,
 }
 
@@ -911,11 +924,20 @@ impl<'l> Walk<'l> {
                 self.omitted_skills.push(name.clone());
                 return;
             }
-            let refusal = match check_skill(&*agent.check, agent.mode, file_name, folder, text) {
+            let harness = agent.check.backend();
+            let format = check_skill(&*agent.check, agent.mode, file_name, folder, text, self.ctx);
+            let Some(format) = self.answered(harness, format) else {
+                return;
+            };
+            let refusal = match format {
                 SkillFormat::Invalid(refusal) => Some(refusal),
                 SkillFormat::Valid { .. } | SkillFormat::NotChecked => {
-                    (!agent.check.accepts_skill_name(name, agent.mode))
-                        .then(|| reason(SKILL_NAME_INVALID, json!({ "name": name }), None))
+                    let accepted = agent.check.accepts_skill_name(name, agent.mode, self.ctx);
+                    match self.answered(harness, accepted) {
+                        Some(accepted) => (!accepted)
+                            .then(|| reason(SKILL_NAME_INVALID, json!({ "name": name }), None)),
+                        None => return,
+                    }
                 }
             };
             if let Some(refusal) = refusal {
@@ -955,7 +977,11 @@ impl<'l> Walk<'l> {
             return;
         };
         if let Some(agent) = self.agent.clone().filter(|agent| !agent.loads.hooks) {
-            match agent.check.notice_codes(agent.mode).hooks_omitted {
+            let codes = agent.check.notice_codes(agent.mode, self.ctx);
+            let Some(codes) = self.answered(agent.check.backend(), codes) else {
+                return;
+            };
+            match codes.hooks_omitted {
                 Some(_) => self.omitted_hooks.push(spelling),
                 None => {
                     let args = json!({ "path": spelling });
@@ -987,7 +1013,8 @@ impl<'l> Walk<'l> {
             return;
         }
         if let Some(agent) = self.agent.clone() {
-            if agent.check.folder_entry_blocks(path) {
+            let blocks = agent.check.folder_entry_blocks(path, self.ctx);
+            if self.answered(agent.check.backend(), blocks) == Some(true) {
                 let args = json!({ "path": path.to_string_lossy() });
                 let refused = reason(FOLDER_PATH_CLI_UNSAFE, args, Some(folder.line));
                 self.broken(folder_item(path), via, refused);
@@ -1064,7 +1091,10 @@ impl<'l> Walk<'l> {
         let Some(agent) = self.agent.clone() else {
             return;
         };
-        let codes = agent.check.notice_codes(agent.mode);
+        let codes = agent.check.notice_codes(agent.mode, self.ctx);
+        let Some(codes) = self.answered(agent.check.backend(), codes) else {
+            return;
+        };
         let left_out = !self.omitted_instructions.is_empty() || !self.omitted_skills.is_empty();
         if let (Some(code), true) = (codes.omitted, left_out) {
             let args = json!({
@@ -1087,6 +1117,24 @@ impl<'l> Walk<'l> {
             .map(|skill| (skill.name, skill.file, skill.via))
             .collect();
         out
+    }
+
+    /// The answer of a settings call of this walk's agent; a harness that could not answer is one ② row
+    /// ([`harness_unavailable_reason`]) for the walk and `None` — the resolution fails closed, never reads the miss as an
+    /// answer.
+    // ADR-0441
+    fn answered<T>(&mut self, harness: &str, answer: Result<T, HarnessCallError>) -> Option<T> {
+        match answer {
+            Ok(value) => Some(value),
+            Err(why) => {
+                if !self.harness_failed {
+                    self.harness_failed = true;
+                    let row = harness_unavailable_reason(harness, why.reason());
+                    self.broken(harness.to_owned(), &[], row);
+                }
+                None
+            }
+        }
     }
 
     fn broken(&mut self, item: String, via: &[String], why: Reason) {

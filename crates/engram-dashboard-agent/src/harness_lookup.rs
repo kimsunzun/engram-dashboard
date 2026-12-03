@@ -95,8 +95,8 @@ pub trait HarnessLookup: Send + Sync {
     ///   answer both with the unknown-backend wording ([`unknown_id_text`]).
     fn known(&self, id: &str) -> Result<(), HarnessUnavailable>;
 
-    /// Every harness, built-in first, then the scanned plugins in scan order (a plugin whose manifest failed is one diagnostic
-    ///   row). Reads states, never waits.
+    /// Every harness, built-in first, then the scanned plugins in scan order (a plugin that admitted no harness — an
+    ///   unreadable manifest, a refused id — is one diagnostic row). Reads states, never waits.
     fn list(&self) -> Vec<HarnessListing>;
 }
 

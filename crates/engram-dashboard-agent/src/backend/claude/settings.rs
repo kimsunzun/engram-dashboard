@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use crate::backend::settings_check::{
     is, normal_parts, CommandLine, FolderEntry, FolderLoad, FolderLoadKind, FolderLoadSet,
     FolderUnsure, FrontMatterError, FrontMatterParser, InstructionLoad, ModeLoads, NativePlaces,
-    NativeSkillRoots, NoticeCodes, SettingsView, SkillFormat, SubagentFrontMatter, UnsureWhy,
+    NativeSkillRoots, NoticeCodes, SkillFormat, SubagentFrontMatter, UnsureWhy,
 };
 use crate::launch::{Notice, Reason};
 use crate::profile::AgentOutputFormat;
@@ -26,14 +26,14 @@ const NFKC_COLONS: [char; 5] = [':', '\u{2A74}', '\u{FE13}', '\u{FE55}', '\u{FF1
 
 pub(crate) struct ClaudeSettingsCheck;
 
-impl SettingsView for ClaudeSettingsCheck {
-    fn backend(&self) -> &'static str {
+impl ClaudeSettingsCheck {
+    pub(crate) fn backend(&self) -> &'static str {
         "claude"
     }
 
     /// Hook components load in both modes — one layer of the merged settings each.
     // ADR-0420
-    fn loads(&self, _mode: AgentOutputFormat) -> ModeLoads {
+    pub(crate) fn loads(&self, _mode: AgentOutputFormat) -> ModeLoads {
         ModeLoads {
             instructions: InstructionLoad::All,
             skills: true,
@@ -42,37 +42,41 @@ impl SettingsView for ClaudeSettingsCheck {
     }
 
     /// claude derives a skill's name from its folder itself, so no name is an error here (M24-3).
-    fn accepts_skill_name(&self, _name: &str, _mode: AgentOutputFormat) -> bool {
+    pub(crate) fn accepts_skill_name(&self, _name: &str, _mode: AgentOutputFormat) -> bool {
         true
     }
 
     /// Each folder entry goes on the claude command line as `--add-dir <folder>`, and claude runs through
     /// `cmd.exe /c` on Windows ([`engram_dashboard_platform::shell::console_command`]).
     // ADR-0341
-    fn folder_entry_blocks(&self, folder: &Path) -> bool {
+    pub(crate) fn folder_entry_blocks(&self, folder: &Path) -> bool {
         !engram_dashboard_platform::shell::path_is_cli_safe(folder)
     }
 
     /// claude takes its working folder from the spawn, never from its command line.
-    fn working_folder_blocks(&self, _cwd: &Path, _mode: AgentOutputFormat) -> Option<Reason> {
+    pub(crate) fn working_folder_blocks(
+        &self,
+        _cwd: &Path,
+        _mode: AgentOutputFormat,
+    ) -> Option<Reason> {
         None
     }
 
     /// claude loads every material in both modes and reads its folder entries itself — nothing to tell.
     // ADR-0420
-    fn notice_codes(&self, _mode: AgentOutputFormat) -> NoticeCodes {
+    pub(crate) fn notice_codes(&self, _mode: AgentOutputFormat) -> NoticeCodes {
         NoticeCodes::default()
     }
 
     /// claude gets each folder entry as `--add-dir` and reads it itself.
     // ADR-0341
-    fn folder_listing_at_launch(&self, _mode: AgentOutputFormat) -> bool {
+    pub(crate) fn folder_listing_at_launch(&self, _mode: AgentOutputFormat) -> bool {
         false
     }
 
     /// claude takes the merged instructions with `--append-system-prompt-file`, which appends to its own prompt.
     // ADR-0387
-    fn instructions_append(&self, _mode: AgentOutputFormat) -> bool {
+    pub(crate) fn instructions_append(&self, _mode: AgentOutputFormat) -> bool {
         true
     }
 
@@ -96,7 +100,7 @@ impl SettingsView for ClaudeSettingsCheck {
     /// ([`engram_dashboard_platform::fs::same_path`]); the `.md` suffix of walked files compares exactly, as
     /// claude's walker does.
     // ADR-0341
-    fn folder_load_set(
+    pub(crate) fn folder_load_set(
         &self,
         entries: &[FolderEntry],
         read: &dyn Fn(&Path) -> std::io::Result<String>,
@@ -144,7 +148,7 @@ impl SettingsView for ClaudeSettingsCheck {
     }
 
     /// claude loads a library skill from its placed folder without a format check of ours.
-    fn skill_format(
+    pub(crate) fn skill_format(
         &self,
         _file_name: &str,
         _folder_name: &str,
@@ -156,17 +160,17 @@ impl SettingsView for ClaudeSettingsCheck {
     }
 
     /// The raw claude value goes into the merged `--settings` file, never onto the command line.
-    fn command_line_args(&self, _raw: &Value) -> Result<Vec<String>, Reason> {
+    pub(crate) fn command_line_args(&self, _raw: &Value) -> Result<Vec<String>, Reason> {
         Ok(vec![])
     }
 
     /// No claude command-line budget is claimed, and the line raises no notice.
-    fn command_line_fits(&self, _line: &CommandLine<'_>) -> Result<Vec<Notice>, Reason> {
+    pub(crate) fn command_line_fits(&self, _line: &CommandLine<'_>) -> Result<Vec<Notice>, Reason> {
         Ok(vec![])
     }
 
     /// No same-name notice for claude.
-    fn native_skill_roots(
+    pub(crate) fn native_skill_roots(
         &self,
         _places: &NativePlaces<'_>,
         _mode: AgentOutputFormat,
@@ -174,7 +178,7 @@ impl SettingsView for ClaudeSettingsCheck {
         NativeSkillRoots::default()
     }
 
-    fn root_skills(
+    pub(crate) fn root_skills(
         &self,
         _entries: &[FolderEntry],
         _read: &dyn Fn(&Path) -> std::io::Result<String>,
@@ -183,6 +187,9 @@ impl SettingsView for ClaudeSettingsCheck {
         FolderLoadSet::default()
     }
 }
+
+// ADR-0441: the native view answers `Ok` with these values.
+crate::infallible_settings_view!(ClaudeSettingsCheck);
 
 /// Whether claude loads one native file of `kind` other than a command — `Err` = not predicted (see [`UnsureWhy`]).
 fn decide(

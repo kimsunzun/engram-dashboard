@@ -72,6 +72,15 @@ pub enum HarnessCallError {
     Unavailable(String),
 }
 
+impl HarnessCallError {
+    /// The reason alone, without the kind's prefix — for a caller that renders its own text around it.
+    pub fn reason(&self) -> &str {
+        match self {
+            HarnessCallError::Refused(reason) | HarnessCallError::Unavailable(reason) => reason,
+        }
+    }
+}
+
 impl std::fmt::Display for HarnessCallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

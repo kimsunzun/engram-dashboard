@@ -96,7 +96,7 @@ Name clashes happen rarely. Then pointing by name is refused with CONFLICT, and 
 The agent harnesses (agent program kinds such as Claude Code or Codex) the daemon loaded from its plugin folders. This one does not need a dashboard window.
 
   {tool} harness.list
-      One row per harness: id (the word other commands take; a plugin refused because its id is already taken is listed under that id as Error) · name · plugin · modes (terminal · chat) · folder · state (Loading · Ready · Error · Disabled) · error (why it is Error or Disabled)
+      One row per harness: id (the word other commands take; a plugin that admitted no harness is one Error row under its folder name) · name · plugin · modes (terminal · chat) · folder · state (Loading · Ready · Error · Disabled) · error (why it is Error or Disabled)
 ## window
 {tool} window — windows · tabs · areas (splits), placing and moving agents in them, reading the layout.
 

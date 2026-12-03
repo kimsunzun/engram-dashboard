@@ -556,6 +556,7 @@ pub enum AgentEvent {
     /// already read.
     // ADR-0441
     HarnessesChanged {
+        #[ts(type = "number")]
         revision: u64,
     },
 

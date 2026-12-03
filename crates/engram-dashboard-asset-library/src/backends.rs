@@ -16,6 +16,7 @@ use std::sync::Arc;
 use engram_dashboard_agent::backend::native::NativeHarnesses;
 use engram_dashboard_agent::backend::{CallCtx, SettingsView};
 use engram_dashboard_agent::harness_lookup::{HarnessLookup, HarnessUnavailable};
+use engram_dashboard_agent::launch::{escape_controls, Reason, AGENT_HARNESS_UNAVAILABLE};
 use engram_dashboard_agent::profile::fold_harness_id;
 
 /// A harness's settings answer.
@@ -66,6 +67,17 @@ pub trait Backends: Send + Sync {
     fn all(&self, ctx: &CallCtx) -> Vec<(String, SettingsAnswer)>;
 }
 
+/// The reason of a harness that could not answer a settings question (`why` = its reason): a launch check fails closed on it
+/// and preset editing shows it — never an unknown word (ADR-0441).
+// ADR-0441
+pub(crate) fn harness_unavailable_reason(harness: &str, why: &str) -> Reason {
+    Reason {
+        code: AGENT_HARNESS_UNAVAILABLE.to_owned(),
+        args: serde_json::json!({ "harness": escape_controls(harness), "why": escape_controls(why) }),
+        line: None,
+    }
+}
+
 /// The id a known `word` is stored and compared as — `None` = no harness has it.
 pub(crate) fn known_id(backends: &dyn Backends, word: &str) -> Option<String> {
     backends.knows(word).then(|| fold_harness_id(word))
@@ -95,6 +107,11 @@ impl Backends for AgentBackends {
     }
 
     fn for_word(&self, word: &str, ctx: &CallCtx) -> SettingsAnswer {
+        // ADR-0441: the no-wait known-id check first — a word no harness the doors accept has (unknown, or a plugin harness
+        //   that cannot launch yet) answers `Unknown` at once, never after a loading wait.
+        if self.0.known(word).is_err() {
+            return SettingsAnswer::Unknown;
+        }
         match self.0.get(word, ctx) {
             // A plugin harness that cannot launch yet answers like a word no harness has, as before plugins.
             Err(HarnessUnavailable::Unknown | HarnessUnavailable::NotYetSupported) => {
@@ -137,7 +154,7 @@ pub(crate) mod fake {
         FrontMatterParser, InstructionLoad, ModeLoads, NativePlaces, NativeSkillRoots, NoticeCodes,
         SkillFormat,
     };
-    use engram_dashboard_agent::backend::{CallCtx, SettingsView};
+    use engram_dashboard_agent::backend::{CallCtx, HarnessCallError, SettingsView};
     use engram_dashboard_agent::launch::{Notice, Reason};
     use engram_dashboard_agent::profile::AgentOutputFormat;
     use serde_json::Value;
@@ -187,7 +204,7 @@ pub(crate) mod fake {
         }
     }
 
-    impl SettingsView for WordOnly {
+    impl WordOnly {
         fn backend(&self) -> &'static str {
             self.0
         }
@@ -249,7 +266,12 @@ pub(crate) mod fake {
         ) -> FolderLoadSet {
             unimplemented!("word-only fake")
         }
+        fn instructions_append(&self, _: AgentOutputFormat) -> bool {
+            false
+        }
     }
+
+    engram_dashboard_agent::infallible_settings_view!(WordOnly);
 
     /// A registry of any views — the native harnesses' real ones beside [`Scripted`] fakes that stand for a harness the
     /// registry admits later. A test that reads a fake's records after the run leaks it and passes the `'static`
@@ -319,23 +341,49 @@ pub(crate) mod fake {
         fn backend(&self) -> &'static str {
             self.0.backend()
         }
-        fn loads(&self, mode: AgentOutputFormat) -> ModeLoads {
-            self.0.loads(mode)
+        fn loads(
+            &self,
+            mode: AgentOutputFormat,
+            ctx: &CallCtx,
+        ) -> Result<ModeLoads, HarnessCallError> {
+            self.0.loads(mode, ctx)
         }
-        fn accepts_skill_name(&self, name: &str, mode: AgentOutputFormat) -> bool {
-            self.0.accepts_skill_name(name, mode)
+        fn accepts_skill_name(
+            &self,
+            name: &str,
+            mode: AgentOutputFormat,
+            ctx: &CallCtx,
+        ) -> Result<bool, HarnessCallError> {
+            self.0.accepts_skill_name(name, mode, ctx)
         }
-        fn folder_entry_blocks(&self, folder: &Path) -> bool {
-            self.0.folder_entry_blocks(folder)
+        fn folder_entry_blocks(
+            &self,
+            folder: &Path,
+            ctx: &CallCtx,
+        ) -> Result<bool, HarnessCallError> {
+            self.0.folder_entry_blocks(folder, ctx)
         }
-        fn working_folder_blocks(&self, cwd: &Path, mode: AgentOutputFormat) -> Option<Reason> {
-            self.0.working_folder_blocks(cwd, mode)
+        fn working_folder_blocks(
+            &self,
+            cwd: &Path,
+            mode: AgentOutputFormat,
+            ctx: &CallCtx,
+        ) -> Result<Option<Reason>, HarnessCallError> {
+            self.0.working_folder_blocks(cwd, mode, ctx)
         }
-        fn notice_codes(&self, mode: AgentOutputFormat) -> NoticeCodes {
-            self.0.notice_codes(mode)
+        fn notice_codes(
+            &self,
+            mode: AgentOutputFormat,
+            ctx: &CallCtx,
+        ) -> Result<NoticeCodes, HarnessCallError> {
+            self.0.notice_codes(mode, ctx)
         }
-        fn folder_listing_at_launch(&self, mode: AgentOutputFormat) -> bool {
-            self.0.folder_listing_at_launch(mode)
+        fn folder_listing_at_launch(
+            &self,
+            mode: AgentOutputFormat,
+            ctx: &CallCtx,
+        ) -> Result<bool, HarnessCallError> {
+            self.0.folder_listing_at_launch(mode, ctx)
         }
         fn folder_load_set(
             &self,
@@ -343,8 +391,9 @@ pub(crate) mod fake {
             read: &dyn Fn(&Path) -> std::io::Result<String>,
             parser: &dyn FrontMatterParser,
             mode: AgentOutputFormat,
-        ) -> FolderLoadSet {
-            self.0.folder_load_set(entries, read, parser, mode)
+            ctx: &CallCtx,
+        ) -> Result<FolderLoadSet, HarnessCallError> {
+            self.0.folder_load_set(entries, read, parser, mode, ctx)
         }
         fn skill_format(
             &self,
@@ -353,33 +402,152 @@ pub(crate) mod fake {
             text: &str,
             parser: &dyn FrontMatterParser,
             mode: AgentOutputFormat,
-        ) -> SkillFormat {
+            ctx: &CallCtx,
+        ) -> Result<SkillFormat, HarnessCallError> {
             self.0
-                .skill_format(file_name, folder_name, text, parser, mode)
+                .skill_format(file_name, folder_name, text, parser, mode, ctx)
         }
-        fn command_line_args(&self, raw: &Value) -> Result<Vec<String>, Reason> {
-            self.0.command_line_args(raw)
+        fn command_line_args(
+            &self,
+            raw: &Value,
+            ctx: &CallCtx,
+        ) -> Result<Result<Vec<String>, Reason>, HarnessCallError> {
+            self.0.command_line_args(raw, ctx)
         }
-        fn command_line_fits(&self, line: &CommandLine<'_>) -> Result<Vec<Notice>, Reason> {
-            self.0.command_line_fits(line)
+        fn command_line_fits(
+            &self,
+            line: &CommandLine<'_>,
+            ctx: &CallCtx,
+        ) -> Result<Result<Vec<Notice>, Reason>, HarnessCallError> {
+            self.0.command_line_fits(line, ctx)
         }
-        fn instructions_append(&self, mode: AgentOutputFormat) -> bool {
-            self.0.instructions_append(mode)
+        fn instructions_append(
+            &self,
+            mode: AgentOutputFormat,
+            ctx: &CallCtx,
+        ) -> Result<bool, HarnessCallError> {
+            self.0.instructions_append(mode, ctx)
         }
         fn native_skill_roots(
             &self,
             places: &NativePlaces<'_>,
             mode: AgentOutputFormat,
-        ) -> NativeSkillRoots {
-            self.0.native_skill_roots(places, mode)
+            ctx: &CallCtx,
+        ) -> Result<NativeSkillRoots, HarnessCallError> {
+            self.0.native_skill_roots(places, mode, ctx)
         }
         fn root_skills(
             &self,
             entries: &[FolderEntry],
             read: &dyn Fn(&Path) -> std::io::Result<String>,
             parser: &dyn FrontMatterParser,
-        ) -> FolderLoadSet {
-            self.0.root_skills(entries, read, parser)
+            ctx: &CallCtx,
+        ) -> Result<FolderLoadSet, HarnessCallError> {
+            self.0.root_skills(entries, read, parser, ctx)
+        }
+    }
+
+    /// A view whose harness never answers: every settings question is `Unavailable(<word> busy)` — what a guest past its
+    /// deadline or switched off answers (ADR-0441).
+    pub(crate) struct Failing(pub &'static str);
+
+    impl Failing {
+        fn why(&self) -> HarnessCallError {
+            HarnessCallError::Unavailable(format!("{} busy", self.0))
+        }
+    }
+
+    impl SettingsView for Failing {
+        fn backend(&self) -> &'static str {
+            self.0
+        }
+        fn loads(&self, _: AgentOutputFormat, _: &CallCtx) -> Result<ModeLoads, HarnessCallError> {
+            Err(self.why())
+        }
+        fn accepts_skill_name(
+            &self,
+            _: &str,
+            _: AgentOutputFormat,
+            _: &CallCtx,
+        ) -> Result<bool, HarnessCallError> {
+            Err(self.why())
+        }
+        fn folder_entry_blocks(&self, _: &Path, _: &CallCtx) -> Result<bool, HarnessCallError> {
+            Err(self.why())
+        }
+        fn working_folder_blocks(
+            &self,
+            _: &Path,
+            _: AgentOutputFormat,
+            _: &CallCtx,
+        ) -> Result<Option<Reason>, HarnessCallError> {
+            Err(self.why())
+        }
+        fn notice_codes(
+            &self,
+            _: AgentOutputFormat,
+            _: &CallCtx,
+        ) -> Result<NoticeCodes, HarnessCallError> {
+            Err(self.why())
+        }
+        fn folder_listing_at_launch(
+            &self,
+            _: AgentOutputFormat,
+            _: &CallCtx,
+        ) -> Result<bool, HarnessCallError> {
+            Err(self.why())
+        }
+        fn folder_load_set(
+            &self,
+            _: &[FolderEntry],
+            _: &dyn Fn(&Path) -> std::io::Result<String>,
+            _: &dyn FrontMatterParser,
+            _: AgentOutputFormat,
+            _: &CallCtx,
+        ) -> Result<FolderLoadSet, HarnessCallError> {
+            Err(self.why())
+        }
+        fn skill_format(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &dyn FrontMatterParser,
+            _: AgentOutputFormat,
+            _: &CallCtx,
+        ) -> Result<SkillFormat, HarnessCallError> {
+            Err(self.why())
+        }
+        fn command_line_args(
+            &self,
+            _: &Value,
+            _: &CallCtx,
+        ) -> Result<Result<Vec<String>, Reason>, HarnessCallError> {
+            Err(self.why())
+        }
+        fn command_line_fits(
+            &self,
+            _: &CommandLine<'_>,
+            _: &CallCtx,
+        ) -> Result<Result<Vec<Notice>, Reason>, HarnessCallError> {
+            Err(self.why())
+        }
+        fn native_skill_roots(
+            &self,
+            _: &NativePlaces<'_>,
+            _: AgentOutputFormat,
+            _: &CallCtx,
+        ) -> Result<NativeSkillRoots, HarnessCallError> {
+            Err(self.why())
+        }
+        fn root_skills(
+            &self,
+            _: &[FolderEntry],
+            _: &dyn Fn(&Path) -> std::io::Result<String>,
+            _: &dyn FrontMatterParser,
+            _: &CallCtx,
+        ) -> Result<FolderLoadSet, HarnessCallError> {
+            Err(self.why())
         }
     }
 
@@ -458,7 +626,7 @@ pub(crate) mod fake {
         }
     }
 
-    impl SettingsView for Scripted {
+    impl Scripted {
         fn backend(&self) -> &'static str {
             self.word
         }
@@ -610,6 +778,8 @@ pub(crate) mod fake {
             FolderLoadSet::default()
         }
     }
+
+    engram_dashboard_agent::infallible_settings_view!(Scripted);
 }
 
 #[cfg(test)]
@@ -683,6 +853,47 @@ mod tests {
         }
         fn list(&self) -> Vec<HarnessListing> {
             Vec::new()
+        }
+    }
+
+    /// A port whose `known` refuses — `get` would wait, so it must not be asked.
+    struct Refuses(HarnessUnavailable, std::sync::atomic::AtomicUsize);
+
+    impl HarnessLookup for Refuses {
+        fn get(&self, _: &str, _: &CallCtx) -> Result<HarnessHandle, HarnessUnavailable> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(HarnessUnavailable::Loading)
+        }
+        fn known(&self, _: &str) -> Result<(), HarnessUnavailable> {
+            Err(self.0.clone())
+        }
+        fn list(&self) -> Vec<HarnessListing> {
+            Vec::new()
+        }
+    }
+
+    /// `for_word` asks the no-wait known-id check first: an id the doors do not accept answers `Unknown` without asking
+    /// `get` (which may wait for a loading harness) — tag classification never waits (ADR-0441).
+    #[test]
+    fn for_word_answers_unknown_from_the_no_wait_check_without_asking_get() {
+        for refusal in [
+            HarnessUnavailable::Unknown,
+            HarnessUnavailable::NotYetSupported,
+        ] {
+            let port = Arc::new(Refuses(refusal.clone(), Default::default()));
+            let backends = AgentBackends::new(port.clone());
+            assert!(
+                matches!(
+                    backends.for_word("gemini", &CallCtx::capped()),
+                    SettingsAnswer::Unknown
+                ),
+                "{refusal:?}"
+            );
+            assert_eq!(
+                port.1.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "{refusal:?}: get was asked"
+            );
         }
     }
 

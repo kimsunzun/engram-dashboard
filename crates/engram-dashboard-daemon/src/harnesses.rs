@@ -199,8 +199,8 @@ mod tests {
     }
 
     /// The registry answers the native harnesses first and by any spelling; a ready plugin harness is listed but not
-    /// selectable and answers `NotYetSupported`; a plugin claiming a built-in id is its own error and the built-in still
-    /// answers; an id nobody has is unknown (ADR-0441).
+    /// selectable and answers `NotYetSupported`; a plugin claiming a built-in id is one diagnostic row under its folder name
+    /// (never a second `claude` row) and the built-in still answers; an id nobody has is unknown (ADR-0441).
     #[test]
     fn natives_come_first_and_plugin_harnesses_cannot_launch_yet() {
         let root = temp("rows");
@@ -225,8 +225,13 @@ mod tests {
                 ("claude", HarnessSource::Builtin),
                 ("codex", HarnessSource::Builtin),
                 ("gemini", HarnessSource::Plugin),
-                ("claude", HarnessSource::Plugin),
+                ("thief", HarnessSource::Plugin),
             ]
+        );
+        assert_eq!(
+            rows.iter().filter(|r| r.id == "claude").count(),
+            1,
+            "{rows:?}"
         );
         let gemini = &rows[2];
         assert!(!gemini.selectable && gemini.selectable_why.as_deref() == Some(LATER_VERSION));
@@ -237,6 +242,8 @@ mod tests {
         );
         let thief = &rows[3];
         assert!(matches!(&thief.state, HarnessListState::Error(why) if why.contains("built-in")));
+        assert_eq!(thief.name, "thief", "nothing from the refused manifest");
+        assert!(thief.modes.is_empty() && !thief.selectable);
 
         assert_eq!(
             harnesses.get(" Claude ", &ctx).map(|h| h.id().to_owned()),

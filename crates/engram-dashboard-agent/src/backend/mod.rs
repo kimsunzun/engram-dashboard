@@ -816,10 +816,18 @@ mod tests {
     fn every_mode_that_loads_no_hooks_names_them() {
         for check in settings_views() {
             for mode in [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson] {
-                if check.loads(mode).hooks {
+                let ctx = CallCtx::capped();
+                if check
+                    .loads(mode, &ctx)
+                    .expect("a native view answers")
+                    .hooks
+                {
                     continue;
                 }
-                let code = check.notice_codes(mode).hooks_omitted;
+                let code = check
+                    .notice_codes(mode, &ctx)
+                    .expect("a native view answers")
+                    .hooks_omitted;
                 assert!(
                     code.is_some_and(|code| !code.is_empty()),
                     "`{}` {mode:?} loads no hooks but names no hooks_omitted code: {code:?}",

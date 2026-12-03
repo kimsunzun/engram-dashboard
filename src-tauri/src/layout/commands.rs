@@ -1715,7 +1715,7 @@ async fn verb_spawn_into(
     let at = optional_text("at", args.at.as_deref())?
         .map(|word| Ok::<_, CommandError>((spatial_token("at", word)?, word)))
         .transpose()?;
-    // ★backend is not normalized here★: "an explicit backend is refused before spawn" is the apply service's rule (ADR-0058); folding an empty string into absence would loosen it only at this entrance.
+    // ★backend is passed on as given★: the apply service folds a blank one into "none chosen" ([`apply::SpawnChoice::of`]) and the daemon is the only place that refuses an id — a missing one with the missing-harness text, an unknown one with the unknown wording (ADR-0441 · ADR-0448).
     let placed = match at {
         // The word picks an area, so accepting it together with tab · area ids would leave it unknown which one wins.
         Some(_) if tab.is_some() || slot.is_some() => {

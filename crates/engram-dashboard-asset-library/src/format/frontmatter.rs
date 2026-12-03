@@ -270,7 +270,9 @@ mod tests {
             file,
             folder,
             text,
+            &CallCtx::capped(),
         )
+        .expect("a native view answers")
     }
 
     fn skill(text: &str) -> SkillFormat {

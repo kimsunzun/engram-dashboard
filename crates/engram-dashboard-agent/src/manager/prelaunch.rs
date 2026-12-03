@@ -2141,8 +2141,8 @@ mod tests {
 
     // ── source order ──
 
-    /// Cuts the production section between `start` and `end`, drops comment lines and removes all whitespace (the same shape as the helper of
-    /// that name in the `manager.rs` tests).
+    /// Cuts the production section between `start` and `end`, drops comment lines, removes all whitespace and folds trailing commas
+    /// (`,}` · `,)`) — the same shape as `squashed_production_body` in the `manager.rs` tests, so a rustfmt line split reads the same.
     fn squashed(src: &str, start: &str, end: &str) -> String {
         let production = src.split("mod tests {").next().expect("production section");
         let body = production
@@ -2160,6 +2160,8 @@ mod tests {
             .collect::<String>()
             .split_whitespace()
             .collect::<String>()
+            .replace(",}", "}")
+            .replace(",)", ")")
     }
 
     fn assert_in_order(body: &str, needles: &[&str]) {
@@ -2289,10 +2291,10 @@ mod tests {
                 "self.control.provision(",
                 "letartifacts=backend::materialize(harness,&profile.command,&kit,&cwd,&*self.launch.fs,&call)",
                 "backend::build_command_spec(",
-                "control_endpoint.clone(),&artifacts,&call,)",
+                "control_endpoint.clone(),&artifacts,&call)",
                 "self.probe_spec(&spec,&artifacts)?;",
-                "control_endpoint.as_ref(),&artifacts,)?;",
-                "launch_lease:kit_guard.lease(),",
+                "control_endpoint.as_ref(),&artifacts)?;",
+                "launch_lease:kit_guard.lease()",
                 "self.spawn_session(profile.id,spec,parts,epoch,seed_events,incarnation)?;",
                 "kit_guard.disarm();",
             ],

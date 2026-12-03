@@ -10,11 +10,11 @@
 // TRD S25 step-7 §3-6
 
 use engram_dashboard_agent::backend::settings_check::SkillFormat;
-use engram_dashboard_agent::backend::{CallCtx, SettingsView};
-use engram_dashboard_agent::launch::{escape_controls, Reason, AGENT_HARNESS_UNAVAILABLE};
+use engram_dashboard_agent::backend::{CallCtx, HarnessCallError, SettingsView};
+use engram_dashboard_agent::launch::Reason;
 use engram_dashboard_agent::profile::AgentOutputFormat;
 
-use crate::backends::{Backends, SettingsAnswer};
+use crate::backends::{harness_unavailable_reason, Backends, SettingsAnswer};
 use crate::format::{SettingsDoc, YamlFrontMatter};
 
 /// What [`check_settings`] found in one settings asset.
@@ -42,12 +42,11 @@ pub fn check_settings(
             let line = Some(field.line);
             let reason = match backends.for_word(&field.name, ctx) {
                 SettingsAnswer::Unknown => return None,
-                SettingsAnswer::Unavailable(why) => Reason {
-                    code: AGENT_HARNESS_UNAVAILABLE.to_owned(),
-                    args: serde_json::json!({ "harness": escape_controls(&field.name), "why": escape_controls(&why) }),
-                    line: None,
+                SettingsAnswer::Unavailable(why) => harness_unavailable_reason(&field.name, &why),
+                SettingsAnswer::Ready(view) => match view.command_line_args(&field.value, ctx) {
+                    Ok(answer) => answer.err()?,
+                    Err(why) => harness_unavailable_reason(&field.name, why.reason()),
                 },
-                SettingsAnswer::Ready(view) => view.command_line_args(&field.value).err()?,
             };
             Some((field.name.clone(), Reason { line, ..reason }))
         })
@@ -57,14 +56,16 @@ pub fn check_settings(
 
 /// The backend's format check of one library skill in `mode`, with the library's front-matter parser
 /// ([`YamlFrontMatter`]). `file_name` = the file's own name, `folder` = the skill folder's name, `text` = the whole file.
+/// `Err` = the harness could not answer within `ctx`.
 pub fn check_skill(
     backend: &dyn SettingsView,
     mode: AgentOutputFormat,
     file_name: &str,
     folder: &str,
     text: &str,
-) -> SkillFormat {
-    backend.skill_format(file_name, folder, text, &YamlFrontMatter, mode)
+    ctx: &CallCtx,
+) -> Result<SkillFormat, HarnessCallError> {
+    backend.skill_format(file_name, folder, text, &YamlFrontMatter, mode, ctx)
 }
 
 #[cfg(test)]
@@ -105,6 +106,38 @@ mod tests {
     }
 
     // ── settings ────────────────────────────────────────────────────────────────
+
+    /// A field whose harness view cannot answer is the harness-unavailable problem at its line — never a pass (ADR-0441).
+    // ADR-0441
+    #[test]
+    fn a_field_whose_harness_does_not_answer_is_the_unavailable_problem_at_its_line() {
+        let failing: std::sync::Arc<dyn SettingsView> =
+            std::sync::Arc::new(crate::backends::fake::Failing("gemini"));
+        let verdict = check_settings(
+            &settings(
+                "gemini: [a=b]
+",
+            ),
+            &Registry(vec![failing]),
+            &CallCtx::capped(),
+        );
+        assert_eq!(verdict.problems.len(), 1, "{verdict:?}");
+        let (field, reason) = &verdict.problems[0];
+        assert_eq!(
+            (
+                field.as_str(),
+                reason.code.as_str(),
+                reason.line,
+                &reason.args
+            ),
+            (
+                "gemini",
+                engram_dashboard_agent::launch::AGENT_HARNESS_UNAVAILABLE,
+                Some(3),
+                &json!({ "harness": "gemini", "why": "gemini busy" })
+            )
+        );
+    }
 
     /// The codex port's three refusals reach the verdict with the field's line and the port's own reason.
     #[test]
@@ -287,7 +320,9 @@ mod tests {
             "SKILL.md",
             "s",
             empty,
-        );
+            &CallCtx::capped(),
+        )
+        .expect("answers");
         assert!(
             matches!(&invalid, SkillFormat::Invalid(reason) if reason.code == "codex-skill-description-empty"),
             "{invalid:?}"
@@ -298,8 +333,10 @@ mod tests {
                 AgentOutputFormat::StreamJson,
                 "SKILL.md",
                 "s",
-                empty
-            ),
+                empty,
+                &CallCtx::capped(),
+            )
+            .expect("answers"),
             SkillFormat::NotChecked
         );
         assert_eq!(
@@ -308,8 +345,10 @@ mod tests {
                 AgentOutputFormat::Terminal,
                 "SKILL.md",
                 "s",
-                empty
-            ),
+                empty,
+                &CallCtx::capped(),
+            )
+            .expect("answers"),
             SkillFormat::NotChecked,
             "the mode reaches the port"
         );
@@ -320,7 +359,9 @@ mod tests {
             "SKILL.md",
             "s",
             "please refuse",
-        );
+            &CallCtx::capped(),
+        )
+        .expect("answers");
         assert!(
             matches!(&refused, SkillFormat::Invalid(reason) if reason.code == "fakebe-skill-refused"),
             "{refused:?}"

@@ -2479,10 +2479,15 @@ mod tests {
             &self,
             _: &AgentProfile,
             _: SpawnMode,
+            _: &crate::backend::CallCtx,
         ) -> Result<StartedAgent, PtyError> {
             unreachable!("not a library call")
         }
-        fn activation_mode(&self, _: &AgentProfile) -> Result<SpawnMode, PtyError> {
+        fn activation_mode(
+            &self,
+            _: &AgentProfile,
+            _: &crate::backend::CallCtx,
+        ) -> Result<SpawnMode, PtyError> {
             unreachable!("not a library call")
         }
         fn create_and_activate(

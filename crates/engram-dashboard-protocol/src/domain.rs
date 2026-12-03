@@ -525,7 +525,7 @@ mod tests {
     /// A harness launch without `mode` (a create packet leaving the door's default) reads as `None` — never as a pinned mode.
     // ADR-0441
     #[test]
-    fn codex_spawn_command_without_output_format_defaults_to_terminal() {
+    fn a_harness_launch_without_mode_reads_as_no_mode() {
         let packet = r#"{ "kind": "Harness", "harness": "codex", "extra_args": ["--foo"] }"#;
         let cmd: AgentSpawnCommand = serde_json::from_str(packet).expect("deserialize packet");
         assert_eq!(

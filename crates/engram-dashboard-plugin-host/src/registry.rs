@@ -85,6 +85,8 @@ pub struct HarnessRegistry {
     data_root_final: Option<PathBuf>,
     /// Set by [`HarnessRegistry::shutdown`]: no module starts loading after it.
     shut_down: AtomicBool,
+    /// The harness ids the host keeps for itself ([`HarnessRegistry::scan_reserving`]).
+    reserved: Vec<String>,
 }
 
 impl HarnessRegistry {
@@ -179,6 +181,7 @@ impl HarnessRegistry {
             signal,
             data_root_final,
             shut_down: AtomicBool::new(false),
+            reserved: reserved.iter().map(|id| (*id).to_owned()).collect(),
         }
     }
 
@@ -308,42 +311,65 @@ impl HarnessRegistry {
         self.signal.listen(Box::new(listener))
     }
 
-    /// Every plugin's harnesses, in scan order; a plugin whose manifest could not be read is one row under its folder
-    /// name. A harness of a plugin refused for a taken id is listed with that plugin's error.
+    /// Every admitted harness, in scan order, with its plugin's state. A plugin that admitted nothing — its manifest could
+    /// not be read, or it was refused (a taken or reserved id, an unsupported api) — is one diagnostic row carrying its
+    /// error: under its folder name (its folder path when that name is a reserved or admitted harness id), with no mode and
+    /// nothing from its manifest. So a refused manifest never shadows or repeats an admitted id.
+    // ADR-0441
     pub fn list(&self) -> Vec<HarnessRow> {
         let mut rows = Vec::new();
         for plugin in &self.plugins {
             let state = plugin.shared.state();
+            let admitted = |id: &str, manifest: &Manifest| {
+                self.harnesses
+                    .get(id)
+                    .is_some_and(|harness| harness.plugin_id() == manifest.id)
+            };
             match &plugin.manifest {
-                None => rows.push(HarnessRow {
-                    id: plugin.folder_name.clone(),
-                    name: plugin.folder_name.clone(),
-                    plugin: plugin.folder_name.clone(),
-                    modes: Vec::new(),
-                    folder: plugin.folder.clone(),
-                    state,
-                    icon: None,
-                    admitted: false,
-                }),
-                Some(manifest) => rows.extend(manifest.agent_harnesses.iter().map(|harness| {
-                    HarnessRow {
-                        id: harness.id.clone(),
-                        name: harness.name.clone(),
-                        plugin: manifest.id.clone(),
-                        modes: harness.modes().into_iter().map(str::to_owned).collect(),
+                Some(manifest)
+                    if manifest
+                        .agent_harnesses
+                        .iter()
+                        .all(|harness| admitted(&harness.id, manifest)) =>
+                {
+                    rows.extend(manifest.agent_harnesses.iter().map(|harness| {
+                        HarnessRow {
+                            id: harness.id.clone(),
+                            name: harness.name.clone(),
+                            plugin: manifest.id.clone(),
+                            modes: harness.modes().into_iter().map(str::to_owned).collect(),
+                            folder: plugin.folder.clone(),
+                            state: state.clone(),
+                            icon: plugin
+                                .icons
+                                .get()
+                                .and_then(|icons| icons.get(&harness.id))
+                                .cloned(),
+                            admitted: true,
+                        }
+                    }))
+                }
+                manifest => {
+                    let taken = self.reserved.contains(&plugin.folder_name)
+                        || self.harnesses.contains_key(&plugin.folder_name);
+                    let id = if taken {
+                        plugin.folder.display().to_string()
+                    } else {
+                        plugin.folder_name.clone()
+                    };
+                    rows.push(HarnessRow {
+                        name: id.clone(),
+                        id,
+                        plugin: manifest
+                            .as_ref()
+                            .map_or_else(|| plugin.folder_name.clone(), |m| m.id.clone()),
+                        modes: Vec::new(),
                         folder: plugin.folder.clone(),
-                        state: state.clone(),
-                        icon: plugin
-                            .icons
-                            .get()
-                            .and_then(|icons| icons.get(&harness.id))
-                            .cloned(),
-                        admitted: self
-                            .harnesses
-                            .get(&harness.id)
-                            .is_some_and(|admitted| admitted.plugin_id() == manifest.id),
-                    }
-                })),
+                        state,
+                        icon: None,
+                        admitted: false,
+                    })
+                }
             }
         }
         rows
@@ -518,17 +544,28 @@ mod tests {
         let registry = HarnessRegistry::scan(&f);
         let rows = registry.list();
         assert_eq!(state_of(&rows, "one", "alpha"), PluginState::Ready);
+        // A refused plugin is one diagnostic row under its folder name — never a second row of the id it lost.
         assert!(
-            matches!(state_of(&rows, "other", "alpha"), PluginState::Error(why) if why.contains("plugin id"))
+            matches!(state_of(&rows, "a-copy", "alpha"), PluginState::Error(why) if why.contains("plugin id"))
         );
         assert!(
-            matches!(state_of(&rows, "one", "beta"), PluginState::Error(why) if why.contains("harness id"))
+            matches!(state_of(&rows, "b", "beta"), PluginState::Error(why) if why.contains("harness id"))
         );
         assert_eq!(state_of(&rows, "two", "gamma"), PluginState::Ready);
         assert!(matches!(
-            state_of(&rows, "two", "delta"),
+            state_of(&rows, "d", "delta"),
             PluginState::Error(_)
         ));
+        for id in ["one", "two"] {
+            assert_eq!(
+                rows.iter().filter(|r| r.id == id).count(),
+                1,
+                "{id}: {rows:?}"
+            );
+        }
+        assert!(rows
+            .iter()
+            .all(|r| r.admitted == !matches!(r.id.as_str(), "a-copy" | "b" | "d")));
         assert_eq!(registry.get("one").unwrap().plugin_id(), "alpha");
         assert_eq!(registry.get("two").unwrap().plugin_id(), "gamma");
         let gamma = rows.iter().find(|r| r.plugin == "gamma").unwrap();
@@ -588,17 +625,36 @@ mod tests {
         plugin(&f.data, "b", "b", &["other"], "");
         let registry = HarnessRegistry::scan_reserving(&f, &["claude", "codex"]);
         let rows = registry.list();
+        // One diagnostic row for the refused plugin, named by its folder — no row under the reserved id and nothing from
+        //   its manifest.
         assert!(
-            matches!(state_of(&rows, "claude", "a"), PluginState::Error(why) if why.contains("built-in")),
+            matches!(state_of(&rows, "a", "a"), PluginState::Error(why) if why.contains("built-in")),
             "{rows:?}"
         );
-        assert!(matches!(
-            state_of(&rows, "mine", "a"),
-            PluginState::Error(_)
-        ));
+        assert!(
+            rows.iter().all(|r| r.id != "claude" && r.id != "mine"),
+            "{rows:?}"
+        );
+        let diagnostic = rows.iter().find(|r| r.id == "a").unwrap();
+        assert!(diagnostic.modes.is_empty() && diagnostic.icon.is_none() && !diagnostic.admitted);
         assert_eq!(state_of(&rows, "other", "b"), PluginState::Ready);
         assert!(registry.get("claude").is_none() && registry.get("mine").is_none());
         assert!(registry.get("other").is_some());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A diagnostic row never takes a reserved id: a plugin folder named `claude` whose manifest cannot be read is listed
+    /// under its folder path (ADR-0441).
+    #[test]
+    fn a_diagnostic_row_never_takes_a_reserved_id() {
+        let root = temp_dir("reserved-folder");
+        let f = folders(&root);
+        std::fs::create_dir_all(f.data.join("claude")).unwrap();
+        std::fs::write(f.data.join("claude").join("plugin.toml"), "id = 3").unwrap();
+        let rows = HarnessRegistry::scan_reserving(&f, &["claude", "codex"]).list();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].id, f.data.join("claude").display().to_string());
+        assert!(matches!(&rows[0].state, PluginState::Error(_)));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

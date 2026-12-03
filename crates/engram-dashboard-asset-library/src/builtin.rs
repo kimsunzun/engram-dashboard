@@ -404,7 +404,10 @@ pub(crate) mod tests {
             hooks: &[],
             instructions: Some(&merged),
         };
-        assert_eq!(check.command_line_fits(&line), Ok(vec![]));
+        assert_eq!(
+            check.command_line_fits(&line, &CallCtx::capped()),
+            Ok(Ok(vec![]))
+        );
         // ADR-0387: the count form of the launch note fits after the shipped priming, so a codex terminal agent is
         //   told how many items were left out even when no name can go on its line.
         for n in [1, 10_000] {
@@ -413,7 +416,11 @@ pub(crate) mod tests {
                 instructions: Some(&noted),
                 ..line
             };
-            assert_eq!(check.command_line_fits(&line), Ok(vec![]), "{n}");
+            assert_eq!(
+                check.command_line_fits(&line, &CallCtx::capped()),
+                Ok(Ok(vec![])),
+                "{n}"
+            );
         }
     }
 

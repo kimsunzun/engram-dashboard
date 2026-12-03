@@ -26,38 +26,64 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::backend::hooks::HookRef;
+use crate::backend::{CallCtx, HarnessCallError};
 use crate::launch::{Notice, Reason};
 use crate::profile::AgentOutputFormat;
 
 /// One backend's settings knowledge. Implementations are stateless singletons.
+///
+/// ★Every method but [`SettingsView::backend`] takes the caller's [`CallCtx`] and answers [`HarnessCallError`] when the
+///   harness cannot answer★ — the shape a guest-backed view (S52.3b) needs, settled once (ADR-0441 decision 4). A native
+///   view always answers `Ok` ([`crate::infallible_settings_view!`]); a caller maps an `Err` to its failure answer (the launch
+///   check fails closed with "agent harness unavailable: <reason>", preset editing shows the notice — never an
+///   unknown-word problem).
+// ADR-0441
 pub trait SettingsView: Send + Sync {
     /// The backend word this check belongs to — the same spelling as [`crate::launch::backend_word`] (lowercase).
     fn backend(&self) -> &'static str;
 
     /// What an agent of this backend in `mode` loads from its launch materials.
-    fn loads(&self, mode: AgentOutputFormat) -> ModeLoads;
+    fn loads(&self, mode: AgentOutputFormat, ctx: &CallCtx) -> Result<ModeLoads, HarnessCallError>;
 
     /// Whether this backend accepts a skill named `name` in `mode`. `false` = the name is an error for this backend.
-    fn accepts_skill_name(&self, name: &str, mode: AgentOutputFormat) -> bool;
+    fn accepts_skill_name(
+        &self,
+        name: &str,
+        mode: AgentOutputFormat,
+        ctx: &CallCtx,
+    ) -> Result<bool, HarnessCallError>;
 
     /// Whether a folder entry at `folder` (absolute) blocks this backend's agent (problem ②) because the path cannot
     /// be passed on its command line. A backend that never puts folder paths on its command line returns `false`.
-    fn folder_entry_blocks(&self, folder: &Path) -> bool;
+    fn folder_entry_blocks(&self, folder: &Path, ctx: &CallCtx) -> Result<bool, HarnessCallError>;
 
     /// Whether the agent's working folder blocks this backend in `mode` (problem ②) — `cwd` = the folder the spawn
     /// runs in ([`crate::launch::LaunchKitSource::working_folder`]). The rule is the one the backend's launch
     /// translation applies to the same folder, so a folder refused here is also refused there. `None` = no block.
     // ADR-0353
-    fn working_folder_blocks(&self, cwd: &Path, mode: AgentOutputFormat) -> Option<Reason>;
+    fn working_folder_blocks(
+        &self,
+        cwd: &Path,
+        mode: AgentOutputFormat,
+        ctx: &CallCtx,
+    ) -> Result<Option<Reason>, HarnessCallError>;
 
     /// The notice codes this backend's launch check emits in `mode`.
-    fn notice_codes(&self, mode: AgentOutputFormat) -> NoticeCodes;
+    fn notice_codes(
+        &self,
+        mode: AgentOutputFormat,
+        ctx: &CallCtx,
+    ) -> Result<NoticeCodes, HarnessCallError>;
 
     /// Whether a launch in `mode` needs a listing of each folder entry — to carry rows from it
     /// ([`FolderLoadSet::carried`]) or to name what it omits ([`FolderLoadSet::omitted`]). `false` = the backend
     /// reads the folder itself at launch; only the preview lists it.
     // ADR-0341
-    fn folder_listing_at_launch(&self, mode: AgentOutputFormat) -> bool;
+    fn folder_listing_at_launch(
+        &self,
+        mode: AgentOutputFormat,
+        ctx: &CallCtx,
+    ) -> Result<bool, HarnessCallError>;
 
     /// What this backend loads by itself from a folder entry, predicted from a listing of that folder.
     ///
@@ -73,7 +99,8 @@ pub trait SettingsView: Send + Sync {
         read: &dyn Fn(&Path) -> std::io::Result<String>,
         parser: &dyn FrontMatterParser,
         mode: AgentOutputFormat,
-    ) -> FolderLoadSet;
+        ctx: &CallCtx,
+    ) -> Result<FolderLoadSet, HarnessCallError>;
 
     /// The format check this backend runs on one library skill in `mode` — the same rules the CLI uses to load or
     /// skip a skill. `file_name` = the file's own name (the check requires exactly `SKILL.md` where the backend
@@ -86,31 +113,44 @@ pub trait SettingsView: Send + Sync {
         text: &str,
         parser: &dyn FrontMatterParser,
         mode: AgentOutputFormat,
-    ) -> SkillFormat;
+        ctx: &CallCtx,
+    ) -> Result<SkillFormat, HarnessCallError>;
 
     /// The command-line arguments one raw settings value of this backend adds, exactly as they go on the line
     /// (codex: `-c`, `key=value`, `-c`, `key=value`, … — flag and value alternating), each passing this backend's
-    /// command-line guard. `Err` = a line the command line cannot carry (problem ②).
-    /// A backend whose raw settings never reach the command line answers `Ok(vec![])`.
-    fn command_line_args(&self, raw: &Value) -> Result<Vec<String>, Reason>;
+    /// command-line guard. Inner `Err` = a line the command line cannot carry (problem ②).
+    /// A backend whose raw settings never reach the command line answers `Ok(Ok(vec![]))`.
+    fn command_line_args(
+        &self,
+        raw: &Value,
+        ctx: &CallCtx,
+    ) -> Result<Result<Vec<String>, Reason>, HarnessCallError>;
 
     /// Whether the launch command line holds all of `line`, counting the pieces only the launch knows (the control
-    /// channel, a resume id) at their upper-bound length. `Err` = over the budget, an instructions text the command
-    /// line cannot carry, or a refusal of the backend's hook assembly (codex: a pass-through hooks argument, a raw
-    /// hooks line it cannot fold, an unsafe hook folder path, a terminal hook line the guard refuses) (problem ②) —
-    /// carried where [`RefusalSubject::of`] says. `Ok` = the launch
-    /// notices this line raises, which the caller adds to the plan's notices without reading them. A backend with no
-    /// command-line budget and no such notices answers `Ok(vec![])`.
+    /// channel, a resume id) at their upper-bound length. Inner `Err` = over the budget, an instructions text the
+    /// command line cannot carry, or a refusal of the backend's hook assembly (codex: a pass-through hooks argument, a
+    /// raw hooks line it cannot fold, an unsafe hook folder path, a terminal hook line the guard refuses) (problem ②) —
+    /// carried where [`RefusalSubject::of`] says. Inner `Ok` = the launch notices this line raises, which the caller
+    /// adds to the plan's notices without reading them. A backend with no command-line budget and no such notices
+    /// answers `Ok(Ok(vec![]))`.
     // ADR-0420
-    fn command_line_fits(&self, line: &CommandLine<'_>) -> Result<Vec<Notice>, Reason>;
+    fn command_line_fits(
+        &self,
+        line: &CommandLine<'_>,
+        ctx: &CallCtx,
+    ) -> Result<Result<Vec<Notice>, Reason>, HarnessCallError>;
 
     /// Whether the merged instructions this backend gets in `mode` are added to what the CLI loads by itself (`true`)
     /// or replace a value the user set in the CLI's own config (`false`). The default is `false`, the safe answer: a
     /// launch never opens a replacing channel only to carry its launch note.
     // ADR-0215
     // ADR-0387
-    fn instructions_append(&self, _mode: AgentOutputFormat) -> bool {
-        false
+    fn instructions_append(
+        &self,
+        _mode: AgentOutputFormat,
+        _ctx: &CallCtx,
+    ) -> Result<bool, HarnessCallError> {
+        Ok(false)
     }
 
     /// The skill folders this backend reads by itself in `mode`, besides the roots Engram passes — the input of the
@@ -120,7 +160,8 @@ pub trait SettingsView: Send + Sync {
         &self,
         places: &NativePlaces<'_>,
         mode: AgentOutputFormat,
-    ) -> NativeSkillRoots;
+        ctx: &CallCtx,
+    ) -> Result<NativeSkillRoots, HarnessCallError>;
 
     /// The skills this backend loads from one skill root, predicted from a listing of that root (paths relative to
     /// the root) — the same walk and format check as the skill roots inside [`SettingsView::folder_load_set`].
@@ -130,7 +171,127 @@ pub trait SettingsView: Send + Sync {
         entries: &[FolderEntry],
         read: &dyn Fn(&Path) -> std::io::Result<String>,
         parser: &dyn FrontMatterParser,
-    ) -> FolderLoadSet;
+        ctx: &CallCtx,
+    ) -> Result<FolderLoadSet, HarnessCallError>;
+}
+
+/// The [`SettingsView`] of a view `$ty` that cannot fail — its answers are its own inherent methods of the same names and
+///   arguments (without the context), and every call answers `Ok` with that value. The native harnesses use it (a native
+///   view has no deadline to miss and does not trap), and so can test views.
+// ADR-0441
+#[macro_export]
+macro_rules! infallible_settings_view {
+    ($ty:ty) => {
+        impl $crate::backend::settings_check::SettingsView for $ty {
+            fn backend(&self) -> &'static str {
+                <$ty>::backend(self)
+            }
+            fn loads(
+                &self,
+                mode: $crate::profile::AgentOutputFormat,
+                _: &$crate::backend::CallCtx,
+            ) -> Result<$crate::backend::settings_check::ModeLoads, $crate::backend::HarnessCallError> {
+                Ok(<$ty>::loads(self, mode))
+            }
+            fn accepts_skill_name(
+                &self,
+                name: &str,
+                mode: $crate::profile::AgentOutputFormat,
+                _: &$crate::backend::CallCtx,
+            ) -> Result<bool, $crate::backend::HarnessCallError> {
+                Ok(<$ty>::accepts_skill_name(self, name, mode))
+            }
+            fn folder_entry_blocks(
+                &self,
+                folder: &std::path::Path,
+                _: &$crate::backend::CallCtx,
+            ) -> Result<bool, $crate::backend::HarnessCallError> {
+                Ok(<$ty>::folder_entry_blocks(self, folder))
+            }
+            fn working_folder_blocks(
+                &self,
+                cwd: &std::path::Path,
+                mode: $crate::profile::AgentOutputFormat,
+                _: &$crate::backend::CallCtx,
+            ) -> Result<Option<$crate::launch::Reason>, $crate::backend::HarnessCallError> {
+                Ok(<$ty>::working_folder_blocks(self, cwd, mode))
+            }
+            fn notice_codes(
+                &self,
+                mode: $crate::profile::AgentOutputFormat,
+                _: &$crate::backend::CallCtx,
+            ) -> Result<$crate::backend::settings_check::NoticeCodes, $crate::backend::HarnessCallError> {
+                Ok(<$ty>::notice_codes(self, mode))
+            }
+            fn folder_listing_at_launch(
+                &self,
+                mode: $crate::profile::AgentOutputFormat,
+                _: &$crate::backend::CallCtx,
+            ) -> Result<bool, $crate::backend::HarnessCallError> {
+                Ok(<$ty>::folder_listing_at_launch(self, mode))
+            }
+            fn folder_load_set(
+                &self,
+                entries: &[$crate::backend::settings_check::FolderEntry],
+                read: &dyn Fn(&std::path::Path) -> std::io::Result<String>,
+                parser: &dyn $crate::backend::settings_check::FrontMatterParser,
+                mode: $crate::profile::AgentOutputFormat,
+                _: &$crate::backend::CallCtx,
+            ) -> Result<$crate::backend::settings_check::FolderLoadSet, $crate::backend::HarnessCallError> {
+                Ok(<$ty>::folder_load_set(self, entries, read, parser, mode))
+            }
+            fn skill_format(
+                &self,
+                file_name: &str,
+                folder_name: &str,
+                text: &str,
+                parser: &dyn $crate::backend::settings_check::FrontMatterParser,
+                mode: $crate::profile::AgentOutputFormat,
+                _: &$crate::backend::CallCtx,
+            ) -> Result<$crate::backend::settings_check::SkillFormat, $crate::backend::HarnessCallError> {
+                Ok(<$ty>::skill_format(self, file_name, folder_name, text, parser, mode))
+            }
+            fn command_line_args(
+                &self,
+                raw: &serde_json::Value,
+                _: &$crate::backend::CallCtx,
+            ) -> Result<Result<Vec<String>, $crate::launch::Reason>, $crate::backend::HarnessCallError> {
+                Ok(<$ty>::command_line_args(self, raw))
+            }
+            fn command_line_fits(
+                &self,
+                line: &$crate::backend::settings_check::CommandLine<'_>,
+                _: &$crate::backend::CallCtx,
+            ) -> Result<Result<Vec<$crate::launch::Notice>, $crate::launch::Reason>, $crate::backend::HarnessCallError>
+            {
+                Ok(<$ty>::command_line_fits(self, line))
+            }
+            fn instructions_append(
+                &self,
+                mode: $crate::profile::AgentOutputFormat,
+                _: &$crate::backend::CallCtx,
+            ) -> Result<bool, $crate::backend::HarnessCallError> {
+                Ok(<$ty>::instructions_append(self, mode))
+            }
+            fn native_skill_roots(
+                &self,
+                places: &$crate::backend::settings_check::NativePlaces<'_>,
+                mode: $crate::profile::AgentOutputFormat,
+                _: &$crate::backend::CallCtx,
+            ) -> Result<$crate::backend::settings_check::NativeSkillRoots, $crate::backend::HarnessCallError> {
+                Ok(<$ty>::native_skill_roots(self, places, mode))
+            }
+            fn root_skills(
+                &self,
+                entries: &[$crate::backend::settings_check::FolderEntry],
+                read: &dyn Fn(&std::path::Path) -> std::io::Result<String>,
+                parser: &dyn $crate::backend::settings_check::FrontMatterParser,
+                _: &$crate::backend::CallCtx,
+            ) -> Result<$crate::backend::settings_check::FolderLoadSet, $crate::backend::HarnessCallError> {
+                Ok(<$ty>::root_skills(self, entries, read, parser))
+            }
+        }
+    };
 }
 
 /// The notice codes of [`SettingsView::notice_codes`]. `None` = this backend · mode never emits that notice.

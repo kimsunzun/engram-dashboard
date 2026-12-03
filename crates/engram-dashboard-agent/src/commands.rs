@@ -28,6 +28,7 @@ use engram_dashboard_command::{
     blocking_handler, declare_commands, CommandError, CommandTable, ErrorCode, RetryMode,
 };
 
+use crate::backend::CallCtx;
 use crate::harness_lookup::{
     door_ids, unknown_id_text, HarnessListState, HarnessListing, HarnessLookup, HarnessSource,
 };
@@ -1219,15 +1220,15 @@ declare_commands! {
 
     // ADR-0439 · ADR-0441: the harness registry read through [`HarnessLookup`] — the daemon adapts its registry.
     /// The agent harnesses (agent program kinds such as Claude Code or Codex): the built-in ones first, then those the
-    /// daemon found in its plugin folders in scan order, one row each: `id` (the word other commands take; a plugin
-    /// refused because its id is already taken is listed under that id as `Error`), `name`, `source` (`Builtin` |
-    /// `Plugin`), `selectable` (whether a create may pick it now — `selectable_why` says why not), `modes` (`terminal` ·
-    /// `chat` — the ones it launches in now),
-    /// `plugin` (the plugin module that carries it — `null` for a built-in), `folder` (the plugin folder — `null` for a
-    /// built-in), `state` = `Loading` (its module is still compiling) | `Ready` | `Error` (the plugin did not load —
-    /// `error` says why) | `Disabled` (it trapped too often and stays off until the daemon restarts — `error` says why).
-    /// A plugin whose manifest cannot be read is one row under its folder name. `icons` = true adds each harness's icon
-    /// as a `data:` URI in `icon` — for the screen; leave it off, an icon is not text.
+    /// daemon found in its plugin folders in scan order, one row each: `id` (the word other commands take), `name`,
+    /// `source` (`Builtin` | `Plugin`), `selectable` (whether a create may pick it now — `selectable_why` says why not),
+    /// `modes` (`terminal` · `chat` — the ones it launches in now), `plugin` (the plugin module that carries it — `null`
+    /// for a built-in), `folder` (the plugin folder — `null` for a built-in), `state` = `Loading` (its module is still
+    /// compiling) | `Ready` | `Error` (the plugin did not load — `error` says why) | `Disabled` (it trapped too often and
+    /// stays off until the daemon restarts — `error` says why). A plugin that admitted no harness — its manifest cannot be
+    /// read, or it was refused (an id already taken, an unsupported api) — is one `Error` row under its folder name, never
+    /// a second row of an id another harness holds. `icons` = true adds each harness's icon as a `data:` URI in `icon` —
+    /// for the screen; leave it off, an icon is not text.
     #[effect(Read)]
     #[since(9)]
     "harness.list" => args HarnessListArgs {
@@ -2170,15 +2171,22 @@ pub trait AgentCommandHost: Send + Sync {
     ) -> Result<Option<AgentProfile>, PtyError>;
     /// The handler puts the returned notices on its success reply, so the activation counts as delivering them
     /// ([`crate::manager::NoticeDelivery::Delivered`] — a start marks the set as shown for this agent).
+    /// `call` = the wake's launch budget ([`crate::manager::launch_budget`]) — the same one the mode decision used.
     fn activate_profile(
         &self,
         profile: &AgentProfile,
         mode: SpawnMode,
+        call: &CallCtx,
     ) -> Result<StartedAgent, PtyError>;
     /// The mode a wake of this stored profile starts in — `Resume` when its harness resumes the stored session
-    /// ([`AgentManager::activation_mode`]). `Err` = its harness is unavailable; the wake fails with that reason (recorded).
+    /// ([`AgentManager::activation_mode`]), within the wake's launch budget `call`. `Err` = its harness is unavailable; the
+    /// wake fails with that reason (recorded).
     // ADR-0441
-    fn activation_mode(&self, profile: &AgentProfile) -> Result<SpawnMode, PtyError>;
+    fn activation_mode(
+        &self,
+        profile: &AgentProfile,
+        call: &CallCtx,
+    ) -> Result<SpawnMode, PtyError>;
     /// Create-and-start for a profile whose id is not in the roster ([`AgentManager::create_and_activate`]) — the
     /// host call of [`create_and_start`]. `delivery` = whether the caller shows the returned notices.
     /// `Err(NotStarted { created: true, .. })` = the agent was registered and stays asleep.
@@ -2326,13 +2334,18 @@ impl AgentCommandHost for AgentManager {
         &self,
         profile: &AgentProfile,
         mode: SpawnMode,
+        call: &CallCtx,
     ) -> Result<StartedAgent, PtyError> {
-        AgentManager::activate_profile_reporting(self, profile, mode, NoticeDelivery::Delivered)
+        AgentManager::activate_profile_within(self, profile, mode, NoticeDelivery::Delivered, call)
             .map(StartedAgent::from)
     }
 
-    fn activation_mode(&self, profile: &AgentProfile) -> Result<SpawnMode, PtyError> {
-        AgentManager::activation_mode(self, profile, false)
+    fn activation_mode(
+        &self,
+        profile: &AgentProfile,
+        call: &CallCtx,
+    ) -> Result<SpawnMode, PtyError> {
+        AgentManager::activation_mode(self, profile, false, call)
     }
 
     fn create_and_activate(
@@ -2890,7 +2903,8 @@ fn verb_spawn(
         (Some(token), None) => wake_existing(host, notify, token),
         // ADR-0448: no creation door picks the harness for the caller — without `backend` nothing is created.
         (None, Some(cwd)) => {
-            let Some(word) = args.backend.as_deref() else {
+            // A blank `backend` is no choice either — the same answer as the shell's `agent.spawnInto` gives it.
+            let Some(word) = args.backend.as_deref().filter(|word| !word.trim().is_empty()) else {
                 return Err(CommandError::invalid_argument(MISSING_HARNESS));
             };
             create_and_start(
@@ -2899,8 +2913,11 @@ fn verb_spawn(
                 NewAgent {
                     cwd: cwd.to_string(),
                     name: name.map(str::to_string),
-                    backend: word.to_string(),
-                    mode: output_format(args.output_format),
+                    launch: NewLaunch::Harness {
+                        harness: word.to_string(),
+                        mode: output_format(args.output_format),
+                        extra_args: Vec::new(),
+                    },
                     harnesses,
                     delivery: NoticeDelivery::Delivered,
                 },
@@ -2930,9 +2947,11 @@ fn wake_existing(
     //     opening a new conversation reported as 「resumed」.
     //   The harness answers through the injected port; an unavailable harness fails the wake with its reason, recorded like
     //   any activation failure (ADR-0441 · ADR-0082).
+    // ADR-0441: one launch budget for this wake — the mode decision and the activation answer within the same deadline.
+    let call = crate::manager::launch_budget();
     let started = host
-        .activation_mode(&profile)
-        .and_then(|mode| host.activate_profile(&profile, mode));
+        .activation_mode(&profile, &call)
+        .and_then(|mode| host.activate_profile(&profile, mode, &call));
     // ★It announces on failure too — even on a save refusal★: an activation failure writes that entry's 「last failure」 (ADR-0172 ·
     //   ADR-0291 E2 — this notification was excluded from 「side effects after a change only on `Ok`」).
     notify.roster_changed();
@@ -2979,11 +2998,11 @@ fn wake_existing(
     Ok(started_payload(started, false))
 }
 
-/// The refusal of a create that names no harness — the daemon's spawn packets (`SpawnByCwd` · `CreateProfile`, also passed on
-/// by the shell's `agent.spawnInto`) and bus `agent.spawn --cwd` answer it. It names where the ids are, so the caller can fix
-/// the call from this one reply.
+/// The refusal of a create that names no harness — every door that creates a harness agent answers it (bus
+/// `agent.spawn --cwd`, the daemon's `SpawnByCwd` · `CreateProfile`, the shell's `agent.spawnInto` through them), so it is
+/// one plain sentence that holds at each of them: the id is required and where the ids are listed.
 // ADR-0448
-pub const MISSING_HARNESS: &str = "no agent harness was named — name the one to launch by its id from `harness.list` (a spawn packet — SpawnByCwd·CreateProfile — names it, or a program, in `launch`). There is no default (a decision to tell apart not choosing from choosing one — a different agent does not come up quietly).";
+pub const MISSING_HARNESS: &str = "the agent harness is required — name it by its id from harness.list; there is no default, so nothing was created.";
 
 /// A new agent to create in a folder and start — the input of [`create_and_start`].
 // ADR-0348
@@ -2992,14 +3011,35 @@ pub struct NewAgent<'a> {
     pub cwd: String,
     /// The requested name; the registered one may differ (roster uniqueness suffix).
     pub name: Option<String>,
-    /// The harness id as the caller typed it — the body folds it.
-    pub backend: String,
-    /// `None` = the harness's default mode.
-    pub mode: Option<CoreAgentOutputFormat>,
-    /// The registry the body checks the id and reads the modes through.
+    /// What it launches.
+    pub launch: NewLaunch,
+    /// The registry the body checks a harness id and reads its modes through (a program never asks it).
     pub harnesses: &'a dyn HarnessLookup,
     /// Whether the caller shows the success reply's notices to a reader.
     pub delivery: NoticeDelivery,
+}
+
+/// What a [`NewAgent`] launches — the creation packets carry both shapes (ADR-0441).
+// ADR-0441
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewLaunch {
+    /// A harness by its id as the caller typed it (the body folds it); `mode` `None` = the harness's default; `extra_args`
+    /// are carried into the stored launch as given.
+    Harness {
+        harness: String,
+        mode: Option<CoreAgentOutputFormat>,
+        extra_args: Vec<String>,
+    },
+    /// A plain program — resolved by its kind: no id check, no registry lookup.
+    Program { program: String, args: Vec<String> },
+}
+
+/// The refusal of a blank program — the same words `agent.newProgram` answers a blank `program` with; `None` = not blank.
+/// Every door that creates a program agent asks it.
+pub fn blank_program_refusal(program: &str) -> Option<String> {
+    reject_blanks(&[("program", Some(program), Blank::NeedsValue)])
+        .err()
+        .map(|refusal| refusal.message().to_owned())
 }
 
 /// Why [`create_and_start`] did not answer with a started agent.
@@ -3010,6 +3050,8 @@ pub enum CreateRefused {
     /// registered, no last failure, the host was not called.
     // ADR-0441
     UnknownHarness { word: String, text: String },
+    /// A program launch whose program is blank — [`blank_program_refusal`]'s text; nothing registered.
+    BlankProgram { text: String },
     /// The harness does not launch in the requested mode now — nothing registered.
     // ADR-0441
     Mode { reason: String },
@@ -3039,16 +3081,32 @@ pub fn create_and_start(
     notify: &dyn RosterChanged,
     req: NewAgent<'_>,
 ) -> Result<Activated, CreateRefused> {
-    // ADR-0441 · ADR-0448: the id first (no wait), then the mode — both before anything is registered.
-    let id = fold_harness_id(&req.backend);
-    if req.harnesses.known(&id).is_err() {
-        let word = req.backend.trim().to_owned();
-        let text = unknown_id_text(&word, &door_ids(req.harnesses));
-        return Err(CreateRefused::UnknownHarness { word, text });
-    }
-    let mode = create_mode(req.harnesses, &id, req.mode)
-        .map_err(|reason| CreateRefused::Mode { reason })?;
-    let profile = new_profile(&req.cwd, req.name, AgentLaunch::harness(&id, mode, vec![]));
+    let command = match req.launch {
+        // ADR-0441 · ADR-0448: the id first (no wait), then the mode — both before anything is registered.
+        NewLaunch::Harness {
+            harness,
+            mode,
+            extra_args,
+        } => {
+            let id = fold_harness_id(&harness);
+            if req.harnesses.known(&id).is_err() {
+                let word = harness.trim().to_owned();
+                let text = unknown_id_text(&word, &door_ids(req.harnesses));
+                return Err(CreateRefused::UnknownHarness { word, text });
+            }
+            let mode = create_mode(req.harnesses, &id, mode)
+                .map_err(|reason| CreateRefused::Mode { reason })?;
+            AgentLaunch::harness(&id, mode, extra_args)
+        }
+        // ADR-0441: a program is resolved by its kind — the registry is not asked.
+        NewLaunch::Program { program, args } => {
+            if let Some(text) = blank_program_refusal(&program) {
+                return Err(CreateRefused::BlankProgram { text });
+            }
+            AgentLaunch::program(program, args)
+        }
+    };
+    let profile = new_profile(&req.cwd, req.name, command);
     let id = profile.id;
     match host.create_and_activate(&profile, req.delivery) {
         Ok(activated) => {
@@ -3104,7 +3162,9 @@ pub fn created_but_not_started(name: &str, id: AgentId, error: &PtyError) -> Str
 // ADR-0348
 fn spawn_create_refusal(refused: CreateRefused, cwd: &str) -> CommandError {
     match refused {
-        CreateRefused::UnknownHarness { text, .. } => CommandError::invalid_argument(text),
+        CreateRefused::UnknownHarness { text, .. } | CreateRefused::BlankProgram { text } => {
+            CommandError::invalid_argument(text)
+        }
         CreateRefused::Mode { reason } => CommandError::invalid_argument(reason),
         CreateRefused::NotCreated(PtyError::LaunchBlocked(blocked)) => CommandError::of(
             ErrorCode::Conflict,
@@ -4395,6 +4455,7 @@ mod tests {
             &self,
             profile: &AgentProfile,
             mode: SpawnMode,
+            _: &CallCtx,
         ) -> Result<StartedAgent, PtyError> {
             if *self.start_fails.lock().unwrap() {
                 return Err(PtyError::SpawnFailed("fake".to_string()));
@@ -4419,7 +4480,11 @@ mod tests {
             })
         }
 
-        fn activation_mode(&self, profile: &AgentProfile) -> Result<SpawnMode, PtyError> {
+        fn activation_mode(
+            &self,
+            profile: &AgentProfile,
+            _: &CallCtx,
+        ) -> Result<SpawnMode, PtyError> {
             // The native harness answers, as the manager's port would.
             let resumes = crate::backend::native::native_harness(&profile.command)
                 .is_some_and(|harness| crate::backend::can_resume_profile(harness, profile));
@@ -4447,7 +4512,7 @@ mod tests {
                     created: false,
                 })?;
             let started = self
-                .activate_profile(profile, SpawnMode::Fresh)
+                .activate_profile(profile, SpawnMode::Fresh, &CallCtx::capped())
                 .map_err(|error| NotStarted {
                     error,
                     created: true,
@@ -5459,22 +5524,26 @@ mod tests {
     }
 
     /// ★Without `backend` the bus cwd arm creates nothing★ — the missing-harness refusal, before the registry or the host is
-    /// asked; no creation door picks a harness for the caller (ADR-0448 decision 1).
+    /// asked; a blank one is no choice either (the shell's `agent.spawnInto` answers it the same); no creation door picks a
+    /// harness for the caller (ADR-0448 decision 1).
     // ADR-0448
     #[test]
     fn the_bus_cwd_arm_refuses_a_missing_backend_instead_of_defaulting() {
         let host = FakeHost::new();
         let (table, notify) = wiring(&host);
-        let err = call(
-            &table,
-            "agent.spawn",
+        for request in [
             json!({ "cwd": "C:/work/gamma", "name": "gamma" }),
-        )
-        .expect_err("not choosing is not choosing a harness");
-        assert_eq!(
-            (err.code(), err.message()),
-            (ErrorCode::InvalidArgument, MISSING_HARNESS)
-        );
+            json!({ "cwd": "C:/work/gamma", "name": "gamma", "backend": "" }),
+            json!({ "cwd": "C:/work/gamma", "name": "gamma", "backend": "  " }),
+        ] {
+            let err = call(&table, "agent.spawn", request.clone())
+                .expect_err("not choosing is not choosing a harness");
+            assert_eq!(
+                (err.code(), err.message()),
+                (ErrorCode::InvalidArgument, MISSING_HARNESS),
+                "{request}"
+            );
+        }
         assert!(
             host.creates.lock().unwrap().is_empty(),
             "the host was not called"
@@ -5730,11 +5799,23 @@ mod tests {
     // ── The one creation body (TRD S25 step 20 — ADR-0348) ──
 
     fn new_agent<'a>(backend: &str, harnesses: &'a FakeHarnesses) -> NewAgent<'a> {
+        new_agent_in(backend, None, harnesses)
+    }
+
+    /// [`new_agent`] with a given mode.
+    fn new_agent_in<'a>(
+        backend: &str,
+        mode: Option<CoreAgentOutputFormat>,
+        harnesses: &'a FakeHarnesses,
+    ) -> NewAgent<'a> {
         NewAgent {
             cwd: "C:/work/gamma".into(),
             name: Some("gamma".into()),
-            backend: backend.to_owned(),
-            mode: None,
+            launch: NewLaunch::Harness {
+                harness: backend.to_owned(),
+                mode,
+                extra_args: Vec::new(),
+            },
             harnesses,
             delivery: NoticeDelivery::Delivered,
         }
@@ -5857,6 +5938,82 @@ mod tests {
         }
     }
 
+    /// The body carries a harness launch's extra arguments into the stored launch, and creates a program by its kind with
+    /// no registry lookup (a registry that knows nothing still creates it); a blank program is refused before the host
+    /// with `agent.newProgram`'s words (ADR-0441).
+    // ADR-0441
+    #[test]
+    fn the_body_carries_extra_args_and_creates_a_program_by_its_kind() {
+        let host = FakeHost::new();
+        create_and_start(
+            host.as_ref(),
+            &FakeNotify::default(),
+            NewAgent {
+                launch: NewLaunch::Harness {
+                    harness: "codex".into(),
+                    mode: Some(CoreAgentOutputFormat::Terminal),
+                    extra_args: vec!["--foo".into()],
+                },
+                ..new_agent("codex", &FakeHarnesses::default())
+            },
+        )
+        .expect("creates");
+        assert_eq!(
+            host.creates.lock().unwrap()[0].0.command,
+            AgentLaunch::harness(
+                "codex",
+                CoreAgentOutputFormat::Terminal,
+                vec!["--foo".into()]
+            )
+        );
+
+        let nobody = FakeHarnesses(Vec::new());
+        let host = FakeHost::new();
+        create_and_start(
+            host.as_ref(),
+            &FakeNotify::default(),
+            NewAgent {
+                launch: NewLaunch::Program {
+                    program: "cmd.exe".into(),
+                    args: vec!["/k".into()],
+                },
+                ..new_agent("unused", &nobody)
+            },
+        )
+        .expect("a program needs no registry");
+        assert_eq!(
+            host.creates.lock().unwrap()[0].0.command,
+            AgentLaunch::program("cmd.exe", vec!["/k".into()])
+        );
+
+        let host = FakeHost::new();
+        let notify = FakeNotify::default();
+        let refused = create_and_start(
+            host.as_ref(),
+            &notify,
+            NewAgent {
+                launch: NewLaunch::Program {
+                    program: " ".into(),
+                    args: vec![],
+                },
+                ..new_agent("unused", &nobody)
+            },
+        )
+        .expect_err("a blank program");
+        match refused {
+            CreateRefused::BlankProgram { text } => {
+                assert_eq!(Some(text), blank_program_refusal(""));
+            }
+            other => panic!("a blank-program refusal expected: {other:?}"),
+        }
+        assert!(
+            host.creates.lock().unwrap().is_empty(),
+            "the host was not called"
+        );
+        assert_eq!(*notify.calls.lock().unwrap(), 0);
+        assert!(blank_program_refusal("x").is_none());
+    }
+
     /// A mode the harness does not launch in is refused before the host — nothing registered.
     // ADR-0441
     #[test]
@@ -5868,10 +6025,7 @@ mod tests {
         let refused = create_and_start(
             host.as_ref(),
             &FakeNotify::default(),
-            NewAgent {
-                mode: Some(CoreAgentOutputFormat::Terminal),
-                ..new_agent("claude", &harnesses)
-            },
+            new_agent_in("claude", Some(CoreAgentOutputFormat::Terminal), &harnesses),
         )
         .expect_err("claude launches only in chat here");
         assert!(matches!(refused, CreateRefused::Mode { .. }), "{refused:?}");
@@ -5989,12 +6143,17 @@ mod tests {
                 &self,
                 profile: &AgentProfile,
                 mode: SpawnMode,
+                call: &CallCtx,
             ) -> Result<StartedAgent, PtyError> {
-                self.0.activate_profile(profile, mode)
+                self.0.activate_profile(profile, mode, call)
             }
 
-            fn activation_mode(&self, profile: &AgentProfile) -> Result<SpawnMode, PtyError> {
-                self.0.activation_mode(profile)
+            fn activation_mode(
+                &self,
+                profile: &AgentProfile,
+                call: &CallCtx,
+            ) -> Result<SpawnMode, PtyError> {
+                self.0.activation_mode(profile, call)
             }
             fn create_and_activate(
                 &self,
@@ -6108,6 +6267,34 @@ mod tests {
         );
     }
 
+    /// A bus wake runs on one launch budget: the mode decision and the activation get the same one (ADR-0441) — pinned in the
+    /// source, since the fake host does not read deadlines.
+    // ADR-0441
+    #[test]
+    fn a_bus_wake_hands_one_launch_budget_to_the_mode_decision_and_the_activation() {
+        let src = include_str!("commands.rs");
+        let production = src.split("mod tests {").next().expect("production part");
+        let wake: String = production
+            .split("fn wake_existing(")
+            .nth(1)
+            .expect("`wake_existing` body")
+            .split("pub struct NewAgent")
+            .next()
+            .expect("up to the next item")
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with("//"))
+            .collect::<String>()
+            .split_whitespace()
+            .collect();
+        assert_eq!(wake.matches("launch_budget()").count(), 1, "{wake}");
+        assert!(
+            wake.contains(".activation_mode(&profile,&call)")
+                && wake.contains("host.activate_profile(&profile,mode,&call)"),
+            "the wake does not hand one budget to both calls: {wake}"
+        );
+    }
+
     /// Without a mode the body fills one shared default for every native harness — [`NEW_AGENT_OUTPUT_FORMAT`] is its only
     /// home (its literal is pinned by `the_new_agent_default_output_format_is_pinned_to_a_literal`); a given mode is carried.
     #[test]
@@ -6129,10 +6316,7 @@ mod tests {
                 create_and_start(
                     host.as_ref(),
                     &FakeNotify::default(),
-                    NewAgent {
-                        mode: given,
-                        ..new_agent(id, &harnesses)
-                    },
+                    new_agent_in(id, given, &harnesses),
                 )
                 .expect("creates");
                 let creates = host.creates.lock().unwrap();
@@ -6879,15 +7063,20 @@ mod tests {
                 &self,
                 profile: &AgentProfile,
                 mode: SpawnMode,
+                call: &CallCtx,
             ) -> Result<StartedAgent, PtyError> {
                 if *self.0.store_refuses.lock().unwrap() {
                     return Err(PtyError::Store((self.1)()));
                 }
-                self.0.activate_profile(profile, mode)
+                self.0.activate_profile(profile, mode, call)
             }
 
-            fn activation_mode(&self, profile: &AgentProfile) -> Result<SpawnMode, PtyError> {
-                self.0.activation_mode(profile)
+            fn activation_mode(
+                &self,
+                profile: &AgentProfile,
+                call: &CallCtx,
+            ) -> Result<SpawnMode, PtyError> {
+                self.0.activation_mode(profile, call)
             }
             // The add is stored, then the start's own registry write is refused.
             fn create_and_activate(

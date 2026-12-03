@@ -48,7 +48,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use engram_dashboard_agent::backend::settings_check::FolderLoadSet;
-use engram_dashboard_agent::backend::{CallCtx, SettingsView};
+use engram_dashboard_agent::backend::{CallCtx, HarnessCallError, SettingsView};
 use engram_dashboard_agent::launch::{
     escape_controls, BlockReason, Notice, Reason, AGENT_HARNESS_UNAVAILABLE,
 };
@@ -1007,16 +1007,25 @@ impl LibraryService {
         for check in checks {
             for &mode in &modes {
                 let reads = FolderReads::new(self, &io, &path, Need::Required);
-                let set = check.folder_load_set(
-                    &listing.entries,
-                    &|rel| reads.read(rel),
-                    &YamlFrontMatter,
-                    mode,
-                );
+                // ADR-0441: a harness that cannot answer refuses the preview with its reason — never a guessed set.
+                let unavailable =
+                    |why: HarnessCallError| harness_unavailable(check.backend(), why.reason());
+                let set = check
+                    .folder_load_set(
+                        &listing.entries,
+                        &|rel| reads.read(rel),
+                        &YamlFrontMatter,
+                        mode,
+                        &ctx,
+                    )
+                    .map_err(unavailable)?;
+                let at_launch = check
+                    .folder_listing_at_launch(mode, &ctx)
+                    .map_err(unavailable)?;
                 preview.loads.push(PreviewLoad {
                     backend: check.backend(),
                     mode,
-                    predicted: !check.folder_listing_at_launch(mode),
+                    predicted: !at_launch,
                     set,
                     unread: reads.unanswered.into_inner(),
                 });

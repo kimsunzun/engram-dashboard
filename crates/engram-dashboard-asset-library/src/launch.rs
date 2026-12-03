@@ -58,7 +58,7 @@ use engram_dashboard_agent::backend::settings_check::{
     CommandLine, ConfigOrigin, FolderLoadKind, FolderLoadSet, NativePlaces, RefusalSubject,
     UnsureWhy,
 };
-use engram_dashboard_agent::backend::{CallCtx, SettingsView};
+use engram_dashboard_agent::backend::{CallCtx, HarnessCallError, SettingsView};
 use engram_dashboard_agent::launch::{
     backend_word, escape_controls, BlockReason, LaunchBlocked, LaunchFs, LaunchKit,
     LaunchKitSource, LaunchPlan, LaunchScope, NoopLaunchKits, Notice, PrepareError, RawSetting,
@@ -66,7 +66,7 @@ use engram_dashboard_agent::launch::{
     FOLDER_LISTING_PARTIAL, FOLDER_LISTING_SKIPPED, LIBRARY_UNAVAILABLE_SKIPPED,
     MISSING_ITEM_SKIPPED,
 };
-use engram_dashboard_agent::profile::{AgentOutputFormat, AgentProfile};
+use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, AgentProfile};
 use engram_dashboard_agent::types::AgentId;
 use engram_dashboard_base::sync::lock;
 use engram_dashboard_platform::fs::{path_key, unlink_dir, PathKey};
@@ -601,6 +601,44 @@ impl LaunchKitSource for LibraryService {
     }
 }
 
+/// The launch check's view of one harness: its settings answers within the check's one [`CallCtx`]. The first question the
+///   harness cannot answer is kept, and every later one answers `None` — no step builds on a missing answer, and the check
+///   fails closed with that reason ([`harness_unavailable_row`]) before it can pass.
+// ADR-0441
+struct Asked<'a> {
+    view: &'a dyn SettingsView,
+    ctx: &'a CallCtx,
+    failed: RefCell<Option<HarnessCallError>>,
+}
+
+impl Asked<'_> {
+    fn answer<T>(
+        &self,
+        question: impl FnOnce(&dyn SettingsView, &CallCtx) -> Result<T, HarnessCallError>,
+    ) -> Option<T> {
+        if self.failed.borrow().is_some() {
+            return None;
+        }
+        match question(self.view, self.ctx) {
+            Ok(answer) => Some(answer),
+            Err(why) => {
+                *self.failed.borrow_mut() = Some(why);
+                None
+            }
+        }
+    }
+}
+
+/// The ② row of a harness that could not answer the launch check — `agent harness unavailable: <reason>` (fail closed).
+// ADR-0441
+fn harness_unavailable_row(word: &str, why: &str) -> BlockReason {
+    BlockReason::Broken {
+        item: word.to_owned(),
+        via: Vec::new(),
+        reason: crate::backends::harness_unavailable_reason(word, why),
+    }
+}
+
 impl LibraryService {
     fn new_launch(&self) -> Launch {
         Launch {
@@ -625,6 +663,10 @@ impl LibraryService {
         launch: &Launch,
         profile: &AgentProfile,
     ) -> Result<LaunchPlan, LaunchBlocked> {
+        // ADR-0441: a program is resolved by its kind — it takes no preset and never asks the harness registry.
+        if matches!(profile.command, AgentLaunch::Program { .. }) {
+            return NoopLaunchKits.check(profile);
+        }
         let backends = &*self.values.backends;
         let word = backend_word(&profile.command);
         // ADR-0441: one call context for this launch check; a harness that cannot answer fails the check closed with its
@@ -636,23 +678,22 @@ impl LibraryService {
             SettingsAnswer::Unknown => return NoopLaunchKits.check(profile),
             SettingsAnswer::Unavailable(why) => {
                 return Err(LaunchBlocked {
-                    reasons: vec![BlockReason::Broken {
-                        item: word.clone(),
-                        via: Vec::new(),
-                        reason: Reason {
-                            code: AGENT_HARNESS_UNAVAILABLE.to_owned(),
-                            args: json!({ "harness": escape_controls(&word), "why": escape_controls(&why) }),
-                            line: None,
-                        },
-                    }],
+                    reasons: vec![harness_unavailable_row(&word, &why)],
                 })
             }
+        };
+        let check = Asked {
+            view: &*check,
+            ctx: &ctx,
+            failed: RefCell::new(None),
         };
         let Some(want) = self.want_of(profile) else {
             return NoopLaunchKits.check(profile);
         };
         let mode = output_format(&profile.command);
-        let codes = check.notice_codes(mode);
+        let codes = check
+            .answer(|view, ctx| view.notice_codes(mode, ctx))
+            .unwrap_or_default();
         let io = &*launch.io;
 
         // ADR-0324 decision 5: the numbers are noted in the read lock that reads the mounts the overlay reads in.
@@ -700,7 +741,7 @@ impl LibraryService {
             self.hand_off_merge(noted, overlay.items.clone());
         }
 
-        let (listed, mut notices) = self.folder_phase(io, &*check, mode, &mut resolution);
+        let (listed, mut notices) = self.folder_phase(io, &check, mode, &mut resolution);
 
         // B30: a launch already blocked runs no advisory IO; its working folder is the profile's own spelling. Skipped
         //   rows do not block (ADR-0387).
@@ -712,7 +753,7 @@ impl LibraryService {
         if let (Some(code), Some(cwd)) = (codes.same_name, &canonical) {
             let names = self.same_names(
                 io,
-                &*check,
+                &check,
                 mode,
                 profile,
                 cwd,
@@ -829,7 +870,9 @@ impl LibraryService {
         let (mut config_args, mut config_origins) = (Vec::new(), Vec::new());
         for settings in &resolution.raw_settings {
             // A refusal is the settings asset's ② row already: its verdict ran this call on the same value.
-            let Ok(args) = check.command_line_args(&settings.value) else {
+            let Some(Ok(args)) =
+                check.answer(|view, ctx| view.command_line_args(&settings.value, ctx))
+            else {
                 continue;
             };
             let origin = ConfigOrigin {
@@ -859,14 +902,19 @@ impl LibraryService {
             })
             .collect();
         let fits = |text: &str| {
-            check.command_line_fits(&CommandLine {
-                mode,
-                cwd: &cwd,
-                extra_args: &extra,
-                config_args: &config_args,
-                config_origins: &config_origins,
-                hooks: &hooks,
-                instructions: (!text.is_empty()).then_some(text),
+            check.answer(|view, ctx| {
+                view.command_line_fits(
+                    &CommandLine {
+                        mode,
+                        cwd: &cwd,
+                        extra_args: &extra,
+                        config_args: &config_args,
+                        config_origins: &config_origins,
+                        hooks: &hooks,
+                        instructions: (!text.is_empty()).then_some(text),
+                    },
+                    ctx,
+                )
             })
         };
         let skips = Skips::of(&resolution);
@@ -874,7 +922,10 @@ impl LibraryService {
         //   the named form, else the count form, else none. It never opens a replacing channel by itself — with no
         //   instruction text of Engram's own (blank as codex reads it), a backend whose instructions replace the
         //   user's own (ADR-0215) gets none.
-        let forms = if merged.trim().is_empty() && !check.instructions_append(mode) {
+        let appends = check
+            .answer(|view, ctx| view.instructions_append(mode, ctx))
+            .unwrap_or(false);
+        let forms = if merged.trim().is_empty() && !appends {
             Vec::new()
         } else {
             [skips.named_note(), skips.count_note()]
@@ -886,33 +937,38 @@ impl LibraryService {
         let (mut note, mut refused, mut line_notices) = (None, None, Vec::new());
         for form in forms {
             match fits(&with_note(&merged, &form)) {
-                Ok(found) => {
+                Some(Ok(found)) => {
                     note = Some(form);
                     line_notices = found;
                     break;
                 }
-                Err(reason) => {
+                Some(Err(reason)) => {
                     refused.get_or_insert(reason.code);
                 }
+                // The harness did not answer — the check fails closed below.
+                None => break,
             }
         }
         let mut dropped_note = None;
         if note.is_none() {
             // ADR-0361
             match fits(&merged) {
-                Err(reason) => {
+                Some(Err(reason)) => {
                     let refused = refusal_row(&resolution, &word, reason);
                     resolution.problems.push(refused);
                 }
-                Ok(found) => {
+                Some(Ok(found)) => {
                     dropped_note = refused;
                     line_notices = found;
                 }
+                None => {}
             }
         }
         // ADR-0353: the backend's translation applies the same rule to the folder the spawn gets.
         // ADR-0361
-        if let Some(reason) = check.working_folder_blocks(&cwd, mode) {
+        if let Some(Some(reason)) =
+            check.answer(|view, ctx| view.working_folder_blocks(&cwd, mode, ctx))
+        {
             resolution.problems.push(BlockReason::Broken {
                 item: format!("working-folder:{}", cwd.to_string_lossy()),
                 via: Vec::new(),
@@ -920,6 +976,18 @@ impl LibraryService {
             });
         }
         *lock(&launch.cwd) = Some((profile.cwd.clone(), cwd));
+        // ADR-0441: a settings question the harness did not answer fails the check closed with its reason.
+        //   One row per check: the resolution may have recorded it already.
+        if let Some(why) = check.failed.take() {
+            let recorded = resolution.problems.iter().any(|problem| {
+                matches!(problem, BlockReason::Broken { reason, .. } if reason.code == AGENT_HARNESS_UNAVAILABLE)
+            });
+            if !recorded {
+                resolution
+                    .problems
+                    .push(harness_unavailable_row(&word, why.reason()));
+            }
+        }
 
         if let Some(blocked) = resolution.blocked() {
             return Err(blocked);
@@ -1134,7 +1202,7 @@ impl LibraryService {
     fn folder_phase(
         &self,
         io: &LaunchIo,
-        check: &dyn SettingsView,
+        check: &Asked<'_>,
         mode: AgentOutputFormat,
         resolution: &mut Resolution,
     ) -> (Vec<Listed>, Vec<Notice>) {
@@ -1146,7 +1214,11 @@ impl LibraryService {
         };
         let statuses = self.io.stat_all(io, &required(resolution.folder_paths()));
         resolution.attach_folder_status(&statuses);
-        if !check.folder_listing_at_launch(mode) {
+        // A harness that does not answer lists nothing — the check fails closed on it at the end.
+        if !check
+            .answer(|view, ctx| view.folder_listing_at_launch(mode, ctx))
+            .unwrap_or(false)
+        {
             return (Vec::new(), Vec::new());
         }
         let healthy: Vec<(PathBuf, usize)> = resolution
@@ -1177,12 +1249,17 @@ impl LibraryService {
                 }
             };
             let reads = FolderReads::new(self, io, &folder, Need::Required);
-            let set = check.folder_load_set(
-                &listing.entries,
-                &|rel| reads.read(rel),
-                &YamlFrontMatter,
-                mode,
-            );
+            let Some(set) = check.answer(|view, ctx| {
+                view.folder_load_set(
+                    &listing.entries,
+                    &|rel| reads.read(rel),
+                    &YamlFrontMatter,
+                    mode,
+                    ctx,
+                )
+            }) else {
+                continue;
+            };
             let unanswered = reads.unanswered.into_inner();
             // ADR-0387: a file the port could not read (an answer, not a timeout) is skipped and named.
             let unreadable: Vec<String> = match unanswered {
@@ -1240,7 +1317,7 @@ impl LibraryService {
     fn same_names(
         &self,
         io: &LaunchIo,
-        check: &dyn SettingsView,
+        check: &Asked<'_>,
         mode: AgentOutputFormat,
         profile: &AgentProfile,
         cwd: &Path,
@@ -1321,7 +1398,7 @@ impl LibraryService {
     fn native_roots(
         &self,
         io: &LaunchIo,
-        check: &dyn SettingsView,
+        check: &Asked<'_>,
         mode: AgentOutputFormat,
         profile: &AgentProfile,
         cwd: &Path,
@@ -1343,7 +1420,10 @@ impl LibraryService {
             cwd,
             env: &env,
         };
-        let native = check.native_skill_roots(&places, mode);
+        let Some(native) = check.answer(|view, ctx| view.native_skill_roots(&places, mode, ctx))
+        else {
+            return Vec::new();
+        };
         let ancestors: Vec<&Path> = cwd.ancestors().collect();
         let markers: Vec<(PathBuf, Need)> = ancestors
             .iter()
@@ -1396,7 +1476,16 @@ impl LibraryService {
                 _ => continue,
             };
             let reads = FolderReads::new(self, io, &root, Need::Advisory);
-            let set = check.root_skills(&listing.entries, &|rel| reads.read(rel), &YamlFrontMatter);
+            let Some(set) = check.answer(|view, ctx| {
+                view.root_skills(
+                    &listing.entries,
+                    &|rel| reads.read(rel),
+                    &YamlFrontMatter,
+                    ctx,
+                )
+            }) else {
+                continue;
+            };
             if let Some(why) = reads.unanswered.into_inner() {
                 tracing::warn!(
                     root = %escape_controls(&root.to_string_lossy()),
@@ -3785,10 +3874,73 @@ mod tests {
         }
     }
 
+    /// A program never asks the registry — even one holding a view under the program word gets the noop plan (ADR-0441).
+    #[test]
+    fn a_program_takes_the_noop_plan_without_asking_the_registry() {
+        let w = World::with(Setup {
+            backends: Arc::new(Registry::real_and(vec![Scripted::new("shell")])),
+            ..Setup::default()
+        });
+        w.put("lib/rules/a.md", "A");
+        w.put(
+            "lib/P.yaml",
+            &preset(&["library/rules/a.md"], &[], &[], &[]),
+        );
+        let shell = AgentLaunch::Program {
+            program: "sh".to_owned(),
+            args: Vec::new(),
+        };
+        let profile = agent(shell, &["library/P.yaml"], &w.at("work"));
+        assert_eq!(
+            w.svc.check(&profile).unwrap(),
+            NoopLaunchKits.check(&profile).unwrap()
+        );
+    }
+
+    /// A harness whose settings view cannot answer fails the launch check closed with one
+    /// `agent-harness-unavailable` row carrying its reason — never a launch with a guessed answer (ADR-0441).
+    // ADR-0441
+    #[test]
+    fn a_harness_whose_settings_view_does_not_answer_fails_the_check_closed() {
+        let failing: Arc<dyn SettingsView> = Arc::new(crate::backends::fake::Failing("gemini"));
+        let w = World::with(Setup {
+            backends: Arc::new(Registry(vec![failing])),
+            ..Setup::default()
+        });
+        w.put("lib/rules/a.md", "A");
+        w.put(
+            "lib/P.yaml",
+            &preset(&["library/rules/a.md"], &[], &[], &[]),
+        );
+        let gemini = AgentLaunch::harness("gemini", AgentOutputFormat::Terminal, Vec::new());
+        let blocked = w
+            .svc
+            .check(&agent(gemini, &["library/P.yaml"], &w.at("work")))
+            .expect_err("fails closed");
+        let rows: Vec<(&str, &Value)> = blocked
+            .reasons
+            .iter()
+            .filter_map(|row| match row {
+                BlockReason::Broken { reason, .. } if reason.code == AGENT_HARNESS_UNAVAILABLE => {
+                    Some((reason.code.as_str(), &reason.args))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [(
+                AGENT_HARNESS_UNAVAILABLE,
+                &json!({ "harness": "gemini", "why": "gemini busy" })
+            )],
+            "{blocked:?}"
+        );
+    }
+
     #[test]
     fn notice_codes_come_from_the_port_of_a_backend_no_code_here_names() {
         let w = World::with(Setup {
-            backends: Arc::new(Registry::real_and(vec![Scripted::new("shell")])),
+            backends: Arc::new(Registry::real_and(vec![Scripted::new("gemini")])),
             ..Setup::default()
         });
         let folder = w.folder("rules", &[("RULES.md", "r")]);
@@ -3797,13 +3949,10 @@ mod tests {
             "lib/P.yaml",
             &preset(&["library/rules/a.md"], &[], &[], &[&folder]),
         );
-        let shell = AgentLaunch::Program {
-            program: "sh".to_owned(),
-            args: Vec::new(),
-        };
+        let gemini = AgentLaunch::harness("gemini", AgentOutputFormat::Terminal, Vec::new());
         let plan = w
             .svc
-            .check(&agent(shell, &["library/P.yaml"], &w.at("work")))
+            .check(&agent(gemini, &["library/P.yaml"], &w.at("work")))
             .unwrap();
         let told: Vec<(&str, &Value)> = plan
             .notices
@@ -3814,11 +3963,11 @@ mod tests {
             told,
             [
                 (
-                    "shell-omitted",
+                    "gemini-omitted",
                     &json!({ "instructions": ["library/rules/a.md"], "skills": [] })
                 ),
                 (
-                    "shell-folder-omitted",
+                    "gemini-folder-omitted",
                     &json!({ "folder": lossy(&folder), "items": ["RULES.md"] })
                 ),
             ]
