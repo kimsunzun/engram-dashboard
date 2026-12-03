@@ -8,17 +8,20 @@
 //
 // Scope (the tracked files under these roots): crates/engram-dashboard-agent/src · crates/engram-dashboard-daemon/src (not bin/ ·
 //   experiment/) · crates/engram-dashboard-protocol/src · crates/engram-dashboard-asset-library/src · src-tauri/src · src/.
-// Out of scope — test code: Rust items under a test-only cfg (`#[cfg(test)]`, or `any(…)` of `test` and the dev-only features
-//   `test-support` · `test-harness` — see `testOnly`) and the files such a `mod` declaration loads, files whose file-level inner attribute
-//   is `#![cfg(test)]`, TS/JS modules in a `tests/` · `testing/` · `fixtures/` folder that only test code imports, `*.test.ts(x)`,
-//   fixture data (`fixtures/*.json(l)`, `*.fixture.*`), `*_golden.json`, the vitest setup file, and `src/lab/`.
+// Out of scope — test code: whole Rust items under a test-only cfg (`#[cfg(test)]`, or `any(…)` of `test` and the dev-only features
+//   `test-support` · `test-harness` — see `testOnly` · `wholeItemEnd`), files only test-only `mod` declarations load, files whose
+//   file-level inner attribute is `#![cfg(test)]`, TS/JS modules in a `tests/` · `testing/` · `fixtures/` folder that only test code can
+//   load (see `testOnlyModules`), `*.test.ts(x)`, fixture data (`fixtures/*.json(l)`, `*.fixture.*`), `*_golden.json`, the vitest setup
+//   file, and `src/lab/`. Where the gate cannot be sure a line is test code it counts it — a field, variant, match arm or literal field
+//   under a test-only cfg counts: a counted test line only needs an entry, a hidden production line is a hole.
 // Comments: an occurrence inside a comment does not count (Rust/TS `//` · `/* */`, CSS `/* */`, TOML `#`); code, string and JSX text
 //   count — Rust attributes included. YAML is lexed as all code: no scanned root holds a YAML file, so its block scalars are not modelled.
 //
 // The exception list (`scripts/harness-word-gate.txt`): one entry per line, `<target> · <reason> · <until>`; `#` starts a comment.
 //   <target> = `<path>` (the whole file — only for a file that exists for the reason; a path ending in `/` = a folder that does),
 //   `<path>:<from>-<to>` or `<path>:<line>` (lines, inclusive), or `<path>@<symbol>` (the item that declares <symbol>, from its
-//   declaring line to the end of the item — see `symbolRange`). <reason> = a key of REASONS, <until> = its stage. An entry that covers
+//   declaring line to the end of the item — see `symbolRange`); where entries overlap, the most specific owns the line (lines or a
+//   symbol, then a file, then the longest folder). <reason> = a key of REASONS, <until> = its stage. An entry that covers
 //   no occurrence fails the gate too, so the list cannot outlive the code it excuses.
 //
 // The rules live in `isOutOfScope` · `classify` · `rustTestSpans` · `testOnlyModules` · `scanText` · `parseExceptions` · `symbolRange` ·
@@ -179,24 +182,26 @@ function testOnly(pred) {
   return root !== null && holdsOnlyInTest(root)
 }
 
-const ITEM_KEYWORD = /^(?:fn|impl|struct|enum|union|trait|mod|use|const|static|type|extern|unsafe|async|macro_rules|let)\b/
+// A whole Rust item (or `let` statement) after a cfg attribute, further attributes and a visibility: its keyword and, where the
+//   keyword names something, the name. A field type such as `fn()` or `extern "C" fn()` is no item (no name after `fn`).
+const WHOLE_ITEM =
+  /^(?:(?:const|async|unsafe|extern(?:\s+"[^"]*")?)\s+)*(?:fn\s+[A-Za-z_]|impl\b|(?:struct|enum|union|trait|mod|type)\s+[A-Za-z_]|use\s|const\s+[A-Za-z_]|static\s|let\s|macro_rules!|extern\s+crate\s)/
 
 /**
- * The end (exclusive) of the Rust item, field, variant, match arm or statement that starts at `from` (just after its cfg attribute).
- * One depth counter over `{}` `()` `[]`: a closing bracket that drops below depth 0 (the enclosing list or block closes) ends it
- * before that bracket; a depth-0 `;` ends it; a depth-0 `,` ends a field, variant, arm or literal field (an item keyword — `fn`,
- * `impl`, … — makes the commas of a `where` clause part of the item); a brace block that closes at depth 0 ends it unless the code goes
- * on (`=> …` of a match arm, `.` or `?` of a method chain), taking a `,` or `;` right after it. Generic arguments (`HashMap<K, V>`)
- * are counted as brackets before the first depth-0 `=` (or throughout a `type` alias) so their commas do not end it.
+ * The end (exclusive) of the whole Rust item that starts at `from` (just after its test-only cfg attribute), or -1 when what follows is
+ * not certainly a whole item — a field, variant, match arm, literal field or expression, or an item that does not end. Not certain =
+ * the code counts: a missed test line only needs an exception entry, a hidden production line is a hole in the gate.
+ * An item ends at a depth-0 `;` or where a brace block closes at depth 0 (taking a `;` right after it, and going on over `.` · `?` of
+ * a method chain); a closing bracket that drops below depth 0 means the attribute sat inside a list, so it is no item.
  */
-function itemEnd(text, from, code) {
+function wholeItemEnd(text, from, code) {
   const nextCode = (k) => {
     while (k < text.length && (!code(k) || /\s/.test(text[k]))) k++
     return k
   }
   let head = nextCode(from)
   while (text[head] === '#' && text[nextCode(head + 1)] === '[') {
-    // skip further outer attributes to find the item's first word
+    // further outer attributes before the item's first word
     let d = 0
     let k = nextCode(head + 1)
     for (; k < text.length; k++) {
@@ -207,36 +212,25 @@ function itemEnd(text, from, code) {
     head = nextCode(k + 1)
   }
   const vis = /^pub\b\s*(?:\([^)]*\)\s*)?/.exec(text.slice(head, head + 40))
-  const afterVis = head + (vis ? vis[0].length : 0)
-  const word = text.slice(afterVis, afterVis + 12)
-  const item = ITEM_KEYWORD.test(word)
-  let typeContext = !/^let\b/.test(word)
-  const keepTypeContext = /^type\b/.test(word)
+  const at = head + (vis ? vis[0].length : 0)
+  if (!WHOLE_ITEM.test(text.slice(at, at + 80))) return -1
   let depth = 0
-  let angle = 0
   for (let k = from; k < text.length; k++) {
     if (!code(k)) continue
     const c = text[k]
     if (c === '{' || c === '(' || c === '[') depth++
     else if (c === '}' || c === ')' || c === ']') {
       depth--
-      if (depth < 0) return k
+      if (depth < 0) return -1
       if (depth === 0 && c === '}') {
         const n = nextCode(k + 1)
-        if (n >= text.length) return text.length
-        if (text[n] === ',' || text[n] === ';') return n + 1
-        if ((text[n] === '=' && text[n + 1] === '>') || text[n] === '.' || text[n] === '?') continue
+        if (text[n] === ';') return n + 1
+        if (text[n] === '.' || text[n] === '?') continue
         return k + 1
       }
     } else if (depth === 0 && c === ';') return k + 1
-    else if (depth === 0 && c === ',' && angle === 0 && !item) return k + 1
-    else if (depth === 0 && c === '=' && !keepTypeContext && text[k + 1] !== '=') {
-      typeContext = false
-      angle = 0
-    } else if (depth === 0 && typeContext && c === '<') angle++
-    else if (depth === 0 && typeContext && c === '>' && text[k - 1] !== '-' && angle > 0) angle--
   }
-  return text.length
+  return -1
 }
 
 /** True when the file's inner attributes (before its first item) include a test-only `#![cfg(...)]`. */
@@ -260,14 +254,15 @@ function fileIsTestOnly(text, code) {
 }
 
 /**
- * The character ranges of Rust `text` (classes `kind`) under a test-only cfg, and the module declarations among them that load a
- * file (`mod name;` → `{ name }`, with `#[path = "…"]` → `{ path }`). `whole` = the file's own inner attribute is `#![cfg(test)]`.
+ * The character ranges of Rust `text` (classes `kind`) that are whole items under a test-only cfg (see `wholeItemEnd`), and every
+ * file-loading module declaration (`mod name;` → `{ name }`, with `#[path = "…"]` → `{ path }`) with `test` = it lies in such a
+ * range. `whole` = the file's own inner attribute is `#![cfg(test)]`.
  */
 export function rustTestSpans(text, kind) {
   const spans = []
-  const modFiles = []
+  const mods = []
   const code = (i) => kind[i] !== COMMENT && kind[i] !== STRING
-  if (fileIsTestOnly(text, code)) return { spans: [[0, text.length]], modFiles, whole: true }
+  if (fileIsTestOnly(text, code)) return { spans: [[0, text.length]], mods, whole: true }
   const attr = /#\s*\[\s*cfg\s*\(/g
   let m
   while ((m = attr.exec(text)) !== null) {
@@ -285,19 +280,53 @@ export function rustTestSpans(text, kind) {
     }
     const pred = /^#\s*\[\s*cfg\s*\(([\s\S]*)\)\s*\]$/.exec(text.slice(m.index, j + 1))
     if (!pred || !testOnly(pred[1])) continue
-    const end = itemEnd(text, j + 1, code)
-    let decl = ''
-    for (let k = j + 1; k < end; k++) if (kind[k] !== COMMENT) decl += text[k]
-    // A file-loading declaration is the whole span: further attributes, a visibility, `mod name;` — nothing before or after it.
-    const mod = /^((?:#\s*\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*;$/.exec(decl.trim())
-    if (mod) {
-      const path = /#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]/.exec(mod[1])
-      modFiles.push(path ? { path: path[1] } : { name: mod[2] })
-    }
+    const end = wholeItemEnd(text, j + 1, code)
+    if (end === -1) continue
     spans.push([m.index, end])
     attr.lastIndex = end
   }
-  return { spans, modFiles, whole: false }
+  const prevCode = (k) => {
+    while (k >= 0 && (!code(k) || /\s/.test(text[k]))) k--
+    return k
+  }
+  // The opening bracket matching the closing one at `k`, walking back over code.
+  const openOf = (k, open, close) => {
+    for (let d = 0; k >= 0; k--) {
+      if (!code(k)) continue
+      if (text[k] === close) d++
+      else if (text[k] === open && --d === 0) return k
+    }
+    return -1
+  }
+  const decl = /(?<![\w#])mod\s+([A-Za-z_]\w*)\s*;/g
+  while ((m = decl.exec(text)) !== null) {
+    if (!code(m.index)) continue
+    let k = prevCode(m.index - 1)
+    if (text[k] === ')') {
+      const o = openOf(k, '(', ')')
+      const p = prevCode(o - 1)
+      if (o !== -1 && text.slice(p - 2, p + 1) === 'pub') k = prevCode(p - 3)
+    } else if (text.slice(k - 2, k + 1) === 'pub' && !/[\w]/.test(text[k - 3] ?? '')) k = prevCode(k - 3)
+    let path = null
+    let boundary = false
+    while (text[k] === ']') {
+      const o = openOf(k, '[', ']')
+      const h = o < 1 ? -1 : prevCode(o - 1)
+      if (text[h] === '!' && text[prevCode(h - 1)] === '#') {
+        boundary = true // an inner attribute ends right before
+        break
+      }
+      if (text[h] !== '#') break
+      const p = /^\[\s*path\s*=\s*"([^"]+)"\s*\]$/.exec(text.slice(o, k + 1))
+      if (p) path = p[1]
+      k = prevCode(h - 1)
+    }
+    // a declaration stands where a statement may start
+    if (!boundary && k >= 0 && !';{}'.includes(text[k])) continue
+    const test = spans.some(([s, e]) => m.index >= s && m.index < e)
+    mods.push(path ? { path, test } : { name: m[1], test })
+  }
+  return { spans, mods, whole: false }
 }
 
 /** The files a `mod` declaration in Rust file `rel` may load. */
@@ -340,10 +369,13 @@ const JS_FILE = /\.(ts|tsx|js|jsx|mjs)$/
 const TEST_FOLDER = /(^|\/)(tests|testing|fixtures)\//
 
 /**
- * The in-scope TS/JS modules of `files` that are test support: a module in a `tests/` · `testing/` · `fixtures/` folder that at least one
- * file imports and that no production module imports (directly or through another such module). The folder name only nominates a
- * module; the imports decide — a production module placed in such a folder still counts. Imports = static `import … from` /
- * `export … from` / `import('…')` / `require('…')` of a relative or `@/` specifier.
+ * The in-scope TS/JS modules of `files` that are certainly test support: a module in a `tests/` · `testing/` · `fixtures/` folder that
+ * test code imports (a relative or `@/` specifier the resolver below proves) and that no production module may load. The folder name
+ * only nominates a module; anything the resolver cannot prove counts against it, so the module counts as production:
+ * - a production module whose string or template text names the module's file stem as a path word (`'./testing/helper.js'`,
+ *   `'…/helper?raw'`, `\`./testing/helper\``, a specifier after a comment) — whether or not it resolves;
+ * - any production module with a computed `import(…)` / `require(…)` or `import.meta.glob` — then no module is certain.
+ * A module counts as production unless it is itself certain test support (test code, `src/lab/` and other out-of-scope files are not).
  */
 export function testOnlyModules(files, read) {
   const candidates = new Set(files.filter((f) => JS_FILE.test(f) && TEST_FOLDER.test(f) && !isOutOfScope(f)))
@@ -356,31 +388,63 @@ export function testOnlyModules(files, read) {
     for (const ext of ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx']) if (candidates.has(base + ext)) return base + ext
     return null
   }
-  const importers = new Map([...candidates].map((c) => [c, []]))
+  const stemRes = new Map(
+    [...candidates].map((c) => {
+      const stem = posix.basename(c).replace(/\.[^.]+$/, '')
+      const words = stem === 'index' ? [stem, posix.basename(posix.dirname(c))] : [stem]
+      return [c, words.map((w) => new RegExp('(?<![\\w$-])' + escapeRe(w) + '(?![\\w$-])'))]
+    }),
+  )
   const importRe = /\b(?:from|import|require)\s*\(?\s*(['"])([^'"\n]+)\1/g
+  const fromTests = new Set() // candidates test code imports
+  const imports = new Map() // candidate → the candidates it imports
+  const production = [] // [{ rel, strings, computed }] — every in-scope module, candidates included
   for (const rel of files) {
     if (!JS_FILE.test(rel)) continue
     const text = read(rel)
     const kind = classify(rel, text)
-    let m
-    importRe.lastIndex = 0
-    while ((m = importRe.exec(text)) !== null) {
-      if (kind[m.index] !== 0) continue
-      const target = resolve(rel, m[2])
-      if (target) importers.get(target).push(rel)
+    const test = isOutOfScope(rel)
+    if (test || candidates.has(rel)) {
+      const into = test ? fromTests : new Set()
+      let m
+      importRe.lastIndex = 0
+      while ((m = importRe.exec(text)) !== null) {
+        if (kind[m.index] !== 0) continue
+        const target = resolve(rel, m[2])
+        if (target) into.add(target)
+      }
+      if (test) continue
+      imports.set(rel, into)
     }
-  }
-  const testOnly = new Set([...candidates].filter((c) => importers.get(c).length > 0))
-  for (let changed = true; changed; ) {
-    changed = false
-    for (const c of testOnly) {
-      if (importers.get(c).some((f) => !isOutOfScope(f) && !testOnly.has(f))) {
-        testOnly.delete(c)
-        changed = true
+    let strings = ''
+    for (let k = 0; k < text.length; k++) strings += kind[k] === STRING ? text[k] : kind[k - 1] === STRING ? '\n' : ''
+    let computed = false
+    const dyn = /\b(?:import|require)\s*\(|\bimport\.meta\.glob\b/g
+    let m
+    while ((m = dyn.exec(text)) !== null) {
+      if (kind[m.index] !== 0) continue
+      if (m[0].endsWith('glob')) computed = true
+      else {
+        // computed unless the argument is one plain string literal: `import('./a')`
+        const arg = /^\s*(['"])[^'"\n]*\1\s*[,)]/.exec(text.slice(m.index + m[0].length, m.index + m[0].length + 400))
+        if (!arg) computed = true
       }
     }
+    production.push({ rel, strings, computed })
   }
-  return testOnly
+  if (production.some((p) => p.computed)) return new Set()
+  // Shrink to a fixed point: reachable from test code through the set (a chain of test-support modules), and named by no module
+  //   outside it.
+  let testOnly = new Set(candidates)
+  for (;;) {
+    const reach = new Set([...fromTests].filter((c) => testOnly.has(c)))
+    for (const c of reach) for (const t of imports.get(c)) if (testOnly.has(t)) reach.add(t)
+    const next = new Set(
+      [...reach].filter((c) => !production.some((p) => p.rel !== c && !reach.has(p.rel) && stemRes.get(c).some((re) => re.test(p.strings)))),
+    )
+    if (next.size === testOnly.size) return next
+    testOnly = next
+  }
 }
 
 /** Scans the in-scope files of `files` (repository-relative) with `read(rel)`. Returns `[{ file, line, text }]`. */
@@ -388,6 +452,8 @@ export function scanFiles(files, read) {
   const texts = new Map()
   const spans = new Map()
   const testFiles = testOnlyModules(files, read)
+  // A file a `mod` declaration loads is test code only when every declaration that may load it is test-only.
+  const loads = new Map()
   for (const rel of files) {
     if (isOutOfScope(rel)) continue
     const text = read(rel)
@@ -396,9 +462,10 @@ export function scanFiles(files, read) {
       const r = rustTestSpans(text, lexRust(text))
       if (r.whole) testFiles.add(rel)
       spans.set(rel, r.spans)
-      for (const d of r.modFiles) for (const p of modPaths(rel, d)) testFiles.add(p)
+      for (const d of r.mods) for (const p of modPaths(rel, d)) loads.set(p, (loads.get(p) ?? true) && d.test)
     }
   }
+  for (const [p, onlyTest] of loads) if (onlyTest) testFiles.add(p)
   const hits = []
   for (const [rel, text] of texts) {
     if (testFiles.has(rel)) continue
@@ -488,7 +555,7 @@ export function symbolRange(rel, text, symbol) {
   const continues = (k) => {
     let j = k - 1
     while (j >= 0 && text[j] !== '\n' && (kind[j] === COMMENT || /\s/.test(text[j]))) j--
-    return j >= 0 && text[j] !== '\n' && /[=|&,({[+\-*/?:.]/.test(text[j])
+    return j >= 0 && text[j] !== '\n' && (/[=|&,({[+\-*/?:.<]/.test(text[j]) || (text[j] === '>' && text[j - 1] === '='))
   }
   let depth = 0
   for (let k = pos; k < text.length; k++) {
@@ -505,6 +572,9 @@ export function symbolRange(rel, text, symbol) {
   }
   return [from, text.split('\n').length]
 }
+
+/** How specific an entry is: lines or a symbol, then a file, then a folder (a longer folder path first). */
+const specificity = (e) => (e.from !== undefined || e.symbol !== undefined ? 3 : e.path.endsWith('/') ? 1 + e.path.length / 1e6 : 2)
 
 /** True when `entry` covers occurrence line `line` of `file` (a symbol entry by its resolved `range`, `null` = covers nothing). */
 export function covers(entry, file, line) {
@@ -535,7 +605,8 @@ export function gate(files, read, listText) {
   const uncovered = []
   const covered = []
   for (const h of hits) {
-    const e = entries.find((en) => covers(en, h.file, h.line))
+    // The most specific covering entry owns the line — a line entry inside a whole-file entry gives that line its own reason and stage.
+    const e = entries.filter((en) => covers(en, h.file, h.line)).reduce((best, en) => (best && specificity(best) >= specificity(en) ? best : en), null)
     if (e) {
       used.add(e)
       covered.push({ ...h, entry: e })
@@ -575,7 +646,7 @@ export function main(argv, root = join(dirname(fileURLToPath(import.meta.url)), 
     return 2
   }
   const { uncovered, covered, stale, errors } = result
-  if (all) for (const h of covered) console.log(`${h.file}:${h.line}: [${h.entry.reason}] ${h.text.trim()}`)
+  if (all) for (const h of covered) console.log(`${h.file}:${h.line}: [${h.entry.reason} · ${h.entry.until}] ${h.text.trim()}`)
   for (const h of uncovered) console.log(`${h.file}:${h.line}: ${all ? '[none] ' : ''}${h.text.trim()}`)
   for (const e of stale) console.log(`scripts/harness-word-gate.txt:${e.lineNo}: entry covers no occurrence: ${e.target}`)
   for (const e of errors) console.error(e)

@@ -39,7 +39,7 @@ const gateModule = nodeRequire(join(process.cwd(), 'scripts', 'harness-word-gate
     files: string[],
     read: (rel: string) => string,
     list: string,
-  ) => { uncovered: Hit[]; covered: Hit[]; stale: Entry[]; errors: string[] }
+  ) => { uncovered: Hit[]; covered: (Hit & { entry: Entry })[]; stale: Entry[]; errors: string[] }
 }
 const { isOutOfScope, modPaths, main, scanFiles, parseExceptions, symbolRange, gate } = gateModule
 
@@ -174,49 +174,63 @@ describe('harness-word gate — the exception list', () => {
   })
 })
 
-describe('harness-word gate — test-only Rust items end where the item ends', () => {
-  it('a test-only struct field ends at its comma — the items after the struct count', () => {
+describe('harness-word gate — test-only Rust code is excluded only as whole items', () => {
+  it('a test-only struct field, tuple field or enum variant counts — the gate cannot be sure it is only test code', () => {
     const rs = [
       'struct S {',
       '    #[cfg(test)]',
-      '    probe: HashMap<String, u8>,',
+      '    codex_probe: HashMap<String, u8>,',
       '    name: &\'static str,',
       '}',
-      'impl S {',
-      '    fn id() -> &\'static str { "claude" }',
-      '}',
-      'struct T {',
-      '    #[cfg(test)]',
-      '    last: u8',
-      '}',
-      'const B: &str = "codex";',
-    ].join('\n')
-    expect(scan({ 'src-tauri/src/a.rs': rs })).toEqual(['src-tauri/src/a.rs:7', 'src-tauri/src/a.rs:13'])
-  })
-
-  it('a test-only enum variant, match arm and struct-literal field end at their comma — the code after them counts', () => {
-    const rs = [
+      'struct T(#[cfg(test)] fn(), crate::codex::Model);',
       'enum E {',
       '    #[cfg(test)]',
-      '    Probe(u8),',
+      '    ClaudeProbe,',
       '    Real,',
       '}',
-      'fn pick(e: E) -> &\'static str {',
+    ].join('\n')
+    expect(scan({ 'src-tauri/src/a.rs': rs })).toEqual(['src-tauri/src/a.rs:3', 'src-tauri/src/a.rs:6', 'src-tauri/src/a.rs:9'])
+  })
+
+  it('a test-only match arm or literal field counts, and so does the code after it', () => {
+    const rs = [
+      'fn pick(e: E, n: u8) -> S {',
       '    match e {',
       '        #[cfg(test)]',
       '        E::Probe(_) => { "claude-probe" }',
-      '        E::Real => "codex",',
+      '        E::Real => {}',
       '    }',
-      '}',
-      'fn make() -> S {',
       '    S {',
       '        #[cfg(test)]',
-      '        probe: 1,',
-      '        name: "claude",',
+      '        a: n < 3,',
+      '        b: "codex",',
+      '        #[cfg(test)]',
+      '        c: 1 << 2,',
+      '        d: "claude",',
       '    }',
       '}',
     ].join('\n')
-    expect(scan({ 'src-tauri/src/a.rs': rs })).toEqual(['src-tauri/src/a.rs:10', 'src-tauri/src/a.rs:17'])
+    expect(scan({ 'src-tauri/src/a.rs': rs })).toEqual(['src-tauri/src/a.rs:4', 'src-tauri/src/a.rs:10', 'src-tauri/src/a.rs:13'])
+  })
+
+  it('whole test-only items are excluded — a module block, fn, impl, const and use', () => {
+    const rs = [
+      '#[cfg(test)]',
+      'mod tests {',
+      '    const A: &str = "claude";',
+      '}',
+      '#[cfg(test)]',
+      '#[allow(dead_code)]',
+      'pub(crate) fn probe() -> &\'static str { "codex" }',
+      '#[cfg(test)]',
+      'impl S { fn x() -> &\'static str { "claude" } }',
+      '#[cfg(test)]',
+      'const B: S = S { a: "codex" };',
+      '#[cfg(test)]',
+      'use crate::codex::Probe;',
+      'const C: &str = "claude";',
+    ].join('\n')
+    expect(scan({ 'src-tauri/src/a.rs': rs })).toEqual(['src-tauri/src/a.rs:14'])
   })
 
   it('a test-only fn keeps its generic and where-clause commas — the whole fn is test code', () => {
@@ -234,13 +248,30 @@ describe('harness-word gate — test-only Rust items end where the item ends', (
     expect(scan({ 'src-tauri/src/a.rs': rs })).toEqual(['src-tauri/src/a.rs:9'])
   })
 
-  it('only a span that is exactly a `mod name;` declaration marks a file as test code', () => {
+  it('a `mod name;` loads a file only where a statement may start', () => {
     const files = {
       'src-tauri/src/client.rs': '#[cfg(test)]\nuse probe::mod prod;\n#[cfg(test)]\n/// docs\n#[allow(dead_code)]\npub(crate) mod helpers;',
       'src-tauri/src/client/prod.rs': 'const A: &str = "claude";',
       'src-tauri/src/client/helpers.rs': 'const B: &str = "codex";',
     }
     expect(scan(files)).toEqual(['src-tauri/src/client/prod.rs:1'])
+  })
+
+  it('a file is test code only when every declaration that may load it is test-only', () => {
+    const files = {
+      'src-tauri/src/lib.rs': [
+        '#[cfg(test)]',
+        '#[path = "live.rs"]',
+        'mod test_live;',
+        '#[cfg(not(test))]',
+        'mod live;',
+        '#[cfg(test)]',
+        'mod only_test;',
+      ].join('\n'),
+      'src-tauri/src/live.rs': 'const A: &str = "claude";',
+      'src-tauri/src/only_test.rs': 'const B: &str = "codex";',
+    }
+    expect(scan(files)).toEqual(['src-tauri/src/live.rs:1'])
   })
 
   it('any(test, X) is test-only only when every other arm is a dev-only feature', () => {
@@ -331,7 +362,69 @@ describe('harness-word gate — comments by language', () => {
   })
 })
 
+describe('harness-word gate — a test-support module counts unless only test code can load it', () => {
+  const testing = (names: string[]) =>
+    Object.fromEntries(names.map((n) => [`src/x/testing/${n}.ts`, `export const ${n} = 'claude'`])) as Record<string, string>
+  const fromTest = (names: string[]) => ({
+    'src/x/a.test.ts': names.map((n) => `import { ${n} } from './testing/${n}'`).join('\n'),
+  })
+
+  it('a production mention the resolver cannot prove makes the module count — a comment in the import, a template, .js, ?query, import()', () => {
+    const names = ['commented', 'templated', 'jsExt', 'query', 'dynamic', 'onlyTest']
+    const files: Record<string, string> = {
+      ...testing(names),
+      ...fromTest(names),
+      'src/x/main.ts': [
+        "import { commented } from /* why */ './testing/commented'",
+        'const t = `./testing/templated`',
+        "import { jsExt } from './testing/jsExt.js'",
+        "import q from './testing/query?raw'",
+        "const d = import('./testing/dynamic')",
+      ].join('\n'),
+    }
+    expect(scan(files)).toEqual(names.slice(0, 5).map((n) => `src/x/testing/${n}.ts:1`))
+  })
+
+  it('a computed import() anywhere in production code leaves no module certain', () => {
+    const files: Record<string, string> = {
+      ...testing(['helper']),
+      ...fromTest(['helper']),
+      'src/x/main.ts': 'export const load = (n: string) => import(`./other/${n}`)',
+    }
+    expect(scan(files)).toEqual(['src/x/testing/helper.ts:1'])
+  })
+})
+
 describe('harness-word gate — entries and their resolution', () => {
+  it('the most specific covering entry owns a line — lines over a file over a folder', () => {
+    const files: Record<string, string> = {
+      'src/n/a.rs': 'const A: &str = "claude";\nconst B: &str = "codex";',
+      'src/n/b.rs': 'const C: &str = "claude";',
+      'src/n/c.rs': 'const D: &str = "codex";',
+    }
+    const list = [
+      'src/n/ · native-harness · S52.3b',
+      'src/n/a.rs · native-harness · S52.3b',
+      'src/n/a.rs:2 · native-harness · S52.5',
+      'src/n/b.rs · display-table · permanent',
+    ].join('\n')
+    const { covered, stale, errors } = gate(Object.keys(files), (rel) => files[rel], list)
+    expect(errors).toEqual([])
+    expect(stale).toEqual([])
+    expect(covered.map((h) => `${h.file}:${h.line} ${h.entry.target}`)).toEqual([
+      'src/n/a.rs:1 src/n/a.rs',
+      'src/n/a.rs:2 src/n/a.rs:2',
+      'src/n/b.rs:1 src/n/b.rs',
+      'src/n/c.rs:1 src/n/',
+    ])
+  })
+
+  it('a TS item whose line ends in => or < goes on to the next line', () => {
+    const ts = ['const f = (a: number) =>', "  'claude'", 'const t = a <', '  b', 'const g = 1'].join('\n')
+    expect(symbolRange('x.ts', ts, 'f')).toEqual([1, 2])
+    expect(symbolRange('x.ts', ts, 't')).toEqual([3, 4])
+  })
+
   it('asset-format is a permanent reason; native-harness may end at S52.3b or S52.5', () => {
     const { entries, errors } = parseExceptions(
       [
