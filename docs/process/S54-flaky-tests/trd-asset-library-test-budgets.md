@@ -1,6 +1,6 @@
 # S54 TRD 3 — asset-library tests: budgets only on the op they hold
 
-- Status: draft 0.3 · 2026-12-05 · no new ADR (test-only; production time limits of ADR-0360 unchanged).
+- Status: Implemented · draft 0.3 · 2026-12-05 · no new ADR (test-only; production time limits of ADR-0360 unchanged).
 
 ## Scope
 Observed failure (S53 U7 QA, `.claude/handoff/attachments/s53-coding-2026-12-04/s53-u7-qa.md`): `launch::tests::a_mount_only_another_backends_entry_reaches_is_not_stat_ed_by_a_launch` (`crates/engram-dashboard-asset-library/src/launch.rs`) returned `LaunchBlocked { folder:<tmp>\rules, folder-unreadable, "timeout" }` under a full crate run; the base copy failed `folder::tests::bounded_jobs_answer_in_order_within_the_required_budget` and `folder::tests::an_abandoned_call_is_removed_when_it_completes_and_the_next_ask_starts_fresh` (`folder.rs`) under the same load.
