@@ -475,3 +475,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0448](0448-every-creation-door-names-its-harness-the-llm-surface-says.md) | Every creation door names its harness, the LLM surface says harness instead of backend, and there is no LLM creation policy | Accepted |
 | [0449](0449-no-claude-terms-gate-before-shipping-chat-mode-uses-the.md) | No Claude terms gate before shipping; chat mode uses the user's own installed Claude CLI | Accepted |
 | [0452](0452-long-running-background-work-shows-in-one-shared-popup-at.md) | Long-running background work shows in one shared popup at the bottom right; plugin loading is its first user | Accepted |
+| [0453](0453-third-party-plugins-are-trusted-on-an-explicit-user-act-ui.md) | Third-party plugins are trusted on an explicit user act: UI add enables with a warning, a hand-dropped folder asks once before it runs | Accepted |
