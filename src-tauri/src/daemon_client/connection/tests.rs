@@ -4533,6 +4533,34 @@ async fn starting_shows_from_the_token_and_ends_with_the_search() {
     assert_eq!(op.borrow().op, DaemonOp::Idle, "after a failure");
 }
 
+// ADR-0444 — a search that found its daemon publishes it to the op watch (the tray marks it alive before `Starting` ends); a failed
+//   one publishes nothing.
+#[tokio::test]
+async fn a_start_that_found_its_daemon_publishes_it_and_a_failed_one_does_not() {
+    let (h, search) = Harness::with_search(live());
+    let op = h.client.daemon_op();
+    assert_eq!(op.borrow().last_found, None);
+    let ok = h.start(StartOrigin::Tray);
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    joined("start", ok).await.expect("found");
+    let found = op.borrow().last_found;
+    assert_eq!(
+        found.map(|found| (found.seq, found.daemon)),
+        Some((1, SPAWNED))
+    );
+
+    search.fail("cannot write to the data folder");
+    assert!(joined("start", h.start(StartOrigin::Request))
+        .await
+        .is_err());
+    assert_eq!(
+        op.borrow().last_found,
+        found,
+        "a failed start publishes nothing"
+    );
+}
+
 // ADR-0442 · ADR-0445 — the launch start makes 4 attempts 150 · 300 · 600 ms apart, each through the admission.
 #[tokio::test]
 async fn the_launch_start_retries_four_times_150_300_600_ms_apart() {

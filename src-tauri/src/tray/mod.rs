@@ -112,12 +112,15 @@ fn render_check(check: &CheckMenuItem<Wry>, item: core::ItemView) -> tauri::Resu
 ///   render cannot overwrite a newer value.
 // ADR-0444 decision 6: a check click's render reads the effective value here, not the value its toggle wrote.
 fn current_view(app: &AppHandle, last: MenuView) -> MenuView {
-    let alive = app
+    let (alive, applied_find) = app
         .try_state::<LivenessState>()
-        .and_then(|liveness| liveness.alive());
-    let op = app
-        .try_state::<Arc<DaemonClient>>()
-        .map_or(DaemonOp::Idle, |client| client.daemon_op().borrow().op);
+        .map_or((None, 0), |liveness| liveness.alive_and_applied_find());
+    let (op, found) =
+        app.try_state::<Arc<DaemonClient>>()
+            .map_or((DaemonOp::Idle, None), |client| {
+                let state = *client.daemon_op().borrow();
+                (state.op, state.last_found.map(|found| found.seq))
+            });
     let sign_in_read = match app.autolaunch().is_enabled() {
         Ok(enabled) => Some(enabled),
         Err(e) => {
@@ -132,7 +135,7 @@ fn current_view(app: &AppHandle, last: MenuView) -> MenuView {
         .try_state::<Arc<SettingsService>>()
         .is_none_or(|settings| settings.starts_daemon_on_launch());
     MenuView {
-        daemon: core::daemon_item(alive, op),
+        daemon: core::daemon_item(core::shown_alive(alive, op, found, applied_find), op),
         sign_in: core::sign_in_mark(sign_in_read, last.sign_in),
         start_on_launch,
     }
@@ -256,7 +259,7 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
 // The periodic daemon-liveness observer (spawned once in setup). Fixes the stuck-gray bug: even if the daemon starts or dies externally after boot, the tray icon · emit follow within ≤PROBE_INTERVAL.
 // Periodic probe = ADR-0028 "observer impl behind the bus (pre-flip)": this polling is not a temporary workaround but the single push source Rust owns. At the flip stage, when liveness comes directly from daemon connection (WS) events, the probe mechanism is replaced by those events but the bus/subscriber shape — "the Rust observer detects a change and pushes to the tray (native) and the WebView (emit)" — is unchanged; the frontend later subscribes to `daemon-status-changed` (ADR-0028 single push channel).
 // Division of labor with the stop-end push: the stuck-gray race right after a stop is blocked by the stop flight's end (`spawn_daemon_op_watch` — gray at once, alive probes of that daemon suppressed); this observer complements it — immediacy is the stop end's, external changes (daemon appearing after boot · crash) are the observer's within ≤PROBE_INTERVAL.
-// Error isolation: neither probe nor publish may kill the observer thread, so results are ignored (errors are internal warns) and it loops forever (a panic is not caught — the hook turns a shell panic into a shell exit, ADR-0292). Change decision · duplicate blocking · suppression window belong to `publish_daemon_liveness` (LivenessState); the observer only does probe→publish. The initial icon is set by build_tray's refresh with publish first setting `last`, so the observer's first loop giving the same value is ignored (no change).
+// Error isolation: neither probe nor publish may kill the observer thread, so results are ignored (errors are internal warns) and it loops forever (a panic is not caught — the hook turns a shell panic into a shell exit, ADR-0292). Change decision · duplicate blocking · suppression window · stale-read drop belong to `LivenessState` behind `actions::probe_daemon_liveness`; the observer only calls that probe. The initial icon is set by build_tray's refresh with publish first setting `last`, so the observer's first loop giving the same value is ignored (no change).
 pub fn spawn_daemon_observer(app: &AppHandle) {
     const PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -266,9 +269,8 @@ pub fn spawn_daemon_observer(app: &AppHandle) {
         .spawn(move || {
             let data_dir = crate::discovery::default_data_dir();
             loop {
-                let status = crate::discovery::daemon_status(&data_dir);
                 // ADR-0028
-                actions::publish_daemon_liveness(&app, status.alive, status.daemon());
+                actions::probe_daemon_liveness(&app, &data_dir);
                 std::thread::sleep(PROBE_INTERVAL);
             }
         })
@@ -276,10 +278,11 @@ pub fn spawn_daemon_observer(app: &AppHandle) {
         .ok();
 }
 
-/// Applies each stop flight's end to the tray's liveness (ADR-0444), whatever the stop's origin (tray, bus `daemon.stop`, quit), and
-///   renders the menu for every change (a start or stop beginning or ending): a thread waits on the client's `daemon_op` watch and
-///   runs [`actions::OpWatch::steps`] for each value it reads, the value present when it starts included. Spawned once in setup
-///   after [`build_tray`]; with no client there is no operation to follow.
+/// Applies each stop flight's end and each daemon a start found to the tray's liveness (ADR-0444), whatever the origin (tray, bus
+///   `daemon.stop`, quit, the launch start, a request), and renders the menu for every change (a start or stop beginning or
+///   ending): a thread waits on the client's `daemon_op` watch and runs [`actions::OpWatch::steps`] for each value it reads, the
+///   value present when it starts included. Spawned once in setup after [`build_tray`]; with no client there is no operation to
+///   follow.
 pub fn spawn_daemon_op_watch(app: &AppHandle) {
     let Some(client) = app.try_state::<Arc<DaemonClient>>() else {
         return;
@@ -306,7 +309,7 @@ pub fn spawn_daemon_op_watch(app: &AppHandle) {
 }
 
 // Menu click id → MenuAction → action; every action calls only `actions` (shared side effects).
-// Daemon on/off blocks for seconds (the one start's search · the stop flight's bound) and `on_menu_event` is on the main thread, so a direct call would freeze the tray · windows — it goes to a `spawn_blocking` worker. A start updates the icon with `refresh_tray_icon` (main-thread `set_icon`) when it answered; a stop's end reaches the icon through [`spawn_daemon_op_watch`].
+// Daemon on/off blocks for seconds (the one start's search · the stop flight's bound) and `on_menu_event` is on the main thread, so a direct call would freeze the tray · windows — it goes to a `spawn_blocking` worker. A start's found daemon and a stop's end reach the icon through [`spawn_daemon_op_watch`]; a start also probes with `refresh_tray_icon` (main-thread `set_icon`) when it answered.
 fn dispatch_menu(app: &AppHandle, menu_id: &str) {
     let Some(action) = core::action_for_menu_id(menu_id) else {
         tracing::warn!("[tray] unknown menu id: {menu_id}");

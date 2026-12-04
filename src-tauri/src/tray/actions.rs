@@ -22,7 +22,7 @@ use super::TrayIcons;
 use crate::commands::popout::is_popup_label;
 use crate::commands::spare::is_spare_window;
 use crate::commands::window_ctl::TauriOps;
-use crate::daemon_client::op::{OpState, StopEnd};
+use crate::daemon_client::op::{OpState, StartFound, StopEnd};
 use crate::daemon_client::shutdown::{StopOrigin, StopOutcome, StopPlan};
 use crate::daemon_client::DaemonClient;
 use crate::layout::window_ctl::{self, Activation, WindowOps};
@@ -36,7 +36,7 @@ use crate::ui_text;
 
 pub const TRAY_ID: &str = "engram-main-tray";
 
-// Single-owner state of the daemon liveness push (ADR-0028 single channel). Every source (observer probe · the refresh after a start · a stop flight's end) enters through [`publish_daemon_liveness`] or a [`WatchStep::Down`] and is compared with the last observation → tray + emit only when alive/down changes.
+// Single-owner state of the daemon liveness push (ADR-0028 single channel). Every source (observer probe · the refresh after a start · a start search's found daemon · a stop flight's end) enters through [`publish_daemon_liveness`] or a [`WatchStep::Alive`] / [`WatchStep::Down`] and is compared with the last observation → tray + emit only when alive/down changes.
 // Liveness is shared manage state (M-1): were the observer (periodic probe) and a stop's "the daemon is gone" not to share it, the observer could probe alive=true while the daemon is still dying and turn the just-set gray icon back to color (S13 race). A stop end therefore suppresses alive observations of the stopped daemon for a while.
 // Each observation keeps the daemon's identity (ADR-0444): a stop end for daemon X is ignored while the tray shows another live daemon Y, and suppresses only X — a start of daemon B while A's stop finishes cannot leave the tray showing "down" while B runs.
 // One leaf lock — no `set_icon` / emit under it (ADR-0006).
@@ -48,6 +48,12 @@ impl LivenessState {
     pub(crate) fn alive(&self) -> Option<bool> {
         sync::lock(&self.0).last.map(|seen| seen.alive)
     }
+
+    /// The liveness now and the sequence of the last start find applied to it (0 = none), read together.
+    pub(crate) fn alive_and_applied_find(&self) -> (Option<bool>, u64) {
+        let liveness = sync::lock(&self.0);
+        (liveness.last.map(|seen| seen.alive), liveness.applied_find)
+    }
 }
 
 #[derive(Default)]
@@ -55,6 +61,9 @@ struct Liveness {
     last: Option<Observation>,
     /// After a stop end: alive observations of this daemon are ignored until the instant.
     suppress: Option<(ProcessIdentity, Instant)>,
+    /// The sequence of the last start find applied ([`Liveness::found`]) — a render compares it with the op watch's
+    ///   (`core::shown_alive`).
+    applied_find: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,50 +71,83 @@ struct Observation {
     alive: bool,
     /// The daemon `daemon.json` named (`None` = no readable record).
     daemon: Option<ProcessIdentity>,
+    /// When its fact was read — a probe's read start, a find's publish, a stop end's apply.
+    at: Instant,
 }
 
 impl Liveness {
-    /// A probe's observation — the new liveness to show when it changed. An alive observation of the suppressed daemon inside its
-    ///   window is ignored; one of any other daemon passes and ends the suppression.
+    /// An observation read at `read_at` — the new liveness to show when it changed. One read before the observation shown is
+    ///   dropped (the shown one is newer). An alive observation of the suppressed daemon inside its window is ignored; one of any
+    ///   other daemon passes and ends the suppression.
+    // ADR-0444: a probe that read `daemon.json` before a start's find, or before another daemon's newer record, applied after it
+    //   would show an enabled 「Start」 for a running daemon, or replace the identity a later stop end must match — until the next
+    //   probe. Stop ends are not ordered this way ([`Self::stopped`]).
+    // ADR-0444 accepted limits: equal instants count as in order; a find is stamped when published, after its search read the
+    //   record; with no op-watch thread no find or stop end reaches the tray — each heals at the next probe.
     fn observe(
         &mut self,
         alive: bool,
         daemon: Option<ProcessIdentity>,
-        now: Instant,
+        read_at: Instant,
     ) -> Option<bool> {
+        if self.last.is_some_and(|shown| read_at < shown.at) {
+            tracing::debug!(
+                module = "tray",
+                alive,
+                ?daemon,
+                "liveness read older than the shown one dropped"
+            );
+            return None;
+        }
         if alive {
             if let Some((stopped, until)) = self.suppress {
-                if now < until && daemon == Some(stopped) {
+                if read_at < until && daemon == Some(stopped) {
                     return None;
                 }
                 self.suppress = None;
             }
         }
-        self.record(Observation { alive, daemon })
+        self.record(Observation {
+            alive,
+            daemon,
+            at: read_at,
+        })
     }
 
-    /// A stop flight ended with `stopped` gone — ignored while the last observation is another live daemon (it is about a daemon
-    ///   the tray does not show); otherwise down, with alive observations of `stopped` suppressed for [`STOP_GRACE`].
-    fn stopped(&mut self, stopped: ProcessIdentity, now: Instant) -> Option<bool> {
+    /// A start found its daemon — an alive observation of it read when the find was published ([`Self::observe`]: dropped when the
+    ///   shown observation is newer, ignored when the daemon is suppressed); the find counts as applied either way.
+    fn found(&mut self, found: StartFound) -> Option<bool> {
+        self.applied_find = self.applied_find.max(found.seq);
+        self.observe(true, Some(found.daemon), found.at)
+    }
+
+    /// A stop flight ended at `at` (when its end was published) with `stopped` gone — ignored while the last observation is another
+    ///   live daemon (it is about a daemon the tray does not show); otherwise down, with alive observations of `stopped` suppressed
+    ///   for [`STOP_GRACE`].
+    fn stopped(&mut self, stopped: ProcessIdentity, at: Instant) -> Option<bool> {
         if let Some(Observation {
             alive: true,
             daemon: Some(shown),
+            ..
         }) = self.last
         {
             if shown != stopped {
                 return None;
             }
         }
-        self.suppress = Some((stopped, now + STOP_GRACE));
+        self.suppress = Some((stopped, at + STOP_GRACE));
         self.record(Observation {
             alive: false,
             daemon: Some(stopped),
+            at,
         })
     }
 
+    // The shown instant never goes back — a stop end (not ordered) can carry an older one than the observation it replaces.
     fn record(&mut self, seen: Observation) -> Option<bool> {
         let changed = self.last.map(|last| last.alive) != Some(seen.alive);
-        self.last = Some(seen);
+        let at = self.last.map_or(seen.at, |last| last.at.max(seen.at));
+        self.last = Some(Observation { at, ..seen });
         changed.then_some(seen.alive)
     }
 }
@@ -445,22 +487,29 @@ fn stop_before_exit(client: Option<&dyn TrayDaemonClient>) -> Option<StopOutcome
     Some(outcome)
 }
 
-// Probe daemon alive and feed the single publish entry point ([`publish_daemon_liveness`]), which does duplicate blocking (set only on change) · emit · suppression-window decision in one place (ADR-0028), so the observer and every refresh pass the same gate (LivenessState). `daemon_status` is a daemon.json + PID liveness decision (fast, non-blocking); periodic detection of external/crash death is the observer's job (`spawn_daemon_observer`) — this is for updates right after an action · initial setup.
+// Probe daemon alive ([`probe_daemon_liveness`]) and feed the single publish entry point ([`publish_daemon_liveness`]), which does duplicate blocking (set only on change) · emit · suppression-window decision in one place (ADR-0028), so the observer and every refresh pass the same gate (LivenessState). `daemon_status` is a daemon.json + PID liveness decision (fast, non-blocking); periodic detection of external/crash death is the observer's job (`spawn_daemon_observer`) — this is for updates right after an action · initial setup.
 pub fn refresh_tray_icon(app: &AppHandle) {
-    let data_dir = crate::discovery::default_data_dir();
-    let status = crate::discovery::daemon_status(&data_dir);
-    publish_daemon_liveness(app, status.alive, status.daemon());
+    probe_daemon_liveness(app, &crate::discovery::default_data_dir());
 }
 
-// One probe's observation (`daemon` = the daemon its record named) — tray `set_icon` + `emit("daemon-status-changed")` only when alive/down changed; an alive observation of a daemon a stop end suppresses is discarded (blocks the M-1 race — [`Liveness::observe`]).
+/// One probe of `data_dir`'s daemon into [`publish_daemon_liveness`] — the read instant is taken before `daemon_status` reads, so a
+///   probe that read before a newer applied observation is dropped ([`Liveness::observe`]).
+pub(crate) fn probe_daemon_liveness(app: &AppHandle, data_dir: &std::path::Path) {
+    let read_at = Instant::now();
+    let status = crate::discovery::daemon_status(data_dir);
+    publish_daemon_liveness(app, status.alive, status.daemon(), read_at);
+}
+
+// One probe's observation (`daemon` = the daemon its record named, `read_at` = when its read began) — tray `set_icon` + `emit("daemon-status-changed")` only when alive/down changed; an alive observation of a daemon a stop end suppresses is discarded (blocks the M-1 race — [`Liveness::observe`]).
 // No `set_icon`/emit while holding the lock (ADR-0006 lock order): only the change · suppression decisions run inside; after dropping it the push is posted to the main thread ([`show_liveness`]).
-pub fn publish_daemon_liveness(
+fn publish_daemon_liveness(
     app: &AppHandle,
     observed_alive: bool,
     daemon: Option<ProcessIdentity>,
+    read_at: Instant,
 ) {
     let changed =
-        sync::lock(&app.state::<LivenessState>().0).observe(observed_alive, daemon, Instant::now());
+        sync::lock(&app.state::<LivenessState>().0).observe(observed_alive, daemon, read_at);
     if changed.is_some() {
         show_liveness(app);
     }
@@ -469,36 +518,54 @@ pub fn publish_daemon_liveness(
 /// One step the daemon-op watch takes for a watch value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WatchStep {
-    /// "This daemon is down" ([`Liveness::stopped`]).
-    Down(ProcessIdentity),
+    /// "A start found this daemon" ([`Liveness::found`]).
+    Alive(StartFound),
+    /// "This daemon is down", with when its stop end was published ([`Liveness::stopped`]).
+    Down(ProcessIdentity, Instant),
     /// Probe the liveness ([`refresh_tray_icon`]).
     Probe,
     /// Render the menu.
     Render,
 }
 
-/// The daemon-op watch's reader — remembers the last stop end it applied. A new one has applied none, so an end already in the
-///   watch when its thread starts is applied once.
+/// The daemon-op watch's reader — remembers the last stop end and the last found daemon it applied. A new one has applied none, so
+///   one already in the watch when its thread starts is applied once.
 pub(crate) struct OpWatch {
     applied: u64,
+    applied_found: u64,
 }
 
 impl OpWatch {
     pub(crate) fn new() -> Self {
-        Self { applied: 0 }
+        Self {
+            applied: 0,
+            applied_found: 0,
+        }
     }
 
-    /// The steps for one watch value, in order: the stop end not applied yet — `Closed` / `Killed` with an identity → [`WatchStep::Down`],
-    ///   any other end → [`WatchStep::Probe`], and after skipped ends the latest, then a probe that settles what the skipped ones would
-    ///   have shown — then [`WatchStep::Render`] for every value (an operation starting or ending changes the daemon item).
-    // ADR-0444 decision 8: the push comes before the render of the same value, so the render reads the liveness that end produced.
+    /// The steps for one watch value, in order: the found daemon not applied yet → [`WatchStep::Alive`], the stop end not applied
+    ///   yet — `Closed` / `Killed` with an identity → [`WatchStep::Down`], any other end → [`WatchStep::Probe`], and after skipped
+    ///   ends the latest, then a probe that settles what the skipped ones would have shown — then [`WatchStep::Render`] for every
+    ///   value (an operation starting or ending changes the daemon item).
+    // ADR-0444 decision 8: the push comes before this watch's own render of the same value, so that render reads the liveness the
+    //   value produced. Another render (posted earlier, run between the start's `Idle` and this `Alive`) reads the find from the
+    //   client's watch instead (`core::shown_alive`).
+    // The found daemon goes before a stop end of the same value: a stop of that daemon then wins (it is the later fact, or the daemon
+    //   was dying when found), and a stop of another daemon is ignored while the found one shows alive (`Liveness::stopped`).
     pub(crate) fn steps(&mut self, state: OpState) -> Vec<WatchStep> {
         let mut steps = Vec::new();
+        if let Some(found) = state
+            .last_found
+            .filter(|found| found.seq > self.applied_found)
+        {
+            self.applied_found = found.seq;
+            steps.push(WatchStep::Alive(found));
+        }
         if let Some((end, coalesced)) = next_stop_end(self.applied, state.last_stop) {
             self.applied = end.seq;
             match (end.outcome, end.stopped) {
                 (StopOutcome::Closed | StopOutcome::Killed, Some(stopped)) => {
-                    steps.push(WatchStep::Down(stopped));
+                    steps.push(WatchStep::Down(stopped, end.at));
                     if coalesced {
                         steps.push(WatchStep::Probe);
                     }
@@ -513,9 +580,14 @@ impl OpWatch {
 
 pub(crate) fn run_watch_step(app: &AppHandle, step: WatchStep) {
     match step {
-        WatchStep::Down(stopped) => {
-            let changed =
-                sync::lock(&app.state::<LivenessState>().0).stopped(stopped, Instant::now());
+        WatchStep::Alive(found) => {
+            let changed = sync::lock(&app.state::<LivenessState>().0).found(found);
+            if changed.is_some() {
+                show_liveness(app);
+            }
+        }
+        WatchStep::Down(stopped, at) => {
+            let changed = sync::lock(&app.state::<LivenessState>().0).stopped(stopped, at);
             if changed.is_some() {
                 show_liveness(app);
             }
@@ -743,6 +815,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use super::*;
+    use crate::daemon_client::op::{DaemonOp, StartFound};
 
     // R10: without a client quit skips the stop; with one it stops through the real client from a blocking thread (an unconnected client finds no daemon to stop). The plan it picks is `quit_stops_on_the_exit_plan`'s.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -884,6 +957,7 @@ mod tests {
             seq,
             outcome: StopOutcome::Closed,
             stopped: Some(A_DAEMON),
+            at: base(),
         }
     }
 
@@ -910,7 +984,9 @@ mod tests {
                 seq,
                 outcome,
                 stopped,
+                at: base(),
             }),
+            last_found: None,
         }
     }
 
@@ -921,11 +997,11 @@ mod tests {
         use WatchStep::{Down, Probe, Render};
         let mut watch = OpWatch::new();
         let closed = ended(1, StopOutcome::Closed, Some(A_DAEMON));
-        assert_eq!(watch.steps(closed), [Down(A_DAEMON), Render]);
+        assert_eq!(watch.steps(closed), [Down(A_DAEMON, base()), Render]);
         assert_eq!(watch.steps(closed), [Render], "the same end twice");
         assert_eq!(
             watch.steps(ended(2, StopOutcome::Killed, Some(B_DAEMON))),
-            [Down(B_DAEMON), Render]
+            [Down(B_DAEMON, base()), Render]
         );
         for (seq, outcome, stopped) in [
             (3, StopOutcome::Timeout, Some(A_DAEMON)),
@@ -940,14 +1016,214 @@ mod tests {
         }
         assert_eq!(
             watch.steps(ended(7, StopOutcome::Closed, Some(A_DAEMON))),
-            [Down(A_DAEMON), Probe, Render],
+            [Down(A_DAEMON, base()), Probe, Render],
             "an end skipped by the watch"
         );
         let starting = OpState {
             op: crate::daemon_client::op::DaemonOp::Starting,
             last_stop: ended(7, StopOutcome::Closed, Some(A_DAEMON)).last_stop,
+            last_found: None,
         };
         assert_eq!(watch.steps(starting), [Render], "an operation change only");
+    }
+
+    /// One instant shared by a test's values, so their order is fixed.
+    fn base() -> Instant {
+        static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *BASE.get_or_init(Instant::now)
+    }
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    fn found_at(op: DaemonOp, seq: u64, daemon: ProcessIdentity) -> OpState {
+        OpState {
+            op,
+            last_stop: None,
+            last_found: Some(StartFound {
+                seq,
+                daemon,
+                at: base() + secs(1),
+            }),
+        }
+    }
+
+    // ADR-0444: each found daemon is applied once, before a stop end of the same value.
+    #[test]
+    fn the_op_watch_applies_each_found_daemon_once_and_before_a_stop_end() {
+        use WatchStep::{Alive, Down, Render};
+        let mut watch = OpWatch::new();
+        let found = found_at(DaemonOp::Starting, 1, A_DAEMON);
+        assert_eq!(
+            watch.steps(found),
+            [Alive(found.last_found.unwrap()), Render]
+        );
+        assert_eq!(
+            watch.steps(OpState {
+                op: DaemonOp::Idle,
+                ..found
+            }),
+            [Render],
+            "the same find once the start ended"
+        );
+        let both = OpState {
+            last_stop: Some(StopEnd {
+                seq: 1,
+                outcome: StopOutcome::Closed,
+                stopped: Some(B_DAEMON),
+                at: base(),
+            }),
+            ..found_at(DaemonOp::Idle, 2, B_DAEMON)
+        };
+        assert_eq!(
+            watch.steps(both),
+            [
+                Alive(both.last_found.unwrap()),
+                Down(B_DAEMON, base()),
+                Render
+            ]
+        );
+    }
+
+    /// The daemon item each render shows for a run of watch values, the liveness steps applied as `run_watch_step` applies them
+    ///   (a probe reads nothing here — no daemon record changes in these runs).
+    fn rendered_items(values: &[OpState]) -> Vec<super::core::DaemonItem> {
+        let mut liveness = Liveness::default();
+        liveness.observe(false, None, base());
+        let mut watch = OpWatch::new();
+        let mut items = Vec::new();
+        for &value in values {
+            for step in watch.steps(value) {
+                match step {
+                    WatchStep::Alive(found) => {
+                        liveness.found(found);
+                    }
+                    WatchStep::Down(daemon, at) => {
+                        liveness.stopped(daemon, at);
+                    }
+                    WatchStep::Probe => {}
+                    WatchStep::Render => items.push(super::core::daemon_item(
+                        liveness.last.map(|seen| seen.alive),
+                        value.op,
+                    )),
+                }
+            }
+        }
+        items
+    }
+
+    // ADR-0444: a start that found its daemon goes 「Starting」 → 「Stop」 — no enabled 「Start」 between, also when the watch skipped
+    //   the value that carried the find while `Starting` showed.
+    #[test]
+    fn a_successful_start_renders_starting_then_stop_with_no_enabled_start_between() {
+        use super::core::DaemonItem::{Starting, Stop};
+        let begun = OpState {
+            op: DaemonOp::Starting,
+            last_stop: None,
+            last_found: None,
+        };
+        let found = found_at(DaemonOp::Starting, 1, A_DAEMON);
+        let over = found_at(DaemonOp::Idle, 1, A_DAEMON);
+        assert_eq!(
+            rendered_items(&[begun, found, over]),
+            [Starting, Starting, Stop]
+        );
+        assert_eq!(
+            rendered_items(&[begun, over]),
+            [Starting, Stop],
+            "the find coalesced into the value that ends the start"
+        );
+    }
+
+    // ADR-0444: the find counts as applied even when the found daemon is suppressed (a dying daemon found after its stop end) — the
+    //   render then shows the liveness, down, not the find.
+    #[test]
+    fn a_found_daemon_is_observed_alive_and_its_find_applied_even_when_suppressed() {
+        let now = Instant::now();
+        let mut st = Liveness::default();
+        st.observe(false, None, now);
+        let find = |seq| StartFound {
+            seq,
+            daemon: A_DAEMON,
+            at: now,
+        };
+        assert_eq!(st.found(find(1)), Some(true));
+        assert_eq!(st.applied_find, 1);
+        assert_eq!(st.stopped(A_DAEMON, now), Some(false));
+        assert_eq!(st.found(find(2)), None, "A is inside its stop grace");
+        assert_eq!(st.applied_find, 2);
+        assert_eq!(st.last.map(|seen| seen.alive), Some(false));
+    }
+
+    // ADR-0444: a probe that read `daemon.json` before the start's daemon published (down), applied after the find, is dropped — the
+    //   item stays 「Stop」; a probe read after the find still reports down.
+    #[test]
+    fn a_down_probe_read_before_a_find_and_applied_after_it_is_dropped() {
+        let t0 = Instant::now();
+        let mut st = Liveness::default();
+        st.observe(false, None, t0);
+        let probe_read = t0 + secs(1);
+        let find = StartFound {
+            seq: 1,
+            daemon: A_DAEMON,
+            at: t0 + secs(2),
+        };
+        assert_eq!(st.found(find), Some(true));
+        assert_eq!(st.observe(false, None, probe_read), None, "the stale probe");
+        assert_eq!(st.last.map(|seen| seen.alive), Some(true));
+        assert_eq!(st.observe(false, None, t0 + secs(3)), Some(false));
+    }
+
+    // ADR-0444: a start found A, A exited and the observer saw B; the queued find of A applies after — B stays shown, so B's stop end
+    //   marks the tray down at once.
+    #[test]
+    fn a_find_older_than_the_shown_daemon_keeps_it_and_its_stop_end_marks_down() {
+        let t0 = Instant::now();
+        let mut st = Liveness::default();
+        st.observe(false, None, t0);
+        let find = StartFound {
+            seq: 1,
+            daemon: A_DAEMON,
+            at: t0 + secs(1),
+        };
+        assert_eq!(st.observe(true, Some(B_DAEMON), t0 + secs(2)), Some(true));
+        assert_eq!(st.found(find), None, "the find is older than B's read");
+        assert_eq!(st.last.and_then(|seen| seen.daemon), Some(B_DAEMON));
+        assert_eq!(st.applied_find, 1);
+        assert_eq!(st.stopped(B_DAEMON, t0 + secs(3)), Some(false));
+    }
+
+    // ADR-0444: the watch read A's stop end, then a start found B before the watch applied that end — the end carries the instant it
+    //   was published, so the later find of B still shows B alive.
+    #[test]
+    fn a_find_published_after_a_stop_end_but_applied_after_it_shows_the_found_daemon() {
+        let t0 = Instant::now();
+        let mut st = Liveness::default();
+        st.observe(true, Some(A_DAEMON), t0);
+        let find = StartFound {
+            seq: 1,
+            daemon: B_DAEMON,
+            at: t0 + secs(2),
+        };
+        assert_eq!(st.stopped(A_DAEMON, t0 + secs(1)), Some(false));
+        assert_eq!(st.found(find), Some(true));
+        assert_eq!(st.last.and_then(|seen| seen.daemon), Some(B_DAEMON));
+    }
+
+    #[test]
+    fn a_failed_start_renders_starting_then_start() {
+        use super::core::DaemonItem::{Start, Starting};
+        let begun = OpState {
+            op: DaemonOp::Starting,
+            last_stop: None,
+            last_found: None,
+        };
+        let over = OpState {
+            op: DaemonOp::Idle,
+            ..begun
+        };
+        assert_eq!(rendered_items(&[begun, over]), [Starting, Start]);
     }
 
     // An end that landed after the watch subscribed but before its thread read it is applied once.
@@ -955,7 +1231,7 @@ mod tests {
     fn an_end_already_in_the_watch_when_its_reader_starts_is_applied_once() {
         let mut watch = OpWatch::new();
         let present = ended(1, StopOutcome::Closed, Some(A_DAEMON));
-        assert_eq!(watch.steps(present)[0], WatchStep::Down(A_DAEMON));
+        assert_eq!(watch.steps(present)[0], WatchStep::Down(A_DAEMON, base()));
         assert_eq!(watch.steps(present), [WatchStep::Render]);
     }
 

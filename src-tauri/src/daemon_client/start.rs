@@ -4,7 +4,8 @@
 //!   `__ENGRAM_DAEMON__.start()` call (`Request`). No other path spawns: the link and every window path only attach.
 //! - A start needs a [`StartToken`] (no ensure without one). A caller on a non-async thread (setup, the tray menu handler) takes it on
 //!   that thread, so [`super::op::DaemonOp::Starting`] shows before its worker runs; it ends when the ensure returns — the attach after it is
-//!   not "starting". Display only: the op refuses nothing and makes nothing wait.
+//!   not "starting" — and a search that found its daemon publishes it to the op watch before then (`DaemonOps::found`). Display only:
+//!   the op refuses nothing and makes nothing wait.
 //! - Starts run one at a time process-wide: the ensure (find the daemon, else spawn it and wait for its record) is held under one
 //!   async lock and runs on the client runtime's blocking pool, never on the main thread. A second start waits, then finds the
 //!   daemon the first published and attaches. The blocking search owns that lock and a share of the token, so a start whose caller
@@ -625,6 +626,7 @@ impl DaemonClient {
         steps.began();
         let ports = self.starter.ports.clone();
         let admission = self.starter.admission.clone();
+        let ops = self.starter.ops.clone();
         // The blocking search owns the serialization and a share of the token: a start whose caller stopped waiting must not let
         //   the next start in (a second spawn) or end `Starting` while its search still runs.
         let held = token.share();
@@ -639,6 +641,10 @@ impl DaemonClient {
                         .ensure(admission.as_ref(), options.timeout, options.console);
                 admission.settle(&ports.reader.read(), ports.process.as_ref());
                 report(origin, &found, &steps);
+                // ADR-0444: while `_held` still lives — the found daemon must reach the watch before this start can show `Idle`.
+                if let Ok(info) = &found {
+                    ops.found(recorded(info));
+                }
                 found
             })
             .await;

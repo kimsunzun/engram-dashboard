@@ -90,6 +90,24 @@ pub fn daemon_item(alive: Option<bool>, op: DaemonOp) -> DaemonItem {
     }
 }
 
+/// The liveness a render shows: `alive` as the tray last applied it, except that a start find newer than the last one applied
+///   (`found` = the op watch's last find sequence, `applied_find` = the last applied, 0 = none) counts as alive once the start is
+///   over (`Idle`).
+// ADR-0444: a render posted earlier can run after the start shows `Idle` and before the op watch applies the find — reading the
+//   cached liveness alone it would show an enabled 「Start」 for a daemon the start just found.
+pub fn shown_alive(
+    alive: Option<bool>,
+    op: DaemonOp,
+    found: Option<u64>,
+    applied_find: u64,
+) -> Option<bool> {
+    if op == DaemonOp::Idle && found.is_some_and(|seq| seq > applied_find) {
+        Some(true)
+    } else {
+        alive
+    }
+}
+
 /// What a click on the daemon item asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonRequest {
@@ -291,6 +309,23 @@ mod tests {
             .filter(|item| item.enabled())
             .collect();
         assert_eq!(enabled, [DaemonItem::Start, DaemonItem::Stop]);
+    }
+
+    // ADR-0444: a render between the start's `Idle` and the op watch applying its find shows 「Stop」, not an enabled 「Start」.
+    #[test]
+    fn a_find_not_applied_yet_shows_alive_once_the_start_is_over() {
+        use DaemonOp::{Idle, Starting, Stopping};
+        let down = Some(false);
+        assert_eq!(shown_alive(down, Idle, Some(1), 0), Some(true));
+        assert_eq!(
+            daemon_item(shown_alive(down, Idle, Some(1), 0), Idle),
+            DaemonItem::Stop
+        );
+        assert_eq!(shown_alive(down, Idle, Some(1), 1), down, "already applied");
+        assert_eq!(shown_alive(None, Idle, Some(2), 1), Some(true));
+        assert_eq!(shown_alive(down, Idle, None, 0), down, "no find yet");
+        assert_eq!(shown_alive(down, Starting, Some(1), 0), down);
+        assert_eq!(shown_alive(down, Stopping, Some(1), 0), down);
     }
 
     #[test]

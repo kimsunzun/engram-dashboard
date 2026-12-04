@@ -749,7 +749,7 @@ async fn an_exit_joiner_kills_nothing_while_the_joined_flight_has_resolved_no_da
 #[tokio::test]
 async fn stopping_shows_for_the_flight_and_its_end_carries_the_outcome_and_the_flight_start_identity(
 ) {
-    use crate::daemon_client::op::{DaemonOp, StopEnd};
+    use crate::daemon_client::op::DaemonOp;
     let s = Stage::new(Record::new([
         our_daemon(),
         record(2002, 99, PROTOCOL_VERSION),
@@ -766,19 +766,20 @@ async fn stopping_shows_for_the_flight_and_its_end_carries_the_outcome_and_the_f
     daemon.close();
     assert_eq!(joined("stop", first).await, StopOutcome::Closed);
     let _ = joined("joiner", joiner).await;
+    let shown = *op.borrow();
+    assert_eq!((shown.op, shown.last_found), (DaemonOp::Idle, None));
     assert_eq!(
-        *op.borrow(),
-        crate::daemon_client::op::OpState {
-            op: DaemonOp::Idle,
-            last_stop: Some(StopEnd {
-                seq: 1,
-                outcome: StopOutcome::Closed,
-                stopped: Some(engram_dashboard_platform::process::ProcessIdentity {
-                    pid: PID,
-                    start_time: START,
-                }),
+        shown
+            .last_stop
+            .map(|end| (end.seq, end.outcome, end.stopped)),
+        Some((
+            1,
+            StopOutcome::Closed,
+            Some(engram_dashboard_platform::process::ProcessIdentity {
+                pid: PID,
+                start_time: START,
             }),
-        }
+        ))
     );
 }
 
