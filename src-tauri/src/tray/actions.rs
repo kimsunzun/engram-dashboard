@@ -47,8 +47,9 @@ pub struct AutostartCheck(pub CheckMenuItem<Wry>);
 // - Not stealing focus (`NoSteal`): [`show_main_ui_no_steal`]. Call it only from the main thread — it makes a raw Win32 raise (`SetWindowPos` in `raise_without_activation`); bus · invoke come in as main-thread work of `commands::window_ctl::TauriWindowControl`.
 // A failure on one window (e.g. a popout closed after the list was taken) must not stop the rest and main — no `?`. Prewarm pool windows are shown in neither branch; only one that left the pool by adoption in the meantime is shown like a normal window ([`show_ui_windows`]).
 // Both branches and [`hide_main_ui`] ask `ui_host::gate` first: with no UI a show starts the one UI build (its windows show at first paint, like a launch); during the build show and hide act on the windows that exist; in `Failed` only a person's show answers, with the restart box.
+// Returns whether the show ran — false when `ui_host::gate` skipped it (no UI yet · Failed · exiting).
 // ADR-0229 · ADR-0299 · ADR-0302 · ADR-0443
-pub(crate) fn show_main_ui(app: &AppHandle, how: Activation) {
+pub(crate) fn show_main_ui(app: &AppHandle, how: Activation) -> bool {
     match how {
         Activation::TrayClick => show_main_ui_on_click(app),
         Activation::NoSteal => show_main_ui_no_steal(app, &TauriOps::new(app)),
@@ -60,9 +61,9 @@ pub(crate) fn show_main_ui(app: &AppHandle, how: Activation) {
 // - Applying the desire comes after unminimize — before it, a minimized window loses its original-size desire (`apply_deferred_maximize` header · TRD S26-window-chrome §6-2).
 // The between-window order (main last) is load-bearing too: all four activate the window (tao 0.35 Windows = `SW_SHOW` · `SW_RESTORE` · `SW_MAXIMIZE`/`SW_RESTORE` of applying the desire · `SetForegroundWindow`), so anything done after main takes the focus from it. Order: [`core::ui_windows`].
 // ADR-0229 · ADR-0299
-fn show_main_ui_on_click(app: &AppHandle) {
+fn show_main_ui_on_click(app: &AppHandle) -> bool {
     if !ui_host::gate(app, UiRequest::Show(Activation::TrayClick)) {
-        return;
+        return false;
     }
     let windows = app.webview_windows();
     let show = |label: &str| {
@@ -86,15 +87,16 @@ fn show_main_ui_on_click(app: &AppHandle) {
             show,
         );
     });
+    true
 }
 
 /// Show all windows without stealing focus (`Activation::NoSteal` — TRD S26-window-chrome §6-2): the click branch's window order (skip prewarmed windows · pool-leavers first · main last), `window_ctl::show_one_no_steal` per window — windows waiting for first paint are skipped (§2-4 invariant 5; their first-paint gate shows them), others are raised without activation, shown, unminimized, with the recorded maximize desire applied. Focus goes only to main, and only when our process already holds the foreground.
 /// Call from the main thread: `ops` makes a raw Win32 raise, and the per-window wait decision · show must not interleave with the first-paint show (§5-2). Bus · invoke call it as main-thread work of `commands::window_ctl::TauriWindowControl`.
 /// The `ui_host::gate` is asked here, not in the callers, so `window.raise`'s `ShowAllThenRaise` follows it too (in `Failed` it skips the dead main).
 // ADR-0299 · ADR-0443
-pub(crate) fn show_main_ui_no_steal(app: &AppHandle, ops: &dyn WindowOps) {
+pub(crate) fn show_main_ui_no_steal(app: &AppHandle, ops: &dyn WindowOps) -> bool {
     if !ui_host::gate(app, UiRequest::Show(Activation::NoSteal)) {
-        return;
+        return false;
     }
     let windows = app.webview_windows();
     with_usage_visibility(app, |usage| {
@@ -106,6 +108,7 @@ pub(crate) fn show_main_ui_no_steal(app: &AppHandle, ops: &dyn WindowOps) {
             ops,
         );
     });
+    true
 }
 
 fn show_ui_windows_no_steal<'a>(

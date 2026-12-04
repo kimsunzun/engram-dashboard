@@ -228,6 +228,10 @@ impl WindowHost for OwnedWindowHost {
     fn release_spare(&self, claim: &SpareClaim) {
         TauriWindowHost { app: &self.app }.release_spare(claim);
     }
+
+    fn require_ui(&self) -> Result<(), String> {
+        TauriWindowHost { app: &self.app }.require_ui()
+    }
 }
 
 /// The bus table's spawner (`agent.spawnInto`) — its answer carries the notices to the caller, so it asks for delivery.

@@ -17,7 +17,9 @@ use super::{Band, ConnectionState, ConnectionStatus, DaemonClient, SharedUsageIn
 use crate::commands::layout::OwnedSubs;
 use crate::commands::popout::PopupCounter;
 use crate::layout::commands::{make_table, LayoutPorts, CATALOG_VERSION};
-use crate::layout::window_ctl::{Activation, Applied, OsWindowState, WindowAction, WindowControl};
+use crate::layout::window_ctl::{
+    Activation, Applied, OsWindowState, ShowAll, WindowAction, WindowControl,
+};
 use crate::layout::{
     tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SlotContent, SpareClaim,
     SpawnRefusal, SpawnedAgent, ViewManager, ViewSnapshot, WindowHost, WindowPlace,
@@ -281,6 +283,9 @@ impl WindowHost for NoWindows {
     }
     fn committed(&self, _claim: &SpareClaim) {}
     fn release_spare(&self, _claim: &SpareClaim) {}
+    fn require_ui(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 struct NoWindowControl;
@@ -289,8 +294,8 @@ impl WindowControl for NoWindowControl {
     fn apply(&self, _label: &str, _action: WindowAction) -> Result<Applied, String> {
         Err(NO_OS_WINDOW.to_string())
     }
-    fn show_all(&self, _how: Activation) -> bool {
-        false
+    fn show_all(&self, _how: Activation) -> ShowAll {
+        ShowAll::Shown { focused: false }
     }
     fn hide_all(&self) {}
     fn state(&self, _label: &str) -> Option<OsWindowState> {
@@ -407,4 +412,7 @@ impl WindowHost for OpenWindows {
     }
     fn committed(&self, _claim: &SpareClaim) {}
     fn release_spare(&self, _claim: &SpareClaim) {}
+    fn require_ui(&self) -> Result<(), String> {
+        Ok(())
+    }
 }

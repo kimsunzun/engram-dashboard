@@ -81,13 +81,14 @@ pub fn saved_bounds(x: i32, y: i32, w: u32, h: u32, scale: f64) -> Option<Window
     )
 }
 
-/// Boot step 9 — open a window with `open` for each popout in the model (in label issue order). A window that could not be opened is removed from the model (the next periodic save carries that); returns the removed labels. Call `open` outside the lock (creating a window = an OS call). Once per process (the one UI build — `ui_host`): it assumes the model's popouts have no windows yet — a second call would fail window creation for every popout already up (its label exists), removing it from the model while the OS window stays; runtime restore (P3c1) takes a different path.
+/// Boot step 9 — open a window for each popout in the model (in label issue order) through `windows`. A window that could not be opened is removed from the model (the next periodic save carries that); returns the removed labels. `windows` is called outside the lock (creating and closing a window = OS calls). Once per process (the one UI build — `ui_host`); runtime restore (P3c1) takes a different path.
+/// - Commands run during the build (ADR-0447 decision 3), so the list read at the start is not trusted: a label whose OS window is already open (a command opened it while main was being built) is skipped, and after each open the label is confirmed in the model under the lock — a window whose label left the model meanwhile is closed (after the lock is released).
 /// - `exiting`: once the app is exiting, an open failure is an exit failure, so it must not remove a saved popout from the layout the saver writes at exit. Read before each open (best effort — a Quit can land during an open; the popouts not opened yet stay in the model) and again under the layout lock right before the removal (the guarantee). Once setup has handed the build inputs, every setter of the flag holds the layout lock (`ui_host::UiHost::mark_exiting`; before that no build, so no removal, can run), so the flag cannot change between that check and the removal: a Quit before it removes nothing, a removal before it was a real open failure. `exiting` reads a leaf lock, so it may be called under the layout lock.
 // ADR-0443 decision 9
 pub fn open_restored_popouts(
     layout: &LayoutState,
     exiting: &dyn Fn() -> bool,
-    mut open: impl FnMut(&str, WindowAttrs) -> Result<(), String>,
+    windows: &mut impl PopoutWindows,
 ) -> Vec<String> {
     let mut popouts: Vec<(String, WindowAttrs)> = match layout.0.lock() {
         Ok(mgr) => mgr
@@ -117,7 +118,16 @@ pub fn open_restored_popouts(
             );
             break;
         }
-        if let Err(e) = open(&label, attrs) {
+        // ADR-0447 decision 3: a window a command opened during the build — opening it again would fail and drop it from the model, orphaning that window.
+        if windows.is_open(&label) {
+            tracing::info!(
+                module = "state",
+                label,
+                "the restored popout already has an OS window — not opened again"
+            );
+            continue;
+        }
+        if let Err(e) = windows.open(&label, attrs) {
             tracing::warn!(
                 module = "state",
                 label,
@@ -125,6 +135,27 @@ pub fn open_restored_popouts(
                 "could not open the restored popout window — removing it from the model"
             );
             failed.push(label);
+            continue;
+        }
+        // ADR-0447 decision 3: a command may remove the label while it is opened (`window.close`, `tab.close` of its last tab, a dock that empties it) and its port `close` may run before this window exists — confirm the label after the open, or the window stays outside the model.
+        let in_model = match layout.0.lock() {
+            Ok(mgr) => mgr.windows.contains_key(&label),
+            Err(_) => {
+                tracing::error!(
+                    module = "state",
+                    label,
+                    "the layout lock is poisoned, so the opened restored popout was not confirmed in the model — its window stays"
+                );
+                true
+            }
+        };
+        if !in_model {
+            tracing::info!(
+                module = "state",
+                label,
+                "the restored popout left the model while it was opened — closing its window"
+            );
+            windows.close(&label);
         }
     }
     if failed.is_empty() {
@@ -154,14 +185,42 @@ pub fn open_restored_popouts(
     failed
 }
 
+/// The OS window side of boot step 9 ([`open_restored_popouts`]) — a seam so step 9 is measured without windows (ADR-0012). All three are called outside the layout lock.
+pub trait PopoutWindows {
+    /// Whether the label's OS window is up now.
+    fn is_open(&self, label: &str) -> bool;
+    fn open(&mut self, label: &str, attrs: WindowAttrs) -> Result<(), String>;
+    /// Withdraws the label's window — its `Destroyed` cleanup takes the layout lock.
+    fn close(&mut self, label: &str);
+}
+
+struct TauriPopouts<'a> {
+    app: &'a AppHandle,
+    monitors: &'a [MonitorArea],
+}
+
+impl PopoutWindows for TauriPopouts<'_> {
+    fn is_open(&self, label: &str) -> bool {
+        self.app.get_webview_window(label).is_some()
+    }
+
+    fn open(&mut self, label: &str, attrs: WindowAttrs) -> Result<(), String> {
+        open_popout(self.app, label, attrs, self.monitors)
+    }
+
+    fn close(&mut self, label: &str) {
+        crate::commands::popout::destroy_window(self.app, label);
+    }
+}
+
 /// The end of boot step 9 — open the restored popout windows ([`open_restored_popouts`], its return value too) and then push the effective theme to all windows once (§5-6): after opening, new popouts are in the receiving window list and unopenable ones are already out of the model. The caller holds no lock.
 fn open_popouts_then_push_themes(
     layout: &LayoutState,
-    open: impl FnMut(&str, WindowAttrs) -> Result<(), String>,
+    windows: &mut impl PopoutWindows,
     themes: &ThemeControl,
     exiting: &dyn Fn() -> bool,
 ) -> Vec<String> {
-    let failed = open_restored_popouts(layout, exiting, open);
+    let failed = open_restored_popouts(layout, exiting, windows);
     themes.push();
     failed
 }
@@ -262,7 +321,7 @@ impl DeferredMaximize {
 /// - Call it after the run marker (⑤) (I6): if the app dies while creating windows the next boot reads it as abnormal. The UI build always comes after the boot step plugins (setup, or later from a show), so it holds.
 /// - Main and popouts are created hidden and shown by the first-paint gate (`crate::first_paint`), like a visible boot, whoever started the build.
 /// - `Err` = main could not be created — stop right there (no popouts · no theme push); the caller decides what follows (a boot ends the app — user decision 2026-10-07; a runtime build ends `Failed` — `ui_host`).
-/// Called once per process by the one UI build (`ui_host`): assumes neither static windows nor popouts exist yet (what a second call would do is in [`open_restored_popouts`]).
+/// Called once per process by the one UI build (`ui_host`): assumes main does not exist yet (a second call fails creating it).
 // ADR-0443
 pub(crate) fn restore_windows(
     app: &AppHandle,
@@ -286,7 +345,10 @@ pub(crate) fn restore_windows(
         static_window(main, &monitors),
         |window| open_static(app, env, window),
         layout,
-        |label, attrs| open_popout(app, label, attrs, &monitors),
+        &mut TauriPopouts {
+            app,
+            monitors: &monitors,
+        },
         themes,
         exiting,
     )
@@ -319,7 +381,7 @@ fn open_boot_windows(
     main: StaticWindow,
     open_static: impl FnOnce(StaticWindow) -> Result<(), String>,
     layout: &LayoutState,
-    open_popout: impl FnMut(&str, WindowAttrs) -> Result<(), String>,
+    popouts: &mut impl PopoutWindows,
     themes: &ThemeControl,
     exiting: &dyn Fn() -> bool,
 ) -> Result<Vec<String>, MainWindowFailed> {
@@ -333,10 +395,7 @@ fn open_boot_windows(
         return Err(MainWindowFailed);
     }
     Ok(open_popouts_then_push_themes(
-        layout,
-        open_popout,
-        themes,
-        exiting,
+        layout, popouts, themes, exiting,
     ))
 }
 
@@ -1274,11 +1333,15 @@ mod tests {
         }
 
         let mut opened = Vec::new();
-        let removed = open_restored_popouts(&layout, &|| false, |label, attrs| {
-            assert!(layout.0.try_lock().is_ok(), "opened outside the lock");
-            opened.push((label.to_string(), attrs));
-            Ok(())
-        });
+        let removed = open_restored_popouts(
+            &layout,
+            &|| false,
+            &mut popouts(|label, attrs| {
+                assert!(layout.0.try_lock().is_ok(), "opened outside the lock");
+                opened.push((label.to_string(), attrs));
+                Ok(())
+            }),
+        );
 
         assert!(removed.is_empty());
         let labels: Vec<&str> = opened.iter().map(|(l, _)| l.as_str()).collect();
@@ -1293,13 +1356,17 @@ mod tests {
         let layout = layout_with_popouts(&["slot-popup-1", "slot-popup-2"]);
         let version = layout.0.lock().unwrap().version;
 
-        let removed = open_restored_popouts(&layout, &|| false, |label, _| {
-            if label == "slot-popup-1" {
-                Err("window creation failed (test)".into())
-            } else {
-                Ok(())
-            }
-        });
+        let removed = open_restored_popouts(
+            &layout,
+            &|| false,
+            &mut popouts(|label, _| {
+                if label == "slot-popup-1" {
+                    Err("window creation failed (test)".into())
+                } else {
+                    Ok(())
+                }
+            }),
+        );
 
         assert_eq!(removed, ["slot-popup-1"]);
         let mut mgr = layout.0.lock().unwrap();
@@ -1324,9 +1391,11 @@ mod tests {
         let version = layout.0.lock().unwrap().version;
         let exiting = || layout.0.try_lock().is_err();
 
-        let removed = open_restored_popouts(&layout, &exiting, |_, _| {
-            Err("window creation failed during exit (test)".into())
-        });
+        let removed = open_restored_popouts(
+            &layout,
+            &exiting,
+            &mut popouts(|_, _| Err("window creation failed during exit (test)".into())),
+        );
 
         assert!(removed.is_empty());
         let mgr = layout.0.lock().unwrap();
@@ -1346,11 +1415,11 @@ mod tests {
         let removed = open_restored_popouts(
             &layout,
             &|| quit.load(std::sync::atomic::Ordering::SeqCst),
-            |label, _| {
+            &mut popouts(|label, _| {
                 opened.push(label.to_string());
                 quit.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
-            },
+            }),
         );
 
         assert!(removed.is_empty());
@@ -1368,12 +1437,131 @@ mod tests {
         );
     }
 
+    /// A step-9 window side from the test's `open` closure: labels in `up` already have an OS window, closes are recorded.
+    struct Popouts<F> {
+        open: F,
+        up: Vec<String>,
+        closed: Vec<String>,
+    }
+
+    fn popouts<F: FnMut(&str, WindowAttrs) -> Result<(), String>>(open: F) -> Popouts<F> {
+        Popouts {
+            open,
+            up: Vec::new(),
+            closed: Vec::new(),
+        }
+    }
+
+    impl<F: FnMut(&str, WindowAttrs) -> Result<(), String>> PopoutWindows for Popouts<F> {
+        fn is_open(&self, label: &str) -> bool {
+            self.up.iter().any(|l| l == label)
+        }
+
+        fn open(&mut self, label: &str, attrs: WindowAttrs) -> Result<(), String> {
+            (self.open)(label, attrs)
+        }
+
+        fn close(&mut self, label: &str) {
+            self.closed.push(label.to_string());
+        }
+    }
+
+    // ADR-0447 decision 3: a command during the build opened this label's window before step 9 read its list — opening it again fails (the label exists), and today's removal would orphan that window.
+    #[test]
+    fn a_popout_whose_window_is_already_open_is_not_opened_again_and_stays_in_the_model() {
+        let layout = layout_with_popouts(&["slot-popup-1", "slot-popup-2"]);
+        let version = layout.0.lock().unwrap().version;
+        let mut opened = Vec::new();
+        let mut windows = popouts(|label: &str, _| {
+            opened.push(label.to_string());
+            if label == "slot-popup-1" {
+                Err(format!(
+                    "a webview with label {label} already exists (test)"
+                ))
+            } else {
+                Ok(())
+            }
+        });
+        windows.up.push("slot-popup-1".to_string());
+
+        let removed = open_restored_popouts(&layout, &|| false, &mut windows);
+
+        assert!(removed.is_empty(), "{removed:?}");
+        assert!(windows.closed.is_empty(), "{:?}", windows.closed);
+        drop(windows);
+        assert_eq!(opened, ["slot-popup-2"]);
+        let mgr = layout.0.lock().unwrap();
+        let mut labels = mgr.list_windows();
+        labels.sort();
+        assert_eq!(labels, [MAIN_WINDOW_LABEL, "slot-popup-1", "slot-popup-2"]);
+        assert_eq!(mgr.version, version, "no layout change");
+    }
+
+    /// Records closes and checks each comes outside the layout lock; `open` removes `leaves` from the model before it returns — a command's close that ran before the window existed.
+    struct LeavesWhileOpening<'a> {
+        layout: &'a LayoutState,
+        leaves: &'a str,
+        closed: Vec<String>,
+        version_after_removal: Option<u64>,
+    }
+
+    impl PopoutWindows for LeavesWhileOpening<'_> {
+        fn is_open(&self, _label: &str) -> bool {
+            false
+        }
+
+        fn open(&mut self, label: &str, _attrs: WindowAttrs) -> Result<(), String> {
+            if label == self.leaves {
+                let mut mgr = self.layout.0.lock().unwrap();
+                mgr.drop_window_gone(label).unwrap();
+                self.version_after_removal = Some(mgr.version);
+            }
+            Ok(())
+        }
+
+        fn close(&mut self, label: &str) {
+            assert!(
+                self.layout.0.try_lock().is_ok(),
+                "closed outside the layout lock — its `Destroyed` cleanup takes it"
+            );
+            self.closed.push(label.to_string());
+        }
+    }
+
+    // ADR-0447 decision 3: a saved popout removed from the model while step 9 opens it (`window.close` during the build) must not leave its window outside the model.
+    #[test]
+    fn a_popout_removed_from_the_model_while_it_opens_gets_its_window_closed() {
+        let layout = layout_with_popouts(&["slot-popup-1", "slot-popup-2"]);
+        let mut windows = LeavesWhileOpening {
+            layout: &layout,
+            leaves: "slot-popup-1",
+            closed: Vec::new(),
+            version_after_removal: None,
+        };
+
+        let removed = open_restored_popouts(&layout, &|| false, &mut windows);
+
+        assert!(removed.is_empty(), "{removed:?}");
+        assert_eq!(windows.closed, ["slot-popup-1"]);
+        let mgr = layout.0.lock().unwrap();
+        let mut labels = mgr.list_windows();
+        labels.sort();
+        assert_eq!(labels, [MAIN_WINDOW_LABEL, "slot-popup-2"]);
+        assert_eq!(
+            Some(mgr.version),
+            windows.version_after_removal,
+            "step 9 itself changes nothing in the model"
+        );
+    }
+
     #[test]
     fn a_model_without_popouts_opens_nothing() {
         let layout = LayoutState::new();
-        let removed = open_restored_popouts(&layout, &|| false, |label, _| {
-            panic!("no popout to open: {label}");
-        });
+        let removed = open_restored_popouts(
+            &layout,
+            &|| false,
+            &mut popouts(|label, _| panic!("no popout to open: {label}")),
+        );
         assert!(removed.is_empty());
     }
 
@@ -1426,10 +1614,10 @@ mod tests {
 
         let removed = open_popouts_then_push_themes(
             &layout,
-            |label, _| {
+            &mut popouts(|label, _| {
                 screen.live.lock().unwrap().push(label.to_string());
                 Ok(())
-            },
+            }),
             &themes,
             &|| false,
         );
@@ -1562,10 +1750,10 @@ mod tests {
                 Ok(())
             },
             &layout,
-            |label, _| {
+            &mut popouts(|label, _| {
                 screen.live.lock().unwrap().push(label.to_string());
                 Ok(())
-            },
+            }),
             &themes,
             &|| false,
         );
@@ -1588,7 +1776,7 @@ mod tests {
             main_window(),
             |_| Err("window creation failed (test)".into()),
             &layout,
-            |label, _| panic!("does not open popouts: {label}"),
+            &mut popouts(|label, _| panic!("does not open popouts: {label}")),
             &themes,
             &|| false,
         );

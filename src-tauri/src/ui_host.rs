@@ -1,5 +1,6 @@
 //! Whether the WebView UI exists, and the one sequence that builds it ([`UiHost::build_ui`]).
 //! - Phases: `Absent` → `Building` → `Built`, or `Building` → `Failed`. `Built` and `Failed` are terminal for the process — the UI is never freed again. Only `Absent` starts a build (one build per process).
+//! - UI-access ports ask [`require_ui`] first (ADR-0447): with no UI (`Absent` or `Failed`) a command that needs an OS window or the webview is refused with [`UI_NOT_OPEN`]; during `Building` it passes.
 //! - Every show and hide asks [`gate`] first (the table is [`decide`]): a show in `Absent` starts the build; during `Building` show and hide act on the windows that exist then and nothing is kept for windows built later — known limit (ADR-0443 decision 5): a hide also misses a window created but not yet held for first paint, which first paint then reveals — that reveal marks it visible in usage interest again (`first_paint`), so usage stays consistent; in `Failed` they do nothing except a person's show, which gets the restart box (at most one on screen).
 //! - Exiting flag ([`UiHost::mark_exiting`]): from then on no build starts, no box shows, a running build stops before its next step, and `state::placement::open_restored_popouts` removes nothing from the model.
 //! - The build uses only the instances setup made ([`UiBuildInputs`], handed over once in setup) and re-creates none: a second `ThemeControl` would break the push-order lock inside the one `EffectiveThemes`.
@@ -64,6 +65,27 @@ pub(crate) enum BuildUiError {
     Exiting,
 }
 
+/// The refusal every UI-access port answers while no UI exists — it names the command that opens the UI.
+// ADR-0447 decision 1
+pub(crate) const UI_NOT_OPEN: &str =
+    "the Engram UI is not open — open it with window.showAll, then retry";
+
+/// The UI-presence decision: `Absent` · `Failed` refuse with [`UI_NOT_OPEN`]; `Building` · `Built` pass.
+// ADR-0447 decision 3: a request during a build passes (ADR-0443 decision 5) — `state::placement::open_restored_popouts` tolerates the windows such a request opens.
+pub(crate) fn ui_gate(phase: UiPhase) -> Result<(), &'static str> {
+    match phase {
+        UiPhase::Absent | UiPhase::Failed => Err(UI_NOT_OPEN),
+        UiPhase::Building | UiPhase::Built => Ok(()),
+    }
+}
+
+/// What a request found when it ran: the phase before its own transition, or `Exiting` (the exiting flag was set — every request does nothing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RequestFound {
+    Phase(UiPhase),
+    Exiting,
+}
+
 /// The request × phase table. The exiting flag overrides every cell with `Nothing`.
 // ADR-0443: requests during a build get no special handling — they act on the windows that exist (decision 5); `Failed` is terminal and only a person's show answers, with the restart box (decision 8).
 fn decide(phase: UiPhase, exiting: bool, request: UiRequest) -> UiAction {
@@ -99,16 +121,26 @@ struct UiCore {
 }
 
 impl UiCore {
+    #[cfg(test)]
     fn request(&self, request: UiRequest) -> UiAction {
+        self.request_seen(request).1
+    }
+
+    /// One request against the table ([`decide`]) — a build start moves the phase to `Building`, a restart box takes the box slot (none while one is on screen) — giving what the request found (the phase before its own transition, or the exiting flag) and its action.
+    fn request_seen(&self, request: UiRequest) -> (RequestFound, UiAction) {
         let mut state = sync::lock(&self.state);
+        let found = match state.exiting {
+            true => RequestFound::Exiting,
+            false => RequestFound::Phase(state.phase),
+        };
         let action = decide(state.phase, state.exiting, request);
         match action {
             UiAction::StartBuild(_) => state.phase = UiPhase::Building,
-            UiAction::RestartBox if state.box_open => return UiAction::Nothing,
+            UiAction::RestartBox if state.box_open => return (found, UiAction::Nothing),
             UiAction::RestartBox => state.box_open = true,
             UiAction::ExistingWindows | UiAction::Nothing => {}
         }
-        action
+        (found, action)
     }
 
     fn mark_exiting(&self) {
@@ -200,7 +232,7 @@ impl UiCore {
         let before_built: [&dyn Fn(); 3] = [
             &|| steps.sync_titles(),
             &|| steps.resync_subscriptions(),
-            // ★After ⑨★: `open_restored_popouts` runs once per process; an accept committed before it would fail recreating the window the accept already created, remove that pop-out from the model and orphan the OS window (docs in `state::placement`).
+            // ★After ⑨★: an accept opens the copy's pop-outs, whose labels can be ⑨'s; run alongside ⑨, one side's open fails on a label the other just created — ⑨ would then remove that pop-out from the model and orphan its window (⑨ skips only a window already open when it gets there — `state::placement::open_restored_popouts`).
             &|| steps.attach_restore_ports(),
         ];
         for step in before_built {
@@ -267,6 +299,11 @@ impl UiHost {
             return Err(BuildUiError::NoInputs);
         };
         self.core.build(&TauriBuildSteps(inputs))
+    }
+
+    /// [`ui_gate`] on the current phase — a read under the leaf lock; it never waits or builds, so any thread may call it.
+    pub(crate) fn require_ui(&self) -> Result<(), String> {
+        ui_gate(self.core.phase()).map_err(str::to_owned)
     }
 
     /// Set at Quit's start — before tao's posted exit, so a relaunch or tray click dispatched before it starts nothing — and again on an exit request that goes on and at `Exit` (other exits, e.g. a boot failure).
@@ -342,10 +379,36 @@ fn show_restart_box(app: &AppHandle, ui: Arc<UiHost>) {
     }
 }
 
+fn managed(app: &AppHandle) -> Option<tauri::State<'_, Arc<UiHost>>> {
+    use tauri::Manager;
+    app.try_state::<Arc<UiHost>>()
+}
+
+/// Runs `request` and its side effect (the build start on a worker, or the restart box); answers what it found and its action. Never builds or waits on the calling thread.
+fn run_request(app: &AppHandle, ui: &Arc<UiHost>, request: UiRequest) -> (RequestFound, UiAction) {
+    let (found, action) = ui.core.request_seen(request);
+    match action {
+        UiAction::ExistingWindows => {}
+        UiAction::StartBuild(how) => {
+            tracing::info!(module = "ui_host", ?request, "ui build requested");
+            ui.clone().spawn_build(how);
+        }
+        UiAction::RestartBox => show_restart_box(app, ui.clone()),
+        UiAction::Nothing => {
+            tracing::info!(
+                module = "ui_host",
+                ?request,
+                ?found,
+                "ui request does nothing in this phase"
+            );
+        }
+    }
+    (found, action)
+}
+
 /// The entry every show and hide path calls first — `true` = run today's path on the windows that exist now. A show in `Absent` starts the build on a worker and returns `false`. Main thread only (tray, X and single-instance handlers, `commands::window_ctl::TauriWindowControl` main-thread jobs); it never builds or waits here.
 pub(crate) fn gate(app: &AppHandle, request: UiRequest) -> bool {
-    use tauri::Manager;
-    let Some(ui) = app.try_state::<Arc<UiHost>>() else {
+    let Some(ui) = managed(app) else {
         tracing::error!(
             module = "ui_host",
             ?request,
@@ -353,18 +416,34 @@ pub(crate) fn gate(app: &AppHandle, request: UiRequest) -> bool {
         );
         return true;
     };
-    match ui.core.request(request) {
-        UiAction::ExistingWindows => return true,
-        UiAction::StartBuild(how) => {
-            tracing::info!(module = "ui_host", ?request, "ui build requested");
-            ui.inner().clone().spawn_build(how);
-        }
-        UiAction::RestartBox => show_restart_box(app, ui.inner().clone()),
-        UiAction::Nothing => {
-            tracing::info!(module = "ui_host", ?request, phase = ?ui.core.phase(), "ui request does nothing in this phase");
+    run_request(app, ui.inner(), request).1 == UiAction::ExistingWindows
+}
+
+/// The request of an LLM show entry (bus `window.showAll`, invoke `show_main_ui`, invoke `window_control` `show_all`): runs it like [`gate`] but leaves today's show path to the caller, and answers what the request found — `Phase(Absent)` = this request started the build; `Exiting` = the app is quitting and nothing was built. Any thread: the caller posts the show to the main thread, whose [`gate`] decides again.
+// ADR-0443: no LLM show waits for the build — the caller answers from this at once.
+pub(crate) fn request_llm_show(app: &AppHandle, how: Activation) -> RequestFound {
+    let Some(ui) = managed(app) else {
+        tracing::error!(
+            module = "ui_host",
+            "UiHost not managed; answering the LLM show as if the UI were built"
+        );
+        return RequestFound::Phase(UiPhase::Built);
+    };
+    run_request(app, ui.inner(), UiRequest::Show(how)).0
+}
+
+/// The one UI-presence check every UI-access port calls first ([`UiHost::require_ui`] of the managed host); each port answers its own error type carrying this text.
+pub(crate) fn require_ui(app: &AppHandle) -> Result<(), String> {
+    match managed(app) {
+        Some(ui) => ui.require_ui(),
+        None => {
+            tracing::error!(
+                module = "ui_host",
+                "UiHost not managed; the UI-presence check passes"
+            );
+            Ok(())
         }
     }
-    false
 }
 
 /// Sets every model window's usage-interest visibility mark — a window with no OS window counts as visible (`daemon_client::usage_interest` header), so a `--hidden` boot marks them hidden or the usage subscription would stay on with no UI.
@@ -609,6 +688,116 @@ mod tests {
             "one box per open"
         );
         assert_eq!(core.phase(), UiPhase::Failed, "Failed is terminal");
+    }
+
+    // ADR-0447 decision 1 · 3
+    #[test]
+    fn the_ui_gate_refuses_with_no_ui_and_passes_during_and_after_the_build() {
+        for (phase, passes) in [
+            (UiPhase::Absent, false),
+            (UiPhase::Building, true),
+            (UiPhase::Built, true),
+            (UiPhase::Failed, false),
+        ] {
+            let gate = ui_gate(phase);
+            assert_eq!(gate.is_ok(), passes, "{phase:?}");
+            if let Err(text) = gate {
+                assert_eq!(text, UI_NOT_OPEN, "{phase:?}");
+            }
+        }
+        let host = UiHost::default();
+        assert_eq!(
+            host.require_ui(),
+            Err(UI_NOT_OPEN.to_owned()),
+            "a fresh host has no UI"
+        );
+        sync::lock(&host.core.state).phase = UiPhase::Built;
+        assert_eq!(host.require_ui(), Ok(()));
+    }
+
+    // The daemon's and the CLI's unknown-command clauses and the shell's `window.showAll` declaration name the same command (`tests/layout_commands.rs` pins the declaration).
+    #[test]
+    fn the_refusal_names_the_command_that_opens_the_ui() {
+        assert!(UI_NOT_OPEN.contains("window.showAll"), "{UI_NOT_OPEN}");
+    }
+
+    /// The phase an LLM show's request found decides its immediate answer (`commands::window_ctl`); here the request's own effect.
+    #[test]
+    fn an_llm_show_reports_the_phase_it_found_and_starts_at_most_one_build() {
+        let llm = UiRequest::Show(Activation::NoSteal);
+        let core = UiCore::default();
+
+        assert_eq!(
+            core.request_seen(llm),
+            (
+                RequestFound::Phase(UiPhase::Absent),
+                UiAction::StartBuild(Activation::NoSteal)
+            ),
+            "no UI: this request starts the build"
+        );
+        assert_eq!(
+            core.request_seen(llm),
+            (
+                RequestFound::Phase(UiPhase::Building),
+                UiAction::ExistingWindows
+            ),
+            "a build runs: no second build"
+        );
+        assert_eq!(
+            core_in(UiPhase::Built).request_seen(llm),
+            (
+                RequestFound::Phase(UiPhase::Built),
+                UiAction::ExistingWindows
+            )
+        );
+        let failed = core_in(UiPhase::Failed);
+        assert_eq!(
+            failed.request_seen(llm),
+            (RequestFound::Phase(UiPhase::Failed), UiAction::Nothing)
+        );
+        assert!(
+            !sync::lock(&failed.state).box_open,
+            "no box for an LLM show"
+        );
+    }
+
+    /// The ordering behind `commands::window_ctl` `ShowJob::Skipped`: an LLM show finds `Built` and queues its main-thread job; Quit sets the exiting flag; the job's own gate then skips the show.
+    #[test]
+    fn a_show_queued_in_built_is_skipped_by_its_job_once_quit_set_the_flag() {
+        let llm = UiRequest::Show(Activation::NoSteal);
+        let core = core_in(UiPhase::Built);
+
+        assert_eq!(
+            core.request_seen(llm),
+            (
+                RequestFound::Phase(UiPhase::Built),
+                UiAction::ExistingWindows
+            ),
+            "the request: run today's show"
+        );
+        core.mark_exiting();
+        assert_eq!(
+            core.request(llm),
+            UiAction::Nothing,
+            "the job's gate after Quit: no show"
+        );
+    }
+
+    /// An LLM show after Quit set the exiting flag is told so — its caller answers "quitting", not "building" or "shown" (`commands::window_ctl` `show_step`).
+    #[test]
+    fn an_llm_show_while_quitting_reports_exiting_and_builds_nothing() {
+        let llm = UiRequest::Show(Activation::NoSteal);
+        for phase in PHASES {
+            let core = core_in(phase);
+            core.mark_exiting();
+
+            assert_eq!(
+                core.request_seen(llm),
+                (RequestFound::Exiting, UiAction::Nothing),
+                "{phase:?}"
+            );
+            assert_eq!(core.phase(), phase, "{phase:?}: no build started");
+        }
     }
 
     #[test]

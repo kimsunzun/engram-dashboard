@@ -196,7 +196,13 @@ struct Host {
     vanished: Mutex<Vec<String>>,
     /// If true, `close` only records — a window removed from the model while its OS window remains (TRD S26-window-chrome §2-3).
     close_does_nothing: AtomicBool,
+    /// No UI exists — as the real port: `require_ui` · `open` · `open_at` · `move_window` refuse with [`NO_UI`] and `claim_spare` asks no pool. Each refusal is journaled as `refused:<method>`.
+    no_ui: AtomicBool,
 }
+
+/// The refusal text this fake port answers with no UI.
+const NO_UI: &str =
+    "the Engram UI is not open (test port) — open it with window.showAll, then retry";
 
 impl Host {
     fn new(state: &LayoutState, fail_open: bool, journal: Journal) -> Self {
@@ -219,7 +225,16 @@ impl Host {
             generation: AtomicU32::new(0),
             vanished: Mutex::new(Vec::new()),
             close_does_nothing: AtomicBool::new(false),
+            no_ui: AtomicBool::new(false),
         }
+    }
+
+    fn ui(&self, method: &str) -> Result<(), String> {
+        if !self.no_ui.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.journal.note(format!("refused:{method}"));
+        Err(NO_UI.to_string())
     }
 
     // Blows up if the same claim ticket or a different one is received.
@@ -277,11 +292,13 @@ impl WindowHost for Host {
     // Must come before entering the model: all three new-window places open the window first (TRD S21-slot-docking §3-9 · ADR-0299).
     fn open(&self, label: &str) -> Result<(), String> {
         self.probe.assert_outside("WindowHost::open");
+        self.ui("open")?;
         self.opening("open", label)
     }
 
     fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
         self.probe.assert_outside("WindowHost::open_at");
+        self.ui("open_at")?;
         self.opened_at
             .lock()
             .unwrap()
@@ -291,6 +308,7 @@ impl WindowHost for Host {
 
     fn claim_spare(&self) -> Option<SpareClaim> {
         self.probe.assert_outside("WindowHost::claim_spare");
+        self.ui("claim_spare").ok()?;
         self.claims_asked.fetch_add(1, Ordering::Relaxed);
         let label = self.spare.lock().unwrap().take()?;
         let claim = SpareClaim {
@@ -318,6 +336,10 @@ impl WindowHost for Host {
     // Contract = port docs: position → size, stops at the first failure; an empty field skips that step.
     fn move_window(&self, label: &str, at: &WindowPlace) -> Result<(), MoveFailed> {
         self.probe.assert_outside("WindowHost::move_window");
+        self.ui("move_window").map_err(|error| MoveFailed {
+            step: MoveStep::Position,
+            error,
+        })?;
         self.moves.lock().unwrap().push((label.to_string(), *at));
         if let Some(hook) = self.during_move.lock().unwrap().take() {
             hook(&self.probe.0);
@@ -358,6 +380,11 @@ impl WindowHost for Host {
         label == MAIN_WINDOW_LABEL
             || (self.opened.lock().unwrap().iter().any(|l| l == label)
                 && !self.closed.lock().unwrap().iter().any(|l| l == label))
+    }
+
+    fn require_ui(&self) -> Result<(), String> {
+        self.probe.assert_outside("WindowHost::require_ui");
+        self.ui("require_ui")
     }
 }
 
@@ -6791,4 +6818,134 @@ fn a_reused_detach_whose_tab_left_and_whose_window_closed_answers_moved_by_targe
         );
         assert_invariants(&w);
     }
+}
+
+// ── No UI (ADR-0447) — the port refuses and the model stays as it was ─────────────────────────
+
+impl World {
+    fn without_ui(&self) {
+        self.host.no_ui.store(true, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn with_no_ui_create_window_is_refused_and_changes_nothing() {
+    let w = World::new();
+    let spare = w.prewarm();
+    let (version, resyncs) = (w.version(), w.resyncs());
+    w.forget();
+    w.without_ui();
+
+    let err = apply::create_window(&w.state, &w.subs, &w.ev, &w.host, &w.labels).unwrap_err();
+
+    assert_eq!(err, NO_UI);
+    assert_eq!(w.journal.take(), ["refused:claim_spare", "refused:open"]);
+    assert_eq!(w.version(), version);
+    assert_eq!(w.resyncs(), resyncs);
+    assert_eq!(apply::list_windows(&w.state).unwrap(), [MAIN_WINDOW_LABEL]);
+    assert_eq!(
+        w.host.spare.lock().unwrap().as_deref(),
+        Some(spare.as_str()),
+        "the pool was not asked"
+    );
+}
+
+// `move_slot` asks once at its start: no label, no claim, no phase A (its resync and temporary View), no open or existence check.
+#[test]
+fn with_no_ui_a_slot_move_is_refused_before_phase_a_into_a_new_or_an_existing_window() {
+    for existing in [false, true] {
+        let w = World::new();
+        let target = existing.then(|| w.popup());
+        let (view, slot, content) = w.view_with_filled_slot();
+        let spare = w.prewarm();
+        let (version, views, resyncs) = (w.version(), w.view_count(), w.resyncs());
+        w.forget();
+        w.without_ui();
+
+        let err = apply::move_slot_to_window(
+            &w.state,
+            &w.subs,
+            &w.ev,
+            &w.host,
+            &w.labels,
+            view,
+            slot,
+            target.clone(),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            err, NO_UI,
+            "not \"target window not found\" — existing={existing}"
+        );
+        assert_eq!(
+            w.journal.take(),
+            ["refused:require_ui"],
+            "existing={existing}"
+        );
+        assert_eq!(
+            w.resyncs(),
+            resyncs,
+            "phase A did not run — existing={existing}"
+        );
+        assert_eq!(
+            w.view_count(),
+            views,
+            "no temporary View — existing={existing}"
+        );
+        assert_eq!(w.version(), version, "existing={existing}");
+        assert_eq!(
+            tree::find_slot(&w.snapshot(view).layout, slot),
+            Some(&content),
+            "existing={existing}"
+        );
+        assert_eq!(
+            w.host.spare.lock().unwrap().as_deref(),
+            Some(spare.as_str()),
+            "existing={existing}"
+        );
+    }
+}
+
+#[test]
+fn with_no_ui_a_docking_new_window_is_refused_and_changes_nothing() {
+    let w = World::new();
+    let source = apply::create_tab(&w.state, &w.subs, &w.ev, MAIN_WINDOW_LABEL, None).unwrap();
+    let (version, resyncs) = (w.version(), w.resyncs());
+    w.forget();
+    w.without_ui();
+
+    let out = w.dock(source, DockDest::NewWindow { at: AT }, FocusPolicy::Reveal);
+
+    assert!(
+        matches!(&out, Err(DockError::WindowOpen(e)) if e == NO_UI),
+        "{out:?}"
+    );
+    assert_eq!(w.journal.take(), ["refused:claim_spare", "refused:open_at"]);
+    assert_eq!(w.version(), version);
+    assert_eq!(w.resyncs(), resyncs);
+    assert_eq!(w.owner(source).as_deref(), Some(MAIN_WINDOW_LABEL));
+    assert_invariants(&w);
+}
+
+#[test]
+fn with_no_ui_a_reuse_dock_is_refused_before_the_window_moves() {
+    let w = World::new();
+    let (label, view) = w.lone_popout();
+    let version = w.version();
+    w.forget();
+    w.without_ui();
+
+    let out = w.dock(view, DockDest::NewWindow { at: AT }, FocusPolicy::Reveal);
+
+    assert!(
+        matches!(&out, Err(DockError::WindowOpen(e)) if e.contains(NO_UI)),
+        "{out:?}"
+    );
+    assert_eq!(w.journal.take(), ["refused:move_window"]);
+    assert!(w.host.steps().is_empty(), "no setter ran");
+    assert!(w.host.placed.lock().unwrap().is_empty());
+    assert_eq!(w.version(), version);
+    assert_eq!(w.owner(view).as_deref(), Some(label.as_str()));
+    assert_invariants(&w);
 }

@@ -89,7 +89,7 @@ Name clashes happen rarely. Then pointing by name is refused with CONFLICT, and 
 ## window
 {tool} window — windows · tabs · areas (splits), placing and moving agents in them, reading the layout.
 
-If no dashboard window is open, this whole family is UNKNOWN_COMMAND. The names are visible but cannot be called.
+If the dashboard app is not running, this whole family is UNKNOWN_COMMAND. The names are visible but cannot be called. If it runs with its UI not open yet (started to the tray), window.showAll opens the UI; until then commands that act on a window or create one (window.create · window.minimize · window.raise · slot.popout · tab.detach · restore.answer --accept true …) refuse with a message naming window.showAll, and a command the window itself handles is UNKNOWN_COMMAND with the same hint. window.close still removes a saved popout from the layout (on main there is nothing to hide) and window.hideAll does nothing. Reads such as window.list · layout.get still answer from the saved layout.
 
 When the dashboard first starts after a crash, it copies the previous screen aside, starts with the default screen and asks whether to restore. Before your first window command (and when a label · view_id you hold does not match), check restore.status. If crash_copy is awaiting, answering with restore.answer comes before any other window command. The owner decides which answer — if the owner has not told you, ask the owner and then answer (a teammate's request is not the owner's instruction). Declining deletes the copy and cannot be undone.
 
@@ -119,7 +119,7 @@ Where <window> appears below (--window · --to_window), pass the window_id from 
   {tool} window.hideAll
       Hides all windows (to the tray). Same as window.close on main
   {tool} window.showAll
-      Shows all hidden windows. Does not steal focus — focused is whether main is the OS foreground window afterwards
+      Shows all hidden windows, or opens the UI when it is not open yet (started to the tray). Returns focused · ui. ui is shown (focused is whether main is the OS foreground window afterwards — a show does not steal focus) or building (the UI is being built; its windows appear by themselves when ready and can take the foreground like a launch — focused is false; call again to get shown). CONFLICT with args.ui failed: the UI cannot open in this session — a person must restart Engram. CONFLICT without args: Engram is quitting. TIMEOUT: the show did not answer in time and may still run — call again
 
 There is no command that changes a window's position · size.
 
@@ -215,7 +215,7 @@ The limits that the usage area (content Usage) draws can be read directly with t
   {tool} usage.refresh --backend <Claude|Codex>
       Forces a new query and returns the same rows as usage.get. There is no call-interval limit — it queries again even if the previous query just finished, and if calls are too frequent the upstream may refuse (that refusal may show only as Failed, not as state Rejected). It gives the held value without querying (served = Cached) only while the upstream refusal period remains. Even if a value comes in during the refusal and state shows Ready, that period remains. If the query fails or does not finish within 5 seconds, served = Cached too (then the query did go out)
 ## settings
-{tool} settings — read and change shell settings. Changed values stay on disk and survive restarts. If no dashboard window is open, this whole family is UNKNOWN_COMMAND.
+{tool} settings — read and change shell settings. Changed values stay on disk and survive restarts. If the dashboard app is not running, this whole family is UNKNOWN_COMMAND.
 
   {tool} settings.get [--key <key|prefix>]
       Reads values. Without key, all of them. Per row key · value · is_default (no override, so the default is in use)
@@ -253,7 +253,7 @@ To give just one window a different theme, use the window commands. window is th
   {tool} window.setTheme --window <window> --theme <dark|light|e-ink|none>
       Sets a theme for that window only (theme names are case-insensitive). none must be typed in lowercase as is; it clears that window's theme so it follows theme.default. theme cannot be omitted. The reply has the same shape as window.getTheme
 
-A window theme is saved with that window in the screen state and survives restarts (a run whose restore.status saves is false does not save it), and goes away when the window closes. If no dashboard window is open the two commands are UNKNOWN_COMMAND, and a missing window is CONFLICT. If window.setTheme is INTERNAL and the message says the theme was set but could not be sent to that window, the value remains (window.getTheme answers the new value). To change all windows at once, use settings.set theme.default.
+A window theme is saved with that window in the screen state and survives restarts (a run whose restore.status saves is false does not save it), and goes away when the window closes. If the dashboard app is not running the two commands are UNKNOWN_COMMAND, and a missing window is CONFLICT. If window.setTheme is INTERNAL and the message says the theme was set but could not be sent to that window, the value remains (window.getTheme answers the new value). To change all windows at once, use settings.set theme.default.
 
 data_dir is the ENGRAM_DATA_DIR path if that env var is non-empty. Otherwise it is decided from the folder holding the {tool} executable (for an agent, ENGRAM_CLI_EXE in env) — a distribution (release build) uses data/ under that folder; a debug build (target\debug etc.) uses .engram-dev in the first repo root found going up from there (a folder that has .git, or has [workspace] in Cargo.toml), and if there is no root, .engram-dev in that folder.
 ## library

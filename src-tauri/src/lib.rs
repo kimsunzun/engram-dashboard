@@ -155,7 +155,7 @@ pub fn run() {
             crate::tray::actions::show_main_ui(
                 app,
                 crate::layout::window_ctl::Activation::TrayClick,
-            )
+            );
         });
     }));
     // ★Right after the single instance★: log init, shell run lock, state file decision and model fill happen after the gate and before any window (canonical = that module's head). (TRD S21-storage §6-5)
