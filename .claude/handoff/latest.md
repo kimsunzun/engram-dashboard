@@ -1,16 +1,40 @@
-# S52.3a coding — parts 1-3 reviewed (PASS), grep gate under review (FIX pending); usage limit hit
+# S52.3a done (except the create-menu UI); next: HTML briefing on how users meet plugins + start S52.3b coding from s523b-plan.md
 
 ## Read first
-- Supersedes the 06:33 handoff (read that history file for decisions: .claude/handoff/history/20261204-063345-s523a-parts-1-2-reviewed.md — all its Decisions/Open items still hold).
-- User asleep (away mode). Usage limit reached at ~07:40; work stopped mid-review.
+- The user is back (away mode ended ~10:39). Short answers, first line = the answer, unfold ONE item at a time with a scene (the user pushed back on long/abstract replies several times).
+- Before raising UI options, check conventions (CLAUDE.md) and name the apps; say when a convention is from memory.
+- When a review class keeps producing new cases (this session: the grep gate took ~8 rounds), close it structurally or park it per implement flow §3's 5-round cap — do not keep iterating. A feedback row was filed (engram-review feedback.md, 2026-12-04).
 
-## State
-- Branch v0.5.0/feat/agent-harness-plugins, HEAD 12bdd668 + this handoff commit, ~25 local commits not pushed. Working tree clean.
-- Parts 1, 2, 3 (port/ids/doors, LLM surface rename, frontend v10 wire + harness-display) — code review closed PASS (lead + axis + codex each). Coder gates: cargo test --workspace 7274 passed, vitest 3072, tsc, fmt clean.
-- Grep gate commit 3ad93b95 — review FIX: lead must: rustTestSpans swallows the next item after a field/variant-level #[cfg(test)] (hides ~1500 prod lines; fix: end item at depth-0 ',' or closing bracket; add a field test). Codex musts: cfg(any(test, target_os=...)) treated as test-only (limit to test/known test features); @symbol can bind to a string containing the declaration text; YAML block scalar '# ' read as comment; *.jsonl excluded by extension (limit to fixture/golden paths); native-harness needs a second stage S52.5 (InputEncoder ClaudeStreamJson); ${CLAUDE_PLUGIN_ROOT} (hooks.rs) is a permanent asset-format token (ADR-0420) — needs a 6th permanent reason (main decision + TRD line) ; theme.css usage-vendor aliases → S52.6; slot.createAgentHere uses DEFAULT_HARNESS=claude (TRD §3.5 allows; ADR-0448 says no door picks) → HOLD: ask the user. Lead 권장: replace commands.rs:2169-2179 range with @verb_set_slot_content; read-failure message; batched: TRD citations in comments → ADR anchors. Axis reviewer (agent a5beda5d77ff23f86) was still running — its file: scratchpad review-s523a-gate/axis.md (may be gone).
-- Coder c3 (agent a59b698b38ca00909) at ~480k tokens — use a FRESH coder for the gate fixes.
+## One-line state · next first action
+- State: S52.3a implemented, reviewed (deep, all PASS), QA PASS (full regression, claude+codex lanes, every creation door, GUI dark), pushed, GitHub CI green (run 47239289786; the gates job was cancelled once without a runner, rerun passed). Only the create menu built from `harness.list` (Loading/Error/later-version rows) is left — waits for the user's mock-up decision.
+- Next first action (user agreed: 「다음 세션에서 하자」): (1) an HTML briefing (/engram-explain, Korean, dark) on how users meet plugins — put a folder in → list → enable/allow → pick in the create menu — with a create-menu mock-up and a light convention check (VS Code, Zed, Obsidian, JetBrains; Windows Terminal / VS Code default profile for one-click create), plus the S52.3b user-visible points below; (2) in parallel start S52.3b coding from `docs/process/S52-agent-harness-plugins/s523b-plan.md` — chunks 1 (runtime: ticker only during calls, queued calls answer Stopped, parallel load with a pool-size parameter, file-import delay hook), 2 (raw command line into ConPTY + GetCommandLineW probe) and 3 (record goldens from native code) can go to three coders at once (/engram-implement; TRD already reviewed).
 
-## Next
-1. Fresh coder: gate fixes above → re-review (lead ad452d6503851cf7c, codex fresh call) .
-2. /engram-qa (full regression, claude+codex lanes both modes, real run of every creation door incl. agent.spawn --cwd requiring harness, GUI dark) — first GUI run on this branch.
-3. TRD "Implemented" for S52.3a, push, CI. Then ask the user: create-menu mock-up, slot.createAgentHere default, settingSources (parent TRD user decision — I wrongly said I'd check it myself).
+## Repo state (measured at save, 20261204-113241)
+- Branch `v0.5.0/feat/agent-harness-plugins`, HEAD 471116a1, 0 ahead / 0 behind origin before this handoff commit (this commit will be 1 ahead until pushed), working tree clean.
+- Local-only branch `wip/s523a-rust-partial` (bbd24674) is fully absorbed — safe to delete (not deleted).
+- I:/Engram master: 991e609 (feedback row) and c81b262 (from the previous session) — not pushed.
+
+## Verification state
+- QA PASS on aa89a1b1 (TREE f29acb19…): cargo test --workspace 7274 passed; vitest 3101; tsc; 38 gate steps incl. the new harness-word gate; claude lane (CLI 2.1.330) and codex lane (0.172.0) green; mutations caught at harness_lookup.rs:158 and library_commands.rs:1859; read.rs:510 survived → test strengthened afterwards (de9cec40 area, mutation now caught). CI green on de9cec40. Later commits are docs only (tracking T-161/T-162, s523b-plan.md). Re-run: `gh run list -b v0.5.0/feat/agent-harness-plugins -L 3`.
+- Not verified: HarnessesChanged in the GUI; the native folder picker (QA stubbed it); the create menu (not built).
+
+## Failed approaches (do not repeat)
+- Letting reviewers iterate on a lint script's heuristics (8 rounds). Structural closes that worked: "when unsure, count", and naming test-module files in the exception list instead of inferring them from mod declarations.
+- REPL strings containing a backslash-u escape are refused by auto mode; two backticks in a template literal break it — build messages from plain string arrays.
+
+## Resume command
+`git log --oneline -5 && git status --short && sed -n 1,40p docs/process/S52-agent-harness-plugins/s523b-plan.md`
+
+## Decisions
+User decided (this session, after the 06:33 handoff's list — see .claude/handoff/history/20261204-063345-s523a-parts-1-2-reviewed.md for the earlier ones):
+- (묻지 않음) 프리셋을 대시보드 밖에서 쓰기 · 선택지 없음 · 고른 것 「등록만 해두고」 → T-162 (idea only)
+- 「여기에 에이전트 만들기」 하네스 · 상황: slot.createAgentHere fixed to claude, LLM can call it too · 선택지 A 버튼 claude + LLM 필수 ★ / B 기본 하네스 설정 / C 매번 고르기 · 고른 것 「이건 UI 단에서 풀어야될것같은데」「이거 프리셋 시스템쪽에서 처리해야되는거라서」 · 갈림 → default-agent creation (default agent in settings + dropdown + duplicate) moved to the preset system (T-161); S52 keeps only: LLM call of slot.createAgentHere must name the harness (do with the create menu)
+- 핸드오프 · 고른 것 「저장해. 다음 세션에서 하자」 (HTML briefing next session)
+Claude decided: T-161 lists open follow-ups; TRD §3.6 gained the asset-format reason, the native-harness S52.5 stage and named test-module entries; codex's last gate holds (lib+main shared loader, #[path] parents, long pub(in …)) recorded as reference only.
+Open (ask the user):
+- Create-menu look (T-161 (1)) — with the HTML briefing mock-up.
+- S52.3b user-visible points from the plan: release must ship the plugin folder once terminal mode needs harnesses.wasm; codex .cmd shim wrapping changes (record as intended + live check); disabled built-in plugin — error notification + restart action (S52.2 hand-over) vs TRD "no new UI"; 8 MiB partial-listing notice wording; plugin enable/allow step (Obsidian-style opt-in vs VS Code-style on by default) — later stage per ADR-0436 but belongs in the briefing.
+- Parent TRD user decision: Claude chat settings sources (S52.5) — I wrongly told the user I'd check it myself; it is theirs.
+
+## References
+- `docs/process/S52-agent-harness-plugins/s523b-plan.md` (S52.3b chunks), `trd-harness-id.md` (§3.7 S52.3b + hand-overs, §3.6 gate), `trd.md` (parent), ADR-0441/0448/0449, `docs/tracking.md` T-161, T-162.
