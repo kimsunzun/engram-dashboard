@@ -137,8 +137,9 @@ jobs:
       #   workspace regression and `plugin-host gate 1`) come after it. The script also reads every module's
       #   `engram:api-version` section and fails unless each copy equals the API crate's `API_VERSION` — the check that a
       #   real guest built through `export_harness_plugin!` carries it (ADR-0438). Node = the runner's own, as for the Hangul
-      #   check in the gates job; the wasm32-wasip2 target comes from rust-toolchain.toml.
-      - name: 'plugin-host: build the test plugins (node scripts/build-plugins.mjs)'
+      #   check in the gates job; the wasm32-wasip2 target comes from rust-toolchain.toml. It also builds the built-in
+      #   plugin's module (`plugins/builtin-agent-harnesses/harnesses.wasm`, ADR-0436).
+      - name: 'build-plugins: the test plugins and the built-in plugin module (node scripts/build-plugins.mjs)'
         shell: bash
         run: node scripts/build-plugins.mjs --locked
 
@@ -487,6 +488,16 @@ jobs:
         shell: bash
         run: cargo build --locked -p engram-dashboard-agent-harness-api --target wasm32-wasip2 --features guest
 
+      # ADR-0436: the built-in plugin's policy code on the host target — its unit tests and the replay of the native
+      #   goldens (`crates/engram-dashboard-agent/tests/fixtures/harness-golden`). The crate is outside the repo workspace
+      #   with its own Cargo.lock, so the regression above never runs it. Its wasm build is the build-plugins step at the
+      #   top of this job (which also checks its `engram:api-version` section). `target/wasm` = the target dir that step
+      #   uses (short path, LNK1104 — `scripts/build-plugins.mjs`).
+      - name: 'built-in plugin: cargo test --locked (plugins/builtin-agent-harnesses, host target)'
+        shell: bash
+        working-directory: plugins/builtin-agent-harnesses
+        run: cargo test --locked --target-dir ../../target/wasm
+
   # ── Format + isolation gates ───────────────────────────────────────────────────────
   # No compiling, so it finishes fast in parallel with the backend job (the cargo tree gates only resolve dependencies).
   gates:
@@ -558,6 +569,11 @@ jobs:
       - name: cargo fmt --check
         shell: bash
         run: cargo fmt --check
+
+      # The built-in plugin is its own workspace (ADR-0436), so the step above does not reach it.
+      - name: 'built-in plugin: cargo fmt --check (plugins/builtin-agent-harnesses)'
+        shell: bash
+        run: cargo fmt --check --manifest-path plugins/builtin-agent-harnesses/Cargo.toml
 
       # Hangul stays out of code and config (ADR-0383) — rules and allowlist live in scripts/check-hangul.mjs.
       - name: Hangul check

@@ -1,0 +1,35 @@
+# The built-in agent harness plugin (ADR-0436): the claude and codex terminal policy as a wasm32-wasip2 guest module.
+#   `node scripts/build-plugins.mjs` builds it and copies the component next to `plugin.toml` as `harnesses.wasm`
+#   (gitignored build output). Host-target unit tests (`cargo test --locked` in this folder) run the same policy code
+#   outside wasm, golden replay included.
+# Its own workspace, not a member of the repo workspace: the guest side only builds for the plugin target, and the repo
+#   workspace builds and tests for the host. `Cargo.lock` next to this file is committed and CI builds with `--locked`.
+[package]
+name = "builtin-agent-harnesses"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+# cdylib = the wasm component; rlib = what the host-target integration tests link.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The plain record mirrors only — the policy code is written against them, so it builds and tests on the host too.
+engram-dashboard-agent-harness-api = { path = "../../crates/engram-dashboard-agent-harness-api" }
+serde = { version = "1", features = ["derive"] }
+# No `preserve_order`: the merged claude settings file and the usage request line are written with keys in sorted
+#   order, as the native code writes them (the goldens hold that order). `float_roundtrip`: a raw setting reaches
+#   the guest as JSON text the host wrote from its parsed value (shortest round-trip form), and only an exact parser reads
+#   that text back to the same f64 — without it a 17-digit float can come back 1 ULP off and the merged settings file
+#   would differ from the one the native code writes from the value itself.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# The same YAML parser and version as the host's asset library (`format/frontmatter.rs`), so front matter reads alike.
+serde-saphyr = { version = "=2.0.0", default-features = false, features = ["deserialize"] }
+chrono = { version = "0.4", default-features = false }
+
+# The wit-bindgen side (bindings, export macro) exists only in the wasm module.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+engram-dashboard-agent-harness-api = { path = "../../crates/engram-dashboard-agent-harness-api", features = ["guest"] }

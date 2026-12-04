@@ -202,8 +202,8 @@ record!(w::ChatSpec => api::ChatSpec { launch: into, session_meta_json: same, co
 record!(w::ProbeFile => api::ProbeFile { path: same, contents: same });
 record!(w::WaitForStep => api::WaitForStep { text: same, timeout_ms: same });
 record!(w::ProbeSpec => api::ProbeSpec {
-    program: same, args: same, env_set: same, env_remove: same, env_remove_prefixes: same, files: vec, steps: vec,
-    grace_ms: same, timeout_ms: same, cooldown_ms: same,
+    program: same, args: same, env_set: same, env_remove: same, env_remove_prefixes: same, env_keep: same, files: vec,
+    steps: vec, grace_ms: same, timeout_ms: same, cooldown_ms: same,
 });
 record!(w::WindowObs => api::WindowObs { used_pct: same, resets_at: same });
 record!(w::ScopedWindowObs => api::ScopedWindowObs { label: same, window: into });

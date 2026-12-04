@@ -1,0 +1,60 @@
+# The built-in plugin's manifest (ADR-0436 · ADR-0438). The plugin-host manifest parser (`manifest.rs`) is canonical:
+#   an unknown key is a load error.
+# The guest answers only what `overrides()` lists (`src/lib.rs`); every other call is answered from this file.
+# `chat` = the adapter for ACP chat (S52.5) plus `legacy`, the native chat path that serves chat mode until then.
+# `new_session_args` / `resume_args` must agree with the args the guest's `terminal-launch` writes for an overridden
+#   harness (claude: `src/claude/launch.rs`, `--session-id <sid>` / `--resume <sid>`): the host reads `{sid}` in
+#   `new_session_args` to decide that Engram assigns the session id, and the guest then writes the args itself.
+id = "builtin-agent-harnesses"
+version = "0.1.0"
+api = "0.1.0"
+wasm = "harnesses.wasm"
+
+[[agent_harnesses]]
+id = "claude"
+name = "Claude Code"
+cli = "claude"
+
+[agent_harnesses.mail]
+cli_entrance = true
+cli_mail = true
+mcp_terminal = "config-file"
+mcp_chat = "acp"
+reads_messages = true
+
+[agent_harnesses.terminal]
+args = []
+new_session_args = ["--session-id", "{sid}"]
+resume_args = ["--resume", "{sid}"]
+session_id_source = { kind = "pid-json", dir_env = "CLAUDE_CONFIG_DIR", dir_default = "~/.claude", subdir = "sessions", field = "sessionId" }
+
+[agent_harnesses.chat]
+adapter = "claude-agent-acp"
+cli_env = "CLAUDE_CODE_EXECUTABLE"
+env_remove = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"]
+config_options = { mode = "bypassPermissions" }
+legacy = "claude-stream-json"
+
+[[agent_harnesses]]
+id = "codex"
+name = "Codex"
+cli = "codex"
+
+[agent_harnesses.mail]
+cli_entrance = true
+cli_mail = true
+mcp_terminal = "args"
+mcp_chat = "acp"
+reads_messages = true
+
+# codex assigns its own thread id (no {sid} in new_session_args) and resumes with a subcommand.
+[agent_harnesses.terminal]
+args = []
+new_session_args = []
+resume_args = ["resume", "{sid}"]
+session_id_source = { kind = "held-file-thread-id", dir_env = "CODEX_HOME", dir_default = "~/.codex", pattern = "thread-writer-locks/{sid}.lock" }
+
+[agent_harnesses.chat]
+adapter = "codex-acp"
+config_options = { mode = "agent-full-access" }
+legacy = "codex-app-server"

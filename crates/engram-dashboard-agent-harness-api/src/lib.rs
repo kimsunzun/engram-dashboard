@@ -253,6 +253,7 @@ pub struct ProbeSpec {
     pub env_set: EnvList,
     pub env_remove: Vec<String>,
     pub env_remove_prefixes: Vec<String>,
+    pub env_keep: Vec<String>,
     pub files: Vec<ProbeFile>,
     pub steps: Vec<ProbeStep>,
     pub grace_ms: u32,
@@ -677,6 +678,7 @@ mod tests {
             env_set: vec![("K".to_owned(), "V".to_owned())],
             env_remove: vec!["CLAUDECODE".to_owned()],
             env_remove_prefixes: vec!["CLAUDE".to_owned()],
+            env_keep: vec!["CLAUDE_CONFIG_DIR".to_owned()],
             files: vec![ProbeFile {
                 path: "settings.json".to_owned(),
                 contents: "{}".to_owned(),

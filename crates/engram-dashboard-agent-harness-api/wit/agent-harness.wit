@@ -118,8 +118,10 @@ interface types {
     /// per-launch nonce (`{mcp_token:<nonce>}`, `{mcp_token_env:<nonce>}`), so text from users or presets never matches one.
     /// The host substitutes them in two places only: in `write-file` contents when it writes a `materialize` result, and in
     /// the args and env values of the final `launch-spec` (`terminal-launch`, or `chat-spec.launch`). `artifacts` go back
-    /// into `terminal-launch` and `chat-launch` unsubstituted. The environment variable that carries the token is set by
-    /// the host on every launch with a control channel, never by the guest.
+    /// into `terminal-launch` and `chat-launch` unsubstituted. On every launch with a control channel the host sets
+    /// `ENGRAM_TOKEN` (the variable that carries the token) and `ENGRAM_CONTROL_URL` in the final launch env, and — only
+    /// when it found the engram CLI (`cli-exe` set) — `ENGRAM_CLI_EXE` and the CLI folder first on `PATH`; never the
+    /// guest, whose env leaves them out (ADR-0208).
     record mail-attachment {
         /// The MCP endpoint URL.
         url: string,
@@ -138,7 +140,9 @@ interface types {
 
     // ── launch ─────────────────────────────────────────────────────────────────────────
 
-    /// The session this launch opens.
+    /// The session this launch opens. A guest that overrides `terminal-launch` writes the session args itself from this
+    /// value; the manifest's `new_session_args` / `resume_args` then only tell the host the harness's capabilities
+    /// (Engram assigns the id / it can resume), and the host does not append them to the guest's launch.
     variant session-ref {
         /// A new session whose id the harness assigns.
         fresh,
@@ -326,10 +330,15 @@ interface types {
         args: list<string>,
         /// Set after the removals below, so a removed key that is set again stays.
         env-set: env-list,
-        /// Exact names removed from the inherited env.
+        /// Whole names removed from the inherited env, compared ASCII case-insensitively (on every OS, as
+        /// `env-remove-prefixes`).
         env-remove: list<string>,
         /// Every inherited name starting with one of these (ASCII case-insensitive) is removed.
         env-remove-prefixes: list<string>,
+        /// Whole names, compared ASCII case-insensitively (on every OS), that the host never removes even when
+        /// `env-remove` or `env-remove-prefixes` matches them: the probe inherits them as the daemon has them. They are
+        /// kept from removal only — `env-set` still applies after. The guest names them only and never reads their values.
+        env-keep: list<string>,
         files: list<probe-file>,
         steps: list<probe-step>,
         /// The time the process gets to end by itself once answered; the host caps it at 5,000 ms. It applies only to an
@@ -624,11 +633,17 @@ world harness {
 
     /// The launch materials: writes inside the launch folder, then the artifacts. `err` aborts the spawn.
     export materialize: func(harness: harness-id, req: launch-req) -> result<materialized, string>;
-    /// The terminal process. `err` cancels the spawn (fail-closed, ADR-0209).
+    /// The terminal process. `err` cancels the spawn (fail-closed, ADR-0209). The args include the session args the
+    /// guest writes from `req.session` — the host appends no manifest session args (`session-ref`).
     export terminal-launch: func(harness: harness-id, req: launch-req, artifacts: artifacts) -> result<launch-spec, string>;
     /// The ACP adapter process and its session start values. `err` cancels the spawn.
     export chat-launch: func(harness: harness-id, req: launch-req, artifacts: artifacts) -> result<chat-spec, string>;
-    /// A failure-kind word for a resume that failed with this diagnostic text; the host maps unknown words to "other".
+    /// A failure-kind word for a resume that failed with this diagnostic text; `none` = the text does not settle it. The
+    /// known words, spelled exactly so (the agent crate's `AgentFailureKind` variant names): `NoConversationToResume`
+    /// (the conversation does not exist — retrying the same session id gives the same result), `EarlyExitAfterResume`,
+    /// `SpawnFailed`. The last two are what the host observes itself (an exit or a failed resume connection right after
+    /// the resume, a failed start),
+    /// so a guest normally answers `NoConversationToResume` or `none`. The host maps any other word to "other".
     export resume-failure-kind: func(harness: harness-id, evidence: string) -> option<string>;
     /// The ACP option id to answer a permission request with; `none` = the host's default.
     export permission-answer: func(harness: harness-id, req: permission-req) -> option<string>;

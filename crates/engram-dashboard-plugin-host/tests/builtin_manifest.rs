@@ -1,0 +1,49 @@
+//! The built-in plugin's manifest (`plugins/builtin-agent-harnesses/plugin.toml`, ADR-0436) read by the real parser: a
+//! load error there disables every harness the built-in plugin serves at once, so it is checked here, where the parser
+//! lives, and not only by the guest crate's own tests.
+// ADR-0436
+// ADR-0438
+
+use std::path::Path;
+
+use engram_dashboard_agent_harness_api::API_VERSION;
+use engram_dashboard_plugin_host::manifest::{parse_manifest, SessionIdSource, MANIFEST_FILE};
+
+#[test]
+fn the_builtin_manifest_parses_and_names_its_module() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/builtin-agent-harnesses")
+        .join(MANIFEST_FILE);
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let manifest = parse_manifest(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert_eq!(manifest.id, "builtin-agent-harnesses");
+    assert_eq!(manifest.api, API_VERSION);
+    assert_eq!(manifest.wasm.as_deref(), Some("harnesses.wasm"));
+    let ids: Vec<&str> = manifest
+        .agent_harnesses
+        .iter()
+        .map(|harness| harness.id.as_str())
+        .collect();
+    assert_eq!(ids, ["claude", "codex"]);
+    for harness in &manifest.agent_harnesses {
+        let terminal = harness.terminal.as_ref().expect("a terminal table");
+        let source = terminal
+            .session_id_source
+            .as_ref()
+            .unwrap_or_else(|| panic!("{}: no session_id_source", harness.id));
+        // claude writes a pid-named session file; codex holds a lock file named by its thread id.
+        let expected_kind = matches!(
+            (harness.id.as_str(), source),
+            ("claude", SessionIdSource::PidJson { .. })
+                | ("codex", SessionIdSource::HeldFileThreadId { .. })
+        );
+        assert!(
+            expected_kind,
+            "{}: session_id_source {source:?}",
+            harness.id
+        );
+        let chat = harness.chat.as_ref().expect("a chat table");
+        assert!(chat.legacy.is_some(), "{}: chat.legacy", harness.id);
+    }
+}

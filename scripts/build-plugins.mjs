@@ -9,7 +9,8 @@
 // ADR-0439
 //
 // Per plugin workspace below: one `cargo build --release --target wasm32-wasip2`, then for each plugin folder (a folder
-//   holding `plugin.toml`) whose manifest has a `wasm` key, the component built from that folder's crate is copied into the
+//   holding `plugin.toml` — the folders directly under the workspace, or the workspace folder itself for a single
+//   plugin) whose manifest has a `wasm` key, the component built from that folder's crate is copied into the
 //   folder under that name (gitignored) and its `engram:api-version` custom sections are read: at least one copy, every copy
 //   equal to `API_VERSION` of the agent-harness-api crate. That is the CI check that a guest built through
 //   `export_harness_plugin!` carries its section (the host picks the binding by it and refuses a mismatch). Any failure
@@ -30,12 +31,13 @@ const WASM_TARGET = 'wasm32-wasip2'
 const SECTION = 'engram:api-version'
 const API_LIB = join(ROOT, 'crates', 'engram-dashboard-agent-harness-api', 'src', 'lib.rs')
 
-// The plugin workspaces this script builds, each a cargo workspace whose plugin folders sit directly under `dir`.
+// The plugin workspaces this script builds, each a cargo workspace: `single` = the workspace folder is the one plugin
+//   folder (its crate is the plugin); otherwise its plugin folders sit directly under `dir`.
 const WORKSPACES = [
-  { name: 'test plugins', dir: join(ROOT, 'crates', 'engram-dashboard-plugin-host', 'tests', 'plugins') },
-  // ★Built-in plugin (S52.3)★: `plugins/builtin-agent-harnesses` joins this list when it lands — its
-  //   own wasm32-wasip2 crate, not a repo workspace member, built into `<repo>/plugins/builtin-agent-harnesses/harnesses.wasm`.
-  //   It is a single plugin folder rather than a folder of plugins, so `pluginFolders` needs that case too.
+  { name: 'test plugins', dir: join(ROOT, 'crates', 'engram-dashboard-plugin-host', 'tests', 'plugins'), single: false },
+  // ADR-0436: the built-in plugin — its own wasm32-wasip2 crate, not a repo workspace member, built into
+  //   `<repo>/plugins/builtin-agent-harnesses/harnesses.wasm` (the name its manifest's `wasm` key gives).
+  { name: 'built-in plugin', dir: join(ROOT, 'plugins', 'builtin-agent-harnesses'), single: true },
 ]
 
 function fail(message) {
@@ -71,7 +73,12 @@ function manifestWasm(folder) {
   return wasm
 }
 
-function pluginFolders(dir) {
+function pluginFolders(ws) {
+  if (ws.single) {
+    if (!existsSync(join(ws.dir, 'plugin.toml'))) fail(`${ws.dir}: a single-plugin workspace without plugin.toml`)
+    return [ws.dir]
+  }
+  const dir = ws.dir
   return readdirSync(dir, { withFileTypes: true })
     .filter((e) => e.isDirectory() && existsSync(join(dir, e.name, 'plugin.toml')))
     .map((e) => join(dir, e.name))
@@ -161,7 +168,7 @@ const apiVersion = readApiVersion()
 for (const ws of WORKSPACES) {
   const outputs = build(ws)
   const used = new Set()
-  for (const folder of pluginFolders(ws.dir)) {
+  for (const folder of pluginFolders(ws)) {
     const wasm = manifestWasm(folder)
     const key = normalize(folder)
     const hasCrate = existsSync(join(folder, 'Cargo.toml'))

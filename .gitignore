@@ -6,6 +6,8 @@ target/
 # Wasm plugin modules scripts/build-plugins.mjs writes into the test plugin folders (ADR-0439) — build output. Its cargo
 #   target dir, target/wasm/, is covered by target/ above.
 /crates/engram-dashboard-plugin-host/tests/plugins/*/*.wasm
+# The built-in plugin's module, written by the same script beside its plugin.toml (ADR-0436) — build output.
+/plugins/builtin-agent-harnesses/harnesses.wasm
 
 # Release assembly output (scripts/build-release.ps1 regenerates it clean) — local build artifacts, never commit (ADR-0100).
 release/

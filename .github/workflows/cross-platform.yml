@@ -78,9 +78,15 @@ jobs:
         run: cargo build --locked --workspace --all-targets --keep-going
 
       # Same as the `ci.yml` step of the same name (ADR-0439): the plugin-host integration tests load these modules.
-      - name: 'plugin-host: build the test plugins (node scripts/build-plugins.mjs)'
+      - name: 'build-plugins: the test plugins and the built-in plugin module (node scripts/build-plugins.mjs)'
         shell: bash
         run: node scripts/build-plugins.mjs --locked
+
+      # Same as the `ci.yml` step of the same name (ADR-0436): the built-in plugin's host-target tests, outside the workspace.
+      - name: 'built-in plugin: cargo test --locked (plugins/builtin-agent-harnesses, host target)'
+        shell: bash
+        working-directory: plugins/builtin-agent-harnesses
+        run: cargo test --locked --target-dir ../../target/wasm
 
       # Same skip list as `ci.yml` (ADR-0131 decision 3): these 6 need the real claude binary, which no runner has.
       # `--no-fail-fast` = run every test binary even after one fails, so the run lists all failing suites.
