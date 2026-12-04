@@ -119,7 +119,8 @@ pub trait UsageProbe: Send + Sync {
     /// - The result's `source` is [`super::UsageSource::Active`], and `vendor` is [`UsageProbe::key`].
     /// - ★Call [`ProbeEnv::require_time_left`] first and pass `env.deadline` unchanged to startup and every child action★ — then this returns
     ///   within `deadline + KILL_WAIT` ([`super::KILL_WAIT`]) + the scratch-folder delete retry (~0.2 s). Do not make a longer deadline.
-    ///   A plugin harness's prober adds one guest call after the run (its `usage-parse`, at most the harness call cap).
+    ///   A plugin harness's prober adds one guest call after the run (its `usage-parse`, at most the harness call cap); its
+    ///   run's stderr wait ([`STDERR_DRAIN_WAIT`]) is capped by the deadline, so it adds nothing.
     /// - Once the answer is received, end the child with [`finish_after_answer`].
     /// - Do not panic on external data — a query is outside the containment mark, so a panic means daemon exit (ADR-0292).
     fn query(&self, env: &ProbeEnv<'_>) -> Result<UsageObservation, ProbeFailure>;
@@ -303,13 +304,15 @@ pub(crate) const FINISH_GRACE: Duration = Duration::from_secs(2);
 /// The longest [`ProbeScript::grace`] a run honours.
 pub const MAX_SCRIPT_GRACE: Duration = Duration::from_secs(5);
 
-/// The most steps a probe described as data may have — a plugin's converter refuses a longer spec. Bounds the run's work and
+/// The most steps a probe described as data may have — a plugin's converter refuses a longer spec (the WIT `probe-spec.steps`
+///   doc states the same 32). Bounds the run's work and
 ///   its matched lines (only the final answer passes [`MAX_SCRIPT_STDOUT_BYTES`]).
 pub const MAX_SCRIPT_STEPS: usize = 32;
 
 /// How long a run waits, once the child has exited, for the stderr reader to reach the pipe's end before it counts the lines
 ///   ([`ProbeChild::stderr_lines`]). Its own short bound, not the grace or the deadline: a grandchild holding stderr open
-///   must not delay a finished run (a fast "not installed" included); the count is then a lower bound.
+///   must not delay a finished run (a fast "not installed" included); the count is then a lower bound. Capped by the
+///   run's own end (the grace, else the deadline), so it never lengthens a query.
 pub const STDERR_DRAIN_WAIT: Duration = Duration::from_millis(500);
 
 /// The most stdout a run keeps for parsing: each line's bytes plus [`KEPT_LINE_COST`]. A line that would take the kept
@@ -414,7 +417,8 @@ pub struct ScriptOutput {
 /// - Not answered (the steps ended early, or there is no `WaitFor` step): stdin is closed, stdout read to its end and the
 ///   exit awaited up to the deadline, so an exit meaning "not installed" is still seen.
 /// - At most [`MAX_SCRIPT_STDOUT_BYTES`] of stdout is kept, plus the final answer line.
-/// - stderr lines are counted after waiting at most [`STDERR_DRAIN_WAIT`] for the reader.
+/// - stderr lines are counted after waiting at most [`STDERR_DRAIN_WAIT`] for the reader, and never past the grace (answered)
+///   or the deadline.
 /// - The child is dropped (tree kill) before the scratch folder, as [`ProbeChild`] asks.
 // ADR-0439
 pub fn run_probe_script(
@@ -460,7 +464,9 @@ pub fn run_probe_script(
             Err(_) => {}
         }
     }
-    out.out.stderr_lines = child.stderr_lines(Instant::now() + STDERR_DRAIN_WAIT);
+    // Never past the run's own end: the grace once answered, else the deadline.
+    let run_end = if answered { grace } else { env.deadline };
+    out.out.stderr_lines = child.stderr_lines(run_end.min(Instant::now() + STDERR_DRAIN_WAIT));
     drop(child);
     drop(scratch);
     Ok(out.out)
@@ -1152,6 +1158,20 @@ mod tests {
                 "{label}: the wait is its own bound, not the grace or the deadline"
             );
         }
+    }
+
+    #[test]
+    fn a_held_stderr_near_the_deadline_returns_by_the_deadline() {
+        let spawner = ScriptedSpawner::new(ChildScript::new().stderr_held().exit_code(0));
+        let deadline = Instant::now() + Duration::from_millis(200);
+        run(&spawner, &script(Vec::new()), deadline).expect("parsed");
+        let returned = Instant::now();
+        let until = spawner.stderr_waited_until().expect("counted");
+        assert!(until <= deadline, "the stderr wait ran past the deadline");
+        assert!(
+            returned < deadline + Duration::from_millis(100),
+            "the run outlived its deadline"
+        );
     }
 
     #[test]

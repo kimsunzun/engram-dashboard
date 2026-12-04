@@ -335,6 +335,7 @@ interface types {
         /// Every inherited name starting with one of these (ASCII case-insensitive) is removed.
         env-remove-prefixes: list<string>,
         files: list<probe-file>,
+        /// At most 32 steps; a longer spec is refused as invalid.
         steps: list<probe-step>,
         /// The time the process gets to end by itself once answered; the host caps it at 5,000 ms. It applies only to an
         /// answered run, so a spec with no `wait-for` step is never limited by it (only `timeout-ms` applies).
@@ -365,8 +366,9 @@ interface types {
         /// The first stdout read error, as text — a line longer than 1 MiB without a newline counts as one. Reading goes on
         /// after it, so a read error followed by the end of stdout is told apart from a clean end.
         read-error: option<string>,
-        /// How many stderr lines the host read from the process before it stopped waiting (the text is not passed) — every
-        /// line when stderr closed with the process, a lower bound when it stays open past the exit (a grandchild holding it).
+        /// How many stderr lines the host read from the process (the text is not passed): complete when the reader reached
+        /// the end of stderr, a lower bound when the host stopped waiting first (stderr held open past the exit, e.g. by a
+        /// grandchild).
         stderr-lines: u32,
     }
 

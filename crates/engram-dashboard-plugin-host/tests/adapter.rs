@@ -687,6 +687,37 @@ fn a_shim_launch_refusing_a_token_bearing_argument_never_names_the_token() {
     }
 }
 
+/// A nil resume id: a held-file harness (it discovers its own id) launches fresh, as the native held-file harness does; a
+///   pid-json harness gets the id unchanged, so its guest refuses it as the native one does.
+#[test]
+fn a_nil_resume_id_is_fresh_only_for_a_held_file_harness() {
+    let live = Arc::new(Live::default());
+    let loaded = Loaded::new(Some(live));
+    let program = loaded.program("adapter-nil-resume-program");
+    let session = |id: &str| {
+        let harness = loaded.harness(id);
+        let spec = harness
+            .build_spec(
+                &terminal(id, &[]),
+                SpawnMode::Resume,
+                None,
+                Some(Uuid::nil()),
+                loaded.dir("nil-resume-cwd"),
+                vec![(
+                    "ADAPTER_PROGRAM".into(),
+                    program.to_string_lossy().into_owned(),
+                )],
+                None,
+                &LaunchArtifacts::default(),
+                &ctx(),
+            )
+            .expect("spec");
+        env_value(&spec.env, "SESSION").map(str::to_owned)
+    };
+    assert_eq!(session("held").as_deref(), Some("fresh"));
+    assert_eq!(session("full"), Some(format!("resume:{}", Uuid::nil())));
+}
+
 // ── secret rule ────────────────────────────────────────────────────────────────────
 
 #[test]

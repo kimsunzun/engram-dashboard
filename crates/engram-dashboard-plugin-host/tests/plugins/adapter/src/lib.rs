@@ -1,6 +1,6 @@
 //! Test plugin `adapter`: the guest side of the plugin-host adapter tests (`tests/adapter.rs`). Harness `full` overrides
-//! materialize, terminal-launch, resume-failure-kind, the usage pair and five settings exports; `bare` overrides
-//! nothing. Each answer echoes what the host passed, so a test can read the request back.
+//! materialize, terminal-launch, resume-failure-kind, the usage pair and five settings exports; `held` (a held-file
+//! session-id harness) overrides terminal-launch; `bare` overrides nothing. Each answer echoes what the host passed, so a test can read the request back.
 
 use engram_dashboard_agent_harness_api::guest::bindings::engram::agent_harness::{host, types as t};
 use engram_dashboard_agent_harness_api::guest::AgentHarnessPlugin;
@@ -51,6 +51,7 @@ impl AgentHarnessPlugin for Plugin {
         OVERRIDDEN
             .iter()
             .map(|export| ("full".to_owned(), (*export).to_owned()))
+            .chain([("held".to_owned(), "terminal-launch".to_owned())])
             .collect()
     }
 

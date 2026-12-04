@@ -31,21 +31,13 @@ use crate::backend::settings_check::CommandLine;
 use crate::launch::Reason;
 use crate::profile::AgentOutputFormat;
 
-/// The program token of the line — the `cmd.exe` path the spawn writes, quoted — counted at Windows `MAX_PATH`
-/// (260) + 2 quotes.
-///
-/// ★Fixed on purpose, not the resolved path★: portable-pty resolves `cmd.exe` through the agent's own env `PATH`,
-///   which neither the check nor the launch translation sees. A `PATH` that selects `cmd.exe` through a path longer
-///   than `MAX_PATH` (an extended-length path) is not covered — no such install is known.
-const PROGRAM_TOKEN_BOUND: usize = 262;
+/// The program token of the line — the `cmd.exe` path the spawn writes, quoted (the bound's reason: the platform
+/// constant).
+const PROGRAM_TOKEN_BOUND: usize = engram_dashboard_platform::shell::CONSOLE_PROGRAM_TOKEN_BOUND;
 
-/// Room kept for the npm shim `codex.cmd`, whose line `… & "%_prog%" "%dp0%\node_modules\@openai\codex\bin\codex.js"
-/// %*` cmd expands again — ★and the 8191 limit applies to that expanded line too★ (measured, M10 in
-/// `docs/research/codex-launch-materials-measurements-2026-11-09.md`: a line that fits but whose expansion reaches
-/// 8192 fails with "The input line is too long"). The expansion adds the node and npm folders (148 units net on the
-/// measured install); a fixed margin instead of that length, because a pure check cannot read where node and npm
-/// are installed.
-const SHIM_MARGIN: usize = 300;
+/// Room kept for the npm shim `codex.cmd`, whose line `… & "%_prog%" "%dp0%\node_modules\@openai\codex\bin\codex.js" %*`
+/// cmd expands again (measurement and reason: the platform constant).
+const SHIM_MARGIN: usize = engram_dashboard_platform::shell::SHIM_MARGIN;
 
 /// The switch [`engram_dashboard_platform::shell::console_command`] puts before the CLI on Windows. Counted on
 /// every OS, so a line is judged the same on every machine.

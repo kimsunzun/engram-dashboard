@@ -23,6 +23,15 @@ resume_args = ["--resume", "{sid}"]
 session_id_source = { kind = "pid-json", dir_env = "ADAPTER_TEST_SESSIONS", dir_default = "~/.adapter-test", subdir = "sessions", field = "sid" }
 
 [[agent_harnesses]]
+id = "held"
+name = "Held"
+cli = "adapter-held-cli"
+
+[agent_harnesses.terminal]
+resume_args = ["--resume", "{sid}"]
+session_id_source = { kind = "held-file-thread-id", dir_env = "ADAPTER_TEST_HELD", dir_default = "~/.adapter-held", pattern = "locks/{sid}.lock" }
+
+[[agent_harnesses]]
 id = "bare"
 name = "Bare"
 cli = "adapter-bare-cli"

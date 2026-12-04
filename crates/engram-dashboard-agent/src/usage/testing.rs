@@ -93,6 +93,8 @@ pub(crate) struct ChildScript {
     stderr_tail: Vec<String>,
     /// `None` = [`ProbeChild::stderr_lines`] counts the tail.
     stderr_written: Option<u64>,
+    /// A descendant holds stderr open: [`ProbeChild::stderr_lines`] waits out its bound.
+    stderr_held: bool,
 }
 
 impl Default for ChildScript {
@@ -111,6 +113,7 @@ impl ChildScript {
             exit: Exit::Now(ExitInfo::new(Some(0), false)),
             stderr_tail: Vec::new(),
             stderr_written: None,
+            stderr_held: false,
         }
     }
 
@@ -163,6 +166,12 @@ impl ChildScript {
 
     pub(crate) fn stderr_tail(mut self, lines: &[&str]) -> Self {
         self.stderr_tail = lines.iter().map(|line| (*line).to_owned()).collect();
+        self
+    }
+
+    /// stderr stays open past the exit (a descendant holds it): counting it waits until the bound it is given.
+    pub(crate) fn stderr_held(mut self) -> Self {
+        self.stderr_held = true;
         self
     }
 
@@ -363,6 +372,9 @@ impl ProbeChild for ScriptedChild {
 
     fn stderr_lines(&mut self, until: Instant) -> u64 {
         lock(&self.record).stderr_until = Some(until);
+        if self.script.stderr_held {
+            thread::sleep(until.saturating_duration_since(Instant::now()));
+        }
         self.script
             .stderr_written
             .unwrap_or(self.script.stderr_tail.len() as u64)
