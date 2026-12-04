@@ -31,10 +31,7 @@ use serde_json::Value;
 
 use crate::bindings::engram::agent_harness::host as wh;
 use crate::bindings::engram::agent_harness::types as w;
-use crate::imports::is_engram_name;
-
-/// The env-name prefix the host reserves (the secret rule): `ENGRAM_*`, compared ASCII case-insensitively.
-const ENGRAM_PREFIX: &str = "ENGRAM_";
+use crate::imports::{is_engram_name, ENGRAM_PREFIX};
 
 fn same<T>(value: T) -> T {
     value

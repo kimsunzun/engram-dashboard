@@ -47,8 +47,9 @@ use crate::imports::{self, CallUse, PluginImports};
 /// `three_counted_traps_within_a_minute_disable_the_plugin_until_restart`. Real guest code burns fuel per instruction
 /// at a different rate than a tight loop; the 5 s cap stays the outer bound.
 pub const FUEL_PER_CALL: u64 = 2_500_000_000;
-/// The wall-clock cap of one guest call.
-pub const CALL_CAP: Duration = Duration::from_secs(5);
+/// The wall-clock cap of one guest call — the agent crate's harness call cap, one value for both sides.
+// ADR-0439
+pub const CALL_CAP: Duration = engram_dashboard_agent::backend::CALL_CAP;
 /// Calls that may be queued or running on one plugin at a time.
 pub const MAX_WAITING: usize = 4;
 /// The linear memory all memories of one store may hold together (spike W3: without a limit a guest took 4.1 GiB of
@@ -451,15 +452,15 @@ impl wh::Host for HostState {
     }
 
     fn env_var(&mut self, name: String) -> Option<String> {
-        self.imports.env_var(&name)
+        self.imports.env_var(&mut self.used, &name)
     }
 
     fn env_vars(&mut self, prefix: String) -> Vec<(String, String)> {
-        self.imports.env_vars(&prefix)
+        self.imports.env_vars(&mut self.used, &prefix)
     }
 
     fn home_dir(&mut self) -> Option<String> {
-        imports::home_dir()
+        self.imports.home_dir(&mut self.used)
     }
 
     fn host_os(&mut self) -> wh::OsKind {
@@ -782,6 +783,9 @@ impl Runtime {
         let elapsed = started.elapsed();
         if used.dropped_logs > 0 {
             tracing::warn!(plugin = %self.shared.id, dropped = used.dropped_logs, "plugin log messages dropped");
+        }
+        if used.withheld > 0 {
+            tracing::warn!(plugin = %self.shared.id, withheld = used.withheld, "plugin import values withheld (secret rule)");
         }
         match outcome {
             Ok(value) => Ok(value),

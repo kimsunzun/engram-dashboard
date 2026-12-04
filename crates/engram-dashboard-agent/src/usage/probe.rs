@@ -219,10 +219,12 @@ pub trait ProbeChild: Send {
     ///   [`ProbeError`] strings. Right after the child ended, the last line may not have arrived yet.
     fn stderr_tail(&self) -> Vec<String>;
 
-    /// How many stderr lines the child wrote so far — the tail's lines and the ones it dropped. Like the tail, right after
-    ///   the child ended the last line may not be counted yet. The default counts the tail only (a lower bound) — a test
-    ///   double that keeps no count.
-    fn stderr_lines(&self) -> u64 {
+    /// How many stderr lines the child wrote — the tail's lines and the ones it dropped. For a child that has exited it
+    ///   waits (until `until` at most) for the stderr reader to reach the pipe's end, so every line is counted; a child still
+    ///   running is counted as it stands. The default counts the tail only (a lower bound) — a test double that keeps no
+    ///   count.
+    fn stderr_lines(&mut self, until: Instant) -> u64 {
+        let _ = until;
         self.stderr_tail().len() as u64
     }
 }
@@ -302,8 +304,9 @@ pub(crate) const FINISH_GRACE: Duration = Duration::from_secs(2);
 pub const MAX_SCRIPT_GRACE: Duration = Duration::from_secs(5);
 
 /// The most stdout a run keeps for parsing: each line's bytes plus [`KEPT_LINE_COST`]. A line that would take the kept
-///   lines past it is still read (a `WaitFor` still matches it) but not kept, and [`ScriptOutput::read_error`] says so —
-///   the output goes into a plugin guest whose memory is bounded.
+///   lines past it is read but not kept, and [`ScriptOutput::read_error`] says so — the output goes into a plugin guest
+///   whose memory is bounded. A line a `WaitFor` matched is kept whatever the budget (the answer must reach the parse;
+///   each line is bounded by the spawner and the steps are few).
 pub const MAX_SCRIPT_STDOUT_BYTES: usize = 4 * 1024 * 1024;
 
 /// What one kept line costs beyond its bytes in [`MAX_SCRIPT_STDOUT_BYTES`] — an upper bound of its share of the record
@@ -322,7 +325,7 @@ pub struct ProbeScript {
     pub args: Vec<String>,
     /// Set after the removals below, so a removed name that is set again stays.
     pub env_set: Vec<(String, String)>,
-    /// Exact names removed from the inherited env.
+    /// Whole names removed from the inherited env, compared ASCII case-insensitively ([`removed_names`]).
     pub env_remove: Vec<String>,
     /// Every inherited name starting with one of these (ASCII case-insensitive) is removed.
     pub env_remove_prefixes: Vec<String>,
@@ -424,10 +427,10 @@ pub fn run_probe_script(
     let mut out = Kept::default();
     let answered = run_steps(&mut *child, &script.steps, env.deadline, &mut out)?;
     child.close_stdin();
+    let grace = env
+        .deadline
+        .min(Instant::now() + script.grace.min(MAX_SCRIPT_GRACE));
     if answered {
-        let grace = env
-            .deadline
-            .min(Instant::now() + script.grace.min(MAX_SCRIPT_GRACE));
         if drain_stdout(&mut *child, grace, |line| out.line(line)).is_ok() {
             out.out.exit = child
                 .wait_exit_code(grace)
@@ -447,7 +450,7 @@ pub fn run_probe_script(
             Err(_) => {}
         }
     }
-    out.out.stderr_lines = child.stderr_lines();
+    out.out.stderr_lines = child.stderr_lines(if answered { grace } else { env.deadline });
     drop(child);
     drop(scratch);
     Ok(out.out)
@@ -461,6 +464,12 @@ struct Kept {
 }
 
 impl Kept {
+    /// A line a `WaitFor` matched: kept past the budget too, and counted in it.
+    fn matched(&mut self, line: String) {
+        self.bytes += line.len() + KEPT_LINE_COST;
+        self.out.stdout_lines.push(line);
+    }
+
     /// Keeps a stdout line while the budget lasts; a bounded-line error (`Err`) is the first read error.
     fn line(&mut self, line: Result<String, String>) {
         match line {
@@ -512,7 +521,11 @@ fn run_steps(
                     match child.read_line(until) {
                         Ok(Some(line)) => {
                             let hit = line.contains(text.as_str());
-                            kept.line(Ok(line));
+                            if hit {
+                                kept.matched(line);
+                            } else {
+                                kept.line(Ok(line));
+                            }
                             if hit {
                                 answered = Some(index) == last_wait;
                                 break;
@@ -560,7 +573,8 @@ fn place_script_file(scratch: &Path, file: &ScriptFile) -> Result<(), ProbeError
 }
 
 /// The names [`ProbeCommand::env_remove`] gets: each name of `env_remove`, then every inherited name an `env_remove` entry or
-///   an `env_remove_prefixes` entry matches — compared ASCII case-insensitively on every OS — less every name an `env_keep`
+///   an `env_remove_prefixes` entry matches — compared ASCII case-insensitively on every OS, as the WIT `probe-spec` states
+///   for `env-remove` and `env-keep` ("compared ASCII case-insensitively (on every OS)") — less every name an `env_keep`
 ///   entry matches the same way. Each inherited spelling is listed as spelled (exact duplicates once): the spawner removes
 ///   exact names, and on Unix `FOO` and `Foo` are two variables. `env_set` still applies after (the spawner's rule). An
 ///   inherited name that is not Unicode cannot be named and stays.
@@ -1058,6 +1072,26 @@ mod tests {
             out.timed_out_step, None,
             "the line past the budget still answered"
         );
+    }
+
+    #[test]
+    fn a_long_answer_past_the_budget_is_still_kept() {
+        let big = "x".repeat(1024 * 1024);
+        let mut child = ChildScript::new();
+        for _ in 0..3 {
+            child = child.line(big.clone());
+        }
+        let answer = format!("the answer {}", "a".repeat(1024 * 1024 - 20));
+        let spawner = ScriptedSpawner::new(child.line(answer.clone()).line("after").exit_code(0));
+        let s = script(vec![wait_for("the answer", 5_000)]);
+        let out = run(&spawner, &s, far()).expect("answered");
+        assert_eq!(
+            out.stdout_lines.len(),
+            4,
+            "the answer is kept, the line after it is not"
+        );
+        assert_eq!(out.stdout_lines.last(), Some(&answer));
+        assert!(out.read_error.is_some());
     }
 
     #[test]

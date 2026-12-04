@@ -57,6 +57,8 @@ pub(crate) struct PluginImports {
 pub(crate) struct CallUse {
     pub logs: u32,
     pub dropped_logs: u32,
+    /// Strings the secret rule withheld from the guest (import values, log messages) — logged once per call, never the values.
+    pub withheld: u32,
     /// Time spent inside `read-file` and `list-dir` (the cap-trap exception).
     pub file_time: Duration,
 }
@@ -82,26 +84,30 @@ impl PluginImports {
     }
 
     /// [`env_var`], withholding a value the secret rule withholds (ADR-0438 decision 4).
-    pub(crate) fn env_var(&self, name: &str) -> Option<String> {
-        env_var(name).filter(|value| self.admits("env-var", value).is_ok())
+    pub(crate) fn env_var(&self, used: &mut CallUse, name: &str) -> Option<String> {
+        env_var(name).filter(|value| self.admits(used, "env-var", value).is_ok())
     }
 
     /// [`env_vars`], leaving out a pair the secret rule withholds (ADR-0438 decision 4).
-    pub(crate) fn env_vars(&self, prefix: &str) -> Vec<(String, String)> {
+    pub(crate) fn env_vars(&self, used: &mut CallUse, prefix: &str) -> Vec<(String, String)> {
         env_vars(prefix)
             .into_iter()
             .filter(|(name, value)| {
-                self.admits("env-vars", name).is_ok() && self.admits("env-vars", value).is_ok()
+                self.admits(used, "env-vars", name).is_ok()
+                    && self.admits(used, "env-vars", value).is_ok()
             })
             .collect()
     }
 
-    /// [`BearerSlot::admits`], logging a live token found (the import's name, never the value).
-    fn admits(&self, import: &str, text: &str) -> Result<(), String> {
+    /// [`home_dir`], withheld as the secret rule says (ADR-0438 decision 4).
+    pub(crate) fn home_dir(&self, used: &mut CallUse) -> Option<String> {
+        home_dir().filter(|home| self.admits(used, "home-dir", home).is_ok())
+    }
+
+    /// [`BearerSlot::admits`], counting a withheld string in `used` (the runtime logs the count once per call).
+    fn admits(&self, used: &mut CallUse, import: &str, text: &str) -> Result<(), String> {
         self.bearers.admits(text).map_err(|why| {
-            if self.bearers.is_wired() {
-                tracing::warn!(import, "plugin import {why}");
-            }
+            used.withheld += 1;
             format!("{import}: {why}")
         })
     }
@@ -115,7 +121,7 @@ impl PluginImports {
 
     /// Queues one guest message; one the secret rule withholds is dropped and counted like a full queue's.
     pub(crate) fn log(&self, used: &mut CallUse, level: LogLevel, mut msg: String) {
-        if used.logs >= MAX_LOGS_PER_CALL || self.admits("log", &msg).is_err() {
+        if used.logs >= MAX_LOGS_PER_CALL || self.admits(used, "log", &msg).is_err() {
             used.dropped_logs += 1;
             return;
         }
@@ -154,7 +160,11 @@ impl PluginImports {
             String::from_utf8(bytes).map_err(|_| format!("{path} is not UTF-8 text"))
         });
         let (Ok(text) | Err(text)) = &outcome;
-        self.admits("read-file", text)?;
+        self.admits(used, "read-file", text)?;
+        // A token with NUL bytes between its characters (UTF-16 text read as UTF-8) is screened too.
+        if text.contains('\0') {
+            self.admits(used, "read-file", &text.replace('\0', ""))?;
+        }
         outcome
     }
 
@@ -184,8 +194,8 @@ impl PluginImports {
         match &outcome {
             Ok(entries) => entries
                 .iter()
-                .try_for_each(|entry| self.admits("list-dir", &entry.name))?,
-            Err(why) => self.admits("list-dir", why)?,
+                .try_for_each(|entry| self.admits(used, "list-dir", &entry.name))?,
+            Err(why) => self.admits(used, "list-dir", why)?,
         }
         outcome
     }
@@ -235,9 +245,12 @@ pub(crate) fn env_vars(prefix: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The env-name prefix the host reserves (the secret rule), compared ASCII case-insensitively ([`is_engram_name`]).
+pub(crate) const ENGRAM_PREFIX: &str = "ENGRAM_";
+
 pub(crate) fn is_engram_name(name: &str) -> bool {
-    name.get(..7)
-        .is_some_and(|head| head.eq_ignore_ascii_case("ENGRAM_"))
+    name.get(..ENGRAM_PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(ENGRAM_PREFIX))
 }
 
 pub(crate) fn home_dir() -> Option<String> {
@@ -612,6 +625,7 @@ mod tests {
         let token = "tok-imports-live";
         std::fs::write(dir.join("leak.txt"), format!("x {token} y")).unwrap();
         std::fs::write(dir.join("plain.txt"), "plain").unwrap();
+        std::fs::write(dir.join("split.txt"), "x tok-imp\0orts-live y").unwrap();
         let var = format!("S523B_IMPORT_{}", std::process::id());
         // SAFETY: the variable name is unique to this test.
         unsafe { std::env::set_var(&var, format!("v{token}")) };
@@ -627,9 +641,11 @@ mod tests {
         assert!(imports
             .list_dir(&mut used, dir.to_string_lossy().into_owned())
             .is_err());
-        assert_eq!(imports.env_var("PATH"), None);
+        assert_eq!(imports.env_var(&mut used, "PATH"), None);
+        assert_eq!(imports.home_dir(&mut used), None);
         imports.log(&mut used, LogLevel::Info, "hello".to_owned());
         assert_eq!((used.logs, used.dropped_logs), (0, 1));
+        assert_eq!(used.withheld, 5, "each withheld string is counted");
 
         assert!(unset.set(Arc::new(Live(token))));
         let mut used = CallUse::default();
@@ -642,8 +658,17 @@ mod tests {
             withheld.contains("live bearer") && !withheld.contains(token),
             "{withheld}"
         );
-        assert_eq!(imports.env_var(&var), None);
-        assert!(imports.env_vars("S523B_IMPORT_").is_empty());
+        assert!(
+            imports.read_file(&mut used, p("split.txt")).is_err(),
+            "a token split by NUL bytes is caught too"
+        );
+        assert_eq!(imports.env_var(&mut used, &var), None);
+        assert!(imports.env_vars(&mut used, "S523B_IMPORT_").is_empty());
+        assert_eq!(
+            imports.home_dir(&mut used),
+            home_dir(),
+            "a home without a token passes"
+        );
         assert!(imports
             .list_dir(&mut used, dir.to_string_lossy().into_owned())
             .is_ok());

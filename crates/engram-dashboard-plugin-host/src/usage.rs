@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use engram_dashboard_agent::backend::{CallCtx, HarnessCallError, CALL_CAP};
+use engram_dashboard_agent::backend::{CallCtx, HarnessCallError};
 use engram_dashboard_agent::usage::{
     run_probe_script, ProbeEnv, ProbeError, ProbeFailure, ProbeScript, UsageObservation,
     UsagePolicy, UsageProbe, UsageVendorKey,
@@ -22,6 +22,7 @@ use engram_dashboard_platform::shell::resolve_program;
 use crate::agent_impl::{answered, malformed};
 use crate::convert;
 use crate::harness::PluginHarness;
+use crate::runtime::CALL_CAP;
 
 pub struct PluginUsageProbe {
     harness: PluginHarness,
@@ -90,9 +91,11 @@ impl UsageProbe for PluginUsageProbe {
             return Err(ProbeError::Unsupported.into());
         }
         let output = convert::probe_output(run_probe_script(&self.script, env)?);
+        // The lines joined too: a token wrapped across stdout lines (a narrow terminal width) is caught as well.
+        let joined = output.stdout_lines.concat();
         self.harness
             .bearers()
-            .check(export, &[&output])
+            .check(export, &[&output, &joined])
             .map_err(unreadable)?;
         // Its own budget: an answered run may end at `env.deadline` (grace, a blocked trailing write).
         let parse_deadline = Instant::now() + CALL_CAP;

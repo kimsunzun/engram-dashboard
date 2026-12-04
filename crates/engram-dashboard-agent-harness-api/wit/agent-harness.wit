@@ -151,7 +151,8 @@ interface types {
     /// Everything a launch-side export knows about one launch. Built before token injection (secret rule, ADR-0438).
     /// What the host fills depends on the export: at `materialize` only `mode`, `cwd`, `extra-args`, `user-cli-path` and
     /// `kit` — `agent-id` is empty, `epoch` 0, `session` `fresh`, `profile-env` empty and `mail` `none`; at `terminal-launch`
-    /// and `chat-launch` every field but `kit`, which is empty there (the materials come as the `artifacts` argument).
+    /// and `chat-launch` every field but `kit`, which is empty there (the materials come as the `artifacts` argument); a launch
+    /// with no control channel also gets an empty `agent-id` and `epoch` 0.
     record launch-req {
         agent-id: string,
         /// This incarnation of the agent; (`agent-id`, `epoch`) names one launch. An opaque token: compare it for equality

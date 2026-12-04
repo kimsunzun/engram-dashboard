@@ -354,7 +354,7 @@ impl ProbeChild for ScriptedChild {
         self.script.stderr_tail.clone()
     }
 
-    fn stderr_lines(&self) -> u64 {
+    fn stderr_lines(&mut self, _until: Instant) -> u64 {
         self.script
             .stderr_written
             .unwrap_or(self.script.stderr_tail.len() as u64)

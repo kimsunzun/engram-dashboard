@@ -178,6 +178,8 @@ fn tail_line(raw: &[u8], cut_at_read: bool) -> String {
 struct StderrTail {
     lines: VecDeque<String>,
     total_lines: u64,
+    /// The reader hit the end of the pipe (or a read error) — no more lines come.
+    ended: bool,
 }
 
 // ── Thread bodies ─────────────────────────────────────────────────────────────
@@ -224,7 +226,13 @@ fn pump_stdout(stdout: impl Read, lines: SyncSender<Result<String, ProbeError>>)
     }
 }
 
+/// Reads stderr to its end, then marks the tail ended ([`ProbeChild::stderr_lines`] waits for that).
 fn drain_stderr(stderr: ChildStderr, tail: Arc<Mutex<StderrTail>>) {
+    read_stderr(stderr, &tail);
+    sync::lock(&tail).ended = true;
+}
+
+fn read_stderr(stderr: ChildStderr, tail: &Mutex<StderrTail>) {
     let mut reader = BufReader::new(stderr);
     loop {
         let mut raw = Vec::new();
@@ -236,7 +244,7 @@ fn drain_stderr(stderr: ChildStderr, tail: Arc<Mutex<StderrTail>>) {
             return;
         }
         let line = tail_line(&raw, end == LineEnd::Cut);
-        let mut kept = sync::lock(&tail);
+        let mut kept = sync::lock(tail);
         kept.total_lines += 1;
         if line.is_empty() {
             continue;
@@ -589,8 +597,21 @@ impl ProbeChild for OsProbeChild {
             .collect()
     }
 
-    fn stderr_lines(&self) -> u64 {
-        sync::lock(&self.stderr_tail).total_lines
+    fn stderr_lines(&mut self, until: Instant) -> u64 {
+        // The stderr reader runs apart from the exit wait: once the child has exited, it gets until `until` to read the
+        //   pipe to its end, so a finished run counts every line. A child still running is counted as it stands.
+        let exited = matches!(self.child.try_wait(), Ok(Some(_)));
+        loop {
+            let tail = sync::lock(&self.stderr_tail);
+            if tail.ended || !exited {
+                return tail.total_lines;
+            }
+            drop(tail);
+            let Some(left) = remaining(until) else {
+                return sync::lock(&self.stderr_tail).total_lines;
+            };
+            thread::sleep(left.min(WAIT_POLL));
+        }
     }
 }
 
@@ -1124,6 +1145,11 @@ mod tests {
         let mut child = OsProbeChild::spawn(&cmd, far()).expect("start");
         read_to_eof(&mut child);
         child.wait_exit(far()).expect("exit");
+        assert_eq!(
+            child.stderr_lines(far()),
+            13,
+            "an exited child's count waits for the reader to finish"
+        );
 
         eventually("last stderr line", || {
             child
@@ -1139,7 +1165,6 @@ mod tests {
         assert_eq!(tail.len(), STDERR_TAIL_LINES);
         assert_eq!(tail.first().map(String::as_str), Some("line6"));
         assert_eq!(tail.last().map(String::as_str), Some("key ***"));
-        assert_eq!(child.stderr_lines(), 13, "every line written, not the tail");
     }
 
     /// Windows cannot delete a folder the child holds as its working folder — dropping the child first lets it be deleted.

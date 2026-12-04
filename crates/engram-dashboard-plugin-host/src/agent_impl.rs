@@ -45,7 +45,7 @@ use engram_dashboard_agent::types::{
 };
 use engram_dashboard_agent::usage::UsageProbe;
 use engram_dashboard_agent_harness_api as api;
-use engram_dashboard_platform::fs::same_path;
+use engram_dashboard_platform::fs::{path_key, same_path, PathKey};
 use engram_dashboard_platform::shell::{launch_command, resolve_program, LaunchCommand};
 use uuid::Uuid;
 
@@ -202,6 +202,13 @@ impl PluginHarness {
 /// The session-id placeholder of the manifest's session args.
 const SID: &str = "{sid}";
 
+/// The id a launch resumes: a nil id is no resume, as the native `resume_argument` reads it — `session_ref` (the argv) and
+///   `open_spawn` (the capture) both ask this, so the launch and its observer agree.
+// ADR-0218
+fn resume_id(id: Option<Uuid>) -> Option<Uuid> {
+    id.filter(|id| !id.is_nil())
+}
+
 fn session_ref(
     mode: SpawnMode,
     session_id: Option<Uuid>,
@@ -211,8 +218,8 @@ fn session_ref(
         SpawnMode::Fresh => session_id.map_or(api::SessionRef::Fresh, |id| {
             api::SessionRef::Assigned(id.to_string())
         }),
-        SpawnMode::Resume => resume_session_id
-            .or(session_id)
+        SpawnMode::Resume => resume_id(resume_session_id)
+            .or(resume_id(session_id))
             .map_or(api::SessionRef::Fresh, |id| {
                 api::SessionRef::Resume(id.to_string())
             }),
@@ -237,11 +244,12 @@ fn inside_launch_folder(volatile: &Path, relative: &str) -> Result<PathBuf, Harn
     Ok(volatile.join(relative))
 }
 
-/// The names of an fs-op path, for comparing two ops' places — ASCII case-insensitive, as Windows compares them.
-fn op_names(relative: &str) -> Vec<String> {
+/// The names of an fs-op path, for comparing two ops' places — each name case-folded only where the platform folds case
+///   (its path-key rule: NTFS's uppercase table on Windows, as spelled elsewhere).
+fn op_names(relative: &str) -> Vec<PathKey> {
     relative
         .split(['/', '\\'])
-        .map(str::to_ascii_lowercase)
+        .map(|name| path_key(Path::new(name)))
         .collect()
 }
 
@@ -259,9 +267,11 @@ enum CheckedOp {
     },
 }
 
-/// Checks every fs-op before any is applied, so a refusal writes nothing: each path plain inside the launch folder, each
-///   link target one of the kit's skill folders, and no op inside a linked folder or a written file (it would write into
-///   the skill folder through the link, or fail half-way).
+/// Checks every fs-op before any is applied, so a refusal of this check writes nothing: each path plain inside the launch
+///   folder, each link target one of the kit's skill folders, and no op at or under a linked folder, or under a written
+///   file (it would write into the skill folder through the link, or fail half-way). A failure while applying (the disk, or
+///   the confined [`LaunchFs`] refusing a place) can still leave the ops before it written — that second layer only keeps
+///   every write inside the launch folder.
 fn check_fs_ops(
     ops: Vec<api::FsOp>,
     volatile: &Path,
@@ -293,23 +303,26 @@ fn check_fs_ops(
             }
         });
     }
-    // A link or a written file is a leaf: no op names a place under it, and no other op names a link's place.
-    let places: Vec<(Vec<String>, &str, bool)> = checked
+    // A link or a written file is a leaf: no op names a place under it, and no other op names a link's place. Sorted by
+    //   names, every place under a leaf follows it directly, so neighbours are all that need comparing (O(n log n)).
+    let mut places: Vec<(Vec<PathKey>, &str, bool)> = checked
         .iter()
         .map(|op| match op {
             CheckedOp::Write { label, .. } => (op_names(label), label.as_str(), false),
             CheckedOp::Link { label, .. } => (op_names(label), label.as_str(), true),
         })
         .collect();
-    for (index, (leaf, leaf_label, link)) in places.iter().enumerate() {
-        for (other, (names, label, _)) in places.iter().enumerate() {
-            let under = names.len() > leaf.len() && names.starts_with(leaf);
-            let same_link = *link && other != index && names == leaf;
-            if under || same_link {
-                return Err(HarnessCallError::Refused(format!(
-                    "materialize: {label:?} lies at or under {leaf_label:?}, which another fs-op makes a link or a file"
-                )));
-            }
+    places.sort_by(|a, b| a.0.cmp(&b.0));
+    for pair in places.windows(2) {
+        let [(leaf, leaf_label, leaf_link), (names, label, link)] = pair else {
+            continue;
+        };
+        let under = names.len() > leaf.len() && names.starts_with(leaf);
+        let same_link = names == leaf && (*leaf_link || *link);
+        if under || same_link {
+            return Err(HarnessCallError::Refused(format!(
+                "materialize: {label:?} lies at or under {leaf_label:?}, which another fs-op makes a link or a file"
+            )));
         }
     }
     Ok(checked)
@@ -485,8 +498,7 @@ impl AgentHarness for PluginHarness {
         drop(first_turn_sink);
         let (transport, child_pid) = PtyTransport::open(spec, cols, rows)?;
         if let Some(capture) = self.held_file_capture() {
-            // ADR-0218: a nil resume id is no resume, as the native `resume_argument` reads it.
-            let resumes_by_argv = resume_session_id.is_some_and(|id| !id.is_nil());
+            let resumes_by_argv = resume_id(resume_session_id).is_some();
             capture.start_capture(&spec.env, resumes_by_argv, child_pid, sid_sink);
         }
         Ok(SpawnParts {
@@ -792,6 +804,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_nil_resume_id_is_no_resume() {
+        let id = Uuid::new_v4();
+        assert_eq!(
+            session_ref(SpawnMode::Resume, None, Some(Uuid::nil())),
+            api::SessionRef::Fresh
+        );
+        assert_eq!(
+            session_ref(SpawnMode::Resume, Some(id), Some(Uuid::nil())),
+            api::SessionRef::Resume(id.to_string())
+        );
+        assert_eq!(
+            session_ref(SpawnMode::Resume, None, Some(id)),
+            api::SessionRef::Resume(id.to_string())
+        );
+        assert_eq!(resume_id(Some(Uuid::nil())), None);
+    }
+
     fn write(path: &str) -> api::FsOp {
         api::FsOp::WriteFile(api::WriteFileOp {
             path: path.into(),
@@ -826,7 +856,6 @@ mod tests {
         );
         for bad in [
             vec![link("engram/s", "D:/skills/s"), write("engram/s/x.md")],
-            vec![write("Engram/S/x.md"), link("engram/s", "D:/skills/s")],
             vec![link("s", "D:/skills/s"), link("s", "D:/skills/s")],
             vec![write("a"), write("a/b")],
             vec![write("ok.json"), write("../outside.json")],
@@ -834,6 +863,17 @@ mod tests {
         ] {
             assert!(check_fs_ops(bad.clone(), root, &kit).is_err(), "{bad:?}");
         }
+        // Case folds only where the platform's paths do.
+        let cased = vec![write("Engram/S/x.md"), link("engram/s", "D:/skills/s")];
+        assert_eq!(
+            check_fs_ops(cased, root, &kit).is_err(),
+            engram_dashboard_platform::os::windows_paths()
+        );
+        let distinct = vec![write("A"), write("a/child")];
+        assert_eq!(
+            check_fs_ops(distinct, root, &kit).is_err(),
+            engram_dashboard_platform::os::windows_paths()
+        );
     }
 
     #[test]

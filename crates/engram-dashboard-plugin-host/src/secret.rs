@@ -7,6 +7,10 @@
 //! **Fail-closed**: until the daemon hands the registry its bearer source ([`crate::HarnessRegistry::set_live_bearers`])
 //! there is nothing to check against, so the adapter refuses every guest call it checks — a settings call that sends only
 //! a mode included — and the imports withhold every value.
+//!
+//! **Limit**: the check finds a token's exact text — and, where a split is likely by accident, a `read-file` text with its
+//! NUL bytes removed and the probe's stdout lines joined. It catches accidental leaks, not a token encoded, split or
+//! transformed on purpose by whatever wrote the text.
 // ADR-0438
 
 use std::sync::{Arc, OnceLock};
@@ -40,11 +44,6 @@ impl BearerSlot {
             }
             Some(_) => Ok(()),
         }
-    }
-
-    /// Whether the daemon handed over its bearer source.
-    pub(crate) fn is_wired(&self) -> bool {
-        self.0.get().is_some()
     }
 
     /// A slot whose source knows no live token — for tests of code that needs the check wired.

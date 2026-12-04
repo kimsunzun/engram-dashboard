@@ -9,6 +9,8 @@
 // ADR-0218
 // ADR-0438
 
+pub(crate) mod held_file;
+
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -18,10 +20,10 @@ use std::time::Duration;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::backend::codex::thread_lock::{self, LockLayout};
 use crate::backend::SessionIdSink;
 use crate::session_tracker::{SessionIdPoll, SessionIdSource};
 use crate::types::{AgentId, ControlEndpoint};
+use held_file::LockLayout;
 
 /// The folder a mechanism reads: `env_value` when set and not empty, else `dir_default` — `~` or `~/…` under
 ///   `user_home`, or an absolute path. `None` = no home for a `~` default, or a relative default.
@@ -331,7 +333,7 @@ impl SessionIdSource for PidJsonSource {
 // ── held-file-thread-id ────────────────────────────────────────────────────────────
 
 /// `held-file-thread-id`: the child holds `<dir>/<lock folder>/<thread id>.<extension>`; the observer finds the one file a
-///   process of the child's tree holds and records its name (rules: [`crate::backend::codex::thread_lock`]). `dir` = the
+///   process of the child's tree holds and records its name (rules: [`held_file`]). `dir` = the
 ///   `dir_env` variable of the **child's** env (it wins), else this process's, else `dir_default` ([`dir_from`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldFileThreadId {
@@ -367,7 +369,7 @@ impl HeldFileThreadId {
 
     /// Starts the observer of a terminal child that was just spawned — on its own thread; the spawn goes on whatever it
     ///   does. Nothing starts when the spawn resumed by argv, when there is no `sink` or when the child's PID, its start
-    ///   time or the folder is unknown ([`thread_lock::plan_capture`]'s conditions).
+    ///   time or the folder is unknown ([`held_file::plan_capture_in`]'s conditions).
     pub fn start_capture(
         &self,
         child_env: &[(String, String)],
@@ -377,7 +379,7 @@ impl HeldFileThreadId {
     ) {
         let child_start =
             child_pid.and_then(engram_dashboard_platform::process::process_creation_time);
-        if let Some(plan) = thread_lock::plan_capture_in(
+        if let Some(plan) = held_file::plan_capture_in(
             &self.layout,
             child_env,
             resumes_by_argv,
@@ -386,7 +388,7 @@ impl HeldFileThreadId {
             sink,
             self.layout.our_lock_dir(),
         ) {
-            thread_lock::spawn_capture(plan);
+            held_file::spawn_capture(plan);
         }
     }
 }

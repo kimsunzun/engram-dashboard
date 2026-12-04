@@ -992,7 +992,7 @@ fn native_skill_roots_get_the_profile_env_without_engram_names() {
 
 // ── usage ──────────────────────────────────────────────────────────────────────────
 
-/// A spawner whose child answers each written line with the next scripted reply, or never answers.
+/// A spawner whose child answers each written line with the next scripted reply (`\n` in it = several lines), or never answers.
 struct ReplySpawner {
     replies: Vec<&'static str>,
     commands: Mutex<Vec<(ProbeCommand, bool)>>,
@@ -1038,7 +1038,7 @@ struct ReplyChild {
 impl ProbeChild for ReplyChild {
     fn write_line(&mut self, _line: &str, _deadline: Instant) -> Result<(), ProbeError> {
         if let Some(reply) = self.replies.pop_front() {
-            self.out.push_back(reply);
+            self.out.extend(reply.split('\n').map(str::to_owned));
         }
         Ok(())
     }
@@ -1207,17 +1207,23 @@ fn a_live_token_in_the_probe_output_keeps_it_from_the_guest() {
     let loaded = Loaded::new(Some(live));
     let full = loaded.harness("full");
     let probe = full.usage_probe(&ctx()).unwrap().expect("a probe");
-    let reply: &'static str = Box::leak(format!("{{\"id\":1,\"t\":\"{token}\"}}").into_boxed_str());
-    let spawner = ReplySpawner::new(vec![reply]);
-    let failure = query(
-        &*probe,
-        &spawner,
-        Duration::from_secs(5),
-        &loaded.dir("probe-root"),
-    )
-    .unwrap_err();
-    assert!(
-        matches!(&failure.error, ProbeError::Io(why) if why.contains("secret rule") && !why.contains(&token)),
-        "{failure:?}"
-    );
+    let (head, tail) = token.split_at(token.len() / 2);
+    let whole = format!("{{\"id\":1,\"t\":\"{token}\"}}");
+    // Split across two stdout lines, as a narrow terminal wraps it: the lines joined are checked too.
+    let wrapped = format!("{{\"id\":1,\"t\":\"{head}\n{tail}\"}}");
+    for reply in [whole, wrapped] {
+        let reply: &'static str = Box::leak(reply.into_boxed_str());
+        let spawner = ReplySpawner::new(vec![reply]);
+        let failure = query(
+            &*probe,
+            &spawner,
+            Duration::from_secs(5),
+            &loaded.dir("probe-root"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&failure.error, ProbeError::Io(why) if why.contains("secret rule") && !why.contains(&token)),
+            "{reply}: {failure:?}"
+        );
+    }
 }
