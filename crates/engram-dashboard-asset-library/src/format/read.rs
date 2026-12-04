@@ -959,12 +959,13 @@ mod tests {
     }
 
     /// A leftover `backend` key (the tag's old name, ADR-0448) is the entry's line problem: no reader takes it as the tag,
-    /// and the entry is never read as untagged without a word — with or without a `harness` beside it.
+    /// and the entry is never read as untagged without a word — with or without a `harness` beside it. A map entry with no
+    /// `backend` key (tagged or not) gets no such problem.
     #[test]
     fn a_leftover_backend_key_is_a_line_problem_not_a_silent_untagged_entry() {
         let doc = parse_preset(
             &preset(
-                "instructions:\n- {path: a.md, backend: codex}\n- {path: b.md, harness: claude, backend: codex}\n- c.md\n",
+                "instructions:\n- {path: a.md, backend: codex}\n- {path: b.md, harness: claude, backend: codex}\n- c.md\n- {path: d.md, harness: claude}\n- {path: e.md}\n",
             ),
             &two(),
         )
@@ -974,7 +975,9 @@ mod tests {
             vec![
                 item("a.md", None, 4, 0),
                 item("b.md", Some("claude"), 5, 1),
-                item("c.md", None, 6, 2)
+                item("c.md", None, 6, 2),
+                item("d.md", Some("claude"), 7, 3),
+                item("e.md", None, 8, 4)
             ]
         );
         assert_eq!(
