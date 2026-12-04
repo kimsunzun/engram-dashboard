@@ -2,7 +2,7 @@
 //! `node scripts/build-plugins.mjs`): manifest defaults for a harness the guest does not override, the guest's fs-ops
 //! applied through the confined `LaunchFs`, the per-launch placeholders substituted after `terminal-launch`, the secret
 //! rule's refusals, the settings view with a full-size folder listing, and the usage probe run by the host.
-//! Tests against the built-in plugin's real module belong to the chunk that builds it (S52.3b chunk 4a).
+//! Tests against the built-in plugin's real module live with that module.
 // ADR-0438
 // ADR-0439
 // ADR-0441
@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use engram_dashboard_agent::backend::settings_check::{FolderEntry, InstructionLoad, UnsureWhy};
+use engram_dashboard_agent::backend::settings_check::{
+    FolderEntry, InstructionLoad, NativePlaces, UnsureWhy,
+};
 use engram_dashboard_agent::backend::{self, AgentHarness, CallCtx, HarnessCallError};
 use engram_dashboard_agent::failure::AgentFailureKind;
 use engram_dashboard_agent::launch::{
@@ -410,6 +412,49 @@ fn a_guest_link_to_a_folder_that_is_not_a_kit_skill_fails_the_launch() {
 }
 
 #[test]
+fn a_write_through_a_linked_skill_or_a_bad_op_after_good_ones_fails_before_anything_is_written() {
+    let live = Arc::new(Live::default());
+    let loaded = Loaded::new(Some(live));
+    let full = loaded.harness("full");
+    let skill = loaded.dir("through-skill");
+    for (label, extra) in [
+        ("through", "--write-through-link"),
+        ("valid-then-escape", "--valid-then-escape"),
+    ] {
+        let volatile = loaded.dir(label).join("launch");
+        std::fs::create_dir_all(&volatile).unwrap();
+        let mut kit = kit(Some(volatile.clone()));
+        kit.skills = vec![SkillRef {
+            name: "review".into(),
+            dir: skill.clone(),
+        }];
+        let result = backend::materialize(
+            &full,
+            &terminal("full", &[extra]),
+            &kit,
+            Path::new("D:/work"),
+            &StdLaunchFs,
+            &ctx(),
+        );
+        assert!(
+            matches!(result, Err(HarnessCallError::Refused(_))),
+            "{label}: {result:?}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&volatile).unwrap().count(),
+            0,
+            "{label}: nothing was written or linked"
+        );
+        assert!(!volatile.parent().unwrap().join("outside.json").exists());
+    }
+    assert_eq!(
+        std::fs::read_dir(&skill).unwrap().count(),
+        0,
+        "nothing was written into the skill folder"
+    );
+}
+
+#[test]
 fn a_guest_err_is_the_harness_refusal_and_chat_is_refused_typed() {
     let live = Arc::new(Live::default());
     let loaded = Loaded::new(Some(live));
@@ -548,6 +593,87 @@ fn terminal_launch_gets_placeholders_and_the_host_substitutes_them_and_adds_the_
         resumed.args.iter().all(|a| !a.starts_with("--bearer")),
         "no channel, no placeholder"
     );
+}
+
+#[test]
+fn engram_names_the_guest_sets_in_its_launch_env_are_dropped_before_the_host_adds_its_own() {
+    let live = Arc::new(Live::default());
+    let token = live.token();
+    let loaded = Loaded::new(Some(live));
+    let full = loaded.harness("full");
+    let program = loaded.program("adapter-engram-env-program");
+    let spec = full
+        .build_spec(
+            &terminal("full", &["--engram-env"]),
+            SpawnMode::Fresh,
+            None,
+            None,
+            loaded.dir("engram-env-cwd"),
+            vec![(
+                "ADAPTER_PROGRAM".into(),
+                program.to_string_lossy().into_owned(),
+            )],
+            Some(endpoint(&token)),
+            &LaunchArtifacts::default(),
+            &ctx(),
+        )
+        .expect("spec");
+    let control_urls: Vec<_> = spec
+        .env
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("ENGRAM_CONTROL_URL"))
+        .map(|(_, v)| v.as_str())
+        .collect();
+    assert_eq!(control_urls, ["http://127.0.0.1:4000"], "only the host's");
+    assert!(
+        spec.env.iter().all(|(k, _)| k != "engram_forged"),
+        "{:?}",
+        spec.env
+    );
+}
+
+/// A script shim starts through a `cmd.exe` console line, whose check refuses an argument holding an unquoted `&`: the
+///   check runs while the argument holds the placeholder, so its refusal never carries the token.
+#[cfg(windows)]
+#[test]
+fn a_shim_launch_refusing_a_token_bearing_argument_never_names_the_token() {
+    let live = Arc::new(Live::default());
+    let token = live.token();
+    let loaded = Loaded::new(Some(live));
+    let full = loaded.harness("full");
+    let shim = loaded.dir("shim").join("adapter-shim.cmd");
+    std::fs::write(&shim, "@echo off\r\n").unwrap();
+    let cwd = loaded.dir("shim-cwd");
+    let launch = |extra: &[&str]| {
+        full.build_spec(
+            &terminal("full", extra),
+            SpawnMode::Fresh,
+            None,
+            None,
+            cwd.clone(),
+            vec![(
+                "ADAPTER_PROGRAM".into(),
+                shim.to_string_lossy().into_owned(),
+            )],
+            Some(endpoint(&token)),
+            &LaunchArtifacts::default(),
+            &ctx(),
+        )
+    };
+    match launch(&["--bearer-amp"]) {
+        Err(HarnessCallError::Refused(reason)) => {
+            assert!(!reason.contains(&token), "{reason}");
+            assert!(
+                reason.contains("mcp_token"),
+                "the refusal names the placeholder: {reason}"
+            );
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let spec = launch(&[]).expect("a console line");
+    let line = spec.console_line.expect("a shim starts through cmd.exe");
+    assert!(line.contains(&format!("--bearer={token}")), "{line}");
+    assert!(!line.contains("mcp_token"), "{line}");
 }
 
 // ── secret rule ────────────────────────────────────────────────────────────────────
@@ -793,12 +919,86 @@ fn a_settings_call_with_a_full_size_listing_finishes_far_under_the_call_cap() {
     );
 }
 
+#[test]
+fn the_host_names_cut_texts_itself_even_when_the_guest_ignores_text_errors() {
+    let live = Arc::new(Live::default());
+    let loaded = Loaded::new(Some(live));
+    let full = loaded.harness("full");
+    let view = full.settings_view(&ctx()).unwrap().unwrap();
+    let entries: Vec<FolderEntry> = (0..4)
+        .map(|i| FolderEntry::File(PathBuf::from(format!("s{i}.md"))))
+        .collect();
+    let text = "s".repeat(3 * 1024 * 1024);
+    let read = |_: &Path| Ok(text.clone());
+    let partial = UnsureWhy::Unreadable(FOLDER_LISTING_PARTIAL.to_owned());
+    let named = |unsure: &[engram_dashboard_agent::backend::settings_check::FolderUnsure]| {
+        unsure
+            .iter()
+            .filter(|u| u.why == partial)
+            .map(|u| u.path.clone())
+            .collect::<Vec<_>>()
+    };
+    // `settings-root-skills` of the test guest drops text errors: every row is the host's.
+    let set = view
+        .root_skills(&entries, &read, &NoParser, &ctx())
+        .expect("answered");
+    assert_eq!(set.loads.len(), 2, "two 3 MiB texts fit");
+    assert_eq!(
+        named(&set.unsure),
+        [PathBuf::from("s2.md"), PathBuf::from("s3.md")]
+    );
+    // `settings-folder-load-set` names them too: still one row each.
+    let set = view
+        .folder_load_set(
+            &entries,
+            &read,
+            &NoParser,
+            AgentOutputFormat::Terminal,
+            &ctx(),
+        )
+        .expect("answered");
+    assert_eq!(
+        named(&set.unsure),
+        [PathBuf::from("s2.md"), PathBuf::from("s3.md")]
+    );
+}
+
+#[test]
+fn native_skill_roots_get_the_profile_env_without_engram_names() {
+    let live = Arc::new(Live::default());
+    let loaded = Loaded::new(Some(live));
+    let full = loaded.harness("full");
+    let view = full.settings_view(&ctx()).unwrap().unwrap();
+    let profile_env = vec![
+        ("ADAPTER_SKILLS".to_owned(), "D:/skills".to_owned()),
+        ("ENGRAM_TOKEN".to_owned(), "hidden".to_owned()),
+    ];
+    let env = |_: &str| None;
+    let roots = view
+        .native_skill_roots(
+            &NativePlaces {
+                home: Path::new("D:/home"),
+                cwd: Path::new("D:/work"),
+                env: &env,
+                profile_env: &profile_env,
+            },
+            AgentOutputFormat::Terminal,
+            &ctx(),
+        )
+        .unwrap();
+    assert_eq!(roots.fixed, [PathBuf::from("D:/skills")]);
+    assert_eq!(roots.project_markers, ["ADAPTER_SKILLS"]);
+}
+
 // ── usage ──────────────────────────────────────────────────────────────────────────
 
 /// A spawner whose child answers each written line with the next scripted reply, or never answers.
 struct ReplySpawner {
     replies: Vec<&'static str>,
     commands: Mutex<Vec<(ProbeCommand, bool)>>,
+    /// Once stdin is closed and the replies are read, the child holds stdout open this long past the deadline it is
+    ///   given (a child slower than the run's budget), then ends it.
+    oversleep: Option<Duration>,
 }
 
 impl ReplySpawner {
@@ -806,6 +1006,7 @@ impl ReplySpawner {
         Self {
             replies,
             commands: Mutex::new(Vec::new()),
+            oversleep: None,
         }
     }
 }
@@ -822,6 +1023,7 @@ impl ProbeSpawner for ReplySpawner {
             replies: self.replies.iter().map(|r| (*r).to_owned()).collect(),
             out: VecDeque::new(),
             closed: false,
+            oversleep: self.oversleep,
         }))
     }
 }
@@ -830,6 +1032,7 @@ struct ReplyChild {
     replies: VecDeque<String>,
     out: VecDeque<String>,
     closed: bool,
+    oversleep: Option<Duration>,
 }
 
 impl ProbeChild for ReplyChild {
@@ -847,6 +1050,9 @@ impl ProbeChild for ReplyChild {
             return Ok(Some(line));
         }
         if self.closed {
+            if let Some(extra) = self.oversleep {
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()) + extra);
+            }
             return Ok(None);
         }
         std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
@@ -925,6 +1131,56 @@ fn the_host_runs_the_guest_probe_spec_and_the_guest_parses_what_it_saw() {
     );
     let detail = failure.detail.expect("a detail");
     assert_eq!((detail.kind, detail.code), ("adapter_rate", Some(429)));
+}
+
+#[test]
+fn an_answered_run_that_used_its_deadline_up_is_still_parsed() {
+    let live = Arc::new(Live::default());
+    let loaded = Loaded::new(Some(live));
+    let full = loaded.harness("full");
+    let probe = full.usage_probe(&ctx()).unwrap().expect("a probe");
+    let spawner = ReplySpawner {
+        oversleep: Some(Duration::from_millis(1_100)),
+        ..ReplySpawner::new(vec!["{\"id\":1,\"ok\":true}"])
+    };
+    let started = Instant::now();
+    let observation = query(
+        &*probe,
+        &spawner,
+        Duration::from_secs(1),
+        &loaded.dir("probe-root"),
+    )
+    .expect("parsed after the run's deadline");
+    assert!(
+        started.elapsed() > Duration::from_secs(1),
+        "the run outlived its deadline"
+    );
+    assert!(observation
+        .plan
+        .as_deref()
+        .is_some_and(|plan| plan.starts_with("{\"id\":1,\"ok\":true}")));
+}
+
+#[test]
+fn the_probe_never_inherits_an_engram_name_nor_gets_one_the_guest_set() {
+    let live = Arc::new(Live::default());
+    let loaded = Loaded::new(Some(live));
+    let full = loaded.harness("full");
+    let probe = full.usage_probe(&ctx()).unwrap().expect("a probe");
+    let inherited = format!("ENGRAM_ADAPTER_PROBE_{}", Uuid::new_v4().simple());
+    std::env::set_var(&inherited, "the daemon's");
+    let spawner = ReplySpawner::new(vec!["{\"id\":1}"]);
+    let outcome = query(
+        &*probe,
+        &spawner,
+        Duration::from_secs(5),
+        &loaded.dir("probe-root"),
+    );
+    std::env::remove_var(&inherited);
+    outcome.expect("observed");
+    let (cmd, _) = spawner.commands.lock().unwrap()[0].clone();
+    assert!(cmd.env_remove.contains(&inherited), "{:?}", cmd.env_remove);
+    assert_eq!(cmd.env_set, [("PROBE_SET".to_owned(), "1".to_owned())]);
 }
 
 #[test]

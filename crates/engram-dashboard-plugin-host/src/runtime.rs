@@ -941,6 +941,7 @@ pub(crate) fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secret::BearerSlot;
 
     /// A test plugin's folder and component (built by `node scripts/build-plugins.mjs`).
     fn test_plugin(name: &str) -> (std::path::PathBuf, Vec<u8>) {
@@ -962,7 +963,12 @@ mod tests {
     /// they test, so they run bounded by fuel alone.
     fn instantiate_text(engine: &HostEngine, text: &str) -> wasmtime::Result<()> {
         let component = Component::new(&engine.engine, text)?;
-        let imports = PluginImports::new("t-limits", &std::env::temp_dir(), None);
+        let imports = PluginImports::new(
+            "t-limits",
+            &std::env::temp_dir(),
+            None,
+            BearerSlot::none_live(),
+        );
         let mut store = new_store(&engine.engine, imports);
         arm(&mut store, CALL_CAP)?;
         Linker::<HostState>::new(&engine.engine).instantiate(&mut store, &component)?;
@@ -977,7 +983,7 @@ mod tests {
             engine,
             &shared,
             &bytes,
-            PluginImports::new("trap-call", &folder, None),
+            PluginImports::new("trap-call", &folder, None, BearerSlot::none_live()),
         )
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -992,7 +998,12 @@ mod tests {
     /// [`instantiate_text`].
     fn call_text(engine: &HostEngine, text: &str) -> wasmtime::Result<u32> {
         let component = Component::new(&engine.engine, text)?;
-        let imports = PluginImports::new("t-limits", &std::env::temp_dir(), None);
+        let imports = PluginImports::new(
+            "t-limits",
+            &std::env::temp_dir(),
+            None,
+            BearerSlot::none_live(),
+        );
         let mut store = new_store(&engine.engine, imports);
         arm(&mut store, CALL_CAP)?;
         let instance =
@@ -1129,7 +1140,7 @@ mod tests {
             &engine,
             &shared,
             &bytes,
-            PluginImports::new("trap-call", &folder, None),
+            PluginImports::new("trap-call", &folder, None, BearerSlot::none_live()),
         )
         .unwrap();
         let during = ticker.clone();
@@ -1161,7 +1172,7 @@ mod tests {
             engine,
             &shared,
             &bytes,
-            PluginImports::new("trap-call", &folder, None),
+            PluginImports::new("trap-call", &folder, None, BearerSlot::none_live()),
         )
         .unwrap();
         shared
@@ -1454,7 +1465,7 @@ mod tests {
             &engine,
             &shared,
             &bytes,
-            PluginImports::new("ok", &folder, None),
+            PluginImports::new("ok", &folder, None, BearerSlot::none_live()),
         )
         .unwrap_err();
         assert!(refused.contains("shut down"), "{refused}");

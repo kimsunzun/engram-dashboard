@@ -17,8 +17,8 @@
 //! - No registry lock exists, so none is held while a caller waits on a plugin thread; lookups hand out owned handles.
 //! - OS-dependent code (final paths of handles, listing through a handle, the host OS, resolving a program) lives in the
 //!   platform crate.
-//! - A guest never sees a bearer token: every string the adapter sends into a guest is checked against the live
-//!   bearers first, and the token reaches a child only through the host's placeholder substitution (`secret`).
+//! - A guest never sees a bearer token: every string the adapter or an import sends into a guest is checked against the
+//!   live bearers first, and the token reaches a child only through the host's placeholder substitution (`secret`).
 // ADR-0436
 // ADR-0438
 // ADR-0439

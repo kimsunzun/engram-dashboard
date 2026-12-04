@@ -91,6 +91,8 @@ pub(crate) struct ChildScript {
     fail_writes: bool,
     exit: Exit,
     stderr_tail: Vec<String>,
+    /// `None` = [`ProbeChild::stderr_lines`] counts the tail.
+    stderr_written: Option<u64>,
 }
 
 impl Default for ChildScript {
@@ -108,6 +110,7 @@ impl ChildScript {
             fail_writes: false,
             exit: Exit::Now(ExitInfo::new(Some(0), false)),
             stderr_tail: Vec::new(),
+            stderr_written: None,
         }
     }
 
@@ -160,6 +163,12 @@ impl ChildScript {
 
     pub(crate) fn stderr_tail(mut self, lines: &[&str]) -> Self {
         self.stderr_tail = lines.iter().map(|line| (*line).to_owned()).collect();
+        self
+    }
+
+    /// How many stderr lines the child reports it wrote — more than its tail keeps.
+    pub(crate) fn stderr_written(mut self, lines: u64) -> Self {
+        self.stderr_written = Some(lines);
         self
     }
 }
@@ -343,6 +352,12 @@ impl ProbeChild for ScriptedChild {
 
     fn stderr_tail(&self) -> Vec<String> {
         self.script.stderr_tail.clone()
+    }
+
+    fn stderr_lines(&self) -> u64 {
+        self.script
+            .stderr_written
+            .unwrap_or(self.script.stderr_tail.len() as u64)
     }
 }
 

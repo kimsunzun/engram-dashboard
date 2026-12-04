@@ -318,6 +318,8 @@ pub struct NativePlaces<'a> {
     pub cwd: &'a Path,
     /// An environment variable as the agent's process would see it (the profile env over the daemon's).
     pub env: &'a dyn Fn(&str) -> Option<String>,
+    /// The agent's profile env as given — what a plugin harness's view passes its guest (without `ENGRAM_*` names).
+    pub profile_env: &'a [(String, String)],
 }
 
 /// The candidates of [`SettingsView::native_skill_roots`]. All empty = no native roots to look at.

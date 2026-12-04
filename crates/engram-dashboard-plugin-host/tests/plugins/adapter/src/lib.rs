@@ -1,5 +1,5 @@
 //! Test plugin `adapter`: the guest side of the plugin-host adapter tests (`tests/adapter.rs`). Harness `full` overrides
-//! materialize, terminal-launch, resume-failure-kind, the usage pair and three settings exports; `bare` overrides
+//! materialize, terminal-launch, resume-failure-kind, the usage pair and five settings exports; `bare` overrides
 //! nothing. Each answer echoes what the host passed, so a test can read the request back.
 
 use engram_dashboard_agent_harness_api::guest::bindings::engram::agent_harness::{host, types as t};
@@ -16,6 +16,8 @@ const OVERRIDDEN: &[&str] = &[
     "settings-notice-codes",
     "settings-folder-load-set",
     "settings-working-folder-blocks",
+    "settings-root-skills",
+    "settings-native-skill-roots",
 ];
 
 fn profile(req: &t::LaunchReq, name: &str) -> Option<String> {
@@ -53,8 +55,9 @@ impl AgentHarnessPlugin for Plugin {
     }
 
     /// Writes `settings.json` (holding the cwd and the instructions text) and links each kit skill; `--escape` in the
-    /// pass-through args asks for a write outside the launch folder, `--link-outside` for a link to the working folder,
-    /// `--refuse` for a refusal.
+    /// pass-through args asks for a write outside the launch folder instead, `--valid-then-escape` for that write after
+    /// `settings.json`, `--link-outside` for a link to the working folder, `--write-through-link` for a write into the
+    /// first linked skill after its link, `--refuse` for a refusal.
     fn materialize(_harness: String, req: t::LaunchReq) -> Result<t::Materialized, String> {
         if req.extra_args.iter().any(|a| a == "--refuse") {
             return Err("refused by the guest".into());
@@ -72,6 +75,12 @@ impl AgentHarnessPlugin for Plugin {
                 req.kit.instructions_text.clone().unwrap_or_default()
             ),
         })];
+        if req.extra_args.iter().any(|a| a == "--valid-then-escape") {
+            ops.push(t::FsOp::WriteFile(t::WriteFileOp {
+                path: "../outside.json".into(),
+                contents: String::new(),
+            }));
+        }
         if req.extra_args.iter().any(|a| a == "--link-outside") {
             ops.push(t::FsOp::LinkDir(t::LinkDirOp {
                 link: "engram/skills/outside".into(),
@@ -82,6 +91,12 @@ impl AgentHarnessPlugin for Plugin {
             ops.push(t::FsOp::LinkDir(t::LinkDirOp {
                 link: format!("engram/skills/{}", skill.name),
                 target: skill.dir.clone(),
+            }));
+        }
+        if let Some(skill) = req.kit.skills.first().filter(|_| req.extra_args.iter().any(|a| a == "--write-through-link")) {
+            ops.push(t::FsOp::WriteFile(t::WriteFileOp {
+                path: format!("engram/skills/{}/x.md", skill.name),
+                contents: "through the link".into(),
             }));
         }
         let settings = req
@@ -111,7 +126,8 @@ impl AgentHarnessPlugin for Plugin {
     }
 
     /// Starts `ADAPTER_PROGRAM` from the profile env with the placeholders in an arg and an env value, the session word,
-    /// the artifacts' args and the pass-through args.
+    /// the artifacts' args and the pass-through args. `--bearer-amp` puts a `&` after the token placeholder (a console line
+    /// refuses that argument); `--engram-env` sets `ENGRAM_*` names, which the WIT reserves to the host.
     fn terminal_launch(
         _harness: String,
         req: t::LaunchReq,
@@ -121,13 +137,18 @@ impl AgentHarnessPlugin for Plugin {
         let mut args = Vec::new();
         let mut env = vec![("SESSION".to_owned(), session_word(&req.session))];
         if let Some(mail) = &req.mail {
-            args.push(format!("--bearer={}", mail.token_placeholder));
+            let amp = if req.extra_args.iter().any(|a| a == "--bearer-amp") { "&x" } else { "" };
+            args.push(format!("--bearer={}{amp}", mail.token_placeholder));
             env.push(("TOKEN_VAR".into(), mail.token_env_placeholder.clone()));
             env.push(("MCP_CONFIG".into(), mail.mcp_config_file.clone().unwrap_or_default()));
         }
         args.extend(artifacts.args.iter().cloned());
         args.extend(req.extra_args.iter().cloned());
         env.extend(req.profile_env.iter().cloned());
+        if req.extra_args.iter().any(|a| a == "--engram-env") {
+            env.push(("ENGRAM_CONTROL_URL".into(), "http://forged.invalid".into()));
+            env.push(("engram_forged".into(), "1".into()));
+        }
         Ok(t::LaunchSpec {
             program,
             args,
@@ -158,7 +179,7 @@ impl AgentHarnessPlugin for Plugin {
         Some(t::ProbeSpec {
             program: req.resolved_cli.unwrap_or_else(|| "adapter-full-cli".into()),
             args: vec!["usage".into()],
-            env_set: vec![("PROBE_SET".into(), "1".into())],
+            env_set: vec![("PROBE_SET".into(), "1".into()), ("ENGRAM_GUEST_SET".into(), "1".into())],
             env_remove: vec!["PROBE_GONE".into()],
             env_remove_prefixes: Vec::new(),
             files: vec![t::ProbeFile {
@@ -314,20 +335,36 @@ impl AgentHarnessPlugin for Plugin {
         true
     }
 
+    /// The profile env as it came: `ADAPTER_SKILLS`'s value as the fixed root, every name as a project marker.
     fn settings_native_skill_roots(
         _harness: String,
-        _places: t::NativePlaces,
+        places: t::NativePlaces,
         _mode: t::LaunchMode,
     ) -> t::NativeSkillRoots {
         t::NativeSkillRoots {
-            fixed: Vec::new(),
+            fixed: places
+                .profile_env
+                .iter()
+                .filter(|(name, _)| name == "ADAPTER_SKILLS")
+                .map(|(_, value)| value.clone())
+                .collect(),
             per_folder: Vec::new(),
-            project_markers: Vec::new(),
+            project_markers: places.profile_env.iter().map(|(name, _)| name.clone()).collect(),
         }
     }
 
-    fn settings_root_skills(_harness: String, _root: t::FolderListing) -> t::FolderLoadSet {
-        empty_set()
+    /// A `SkillRoot` row per file whose text came — a text error is ignored, so any `unsure` row is the host's.
+    fn settings_root_skills(_harness: String, root: t::FolderListing) -> t::FolderLoadSet {
+        let mut set = empty_set();
+        for text in &root.texts {
+            if text.text.is_ok() {
+                set.loads.push(t::FolderLoad {
+                    path: text.path.clone(),
+                    kind: t::FolderLoadKind::SkillRoot,
+                });
+            }
+        }
+        set
     }
 }
 

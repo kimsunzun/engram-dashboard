@@ -325,9 +325,12 @@ impl HarnessRegistry {
         if self.shut_down.load(Ordering::SeqCst) {
             return Err(SHUT_DOWN_BEFORE_LOAD.to_owned());
         }
-        let imports =
-            PluginImports::new(&manifest.id, &plugin.folder, self.data_root_final.clone());
-        imports.share_bearers(self.bearers.clone());
+        let imports = PluginImports::new(
+            &manifest.id,
+            &plugin.folder,
+            self.data_root_final.clone(),
+            self.bearers.clone(),
+        );
         #[cfg(feature = "test-support")]
         if let Some(delay) = self.file_import_delay.get() {
             imports.delay_file_imports(*delay);
@@ -347,9 +350,10 @@ impl HarnessRegistry {
         Ok(())
     }
 
-    /// Hands every harness and every plugin's `env-var` / `env-vars` imports the daemon's live bearer tokens to check guest
-    ///   inputs against (secret rule, ADR-0438 decision 4). Until it is set the adapter refuses every guest call that carries
-    ///   strings. The first call wins (`false` = one was already set).
+    /// Hands every harness and every plugin's imports the daemon's live bearer tokens to check guest-bound strings against
+    ///   (secret rule, ADR-0438 decision 4). Until it is set the adapter refuses every guest call it checks and the imports
+    ///   withhold every value and log message — so it belongs before [`HarnessRegistry::load_modules`], whose `overrides()`
+    ///   call already runs guest code. The first call wins (`false` = one was already set).
     // ADR-0438
     pub fn set_live_bearers(&self, bearers: Arc<dyn LiveBearers>) -> bool {
         self.bearers.set(bearers)
@@ -724,7 +728,7 @@ mod tests {
         assert_eq!(harness.state(), PluginState::Loading);
         let deadline = Instant::now() + Duration::from_secs(1);
         assert_eq!(
-            harness.resume_failure_kind("e".to_owned(), deadline),
+            harness.guest_resume_failure_kind("e".to_owned(), deadline),
             Some(Err(CallError::Loading))
         );
         // A module that cannot be read is a load error, not a hang.

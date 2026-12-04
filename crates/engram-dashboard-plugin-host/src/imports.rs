@@ -3,6 +3,9 @@
 //! device path on Windows, nothing under `/proc`, `/sys` or `/dev` on Unix) and refuse what the opened handle resolves to
 //! under the Engram data folder, except the plugin's own folder (ADR-0439 decision 5). The log import hands
 //! messages to a bounded per-plugin queue drained by its own thread — never a synchronous file write on the guest's path.
+//! Every string an import passes either way is screened by the secret rule ([`BearerSlot::admits`]): a value read for the
+//! guest, or a message it logs, that holds a live bearer token is withheld — and so is every one while no bearer source is
+//! set (fail-closed, `secret`).
 // ADR-0438
 // ADR-0439
 
@@ -41,8 +44,8 @@ pub(crate) struct PluginImports {
     data_folder: Option<PathBuf>,
     /// Final path of this plugin's folder.
     own_folder: Option<PathBuf>,
-    /// The registry's live-bearer source: an `env-var` / `env-vars` value holding a live token is withheld (secret rule).
-    bearers: std::sync::OnceLock<Arc<BearerSlot>>,
+    /// The registry's live-bearer source, which every import screens its strings with (secret rule).
+    bearers: Arc<BearerSlot>,
     /// Test seam: every file import takes this much longer on the helper thread, like a slow disk
     ///   ([`PluginImports::delay_file_imports`]).
     #[cfg(feature = "test-support")]
@@ -59,7 +62,12 @@ pub(crate) struct CallUse {
 }
 
 impl PluginImports {
-    pub(crate) fn new(plugin: &str, folder: &Path, data_folder: Option<PathBuf>) -> Arc<Self> {
+    pub(crate) fn new(
+        plugin: &str,
+        folder: &Path,
+        data_folder: Option<PathBuf>,
+        bearers: Arc<BearerSlot>,
+    ) -> Arc<Self> {
         let (log, queue) = mpsc::sync_channel(LOG_QUEUE);
         spawn_log_drain(plugin.to_owned(), queue);
         Arc::new(Self {
@@ -67,41 +75,35 @@ impl PluginImports {
             files: FileHelper::new(plugin),
             data_folder,
             own_folder: pfs::open_final(folder).ok().map(|(_, path)| path),
-            bearers: std::sync::OnceLock::new(),
+            bearers,
             #[cfg(feature = "test-support")]
             file_delay: OnceLock::new(),
         })
     }
 
-    /// Shares the registry's live-bearer source with this plugin's env imports. The first call wins.
-    pub(crate) fn share_bearers(&self, bearers: Arc<BearerSlot>) {
-        let _ = self.bearers.set(bearers);
-    }
-
-    /// [`env_var`], withholding a value that holds a live bearer (secret rule, ADR-0438 decision 4).
+    /// [`env_var`], withholding a value the secret rule withholds (ADR-0438 decision 4).
     pub(crate) fn env_var(&self, name: &str) -> Option<String> {
-        env_var(name).filter(|value| self.admits(value))
+        env_var(name).filter(|value| self.admits("env-var", value).is_ok())
     }
 
-    /// [`env_vars`], leaving out a pair that holds a live bearer (secret rule, ADR-0438 decision 4).
+    /// [`env_vars`], leaving out a pair the secret rule withholds (ADR-0438 decision 4).
     pub(crate) fn env_vars(&self, prefix: &str) -> Vec<(String, String)> {
         env_vars(prefix)
             .into_iter()
-            .filter(|(name, value)| self.admits(name) && self.admits(value))
+            .filter(|(name, value)| {
+                self.admits("env-vars", name).is_ok() && self.admits("env-vars", value).is_ok()
+            })
             .collect()
     }
 
-    fn admits(&self, text: &str) -> bool {
-        let admitted = self
-            .bearers
-            .get()
-            .is_none_or(|bearers| bearers.admits_import(text));
-        if !admitted {
-            tracing::warn!(
-                "plugin env import withheld a value holding a live bearer token (secret rule)"
-            );
-        }
-        admitted
+    /// [`BearerSlot::admits`], logging a live token found (the import's name, never the value).
+    fn admits(&self, import: &str, text: &str) -> Result<(), String> {
+        self.bearers.admits(text).map_err(|why| {
+            if self.bearers.is_wired() {
+                tracing::warn!(import, "plugin import {why}");
+            }
+            format!("{import}: {why}")
+        })
     }
 
     /// Test seam: makes every later file import of this plugin wait `delay` on its helper thread before it runs — counted
@@ -111,8 +113,9 @@ impl PluginImports {
         let _ = self.file_delay.set(delay);
     }
 
+    /// Queues one guest message; one the secret rule withholds is dropped and counted like a full queue's.
     pub(crate) fn log(&self, used: &mut CallUse, level: LogLevel, mut msg: String) {
-        if used.logs >= MAX_LOGS_PER_CALL {
+        if used.logs >= MAX_LOGS_PER_CALL || self.admits("log", &msg).is_err() {
             used.dropped_logs += 1;
             return;
         }
@@ -134,7 +137,7 @@ impl PluginImports {
 
     pub(crate) fn read_file(&self, used: &mut CallUse, path: String) -> Result<String, String> {
         let check = self.checker();
-        self.timed(used, move || {
+        let outcome = self.timed(used, move || {
             let (mut file, _) = check.open(&path)?;
             if file.metadata().map_err(|e| e.to_string())?.is_dir() {
                 return Err(format!("{path} is a folder"));
@@ -149,7 +152,10 @@ impl PluginImports {
                 return Err(format!("{path} is larger than {MAX_READ_BYTES} bytes"));
             }
             String::from_utf8(bytes).map_err(|_| format!("{path} is not UTF-8 text"))
-        })
+        });
+        let (Ok(text) | Err(text)) = &outcome;
+        self.admits("read-file", text)?;
+        outcome
     }
 
     pub(crate) fn list_dir(
@@ -158,7 +164,7 @@ impl PluginImports {
         path: String,
     ) -> Result<Vec<DirEntry>, String> {
         let check = self.checker();
-        self.timed(used, move || {
+        let outcome = self.timed(used, move || {
             let (dir, _) = check.open(&path)?;
             let entries = pfs::list_dir(&dir, MAX_LIST_ENTRIES).map_err(|e| e.to_string())?;
             Ok(entries
@@ -173,8 +179,15 @@ impl PluginImports {
                         FsEntryKind::Other => EntryKind::Other,
                     },
                 })
-                .collect())
-        })
+                .collect::<Vec<_>>())
+        });
+        match &outcome {
+            Ok(entries) => entries
+                .iter()
+                .try_for_each(|entry| self.admits("list-dir", &entry.name))?,
+            Err(why) => self.admits("list-dir", why)?,
+        }
+        outcome
     }
 
     fn checker(&self) -> PathCheck {
@@ -388,7 +401,12 @@ mod tests {
 
     #[test]
     fn the_log_import_bounds_size_per_call_count_and_never_blocks() {
-        let imports = PluginImports::new("t-log", &std::env::temp_dir(), None);
+        let imports = PluginImports::new(
+            "t-log",
+            &std::env::temp_dir(),
+            None,
+            BearerSlot::none_live(),
+        );
         let mut used = CallUse::default();
         imports.log(&mut used, LogLevel::Debug, "é".repeat(MAX_LOG_BYTES));
         for _ in 0..(MAX_LOGS_PER_CALL + 5) {
@@ -429,7 +447,12 @@ mod tests {
         std::fs::write(other.join("token.json"), "secret").unwrap();
         let outside = temp_dir("outside");
         std::fs::write(outside.join("b.txt"), "outside").unwrap();
-        let imports = PluginImports::new("t-files", &own, Some(final_of(&data)));
+        let imports = PluginImports::new(
+            "t-files",
+            &own,
+            Some(final_of(&data)),
+            BearerSlot::none_live(),
+        );
         let mut used = CallUse::default();
         let text = |p: &Path| p.to_string_lossy().into_owned();
         assert_eq!(
@@ -470,8 +493,12 @@ mod tests {
     #[test]
     fn file_imports_refuse_a_path_that_is_no_local_file() {
         let data = temp_dir("not-local-data");
-        let imports =
-            PluginImports::new("t-not-local", &std::env::temp_dir(), Some(final_of(&data)));
+        let imports = PluginImports::new(
+            "t-not-local",
+            &std::env::temp_dir(),
+            Some(final_of(&data)),
+            BearerSlot::none_live(),
+        );
         let mut used = CallUse::default();
         let paths: &[&str] = match host_os() {
             HostOs::Windows => &[r"\\engram-s522.invalid\share\a.txt", r"\\.\NUL"],
@@ -500,7 +527,12 @@ mod tests {
         std::fs::write(dir.join("big.txt"), vec![b'a'; MAX_READ_BYTES as usize + 1]).unwrap();
         std::fs::write(dir.join("bin.dat"), [0xff, 0xfe]).unwrap();
         let data = temp_dir("bound-data");
-        let imports = PluginImports::new("t-bound", &dir, Some(final_of(&data)));
+        let imports = PluginImports::new(
+            "t-bound",
+            &dir,
+            Some(final_of(&data)),
+            BearerSlot::none_live(),
+        );
         let mut used = CallUse::default();
         let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
         assert!(imports
@@ -563,6 +595,72 @@ mod tests {
         for thread in threads {
             thread.join().unwrap();
         }
+    }
+
+    struct Live(&'static str);
+
+    impl crate::secret::LiveBearers for Live {
+        fn appears_in(&self, text: &str) -> bool {
+            text.contains(self.0)
+        }
+    }
+
+    #[test]
+    fn every_import_withholds_a_live_token_and_everything_while_no_source_is_set() {
+        let dir = temp_dir("secret");
+        let data = temp_dir("secret-data");
+        let token = "tok-imports-live";
+        std::fs::write(dir.join("leak.txt"), format!("x {token} y")).unwrap();
+        std::fs::write(dir.join("plain.txt"), "plain").unwrap();
+        let var = format!("S523B_IMPORT_{}", std::process::id());
+        // SAFETY: the variable name is unique to this test.
+        unsafe { std::env::set_var(&var, format!("v{token}")) };
+        let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
+
+        let unset = Arc::new(BearerSlot::default());
+        let imports = PluginImports::new("t-unset", &dir, Some(final_of(&data)), unset.clone());
+        let mut used = CallUse::default();
+        assert!(imports
+            .read_file(&mut used, p("plain.txt"))
+            .unwrap_err()
+            .contains("no live-bearer"));
+        assert!(imports
+            .list_dir(&mut used, dir.to_string_lossy().into_owned())
+            .is_err());
+        assert_eq!(imports.env_var("PATH"), None);
+        imports.log(&mut used, LogLevel::Info, "hello".to_owned());
+        assert_eq!((used.logs, used.dropped_logs), (0, 1));
+
+        assert!(unset.set(Arc::new(Live(token))));
+        let mut used = CallUse::default();
+        assert_eq!(
+            imports.read_file(&mut used, p("plain.txt")).as_deref(),
+            Ok("plain")
+        );
+        let withheld = imports.read_file(&mut used, p("leak.txt")).unwrap_err();
+        assert!(
+            withheld.contains("live bearer") && !withheld.contains(token),
+            "{withheld}"
+        );
+        assert_eq!(imports.env_var(&var), None);
+        assert!(imports.env_vars("S523B_IMPORT_").is_empty());
+        assert!(imports
+            .list_dir(&mut used, dir.to_string_lossy().into_owned())
+            .is_ok());
+        std::fs::write(dir.join(format!("{token}.txt")), "").unwrap();
+        assert!(
+            imports
+                .list_dir(&mut used, dir.to_string_lossy().into_owned())
+                .is_err(),
+            "a listed name holds the token"
+        );
+        imports.log(&mut used, LogLevel::Info, format!("leak {token}"));
+        imports.log(&mut used, LogLevel::Info, "fine".to_owned());
+        assert_eq!((used.logs, used.dropped_logs), (1, 1));
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(&var) };
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]

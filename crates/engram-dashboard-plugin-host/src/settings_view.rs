@@ -3,12 +3,10 @@
 //! hooks, nothing read from a folder, no skill roots, no command-line budget (ADR-0367's third-harness path).
 //!
 //! **Folder listings**: a `settings-*` call makes no file import — the host reads the folder before the call
-//! ([`folder_listing`]) and passes it as an argument. The whole serialized `folder-listing` record (entries, paths, texts,
-//! error strings) is capped at [`FOLDER_LISTING_CAP_BYTES`] per call, so copying it into guest memory stays a bounded
-//! part of the call; what the cap leaves out is named in the answer ([`FOLDER_LISTING_PARTIAL`]).
-//!
-//! **Not passed**: the profile env of [`NativePlaces`] is a lookup, not a list, so `native-places.profile-env` goes empty
-//! and the guest reads a name it needs with the `env-var` import (the daemon's env).
+//! ([`folder_listing`]) and passes it as an argument. The whole `folder-listing` record as the canonical ABI lowers it
+//! into guest memory (element records, paths, texts, error strings) is capped at [`FOLDER_LISTING_CAP_BYTES`] per call,
+//! so copying it stays a bounded part of the call. The host itself names what it did not pass — an `unsure` row per
+//! entry left out and per file whose text was cut ([`FOLDER_LISTING_PARTIAL`]) — whatever the guest answers.
 // ADR-0367
 // ADR-0438
 // ADR-0441
@@ -26,7 +24,7 @@ use engram_dashboard_agent::profile::AgentOutputFormat;
 use engram_dashboard_agent_harness_api as api;
 use serde_json::Value;
 
-use crate::agent_impl::{answered, malformed};
+use crate::agent_impl::{answered, guest_env, malformed};
 use crate::convert::{self, launch_mode};
 use crate::harness::{GuestAnswer, PluginHarness};
 use crate::secret::GuestBound;
@@ -38,8 +36,18 @@ pub const FOLDER_LISTING_CAP_BYTES: usize = 8 * 1024 * 1024;
 pub const FOLDER_LISTING_PARTIAL: &str =
     "not passed: the folder listing is over the 8 MiB cap of one guest call";
 
-/// What one listed record costs beyond its strings (lengths, tags) — an upper bound of the canonical ABI's share.
-const RECORD_OVERHEAD: usize = 16;
+/// The `unsure` reason of an entry whose path is not Unicode (a guest string cannot name it).
+pub(crate) const FOLDER_LISTING_NOT_UNICODE: &str = "not passed: the path is not valid Unicode";
+
+// The canonical ABI sizes (wasm32) of the records a `folder-listing` lowers to, beyond their strings' bytes: a string is a
+//   pointer and a length (8), a variant or result adds its tag (4 with padding). Checked against wasmtime's own lowering
+//   sizes in the tests.
+/// `folder-listing` itself: two lists.
+const LISTING_BYTES: usize = 16;
+/// One `folder-entry`: tag + string.
+const ENTRY_BYTES: usize = 12;
+/// One `file-text`: string + result (tag + string).
+const TEXT_BYTES: usize = 20;
 
 /// The host default of [`SettingsView::loads`].
 const DEFAULT_LOADS: ModeLoads = ModeLoads {
@@ -87,52 +95,66 @@ impl PluginSettingsView {
         if !self.harness.overrides(export) {
             return Ok(FolderLoadSet::default());
         }
-        let Listing { listing, left_out } = folder_listing(entries, read);
+        let Listing {
+            listing,
+            not_passed,
+        } = folder_listing(entries, read);
         self.harness.bearers().check(export, &[&listing])?;
         let set = answered(export, call(&self.harness, listing, ctx.deadline()))?;
         let mut set = convert::folder_load_set(set).map_err(|why| malformed(export, why))?;
-        set.unsure
-            .extend(left_out.into_iter().map(|path| FolderUnsure {
-                path,
-                kind: None,
-                why: UnsureWhy::Unreadable(FOLDER_LISTING_PARTIAL.to_owned()),
-            }));
+        for (path, reason) in not_passed {
+            let why = UnsureWhy::Unreadable(reason.to_owned());
+            // The guest may have named it already, from the text error it got.
+            if !set
+                .unsure
+                .iter()
+                .any(|row| row.path == path && row.why == why)
+            {
+                set.unsure.push(FolderUnsure {
+                    path,
+                    kind: None,
+                    why,
+                });
+            }
+        }
         Ok(set)
     }
 }
 
-/// A listing ready for a guest call, and the entries the cap left out.
+/// A listing ready for a guest call, and what it does not pass: each entry left out and each file whose text was cut,
+///   with the `unsure` reason.
 pub(crate) struct Listing {
     pub(crate) listing: api::FolderListing,
-    pub(crate) left_out: Vec<PathBuf>,
+    pub(crate) not_passed: Vec<(PathBuf, &'static str)>,
 }
 
-/// The folder as the guest gets it, within [`FOLDER_LISTING_CAP_BYTES`] for the whole record. Entries come first, each
-///   file entry with room kept for its text record, so every passed file has a text: its text when it fits, else
-///   [`FOLDER_LISTING_PARTIAL`] (a file is not read once no text can fit). An entry that does not fit is left out, and so
-///   is one whose path is not Unicode. Paths go to the guest with `/` between their names.
+/// The folder as the guest gets it, within [`FOLDER_LISTING_CAP_BYTES`] for the whole lowered record. Entries come first,
+///   each file entry with room kept for its text record, so every passed file has a text: its text when it fits, else
+///   [`FOLDER_LISTING_PARTIAL`]. Files are read in order until a text does not fit — the budget is then spent, and the
+///   later files are not read (`read` cannot read a part, so this bounds the reads at one past what fits). An entry that
+///   does not fit is left out ([`FOLDER_LISTING_PARTIAL`]), and so is one whose path is not Unicode
+///   ([`FOLDER_LISTING_NOT_UNICODE`]). Paths go to the guest with `/` between their names.
 pub(crate) fn folder_listing(
     entries: &[FolderEntry],
     read: &dyn Fn(&Path) -> std::io::Result<String>,
 ) -> Listing {
-    let partial_text = |path: &str| RECORD_OVERHEAD + path.len() + FOLDER_LISTING_PARTIAL.len();
-    let mut used = 0;
+    let partial_text = |path: &str| TEXT_BYTES + path.len() + FOLDER_LISTING_PARTIAL.len();
+    let mut used = LISTING_BYTES;
     let mut passed = Vec::new();
     let mut files = Vec::new();
-    let mut left_out = Vec::new();
+    let mut not_passed = Vec::new();
     for entry in entries {
         let (path, file) = match entry {
             FolderEntry::File(path) => (path, true),
             FolderEntry::UnenteredLink(path) => (path, false),
         };
         let Some(text_path) = slash_path(path) else {
-            left_out.push(path.clone());
+            not_passed.push((path.clone(), FOLDER_LISTING_NOT_UNICODE));
             continue;
         };
-        let need =
-            RECORD_OVERHEAD + text_path.len() + if file { partial_text(&text_path) } else { 0 };
+        let need = ENTRY_BYTES + text_path.len() + if file { partial_text(&text_path) } else { 0 };
         if used + need > FOLDER_LISTING_CAP_BYTES {
-            left_out.push(path.clone());
+            not_passed.push((path.clone(), FOLDER_LISTING_PARTIAL));
             continue;
         }
         used += need;
@@ -144,21 +166,26 @@ pub(crate) fn folder_listing(
         }
     }
     let mut texts = Vec::with_capacity(files.len());
+    let mut spent = false;
     for (path, text_path) in files {
-        let room = FOLDER_LISTING_CAP_BYTES - used + partial_text(&text_path);
-        let fixed = RECORD_OVERHEAD + text_path.len();
-        let text = if room > fixed {
+        let mut fitting = None;
+        if !spent {
+            // The room of this text: what is left, plus the partial text kept for it.
+            let room = FOLDER_LISTING_CAP_BYTES - used + partial_text(&text_path);
             let read = read(path).map_err(|e| e.to_string());
-            let cost = fixed + read.as_ref().map_or_else(String::len, String::len);
+            let cost =
+                TEXT_BYTES + text_path.len() + read.as_ref().map_or_else(String::len, String::len);
             if cost <= room {
                 used = used + cost - partial_text(&text_path);
-                read
+                fitting = Some(read);
             } else {
-                Err(FOLDER_LISTING_PARTIAL.to_owned())
+                spent = true;
             }
-        } else {
+        }
+        let text = fitting.unwrap_or_else(|| {
+            not_passed.push((path.clone(), FOLDER_LISTING_PARTIAL));
             Err(FOLDER_LISTING_PARTIAL.to_owned())
-        };
+        });
         texts.push(api::FileText {
             path: text_path,
             text,
@@ -169,7 +196,7 @@ pub(crate) fn folder_listing(
             entries: passed,
             texts,
         },
-        left_out,
+        not_passed,
     }
 }
 
@@ -201,7 +228,7 @@ impl SettingsView for PluginSettingsView {
 
     fn loads(&self, mode: AgentOutputFormat, ctx: &CallCtx) -> Result<ModeLoads, HarnessCallError> {
         let answer = self.guest("settings-loads", &[], ctx, |h, deadline| {
-            h.settings_loads(launch_mode(mode), deadline)
+            h.guest_settings_loads(launch_mode(mode), deadline)
         })?;
         Ok(answer.map_or(DEFAULT_LOADS, convert::mode_loads))
     }
@@ -217,7 +244,7 @@ impl SettingsView for PluginSettingsView {
             &[&name],
             ctx,
             |h, deadline| {
-                h.settings_accepts_skill_name(name.to_owned(), launch_mode(mode), deadline)
+                h.guest_settings_accepts_skill_name(name.to_owned(), launch_mode(mode), deadline)
             },
         )?;
         Ok(answer.unwrap_or(true))
@@ -229,7 +256,7 @@ impl SettingsView for PluginSettingsView {
             "settings-folder-entry-blocks",
             &[&folder],
             ctx,
-            |h, deadline| h.settings_folder_entry_blocks(folder.clone(), deadline),
+            |h, deadline| h.guest_settings_folder_entry_blocks(folder.clone(), deadline),
         )?;
         Ok(answer.unwrap_or(false))
     }
@@ -243,7 +270,7 @@ impl SettingsView for PluginSettingsView {
         let export = "settings-working-folder-blocks";
         let cwd = guest_path(export, cwd)?;
         let answer = self.guest(export, &[&cwd], ctx, |h, deadline| {
-            h.settings_working_folder_blocks(cwd.clone(), launch_mode(mode), deadline)
+            h.guest_settings_working_folder_blocks(cwd.clone(), launch_mode(mode), deadline)
         })?;
         answer.flatten().map(|r| reason(export, r)).transpose()
     }
@@ -255,10 +282,13 @@ impl SettingsView for PluginSettingsView {
     ) -> Result<NoticeCodes, HarnessCallError> {
         let export = "settings-notice-codes";
         let answer = self.guest(export, &[], ctx, |h, deadline| {
-            h.settings_notice_codes(launch_mode(mode), deadline)
+            h.guest_settings_notice_codes(launch_mode(mode), deadline)
         })?;
         answer
-            .map(|codes| convert::notice_codes(codes).map_err(|why| malformed(export, why)))
+            .map(|codes| {
+                convert::notice_codes(self.harness.plugin_id(), codes)
+                    .map_err(|why| malformed(export, why))
+            })
             .transpose()
             .map(Option::unwrap_or_default)
     }
@@ -272,7 +302,7 @@ impl SettingsView for PluginSettingsView {
             "settings-folder-listing-at-launch",
             &[],
             ctx,
-            |h, deadline| h.settings_folder_listing_at_launch(launch_mode(mode), deadline),
+            |h, deadline| h.guest_settings_folder_listing_at_launch(launch_mode(mode), deadline),
         )?;
         Ok(answer.unwrap_or(false))
     }
@@ -290,7 +320,9 @@ impl SettingsView for PluginSettingsView {
             entries,
             read,
             ctx,
-            |h, listing, deadline| h.settings_folder_load_set(listing, launch_mode(mode), deadline),
+            |h, listing, deadline| {
+                h.guest_settings_folder_load_set(listing, launch_mode(mode), deadline)
+            },
         )
     }
 
@@ -309,7 +341,7 @@ impl SettingsView for PluginSettingsView {
             &[&file_name, &folder_name, &text],
             ctx,
             |h, deadline| {
-                h.settings_skill_format(
+                h.guest_settings_skill_format(
                     file_name.to_owned(),
                     folder_name.to_owned(),
                     text.to_owned(),
@@ -332,7 +364,7 @@ impl SettingsView for PluginSettingsView {
         let export = "settings-command-line-args";
         let raw_json = raw.to_string();
         let answer = self.guest(export, &[&raw_json], ctx, |h, deadline| {
-            h.settings_command_line_args(raw_json.clone(), deadline)
+            h.guest_settings_command_line_args(raw_json.clone(), deadline)
         })?;
         match answer {
             None => Ok(Ok(Vec::new())),
@@ -350,7 +382,7 @@ impl SettingsView for PluginSettingsView {
         let line = convert::command_line(line)
             .map_err(|why| HarnessCallError::Refused(format!("{export}: {why}")))?;
         let answer = self.guest(export, &[&line], ctx, |h, deadline| {
-            h.settings_command_line_fits(line.clone(), deadline)
+            h.guest_settings_command_line_fits(line.clone(), deadline)
         })?;
         match answer {
             None => Ok(Ok(Vec::new())),
@@ -368,7 +400,7 @@ impl SettingsView for PluginSettingsView {
         ctx: &CallCtx,
     ) -> Result<bool, HarnessCallError> {
         let answer = self.guest("settings-instructions-append", &[], ctx, |h, deadline| {
-            h.settings_instructions_append(launch_mode(mode), deadline)
+            h.guest_settings_instructions_append(launch_mode(mode), deadline)
         })?;
         Ok(answer.unwrap_or(false))
     }
@@ -382,14 +414,14 @@ impl SettingsView for PluginSettingsView {
         let places = api::NativePlaces {
             home: guest_path("settings-native-skill-roots", places.home)?,
             cwd: guest_path("settings-native-skill-roots", places.cwd)?,
-            profile_env: Vec::new(),
+            profile_env: guest_env(places.profile_env),
         };
         let answer = self.guest(
             "settings-native-skill-roots",
             &[&places],
             ctx,
             |h, deadline| {
-                h.settings_native_skill_roots(places.clone(), launch_mode(mode), deadline)
+                h.guest_settings_native_skill_roots(places.clone(), launch_mode(mode), deadline)
             },
         )?;
         Ok(answer.map(convert::native_skill_roots).unwrap_or_default())
@@ -407,7 +439,7 @@ impl SettingsView for PluginSettingsView {
             entries,
             read,
             ctx,
-            |h, listing, deadline| h.settings_root_skills(listing, deadline),
+            |h, listing, deadline| h.guest_settings_root_skills(listing, deadline),
         )
     }
 }
@@ -416,32 +448,43 @@ impl SettingsView for PluginSettingsView {
 mod tests {
     use std::cell::Cell;
 
+    use wasmtime::component::ComponentType;
+
     use super::*;
+    use crate::bindings::engram::agent_harness::types as w;
 
     fn file(path: &str) -> FolderEntry {
         FolderEntry::File(PathBuf::from(path))
     }
 
-    fn record_bytes(listing: &api::FolderListing) -> usize {
-        let entries: usize = listing
+    /// The bytes the canonical ABI lowers `listing` to in guest memory — its bindgen record, sized by wasmtime's own
+    ///   lowering sizes, plus every string's bytes.
+    fn lowered_bytes(listing: &api::FolderListing) -> usize {
+        let lowered: w::FolderListing = listing.clone().into();
+        let entry_strings: usize = lowered
             .entries
             .iter()
             .map(|entry| match entry {
-                api::FolderEntry::File(p) | api::FolderEntry::UnenteredLink(p) => {
-                    RECORD_OVERHEAD + p.len()
-                }
+                w::FolderEntry::File(p) | w::FolderEntry::UnenteredLink(p) => p.len(),
             })
             .sum();
-        let texts: usize = listing
+        let text_strings: usize = lowered
             .texts
             .iter()
-            .map(|t| {
-                RECORD_OVERHEAD
-                    + t.path.len()
-                    + t.text.as_ref().map_or_else(String::len, String::len)
-            })
+            .map(|t| t.path.len() + t.text.as_ref().map_or_else(String::len, String::len))
             .sum();
-        entries + texts
+        <w::FolderListing as ComponentType>::SIZE32
+            + lowered.entries.len() * <w::FolderEntry as ComponentType>::SIZE32
+            + lowered.texts.len() * <w::FileText as ComponentType>::SIZE32
+            + entry_strings
+            + text_strings
+    }
+
+    #[test]
+    fn the_host_counts_the_records_at_the_sizes_wasmtime_lowers_them_to() {
+        assert_eq!(LISTING_BYTES, <w::FolderListing as ComponentType>::SIZE32);
+        assert_eq!(ENTRY_BYTES, <w::FolderEntry as ComponentType>::SIZE32);
+        assert_eq!(TEXT_BYTES, <w::FileText as ComponentType>::SIZE32);
     }
 
     #[test]
@@ -459,8 +502,11 @@ mod tests {
                 Ok(format!("text of {}", path.display()))
             }
         };
-        let Listing { listing, left_out } = folder_listing(&entries, &read);
-        assert!(left_out.is_empty());
+        let Listing {
+            listing,
+            not_passed,
+        } = folder_listing(&entries, &read);
+        assert!(not_passed.is_empty());
         assert_eq!(
             listing.entries,
             [
@@ -480,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn the_whole_record_stays_within_the_cap_and_names_what_it_left_out() {
+    fn the_whole_lowered_record_stays_within_the_cap_and_reading_stops_once_a_text_does_not_fit() {
         let big = "x".repeat(3 * 1024 * 1024);
         let entries: Vec<FolderEntry> = (0..6).map(|i| file(&format!("f{i}.md"))).collect();
         let reads = Cell::new(0);
@@ -488,8 +534,10 @@ mod tests {
             reads.set(reads.get() + 1);
             Ok(big.clone())
         };
-        let Listing { listing, left_out } = folder_listing(&entries, &read);
-        assert!(left_out.is_empty(), "every entry fits");
+        let Listing {
+            listing,
+            not_passed,
+        } = folder_listing(&entries, &read);
         assert_eq!(
             listing.texts.len(),
             6,
@@ -500,16 +548,42 @@ mod tests {
         assert!(listing.texts[2..]
             .iter()
             .all(|t| t.text == Err(FOLDER_LISTING_PARTIAL.to_owned())));
-        assert!(record_bytes(&listing) <= FOLDER_LISTING_CAP_BYTES);
+        assert!(lowered_bytes(&listing) <= FOLDER_LISTING_CAP_BYTES);
         assert_eq!(
             reads.get(),
-            6,
-            "a file is read while a text could still fit"
+            3,
+            "the files after the first that did not fit are not read"
+        );
+        let named: Vec<_> = not_passed
+            .iter()
+            .map(|(p, why)| (p.clone(), *why))
+            .collect();
+        assert_eq!(
+            named,
+            (2..6)
+                .map(|i| (PathBuf::from(format!("f{i}.md")), FOLDER_LISTING_PARTIAL))
+                .collect::<Vec<_>>(),
+            "every cut text is named"
         );
     }
 
     #[test]
-    fn entries_past_the_cap_are_left_out_and_not_read() {
+    fn a_listing_filled_to_the_cap_lowers_to_at_most_the_cap() {
+        // Near-1 MiB texts fill the record to less than one text short of the cap.
+        let text = "t".repeat(1024 * 1024 - 7);
+        let entries: Vec<FolderEntry> = (0..9).map(|i| file(&format!("r{i}.md"))).collect();
+        let read = |_: &Path| Ok(text.clone());
+        let Listing { listing, .. } = folder_listing(&entries, &read);
+        let lowered = lowered_bytes(&listing);
+        assert!(lowered <= FOLDER_LISTING_CAP_BYTES, "{lowered}");
+        assert!(
+            lowered > FOLDER_LISTING_CAP_BYTES - 1024 * 1024,
+            "{lowered}"
+        );
+    }
+
+    #[test]
+    fn entries_past_the_cap_are_left_out_named_and_not_read() {
         let long = "d/".repeat(2_000);
         let entries: Vec<FolderEntry> =
             (0..4_000).map(|i| file(&format!("{long}{i}.md"))).collect();
@@ -518,10 +592,38 @@ mod tests {
             reads.set(reads.get() + 1);
             Ok(String::new())
         };
-        let Listing { listing, left_out } = folder_listing(&entries, &read);
-        assert!(!left_out.is_empty());
-        assert_eq!(listing.entries.len() + left_out.len(), entries.len());
-        assert!(record_bytes(&listing) <= FOLDER_LISTING_CAP_BYTES);
+        let Listing {
+            listing,
+            not_passed,
+        } = folder_listing(&entries, &read);
+        assert!(!not_passed.is_empty());
+        assert!(not_passed
+            .iter()
+            .all(|(_, why)| *why == FOLDER_LISTING_PARTIAL));
+        assert_eq!(listing.entries.len() + not_passed.len(), entries.len());
+        assert!(lowered_bytes(&listing) <= FOLDER_LISTING_CAP_BYTES);
         assert_eq!(reads.get(), listing.texts.len());
+    }
+
+    #[test]
+    fn a_path_that_is_not_unicode_is_named_as_such() {
+        #[cfg(windows)]
+        let odd = {
+            use std::os::windows::ffi::OsStringExt;
+            PathBuf::from(std::ffi::OsString::from_wide(&[u16::from(b'a'), 0xD800]))
+        };
+        #[cfg(unix)]
+        let odd = {
+            use std::os::unix::ffi::OsStrExt;
+            PathBuf::from(std::ffi::OsStr::from_bytes(b"a\xFF"))
+        };
+        assert!(odd.to_str().is_none(), "the sample must not be Unicode");
+        let read = |_: &Path| Ok(String::new());
+        let Listing {
+            listing,
+            not_passed,
+        } = folder_listing(&[FolderEntry::File(odd.clone())], &read);
+        assert!(listing.entries.is_empty());
+        assert_eq!(not_passed, [(odd, FOLDER_LISTING_NOT_UNICODE)]);
     }
 }

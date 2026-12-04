@@ -1,11 +1,12 @@
 //! The secret rule on the host side (ADR-0438 decision 4): a guest never sees a bearer token. Guest inputs are built
 //! from data taken before token injection, and before a guest call the adapter checks every string it sends into the
-//! guest against the live bearer values ([`LiveBearers`]) and refuses the call when one appears; the `env-var` /
-//! `env-vars` imports withhold a value that holds one. A launch's token reaches the child only through the host's
-//! substitution of the per-launch placeholders after the guest answered (`agent_impl`).
+//! guest against the live bearer values ([`LiveBearers`]) and refuses the call when one appears; the imports
+//! (`env-var`, `env-vars`, `read-file`, `list-dir`, `log`) withhold what holds one. A launch's token reaches the child
+//! only through the host's substitution of the per-launch placeholders after the guest answered (`agent_impl`).
 //!
 //! **Fail-closed**: until the daemon hands the registry its bearer source ([`crate::HarnessRegistry::set_live_bearers`])
-//! the adapter refuses every guest call that carries strings — there is nothing to check them against.
+//! there is nothing to check against, so the adapter refuses every guest call it checks — a settings call that sends only
+//! a mode included — and the imports withhold every value.
 // ADR-0438
 
 use std::sync::{Arc, OnceLock};
@@ -29,12 +30,35 @@ impl BearerSlot {
         self.0.set(bearers).is_ok()
     }
 
-    /// Whether an import may hand `value` to the guest — `false` when it holds a live bearer. With no source set there
-    ///   is nothing to check against and the value passes (the imports already drop `ENGRAM_*` names).
-    pub(crate) fn admits_import(&self, value: &str) -> bool {
-        self.0
-            .get()
-            .is_none_or(|bearers| !bearers.appears_in(value))
+    /// Whether an import may hand `value` to the guest: `Err` = withheld, with the reason (never the token) — it holds a
+    ///   live bearer, or no source is set (nothing to check against, fail-closed).
+    pub(crate) fn admits(&self, value: &str) -> Result<(), &'static str> {
+        match self.0.get() {
+            None => Err("withheld: no live-bearer check is wired yet (secret rule)"),
+            Some(bearers) if bearers.appears_in(value) => {
+                Err("withheld: it holds a live bearer token (secret rule)")
+            }
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// Whether the daemon handed over its bearer source.
+    pub(crate) fn is_wired(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    /// A slot whose source knows no live token — for tests of code that needs the check wired.
+    #[cfg(test)]
+    pub(crate) fn none_live() -> Arc<Self> {
+        struct NoneLive;
+        impl LiveBearers for NoneLive {
+            fn appears_in(&self, _: &str) -> bool {
+                false
+            }
+        }
+        let slot = Self::default();
+        slot.set(Arc::new(NoneLive));
+        Arc::new(slot)
     }
 
     /// Refuses a guest call whose inputs hold a live bearer, or any call while no bearer source is set. The reason names
@@ -110,12 +134,15 @@ impl<A: GuestBound, B: GuestBound> GuestBound for Result<A, B> {
     }
 }
 
-/// `bound!(Record { string fields … })` — the fields not listed hold no string (numbers, flags, enums of unit cases).
+/// `bound!(Record { string fields … } no_str { other fields … })` — every field of the record is named, so a field added to
+///   it fails to compile here instead of going unchecked; the `no_str` fields hold no string (numbers, flags, enums of
+///   unit cases).
 macro_rules! bound {
-    ($ty:path { $($field:ident),* $(,)? }) => {
+    ($ty:path { $($field:ident),* $(,)? } $(no_str { $($other:ident),* $(,)? })?) => {
         impl GuestBound for $ty {
             fn any_str(&self, hit: &mut dyn FnMut(&str) -> bool) -> bool {
-                false $(|| self.$field.any_str(hit))*
+                let $ty { $($field,)* $($($other: _,)*)? } = self;
+                false $(|| $field.any_str(hit))*
             }
         }
     };
@@ -130,7 +157,7 @@ bound!(api::LaunchReq {
     user_cli_path,
     kit,
     mail
-});
+} no_str { epoch, mode });
 bound!(api::LaunchKit {
     plan,
     volatile_dir,
@@ -148,20 +175,20 @@ bound!(api::LaunchPlan {
     notices,
     folders,
     extra_skill_roots
-});
+} no_str { include_priming, real });
 bound!(api::SourceRef { path, file });
 bound!(api::SkillRef { name, dir });
 bound!(api::RawSetting {
     preset,
     source,
     value_json
-});
+} no_str { line });
 bound!(api::HookRef {
     path,
     dir,
     definition_json
 });
-bound!(api::Reason { code, args_json });
+bound!(api::Reason { code, args_json } no_str { line });
 bound!(api::MailAttachment {
     url,
     mcp_config_file,
@@ -169,7 +196,7 @@ bound!(api::MailAttachment {
     token_env_placeholder,
     grants,
     cli_exe
-});
+} no_str { cli_mail_allowed });
 bound!(api::McpTool { server, tool });
 bound!(api::Artifacts {
     args,
@@ -184,7 +211,7 @@ bound!(api::Artifacts {
     hook_trust,
     instructions_override,
     instructions_text,
-});
+} no_str { real, instructions_changed });
 bound!(api::HookTrust { key, hash, from });
 bound!(api::FolderListing { entries, texts });
 bound!(api::FileText { path, text });
@@ -195,8 +222,8 @@ bound!(api::CommandLine {
     config_origins,
     hooks,
     instructions
-});
-bound!(api::ConfigOrigin { source });
+} no_str { mode });
+bound!(api::ConfigOrigin { source } no_str { line });
 bound!(api::NativePlaces {
     home,
     cwd,
@@ -207,7 +234,7 @@ bound!(api::ProbeOutput {
     stdout_lines,
     write_error,
     read_error
-});
+} no_str { exit, timed_out_step, eof_step, stderr_lines });
 
 impl GuestBound for api::SessionRef {
     fn any_str(&self, hit: &mut dyn FnMut(&str) -> bool) -> bool {
@@ -254,14 +281,15 @@ mod tests {
     }
 
     #[test]
-    fn without_a_bearer_source_every_call_is_refused_and_imports_pass() {
+    fn without_a_bearer_source_every_call_is_refused_and_imports_withhold_everything() {
         let slot = BearerSlot::default();
         let error = slot.check("settings-loads", &[]).unwrap_err();
         assert!(
             matches!(error, HarnessCallError::Unavailable(_)),
             "{error:?}"
         );
-        assert!(slot.admits_import("anything"));
+        assert!(slot.admits("anything").is_err());
+        assert!(BearerSlot::none_live().admits("anything").is_ok());
     }
 
     #[test]
@@ -283,8 +311,8 @@ mod tests {
             texts: Vec::new(),
         };
         assert_eq!(slot.check("settings-folder-load-set", &[&clean]), Ok(()));
-        assert!(!slot.admits_import("x tok-live-1 y"));
-        assert!(slot.admits_import("x"));
+        assert!(slot.admits("x tok-live-1 y").is_err());
+        assert!(slot.admits("x").is_ok());
     }
 
     #[test]

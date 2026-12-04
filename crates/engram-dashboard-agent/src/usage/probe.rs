@@ -7,7 +7,7 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::{ScratchDir, UsageDetail, UsageObservation, UsageVendorKey};
@@ -119,6 +119,7 @@ pub trait UsageProbe: Send + Sync {
     /// - The result's `source` is [`super::UsageSource::Active`], and `vendor` is [`UsageProbe::key`].
     /// - ★Call [`ProbeEnv::require_time_left`] first and pass `env.deadline` unchanged to startup and every child action★ — then this returns
     ///   within `deadline + KILL_WAIT` ([`super::KILL_WAIT`]) + the scratch-folder delete retry (~0.2 s). Do not make a longer deadline.
+    ///   A plugin harness's prober adds one guest call after the run (its `usage-parse`, at most the harness call cap).
     /// - Once the answer is received, end the child with [`finish_after_answer`].
     /// - Do not panic on external data — a query is outside the containment mark, so a panic means daemon exit (ADR-0292).
     fn query(&self, env: &ProbeEnv<'_>) -> Result<UsageObservation, ProbeFailure>;
@@ -217,6 +218,13 @@ pub trait ProbeChild: Send {
     /// ★Only token shapes are masked★ — account identifiers · paths may remain. Whether to log it is the querier's call; it never goes into
     ///   [`ProbeError`] strings. Right after the child ended, the last line may not have arrived yet.
     fn stderr_tail(&self) -> Vec<String>;
+
+    /// How many stderr lines the child wrote so far — the tail's lines and the ones it dropped. Like the tail, right after
+    ///   the child ended the last line may not be counted yet. The default counts the tail only (a lower bound) — a test
+    ///   double that keeps no count.
+    fn stderr_lines(&self) -> u64 {
+        self.stderr_tail().len() as u64
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,6 +300,15 @@ pub(crate) const FINISH_GRACE: Duration = Duration::from_secs(2);
 
 /// The longest [`ProbeScript::grace`] a run honours.
 pub const MAX_SCRIPT_GRACE: Duration = Duration::from_secs(5);
+
+/// The most stdout a run keeps for parsing: each line's bytes plus [`KEPT_LINE_COST`]. A line that would take the kept
+///   lines past it is still read (a `WaitFor` still matches it) but not kept, and [`ScriptOutput::read_error`] says so —
+///   the output goes into a plugin guest whose memory is bounded.
+pub const MAX_SCRIPT_STDOUT_BYTES: usize = 4 * 1024 * 1024;
+
+/// What one kept line costs beyond its bytes in [`MAX_SCRIPT_STDOUT_BYTES`] — an upper bound of its share of the record
+///   (length and pointer), so a flood of empty lines is bounded too.
+const KEPT_LINE_COST: usize = 16;
 
 /// A probe described as data — what a harness plugin's `usage-probe-spec` returns, run by [`run_probe_script`] over a
 ///   [`ProbeSpawner`]. The agent harness WIT record `probe-spec` is canonical for each field and for when a run stops.
@@ -371,9 +388,8 @@ pub struct ScriptOutput {
     pub eof_step: Option<usize>,
     pub write_error: Option<String>,
     pub read_error: Option<String>,
-    /// The stderr lines the child kept in its tail ([`ProbeChild::stderr_tail`]) — a bounded tail, so a lower bound of
-    ///   what the process wrote.
-    pub stderr_lines: usize,
+    /// How many stderr lines the process wrote ([`ProbeChild::stderr_lines`]).
+    pub stderr_lines: u64,
 }
 
 /// Runs `script` within `env.deadline`: the scratch folder and its files, the start, the steps, then the end of the child.
@@ -385,6 +401,7 @@ pub struct ScriptOutput {
 ///   [`finish_after_answer`] rule with the script's grace.
 /// - Not answered (the steps ended early, or there is no `WaitFor` step): stdin is closed, stdout read to its end and the
 ///   exit awaited up to the deadline, so an exit meaning "not installed" is still seen.
+/// - At most [`MAX_SCRIPT_STDOUT_BYTES`] of stdout is kept.
 /// - The child is dropped (tree kill) before the scratch folder, as [`ProbeChild`] asks.
 // ADR-0439
 pub fn run_probe_script(
@@ -404,24 +421,24 @@ pub fn run_probe_script(
         env_remove: removed_names(script, std::env::vars_os()),
     };
     let mut child = env.spawner.spawn(&cmd, env.deadline)?;
-    let mut out = ScriptOutput::default();
+    let mut out = Kept::default();
     let answered = run_steps(&mut *child, &script.steps, env.deadline, &mut out)?;
     child.close_stdin();
     if answered {
         let grace = env
             .deadline
             .min(Instant::now() + script.grace.min(MAX_SCRIPT_GRACE));
-        if drain_stdout(&mut *child, grace, |line| keep_line(&mut out, line)).is_ok() {
-            out.exit = child
+        if drain_stdout(&mut *child, grace, |line| out.line(line)).is_ok() {
+            out.out.exit = child
                 .wait_exit_code(grace)
                 .ok()
                 .map(|code| ExitInfo::new(code, false));
         }
     } else {
         let past_deadline = || Instant::now() >= env.deadline;
-        match drain_stdout(&mut *child, env.deadline, |line| keep_line(&mut out, line)) {
+        match drain_stdout(&mut *child, env.deadline, |line| out.line(line)) {
             Ok(()) => match child.wait_exit(env.deadline) {
-                Ok(exit) => out.exit = Some(exit),
+                Ok(exit) => out.out.exit = Some(exit),
                 Err(ProbeError::Timeout) if past_deadline() => return Err(ProbeError::Timeout),
                 Err(_) => {}
             },
@@ -430,10 +447,39 @@ pub fn run_probe_script(
             Err(_) => {}
         }
     }
-    out.stderr_lines = child.stderr_tail().len();
+    out.out.stderr_lines = child.stderr_lines();
     drop(child);
     drop(scratch);
-    Ok(out)
+    Ok(out.out)
+}
+
+/// The output being collected, and how much of [`MAX_SCRIPT_STDOUT_BYTES`] its lines use.
+#[derive(Default)]
+struct Kept {
+    out: ScriptOutput,
+    bytes: usize,
+}
+
+impl Kept {
+    /// Keeps a stdout line while the budget lasts; a bounded-line error (`Err`) is the first read error.
+    fn line(&mut self, line: Result<String, String>) {
+        match line {
+            Ok(line) => {
+                let cost = line.len() + KEPT_LINE_COST;
+                if self.bytes + cost <= MAX_SCRIPT_STDOUT_BYTES {
+                    self.bytes += cost;
+                    self.out.stdout_lines.push(line);
+                } else {
+                    self.out.read_error.get_or_insert_with(|| {
+                        format!("stdout past {MAX_SCRIPT_STDOUT_BYTES} bytes was read but not kept")
+                    });
+                }
+            }
+            Err(e) => {
+                self.out.read_error.get_or_insert(e);
+            }
+        }
+    }
 }
 
 /// Runs the steps; `Ok(true)` = answered (the last `WaitFor` matched). `Err(Timeout)` = the deadline came before the answer.
@@ -441,7 +487,7 @@ fn run_steps(
     child: &mut dyn ProbeChild,
     steps: &[ScriptStep],
     deadline: Instant,
-    out: &mut ScriptOutput,
+    kept: &mut Kept,
 ) -> Result<bool, ProbeError> {
     let last_wait = steps
         .iter()
@@ -455,7 +501,7 @@ fn run_steps(
                 Err(ProbeError::Timeout) if answered => return Ok(true),
                 Err(ProbeError::Timeout) => return Err(ProbeError::Timeout),
                 Err(e) => {
-                    out.write_error = Some(error_text(e));
+                    kept.out.write_error = Some(error_text(e));
                     return Ok(answered);
                 }
             },
@@ -466,21 +512,19 @@ fn run_steps(
                     match child.read_line(until) {
                         Ok(Some(line)) => {
                             let hit = line.contains(text.as_str());
-                            out.stdout_lines.push(line);
+                            kept.line(Ok(line));
                             if hit {
                                 answered = Some(index) == last_wait;
                                 break;
                             }
                         }
                         Ok(None) => {
-                            out.eof_step = Some(index);
+                            kept.out.eof_step = Some(index);
                             return Ok(false);
                         }
-                        Err(ProbeError::Io(e)) => {
-                            out.read_error.get_or_insert(e);
-                        }
+                        Err(ProbeError::Io(e)) => kept.line(Err(e)),
                         Err(ProbeError::Timeout) if Instant::now() < deadline => {
-                            out.timed_out_step = Some(index);
+                            kept.out.timed_out_step = Some(index);
                             return Ok(false);
                         }
                         Err(e) => return Err(e),
@@ -490,15 +534,6 @@ fn run_steps(
         }
     }
     Ok(answered)
-}
-
-fn keep_line(out: &mut ScriptOutput, line: Result<String, String>) {
-    match line {
-        Ok(line) => out.stdout_lines.push(line),
-        Err(e) => {
-            out.read_error.get_or_insert(e);
-        }
-    }
 }
 
 /// The OS text of a failed write — [`ProbeError::Io`] carries it as is.
@@ -511,11 +546,7 @@ fn error_text(error: ProbeError) -> String {
 
 fn place_script_file(scratch: &Path, file: &ScriptFile) -> Result<(), ProbeError> {
     let relative = Path::new(&file.path);
-    let plain = !file.path.is_empty()
-        && relative
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)));
-    if !plain {
+    if !crate::mechanisms::plain_relative_path(&file.path) {
         return Err(ProbeError::Spawn(format!(
             "probe file {:?} is not a plain path inside the scratch folder",
             file.path
@@ -529,9 +560,10 @@ fn place_script_file(scratch: &Path, file: &ScriptFile) -> Result<(), ProbeError
 }
 
 /// The names [`ProbeCommand::env_remove`] gets: each name of `env_remove`, then every inherited name an `env_remove` entry or
-///   an `env_remove_prefixes` entry matches — all compared ASCII case-insensitively on every OS — each once, less every
-///   name an `env_keep` entry matches the same way. `env_set` still applies after (the spawner's rule). An inherited name
-///   that is not Unicode cannot be named and stays.
+///   an `env_remove_prefixes` entry matches — compared ASCII case-insensitively on every OS — less every name an `env_keep`
+///   entry matches the same way. Each inherited spelling is listed as spelled (exact duplicates once): the spawner removes
+///   exact names, and on Unix `FOO` and `Foo` are two variables. `env_set` still applies after (the spawner's rule). An
+///   inherited name that is not Unicode cannot be named and stays.
 fn removed_names(
     script: &ProbeScript,
     inherited: impl Iterator<Item = (OsString, OsString)>,
@@ -539,7 +571,7 @@ fn removed_names(
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let mut names: Vec<String> = Vec::new();
     let mut add = |name: &str| {
-        if !names.iter().any(|n| same(n, name)) {
+        if !names.iter().any(|n| n == name) {
             names.push(name.to_owned());
         }
     };
@@ -833,17 +865,32 @@ mod tests {
     }
 
     #[test]
-    fn removal_takes_the_exact_names_then_every_inherited_name_a_prefix_matches_once() {
+    fn removal_takes_the_exact_names_then_every_inherited_spelling_a_name_or_prefix_matches() {
         let mut s = script(Vec::new());
         s.env_remove = vec!["GONE".into(), "CLAUDECODE".into()];
         s.env_remove_prefixes = vec!["claude".into()];
-        let inherited = ["claudecode", "Claude_Config", "PATH", "XCLAUDE", "gone"]
-            .into_iter()
-            .map(|n| (OsString::from(n), OsString::from("v")));
+        let inherited = [
+            "claudecode",
+            "Claude_Config",
+            "CLAUDE_CONFIG",
+            "PATH",
+            "XCLAUDE",
+            "gone",
+            "GONE",
+        ]
+        .into_iter()
+        .map(|n| (OsString::from(n), OsString::from("v")));
         assert_eq!(
             removed_names(&s, inherited),
-            ["GONE", "CLAUDECODE", "Claude_Config"],
-            "an inherited name matching an exact entry in another case is not listed twice"
+            [
+                "GONE",
+                "CLAUDECODE",
+                "claudecode",
+                "Claude_Config",
+                "CLAUDE_CONFIG",
+                "gone"
+            ],
+            "each inherited spelling is removed (two variables on Unix), an exact duplicate once"
         );
     }
 
@@ -959,8 +1006,8 @@ mod tests {
     }
 
     #[test]
-    fn a_file_path_outside_the_scratch_folder_starts_nothing() {
-        for path in ["../x", "", "/abs"] {
+    fn a_file_path_outside_the_scratch_folder_or_naming_a_device_starts_nothing() {
+        for path in ["../x", "", "/abs", "con", "cfg/nul.json", "a:b", "dot."] {
             let spawner = ScriptedSpawner::new(ChildScript::new());
             let mut s = script(Vec::new());
             s.files = vec![ScriptFile {
@@ -973,6 +1020,56 @@ mod tests {
             );
             assert!(spawner.commands().is_empty(), "{path:?}");
         }
+    }
+
+    #[test]
+    fn stdout_past_the_kept_budget_is_matched_but_not_kept_and_named() {
+        let big = "x".repeat(1024 * 1024);
+        let mut child = ChildScript::new();
+        for _ in 0..5 {
+            child = child.line(big.clone());
+        }
+        let spawner = ScriptedSpawner::new(child.line("the answer").exit_code(0));
+        let s = script(vec![wait_for("the answer", 5_000)]);
+        let out = run(&spawner, &s, far()).expect("answered");
+        assert_eq!(
+            out.stdout_lines.len(),
+            4,
+            "three 1 MiB lines fit in 4 MiB, then the short answer"
+        );
+        assert_eq!(
+            out.stdout_lines.last().map(String::as_str),
+            Some("the answer")
+        );
+        let kept: usize = out
+            .stdout_lines
+            .iter()
+            .map(|l| l.len() + KEPT_LINE_COST)
+            .sum();
+        assert!(kept <= MAX_SCRIPT_STDOUT_BYTES);
+        assert!(
+            out.read_error
+                .as_deref()
+                .is_some_and(|e| e.contains("not kept")),
+            "{:?}",
+            out.read_error
+        );
+        assert_eq!(
+            out.timed_out_step, None,
+            "the line past the budget still answered"
+        );
+    }
+
+    #[test]
+    fn the_output_counts_every_stderr_line_the_child_wrote() {
+        let spawner = ScriptedSpawner::new(
+            ChildScript::new()
+                .stderr_tail(&["last"])
+                .stderr_written(40)
+                .exit_code(0),
+        );
+        let out = run(&spawner, &script(Vec::new()), far()).expect("parsed");
+        assert_eq!(out.stderr_lines, 40);
     }
 
     #[test]

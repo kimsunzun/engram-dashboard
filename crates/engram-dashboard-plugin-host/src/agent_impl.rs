@@ -4,16 +4,18 @@
 //!
 //! **The launch path**
 //! - `materialize`: the launch request from the kit, checked against the live bearers, then the guest's
-//!   `materialize`; its fs-ops go through the confined [`LaunchFs`] the caller passes (writes only inside the launch
-//!   folder) and its artifacts come back as [`LaunchArtifacts`]. The trait gives this call no agent id, epoch, session,
+//!   `materialize`; every fs-op is checked before the first is applied (plain paths inside the launch folder, links only to
+//!   the kit's skill folders, nothing written through a link), then they go through the confined [`LaunchFs`] the caller
+//!   passes, and the artifacts come back as [`LaunchArtifacts`]. The trait gives this call no agent id, epoch, session,
 //!   profile env or control channel, so the request carries them empty (`""`, `0`, fresh, none) — and no placeholder
-//!   exists to substitute in its file contents.
+//!   exists to substitute in its file contents (the WIT `launch-req` says so).
 //! - `build_spec`: the request again, now with the session, the profile env without `ENGRAM_*` names and — with a
 //!   control channel — this launch's placeholders (a fresh nonce per launch); then the guest's `terminal-launch` (or the
-//!   manifest default), the placeholders replaced in args and env values, the control-channel env added by the host
-//!   ([`mechanisms::inject_cli_entrance`]), the program resolved with the final env and started as the platform's
-//!   launch command says ([`CommandSpec::from_launch`]). The trait gives this call no kit either, so the request's kit is
-//!   empty — the materials reach the guest as `terminal-launch`'s `artifacts`.
+//!   manifest default) with the `ENGRAM_*` names the guest set dropped, the placeholders replaced in env values, the
+//!   control-channel env added by the host ([`mechanisms::inject_cli_entrance`]), the program resolved with the final env,
+//!   the platform's launch command built while the args still hold the placeholders, then the placeholders replaced in
+//!   it ([`CommandSpec::from_launch`]). The trait gives this call no kit either, so the request's kit is empty — the
+//!   materials reach the guest as `terminal-launch`'s `artifacts`.
 //!
 //! **Guest errors**: a guest `err` is the harness's refusal ([`HarnessCallError::Refused`]); a call that did not answer
 //! (loading, busy, late, trapped, disabled) or a secret-rule refusal is [`HarnessCallError::Unavailable`] — both fail a
@@ -23,7 +25,7 @@
 // ADR-0439
 // ADR-0441
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use engram_dashboard_agent::backend::{
@@ -44,7 +46,7 @@ use engram_dashboard_agent::types::{
 use engram_dashboard_agent::usage::UsageProbe;
 use engram_dashboard_agent_harness_api as api;
 use engram_dashboard_platform::fs::same_path;
-use engram_dashboard_platform::shell::{launch_command, resolve_program};
+use engram_dashboard_platform::shell::{launch_command, resolve_program, LaunchCommand};
 use uuid::Uuid;
 
 use crate::convert::{self, Placeholders};
@@ -218,31 +220,16 @@ fn session_ref(
 }
 
 /// The profile env as a guest may see it — `ENGRAM_*` names removed (secret rule).
-fn guest_env(env: &[(String, String)]) -> api::EnvList {
+pub(crate) fn guest_env(env: &[(String, String)]) -> api::EnvList {
     env.iter()
         .filter(|(name, _)| !is_engram_name(name))
         .cloned()
         .collect()
 }
 
-/// A path an fs-op names: relative to the launch folder, plain names only (`/` or `\\` between them) — no empty name, `.`,
-///   `..`, `:`, trailing dot or space, and no Windows device name (`con`, `nul`, `com1` … with or without an extension),
-///   the same rule on every OS.
+/// A path an fs-op names: relative to the launch folder, plain names only ([`mechanisms::plain_relative_path`]).
 fn inside_launch_folder(volatile: &Path, relative: &str) -> Result<PathBuf, HarnessCallError> {
-    let bad_name = |name: &str| {
-        name.is_empty()
-            || name == "."
-            || name == ".."
-            || name.contains(':')
-            || name.ends_with(['.', ' '])
-            || is_device_name(name)
-    };
-    let plain = !relative.is_empty()
-        && !relative.split(['/', '\\']).any(bad_name)
-        && Path::new(relative)
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)));
-    if !plain {
+    if !mechanisms::plain_relative_path(relative) {
         return Err(HarnessCallError::Refused(format!(
             "materialize: {relative:?} is not a plain path inside the launch folder"
         )));
@@ -250,21 +237,82 @@ fn inside_launch_folder(volatile: &Path, relative: &str) -> Result<PathBuf, Harn
     Ok(volatile.join(relative))
 }
 
-/// A Windows device name: the part before the first `.`, trailing spaces ignored, ASCII case-insensitive.
-fn is_device_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
-    let upper = stem.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || ["COM", "LPT"].iter().any(|prefix| {
-        upper.strip_prefix(prefix).is_some_and(|rest| {
-            matches!(
-                rest,
-                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
+/// The names of an fs-op path, for comparing two ops' places — ASCII case-insensitive, as Windows compares them.
+fn op_names(relative: &str) -> Vec<String> {
+    relative
+        .split(['/', '\\'])
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// One fs-op after its checks, ready to apply.
+enum CheckedOp {
+    Write {
+        at: PathBuf,
+        label: String,
+        contents: String,
+    },
+    Link {
+        at: PathBuf,
+        label: String,
+        target: PathBuf,
+    },
+}
+
+/// Checks every fs-op before any is applied, so a refusal writes nothing: each path plain inside the launch folder, each
+///   link target one of the kit's skill folders, and no op inside a linked folder or a written file (it would write into
+///   the skill folder through the link, or fail half-way).
+fn check_fs_ops(
+    ops: Vec<api::FsOp>,
+    volatile: &Path,
+    kit: &LaunchKit,
+) -> Result<Vec<CheckedOp>, HarnessCallError> {
+    let mut checked = Vec::with_capacity(ops.len());
+    for op in ops {
+        checked.push(match op {
+            api::FsOp::WriteFile(api::WriteFileOp { path, contents }) => CheckedOp::Write {
+                at: inside_launch_folder(volatile, &path)?,
+                label: path,
+                contents,
+            },
+            api::FsOp::LinkDir(api::LinkDirOp { link, target }) => {
+                let at = inside_launch_folder(volatile, &link)?;
+                // A link may only point at one of the kit's skill folders: anywhere else (the data folder,
+                //   whose mcp-config files hold tokens) a third-party guest could expose to the child.
+                let target = PathBuf::from(target);
+                if !kit.skills.iter().any(|skill| same_path(&skill.dir, &target)) {
+                    return Err(HarnessCallError::Refused(format!(
+                        "materialize: {link:?} links to {target:?}, which is not a skill folder of this launch"
+                    )));
+                }
+                CheckedOp::Link {
+                    at,
+                    label: link,
+                    target,
+                }
+            }
+        });
+    }
+    // A link or a written file is a leaf: no op names a place under it, and no other op names a link's place.
+    let places: Vec<(Vec<String>, &str, bool)> = checked
+        .iter()
+        .map(|op| match op {
+            CheckedOp::Write { label, .. } => (op_names(label), label.as_str(), false),
+            CheckedOp::Link { label, .. } => (op_names(label), label.as_str(), true),
         })
-    })
+        .collect();
+    for (index, (leaf, leaf_label, link)) in places.iter().enumerate() {
+        for (other, (names, label, _)) in places.iter().enumerate() {
+            let under = names.len() > leaf.len() && names.starts_with(leaf);
+            let same_link = *link && other != index && names == leaf;
+            if under || same_link {
+                return Err(HarnessCallError::Refused(format!(
+                    "materialize: {label:?} lies at or under {leaf_label:?}, which another fs-op makes a link or a file"
+                )));
+            }
+        }
+    }
+    Ok(checked)
 }
 
 impl AgentHarness for PluginHarness {
@@ -332,37 +380,28 @@ impl AgentHarness for PluginHarness {
             None,
         )?;
         self.bearers().check("materialize", &[&req])?;
-        let materialized = answered(
-            "materialize",
-            PluginHarness::materialize(self, req, ctx.deadline()),
-        )?
-        .map_err(HarnessCallError::Refused)?;
+        let materialized = answered("materialize", self.guest_materialize(req, ctx.deadline()))?
+            .map_err(HarnessCallError::Refused)?;
         let api::Materialized { ops, artifacts } = materialized;
         if !ops.is_empty() {
             let volatile = kit.volatile_dir.as_deref().ok_or_else(|| {
                 HarnessCallError::Refused("materialize: no launch folder to write in".to_owned())
             })?;
-            for op in ops {
+            for op in check_fs_ops(ops, volatile, kit)? {
                 match op {
-                    api::FsOp::WriteFile(api::WriteFileOp { path, contents }) => {
-                        let at = inside_launch_folder(volatile, &path)?;
-                        fs.write_file(&at, contents.as_bytes()).map_err(|e| {
-                            HarnessCallError::Refused(format!("materialize: writing {path:?}: {e}"))
-                        })?;
-                    }
-                    api::FsOp::LinkDir(api::LinkDirOp { link, target }) => {
-                        let at = inside_launch_folder(volatile, &link)?;
-                        // A link may only point at one of the kit's skill folders: anywhere else (the data folder,
-                        //   whose mcp-config files hold tokens) a third-party guest could expose to the child.
-                        let target = Path::new(&target);
-                        if !kit.skills.iter().any(|skill| same_path(&skill.dir, target)) {
-                            return Err(HarnessCallError::Refused(format!(
-                                "materialize: {link:?} links to {target:?}, which is not a skill folder of this launch"
-                            )));
-                        }
-                        fs.link_dir(&at, target).map_err(|e| {
-                            HarnessCallError::Refused(format!("materialize: linking {link:?}: {e}"))
-                        })?;
+                    CheckedOp::Write {
+                        at,
+                        label,
+                        contents,
+                    } => fs.write_file(&at, contents.as_bytes()).map_err(|e| {
+                        HarnessCallError::Refused(format!("materialize: writing {label:?}: {e}"))
+                    })?,
+                    CheckedOp::Link { at, label, target } => {
+                        fs.link_dir(&at, &target).map_err(|e| {
+                            HarnessCallError::Refused(format!(
+                                "materialize: linking {label:?}: {e}"
+                            ))
+                        })?
                     }
                 }
             }
@@ -382,60 +421,22 @@ impl AgentHarness for PluginHarness {
         artifacts: &LaunchArtifacts,
         ctx: &CallCtx,
     ) -> Result<CommandSpec, HarnessCallError> {
-        let extra_args = self.terminal_extra_args(command)?;
-        let placeholders = Placeholders::new(&Uuid::new_v4().simple().to_string());
-        // The trait gives this call no kit: `terminal-launch` gets the materials as `artifacts`, and the request's kit is empty.
-        let kit = empty_launch_kit();
-        let (agent_id, epoch) = control.as_ref().map_or((String::new(), 0), |endpoint| {
-            (endpoint.agent_id.to_string(), endpoint.epoch)
-        });
-        let req = self.launch_req(
-            extra_args,
-            &kit,
-            &cwd,
-            agent_id,
-            epoch,
-            session_ref(mode, session_id, resume_session_id),
-            guest_env(&env),
-            control
-                .as_ref()
-                .map(|endpoint| convert::mail_attachment(endpoint, &placeholders))
-                .transpose()
-                .map_err(HarnessCallError::Refused)?,
-        )?;
-        let spec = if self.overrides("terminal-launch") {
-            let guest_artifacts =
-                convert::artifacts_to_api(artifacts).map_err(HarnessCallError::Refused)?;
-            self.bearers()
-                .check("terminal-launch", &[&req, &guest_artifacts])?;
-            answered(
-                "terminal-launch",
-                self.terminal_launch(req, guest_artifacts, ctx.deadline()),
-            )?
-            .map_err(HarnessCallError::Refused)?
-        } else {
-            self.default_launch(&req, env)?
-        };
-        let api::LaunchSpec {
-            program,
-            mut args,
-            mut env,
+        let token = control.as_ref().map(|endpoint| endpoint.token.clone());
+        self.terminal_spec(
+            command,
+            mode,
+            session_id,
+            resume_session_id,
             cwd,
-        } = spec;
-        if let Some(endpoint) = &control {
-            for arg in &mut args {
-                *arg = placeholders.substitute(arg, &endpoint.token, TOKEN_ENV);
-            }
-            for (_, value) in &mut env {
-                *value = placeholders.substitute(value, &endpoint.token, TOKEN_ENV);
-            }
-            mechanisms::inject_cli_entrance(&mut env, endpoint);
-        }
-        let cwd = PathBuf::from(cwd);
-        let resolved =
-            resolve_program(&program, &env, &[], &cwd).map_err(HarnessCallError::Refused)?;
-        let launch = launch_command(&resolved, args).map_err(HarnessCallError::Refused)?;
-        Ok(CommandSpec::from_launch(launch, env, cwd))
+            env,
+            control,
+            artifacts,
+            ctx,
+        )
+        .map_err(|error| match &token {
+            Some(token) => without_token(error, token),
+            None => error,
+        })
     }
 
     fn precheck_control_endpoint(
@@ -484,7 +485,9 @@ impl AgentHarness for PluginHarness {
         drop(first_turn_sink);
         let (transport, child_pid) = PtyTransport::open(spec, cols, rows)?;
         if let Some(capture) = self.held_file_capture() {
-            capture.start_capture(&spec.env, resume_session_id.is_some(), child_pid, sid_sink);
+            // ADR-0218: a nil resume id is no resume, as the native `resume_argument` reads it.
+            let resumes_by_argv = resume_session_id.is_some_and(|id| !id.is_nil());
+            capture.start_capture(&spec.env, resumes_by_argv, child_pid, sid_sink);
         }
         Ok(SpawnParts {
             transport: Box::new(transport),
@@ -510,7 +513,7 @@ impl AgentHarness for PluginHarness {
         self.bearers().check("resume-failure-kind", &[&evidence])?;
         let word = answered(
             "resume-failure-kind",
-            PluginHarness::resume_failure_kind(self, evidence, ctx.deadline()),
+            self.guest_resume_failure_kind(evidence, ctx.deadline()),
         )?;
         Ok(word.as_deref().map(convert::failure_kind))
     }
@@ -561,6 +564,147 @@ impl AgentHarness for PluginHarness {
 
     fn usage_probe(&self, ctx: &CallCtx) -> Result<Option<Arc<dyn UsageProbe>>, HarnessCallError> {
         PluginUsageProbe::for_harness(self, ctx)
+    }
+}
+
+impl PluginHarness {
+    /// [`AgentHarness::build_spec`]'s work; the caller takes the token out of its error texts.
+    #[allow(clippy::too_many_arguments)]
+    fn terminal_spec(
+        &self,
+        command: &AgentLaunch,
+        mode: SpawnMode,
+        session_id: Option<Uuid>,
+        resume_session_id: Option<Uuid>,
+        cwd: PathBuf,
+        env: Vec<(String, String)>,
+        control: Option<ControlEndpoint>,
+        artifacts: &LaunchArtifacts,
+        ctx: &CallCtx,
+    ) -> Result<CommandSpec, HarnessCallError> {
+        let extra_args = self.terminal_extra_args(command)?;
+        let placeholders = Placeholders::new(&Uuid::new_v4().simple().to_string());
+        // The trait gives this call no kit: `terminal-launch` gets the materials as `artifacts`, and the request's kit is empty.
+        let kit = empty_launch_kit();
+        let (agent_id, epoch) = control.as_ref().map_or((String::new(), 0), |endpoint| {
+            (endpoint.agent_id.to_string(), endpoint.epoch)
+        });
+        let req = self.launch_req(
+            extra_args,
+            &kit,
+            &cwd,
+            agent_id,
+            epoch,
+            session_ref(mode, session_id, resume_session_id),
+            guest_env(&env),
+            control
+                .as_ref()
+                .map(|endpoint| convert::mail_attachment(endpoint, &placeholders))
+                .transpose()
+                .map_err(HarnessCallError::Refused)?,
+        )?;
+        let guest = self.overrides("terminal-launch");
+        let spec = if guest {
+            let guest_artifacts =
+                convert::artifacts_to_api(artifacts).map_err(HarnessCallError::Refused)?;
+            self.bearers()
+                .check("terminal-launch", &[&req, &guest_artifacts])?;
+            answered(
+                "terminal-launch",
+                self.guest_terminal_launch(req, guest_artifacts, ctx.deadline()),
+            )?
+            .map_err(HarnessCallError::Refused)?
+        } else {
+            self.default_launch(&req, env)?
+        };
+        let api::LaunchSpec {
+            program,
+            args,
+            mut env,
+            cwd,
+        } = spec;
+        if guest {
+            // The WIT reserves `ENGRAM_*` to the host: a guest's would shadow or forge the control env added below.
+            let before = env.len();
+            env.retain(|(name, _)| !is_engram_name(name));
+            if env.len() != before {
+                tracing::warn!(
+                    harness = %self.id(),
+                    dropped = before - env.len(),
+                    "terminal-launch: ENGRAM_* names the guest set are dropped (secret rule)"
+                );
+            }
+        }
+        if let Some(endpoint) = &control {
+            for (_, value) in &mut env {
+                *value = placeholders.substitute(value, &endpoint.token, TOKEN_ENV);
+            }
+            mechanisms::inject_cli_entrance(&mut env, endpoint);
+        }
+        let cwd = PathBuf::from(cwd);
+        let resolved =
+            resolve_program(&program, &env, &[], &cwd).map_err(HarnessCallError::Refused)?;
+        // ADR-0438: built while the args still hold the placeholders, so a refusal of a token-bearing argument names the
+        //   placeholder, never the token; the token goes in after.
+        let launch = launch_command(&resolved, args).map_err(HarnessCallError::Refused)?;
+        let launch = match &control {
+            Some(endpoint) => with_token(launch, &placeholders, &endpoint.token)?,
+            None => launch,
+        };
+        Ok(CommandSpec::from_launch(launch, env, cwd))
+    }
+}
+
+/// `launch` with this launch's placeholders replaced by the token and the name of its variable. A console line (a Windows
+///   script shim) takes the token where its quoting left the placeholder, so only a token of ASCII letters, digits, `-`,
+///   `_` and `.` goes in — it needs no quoting and `cmd.exe` passes it unchanged (the daemon's tokens are hex).
+fn with_token(
+    launch: LaunchCommand,
+    placeholders: &Placeholders,
+    token: &str,
+) -> Result<LaunchCommand, HarnessCallError> {
+    Ok(match launch {
+        LaunchCommand::Direct { program, args } => LaunchCommand::Direct {
+            program,
+            args: args
+                .iter()
+                .map(|arg| placeholders.substitute(arg, token, TOKEN_ENV))
+                .collect(),
+        },
+        LaunchCommand::ConsoleLine { program, line } => {
+            let plain = token
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+            if !plain {
+                return Err(HarnessCallError::Refused(
+                    "the bearer token holds a character a console line cannot carry unchanged"
+                        .to_owned(),
+                ));
+            }
+            LaunchCommand::ConsoleLine {
+                program,
+                line: placeholders.substitute(&line, token, TOKEN_ENV),
+            }
+        }
+    })
+}
+
+/// What a reason shows in place of a bearer token.
+const TOKEN_REDACTED: &str = "<bearer token>";
+
+/// `error` with every `token` in its reason replaced — defence in depth: no step of `build_spec` puts the token in a
+///   reason, and none may start to.
+fn without_token(error: HarnessCallError, token: &str) -> HarnessCallError {
+    if token.is_empty() {
+        return error;
+    }
+    match error {
+        HarnessCallError::Refused(reason) => {
+            HarnessCallError::Refused(reason.replace(token, TOKEN_REDACTED))
+        }
+        HarnessCallError::Unavailable(reason) => {
+            HarnessCallError::Unavailable(reason.replace(token, TOKEN_REDACTED))
+        }
     }
 }
 
@@ -646,5 +790,85 @@ mod tests {
         ] {
             assert!(inside_launch_folder(root, bad).is_err(), "{bad}");
         }
+    }
+
+    fn write(path: &str) -> api::FsOp {
+        api::FsOp::WriteFile(api::WriteFileOp {
+            path: path.into(),
+            contents: String::new(),
+        })
+    }
+
+    fn link(link: &str, target: &str) -> api::FsOp {
+        api::FsOp::LinkDir(api::LinkDirOp {
+            link: link.into(),
+            target: target.into(),
+        })
+    }
+
+    #[test]
+    fn fs_ops_are_refused_as_a_whole_when_one_lies_under_a_link_or_a_file() {
+        let mut kit = empty_launch_kit();
+        kit.skills = vec![engram_dashboard_agent::launch::SkillRef {
+            name: "s".into(),
+            dir: PathBuf::from("D:/skills/s"),
+        }];
+        let root = Path::new("D:/launch");
+        let fine = [
+            write("a.json"),
+            link("engram/s", "D:/skills/s"),
+            write("engram/t/x.md"),
+            write("a.json"),
+        ];
+        assert_eq!(
+            check_fs_ops(fine.to_vec(), root, &kit).map(|ops| ops.len()),
+            Ok(4)
+        );
+        for bad in [
+            vec![link("engram/s", "D:/skills/s"), write("engram/s/x.md")],
+            vec![write("Engram/S/x.md"), link("engram/s", "D:/skills/s")],
+            vec![link("s", "D:/skills/s"), link("s", "D:/skills/s")],
+            vec![write("a"), write("a/b")],
+            vec![write("ok.json"), write("../outside.json")],
+            vec![write("ok.json"), link("x", "D:/elsewhere")],
+        ] {
+            assert!(check_fs_ops(bad.clone(), root, &kit).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_token_goes_into_the_launch_command_after_it_is_built_and_never_into_a_reason() {
+        let placeholders = Placeholders::new("n1");
+        let direct = LaunchCommand::Direct {
+            program: "p".into(),
+            args: vec!["--b={mcp_token:n1}".into(), "{mcp_token_env:n1}".into()],
+        };
+        assert_eq!(
+            with_token(direct, &placeholders, "tok-1"),
+            Ok(LaunchCommand::Direct {
+                program: "p".into(),
+                args: vec!["--b=tok-1".into(), TOKEN_ENV.into()],
+            })
+        );
+        let line = || LaunchCommand::ConsoleLine {
+            program: "cmd.exe".into(),
+            line: "/c \"x.cmd --b={mcp_token:n1}\"".into(),
+        };
+        assert_eq!(
+            with_token(line(), &placeholders, "abc-1"),
+            Ok(LaunchCommand::ConsoleLine {
+                program: "cmd.exe".into(),
+                line: "/c \"x.cmd --b=abc-1\"".into(),
+            })
+        );
+        let refused = with_token(line(), &placeholders, "a&b").unwrap_err();
+        assert!(!refused.reason().contains("a&b"), "{refused}");
+        assert_eq!(
+            without_token(
+                HarnessCallError::Unavailable("x tok-9 y tok-9".into()),
+                "tok-9"
+            ),
+            HarnessCallError::Unavailable(format!("x {TOKEN_REDACTED} y {TOKEN_REDACTED}"))
+        );
     }
 }

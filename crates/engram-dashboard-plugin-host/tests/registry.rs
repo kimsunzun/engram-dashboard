@@ -6,11 +6,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engram_dashboard_plugin_host::{
-    CallError, HarnessRegistry, HarnessRow, HostEngine, PluginFolders, PluginHarness, PluginState,
-    CALL_CAP,
+    CallError, HarnessRegistry, HarnessRow, HostEngine, LiveBearers, PluginFolders, PluginHarness,
+    PluginState, CALL_CAP,
 };
 
 const ALL_INSTALL: &[&str] = &[
@@ -67,6 +68,7 @@ impl Layout {
 
     fn load(&self) -> HarnessRegistry {
         let registry = HarnessRegistry::scan(&self.folders);
+        wire_bearers(&registry);
         let engine = HostEngine::new(None).expect("engine");
         registry.load_modules(&engine);
         registry
@@ -77,6 +79,19 @@ impl Drop for Layout {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+/// A bearer source that knows no live token, so the imports screen against it instead of withholding everything.
+struct NoLiveTokens;
+
+impl LiveBearers for NoLiveTokens {
+    fn appears_in(&self, _: &str) -> bool {
+        false
+    }
+}
+
+fn wire_bearers(registry: &HarnessRegistry) {
+    assert!(registry.set_live_bearers(Arc::new(NoLiveTokens)));
 }
 
 fn copy_plugin(name: &str, to: &Path) {
@@ -107,7 +122,7 @@ fn soon() -> Instant {
 
 fn kind(harness: &PluginHarness, mode: &str) -> Result<Option<String>, CallError> {
     harness
-        .resume_failure_kind(mode.to_owned(), soon())
+        .raw_resume_failure_kind(mode.to_owned(), soon())
         .expect("trap-call answers resume-failure-kind")
 }
 
@@ -221,22 +236,22 @@ fn good_plugins_are_listed_and_answer_while_broken_ones_are_in_error() {
     let ok_b = registry.get("ok-b").unwrap();
     assert_eq!(ok_b.overridden_functions(), ["resume-failure-kind"]);
     assert_eq!(
-        ok_b.resume_failure_kind("e1".to_owned(), soon()),
+        ok_b.raw_resume_failure_kind("e1".to_owned(), soon()),
         Some(Ok(Some("ok-b:e1".to_owned())))
     );
     let ok_a = registry.get("ok-a").unwrap();
-    assert_eq!(ok_a.resume_failure_kind("e1".to_owned(), soon()), None);
+    assert_eq!(ok_a.raw_resume_failure_kind("e1".to_owned(), soon()), None);
     // A manifest-only harness answers everything from its manifest.
     let manifest_only = registry.get("manifest-only").unwrap();
     assert!(manifest_only.overridden_functions().is_empty());
     assert_eq!(
-        manifest_only.resume_failure_kind("e".to_owned(), soon()),
+        manifest_only.raw_resume_failure_kind("e".to_owned(), soon()),
         None
     );
     // A harness of a plugin that failed to load fails its calls instead of taking a default.
     let panic = registry.get("panic").unwrap();
     assert!(matches!(
-        panic.resume_failure_kind("e".to_owned(), soon()),
+        panic.raw_resume_failure_kind("e".to_owned(), soon()),
         Some(Err(CallError::LoadFailed(_)))
     ));
 }
@@ -264,7 +279,7 @@ fn a_trapped_call_is_replaced_by_a_new_instance_and_the_next_call_answers() {
         registry
             .get("ok-b")
             .unwrap()
-            .resume_failure_kind("x".to_owned(), soon()),
+            .raw_resume_failure_kind("x".to_owned(), soon()),
         Some(Ok(Some("ok-b:x".to_owned())))
     );
 }
@@ -390,7 +405,7 @@ fn busy_refusals_and_late_answers_do_not_count_and_a_queued_call_past_its_deadli
             let harness = harness.clone();
             std::thread::spawn(move || {
                 harness
-                    .resume_failure_kind(
+                    .raw_resume_failure_kind(
                         "count".to_owned(),
                         Instant::now() + Duration::from_millis(300),
                     )
@@ -403,7 +418,7 @@ fn busy_refusals_and_late_answers_do_not_count_and_a_queued_call_past_its_deadli
     }
     // Their callers are gone, but the three calls still sit behind the running one, so all four slots are taken.
     assert_eq!(
-        harness.resume_failure_kind("count".to_owned(), soon()),
+        harness.raw_resume_failure_kind("count".to_owned(), soon()),
         Some(Err(CallError::Busy))
     );
     std::fs::write(&release, "go").unwrap();
@@ -416,7 +431,7 @@ fn busy_refusals_and_late_answers_do_not_count_and_a_queued_call_past_its_deadli
 
     for _ in 0..4 {
         let late = harness
-            .resume_failure_kind(
+            .raw_resume_failure_kind(
                 "log-loop".to_owned(),
                 Instant::now() + Duration::from_millis(200),
             )
@@ -519,6 +534,7 @@ fn one_plugin_held_in_its_load_does_not_keep_another_from_turning_ready() {
 fn a_cap_trap_where_slow_file_imports_took_most_of_the_call_is_not_counted() {
     let layout = Layout::new(&["trap-call"], &[]);
     let registry = HarnessRegistry::scan(&layout.folders);
+    wire_bearers(&registry);
     assert!(registry.delay_file_imports(Duration::from_millis(300)));
     registry.load_modules(&HostEngine::new(None).expect("engine"));
     let harness = registry.get("trap-call").unwrap();
@@ -547,7 +563,7 @@ fn reads_data_dir_is_refused_the_data_folder_and_allowed_its_own() {
     let harness = registry.get("reads-data-dir").unwrap();
     let read = |path: &Path| {
         harness
-            .resume_failure_kind(path.to_string_lossy().into_owned(), soon())
+            .raw_resume_failure_kind(path.to_string_lossy().into_owned(), soon())
             .unwrap()
             .unwrap()
             .unwrap()

@@ -1419,6 +1419,7 @@ impl LibraryService {
             home,
             cwd,
             env: &env,
+            profile_env: &profile.env,
         };
         let Some(native) = check.answer(|view, ctx| view.native_skill_roots(&places, mode, ctx))
         else {

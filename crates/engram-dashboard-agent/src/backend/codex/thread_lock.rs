@@ -238,7 +238,8 @@ pub(crate) fn scan_for_child(
 
 /// The lock directory as seen from **our process's** environment; `None` if the home cannot be found.
 ///
-/// ★Does not answer for a spawn carrying its own [`CODEX_HOME_ENV`]★ (profile env) — pass that home to [`lock_dir_under`].
+/// ★Does not answer for a spawn carrying its own [`CODEX_HOME_ENV`]★ (profile env) — [`plan_capture`] reads the child's env
+///   first ([`LockLayout::child_lock_dir`]).
 pub(crate) fn lock_dir() -> Option<PathBuf> {
     LockLayout::codex().our_lock_dir()
 }
@@ -263,8 +264,9 @@ fn thread_id_from_lock_name(path: &Path, extension: &str) -> Option<Uuid> {
     (id.hyphenated().to_string() == stem.to_ascii_lowercase()).then_some(id)
 }
 
-/// Only the rule of [`codex_home`] — split off so it can be measured without touching env, and so the settings
-/// check can apply it to an agent's own env. `None` only when `user_home` is `None` and no override is set.
+/// The codex home: `CODEX_HOME` when set and not empty, else `~/.codex` — taking the values as arguments so it can be
+/// measured without touching env, and so the settings check can apply it to an agent's own env. `None` only when
+/// `user_home` is `None` and no override is set.
 pub(super) fn codex_home_from(
     override_var: Option<OsString>,
     user_home: Option<PathBuf>,

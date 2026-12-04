@@ -588,6 +588,10 @@ impl ProbeChild for OsProbeChild {
             .cloned()
             .collect()
     }
+
+    fn stderr_lines(&self) -> u64 {
+        sync::lock(&self.stderr_tail).total_lines
+    }
 }
 
 /// Tree kill + bounded wait for exit. Sends kill even to a child that exited normally — the child may have left a grandchild.
@@ -1135,6 +1139,7 @@ mod tests {
         assert_eq!(tail.len(), STDERR_TAIL_LINES);
         assert_eq!(tail.first().map(String::as_str), Some("line6"));
         assert_eq!(tail.last().map(String::as_str), Some("key ***"));
+        assert_eq!(child.stderr_lines(), 13, "every line written, not the tail");
     }
 
     /// Windows cannot delete a folder the child holds as its working folder — dropping the child first lets it be deleted.

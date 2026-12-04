@@ -116,10 +116,10 @@ interface types {
     /// The control channel the host issued for this launch. The guest never sees the bearer token: it writes the
     /// placeholders below where the token or the name of the variable holding it belongs. Each placeholder carries a
     /// per-launch nonce (`{mcp_token:<nonce>}`, `{mcp_token_env:<nonce>}`), so text from users or presets never matches one.
-    /// The host substitutes them in two places only: in `write-file` contents when it writes a `materialize` result, and in
-    /// the args and env values of the final `launch-spec` (`terminal-launch`, or `chat-spec.launch`). `artifacts` go back
-    /// into `terminal-launch` and `chat-launch` unsubstituted. The environment variable that carries the token is set by
-    /// the host on every launch with a control channel, never by the guest.
+    /// The host substitutes them in one place only: the args and env values of the final `launch-spec` (`terminal-launch`,
+    /// or `chat-spec.launch`). `materialize` gets no mail attachment, so `write-file` contents are never substituted, and
+    /// `artifacts` go back into `terminal-launch` and `chat-launch` unsubstituted. The environment variable that carries
+    /// the token is set by the host on every launch with a control channel, never by the guest.
     record mail-attachment {
         /// The MCP endpoint URL.
         url: string,
@@ -149,6 +149,9 @@ interface types {
     }
 
     /// Everything a launch-side export knows about one launch. Built before token injection (secret rule, ADR-0438).
+    /// What the host fills depends on the export: at `materialize` only `mode`, `cwd`, `extra-args`, `user-cli-path` and
+    /// `kit` — `agent-id` is empty, `epoch` 0, `session` `fresh`, `profile-env` empty and `mail` `none`; at `terminal-launch`
+    /// and `chat-launch` every field but `kit`, which is empty there (the materials come as the `artifacts` argument).
     record launch-req {
         agent-id: string,
         /// This incarnation of the agent; (`agent-id`, `epoch`) names one launch. An opaque token: compare it for equality

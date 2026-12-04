@@ -64,6 +64,45 @@ pub fn inject_cli_entrance(env: &mut Vec<(String, String)>, endpoint: &ControlEn
     crate::backend::inject_cli_entrance(env, endpoint);
 }
 
+/// Whether `relative` names a place inside a folder by plain names only — `/` or `\\` between them; no empty name, `.`,
+///   `..`, `:`, trailing dot or space, and no Windows device name (`con`, `nul`, `com1` … with or without an extension).
+///   The same rule on every OS, so a path a guest names stays inside its folder and usable on Windows — the files a
+///   plugin guest asks the host to write (`materialize` fs-ops, probe scratch files) pass it.
+// ADR-0438
+pub fn plain_relative_path(relative: &str) -> bool {
+    let bad_name = |name: &str| {
+        name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains(':')
+            || name.ends_with(['.', ' '])
+            || is_device_name(name)
+    };
+    !relative.is_empty()
+        && !relative.split(['/', '\\']).any(bad_name)
+        && Path::new(relative)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+/// A Windows device name: the part before the first `.`, trailing spaces ignored, ASCII case-insensitive. Stricter than
+///   the platform's `is_reserved_device_name` (it adds `CONIN$`, `CONOUT$`, `COM0` and `LPT0`).
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        upper.strip_prefix(prefix).is_some_and(|rest| {
+            matches!(
+                rest,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    })
+}
+
 // ── pid-json ───────────────────────────────────────────────────────────────────────
 
 /// `pid-json`: the harness writes `<dir>/<subdir>/<PID>.json`, an object whose `pid` field is the writer's PID and whose
@@ -107,8 +146,9 @@ struct SessionFile {
     session_id: Option<Uuid>,
 }
 
-/// A JSON object with an optional `pid` (a `u32`) and an optional `field` (a UUID string); other keys are ignored. A value of
-///   the wrong type makes the whole file unreadable (`None`), as a typed parse would.
+/// A JSON object with an optional `pid` (a `u32`) and an optional `field` (a UUID string). Other keys are not read
+///   whatever their type (claude's `version` and `updatedAt` included); a wrong-typed `pid` or `field` makes the whole file
+///   unreadable (`None`).
 fn parse_session_json(bytes: &[u8], field: &str) -> Option<SessionFile> {
     let Value::Object(map) = serde_json::from_slice::<Value>(bytes).ok()? else {
         return None;

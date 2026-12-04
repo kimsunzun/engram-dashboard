@@ -4,7 +4,7 @@
 //! either side fails to compile here instead of being dropped.
 // ADR-0438
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -31,6 +31,10 @@ use serde_json::Value;
 
 use crate::bindings::engram::agent_harness::host as wh;
 use crate::bindings::engram::agent_harness::types as w;
+use crate::imports::is_engram_name;
+
+/// The env-name prefix the host reserves (the secret rule): `ENGRAM_*`, compared ASCII case-insensitively.
+const ENGRAM_PREFIX: &str = "ENGRAM_";
 
 fn same<T>(value: T) -> T {
     value
@@ -314,27 +318,42 @@ impl From<w::SkillFormat> for api::SkillFormat {
 // Agent types do not mirror the WIT field for field (paths are `PathBuf`, JSON is a `Value`, codes are `&'static str`),
 // so these are functions, each naming every field it carries.
 
-/// A word the agent types keep as `&'static str` (notice codes, usage detail kinds, the usage vendor key) taken from a
-///   manifest or a guest answer: each distinct word is leaked once and reused. Bounded — at most [`MAX_WORDS`] words of at
-///   most [`MAX_WORD_BYTES`] each; past that `Err`, so a guest cannot grow it without end.
-pub(crate) fn word(text: &str) -> Result<&'static str, String> {
-    static WORDS: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+/// A word the agent types keep as `&'static str` (notice codes, usage detail kinds, the usage vendor key) taken from
+///   `plugin`'s manifest or guest answers: each distinct word is leaked once and reused by every plugin. Bounded per plugin
+///   — at most [`MAX_WORDS_PER_PLUGIN`] distinct words of at most [`MAX_WORD_BYTES`] each; past that `Err` — so no guest
+///   grows it without end, and one plugin's words never use up another's budget.
+pub(crate) fn word(plugin: &str, text: &str) -> Result<&'static str, String> {
+    #[derive(Default)]
+    struct Words {
+        leaked: BTreeSet<&'static str>,
+        by_plugin: BTreeMap<String, BTreeSet<&'static str>>,
+    }
+    static WORDS: Mutex<Option<Words>> = Mutex::new(None);
     if text.len() > MAX_WORD_BYTES {
         return Err(format!("a word over {MAX_WORD_BYTES} bytes"));
     }
-    let mut words = engram_dashboard_base::sync::lock(&WORDS);
-    if let Some(known) = words.get(text) {
+    let mut guard = engram_dashboard_base::sync::lock(&WORDS);
+    let words = guard.get_or_insert_with(Words::default);
+    let used = words.by_plugin.entry(plugin.to_owned()).or_default();
+    if let Some(known) = used.get(text) {
         return Ok(known);
     }
-    if words.len() >= MAX_WORDS {
-        return Err(format!("more than {MAX_WORDS} distinct words"));
+    if used.len() >= MAX_WORDS_PER_PLUGIN {
+        return Err(format!("more than {MAX_WORDS_PER_PLUGIN} distinct words"));
     }
-    let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
-    words.insert(leaked);
-    Ok(leaked)
+    let word = match words.leaked.get(text) {
+        Some(known) => *known,
+        None => {
+            let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
+            words.leaked.insert(leaked);
+            leaked
+        }
+    };
+    used.insert(word);
+    Ok(word)
 }
 
-const MAX_WORDS: usize = 1024;
+const MAX_WORDS_PER_PLUGIN: usize = 1024;
 const MAX_WORD_BYTES: usize = 128;
 
 /// A path as guest text. Guest strings are UTF-8, so a path that is not is refused rather than converted lossily — a
@@ -649,14 +668,14 @@ pub(crate) fn mode_loads(loads: api::ModeLoads) -> ModeLoads {
     }
 }
 
-pub(crate) fn notice_codes(codes: api::NoticeCodes) -> Result<NoticeCodes, String> {
+pub(crate) fn notice_codes(plugin: &str, codes: api::NoticeCodes) -> Result<NoticeCodes, String> {
     let api::NoticeCodes {
         omitted,
         folder_omitted,
         same_name,
         hooks_omitted,
     } = codes;
-    let code = |text: Option<String>| text.as_deref().map(word).transpose();
+    let code = |text: Option<String>| text.as_deref().map(|text| word(plugin, text)).transpose();
     Ok(NoticeCodes {
         omitted: code(omitted)?,
         folder_omitted: code(folder_omitted)?,
@@ -792,7 +811,10 @@ pub(crate) fn native_skill_roots(roots: api::NativeSkillRoots) -> NativeSkillRoo
 
 // ── usage ──
 
-/// The probe the guest described, and its policy (`timeout-ms` · `cooldown-ms`).
+/// The probe the guest described, and its policy (`timeout-ms` · `cooldown-ms`). Secret rule: every inherited `ENGRAM_*`
+///   name is removed from the probe's env (the daemon's own may hold a control token, and what the probe prints goes into
+///   the guest), and an `ENGRAM_*` name the guest sets is dropped (the WIT reserves them to the host).
+// ADR-0438
 pub(crate) fn probe_script(spec: api::ProbeSpec) -> (ProbeScript, UsagePolicy) {
     let api::ProbeSpec {
         program,
@@ -807,13 +829,25 @@ pub(crate) fn probe_script(spec: api::ProbeSpec) -> (ProbeScript, UsagePolicy) {
         cooldown_ms,
     } = spec;
     let millis = |ms: u32| Duration::from_millis(u64::from(ms));
+    let (engram_set, env_set): (Vec<_>, Vec<_>) = env_set
+        .into_iter()
+        .partition(|(name, _)| is_engram_name(name));
+    if !engram_set.is_empty() {
+        tracing::warn!(
+            dropped = engram_set.len(),
+            "usage probe spec: ENGRAM_* names the guest set are dropped (secret rule)"
+        );
+    }
+    let mut env_remove_prefixes = env_remove_prefixes;
+    env_remove_prefixes.push(ENGRAM_PREFIX.to_owned());
     let script = ProbeScript {
         program,
         args,
         env_set,
         env_remove,
         env_remove_prefixes,
-        // The WIT record gains `env-keep` with the built-in guest (S52.3b chunk 4a); until then nothing is kept.
+        // No kept names: the WIT record has no `env-keep` field. A kept name wins over every removal, so one that lands
+        //   here must drop `ENGRAM_*` names first, or the removal above stops holding (secret rule).
         env_keep: Vec::new(),
         files: files
             .into_iter()
@@ -878,21 +912,22 @@ fn window(window: api::WindowObs) -> WindowObs {
 }
 
 /// `Err` = a detail kind past the word bound ([`word`]).
-fn usage_detail(detail: api::UsageDetail) -> Result<UsageDetail, String> {
+fn usage_detail(plugin: &str, detail: api::UsageDetail) -> Result<UsageDetail, String> {
     let api::UsageDetail {
         kind,
         code,
         upstream,
     } = detail;
     Ok(UsageDetail {
-        kind: word(&kind)?,
+        kind: word(plugin, &kind)?,
         code,
         upstream: upstream.as_deref().and_then(UpstreamText::non_blank),
     })
 }
 
-/// An active observation of `vendor` (`usage-parse`).
+/// An active observation of `vendor` (`usage-parse` of `plugin`).
 pub(crate) fn observation(
+    plugin: &str,
     vendor: UsageVendorKey,
     observation: api::UsageObservation,
 ) -> Result<UsageObservation, String> {
@@ -920,11 +955,13 @@ pub(crate) fn observation(
         }),
         plan,
         source: UsageSource::Active,
-        limits_unavailable: limits_unavailable.map(usage_detail).transpose()?,
+        limits_unavailable: limits_unavailable
+            .map(|detail| usage_detail(plugin, detail))
+            .transpose()?,
     })
 }
 
-pub(crate) fn probe_failure(error: api::ProbeError) -> Result<ProbeFailure, String> {
+pub(crate) fn probe_failure(plugin: &str, error: api::ProbeError) -> Result<ProbeFailure, String> {
     let api::ProbeError { kind, detail } = error;
     let error = match kind {
         api::ProbeErrorKind::NotInstalled => ProbeError::NotInstalled,
@@ -941,6 +978,53 @@ pub(crate) fn probe_failure(error: api::ProbeError) -> Result<ProbeFailure, Stri
     };
     Ok(ProbeFailure {
         error,
-        detail: detail.map(usage_detail).transpose()?,
+        detail: detail
+            .map(|detail| usage_detail(plugin, detail))
+            .transpose()?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_plugin_has_its_own_word_budget_and_words_are_shared() {
+        let a = format!("word-budget-a-{}", std::process::id());
+        let b = format!("word-budget-b-{}", std::process::id());
+        for i in 0..MAX_WORDS_PER_PLUGIN {
+            word(&a, &format!("w{i}")).unwrap();
+        }
+        assert!(word(&a, "one-too-many").is_err());
+        assert!(word(&a, "w0").is_ok(), "a known word is no new one");
+        let shared = word(&b, "w0").expect("another plugin's budget is its own");
+        assert!(std::ptr::eq(shared, word(&a, "w0").unwrap()), "leaked once");
+        assert!(word(&b, &"x".repeat(MAX_WORD_BYTES + 1)).is_err());
+    }
+
+    fn spec(env_set: Vec<(String, String)>) -> api::ProbeSpec {
+        api::ProbeSpec {
+            program: "p".into(),
+            args: Vec::new(),
+            env_set,
+            env_remove: Vec::new(),
+            env_remove_prefixes: vec!["X_".into()],
+            files: Vec::new(),
+            steps: Vec::new(),
+            grace_ms: 0,
+            timeout_ms: 1,
+            cooldown_ms: 1,
+        }
+    }
+
+    #[test]
+    fn a_probe_always_removes_engram_names_and_never_sets_one() {
+        let (script, _) = probe_script(spec(vec![
+            ("KEEP".into(), "1".into()),
+            ("Engram_Token".into(), "forged".into()),
+        ]));
+        assert_eq!(script.env_set, [("KEEP".to_owned(), "1".to_owned())]);
+        assert_eq!(script.env_remove_prefixes, ["X_", "ENGRAM_"]);
+        assert!(script.env_keep.is_empty());
+    }
 }

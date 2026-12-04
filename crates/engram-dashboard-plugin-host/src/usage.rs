@@ -1,15 +1,17 @@
 //! The usage probe of a plugin harness ([`UsageProbe`]): the guest's `usage-probe-spec` describes the probe once, when
 //! the prober is asked for; the host runs it over the receiver's spawner ([`run_probe_script`] — a guest never starts a
-//! process); then the guest's `usage-parse` reads what the run saw. A deadline before the answer is the host's own
-//! timeout, and `usage-parse` is not called then.
+//! process); then the guest's `usage-parse` reads what the run saw, within a call budget of its own ([`CALL_CAP`] — the run
+//! may have used its deadline up). A deadline before the answer is the host's own timeout, and `usage-parse` is not
+//! called then.
 // ADR-0438
 // ADR-0439
 // ADR-0441
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
-use engram_dashboard_agent::backend::{CallCtx, HarnessCallError};
+use engram_dashboard_agent::backend::{CallCtx, HarnessCallError, CALL_CAP};
 use engram_dashboard_agent::usage::{
     run_probe_script, ProbeEnv, ProbeError, ProbeFailure, ProbeScript, UsageObservation,
     UsagePolicy, UsageProbe, UsageVendorKey,
@@ -39,20 +41,24 @@ impl PluginUsageProbe {
         if !harness.overrides(export) {
             return Ok(None);
         }
-        let req = api::ProbeReq {
-            resolved_cli: harness
-                .manifest()
-                .cli
-                .as_deref()
-                .and_then(|cli| resolve_program(cli, &[], &[], Path::new(".")).ok())
-                .map(|resolved| resolved.path.to_string_lossy().into_owned()),
-        };
+        let resolved_cli = harness
+            .manifest()
+            .cli
+            .as_deref()
+            .and_then(|cli| resolve_program(cli, &[], &[], Path::new(".")).ok())
+            .map(|resolved| convert::utf8(&resolved.path))
+            .transpose()
+            .map_err(|why| HarnessCallError::Refused(format!("{export}: {why}")))?;
+        let req = api::ProbeReq { resolved_cli };
         harness.bearers().check(export, &[&req])?;
-        let Some(spec) = answered(export, harness.usage_probe_spec(req, ctx.deadline()))? else {
+        let Some(spec) = answered(export, harness.guest_usage_probe_spec(req, ctx.deadline()))?
+        else {
             return Ok(None);
         };
-        let key =
-            UsageVendorKey::new(convert::word(harness.id()).map_err(|why| malformed(export, why))?);
+        let key = UsageVendorKey::new(
+            convert::word(harness.plugin_id(), harness.id())
+                .map_err(|why| malformed(export, why))?,
+        );
         let (script, policy) = convert::probe_script(spec);
         Ok(Some(Arc::new(Self {
             harness: harness.clone(),
@@ -88,15 +94,19 @@ impl UsageProbe for PluginUsageProbe {
             .bearers()
             .check(export, &[&output])
             .map_err(unreadable)?;
-        match answered(export, self.harness.usage_parse(output, env.deadline))
-            .map_err(unreadable)?
+        // Its own budget: an answered run may end at `env.deadline` (grace, a blocked trailing write).
+        let parse_deadline = Instant::now() + CALL_CAP;
+        let plugin = self.harness.plugin_id();
+        match answered(
+            export,
+            self.harness.guest_usage_parse(output, parse_deadline),
+        )
+        .map_err(unreadable)?
         {
-            Ok(observation) => convert::observation(self.key, observation)
+            Ok(observation) => convert::observation(plugin, self.key, observation)
                 .map_err(|why| unreadable(malformed(export, why))),
-            Err(error) => {
-                Err(convert::probe_failure(error)
-                    .map_err(|why| unreadable(malformed(export, why)))?)
-            }
+            Err(error) => Err(convert::probe_failure(plugin, error)
+                .map_err(|why| unreadable(malformed(export, why)))?),
         }
     }
 }
