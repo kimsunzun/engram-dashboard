@@ -16,7 +16,8 @@ use engram_dashboard_protocol::{
 };
 use engram_dashboard_transport::testing::{ManualClock, MemoryEndpoint, MemoryNetwork};
 use engram_dashboard_transport::{
-    Arrival, Close, CloseCode, DisconnectCause, Frame, GaveUpReason, PeerState, QueueFullPolicy,
+    Arrival, Close, CloseCode, DialFailure, DisconnectCause, Frame, GaveUpReason, LinkRx, LinkTx,
+    PeerState, QueueFullPolicy,
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::task::JoinHandle;
@@ -134,6 +135,11 @@ struct Harness {
 
 impl Harness {
     fn new(now: Current) -> Self {
+        Self::with_dialer(now, MemoryNetwork::dialer)
+    }
+
+    /// A client whose link dials through `dialer`, given the harness's network.
+    fn with_dialer(now: Current, dialer: impl FnOnce(&MemoryNetwork) -> Arc<dyn Dialer>) -> Self {
         let net = MemoryNetwork::new();
         let clock = ManualClock::new();
         let record = Record::new(now);
@@ -141,7 +147,7 @@ impl Harness {
         let refusals = Arc::new(RecordingRefusals::new());
         let client = Arc::new(DaemonClient::new_on_link(
             Handle::current(),
-            net.dialer(),
+            dialer(&net),
             record.clone(),
             clock.handle(),
             events.clone(),
@@ -203,6 +209,55 @@ impl Harness {
             Frame::Text(auth) => (endpoint, auth),
             other => panic!("the first frame must be the Auth text, got {other:?}"),
         }
+    }
+
+    /// [`Self::next_link`] where a re-add can close a supervisor that already dialed: a link whose client end is gone without a frame
+    ///   is `None` — it can never send Auth.
+    async fn next_live_link(&self) -> Option<(Arc<MemoryEndpoint>, String)> {
+        wait_for("a link is opened", || self.net.open_endpoints() > 0).await;
+        let endpoint = self.net.accept().unwrap();
+        let mut frames = Vec::new();
+        wait_for(
+            "the Auth frame is written or the client end is gone",
+            || {
+                frames.extend(endpoint.frames());
+                !frames.is_empty() || endpoint.client_gone()
+            },
+        )
+        .await;
+        if frames.is_empty() {
+            return None;
+        }
+        match frames.remove(0) {
+            Frame::Text(auth) => Some((endpoint, auth)),
+            other => panic!("the first frame must be the Auth text, got {other:?}"),
+        }
+    }
+
+    /// Answers every link's Auth with `Hello` until `done`; returns the links it served (keep them — a dropped endpoint cuts its
+    ///   link) and how many it skipped as abandoned ([`Self::next_live_link`]).
+    async fn serve_links_until(
+        &self,
+        what: &str,
+        mut done: impl FnMut() -> bool,
+    ) -> (Vec<Arc<MemoryEndpoint>>, usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut served = Vec::new();
+        let mut skipped = 0;
+        while !done() {
+            assert!(Instant::now() < deadline, "not reached within 10 s: {what}");
+            if self.net.open_endpoints() > 0 {
+                match self.next_live_link().await {
+                    Some((endpoint, _)) => {
+                        endpoint.push(hello());
+                        served.push(endpoint);
+                    }
+                    None => skipped += 1,
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        (served, skipped)
     }
 
     /// Connects and lets the daemon accept.
@@ -4482,18 +4537,17 @@ async fn two_concurrent_starts_spawn_once_and_the_second_attaches() {
         !second.is_finished(),
         "the second answers only once its attach answered"
     );
-    // Each start attaches; a second attach before the first connected re-adds the handle — serve every link.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut served = Vec::new();
-    while !(first.is_finished() && second.is_finished()) {
-        assert!(Instant::now() < deadline, "the starts did not answer");
-        if h.net.open_endpoints() > 0 {
-            let (endpoint, _) = h.next_link().await;
-            endpoint.push(hello());
-            served.push(endpoint);
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    // ADR-0442: each start attaches, and a second attach before the first connected re-adds the handle — serve every link. The
+    //   re-add closes the first supervisor, which may already have dialed: if it closes before writing Auth, that link is skipped (at most one).
+    let (_served, skipped) = h
+        .serve_links_until("the starts answered", || {
+            first.is_finished() && second.is_finished()
+        })
+        .await;
+    assert!(
+        skipped <= 1,
+        "only the replaced handle's dial is abandoned: {skipped}"
+    );
     joined("the first start", first).await.expect("spawned");
     joined("the second start", second).await.expect("attached");
     assert_eq!(
@@ -4503,6 +4557,100 @@ async fn two_concurrent_starts_spawn_once_and_the_second_attaches() {
     );
     assert_eq!(search.searches(), 2);
     assert_eq!(search.launches(), 1, "one spawn");
+}
+
+/// The memory network with its first dial held: that dial opens its link, reports it, then waits for the release — a dial in flight
+///   that a re-add can close.
+struct GatedDial {
+    net: MemoryNetwork,
+    gate: Mutex<Option<(mpsc::Sender<()>, oneshot::Receiver<()>)>>,
+}
+
+impl Dialer for GatedDial {
+    fn dial(
+        &self,
+        addr: &Address,
+    ) -> BoxFuture<'_, Result<(Box<dyn LinkTx>, Box<dyn LinkRx>), DialFailure>> {
+        let held = self.gate.lock().unwrap().take();
+        let opening = self.net.dial(addr);
+        Box::pin(async move {
+            let link = opening.await;
+            if let Some((entered, release)) = held {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
+            link
+        })
+    }
+}
+
+// ADR-0442 — a re-add closes the first supervisor while its dial is in flight: that link never gets Auth, and both connects answer
+//   on the new handle's link.
+#[tokio::test]
+async fn a_re_add_during_the_first_dial_abandons_that_link_and_both_connects_answer_on_the_new_one()
+{
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, release_rx) = oneshot::channel();
+    let gate = Mutex::new(Some((entered_tx, release_rx)));
+    let h = Harness::with_dialer(live(), |net| {
+        Arc::new(GatedDial {
+            net: net.clone(),
+            gate,
+        })
+    });
+    let first = h.connect();
+    wait_for("the first dial opened its link", || {
+        entered.try_recv().is_ok()
+    })
+    .await;
+    let replaced = h.current_handle().await;
+    let second = h.connect();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.current_handle().await == replaced {
+        assert!(
+            Instant::now() < deadline,
+            "not reached within 10 s: the second connect re-added"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    // The closed supervisor may have dropped the held dial already — the release then has no receiver.
+    let _ = release.send(());
+    wait_for("the replaced handle ended", || {
+        h.link().dialer.registered() == 1
+    })
+    .await;
+    let_the_actor_run().await;
+    assert!(
+        !first.is_finished() && !second.is_finished(),
+        "no connect answers before the new handle's link is up"
+    );
+    let (served, skipped) = h
+        .serve_links_until("both connects answered", || {
+            first.is_finished() && second.is_finished()
+        })
+        .await;
+    assert_eq!(skipped, 1, "the replaced handle's link");
+    assert_eq!(served.len(), 1, "the new handle's link");
+    joined("the first connect", first)
+        .await
+        .expect("answered by the new handle");
+    joined("the second connect", second)
+        .await
+        .expect("connected");
+    assert_eq!(h.client.state(), ConnectionState::Connected);
+}
+
+#[tokio::test]
+async fn next_live_link_skips_a_link_whose_client_left_without_a_frame_and_serves_the_next() {
+    let h = Harness::new(live());
+    // What a closed supervisor leaves: a dialed link whose client end drops before any frame.
+    drop(h.net.dial(&Address::new("mem")).await.expect("dialed"));
+    let task = h.connect();
+    assert!(h.next_live_link().await.is_none(), "the abandoned link");
+    let (endpoint, auth) = h.next_live_link().await.expect("the connect's link");
+    assert!(auth.contains(TOKEN), "the record's credential");
+    endpoint.push(hello());
+    joined("connect", task).await.expect("connected");
 }
 
 // ADR-0442 — a start whose caller stopped waiting keeps the serialization and `Starting` until its search returns: no second start
