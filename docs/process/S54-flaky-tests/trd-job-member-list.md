@@ -1,6 +1,6 @@
 # S54 TRD 4 — the member-list test tolerates the transient exit gap
 
-- Status: draft 0.2 · 2026-12-05 · tracking T-59 · no new ADR (test-only; production completeness rule unchanged — the relaxed rule is held for a user decision, T-167).
+- Status: Implemented · draft 0.2 · 2026-12-05 · tracking T-59 · no new ADR (test-only; production completeness rule unchanged — the relaxed rule is held for a user decision, T-167).
 
 ## Scope
 `group::tests::a_dead_parent_held_open_is_off_the_list_and_reads_dead` (platform, `crates/engram-dashboard-platform/src/group/mod.rs`) failed on CI run 38225403350: "member list not complete within 4 tries — members 2 · listed 1 · asked 512 · not truncated".

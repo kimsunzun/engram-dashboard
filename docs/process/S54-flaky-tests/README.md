@@ -7,4 +7,4 @@ Known intermittent test failures that keep turning CI red, fixed at their root c
 - `usage::process::tests::drop_kills_the_whole_tree` (agent) — recurrence after S45. `trd-tree-kill-wait.md` — Implemented (ADR-0454).
 - `usage::scratch::tests::drop_retries_a_delete_that_fails_only_briefly` (agent) — T-157. `trd-scratch-drop-retry.md` — Implemented.
 - `launch::tests::a_mount_only_another_backends_entry_reaches_is_not_stat_ed_by_a_launch` (asset-library) and three sibling tests. `trd-asset-library-test-budgets.md` — Implemented.
-- `group::tests::a_dead_parent_held_open_is_off_the_list_and_reads_dead` (platform) — T-59.
+- `group::tests::a_dead_parent_held_open_is_off_the_list_and_reads_dead` (platform) — T-59. `trd-job-member-list.md` — Implemented (production rule held for a user decision, T-167).

@@ -235,6 +235,8 @@ impl JobObjectHandle {
 
     /// All PIDs of processes now in this Job (nested Jobs' members included; order meaningless). ★`Ok` only when complete★ — a list count
     ///   not equal to the Job's member count within the re-ask limit is `Err`; a missing member would read as "not ours".
+    /// While a member's termination is in progress the list can be briefly incomplete (`Err`) — the kernel drops it from the list before
+    ///   the member count, and the gap can outlast the member's handle signaling exit; callers fail closed on it.
     // ADR-0262
     pub(crate) fn member_pids(&self) -> io::Result<Vec<u32>> {
         self.member_pids_with_capacity(MEMBER_LIST_INITIAL)

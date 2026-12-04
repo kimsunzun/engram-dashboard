@@ -349,6 +349,8 @@ impl GroupRef {
     ///   complete within the retry limit → `Err` (a missing member is not read as "outside the group").
     /// ★A member that has just ended may linger briefly★ — it may leave the list later than the ending (the pinned-handle wait returning;
     ///   CI measurement 2026-10-01); judge liveness by the pinned handle ([`PinnedMember::exited`]), not the list.
+    /// While a member's termination is in progress the list can be briefly incomplete (`Err`), even after that member's handle signals
+    ///   exit — callers fail closed on it.
     pub fn member_pids(&self) -> io::Result<Vec<u32>> {
         #[cfg(windows)]
         {
@@ -1160,8 +1162,8 @@ mod tests {
         let _ = ping.wait();
     }
 
-    /// ① A parent that has ended but whose handle holds it (zombie) — it drops out of the group list and the list is complete (a zombie
-    ///   left only in the member count would keep the list incomplete forever and cleanup would never run once).
+    /// ① A parent that has ended but whose handle holds it (zombie) — it drops out of the group list and the list becomes complete (a
+    ///   zombie left only in the member count would keep the list incomplete forever and cleanup would never run once).
     /// From the pinned child's view that parent has ended — read as alive, leftovers are missed.
     #[cfg(windows)]
     #[test]
@@ -1212,13 +1214,30 @@ mod tests {
         drop(gate);
         // `parent` is still held — that handle pins P's process object.
 
-        // Right after the wait returns, P may still be in the list (`member_pids` docs) — wait only for it to drop out, not for
-        //   completeness (that must hold on every call).
-        let members = wait_until("P gone from the list (ended but held by a handle)", || {
-            let members = group.member_pids().expect(
-                "the list must be complete even with a member that ended but is held by a handle",
-            );
-            (!members.contains(&parent_pid)).then_some(members)
+        // Right after the wait returns, P may still be in the list, and while its termination is in progress the list may be briefly
+        //   incomplete (`member_pids` docs) — both read as "not yet". The bounded wait fails only if P never leaves a complete list; the
+        //   message then names which of the two the last answer was.
+        let mut last = String::new();
+        let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait_until(
+                "P gone from a complete list (ended but held by a handle)",
+                || match group.member_pids() {
+                    Ok(members) if members.contains(&parent_pid) => {
+                        last = format!("P still in a complete list {members:?}");
+                        None
+                    }
+                    Ok(members) => Some(members),
+                    Err(e) => {
+                        last = format!("the list is not complete — {e}");
+                        None
+                    }
+                },
+            )
+        }));
+        let members = waited.unwrap_or_else(|_| {
+            panic!(
+                "P never left a complete list (ended but held by a handle) — last answer: {last}"
+            )
         });
         assert!(
             members.contains(&child_pid),
