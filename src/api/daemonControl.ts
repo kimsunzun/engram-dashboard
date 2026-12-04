@@ -1,5 +1,5 @@
 // DaemonControl — the frontend's explicit daemon start/status surface (ADR-0021 §5): the band's 「Reconnect」, the LLM `connection.reconnect` and window.__ENGRAM_DAEMON__ (LLM · cdp.mjs) go through it (§5 LLM-first control). A window's boot never starts the daemon — the app process does at launch (ADR-0442). Daemon-only (ADR-0029): clientFactory always exposes DaemonDaemonControl.
-// ADR-0350 · ADR-0442 decision 9: no stop here — the shell owns the one stop path (tray Stop · Quit · the bus `daemon.stop`). A frontend stop calling client.disconnect() races that path.
+// ADR-0350 · ADR-0451: no stop here — the shell owns the one stop path (tray Stop · Quit; agents cannot stop the daemon). A frontend stop calling client.disconnect() races that path.
 // ★ensure/reconnect separation (ADR-0021 invariant)★: only start triggers a spawn; the wsTransport reconnect loop never calls this surface (attach-only). If the daemon is stopped, reconnect cannot attach and the state stays 'down' until the user starts again.
 
 import { invoke } from '@tauri-apps/api/core'

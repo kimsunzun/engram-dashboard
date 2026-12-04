@@ -3165,6 +3165,33 @@ async fn forward_drops_a_webview_usage_subscribe() {
     );
 }
 
+// A webview `StopDaemon` fails the invoke and never reaches the daemon: no page (LLM · cdp) stops it — the shell's own stop
+// runs on its own dial. The marker being the next frame means nothing went out.
+// ADR-0451
+#[tokio::test]
+async fn forward_refuses_a_webview_stop_daemon_and_writes_nothing() {
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    for (force, kill_agents) in [(false, false), (true, true)] {
+        let cmd = serde_json::to_value(AgentCommand::StopDaemon {
+            force,
+            kill_agents,
+            request_id: RequestId::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            crate::commands::agent::forward_to_daemon(&h.client, cmd).await,
+            Err(crate::commands::agent::WEBVIEW_STOP_REFUSED.to_string())
+        );
+    }
+    let m = marker(&h.client);
+    assert_eq!(
+        label(&h.command(&endpoint).await),
+        m,
+        "the webview's StopDaemon does not go out on the socket"
+    );
+}
+
 // A broken command slot from the webview (envelope · reply) fails the invoke and never reaches the link. The slots are
 // raw, so the packet parse passes — unstopped, an envelope would go out as a fire-and-forget without an id (the
 // frontend's pending never rejects) and a reply would be refused by the daemon without an id (the frontend never learns

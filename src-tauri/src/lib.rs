@@ -66,7 +66,7 @@ fn on_relaunch(argv: &[String], show: impl FnOnce()) {
 }
 
 /// `RunEvent::ExitRequested`: `code: None` calls only `prevent`; `code: Some(_)` calls only `mark_exiting` and the exit goes on.
-// ADR-0443: zero windows never end the app — `None` is raised only when the last window is destroyed (tauri-runtime-wry 2.11.3), and a prevented request is not an exit, so it sets no exiting marker (the spare pool keeps rebuilding). Only `app.exit` (tray Quit · `quit_app` · boot main failure) exits.
+// ADR-0443: zero windows never end the app — `None` is raised only when the last window is destroyed (tauri-runtime-wry 2.11.3), and a prevented request is not an exit, so it sets no exiting marker (the spare pool keeps rebuilding). Only `app.exit` (tray Quit · boot main failure) exits.
 fn on_exit_request(code: Option<i32>, prevent: impl FnOnce(), mark_exiting: impl FnOnce()) {
     match code {
         None => prevent(),
@@ -295,7 +295,7 @@ pub fn run() {
                 Ok(client) => {
                     let client = std::sync::Arc::new(client);
                     // ── Plug the command table into that client (ADR-0155 decisions 4·5) ──
-                    // ★The order is the contract★: the table's spawn and stop ports hold this client, so the client must be up first; and the connection is not up yet, so the table is plugged in before the first envelope. If missed, commands the daemon delivered come back with a "no table" error.
+                    // ★The order is the contract★: the table's spawn port holds this client, so the client must be up first; and the connection is not up yet, so the table is plugged in before the first envelope. If missed, commands the daemon delivered come back with a "no table" error.
                     // ★Passes the **same** state · router · issuer as human clicks★, or a window an LLM created would not be in the list a person sees (ADR-0035).
                     match app.try_state::<crate::layout::LayoutState>() {
                         Some(state) => client.install_command_table(
@@ -469,7 +469,6 @@ pub fn run() {
             commands::get_usage_snapshot,
             commands::show_main_ui,
             commands::hide_main_ui,
-            commands::quit_app,
             commands::set_autostart,
             commands::get_autostart,
             commands::create_tab,
@@ -588,6 +587,24 @@ mod tests {
             || marked.set(marked.get() + 1),
         );
         (prevented.get(), marked.get())
+    }
+
+    /// No invoke a page (LLM · cdp) can call stops the daemon: Quit and the daemon stop are tray items only. The registered list is read from this file's
+    /// production part, so a re-added `quit_app` (or a stop invoke) under any of these names turns this red.
+    // ADR-0451
+    #[test]
+    fn no_registered_invoke_quits_the_app_or_stops_the_daemon() {
+        let source = include_str!("lib.rs");
+        let production = &source[..source.find("#[cfg(test)]").expect("the test module")];
+        let start = production
+            .find("generate_handler![")
+            .expect("the invoke list");
+        let list =
+            &production[start..start + production[start..].find("])").expect("the list ends")];
+        assert!(list.contains("commands::show_main_ui,"), "{list}");
+        for name in ["quit_app", "daemon_shutdown", "daemon_stop", "stop_daemon"] {
+            assert!(!list.contains(name), "{name} is registered: {list}");
+        }
     }
 
     fn relaunch_shows(args: &[&str]) -> bool {

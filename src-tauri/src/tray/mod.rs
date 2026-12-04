@@ -3,7 +3,7 @@
 //! ## Structure (3 layers — CLAUDE.md 「코어 격리」 · 「LLM-우선 제어」)
 // hangul-ok-end
 //! - [`core`] — pure (no OS/Tauri/discovery): the MenuAction intent enum, menu_id↔action mapping, the daemon item and the menu's item views, IconState, `to_grayscale_rgba`. The unit-test target.
-//! - [`actions`] — impure shared side effects (show/hide windows, `quit_app`, `refresh_tray_icon`, the check-item toggles, the tray's failure boxes) so the tray handler and the command call the same function.
+//! - [`actions`] — impure shared side effects (show/hide windows, `quit_app`, `refresh_tray_icon`, the check-item toggles, the tray's failure boxes) so the tray handler and the invoke commands call the same function (Quit has no invoke — ADR-0451).
 //! - This file (`mod.rs`) — Tauri wiring: TrayIconBuilder, menu creation, `on_menu_event` dispatch, the two icon sets (TrayIcons state), the menu item handles (TrayItems state) and the one render that writes them ([`post_render`] — ADR-0444).
 
 pub mod actions;
@@ -278,8 +278,8 @@ pub fn spawn_daemon_observer(app: &AppHandle) {
         .ok();
 }
 
-/// Applies each stop flight's end and each daemon a start found to the tray's liveness (ADR-0444), whatever the origin (tray, bus
-///   `daemon.stop`, quit, the launch start, a request), and renders the menu for every change (a start or stop beginning or
+/// Applies each stop flight's end and each daemon a start found to the tray's liveness (ADR-0444), whatever the origin (tray, quit,
+///   the launch start, a request), and renders the menu for every change (a start or stop beginning or
 ///   ending): a thread waits on the client's `daemon_op` watch and runs [`actions::OpWatch::steps`] for each value it reads, the
 ///   value present when it starts included. Spawned once in setup after [`build_tray`]; with no client there is no operation to
 ///   follow.

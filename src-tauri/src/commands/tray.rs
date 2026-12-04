@@ -33,9 +33,4 @@ pub struct ShowMainUiReply {
 pub fn hide_main_ui(app: tauri::AppHandle) {
     actions::hide_main_ui(&app);
 }
-
-// Full app quit — ends the daemon this app started, then exits (`actions::quit_app`, ADR-0445). Same as the tray 「Quit」 item.
-#[tauri::command]
-pub fn quit_app(app: tauri::AppHandle) {
-    actions::quit_app(&app);
-}
+// ADR-0451: no quit invoke — Quit stops the daemon, so only the tray 「Quit」 item (a person) runs it; a page (LLM · cdp) cannot.

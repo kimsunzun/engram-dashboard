@@ -99,7 +99,7 @@ pub enum AgentCommand {
     /// Query the whole agent list (the daemon also auto-pushes right after connecting, but explicit queries are allowed too).
     /// The response is [`AgentEvent::AgentList`] with request_id attached (dedicated reply).
     ListAgents { request_id: RequestId },
-    /// Daemon shutdown (§5 LLM control). force=true shuts down even with active agents, kill_agents=true cleans them up together.
+    /// Daemon shutdown. force=true shuts down even with active agents, kill_agents=true cleans them up together. Only the shell's stop flight sends it (tray Stop · Quit); the shell refuses it from a webview (ADR-0451).
     StopDaemon {
         force: bool,
         kill_agents: bool,

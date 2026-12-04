@@ -1,5 +1,5 @@
 // The connection band's actions on the LLM surface (TRD S36 §3-6 · ADR-0350) — `connection.status` and
-//   `connection.reconnect` on `window.__engramCmd`. The stop is the shell's bus `daemon.stop`, not here (ADR-0442 decision 9).
+//   `connection.reconnect` on `window.__engramCmd`. No stop here or anywhere on the LLM surface (ADR-0451).
 //
 // ★Main window only★: popouts and the spare window show the band text only.
 // ★No `help`★ — they stay off the daemon bus: in every state with a band the shell has no daemon link

@@ -710,6 +710,33 @@ mod tests {
         }
     }
 
+    /// Agents cannot stop the daemon (ADR-0451): no rendered screen, not the raw help file and not the priming names
+    /// `daemon.stop`, and the agent screen says the person stops it from the tray, so an agent asked to stop it passes that on.
+    // ADR-0451
+    #[test]
+    fn no_help_text_offers_an_agent_daemon_stop() {
+        let _env = env_guard();
+        let source = HelpSource::new(repo_root());
+        let priming = std::fs::read_to_string(repo_root().join("builtin/instructions/priming.md"))
+            .expect("the priming file exists");
+        let agent = screen_of(&source, Some(CLI_GROUP_AGENT));
+        for words in [
+            "Agents cannot stop or restart the daemon",
+            "tray (Stop daemon",
+        ] {
+            assert!(agent.contains(words), "{words}: {agent}");
+        }
+        let screens = HelpTopic::ALL
+            .iter()
+            .map(|topic| screen_of(&source, topic.group_word()));
+        for text in [priming, shipped_file()].into_iter().chain(screens) {
+            assert!(
+                !text.contains("daemon.stop"),
+                "an agent daemon stop is offered: {text}"
+            );
+        }
+    }
+
     /// The root screen's library line and the priming's pointer line name the file operations (move · copy · delete ·
     /// restore), so an agent asked to move or delete a library file finds the library screen from either (ADR-0419).
     // ADR-0419

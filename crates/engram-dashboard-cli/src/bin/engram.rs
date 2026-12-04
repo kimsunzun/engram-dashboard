@@ -1418,7 +1418,7 @@ fn exit_code_for_agent_response(agent: &ParsedAgent, status: u16, resp_body: &st
     //   the old shape then reports a successful operation as exit 2. Written only as a candidate: the CLI cannot know the daemon's build
     //   generation.
     eprintln!(
-        "{CLI_EXE_NAME}: one possible cause is a daemon from an older build — rebuilding this CLI does not relink a daemon that is already running, so restart the daemon and retry before reporting it (`cargo build` alone is not enough)"
+        "{CLI_EXE_NAME}: one possible cause is a daemon from an older build — rebuilding this CLI does not relink a daemon that is already running, so ask the person to restart the daemon from the tray (Stop daemon, then Start daemon) and retry before reporting it (`cargo build` alone is not enough)"
     );
     EXIT_MALFORMED_SUCCESS
 }
@@ -1784,7 +1784,7 @@ fn exit_code_for_call_response(
     // The same candidate cause as the old family — the path where this exit 2 happens most often in dev is a build generation gap, not a
     //   daemon defect.
     eprintln!(
-        "{CLI_EXE_NAME}: one possible cause is a daemon from an older build — rebuilding this CLI does not relink a daemon that is already running, so restart the daemon and retry before reporting it (`cargo build` alone is not enough)"
+        "{CLI_EXE_NAME}: one possible cause is a daemon from an older build — rebuilding this CLI does not relink a daemon that is already running, so ask the person to restart the daemon from the tray (Stop daemon, then Start daemon) and retry before reporting it (`cargo build` alone is not enough)"
     );
     EXIT_MALFORMED_SUCCESS
 }

@@ -1,4 +1,4 @@
-//! The one stop path — [`DaemonClient::stop_daemon`] (TRD S21 trd-3-2-u5 §3-3). Tray 「Stop daemon」, app exit and the bus `daemon.stop` (`layout::commands`) run it; the band has no stop button (ADR-0356). The wire half is `link::stop`.
+//! The one stop path — [`DaemonClient::stop_daemon_blocking`] (TRD S21 trd-3-2-u5 §3-3). Tray 「Stop daemon」 and app exit run it; the band has no stop button (ADR-0356), and no agent path does (ADR-0451 — the bus has no daemon stop). The wire half is `link::stop`.
 //! - One flight per client (R2): a stop while one runs joins it and gets its outcome; the first caller's plan rules. A [`StopPlan::Exit`] joiner waits only its own bound.
 //! - One absolute clock (R13): every deadline is measured from flight start (the instant the starting caller asked — the blocking wrapper takes it before its spawn) on the client's one clock, the `daemon.json` read and its retries included. [`StopPlan::User`] = 10 s graceful + 3 s margin, [`StopPlan::Exit`] = 3 s + 1 s.
 //! - Order (R1): target resolved once (the kill uses this identity, never a re-read) → the stop client → "gone" polled → the identity-checked kill (at once when nothing was sent, at the graceful deadline when it was; never without a start time; `Exit` on Windows only — ADR-0445) → the attach-only re-add fired, not awaited (not for `Exit`).
@@ -34,7 +34,7 @@ use crate::discovery::{PidLiveness, RealLiveness};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopPlan {
-    /// A user asked (tray · bus `daemon.stop`): 10 s graceful, then the identity-checked kill.
+    /// The person asked (tray 「Stop daemon」): 10 s graceful, then the identity-checked kill.
     User,
     /// The app exits (ADR-0026): 3 s, then on Windows the identity-checked kill (ADR-0445); unix never kills. The app exits whatever the outcome.
     Exit,
@@ -65,12 +65,11 @@ impl StopPlan {
 pub enum StopOrigin {
     Tray,
     AppExit,
-    Command,
 }
 
-/// How a stop ended (the `daemon.stop` answer's `outcome`): `closed` — the daemon exited after the stop request · `killed` — it
-/// was killed after an identity check (the request could not be sent, or it did not exit in time) · `timeout` — it may still run (no identity, never
-/// killed, or the flight deadline passed; see the reason) · `no_target` — there was no daemon this app may stop.
+/// How a stop ended: `Closed` — the daemon exited after the stop request · `Killed` — it
+/// was killed after an identity check (the request could not be sent, or it did not exit in time) · `Timeout` — it may still run (no identity, never
+/// killed, or the flight deadline passed; see the reason) · `NoTarget` — there was no daemon this app may stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopOutcome {
     Closed,
@@ -79,19 +78,7 @@ pub enum StopOutcome {
     NoTarget,
 }
 
-impl StopOutcome {
-    /// The word the `daemon.stop` answer carries (the declaration macro carries it as a string).
-    pub fn as_wire(self) -> &'static str {
-        match self {
-            StopOutcome::Closed => "closed",
-            StopOutcome::Killed => "killed",
-            StopOutcome::Timeout => "timeout",
-            StopOutcome::NoTarget => "no_target",
-        }
-    }
-}
-
-/// Why a stop ended `no_target` or `timeout` — the `daemon.stop` answer's `reason` ([`Self::as_wire`]).
+/// Why a stop ended `no_target` or `timeout` — logged with the flight's end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
     NoRecord,
@@ -106,24 +93,6 @@ pub enum StopReason {
     StillRunning,
     FlightExpired,
     StopFailed,
-}
-
-impl StopReason {
-    /// The word the `daemon.stop` answer carries in `reason` (snake_case).
-    pub fn as_wire(self) -> &'static str {
-        match self {
-            StopReason::NoRecord => "no_record",
-            StopReason::RecordUnreadable => "record_unreadable",
-            StopReason::RecordBroken => "record_broken",
-            StopReason::RecordBusy => "record_busy",
-            StopReason::DeadPid => "dead_pid",
-            StopReason::NewerDaemon => "newer_daemon",
-            StopReason::NoIdentity => "no_identity",
-            StopReason::StillRunning => "still_running",
-            StopReason::FlightExpired => "flight_expired",
-            StopReason::StopFailed => "stop_failed",
-        }
-    }
 }
 
 /// How one flight ended — `reason` is `None` where the outcome says it all (`closed` · `killed`).
@@ -196,7 +165,7 @@ const GONE_POLL: Duration = Duration::from_millis(100);
 //   it keeps "Exit never kills" until a real-process test pins it. The OS fact lives in the platform crate (ADR-0266).
 const EXIT_KILLS: bool = engram_dashboard_platform::group::OWNER_KILL_ENDS_MEMBERS;
 
-/// One stop flight without single-flight bookkeeping: steps 2–6 of R1 against `ports`, every deadline measured from `started` (the flight's start on `clock`). `resolved` gets the target's identity as soon as it is resolved (the flight's end and an `Exit` joiner's kill read it). The caller owns the re-add and expiry ([`DaemonClient::stop_daemon`]); a real-daemon test drives this directly (`tests/stop_smoke.rs`).
+/// One stop flight without single-flight bookkeeping: steps 2–6 of R1 against `ports`, every deadline measured from `started` (the flight's start on `clock`). `resolved` gets the target's identity as soon as it is resolved (the flight's end and an `Exit` joiner's kill read it). The caller owns the re-add and expiry (`Stopper::stop`, behind [`DaemonClient::stop_daemon_blocking`]); a real-daemon test drives this directly (`tests/stop_smoke.rs`).
 pub async fn stop_flight(
     ports: &StopPorts,
     clock: &Arc<dyn Clock>,
@@ -593,16 +562,7 @@ impl Stopper {
 }
 
 impl DaemonClient {
-    pub async fn stop_daemon(&self, plan: StopPlan, origin: StopOrigin) -> StopOutcome {
-        self.stop_daemon_with_reason(plan, origin).await.outcome
-    }
-
-    pub async fn stop_daemon_with_reason(&self, plan: StopPlan, origin: StopOrigin) -> StopResult {
-        let started = self.stopper.clock().now();
-        self.stopper.stop(plan, origin, started).await
-    }
-
-    /// [`Self::stop_daemon`] for a caller off the async runtimes (tray worker · `quit_app` on the main thread): runs it on the client's runtime and waits until the plan's flight deadline (R5); the re-add is fired, never awaited. The flight start is taken here before the spawn and the wait ends at the deadline measured from it — a slow spawn eats the flight's time, never extends the wait. Never call it on a client runtime thread: the flight runs there and a blocked worker could stall the flight it waits for.
+    /// The stop for its callers, all off the async runtimes (tray worker · tray Quit on the main thread): runs the flight on the client's runtime and waits until the plan's flight deadline (R5); the re-add is fired, never awaited. The flight start is taken here before the spawn and the wait ends at the deadline measured from it — a slow spawn eats the flight's time, never extends the wait. Never call it on a client runtime thread: the flight runs there and a blocked worker could stall the flight it waits for.
     pub fn stop_daemon_blocking(&self, plan: StopPlan, origin: StopOrigin) -> StopOutcome {
         debug_assert_ne!(
             std::thread::current().name(),

@@ -302,8 +302,8 @@ impl RouteState {
         }
         // ADR-0442: the re-add replaced the handle whose answer (a refusal, say) the start failed against, and the new handle has no
         //   answer yet — a cause from before it would ride on the re-add's first plain ①.
-        // ADR-0446 accepted limit: a tray Start that began before a stop's re-add (an LLM `daemon.stop`, or a tray Stop whose worker
-        //   was still queued, can land during it) loses its cause here and, with a window visible, opens no box; the cause is in the log.
+        // ADR-0446 accepted limit: a tray Start that began before a stop's re-add (a tray Stop whose worker was still queued can land
+        //   during it) loses its cause here and, with a window visible, opens no box; the cause is in the log.
         if self.view.start_began_at != self.view.stop_re_adds {
             tracing::debug!("a start failure from before a stop's re-add — not kept");
             return Vec::new();

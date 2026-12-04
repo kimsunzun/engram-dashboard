@@ -152,6 +152,10 @@ pub async fn forward_daemon_command(
     forward_to_daemon(&client, cmd).await
 }
 
+/// The refusal of a webview `StopDaemon` — the daemon is stopped only by the person (tray 「Stop daemon」 · Quit).
+pub(crate) const WEBVIEW_STOP_REFUSED: &str =
+    "StopDaemon is refused: a page cannot stop the daemon — the person stops it from the tray (Stop daemon) or with Quit";
+
 pub(crate) async fn forward_to_daemon(
     client: &DaemonClient,
     cmd: serde_json::Value,
@@ -161,6 +165,15 @@ pub(crate) async fn forward_to_daemon(
     // The command fields (envelope · reply · registration list) are raw text, so the parse above does not look at their shape — a broken field not stopped here would send an envelope one-way with no number (the frontend pending never rejected) and let the daemon receive a reply as a numberless rejection (the frontend never learns of the failure) (ADR-0272).
     let agent_cmd = crate::daemon_client::protocol_state::reseal_webview_command_slots(agent_cmd)
         .map_err(|e| format!("failed to parse the AgentCommand command field: {e}"))?;
+
+    // ADR-0451: a page (LLM · cdp) never stops the daemon — the shell's own stop is the tray and Quit, on its own one-shot dial (`daemon_client::link::stop`), never this path.
+    if matches!(
+        agent_cmd,
+        engram_dashboard_protocol::AgentCommand::StopDaemon { .. }
+    ) {
+        tracing::warn!("forward_daemon_command: webview StopDaemon refused (ADR-0451)");
+        return Err(WEBVIEW_STOP_REFUSED.to_string());
+    }
 
     // Daemon subscription ownership = src-tauri alone (ADR-0035/0037 — BLOCK-1): Subscribe/Unsubscribe the frontend sends are blocked (dropped) here, not passed to the daemon. Daemon subscribe and resubscribe are triggered only by the layout subscription delta (ViewManager authority, `send_subscription_delta` in commands/layout.rs) with `after_seq=the buffer's latest seq` (axis A) — the frontend forwarding `Subscribe{after_seq:null}` (FromOldest) from N windows would make the daemon replay FromOldest N times and collapse the monotonic shared-buffer seq (the lossless premise). The frontend ProtocolClient does not send Subscribe on the first subscribeOutput, but `resubscribeAll` (reconnect resume) or a future carrier change could, so Rust ignores it as a second line of defense (either way 0 direct daemon subscriptions).
     // The usage subscription (`UsageSubscribe`) is also shell-only (TRD S21 usage-limit-slot §1-7): the interest is computed by the shell from the layout and only the connection task uses that set; one webview page reaching the daemon would diverge the shell's `sent` set from the daemon subscription — it has no request_id, so unblocked it goes straight to the fire-and-forget below.

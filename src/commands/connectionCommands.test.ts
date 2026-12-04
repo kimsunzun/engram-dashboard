@@ -1,4 +1,4 @@
-// connection.status · connection.reconnect — the band's LLM path (TRD S36 §3-6). The stop is the shell's bus `daemon.stop` (`tests/layout_commands.rs`).
+// connection.status · connection.reconnect — the band's LLM path (TRD S36 §3-6). No LLM path stops the daemon (ADR-0451).
 //
 // The registration is checked through the manifest (`./contributions`, the reason = the head of
 // renderModeCommands.test.ts) in a main and in a popout window; the replies with fake dependencies.
@@ -48,7 +48,7 @@ describe('connection commands — main window only', () => {
     const all = await registeredIn('#/')
     const cmds = all.filter(c => IDS.includes(c.id))
     expect(cmds.map(c => c.id).sort()).toEqual([...IDS].sort())
-    // ADR-0442 decision 9: the stop is the shell's bus `daemon.stop` only — an in-page one would be a second surface.
+    // ADR-0451: agents cannot stop the daemon — no in-page stop either.
     expect(all.map(c => c.id)).not.toContain('daemon.stop')
     for (const c of cmds) expect(c.help, c.id).toBeUndefined()
   })

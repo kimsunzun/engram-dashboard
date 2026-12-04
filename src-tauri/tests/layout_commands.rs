@@ -8,9 +8,7 @@
 //! What real code does not cover is listed at the section 「byte path walked by the connection drive」.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -38,15 +36,14 @@ use engram_dashboard_lib::daemon_client::link::wire::ShellWire;
 use engram_dashboard_lib::daemon_client::protocol_state::{
     command_request_id, decls_from_wire, envelope_from_wire, event_reply_request_id,
 };
-use engram_dashboard_lib::daemon_client::shutdown::{StopOutcome, StopReason, StopResult};
 use engram_dashboard_lib::layout::apply;
 use engram_dashboard_lib::layout::commands::{
-    make_table, DaemonStop, DaemonStopArgs, LayoutGetArgs, LayoutPorts, RestoreAnswerArgs,
-    RestoreStatusArgs, SettingsGetArgs, SettingsResetArgs, SettingsSchemaArgs, SettingsSetArgs,
-    SlotPopoutArgs, SplitListArgs, SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs,
-    WindowCloseArgs, WindowGetThemeArgs, WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs,
-    WindowMinimizeArgs, WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs,
-    WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
+    make_table, LayoutGetArgs, LayoutPorts, RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs,
+    SettingsResetArgs, SettingsSchemaArgs, SettingsSetArgs, SlotPopoutArgs, SplitListArgs,
+    SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs, WindowCloseArgs,
+    WindowGetThemeArgs, WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs, WindowMinimizeArgs,
+    WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs, WindowUnmaximizeArgs, CATALOG_VERSION,
+    COMMAND_SPECS,
 };
 use engram_dashboard_lib::layout::geometry::Insets;
 use engram_dashboard_lib::layout::tab_name::effective_tab_name;
@@ -314,38 +311,6 @@ impl WindowControl for Control {
             .unwrap()
             .clone()
             .unwrap_or(Ok(Applied::default()))
-    }
-}
-
-/// The stop port stand-in — counts calls; answers with `answer`, or, when `gate` is set, with what another task sends on it (the real flight ends only after a daemon round trip).
-#[derive(Default)]
-struct FakeDaemonStop {
-    calls: AtomicUsize,
-    answer: Mutex<Option<StopResult>>,
-    gate: Mutex<Option<oneshot::Receiver<StopResult>>>,
-}
-
-impl FakeDaemonStop {
-    fn answer_with(&self, end: StopResult) {
-        *self.answer.lock().unwrap() = Some(end);
-    }
-
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-}
-
-impl DaemonStop for FakeDaemonStop {
-    fn stop(&self) -> Pin<Box<dyn Future<Output = StopResult> + Send + '_>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        let gate = self.gate.lock().unwrap().take();
-        let answer = *self.answer.lock().unwrap();
-        Box::pin(async move {
-            match gate {
-                Some(gate) => gate.await.expect("the test answers the stop"),
-                None => answer.expect("the test set a stop answer"),
-            }
-        })
     }
 }
 
@@ -641,7 +606,6 @@ struct World {
     restore: Arc<RestoreCoordinator>,
     labels: Arc<PopupCounter>,
     events: Arc<HookedEvents>,
-    daemon_stop: Arc<FakeDaemonStop>,
 }
 
 impl World {
@@ -672,7 +636,6 @@ impl World {
             labels.clone(),
         ));
         let events = Arc::new(HookedEvents::default());
-        let daemon_stop = Arc::new(FakeDaemonStop::default());
         let ports = LayoutPorts {
             state: state.clone(),
             subs: Arc::new(Subs),
@@ -685,7 +648,6 @@ impl World {
             settings: Arc::clone(&settings),
             settings_events: Arc::clone(&settings_events) as Arc<dyn SettingsEvents>,
             restore: Arc::clone(&restore),
-            daemon_stop: Arc::clone(&daemon_stop) as Arc<dyn DaemonStop>,
         };
         (
             World {
@@ -703,7 +665,6 @@ impl World {
                 restore,
                 labels,
                 events,
-                daemon_stop,
             },
             ports,
         )
@@ -797,7 +758,6 @@ fn the_table_holds_exactly_the_declared_commands() {
         names,
         vec![
             "agent.spawnInto",
-            "daemon.stop",
             "layout.get",
             "layout.setSlotContent",
             "restore.answer",
@@ -849,9 +809,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // Rises with any declaration change (answer shape, vocabulary, error declarations), not only when the name count grows.
     // ADR-0219 · ADR-0227 · ADR-0276 · ADR-0225 · ADR-0291 · ADR-0308 · ADR-0314
     // TRD S21 usage-limit-slot §1-7 · TRD S21-storage §5-4 · §5-6 · §5-7 · §6-5 · §6-7 · TRD S26-window-chrome §3-2 · §4-5 · §5-3 · §6-1 · §6-6 · TRD S28 §4 · §7 · TRD S25-preset-library §5-2 1
-    assert_eq!(CATALOG_VERSION, 25);
-    assert_eq!(COMMAND_SPECS.len(), 37);
-    assert_eq!(DaemonStopArgs::SPEC.since, 25);
+    assert_eq!(CATALOG_VERSION, 26);
+    assert_eq!(COMMAND_SPECS.len(), 36);
     for since in [
         TabMoveArgs::SPEC.since,
         TabDockArgs::SPEC.since,
@@ -8240,146 +8199,17 @@ fn window_show_all_stays_declared_with_its_ui_answer_and_conflict() {
     }
 }
 
-// ── daemon.stop — the shell's one stop path on the bus (ADR-0442 decision 9) ──
+// ── No daemon stop on the bus (ADR-0451) ──
 
-/// `daemon.stop` is a shell declaration with help and no declared error, and a webview cannot report it (the shell table reserves it).
-#[tokio::test]
-async fn daemon_stop_is_declared_on_the_shell_table_with_help_and_reserved_from_the_webview() {
-    let spec = spec_of("daemon.stop").expect("the shell declares daemon.stop");
-    assert_eq!(spec.errors, &[] as &[ErrorCode]);
-    for word in [
-        "usually does not arrive",
-        "OUTCOME_UNKNOWN",
-        "TIMEOUT",
-        "none of them proves the stop arrived",
-        "Do not call it again blindly",
-        "closed",
-        "killed",
-        "timeout",
-        "no_target",
-    ] {
-        assert!(spec.summary.contains(word), "{word}: {}", spec.summary);
-    }
-    let shape: serde_json::Value =
-        serde_json::from_str(spec.ok_schema).expect("the schema is JSON");
-    let declared: BTreeSet<&str> = shape["properties"]
-        .as_object()
-        .expect("declared answer fields")
-        .keys()
-        .map(String::as_str)
-        .collect();
-    assert_eq!(declared, BTreeSet::from(["outcome", "reason"]), "{shape}");
+/// Agents cannot stop the daemon (a stop ends every agent, the caller included): no linked declaration and no entry of the shell's registration packet is `daemon.stop`.
+// ADR-0451
+#[test]
+fn no_shell_declaration_is_named_daemon_stop() {
+    assert!(spec_of("daemon.stop").is_none());
     let (_world, ports) = World::build();
     let decls = make_table(ports).decls();
-    let decl = decls
-        .iter()
-        .find(|decl| decl.name == "daemon.stop")
-        .expect("the registration carries daemon.stop");
-    assert!(!decl.help.trim().is_empty());
-
-    assert!(reserved_names().contains("daemon.stop"));
-    let (bridge, _seen) = recording_bridge(Duration::from_secs(1));
-    let outcome = bridge.report(MAIN_WINDOW_LABEL, vec![view_decl("daemon.stop")]);
-    assert_eq!(outcome.refused, ["daemon.stop"]);
-}
-
-/// Each end of the stop flight is answered as is: the outcome word and the reason word (`null` when there is none), one stop per call.
-#[tokio::test]
-async fn daemon_stop_answers_each_stop_end_as_its_outcome_and_reason_words() {
-    let mut ends: Vec<(StopResult, serde_json::Value)> = [
-        (StopOutcome::Closed, "closed"),
-        (StopOutcome::Killed, "killed"),
-        (StopOutcome::Timeout, "timeout"),
-        (StopOutcome::NoTarget, "no_target"),
-    ]
-    .into_iter()
-    .map(|(outcome, word)| {
-        (
-            StopResult {
-                outcome,
-                reason: None,
-            },
-            json!({ "outcome": word, "reason": null }),
-        )
-    })
-    .collect();
-    for (reason, word) in [
-        (StopReason::NoRecord, "no_record"),
-        (StopReason::RecordUnreadable, "record_unreadable"),
-        (StopReason::RecordBroken, "record_broken"),
-        (StopReason::RecordBusy, "record_busy"),
-        (StopReason::DeadPid, "dead_pid"),
-        (StopReason::NewerDaemon, "newer_daemon"),
-        (StopReason::NoIdentity, "no_identity"),
-        (StopReason::StillRunning, "still_running"),
-        (StopReason::FlightExpired, "flight_expired"),
-        (StopReason::StopFailed, "stop_failed"),
-    ] {
-        ends.push((
-            StopResult {
-                outcome: StopOutcome::Timeout,
-                reason: Some(reason),
-            },
-            json!({ "outcome": "timeout", "reason": word }),
-        ));
-    }
-    for (end, want) in ends {
-        let (world, queue, receiver) = queued();
-        world.daemon_stop.answer_with(end);
-
-        let answer = ok_of(&receiver, &queue, "daemon.stop", json!({})).await;
-
-        assert_eq!(answer, want, "{end:?}");
-        assert_eq!(world.daemon_stop.calls(), 1, "{end:?}");
-    }
-}
-
-/// The stop needs no UI: with the window port refusing (no UI), it still stops and answers, touching no window.
-#[tokio::test]
-async fn daemon_stop_answers_with_no_ui() {
-    let (world, queue, receiver) = queued();
-    world.windows.no_ui.store(true, Ordering::SeqCst);
-    world.daemon_stop.answer_with(StopResult {
-        outcome: StopOutcome::Closed,
-        reason: None,
-    });
-
-    let answer = ok_of(&receiver, &queue, "daemon.stop", json!({})).await;
-
-    assert_eq!(answer, json!({ "outcome": "closed", "reason": null }));
-    assert_eq!(world.daemon_stop.calls(), 1);
-    assert!(world.control.calls().is_empty());
-    assert!(world.windows.opened.lock().unwrap().is_empty());
-}
-
-/// The handler is async: on the real-runtime table it waits for the stop's end without holding the caller task (this test task sends that end), then answers.
-#[tokio::test]
-async fn daemon_stop_awaits_the_stop_without_holding_the_caller_task() {
-    let (world, ports) = World::build();
-    let (end, gate) = oneshot::channel();
-    *world.daemon_stop.gate.lock().unwrap() = Some(gate);
-    let receiver = InboundReceiver::new(
-        make_table(ports),
-        Arc::new(RuntimeSpawner(tokio::runtime::Handle::current())) as Arc<dyn TaskSpawner>,
-        CATALOG_VERSION,
-    );
-    let request_id = RequestId::new();
-    receiver.on_command(
-        envelope("daemon.stop", json!({}), request_id),
-        world.mail.sink(request_id),
-    );
-    settle_until("the stop port is called", || world.daemon_stop.calls() == 1).await;
-    assert_eq!(world.mail.len(), 0, "no answer before the stop ends");
-
-    end.send(StopResult {
-        outcome: StopOutcome::Killed,
-        reason: None,
-    })
-    .expect("the handler waits for the stop");
-    world.mail.settle(1).await;
-
-    assert_eq!(
-        world.mail.only().outcome,
-        Ok(json!({ "outcome": "killed", "reason": null }))
+    assert!(
+        decls.iter().all(|decl| decl.name != "daemon.stop"),
+        "the registration carries daemon.stop"
     );
 }

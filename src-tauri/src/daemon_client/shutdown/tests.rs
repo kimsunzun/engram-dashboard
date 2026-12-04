@@ -222,18 +222,18 @@ impl Stage {
         status_lines(&self.events.seen())
     }
 
-    fn stop(&self, plan: StopPlan) -> JoinHandle<StopOutcome> {
-        let client = self.client.clone();
-        tokio::spawn(async move { client.stop_daemon(plan, StopOrigin::Tray).await })
+    /// A stop flight straight on the client's stopper (the production callers go through `stop_daemon_blocking`), its start taken when the task runs.
+    fn stop_with_reason(&self, plan: StopPlan) -> JoinHandle<StopResult> {
+        let stopper = self.client.stopper.clone();
+        tokio::spawn(async move {
+            let started = stopper.clock().now();
+            stopper.stop(plan, StopOrigin::Tray, started).await
+        })
     }
 
-    fn stop_with_reason(&self, plan: StopPlan) -> JoinHandle<StopResult> {
-        let client = self.client.clone();
-        tokio::spawn(async move {
-            client
-                .stop_daemon_with_reason(plan, StopOrigin::Command)
-                .await
-        })
+    fn stop(&self, plan: StopPlan) -> JoinHandle<StopOutcome> {
+        let flight = self.stop_with_reason(plan);
+        tokio::spawn(async move { flight.await.expect("the stop task ends").outcome })
     }
 
     fn elapsed(&self) -> Duration {
