@@ -5,6 +5,9 @@ Who talks to whom over what, and the runtime invariants. Extracted from the curr
 ## Connection diagram
 
 ```text
+[트레이 런처 engram-tray.exe — crates/engram-dashboard-tray-launch, std only]
+    │  starts the sibling engram-dashboard.exe with --hidden and exits (app already running → single-instance no-op)
+    ▼
 [앱 프로세스 engram-dashboard.exe]
   프론트(React, 창마다 한 벌)
     │  Tauri invoke · event · Channel
@@ -12,6 +15,7 @@ Who talks to whom over what, and the runtime invariants. Extracted from the curr
   셸(src-tauri)
     │  WS 127.0.0.1 — 연결 1개, daemon.json 으로 찾는다
     │  (daemon launch = outside the Job — Windows WMI · unix setsid; stop = StopDaemon frame)
+    │  (daemon start = the app process only — at launch per daemon.startOnLaunch, the tray item, explicit requests; windows only attach — ADR-0442)
     ▼
 [데몬 프로세스 engram-dashboard-daemon.exe]
   link(WS 행 — transport 위) · agent(런타임) · 명령 버스 · messaging(우편) · 제어 평면(HTTP)
@@ -30,7 +34,7 @@ daemon        ─▶ agent · asset-library · protocol · transport(ws) · mess
 cli           ─▶ agent · command
 agent         ─▶ command · base · platform
 asset-library ─▶ agent · command · base · platform
-base · platform · command · messaging · transport · protocol
+base · platform · command · messaging · transport · protocol · tray-launch
               ─▶ 워크스페이스 의존 0
 ```
 
