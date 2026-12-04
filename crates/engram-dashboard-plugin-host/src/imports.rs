@@ -18,6 +18,8 @@ use engram_dashboard_agent_harness_api::{DirEntry, EntryKind, LogLevel, OsKind};
 use engram_dashboard_platform::fs::{self as pfs, EntryKind as FsEntryKind};
 use engram_dashboard_platform::os::{host_os, HostOs};
 
+use crate::secret::BearerSlot;
+
 /// The largest file `read-file` answers.
 pub const MAX_READ_BYTES: u64 = 1024 * 1024;
 /// The most entries `list-dir` answers.
@@ -39,6 +41,8 @@ pub(crate) struct PluginImports {
     data_folder: Option<PathBuf>,
     /// Final path of this plugin's folder.
     own_folder: Option<PathBuf>,
+    /// The registry's live-bearer source: an `env-var` / `env-vars` value holding a live token is withheld (secret rule).
+    bearers: std::sync::OnceLock<Arc<BearerSlot>>,
     /// Test seam: every file import takes this much longer on the helper thread, like a slow disk
     ///   ([`PluginImports::delay_file_imports`]).
     #[cfg(feature = "test-support")]
@@ -63,9 +67,41 @@ impl PluginImports {
             files: FileHelper::new(plugin),
             data_folder,
             own_folder: pfs::open_final(folder).ok().map(|(_, path)| path),
+            bearers: std::sync::OnceLock::new(),
             #[cfg(feature = "test-support")]
             file_delay: OnceLock::new(),
         })
+    }
+
+    /// Shares the registry's live-bearer source with this plugin's env imports. The first call wins.
+    pub(crate) fn share_bearers(&self, bearers: Arc<BearerSlot>) {
+        let _ = self.bearers.set(bearers);
+    }
+
+    /// [`env_var`], withholding a value that holds a live bearer (secret rule, ADR-0438 decision 4).
+    pub(crate) fn env_var(&self, name: &str) -> Option<String> {
+        env_var(name).filter(|value| self.admits(value))
+    }
+
+    /// [`env_vars`], leaving out a pair that holds a live bearer (secret rule, ADR-0438 decision 4).
+    pub(crate) fn env_vars(&self, prefix: &str) -> Vec<(String, String)> {
+        env_vars(prefix)
+            .into_iter()
+            .filter(|(name, value)| self.admits(name) && self.admits(value))
+            .collect()
+    }
+
+    fn admits(&self, text: &str) -> bool {
+        let admitted = self
+            .bearers
+            .get()
+            .is_none_or(|bearers| bearers.admits_import(text));
+        if !admitted {
+            tracing::warn!(
+                "plugin env import withheld a value holding a live bearer token (secret rule)"
+            );
+        }
+        admitted
     }
 
     /// Test seam: makes every later file import of this plugin wait `delay` on its helper thread before it runs — counted
@@ -186,7 +222,7 @@ pub(crate) fn env_vars(prefix: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn is_engram_name(name: &str) -> bool {
+pub(crate) fn is_engram_name(name: &str) -> bool {
     name.get(..7)
         .is_some_and(|head| head.eq_ignore_ascii_case("ENGRAM_"))
 }

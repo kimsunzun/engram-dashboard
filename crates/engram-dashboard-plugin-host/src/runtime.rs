@@ -451,11 +451,11 @@ impl wh::Host for HostState {
     }
 
     fn env_var(&mut self, name: String) -> Option<String> {
-        imports::env_var(&name)
+        self.imports.env_var(&name)
     }
 
     fn env_vars(&mut self, prefix: String) -> Vec<(String, String)> {
-        imports::env_vars(&prefix)
+        self.imports.env_vars(&prefix)
     }
 
     fn home_dir(&mut self) -> Option<String> {
@@ -576,6 +576,9 @@ pub(crate) struct PluginShared {
     queue: Mutex<Queue>,
     /// Calls queued or running ([`MAX_WAITING`]); a job gives its slot back when it leaves the queue.
     waiting: Arc<AtomicUsize>,
+    /// Test seam: the fuel the last guest call that returned used ([`PluginShared::last_fuel_used`]).
+    #[cfg(feature = "test-support")]
+    last_fuel_used: std::sync::atomic::AtomicU64,
 }
 
 /// The plugin thread's queue. `stopped` = [`PluginShared::stop`] ran, so no thread may start any more.
@@ -619,7 +622,16 @@ impl PluginShared {
             overrides: OnceLock::new(),
             queue: Mutex::new(Queue::default()),
             waiting: Arc::new(AtomicUsize::new(0)),
+            #[cfg(feature = "test-support")]
+            last_fuel_used: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+
+    /// Test seam: the fuel the last guest call that returned (a value or a guest error, not a trap) used, out of
+    ///   [`FUEL_PER_CALL`] — a cold call's instantiation included.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn last_fuel_used(&self) -> u64 {
+        self.last_fuel_used.load(Ordering::SeqCst)
     }
 
     pub(crate) fn state(&self) -> PluginState {
@@ -819,6 +831,14 @@ impl Runtime {
             }
         };
         let outcome = f(harness, store);
+        #[cfg(feature = "test-support")]
+        if outcome.is_ok() {
+            if let Ok(left) = store.get_fuel() {
+                self.shared
+                    .last_fuel_used
+                    .store(FUEL_PER_CALL.saturating_sub(left), Ordering::SeqCst);
+            }
+        }
         (outcome, std::mem::take(&mut store.data_mut().used))
     }
 

@@ -1,7 +1,7 @@
 //! `PluginHarness` — the one host-side harness: every function has a default built from the manifest, and a call goes to
-//! the guest only for the (harness id, function) pairs the guest listed in `overrides()` (ADR-0438 decision 1). The host
-//! trait that answers the defaults arrives with the agent crate's `AgentHarness` (S52.3); here each export is a guest
-//! call that answers `None` when the guest does not answer that pair.
+//! the guest only for the (harness id, function) pairs the guest listed in `overrides()` (ADR-0438 decision 1). Here each
+//! export is a raw guest call that answers `None` when the guest does not answer that pair; the agent crate's
+//! `AgentHarness` over these calls — the manifest defaults, the conversions and the secret rule — is `agent_impl`.
 // ADR-0438
 // ADR-0439
 
@@ -12,6 +12,7 @@ use engram_dashboard_agent_harness_api as api;
 
 use crate::manifest::HarnessManifest;
 use crate::runtime::{CallError, PluginShared, PluginState};
+use crate::secret::BearerSlot;
 
 /// One harness of a plugin. Cheap to clone and owned, so a caller holds it with no registry lock while it waits on the
 /// plugin thread (ADR-0439 decision 3).
@@ -20,6 +21,8 @@ pub struct PluginHarness {
     manifest: HarnessManifest,
     plugin_id: String,
     shared: Arc<PluginShared>,
+    /// The registry's live-bearer source, which the adapter checks guest inputs against (`secret`).
+    bearers: Arc<BearerSlot>,
 }
 
 /// The answer of one export: `None` = the guest does not answer this pair (the manifest default applies); `Some(Err)` =
@@ -41,12 +44,24 @@ impl PluginHarness {
         manifest: HarnessManifest,
         plugin_id: String,
         shared: Arc<PluginShared>,
+        bearers: Arc<BearerSlot>,
     ) -> Self {
         Self {
             manifest,
             plugin_id,
             shared,
+            bearers,
         }
+    }
+
+    pub(crate) fn bearers(&self) -> &BearerSlot {
+        &self.bearers
+    }
+
+    /// Test seam: the fuel the plugin's last guest call that returned used, out of [`crate::FUEL_PER_CALL`].
+    #[cfg(feature = "test-support")]
+    pub fn last_fuel_used(&self) -> u64 {
+        self.shared.last_fuel_used()
     }
 
     pub fn id(&self) -> &str {

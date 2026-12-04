@@ -40,6 +40,65 @@ const CODEX_HOME_SUBDIR: &str = ".codex";
 /// (`docs/research/codex-session-id-recovery-survey-2026-09-19.md`, `CODEX_HOME` section).
 pub(super) const CODEX_HOME_ENV: &str = "CODEX_HOME";
 
+/// Where a held-file observer looks: the variable naming the state folder, its default ([`crate::mechanisms`]'s
+///   `dir_from` rule), the lock folder under it and the lock file extension. Codex's = [`LockLayout::codex`]; a plugin
+///   harness's comes from its manifest ([`crate::mechanisms::HeldFileThreadId`]).
+// ADR-0438
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LockLayout {
+    pub(crate) dir_env: String,
+    pub(crate) dir_default: String,
+    pub(crate) subdir: PathBuf,
+    pub(crate) extension: String,
+}
+
+impl LockLayout {
+    pub(crate) fn codex() -> Self {
+        Self {
+            dir_env: CODEX_HOME_ENV.to_owned(),
+            dir_default: format!("~/{CODEX_HOME_SUBDIR}"),
+            subdir: PathBuf::from(LOCK_DIR),
+            extension: LOCK_EXTENSION.to_owned(),
+        }
+    }
+
+    /// The lock folder as seen from **our process's** environment; `None` if the folder cannot be named.
+    pub(crate) fn our_lock_dir(&self) -> Option<PathBuf> {
+        let home = crate::mechanisms::dir_from(
+            std::env::var_os(&self.dir_env),
+            &self.dir_default,
+            engram_dashboard_platform::env::home_dir(),
+        )?;
+        Some(home.join(&self.subdir))
+    }
+
+    /// Only the folder rule of [`plan_capture`] — a spawn env value of the variable wins, otherwise ours.
+    ///
+    /// ★Pick the **last** entry★ — the env is a list and the same key can be loaded twice; the path pushes it into `cmd.env` in order, so the
+    ///   child receives the later one.
+    /// ★Key comparison follows the OS rule ([`env_key_eq`])★ — Windows is case-insensitive. ★An empty value counts as 「not set」★
+    ///   ([`codex_home_from`] reads our env the same way).
+    /// ★Known hole — relative paths★: resolved here against **our** cwd but by the child against its own, so they can diverge; the symptom is
+    ///   「still empty-handed」, not a false detection (the PID + start time still apply). Whether such a profile
+    /// exists is unconfirmed, so it is documented, not fixed.
+    fn child_lock_dir(
+        &self,
+        child_env: &[(String, String)],
+        our_lock_dir: Option<PathBuf>,
+    ) -> Option<PathBuf> {
+        let overridden = child_env
+            .iter()
+            .rev()
+            .find(|(key, _)| env_key_eq(key, &self.dir_env))
+            .map(|(_, value)| value.as_str())
+            .filter(|value| !value.is_empty());
+        match overridden {
+            Some(home) => Some(Path::new(home).join(&self.subdir)),
+            None => our_lock_dir,
+        }
+    }
+}
+
 /// Every place where this module meets the OS — file holders · folder listing · our process tree — on one seam, so [`scan_for_child`] runs
 ///   without a real file or process (ADR-0012).
 pub(crate) trait LockHolderProbe {
@@ -118,7 +177,7 @@ pub(crate) enum ScanOutcome {
 /// Decision rules (all ADR-0218):
 /// - **The comparison target is the whole tree rooted at `child_pid`**, not `child_pid` alone ([`LockHolderProbe::our_processes`] has the
 ///   reason).
-/// - Candidate = a file named `<uuid>.lock` with a holder matching a tree entry on **both PID and start time**. ★One alone is not a
+/// - Candidate = a file named `<uuid>.<extension>` with a holder matching a tree entry on **both PID and start time**. ★One alone is not a
 ///   candidate★ — PIDs are reused (decision 2); descendants' start times are read where they are enumerated.
 /// - ★**We count 「matched holders」, not files**★ — decision 3's 「exactly one candidate」 is the number of **pairs**; two of our processes
 ///   holding one file leaves 「who owns that lock」 unnarrowed, and counting files would let it pass as `Found`.
@@ -137,6 +196,7 @@ pub(crate) enum ScanOutcome {
 /// Many processes may have the same file open — if one is inside our tree it is a candidate.
 pub(crate) fn scan_for_child(
     lock_dir: &Path,
+    extension: &str,
     child_pid: u32,
     child_start_time: u64,
     probe: &dyn LockHolderProbe,
@@ -152,7 +212,7 @@ pub(crate) fn scan_for_child(
     let mut matches: usize = 0;
     let mut first: Option<Uuid> = None;
     for path in probe.entries(lock_dir) {
-        let Some(id) = thread_id_from_lock_name(&path) else {
+        let Some(id) = thread_id_from_lock_name(&path, extension) else {
             continue;
         };
         let held_by_us = probe
@@ -180,33 +240,27 @@ pub(crate) fn scan_for_child(
 ///
 /// ★Does not answer for a spawn carrying its own [`CODEX_HOME_ENV`]★ (profile env) — pass that home to [`lock_dir_under`].
 pub(crate) fn lock_dir() -> Option<PathBuf> {
-    Some(lock_dir_under(&codex_home()?))
+    LockLayout::codex().our_lock_dir()
 }
 
+#[cfg(test)]
 pub(crate) fn lock_dir_under(codex_home: &Path) -> PathBuf {
     codex_home.join(LOCK_DIR)
 }
 
-/// Lock file name → thread id. `None` if it is not `<uuid>.lock` — **skipped**, not an error (measured: non-id files like
+/// Lock file name → thread id. `None` if it is not `<uuid>.<extension>` — **skipped**, not an error (measured: non-id files like
 ///   `.coordination.lock` live in the same folder).
 ///
 /// ★Accept only the canonical form (36 chars with hyphens) — not bare `Uuid::parse_str`★: it also accepts 32 chars without hyphens, braces
 ///   and `urn:uuid:`, so names codex never creates become candidates; one extra candidate flips
 ///   `Found` to `Ambiguous` and **stops recovery entirely**. Case is not distinguished (Windows file names).
-fn thread_id_from_lock_name(path: &Path) -> Option<Uuid> {
-    if !path.extension()?.eq_ignore_ascii_case(LOCK_EXTENSION) {
+fn thread_id_from_lock_name(path: &Path, extension: &str) -> Option<Uuid> {
+    if !path.extension()?.eq_ignore_ascii_case(extension) {
         return None;
     }
     let stem = path.file_stem()?.to_str()?;
     let id = Uuid::parse_str(stem).ok()?;
     (id.hyphenated().to_string() == stem.to_ascii_lowercase()).then_some(id)
-}
-
-fn codex_home() -> Option<PathBuf> {
-    codex_home_from(
-        std::env::var_os(CODEX_HOME_ENV),
-        engram_dashboard_platform::env::home_dir(),
-    )
 }
 
 /// Only the rule of [`codex_home`] — split off so it can be measured without touching env, and so the settings
@@ -215,12 +269,7 @@ pub(super) fn codex_home_from(
     override_var: Option<OsString>,
     user_home: Option<PathBuf>,
 ) -> Option<PathBuf> {
-    if let Some(dir) = override_var {
-        if !dir.is_empty() {
-            return Some(PathBuf::from(dir));
-        }
-    }
-    user_home.map(|home| home.join(CODEX_HOME_SUBDIR))
+    crate::mechanisms::dir_from(override_var, &format!("~/{CODEX_HOME_SUBDIR}"), user_home)
 }
 
 /// The wait until the first scan. ★Non-zero is intended★ — the measured minimum spawn→lock-creation delay is 0.735 s (ADR-0218 rationale),
@@ -269,6 +318,8 @@ impl CaptureClock for ChildClock {
 pub(crate) struct CapturePlan {
     /// The lock folder this **child** uses — not ours (the [`plan_capture`] contract).
     pub(crate) lock_dir: PathBuf,
+    /// The lock file extension inside it ([`LockLayout::extension`]).
+    pub(crate) extension: String,
     pub(crate) child_pid: u32,
     pub(crate) child_start_time: u64,
     /// The record verb the assembly point handed over, bound to the incarnation marker — the **only** path the recovered value leaves through.
@@ -306,40 +357,39 @@ pub(crate) fn plan_capture(
     sink: Option<SessionIdSink>,
     our_lock_dir: Option<PathBuf>,
 ) -> Option<CapturePlan> {
+    plan_capture_in(
+        &LockLayout::codex(),
+        child_env,
+        resumes_by_argv,
+        child_pid,
+        child_start_time,
+        sink,
+        our_lock_dir,
+    )
+}
+
+/// [`plan_capture`] over any [`LockLayout`] — the `held-file-thread-id` mechanism ([`crate::mechanisms::HeldFileThreadId`]).
+// ADR-0218
+// ADR-0438
+pub(crate) fn plan_capture_in(
+    layout: &LockLayout,
+    child_env: &[(String, String)],
+    resumes_by_argv: bool,
+    child_pid: Option<u32>,
+    child_start_time: Option<u64>,
+    sink: Option<SessionIdSink>,
+    our_lock_dir: Option<PathBuf>,
+) -> Option<CapturePlan> {
     if resumes_by_argv {
         return None;
     }
     Some(CapturePlan {
-        lock_dir: child_lock_dir(child_env, our_lock_dir)?,
+        lock_dir: layout.child_lock_dir(child_env, our_lock_dir)?,
+        extension: layout.extension.clone(),
         child_pid: child_pid?,
         child_start_time: child_start_time?,
         sink: sink?,
     })
-}
-
-/// Only the folder rule of [`plan_capture`] — a spawn env `CODEX_HOME` wins, otherwise ours.
-///
-/// ★Pick the **last** entry★ — the env is a list and the same key can be loaded twice; the path pushes it into `cmd.env` in order, so the
-///   child receives the later one.
-/// ★Key comparison follows the OS rule ([`env_key_eq`])★ — Windows is case-insensitive. ★An empty value counts as 「not set」★
-///   ([`codex_home_from`] reads our env the same way).
-/// ★Known hole — relative paths★: resolved here against **our** cwd but by the child against its own, so they can diverge; the symptom is
-///   「still empty-handed」, not a false detection (the PID + start time still apply). Whether such a profile
-/// exists is unconfirmed, so it is documented, not fixed.
-fn child_lock_dir(
-    child_env: &[(String, String)],
-    our_lock_dir: Option<PathBuf>,
-) -> Option<PathBuf> {
-    let overridden = child_env
-        .iter()
-        .rev()
-        .find(|(key, _)| env_key_eq(key, CODEX_HOME_ENV))
-        .map(|(_, value)| value.as_str())
-        .filter(|value| !value.is_empty());
-    match overridden {
-        Some(home) => Some(lock_dir_under(Path::new(home))),
-        None => our_lock_dir,
-    }
 }
 
 /// Start the recovery polling on a **separate thread** — the spawn proceeds even if it fails.
@@ -405,7 +455,13 @@ fn run_capture(plan: &CapturePlan, probe: &dyn LockHolderProbe, clock: &dyn Capt
             );
             return;
         }
-        match scan_for_child(&plan.lock_dir, plan.child_pid, plan.child_start_time, probe) {
+        match scan_for_child(
+            &plan.lock_dir,
+            &plan.extension,
+            plan.child_pid,
+            plan.child_start_time,
+            probe,
+        ) {
             ScanOutcome::Found(id) => {
                 (plan.sink)(&id.to_string());
                 return;
@@ -533,7 +589,13 @@ mod tests {
     }
 
     fn scan(probe: &FakeProbe) -> ScanOutcome {
-        scan_for_child(Path::new("Z:/locks"), WRAPPER_PID, WRAPPER_START, probe)
+        scan_for_child(
+            Path::new("Z:/locks"),
+            LOCK_EXTENSION,
+            WRAPPER_PID,
+            WRAPPER_START,
+            probe,
+        )
     }
 
     fn found(id: &str) -> ScanOutcome {
@@ -578,6 +640,7 @@ mod tests {
         assert_eq!(
             scan_for_child(
                 Path::new("Z:/locks"),
+                LOCK_EXTENSION,
                 WRAPPER_PID,
                 WRAPPER_START - 1,
                 &probe
@@ -649,7 +712,7 @@ mod tests {
             }],
         );
         assert_eq!(
-            scan_for_child(Path::new("Z:/locks"), WRAPPER_PID, 0, &probe),
+            scan_for_child(Path::new("Z:/locks"), LOCK_EXTENSION, WRAPPER_PID, 0, &probe),
             ScanOutcome::NotYet,
             "with an unknown start time (0), only a PID-alone comparison remains, so it is not adopted"
         );
@@ -665,7 +728,13 @@ mod tests {
             }],
         );
         assert_eq!(
-            scan_for_child(Path::new("Z:/locks"), 0, WRAPPER_START, &probe),
+            scan_for_child(
+                Path::new("Z:/locks"),
+                LOCK_EXTENSION,
+                0,
+                WRAPPER_START,
+                &probe
+            ),
             ScanOutcome::NotYet
         );
     }
@@ -887,6 +956,7 @@ mod tests {
     fn plan_with(sink: SessionIdSink) -> CapturePlan {
         CapturePlan {
             lock_dir: PathBuf::from("Z:/locks"),
+            extension: LOCK_EXTENSION.to_owned(),
             child_pid: WRAPPER_PID,
             child_start_time: WRAPPER_START,
             sink,
@@ -1191,7 +1261,7 @@ mod tests {
         let me = std::process::id();
         let start = engram_dashboard_platform::process::process_creation_time(me)
             .expect("own creation time is readable");
-        let outcome = scan_for_child(&dir, me, start, &RestartManagerProbe);
+        let outcome = scan_for_child(&dir, LOCK_EXTENSION, me, start, &RestartManagerProbe);
 
         drop(file);
         let _ = std::fs::remove_dir_all(&dir);

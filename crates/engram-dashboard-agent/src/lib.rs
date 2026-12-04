@@ -27,6 +27,8 @@ pub mod library_commands;
 #[cfg(test)]
 pub(crate) mod log_capture;
 pub mod manager;
+// ADR-0438
+pub mod mechanisms;
 // ADR-0101
 pub mod name;
 pub mod output_core;

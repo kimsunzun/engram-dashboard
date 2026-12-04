@@ -1,0 +1,32 @@
+# Two harnesses: `full` overrides the launch, settings, usage and resume exports the adapter tests drive; `bare`
+# overrides nothing, so every answer it gives is the manifest default.
+id = "adapter"
+version = "0.1.0"
+api = "0.1.0"
+wasm = "plugin.wasm"
+
+[[agent_harnesses]]
+id = "full"
+name = "Full"
+cli = "adapter-full-cli"
+
+[agent_harnesses.mail]
+cli_entrance = true
+cli_mail = true
+mcp_terminal = "config-file"
+mcp_chat = "none"
+reads_messages = true
+
+[agent_harnesses.terminal]
+new_session_args = ["--session-id", "{sid}"]
+resume_args = ["--resume", "{sid}"]
+session_id_source = { kind = "pid-json", dir_env = "ADAPTER_TEST_SESSIONS", dir_default = "~/.adapter-test", subdir = "sessions", field = "sid" }
+
+[[agent_harnesses]]
+id = "bare"
+name = "Bare"
+cli = "adapter-bare-cli"
+
+[agent_harnesses.terminal]
+args = ["--quiet"]
+resume_args = ["--resume", "{sid}"]

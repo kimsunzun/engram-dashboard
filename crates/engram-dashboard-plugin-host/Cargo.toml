@@ -12,16 +12,22 @@ description = "Engram Dashboard agent harness plugin host — manifest parser, f
 [features]
 test-support = []
 
-# ADR-0439 decision 1: workspace dependencies are exactly agent-harness-api · base · platform (from S52.3 also the agent crate).
-#   This crate carries the async runtime wasmtime-wasi pulls in, so the agent crate must never depend on it (gate 7, ADR-0282).
+# ADR-0439 decision 1: workspace dependencies are exactly agent-harness-api · agent · base · platform (the agent crate since
+#   S52.3b: this crate implements its `AgentHarness`). This crate carries the async runtime wasmtime-wasi pulls in, so the agent
+#   crate must never depend on it (gate 7, ADR-0282).
 [dependencies]
+engram-dashboard-agent = { path = "../engram-dashboard-agent" }
 engram-dashboard-agent-harness-api = { path = "../engram-dashboard-agent-harness-api" }
 engram-dashboard-base = { path = "../engram-dashboard-base" }
 engram-dashboard-platform = { path = "../engram-dashboard-platform" }
 serde = { version = "1", features = ["derive"] }
+# The JSON-as-text fields of the WIT records (`*-json`) ↔ the agent crate's `Value`s — the version the agent crate links.
+serde_json = "1"
 # The manifest format (plugin.toml) — the same 0.9 line the lock already holds.
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 tracing = "0.1"
+# The per-launch nonce of the token placeholders — the version the agent crate links.
+uuid = { version = "1.8", features = ["v4"] }
 # ADR-0439: `cache` = the compiled-module cache under <data>/cache/wasm/; `reexport-wasmparser` = reading the custom sections
 #   with the parser wasmtime itself links (no second wasmparser version).
 wasmtime = { version = "51.0.0", default-features = false, features = ["runtime", "cranelift", "component-model", "cache", "std", "reexport-wasmparser"] }

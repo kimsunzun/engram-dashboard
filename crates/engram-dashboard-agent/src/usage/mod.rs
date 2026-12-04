@@ -24,8 +24,9 @@ pub use normalize::{
     resets_at_from_epoch_secs, resets_at_from_json, used_pct_from_fraction, used_pct_from_percent,
 };
 pub use probe::{
-    finish_after_answer, ExitInfo, ProbeChild, ProbeCommand, ProbeEnv, ProbeError, ProbeFailure,
-    ProbeSpawner, UsagePolicy, UsageProbe,
+    finish_after_answer, run_probe_script, ExitInfo, ProbeChild, ProbeCommand, ProbeEnv,
+    ProbeError, ProbeFailure, ProbeScript, ProbeSpawner, ScriptFile, ScriptOutput, ScriptStep,
+    UsagePolicy, UsageProbe, MAX_SCRIPT_GRACE,
 };
 pub use process::{OsProbeSpawner, KILL_WAIT};
 pub use scratch::{sweep_stale_scratch, ScratchDir};

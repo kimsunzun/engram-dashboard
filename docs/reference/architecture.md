@@ -27,7 +27,7 @@ Crate dependencies (arrow = depends on, the production graph):
 ```text
 src-tauri     ─▶ protocol · command · base · platform · transport(ws)      (agent 는 의존하지 않는다)
 daemon        ─▶ agent · asset-library · plugin-host · protocol · transport(ws) · messaging · command · base · platform
-plugin-host   ─▶ agent-harness-api · base · platform    (wasmtime; the agent crate reads its registry only through a port — ADR-0439 · ADR-0441)
+plugin-host   ─▶ agent · agent-harness-api · base · platform    (wasmtime; implements the agent crate's AgentHarness, which reads the registry only through a port — ADR-0439 · ADR-0441)
 cli           ─▶ agent · command
 agent         ─▶ command · base · platform
 asset-library ─▶ agent · command · base · platform

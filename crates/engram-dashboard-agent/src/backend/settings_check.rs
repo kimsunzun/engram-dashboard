@@ -39,8 +39,9 @@ use crate::profile::AgentOutputFormat;
 ///   unknown-word problem).
 // ADR-0441
 pub trait SettingsView: Send + Sync {
-    /// The backend word this check belongs to — the same spelling as [`crate::launch::backend_word`] (lowercase).
-    fn backend(&self) -> &'static str;
+    /// The backend word this check belongs to — the same spelling as [`crate::launch::backend_word`] (lowercase). Borrowed
+    ///   from the view, so a plugin view answers the harness id it carries.
+    fn backend(&self) -> &str;
 
     /// What an agent of this backend in `mode` loads from its launch materials.
     fn loads(&self, mode: AgentOutputFormat, ctx: &CallCtx) -> Result<ModeLoads, HarnessCallError>;
@@ -185,7 +186,7 @@ macro_rules! infallible_settings_view {
     ($ty:ty) => {
         impl $crate::backend::settings_check::SettingsView for $ty {
             #[deny(unconditional_recursion)]
-            fn backend(&self) -> &'static str {
+            fn backend(&self) -> &str {
                 <$ty>::backend(self)
             }
             fn loads(

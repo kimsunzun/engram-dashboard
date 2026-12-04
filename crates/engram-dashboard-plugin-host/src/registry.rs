@@ -25,6 +25,7 @@ use crate::harness::PluginHarness;
 use crate::imports::PluginImports;
 use crate::manifest::{self, Manifest};
 use crate::runtime::{self, CallError, HostEngine, PluginShared, PluginState, StateSignal};
+use crate::secret::{BearerSlot, LiveBearers};
 
 const SHUT_DOWN_BEFORE_LOAD: &str = "the plugin host shut down before the module loaded";
 
@@ -96,6 +97,9 @@ pub struct HarnessRegistry {
     shut_down: AtomicBool,
     /// The harness ids the host keeps for itself ([`HarnessRegistry::scan_reserving`]).
     reserved: Vec<String>,
+    /// The daemon's live-bearer source, shared by every harness and every plugin's imports
+    ///   ([`HarnessRegistry::set_live_bearers`]).
+    bearers: Arc<BearerSlot>,
     /// Test seams, set before the load ([`HarnessRegistry::hold_loads`] · [`HarnessRegistry::delay_file_imports`]).
     #[cfg(feature = "test-support")]
     load_hold: OnceLock<LoadHold>,
@@ -115,6 +119,7 @@ impl HarnessRegistry {
     // ADR-0441
     pub fn scan_reserving(folders: &PluginFolders, reserved: &[&str]) -> Self {
         let signal = Arc::new(StateSignal::default());
+        let bearers = Arc::new(BearerSlot::default());
         let started = Instant::now();
         let mut plugins = Vec::new();
         let mut harnesses = BTreeMap::new();
@@ -166,7 +171,12 @@ impl HarnessRegistry {
                 for harness in &manifest.agent_harnesses {
                     harnesses.insert(
                         harness.id.clone(),
-                        PluginHarness::new(harness.clone(), manifest.id.clone(), shared.clone()),
+                        PluginHarness::new(
+                            harness.clone(),
+                            manifest.id.clone(),
+                            shared.clone(),
+                            bearers.clone(),
+                        ),
                     );
                 }
             }
@@ -199,6 +209,7 @@ impl HarnessRegistry {
             data_root_final,
             shut_down: AtomicBool::new(false),
             reserved: reserved.iter().map(|id| (*id).to_owned()).collect(),
+            bearers,
             #[cfg(feature = "test-support")]
             load_hold: OnceLock::new(),
             #[cfg(feature = "test-support")]
@@ -316,6 +327,7 @@ impl HarnessRegistry {
         }
         let imports =
             PluginImports::new(&manifest.id, &plugin.folder, self.data_root_final.clone());
+        imports.share_bearers(self.bearers.clone());
         #[cfg(feature = "test-support")]
         if let Some(delay) = self.file_import_delay.get() {
             imports.delay_file_imports(*delay);
@@ -333,6 +345,14 @@ impl HarnessRegistry {
         let _ = plugin.shared.overrides.set(pairs);
         plugin.shared.set_state(PluginState::Ready);
         Ok(())
+    }
+
+    /// Hands every harness and every plugin's `env-var` / `env-vars` imports the daemon's live bearer tokens to check guest
+    ///   inputs against (secret rule, ADR-0438 decision 4). Until it is set the adapter refuses every guest call that carries
+    ///   strings. The first call wins (`false` = one was already set).
+    // ADR-0438
+    pub fn set_live_bearers(&self, bearers: Arc<dyn LiveBearers>) -> bool {
+        self.bearers.set(bearers)
     }
 
     /// Test seam: `hold(plugin_id)` runs on the load worker as each module load begins — a test blocks in it to hold that

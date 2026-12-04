@@ -1,0 +1,102 @@
+//! The usage probe of a plugin harness ([`UsageProbe`]): the guest's `usage-probe-spec` describes the probe once, when
+//! the prober is asked for; the host runs it over the receiver's spawner ([`run_probe_script`] — a guest never starts a
+//! process); then the guest's `usage-parse` reads what the run saw. A deadline before the answer is the host's own
+//! timeout, and `usage-parse` is not called then.
+// ADR-0438
+// ADR-0439
+// ADR-0441
+
+use std::path::Path;
+use std::sync::Arc;
+
+use engram_dashboard_agent::backend::{CallCtx, HarnessCallError};
+use engram_dashboard_agent::usage::{
+    run_probe_script, ProbeEnv, ProbeError, ProbeFailure, ProbeScript, UsageObservation,
+    UsagePolicy, UsageProbe, UsageVendorKey,
+};
+use engram_dashboard_agent_harness_api as api;
+use engram_dashboard_platform::shell::resolve_program;
+
+use crate::agent_impl::{answered, malformed};
+use crate::convert;
+use crate::harness::PluginHarness;
+
+pub struct PluginUsageProbe {
+    harness: PluginHarness,
+    key: UsageVendorKey,
+    script: ProbeScript,
+    policy: UsagePolicy,
+}
+
+impl PluginUsageProbe {
+    /// The harness's prober: `Ok(None)` = the guest does not override `usage-probe-spec`, or answers that the harness has
+    ///   no probe. The manifest `cli` goes to the guest as this process's PATH resolves it.
+    pub(crate) fn for_harness(
+        harness: &PluginHarness,
+        ctx: &CallCtx,
+    ) -> Result<Option<Arc<dyn UsageProbe>>, HarnessCallError> {
+        let export = "usage-probe-spec";
+        if !harness.overrides(export) {
+            return Ok(None);
+        }
+        let req = api::ProbeReq {
+            resolved_cli: harness
+                .manifest()
+                .cli
+                .as_deref()
+                .and_then(|cli| resolve_program(cli, &[], &[], Path::new(".")).ok())
+                .map(|resolved| resolved.path.to_string_lossy().into_owned()),
+        };
+        harness.bearers().check(export, &[&req])?;
+        let Some(spec) = answered(export, harness.usage_probe_spec(req, ctx.deadline()))? else {
+            return Ok(None);
+        };
+        let key =
+            UsageVendorKey::new(convert::word(harness.id()).map_err(|why| malformed(export, why))?);
+        let (script, policy) = convert::probe_script(spec);
+        Ok(Some(Arc::new(Self {
+            harness: harness.clone(),
+            key,
+            script,
+            policy,
+        })))
+    }
+}
+
+/// A `usage-parse` that gave no readable answer: no data. [`ProbeError`] has no "harness unavailable" class, so it is an
+///   io failure naming the reason.
+fn unreadable(error: HarnessCallError) -> ProbeFailure {
+    ProbeError::Io(error.to_string()).into()
+}
+
+impl UsageProbe for PluginUsageProbe {
+    fn key(&self) -> UsageVendorKey {
+        self.key
+    }
+
+    fn policy(&self) -> UsagePolicy {
+        self.policy
+    }
+
+    fn query(&self, env: &ProbeEnv<'_>) -> Result<UsageObservation, ProbeFailure> {
+        let export = "usage-parse";
+        if !self.harness.overrides(export) {
+            return Err(ProbeError::Unsupported.into());
+        }
+        let output = convert::probe_output(run_probe_script(&self.script, env)?);
+        self.harness
+            .bearers()
+            .check(export, &[&output])
+            .map_err(unreadable)?;
+        match answered(export, self.harness.usage_parse(output, env.deadline))
+            .map_err(unreadable)?
+        {
+            Ok(observation) => convert::observation(self.key, observation)
+                .map_err(|why| unreadable(malformed(export, why))),
+            Err(error) => {
+                Err(convert::probe_failure(error)
+                    .map_err(|why| unreadable(malformed(export, why)))?)
+            }
+        }
+    }
+}
