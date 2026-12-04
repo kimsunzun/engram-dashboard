@@ -407,7 +407,7 @@ impl UsageService {
 
     /// Launch one query for which the book already set `in_flight` — after [`Judgment::Start`] · [`TickPlan::start`], with the book lock released. Non-blocking.
     ///
-    /// ★The end comes exactly once★ — the completion guard is made before launching and put in a cell; the job takes it out when it starts running. If the thread cannot be launched it is taken out here (closed as launch failure); if the query panics it is dropped by unwinding (hook-less test build — in production an out-of-mark panic is ended by the hook, ADR-0292). The guard is single, so closing happens once whichever side takes it. The query returns within deadline + `KILL_WAIT` + temp folder deletion retry (about 0.2 seconds) (contract of [`UsageProbe::query`]).
+    /// ★The end comes exactly once★ — the completion guard is made before launching and put in a cell; the job takes it out when it starts running. If the thread cannot be launched it is taken out here (closed as launch failure); if the query panics it is dropped by unwinding (hook-less test build — in production an out-of-mark panic is ended by the hook, ADR-0292). The guard is single, so closing happens once whichever side takes it. The query returns within deadline + `KILL_WAIT` + temp folder deletion retry (about 0.2 seconds), plus one guest call for a plugin harness's prober — whose capped stderr wait stays inside the deadline (contract of [`UsageProbe::query`]).
     fn start_probe(&self, key: UsageKey) {
         let vendor = key.vendor;
         let mut guard = ProbeGuard::new(self.me.clone(), key);

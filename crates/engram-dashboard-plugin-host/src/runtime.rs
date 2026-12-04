@@ -47,8 +47,9 @@ use crate::imports::{self, CallUse, PluginImports};
 /// `three_counted_traps_within_a_minute_disable_the_plugin_until_restart`. Real guest code burns fuel per instruction
 /// at a different rate than a tight loop; the 5 s cap stays the outer bound.
 pub const FUEL_PER_CALL: u64 = 2_500_000_000;
-/// The wall-clock cap of one guest call.
-pub const CALL_CAP: Duration = Duration::from_secs(5);
+/// The wall-clock cap of one guest call — the agent crate's harness call cap, one value for both sides.
+// ADR-0439
+pub const CALL_CAP: Duration = engram_dashboard_agent::backend::CALL_CAP;
 /// Calls that may be queued or running on one plugin at a time.
 pub const MAX_WAITING: usize = 4;
 /// The linear memory all memories of one store may hold together (spike W3: without a limit a guest took 4.1 GiB of
@@ -451,15 +452,15 @@ impl wh::Host for HostState {
     }
 
     fn env_var(&mut self, name: String) -> Option<String> {
-        imports::env_var(&name)
+        self.imports.env_var(&mut self.used, &name)
     }
 
     fn env_vars(&mut self, prefix: String) -> Vec<(String, String)> {
-        imports::env_vars(&prefix)
+        self.imports.env_vars(&mut self.used, &prefix)
     }
 
     fn home_dir(&mut self) -> Option<String> {
-        imports::home_dir()
+        self.imports.home_dir(&mut self.used)
     }
 
     fn host_os(&mut self) -> wh::OsKind {
@@ -576,6 +577,9 @@ pub(crate) struct PluginShared {
     queue: Mutex<Queue>,
     /// Calls queued or running ([`MAX_WAITING`]); a job gives its slot back when it leaves the queue.
     waiting: Arc<AtomicUsize>,
+    /// Test seam: the fuel the last guest call that returned used ([`PluginShared::last_fuel_used`]).
+    #[cfg(feature = "test-support")]
+    last_fuel_used: std::sync::atomic::AtomicU64,
 }
 
 /// The plugin thread's queue. `stopped` = [`PluginShared::stop`] ran, so no thread may start any more.
@@ -619,7 +623,16 @@ impl PluginShared {
             overrides: OnceLock::new(),
             queue: Mutex::new(Queue::default()),
             waiting: Arc::new(AtomicUsize::new(0)),
+            #[cfg(feature = "test-support")]
+            last_fuel_used: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+
+    /// Test seam: the fuel the last guest call that returned (a value or a guest error, not a trap) used, out of
+    ///   [`FUEL_PER_CALL`] — a cold call's instantiation included.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn last_fuel_used(&self) -> u64 {
+        self.last_fuel_used.load(Ordering::SeqCst)
     }
 
     pub(crate) fn state(&self) -> PluginState {
@@ -771,6 +784,9 @@ impl Runtime {
         if used.dropped_logs > 0 {
             tracing::warn!(plugin = %self.shared.id, dropped = used.dropped_logs, "plugin log messages dropped");
         }
+        if used.withheld > 0 {
+            tracing::warn!(plugin = %self.shared.id, withheld = used.withheld, "plugin import values withheld (secret rule)");
+        }
         match outcome {
             Ok(value) => Ok(value),
             Err(error) => {
@@ -819,6 +835,14 @@ impl Runtime {
             }
         };
         let outcome = f(harness, store);
+        #[cfg(feature = "test-support")]
+        if outcome.is_ok() {
+            if let Ok(left) = store.get_fuel() {
+                self.shared
+                    .last_fuel_used
+                    .store(FUEL_PER_CALL.saturating_sub(left), Ordering::SeqCst);
+            }
+        }
         (outcome, std::mem::take(&mut store.data_mut().used))
     }
 
@@ -921,6 +945,7 @@ pub(crate) fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secret::BearerSlot;
 
     /// A test plugin's folder and component (built by `node scripts/build-plugins.mjs`).
     fn test_plugin(name: &str) -> (std::path::PathBuf, Vec<u8>) {
@@ -942,7 +967,12 @@ mod tests {
     /// they test, so they run bounded by fuel alone.
     fn instantiate_text(engine: &HostEngine, text: &str) -> wasmtime::Result<()> {
         let component = Component::new(&engine.engine, text)?;
-        let imports = PluginImports::new("t-limits", &std::env::temp_dir(), None);
+        let imports = PluginImports::new(
+            "t-limits",
+            &std::env::temp_dir(),
+            None,
+            BearerSlot::none_live(),
+        );
         let mut store = new_store(&engine.engine, imports);
         arm(&mut store, CALL_CAP)?;
         Linker::<HostState>::new(&engine.engine).instantiate(&mut store, &component)?;
@@ -957,7 +987,7 @@ mod tests {
             engine,
             &shared,
             &bytes,
-            PluginImports::new("trap-call", &folder, None),
+            PluginImports::new("trap-call", &folder, None, BearerSlot::none_live()),
         )
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -972,7 +1002,12 @@ mod tests {
     /// [`instantiate_text`].
     fn call_text(engine: &HostEngine, text: &str) -> wasmtime::Result<u32> {
         let component = Component::new(&engine.engine, text)?;
-        let imports = PluginImports::new("t-limits", &std::env::temp_dir(), None);
+        let imports = PluginImports::new(
+            "t-limits",
+            &std::env::temp_dir(),
+            None,
+            BearerSlot::none_live(),
+        );
         let mut store = new_store(&engine.engine, imports);
         arm(&mut store, CALL_CAP)?;
         let instance =
@@ -1109,7 +1144,7 @@ mod tests {
             &engine,
             &shared,
             &bytes,
-            PluginImports::new("trap-call", &folder, None),
+            PluginImports::new("trap-call", &folder, None, BearerSlot::none_live()),
         )
         .unwrap();
         let during = ticker.clone();
@@ -1141,7 +1176,7 @@ mod tests {
             engine,
             &shared,
             &bytes,
-            PluginImports::new("trap-call", &folder, None),
+            PluginImports::new("trap-call", &folder, None, BearerSlot::none_live()),
         )
         .unwrap();
         shared
@@ -1434,7 +1469,7 @@ mod tests {
             &engine,
             &shared,
             &bytes,
-            PluginImports::new("ok", &folder, None),
+            PluginImports::new("ok", &folder, None, BearerSlot::none_live()),
         )
         .unwrap_err();
         assert!(refused.contains("shut down"), "{refused}");

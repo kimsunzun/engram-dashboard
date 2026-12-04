@@ -191,6 +191,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-plugin-adapter"
+version = "0.1.0"
+dependencies = [
+ "engram-dashboard-agent-harness-api",
+]
+
+[[package]]
 name = "test-plugin-api-mismatch"
 version = "0.1.0"
 dependencies = [

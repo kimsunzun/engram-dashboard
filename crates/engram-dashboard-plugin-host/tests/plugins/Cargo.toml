@@ -7,6 +7,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "adapter",
     "api-mismatch",
     "grow",
     "ok",

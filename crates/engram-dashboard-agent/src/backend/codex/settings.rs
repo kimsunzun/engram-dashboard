@@ -1866,6 +1866,7 @@ mod tests {
                 home,
                 cwd,
                 env: &env,
+                profile_env: &[],
             };
             assert_eq!(
                 CODEX_SETTINGS_CHECK.native_skill_roots(&places, JSON),

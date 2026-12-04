@@ -116,12 +116,12 @@ interface types {
     /// The control channel the host issued for this launch. The guest never sees the bearer token: it writes the
     /// placeholders below where the token or the name of the variable holding it belongs. Each placeholder carries a
     /// per-launch nonce (`{mcp_token:<nonce>}`, `{mcp_token_env:<nonce>}`), so text from users or presets never matches one.
-    /// The host substitutes them in two places only: in `write-file` contents when it writes a `materialize` result, and in
-    /// the args and env values of the final `launch-spec` (`terminal-launch`, or `chat-spec.launch`). `artifacts` go back
-    /// into `terminal-launch` and `chat-launch` unsubstituted. On every launch with a control channel the host sets
-    /// `ENGRAM_TOKEN` (the variable that carries the token) and `ENGRAM_CONTROL_URL` in the final launch env, and — only
-    /// when it found the engram CLI (`cli-exe` set) — `ENGRAM_CLI_EXE` and the CLI folder first on `PATH`; never the
-    /// guest, whose env leaves them out (ADR-0208).
+    /// The host substitutes them in one place only: the args and env values of the final `launch-spec` (`terminal-launch`,
+    /// or `chat-spec.launch`). `materialize` gets no mail attachment, so `write-file` contents are never substituted, and
+    /// `artifacts` go back into `terminal-launch` and `chat-launch` unsubstituted. On every launch with a control channel
+    /// the host sets `ENGRAM_TOKEN` (the variable that carries the token) and `ENGRAM_CONTROL_URL` in the final launch env,
+    /// and — only when it found the engram CLI (`cli-exe` set) — `ENGRAM_CLI_EXE` and the CLI folder first on `PATH`;
+    /// never the guest, whose env leaves them out (ADR-0208).
     record mail-attachment {
         /// The MCP endpoint URL.
         url: string,
@@ -153,6 +153,10 @@ interface types {
     }
 
     /// Everything a launch-side export knows about one launch. Built before token injection (secret rule, ADR-0438).
+    /// What the host fills depends on the export: at `materialize` only `mode`, `cwd`, `extra-args`, `user-cli-path` and
+    /// `kit` — `agent-id` is empty, `epoch` 0, `session` `fresh`, `profile-env` empty and `mail` `none`; at `terminal-launch`
+    /// and `chat-launch` every field but `kit`, which is empty there (the materials come as the `artifacts` argument); a launch
+    /// with no control channel also gets an empty `agent-id` and `epoch` 0.
     record launch-req {
         agent-id: string,
         /// This incarnation of the agent; (`agent-id`, `epoch`) names one launch. An opaque token: compare it for equality
@@ -338,8 +342,10 @@ interface types {
         /// Whole names, compared ASCII case-insensitively (on every OS), that the host never removes even when
         /// `env-remove` or `env-remove-prefixes` matches them: the probe inherits them as the daemon has them. They are
         /// kept from removal only — `env-set` still applies after. The guest names them only and never reads their values.
+        /// `ENGRAM_*` names are the host's: it removes every inherited one and drops one in `env-set`, and ignores one here.
         env-keep: list<string>,
         files: list<probe-file>,
+        /// At most 32 steps; a longer spec is refused as invalid.
         steps: list<probe-step>,
         /// The time the process gets to end by itself once answered; the host caps it at 5,000 ms. It applies only to an
         /// answered run, so a spec with no `wait-for` step is never limited by it (only `timeout-ms` applies).
@@ -370,7 +376,9 @@ interface types {
         /// The first stdout read error, as text — a line longer than 1 MiB without a newline counts as one. Reading goes on
         /// after it, so a read error followed by the end of stdout is told apart from a clean end.
         read-error: option<string>,
-        /// How many stderr lines the process wrote (the text is not passed).
+        /// How many stderr lines the host read from the process (the text is not passed): complete when the reader reached
+        /// the end of stderr, a lower bound when the host stopped waiting first (stderr held open past the exit, e.g. by a
+        /// grandchild).
         stderr-lines: u32,
     }
 

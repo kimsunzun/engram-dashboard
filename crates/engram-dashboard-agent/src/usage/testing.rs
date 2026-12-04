@@ -91,6 +91,10 @@ pub(crate) struct ChildScript {
     fail_writes: bool,
     exit: Exit,
     stderr_tail: Vec<String>,
+    /// `None` = [`ProbeChild::stderr_lines`] counts the tail.
+    stderr_written: Option<u64>,
+    /// A descendant holds stderr open: [`ProbeChild::stderr_lines`] waits out its bound.
+    stderr_held: bool,
 }
 
 impl Default for ChildScript {
@@ -108,6 +112,8 @@ impl ChildScript {
             fail_writes: false,
             exit: Exit::Now(ExitInfo::new(Some(0), false)),
             stderr_tail: Vec::new(),
+            stderr_written: None,
+            stderr_held: false,
         }
     }
 
@@ -162,6 +168,18 @@ impl ChildScript {
         self.stderr_tail = lines.iter().map(|line| (*line).to_owned()).collect();
         self
     }
+
+    /// stderr stays open past the exit (a descendant holds it): counting it waits until the bound it is given.
+    pub(crate) fn stderr_held(mut self) -> Self {
+        self.stderr_held = true;
+        self
+    }
+
+    /// How many stderr lines the child reports it wrote — more than its tail keeps.
+    pub(crate) fn stderr_written(mut self, lines: u64) -> Self {
+        self.stderr_written = Some(lines);
+        self
+    }
 }
 
 #[derive(Default)]
@@ -172,6 +190,8 @@ struct Record {
     cut_at_deadline: bool,
     exit_judged: bool,
     dropped: bool,
+    /// The bound `stderr_lines` was called with.
+    stderr_until: Option<Instant>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -224,6 +244,11 @@ impl ScriptedSpawner {
 
     pub(crate) fn child_dropped(&self) -> bool {
         lock(&self.record).dropped
+    }
+
+    /// The bound the querier gave [`ProbeChild::stderr_lines`], if it asked.
+    pub(crate) fn stderr_waited_until(&self) -> Option<Instant> {
+        lock(&self.record).stderr_until
     }
 }
 
@@ -343,6 +368,16 @@ impl ProbeChild for ScriptedChild {
 
     fn stderr_tail(&self) -> Vec<String> {
         self.script.stderr_tail.clone()
+    }
+
+    fn stderr_lines(&mut self, until: Instant) -> u64 {
+        lock(&self.record).stderr_until = Some(until);
+        if self.script.stderr_held {
+            thread::sleep(until.saturating_duration_since(Instant::now()));
+        }
+        self.script
+            .stderr_written
+            .unwrap_or(self.script.stderr_tail.len() as u64)
     }
 }
 

@@ -292,7 +292,7 @@ pub struct FolderPreview {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreviewLoad {
-    pub backend: &'static str,
+    pub backend: String,
     pub mode: AgentOutputFormat,
     /// The backend reads the folder itself at launch: the set is the port's prediction.
     pub predicted: bool,
@@ -1034,7 +1034,7 @@ impl LibraryService {
                     .folder_listing_at_launch(mode, &ctx)
                     .map_err(unavailable)?;
                 preview.loads.push(PreviewLoad {
-                    backend: check.backend(),
+                    backend: check.backend().to_owned(),
                     mode,
                     predicted: !at_launch,
                     set,

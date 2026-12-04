@@ -775,6 +775,7 @@ fn run(input: &Input, record: bool) -> (Value, Vec<Answer>) {
                         home: &home,
                         cwd: &cwd,
                         env: &env,
+                        profile_env: &[],
                     },
                     mode.native(),
                     &ctx,

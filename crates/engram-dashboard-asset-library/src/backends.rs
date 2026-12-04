@@ -205,7 +205,7 @@ pub(crate) mod fake {
     }
 
     impl WordOnly {
-        fn backend(&self) -> &'static str {
+        fn backend(&self) -> &str {
             self.0
         }
         fn loads(&self, _: AgentOutputFormat) -> ModeLoads {
@@ -338,7 +338,7 @@ pub(crate) mod fake {
     struct StaticView(&'static dyn SettingsView);
 
     impl SettingsView for StaticView {
-        fn backend(&self) -> &'static str {
+        fn backend(&self) -> &str {
             self.0.backend()
         }
         fn loads(
@@ -458,7 +458,7 @@ pub(crate) mod fake {
     }
 
     impl SettingsView for Failing {
-        fn backend(&self) -> &'static str {
+        fn backend(&self) -> &str {
             self.0
         }
         fn loads(&self, _: AgentOutputFormat, _: &CallCtx) -> Result<ModeLoads, HarnessCallError> {
@@ -627,7 +627,7 @@ pub(crate) mod fake {
     }
 
     impl Scripted {
-        fn backend(&self) -> &'static str {
+        fn backend(&self) -> &str {
             self.word
         }
         fn loads(&self, mode: AgentOutputFormat) -> ModeLoads {

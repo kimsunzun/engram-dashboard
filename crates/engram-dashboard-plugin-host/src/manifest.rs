@@ -118,7 +118,9 @@ pub enum SessionIdSource {
     HeldFileThreadId {
         dir_env: String,
         dir_default: String,
-        /// The lock-file name pattern.
+        /// Where the child's lock file sits, relative to the folder `dir_env` / `dir_default` names:
+        ///   `<lock folder>/{sid}.<extension>` — plain folder names joined by `/` (no `..`, no braces), then exactly one
+        ///   `{sid}` (the thread id the file is named by) and an extension of its own. Checked at parse.
         pattern: String,
     },
 }
@@ -227,6 +229,22 @@ fn check(manifest: &Manifest) -> Result<(), String> {
         }
         if let Some(icon) = harness.display.as_ref().and_then(|d| d.icon.as_deref()) {
             inside_folder("display.icon", icon)?;
+        }
+        if let Some(SessionIdSource::HeldFileThreadId {
+            dir_env,
+            dir_default,
+            pattern,
+        }) = harness
+            .terminal
+            .as_ref()
+            .and_then(|t| t.session_id_source.as_ref())
+        {
+            engram_dashboard_agent::mechanisms::HeldFileThreadId::new(
+                dir_env,
+                dir_default,
+                pattern,
+            )
+            .map_err(|why| format!("harness {:?}: {why}", harness.id))?;
         }
         if let Some(chat) = &harness.chat {
             if chat.adapter.is_some() == chat.command.is_some() {
@@ -370,6 +388,25 @@ legacy = "claude-stream-json"
             (format!("id = \"p\"\n{base}[[agent_harnesses]]\nid = \"a\"\nname = \" \"\n"), "blank name"),
         ] {
             assert!(parse_manifest(&text).is_err(), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_held_file_pattern_is_checked_at_parse() {
+        let with = |pattern: &str| {
+            format!(
+                "id = \"p\"\nversion = \"1\"\napi = \"0.1.0\"\n[[agent_harnesses]]\nid = \"a\"\nname = \"A\"\n[agent_harnesses.terminal]\nsession_id_source = {{ kind = \"held-file-thread-id\", dir_env = \"H\", dir_default = \"~/.h\", pattern = \"{pattern}\" }}\n"
+            )
+        };
+        assert!(parse_manifest(&with("thread-writer-locks/{sid}.lock")).is_ok());
+        for bad in [
+            "../locks/{sid}.lock",
+            "locks/{id}.lock",
+            "locks/{sid}{sid}.lock",
+            "{sid}.lock",
+        ] {
+            let error = parse_manifest(&with(bad)).unwrap_err();
+            assert!(error.contains("pattern"), "{bad}: {error}");
         }
     }
 

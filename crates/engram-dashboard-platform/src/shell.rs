@@ -184,6 +184,22 @@ pub enum LaunchCommand {
     ConsoleLine { program: String, line: String },
 }
 
+/// The longest line `cmd.exe` runs, in UTF-16 units — its documented 8191-character limit. A console line
+///   ([`LaunchCommand::ConsoleLine`]) must fit, with [`CONSOLE_PROGRAM_TOKEN_BOUND`] and [`SHIM_MARGIN`] counted.
+pub const CONSOLE_LINE_LIMIT_UTF16: usize = 8191;
+
+/// `cmd.exe`'s program token on the line, counted at Windows `MAX_PATH` (260) + 2 quotes: the spawner resolves `cmd.exe`
+///   itself, so the real path is not known when the line is judged. A `PATH` selecting `cmd.exe` through a longer
+///   (extended-length) path is not covered — no such install is known.
+pub const CONSOLE_PROGRAM_TOKEN_BOUND: usize = 262;
+
+/// Room kept for a script shim that expands `%*` again (an npm `.cmd`): `cmd.exe` applies [`CONSOLE_LINE_LIMIT_UTF16`] to
+///   the expanded line too, so a line that fits can still fail with "The input line is too long". Measured on the codex
+///   npm shim (148 units net on the measured install, M10 in
+///   `docs/research/codex-launch-materials-measurements-2026-11-09.md`); a fixed margin because where node and npm are
+///   installed is not known when the line is judged.
+pub const SHIM_MARGIN: usize = 300;
+
 /// How to start a resolved program, as `launch-spec` in the agent harness WIT states: a direct binary runs as itself with
 /// the args as given; a Windows script shim runs as `cmd.exe /d /v:off /s /c "<program> <args>"` — each item quoted by
 /// [`argv_quoted`], the whole line inside one more pair of quotes — and then the launch is refused (`Err` = the reason,

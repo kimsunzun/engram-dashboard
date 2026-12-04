@@ -410,7 +410,7 @@ pub fn resolve(
                 match check.loads(mode, ctx) {
                     Ok(loads) => Some(Agent { check, mode, loads }),
                     Err(why) => {
-                        unanswered = Some((check.backend(), why));
+                        unanswered = Some((check.backend().to_owned(), why));
                         None
                     }
                 }
@@ -434,7 +434,7 @@ pub fn resolve(
         out: Resolution::default(),
     };
     if let Some((harness, why)) = unanswered {
-        walk.answered::<()>(harness, Err(why));
+        walk.answered::<()>(&harness, Err(why));
     }
     let default = AssetRef::BuiltIn(BuiltinId::DefaultPreset);
     let roots = target

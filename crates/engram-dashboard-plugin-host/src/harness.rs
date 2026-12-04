@@ -1,7 +1,10 @@
 //! `PluginHarness` — the one host-side harness: every function has a default built from the manifest, and a call goes to
-//! the guest only for the (harness id, function) pairs the guest listed in `overrides()` (ADR-0438 decision 1). The host
-//! trait that answers the defaults arrives with the agent crate's `AgentHarness` (S52.3); here each export is a guest
-//! call that answers `None` when the guest does not answer that pair.
+//! the guest only for the (harness id, function) pairs the guest listed in `overrides()` (ADR-0438 decision 1). Here each
+//! export is a raw guest call (`guest_*`) that answers `None` when the guest does not answer that pair; the agent crate's
+//! `AgentHarness` over these calls — the manifest defaults, the conversions and the secret rule — is `agent_impl`.
+//!
+//! **The raw calls are crate-private**: they send their inputs unchecked, so every outside caller goes through
+//! `AgentHarness`, which runs the secret check first (`secret`). The one exception is a test-support seam.
 // ADR-0438
 // ADR-0439
 
@@ -12,6 +15,7 @@ use engram_dashboard_agent_harness_api as api;
 
 use crate::manifest::HarnessManifest;
 use crate::runtime::{CallError, PluginShared, PluginState};
+use crate::secret::BearerSlot;
 
 /// One harness of a plugin. Cheap to clone and owned, so a caller holds it with no registry lock while it waits on the
 /// plugin thread (ADR-0439 decision 3).
@@ -20,6 +24,8 @@ pub struct PluginHarness {
     manifest: HarnessManifest,
     plugin_id: String,
     shared: Arc<PluginShared>,
+    /// The registry's live-bearer source, which the adapter checks guest inputs against (`secret`).
+    bearers: Arc<BearerSlot>,
 }
 
 /// The answer of one export: `None` = the guest does not answer this pair (the manifest default applies); `Some(Err)` =
@@ -41,12 +47,24 @@ impl PluginHarness {
         manifest: HarnessManifest,
         plugin_id: String,
         shared: Arc<PluginShared>,
+        bearers: Arc<BearerSlot>,
     ) -> Self {
         Self {
             manifest,
             plugin_id,
             shared,
+            bearers,
         }
+    }
+
+    pub(crate) fn bearers(&self) -> &BearerSlot {
+        &self.bearers
+    }
+
+    /// Test seam: the fuel the plugin's last guest call that returned used, out of [`crate::FUEL_PER_CALL`].
+    #[cfg(feature = "test-support")]
+    pub fn last_fuel_used(&self) -> u64 {
+        self.shared.last_fuel_used()
     }
 
     pub fn id(&self) -> &str {
@@ -91,7 +109,7 @@ impl PluginHarness {
             .unwrap_or_default()
     }
 
-    pub fn materialize(
+    pub(crate) fn guest_materialize(
         &self,
         req: api::LaunchReq,
         deadline: Instant,
@@ -101,7 +119,7 @@ impl PluginHarness {
         })
     }
 
-    pub fn terminal_launch(
+    pub(crate) fn guest_terminal_launch(
         &self,
         req: api::LaunchReq,
         artifacts: api::Artifacts,
@@ -115,21 +133,18 @@ impl PluginHarness {
         })
     }
 
-    pub fn chat_launch(
+    /// Test seam: the raw `resume-failure-kind` call without the adapter's secret check — the registry tests drive a test
+    ///   guest's modes through it.
+    #[cfg(feature = "test-support")]
+    pub fn raw_resume_failure_kind(
         &self,
-        req: api::LaunchReq,
-        artifacts: api::Artifacts,
+        evidence: String,
         deadline: Instant,
-    ) -> GuestAnswer<Result<api::ChatSpec, String>> {
-        guest_call!(self, "chat-launch", deadline, |h, store, id| {
-            Ok(
-                h.call_chat_launch(store, &id, &req.into(), &artifacts.into())?
-                    .map(Into::into),
-            )
-        })
+    ) -> GuestAnswer<Option<String>> {
+        self.guest_resume_failure_kind(evidence, deadline)
     }
 
-    pub fn resume_failure_kind(
+    pub(crate) fn guest_resume_failure_kind(
         &self,
         evidence: String,
         deadline: Instant,
@@ -139,17 +154,7 @@ impl PluginHarness {
         })
     }
 
-    pub fn permission_answer(
-        &self,
-        req: api::PermissionReq,
-        deadline: Instant,
-    ) -> GuestAnswer<Option<String>> {
-        guest_call!(self, "permission-answer", deadline, |h, store, id| {
-            h.call_permission_answer(store, &id, &req.into())
-        })
-    }
-
-    pub fn usage_probe_spec(
+    pub(crate) fn guest_usage_probe_spec(
         &self,
         req: api::ProbeReq,
         deadline: Instant,
@@ -160,7 +165,7 @@ impl PluginHarness {
         })
     }
 
-    pub fn usage_parse(
+    pub(crate) fn guest_usage_parse(
         &self,
         output: api::ProbeOutput,
         deadline: Instant,
@@ -172,21 +177,7 @@ impl PluginHarness {
         })
     }
 
-    pub fn usage_from_meta(
-        &self,
-        meta_json: String,
-        profile_env: api::EnvList,
-        deadline: Instant,
-    ) -> GuestAnswer<Option<api::UsageObservation>> {
-        guest_call!(self, "usage-from-meta", deadline, |h, store, id| {
-            Ok(
-                h.call_usage_from_meta(store, &id, &meta_json, &profile_env)?
-                    .map(Into::into),
-            )
-        })
-    }
-
-    pub fn settings_loads(
+    pub(crate) fn guest_settings_loads(
         &self,
         mode: api::LaunchMode,
         deadline: Instant,
@@ -196,7 +187,7 @@ impl PluginHarness {
         })
     }
 
-    pub fn settings_accepts_skill_name(
+    pub(crate) fn guest_settings_accepts_skill_name(
         &self,
         name: String,
         mode: api::LaunchMode,
@@ -210,7 +201,7 @@ impl PluginHarness {
         )
     }
 
-    pub fn settings_folder_entry_blocks(
+    pub(crate) fn guest_settings_folder_entry_blocks(
         &self,
         folder: String,
         deadline: Instant,
@@ -223,7 +214,7 @@ impl PluginHarness {
         )
     }
 
-    pub fn settings_working_folder_blocks(
+    pub(crate) fn guest_settings_working_folder_blocks(
         &self,
         cwd: String,
         mode: api::LaunchMode,
@@ -242,7 +233,7 @@ impl PluginHarness {
         )
     }
 
-    pub fn settings_notice_codes(
+    pub(crate) fn guest_settings_notice_codes(
         &self,
         mode: api::LaunchMode,
         deadline: Instant,
@@ -253,7 +244,7 @@ impl PluginHarness {
         })
     }
 
-    pub fn settings_folder_listing_at_launch(
+    pub(crate) fn guest_settings_folder_listing_at_launch(
         &self,
         mode: api::LaunchMode,
         deadline: Instant,
@@ -266,7 +257,7 @@ impl PluginHarness {
         )
     }
 
-    pub fn settings_folder_load_set(
+    pub(crate) fn guest_settings_folder_load_set(
         &self,
         folder: api::FolderListing,
         mode: api::LaunchMode,
@@ -285,7 +276,7 @@ impl PluginHarness {
         )
     }
 
-    pub fn settings_skill_format(
+    pub(crate) fn guest_settings_skill_format(
         &self,
         file_name: String,
         folder_name: String,
@@ -306,7 +297,7 @@ impl PluginHarness {
         })
     }
 
-    pub fn settings_command_line_args(
+    pub(crate) fn guest_settings_command_line_args(
         &self,
         raw_json: String,
         deadline: Instant,
@@ -322,7 +313,7 @@ impl PluginHarness {
         )
     }
 
-    pub fn settings_command_line_fits(
+    pub(crate) fn guest_settings_command_line_fits(
         &self,
         line: api::CommandLine,
         deadline: Instant,
@@ -339,7 +330,7 @@ impl PluginHarness {
         )
     }
 
-    pub fn settings_instructions_append(
+    pub(crate) fn guest_settings_instructions_append(
         &self,
         mode: api::LaunchMode,
         deadline: Instant,
@@ -352,7 +343,7 @@ impl PluginHarness {
         )
     }
 
-    pub fn settings_native_skill_roots(
+    pub(crate) fn guest_settings_native_skill_roots(
         &self,
         places: api::NativePlaces,
         mode: api::LaunchMode,
@@ -371,7 +362,7 @@ impl PluginHarness {
         )
     }
 
-    pub fn settings_root_skills(
+    pub(crate) fn guest_settings_root_skills(
         &self,
         root: api::FolderListing,
         deadline: Instant,

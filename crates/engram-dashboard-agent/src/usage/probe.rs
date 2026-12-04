@@ -5,11 +5,12 @@
 //!   Real spawner: [`super::OsProbeSpawner`]; test double: `usage::testing`.
 // ADR-0004
 
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{UsageDetail, UsageObservation, UsageVendorKey};
+use super::{ScratchDir, UsageDetail, UsageObservation, UsageVendorKey};
 
 /// The query policy of one vendor — the values are decided by each vendor backend (the receiving side has no vendor policy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +119,8 @@ pub trait UsageProbe: Send + Sync {
     /// - The result's `source` is [`super::UsageSource::Active`], and `vendor` is [`UsageProbe::key`].
     /// - ★Call [`ProbeEnv::require_time_left`] first and pass `env.deadline` unchanged to startup and every child action★ — then this returns
     ///   within `deadline + KILL_WAIT` ([`super::KILL_WAIT`]) + the scratch-folder delete retry (~0.2 s). Do not make a longer deadline.
+    ///   A plugin harness's prober adds one guest call after the run (its `usage-parse`, at most the harness call cap); its
+    ///   run's stderr wait ([`STDERR_DRAIN_WAIT`]) is capped by the deadline, so it adds nothing.
     /// - Once the answer is received, end the child with [`finish_after_answer`].
     /// - Do not panic on external data — a query is outside the containment mark, so a panic means daemon exit (ADR-0292).
     fn query(&self, env: &ProbeEnv<'_>) -> Result<UsageObservation, ProbeFailure>;
@@ -216,6 +219,15 @@ pub trait ProbeChild: Send {
     /// ★Only token shapes are masked★ — account identifiers · paths may remain. Whether to log it is the querier's call; it never goes into
     ///   [`ProbeError`] strings. Right after the child ended, the last line may not have arrived yet.
     fn stderr_tail(&self) -> Vec<String>;
+
+    /// How many stderr lines the child wrote and were read — the tail's lines and the ones it dropped. For a child that
+    ///   has exited it waits (until `until` at most) for the stderr reader to reach the pipe's end; past `until`, or for a
+    ///   child still running, the count is what was read so far (a lower bound when stderr stays open, e.g. held by a
+    ///   grandchild). The default counts the tail only (a lower bound) — a test double that keeps no count.
+    fn stderr_lines(&mut self, until: Instant) -> u64 {
+        let _ = until;
+        self.stderr_tail().len() as u64
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,21 +267,31 @@ impl ExitInfo {
 pub fn finish_after_answer(mut child: Box<dyn ProbeChild>, deadline: Instant) {
     let grace = deadline.min(Instant::now() + FINISH_GRACE);
     child.close_stdin();
-    loop {
-        match child.read_line(grace) {
-            // A line that hit the bound is also drained — the stream continues with the next line.
-            Ok(Some(_)) | Err(ProbeError::Io(_)) => {}
-            Ok(None) => break,
-            Err(_) => {
-                tracing::debug!(
-                    "usage query: after receiving the answer the child did not close stdout within the grace period, cutting it off"
-                );
-                return;
-            }
-        }
+    if drain_stdout(&mut *child, grace, |_| {}).is_err() {
+        tracing::debug!(
+            "usage query: after receiving the answer the child did not close stdout within the grace period, cutting it off"
+        );
+        return;
     }
     if child.wait_exit_code(grace).is_err() {
         tracing::debug!("usage query: after receiving the answer the child did not exit within the grace period, cutting it off");
+    }
+}
+
+/// Reads stdout to its end, handing each line (`Ok`) or bounded-line error (`Err`, the stream goes on with the next line)
+/// to `each`. `Err` = stopped before the end ([`ProbeError::Timeout`] at `until`, or what else the child answered).
+fn drain_stdout(
+    child: &mut dyn ProbeChild,
+    until: Instant,
+    mut each: impl FnMut(Result<String, String>),
+) -> Result<(), ProbeError> {
+    loop {
+        match child.read_line(until) {
+            Ok(Some(line)) => each(Ok(line)),
+            Err(ProbeError::Io(e)) => each(Err(e)),
+            Ok(None) => return Ok(()),
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -277,10 +299,336 @@ pub fn finish_after_answer(mut child: Box<dyn ProbeChild>, deadline: Instant) {
 /// config file). If exceeded, the whole tree is cut. Vendor and record: the calling querier's comment.
 pub(crate) const FINISH_GRACE: Duration = Duration::from_secs(2);
 
+// ── Probe script (a probe described as data) ─────────────────────────────────────────────
+
+/// The longest [`ProbeScript::grace`] a run honours.
+pub const MAX_SCRIPT_GRACE: Duration = Duration::from_secs(5);
+
+/// The most steps a probe described as data may have — a plugin's converter refuses a longer spec (the WIT `probe-spec.steps`
+///   doc states the same 32). Bounds the run's work and
+///   its matched lines (only the final answer passes [`MAX_SCRIPT_STDOUT_BYTES`]).
+pub const MAX_SCRIPT_STEPS: usize = 32;
+
+/// How long a run waits, once the child has exited, for the stderr reader to reach the pipe's end before it counts the lines
+///   ([`ProbeChild::stderr_lines`]). Its own short bound, not the grace or the deadline: a grandchild holding stderr open
+///   must not delay a finished run (a fast "not installed" included); the count is then a lower bound. Capped by the
+///   run's own end (the grace, else the deadline), so it never lengthens a query.
+pub const STDERR_DRAIN_WAIT: Duration = Duration::from_millis(500);
+
+/// The most stdout a run keeps for parsing: each line's bytes plus [`KEPT_LINE_COST`]. A line that would take the kept
+///   lines past it is read but not kept, and [`ScriptOutput::read_error`] says so — the output goes into a plugin guest
+///   whose memory is bounded. Only the line the last `WaitFor` matched (the answer) is kept whatever the budget — one line,
+///   bounded by the spawner; lines earlier `WaitFor` steps matched count against the budget like any other.
+pub const MAX_SCRIPT_STDOUT_BYTES: usize = 4 * 1024 * 1024;
+
+/// What one kept line costs beyond its bytes in [`MAX_SCRIPT_STDOUT_BYTES`] — an upper bound of its share of the record
+///   (length and pointer), so a flood of empty lines is bounded too.
+const KEPT_LINE_COST: usize = 16;
+
+/// A probe described as data — what a harness plugin's `usage-probe-spec` returns, run by [`run_probe_script`] over a
+///   [`ProbeSpawner`]. The agent harness WIT record `probe-spec` is canonical for each field and for when a run stops.
+///
+/// ★The program goes to the spawner as a plain program and args — never a console line★: the spawner does its own
+///   console wrapping ([`ProbeSpawner::spawn`]), and a usage probe has its own command type ([`ProbeCommand`]).
+// ADR-0439
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProbeScript {
+    pub program: String,
+    pub args: Vec<String>,
+    /// Set after the removals below, so a removed name that is set again stays.
+    pub env_set: Vec<(String, String)>,
+    /// Whole names removed from the inherited env, compared ASCII case-insensitively ([`removed_names`]).
+    pub env_remove: Vec<String>,
+    /// Every inherited name starting with one of these (ASCII case-insensitive) is removed.
+    pub env_remove_prefixes: Vec<String>,
+    /// Names never removed, whatever `env_remove` and `env_remove_prefixes` match (ASCII case-insensitive); `env_set` still
+    ///   applies after.
+    pub env_keep: Vec<String>,
+    /// Placed in the run's scratch folder, which is also the child's working folder.
+    pub files: Vec<ScriptFile>,
+    pub steps: Vec<ScriptStep>,
+    /// The time an answered child gets to end by itself, capped at [`MAX_SCRIPT_GRACE`].
+    pub grace: Duration,
+}
+
+/// ★Does not print env values★ — only names, as [`ProbeCommand`]'s `Debug`.
+impl fmt::Debug for ProbeScript {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let set_keys: Vec<&str> = self.env_set.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("ProbeScript")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("env_set_keys", &set_keys)
+            .field("env_remove", &self.env_remove)
+            .field("env_remove_prefixes", &self.env_remove_prefixes)
+            .field("env_keep", &self.env_keep)
+            .field(
+                "files",
+                &self.files.iter().map(|f| &f.path).collect::<Vec<_>>(),
+            )
+            .field("steps", &self.steps)
+            .field("grace", &self.grace)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptFile {
+    /// Relative to the scratch folder, plain names only.
+    pub path: String,
+    pub contents: String,
+}
+
+/// One step of the talk with the child, run in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptStep {
+    /// Writes the line and a newline to stdin.
+    WriteLine(String),
+    /// Reads stdout until a line contains `text`, for at most `timeout` (never past the run's deadline). Running out of its
+    ///   own time ends the child too — every [`ProbeChild`] action cuts the child at the deadline it is given.
+    WaitFor {
+        text: String,
+        timeout: Duration,
+    },
+    CloseStdin,
+}
+
+/// What one [`run_probe_script`] saw — the WIT record `probe-output` without the conversions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptOutput {
+    pub stdout_lines: Vec<String>,
+    /// `None` = the child had not exited when the run stopped waiting.
+    pub exit: Option<ExitInfo>,
+    pub timed_out_step: Option<usize>,
+    pub eof_step: Option<usize>,
+    pub write_error: Option<String>,
+    pub read_error: Option<String>,
+    /// How many stderr lines the process wrote that were read before the run stopped waiting ([`ProbeChild::stderr_lines`]).
+    pub stderr_lines: u64,
+}
+
+/// Runs `script` within `env.deadline`: the scratch folder and its files, the start, the steps, then the end of the child.
+///
+/// - `Err` = no output to parse: the start failed ([`ProbeError::NotInstalled`] · [`ProbeError::Spawn`] as the spawner
+///   answered, a scratch file that could not be placed), or the deadline came before the answer ([`ProbeError::Timeout`]).
+/// - Answered = the last `WaitFor` step matched. Then stdin is closed, stdout read to its end and the exit awaited within
+///   the grace (never past the deadline); running out of either is not a failure (`exit` `None`) — the
+///   [`finish_after_answer`] rule with the script's grace.
+/// - Not answered (the steps ended early, or there is no `WaitFor` step): stdin is closed, stdout read to its end and the
+///   exit awaited up to the deadline, so an exit meaning "not installed" is still seen.
+/// - At most [`MAX_SCRIPT_STDOUT_BYTES`] of stdout is kept, plus the final answer line.
+/// - stderr lines are counted after waiting at most [`STDERR_DRAIN_WAIT`] for the reader, and never past the grace (answered)
+///   or the deadline.
+/// - The child is dropped (tree kill) before the scratch folder, as [`ProbeChild`] asks.
+// ADR-0439
+pub fn run_probe_script(
+    script: &ProbeScript,
+    env: &ProbeEnv<'_>,
+) -> Result<ScriptOutput, ProbeError> {
+    env.require_time_left()?;
+    let scratch = ScratchDir::create(env.scratch_root)?;
+    for file in &script.files {
+        place_script_file(scratch.path(), file)?;
+    }
+    let cmd = ProbeCommand {
+        program: script.program.clone(),
+        args: script.args.clone(),
+        cwd: scratch.path().to_path_buf(),
+        env_set: script.env_set.clone(),
+        env_remove: removed_names(script, std::env::vars_os()),
+    };
+    let mut child = env.spawner.spawn(&cmd, env.deadline)?;
+    let mut out = Kept::default();
+    let answered = run_steps(&mut *child, &script.steps, env.deadline, &mut out)?;
+    child.close_stdin();
+    let grace = env
+        .deadline
+        .min(Instant::now() + script.grace.min(MAX_SCRIPT_GRACE));
+    if answered {
+        if drain_stdout(&mut *child, grace, |line| out.line(line)).is_ok() {
+            out.out.exit = child
+                .wait_exit_code(grace)
+                .ok()
+                .map(|code| ExitInfo::new(code, false));
+        }
+    } else {
+        let past_deadline = || Instant::now() >= env.deadline;
+        match drain_stdout(&mut *child, env.deadline, |line| out.line(line)) {
+            Ok(()) => match child.wait_exit(env.deadline) {
+                Ok(exit) => out.out.exit = Some(exit),
+                Err(ProbeError::Timeout) if past_deadline() => return Err(ProbeError::Timeout),
+                Err(_) => {}
+            },
+            Err(ProbeError::Timeout) if past_deadline() => return Err(ProbeError::Timeout),
+            // A step that ran out of its own time already cut the child: it answers `Timeout` before the deadline.
+            Err(_) => {}
+        }
+    }
+    // Never past the run's own end: the grace once answered, else the deadline.
+    let run_end = if answered { grace } else { env.deadline };
+    out.out.stderr_lines = child.stderr_lines(run_end.min(Instant::now() + STDERR_DRAIN_WAIT));
+    drop(child);
+    drop(scratch);
+    Ok(out.out)
+}
+
+/// The output being collected, and how much of [`MAX_SCRIPT_STDOUT_BYTES`] its lines use.
+#[derive(Default)]
+struct Kept {
+    out: ScriptOutput,
+    bytes: usize,
+}
+
+impl Kept {
+    /// The line the last `WaitFor` matched: kept past the budget too, and counted in it.
+    fn answer(&mut self, line: String) {
+        self.bytes += line.len() + KEPT_LINE_COST;
+        self.out.stdout_lines.push(line);
+    }
+
+    /// Keeps a stdout line while the budget lasts; a bounded-line error (`Err`) is the first read error.
+    fn line(&mut self, line: Result<String, String>) {
+        match line {
+            Ok(line) => {
+                let cost = line.len() + KEPT_LINE_COST;
+                if self.bytes + cost <= MAX_SCRIPT_STDOUT_BYTES {
+                    self.bytes += cost;
+                    self.out.stdout_lines.push(line);
+                } else {
+                    self.out.read_error.get_or_insert_with(|| {
+                        format!("stdout past {MAX_SCRIPT_STDOUT_BYTES} bytes was read but not kept")
+                    });
+                }
+            }
+            Err(e) => {
+                self.out.read_error.get_or_insert(e);
+            }
+        }
+    }
+}
+
+/// Runs the steps; `Ok(true)` = answered (the last `WaitFor` matched). `Err(Timeout)` = the deadline came before the answer.
+fn run_steps(
+    child: &mut dyn ProbeChild,
+    steps: &[ScriptStep],
+    deadline: Instant,
+    kept: &mut Kept,
+) -> Result<bool, ProbeError> {
+    let last_wait = steps
+        .iter()
+        .rposition(|step| matches!(step, ScriptStep::WaitFor { .. }));
+    let mut answered = false;
+    for (index, step) in steps.iter().enumerate() {
+        match step {
+            ScriptStep::WriteLine(line) => match child.write_line(line, deadline) {
+                Ok(()) => {}
+                // Past the deadline after the answer is not a failure: the answer is already read.
+                Err(ProbeError::Timeout) if answered => return Ok(true),
+                Err(ProbeError::Timeout) => return Err(ProbeError::Timeout),
+                Err(e) => {
+                    kept.out.write_error = Some(error_text(e));
+                    return Ok(answered);
+                }
+            },
+            ScriptStep::CloseStdin => child.close_stdin(),
+            ScriptStep::WaitFor { text, timeout } => {
+                let until = deadline.min(Instant::now() + *timeout);
+                loop {
+                    match child.read_line(until) {
+                        Ok(Some(line)) => {
+                            let hit = line.contains(text.as_str());
+                            if hit && Some(index) == last_wait {
+                                kept.answer(line);
+                            } else {
+                                kept.line(Ok(line));
+                            }
+                            if hit {
+                                answered = Some(index) == last_wait;
+                                break;
+                            }
+                        }
+                        Ok(None) => {
+                            kept.out.eof_step = Some(index);
+                            return Ok(false);
+                        }
+                        Err(ProbeError::Io(e)) => kept.line(Err(e)),
+                        Err(ProbeError::Timeout) if Instant::now() < deadline => {
+                            kept.out.timed_out_step = Some(index);
+                            return Ok(false);
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+        }
+    }
+    Ok(answered)
+}
+
+/// The OS text of a failed write — [`ProbeError::Io`] carries it as is.
+fn error_text(error: ProbeError) -> String {
+    match error {
+        ProbeError::Io(text) => text,
+        other => other.to_string(),
+    }
+}
+
+fn place_script_file(scratch: &Path, file: &ScriptFile) -> Result<(), ProbeError> {
+    let relative = Path::new(&file.path);
+    if !crate::mechanisms::plain_relative_path(&file.path) {
+        return Err(ProbeError::Spawn(format!(
+            "probe file {:?} is not a plain path inside the scratch folder",
+            file.path
+        )));
+    }
+    let path = scratch.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| ProbeError::Io(e.to_string()))?;
+    }
+    std::fs::write(&path, &file.contents).map_err(|e| ProbeError::Io(e.to_string()))
+}
+
+/// The names [`ProbeCommand::env_remove`] gets: each name of `env_remove`, then every inherited name an `env_remove` entry or
+///   an `env_remove_prefixes` entry matches — compared ASCII case-insensitively on every OS, as the WIT `probe-spec` states
+///   for `env-remove` and `env-keep` ("compared ASCII case-insensitively (on every OS)") — less every name an `env_keep`
+///   entry matches the same way. Each inherited spelling is listed as spelled (exact duplicates once): the spawner removes
+///   exact names, and on Unix `FOO` and `Foo` are two variables. `env_set` still applies after (the spawner's rule). An
+///   inherited name that is not Unicode cannot be named and stays.
+fn removed_names(
+    script: &ProbeScript,
+    inherited: impl Iterator<Item = (OsString, OsString)>,
+) -> Vec<String> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let mut names: Vec<String> = Vec::new();
+    let mut add = |name: &str| {
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    };
+    for name in &script.env_remove {
+        add(name);
+    }
+    for (name, _) in inherited {
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let exact = script.env_remove.iter().any(|removed| same(removed, name));
+        let prefixed = script.env_remove_prefixes.iter().any(|prefix| {
+            name.get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        });
+        if exact || prefixed {
+            add(name);
+        }
+    }
+    names.retain(|name| !script.env_keep.iter().any(|kept| same(kept, name)));
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::testing::{ChildScript, ScriptedSpawner};
+    use crate::usage::testing::{ChildScript, ScriptedSpawner, TempRoot};
 
     fn command() -> ProbeCommand {
         ProbeCommand {
@@ -438,5 +786,423 @@ mod tests {
         let shown = format!("{cmd:?}");
         assert!(shown.contains("SOME_TOKEN"), "{shown}");
         assert!(!shown.contains("value-that-must-not-leak"), "{shown}");
+    }
+
+    // ── run_probe_script ──────────────────────────────────────────────────────────────
+
+    fn script(steps: Vec<ScriptStep>) -> ProbeScript {
+        ProbeScript {
+            program: "prog".into(),
+            args: vec!["--probe".into()],
+            env_set: vec![("SET_ME".into(), "v".into())],
+            env_remove: vec!["GONE".into()],
+            env_remove_prefixes: Vec::new(),
+            env_keep: Vec::new(),
+            files: Vec::new(),
+            steps,
+            grace: Duration::from_millis(500),
+        }
+    }
+
+    fn wait_for(text: &str, timeout_ms: u64) -> ScriptStep {
+        ScriptStep::WaitFor {
+            text: text.into(),
+            timeout: Duration::from_millis(timeout_ms),
+        }
+    }
+
+    fn run(
+        spawner: &dyn ProbeSpawner,
+        script: &ProbeScript,
+        deadline: Instant,
+    ) -> Result<ScriptOutput, ProbeError> {
+        let root = TempRoot::new("probe-script");
+        run_probe_script(
+            script,
+            &ProbeEnv {
+                spawner,
+                deadline,
+                scratch_root: root.path(),
+            },
+        )
+    }
+
+    /// Reads the placed file at spawn time — the scratch folder is gone once the run returns.
+    struct SeesFile {
+        inner: ScriptedSpawner,
+        relative: &'static str,
+        seen: std::sync::Mutex<Option<std::io::Result<String>>>,
+    }
+
+    impl ProbeSpawner for SeesFile {
+        fn spawn(
+            &self,
+            cmd: &ProbeCommand,
+            deadline: Instant,
+        ) -> Result<Box<dyn ProbeChild>, ProbeError> {
+            *self.seen.lock().unwrap() = Some(std::fs::read_to_string(cmd.cwd.join(self.relative)));
+            self.inner.spawn(cmd, deadline)
+        }
+    }
+
+    #[test]
+    fn an_answered_script_keeps_every_line_and_the_exit_and_places_its_files_in_the_working_folder()
+    {
+        let spawner = SeesFile {
+            inner: ScriptedSpawner::new(
+                ChildScript::new()
+                    .line("noise")
+                    .reply(|written| format!("{{\"id\":1,\"for\":\"{}\"}}", written[0]))
+                    .line("after the answer")
+                    .exit_code(0),
+            ),
+            relative: "cfg/settings.json",
+            seen: std::sync::Mutex::new(None),
+        };
+        let mut s = script(vec![
+            ScriptStep::WriteLine("req".into()),
+            wait_for("\"id\":1", 1_000),
+        ]);
+        s.files = vec![ScriptFile {
+            path: "cfg/settings.json".into(),
+            contents: "{}".into(),
+        }];
+        let out = run(&spawner, &s, far()).expect("answered");
+        assert_eq!(
+            out.stdout_lines,
+            ["noise", "{\"id\":1,\"for\":\"req\"}", "after the answer"]
+        );
+        assert_eq!(out.exit, Some(ExitInfo::new(Some(0), false)));
+        assert_eq!(out.timed_out_step, None);
+        assert_eq!(out.eof_step, None);
+        assert_eq!(spawner.inner.written(), ["req"]);
+        assert!(spawner.inner.stdin_closed() && spawner.inner.child_dropped());
+        assert!(
+            !spawner.inner.exit_judged(),
+            "an answered run asks for no not-installed judgment"
+        );
+        assert_eq!(spawner.seen.lock().unwrap().take().unwrap().unwrap(), "{}");
+        let cmd = &spawner.inner.commands()[0];
+        assert_eq!(
+            (cmd.program.as_str(), cmd.args.as_slice()),
+            ("prog", ["--probe".to_owned()].as_slice())
+        );
+        assert_eq!(cmd.env_set, [("SET_ME".to_owned(), "v".to_owned())]);
+        assert!(
+            !cmd.cwd.exists(),
+            "the scratch folder is removed after the run"
+        );
+    }
+
+    #[test]
+    fn removal_takes_the_exact_names_then_every_inherited_spelling_a_name_or_prefix_matches() {
+        let mut s = script(Vec::new());
+        s.env_remove = vec!["GONE".into(), "CLAUDECODE".into()];
+        s.env_remove_prefixes = vec!["claude".into()];
+        let inherited = [
+            "claudecode",
+            "Claude_Config",
+            "CLAUDE_CONFIG",
+            "PATH",
+            "XCLAUDE",
+            "gone",
+            "GONE",
+        ]
+        .into_iter()
+        .map(|n| (OsString::from(n), OsString::from("v")));
+        assert_eq!(
+            removed_names(&s, inherited),
+            [
+                "GONE",
+                "CLAUDECODE",
+                "claudecode",
+                "Claude_Config",
+                "CLAUDE_CONFIG",
+                "gone"
+            ],
+            "each inherited spelling is removed (two variables on Unix), an exact duplicate once"
+        );
+    }
+
+    #[test]
+    fn a_kept_name_stays_whatever_the_removals_match() {
+        let mut s = script(Vec::new());
+        s.env_remove = vec!["KEEP_EXACT".into(), "GONE".into()];
+        s.env_remove_prefixes = vec!["keep_".into()];
+        s.env_keep = vec!["keep_exact".into(), "Keep_Prefixed".into()];
+        let inherited = ["KEEP_PREFIXED", "KEEP_OTHER"]
+            .into_iter()
+            .map(|n| (OsString::from(n), OsString::from("v")));
+        assert_eq!(removed_names(&s, inherited), ["GONE", "KEEP_OTHER"]);
+    }
+
+    #[test]
+    fn the_deadline_before_the_answer_is_a_timeout() {
+        let spawner = ScriptedSpawner::new(ChildScript::new().line("starting").hang_after_lines());
+        let s = script(vec![wait_for("never", 10_000)]);
+        let got = run(&spawner, &s, Instant::now() + Duration::from_millis(200));
+        assert_eq!(got, Err(ProbeError::Timeout));
+        assert!(spawner.cut_at_deadline() && spawner.child_dropped());
+    }
+
+    #[test]
+    fn a_wait_that_runs_out_of_its_own_time_ends_the_steps_and_is_parsed_without_an_exit() {
+        let spawner = ScriptedSpawner::new(ChildScript::new().line("half").hang_after_lines());
+        let s = script(vec![
+            wait_for("never", 100),
+            ScriptStep::WriteLine("not sent".into()),
+        ]);
+        let started = Instant::now();
+        let out = run(&spawner, &s, Instant::now() + Duration::from_secs(3)).expect("parsed");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "waited for the run's deadline"
+        );
+        assert_eq!(out.timed_out_step, Some(0));
+        assert_eq!(out.stdout_lines, ["half"]);
+        assert_eq!(out.exit, None);
+        assert!(
+            spawner.written().is_empty(),
+            "the steps ended at the timed-out wait"
+        );
+    }
+
+    #[test]
+    fn stdout_ending_before_the_answer_names_the_step_and_still_judges_the_exit() {
+        let spawner = ScriptedSpawner::new(ChildScript::new().exit_not_installed());
+        let s = script(vec![
+            ScriptStep::WriteLine("q".into()),
+            wait_for("x", 1_000),
+        ]);
+        let out = run(&spawner, &s, far()).expect("parsed");
+        assert_eq!(out.eof_step, Some(1));
+        assert!(out.exit.expect("exit seen").looks_not_installed());
+        assert!(spawner.exit_judged());
+    }
+
+    #[test]
+    fn a_failed_write_ends_the_steps_with_its_text() {
+        let spawner = ScriptedSpawner::new(ChildScript::new().fail_writes().exit_code(3));
+        let s = script(vec![
+            ScriptStep::WriteLine("q".into()),
+            wait_for("x", 1_000),
+        ]);
+        let out = run(&spawner, &s, far()).expect("parsed");
+        assert!(out.write_error.is_some());
+        assert_eq!(
+            out.eof_step, None,
+            "the wait after the failed write never ran"
+        );
+        assert_eq!(out.exit.map(|e| e.code()), Some(Some(3)));
+    }
+
+    #[test]
+    fn a_script_without_a_wait_reads_to_the_end_and_waits_for_the_exit() {
+        let spawner = ScriptedSpawner::new(ChildScript::new().line("a").line("b").exit_code(0));
+        let s = script(vec![
+            ScriptStep::WriteLine("q".into()),
+            ScriptStep::CloseStdin,
+        ]);
+        let out = run(&spawner, &s, far()).expect("parsed");
+        assert_eq!(out.stdout_lines, ["a", "b"]);
+        assert_eq!(out.exit, Some(ExitInfo::new(Some(0), false)));
+    }
+
+    #[test]
+    fn a_blocked_write_after_the_answer_is_not_a_timeout() {
+        let spawner = ScriptedSpawner::new(ChildScript::new().line("ok").block_writes());
+        let s = script(vec![
+            wait_for("ok", 1_000),
+            ScriptStep::WriteLine("bye".into()),
+        ]);
+        let out = run(&spawner, &s, Instant::now() + Duration::from_millis(300)).expect("answered");
+        assert_eq!(out.stdout_lines, ["ok"]);
+        assert_eq!(out.exit, None);
+    }
+
+    #[test]
+    fn an_answered_child_that_never_exits_is_cut_after_the_grace() {
+        let spawner = ScriptedSpawner::new(ChildScript::new().line("ok").never_exit());
+        let mut s = script(vec![wait_for("ok", 1_000)]);
+        s.grace = Duration::from_millis(200);
+        let started = Instant::now();
+        let out = run(&spawner, &s, Instant::now() + Duration::from_secs(4)).expect("answered");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "waited past the grace"
+        );
+        assert_eq!(out.exit, None);
+        assert!(spawner.cut_at_deadline());
+    }
+
+    #[test]
+    fn a_file_path_outside_the_scratch_folder_or_naming_a_device_starts_nothing() {
+        for path in ["../x", "", "/abs", "con", "cfg/nul.json", "a:b", "dot."] {
+            let spawner = ScriptedSpawner::new(ChildScript::new());
+            let mut s = script(Vec::new());
+            s.files = vec![ScriptFile {
+                path: path.into(),
+                contents: String::new(),
+            }];
+            assert!(
+                matches!(run(&spawner, &s, far()), Err(ProbeError::Spawn(_))),
+                "{path:?}"
+            );
+            assert!(spawner.commands().is_empty(), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn stdout_past_the_kept_budget_is_matched_but_not_kept_and_named() {
+        let big = "x".repeat(1024 * 1024);
+        let mut child = ChildScript::new();
+        for _ in 0..5 {
+            child = child.line(big.clone());
+        }
+        let spawner = ScriptedSpawner::new(child.line("the answer").exit_code(0));
+        let s = script(vec![wait_for("the answer", 5_000)]);
+        let out = run(&spawner, &s, far()).expect("answered");
+        assert_eq!(
+            out.stdout_lines.len(),
+            4,
+            "three 1 MiB lines fit in 4 MiB, then the short answer"
+        );
+        assert_eq!(
+            out.stdout_lines.last().map(String::as_str),
+            Some("the answer")
+        );
+        let kept: usize = out
+            .stdout_lines
+            .iter()
+            .map(|l| l.len() + KEPT_LINE_COST)
+            .sum();
+        assert!(kept <= MAX_SCRIPT_STDOUT_BYTES);
+        assert!(
+            out.read_error
+                .as_deref()
+                .is_some_and(|e| e.contains("not kept")),
+            "{:?}",
+            out.read_error
+        );
+        assert_eq!(
+            out.timed_out_step, None,
+            "the line past the budget still answered"
+        );
+    }
+
+    #[test]
+    fn a_long_answer_past_the_budget_is_still_kept() {
+        let big = "x".repeat(1024 * 1024);
+        let mut child = ChildScript::new();
+        for _ in 0..3 {
+            child = child.line(big.clone());
+        }
+        let answer = format!("the answer {}", "a".repeat(1024 * 1024 - 20));
+        let spawner = ScriptedSpawner::new(child.line(answer.clone()).line("after").exit_code(0));
+        let s = script(vec![wait_for("the answer", 5_000)]);
+        let out = run(&spawner, &s, far()).expect("answered");
+        assert_eq!(
+            out.stdout_lines.len(),
+            4,
+            "the answer is kept, the line after it is not"
+        );
+        assert_eq!(out.stdout_lines.last(), Some(&answer));
+        assert!(out.read_error.is_some());
+    }
+
+    #[test]
+    fn a_line_an_earlier_wait_matched_counts_against_the_budget() {
+        let big = "x".repeat(1024 * 1024);
+        let mut child = ChildScript::new();
+        for _ in 0..3 {
+            child = child.line(big.clone());
+        }
+        let early = format!("first {}", "f".repeat(1024 * 1024 - 20));
+        let spawner = ScriptedSpawner::new(child.line(early).line("the answer").exit_code(0));
+        let s = script(vec![
+            wait_for("first", 5_000),
+            wait_for("the answer", 5_000),
+        ]);
+        let out = run(&spawner, &s, far()).expect("answered");
+        assert_eq!(
+            out.stdout_lines.len(),
+            4,
+            "the early match is past the budget, the answer is kept"
+        );
+        assert_eq!(
+            out.stdout_lines.last().map(String::as_str),
+            Some("the answer")
+        );
+        assert!(out.stdout_lines.iter().all(|l| !l.starts_with("first")));
+    }
+
+    #[test]
+    fn stderr_is_counted_after_its_own_short_wait_on_both_paths() {
+        for (label, steps, grace) in [
+            (
+                "answered",
+                vec![wait_for("ok", 1_000)],
+                Duration::from_secs(4),
+            ),
+            ("not answered", Vec::new(), Duration::from_secs(4)),
+        ] {
+            let spawner = ScriptedSpawner::new(ChildScript::new().line("ok").exit_code(0));
+            let mut s = script(steps);
+            s.grace = grace;
+            let before = Instant::now();
+            run(&spawner, &s, Instant::now() + Duration::from_secs(30)).expect(label);
+            let after = Instant::now();
+            let until = spawner.stderr_waited_until().expect("counted");
+            assert!(
+                until >= before + STDERR_DRAIN_WAIT && until <= after + STDERR_DRAIN_WAIT,
+                "{label}: the wait is its own bound, not the grace or the deadline"
+            );
+        }
+    }
+
+    #[test]
+    fn a_held_stderr_near_the_deadline_returns_by_the_deadline() {
+        let spawner = ScriptedSpawner::new(ChildScript::new().stderr_held().exit_code(0));
+        let deadline = Instant::now() + Duration::from_millis(200);
+        run(&spawner, &script(Vec::new()), deadline).expect("parsed");
+        let returned = Instant::now();
+        let until = spawner.stderr_waited_until().expect("counted");
+        assert!(until <= deadline, "the stderr wait ran past the deadline");
+        assert!(
+            returned < deadline + Duration::from_millis(100),
+            "the run outlived its deadline"
+        );
+    }
+
+    #[test]
+    fn the_output_counts_every_stderr_line_the_child_wrote() {
+        let spawner = ScriptedSpawner::new(
+            ChildScript::new()
+                .stderr_tail(&["last"])
+                .stderr_written(40)
+                .exit_code(0),
+        );
+        let out = run(&spawner, &script(Vec::new()), far()).expect("parsed");
+        assert_eq!(out.stderr_lines, 40);
+    }
+
+    #[test]
+    fn a_start_failure_passes_through() {
+        let spawner = ScriptedSpawner::failing(ProbeError::NotInstalled);
+        assert_eq!(
+            run(&spawner, &script(Vec::new()), far()),
+            Err(ProbeError::NotInstalled)
+        );
+    }
+
+    #[test]
+    fn debug_of_a_script_shows_env_names_but_never_values() {
+        let mut s = script(Vec::new());
+        s.env_set = vec![("SOME_TOKEN".into(), "value-that-must-not-leak".into())];
+        let shown = format!("{s:?}");
+        assert!(
+            shown.contains("SOME_TOKEN") && !shown.contains("value-that-must-not-leak"),
+            "{shown}"
+        );
     }
 }

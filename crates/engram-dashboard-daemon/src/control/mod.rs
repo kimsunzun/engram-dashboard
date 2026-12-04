@@ -123,6 +123,8 @@ impl DaemonControlChannel {
     }
 
     /// The same method as lib.rs `generate_token`, but that one is the WS client token (daemon.json) — do not share them (ADR-0086 §Context).
+    // Hex only: a plugin harness puts the token on a Windows console line as is (plugin-host `agent_impl::with_token`
+    //   refuses a token outside ASCII letters, digits, `-`, `_`, `.`).
     fn gen_token() -> Option<String> {
         let mut buf = [0u8; 32];
         getrandom::getrandom(&mut buf).ok()?;

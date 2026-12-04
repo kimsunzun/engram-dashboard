@@ -1424,13 +1424,16 @@ dependencies = [
 name = "engram-dashboard-plugin-host"
 version = "0.1.0"
 dependencies = [
+ "engram-dashboard-agent",
  "engram-dashboard-agent-harness-api",
  "engram-dashboard-base",
  "engram-dashboard-platform",
  "engram-dashboard-plugin-host",
  "serde",
+ "serde_json",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
+ "uuid",
  "wasmtime",
  "wasmtime-wasi",
 ]

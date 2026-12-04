@@ -305,7 +305,7 @@ const NEWLINE_REPLACEMENT: &str = "\\n";
 /// ★The budget is not our value's alone★ — the policy flags, the pass-through and the overrides share one line, so
 ///   the check counts the whole assembled line ([`cmdline::assembled`]).
 // ADR-0215
-const CMD_LINE_LIMIT_UTF16: usize = 8191;
+const CMD_LINE_LIMIT_UTF16: usize = engram_dashboard_platform::shell::CONSOLE_LINE_LIMIT_UTF16;
 
 /// The **single decision** of whether to attach the daemon MCP server to this spawn; [`AgentHarness::build_spec`] (the attachment) and [`AgentHarness::precheck_control_endpoint`] (the fail-closed gate) read **this
 /// same value**. ★If each decided, the gate would go hollow★ — a spawn it passed as 「can attach」 could come up unattached with no signal. The one decision is [`mcp_attachment`].

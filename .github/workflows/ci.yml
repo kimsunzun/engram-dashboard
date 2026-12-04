@@ -1453,11 +1453,11 @@ jobs:
           echo "PASS"
 
       # ADR-0439 decision 1 (gate 2 of 3): the plugin-host package's direct workspace dependencies are exactly
-      #   agent-harness-api · base · platform · plugin-host (itself), and the same tree holds no direct `tauri*` package (the
-      #   headless daemon links this crate). The agent crate joins the list when the host implements the agent crate's
-      #   `AgentHarness` (S52.3); the agent crate never depends on this one — it reaches the registry through a port it defines.
+      #   agent · agent-harness-api · base · platform · plugin-host (itself), and the same tree holds no direct `tauri*` package
+      #   (the headless daemon links this crate). The agent crate is on the list because the host implements its
+      #   `AgentHarness`; the agent crate never depends on this one — it reaches the registry through a port it defines.
       #   Same shape and flags as `asset-library gate 2`; a name-set match, not a line count.
-      - name: 'plugin-host gate 2: direct workspace deps — exactly agent-harness-api · base · platform · plugin-host, no tauri'
+      - name: 'plugin-host gate 2: direct workspace deps — exactly agent · agent-harness-api · base · platform · plugin-host, no tauri'
         shell: bash
         run: |
           set +e
@@ -1472,6 +1472,7 @@ jobs:
           if [ "$rgrc" -gt 1 ]; then echo "FAIL — rg errored (exit $rgrc)"; exit 1; fi
           got=$(printf '%s\n' "$lines" | awk 'NF { print $1 }' | sort -u)
           want=$(sort -u <<'PLUGIN_HOST_DEPS'
+          engram-dashboard-agent
           engram-dashboard-agent-harness-api
           engram-dashboard-base
           engram-dashboard-platform
