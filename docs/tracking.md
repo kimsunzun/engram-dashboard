@@ -100,6 +100,8 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-99 | A spawn during daemon stop leaves an asleep agent with a last-failure mark | Bug | Recorded, not planned (「최소한만 막기」) · pre-existing · found by the master-merge review |
 | T-106 | S25 step 7 asset-library — review findings recorded, not fixed (races, edge answers, cost) | Bug | Recorded, not planned (user 2026-11-12 review-fix criterion) · theoretical paths · found by the step-7 code reviews (P5–P9) |
 | T-117 | S25 step 9a library edit — review findings recorded, not fixed | Bug | Recorded, not planned · user 2026-11-19 |
+| T-165 | Plugin manager screen — installed list, add, open folder (users may not know the plugin folder) | Main | Decided to build (user 2026-12-04) · design open · after S52.3b switch-over |
+| T-164 | Shared background-work popup (ADR-0452) — plugin loading first | Main | Decided (ADR-0452) · TRD not started |
 | T-163 | S52.3b chunks 1–3 — open decisions and hand-overs after review and QA (2026-12-04) | Minor feature · cleanup | Open — user decisions waiting, hand-overs to later S52.3b chunks |
 | T-162 | Use presets outside the dashboard (a plain terminal, the Claude app) | Idea | Registered only (user 2026-12-04 「등록만 해두고」) |
 | T-161 | S52.3a follow-ups left open after review and QA (2026-12-04) | Minor feature · cleanup | Open — two user decisions, the rest recorded |
@@ -705,6 +707,14 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Precedent:** `ollama serve` defaults to info (`envconfig/config.go` `LogLevel()` → `slog.LevelInfo`, `OLLAMA_DEBUG` for debug).
 - **Open:** default level for a terminal-started daemon vs an app-started one; a runtime level entry (bus command / setting); S52's adapter download logs its start and finish at info, so it shows only once this lands.
 
+### T-165. Plugin manager screen
+- **Status:** Decided to build (user 2026-12-04: 「실제 에셋 리스트하고 등록하기? 그런게 있어야되나? 유저가 폴더를 모를수도 있으니」 → 「순서 끝내는건 너가 알아서 하고 난 그냥 결정 얘기를 하는거지」). Design open; start after the S52.3b switch-over (chunk 6), because third-party plugin rows are not selectable before it.
+- **Minimum (main proposal, convention: VS Code extensions view + install from VSIX, JetBrains Plugins › Installed + install from disk, Obsidian community plugins + open plugins folder):** a list (name, state, reason, built-in / user) from `harness.list`; "add" copies a picked folder or file into `<data>/plugins/`; "open folder"; the same operations as daemon bus commands.
+- **Open:** plugins are scanned only at daemon start — "add" needs a daemon restart unless a rescan is built (bigger scope; decide in the TRD); where the screen lives (settings page vs the library screen).
+
+### T-164. Shared background-work popup
+- **Status:** Decided — ADR-0452 (user 2026-12-04, mock-up `docs/process/S52-agent-harness-plugins/bg-task-mockup.html`). TRD not started.
+- **Next:** TRD for the daemon batch contract (wire + bus query + actions as commands) and the frontend component; plugin module loading is the first producer.
 ### T-163. S52.3b chunks 1–3 — open decisions and hand-overs
 - **Status:** Open · recorded 2026-12-04 (S52.3b chunks 1–3, main). Each item below runs on its default until the user decides.
 - **User decisions waiting (default in brackets):**
@@ -723,7 +733,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 ### T-161. S52.3a follow-ups left open after review and QA
 - **Status:** Open · recorded 2026-12-04 (S52.3a, main).
-- **User decisions waiting:** (1) the create menu's look for Loading / Error / not-yet-supported harness rows (TRD §3.5 text is a draft; mock-up + convention check before building the menu from `harness.list`); (2) moved to the preset system (user 2026-12-04 「이거 프리셋 시스템쪽에서 처리해야되는거라서」): how a user creates an agent without picking every time — a default agent in settings (harness + mode + preset bundle) for one-click create, other choices from a dropdown, duplicate of an existing agent (convention: Windows Terminal / VS Code default profile + dropdown + duplicate tab — from memory, not re-checked). Until then the screen's `slot.createAgentHere` keeps `claude`; S52 keeps only the small fix that an LLM call of `slot.createAgentHere` through `__engramCmd` must name the harness (ADR-0448), done with the create menu.
+- **User decisions waiting:** (1) the create menu's look for Loading / Error / not-yet-supported harness rows — set aside (user 2026-12-04: 「에이전트 스폰은 바뀔수가 있으니 신경끄고」); loading progress moved to the shared popup (ADR-0452), the menu only shows `harness.list` state; (2) moved to the preset system (user 2026-12-04 「이거 프리셋 시스템쪽에서 처리해야되는거라서」): how a user creates an agent without picking every time — a default agent in settings (harness + mode + preset bundle) for one-click create, other choices from a dropdown, duplicate of an existing agent (convention: Windows Terminal / VS Code default profile + dropdown + duplicate tab — from memory, not re-checked). Until then the screen's `slot.createAgentHere` keeps `claude`; S52 keeps only the small fix that an LLM call of `slot.createAgentHere` through `__engramCmd` must name the harness (ADR-0448), done with the create menu.
 - **Recorded, not fixed:** a missing harness answers `CONFLICT` at `agent.spawnInto` but `INVALID_ARGUMENT` at bus `agent.spawn --cwd` (same text, nothing created; QA 2026-12-04); the harness store ignores the event revision when two refreshes overlap (revisit with the create menu); `wsFrame.ts` `LEGACY_PLACEHOLDER_ERROR_MESSAGE` kept past two protocol bumps (ADR-0383 owner); a Program launch's rich panel shows the claude look; harness-word gate test-module validation does not model a file loaded by both lib.rs and main.rs, a parent loaded through #[path], or a long `pub(in …)` before a mod declaration (none exist today); `_wip/create-*.txt` scratch snippets call the removed `createClaudeProfile`.
 - **S52.3b hand-overs** are in `docs/process/S52-agent-harness-plugins/trd-harness-id.md` §3.7 "Also".
 
