@@ -90,13 +90,8 @@ impl Liveness {
         daemon: Option<ProcessIdentity>,
         read_at: Instant,
     ) -> Option<bool> {
+        // No log here: this runs under the liveness lock, which is a leaf (the file logger takes its own mutex).
         if self.last.is_some_and(|shown| read_at < shown.at) {
-            tracing::debug!(
-                module = "tray",
-                alive,
-                ?daemon,
-                "liveness read older than the shown one dropped"
-            );
             return None;
         }
         if alive {
