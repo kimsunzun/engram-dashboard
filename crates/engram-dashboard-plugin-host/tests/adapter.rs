@@ -674,6 +674,17 @@ fn a_shim_launch_refusing_a_token_bearing_argument_never_names_the_token() {
     let line = spec.console_line.expect("a shim starts through cmd.exe");
     assert!(line.contains(&format!("--bearer={token}")), "{line}");
     assert!(!line.contains("mcp_token"), "{line}");
+    // A line over cmd.exe's 8191 limit is refused by the host, naming lengths only.
+    let long = "a".repeat(8_000);
+    match launch(&[long.as_str()]) {
+        Err(HarnessCallError::Refused(reason)) => {
+            assert!(
+                reason.contains("8191") && !reason.contains(&token),
+                "{reason}"
+            );
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }
 
 // ── secret rule ────────────────────────────────────────────────────────────────────

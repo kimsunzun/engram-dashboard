@@ -599,7 +599,8 @@ impl ProbeChild for OsProbeChild {
 
     fn stderr_lines(&mut self, until: Instant) -> u64 {
         // The stderr reader runs apart from the exit wait: once the child has exited, it gets until `until` to read the
-        //   pipe to its end, so a finished run counts every line. A child still running is counted as it stands.
+        //   pipe to its end; past it (a grandchild holding stderr open), or for a child still running, the count is what
+        //   was read.
         let exited = matches!(self.child.try_wait(), Ok(Some(_)));
         loop {
             let tail = sync::lock(&self.stderr_tail);

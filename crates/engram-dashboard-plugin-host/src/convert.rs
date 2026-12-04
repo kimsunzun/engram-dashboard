@@ -24,7 +24,7 @@ use engram_dashboard_agent::types::{ControlEndpoint, ToolGrant};
 use engram_dashboard_agent::usage::{
     ProbeError, ProbeFailure, ProbeScript, ScopedWindowObs, ScriptFile, ScriptOutput, ScriptStep,
     UpstreamText, UsageDetail, UsageObservation, UsagePolicy, UsageSource, UsageVendorKey,
-    WindowObs,
+    WindowObs, MAX_SCRIPT_STEPS,
 };
 use engram_dashboard_agent_harness_api as api;
 use serde_json::Value;
@@ -810,9 +810,10 @@ pub(crate) fn native_skill_roots(roots: api::NativeSkillRoots) -> NativeSkillRoo
 
 /// The probe the guest described, and its policy (`timeout-ms` · `cooldown-ms`). Secret rule: every inherited `ENGRAM_*`
 ///   name is removed from the probe's env (the daemon's own may hold a control token, and what the probe prints goes into
-///   the guest), and an `ENGRAM_*` name the guest sets is dropped (the WIT reserves them to the host).
+///   the guest), and an `ENGRAM_*` name the guest sets is dropped (the WIT reserves them to the host). `Err` = more than
+///   [`MAX_SCRIPT_STEPS`] steps.
 // ADR-0438
-pub(crate) fn probe_script(spec: api::ProbeSpec) -> (ProbeScript, UsagePolicy) {
+pub(crate) fn probe_script(spec: api::ProbeSpec) -> Result<(ProbeScript, UsagePolicy), String> {
     let api::ProbeSpec {
         program,
         args,
@@ -825,6 +826,12 @@ pub(crate) fn probe_script(spec: api::ProbeSpec) -> (ProbeScript, UsagePolicy) {
         timeout_ms,
         cooldown_ms,
     } = spec;
+    if steps.len() > MAX_SCRIPT_STEPS {
+        return Err(format!(
+            "a probe spec of {} steps (at most {MAX_SCRIPT_STEPS})",
+            steps.len()
+        ));
+    }
     let millis = |ms: u32| Duration::from_millis(u64::from(ms));
     let (engram_set, env_set): (Vec<_>, Vec<_>) = env_set
         .into_iter()
@@ -869,7 +876,7 @@ pub(crate) fn probe_script(spec: api::ProbeSpec) -> (ProbeScript, UsagePolicy) {
         cooldown: millis(cooldown_ms),
         timeout: millis(timeout_ms),
     };
-    (script, policy)
+    Ok((script, policy))
 }
 
 pub(crate) fn probe_output(output: ScriptOutput) -> api::ProbeOutput {
@@ -1019,9 +1026,19 @@ mod tests {
         let (script, _) = probe_script(spec(vec![
             ("KEEP".into(), "1".into()),
             ("Engram_Token".into(), "forged".into()),
-        ]));
+        ]))
+        .unwrap();
         assert_eq!(script.env_set, [("KEEP".to_owned(), "1".to_owned())]);
         assert_eq!(script.env_remove_prefixes, ["X_", "ENGRAM_"]);
         assert!(script.env_keep.is_empty());
+    }
+
+    #[test]
+    fn a_probe_spec_past_the_step_cap_is_refused() {
+        let mut long = spec(Vec::new());
+        long.steps = vec![api::ProbeStep::CloseStdin; MAX_SCRIPT_STEPS];
+        assert!(probe_script(long.clone()).is_ok());
+        long.steps.push(api::ProbeStep::CloseStdin);
+        assert!(probe_script(long).is_err());
     }
 }

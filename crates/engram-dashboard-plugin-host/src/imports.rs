@@ -641,11 +641,11 @@ mod tests {
         assert!(imports
             .list_dir(&mut used, dir.to_string_lossy().into_owned())
             .is_err());
-        assert_eq!(imports.env_var(&mut used, "PATH"), None);
-        assert_eq!(imports.home_dir(&mut used), None);
+        assert_eq!(imports.env_var(&mut used, &var), None);
         imports.log(&mut used, LogLevel::Info, "hello".to_owned());
         assert_eq!((used.logs, used.dropped_logs), (0, 1));
-        assert_eq!(used.withheld, 5, "each withheld string is counted");
+        assert_eq!(used.withheld, 4, "each withheld string is counted");
+        assert_eq!(imports.home_dir(&mut used), None);
 
         assert!(unset.set(Arc::new(Live(token))));
         let mut used = CallUse::default();

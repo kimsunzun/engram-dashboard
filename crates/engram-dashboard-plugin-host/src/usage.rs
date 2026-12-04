@@ -60,7 +60,7 @@ impl PluginUsageProbe {
             convert::word(harness.plugin_id(), harness.id())
                 .map_err(|why| malformed(export, why))?,
         );
-        let (script, policy) = convert::probe_script(spec);
+        let (script, policy) = convert::probe_script(spec).map_err(|why| malformed(export, why))?;
         Ok(Some(Arc::new(Self {
             harness: harness.clone(),
             key,

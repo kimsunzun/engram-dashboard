@@ -365,7 +365,8 @@ interface types {
         /// The first stdout read error, as text — a line longer than 1 MiB without a newline counts as one. Reading goes on
         /// after it, so a read error followed by the end of stdout is told apart from a clean end.
         read-error: option<string>,
-        /// How many stderr lines the process wrote (the text is not passed).
+        /// How many stderr lines the host read from the process before it stopped waiting (the text is not passed) — every
+        /// line when stderr closed with the process, a lower bound when it stays open past the exit (a grandchild holding it).
         stderr-lines: u32,
     }
 

@@ -219,10 +219,10 @@ pub trait ProbeChild: Send {
     ///   [`ProbeError`] strings. Right after the child ended, the last line may not have arrived yet.
     fn stderr_tail(&self) -> Vec<String>;
 
-    /// How many stderr lines the child wrote — the tail's lines and the ones it dropped. For a child that has exited it
-    ///   waits (until `until` at most) for the stderr reader to reach the pipe's end, so every line is counted; a child still
-    ///   running is counted as it stands. The default counts the tail only (a lower bound) — a test double that keeps no
-    ///   count.
+    /// How many stderr lines the child wrote and were read — the tail's lines and the ones it dropped. For a child that
+    ///   has exited it waits (until `until` at most) for the stderr reader to reach the pipe's end; past `until`, or for a
+    ///   child still running, the count is what was read so far (a lower bound when stderr stays open, e.g. held by a
+    ///   grandchild). The default counts the tail only (a lower bound) — a test double that keeps no count.
     fn stderr_lines(&mut self, until: Instant) -> u64 {
         let _ = until;
         self.stderr_tail().len() as u64
@@ -303,10 +303,19 @@ pub(crate) const FINISH_GRACE: Duration = Duration::from_secs(2);
 /// The longest [`ProbeScript::grace`] a run honours.
 pub const MAX_SCRIPT_GRACE: Duration = Duration::from_secs(5);
 
+/// The most steps a probe described as data may have — a plugin's converter refuses a longer spec. Bounds the run's work and
+///   its matched lines (only the final answer passes [`MAX_SCRIPT_STDOUT_BYTES`]).
+pub const MAX_SCRIPT_STEPS: usize = 32;
+
+/// How long a run waits, once the child has exited, for the stderr reader to reach the pipe's end before it counts the lines
+///   ([`ProbeChild::stderr_lines`]). Its own short bound, not the grace or the deadline: a grandchild holding stderr open
+///   must not delay a finished run (a fast "not installed" included); the count is then a lower bound.
+pub const STDERR_DRAIN_WAIT: Duration = Duration::from_millis(500);
+
 /// The most stdout a run keeps for parsing: each line's bytes plus [`KEPT_LINE_COST`]. A line that would take the kept
 ///   lines past it is read but not kept, and [`ScriptOutput::read_error`] says so — the output goes into a plugin guest
-///   whose memory is bounded. A line a `WaitFor` matched is kept whatever the budget (the answer must reach the parse;
-///   each line is bounded by the spawner and the steps are few).
+///   whose memory is bounded. Only the line the last `WaitFor` matched (the answer) is kept whatever the budget — one line,
+///   bounded by the spawner; lines earlier `WaitFor` steps matched count against the budget like any other.
 pub const MAX_SCRIPT_STDOUT_BYTES: usize = 4 * 1024 * 1024;
 
 /// What one kept line costs beyond its bytes in [`MAX_SCRIPT_STDOUT_BYTES`] — an upper bound of its share of the record
@@ -391,7 +400,7 @@ pub struct ScriptOutput {
     pub eof_step: Option<usize>,
     pub write_error: Option<String>,
     pub read_error: Option<String>,
-    /// How many stderr lines the process wrote ([`ProbeChild::stderr_lines`]).
+    /// How many stderr lines the process wrote that were read before the run stopped waiting ([`ProbeChild::stderr_lines`]).
     pub stderr_lines: u64,
 }
 
@@ -404,7 +413,8 @@ pub struct ScriptOutput {
 ///   [`finish_after_answer`] rule with the script's grace.
 /// - Not answered (the steps ended early, or there is no `WaitFor` step): stdin is closed, stdout read to its end and the
 ///   exit awaited up to the deadline, so an exit meaning "not installed" is still seen.
-/// - At most [`MAX_SCRIPT_STDOUT_BYTES`] of stdout is kept.
+/// - At most [`MAX_SCRIPT_STDOUT_BYTES`] of stdout is kept, plus the final answer line.
+/// - stderr lines are counted after waiting at most [`STDERR_DRAIN_WAIT`] for the reader.
 /// - The child is dropped (tree kill) before the scratch folder, as [`ProbeChild`] asks.
 // ADR-0439
 pub fn run_probe_script(
@@ -450,7 +460,7 @@ pub fn run_probe_script(
             Err(_) => {}
         }
     }
-    out.out.stderr_lines = child.stderr_lines(if answered { grace } else { env.deadline });
+    out.out.stderr_lines = child.stderr_lines(Instant::now() + STDERR_DRAIN_WAIT);
     drop(child);
     drop(scratch);
     Ok(out.out)
@@ -464,8 +474,8 @@ struct Kept {
 }
 
 impl Kept {
-    /// A line a `WaitFor` matched: kept past the budget too, and counted in it.
-    fn matched(&mut self, line: String) {
+    /// The line the last `WaitFor` matched: kept past the budget too, and counted in it.
+    fn answer(&mut self, line: String) {
         self.bytes += line.len() + KEPT_LINE_COST;
         self.out.stdout_lines.push(line);
     }
@@ -521,8 +531,8 @@ fn run_steps(
                     match child.read_line(until) {
                         Ok(Some(line)) => {
                             let hit = line.contains(text.as_str());
-                            if hit {
-                                kept.matched(line);
+                            if hit && Some(index) == last_wait {
+                                kept.answer(line);
                             } else {
                                 kept.line(Ok(line));
                             }
@@ -1092,6 +1102,56 @@ mod tests {
         );
         assert_eq!(out.stdout_lines.last(), Some(&answer));
         assert!(out.read_error.is_some());
+    }
+
+    #[test]
+    fn a_line_an_earlier_wait_matched_counts_against_the_budget() {
+        let big = "x".repeat(1024 * 1024);
+        let mut child = ChildScript::new();
+        for _ in 0..3 {
+            child = child.line(big.clone());
+        }
+        let early = format!("first {}", "f".repeat(1024 * 1024 - 20));
+        let spawner = ScriptedSpawner::new(child.line(early).line("the answer").exit_code(0));
+        let s = script(vec![
+            wait_for("first", 5_000),
+            wait_for("the answer", 5_000),
+        ]);
+        let out = run(&spawner, &s, far()).expect("answered");
+        assert_eq!(
+            out.stdout_lines.len(),
+            4,
+            "the early match is past the budget, the answer is kept"
+        );
+        assert_eq!(
+            out.stdout_lines.last().map(String::as_str),
+            Some("the answer")
+        );
+        assert!(out.stdout_lines.iter().all(|l| !l.starts_with("first")));
+    }
+
+    #[test]
+    fn stderr_is_counted_after_its_own_short_wait_on_both_paths() {
+        for (label, steps, grace) in [
+            (
+                "answered",
+                vec![wait_for("ok", 1_000)],
+                Duration::from_secs(4),
+            ),
+            ("not answered", Vec::new(), Duration::from_secs(4)),
+        ] {
+            let spawner = ScriptedSpawner::new(ChildScript::new().line("ok").exit_code(0));
+            let mut s = script(steps);
+            s.grace = grace;
+            let before = Instant::now();
+            run(&spawner, &s, Instant::now() + Duration::from_secs(30)).expect(label);
+            let after = Instant::now();
+            let until = spawner.stderr_waited_until().expect("counted");
+            assert!(
+                until >= before + STDERR_DRAIN_WAIT && until <= after + STDERR_DRAIN_WAIT,
+                "{label}: the wait is its own bound, not the grace or the deadline"
+            );
+        }
     }
 
     #[test]

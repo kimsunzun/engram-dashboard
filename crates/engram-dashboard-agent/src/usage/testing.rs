@@ -181,6 +181,8 @@ struct Record {
     cut_at_deadline: bool,
     exit_judged: bool,
     dropped: bool,
+    /// The bound `stderr_lines` was called with.
+    stderr_until: Option<Instant>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -233,6 +235,11 @@ impl ScriptedSpawner {
 
     pub(crate) fn child_dropped(&self) -> bool {
         lock(&self.record).dropped
+    }
+
+    /// The bound the querier gave [`ProbeChild::stderr_lines`], if it asked.
+    pub(crate) fn stderr_waited_until(&self) -> Option<Instant> {
+        lock(&self.record).stderr_until
     }
 }
 
@@ -354,7 +361,8 @@ impl ProbeChild for ScriptedChild {
         self.script.stderr_tail.clone()
     }
 
-    fn stderr_lines(&mut self, _until: Instant) -> u64 {
+    fn stderr_lines(&mut self, until: Instant) -> u64 {
+        lock(&self.record).stderr_until = Some(until);
         self.script
             .stderr_written
             .unwrap_or(self.script.stderr_tail.len() as u64)

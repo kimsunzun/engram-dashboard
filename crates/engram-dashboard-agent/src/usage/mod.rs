@@ -26,7 +26,7 @@ pub use normalize::{
 pub use probe::{
     finish_after_answer, run_probe_script, ExitInfo, ProbeChild, ProbeCommand, ProbeEnv,
     ProbeError, ProbeFailure, ProbeScript, ProbeSpawner, ScriptFile, ScriptOutput, ScriptStep,
-    UsagePolicy, UsageProbe, MAX_SCRIPT_GRACE,
+    UsagePolicy, UsageProbe, MAX_SCRIPT_GRACE, MAX_SCRIPT_STEPS,
 };
 pub use process::{OsProbeSpawner, KILL_WAIT};
 pub use scratch::{sweep_stale_scratch, ScratchDir};

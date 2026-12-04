@@ -202,8 +202,9 @@ impl PluginHarness {
 /// The session-id placeholder of the manifest's session args.
 const SID: &str = "{sid}";
 
-/// The id a launch resumes: a nil id is no resume, as the native `resume_argument` reads it — `session_ref` (the argv) and
-///   `open_spawn` (the capture) both ask this, so the launch and its observer agree.
+/// Whether the capture treats a launch as resumed by argv: a nil id is no resume (ADR-0218, as codex's `resume_argument`
+///   reads it). Only the capture decision asks this — the guest gets the stored id unchanged in `session_ref` and applies
+///   its own rule (native claude refuses `--resume <nil>` loudly).
 // ADR-0218
 fn resume_id(id: Option<Uuid>) -> Option<Uuid> {
     id.filter(|id| !id.is_nil())
@@ -218,8 +219,8 @@ fn session_ref(
         SpawnMode::Fresh => session_id.map_or(api::SessionRef::Fresh, |id| {
             api::SessionRef::Assigned(id.to_string())
         }),
-        SpawnMode::Resume => resume_id(resume_session_id)
-            .or(resume_id(session_id))
+        SpawnMode::Resume => resume_session_id
+            .or(session_id)
             .map_or(api::SessionRef::Fresh, |id| {
                 api::SessionRef::Resume(id.to_string())
             }),
@@ -663,6 +664,7 @@ impl PluginHarness {
             Some(endpoint) => with_token(launch, &placeholders, &endpoint.token)?,
             None => launch,
         };
+        console_line_fits(&launch)?;
         Ok(CommandSpec::from_launch(launch, env, cwd))
     }
 }
@@ -699,6 +701,31 @@ fn with_token(
             }
         }
     })
+}
+
+/// The longest line `cmd.exe` runs, in UTF-16 units (its documented 8191-character limit). The codex harness counts the same
+///   limit for its own budget (`backend::codex`'s `CMD_LINE_LIMIT_UTF16`).
+const CONSOLE_LINE_LIMIT_UTF16: usize = 8191;
+
+/// `cmd.exe`'s program token on the line, counted at Windows `MAX_PATH` (260) + 2 quotes: the spawner resolves `cmd.exe`
+///   itself, so its real path is not known here (the codex harness bounds it the same way).
+const CONSOLE_PROGRAM_TOKEN_BOUND: usize = 262;
+
+/// Refuses a console line (a Windows script shim) longer than `cmd.exe` runs. The guest's own budget does not count the
+///   wrapping (`/d /v:off /s /c`, the outer quotes, the resolved shim path), so the host checks the final line. The reason
+///   names lengths only — the line holds the token. Not counted: what a shim adds when it expands `%*` again.
+fn console_line_fits(launch: &LaunchCommand) -> Result<(), HarnessCallError> {
+    let LaunchCommand::ConsoleLine { line, .. } = launch else {
+        return Ok(());
+    };
+    let needed = CONSOLE_PROGRAM_TOKEN_BOUND + 1 + line.encode_utf16().count();
+    if needed > CONSOLE_LINE_LIMIT_UTF16 {
+        return Err(HarnessCallError::Refused(format!(
+            "the launch command line needs {needed} UTF-16 units through cmd.exe (a script shim), over its limit of \
+             {CONSOLE_LINE_LIMIT_UTF16}"
+        )));
+    }
+    Ok(())
 }
 
 /// What a reason shows in place of a bearer token.
@@ -805,21 +832,18 @@ mod tests {
     }
 
     #[test]
-    fn a_nil_resume_id_is_no_resume() {
+    fn a_nil_resume_id_reaches_the_guest_unchanged_and_only_the_capture_reads_it_as_no_resume() {
         let id = Uuid::new_v4();
         assert_eq!(
             session_ref(SpawnMode::Resume, None, Some(Uuid::nil())),
-            api::SessionRef::Fresh
-        );
-        assert_eq!(
-            session_ref(SpawnMode::Resume, Some(id), Some(Uuid::nil())),
-            api::SessionRef::Resume(id.to_string())
+            api::SessionRef::Resume(Uuid::nil().to_string())
         );
         assert_eq!(
             session_ref(SpawnMode::Resume, None, Some(id)),
             api::SessionRef::Resume(id.to_string())
         );
         assert_eq!(resume_id(Some(Uuid::nil())), None);
+        assert_eq!(resume_id(Some(id)), Some(id));
     }
 
     fn write(path: &str) -> api::FsOp {
@@ -900,6 +924,21 @@ mod tests {
                 program: "cmd.exe".into(),
                 line: "/c \"x.cmd --b=abc-1\"".into(),
             })
+        );
+        let fits = |len: usize| LaunchCommand::ConsoleLine {
+            program: "cmd.exe".into(),
+            line: "x".repeat(len),
+        };
+        let room = CONSOLE_LINE_LIMIT_UTF16 - CONSOLE_PROGRAM_TOKEN_BOUND - 1;
+        assert_eq!(console_line_fits(&fits(room)), Ok(()));
+        let long = console_line_fits(&fits(room + 1)).unwrap_err();
+        assert!(long.reason().contains("8191"), "{long}");
+        assert_eq!(
+            console_line_fits(&LaunchCommand::Direct {
+                program: "p".into(),
+                args: vec!["x".repeat(20_000)],
+            }),
+            Ok(())
         );
         let refused = with_token(line(), &placeholders, "a&b").unwrap_err();
         assert!(!refused.reason().contains("a&b"), "{refused}");
