@@ -10,11 +10,10 @@
 use tauri_plugin_autostart::ManagerExt;
 
 // The autolaunch() State builds the registry Run entry from the args given at init() registration (`--hidden`) —
-// enable=register, disable=delete.
+// enable=register, disable=delete. Written under the tray toggle's lock, and the tray's check follows (ADR-0444).
 #[tauri::command]
 pub fn set_autostart(app: tauri::AppHandle, enable: bool) -> Result<(), String> {
-    let mgr = app.autolaunch();
-    if enable { mgr.enable() } else { mgr.disable() }.map_err(|e| e.to_string())
+    crate::tray::actions::set_autostart(&app, enable)
 }
 
 // Query whether start at boot is active (whether the registry Run entry exists).

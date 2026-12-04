@@ -594,8 +594,10 @@ async fn a_flight_measures_its_deadlines_from_the_instant_its_caller_asked() {
 
 // ── exit ────────────────────────────────────────────────────────────────────────────────
 
+// ADR-0445 decision 4 step 3: a daemon still up at `Exit`'s 3 s graceful bound is killed on Windows (identity-checked); unix never kills.
 #[tokio::test]
-async fn exit_reads_until_its_bound_never_closes_early_never_kills_and_does_not_re_add() {
+async fn exit_reads_until_its_graceful_bound_never_closes_early_kills_on_windows_only_and_does_not_re_add(
+) {
     let s = Stage::new(Record::new([our_daemon()]));
     let task = s.stop(StopPlan::Exit);
     let daemon = s.daemon().await;
@@ -611,11 +613,44 @@ async fn exit_reads_until_its_bound_never_closes_early_never_kills_and_does_not_
         "no close right behind StopDaemon"
     );
     s.clock.advance(Duration::from_millis(100));
-    assert_eq!(joined("stop", task).await, StopOutcome::Timeout);
-    assert!(s.target.kills().is_empty(), "exit never kills");
+    if engram_dashboard_platform::group::OWNER_KILL_ENDS_MEMBERS {
+        assert_eq!(joined("stop", task).await, StopOutcome::Killed);
+        assert_eq!(
+            s.target.kills(),
+            [(PID, START, Duration::from_secs(3))],
+            "at the graceful bound, with the flight-start identity"
+        );
+    } else {
+        assert_eq!(joined("stop", task).await, StopOutcome::Timeout);
+        assert!(s.target.kills().is_empty(), "exit never kills on unix");
+    }
     // Known limit: a bounded real wait — a re-add slower than this would pass unseen.
     let_it_run().await;
     assert_eq!(s.source.reads(), 0, "no re-add on exit");
+}
+
+// ADR-0445: a stop request that could not be delivered is followed by the kill at once on Windows — never without a start time.
+#[tokio::test]
+async fn exit_with_nothing_sent_kills_at_once_on_windows_but_never_without_a_start_time() {
+    let s = Stage::new(Record::new([our_daemon()]));
+    s.daemons.fail_next(1);
+    let end = joined("stop", s.stop_with_reason(StopPlan::Exit)).await;
+    if engram_dashboard_platform::group::OWNER_KILL_ENDS_MEMBERS {
+        assert_eq!((end.outcome, end.reason), (StopOutcome::Killed, None));
+        assert_eq!(s.target.kills(), [(PID, START, Duration::ZERO)]);
+    } else {
+        assert_eq!(
+            (end.outcome, end.reason),
+            (StopOutcome::Timeout, Some(StopReason::StillRunning))
+        );
+        assert!(s.target.kills().is_empty());
+    }
+
+    let s = Stage::new(Record::new([record(PID, 0, PROTOCOL_VERSION)]));
+    s.daemons.fail_next(1);
+    let end = joined("stop", s.stop_with_reason(StopPlan::Exit)).await;
+    assert_eq!(end.outcome, StopOutcome::Timeout);
+    assert!(s.target.kills().is_empty(), "no identity → no kill");
 }
 
 #[tokio::test]
@@ -648,21 +683,140 @@ async fn joiners_share_one_flight_and_its_outcome() {
     assert_eq!(s.record.reads(), 1);
 }
 
+// ADR-0445 decision 4 step 3: a Quit joining a running `User` stop ends within its own 4 s — on Windows it kills the joined flight's
+//   identity at its 3 s graceful bound; on unix it only stops waiting.
 #[tokio::test]
-async fn an_exit_joiner_waits_only_its_own_bound() {
+async fn an_exit_joiner_waits_only_its_own_bound_and_on_windows_kills_the_joined_target() {
     let s = Stage::new(Record::new([our_daemon()]));
     let user = s.stop(StopPlan::User);
     let _daemon = s.daemon().await;
     let exit = s.stop(StopPlan::Exit);
     let_it_run().await;
-    s.clock.advance(Duration::from_secs(4));
-    assert_eq!(joined("exit joiner", exit).await, StopOutcome::Timeout);
+    s.clock.advance(Duration::from_millis(2_900));
+    let_it_run().await;
+    assert!(
+        !exit.is_finished() && s.target.kills().is_empty(),
+        "nothing before 3 s"
+    );
+    s.clock.advance(Duration::from_millis(100));
+    if engram_dashboard_platform::group::OWNER_KILL_ENDS_MEMBERS {
+        assert_eq!(joined("exit joiner", exit).await, StopOutcome::Killed);
+        assert_eq!(s.target.kills(), [(PID, START, Duration::from_secs(3))]);
+    } else {
+        let_it_run().await;
+        s.clock.advance(Duration::from_secs(1));
+        assert_eq!(joined("exit joiner", exit).await, StopOutcome::Timeout);
+        assert!(s.target.kills().is_empty());
+    }
     assert!(!user.is_finished(), "the user's flight goes on");
     s.advance_until("the user's stop ends", Duration::from_millis(500), || {
         user.is_finished()
     })
     .await;
-    assert_eq!(joined("user", user).await, StopOutcome::Killed);
+    let user_end = if engram_dashboard_platform::group::OWNER_KILL_ENDS_MEMBERS {
+        StopOutcome::Closed
+    } else {
+        StopOutcome::Killed
+    };
+    assert_eq!(joined("user", user).await, user_end);
+}
+
+// ADR-0445: a joined flight that has resolved no daemon by the joiner's graceful bound gives it nothing to kill.
+#[tokio::test]
+async fn an_exit_joiner_kills_nothing_while_the_joined_flight_has_resolved_no_daemon() {
+    let record = Record::new([our_daemon()]);
+    let (entered, release) = record.hold_next();
+    let s = Stage::new(record);
+    let user = s.stop(StopPlan::User);
+    wait_for("the read started", || entered.try_recv().is_ok()).await;
+    let exit = s.stop(StopPlan::Exit);
+    let_it_run().await;
+    s.clock.advance(Duration::from_secs(3));
+    let_it_run().await;
+    s.clock.advance(Duration::from_secs(1));
+    assert_eq!(joined("exit joiner", exit).await, StopOutcome::Timeout);
+    assert!(s.target.kills().is_empty());
+    release.send(()).unwrap();
+    s.advance_until("the user's stop ends", Duration::from_millis(500), || {
+        user.is_finished()
+    })
+    .await;
+    let _ = joined("user", user).await;
+}
+
+// ── the operation in flight (ADR-0444) ──────────────────────────────────────────────────
+
+#[tokio::test]
+async fn stopping_shows_for_the_flight_and_its_end_carries_the_outcome_and_the_flight_start_identity(
+) {
+    use crate::daemon_client::op::{DaemonOp, StopEnd};
+    let s = Stage::new(Record::new([
+        our_daemon(),
+        record(2002, 99, PROTOCOL_VERSION),
+    ]));
+    let op = s.client.daemon_op();
+    let first = s.stop(StopPlan::User);
+    let daemon = s.daemon().await;
+    assert_eq!(op.borrow().op, DaemonOp::Stopping);
+    let joiner = s.stop(StopPlan::Exit);
+    let_it_run().await;
+    assert_eq!(op.borrow().last_stop, None, "a joiner starts no flight");
+    s.hello_then_stop_daemon(&daemon).await;
+    s.target.set(Presence::Gone);
+    daemon.close();
+    assert_eq!(joined("stop", first).await, StopOutcome::Closed);
+    let _ = joined("joiner", joiner).await;
+    assert_eq!(
+        *op.borrow(),
+        crate::daemon_client::op::OpState {
+            op: DaemonOp::Idle,
+            last_stop: Some(StopEnd {
+                seq: 1,
+                outcome: StopOutcome::Closed,
+                stopped: Some(engram_dashboard_platform::process::ProcessIdentity {
+                    pid: PID,
+                    start_time: START,
+                }),
+            }),
+        }
+    );
+}
+
+#[tokio::test]
+async fn stopping_ends_on_expiry_and_on_no_target_with_the_next_sequence() {
+    use crate::daemon_client::op::DaemonOp;
+    let record = Record::new([our_daemon()]);
+    let (entered, release) = record.hold_next();
+    let s = Stage::new(record);
+    let op = s.client.daemon_op();
+    let task = s.stop(StopPlan::User);
+    wait_for("the read started", || entered.try_recv().is_ok()).await;
+    assert_eq!(op.borrow().op, DaemonOp::Stopping);
+    s.clock.advance(StopPlan::User.flight_bound());
+    assert_eq!(joined("stop", task).await, StopOutcome::Timeout);
+    let end = op.borrow().last_stop.expect("the expired flight's end");
+    assert_eq!(
+        op.borrow().op,
+        DaemonOp::Idle,
+        "an expired flight leaves no Stopping"
+    );
+    assert_eq!(
+        (end.seq, end.outcome, end.stopped),
+        (1, StopOutcome::Timeout, None)
+    );
+    release.send(()).unwrap();
+
+    *s.record.answers.lock().unwrap() = VecDeque::from([RecordRead::Absent]);
+    assert_eq!(
+        joined("stop", s.stop(StopPlan::User)).await,
+        StopOutcome::NoTarget
+    );
+    let end = op.borrow().last_stop.expect("the second flight's end");
+    assert_eq!(
+        (end.seq, end.outcome, end.stopped),
+        (2, StopOutcome::NoTarget, None)
+    );
+    assert_eq!(op.borrow().op, DaemonOp::Idle);
 }
 
 // ── the shell's link through a stop (user decision 2026-11-10) ──────────────────────────────────────

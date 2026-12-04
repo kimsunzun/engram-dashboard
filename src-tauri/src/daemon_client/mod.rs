@@ -15,6 +15,8 @@ mod frame_relay;
 pub mod inbound;
 // ADR-0310: the daemon link on the transport crate (TRD S21 trd-3 §6-2 U2).
 pub mod link;
+// ADR-0444: the daemon operation in flight (starting · stopping) and the last stop flight's end, for the tray.
+pub mod op;
 pub mod protocol_state;
 pub(crate) mod refusal;
 // ADR-0046 M1: the daemon's replay events applied to the single-flight state — no socket, no Tauri.
@@ -48,9 +50,10 @@ use events::NoDaemonEvents;
 use inbound::InboundSlot;
 use link::endpoint::LocalEndpointSource;
 use link::DaemonKey;
+use op::DaemonOps;
 use refusal::{RefusalAlerts, TauriRefusalBox};
 use shutdown::{StopPorts, Stopper};
-use start::{StartPorts, Starter};
+use start::{LaunchAdmission, StartPorts, Starter};
 // The assembly that discards the box is also harness-only (`refusal::NoRefusalNotice` doc).
 #[cfg(test)]
 use refusal::{NoRefusalNotice, RefusalNotice};
@@ -309,6 +312,7 @@ impl DaemonClient {
         Self::around_link(
             rt,
             owned_rt,
+            clock.clone(),
             events,
             names,
             refusals,
@@ -320,11 +324,12 @@ impl DaemonClient {
         )
     }
 
-    /// The client around the link `start` makes from this client's ports — [`Self::on_link`] starts the driver; a test may build one it never starts.
+    /// The client around the link `start` makes from this client's ports — [`Self::on_link`] starts the driver; a test may build one it never starts. `clock` = the clock `start` gives the link (the launch admission's hung-launch warning runs on it).
     #[allow(clippy::too_many_arguments)]
     fn around_link(
         rt: Handle,
         owned_rt: Option<Arc<tokio::runtime::Runtime>>,
+        clock: Arc<dyn engram_dashboard_transport::Clock>,
         events: Arc<dyn DaemonEvents>,
         names: Arc<dyn AgentNamesSink>,
         refusals: Arc<RefusalAlerts>,
@@ -336,7 +341,7 @@ impl DaemonClient {
     ) -> Self {
         let inbound = Arc::new(InboundSlot::new());
         let usage = SharedUsageInterest::default();
-        let (attached, attached_rx) = tokio::sync::mpsc::unbounded_channel();
+        let admission = Arc::new(LaunchAdmission::new(rt.clone(), clock));
         let link = start(
             &rt,
             connection::Ports {
@@ -347,11 +352,12 @@ impl DaemonClient {
                 inbound: inbound.clone(),
                 refusals: refusals.clone(),
                 usage: usage.clone(),
-                attached,
+                attached: admission.clone(),
             },
         );
-        let stopper = Stopper::new(rt.clone(), stop, link.control(), link.clock());
-        let starter = Starter::new(rt.clone(), start_ports, link.clock(), attached_rx);
+        let ops = Arc::new(DaemonOps::new());
+        let stopper = Stopper::new(rt.clone(), stop, link.control(), link.clock(), ops.clone());
+        let starter = Starter::new(start_ports, ops, admission);
         Self {
             rt,
             _owned_rt: owned_rt,

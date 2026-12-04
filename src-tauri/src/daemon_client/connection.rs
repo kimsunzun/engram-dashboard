@@ -197,9 +197,16 @@ pub(crate) struct Ports {
     pub refusals: Arc<RefusalAlerts>,
     /// The usage interest — the `DaemonClient`'s own, which the layout recomputes and the webview pull reads.
     pub usage: SharedUsageInterest,
-    /// Gets the daemon each connection of the current handle reached, as its dial resolved it (`LocalDaemonDialer::connected`), at
-    ///   its `LinkUp` — the one start drops it from the spawned, not-published identities (ADR-0445). A gone receiver is ignored.
-    pub attached: mpsc::UnboundedSender<ProcessIdentity>,
+    /// Gets the daemon each connection of the current handle reached ([`AttachedSink`]).
+    pub attached: Arc<dyn AttachedSink>,
+}
+
+/// Gets the daemon each connection of the current handle reached, as its dial resolved it (`LocalDaemonDialer::connected`), in the
+///   actor step of its `LinkUp` — the one start's launch admission drops it from the spawned, not-published identities. Called on the
+///   actor, so it never blocks beyond a leaf lock.
+// ADR-0445
+pub(crate) trait AttachedSink: Send + Sync {
+    fn attached(&self, daemon: ProcessIdentity);
 }
 
 pub(crate) struct LinkClient {
@@ -239,6 +246,7 @@ impl LinkControl {
             return;
         };
         tracing::info!(peer = %self.key.peer_id(), "re-attaching to the daemon after a stop");
+        let _ = cmd_tx.send(DriverCmd::StopReAdded);
         // Nobody waits for the first answer — the actor ignores a gone caller.
         let (first, _answer) = oneshot::channel();
         let _ = cmd_tx.send(DriverCmd::Add {
@@ -316,6 +324,8 @@ enum DriverCmd {
     StartFailed {
         cause: String,
     },
+    /// A stop's re-add follows — a start that began before it reports a stale cause (`RouteState::stop_re_added`).
+    StopReAdded,
     #[cfg(test)]
     CurrentHandle {
         reply: oneshot::Sender<Option<HandleToken>>,
@@ -777,7 +787,7 @@ struct Driver {
     gate: Arc<Mutex<Gate>>,
     opened_tx: watch::Sender<()>,
     /// [`Ports::attached`]
-    attached: mpsc::UnboundedSender<ProcessIdentity>,
+    attached: Arc<dyn AttachedSink>,
 }
 
 impl Driver {
@@ -830,6 +840,7 @@ impl Driver {
                         let out = self.route.start_failed(cause);
                         self.apply(out);
                     }
+                    Some(DriverCmd::StopReAdded) => self.route.stop_re_added(),
                     #[cfg(test)]
                     Some(DriverCmd::CurrentHandle { reply }) => {
                         let _ = reply.send(self.current);
@@ -968,11 +979,15 @@ impl Driver {
                 let connected = matches!(item, Incoming::Event(TransportEvent::Connected { .. }));
                 let out = self.route_item(&key, token, item);
                 let linked = out.iter().any(|r| matches!(r, Routed::LinkUp { .. }));
+                // ADR-0445: before `apply` publishes `Connected` — a Quit that sees the link connected must not find the daemon it
+                //   reached still in the not-published list (it would kill an attached daemon whose record it cannot read).
+                if linked {
+                    self.report_attached(token);
+                }
                 self.apply(out);
                 // A link that connected ends a cold boot; the boot hold has nothing left to wait for.
                 if linked {
                     self.end_boot_start_hold("a daemon link connected");
-                    self.report_attached(token);
                 }
                 // After the status watch and the frontend's `connected` — the frontend registers its listeners before
                 //   it calls connect and relies on that order (`src/api/tauriTransport.ts` `doConnect`).
@@ -993,15 +1008,20 @@ impl Driver {
 
     /// Hands the daemon `token`'s connection reached to [`Ports::attached`] — the one that connection's own dial resolved (taken in
     ///   `Connected` order, `LocalDaemonDialer::connected`), never a fresh read of `daemon.json`, so a record that is busy or gone by
-    ///   now cannot keep a daemon the link reached in the not-published list. Call once per `LinkUp` of `token`.
+    ///   now cannot keep a daemon the link reached in the not-published list. Call once per `LinkUp` of `token`. The queue pairs one
+    ///   `Hello` with one routed `LinkUp`; a `LinkUp` that finds it empty breaks that pairing and is logged.
     // ADR-0445
     fn report_attached(&self, token: HandleToken) {
         let daemon = self
             .registrations
             .get(&token)
             .and_then(|address| self.dialer.connected(address));
-        if let Some(daemon) = daemon {
-            let _ = self.attached.send(daemon);
+        match daemon {
+            Some(daemon) => self.attached.attached(daemon),
+            None => tracing::warn!(
+                peer = %self.key.peer_id(),
+                "a daemon link came up with no daemon identity queued for it — not settling a spawned daemon"
+            ),
         }
     }
 

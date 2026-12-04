@@ -13,7 +13,7 @@
 //! A handle that has not connected shows its first failed attempt as `Down` at once — no `Reconnecting` phase on a first connect (TRD revision 9 ①); the transport retries in the background and a later `Connected` is an edge. Failed attempts are logged throttled (`FailureLog` — ADR-0346 decision 5): retries never run out, so a line per attempt would repeat as long as the daemon is away.
 //!
 //! ## Bands (TRD S21 trd-3-2-u5 §4 · R7)
-//! The shown status is `(state, band, cause)`, emitted when any changes; `cause` = the last failed start's cause (ADR-0442), cleared by a new start attempt, by a link that connects and by a refusal (band ② or ① `refused` — the band is the signal there, and a later plain ① must not bring the old cause back); a start failure that comes while a handle's answer is a refusal is not kept, for the same reason. The band comes from the current handle's last answer: `Connected` · `Disconnected` → none; `ConnectFailed` → ① (for a handle that connected before, the first failed reconnect: ① appears while `state` stays `reconnecting`, D1); `Rejected` → ② when the handle's dial refused the daemon's version ([`RefusalSlot`]), else ① `refused`; an explicit frontend close ([`RouteState::close`]) → none for the rest of that handle. Two holds on top: a never-connected handle shows none while a cold boot's start has not answered (R20); a re-add keeps the shown band until the new handle's first answer. A daemon stop holds nothing.
+//! The shown status is `(state, band, cause)`, emitted when any changes; `cause` = the last failed start's cause (ADR-0442), cleared by a new start attempt, by a link that connects and by a refusal (band ② or ① `refused` — the band is the signal there, and a later plain ① must not bring the old cause back); a start failure that comes while a handle's answer is a refusal is not kept, for the same reason, nor one of a start that began before a stop's re-add (the handle it failed against is gone). The band comes from the current handle's last answer: `Connected` · `Disconnected` → none; `ConnectFailed` → ① (for a handle that connected before, the first failed reconnect: ① appears while `state` stays `reconnecting`, D1); `Rejected` → ② when the handle's dial refused the daemon's version ([`RefusalSlot`]), else ① `refused`; an explicit frontend close ([`RouteState::close`]) → none for the rest of that handle. Two holds on top: a never-connected handle shows none while a cold boot's start has not answered (R20); a re-add keeps the shown band until the new handle's first answer. A daemon stop holds nothing.
 //!
 //! ## Replies skip this path (§3-3 B2)
 //! A reply wakes its `request` inside the transport and never reaches the inbox, so it can resolve before events the daemon sent ahead of it are routed (pinned by a test below; caller survey in the TRD §6-2 U2 C note).
@@ -194,6 +194,10 @@ struct BandView {
     own_start: Option<u64>,
     /// The cause of the last failed start — every status carries it (ADR-0442).
     start_cause: Option<String>,
+    /// Stop re-adds routed so far ([`RouteState::stop_re_added`]).
+    stop_re_adds: u64,
+    /// `stop_re_adds` when the last start began.
+    start_began_at: u64,
 }
 
 impl RouteState {
@@ -205,6 +209,8 @@ impl RouteState {
                 boot_pending: false,
                 own_start: engram_dashboard_platform::process::current_process_start_time(),
                 start_cause: None,
+                stop_re_adds: 0,
+                start_began_at: 0,
             },
         }
     }
@@ -281,6 +287,7 @@ impl RouteState {
     /// A start attempt began — the previous start's cause goes (ADR-0442).
     #[must_use]
     pub fn start_began(&mut self) -> Vec<Routed> {
+        self.view.start_began_at = self.view.stop_re_adds;
         self.set_start_cause(None)
     }
 
@@ -293,7 +300,21 @@ impl RouteState {
             tracing::debug!("a start failure cause under a refusal band — not kept");
             return Vec::new();
         }
+        // ADR-0442: the re-add replaced the handle whose answer (a refusal, say) the start failed against, and the new handle has no
+        //   answer yet — a cause from before it would ride on the re-add's first plain ①.
+        // ADR-0446 accepted limit: a tray Start that began before a stop's re-add (an LLM `daemon.stop`, or a tray Stop whose worker
+        //   was still queued, can land during it) loses its cause here and, with a window visible, opens no box; the cause is in the log.
+        if self.view.start_began_at != self.view.stop_re_adds {
+            tracing::debug!("a start failure from before a stop's re-add — not kept");
+            return Vec::new();
+        }
         self.set_start_cause(Some(cause))
+    }
+
+    /// A stop's re-add is about to be added: a start that began before it reports against the world before the stop, so its failure
+    ///   is not kept.
+    pub fn stop_re_added(&mut self) {
+        self.view.stop_re_adds += 1;
     }
 
     fn set_start_cause(&mut self, cause: Option<String>) -> Vec<Routed> {
@@ -1814,6 +1835,44 @@ mod tests {
                 "version refusal {version}: a plain ① with no stale cause"
             );
         }
+    }
+
+    // ADR-0442 — a start that began before a stop's re-add and fails after it (its failure delayed past the re-add, whose handle has
+    //   no answer yet) leaves no cause on the re-add's first plain ①; a start that began after the re-add keeps its cause.
+    #[test]
+    fn a_start_failure_from_before_a_stops_re_add_is_not_kept() {
+        use ConnectionState::*;
+        let mut st = route_state().with_own_start(Some(1_000));
+        let old = HandleToken::mint();
+        let _ = st.adopt(key(), old, slot());
+        let _ = run(
+            &mut st,
+            old,
+            [rejected("x"), gave_up(GaveUpReason::Rejected)],
+        );
+        let _ = st.start_began();
+        st.stop_re_added();
+        let new = HandleToken::mint();
+        let _ = st.adopt(key(), new, slot());
+        assert!(
+            st.start_failed("protocol version mismatch".to_owned())
+                .is_empty(),
+            "the stale failure changes nothing"
+        );
+        let out = run(&mut st, new, [connect_failed(unreachable())]);
+        assert_eq!(statuses(&out), [status(Down, Some(NOT_CONNECTED))]);
+
+        let _ = st.start_began();
+        let out = st.start_failed("cannot write to the data folder".to_owned());
+        assert_eq!(
+            statuses(&out),
+            [ConnectionStatus {
+                state: Down,
+                band: Some(NOT_CONNECTED),
+                cause: Some("cannot write to the data folder".to_owned()),
+            }],
+            "a start after the re-add reports its cause"
+        );
     }
 
     // ADR-0442 — a start failure that comes while the handle's answer is a refusal is not kept: the refusal shows without it, and

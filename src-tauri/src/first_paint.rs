@@ -622,6 +622,7 @@ fn raise_and_show(window: &WebviewWindow, activate: bool) {
         tracing::warn!(module = "first_paint", label, error = %e, "could not show the hidden window");
         return;
     }
+    crate::tray::actions::note_shown(window.app_handle(), label, true);
     // TRD S26-window-chrome §5-2
     crate::state::placement::apply_deferred_maximize(&os);
     if activate {

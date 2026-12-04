@@ -34,7 +34,7 @@ pub fn hide_main_ui(app: tauri::AppHandle) {
     actions::hide_main_ui(&app);
 }
 
-// Full app quit (best-effort daemon graceful stop, then exit). Same as the tray "full quit" item.
+// Full app quit — ends the daemon this app started, then exits (`actions::quit_app`, ADR-0445). Same as the tray 「Quit」 item.
 #[tauri::command]
 pub fn quit_app(app: tauri::AppHandle) {
     actions::quit_app(&app);

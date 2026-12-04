@@ -456,6 +456,10 @@ impl SettingsEvents for Heard {
     fn ui_language_changed(&self) {
         self.order.lock().unwrap().push("language");
     }
+
+    fn daemon_start_on_launch_changed(&self) {
+        self.order.lock().unwrap().push("start_on_launch");
+    }
 }
 
 impl Heard {
@@ -630,6 +634,86 @@ fn a_prefix_reset_that_covers_the_ui_language_fires_its_hook() {
     reset_and_notify(&svc, &heard, "ui.").unwrap();
     assert_eq!(heard.order(), vec!["changed", "changed", "language"]);
     assert_eq!(value_of(&svc, "ui.language"), "en");
+}
+
+// ADR-0444 decision 6: the tray check follows every writer of the key.
+#[test]
+fn the_start_on_launch_hook_fires_on_a_changing_set_toggle_and_reset_of_that_key_only() {
+    let svc = service(&MemFiles::default());
+    let heard = Heard::default();
+
+    set_and_notify(&svc, &heard, DAEMON_START_ON_LAUNCH, "false").unwrap();
+    assert_eq!(heard.order(), vec!["changed", "start_on_launch"]);
+    set_and_notify(&svc, &heard, DAEMON_START_ON_LAUNCH, "false").unwrap();
+    set_and_notify(&svc, &heard, "ui.language", "ko").unwrap();
+    assert_eq!(
+        heard.order(),
+        vec!["changed", "start_on_launch", "changed", "language"],
+        "no change, or another key — no start-on-launch hook"
+    );
+
+    toggle_and_notify(&svc, &heard, DAEMON_START_ON_LAUNCH).unwrap();
+    toggle_and_notify(&svc, &heard, DAEMON_START_ON_LAUNCH).unwrap();
+    assert_eq!(
+        heard.order()[4..],
+        ["changed", "start_on_launch", "changed", "start_on_launch"]
+    );
+    // Two toggles from "false" end on "false" — the reset changes it back.
+    reset_and_notify(&svc, &heard, "daemon.").unwrap();
+    assert_eq!(heard.order()[8..], ["changed", "start_on_launch"]);
+    reset_and_notify(&svc, &heard, DAEMON_START_ON_LAUNCH).unwrap();
+    assert_eq!(heard.order().len(), 10, "already the default — no hook");
+}
+
+// ADR-0444 decision 6: a toggle writes the inverse of the effective value it read — two toggles end where they started, and the
+//   answer and the notification carry the value written.
+#[test]
+fn a_toggle_writes_the_inverse_of_the_effective_value() {
+    let files = MemFiles::default();
+    let svc = service(&files);
+    let heard = Heard::default();
+
+    let off = toggle_and_notify(&svc, &heard, DAEMON_START_ON_LAUNCH).unwrap();
+    assert_eq!(
+        (off.value.as_str(), off.changed, off.rev),
+        ("false", true, 1)
+    );
+    assert!(!svc.starts_daemon_on_launch());
+    let on = toggle_and_notify(&svc, &heard, DAEMON_START_ON_LAUNCH).unwrap();
+    assert_eq!((on.value.as_str(), on.changed, on.rev), ("true", true, 2));
+    assert!(svc.starts_daemon_on_launch());
+    let values: Vec<String> = heard
+        .changes()
+        .into_iter()
+        .map(|change| change.items[0].value.clone())
+        .collect();
+    assert_eq!(values, ["false", "true"]);
+    assert_eq!(
+        SettingsService::load(Box::new(files.clone())).effective(DAEMON_START_ON_LAUNCH),
+        Some("true".to_string()),
+        "the default again — written back to the file as no key"
+    );
+}
+
+#[test]
+fn only_a_true_false_key_toggles_and_a_closed_service_writes_nothing() {
+    let svc = service(&MemFiles::default());
+    let heard = Heard::default();
+    assert!(matches!(
+        toggle_and_notify(&svc, &heard, "theme.default"),
+        Err(SettingsError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        toggle_and_notify(&svc, &heard, "daemon."),
+        Err(SettingsError::NotFound(_))
+    ));
+    let closed = SettingsService::load(Box::new(MemFiles::default()));
+    assert!(matches!(
+        toggle_and_notify(&closed, &heard, DAEMON_START_ON_LAUNCH),
+        Err(SettingsError::Internal(_))
+    ));
+    assert!(heard.order().is_empty());
+    assert_eq!(value_of(&svc, "theme.default"), "dark");
 }
 
 // ── real disk ──
@@ -1178,6 +1262,8 @@ impl SettingsEvents for ReadingEvents {
         );
         self.language.lock().unwrap().push(held);
     }
+
+    fn daemon_start_on_launch_changed(&self) {}
 }
 
 #[test]
@@ -1252,6 +1338,8 @@ impl SettingsEvents for HoldingEvents {
     fn theme_default_changed(&self) {}
 
     fn ui_language_changed(&self) {}
+
+    fn daemon_start_on_launch_changed(&self) {}
 }
 
 /// Does not catch the regression every time: with the order lock missing, B's notification may go out before A is released or after (scheduler's call); with the fixed code it is always green.
@@ -1285,6 +1373,35 @@ fn notifications_leave_in_rev_order_across_writers() {
     assert_eq!(first.join().unwrap().rev, 1);
     assert_eq!(second.join().unwrap().rev, 2);
     assert_eq!(*events.heard.lock().unwrap(), vec![1, 2]);
+}
+
+// ADR-0444 decision 6: a toggle that starts while a `set` of the same key is in its disk write reads the value that set leaves.
+// Does not catch the regression every time: a toggle reading outside `io` might still read after the set committed (scheduler's
+//   call); with the fixed code it is always green.
+#[test]
+fn a_toggle_racing_a_set_reads_the_value_the_set_left() {
+    let (entered, release, svc) = gated_service();
+    let set = {
+        let svc = Arc::clone(&svc);
+        std::thread::spawn(move || svc.set(DAEMON_START_ON_LAUNCH, "false").unwrap())
+    };
+    entered.recv().unwrap();
+    let toggle = {
+        let svc = Arc::clone(&svc);
+        std::thread::spawn(move || {
+            toggle_and_notify(&svc, &Heard::default(), DAEMON_START_ON_LAUNCH).unwrap()
+        })
+    };
+    release.send(()).unwrap();
+    release.send(()).unwrap();
+
+    assert_eq!(set.join().unwrap().value, "false");
+    let toggled = toggle.join().unwrap();
+    assert_eq!(
+        toggled.value, "true",
+        "the inverse of the set's \"false\", not of the default"
+    );
+    assert!(svc.starts_daemon_on_launch());
 }
 
 // ── load log — goes out after the logger is up (enable_writes) ──

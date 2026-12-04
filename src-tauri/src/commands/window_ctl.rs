@@ -371,7 +371,9 @@ impl WindowOps for TauriOps<'_> {
     }
 
     fn show(&self, label: &str) -> Result<(), String> {
-        self.call(label, "show", |w| w.show())
+        self.call(label, "show", |w| w.show())?;
+        crate::tray::actions::note_shown(self.app, label, true);
+        Ok(())
     }
 
     fn unminimize(&self, label: &str) -> Result<(), String> {

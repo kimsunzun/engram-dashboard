@@ -3,7 +3,7 @@
 //!   explicit request — invoke `daemon_start`, which the band 「Reconnect」, the LLM `connection.reconnect` and cdp
 //!   `__ENGRAM_DAEMON__.start()` call (`Request`). No other path spawns: the link and every window path only attach.
 //! - A start needs a [`StartToken`] (no ensure without one). A caller on a non-async thread (setup, the tray menu handler) takes it on
-//!   that thread, so [`DaemonOp::Starting`] shows before its worker runs; it ends when the ensure returns — the attach after it is
+//!   that thread, so [`super::op::DaemonOp::Starting`] shows before its worker runs; it ends when the ensure returns — the attach after it is
 //!   not "starting". Display only: the op refuses nothing and makes nothing wait.
 //! - Starts run one at a time process-wide: the ensure (find the daemon, else spawn it and wait for its record) is held under one
 //!   async lock and runs on the client runtime's blocking pool, never on the main thread. A second start waits, then finds the
@@ -12,7 +12,8 @@
 //! - Every search first checks [`LaunchAdmission`] — once Quit closed it, no search runs (each launch-start attempt included). The
 //!   platform launch call passes it too: refused once closed, counted while in flight, and the spawned identity kept until
 //!   `daemon.json` names it (read when the search ends), the link connects to it (the daemon its dial resolved —
-//!   `connection::Ports::attached`), or the process is gone.
+//!   `connection::Ports::attached`, settled before that connection shows `Connected`), or the process is gone. Quit closes it, waits
+//!   for the calls in flight and ends a spawned daemon `daemon.json` does not name ([`DaemonClient::end_unpublished_for_quit`]).
 //! - The failure cause of a start goes to the routing actor (the only `ConnectionStatus` writer) as steps sent under the
 //!   serialization: "start began" clears the previous cause, "start failed" sets this one. A start refused before its search writes
 //!   neither; one the launch call refused (Quit closed the admission during its search) writes no cause.
@@ -28,10 +29,11 @@ use engram_dashboard_platform::process::{Presence, ProcessIdentity};
 use engram_dashboard_protocol::DaemonInfo;
 use engram_dashboard_transport::Clock;
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
-use super::connection::StartSteps;
+use super::connection::{AttachedSink, StartSteps};
 use super::link::stop::{DaemonFileReader, RecordRead, RecordReader};
+use super::op::{DaemonOps, OpState};
 use super::shutdown::{OsProcess, TargetProcess};
 use super::{DaemonClient, CLIENT_THREAD_NAME};
 use crate::discovery::{DiscoveryError, LaunchGate};
@@ -47,61 +49,28 @@ pub enum StartOrigin {
     Request,
 }
 
-/// The daemon operation in flight, for display (the tray item). `Starting` = at least one [`StartToken`] is alive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DaemonOp {
-    Idle,
-    Starting,
-}
-
-/// The start-token count behind [`DaemonOp`].
-struct StartOps {
-    tokens: Mutex<usize>,
-    op: watch::Sender<DaemonOp>,
-}
-
-impl StartOps {
-    fn new() -> Self {
-        Self {
-            tokens: Mutex::new(0),
-            op: watch::channel(DaemonOp::Idle).0,
-        }
-    }
-
-    // The watch is written under the count's lock, so two tokens ending at once cannot publish out of order.
-    fn shift(&self, by: isize) {
-        let mut tokens = sync::lock(&self.tokens);
-        *tokens = tokens.saturating_add_signed(by);
-        let op = if *tokens == 0 {
-            DaemonOp::Idle
-        } else {
-            DaemonOp::Starting
-        };
-        self.op
-            .send_if_modified(|shown| std::mem::replace(shown, op) != op);
-    }
-}
-
-/// The right to run one start ([`DaemonClient::start`]) — while one lives, [`DaemonOp::Starting`] shows. Taken with
+/// The right to run one start ([`DaemonClient::start`]) — while one lives, [`super::op::DaemonOp::Starting`] shows. Taken with
 ///   [`DaemonClient::start_token`]; dropping it ends its part of `Starting`.
 pub struct StartToken {
-    ops: Arc<StartOps>,
+    ops: Arc<DaemonOps>,
 }
 
 impl StartToken {
+    fn new(ops: &Arc<DaemonOps>) -> Self {
+        ops.shift_starts(1);
+        Self { ops: ops.clone() }
+    }
+
     /// One more token of the same start — the blocking search holds it, so `Starting` lasts until that search returns even when
     ///   the start's caller stopped waiting.
     fn share(&self) -> StartToken {
-        self.ops.shift(1);
-        StartToken {
-            ops: self.ops.clone(),
-        }
+        Self::new(&self.ops)
     }
 }
 
 impl Drop for StartToken {
     fn drop(&mut self) {
-        self.ops.shift(-1);
+        self.ops.shift_starts(-1);
     }
 }
 
@@ -270,7 +239,7 @@ impl Drop for InFlight<'_> {
 }
 
 impl LaunchAdmission {
-    fn new(rt: Handle, clock: Arc<dyn Clock>) -> Self {
+    pub(crate) fn new(rt: Handle, clock: Arc<dyn Clock>) -> Self {
         Self {
             state: Mutex::new(Admission::default()),
             ended: Condvar::new(),
@@ -304,6 +273,60 @@ impl LaunchAdmission {
 
     fn is_closed(&self) -> bool {
         sync::lock(&self.state).closed
+    }
+
+    /// Quit's half before its `Exit` stop (ADR-0445 decision 4 steps 1–2): closes the admission, waits for the launch calls in
+    ///   flight (no cutoff — one log line first), then reads `daemon.json` once and ends every spawned, not-published daemon still
+    ///   up that the record does not name — identity-checked, so a pid now owned by another process is left alone. A record that
+    ///   names it leaves it to the stop; an unreadable record (a real I/O error) kills nothing.
+    pub(crate) fn end_unpublished(&self, reader: &dyn RecordReader, process: &dyn TargetProcess) {
+        let in_flight = self.close();
+        if in_flight > 0 {
+            tracing::info!(in_flight, "quit: waiting for daemon launch calls in flight");
+            self.wait_launches_ended();
+        }
+        let spawned: Vec<ProcessIdentity> = self
+            .unpublished()
+            .into_iter()
+            .filter(|identity| {
+                process.presence(identity.pid, identity.start_time) != Presence::Gone
+            })
+            .collect();
+        if spawned.is_empty() {
+            return;
+        }
+        let read = reader.read();
+        for identity in spawned {
+            match classify_record(&read, identity) {
+                RecordVerdict::NamesIt => {
+                    tracing::info!(
+                        pid = identity.pid,
+                        "quit: spawned daemon published — left to the stop"
+                    )
+                }
+                RecordVerdict::Unreadable => tracing::warn!(
+                    pid = identity.pid,
+                    "quit: daemon.json unreadable — not ending the spawned, unpublished daemon"
+                ),
+                RecordVerdict::DoesNotName => {
+                    match process.terminate_if_same(identity.pid, identity.start_time) {
+                        Ok(true) => tracing::warn!(
+                            pid = identity.pid,
+                            "quit: ended the spawned daemon that had not published"
+                        ),
+                        Ok(false) => tracing::info!(
+                            pid = identity.pid,
+                            "quit: the spawned daemon was no longer that process"
+                        ),
+                        Err(e) => tracing::warn!(
+                            pid = identity.pid,
+                            error = %e,
+                            "quit: ending the spawned, unpublished daemon failed"
+                        ),
+                    }
+                }
+            }
+        }
     }
 
     /// The link connected to `daemon` (as the record its dial read named it): every spawned identity it names is published — also
@@ -367,6 +390,12 @@ impl LaunchAdmission {
     }
 }
 
+impl AttachedSink for LaunchAdmission {
+    fn attached(&self, daemon: ProcessIdentity) {
+        LaunchAdmission::attached(self, daemon);
+    }
+}
+
 impl LaunchGate for LaunchAdmission {
     fn launch(
         &self,
@@ -408,38 +437,24 @@ pub(crate) struct Starter {
     ports: StartPorts,
     /// Shared with the blocking search that holds it ([`DaemonClient::start`]).
     serial: Arc<tokio::sync::Mutex<()>>,
-    ops: Arc<StartOps>,
+    ops: Arc<DaemonOps>,
     admission: Arc<LaunchAdmission>,
 }
 
 impl Starter {
-    /// `attached` = the daemons the link's connections reached (`connection::Ports::attached`) — each settles the spawned
-    ///   identities it names.
+    /// `admission` is also the link's [`AttachedSink`] (`connection::Ports::attached`) — a daemon a connection reached settles the
+    ///   spawned identities it names. `ops` is shared with the stopper.
     pub(crate) fn new(
-        rt: Handle,
         ports: StartPorts,
-        clock: Arc<dyn Clock>,
-        attached: mpsc::UnboundedReceiver<ProcessIdentity>,
+        ops: Arc<DaemonOps>,
+        admission: Arc<LaunchAdmission>,
     ) -> Self {
-        let admission = Arc::new(LaunchAdmission::new(rt.clone(), clock));
-        rt.spawn(settle_attached(attached, admission.clone()));
         Self {
             ports,
             serial: Arc::new(tokio::sync::Mutex::new(())),
-            ops: Arc::new(StartOps::new()),
+            ops,
             admission,
         }
-    }
-}
-
-/// A link that connects may have reached a daemon this app spawned after its search gave up (ADR-0445). Ends with the link's actor
-///   (the sender).
-async fn settle_attached(
-    mut attached: mpsc::UnboundedReceiver<ProcessIdentity>,
-    admission: Arc<LaunchAdmission>,
-) {
-    while let Some(daemon) = attached.recv().await {
-        admission.attached(daemon);
     }
 }
 
@@ -482,16 +497,24 @@ pub(crate) fn inert_ports() -> StartPorts {
 }
 
 impl DaemonClient {
-    /// A start token — take it on the thread that dispatches the start, so [`DaemonOp::Starting`] shows before the worker runs.
+    /// A start token — take it on the thread that dispatches the start, so [`super::op::DaemonOp::Starting`] shows before the worker runs.
     pub fn start_token(&self) -> StartToken {
-        let ops = self.starter.ops.clone();
-        ops.shift(1);
-        StartToken { ops }
+        StartToken::new(&self.starter.ops)
     }
 
-    /// The daemon operation in flight, for display.
-    pub fn daemon_op(&self) -> watch::Receiver<DaemonOp> {
-        self.starter.ops.op.subscribe()
+    /// The daemon operation in flight and the last stop flight's end, for display (ADR-0444 — `super::op`).
+    pub fn daemon_op(&self) -> watch::Receiver<OpState> {
+        self.starter.ops.subscribe()
+    }
+
+    /// Quit's half before its `Exit` stop: [`LaunchAdmission::end_unpublished`] on this client's record and process table. Blocks
+    ///   while a launch call is in flight — call it off the async runtimes (`quit_app`, on the main thread).
+    // ADR-0445
+    pub fn end_unpublished_for_quit(&self) {
+        self.starter.admission.end_unpublished(
+            self.starter.ports.reader.as_ref(),
+            self.starter.ports.process.as_ref(),
+        );
     }
 
     /// The launch admission — Quit closes it and reads the spawned identities (ADR-0445).

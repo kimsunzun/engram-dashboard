@@ -29,11 +29,12 @@ use crate::daemon_client::inbound::{BoxedTask, InboundReceiver, TaskSpawner, Vie
 use crate::daemon_client::link::endpoint::{Current, Endpoint};
 use crate::daemon_client::link::route::{AUTH_REFUSED, VERSION_REFUSED};
 use crate::daemon_client::link::stop::{RecordRead, RecordReader};
+use crate::daemon_client::op::DaemonOp;
 use crate::daemon_client::refusal::RecordingRefusals;
 use crate::daemon_client::replay_flight::MARKER_TAG;
 use crate::daemon_client::shutdown::TargetProcess;
 use crate::daemon_client::start::{
-    DaemonEnsure, DaemonOp, SpawnOptions, StartOrigin, StartPorts, LAUNCH_RETRY_GAPS,
+    DaemonEnsure, SpawnOptions, StartOrigin, StartPorts, LAUNCH_RETRY_GAPS,
 };
 use crate::daemon_client::test_support::{
     active_slot, bus_request, bus_table, relayout, state_edges, status_lines, usage_update,
@@ -754,6 +755,13 @@ struct Bench {
     _net: MemoryNetwork,
 }
 
+/// Discards the daemons the links reached.
+struct NoAttached;
+
+impl AttachedSink for NoAttached {
+    fn attached(&self, _daemon: ProcessIdentity) {}
+}
+
 impl Bench {
     fn new() -> Self {
         let net = MemoryNetwork::new();
@@ -770,7 +778,7 @@ impl Bench {
                 inbound: Arc::new(InboundSlot::new()),
                 refusals: Arc::new(RefusalAlerts::new(Arc::new(RecordingRefusals::new()))),
                 usage: SharedUsageInterest::default(),
-                attached: tokio::sync::mpsc::unbounded_channel().0,
+                attached: Arc::new(NoAttached),
             },
         );
         Self {
@@ -3384,9 +3392,11 @@ const IDLE_SOCKET: u64 = 1;
 
 fn idle_client() -> Idle {
     let mut parts = None;
+    let clock = ManualClock::new().handle();
     let client = DaemonClient::around_link(
         Handle::current(),
         None,
+        clock.clone(),
         Arc::new(RecordingEvents::default()),
         Arc::new(crate::daemon_client::NoAgentNames),
         Arc::new(RefusalAlerts::new(Arc::new(RecordingRefusals::new()))),
@@ -3398,7 +3408,7 @@ fn idle_client() -> Idle {
             let (link, driver, cmds, routable_rx) = LinkClient::build(
                 MemoryNetwork::new().dialer(),
                 Record::new(Current::Absent),
-                ManualClock::new().handle(),
+                clock,
                 ports,
             );
             parts = Some((driver, cmds, routable_rx));
@@ -3431,6 +3441,7 @@ fn kinds(cmds: &[DriverCmd]) -> Vec<&'static str> {
             DriverCmd::EndBootStartHold { .. } => "EndBootStartHold",
             DriverCmd::StartBegan => "StartBegan",
             DriverCmd::StartFailed { .. } => "StartFailed",
+            DriverCmd::StopReAdded => "StopReAdded",
             DriverCmd::CurrentHandle { .. } => "CurrentHandle",
             DriverCmd::BootStartHeld { .. } => "BootStartHeld",
         })
@@ -4478,7 +4489,7 @@ async fn a_dropped_start_keeps_the_serialization_and_starting_until_its_search_r
     wait_for("the first search started", || entered.try_recv().is_ok()).await;
     first.abort();
     wait_for("the first start's future dropped", || first.is_finished()).await;
-    assert_eq!(*op.borrow(), DaemonOp::Starting, "its search still runs");
+    assert_eq!(op.borrow().op, DaemonOp::Starting, "its search still runs");
     let second = h.start(StartOrigin::Tray);
     let_the_actor_run().await;
     assert_eq!(
@@ -4493,7 +4504,7 @@ async fn a_dropped_start_keeps_the_serialization_and_starting_until_its_search_r
     joined("the second start", second).await.expect("attached");
     assert_eq!(search.searches(), 2);
     assert_eq!(search.launches(), 1, "one spawn");
-    assert_eq!(*op.borrow(), DaemonOp::Idle);
+    assert_eq!(op.borrow().op, DaemonOp::Idle);
 }
 
 // ADR-0442 — `Starting` shows from the token, taken on the dispatching thread, and ends with the search, on success and on failure.
@@ -4501,9 +4512,9 @@ async fn a_dropped_start_keeps_the_serialization_and_starting_until_its_search_r
 async fn starting_shows_from_the_token_and_ends_with_the_search() {
     let (h, search) = Harness::with_search(live());
     let op = h.client.daemon_op();
-    assert_eq!(*op.borrow(), DaemonOp::Idle);
+    assert_eq!(op.borrow().op, DaemonOp::Idle);
     let token = h.client.start_token();
-    assert_eq!(*op.borrow(), DaemonOp::Starting, "before any worker runs");
+    assert_eq!(op.borrow().op, DaemonOp::Starting, "before any worker runs");
     let client = h.client.clone();
     let ok = tokio::spawn(async move {
         client
@@ -4513,13 +4524,13 @@ async fn starting_shows_from_the_token_and_ends_with_the_search() {
     let (endpoint, _) = h.next_link().await;
     endpoint.push(hello());
     joined("start", ok).await.expect("found");
-    assert_eq!(*op.borrow(), DaemonOp::Idle, "after a success");
+    assert_eq!(op.borrow().op, DaemonOp::Idle, "after a success");
 
     search.fail("cannot write to the data folder");
     let failed = h.start(StartOrigin::Request);
-    assert_eq!(*op.borrow(), DaemonOp::Starting);
+    assert_eq!(op.borrow().op, DaemonOp::Starting);
     assert!(joined("start", failed).await.is_err());
-    assert_eq!(*op.borrow(), DaemonOp::Idle, "after a failure");
+    assert_eq!(op.borrow().op, DaemonOp::Idle, "after a failure");
 }
 
 // ADR-0442 · ADR-0445 — the launch start makes 4 attempts 150 · 300 · 600 ms apart, each through the admission.
@@ -4540,7 +4551,7 @@ async fn the_launch_start_retries_four_times_150_300_600_ms_apart() {
     }
     joined("the launch start", launch).await;
     assert_eq!(search.searches(), 4);
-    assert_eq!(*h.client.daemon_op().borrow(), DaemonOp::Idle);
+    assert_eq!(h.client.daemon_op().borrow().op, DaemonOp::Idle);
 }
 
 #[tokio::test]
@@ -4649,7 +4660,7 @@ async fn a_spawned_identity_is_kept_until_the_record_names_it() {
 }
 
 // ADR-0445 — a daemon whose search gave up (timed out) and that published later is settled when the link attaches to it, from the
-//   record the dial read — a read of `daemon.json` after the connect (busy here) has no say.
+//   record the dial read — a read of `daemon.json` after the connect (busy here) has no say — before the link shows `Connected`.
 #[tokio::test]
 async fn a_daemon_published_after_its_search_gave_up_is_settled_when_the_link_attaches() {
     let (h, search) = Harness::with_search(Current::Absent);
@@ -4661,16 +4672,26 @@ async fn a_daemon_published_after_its_search_gave_up_is_settled_when_the_link_at
         "the search timed out"
     );
     assert_eq!(h.client.launch_admission().unpublished(), [SPAWNED]);
+    // Read at the moment `Connected` is published — a Quit that sees the link connected must not find the attached daemon in the list.
+    let at_connected = Arc::new(Mutex::new(None));
+    {
+        let client = h.client.clone();
+        let at_connected = at_connected.clone();
+        h.events.then_on_connected(move || {
+            *at_connected.lock().unwrap() = Some(client.launch_admission().unpublished());
+        });
+    }
     h.record.start_reads_busy.store(true, Ordering::SeqCst);
     h.record.set(live());
     let attach = h.ensure();
     let (endpoint, _) = h.next_link().await;
     endpoint.push(hello());
     joined("attach", attach).await.expect("attached");
-    wait_for("the identity settled by the attach", || {
-        h.client.launch_admission().unpublished().is_empty()
-    })
-    .await;
+    assert_eq!(
+        *at_connected.lock().unwrap(),
+        Some(Vec::new()),
+        "settled before `Connected` was published"
+    );
 }
 
 // ADR-0442 · ADR-0445 — the tray's path: `start_blocking` on a blocking worker, its token taken on the dispatching thread.
@@ -4684,7 +4705,7 @@ async fn a_tray_start_on_a_blocking_worker_spawns_and_attaches() {
     assert_eq!(info.pid, SPAWNED.pid);
     assert_eq!(search.launches(), 1);
     assert_eq!(h.client.state(), ConnectionState::Connected);
-    assert_eq!(*h.client.daemon_op().borrow(), DaemonOp::Idle);
+    assert_eq!(h.client.daemon_op().borrow().op, DaemonOp::Idle);
 }
 
 // ADR-0445 — a tray start queued on its blocking worker behind another start's search is refused once Quit closed the admission.

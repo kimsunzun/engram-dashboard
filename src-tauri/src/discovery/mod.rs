@@ -339,6 +339,18 @@ pub struct DaemonStatus {
     /// Discovered daemon PID (if the file exists, reported even if dead). None if absent.
     pub pid: Option<u32>,
     pub port: Option<u16>,
+    /// The start time the record names with `pid` (0 = the daemon could not read its own). None if absent.
+    pub start_time: Option<u64>,
+}
+
+impl DaemonStatus {
+    /// The daemon the record names — pid and start time.
+    pub fn daemon(&self) -> Option<ProcessIdentity> {
+        Some(ProcessIdentity {
+            pid: self.pid?,
+            start_time: self.start_time?,
+        })
+    }
 }
 
 fn status_with(reader: &dyn DaemonReader, liveness: &dyn PidLiveness) -> DaemonStatus {
@@ -349,6 +361,7 @@ fn status_with(reader: &dyn DaemonReader, liveness: &dyn PidLiveness) -> DaemonS
                 alive,
                 pid: Some(info.pid),
                 port: Some(info.port),
+                start_time: Some(info.start_time),
             }
         }
         // A broken file is untrustworthy so the pid is not reported.
@@ -356,6 +369,7 @@ fn status_with(reader: &dyn DaemonReader, liveness: &dyn PidLiveness) -> DaemonS
             alive: false,
             pid: None,
             port: None,
+            start_time: None,
         },
     }
 }
@@ -367,7 +381,7 @@ pub fn daemon_status(data_dir: &Path) -> DaemonStatus {
     status_with(&reader, &RealLiveness)
 }
 
-/// ★Differs from daemon_status★: daemon_status is a lifecycle probe giving pid/port only; this returns the full record (token included) — see [`read_live_daemon`] for who receives it.
+/// ★Differs from daemon_status★: daemon_status is a lifecycle probe giving pid/port/start time only; this returns the full record (token included) — see [`read_live_daemon`] for who receives it.
 fn read_live_with(reader: &dyn DaemonReader, liveness: &dyn PidLiveness) -> Option<DaemonInfo> {
     match reader.read() {
         Ok(Some(info)) => match check_acceptable(&info, liveness) {

@@ -805,6 +805,7 @@ pub(crate) fn show_placed(window: &Window) {
     if let Some(seen) = seen {
         match show_maximized(window) {
             Ok(()) => {
+                crate::tray::actions::note_shown(app, label, true);
                 // Match the tao visibility flag — left false, the next flag setter hides the window and the tray hide does nothing (with no changed flag tao 0.35.3 `apply_diff` returns early · source reading).
                 if let Err(e) = window.show() {
                     tracing::warn!(module = "state", label, error = %e, "could not sync the visible flag of a window shown maximized");
@@ -825,6 +826,7 @@ pub(crate) fn show_placed(window: &Window) {
         tracing::warn!(module = "state", label, error = %e, "could not show the hidden window");
         return;
     }
+    crate::tray::actions::note_shown(app, label, true);
     apply_deferred_maximize(window);
 }
 
@@ -984,7 +986,10 @@ impl RestoreWindows for TauriRestoreWindows {
                     }
                     crate::first_paint::cancel_hold(&self.app, label);
                     match window.hide() {
-                        Ok(()) => true,
+                        Ok(()) => {
+                            crate::tray::actions::note_shown(&self.app, label, false);
+                            true
+                        }
                         Err(e) => {
                             tracing::warn!(module = "state", label, error = %e, "could not hide the restored window");
                             false

@@ -428,6 +428,8 @@ impl SettingsEvents for FakeSettingsEvents {
     }
 
     fn ui_language_changed(&self) {}
+
+    fn daemon_start_on_launch_changed(&self) {}
 }
 
 impl FakeSettingsEvents {
@@ -3086,6 +3088,8 @@ async fn a_bus_ui_language_write_reaches_the_language_hook_and_renames_auto_tabs
             )
             .unwrap();
         }
+
+        fn daemon_start_on_launch_changed(&self) {}
     }
 
     let (world, mut ports) = World::build();
@@ -3167,6 +3171,8 @@ async fn a_bus_theme_default_write_reaches_every_window_without_its_own_theme() 
         }
 
         fn ui_language_changed(&self) {}
+
+        fn daemon_start_on_launch_changed(&self) {}
     }
 
     let (world, mut ports) = World::build();

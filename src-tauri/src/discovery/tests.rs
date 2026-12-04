@@ -973,12 +973,19 @@ fn timeout_does_not_recover_if_old_daemon_really_dead() {
 
 #[test]
 fn status_live_file_reports_alive_with_pid_port() {
-    let reader = FakeReader::new(vec![Ok(Some(info(111, PROTOCOL_VERSION)))]);
+    let mut live = info(111, PROTOCOL_VERSION);
+    live.start_time = 4_321;
+    let reader = FakeReader::new(vec![Ok(Some(live))]);
     let liveness = FakeLiveness { dead: vec![] };
     let s = status_with(&reader, &liveness);
     assert!(s.alive);
     assert_eq!(s.pid, Some(111));
     assert_eq!(s.port, Some(12345));
+    assert_eq!(
+        s.start_time,
+        Some(4_321),
+        "the identity the tray's liveness keeps (ADR-0444)"
+    );
 }
 
 #[test]
@@ -1007,6 +1014,7 @@ fn status_missing_file_is_not_alive_no_pid() {
     assert!(!s.alive);
     assert_eq!(s.pid, None);
     assert_eq!(s.port, None);
+    assert_eq!(s.start_time, None);
 }
 
 // ── read_live_daemon (attach info including token, no-spawn) — ADR-0021 hot-swap tracking ──────

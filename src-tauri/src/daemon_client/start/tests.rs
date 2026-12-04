@@ -381,19 +381,151 @@ fn a_launch_that_returns_in_time_logs_no_warning() {
     });
 }
 
+/// The process table for Quit's kill: `gone` pids are gone; every kill is recorded.
+#[derive(Default)]
+struct KillLog {
+    gone: Vec<u32>,
+    kills: Mutex<Vec<ProcessIdentity>>,
+}
+
+impl TargetProcess for KillLog {
+    fn presence(&self, pid: u32, _start_time: u64) -> Presence {
+        if self.gone.contains(&pid) {
+            Presence::Gone
+        } else {
+            Presence::Alive
+        }
+    }
+
+    fn terminate_if_same(&self, pid: u32, start_time: u64) -> std::io::Result<bool> {
+        self.kills
+            .lock()
+            .unwrap()
+            .push(ProcessIdentity { pid, start_time });
+        Ok(true)
+    }
+}
+
+struct OneRead(RecordRead);
+
+impl RecordReader for OneRead {
+    fn read(&self) -> RecordRead {
+        self.0.clone()
+    }
+}
+
+// ADR-0445 decision 4 step 2 — Quit's re-read of `daemon.json` for a spawned, unpublished daemon still up: killed (identity-checked)
+//   unless the record names it; a real I/O error kills nothing.
+#[test]
+fn quit_ends_a_spawned_daemon_the_record_does_not_name_and_only_that() {
+    let other = record(OURS.pid + 1, 5);
+    let cases = [
+        (other, true, "a record naming another daemon"),
+        (RecordRead::Absent, true, "no file"),
+        (RecordRead::Bytes(Vec::new()), true, "an empty file"),
+        (
+            RecordRead::Bytes(br#"{"pid":4242,"host":"#.to_vec()),
+            true,
+            "a partial record",
+        ),
+        (
+            record(OURS.pid, OURS.start_time),
+            false,
+            "a record naming it",
+        ),
+        (record(OURS.pid, 0), false, "our pid with start time 0"),
+        (
+            RecordRead::Failed("access denied".into()),
+            false,
+            "a real I/O error",
+        ),
+        (RecordRead::Busy, false, "os error 32 from a third party"),
+    ];
+    for (read, killed, what) in cases {
+        let (_rt, _clock, admission) = admission();
+        let _ = launch_with(&admission, Ok(Some(OURS)));
+        let processes = KillLog::default();
+        admission.end_unpublished(&OneRead(read), &processes);
+        let kills = processes.kills.lock().unwrap().clone();
+        let expected: &[ProcessIdentity] = if killed { &[OURS] } else { &[] };
+        assert_eq!(kills, expected, "{what}");
+        let (refused, calls) = launch_with(&admission, Ok(Some(OURS)));
+        assert!(
+            matches!(refused, Err(DiscoveryError::LaunchClosed)) && calls == 0,
+            "{what}: the admission is closed"
+        );
+    }
+}
+
+#[test]
+fn quit_kills_nothing_that_is_gone_or_was_never_identified() {
+    let (_rt, _clock, admission) = admission();
+    let _ = launch_with(&admission, Ok(Some(OURS)));
+    let _ = launch_with(&admission, Ok(None));
+    let processes = KillLog {
+        gone: vec![OURS.pid],
+        ..KillLog::default()
+    };
+    admission.end_unpublished(&OneRead(RecordRead::Absent), &processes);
+    assert!(processes.kills.lock().unwrap().is_empty());
+}
+
+// ADR-0445 decision 4 step 1 — Quit closes the admission, then waits for the launch call in flight (one log line first) and judges
+//   the identity it recorded.
+#[test]
+fn quit_waits_for_a_launch_in_flight_and_then_ends_its_daemon() {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    capture(lines.clone(), || {
+        let (_rt, _clock, admission) = admission();
+        let (began_tx, began) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let launching = {
+            let admission = admission.clone();
+            std::thread::spawn(move || {
+                admission.launch(&mut || {
+                    began_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(Some(OURS))
+                })
+            })
+        };
+        began.recv().unwrap();
+        let released = Arc::new(AtomicBool::new(false));
+        let releaser = {
+            let released = released.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                released.store(true, Ordering::SeqCst);
+                release.send(()).unwrap();
+            })
+        };
+        // On this thread, so its log line is captured.
+        let processes = KillLog::default();
+        admission.end_unpublished(&OneRead(RecordRead::Absent), &processes);
+        assert!(released.load(Ordering::SeqCst), "Quit waited for the call");
+        assert_eq!(*processes.kills.lock().unwrap(), [OURS]);
+        releaser.join().unwrap();
+        assert!(launching.join().unwrap().is_ok());
+    });
+    let waited = lines
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| line.contains("quit: waiting for daemon launch calls in flight"))
+        .count();
+    assert_eq!(waited, 1);
+}
+
 #[test]
 fn starting_lasts_while_any_token_lives() {
-    let ops = Arc::new(StartOps::new());
-    let op = ops.op.subscribe();
-    let token = |ops: &Arc<StartOps>| {
-        ops.shift(1);
-        StartToken { ops: ops.clone() }
-    };
-    let first = token(&ops);
-    let second = token(&ops);
-    assert_eq!(*op.borrow(), DaemonOp::Starting);
+    use crate::daemon_client::op::DaemonOp;
+    let ops = Arc::new(DaemonOps::new());
+    let op = ops.subscribe();
+    let first = StartToken::new(&ops);
+    let second = first.share();
+    assert_eq!(op.borrow().op, DaemonOp::Starting);
     drop(first);
-    assert_eq!(*op.borrow(), DaemonOp::Starting, "one token still lives");
+    assert_eq!(op.borrow().op, DaemonOp::Starting, "one token still lives");
     drop(second);
-    assert_eq!(*op.borrow(), DaemonOp::Idle);
+    assert_eq!(op.borrow().op, DaemonOp::Idle);
 }

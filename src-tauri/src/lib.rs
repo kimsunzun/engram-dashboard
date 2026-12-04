@@ -261,6 +261,9 @@ pub fn run() {
             // ADR-0029: the app always has a tray (no mode gate).
             // ADR-0028: the single owned state of the daemon liveness push; it is managed first so build_tray's initial refresh goes through publish (duplicate blocking, suppression window).
             app.manage(tray::actions::LivenessState::default());
+            // ADR-0444: the windows on screen (the tray Start failure's routing) and the 「Start at sign-in」 write lock.
+            app.manage(tray::actions::ShownWindows::default());
+            app.manage(tray::actions::AutostartLock::default());
 
             // ── Output plane (ADR-0046 — stateless pass-through): OutputRouter + window Channel registry ──
             // ★Two shared Arcs★: router and registry, the same instance on both sides.
@@ -363,6 +366,8 @@ pub fn run() {
             }
             // ADR-0028: daemon liveness cycle (external changes reach the tray and emit too); after build_tray settles the initial icon it pushes only changes.
             tray::spawn_daemon_observer(&app.handle().clone());
+            // ADR-0444: every stop flight's end reaches the tray icon, whatever the stop's origin.
+            tray::spawn_daemon_op_watch(&app.handle().clone());
 
             // ADR-0442: the app process starts the daemon at launch in every launch mode when `daemon.startOnLaunch` is on — the token is taken here on the main thread, the start runs on a worker and refreshes the tray icon when it answered; off → it only attaches to a daemon left running. After the command table (the first `LinkUp` registers the shell commands) and after the tray.
             if let Some(client) = app.try_state::<std::sync::Arc<crate::daemon_client::DaemonClient>>() {
@@ -408,6 +413,7 @@ pub fn run() {
                 // ★Popup window Destroyed cleanup (lifetime/leak critical)★: runs when a popup is actually destroyed (normal close or program destroy); main is never a target (it is only hidden above). A forced process kill takes all state with it, so this path is not taken (accepted). ADR-0046.
                 tauri::WindowEvent::Destroyed => {
                     let label = window.label().to_string();
+                    crate::tray::actions::note_shown(window.app_handle(), &label, false);
                     // Outside the popout/state conditions below, so even if those filter the window out its title ledger entry does not remain (TRD S26-window-chrome §4-4).
                     crate::chrome::forget(window.app_handle(), &label);
                     if crate::commands::popout::is_popup_label(&label) {
