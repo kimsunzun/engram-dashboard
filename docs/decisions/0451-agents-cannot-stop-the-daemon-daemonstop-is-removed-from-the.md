@@ -8,8 +8,8 @@ ADR-0442 decision 9 moved `daemon.stop` onto the shell side of the bus (S53 U7, 
 
 ## Decision
 1. **No agent can stop the daemon.** `daemon.stop` is removed from the shell bus table (declaration, stop port, handler, help, tests); the catalog generation is bumped. No other bus, CLI or MCP path stops the daemon.
-2. **Stopping the daemon is a person's action:** the tray daemon item 「데몬 끄기」 (ADR-0444) and tray Quit (ADR-0445). The shell's stop machinery (`DaemonClient::stop_daemon_with_reason`, the stop flight, the stop-end push) stays for those paths.
-3. **An exception to CLAUDE.md 「LLM-우선 제어」**, recorded here. The agent help says the daemon is stopped from the tray (「데몬 끄기」) by the person, so an agent asked to stop it tells the person to do that.
+2. **Stopping the daemon is a person's action:** the tray daemon item 「데몬 끄기」 (ADR-0444) and tray Quit (ADR-0445). The shell's stop machinery those paths use (`DaemonClient::stop_daemon_blocking`, the stop flight, the stop-end push) stays; the bus-only wrappers go with the verb (name corrected 2026-12-04 — the first text named `stop_daemon_with_reason`, which the tray and Quit never used).
+3. **An exception to CLAUDE.md 「LLM-우선 제어」**, recorded here. The agent help says the person stops the daemon from the tray ("Stop daemon" / 「데몬 끄기」), so an agent asked to stop it tells the person to do that.
 4. Unchanged from ADR-0442 decision 9: invoke `daemon_shutdown`, the in-page `daemon.stop`, `shutdownDaemon` and `connection.stopCmd` stay removed — the UI does not stop the daemon on its own.
 
 ## Rejected alternatives
