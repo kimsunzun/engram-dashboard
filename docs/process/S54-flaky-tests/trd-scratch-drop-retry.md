@@ -1,6 +1,6 @@
 # S54 TRD 2 — scratch drop retry test without a thread race
 
-- Status: draft 0.2 · 2026-12-05 · tracking T-157 · no new ADR (test-only; production behavior unchanged).
+- Status: Implemented · draft 0.2 · 2026-12-05 · tracking T-157 · no new ADR (test-only; production behavior unchanged).
 
 ## Scope
 `usage::scratch::tests::drop_retries_a_delete_that_fails_only_briefly` (agent, `crates/engram-dashboard-agent/src/usage/scratch.rs`) failed on master CI with "still there after the lock was released".
