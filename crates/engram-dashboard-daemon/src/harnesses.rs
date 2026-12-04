@@ -42,9 +42,12 @@ pub fn scan_plugins(layout: &DataLayout) -> HarnessRegistry {
     HarnessRegistry::scan_reserving(&plugin_folders(layout), &RESERVED_IDS)
 }
 
-/// Compiles every plugin module, then reads the plugin icons, on its own thread, with wasmtime's cache under `cache_dir`
-/// — start-up never waits on it; a harness is `Loading` until its module is ready, and an icon read never delays one. A
-/// thread that cannot start leaves no harness `Loading`: each one fails with the reason.
+/// Compiles every plugin module, then reads the plugin icons, from its own `plugin-load` thread, with wasmtime's cache
+/// under `cache_dir` — start-up never waits on it. The modules load in parallel, one per core at a time
+/// ([`HarnessRegistry::load_modules`] joins its workers before the icons are read); a harness is `Loading` until its own
+/// module is ready, so a slow plugin holds no other, and an icon read never delays one. Nobody joins the `plugin-load`
+/// thread: a shutdown meanwhile makes the loads still to come fail. A thread that cannot start leaves no harness
+/// `Loading`: each one fails with the reason.
 pub fn spawn_module_load(registry: Arc<HarnessRegistry>, cache_dir: PathBuf) {
     let loading = registry.clone();
     let spawned = std::thread::Builder::new()

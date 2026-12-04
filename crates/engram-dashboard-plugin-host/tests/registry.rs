@@ -427,6 +427,116 @@ fn busy_refusals_and_late_answers_do_not_count_and_a_queued_call_past_its_deadli
     assert_eq!(kind(&harness, "hello"), Ok(Some("hello".to_owned())));
 }
 
+/// Load holds by plugin id: a load held at its start waits until the test releases that plugin, or every plugin.
+#[derive(Default)]
+struct Gates {
+    released: std::sync::Mutex<(bool, Vec<String>)>,
+    wake: std::sync::Condvar,
+}
+
+impl Gates {
+    fn wait(&self, plugin: &str) {
+        let released = self.released.lock().unwrap();
+        let _released = self
+            .wake
+            .wait_while(released, |(all, ids)| {
+                !*all && !ids.iter().any(|id| id == plugin)
+            })
+            .unwrap();
+    }
+
+    fn release(&self, plugin: &str) {
+        self.released.lock().unwrap().1.push(plugin.to_owned());
+        self.wake.notify_all();
+    }
+}
+
+/// Opens every gate when dropped.
+struct ReleaseAll<'a>(&'a Gates);
+
+impl Drop for ReleaseAll<'_> {
+    fn drop(&mut self) {
+        self.0.released.lock().unwrap_or_else(|e| e.into_inner()).0 = true;
+        self.0.wake.notify_all();
+    }
+}
+
+/// With the load pool sized to two, both loads are inside their load at once (each held at its start by the test-support
+/// hold, so neither has gone anywhere yet); then `trap-call` alone is released and turns Ready while `ok` is still held.
+/// So one plugin held in its load does not keep another from turning Ready, and the registry keeps the scan's order
+/// whatever order the loads finish in. Serial loading, in either order, never has both loads held at once.
+#[test]
+fn one_plugin_held_in_its_load_does_not_keep_another_from_turning_ready() {
+    let layout = Layout::new(&["ok", "trap-call"], &[]);
+    let registry = HarnessRegistry::scan(&layout.folders);
+    let gates = std::sync::Arc::new(Gates::default());
+    let (entered, held) = std::sync::mpsc::channel::<String>();
+    let entered = std::sync::Mutex::new(entered);
+    let hold_gates = gates.clone();
+    assert!(registry.hold_loads(move |plugin| {
+        let _ = entered.lock().unwrap().send(plugin.to_owned());
+        hold_gates.wait(plugin);
+    }));
+    let engine = HostEngine::new(None).expect("engine");
+    std::thread::scope(|scope| {
+        let loading = scope.spawn(|| registry.load_modules_pooled(&engine, 2));
+        // Opened on every exit, a failed assertion included — the scope joins the held workers before it unwinds.
+        let release_all = ReleaseAll(&gates);
+        let mut both = [
+            held.recv_timeout(Duration::from_secs(20))
+                .expect("no load began"),
+            held.recv_timeout(Duration::from_secs(20))
+                .expect("the second load never began while the first was held"),
+        ];
+        both.sort();
+        assert_eq!(both, ["ok", "trap-call"]);
+        assert_eq!(
+            registry.get("trap-call").unwrap().state(),
+            PluginState::Loading
+        );
+
+        gates.release("trap-call");
+        assert_eq!(
+            registry.wait_while_loading("trap-call", soon()),
+            Some(PluginState::Ready),
+            "the held ok load kept trap-call loading"
+        );
+        assert_eq!(registry.get("ok-a").unwrap().state(), PluginState::Loading);
+        let ids: Vec<_> = registry.list().into_iter().map(|row| row.id).collect();
+        assert_eq!(ids, ["ok-a", "ok-b", "trap-call"]);
+
+        drop(release_all);
+        loading.join().unwrap();
+    });
+    assert_eq!(registry.get("ok-a").unwrap().state(), PluginState::Ready);
+}
+
+/// End to end through `Runtime::run` into the trap-count rule: a guest `list-dir` loop whose imports each take 300 ms (the
+/// test-support file-import delay, well inside the 1 s import timeout) is stopped by the wall-clock cap with most of the
+/// call spent in file imports, so the trap is reported but not counted. Were the file time not recorded, the same trap
+/// would count, as the log-loop's does.
+#[test]
+fn a_cap_trap_where_slow_file_imports_took_most_of_the_call_is_not_counted() {
+    let layout = Layout::new(&["trap-call"], &[]);
+    let registry = HarnessRegistry::scan(&layout.folders);
+    assert!(registry.delay_file_imports(Duration::from_millis(300)));
+    registry.load_modules(&HostEngine::new(None).expect("engine"));
+    let harness = registry.get("trap-call").unwrap();
+    let started = Instant::now();
+    let trapped = kind(
+        &harness,
+        &format!("list-dir-loop:{}", std::env::temp_dir().display()),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&trapped, CallError::Trap { counted: false, message } if message.contains("interrupt")),
+        "{trapped:?}"
+    );
+    assert!(started.elapsed() >= CALL_CAP, "{:?}", started.elapsed());
+    assert_eq!(harness.state(), PluginState::Ready);
+    assert_eq!(kind(&harness, "hello"), Ok(Some("hello".to_owned())));
+}
+
 #[test]
 fn reads_data_dir_is_refused_the_data_folder_and_allowed_its_own() {
     let layout = Layout::new(&[], &["reads-data-dir"]);

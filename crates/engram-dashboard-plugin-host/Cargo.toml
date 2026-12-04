@@ -4,6 +4,14 @@ version = "0.1.0"
 edition = "2021"
 description = "Engram Dashboard agent harness plugin host — manifest parser, folder scan, the wasmtime host, PluginHarness and HarnessRegistry. Tauri-free. The lib.rs header is canonical for the invariants (ADR-0439)."
 
+# ★test-support★: the test seams of this crate's own tests (the load hold, the file-import delay). Default OFF — turned on only
+#   by the self-dev-dependency below, so `cargo test -p engram-dashboard-plugin-host` has it without a --features flag and the
+#   daemon's production graph never does (CI step `Gate: plugin-host test-support stays out of release graphs`). As with the
+#   daemon's self-dev-dependency, one cargo call that builds lib and test targets together (`--all-targets`) unifies it into
+#   that call's lib build.
+[features]
+test-support = []
+
 # ADR-0439 decision 1: workspace dependencies are exactly agent-harness-api · base · platform (from S52.3 also the agent crate).
 #   This crate carries the async runtime wasmtime-wasi pulls in, so the agent crate must never depend on it (gate 7, ADR-0282).
 [dependencies]
@@ -22,6 +30,7 @@ wasmtime = { version = "51.0.0", default-features = false, features = ["runtime"
 wasmtime-wasi = { version = "51.0.0", default-features = false, features = ["p2"] }
 
 [dev-dependencies]
+engram-dashboard-plugin-host = { path = ".", features = ["test-support"] }
 engram-dashboard-base = { path = "../engram-dashboard-base", features = ["test-support"] }
 # The store-limit tests write components in wasmtime's text format (`wat`) — tests only.
 wasmtime = { version = "51.0.0", default-features = false, features = ["wat"] }

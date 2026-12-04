@@ -1,6 +1,7 @@
 //! `HarnessRegistry` — harness id → harness, filled by the folder scan; there is no per-harness registration code
 //! (ADR-0436 decision 3). The scan reads manifests only (fast, before `daemon.json` is published); modules compile
-//! afterwards in the background and a harness is `loading` until its module is ready.
+//! afterwards in the background — one load per plugin, as many at a time as there are cores — and a harness is `loading`
+//! until its own module is ready.
 //!
 //! Every file a manifest names, and the manifest itself, is read through the platform handle check
 //! ([`manifest::read_plugin_file`]); icons are read after every module has loaded, so an icon read never keeps a
@@ -14,8 +15,9 @@
 // ADR-0439
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -80,6 +82,10 @@ struct Plugin {
     icons: OnceLock<BTreeMap<String, Arc<str>>>,
 }
 
+/// The test-support load hold ([`HarnessRegistry::hold_loads`]).
+#[cfg(feature = "test-support")]
+type LoadHold = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct HarnessRegistry {
     plugins: Vec<Plugin>,
     harnesses: BTreeMap<String, PluginHarness>,
@@ -90,6 +96,11 @@ pub struct HarnessRegistry {
     shut_down: AtomicBool,
     /// The harness ids the host keeps for itself ([`HarnessRegistry::scan_reserving`]).
     reserved: Vec<String>,
+    /// Test seams, set before the load ([`HarnessRegistry::hold_loads`] · [`HarnessRegistry::delay_file_imports`]).
+    #[cfg(feature = "test-support")]
+    load_hold: OnceLock<LoadHold>,
+    #[cfg(feature = "test-support")]
+    file_import_delay: OnceLock<Duration>,
 }
 
 impl HarnessRegistry {
@@ -188,6 +199,10 @@ impl HarnessRegistry {
             data_root_final,
             shut_down: AtomicBool::new(false),
             reserved: reserved.iter().map(|id| (*id).to_owned()).collect(),
+            #[cfg(feature = "test-support")]
+            load_hold: OnceLock::new(),
+            #[cfg(feature = "test-support")]
+            file_import_delay: OnceLock::new(),
         }
     }
 
@@ -222,29 +237,61 @@ impl HarnessRegistry {
         }
     }
 
-    /// Compiles and starts every plugin still `Loading`, one after another, then asks each for its overrides. Blocks
-    /// until all are `Ready` or `Error` — run it off the start-up path. After [`HarnessRegistry::shutdown`] no module is
-    /// compiled or started; such a plugin is `Error`.
+    /// Compiles and starts every plugin still `Loading`, then asks each for its overrides — as many plugins at a time as
+    /// the machine has cores ([`HarnessRegistry::load_modules_pooled`]). Blocks until all are `Ready` or `Error` — run it
+    /// off the start-up path. After [`HarnessRegistry::shutdown`] no module is compiled or started; such a plugin is
+    /// `Error`.
     pub fn load_modules(&self, engine: &HostEngine) {
-        for plugin in &self.plugins {
-            if plugin.shared.state() != PluginState::Loading {
-                continue;
+        let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+        self.load_modules_pooled(engine, cores);
+    }
+
+    /// [`HarnessRegistry::load_modules`] with at most `pool` loads at a time (at least one). Each plugin turns `Ready` or
+    /// `Error` on its own, so a slow or stuck load holds no other while a worker is free (`pool` stuck loads hold the rest).
+    /// Workers claim plugins in registry order, though the loads may begin in another order; the registry order stays the
+    /// scan's admission order whatever order they finish in. The calling thread is one of the workers; the
+    /// others are scoped threads, all joined before this returns.
+    pub fn load_modules_pooled(&self, engine: &HostEngine, pool: usize) {
+        let pending: Vec<(&Plugin, &Manifest)> = self
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.shared.state() == PluginState::Loading)
+            .filter_map(|plugin| Some((plugin, plugin.manifest.as_ref()?)))
+            .collect();
+        let next = AtomicUsize::new(0);
+        let work = || {
+            while let Some((plugin, manifest)) = pending.get(next.fetch_add(1, Ordering::SeqCst)) {
+                self.load_and_mark(engine, plugin, manifest);
             }
-            let Some(manifest) = &plugin.manifest else {
-                continue;
-            };
-            let outcome = if self.shut_down.load(Ordering::SeqCst) {
-                Err(SHUT_DOWN_BEFORE_LOAD.to_owned())
-            } else {
-                self.load_one(engine, plugin, manifest)
-            };
-            match outcome {
-                Ok(()) => tracing::info!(plugin = %manifest.id, "plugin ready"),
-                Err(why) => {
-                    tracing::warn!(plugin = %manifest.id, folder = %plugin.folder.display(), "plugin load error: {why}");
-                    plugin.shared.stop();
-                    plugin.shared.set_state(PluginState::Error(why));
+        };
+        std::thread::scope(|scope| {
+            for n in 1..pool.clamp(1, pending.len().max(1)) {
+                let spawned = std::thread::Builder::new()
+                    .name(format!("plugin-load-{n}"))
+                    .spawn_scoped(scope, work);
+                if let Err(e) = spawned {
+                    // The workers already running, this thread included, take the rest.
+                    tracing::warn!("plugin load worker not started: {e}");
+                    break;
                 }
+            }
+            work();
+        });
+    }
+
+    /// Loads one plugin; on failure stops it and marks it `Error` (`load_one` marks it `Ready`).
+    fn load_and_mark(&self, engine: &HostEngine, plugin: &Plugin, manifest: &Manifest) {
+        let outcome = if self.shut_down.load(Ordering::SeqCst) {
+            Err(SHUT_DOWN_BEFORE_LOAD.to_owned())
+        } else {
+            self.load_one(engine, plugin, manifest)
+        };
+        match outcome {
+            Ok(()) => tracing::info!(plugin = %manifest.id, "plugin ready"),
+            Err(why) => {
+                tracing::warn!(plugin = %manifest.id, folder = %plugin.folder.display(), "plugin load error: {why}");
+                plugin.shared.stop();
+                plugin.shared.set_state(PluginState::Error(why));
             }
         }
     }
@@ -255,6 +302,10 @@ impl HarnessRegistry {
         plugin: &Plugin,
         manifest: &Manifest,
     ) -> Result<(), String> {
+        #[cfg(feature = "test-support")]
+        if let Some(hold) = self.load_hold.get() {
+            hold(&manifest.id);
+        }
         let wasm = manifest.wasm.as_deref().ok_or("no wasm")?;
         let bytes = manifest::read_plugin_file(&plugin.folder, wasm, MAX_WASM_BYTES)?;
         runtime::check_api_version(&bytes, &manifest.api)?;
@@ -265,6 +316,10 @@ impl HarnessRegistry {
         }
         let imports =
             PluginImports::new(&manifest.id, &plugin.folder, self.data_root_final.clone());
+        #[cfg(feature = "test-support")]
+        if let Some(delay) = self.file_import_delay.get() {
+            imports.delay_file_imports(*delay);
+        }
         runtime::start(engine, &plugin.shared, &bytes, imports)?;
         let deadline = Instant::now() + runtime::CALL_CAP + Duration::from_secs(1);
         let pairs = plugin
@@ -278,6 +333,20 @@ impl HarnessRegistry {
         let _ = plugin.shared.overrides.set(pairs);
         plugin.shared.set_state(PluginState::Ready);
         Ok(())
+    }
+
+    /// Test seam: `hold(plugin_id)` runs on the load worker as each module load begins — a test blocks in it to hold that
+    /// load. Set it before [`HarnessRegistry::load_modules`]; the first call wins (`false` = one was already set).
+    #[cfg(feature = "test-support")]
+    pub fn hold_loads(&self, hold: impl Fn(&str) + Send + Sync + 'static) -> bool {
+        self.load_hold.set(Box::new(hold)).is_ok()
+    }
+
+    /// Test seam: every file import of a plugin loaded after this first waits `delay` on the plugin's file helper, like a
+    /// slow disk; the wait counts as file-import time. The first call wins (`false` = one was already set).
+    #[cfg(feature = "test-support")]
+    pub fn delay_file_imports(&self, delay: Duration) -> bool {
+        self.file_import_delay.set(delay).is_ok()
     }
 
     /// Marks every plugin still `Loading` as failed with `why` — for a host that cannot start the engine or the load
@@ -311,7 +380,8 @@ impl HarnessRegistry {
     }
 
     /// Calls `listener` with the new revision after every plugin state change (loaded, failed, disabled), on the thread that
-    /// changed it — keep it short and non-blocking. One listener per registry; `false` = one was already set.
+    /// changed it — keep it short and non-blocking. Changes on several threads can reach it out of revision order; only
+    /// [`HarnessRegistry::revision`] is current. One listener per registry; `false` = one was already set.
     // ADR-0441
     pub fn on_change(&self, listener: impl Fn(u64) + Send + Sync + 'static) -> bool {
         self.signal.listen(Box::new(listener))
@@ -377,7 +447,9 @@ impl HarnessRegistry {
         rows
     }
 
-    /// Ends every plugin thread once its queued calls are answered; a module load still running starts no thread.
+    /// Shuts every plugin's queue: calls still queued are answered [`CallError::Stopped`] at once and never run, a call already
+    /// running runs to its end within its budget, and a module load still running starts no thread. Joins nothing — each
+    /// plugin thread ends by itself.
     pub fn shutdown(&self) {
         self.shut_down.store(true, Ordering::SeqCst);
         for plugin in &self.plugins {

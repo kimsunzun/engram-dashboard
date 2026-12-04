@@ -960,6 +960,53 @@ jobs:
           if [ "$n" -lt 1 ]; then echo "FAIL — expected >= 1 — did the feature name change? (then the 0-expectations above pass blind)"; printf '%s\n' "$tree"; exit 1; fi
           echo "PASS"
 
+      # ADR-0439 · the same axis as the base · platform test-support steps above: plugin-host's test feature `test-support` (its
+      #   tests' load hold and file-import delay — `HarnessRegistry::hold_loads` · `delay_file_imports`) is turned on only by
+      #   that crate's self-dev-dependency. The workspace uses `resolver = "2"`, so the dev graph's feature does not reach a
+      #   production build — this step catches someone turning it on in a `[dependencies]` line or a feature. It reads the
+      #   normal · build graphs (resolved, not a manifest grep) of the daemon, which links plugin-host, and of the shell, whose
+      #   resolve holds it only through dev edges ("nothing to print" today; shell gate 1 keeps it out). `--all-features` = a
+      #   daemon or shell feature that turned it on is caught too; the 0 check is crate-qualified because the daemon's own
+      #   `test-support` feature shows up in that inverted tree.
+      # No cli line: the cli resolve never holds plugin-host — `-i` exits 101 there (measured 2026-12-04).
+      # ★Do not drop the pair (plugin-host dev graph → at least 1)★ — if the feature is renamed, the 0 checks lose their word and
+      #   pass blind.
+      # ★Limit★ — same as the base · platform steps: one cargo call that builds lib and test targets together (`--all-targets`,
+      #   or the workspace test run) unifies the feature into that call's plugin-host build; the resolved graph does not show it.
+      - name: 'Gate: plugin-host test-support stays out of release graphs (daemon · shell = 0, plugin-host dev >= 1)'
+        shell: bash
+        run: |
+          for pkg in engram-dashboard-daemon engram-dashboard; do
+            set +e
+            tree=$(cargo tree --locked -p "$pkg" -e normal,build,features -i engram-dashboard-plugin-host --target all --all-features)
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then echo "FAIL — cargo tree -p $pkg exited $rc"; printf '%s\n' "$tree"; exit 1; fi
+            set +e
+            hits=$(printf '%s\n' "$tree" | rg 'engram-dashboard-plugin-host feature "test-support"')
+            rgrc=$?
+            set -e
+            case "$rgrc" in
+              1) echo "PASS — $pkg normal graph: 0 matches" ;;
+              0) echo "FAIL — plugin-host test-support is on in the $pkg production graph:"; printf '%s\n' "$tree"; exit 1 ;;
+              *) echo "FAIL — rg errored (exit $rgrc)"; exit 1 ;;
+            esac
+          done
+          set +e
+          tree=$(cargo tree --locked -p engram-dashboard-plugin-host -e normal,dev,features -i engram-dashboard-plugin-host --target all)
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then echo "FAIL — cargo tree -p engram-dashboard-plugin-host exited $rc"; printf '%s\n' "$tree"; exit 1; fi
+          set +e
+          hits=$(printf '%s\n' "$tree" | rg 'engram-dashboard-plugin-host feature "test-support"')
+          rgrc=$?
+          set -e
+          if [ "$rgrc" -gt 1 ]; then echo "FAIL — rg errored (exit $rgrc)"; exit 1; fi
+          if [ -z "$hits" ]; then n=0; else n=$(printf '%s\n' "$hits" | wc -l | tr -d '[:space:]'); fi
+          echo "plugin-host dev graph: $n match(es)"
+          if [ "$n" -lt 1 ]; then echo "FAIL — expected >= 1 — was the feature renamed? (then the 0 checks above pass blind)"; printf '%s\n' "$tree"; exit 1; fi
+          echo "PASS"
+
       # TRD S26-window-chrome §8-4 (user decision Q1 2026-10-24): the snap layout overlay feature `snap-overlay` is off by default and no production
       #   build turns it on. PASS only if the shell's (`engram-dashboard`) normal · build graph has 0 lines of platform's feature — if someone puts it in the shell's
       #   `[features] default` or writes the feature on the platform dependency line, it turns red. It reads the resolved graph (not a manifest grep).

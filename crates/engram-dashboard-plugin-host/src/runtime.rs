@@ -9,7 +9,12 @@
 //!   so expired calls never pile up behind a long one. A request still queued at its deadline is skipped without running.
 //! - **Budgets**: fuel ([`FUEL_PER_CALL`]) for guest compute — host import time never consumes it — and a wall-clock cap
 //!   (the shorter of [`CALL_CAP`] and the caller's remaining budget) through the epoch deadline, which bounds import loops.
-//!   One budget covers a call and, on a cold call, the instantiation before it.
+//!   One budget covers a call and, on a cold call, the instantiation before it. The engine's epoch ticks only while at
+//!   least one call is in flight ([`EpochTicker`]); between calls nothing reads it.
+//! - **Shutdown** ([`PluginShared::stop`]): the stop itself answers every call still queued — [`CallError::Stopped`], or
+//!   `Disabled` when a trap disabled the plugin — so no queued caller waits on the running call; that call runs to its
+//!   end within its budget, and the plugin thread then ends by itself. Nobody joins a plugin thread or the
+//!   ticker thread: a caller never waits longer than its own deadline, and process exit ends what is left.
 //! - **Store limits**: all linear memories of a store together hold at most [`MEMORY_LIMIT`], and instances, memories
 //!   and tables are few and tables bounded, so the whole store stays bounded (wasmtime's `StoreLimits` limits size per
 //!   memory and per table, and its counts default to 10,000).
@@ -19,17 +24,17 @@
 // ADR-0438
 // ADR-0439
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use engram_dashboard_agent_harness_api::{API_VERSION, API_VERSION_SECTION};
 use engram_dashboard_base::sync::{lock, wait_timeout};
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
-use wasmtime::{Config, Engine, ResourceLimiter, Store, Trap};
+use wasmtime::{Config, Engine, EngineWeak, ResourceLimiter, Store, Trap};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 use crate::bindings::engram::agent_harness::host as wh;
@@ -60,7 +65,7 @@ const MAX_TABLE_ELEMENTS: usize = 10_000;
 /// Counted traps within [`TRAP_WINDOW`] that disable a plugin.
 pub const TRAPS_TO_DISABLE: usize = 3;
 pub const TRAP_WINDOW: Duration = Duration::from_secs(60);
-/// The epoch ticks this often; a call's cap is rounded up to whole ticks.
+/// The epoch ticks this often while a call is in flight; a call's cap is rounded up to whole ticks.
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 /// Host-side WASI allocations: one `get-random-bytes` request, and live resource handles (streams, pollables, sockets)
 /// of one store.
@@ -100,10 +105,12 @@ impl std::fmt::Display for CallError {
     }
 }
 
-/// One wasmtime engine for every plugin, with its epoch ticker.
+/// One wasmtime engine for every plugin, with its epoch ticker. Every plugin thread holds a clone, so the ticker lives as
+/// long as any plugin thread does.
 #[derive(Clone)]
 pub struct HostEngine {
     engine: Engine,
+    ticker: Arc<EpochTicker>,
 }
 
 impl HostEngine {
@@ -124,23 +131,135 @@ impl HostEngine {
             config.cache(Some(cache));
         }
         let engine = Engine::new(&config).map_err(|e| format!("wasm engine: {e}"))?;
-        let weak = engine.weak();
-        std::thread::Builder::new()
-            .name("plugin-epoch".to_owned())
-            .spawn(move || {
-                // Ends once every clone of the engine is gone.
-                while let Some(engine) = weak.upgrade() {
-                    engine.increment_epoch();
-                    drop(engine);
-                    std::thread::sleep(EPOCH_TICK);
-                }
-            })
-            .map_err(|e| format!("epoch thread: {e}"))?;
-        Ok(Self { engine })
+        let ticker = EpochTicker::start(engine.weak())?;
+        Ok(Self {
+            engine,
+            ticker: Arc::new(ticker),
+        })
     }
 
     pub(crate) fn compile(&self, bytes: &[u8]) -> Result<Component, String> {
         Component::new(&self.engine, bytes).map_err(|e| one_line(&e.to_string()))
+    }
+}
+
+/// Advances the engine's epoch every [`EPOCH_TICK`] while at least one guest call is in flight ([`EpochTicker::in_flight`])
+/// and sleeps on a condvar otherwise, so an idle host wakes no thread. Dropping it (with the last [`HostEngine`] clone)
+/// ends its thread; nobody joins that thread.
+// ADR-0439
+struct EpochTicker {
+    shared: Arc<TickerShared>,
+}
+
+#[derive(Default)]
+struct TickerShared {
+    state: Mutex<TickerState>,
+    /// Wakes the ticker when the first call starts or the owner goes; in tests it also tells every phase change and tick.
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct TickerState {
+    /// Calls in flight over every plugin of the engine ([`InFlight`] guards).
+    in_flight: usize,
+    /// The owner is gone: the thread ends.
+    closed: bool,
+    /// What the thread does now and how often it ticked.
+    #[cfg(test)]
+    seen: (TickerPhase, u64),
+}
+
+/// The ticker thread's phase, as the tests observe it.
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum TickerPhase {
+    #[default]
+    Starting,
+    /// Waiting on the condvar with no call in flight: the epoch does not move.
+    Parked,
+    Ticking,
+    Ended,
+}
+
+impl EpochTicker {
+    fn start(engine: EngineWeak) -> Result<Self, String> {
+        let shared = Arc::new(TickerShared::default());
+        let thread_shared = shared.clone();
+        std::thread::Builder::new()
+            .name("plugin-epoch".to_owned())
+            .spawn(move || tick_while_in_flight(&engine, &thread_shared))
+            .map_err(|e| format!("epoch thread: {e}"))?;
+        Ok(Self { shared })
+    }
+
+    /// Marks one guest call in flight until the guard drops; the first one wakes the thread.
+    fn in_flight(&self) -> InFlight {
+        let mut state = lock(&self.shared.state);
+        state.in_flight += 1;
+        if state.in_flight == 1 {
+            self.shared.changed.notify_all();
+        }
+        InFlight(self.shared.clone())
+    }
+}
+
+impl Drop for EpochTicker {
+    fn drop(&mut self) {
+        lock(&self.shared.state).closed = true;
+        self.shared.changed.notify_all();
+    }
+}
+
+/// One guest call in flight ([`EpochTicker::in_flight`]).
+struct InFlight(Arc<TickerShared>);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        // The thread sees the count at its next tick and parks; no wake needed.
+        lock(&self.0.state).in_flight -= 1;
+    }
+}
+
+/// The ticker thread: parked while no call is in flight, else one tick per [`EPOCH_TICK`] — the sleep comes before the
+/// tick, so a call that starts on an idle engine gets its whole cap ([`ticks`]). Ends when the owner closes it or the engine
+/// is gone.
+fn tick_while_in_flight(engine: &EngineWeak, shared: &TickerShared) {
+    let mut state = lock(&shared.state);
+    while !state.closed {
+        if state.in_flight == 0 {
+            #[cfg(test)]
+            shared.observe(&mut state, |seen| seen.0 = TickerPhase::Parked);
+            state = shared
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+            continue;
+        }
+        #[cfg(test)]
+        shared.observe(&mut state, |seen| seen.0 = TickerPhase::Ticking);
+        drop(state);
+        std::thread::sleep(EPOCH_TICK);
+        let alive = engine
+            .upgrade()
+            .map(|engine| engine.increment_epoch())
+            .is_some();
+        state = lock(&shared.state);
+        if !alive {
+            break;
+        }
+        #[cfg(test)]
+        shared.observe(&mut state, |seen| seen.1 += 1);
+    }
+    #[cfg(test)]
+    shared.observe(&mut state, |seen| seen.0 = TickerPhase::Ended);
+}
+
+#[cfg(test)]
+impl TickerShared {
+    /// Records a phase change or tick under the state lock and wakes the tests waiting on it.
+    fn observe(&self, state: &mut TickerState, change: impl FnOnce(&mut (TickerPhase, u64))) {
+        change(&mut state.seen);
+        self.changed.notify_all();
     }
 }
 
@@ -298,7 +417,8 @@ impl ResourceLimiter for Limits {
 }
 
 /// A store as every plugin call gets it: the limits of [`HostState`] and a trap at the epoch deadline. The caller arms
-/// the budget ([`arm`]).
+/// the budget ([`arm`]) and runs guest code only inside [`Runtime::run`] — the epoch moves only while an [`InFlight`]
+/// guard is held.
 fn new_store(engine: &Engine, imports: Arc<PluginImports>) -> Store<HostState> {
     let mut store = Store::new(engine, HostState::new(imports));
     store.limiter(|state| &mut state.limits);
@@ -306,7 +426,9 @@ fn new_store(engine: &Engine, imports: Arc<PluginImports>) -> Store<HostState> {
     store
 }
 
-/// Gives a store the budget of one call: fresh fuel, the epoch deadline `cap` from now and an empty use record.
+/// Gives a store the budget of one call: fresh fuel, the epoch deadline `cap` of ticked time from now and an empty use
+/// record. The epoch only advances while an [`InFlight`] guard is held ([`EpochTicker`]), so the cap bounds guest code
+/// only inside [`Runtime::run`], which holds one; a guest run without a guard is bounded by fuel alone.
 fn arm(store: &mut Store<HostState>, cap: Duration) -> wasmtime::Result<()> {
     store.set_fuel(FUEL_PER_CALL)?;
     store.set_epoch_deadline(ticks(cap));
@@ -461,7 +583,15 @@ pub(crate) struct PluginShared {
 struct Queue {
     sender: Option<Sender<Job>>,
     stopped: bool,
+    /// The calls sent and not yet taken by the plugin thread, each with a way to answer its caller at once. A job runs
+    ///   only if it still finds its entry ([`PluginShared::take_queued`]); [`PluginShared::stop`] empties the map, so a
+    ///   call is either answered by the stop or run, never both.
+    queued: BTreeMap<u64, Answer>,
+    next_id: u64,
 }
+
+/// Answers one queued caller with an error, without its job running.
+type Answer = Box<dyn FnOnce(CallError) + Send>;
 
 /// A plugin's load state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -502,11 +632,29 @@ impl PluginShared {
         self.signal.bump();
     }
 
-    /// Ends the plugin thread once the calls already queued are answered, and keeps one from starting later.
+    /// Shuts the queue: every call not yet started is answered at once, from here — `Disabled(why)` when the plugin was
+    /// disabled (its trap counter sets the state before it stops), else [`CallError::Stopped`] — and never runs, so no
+    /// queued caller waits on the running call or its own deadline. The call running now runs to its end within its
+    /// budget, and no thread starts later. The plugin thread ends by itself once the last sender is gone; nobody joins it.
     pub(crate) fn stop(&self) {
-        let mut queue = lock(&self.queue);
-        queue.stopped = true;
-        queue.sender = None;
+        let answer = match self.state() {
+            PluginState::Disabled(why) => CallError::Disabled(why),
+            _ => CallError::Stopped,
+        };
+        let queued = {
+            let mut queue = lock(&self.queue);
+            queue.stopped = true;
+            queue.sender = None;
+            std::mem::take(&mut queue.queued)
+        };
+        for answer_caller in queued.into_values() {
+            answer_caller(answer.clone());
+        }
+    }
+
+    /// Claims queued call `id` for running; `false` = [`PluginShared::stop`] already answered it.
+    fn take_queued(&self, id: u64) -> bool {
+        lock(&self.queue).queued.remove(&id).is_some()
     }
 
     /// Runs `f` on the plugin thread against a live instance and waits for the answer until `deadline` — only for a
@@ -538,22 +686,37 @@ impl PluginShared {
         deadline: Instant,
         f: impl FnOnce(&Harness, &mut Store<HostState>) -> wasmtime::Result<R> + Send + 'static,
     ) -> Result<R, CallError> {
-        let queue = lock(&self.queue).sender.clone().ok_or(CallError::Stopped)?;
-        if self.waiting.fetch_add(1, Ordering::SeqCst) >= MAX_WAITING {
-            self.waiting.fetch_sub(1, Ordering::SeqCst);
-            return Err(CallError::Busy);
-        }
-        // The slot goes with the job: given back when the job has run or been skipped, or dropped unrun with the queue —
-        //   not when this caller stops waiting.
-        let slot = Slot(self.waiting.clone());
         let (reply, answer) = mpsc::channel();
-        let job: Job = Box::new(move |runtime: &mut Runtime| {
-            let outcome = runtime.call(deadline, f);
-            drop(slot);
-            let _ = reply.send(outcome);
-        });
-        queue.send(job).map_err(|_| CallError::Stopped)?;
-        drop(queue);
+        {
+            // Registered and sent under the queue lock `stop` takes: a call is in the map before a stop can see the queue
+            //   open, so a stop either refuses it here or answers it from the map.
+            let mut queue = lock(&self.queue);
+            let sender = queue.sender.clone().ok_or(CallError::Stopped)?;
+            if self.waiting.fetch_add(1, Ordering::SeqCst) >= MAX_WAITING {
+                self.waiting.fetch_sub(1, Ordering::SeqCst);
+                return Err(CallError::Busy);
+            }
+            // The slot goes with the job: given back when the job has run or been skipped, or dropped unrun with the
+            //   queue — not when this caller stops waiting.
+            let slot = Slot(self.waiting.clone());
+            let id = queue.next_id;
+            queue.next_id += 1;
+            let early = reply.clone();
+            queue
+                .queued
+                .insert(id, Box::new(move |error| drop(early.send(Err(error)))));
+            let job: Job = Box::new(move |runtime: &mut Runtime| {
+                if runtime.shared.take_queued(id) {
+                    let outcome = runtime.call(deadline, f);
+                    release_then_reply(slot, move || drop(reply.send(outcome)));
+                }
+                // A job the stop answered gives its slot back as it is dropped here.
+            });
+            if sender.send(job).is_err() {
+                queue.queued.remove(&id);
+                return Err(CallError::Stopped);
+            }
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         match answer.recv_timeout(left) {
             Ok(outcome) => outcome,
@@ -566,6 +729,13 @@ impl PluginShared {
 
 struct Slot(Arc<AtomicUsize>);
 
+/// Gives the admission slot back, then answers — in that order, so a caller that has its answer and calls again at once
+/// never finds its own slot still taken (a spurious `Busy` on a full queue).
+fn release_then_reply(slot: Slot, reply: impl FnOnce()) {
+    drop(slot);
+    reply();
+}
+
 impl Drop for Slot {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
@@ -575,7 +745,7 @@ impl Drop for Slot {
 /// What the plugin thread owns.
 pub(crate) struct Runtime {
     shared: Arc<PluginShared>,
-    engine: Engine,
+    engine: HostEngine,
     pre: HarnessPre<HostState>,
     imports: Arc<PluginImports>,
     live: Option<(Store<HostState>, Harness)>,
@@ -588,9 +758,6 @@ impl Runtime {
         deadline: Instant,
         f: impl FnOnce(&Harness, &mut Store<HostState>) -> wasmtime::Result<R>,
     ) -> Result<R, CallError> {
-        if let PluginState::Disabled(why) = self.shared.state() {
-            return Err(CallError::Disabled(why));
-        }
         let now = Instant::now();
         if now >= deadline {
             return Err(CallError::DeadlineExpired);
@@ -625,12 +792,14 @@ impl Runtime {
     }
 
     /// Runs `f` against the live instance, making one first when there is none. The budget is armed once, so a cold
-    /// call's instantiation and the call share it; the answer carries what both used (file-import time included).
+    /// call's instantiation and the call share it; the answer carries what both used (file-import time included). The
+    /// epoch ticks for as long as this runs — it is the only place guest code runs.
     fn run<R>(
         &mut self,
         cap: Duration,
         f: impl FnOnce(&Harness, &mut Store<HostState>) -> wasmtime::Result<R>,
     ) -> (wasmtime::Result<R>, CallUse) {
+        let _in_flight = self.engine.ticker.in_flight();
         let (store, harness) = match &mut self.live {
             Some(live) => {
                 if let Err(e) = arm(&mut live.0, cap) {
@@ -639,7 +808,7 @@ impl Runtime {
                 live
             }
             None => {
-                let mut store = new_store(&self.engine, self.imports.clone());
+                let mut store = new_store(&self.engine.engine, self.imports.clone());
                 if let Err(e) = arm(&mut store, cap) {
                     return (Err(e), CallUse::default());
                 }
@@ -707,7 +876,7 @@ pub(crate) fn start(
     let pre = HarnessPre::new(pre).map_err(|e| one_line(&format!("{e:#}")))?;
     let mut runtime = Runtime {
         shared: shared.clone(),
-        engine: engine.engine.clone(),
+        engine: engine.clone(),
         pre,
         imports,
         live: None,
@@ -722,6 +891,11 @@ pub(crate) fn start(
     std::thread::Builder::new()
         .name(format!("plugin-{}", shared.id))
         .spawn(move || {
+            // Stops the plugin when this thread ends: after a normal end `stop` already ran (a second one changes
+            //   nothing); if a job panics, the unwind answers the queued callers instead of leaving them to their deadlines
+            //   (their queue entries keep their reply channels open). Made here, not before the spawn: `start` holds the
+            //   queue lock while spawning, and `stop` takes it.
+            let _stop = StopOnExit(runtime.shared.clone());
             for job in jobs {
                 job(&mut runtime);
             }
@@ -729,6 +903,15 @@ pub(crate) fn start(
         .map_err(|e| format!("plugin thread: {e}"))?;
     queue.sender = Some(sender);
     Ok(())
+}
+
+/// Runs [`PluginShared::stop`] when dropped — the plugin thread's exit guard (see [`start`]).
+struct StopOnExit(Arc<PluginShared>);
+
+impl Drop for StopOnExit {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
 }
 
 pub(crate) fn one_line(text: &str) -> String {
@@ -754,7 +937,9 @@ mod tests {
         (folder, bytes)
     }
 
-    /// Instantiates a component written in wasmtime's text format in a store limited and armed as a plugin call's.
+    /// Instantiates a component written in wasmtime's text format in a store limited and armed as a plugin call's. No
+    /// [`InFlight`] guard: these components run a few instructions or trap on a store limit — the epoch cap is not what
+    /// they test, so they run bounded by fuel alone.
     fn instantiate_text(engine: &HostEngine, text: &str) -> wasmtime::Result<()> {
         let component = Component::new(&engine.engine, text)?;
         let imports = PluginImports::new("t-limits", &std::env::temp_dir(), None);
@@ -783,7 +968,8 @@ mod tests {
         shared.stop();
     }
 
-    /// Instantiates a component, then calls its export `f: func() -> u32`.
+    /// Instantiates a component, then calls its export `f: func() -> u32` — with no [`InFlight`] guard, as
+    /// [`instantiate_text`].
     fn call_text(engine: &HostEngine, text: &str) -> wasmtime::Result<u32> {
         let component = Component::new(&engine.engine, text)?;
         let imports = PluginImports::new("t-limits", &std::env::temp_dir(), None);
@@ -890,6 +1076,352 @@ mod tests {
         assert!(trap_counts(false, false, Duration::ZERO, ms(160)));
         assert!(trap_counts(false, false, s(5), s(5)));
         assert!(trap_counts(false, true, s(5), s(5)));
+    }
+
+    /// Waits until `ready` holds for the ticker's state; the bound only turns a hang into a failure.
+    fn wait_for_ticker(ticker: &TickerShared, ready: impl Fn(&TickerState) -> bool) -> u64 {
+        let state = lock(&ticker.state);
+        let (state, waited) = ticker
+            .changed
+            .wait_timeout_while(state, Duration::from_secs(20), |state| !ready(state))
+            .unwrap();
+        assert!(
+            !waited.timed_out(),
+            "ticker state never came: {:?}",
+            state.seen.0
+        );
+        state.seen.1
+    }
+
+    /// The ticker parks with no call in flight (so the epoch cannot move: the thread waits on the condvar until a call
+    /// starts), ticks while a call runs — the call's closure runs inside `Runtime::run` and sees itself in flight — parks
+    /// again after it, and ends once the last engine clone is gone.
+    #[test]
+    fn the_epoch_ticker_parks_with_no_call_in_flight_and_ticks_during_one() {
+        let engine = HostEngine::new(None).unwrap();
+        let ticker = engine.ticker.shared.clone();
+        let at_start = wait_for_ticker(&ticker, |s| s.seen.0 == TickerPhase::Parked);
+        assert_eq!(at_start, 0, "the ticker ticked with no call in flight");
+
+        let (folder, bytes) = test_plugin("trap-call");
+        let shared = PluginShared::new("trap-call", PluginState::Loading);
+        start(
+            &engine,
+            &shared,
+            &bytes,
+            PluginImports::new("trap-call", &folder, None),
+        )
+        .unwrap();
+        let during = ticker.clone();
+        let answer = shared.call_while_loading(
+            Instant::now() + Duration::from_secs(20),
+            move |harness, store| {
+                let in_flight = lock(&during.state).in_flight;
+                wait_for_ticker(&during, |s| s.seen.1 >= 2);
+                let kind =
+                    harness.call_resume_failure_kind(store, &"trap-call".to_owned(), "hello")?;
+                Ok((kind, in_flight))
+            },
+        );
+        assert_eq!(answer, Ok((Some("hello".to_owned()), 1)));
+
+        let parked_at = wait_for_ticker(&ticker, |s| s.seen.0 == TickerPhase::Parked);
+        assert_eq!(lock(&ticker.state).in_flight, 0);
+        assert!(parked_at >= 2, "{parked_at}");
+        shared.stop();
+        drop(engine);
+        wait_for_ticker(&ticker, |s| s.seen.0 == TickerPhase::Ended);
+    }
+
+    /// `trap-call` started on `engine`, still `Loading` (calls go through `call_while_loading`).
+    fn start_trap_call(engine: &HostEngine) -> Arc<PluginShared> {
+        let (folder, bytes) = test_plugin("trap-call");
+        let shared = PluginShared::new("trap-call", PluginState::Loading);
+        start(
+            engine,
+            &shared,
+            &bytes,
+            PluginImports::new("trap-call", &folder, None),
+        )
+        .unwrap();
+        shared
+    }
+
+    type Answer = Result<Option<String>, CallError>;
+
+    /// What the held call's caller saw: its answer, the admission count the moment it came, and — when asked — the
+    /// answer of the call it made again at once.
+    struct HeldAnswer {
+        answer: Answer,
+        waiting: usize,
+        again: Option<Answer>,
+    }
+
+    /// One call running on the plugin thread, held in host code inside its own closure until `release` is sent (or
+    /// dropped), then making the guest call `mode` (`host-panic` = panicking in host code instead); and `queued` calls
+    /// behind it, each with `deadline`, that count into `ran` if they ever run and then wait until `open_queued`.
+    struct Held {
+        release: mpsc::Sender<()>,
+        running: std::thread::JoinHandle<HeldAnswer>,
+        queued: Vec<std::thread::JoinHandle<Answer>>,
+        ran: Arc<AtomicUsize>,
+        /// Opened by the test, and on every exit — a failed assertion included — so a queued job that ran by mistake and
+        ///   waits on it never keeps the plugin thread alive.
+        queued_gate: QueuedGate,
+    }
+
+    impl Held {
+        fn open_queued(&self) {
+            self.queued_gate.open();
+        }
+    }
+
+    /// The gate the queued calls of [`Held`] wait on once they run; opens when dropped.
+    struct QueuedGate(Arc<(Mutex<bool>, Condvar)>);
+
+    impl QueuedGate {
+        fn open(&self) {
+            *lock(&self.0 .0) = true;
+            self.0 .1.notify_all();
+        }
+    }
+
+    impl Drop for QueuedGate {
+        fn drop(&mut self) {
+            self.open();
+        }
+    }
+
+    /// Starts [`Held`] and returns once every queued call holds its admission slot — taken under the queue lock together
+    /// with the call's queue entry, so each one is in the queue by then. `call_again` = the held call's caller calls
+    /// again the moment it has its answer.
+    fn hold_and_queue(
+        shared: &Arc<PluginShared>,
+        mode: &'static str,
+        queued: usize,
+        deadline: Instant,
+        call_again: bool,
+    ) -> Held {
+        let (entered, started) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let far = Instant::now() + Duration::from_secs(60);
+        let running = std::thread::spawn({
+            let shared = shared.clone();
+            move || {
+                let answer = shared.call_while_loading(far, move |harness, store| {
+                    entered.send(()).unwrap();
+                    let _ = gate.recv();
+                    if mode == "host-panic" {
+                        panic!("test: host code panics on the plugin thread");
+                    }
+                    harness.call_resume_failure_kind(store, &"trap-call".to_owned(), mode)
+                });
+                let waiting = shared.waiting.load(Ordering::SeqCst);
+                let again = call_again.then(|| {
+                    shared.call_while_loading(far, |harness, store| {
+                        harness.call_resume_failure_kind(store, &"trap-call".to_owned(), "again")
+                    })
+                });
+                HeldAnswer {
+                    answer,
+                    waiting,
+                    again,
+                }
+            }
+        });
+        started
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the held call never started");
+        let ran = Arc::new(AtomicUsize::new(0));
+        let queued_gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let queued = (0..queued)
+            .map(|_| {
+                let shared = shared.clone();
+                let ran = ran.clone();
+                let queued_gate = queued_gate.clone();
+                std::thread::spawn(move || {
+                    shared.call_while_loading(deadline, move |harness, store| {
+                        ran.fetch_add(1, Ordering::SeqCst);
+                        let open = lock(&queued_gate.0);
+                        drop(queued_gate.1.wait_while(open, |open| !*open).unwrap());
+                        harness.call_resume_failure_kind(store, &"trap-call".to_owned(), "queued")
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        wait_for_waiting(
+            shared,
+            1 + queued.len(),
+            "the queued calls never took their slots",
+        );
+        Held {
+            release,
+            running,
+            queued,
+            ran,
+            queued_gate: QueuedGate(queued_gate),
+        }
+    }
+
+    /// Waits until exactly `count` calls hold admission slots; the bound only turns a hang into a failure.
+    fn wait_for_waiting(shared: &PluginShared, count: usize, why: &str) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while shared.waiting.load(Ordering::SeqCst) != count {
+            assert!(Instant::now() < until, "{why}");
+            std::thread::yield_now();
+        }
+    }
+
+    /// At stop, the calls queued behind a running call are answered `Stopped` by the stop itself — at once, though their
+    /// own deadlines (10 s) are shorter than the running call, which is still held: they are joined before it is
+    /// released — and they never run: `ran` is read only after every job has left the queue (all slots back), so a
+    /// skipped job cannot still be on its way to running.
+    #[test]
+    fn at_stop_queued_calls_answer_stopped_at_once_and_the_running_call_finishes() {
+        let engine = HostEngine::new(None).unwrap();
+        let shared = start_trap_call(&engine);
+        let held = hold_and_queue(
+            &shared,
+            "finished",
+            MAX_WAITING - 1,
+            Instant::now() + Duration::from_secs(10),
+            false,
+        );
+
+        shared.stop();
+        for caller in held.queued {
+            assert_eq!(caller.join().unwrap(), Err(CallError::Stopped));
+        }
+        held.release.send(()).unwrap();
+        assert_eq!(
+            held.running.join().unwrap().answer,
+            Ok(Some("finished".to_owned()))
+        );
+        wait_for_waiting(&shared, 0, "the stopped jobs never left the queue");
+        assert_eq!(
+            held.ran.load(Ordering::SeqCst),
+            0,
+            "a queued call ran after the stop"
+        );
+    }
+
+    /// The calls queued behind the trap that disables a plugin (its third counted one) answer `Disabled` with the reason,
+    /// not `Stopped`, and never run (`ran` read once every job has left the queue).
+    #[test]
+    fn calls_queued_behind_the_disabling_trap_answer_disabled_with_the_reason() {
+        let engine = HostEngine::new(None).unwrap();
+        let shared = start_trap_call(&engine);
+        let soon = || Instant::now() + Duration::from_secs(20);
+        for _ in 1..TRAPS_TO_DISABLE {
+            let trapped = shared.call_while_loading(soon(), |harness, store| {
+                harness.call_resume_failure_kind(store, &"trap-call".to_owned(), "panic")
+            });
+            assert!(
+                matches!(trapped, Err(CallError::Trap { counted: true, .. })),
+                "{trapped:?}"
+            );
+        }
+        let held = hold_and_queue(&shared, "panic", MAX_WAITING - 1, soon(), false);
+
+        held.release.send(()).unwrap();
+        let last = held.running.join().unwrap().answer;
+        assert!(
+            matches!(last, Err(CallError::Trap { counted: true, .. })),
+            "{last:?}"
+        );
+        for caller in held.queued {
+            let answer = caller.join().unwrap();
+            assert!(
+                matches!(&answer, Err(CallError::Disabled(why)) if why.contains("traps within")),
+                "{answer:?}"
+            );
+        }
+        wait_for_waiting(&shared, 0, "the disabled jobs never left the queue");
+        assert_eq!(
+            held.ran.load(Ordering::SeqCst),
+            0,
+            "a queued call ran after the disable"
+        );
+        assert!(matches!(shared.state(), PluginState::Disabled(_)));
+    }
+
+    /// A call gives its admission slot back before its answer goes out: with all four slots taken (the held call and three
+    /// queued ones, the first of which then runs and waits on its gate, so none of them leaves meanwhile), the held
+    /// call's caller sees three slots taken the moment its answer comes, and the call it makes at once is admitted, not
+    /// `Busy`.
+    #[test]
+    fn a_caller_that_has_its_answer_can_call_again_at_once_on_a_full_queue() {
+        let engine = HostEngine::new(None).unwrap();
+        let shared = start_trap_call(&engine);
+        let held = hold_and_queue(
+            &shared,
+            "first",
+            MAX_WAITING - 1,
+            Instant::now() + Duration::from_secs(20),
+            true,
+        );
+
+        held.release.send(()).unwrap();
+        // The first queued call running (`ran` = 1, and it waits on its gate) means the held call has answered; the four
+        //   slots taken again then can only be the again call admitted.
+        let until = Instant::now() + Duration::from_secs(20);
+        while held.ran.load(Ordering::SeqCst) < 1 {
+            assert!(Instant::now() < until, "the first queued call never ran");
+            std::thread::yield_now();
+        }
+        wait_for_waiting(&shared, MAX_WAITING, "the again call was never admitted");
+        held.open_queued();
+        let seen = held.running.join().unwrap();
+        assert_eq!(seen.answer, Ok(Some("first".to_owned())));
+        assert_eq!(
+            seen.waiting,
+            MAX_WAITING - 1,
+            "the answer came before the slot was given back"
+        );
+        assert_eq!(seen.again, Some(Ok(Some("again".to_owned()))));
+        for caller in held.queued {
+            assert_eq!(caller.join().unwrap(), Ok(Some("queued".to_owned())));
+        }
+    }
+
+    /// The ordering behind the test above, which passes whenever the slot comes back before the answer but cannot force
+    /// the other order to show: the reply runs only once the slot is back.
+    #[test]
+    fn the_slot_is_given_back_before_the_reply() {
+        let waiting = Arc::new(AtomicUsize::new(1));
+        let mut seen = None;
+        release_then_reply(Slot(waiting.clone()), || {
+            seen = Some(waiting.load(Ordering::SeqCst))
+        });
+        assert_eq!(seen, Some(0));
+    }
+
+    /// A job that panics on the plugin thread ends it, and the thread's exit guard stops the plugin: the calls queued
+    /// behind it answer `Stopped` at once instead of waiting out their deadlines, its own caller gets `Stopped`, and the
+    /// queued jobs never run.
+    #[test]
+    fn a_job_that_panics_on_the_plugin_thread_answers_the_queued_calls_stopped() {
+        let engine = HostEngine::new(None).unwrap();
+        let shared = start_trap_call(&engine);
+        let held = hold_and_queue(
+            &shared,
+            "host-panic",
+            MAX_WAITING - 1,
+            Instant::now() + Duration::from_secs(20),
+            false,
+        );
+
+        held.release.send(()).unwrap();
+        for caller in held.queued {
+            assert_eq!(caller.join().unwrap(), Err(CallError::Stopped));
+        }
+        assert_eq!(held.running.join().unwrap().answer, Err(CallError::Stopped));
+        wait_for_waiting(&shared, 0, "the queued jobs were never dropped");
+        assert_eq!(held.ran.load(Ordering::SeqCst), 0);
+        assert!(matches!(
+            shared.call_while_loading(Instant::now() + Duration::from_secs(5), |_, _| Ok(())),
+            Err(CallError::Stopped)
+        ));
     }
 
     #[test]

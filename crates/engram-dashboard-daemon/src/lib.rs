@@ -933,7 +933,7 @@ pub async fn run() -> Result<(), i32> {
     }
 
     flush_worker.shutdown().await;
-    // Plugin threads end once their queued calls are answered.
+    // Queued plugin calls answer Stopped; a running call finishes; plugin threads end by themselves (nobody joins them).
     harness_registry.shutdown();
 
     // ADR-0086: graceful shutdown of the control channel MCP server (after agent cleanup — remaining sessions are cleaned up with it).

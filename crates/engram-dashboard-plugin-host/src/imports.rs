@@ -9,6 +9,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
+#[cfg(feature = "test-support")]
+use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -37,6 +39,10 @@ pub(crate) struct PluginImports {
     data_folder: Option<PathBuf>,
     /// Final path of this plugin's folder.
     own_folder: Option<PathBuf>,
+    /// Test seam: every file import takes this much longer on the helper thread, like a slow disk
+    ///   ([`PluginImports::delay_file_imports`]).
+    #[cfg(feature = "test-support")]
+    file_delay: OnceLock<Duration>,
 }
 
 /// What one guest call used — reset at the start of every call.
@@ -57,7 +63,16 @@ impl PluginImports {
             files: FileHelper::new(plugin),
             data_folder,
             own_folder: pfs::open_final(folder).ok().map(|(_, path)| path),
+            #[cfg(feature = "test-support")]
+            file_delay: OnceLock::new(),
         })
+    }
+
+    /// Test seam: makes every later file import of this plugin wait `delay` on its helper thread before it runs — counted
+    /// as file-import time, and inside the [`FILE_IMPORT_TIMEOUT`]. The first call wins.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn delay_file_imports(&self, delay: Duration) {
+        let _ = self.file_delay.set(delay);
     }
 
     pub(crate) fn log(&self, used: &mut CallUse, level: LogLevel, mut msg: String) {
@@ -138,6 +153,14 @@ impl PluginImports {
         used: &mut CallUse,
         job: impl FnOnce() -> Result<R, String> + Send + 'static,
     ) -> Result<R, String> {
+        #[cfg(feature = "test-support")]
+        let job = {
+            let delay = self.file_delay.get().copied().unwrap_or_default();
+            move || {
+                std::thread::sleep(delay);
+                job()
+            }
+        };
         let started = Instant::now();
         let outcome = self.files.run(job);
         used.file_time += started.elapsed();
