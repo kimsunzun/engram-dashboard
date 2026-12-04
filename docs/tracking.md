@@ -100,6 +100,7 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-99 | A spawn during daemon stop leaves an asleep agent with a last-failure mark | Bug | Recorded, not planned (「최소한만 막기」) · pre-existing · found by the master-merge review |
 | T-106 | S25 step 7 asset-library — review findings recorded, not fixed (races, edge answers, cost) | Bug | Recorded, not planned (user 2026-11-12 review-fix criterion) · theoretical paths · found by the step-7 code reviews (P5–P9) |
 | T-117 | S25 step 9a library edit — review findings recorded, not fixed | Bug | Recorded, not planned · user 2026-11-19 |
+| T-161 | S52.3a follow-ups left open after review and QA (2026-12-04) | Minor feature · cleanup | Open — two user decisions, the rest recorded |
 | T-159 | Tracking-number collisions with the unmerged `v0.5.0/feat/multi-daemon` branch (T-115 … T-130) | Minor feature · cleanup | Rule decided (2026-12-04): T numbers = max across all refs + 1 (`docs/handbook/branch-commit.md`); still renumber the branch's existing items on merge |
 | T-158 | GitHub Actions Node.js 20 deprecation — bump the pinned `actions/checkout` and `actions/setup-node` | Minor feature · cleanup | Not started |
 | T-156 | Observed only — judgment deferred (TERM · vanished app · gate regex name forms · replay focus report …) | Minor feature · cleanup | Observed only |
@@ -701,6 +702,12 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Today:** the daemon logs to stdout and to `<data>/logs/` (`base/src/logging/mod.rs`), default level `warn` — a healthy run prints almost nothing; `RUST_LOG` works when the user starts the daemon from a terminal, not when the app starts it; `set_log_level` has no caller, so there is no runtime entry to change the level.
 - **Precedent:** `ollama serve` defaults to info (`envconfig/config.go` `LogLevel()` → `slog.LevelInfo`, `OLLAMA_DEBUG` for debug).
 - **Open:** default level for a terminal-started daemon vs an app-started one; a runtime level entry (bus command / setting); S52's adapter download logs its start and finish at info, so it shows only once this lands.
+
+### T-161. S52.3a follow-ups left open after review and QA
+- **Status:** Open · recorded 2026-12-04 (S52.3a, main).
+- **User decisions waiting:** (1) the create menu's look for Loading / Error / not-yet-supported harness rows (TRD §3.5 text is a draft; mock-up + convention check before building the menu from `harness.list`); (2) `slot.createAgentHere` (also reachable through `__engramCmd`) creates `claude` (`DEFAULT_HARNESS`) without asking — ADR-0448 says no creation door picks the harness; the TRD kept it for the UI.
+- **Recorded, not fixed:** a missing harness answers `CONFLICT` at `agent.spawnInto` but `INVALID_ARGUMENT` at bus `agent.spawn --cwd` (same text, nothing created; QA 2026-12-04); the harness store ignores the event revision when two refreshes overlap (revisit with the create menu); `wsFrame.ts` `LEGACY_PLACEHOLDER_ERROR_MESSAGE` kept past two protocol bumps (ADR-0383 owner); a Program launch's rich panel shows the claude look; harness-word gate test-module validation does not model a file loaded by both lib.rs and main.rs, a parent loaded through #[path], or a long `pub(in …)` before a mod declaration (none exist today); `_wip/create-*.txt` scratch snippets call the removed `createClaudeProfile`.
+- **S52.3b hand-overs** are in `docs/process/S52-agent-harness-plugins/trd-harness-id.md` §3.7 "Also".
 
 ### T-159. Tracking-number collisions across branches
 - **Status:** Rule decided 2026-12-04 (main, delegated by the user: 「트레킹은 알아서해」) — T numbers are taken like S numbers, the max across all refs + 1 (`docs/handbook/branch-commit.md` 「Adding a tracking item」). Left: renumber the existing colliding items when each branch merges. Recorded 2026-12-02 by the tracking audit (S50).
