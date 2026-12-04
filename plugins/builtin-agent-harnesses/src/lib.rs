@@ -4,15 +4,19 @@
 //! The policy code is written against the plain record mirrors of the agent-harness-api crate and takes the host OS as
 //! a value ([`Os`]), so it builds and tests on the host target too; the wasm-only module `wit` is the thin glue between
 //! those records and the wit-bindgen ones, and the one place that calls host imports. Every export is pure and short:
-//! no export spawns, waits or writes — the host performs the writes, runs the processes and keeps the state.
+//! no export spawns, waits or writes — the host performs the writes, runs the processes and keeps the state. The one
+//! side effect is a warning line: policy code that must not override silently (ADR-0216) takes a `warn` callback,
+//! which `wit` routes to the host `log` import and host tests collect.
 //!
-//! The codex half (chunk S52.3b-4b) is not answered yet: `overrides` lists claude pairs only, so the host answers every
-//! codex call from the manifest.
+//! Both harnesses answer the same exports (`claude::OVERRIDES`, `codex::OVERRIDES`); `chat-launch`,
+//! `permission-answer` and `usage-from-meta` stay with the manifest defaults (chat runs through `chat.legacy` until
+//! S52.5).
 // ADR-0436
 // ADR-0438
 // ADR-0441
 
 pub mod claude;
+pub mod codex;
 pub mod frontmatter;
 mod hooks;
 pub mod os;
@@ -22,15 +26,21 @@ mod wit;
 
 pub use os::Os;
 
-/// The harness id this module answers for (`plugin.toml`; the codex half is not answered yet).
+/// The harness ids this module answers for (`plugin.toml`).
 pub const CLAUDE: &str = "claude";
+pub const CODEX: &str = "codex";
 
 /// The (harness id, export name) pairs the guest answers; the host answers every other call from the manifest.
 pub fn overrides() -> Vec<(String, String)> {
-    claude::OVERRIDES
-        .iter()
-        .map(|export| (CLAUDE.to_owned(), (*export).to_owned()))
-        .collect()
+    let pairs = |harness: &str, exports: &[&str]| {
+        exports
+            .iter()
+            .map(|export| (harness.to_owned(), (*export).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let mut all = pairs(CLAUDE, &claude::OVERRIDES);
+    all.extend(pairs(CODEX, &codex::OVERRIDES));
+    all
 }
 
 #[cfg(test)]
@@ -52,6 +62,9 @@ mod tests {
                 "{harness}"
             );
         }
-        assert_eq!(overrides().len(), claude::OVERRIDES.len());
+        assert_eq!(
+            overrides().len(),
+            claude::OVERRIDES.len() + codex::OVERRIDES.len()
+        );
     }
 }

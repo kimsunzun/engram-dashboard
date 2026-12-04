@@ -3,8 +3,9 @@
 # The guest answers only what `overrides()` lists (`src/lib.rs`); every other call is answered from this file.
 # `chat` = the adapter for ACP chat (S52.5) plus `legacy`, the native chat path that serves chat mode until then.
 # `new_session_args` / `resume_args` must agree with the args the guest's `terminal-launch` writes for an overridden
-#   harness (claude: `src/claude/launch.rs`, `--session-id <sid>` / `--resume <sid>`): the host reads `{sid}` in
-#   `new_session_args` to decide that Engram assigns the session id, and the guest then writes the args itself.
+#   harness (claude: `src/claude/launch.rs`, `--session-id <sid>` / `--resume <sid>`; codex: `src/codex/launch.rs`,
+#   nothing / `resume <sid>` first): the host reads `{sid}` in `new_session_args` to decide that Engram assigns the
+#   session id, and the guest then writes the args itself.
 id = "builtin-agent-harnesses"
 version = "0.1.0"
 api = "0.1.0"

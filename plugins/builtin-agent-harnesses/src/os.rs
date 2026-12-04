@@ -65,6 +65,22 @@ impl Os {
         }
     }
 
+    /// Whether `path` is absolute for the OS (`Path::is_absolute`): on Windows a drive letter, `:` and a separator, or
+    /// two leading separators (a UNC or verbatim prefix); elsewhere a leading `/`.
+    pub fn is_absolute(self, path: &str) -> bool {
+        if !self.windows_paths() {
+            return path.starts_with('/');
+        }
+        let mut chars = path.chars();
+        match (chars.next(), chars.next(), chars.next()) {
+            (Some(drive), Some(':'), Some(sep)) => {
+                drive.is_ascii_alphabetic() && self.is_separator(sep)
+            }
+            (Some(a), Some(b), Some(_)) => self.is_separator(a) && self.is_separator(b),
+            _ => false,
+        }
+    }
+
     /// The components of a relative listed path as `Path::components` yields them on that OS — `None` when one is not a
     /// normal component (a root, a drive prefix, `..`, or a leading `.`). Empty components and a `.` after the first
     /// are dropped, as `Path::components` drops them.
@@ -96,6 +112,15 @@ impl Os {
 /// outside quotes.
 // ADR-0092
 const CMD_UNSAFE_CHARS: &[char] = &['%', '&', '^', '|', '<', '>'];
+
+/// Whether a text reaches a CLI behind the Windows console wrapping unchanged: none of the cmd characters and no
+/// control character (platform `text_is_cli_safe`).
+// ADR-0092
+pub fn text_is_cli_safe(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| CMD_UNSAFE_CHARS.contains(&c) || c.is_control())
+}
 
 /// Whether a path reaches a CLI behind the Windows console wrapping unchanged — the same rule on every OS, so a path
 /// that passes here passes on Windows (platform `path_is_cli_safe`; a guest string is always UTF-8).
@@ -144,6 +169,26 @@ mod tests {
             assert_eq!(Os::Windows.normal_parts(odd), None, "{odd}");
         }
         assert_eq!(Os::Linux.normal_parts("C:a"), Some(vec!["C:a"]));
+    }
+
+    #[test]
+    fn absolute_paths_follow_the_os_rule() {
+        for absolute in [r"C:\a", "C:/a", r"\\h\s\a", "//h/s/a"] {
+            assert!(Os::Windows.is_absolute(absolute), "{absolute}");
+        }
+        for relative in [r"\a", "C:a", "a/b", "", "C:"] {
+            assert!(!Os::Windows.is_absolute(relative), "{relative}");
+        }
+        assert!(Os::Linux.is_absolute("/a"));
+        assert!(!Os::Linux.is_absolute(r"C:\a"));
+    }
+
+    #[test]
+    fn cli_safe_text_also_refuses_control_characters() {
+        assert!(text_is_cli_safe("a b (c)!"));
+        assert!(!text_is_cli_safe("a\tb"));
+        assert!(!text_is_cli_safe("a%b"));
+        assert!(path_is_cli_safe("a\tb"));
     }
 
     #[test]

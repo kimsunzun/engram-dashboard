@@ -5,7 +5,9 @@
 // ADR-0336
 // ADR-0436
 
-use serde::de::DeserializeOwned;
+use std::fmt;
+
+use serde::de::{self, DeserializeOwned, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -95,10 +97,97 @@ impl FrontMatterParser for YamlFrontMatter {
         parse(text)
     }
 
-    /// The host reads into its own YAML tree type; any value it accepts, `IgnoredAny` accepts too. Whether the two refuse
-    /// exactly the same texts (the host tree's integer and float rules) is not checked.
+    /// Read into [`YamlNode`], as the host reads into its own tree (asset-library `format/tree.rs` `Node`): a value
+    /// that only skipping would accept — a duplicate key, a plain scalar that cannot start a token — is refused, as the
+    /// host refuses it.
     fn is_yaml_value(&self, text: &str) -> bool {
-        parse::<serde::de::IgnoredAny>(text).is_ok()
+        parse::<YamlNode>(text).is_ok()
+    }
+}
+
+/// Any YAML value, read the way the host's asset-library tree reads one (`format/tree.rs` `Node` and its visitor, the
+/// same calls in the same order): every node is visited, a map's entries pulled one by one, and an integer outside
+/// `i128` is an error. Only whether the read succeeds is used (`is_yaml_value`), so nothing is kept.
+// keep-in-sync: asset-library `format/tree.rs` `NodeVisitor` — `is_yaml_value` answers alike only while both visit
+//   the same way.
+struct YamlNode;
+
+impl<'de> Deserialize<'de> for YamlNode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(YamlNodeVisitor)
+    }
+}
+
+struct YamlNodeVisitor;
+
+impl<'de> Visitor<'de> for YamlNodeVisitor {
+    type Value = YamlNode;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("any YAML value")
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<YamlNode, E> {
+        Ok(YamlNode)
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<YamlNode, E> {
+        Ok(YamlNode)
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<YamlNode, E> {
+        Ok(YamlNode)
+    }
+
+    fn visit_i128<E: de::Error>(self, _: i128) -> Result<YamlNode, E> {
+        Ok(YamlNode)
+    }
+
+    fn visit_u128<E: de::Error>(self, value: u128) -> Result<YamlNode, E> {
+        i128::try_from(value)
+            .map(|_| YamlNode)
+            .map_err(|_| E::custom(format!("integer {value} is out of range")))
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<YamlNode, E> {
+        Ok(YamlNode)
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<YamlNode, E> {
+        Ok(YamlNode)
+    }
+
+    fn visit_string<E: de::Error>(self, _: String) -> Result<YamlNode, E> {
+        Ok(YamlNode)
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<YamlNode, E> {
+        Ok(YamlNode)
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<YamlNode, E> {
+        Ok(YamlNode)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<YamlNode, D::Error> {
+        YamlNode::deserialize(deserializer)
+    }
+
+    fn visit_newtype_struct<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<YamlNode, D::Error> {
+        YamlNode::deserialize(deserializer)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<YamlNode, A::Error> {
+        while seq.next_element::<YamlNode>()?.is_some() {}
+        Ok(YamlNode)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<YamlNode, A::Error> {
+        while map.next_entry::<YamlNode, YamlNode>()?.is_some() {}
+        Ok(YamlNode)
     }
 }
 
@@ -159,5 +248,25 @@ mod tests {
         assert!(YamlFrontMatter.skill("name: [a]\n").is_err());
         assert!(YamlFrontMatter.is_yaml_value("[a, b]"));
         assert!(!YamlFrontMatter.is_yaml_value("[a, b"));
+    }
+
+    /// The rows of the host's own test (asset-library `format/frontmatter.rs`
+    /// `is_yaml_value_answers_whether_the_text_alone_parses`) — the codex repair asks this question, so both must answer
+    /// alike.
+    #[test]
+    fn is_yaml_value_refuses_what_the_host_tree_refuses() {
+        for text in ["[a, b]", "{}", "{x: 1}", "[next, supabase]", "plain", "'q'"] {
+            assert!(YamlFrontMatter.is_yaml_value(text), "{text:?}");
+        }
+        for text in [
+            "[next,@supabase/ssr]",
+            "{x",
+            "@scope/pkg",
+            "`cmd`",
+            "[a",
+            "{a: 1, a: 2}",
+        ] {
+            assert!(!YamlFrontMatter.is_yaml_value(text), "{text:?}");
+        }
     }
 }

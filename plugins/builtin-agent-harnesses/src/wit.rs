@@ -1,9 +1,8 @@
 //! The wasm glue: the `harness` world's exports, each converting the wit-bindgen records to the api crate's mirrors,
-//! calling the policy code and converting the answer back. Every export the module answers checks the harness id first:
-//! only the claude pairs `overrides` lists reach the policy code, and any other harness gets the cheapest valid value.
-//! `overrides` itself takes no id, and the exports no harness overrides (`chat-launch`, `permission-answer`,
-//! `usage-from-meta`) ignore the id and always answer that fallback. The host calls an export only for a listed pair,
-//! so no fallback is reached.
+//! calling the policy code of the harness the id names and converting the answer back. Only the pairs `overrides` lists
+//! reach the policy code; any other harness id gets the cheapest valid value. `overrides` itself takes no id, and the
+//! exports no harness overrides (`chat-launch`, `permission-answer`, `usage-from-meta`) ignore the id and always answer
+//! that fallback. The host calls an export only for a listed pair, so no fallback is reached.
 // ADR-0438
 
 use engram_dashboard_agent_harness_api as m;
@@ -13,7 +12,7 @@ use engram_dashboard_agent_harness_api::guest::bindings::engram::agent_harness::
 use engram_dashboard_agent_harness_api::guest::AgentHarnessPlugin;
 
 use crate::frontmatter::YamlFrontMatter;
-use crate::{claude, Os, CLAUDE};
+use crate::{claude, codex, Os, CLAUDE, CODEX};
 
 struct Plugin;
 
@@ -27,8 +26,29 @@ fn os() -> Os {
     }
 }
 
+/// The policy's `warn` callback: one message at `warn` through the host `log` import, which bounds each message and
+/// the count per call and escapes control characters. Callers pass names and fixed text, never a secret (the fail-closed warning may name the control URL, which holds no token).
+// ADR-0216
+fn warn(message: &str) {
+    host::log(host::LogLevel::Warn, message);
+}
+
 fn not_overridden(harness: &str, export: &str) -> String {
     format!("{harness}: {export} is not overridden")
+}
+
+/// The harnesses this module answers for.
+enum Harness {
+    Claude,
+    Codex,
+}
+
+fn harness(id: &str) -> Option<Harness> {
+    match id {
+        CLAUDE => Some(Harness::Claude),
+        CODEX => Some(Harness::Codex),
+        _ => None,
+    }
 }
 
 impl AgentHarnessPlugin for Plugin {
@@ -36,64 +56,77 @@ impl AgentHarnessPlugin for Plugin {
         crate::overrides()
     }
 
-    fn materialize(harness: String, req: w::LaunchReq) -> Result<w::Materialized, String> {
-        if harness != CLAUDE {
-            return Err(not_overridden(&harness, "materialize"));
+    fn materialize(harness_id: String, req: w::LaunchReq) -> Result<w::Materialized, String> {
+        match harness(&harness_id) {
+            Some(Harness::Claude) => claude::launch::materialize(os(), &launch_req(req)),
+            Some(Harness::Codex) => codex::launch::materialize(os(), &launch_req(req), &mut warn),
+            None => Err(not_overridden(&harness_id, "materialize")),
         }
-        claude::launch::materialize(os(), &launch_req(req)).map(materialized)
+        .map(materialized)
     }
 
     fn terminal_launch(
-        harness: String,
+        harness_id: String,
         req: w::LaunchReq,
         artifacts: w::Artifacts,
     ) -> Result<w::LaunchSpec, String> {
-        if harness != CLAUDE {
-            return Err(not_overridden(&harness, "terminal-launch"));
+        match harness(&harness_id) {
+            Some(Harness::Claude) => {
+                claude::launch::terminal_launch(os(), &launch_req(req), &artifacts_in(artifacts))
+            }
+            Some(Harness::Codex) => codex::launch::terminal_launch(
+                &launch_req(req),
+                &artifacts_in(artifacts),
+                &mut warn,
+            ),
+            None => Err(not_overridden(&harness_id, "terminal-launch")),
         }
-        claude::launch::terminal_launch(os(), &launch_req(req), &artifacts_in(artifacts))
-            .map(launch_spec)
+        .map(launch_spec)
     }
 
     fn chat_launch(
-        harness: String,
+        harness_id: String,
         _req: w::LaunchReq,
         _artifacts: w::Artifacts,
     ) -> Result<w::ChatSpec, String> {
-        Err(not_overridden(&harness, "chat-launch"))
+        Err(not_overridden(&harness_id, "chat-launch"))
     }
 
-    fn resume_failure_kind(harness: String, evidence: String) -> Option<String> {
-        if harness != CLAUDE {
-            return None;
+    fn resume_failure_kind(harness_id: String, evidence: String) -> Option<String> {
+        match harness(&harness_id)? {
+            Harness::Claude => claude::resume_failure_kind(&evidence),
+            Harness::Codex => codex::resume_failure_kind(&evidence),
         }
-        claude::resume_failure_kind(&evidence)
     }
 
     fn permission_answer(_harness: String, _req: w::PermissionReq) -> Option<String> {
         None
     }
 
-    fn usage_probe_spec(harness: String, _req: w::ProbeReq) -> Option<w::ProbeSpec> {
-        if harness != CLAUDE {
-            return None;
-        }
-        Some(probe_spec(claude::usage::probe_spec()))
+    fn usage_probe_spec(harness_id: String, _req: w::ProbeReq) -> Option<w::ProbeSpec> {
+        Some(probe_spec(match harness(&harness_id)? {
+            Harness::Claude => claude::usage::probe_spec(),
+            Harness::Codex => codex::usage::probe_spec(),
+        }))
     }
 
     fn usage_parse(
-        harness: String,
+        harness_id: String,
         output: w::ProbeOutput,
     ) -> Result<w::UsageObservation, w::ProbeError> {
-        if harness != CLAUDE {
-            return Err(w::ProbeError {
-                kind: w::ProbeErrorKind::Unsupported,
-                detail: None,
-            });
+        let output = probe_output(output);
+        match harness(&harness_id) {
+            Some(Harness::Claude) => claude::usage::parse(&output),
+            Some(Harness::Codex) => codex::usage::parse(&output),
+            None => {
+                return Err(w::ProbeError {
+                    kind: w::ProbeErrorKind::Unsupported,
+                    detail: None,
+                })
+            }
         }
-        claude::usage::parse(&probe_output(output))
-            .map(usage_observation)
-            .map_err(probe_error)
+        .map(usage_observation)
+        .map_err(probe_error)
     }
 
     fn usage_from_meta(
@@ -104,15 +137,16 @@ impl AgentHarnessPlugin for Plugin {
         None
     }
 
-    fn settings_loads(harness: String, _mode: w::LaunchMode) -> w::ModeLoads {
-        if harness != CLAUDE {
-            return w::ModeLoads {
-                instructions: w::InstructionLoad::BuiltinPrimingOnly,
+    fn settings_loads(harness_id: String, mode: w::LaunchMode) -> w::ModeLoads {
+        let loads = match harness(&harness_id) {
+            Some(Harness::Claude) => claude::settings::loads(),
+            Some(Harness::Codex) => codex::settings::loads(launch_mode(mode)),
+            None => m::ModeLoads {
+                instructions: m::InstructionLoad::BuiltinPrimingOnly,
                 skills: false,
                 hooks: false,
-            };
-        }
-        let loads = claude::settings::loads();
+            },
+        };
         w::ModeLoads {
             instructions: match loads.instructions {
                 m::InstructionLoad::All => w::InstructionLoad::All,
@@ -123,30 +157,39 @@ impl AgentHarnessPlugin for Plugin {
         }
     }
 
-    fn settings_accepts_skill_name(harness: String, _name: String, _mode: w::LaunchMode) -> bool {
-        harness == CLAUDE && claude::settings::accepts_skill_name()
+    fn settings_accepts_skill_name(harness_id: String, name: String, mode: w::LaunchMode) -> bool {
+        match harness(&harness_id) {
+            Some(Harness::Claude) => claude::settings::accepts_skill_name(),
+            Some(Harness::Codex) => codex::settings::accepts_skill_name(&name, launch_mode(mode)),
+            None => false,
+        }
     }
 
-    fn settings_folder_entry_blocks(harness: String, folder: String) -> bool {
-        harness != CLAUDE || claude::settings::folder_entry_blocks(&folder)
+    fn settings_folder_entry_blocks(harness_id: String, folder: String) -> bool {
+        match harness(&harness_id) {
+            Some(Harness::Claude) => claude::settings::folder_entry_blocks(&folder),
+            Some(Harness::Codex) => codex::settings::folder_entry_blocks(),
+            None => true,
+        }
     }
 
     fn settings_working_folder_blocks(
-        harness: String,
-        _cwd: String,
-        _mode: w::LaunchMode,
+        harness_id: String,
+        cwd: String,
+        mode: w::LaunchMode,
     ) -> Option<w::Reason> {
-        if harness != CLAUDE {
-            return None;
+        match harness(&harness_id)? {
+            Harness::Claude => claude::settings::working_folder_blocks(),
+            Harness::Codex => codex::settings::working_folder_blocks(&cwd, launch_mode(mode)),
         }
-        claude::settings::working_folder_blocks().map(reason)
+        .map(reason)
     }
 
-    fn settings_notice_codes(harness: String, _mode: w::LaunchMode) -> w::NoticeCodes {
-        let codes = if harness == CLAUDE {
-            claude::settings::notice_codes()
-        } else {
-            m::NoticeCodes::default()
+    fn settings_notice_codes(harness_id: String, mode: w::LaunchMode) -> w::NoticeCodes {
+        let codes = match harness(&harness_id) {
+            Some(Harness::Claude) => claude::settings::notice_codes(),
+            Some(Harness::Codex) => codex::settings::notice_codes(launch_mode(mode)),
+            None => m::NoticeCodes::default(),
         };
         w::NoticeCodes {
             omitted: codes.omitted,
@@ -156,73 +199,105 @@ impl AgentHarnessPlugin for Plugin {
         }
     }
 
-    fn settings_folder_listing_at_launch(harness: String, _mode: w::LaunchMode) -> bool {
-        harness == CLAUDE && claude::settings::folder_listing_at_launch()
+    fn settings_folder_listing_at_launch(harness_id: String, _mode: w::LaunchMode) -> bool {
+        match harness(&harness_id) {
+            Some(Harness::Claude) => claude::settings::folder_listing_at_launch(),
+            Some(Harness::Codex) => codex::settings::folder_listing_at_launch(),
+            None => false,
+        }
     }
 
     fn settings_folder_load_set(
-        harness: String,
+        harness_id: String,
         folder: w::FolderListing,
-        _mode: w::LaunchMode,
+        mode: w::LaunchMode,
     ) -> w::FolderLoadSet {
-        if harness != CLAUDE {
-            return folder_load_set(m::FolderLoadSet::default());
-        }
-        folder_load_set(claude::settings::folder_load_set(
-            os(),
-            &folder_listing(folder),
-            &YamlFrontMatter,
-        ))
+        folder_load_set(match harness(&harness_id) {
+            Some(Harness::Claude) => {
+                claude::settings::folder_load_set(os(), &folder_listing(folder), &YamlFrontMatter)
+            }
+            Some(Harness::Codex) => codex::settings::folder_load_set(
+                os(),
+                &folder_listing(folder),
+                &YamlFrontMatter,
+                launch_mode(mode),
+            ),
+            None => m::FolderLoadSet::default(),
+        })
     }
 
     fn settings_skill_format(
-        harness: String,
-        _file_name: String,
-        _folder_name: String,
-        _text: String,
-        _mode: w::LaunchMode,
+        harness_id: String,
+        file_name: String,
+        folder_name: String,
+        text: String,
+        mode: w::LaunchMode,
     ) -> w::SkillFormat {
-        if harness != CLAUDE {
-            return w::SkillFormat::NotChecked;
-        }
-        skill_format(claude::settings::skill_format())
+        skill_format(match harness(&harness_id) {
+            Some(Harness::Claude) => claude::settings::skill_format(),
+            Some(Harness::Codex) => codex::settings::skill_format(
+                &file_name,
+                &folder_name,
+                &text,
+                &YamlFrontMatter,
+                launch_mode(mode),
+            ),
+            None => m::SkillFormat::NotChecked,
+        })
     }
 
     fn settings_command_line_args(
-        harness: String,
-        _raw_json: String,
+        harness_id: String,
+        raw_json: String,
     ) -> Result<Vec<String>, w::Reason> {
-        if harness != CLAUDE {
-            return Ok(Vec::new());
+        match harness(&harness_id) {
+            Some(Harness::Claude) => claude::settings::command_line_args(),
+            Some(Harness::Codex) => codex::settings::command_line_args(&raw_json),
+            None => Ok(Vec::new()),
         }
-        claude::settings::command_line_args().map_err(reason)
+        .map_err(reason)
     }
 
     fn settings_command_line_fits(
-        harness: String,
-        _line: w::CommandLine,
+        harness_id: String,
+        line: w::CommandLine,
     ) -> Result<Vec<w::Reason>, w::Reason> {
-        if harness != CLAUDE {
-            return Ok(Vec::new());
+        match harness(&harness_id) {
+            Some(Harness::Claude) => claude::settings::command_line_fits(),
+            Some(Harness::Codex) => codex::settings::command_line_fits(os(), &command_line(line)),
+            None => Ok(Vec::new()),
         }
-        claude::settings::command_line_fits()
-            .map(|notices| notices.into_iter().map(reason).collect())
-            .map_err(reason)
+        .map(|notices| notices.into_iter().map(reason).collect())
+        .map_err(reason)
     }
 
-    fn settings_instructions_append(harness: String, _mode: w::LaunchMode) -> bool {
-        harness == CLAUDE && claude::settings::instructions_append()
+    fn settings_instructions_append(harness_id: String, _mode: w::LaunchMode) -> bool {
+        match harness(&harness_id) {
+            Some(Harness::Claude) => claude::settings::instructions_append(),
+            Some(Harness::Codex) => codex::settings::instructions_append(),
+            None => false,
+        }
     }
 
     fn settings_native_skill_roots(
-        harness: String,
-        _places: w::NativePlaces,
-        _mode: w::LaunchMode,
+        harness_id: String,
+        places: w::NativePlaces,
+        mode: w::LaunchMode,
     ) -> w::NativeSkillRoots {
-        let roots = if harness == CLAUDE {
-            claude::settings::native_skill_roots()
-        } else {
-            m::NativeSkillRoots::default()
+        let roots = match harness(&harness_id) {
+            Some(Harness::Claude) => claude::settings::native_skill_roots(),
+            // The `env-var` import reads one daemon variable the profile env does not set (WIT `native-places`).
+            Some(Harness::Codex) => codex::settings::native_skill_roots(
+                os(),
+                &m::NativePlaces {
+                    home: places.home,
+                    cwd: places.cwd,
+                    profile_env: places.profile_env,
+                },
+                launch_mode(mode),
+                &host::env_var,
+            ),
+            None => m::NativeSkillRoots::default(),
         };
         w::NativeSkillRoots {
             fixed: roots.fixed,
@@ -231,11 +306,14 @@ impl AgentHarnessPlugin for Plugin {
         }
     }
 
-    fn settings_root_skills(harness: String, _root: w::FolderListing) -> w::FolderLoadSet {
-        if harness != CLAUDE {
-            return folder_load_set(m::FolderLoadSet::default());
-        }
-        folder_load_set(claude::settings::root_skills())
+    fn settings_root_skills(harness_id: String, root: w::FolderListing) -> w::FolderLoadSet {
+        folder_load_set(match harness(&harness_id) {
+            Some(Harness::Claude) => claude::settings::root_skills(),
+            Some(Harness::Codex) => {
+                codex::settings::root_skills(os(), &folder_listing(root), &YamlFrontMatter)
+            }
+            None => m::FolderLoadSet::default(),
+        })
     }
 }
 
@@ -404,6 +482,25 @@ fn folder_listing(folder: w::FolderListing) -> m::FolderListing {
                 text: text.text,
             })
             .collect(),
+    }
+}
+
+fn command_line(line: w::CommandLine) -> m::CommandLine {
+    m::CommandLine {
+        mode: launch_mode(line.mode),
+        cwd: line.cwd,
+        extra_args: line.extra_args,
+        config_args: line.config_args,
+        config_origins: line
+            .config_origins
+            .into_iter()
+            .map(|origin| m::ConfigOrigin {
+                source: origin.source,
+                line: origin.line,
+            })
+            .collect(),
+        hooks: line.hooks.into_iter().map(hook_ref).collect(),
+        instructions: line.instructions,
     }
 }
 

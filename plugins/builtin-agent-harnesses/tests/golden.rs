@@ -1,20 +1,21 @@
-//! Golden replay: the claude cases of the native harness goldens (the agent crate's
+//! Golden replay: the claude and codex cases of the native harness goldens (the agent crate's
 //! `tests/fixtures/harness-golden/*.json`, read by relative path) answered by this crate's policy code with host-os
 //! Windows — the OS the goldens were recorded on — and compared the way each fixture's `comparison` text says: the case's
 //! guest rules turn the native recording into the guest expectation, the guest's raw answer (normalized like the native
-//! output: the fake root and the request id become their tokens) must equal it. Cases a fixture lists in
-//! `native_cases` are not replayed. The codex cases wait for the codex half of this crate.
+//! output: the fake root, codex's session-flags source and claude's request id become their tokens) must equal it. Cases
+//! a fixture lists in `native_cases` are not replayed. Inputs holding `{session-flags}` get the Windows source, as the
+//! native replay fills them (agent `tests/harness_golden/mod.rs` `fill`).
 // ADR-0436
 // ADR-0441
 
 use std::collections::BTreeSet;
 
-use builtin_agent_harnesses::claude;
 use builtin_agent_harnesses::frontmatter::{
     FrontMatterError, FrontMatterParser, PathsFrontMatter, SkillFrontMatter, SkillMetadata,
     SubagentFrontMatter,
 };
 use builtin_agent_harnesses::Os;
+use builtin_agent_harnesses::{claude, codex};
 use engram_dashboard_agent_harness_api as m;
 use serde_json::{json, Map, Value};
 
@@ -22,13 +23,19 @@ const FIXTURE_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../crates/engram-dashboard-agent/tests/fixtures/harness-golden"
 );
-const HARNESS: &str = "claude";
+const CLAUDE: &str = "claude";
+const CODEX: &str = "codex";
 const OS: Os = Os::Windows;
 
 /// The fixtures' fake root as the Windows recording spelled it (agent `tests/harness_golden/mod.rs` `root`).
 const ROOT: &str = r"\\localhost\golden\root";
 const ROOT_TOKEN: &str = "<root>";
 const REQUEST_ID_TOKEN: &str = "<request-id>";
+/// codex's session-flags source as the Windows recording spells it (agent `tests/harness_golden/mod.rs`), its token in
+/// output, and the token an input string carries where the source belongs.
+const SESSION_FLAGS_SOURCE: &str = r"C:\<session-flags>\config.toml";
+const SESSION_FLAGS_TOKEN: &str = "<session-flags>";
+const SESSION_FLAGS_INPUT: &str = "{session-flags}";
 
 fn read_fixture(name: &str) -> Value {
     let path = format!("{FIXTURE_DIR}/{name}");
@@ -36,8 +43,8 @@ fn read_fixture(name: &str) -> Value {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name} is not JSON: {e}"))
 }
 
-/// The claude cases of a fixture to replay, and the ids it lists as native-only.
-fn claude_cases(golden: &Value) -> (Vec<&Value>, Vec<String>) {
+/// The cases of `harness` in a fixture to replay, and the ids it lists as native-only.
+fn cases_of<'a>(golden: &'a Value, harness: &str) -> (Vec<&'a Value>, Vec<String>) {
     let native: BTreeSet<&str> = golden["native_cases"]["ids"]
         .as_array()
         .into_iter()
@@ -48,7 +55,7 @@ fn claude_cases(golden: &Value) -> (Vec<&Value>, Vec<String>) {
     let mut skipped = Vec::new();
     for case in golden["cases"].as_array().expect("cases") {
         let id = case["id"].as_str().expect("an id");
-        if !id.starts_with("claude/") {
+        if !id.starts_with(&format!("{harness}/")) {
             continue;
         }
         if native.contains(id) {
@@ -60,8 +67,7 @@ fn claude_cases(golden: &Value) -> (Vec<&Value>, Vec<String>) {
     (replay, skipped)
 }
 
-// ── normalization (agent `tests/harness_golden/mod.rs` `Norm`, root only — claude output never holds the codex
-//    session-flags source) ───────────────────────────────────────────────────────────────
+// ── normalization (agent `tests/harness_golden/mod.rs` `Norm` and `fill`) ─────────────────────────────────────
 
 /// A fixture path as the Windows path the native replay built: `<root>/a/b` → the root joined with `a`, `b`.
 fn at(text: &str) -> String {
@@ -78,31 +84,112 @@ fn opt_at(value: &Value) -> Option<String> {
     value.as_str().map(at)
 }
 
-/// Every spelling of the root becomes its token, and after the token each run of backslashes at least as long as that
-/// spelling's separator becomes `/` plus the rest of the run, up to a quote, a line end or the end.
-fn norm_text(text: &str) -> String {
-    let mut forms: Vec<(String, usize)> = Vec::new();
-    for depth in 0..4u32 {
-        let width = 1usize << depth;
-        forms.push((ROOT.replace('\\', &"\\".repeat(width)), width));
-        forms.push((ROOT.replace('\\', "/"), 0));
+/// An input string with `{session-flags}` replaced by the Windows source.
+fn fill_text(text: &str) -> String {
+    text.replace(SESSION_FLAGS_INPUT, SESSION_FLAGS_SOURCE)
+}
+
+/// Every string of an input value (object keys included) through [`fill_text`].
+fn fill(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(fill_text(text)),
+        Value::Array(items) => Value::Array(items.iter().map(fill).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| (fill_text(key), fill(value)))
+                .collect(),
+        ),
+        other => other.clone(),
     }
-    forms.sort_by_key(|form| std::cmp::Reverse(form.0.len()));
-    forms.dedup();
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    'scan: while let Some(c) = rest.chars().next() {
-        for (form, sep) in &forms {
-            if let Some(after) = rest.strip_prefix(form.as_str()) {
-                out.push_str(ROOT_TOKEN);
-                rest = walk(after, *sep, &mut out);
-                continue 'scan;
+}
+
+/// Output normalization: every spelling of the root (its text and its forward-slash text, backslashes doubled up to
+/// three times) and of the session-flags source (doubled up to three times; doubled once or more also with `<` `>`
+/// written as the unicode escapes the codex hook line writer uses) becomes its token, and after the root token each run
+/// of backslashes at least as long as that spelling's separator becomes `/` plus the rest of the run, up to a quote, a
+/// line end or the end.
+struct Norm {
+    /// (spelling, token, backslashes per separator after it — 0 = none to rewrite), longest spelling first.
+    forms: Vec<(String, &'static str, usize)>,
+}
+
+impl Norm {
+    /// The root and the session-flags source.
+    fn root() -> Self {
+        Self::build(true)
+    }
+
+    /// The session-flags source only — for text holding a hook command rewritten with its folder, which is the root's
+    /// forward-slash spelling on every OS and kept as written.
+    fn hooks() -> Self {
+        Self::build(false)
+    }
+
+    fn build(with_root: bool) -> Self {
+        let mut forms: Vec<(String, &'static str, usize)> = Vec::new();
+        let mut push = |form: String, token: &'static str, sep: usize| {
+            if !forms.iter().any(|(f, _, _)| *f == form) {
+                forms.push((form, token, sep));
+            }
+        };
+        for depth in 0..4u32 {
+            let width = 1usize << depth;
+            if with_root {
+                push(ROOT.replace('\\', &"\\".repeat(width)), ROOT_TOKEN, width);
+                push(ROOT.replace('\\', "/"), ROOT_TOKEN, 0);
+            }
+            let doubled = SESSION_FLAGS_SOURCE.replace('\\', &"\\".repeat(width));
+            push(doubled.clone(), SESSION_FLAGS_TOKEN, 0);
+            if depth > 0 {
+                let escape = "\\".repeat(width / 2);
+                push(
+                    doubled
+                        .replace('<', &format!("{escape}u003c"))
+                        .replace('>', &format!("{escape}u003e")),
+                    SESSION_FLAGS_TOKEN,
+                    0,
+                );
             }
         }
-        out.push(c);
-        rest = &rest[c.len_utf8()..];
+        forms.sort_by_key(|form| std::cmp::Reverse(form.0.len()));
+        Self { forms }
     }
-    out
+
+    fn text(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        'scan: while let Some(c) = rest.chars().next() {
+            for (form, token, sep) in &self.forms {
+                if let Some(after) = rest.strip_prefix(form.as_str()) {
+                    out.push_str(token);
+                    rest = walk(after, *sep, &mut out);
+                    continue 'scan;
+                }
+            }
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+        out
+    }
+
+    /// A path field: [`Norm::text`], then Windows separators as `/`.
+    fn path(&self, path: &str) -> String {
+        self.text(path).replace('\\', "/")
+    }
+
+    /// Every string of `value` (object keys included) through [`Norm::text`].
+    fn json(&self, value: &Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(self.text(text)),
+            Value::Array(items) => Value::Array(items.iter().map(|v| self.json(v)).collect()),
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(key, value)| (self.text(key), self.json(value)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
 }
 
 fn walk<'a>(mut rest: &'a str, sep: usize, out: &mut String) -> &'a str {
@@ -133,15 +220,28 @@ fn walk<'a>(mut rest: &'a str, sep: usize, out: &mut String) -> &'a str {
     }
 }
 
-/// A path field: [`norm_text`], then Windows separators as `/`.
-fn norm_path(path: &str) -> String {
-    norm_text(path).replace('\\', "/")
+fn norm_text(text: &str) -> String {
+    Norm::root().text(text)
 }
 
-/// A text holding a hook folder (forward-slash text on every OS) is kept as written.
+fn norm_path(path: &str) -> String {
+    Norm::root().path(path)
+}
+
+/// An output argument: a codex hook line (`hooks.…`) is kept as written apart from the session-flags source (its
+/// folder is forward-slash text on every OS), any other through [`norm_text`].
+fn arg_text(text: &str) -> String {
+    if text.starts_with("hooks.") || text.starts_with("hooks=") {
+        Norm::hooks().text(text)
+    } else {
+        norm_text(text)
+    }
+}
+
+/// A refusal text: one naming a hook folder (`hook-path-unsafe` — forward-slash text on every OS) is kept as written.
 fn refusal_text(text: &str) -> String {
     if text.contains("hook-path-unsafe") {
-        text.to_owned()
+        Norm::hooks().text(text)
     } else {
         norm_text(text)
     }
@@ -249,11 +349,15 @@ fn guest_matches(expectation: &Value, guest: &Value, rules: &[Value]) -> bool {
     *expectation == guest
 }
 
-/// Replays the cases with `answer` and asserts every one matches; returns (replayed, skipped) ids.
-fn replay(name: &str, answer: &dyn Fn(&Value) -> Value) -> (Vec<String>, Vec<String>) {
+/// Replays the cases of `harness` with `answer` and asserts every one matches; returns (replayed, skipped) ids.
+fn replay(
+    name: &str,
+    harness: &str,
+    answer: &dyn Fn(&Value) -> Value,
+) -> (Vec<String>, Vec<String>) {
     let golden = read_fixture(name);
-    let (cases, skipped) = claude_cases(&golden);
-    assert!(!cases.is_empty(), "{name} has claude cases");
+    let (cases, skipped) = cases_of(&golden, harness);
+    assert!(!cases.is_empty(), "{name} has {harness} cases");
     let mut drift = Vec::new();
     let mut replayed = Vec::new();
     for case in cases {
@@ -271,13 +375,13 @@ fn replay(name: &str, answer: &dyn Fn(&Value) -> Value) -> (Vec<String>, Vec<Str
         replayed.push(id.to_owned());
     }
     eprintln!(
-        "{name}: {} claude cases replayed, {} skipped as native-only {skipped:?}",
+        "{name}: {} {harness} cases replayed, {} skipped as native-only {skipped:?}",
         replayed.len(),
         skipped.len()
     );
     assert!(
         drift.is_empty(),
-        "{} of {} claude cases of {name} differ:\n{}",
+        "{} of {} {harness} cases of {name} differ:\n{}",
         drift.len(),
         replayed.len(),
         drift.join("\n")
@@ -298,12 +402,16 @@ fn opt_string(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
 }
 
+/// A reason with its arguments normalized — a `hook-path-unsafe` one names the hook folder as forward-slash text and is
+/// kept as written.
 fn reason_json(reason: &m::Reason) -> Value {
-    json!({
-        "code": reason.code,
-        "args": serde_json::from_str::<Value>(&reason.args_json).expect("reason args are JSON"),
-        "line": reason.line,
-    })
+    let args = serde_json::from_str::<Value>(&reason.args_json).expect("reason args are JSON");
+    let args = if reason.code == "hook-path-unsafe" {
+        Norm::hooks().json(&args)
+    } else {
+        Norm::root().json(&args)
+    };
+    json!({ "code": reason.code, "args": args, "line": reason.line })
 }
 
 // ── materialize + terminal-launch ─────────────────────────────────────────────────────────
@@ -320,7 +428,7 @@ fn skill_refs(value: &Value) -> Vec<m::SkillRef> {
         .collect()
 }
 
-fn launch_req(input: &Value, constants: &Value) -> m::LaunchReq {
+fn launch_req(input: &Value, constants: &Value, harness: &str) -> m::LaunchReq {
     let kit = &input["kit"];
     let plan = &kit["plan"];
     let resume = input["launch"]["resume"] == true;
@@ -332,7 +440,7 @@ fn launch_req(input: &Value, constants: &Value) -> m::LaunchReq {
                 .expect("sid")
                 .to_owned(),
         )
-    } else {
+    } else if harness == CLAUDE {
         // claude's manifest puts {sid} in new_session_args: Engram assigns the id.
         m::SessionRef::Assigned(
             constants["fresh_session_id"]
@@ -340,10 +448,13 @@ fn launch_req(input: &Value, constants: &Value) -> m::LaunchReq {
                 .expect("sid")
                 .to_owned(),
         )
+    } else {
+        // codex's manifest has no {sid} in new_session_args: codex assigns its own.
+        m::SessionRef::Fresh
     };
     let mail = (input["launch"]["control"] == true).then(|| m::MailAttachment {
         url: endpoint["url"].as_str().expect("url").to_owned(),
-        mcp_config_file: opt_string(&endpoint["mcp_config_file"][HARNESS]),
+        mcp_config_file: opt_string(&endpoint["mcp_config_file"][harness]),
         token_placeholder: endpoint["token_placeholder"]
             .as_str()
             .expect("placeholder")
@@ -401,7 +512,7 @@ fn launch_req(input: &Value, constants: &Value) -> m::LaunchReq {
                         preset: r["preset"].as_str().expect("preset").to_owned(),
                         source: r["source"].as_str().expect("source").to_owned(),
                         line: r["line"].as_u64().map(|l| l as u32),
-                        value_json: r["value"].to_string(),
+                        value_json: fill(&r["value"]).to_string(),
                     })
                     .collect(),
                 hooks: plan["hooks"]
@@ -444,8 +555,10 @@ fn artifacts_json(a: &m::Artifacts) -> Value {
         "add_dirs": a.add_dirs.iter().map(|p| norm_path(p)).collect::<Vec<_>>(),
         "env": a.env,
         "config_args": a.config_args.iter().map(|x| norm_text(x)).collect::<Vec<_>>(),
-        "hook_args": a.hook_args,
-        "hook_config": a.hook_config_json.as_deref().map(|text| serde_json::from_str::<Value>(text).expect("hook config JSON")),
+        "hook_args": a.hook_args.iter().map(|x| Norm::hooks().text(x)).collect::<Vec<_>>(),
+        "hook_config": a.hook_config_json.as_deref().map(|text| {
+            Norm::hooks().json(&serde_json::from_str::<Value>(text).expect("hook config JSON"))
+        }),
         "hook_trust": a.hook_trust.iter().map(|t| json!({
             "key": norm_text(&t.key),
             "hash": t.hash,
@@ -473,16 +586,38 @@ fn host_refuses_op(op: &m::FsOp) -> bool {
     })
 }
 
-fn materialize_answer(case: &Value, constants: &Value) -> Value {
-    let req = launch_req(&case["input"], constants);
-    match claude::launch::materialize(OS, &req) {
+/// One harness's `materialize` and `terminal-launch`.
+fn materialize_for(harness: &str, req: &m::LaunchReq) -> Result<m::Materialized, String> {
+    match harness {
+        CLAUDE => claude::launch::materialize(OS, req),
+        CODEX => codex::launch::materialize(OS, req, &mut |_| {}),
+        other => panic!("no harness {other}"),
+    }
+}
+
+fn terminal_launch_for(
+    harness: &str,
+    req: &m::LaunchReq,
+    artifacts: &m::Artifacts,
+) -> Result<m::LaunchSpec, String> {
+    match harness {
+        CLAUDE => claude::launch::terminal_launch(OS, req, artifacts),
+        CODEX => codex::launch::terminal_launch(req, artifacts, &mut |_| {}),
+        other => panic!("no harness {other}"),
+    }
+}
+
+fn materialize_answer(case: &Value, constants: &Value, harness: &str) -> Value {
+    let req = launch_req(&case["input"], constants, harness);
+    match materialize_for(harness, &req) {
         Ok(materialized) => {
             let ops: Vec<Value> = materialized
                 .ops
                 .iter()
                 .map(|op| match op {
+                    // Kept as written: the only folder in it is a hook command's, forward-slash text on every OS.
                     m::FsOp::WriteFile(w) => {
-                        json!({ "write_file": { "path": w.path, "contents": w.contents } })
+                        json!({ "write_file": { "path": w.path, "contents": Norm::hooks().text(&w.contents) } })
                     }
                     m::FsOp::LinkDir(l) => {
                         json!({ "link_dir": { "link": l.link, "target": norm_path(&l.target) } })
@@ -494,10 +629,10 @@ fn materialize_answer(case: &Value, constants: &Value) -> Value {
             if materialized.ops.iter().any(host_refuses_op) {
                 return json!({ "ops": ops, "result": { "ok": { "artifacts": artifacts } } });
             }
-            let launch = match claude::launch::terminal_launch(OS, &req, &materialized.artifacts) {
+            let launch = match terminal_launch_for(harness, &req, &materialized.artifacts) {
                 Ok(spec) => json!({ "ok": {
                     "program": norm_text(&spec.program),
-                    "args": spec.args.iter().map(|a| norm_text(a)).collect::<Vec<_>>(),
+                    "args": spec.args.iter().map(|a| arg_text(a)).collect::<Vec<_>>(),
                     "env": spec.env.iter().map(|(k, v)| (k.clone(), norm_text(v))).collect::<Vec<_>>(),
                     "cwd": norm_path(&spec.cwd),
                 }}),
@@ -512,30 +647,52 @@ fn materialize_answer(case: &Value, constants: &Value) -> Value {
     }
 }
 
-#[test]
-fn claude_materialize_and_terminal_launch_match_the_golden() {
+/// Replays one harness's materialize cases: only terminal cases are replayed, only chat cases are skipped.
+fn replay_materialize(harness: &str) {
     let golden = read_fixture("materialize.json");
     let constants = golden["constants"].clone();
-    let (replayed, skipped) = replay("materialize.json", &|case| {
-        materialize_answer(case, &constants)
+    let (replayed, skipped) = replay("materialize.json", harness, &|case| {
+        materialize_answer(case, &constants, harness)
     });
     assert!(
-        replayed.iter().all(|id| id.starts_with("claude/terminal/")),
+        replayed
+            .iter()
+            .all(|id| id.starts_with(&format!("{harness}/terminal/"))),
         "only terminal cases are replayed: {replayed:?}"
     );
     assert!(
-        skipped.iter().all(|id| id.starts_with("claude/chat/")),
+        skipped
+            .iter()
+            .all(|id| id.starts_with(&format!("{harness}/chat/"))),
         "{skipped:?}"
     );
+}
+
+#[test]
+fn claude_materialize_and_terminal_launch_match_the_golden() {
+    replay_materialize(CLAUDE);
+}
+
+#[test]
+fn codex_materialize_and_terminal_launch_match_the_golden() {
+    replay_materialize(CODEX);
 }
 
 // ── resume-failure-kind ───────────────────────────────────────────────────────────────────
 
 #[test]
 fn claude_resume_failure_kind_matches_the_golden() {
-    replay("resume-failure-kind.json", &|case| {
+    replay("resume-failure-kind.json", CLAUDE, &|case| {
         let evidence = case["input"]["evidence"].as_str().expect("evidence");
         json!({ "kind": claude::resume_failure_kind(evidence) })
+    });
+}
+
+#[test]
+fn codex_resume_failure_kind_matches_the_golden() {
+    replay("resume-failure-kind.json", CODEX, &|case| {
+        let evidence = case["input"]["evidence"].as_str().expect("evidence");
+        json!({ "kind": codex::resume_failure_kind(evidence) })
     });
 }
 
@@ -684,7 +841,7 @@ fn load_set_json(set: &m::FolderLoadSet) -> Value {
                 m::UnsureWhy::SkillFileInCommandFolder => json!("skill-file-in-command-folder"),
             },
         })).collect::<Vec<_>>(),
-        "malformed": set.malformed.iter().map(|x| json!({ "path": norm_path(&x.path), "why": reason_json(&x.why) })).collect::<Vec<_>>(),
+        "malformed": set.malformed.iter().map(|x| json!({ "path": norm_path(&x.path), "reason": reason_json(&x.why) })).collect::<Vec<_>>(),
         "skill_names": set.skill_names.iter().map(|x| json!({ "path": norm_path(&x.path), "name": x.name })).collect::<Vec<_>>(),
         "omitted": loads_json(&set.omitted),
         "carried": loads_json(&set.carried),
@@ -698,7 +855,167 @@ fn result_json<T>(result: Result<T, m::Reason>, ok: impl Fn(T) -> Value) -> Valu
     }
 }
 
-fn settings_answer(case: &Value) -> Value {
+fn mode_of(input: &Value) -> m::LaunchMode {
+    match input["mode"].as_str() {
+        Some("terminal") => m::LaunchMode::Terminal,
+        Some("chat") => m::LaunchMode::Chat,
+        other => panic!("mode {other:?}"),
+    }
+}
+
+fn mode_loads_json(loads: m::ModeLoads) -> Value {
+    json!({
+        "instructions": match loads.instructions {
+            m::InstructionLoad::All => "all",
+            m::InstructionLoad::BuiltinPrimingOnly => "builtin-priming-only",
+        },
+        "skills": loads.skills,
+        "hooks": loads.hooks,
+    })
+}
+
+fn notice_codes_json(codes: m::NoticeCodes) -> Value {
+    json!({
+        "omitted": codes.omitted,
+        "folder_omitted": codes.folder_omitted,
+        "same_name": codes.same_name,
+        "hooks_omitted": codes.hooks_omitted,
+    })
+}
+
+fn skill_format_json(format: m::SkillFormat) -> Value {
+    match format {
+        m::SkillFormat::NotChecked => json!("not-checked"),
+        m::SkillFormat::Valid(identity) => {
+            json!({ "valid": { "name": identity.name, "description": identity.description } })
+        }
+        m::SkillFormat::Invalid(reason) => json!({ "invalid": reason_json(&reason) }),
+    }
+}
+
+fn native_skill_roots_json(roots: m::NativeSkillRoots) -> Value {
+    json!({
+        "fixed": roots.fixed.iter().map(|p| norm_path(p)).collect::<Vec<_>>(),
+        "per_folder": roots.per_folder.iter().map(|p| norm_path(p)).collect::<Vec<_>>(),
+        "project_markers": roots.project_markers,
+    })
+}
+
+/// A command line as the native replay built it: the raw lines with `{session-flags}` filled, each hook's folder under
+/// the root and its definition filled.
+fn command_line(line: &Value) -> m::CommandLine {
+    m::CommandLine {
+        mode: mode_of(line),
+        cwd: at(line["cwd"].as_str().expect("cwd")),
+        extra_args: strings(&line["extra_args"]),
+        config_args: strings(&line["config_args"])
+            .iter()
+            .map(|a| fill_text(a))
+            .collect(),
+        config_origins: line["config_origins"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|o| m::ConfigOrigin {
+                source: o["source"].as_str().expect("source").to_owned(),
+                line: o["line"].as_u64().map(|l| l as u32),
+            })
+            .collect(),
+        hooks: line["hooks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|h| m::HookRef {
+                path: h["path"].as_str().expect("path").to_owned(),
+                dir: at(h["dir"].as_str().expect("dir")),
+                definition_json: fill(&h["definition"]).to_string(),
+            })
+            .collect(),
+        instructions: opt_string(&line["instructions"]),
+    }
+}
+
+fn codex_settings_answer(case: &Value) -> Value {
+    let input = &case["input"];
+    use codex::settings as s;
+    match input["call"].as_str().expect("call") {
+        "settings-loads" => mode_loads_json(s::loads(mode_of(input))),
+        "settings-accepts-skill-name" => json!(s::accepts_skill_name(
+            input["name"].as_str().expect("name"),
+            mode_of(input)
+        )),
+        "settings-folder-entry-blocks" => json!(s::folder_entry_blocks()),
+        "settings-working-folder-blocks" => json!(s::working_folder_blocks(
+            &at(input["cwd"].as_str().expect("cwd")),
+            mode_of(input)
+        )
+        .as_ref()
+        .map(reason_json)),
+        "settings-notice-codes" => notice_codes_json(s::notice_codes(mode_of(input))),
+        "settings-folder-listing-at-launch" => json!(s::folder_listing_at_launch()),
+        "settings-folder-load-set" => {
+            let folder = &input["folder"];
+            load_set_json(&s::folder_load_set(
+                OS,
+                &listing(folder),
+                &StandIn::of(&folder["front_matter"]),
+                mode_of(input),
+            ))
+        }
+        "settings-skill-format" => skill_format_json(s::skill_format(
+            input["file_name"].as_str().expect("file_name"),
+            input["folder_name"].as_str().expect("folder_name"),
+            input["text"].as_str().expect("text"),
+            &StandIn::of(&input["front_matter"]),
+            mode_of(input),
+        )),
+        "settings-command-line-args" => result_json(
+            s::command_line_args(&fill(&input["raw"]).to_string()),
+            |args| json!(args.iter().map(|a| norm_text(a)).collect::<Vec<_>>()),
+        ),
+        "settings-command-line-fits" => result_json(
+            s::command_line_fits(OS, &command_line(&input["line"])),
+            |notices| notices.iter().map(reason_json).collect(),
+        ),
+        "settings-instructions-append" => json!(s::instructions_append()),
+        "settings-native-skill-roots" => {
+            let places = &input["places"];
+            let profile_env = places["env"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|pair| {
+                    (
+                        pair[0].as_str().expect("name").to_owned(),
+                        at(pair[1].as_str().expect("value")),
+                    )
+                })
+                .collect();
+            // `env` is the env the agent's process would see: a name it does not list is unset in the daemon too.
+            native_skill_roots_json(s::native_skill_roots(
+                OS,
+                &m::NativePlaces {
+                    home: at(places["home"].as_str().expect("home")),
+                    cwd: at(places["cwd"].as_str().expect("cwd")),
+                    profile_env,
+                },
+                mode_of(input),
+                &|_| None,
+            ))
+        }
+        "settings-root-skills" => {
+            let root = &input["root"];
+            load_set_json(&s::root_skills(
+                OS,
+                &listing(root),
+                &StandIn::of(&root["front_matter"]),
+            ))
+        }
+        other => panic!("unknown settings call {other}"),
+    }
+}
+
+fn claude_settings_answer(case: &Value) -> Value {
     let input = &case["input"];
     use claude::settings as s;
     match input["call"].as_str().expect("call") {
@@ -752,22 +1069,15 @@ fn settings_answer(case: &Value) -> Value {
             notices.iter().map(reason_json).collect()
         }),
         "settings-instructions-append" => json!(s::instructions_append()),
-        "settings-native-skill-roots" => {
-            let roots = s::native_skill_roots();
-            json!({
-                "fixed": roots.fixed.iter().map(|p| norm_path(p)).collect::<Vec<_>>(),
-                "per_folder": roots.per_folder,
-                "project_markers": roots.project_markers,
-            })
-        }
+        "settings-native-skill-roots" => native_skill_roots_json(s::native_skill_roots()),
         "settings-root-skills" => load_set_json(&s::root_skills()),
         other => panic!("unknown settings call {other}"),
     }
 }
 
-#[test]
-fn claude_settings_match_the_golden() {
-    let (replayed, _) = replay("settings.json", &settings_answer);
+/// Replays one harness's settings cases and checks every one of the 13 exports is among them.
+fn replay_settings(harness: &str, answer: &dyn Fn(&Value) -> Value) {
+    let (replayed, _) = replay("settings.json", harness, answer);
     let calls: BTreeSet<String> = read_fixture("settings.json")["cases"]
         .as_array()
         .expect("cases")
@@ -782,48 +1092,99 @@ fn claude_settings_match_the_golden() {
     );
 }
 
+#[test]
+fn claude_settings_match_the_golden() {
+    replay_settings(CLAUDE, &claude_settings_answer);
+}
+
+#[test]
+fn codex_settings_match_the_golden() {
+    replay_settings(CODEX, &codex_settings_answer);
+}
+
 // ── usage-probe-spec + usage-parse ────────────────────────────────────────────────────────
 
-fn guest_spec() -> m::ProbeSpec {
-    claude::usage::probe_spec()
+fn guest_spec(harness: &str) -> m::ProbeSpec {
+    match harness {
+        CLAUDE => claude::usage::probe_spec(),
+        CODEX => codex::usage::probe_spec(),
+        other => panic!("no harness {other}"),
+    }
 }
 
-/// The id the spec's wait-for looks for — the request id the guest wrote.
-fn request_id(spec: &m::ProbeSpec) -> String {
-    spec.steps
-        .iter()
-        .find_map(|s| match s {
-            m::ProbeStep::WaitFor(w) => Some(w.text.clone()),
-            _ => None,
-        })
-        .expect("a wait-for step")
+fn guest_parse(
+    harness: &str,
+    output: &m::ProbeOutput,
+) -> Result<m::UsageObservation, m::ProbeError> {
+    match harness {
+        CLAUDE => claude::usage::parse(output),
+        CODEX => codex::usage::parse(output),
+        other => panic!("no harness {other}"),
+    }
 }
 
-fn spec_json(spec: &m::ProbeSpec) -> Value {
-    let id = request_id(spec);
-    let token = |text: &str| text.replace(&id, REQUEST_ID_TOKEN);
-    json!({
-        "program": spec.program,
-        "args": spec.args,
-        "env_set": spec.env_set,
-        "files": spec.files.iter().map(|f| json!({ "path": f.path, "contents": f.contents })).collect::<Vec<_>>(),
-        "steps": spec.steps.iter().map(|s| match s {
-            m::ProbeStep::WriteLine(line) => json!({ "write-line": token(line) }),
-            m::ProbeStep::WaitFor(w) => json!({ "wait-for": { "text": token(&w.text), "timeout_ms": w.timeout_ms } }),
-            m::ProbeStep::CloseStdin => json!("close-stdin"),
-        }).collect::<Vec<_>>(),
-        "grace_ms": spec.grace_ms,
-        "timeout_ms": spec.timeout_ms,
-        "cooldown_ms": spec.cooldown_ms,
+/// The request id the fixture writes as `<request-id>` — claude's, which its spec's wait-for looks for. codex's ids are
+/// fixed (`"id":1`, `"id":2`), so its fixture holds no token.
+fn request_id(harness: &str, spec: &m::ProbeSpec) -> Option<String> {
+    (harness == CLAUDE).then(|| {
+        spec.steps
+            .iter()
+            .find_map(|s| match s {
+                m::ProbeStep::WaitFor(w) => Some(w.text.clone()),
+                _ => None,
+            })
+            .expect("a wait-for step")
     })
+}
+
+/// `value` with the request id (if any) written as its token.
+fn tokened(value: Value, id: Option<&str>) -> Value {
+    match id {
+        Some(id) => {
+            serde_json::from_str(&value.to_string().replace(id, REQUEST_ID_TOKEN)).expect("JSON")
+        }
+        None => value,
+    }
+}
+
+fn spec_json(harness: &str, spec: &m::ProbeSpec) -> Value {
+    let id = request_id(harness, spec);
+    tokened(
+        json!({
+            "program": spec.program,
+            "args": spec.args,
+            "env_set": spec.env_set,
+            "files": spec.files.iter().map(|f| json!({ "path": f.path, "contents": f.contents })).collect::<Vec<_>>(),
+            "steps": spec.steps.iter().map(|s| match s {
+                m::ProbeStep::WriteLine(line) => json!({ "write-line": line }),
+                m::ProbeStep::WaitFor(w) => json!({ "wait-for": { "text": w.text, "timeout_ms": w.timeout_ms } }),
+                m::ProbeStep::CloseStdin => json!("close-stdin"),
+            }).collect::<Vec<_>>(),
+            "grace_ms": spec.grace_ms,
+            "timeout_ms": spec.timeout_ms,
+            "cooldown_ms": spec.cooldown_ms,
+        }),
+        id.as_deref(),
+    )
 }
 
 #[test]
 fn claude_usage_probe_spec_is_the_pinned_spec() {
     let golden = read_fixture("usage-parse.json");
     assert_eq!(
-        as_written(spec_json(&guest_spec())),
-        golden["constants"]["probe_specs"][HARNESS]
+        as_written(spec_json(CLAUDE, &guest_spec(CLAUDE))),
+        golden["constants"]["probe_specs"][CLAUDE]
+    );
+}
+
+/// The codex spec equals the pinned one, its wait-for texts included: `"id":1` / `"id":2` as the golden pins them
+/// (main's decision; a server line holding `"id":10`… would end a wait early — tracking T-163).
+#[test]
+fn codex_usage_probe_spec_is_the_pinned_spec() {
+    let golden = read_fixture("usage-parse.json");
+    assert_eq!(
+        as_written(spec_json(CODEX, &guest_spec(CODEX))),
+        golden["constants"]["probe_specs"][CODEX]
     );
 }
 
@@ -935,21 +1296,20 @@ fn usage_result_json(result: Result<m::UsageObservation, m::ProbeError>) -> Valu
     }
 }
 
-fn usage_answer(case: &Value) -> Value {
-    let spec = guest_spec();
-    let id = request_id(&spec);
+fn usage_answer(case: &Value, harness: &str) -> Value {
+    let spec = guest_spec(harness);
+    let id = request_id(harness, &spec);
     let mut input = case["input"].clone();
-    each_string(&mut input["stdout_lines"], &|line| {
-        *line = line.replace(REQUEST_ID_TOKEN, &id)
-    });
+    if let Some(id) = &id {
+        each_string(&mut input["stdout_lines"], &|line| {
+            *line = line.replace(REQUEST_ID_TOKEN, id)
+        });
+    }
     let (verdict, output) = host_run(&spec, &input);
-    let token = |value: Value| -> Value {
-        serde_json::from_str(&value.to_string().replace(&id, REQUEST_ID_TOKEN)).expect("JSON")
-    };
     let mut answer = json!({
         "host": {
             "verdict": verdict,
-            "probe_output": output.as_ref().map(|o| token(json!({
+            "probe_output": output.as_ref().map(|o| tokened(json!({
                 "stdout_lines": o.stdout_lines,
                 "exit": o.exit.map(|e| json!({ "code": e.code, "not_installed": e.not_installed })),
                 "timed_out_step": o.timed_out_step,
@@ -957,11 +1317,11 @@ fn usage_answer(case: &Value) -> Value {
                 "write_error": o.write_error,
                 "read_error": o.read_error,
                 "stderr_lines": o.stderr_lines,
-            }))),
+            }), id.as_deref())),
         },
     });
     if let Some(output) = &output {
-        answer["result"] = usage_result_json(claude::usage::parse(output));
+        answer["result"] = usage_result_json(guest_parse(harness, output));
     }
     if case["input"]["record_command"] == true {
         answer["command"] = json!({
@@ -976,28 +1336,39 @@ fn usage_answer(case: &Value) -> Value {
 
 #[test]
 fn claude_usage_parse_matches_the_golden() {
-    replay("usage-parse.json", &usage_answer);
+    replay("usage-parse.json", CLAUDE, &|case| {
+        usage_answer(case, CLAUDE)
+    });
 }
 
-/// Only chat cases (native `chat.legacy` until S52.5) stay unreplayed, every claude id a fixture lists as native-only
-/// names one of its cases, and the counts are pinned: a case added to or dropped from a fixture, or a terminal case
+#[test]
+fn codex_usage_parse_matches_the_golden() {
+    replay("usage-parse.json", CODEX, &|case| usage_answer(case, CODEX));
+}
+
+/// Only chat cases (native `chat.legacy` until S52.5) stay unreplayed, every id a fixture lists as native-only names one
+/// of its cases, and the counts are pinned per harness: a case added to or dropped from a fixture, or a terminal case
 /// moved to the native-only list, fails here until this table is updated on purpose.
 #[test]
-fn only_claude_chat_cases_are_skipped_and_the_counts_are_pinned() {
-    // (fixture, claude cases replayed, claude cases skipped)
-    const COUNTS: [(&str, usize, usize); 4] = [
-        ("materialize.json", 21, 4),
-        ("resume-failure-kind.json", 13, 0),
-        ("settings.json", 67, 0),
-        ("usage-parse.json", 43, 0),
+fn only_chat_cases_are_skipped_and_the_counts_are_pinned() {
+    // (fixture, harness, cases replayed, cases skipped)
+    const COUNTS: [(&str, &str, usize, usize); 8] = [
+        ("materialize.json", CLAUDE, 21, 4),
+        ("resume-failure-kind.json", CLAUDE, 13, 0),
+        ("settings.json", CLAUDE, 67, 0),
+        ("usage-parse.json", CLAUDE, 43, 0),
+        ("materialize.json", CODEX, 45, 35),
+        ("resume-failure-kind.json", CODEX, 11, 0),
+        ("settings.json", CODEX, 190, 0),
+        ("usage-parse.json", CODEX, 23, 0),
     ];
-    let mut total = (0, 0);
-    for (name, replayed, skipped_count) in COUNTS {
+    let mut totals = [(CLAUDE, 0, 0), (CODEX, 0, 0)];
+    for (name, harness, replayed, skipped_count) in COUNTS {
         let golden = read_fixture(name);
-        let (replay, skipped) = claude_cases(&golden);
+        let (replay, skipped) = cases_of(&golden, harness);
         for id in &skipped {
             assert!(
-                id.starts_with("claude/chat/"),
+                id.starts_with(&format!("{harness}/chat/")),
                 "{name}: the terminal case {id} is listed native-only"
             );
         }
@@ -1009,17 +1380,25 @@ fn only_claude_chat_cases_are_skipped_and_the_counts_are_pinned() {
             .collect();
         for listed in strings(&golden["native_cases"]["ids"]) {
             assert!(
-                !listed.starts_with("claude/") || ids.contains(listed.as_str()),
+                ids.contains(listed.as_str()),
                 "{name}: native_cases lists {listed}, which is no case"
             );
         }
         assert_eq!(
             (replay.len(), skipped.len()),
             (replayed, skipped_count),
-            "{name}: (replayed, skipped)"
+            "{name} {harness}: (replayed, skipped)"
         );
-        total.0 += replay.len();
-        total.1 += skipped.len();
+        let total = totals
+            .iter_mut()
+            .find(|(h, _, _)| *h == harness)
+            .expect("a harness total");
+        total.1 += replay.len();
+        total.2 += skipped.len();
     }
-    assert_eq!(total, (144, 4), "claude total (replayed, skipped)");
+    assert_eq!(
+        totals,
+        [(CLAUDE, 144, 4), (CODEX, 269, 35)],
+        "totals (harness, replayed, skipped)"
+    );
 }
