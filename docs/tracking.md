@@ -709,6 +709,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 ### T-165. Plugin manager screen
 - **Status:** Decided to build (user 2026-12-04: 「실제 에셋 리스트하고 등록하기? 그런게 있어야되나? 유저가 폴더를 모를수도 있으니」 → 「순서 끝내는건 너가 알아서 하고 난 그냥 결정 얘기를 하는거지」). Design open; start after the S52.3b switch-over (chunk 6), because third-party plugin rows are not selectable before it.
+- **Research (2026-12-04):** `docs/research/plugin-enable-default-2026-12-04.md` — no single dominant default; UI install → active with consent at install (editors), hand-placed files → listed but off until enabled (Godot, WordPress, Obsidian, Unreal); closest analogue VS Code agent plugins (prompt on first install, explicit local registration). Main proposal: UI add = active + one-time third-party warning; folder drop = listed "new · off" + one notice offering enable; built-in always on (user decision pending).
 - **Minimum (main proposal, convention: VS Code extensions view + install from VSIX, JetBrains Plugins › Installed + install from disk, Obsidian community plugins + open plugins folder):** a list (name, state, reason, built-in / user) from `harness.list`; "add" copies a picked folder or file into `<data>/plugins/`; "open folder"; the same operations as daemon bus commands.
 - **Open:** plugins are scanned only at daemon start — "add" needs a daemon restart unless a rescan is built (bigger scope; decide in the TRD); where the screen lives (settings page vs the library screen).
 
