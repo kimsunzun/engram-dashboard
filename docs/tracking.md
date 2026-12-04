@@ -100,6 +100,7 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-99 | A spawn during daemon stop leaves an asleep agent with a last-failure mark | Bug | Recorded, not planned (「최소한만 막기」) · pre-existing · found by the master-merge review |
 | T-106 | S25 step 7 asset-library — review findings recorded, not fixed (races, edge answers, cost) | Bug | Recorded, not planned (user 2026-11-12 review-fix criterion) · theoretical paths · found by the step-7 code reviews (P5–P9) |
 | T-117 | S25 step 9a library edit — review findings recorded, not fixed | Bug | Recorded, not planned · user 2026-11-19 |
+| T-162 | Use presets outside the dashboard (a plain terminal, the Claude app) | Idea | Registered only (user 2026-12-04 「등록만 해두고」) |
 | T-161 | S52.3a follow-ups left open after review and QA (2026-12-04) | Minor feature · cleanup | Open — two user decisions, the rest recorded |
 | T-159 | Tracking-number collisions with the unmerged `v0.5.0/feat/multi-daemon` branch (T-115 … T-130) | Minor feature · cleanup | Rule decided (2026-12-04): T numbers = max across all refs + 1 (`docs/handbook/branch-commit.md`); still renumber the branch's existing items on merge |
 | T-158 | GitHub Actions Node.js 20 deprecation — bump the pinned `actions/checkout` and `actions/setup-node` | Minor feature · cleanup | Not started |
@@ -702,6 +703,10 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Today:** the daemon logs to stdout and to `<data>/logs/` (`base/src/logging/mod.rs`), default level `warn` — a healthy run prints almost nothing; `RUST_LOG` works when the user starts the daemon from a terminal, not when the app starts it; `set_log_level` has no caller, so there is no runtime entry to change the level.
 - **Precedent:** `ollama serve` defaults to info (`envconfig/config.go` `LogLevel()` → `slog.LevelInfo`, `OLLAMA_DEBUG` for debug).
 - **Open:** default level for a terminal-started daemon vs an app-started one; a runtime level entry (bus command / setting); S52's adapter download logs its start and finish at info, so it shows only once this lands.
+
+### T-162. Use presets outside the dashboard
+- **Status:** Registered only — idea, not a decision (user 2026-12-04: 「우리 프리셋 시스템 다른곳 범용 터미널이나 클로드앱에서도 사용할 수 있게 할 수 있지 않음?」 → 「등록만 해두고」).
+- **Idea:** a preset resolves to launch materials (claude: `--append-system-prompt-file`, one merged `--settings` file, `--plugin-dir`, `--add-dir` — `backend/claude/mod.rs` `materialize`). A plain terminal could get the same through a CLI command that materializes and launches (or prints the launch line). The Claude app takes no launch arguments, so it would need the materials written into the project's `.claude/` / `CLAUDE.md` — overwrite risk; which paths the app reads was not checked.
 
 ### T-161. S52.3a follow-ups left open after review and QA
 - **Status:** Open · recorded 2026-12-04 (S52.3a, main).
