@@ -1,6 +1,6 @@
 # S54 TRD 1 — tree kill waits on the members' own handles
 
-- Status: draft 0.5 · 2026-12-05 · basis: diagnosis in `.claude/handoff/attachments/s54-killed-diagnosis-2026-12-05/s54a-job-count-early-diag.patch` (instrumentation) and the OSS survey summarized under Background · ADR: to be written after review (D1).
+- Status: Implemented · draft 0.5 · 2026-12-05 · basis: diagnosis in `.claude/handoff/attachments/s54-killed-diagnosis-2026-12-05/s54a-job-count-early-diag.patch` (instrumentation) and the OSS survey summarized under Background · ADR-0454.
 
 ## Scope and relation to the topic
 

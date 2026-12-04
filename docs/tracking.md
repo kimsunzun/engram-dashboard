@@ -54,6 +54,7 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-11 | Per-child permission scope (R7) | Main | Deferred — remote stage |
 | T-9 | claude process pooling | Main | Deferred |
 | T-6 | cwd workspace validation | Main | Deferred — operations stage |
+| T-167 | S54 flaky tests — tree-kill wait (done) · open holds and leftovers | Bug | In progress · item 1 implemented (ADR-0454); items 2–4 next |
 | T-157 | Flaky Windows test `usage::scratch::tests::drop_retries_a_delete_that_fails_only_briefly` (master CI 2026-12-02) | Bug | Not started · seen once on master CI (attempt 2 green) |
 | T-151 | Replay · subscription leftovers — silent head truncation · `resume=false` · mobile sleep mode | Bug | Waiting for trigger — first observed truncation / mobile client |
 | T-150 | CI-only replay-order test failure recorded, not fixed (`subscribe_emits_…`); plus an observation-only record of two `stdio_…` smoke failures | Bug | Waiting for trigger — recurrence of the replay-order failure (no local repro) |
@@ -396,6 +397,12 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Reintroduction:** In the operation stage, decide the allowed cwd policy (e.g. only under the Engram workspace) and then validate in manager.spawn_agent or the command layer.
 
 ## Bug
+
+### T-167. S54 flaky tests — holds and leftovers
+- **Status:** In progress · recorded 2026-12-05. Topic folder `docs/process/S54-flaky-tests/`. Item 1 (`usage::process::tests::drop_kills_the_whole_tree`, recurrence after S45 / T-145) is fixed at the root by ADR-0454 (TRD `trd-tree-kill-wait.md`); the S53 branch records the same recurrence as T-166 — close that row when both branches meet on master. Next: T-157, the asset-library launch-test flake, T-59.
+- **Hold (user decision, default applied):** ADR-0454 accepts that a process born after the kill's member listing and before `terminate` is killed but not waited for; it is only reported (`LateMember::Possible`). Alternative = treat growth as "exit not proven" (cost: every spawn during a kill waits the full caller budget).
+- **Residual not in ADR-0454 (review, likely, impact unknown):** a member that exits on its own just before `kill` may already be off the PID list but not yet signaled — neither pinned nor seen as growth.
+- **Not fixed 권장 (S54 U1 review):** list/pin error kinds are dropped (warning says only "coverage incomplete"); `kill` reads per-member facts (command line) under the mutex before `terminate`, latency unmeasured; the slow-exit test helpers discard the nested helper's stderr (a failed launch shows as a 10 s ready timeout); the helper pair is duplicated in platform and agent tests; the platform slow-exit test leaks its temp folder on panic; a member under another user's token (e.g. a sandbox) would make every drop wait the full 2 s (not observed).
 
 ### T-157. Flaky Windows test `usage::scratch::tests::drop_retries_a_delete_that_fails_only_briefly`
 - **Status:** Not started · recorded 2026-12-02 by the tracking audit (S50).

@@ -44,8 +44,8 @@ pub const GROUP_GONE: io::ErrorKind = io::ErrorKind::NotConnected;
 /// Unix = the process group the first adopted child leads; it records that group's id and the leader's start time, nothing more
 ///   (fail-closed). [`Self::terminate`] and a drop that comes before any `terminate` send `SIGKILL` to that group, but only while it
 ///   provably is still ours (the [`Self::terminate`] doc). Descendants that leave the group themselves (`setsid`, `setpgid`, job-control
-///   background jobs of an interactive shell) are not reached — a Job would hold them. `active_processes` is `Unsupported` and
-///   `downgrade` `None` there.
+///   background jobs of an interactive shell) are not reached — a Job would hold them. `active_processes` and `process_counts` are
+///   `Unsupported` and `downgrade` `None` there.
 // ADR-0266, ADR-0275, ADR-0430
 pub struct GroupOwner {
     #[cfg(windows)]
@@ -103,8 +103,8 @@ impl GroupOwner {
         }
     }
 
-    /// Ends all members with `exit_code` — it only starts the ending and returns. Whether everything has ended is checked with
-    /// [`Self::active_processes`].
+    /// Ends all members with `exit_code` — it only starts the ending and returns. A member has ended only once a wait on a handle
+    ///   pinned to it says so ([`PinnedMember::exited`]); the group's count reaches 0 before the members exit (ADR-0454).
     /// Unix: `SIGKILL` to the recorded group (signals carry no exit code; `exit_code` is unused); nothing recorded, or the group
     ///   already ended (an earlier `terminate` or a successful [`LeaderExitSweep::end_rest`]) = `Ok` without any system call. It never signals group 1 or this process's own group, and checks the leader's number first: nobody holds it
     ///   (the usual case after the caller reaped the leader) → signal, since a number in use as a live group's id is never handed to
@@ -128,11 +128,22 @@ impl GroupOwner {
         }
     }
 
-    /// Number of processes in the group that have not yet ended. Outside Windows = `Unsupported` (no member count there — ADR-0430).
+    /// Number of processes in the group that have not yet ended — a hint, not proof that they have exited (ADR-0454). Outside
+    ///   Windows = `Unsupported` (no member count there — ADR-0430).
     pub fn active_processes(&self) -> io::Result<u32> {
+        self.process_counts().map(|counts| counts.active)
+    }
+
+    /// The group's process counts from one OS query — hints, not proof that members have exited (ADR-0454). Outside Windows =
+    ///   `Unsupported` (ADR-0430).
+    pub(crate) fn process_counts(&self) -> io::Result<ProcessCounts> {
         #[cfg(windows)]
         {
-            self.job.active_processes()
+            let counts = self.job.process_counts()?;
+            Ok(ProcessCounts {
+                active: counts.active,
+                total: counts.total,
+            })
         }
         #[cfg(not(windows))]
         {
@@ -178,6 +189,15 @@ impl Drop for GroupOwner {
             let _ = kill_recorded(self.leader.get());
         }
     }
+}
+
+/// The answer of [`GroupOwner::process_counts`]. `active` = members not yet counted as ended — it reaches 0 before they exit
+///   (ADR-0454); `total` = every process ever put in the group, ended ones included, so growth between two reads means a process
+///   joined in between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProcessCounts {
+    pub active: u32,
+    pub total: u32,
 }
 
 /// Ends the members left in a group after its leader exited and was reaped ([`GroupOwner::after_leader_exit`]).

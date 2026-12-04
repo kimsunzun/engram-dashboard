@@ -1263,12 +1263,18 @@ fn spawn_tree(command: &mut std::process::Command, what: &str) -> (std::process:
 }
 
 /// Cuts `tree` and waits until the child and every member have exited, so the scene root's removal does not race a
-/// codex descendant. A tree still alive after 10 s panics (only prints while already panicking).
+/// codex descendant. A tree whose exit is not confirmed within 10 s panics (only prints while already panicking).
 fn end_tree(tree: &TreeRoot, child: &mut std::process::Child, what: &str) {
     let _ = tree.kill(child);
     let _ = child.wait();
     if !wait_until(Duration::from_secs(10), || tree.members_gone()) {
-        let message = format!("{what}: its process tree outlived the kill for 10 s");
+        let coverage = if tree.coverage_complete() {
+            ""
+        } else {
+            " (coverage incomplete)"
+        };
+        let message =
+            format!("{what}: its process tree's exit could not be confirmed within 10 s after the kill{coverage}");
         if std::thread::panicking() {
             eprintln!("{message}");
         } else {

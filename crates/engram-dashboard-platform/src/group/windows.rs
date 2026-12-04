@@ -127,6 +127,14 @@ pub(crate) struct BirthPort {
 unsafe impl Send for BirthPort {}
 unsafe impl Sync for BirthPort {}
 
+/// The answer of [`JobObjectHandle::process_counts`] — the meaning is the same as the outer public counts type (kept separate for the
+///   same reason as [`MemberFacts`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProcessCounts {
+    pub active: u32,
+    pub total: u32,
+}
+
 /// The answer of [`PinnedMember::classify`]. `Gone` = it ended by itself after being pinned and before the terminate.
 // ADR-0262
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,9 +210,10 @@ impl JobObjectHandle {
         unsafe { TerminateJobObject(self.handle, exit_code) }.map_err(win_err)
     }
 
-    /// Number of processes in the Job that have not yet ended. `terminate` only starts the ending, so a side waiting for "the tree has all
-    ///   ended" checks this.
-    pub(crate) fn active_processes(&self) -> io::Result<u32> {
+    /// The Job's process counts from one accounting query — a hint, not proof of exit: `ActiveProcesses` reads 0 about 0.2 ms after
+    ///   `TerminateJobObject`, while members exit up to ~80 ms later (measured Windows 11 26200).
+    // ADR-0454
+    pub(crate) fn process_counts(&self) -> io::Result<ProcessCounts> {
         let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         // SAFETY: QueryInformationJobObject — passes a valid Job handle, a stack struct pointer matching the class (BasicAccounting)
         // and the exact size. The returned length is not taken (None).
@@ -218,8 +227,12 @@ impl JobObjectHandle {
             )
         }
         .map_err(win_err)?;
-        Ok(info.ActiveProcesses)
+        Ok(ProcessCounts {
+            active: info.ActiveProcesses,
+            total: info.TotalProcesses,
+        })
     }
+
     /// All PIDs of processes now in this Job (nested Jobs' members included; order meaningless). ★`Ok` only when complete★ — a list count
     ///   not equal to the Job's member count within the re-ask limit is `Err`; a missing member would read as "not ours".
     // ADR-0262
