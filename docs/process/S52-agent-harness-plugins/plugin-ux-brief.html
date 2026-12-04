@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>플러그인 만나는 길</title>
+<style>
+/* Layout: one reading column (~760px) — conclusion, figure, mock-up, table, decision scenes, folded lookup. */
+:root{
+  --bg:#141922; --surface:#1b2230; --surface2:#222b3b; --line:#344056;
+  --fg:#e4e8ef; --muted:#97a2b5; --accent:#86b6ff; --accent-ink:#0f1a2c;
+  --ok:#72c79f; --warn:#e6b45e; --err:#ef8484;
+  --menu:#202837; --menu-hover:#2b3547;
+  --f-body:"Pretendard","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;
+  --f-mono:"Cascadia Code","Cascadia Mono",Consolas,"D2Coding",monospace;
+  color-scheme:dark;
+}
+@media (prefers-color-scheme: light){:root:not([data-theme="dark"]){
+  --bg:#f5f6f9; --surface:#ffffff; --surface2:#eef1f6; --line:#cdd4e0;
+  --fg:#1b2130; --muted:#5b6578; --accent:#2f6fd6; --accent-ink:#ffffff;
+  --ok:#21865a; --warn:#9a6a10; --err:#c23d3d;
+  --menu:#ffffff; --menu-hover:#eaf0fa; color-scheme:light;}}
+:root[data-theme="light"]{
+  --bg:#f5f6f9; --surface:#ffffff; --surface2:#eef1f6; --line:#cdd4e0;
+  --fg:#1b2130; --muted:#5b6578; --accent:#2f6fd6; --accent-ink:#ffffff;
+  --ok:#21865a; --warn:#9a6a10; --err:#c23d3d;
+  --menu:#ffffff; --menu-hover:#eaf0fa; color-scheme:light;}
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.7 var(--f-body);
+  padding-block:32px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:800px;margin:0 auto;display:flex;flex-direction:column;gap:40px}
+h1,h2,h3{line-height:1.3;text-wrap:balance;margin:0}
+h1{font-size:1.75rem;letter-spacing:-.01em}
+h2{font-size:1.25rem;padding-top:8px;border-top:1px solid var(--line)}
+h3{font-size:1.02rem}
+p{margin:0}
+section{display:flex;flex-direction:column;gap:14px}
+code{font-family:var(--f-mono);font-size:.86em;background:var(--surface2);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+a{color:var(--accent)}
+a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.eyebrow{font-size:.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.lede{font-size:1.05rem}
+.muted{color:var(--muted)}
+ul.concl{margin:0;padding-left:1.2em;display:flex;flex-direction:column;gap:8px}
+.basis{font-size:.86rem;color:var(--muted);border-left:3px solid var(--line);padding-left:12px}
+.fix{font-size:.86rem;border:1px solid var(--warn);color:var(--fg);border-radius:6px;padding:10px 12px}
+.fix strong{color:var(--warn)}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:.9rem;color:var(--muted)}
+.scroll{overflow-x:auto}
+svg{display:block;max-width:100%;height:auto}
+svg text{font-family:var(--f-body);fill:var(--fg)}
+svg .t-s{font-size:12px}
+svg .t-h{font-size:13px;font-weight:700}
+svg .t-m{fill:var(--muted);font-size:12px}
+svg .t-a{fill:var(--accent);font-size:12px;font-weight:700}
+svg .node{fill:var(--surface2);stroke:var(--line);stroke-width:1.2}
+svg .vis{fill:none;stroke:var(--accent);stroke-width:1.6}
+svg .invis{fill:none;stroke:var(--muted);stroke-width:1.2;stroke-dasharray:5 4}
+svg .wire{stroke:var(--muted);stroke-width:1.4;fill:none}
+svg .drop{stroke:var(--line);stroke-width:1.2;stroke-dasharray:2 3;fill:none}
+svg .head{fill:var(--muted)}
+svg .lane{fill:var(--surface);stroke:none}
+/* mock-up */
+.mock-flag{font-size:1.05rem;font-weight:700;color:var(--warn);border:2px dashed var(--warn);border-radius:6px;padding:8px 12px;text-align:center}
+.mocks{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:20px}
+.mockcol{display:flex;flex-direction:column;gap:8px;min-width:0}
+.mockcol h3 span{font-weight:400;color:var(--muted);font-size:.85rem}
+.menu{background:var(--menu);border:1px solid var(--line);border-radius:6px;padding:4px 0;font-size:13px;box-shadow:0 6px 18px rgba(0,0,0,.28)}
+.mi{display:grid;grid-template-columns:18px 1fr auto;align-items:center;gap:8px;padding:5px 12px;min-height:30px}
+.mi:hover{background:var(--menu-hover)}
+.mi .ic{width:14px;height:14px;border-radius:3px;background:var(--line)}
+.ic.claude{background:#d9895b}.ic.codex{background:#8f9bb3}.ic.plug{background:var(--accent)}
+.mi .sub{grid-column:2/4;font-size:11.5px;color:var(--muted);line-height:1.35;margin-top:-2px}
+.mi.off{color:var(--muted)}
+.mi.off:hover{background:transparent}
+.mi.off .ic{opacity:.45}
+.tag{font-size:10.5px;padding:0 6px;border-radius:9px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.tag.def{border-color:var(--accent);color:var(--accent)}
+.tag.err{border-color:var(--err);color:var(--err)}
+.tag.new{border-color:var(--warn);color:var(--warn)}
+.sep{height:1px;background:var(--line);margin:4px 0}
+.mh{font-size:11px;letter-spacing:.06em;color:var(--muted);padding:6px 12px 2px}
+.spin{width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:sp 1s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion: reduce){.spin{animation:none}}
+.nest{margin:2px 12px 6px 30px;border-left:2px solid var(--line);padding-left:8px}
+.nest .mi{padding-left:4px}
+.legend{font-size:.82rem;color:var(--muted)}
+/* tables */
+.tw{overflow-x:auto;border:1px solid var(--line);border-radius:6px}
+table{border-collapse:collapse;width:100%;font-size:.86rem;min-width:620px}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line)}
+th{background:var(--surface2);font-weight:700;white-space:nowrap}
+tr:last-child td{border-bottom:none}
+td.app{white-space:nowrap;font-weight:700}
+.st{font-size:.8rem}
+table.conv th:nth-child(1){width:17%}table.conv th:nth-child(3){width:17%}table.conv th:nth-child(4){width:15%}
+table.conv td.app{white-space:normal}
+.st.ok{color:var(--ok)}.st.mem{color:var(--warn)}.st.no{color:var(--err)}
+/* decisions */
+.dec{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:16px 18px;display:flex;flex-direction:column;gap:10px}
+.dec .k{font-size:.75rem;letter-spacing:.06em;color:var(--muted)}
+.scene{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:.92rem}
+.scene b{color:var(--muted);font-weight:600;white-space:nowrap}
+.opts{margin:0;padding-left:0;list-style:none;display:flex;flex-direction:column;gap:6px}
+.opts li{padding:6px 10px;border-radius:6px;background:var(--surface2)}
+.opts li.star{outline:1.5px solid var(--accent)}
+.opts li.star::before{content:"★ 기본 제안  ";color:var(--accent);font-weight:700}
+.why{font-size:.88rem;color:var(--muted)}
+.info{border-style:dashed}
+details{border:1px solid var(--line);border-radius:6px;padding:8px 14px;background:var(--surface)}
+details>summary{cursor:pointer;font-weight:700}
+details[open]>summary{margin-bottom:10px}
+details ul{margin:0;padding-left:1.2em}
+.nums{font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<main>
+
+<header style="display:flex;flex-direction:column;gap:12px">
+  <div class="eyebrow">S52 에이전트 하네스 플러그인 · 사용자 경험 브리핑 · 2026-12-04</div>
+  <h1>사용자가 플러그인을 만나는 길</h1>
+  <p class="lede">오늘은 플러그인 폴더를 넣고 데몬을 다시 켜면 읽히지만, 앱 화면 어디에도 나타나지 않습니다. 생성 메뉴가 플러그인 목록을 읽게 되는 다음 작업 전에, 메뉴에서 어떻게 보일지와 켜기 단계가 필요한지를 정해 주셔야 합니다.</p>
+</header>
+
+<section aria-labelledby="s-concl">
+  <h2 id="s-concl">결론</h2>
+  <ul class="concl">
+    <li><b>오늘 길은 「폴더 복사 → 데몬 재시작」이 전부입니다.</b> 켜기 토글, 허용 질문, 플러그인 관리 화면이 없습니다. 데몬은 시작할 때 한 번만 폴더를 훑습니다.</li>
+    <li><b>읽힌 플러그인은 화면에 안 보입니다.</b> 생성 메뉴는 고정 4항목(클로드코드 JSON·터미널, 코덱스 터미널·JSON)이고 플러그인 목록을 읽지 않습니다. 보이는 곳은 명령 <code>engram harness.list</code>의 결과뿐입니다.</li>
+    <li><b>읽혀도 아직 고를 수 없습니다.</b> 정상으로 읽힌 다른 회사 플러그인도 목록에서 「이후 버전에서 사용 가능」(선택 불가)으로 나옵니다. 플러그인으로 에이전트를 실제로 띄우는 부분은 다음 작업(S52.3b)이 만듭니다.</li>
+    <li><b>오너 결정 4건:</b> (a) 메뉴의 불러오는 중·오류·이후 버전 행 모양, (b) 켜기·허용 단계를 둘지, (c) 기본 제공 플러그인이 꺼졌을 때 알림을 띄울지, (d) 8 MiB에서 잘린 설정 목록 안내 문구와 위치.</li>
+    <li><b>확인만 하시면 되는 2건:</b> (e) 그 다음부터는 릴리즈에 <code>plugins</code> 폴더가 꼭 들어가야 합니다, (f) 실행 명령줄이 바뀌는 두 가지(의도된 변화).</li>
+  </ul>
+  <p class="basis">확인 방법: 설계 문서(TRD·작업 계획)의 주장을 코드에서 다시 봤습니다. 폴더 훑기 <code>crates/engram-dashboard-daemon/src/harnesses.rs</code>·<code>plugin-host/src/registry.rs</code>, 상태 <code>plugin-host/src/runtime.rs</code>, 메뉴 <code>src/commands/agentCommands.ts</code>, 목록 저장소 <code>src/store/harnessStore.ts</code>. 관례는 각 앱의 공식 문서를 직접 열어 봤고, 못 찾은 것은 표에 「기억」·「관례 미확인」으로 적었습니다.</p>
+</section>
+
+<section aria-labelledby="s-flow">
+  <h2 id="s-flow">오늘의 길: 폴더에서 에이전트까지</h2>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 980 360" role="img" aria-label="플러그인 폴더를 넣은 뒤 데몬 안에서 다섯 단계가 일어나지만, 사용자 화면에는 마지막 단계의 명령 결과 말고는 아무것도 보이지 않는다.">
+      <defs>
+        <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
+      </defs>
+      <text x="10" y="20" class="t-m">데몬 안에서 일어나는 일</text>
+      <!-- nodes: x = 10, 206, 402, 598, 794 ; w = 176 -->
+      <rect class="node" x="10" y="32" width="176" height="92" rx="6"/>
+      <text x="22" y="56" class="t-h">① 폴더 넣기</text>
+      <text x="22" y="78" class="t-s">&lt;data&gt;/plugins/…/</text>
+      <text x="22" y="98" class="t-s">plugin.toml + .wasm</text>
+
+      <rect class="node" x="206" y="32" width="176" height="92" rx="6"/>
+      <text x="218" y="56" class="t-h">② 시작 때 한 번 훑기</text>
+      <text x="218" y="78" class="t-s">plugin.toml 없는 폴더는</text>
+      <text x="218" y="98" class="t-s">조용히 건너뜀</text>
+
+      <rect class="node" x="402" y="32" width="176" height="92" rx="6"/>
+      <text x="414" y="56" class="t-h">③ 매니페스트 검사</text>
+      <text x="414" y="78" class="t-s">id 겹침 · api 버전 다름</text>
+      <text x="414" y="98" class="t-s">→ Error (사유 문장)</text>
+
+      <rect class="node" x="598" y="32" width="176" height="92" rx="6"/>
+      <text x="610" y="56" class="t-h">④ 모듈 컴파일 (뒤에서)</text>
+      <text x="610" y="78" class="t-s">Loading → Ready</text>
+      <text x="610" y="98" class="t-s">실패하면 → Error</text>
+
+      <rect class="node" x="794" y="32" width="176" height="92" rx="6"/>
+      <text x="806" y="56" class="t-h">⑤ 하네스 목록</text>
+      <text x="806" y="78" class="t-s">플러그인 행은 전부</text>
+      <text x="806" y="98" class="t-s">선택 불가 「이후 버전」</text>
+
+      <line class="wire" x1="186" y1="78" x2="204" y2="78" marker-end="url(#ah)"/>
+      <line class="wire" x1="382" y1="78" x2="400" y2="78" marker-end="url(#ah)"/>
+      <line class="wire" x1="578" y1="78" x2="596" y2="78" marker-end="url(#ah)"/>
+      <line class="wire" x1="774" y1="78" x2="792" y2="78" marker-end="url(#ah)"/>
+
+      <rect class="lane" x="0" y="150" width="980" height="128" rx="6"/>
+      <text x="10" y="170" class="t-m">사용자 화면에 보이는 것</text>
+
+      <line class="drop" x1="98" y1="124" x2="98" y2="186"/>
+      <line class="drop" x1="294" y1="124" x2="294" y2="186"/>
+      <line class="drop" x1="490" y1="124" x2="490" y2="186"/>
+      <line class="drop" x1="686" y1="124" x2="686" y2="186"/>
+      <line class="drop" x1="882" y1="124" x2="882" y2="186"/>
+
+      <rect class="invis" x="20" y="186" width="156" height="40" rx="20"/>
+      <text x="98" y="211" text-anchor="middle" class="t-m">탐색기에서 복사한 것뿐</text>
+      <rect class="invis" x="216" y="186" width="156" height="40" rx="20"/>
+      <text x="294" y="211" text-anchor="middle" class="t-m">없음 · 재시작해야 읽힘</text>
+      <rect class="invis" x="412" y="186" width="156" height="40" rx="20"/>
+      <text x="490" y="211" text-anchor="middle" class="t-m">없음 (데몬 로그에만)</text>
+      <rect class="invis" x="608" y="186" width="156" height="40" rx="20"/>
+      <text x="686" y="211" text-anchor="middle" class="t-m">없음</text>
+
+      <rect class="invis" x="800" y="186" width="164" height="36" rx="18"/>
+      <text x="882" y="209" text-anchor="middle" class="t-m">생성 메뉴: 목록 안 읽음</text>
+      <rect class="vis" x="800" y="230" width="164" height="36" rx="18"/>
+      <text x="882" y="253" text-anchor="middle" class="t-a">engram harness.list 결과</text>
+
+      <!-- runtime disable -->
+      <rect class="node" x="598" y="298" width="372" height="52" rx="6"/>
+      <text x="610" y="320" class="t-h">실행 중: 1분 안에 멈춤(trap) 3번 → Disabled</text>
+      <text x="610" y="340" class="t-m">데몬을 다시 켤 때까지 꺼짐 · 화면 알림 없음</text>
+      <path class="wire" d="M774 110 H784 V296" marker-end="url(#ah)" stroke-dasharray="3 3"/>
+    </svg>
+    </div>
+    <figcaption>데몬 안에서는 다섯 단계가 일어나지만 사용자가 보는 것은 맨 끝의 명령 결과 하나입니다(파란 실선 = 보임, 점선 = 안 보임).</figcaption>
+  </figure>
+  <div class="fix"><strong>작업 지시와 코드가 다른 점.</strong> 작업 지시서는 「목록은 생성 메뉴로만 드러난다」고 했지만, 오늘 생성 메뉴는 목록을 읽지 않습니다. 목록을 받아 두는 저장소(<code>harnessStore.ts</code>)와 변경 알림은 이미 있고, 이를 읽는 화면이 아직 없습니다. 아래 목업은 그 화면이 생긴 뒤의 모습입니다.</div>
+</section>
+
+<section aria-labelledby="s-mock">
+  <h2 id="s-mock">생성 메뉴가 목록을 읽으면: 두 가지 모양</h2>
+  <div class="mock-flag" role="note">목업 · 실제 화면이 아닙니다 · 플러그인 이름 3개는 예시입니다</div>
+  <p>두 모양 모두 기본 제공 항목은 오늘의 이름과 명령을 그대로 둡니다. 다른 점은 쓸 수 없는 플러그인을 어디에 두느냐입니다.</p>
+  <div class="mocks">
+    <div class="mockcol">
+      <h3>A · 한 줄 목록 <span>Windows Terminal · VS Code 터미널 드롭다운 식</span></h3>
+      <div class="menu" aria-label="목업 A">
+        <div class="mi"><span class="ic claude"></span><span>클로드코드 JSON</span><span class="tag def">기본</span></div>
+        <div class="mi"><span class="ic claude"></span><span>클로드코드 터미널</span><span></span></div>
+        <div class="mi"><span class="ic codex"></span><span>코덱스 터미널</span><span></span></div>
+        <div class="mi"><span class="ic codex"></span><span>코덱스 JSON</span><span></span></div>
+        <div class="sep"></div>
+        <div class="mi"><span class="ic plug"></span><span>My Agent 터미널</span><span class="tag">플러그인</span></div>
+        <div class="mi off"><span class="spin" aria-hidden="true"></span><span>Gemini Bridge</span><span class="tag">불러오는 중…</span></div>
+        <div class="mi off"><span class="ic plug"></span><span>Broken Tools</span><span class="tag err">오류</span>
+          <span class="sub">harness id "codex"가 기본 제공 하네스와 겹칩니다</span></div>
+        <div class="mi off"><span class="ic plug"></span><span>Old Agent</span><span class="tag">이후 버전</span>
+          <span class="sub">이후 버전에서 사용할 수 있습니다</span></div>
+        <div class="sep"></div>
+        <div class="mi"><span class="ic"></span><span>일반 터미널 (PowerShell)</span><span class="tag new">제안</span></div>
+      </div>
+      <p class="legend">회색 행은 눌러도 아무 일이 없고, 사유가 행 아래 작은 글씨로 붙습니다.</p>
+    </div>
+    <div class="mockcol">
+      <h3>B · 플러그인 묶음 <span>쓸 수 없는 것은 한 줄로 접음</span></h3>
+      <div class="menu" aria-label="목업 B">
+        <div class="mi"><span class="ic claude"></span><span>클로드코드 JSON</span><span class="tag def">기본</span></div>
+        <div class="mi"><span class="ic claude"></span><span>클로드코드 터미널</span><span></span></div>
+        <div class="mi"><span class="ic codex"></span><span>코덱스 터미널</span><span></span></div>
+        <div class="mi"><span class="ic codex"></span><span>코덱스 JSON</span><span></span></div>
+        <div class="mh">설치된 플러그인</div>
+        <div class="mi"><span class="ic plug"></span><span>My Agent 터미널</span><span></span></div>
+        <div class="mi off"><span class="spin" aria-hidden="true"></span><span>Gemini Bridge</span><span class="tag">불러오는 중…</span></div>
+        <div class="mi"><span class="ic" style="background:var(--warn)"></span><span>쓸 수 없는 플러그인 2개</span><span class="muted">›</span></div>
+        <div class="nest">
+          <div class="mi off"><span></span><span>Broken Tools — 오류</span><span></span><span class="sub">harness id "codex"가 기본 제공 하네스와 겹칩니다</span></div>
+          <div class="mi off"><span></span><span>Old Agent — 이후 버전</span><span></span></div>
+        </div>
+        <div class="sep"></div>
+        <div class="mi"><span class="ic"></span><span>일반 터미널 (PowerShell)</span><span class="tag new">제안</span></div>
+      </div>
+      <p class="legend">「쓸 수 없는 플러그인 2개」에 마우스를 올리면 오른쪽에 하위 메뉴가 열린다고 가정하고, 여기서는 펼친 채로 그렸습니다.</p>
+    </div>
+  </div>
+  <p class="muted" style="font-size:.88rem">「일반 터미널」은 오늘 메뉴에 없습니다. 프로그램을 그대로 띄우는 방식(<code>Program</code>, 예약어 <code>shell</code>)은 내부 API에 있지만 메뉴 항목은 없어서, 이 행은 함께 정할 제안으로 넣었습니다.</p>
+</section>
+
+<section aria-labelledby="s-conv">
+  <h2 id="s-conv">다른 앱은 어떻게 하나</h2>
+  <div class="tw">
+  <table class="conv">
+    <thead><tr><th>앱</th><th>하는 일</th><th>출처</th><th>확인</th></tr></thead>
+    <tbody>
+      <tr><td class="app">VS Code 확장</td><td>설치하면 바로 켜진 상태로 쓰입니다(문서에 명시는 없음). 끄기는 전역 또는 이 워크스페이스만 고를 수 있고, 끄면 「Restart Extensions」로 확장 호스트를 다시 켜라고 안내합니다. 꺼진 확장은 <code>@disabled</code> 필터로 모아 봅니다.</td><td><a href="https://code.visualstudio.com/docs/configure/extensions/extension-marketplace">extension-marketplace</a></td><td class="st ok">확인 (켜짐 기본은 기억)</td></tr>
+      <tr><td class="app">VS Code 확장 호스트</td><td>확장 호스트 프로세스가 죽으면 알림 「Extension host terminated unexpectedly」와 「Restart Extension Host」 버튼이 뜹니다. 창은 그대로 남습니다. 5분 안에 3번 죽으면 문구가 「…3 times within the last 5 minutes」로 바뀝니다.</td><td><a href="https://github.com/microsoft/vscode-remote-release/issues/10804">이슈 #10804</a> · <a href="https://roopik.com/blog/vscode-internals-extension-host">블로그</a></td><td class="st ok">확인 (공식 문서 아님)</td></tr>
+      <tr><td class="app">Obsidian 커뮤니티 플러그인</td><td>먼저 Restricted Mode를 꺼야 설치할 수 있습니다. 설치해도 자동으로 켜지지 않고(「To use an installed plugin, you need to enable it」), 플러그인마다 켜기 토글이 있습니다. 「제3자 코드가 해를 끼칠 수 있다」는 경고를 띄웁니다.</td><td><a href="https://obsidian.md/help/community-plugins">community-plugins</a></td><td class="st ok">확인</td></tr>
+      <tr><td class="app">JetBrains 플러그인</td><td>설치·디스크 설치 후 「필요하면 재시작」. 목록의 토글로 켜고 끕니다. 기본 포함 플러그인은 끌 수는 있지만 지울 수 없습니다. 필수 플러그인이 꺼지거나 업데이트가 필요하면 알림을 띄웁니다.</td><td><a href="https://www.jetbrains.com/help/idea/managing-plugins.html">managing-plugins</a></td><td class="st ok">확인</td></tr>
+      <tr><td class="app">Zed 확장</td><td>확장 갤러리에서 설치하고 <code>%LOCALAPPDATA%\Zed\extensions</code>에 저장합니다. 끄기 토글과 재시작 여부는 문서에 없습니다(기억으로는 끄기 없이 설치·제거만 있음).</td><td><a href="https://zed.dev/docs/extensions/installing-extensions">installing-extensions</a></td><td class="st mem">일부 기억</td></tr>
+      <tr><td class="app">Windows Terminal</td><td>「+」를 누르면 기본 프로필이 열리고, 옆 드롭다운에 프로필 목록이 한 줄로 나옵니다. 셸을 설치하면 프로필이 자동으로 생기고, <code>hidden: true</code>로 목록에서 숨깁니다. 실행할 파일이 없으면 메뉴는 그대로이고, 연 탭 안에 오류(0x80070002)가 찍힙니다.</td><td><a href="https://learn.microsoft.com/en-us/windows/terminal/customize-settings/startup">startup</a> · <a href="https://learn.microsoft.com/en-us/windows/terminal/dynamic-profiles">dynamic-profiles</a> · <a href="https://github.com/microsoft/terminal/issues/13963">이슈 #13963</a></td><td class="st ok">확인 (메뉴를 회색으로 안 바꾸는 점은 기억)</td></tr>
+      <tr><td class="app">VS Code 터미널 프로필</td><td>기본 프로필(<code>terminal.integrated.defaultProfile.*</code>)과 「새 터미널」 버튼 옆 드롭다운. 안전하지 않은 경로의 셸은 감지만 하고 사용자가 직접 설정할 때까지 프로필로 내놓지 않습니다(숨김 방식). 경로가 없어진 프로필을 어떻게 보이는지는 문서에 없습니다.</td><td><a href="https://code.visualstudio.com/docs/terminal/profiles">terminal/profiles</a></td><td class="st ok">확인</td></tr>
+      <tr><td class="app">비동기 목록의 Loading·Error 행</td><td>메뉴 안에 「불러오는 중」·「실패」 행을 두는 사례를 찾지 못했습니다. 위 앱들은 쓸 수 없는 항목을 숨기거나(VS Code 프로필, Windows Terminal <code>hidden</code>), 그대로 두고 실행할 때 오류를 냅니다(Windows Terminal).</td><td>VS Code · Windows Terminal · JetBrains · Obsidian · Zed 문서</td><td class="st no">관례 미확인</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section aria-labelledby="s-dec">
+  <h2 id="s-dec">결정할 것</h2>
+
+  <div class="dec">
+    <div class="k">a · T-161 (1) · 오너 결정</div>
+    <h3>메뉴에 불러오는 중·오류·이후 버전 행을 어떻게 보일까</h3>
+    <div class="scene">
+      <b>사용자가</b><span>앱을 켜자마자 생성 메뉴를 엽니다.</span>
+      <b>보는 것</b><span>플러그인 모듈이 아직 컴파일 중이면 그 행은 Loading, 매니페스트가 틀렸으면 Error, 정상이어도 S52.3b 전에는 「이후 버전」입니다.</span>
+      <b>남는 것</b><span>목록이 바뀌면 데몬이 알리고 메뉴가 다시 읽습니다. Loading은 컴파일이 끝나면 Ready나 Error로 바뀝니다(두 번째 시작부터는 컴파일 캐시를 씁니다).</span>
+    </div>
+    <ul class="opts">
+      <li class="star">A 모양(한 줄 목록). 기본 제공 다음에 구분선, 플러그인 행. 쓸 수 없는 행은 회색 + 사유 한 줄, Loading은 스피너.</li>
+      <li>B 모양(묶음). 쓸 수 없는 플러그인은 「쓸 수 없는 플러그인 N개 ›」 한 줄로 접고, 하위 메뉴에서 사유를 봅니다.</li>
+      <li>숨김. 쓸 수 없는 행은 메뉴에서 빼고 사유는 <code>engram harness.list</code>로만 봅니다(VS Code 프로필 식).</li>
+    </ul>
+    <p class="why">근거: Windows Terminal과 VS Code는 둘 다 한 줄 드롭다운을 씁니다. 다만 메뉴 안 Loading·Error 행은 관례를 찾지 못했습니다. 회색+사유를 기본으로 둔 이유는 우리 쪽 사정입니다. 숨기면 「폴더를 넣었는데 아무 데도 안 나온다」가 되고, 오늘은 다른 진단 화면이 없습니다. 플러그인이 많아지면 B로 옮기는 길이 열려 있습니다.</p>
+  </div>
+
+  <div class="dec">
+    <div class="k">b · 켜기·허용 단계 · 오너 결정 (ADR-0436: 활성화 화면은 다음 단계)</div>
+    <h3>새 플러그인은 바로 켜질까, 사용자가 켜야 할까</h3>
+    <div class="scene">
+      <b>사용자가</b><span>받은 플러그인 폴더를 <code>&lt;data&gt;/plugins/</code>에 넣고 데몬을 다시 켭니다.</span>
+      <b>보는 것</b><span>오늘은 그 플러그인이 곧바로 목록에 들어옵니다. 묻는 단계가 없습니다.</span>
+      <b>남는 것</b><span>S52.3b 뒤에는 플러그인이 터미널에서 실행할 명령줄을 정합니다. 사용자가 메뉴에서 고를 때 그 명령이 돕니다.</span>
+    </div>
+    <ul class="opts">
+      <li class="star">VS Code 식: 넣으면 켜짐(오늘 그대로). 끄기는 폴더를 빼는 것.</li>
+      <li>Obsidian 식: 데이터 폴더 플러그인은 처음 한 번 「켤까요?」 토글. 설치 폴더(배포본에 들어 있는 기본 제공)는 자동.</li>
+      <li>둘 다: 지금은 켜짐, 관리 화면이 생기는 단계에서 Obsidian 식 토글을 추가.</li>
+    </ul>
+    <p class="why">근거: VS Code와 JetBrains는 설치하면 켜진 상태이고, ADR-0436 결정 6에서 「모두 허용」을 정하셨습니다. 켜기 화면 자체가 다음 단계(ADR-0436 결정 7)입니다. 다만 Obsidian이 옵트인을 두는 이유(「제3자 코드가 해를 끼칠 수 있다」)는 우리에게도 해당합니다. 플러그인 코드는 샌드박스 안에서 돌지만, 플러그인이 정한 명령줄은 터미널에서 그대로 실행되기 때문입니다.</p>
+  </div>
+
+  <div class="dec">
+    <div class="k">c · 작업 계획 §3-3 · 오너 결정</div>
+    <h3>기본 제공 플러그인이 꺼지면 알릴까</h3>
+    <div class="scene">
+      <b>사용자가</b><span>claude 터미널을 쓰는 중에 기본 제공 플러그인이 1분 안에 3번 멈춥니다.</span>
+      <b>보는 것</b><span>플러그인 전체가 꺼지고 claude와 codex가 함께 회색이 됩니다. 채팅도 포함되어, 지운 것과 같습니다.</span>
+      <b>남는 것</b><span>데몬을 다시 켤 때까지 꺼진 채입니다. 오늘은 메뉴를 열어 봐야 압니다.</span>
+    </div>
+    <ul class="opts">
+      <li class="star">알림 한 번 + 「데몬 다시 시작」 버튼(VS Code 확장 호스트 식). 알림 문구에 꺼진 하네스 이름(claude, codex)을 적습니다.</li>
+      <li>새 화면 없음. 메뉴의 회색 행과 사유만으로 알립니다.</li>
+    </ul>
+    <p class="why">근거: VS Code는 확장 호스트가 죽으면 알림과 재시작 버튼을 띄웁니다. 설계 문서끼리도 어긋나 있습니다. TRD §3.5는 알림 + 재시작(2026-12-03 오너 결정)이라고 쓰고, §5와 작업 계획은 「새 UI 없음」이라고 씁니다. 하나로 정해 주셔야 합니다. 데몬 재시작 버튼이 실행 중인 에이전트를 끊는지는 이 브리핑에서 확인하지 못했습니다. 알림 문구에 밝혀야 합니다.</p>
+  </div>
+
+  <div class="dec">
+    <div class="k">d · 작업 계획 §3-2 · 오너 결정</div>
+    <h3>8 MiB에서 잘린 설정 목록을 어디에 어떻게 알릴까</h3>
+    <div class="scene">
+      <b>사용자가</b><span>설정 화면을 엽니다. 하네스의 설정 폴더(예: 파일이 아주 많은 스킬 폴더)를 읽어야 합니다.</span>
+      <b>보는 것</b><span>S52.3b부터 한 번에 넘기는 폴더 내용은 8 MiB까지입니다. 넘으면 앞부분만 보입니다.</span>
+      <b>남는 것</b><span>나머지 항목은 화면에 없습니다. 지워진 게 아니라 읽지 않은 것입니다.</span>
+    </div>
+    <ul class="opts">
+      <li class="star">잘린 그 목록 바로 위에 한 줄: 「폴더가 커서 앞 8 MiB만 읽었습니다. 일부 항목이 빠졌을 수 있습니다.」</li>
+      <li>알림 토스트 한 번.</li>
+      <li>데몬 로그에만 남김.</li>
+    </ul>
+    <p class="why">근거: 관례는 확인하지 않았습니다. 기본 제안은 「빠진 것이 보이는 자리에서 알린다」는 원칙만 따른 것입니다. TRD는 「사용자에게 알린다」까지만 정해 두었습니다.</p>
+  </div>
+
+  <div class="dec info">
+    <div class="k">e · 작업 계획 §3-6 · 확인</div>
+    <h3>릴리즈에 plugins 폴더가 꼭 들어가야 합니다</h3>
+    <div class="scene">
+      <b>상황</b><span>S52.3b부터 claude·codex의 터미널 실행이 기본 제공 플러그인(<code>plugins/builtin-agent-harnesses/harnesses.wasm</code>)을 거칩니다.</span>
+      <b>빠지면</b><span>claude와 codex가 메뉴에서 Error 행이 됩니다.</span>
+      <b>오늘</b><span>릴리즈 스크립트 <code>scripts/build-release.ps1</code>에는 plugins 폴더를 넣는 줄이 없습니다. 패키징 작업(S52.6)이 이를 정식으로 다룹니다.</span>
+    </div>
+    <ul class="opts"><li class="star">S52.6 전에 릴리즈를 자르면 그 릴리즈에 plugins 폴더를 손으로 넣는다(또는 스크립트에 한 줄 추가). 이대로 진행해도 될지 확인 부탁드립니다.</li></ul>
+  </div>
+
+  <div class="dec info">
+    <div class="k">f · 작업 계획 §3-4 · 정보</div>
+    <h3>실행 명령줄이 두 군데 바뀝니다 (의도된 변화)</h3>
+    <ul class="opts">
+      <li><b>추가 인자 거절이 엄격해짐(T-102).</b> 에이전트에 직접 넣은 추가 인자(<code>extra_args</code>, codex에서 발견)에 짝이 안 맞는 <code>"</code>나 cmd 특수문자(<code>% &amp; ^ | &lt; &gt;</code>)가 있으면, 오늘은 그대로 cmd로 가서 뒤 인자를 망가뜨릴 수 있습니다. 앞으로는 실행 전에 거절합니다.</li>
+      <li><b>.cmd 런처를 감싸는 cmd 옵션이 바뀜.</b> npm이 깐 <code>codex.cmd</code> 같은 런처를 띄울 때, 오늘은 <code>cmd.exe /c …</code>, 앞으로는 <code>cmd.exe /d /v:off /s /c "…"</code>입니다. AutoRun 무시(<code>/d</code>), <code>!</code> 변수 확장 끄기(<code>/v:off</code>), 바깥 따옴표 한 쌍만 벗기기(<code>/s</code>)라서 이상한 경로·인자에서 더 안전해집니다. 기존 비교 테스트는 이 감싸기를 벗겨 보므로 이 변화를 잡지 못합니다. 그래서 따로 적습니다.</li>
+    </ul>
+  </div>
+</section>
+
+<section aria-labelledby="s-ref">
+  <h2 id="s-ref">찾아보기</h2>
+
+  <details>
+    <summary>플러그인 상태 4가지 (오늘 코드 기준)</summary>
+    <div class="tw"><table>
+      <thead><tr><th>상태</th><th>언제</th><th>얼마나 가나</th></tr></thead>
+      <tbody>
+        <tr><td>Loading</td><td>매니페스트는 통과, wasm 모듈 컴파일 중(데몬 시작 뒤 별도 스레드)</td><td>컴파일이 끝나면 Ready나 Error. 만드는 요청은 잠깐 기다렸다가 안 되면 Loading으로 거절</td></tr>
+        <tr><td>Ready</td><td>컴파일 성공, 또는 wasm 없는 매니페스트만의 플러그인(api 버전이 맞을 때)</td><td>계속. 단 S52.3a에서는 선택 불가 「이후 버전」</td></tr>
+        <tr><td>Error</td><td>매니페스트를 못 읽음 · id 겹침 · api 버전 다름 · 컴파일 실패</td><td>데몬을 다시 켜서 다시 훑을 때까지</td></tr>
+        <tr><td>Disabled</td><td>실행 중 1분(60초) 안에 멈춤(trap) 3번. 디스크가 느려서 걸린 시간 초과는 세지 않음</td><td>데몬을 다시 켤 때까지. 「끄기 설정」이 아님</td></tr>
+      </tbody>
+    </table></div>
+  </details>
+
+  <details>
+    <summary>플러그인 폴더 위치</summary>
+    <ul>
+      <li><b>설치 폴더</b> <code>&lt;install&gt;/plugins/</code>: 릴리즈는 exe 옆 <code>plugins\</code>, 개발 빌드는 저장소 루트 <code>plugins/</code>. 같은 id가 겹치면 이쪽이 이깁니다.</li>
+      <li><b>데이터 폴더</b> <code>&lt;data&gt;/plugins/</code>: 릴리즈는 exe 옆 <code>data\plugins\</code>, 개발 빌드는 <code>&lt;저장소&gt;/.engram-dev/plugins/</code>.</li>
+      <li>각 플러그인은 하위 폴더 하나이고 그 안에 <code>plugin.toml</code>(최대 256 KiB)이 있어야 합니다. 없으면 그 폴더는 목록에도 오류에도 나오지 않습니다.</li>
+      <li>데몬은 시작할 때 한 번만 훑습니다. 넣거나 뺀 뒤에는 데몬을 다시 켜야 합니다.</li>
+    </ul>
+  </details>
+
+  <details>
+    <summary>오류 사유로 실제 나오는 문장 (영문 그대로)</summary>
+    <ul>
+      <li><code>harness id "codex" is taken by a built-in harness</code> (예약어: claude · codex · shell)</li>
+      <li><code>plugin id "x" is already used by a plugin in the install folder or earlier in the data folder</code></li>
+      <li><code>api "0.2.0" is not supported; this host speaks "0.1.0"</code>: 더 새 Engram용으로 만든 플러그인</li>
+      <li><code>plugin.toml is not UTF-8</code> · <code>"plugin.toml" is over the 262144-byte limit</code> · <code>"…" resolves outside the plugin folder</code></li>
+      <li>선택 불가 사유: <code>available in a later version</code> (메뉴에는 한국어로 옮겨 보일 예정)</li>
+      <li>꺼짐: <code>3 traps within 60 s</code></li>
+    </ul>
+  </details>
+
+  <details>
+    <summary>목록 한 행에 담기는 것 (<code>harness.list</code>)</summary>
+    <p>id · 이름 · 출처(기본 제공/플러그인) · 고를 수 있나와 그 사유 · 모드(terminal, chat) · 플러그인 id · 폴더 · 상태 · 아이콘. 하네스를 하나도 등록 못 한 플러그인은 폴더 이름으로 Error 한 행이 됩니다. 메뉴는 상태가 아니라 「고를 수 있나」를 보고 회색 여부를 정합니다(TRD §3.5).</p>
+  </details>
+
+  <details>
+    <summary>확인한 파일</summary>
+    <ul>
+      <li><code>crates/engram-dashboard-daemon/src/harnesses.rs</code>: 훑을 폴더, 상태 → 목록 행, 「이후 버전」 사유</li>
+      <li><code>crates/engram-dashboard-plugin-host/src/registry.rs</code> · <code>manifest.rs</code> · <code>runtime.rs</code>: 훑기, 검사, 꺼짐 규칙</li>
+      <li><code>crates/engram-dashboard-daemon/src/lib.rs</code>: 시작 때 한 번 훑고 모듈 컴파일을 뒤로 넘기는 자리</li>
+      <li><code>src/commands/agentCommands.ts</code> · <code>src/i18n/ko.ts</code>: 오늘의 고정 메뉴 4항목</li>
+      <li><code>src/store/harnessStore.ts</code> · <code>src/store/eventBus.ts</code>: 목록 저장소와 변경 알림 (읽는 화면 없음)</li>
+      <li><code>scripts/build-release.ps1</code>: plugins 폴더 없음</li>
+      <li><code>docs/process/S52-agent-harness-plugins/s523b-plan.md</code> §0·§3, <code>trd-harness-id.md</code> §3.5·§3.7·§5, <code>docs/tracking.md</code> T-161·T-162·T-102, ADR-0436</li>
+    </ul>
+  </details>
+</section>
+
+</main>
+</body>
+</html>
