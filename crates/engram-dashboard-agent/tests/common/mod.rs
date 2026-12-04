@@ -26,5 +26,6 @@ pub fn script_child(windows: &str, unix: (&str, &str)) -> CommandSpec {
         args,
         env: vec![],
         cwd: PathBuf::from("."),
+        console_line: None,
     }
 }

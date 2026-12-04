@@ -792,6 +792,7 @@ impl AgentHarness for CodexBackend {
                     args,
                     env,
                     cwd,
+                    console_line: None,
                 })
             }
             AgentLaunch::Program { .. } => {
@@ -1901,6 +1902,7 @@ mod tests {
                 .to_vec(),
             env: vec![],
             cwd: PathBuf::from("."),
+            console_line: None,
         };
         let open = |command: &AgentLaunch| {
             crate::backend::open_spawn(
@@ -2414,6 +2416,7 @@ mod tests {
                 (FAKE_LOG_ENV.into(), log.to_string_lossy().into_owned()),
             ],
             cwd: PathBuf::from("."),
+            console_line: None,
         };
         FakeAppServer {
             spec,
@@ -3578,6 +3581,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             args: Vec::new(),
             env: Vec::new(),
             cwd: PathBuf::from("C:/workspace"),
+            console_line: None,
         };
         let thread = Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2222);
         let handshake = |resume: Option<Uuid>| {
@@ -4450,6 +4454,7 @@ mod terminal_capture_wiring {
                 ),
             ],
             cwd: std::env::temp_dir(),
+            console_line: None,
         };
 
         let (sink, seen) = recording_sink();
@@ -4547,6 +4552,7 @@ mod terminal_capture_wiring {
                 (LOCK_PATH_ENV.to_string(), lock_path.display().to_string()),
             ],
             cwd: std::env::temp_dir(),
+            console_line: None,
         };
 
         // Half ②: a spawn launched holding the same handle does not even start recovery.

@@ -3345,6 +3345,7 @@ mod tests {
             args: vec!["/c".into(), "echo select-probe".into()],
             env: vec![],
             cwd: std::path::PathBuf::from("."),
+            console_line: None,
         }
     }
 

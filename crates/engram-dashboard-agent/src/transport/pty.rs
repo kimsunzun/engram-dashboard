@@ -1,6 +1,6 @@
 //! PtyTransport — the AgentTransport implementation shared by console backends (claude/codex/gemini). Zero tauri imports, zero unsafe.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -9,12 +9,14 @@ use std::time::Duration;
 use engram_dashboard_base::panic::{contain, Caught};
 use engram_dashboard_base::sync;
 use engram_dashboard_platform::group::GroupOwner;
-use engram_dashboard_platform::pty::CLOSE_NEEDS_DRAIN;
+use engram_dashboard_platform::pty::{
+    env_entry_passable, spawn_console_line, ConsoleChild, PseudoConsole, CLOSE_NEEDS_DRAIN,
+};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
 use crate::output_core::OutputCore;
 use crate::transport::input_queue::{self, InputQueue};
-use crate::transport::spawn::{new_group_with, ChildGuard};
+use crate::transport::spawn::{new_group_with, ChildGuard, Reap};
 use crate::transport::AgentTransport;
 use crate::types::{
     CommandSpec, ControlCaps, InputCaps, InputEvent, OutputCaps, OutputEvent, PtyError,
@@ -26,15 +28,16 @@ use crate::types::{
 pub struct PtyTransport {
     /// `master` can be taken by both the watcher (natural-exit detection) and shutdown (kill), so it is Arc-shared; both `take()`, so it
     ///   is idempotent — the first closes the ConPTY, the later sees None.
-    master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
+    master: Arc<Mutex<Option<Master>>>,
     /// ★The writer thread **owns** it — taken in `start()` and moved; `None` afterwards★.
     ///
     /// ★Owned, not `Arc<Mutex<…>>`★: `portable_pty`'s writer **can be taken only once** (trait doc; unix `bail!`, Windows ConPTY
-    ///   `Option::take()`) and is `Send` but not `Sync`, so it belongs to **one thread**, the writer. This differs from the
+    ///   `Option::take()`) and is `Send` but not `Sync`, so it belongs to **one thread**, the writer. A console-line spawn stores
+    ///   its input pipe `File` here the same way. This differs from the
     ///   stdio side's `Arc<Mutex<Option<ChildStdin>>>` (there `shutdown()`'s `try_lock` cleanup requires sharing).
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     input: Arc<InputQueue>,
-    child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
+    child: Arc<Mutex<PtyChild>>,
     shutdown: Arc<AtomicBool>,
     /// Set (Release) by `shutdown()` once the master is destroyed; the pump loads it (Acquire) to know when it may stop draining — only
     ///   where [`CLOSE_NEEDS_DRAIN`] holds (rule = [`run_pump`]).
@@ -63,41 +66,18 @@ impl PtyTransport {
         cols: u16,
         rows: u16,
     ) -> Result<(PtyTransport, Option<u32>), PtyError> {
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| PtyError::SpawnFailed(format!("openpty: {e}")))?;
-
-        let cmd = build_pty_command(spec);
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| PtyError::SpawnFailed(format!("spawn: {e}")))?;
+        let (mut master, child) = spawn_into_pty(spec, cols, rows)?;
         let guard = ChildGuard::new(child);
         // ★The first step that can fail after launch = putting into the group; declare the guard before the group★ — a later failure drops
         //   locals in reverse order (group → guard). Reason = the `new_group_with` doc.
         let child_pid = guard.pid();
         let group = new_group_with(child_pid)?;
 
-        // The slave is unneeded after spawn — dropping it prevents an FD leak (and is needed for a normal ConPTY EOF).
-        drop(pair.slave);
-
         // ★Secure the reader/writer first, before loading the master★.
-        let reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| PtyError::SpawnFailed(format!("clone_reader: {e}")))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| PtyError::SpawnFailed(format!("take_writer: {e}")))?;
+        let (reader, writer) = master.take_ends()?;
 
         let transport = PtyTransport {
-            master: Arc::new(Mutex::new(Some(pair.master))),
+            master: Arc::new(Mutex::new(Some(master))),
             writer: Mutex::new(Some(writer)),
             input: Arc::new(InputQueue::new()),
             child: Arc::new(Mutex::new(guard.into_inner())),
@@ -109,6 +89,193 @@ impl PtyTransport {
         };
 
         Ok((transport, child_pid))
+    }
+}
+
+/// Opens the pseudo-terminal and starts `spec` in it — an argv spec through portable-pty, a console line
+///   ([`CommandSpec::console_line`]) through the platform's console: portable-pty quotes every argument itself and has no way
+///   to pass a line as is.
+/// ★Nothing that can fail runs after a start in either branch★ — `open` arms the spawn guard on the returned child at once
+///   (measured in the source: `transport/spawn.rs` `the_guard_is_armed_and_the_child_adopted_first_after_spawn`).
+fn spawn_into_pty(
+    spec: &CommandSpec,
+    cols: u16,
+    rows: u16,
+) -> Result<(Master, PtyChild), PtyError> {
+    let cmd = build_pty_command(spec);
+    match &spec.console_line {
+        None => spawn_argv(cmd, cols, rows),
+        Some(line) => spawn_line(spec, line, &cmd, cols, rows),
+    }
+}
+
+fn spawn_argv(cmd: CommandBuilder, cols: u16, rows: u16) -> Result<(Master, PtyChild), PtyError> {
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| PtyError::SpawnFailed(format!("openpty: {e}")))?;
+    let child = pair
+        .slave
+        .spawn_command(cmd)
+        .map_err(|e| PtyError::SpawnFailed(format!("spawn: {e}")))?;
+    // The slave is unneeded after spawn — dropping it prevents an FD leak (and is needed for a normal ConPTY EOF).
+    drop(pair.slave);
+    Ok((Master::Portable(pair.master), PtyChild::Portable(child)))
+}
+
+/// The child gets the environment the argv form would give it — `cmd`'s whole block: this process's environment, on
+///   Windows the registry's system and user `Environment` (portable-pty adds those), the terminal declaration and the
+///   profile. `iter_full_env_as_str` leaves out entries that are not UTF-8, and [`passable_env`] those no environment block
+///   can carry.
+// ADR-0439
+fn spawn_line(
+    spec: &CommandSpec,
+    line: &str,
+    cmd: &CommandBuilder,
+    cols: u16,
+    rows: u16,
+) -> Result<(Master, PtyChild), PtyError> {
+    let env = passable_env(cmd.iter_full_env_as_str());
+    let spawned = spawn_console_line(&spec.program, line, &env, &spec.cwd, cols, rows)
+        .map_err(|e| PtyError::SpawnFailed(format!("spawn: {e}")))?;
+    let master = Master::Console {
+        ends: Some((spawned.output, spawned.input)),
+        console: spawned.console,
+    };
+    Ok((master, PtyChild::Console(spawned.child)))
+}
+
+/// `entries` without the ones a child's environment block cannot carry (platform `pty::env_entry_passable`), each dropped
+///   with a warning naming it, never its value — portable-pty copies registry values as they are, so one bad entry would
+///   otherwise fail every console-line launch.
+fn passable_env<'a>(entries: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(String, String)> {
+    entries
+        .filter(|(name, value)| {
+            let passable = env_entry_passable(name, value);
+            if !passable {
+                tracing::warn!(name = ?logged_name(name), "console line env entry dropped: not passable");
+            }
+            passable
+        })
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
+}
+
+/// The part of a refused entry's name that is safe to log — up to a `=` after its first character or a NUL, whichever
+///   comes first: a registry value name such as `KEY=<secret>` would otherwise put the secret into the log.
+fn logged_name(name: &str) -> &str {
+    let cut = name
+        .char_indices()
+        .find(|&(at, c)| c == '\0' || (c == '=' && at > 0))
+        .map_or(name.len(), |(at, _)| at);
+    &name[..cut]
+}
+
+/// The pseudo-terminal a path runs in. Dropping it closes it — on Windows `ClosePseudoConsole`, which waits while output is
+///   unread ([`CLOSE_NEEDS_DRAIN`]).
+enum Master {
+    Portable(Box<dyn MasterPty + Send>),
+    /// ★`ends` is declared before `console`★ (fields drop in declaration order): if the ends were never taken (a failure
+    ///   before `open` took them), the output end closes first, so the console's close cannot wait on output nobody reads.
+    Console {
+        ends: Option<(std::fs::File, std::fs::File)>,
+        console: PseudoConsole,
+    },
+}
+
+impl Master {
+    /// The reader of the child's output and the writer of its input — once; a second call is an error.
+    fn take_ends(&mut self) -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>), PtyError> {
+        match self {
+            Master::Portable(master) => {
+                let reader = master
+                    .try_clone_reader()
+                    .map_err(|e| PtyError::SpawnFailed(format!("clone_reader: {e}")))?;
+                let writer = master
+                    .take_writer()
+                    .map_err(|e| PtyError::SpawnFailed(format!("take_writer: {e}")))?;
+                Ok((reader, writer))
+            }
+            Master::Console { ends, .. } => {
+                let (output, input) = ends
+                    .take()
+                    .ok_or_else(|| PtyError::SpawnFailed("the console ends were taken".into()))?;
+                Ok((Box::new(output), Box::new(input)))
+            }
+        }
+    }
+
+    fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+        match self {
+            Master::Portable(master) => master
+                .resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(|e| e.to_string()),
+            Master::Console { console, .. } => {
+                console.resize(cols, rows).map_err(|e| e.to_string())
+            }
+        }
+    }
+}
+
+/// The child a path started into its pseudo-terminal; exit statuses are the exit codes.
+pub(crate) enum PtyChild {
+    Portable(Box<dyn Child + Send + Sync>),
+    Console(ConsoleChild),
+}
+
+impl PtyChild {
+    fn try_wait(&mut self) -> io::Result<Option<u32>> {
+        match self {
+            PtyChild::Portable(child) => Ok(child.try_wait()?.map(|status| status.exit_code())),
+            PtyChild::Console(child) => child.try_wait(),
+        }
+    }
+
+    fn wait(&mut self) -> io::Result<u32> {
+        match self {
+            PtyChild::Portable(child) => child.wait().map(|status| status.exit_code()),
+            PtyChild::Console(child) => child.wait(),
+        }
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        match self {
+            PtyChild::Portable(child) => child.kill(),
+            PtyChild::Console(child) => child.kill(),
+        }
+    }
+}
+
+/// Both forms hold the process handle until dropped (the [`Reap`] requirement): portable-pty's child holds it, and so does
+///   [`ConsoleChild`].
+impl Reap for PtyChild {
+    fn pid(&self) -> Option<u32> {
+        match self {
+            PtyChild::Portable(child) => Reap::pid(child),
+            PtyChild::Console(child) => Some(child.pid()),
+        }
+    }
+
+    /// The portable form: the doc of the `Box<dyn portable_pty::Child>` implementation. The console form is `Ok` also when the
+    ///   child had already ended, and `Err` when `TerminateProcess` refused a child that has not finished ending.
+    fn kill_direct(&mut self) -> io::Result<()> {
+        match self {
+            PtyChild::Portable(child) => child.kill_direct(),
+            PtyChild::Console(child) => child.kill(),
+        }
+    }
+
+    fn try_reap(&mut self) -> io::Result<bool> {
+        Ok(self.try_wait()?.is_some())
     }
 }
 
@@ -252,10 +419,10 @@ impl AgentTransport for PtyTransport {
         //   (ADR-0083: reaper disposition is KeepAsIs only for shutdown, KeepDisableAutoRestore otherwise; the exit code is still
         //   needed for diagnostics). The watcher only drops the master; the pump produces the reason from try_wait's exit code.
         //
-        // ★Deadlock/double-wait safety★: WinChild::try_wait/wait/kill try_clone the internal proc handle and release the outer Mutex at
-        //   once, so the watcher holds our child Mutex **only briefly** (one try_wait) and sleeps — no deadlock against shutdown's
-        //   child.lock()+kill+wait. Windows has no zombie reaping and holding the handle preserves the exit code, so repeated retrieval by
-        //   watcher and pump is harmless.
+        // ★Deadlock/double-wait safety★: one try_wait never blocks (portable-pty's WinChild clones its process handle and releases its
+        //   inner Mutex at once; the console child's is a zero-timeout wait), so the watcher holds our child Mutex **only briefly** and
+        //   sleeps — no deadlock against shutdown's child.lock()+kill+wait. Windows has no zombie reaping and holding the handle preserves
+        //   the exit code, so repeated retrieval by watcher and pump is harmless.
         let watcher_child = self.child.clone();
         let watcher_master = self.master.clone();
         let watcher_shutdown = self.shutdown.clone();
@@ -318,7 +485,7 @@ impl AgentTransport for PtyTransport {
                     // On the kill path `shutdown`'s kill + wait may already have reaped the child, so this can be `None` — harmless
                     //   (reason `Killed`, code unused).
                     || match sync::lock(&child).try_wait() {
-                        Ok(Some(status)) => Some(status.exit_code() as i32),
+                        Ok(Some(code)) => Some(code as i32),
                         _ => None,
                     },
                 )
@@ -360,12 +527,7 @@ impl AgentTransport for PtyTransport {
     fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
         if let Some(master) = self.master.lock().expect("master poisoned").as_ref() {
             master
-                .resize(PtySize {
-                    rows,
-                    cols,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                })
+                .resize(cols, rows)
                 .map_err(|e| PtyError::SpawnFailed(format!("resize: {e}")))?;
         }
         Ok(())
@@ -470,6 +632,104 @@ mod tests {
         fn agent_list_updated(&self, _agents: Vec<AgentInfo>) {}
     }
 
+    /// Removes the folder [`shim_spec`] made when dropped.
+    pub(super) struct ShimDir(std::path::PathBuf);
+
+    impl Drop for ShimDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A console-line spec ([`CommandSpec::console_line`]) that runs `script` as `probe.cmd` with `args`, in a fresh folder whose
+    ///   name holds a space — written, not started.
+    pub(super) fn shim_spec(script: &str, args: &[&str]) -> (CommandSpec, ShimDir) {
+        use engram_dashboard_platform::shell::{launch_command, ResolvedProgram};
+        let root = std::env::temp_dir().join(format!("engram-pty-shim-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("shim dir");
+        std::fs::create_dir_all(&dir).expect("shim folder");
+        let program = dir.join("probe.cmd");
+        std::fs::write(&program, script).expect("shim file");
+        let resolved = ResolvedProgram {
+            path: program,
+            shim: true,
+        };
+        let launch = launch_command(&resolved, args.iter().map(|a| a.to_string()).collect())
+            .expect("the shim rule accepts the args");
+        (
+            CommandSpec::from_launch(launch, Vec::new(), dir),
+            ShimDir(root),
+        )
+    }
+
+    #[test]
+    fn an_env_entry_no_block_can_carry_is_dropped_and_the_rest_kept() {
+        let entries = [
+            ("PATH", "C:\\bin"),
+            ("", "default value"),
+            ("A=B", "x"),
+            ("NUL", "x\0y"),
+            ("TERM", "xterm-256color"),
+        ];
+        assert_eq!(
+            passable_env(entries.into_iter()),
+            vec![
+                ("PATH".to_string(), "C:\\bin".to_string()),
+                ("TERM".to_string(), "xterm-256color".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dropped_entry_is_logged_without_what_follows_a_late_equals_or_a_nul() {
+        for (name, logged) in [
+            ("KEY=secret", "KEY"),
+            ("KEY\0secret", "KEY"),
+            ("=C:", "=C:"),
+            ("=C:=x", "=C:"),
+            ("PLAIN", "PLAIN"),
+            ("", ""),
+        ] {
+            assert_eq!(logged_name(name), logged, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_launch_becomes_a_spec_of_the_same_form() {
+        use engram_dashboard_platform::shell::LaunchCommand;
+        let cwd = std::path::PathBuf::from(".");
+        let line = CommandSpec::from_launch(
+            LaunchCommand::ConsoleLine {
+                program: "cmd.exe".into(),
+                line: "/d /s /c \"x\"".into(),
+            },
+            vec![("K".into(), "V".into())],
+            cwd.clone(),
+        );
+        assert_eq!(line.program, "cmd.exe");
+        assert!(line.args.is_empty());
+        assert_eq!(line.console_line.as_deref(), Some("/d /s /c \"x\""));
+        assert_eq!(line.env, vec![("K".to_string(), "V".to_string())]);
+        let direct = CommandSpec::from_launch(
+            LaunchCommand::Direct {
+                program: "tool.exe".into(),
+                args: vec!["a b".into()],
+            },
+            Vec::new(),
+            cwd,
+        );
+        assert_eq!(direct.args, vec!["a b".to_string()]);
+        assert_eq!(direct.console_line, None);
+        let (shim, _dir) = shim_spec("", &["a b"]);
+        assert!(shim.args.is_empty());
+        assert!(
+            shim.console_line
+                .as_deref()
+                .is_some_and(|line| line.ends_with(r#"probe.cmd" "a b"""#)),
+            "{shim:?}"
+        );
+    }
+
     // ── Terminal declaration env (TERM/COLORTERM) ──
 
     fn spec_with_env(env: Vec<(String, String)>) -> CommandSpec {
@@ -478,6 +738,7 @@ mod tests {
             args: Vec::new(),
             env,
             cwd: std::path::PathBuf::from("."),
+            console_line: None,
         }
     }
 
@@ -828,6 +1089,7 @@ mod input_seen_latch {
             args: vec!["/c".into(), "echo".into(), text.into()],
             env: vec![],
             cwd: std::path::PathBuf::from("."),
+            console_line: None,
         }
     }
 
@@ -945,8 +1207,20 @@ mod conpty_wedge {
             ],
             env: vec![],
             cwd: std::path::PathBuf::from("."),
+            console_line: None,
         };
-        let (transport, _pid) = PtyTransport::open(&spec, 80, 24).expect("open");
+        shutdown_unwedges_a_blocked_write(&spec);
+    }
+
+    /// The same for the console-line form — its input is the platform console's pipe, not portable-pty's.
+    #[test]
+    fn shutdown_unwedges_a_blocked_write_of_a_console_line() {
+        let (spec, _dir) = super::tests::shim_spec("@ping -n 60 127.0.0.1\r\n", &[]);
+        shutdown_unwedges_a_blocked_write(&spec);
+    }
+
+    fn shutdown_unwedges_a_blocked_write(spec: &CommandSpec) {
+        let (transport, _pid) = PtyTransport::open(spec, 80, 24).expect("open");
 
         // ★Take it out **before** the production code does★ — this makes the instrumentation possible; start()'s writer spawn is skipped
         //   (module doc above).
@@ -1042,6 +1316,7 @@ mod contained_pump {
             args: vec!["/c".into(), "echo".into(), "x".into()],
             env: vec![],
             cwd: std::path::PathBuf::from("."),
+            console_line: None,
         };
         let (transport, _pid) = PtyTransport::open(&spec, 80, 24).expect("open");
         let marks = Arc::new(Marks::default());
@@ -1115,13 +1390,29 @@ mod kill_mid_burst {
             args,
             env: vec![],
             cwd: std::path::PathBuf::from("."),
+            console_line: None,
         }
     }
 
     #[test]
     fn a_kill_mid_burst_returns_promptly_and_ends_killed() {
         let burst = BurstFile::create();
-        let (transport, _pid) = PtyTransport::open(&grandchild_spew(&burst), 80, 24).expect("open");
+        kill_mid_burst_returns_promptly_and_ends_killed(&grandchild_spew(&burst));
+    }
+
+    /// The same for the console-line form — the platform console's close obeys the same drain rule.
+    #[test]
+    fn a_kill_mid_burst_of_a_console_line_returns_promptly_and_ends_killed() {
+        let burst = BurstFile::create();
+        let (spec, _dir) = super::tests::shim_spec(
+            "@powershell.exe -NoProfile -ExecutionPolicy Bypass -File %1\r\n",
+            &[&burst.0.to_string_lossy()],
+        );
+        kill_mid_burst_returns_promptly_and_ends_killed(&spec);
+    }
+
+    fn kill_mid_burst_returns_promptly_and_ends_killed(spec: &CommandSpec) {
+        let (transport, _pid) = PtyTransport::open(spec, 80, 24).expect("open");
         let statuses = CapturingStatusSink::new();
         let core = Arc::new(OutputCore::new(
             uuid::Uuid::new_v4(),
@@ -1168,6 +1459,71 @@ mod kill_mid_burst {
     }
 }
 
+/// The console-line form ([`CommandSpec::console_line`]) through the whole path — ★launches a real child process★ (a `.cmd` shim,
+///   so Windows only): the child's real command line, output, input, natural exit and its code.
+#[cfg(all(test, windows))]
+mod console_line {
+    use super::tests::{shim_spec, CapturingStatusSink};
+    use super::*;
+    use crate::output_core::TurnWiring;
+    use crate::types::{AgentStatus, StatusSink};
+    use engram_dashboard_base::testing::wait_until;
+
+    #[test]
+    fn a_console_line_spec_starts_with_its_line_takes_input_and_exits_by_itself() {
+        let (spec, _dir) = shim_spec(
+            "@echo engram-console-line %1\r\n@set /p _=\r\n@exit /b 3\r\n",
+            &["marker"],
+        );
+        let line = spec.console_line.clone().expect("a console-line spec");
+        let (transport, pid) = PtyTransport::open(&spec, 80, 24).expect("open");
+        let pid = pid.expect("the child's pid");
+        let member = transport
+            .group
+            .downgrade()
+            .expect("Windows has a group")
+            .pin_member(pid, false)
+            .expect("pin")
+            .expect("the child is in the group and waits for input");
+        let cmdline = member.facts().cmdline.clone();
+        drop(member);
+        assert!(
+            cmdline.ends_with(&format!(" {line}")),
+            "the child's command line is not the program and the line as given: {cmdline}"
+        );
+
+        let statuses = CapturingStatusSink::new();
+        let core = Arc::new(OutputCore::new(
+            uuid::Uuid::new_v4(),
+            0,
+            statuses.clone() as Arc<dyn StatusSink>,
+            TurnWiring::detached(),
+        ));
+        transport.start(core.clone());
+        assert!(
+            wait_until(Duration::from_secs(10), || {
+                String::from_utf8_lossy(&core.terminal_tail(4096))
+                    .contains("engram-console-line marker")
+            }),
+            "the shim's output never reached the pump"
+        );
+        transport
+            .send_input(InputEvent::Raw(b"go\r\n".to_vec()))
+            .expect("within the queue cap");
+        assert!(
+            wait_until(Duration::from_secs(10), || !core.status().is_live()),
+            "the child did not end after its input — the input or the natural-exit watcher did not work"
+        );
+        core.join_pump(Duration::from_secs(5));
+        assert!(
+            matches!(core.status(), AgentStatus::Exited { code: Some(3) }),
+            "{:?}",
+            core.status()
+        );
+        transport.shutdown();
+    }
+}
+
 /// A PTY agent that exits on its own while a same-group descendant ignores the hang-up and keeps the terminal open — the session
 ///   must still finish and the descendant must end (ADR-0430). Unix only: the fixture is `sh`, and the case is the unix process
 ///   group (on Windows closing the pseudo console ends its clients).
@@ -1202,6 +1558,7 @@ mod natural_exit_with_a_lingering_descendant {
             args: vec!["-c".into(), script.into()],
             env: vec![],
             cwd: dir.clone(),
+            console_line: None,
         };
         let (transport, _pid) = PtyTransport::open(&spec, 80, 24).expect("open");
         let core = Arc::new(OutputCore::new(

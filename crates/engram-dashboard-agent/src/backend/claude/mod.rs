@@ -331,6 +331,7 @@ impl AgentHarness for ClaudeBackend {
                     args,
                     env,
                     cwd,
+                    console_line: None,
                 }
             }
             // A `Program` launch is resolved by its kind and never reaches this harness, but it is handled defensively.
@@ -339,6 +340,7 @@ impl AgentHarness for ClaudeBackend {
                 args: args.clone(),
                 env,
                 cwd,
+                console_line: None,
             },
         })
     }
@@ -6137,6 +6139,7 @@ mod tests {
             ],
             env: vec![],
             cwd: PathBuf::from("."),
+            console_line: None,
         };
         let parts = crate::backend::open_spawn(
             crate::backend::native::native_harness(&json(vec![])).expect("a native launch"),
@@ -6391,6 +6394,7 @@ mod tests {
                 .to_vec(),
             env: vec![],
             cwd: PathBuf::from("."),
+            console_line: None,
         };
         let (t, pid) = StdioTransport::open(&probe, true, None).expect("open");
         assert!(leftover_cleaner(&t, pid, None).is_some());

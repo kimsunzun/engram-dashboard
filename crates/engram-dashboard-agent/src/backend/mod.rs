@@ -1240,6 +1240,7 @@ mod tests {
             args: vec!["/c".into(), "echo shape-probe".into()],
             env: vec![],
             cwd: std::path::PathBuf::from("."),
+            console_line: None,
         };
         for c in &mail_eligibility_samples() {
             let shape = transport_shape(c);

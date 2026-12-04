@@ -516,7 +516,7 @@ fn set_file_info<T>(
 // A FACILITY_WIN32 HRESULT (`0x8007xxxx`) turns back into the original Win32 code in its low 16 bits — carrying the HRESULT as the
 //   OS code would make `kind()` `Uncategorized`, unreadable to the classifiers above.
 #[cfg(windows)]
-fn win32_io_error(e: windows::core::Error) -> io::Error {
+pub(crate) fn win32_io_error(e: windows::core::Error) -> io::Error {
     let hresult = e.code().0 as u32;
     if hresult & 0xFFFF_0000 == 0x8007_0000 {
         io::Error::from_raw_os_error((hresult & 0xFFFF) as i32)

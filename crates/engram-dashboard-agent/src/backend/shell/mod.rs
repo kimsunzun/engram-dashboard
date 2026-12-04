@@ -61,6 +61,7 @@ impl AgentHarness for ShellBackend {
                 args: args.clone(),
                 env,
                 cwd,
+                console_line: None,
             }),
             AgentLaunch::Harness { .. } => {
                 unreachable!("ShellBackend handles only the Program launch. dispatch bug.")

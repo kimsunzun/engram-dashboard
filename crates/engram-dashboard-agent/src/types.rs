@@ -448,8 +448,35 @@ pub enum Disposition {
 pub struct CommandSpec {
     pub program: String,
     pub args: Vec<String>,
+    /// `Some` = start `program` with this text appended to its command line as is, instead of `args` (then empty) — the
+    ///   platform's `shell::LaunchCommand::ConsoleLine`, a Windows script shim behind `cmd.exe`. Only the PTY transport
+    ///   starts it; the pipe transports refuse it (`transport::spawn::spawn_piped`).
+    pub console_line: Option<String>,
     pub env: Vec<(String, String)>,
     pub cwd: std::path::PathBuf,
+}
+
+impl CommandSpec {
+    /// The spec that starts `launch` (the platform's `shell::launch_command`) with `env` in `cwd`.
+    // ADR-0439
+    pub fn from_launch(
+        launch: engram_dashboard_platform::shell::LaunchCommand,
+        env: Vec<(String, String)>,
+        cwd: std::path::PathBuf,
+    ) -> Self {
+        use engram_dashboard_platform::shell::LaunchCommand;
+        let (program, args, console_line) = match launch {
+            LaunchCommand::Direct { program, args } => (program, args, None),
+            LaunchCommand::ConsoleLine { program, line } => (program, Vec::new(), Some(line)),
+        };
+        Self {
+            program,
+            args,
+            console_line,
+            env,
+            cwd,
+        }
+    }
 }
 
 // ── ADR-0086: control channel entry (MCP) — agent seam ──────────────────────────────────────

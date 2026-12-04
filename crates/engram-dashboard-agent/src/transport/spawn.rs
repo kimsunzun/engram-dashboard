@@ -30,7 +30,8 @@ use engram_dashboard_platform::spawn::{hide_console_window, prepare_group_member
 use crate::output_core::OutputCore;
 use crate::types::{CommandSpec, PtyError};
 
-/// A child [`ChildGuard`] can hold — a std `Child` and a portable-pty child end and reap by the same rule.
+/// A child [`ChildGuard`] can hold — a std `Child`, a portable-pty child and the PTY path's [`crate::transport::pty::PtyChild`] end and
+///   reap by the same rule.
 ///
 /// ★An implementation must hold the child's process handle until it is reaped★ — [`new_group_with`] opens the child by the guard's pid,
 ///   and a held handle keeps that pid from reuse; both close it on drop.
@@ -38,7 +39,7 @@ pub(crate) trait Reap {
     /// `None` = the pid is unknown — the child cannot be put into the group.
     fn pid(&self) -> Option<u32>;
     /// Requests the direct child to end — does not wait; `Ok` if already ended. ★On Windows `Ok` does not mean the request took effect★
-    ///   (docs of both implementations).
+    ///   (docs of each implementation).
     fn kill_direct(&mut self) -> io::Result<()>;
     /// Reaps and returns `true` if it has ended · `false` if it is still running — does not wait. `Err` = cannot ask whether it has ended.
     fn try_reap(&mut self) -> io::Result<bool>;
@@ -235,6 +236,13 @@ pub(crate) struct PipedChild {
 ///   = head of the failure message (`"{what} spawn: …"`).
 // ADR-0291
 pub(crate) fn spawn_piped(spec: &CommandSpec, what: &str) -> Result<PipedChild, PtyError> {
+    // A console line needs the raw command line only the PTY path passes (`transport::pty`); starting `program` without it
+    //   would run something else.
+    if spec.console_line.is_some() {
+        return Err(PtyError::SpawnFailed(format!(
+            "{what} spawn: a console line starts only in a terminal"
+        )));
+    }
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args);
     cmd.current_dir(&spec.cwd);
@@ -465,8 +473,29 @@ mod tests {
         assert_adoption_is_the_first_fallible_step_after_spawn(
             "transport/pty.rs",
             body(&pty_code, "fn open("),
-            ".spawn_command(",
+            "spawn_into_pty(",
         );
+        // `open` spawns through `spawn_into_pty`, which hands the child back from one of these two — nothing fallible may follow
+        //   the start there either, or that failure leaves the child without a guard.
+        for (function, spawned) in [
+            ("fn spawn_argv(", ".spawn_command("),
+            ("fn spawn_line(", "spawn_console_line("),
+        ] {
+            let code = body(&pty_code, function);
+            let spawn_at = code.find(spawned).unwrap_or_else(|| {
+                panic!("transport/pty.rs: `{spawned}` is missing in `{function}` — this entry's premise is stale")
+            });
+            let spawn_step = spawn_at + code[spawn_at..].find('?').expect("the `?` of the spawn");
+            assert_no_early_exit(
+                "transport/pty.rs",
+                &code[spawn_step + 1..],
+                "after the start",
+            );
+            assert!(
+                !code[spawn_step + 1..].contains('?'),
+                "transport/pty.rs: `{function}` has a fallible step after the start — there is no guard there"
+            );
+        }
 
         for (file, src) in [
             ("transport/stdio.rs", stdio),
@@ -505,6 +534,22 @@ mod tests {
                 "{file}: the link creates the group directly — group adoption goes only through `new_group_with` under the guard"
             );
         }
+    }
+
+    /// A console-line spec does not start through the pipes — without the raw command line the program would run with other arguments.
+    #[test]
+    fn spawn_piped_refuses_a_console_line() {
+        let spec = CommandSpec {
+            program: "cmd.exe".into(),
+            args: Vec::new(),
+            console_line: Some("/d /s /c \"exit\"".into()),
+            env: Vec::new(),
+            cwd: std::path::PathBuf::from("."),
+        };
+        let Err(PtyError::SpawnFailed(reason)) = spawn_piped(&spec, "probe") else {
+            panic!("a console-line spec started through the pipes");
+        };
+        assert!(reason.contains("console line"), "{reason}");
     }
 
     /// The early-return finder of the item above is not blind — it catches `return` and `let … else` and does not catch `if … else`.

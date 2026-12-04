@@ -5956,6 +5956,7 @@ mod tests {
             args: args.iter().map(|s| s.to_string()).collect(),
             env: vec![],
             cwd: std::path::PathBuf::from("."),
+            console_line: None,
         }
     }
 
@@ -5966,6 +5967,7 @@ mod tests {
             args,
             env: vec![],
             cwd: std::path::PathBuf::from("."),
+            console_line: None,
         };
         CodexAppServerTransport::open(&spec, true, None, start_open(), None, None).expect("open")
     }
@@ -12304,6 +12306,7 @@ mod tests {
             args: Vec::new(),
             env: Vec::new(),
             cwd: std::path::PathBuf::from("C:/workspace"),
+            console_line: None,
         };
         let plan = super::super::app_server_open(&spec, Some(uuid::Uuid::new_v4()), &artifacts)
             .expect("the open plan");

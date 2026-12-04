@@ -229,7 +229,7 @@ pub fn launch_command(
 /// One item quoted by the Windows argv convention (`ArgvQuote`, as portable-pty's `append_quoted` spells it): left as is
 /// unless it is empty or holds a space, TAB, LF, VT or `"`; otherwise inside quotes, with each inner `"` as `\"` and the
 /// backslashes right before an inner `"` or the closing quote doubled.
-fn argv_quoted(item: &str) -> String {
+pub(crate) fn argv_quoted(item: &str) -> String {
     if !item.is_empty() && !item.contains([' ', '\t', '\n', '\u{b}', '"']) {
         return item.to_owned();
     }

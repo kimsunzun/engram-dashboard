@@ -135,6 +135,7 @@ fn spec(program: &str, args: &[&str]) -> CommandSpec {
         args: args.iter().map(|s| s.to_string()).collect(),
         env: vec![],
         cwd: PathBuf::from("."),
+        console_line: None,
     }
 }
 
