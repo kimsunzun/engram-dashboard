@@ -1,10 +1,54 @@
 {
-  "about": "AgentHarness::materialize (WIT materialize) of the native claude and codex harnesses through the dispatch (backend::materialize, which confines writes to the volatile folder), then AgentHarness::build_spec with the artifacts (WIT terminal-launch; chat = the JSON-mode launch). input = the launch-req fields the translation reads: harness, mode (terminal | chat), extra_args, cwd, kit (volatile_dir = the launch folder; instructions_text = the text of instructions_file, which the host passes in), launch = {resume: a resumed spawn of the stored session, control: with the control endpoint}; constants = the session ids, the control endpoint (agent id, epoch, url, token, mcp-config file per harness, CLI path, grants, mail_allowed, and the token and token-env placeholders a guest gets in mail-attachment) and the profile env every case shares. expected.ops = the write_file / link_dir operations the harness asks for, in order, also when the result is a refusal (the guest's ops); expected.result = {ok: {artifacts, launch}} or {err: the refusal text}; launch = {ok: {program, args, env, cwd}} or {err}. The guest must reproduce every case; a case's guest_rules name the only spots compared differently (comparison says how) — the control-channel env names and PATH entry the host adds, the token-env placeholder the host substitutes, the confinement refusal the host gives in place of the guest's answer.",
+  "about": "AgentHarness::materialize (WIT materialize) of the native claude and codex harnesses through the dispatch (backend::materialize, which confines writes to the volatile folder), then AgentHarness::build_spec with the artifacts (WIT terminal-launch; chat = the JSON-mode launch). input = the launch-req fields the translation reads: harness, mode (terminal | chat), extra_args, cwd, kit (volatile_dir = the launch folder; instructions_text = the text of instructions_file, which the host passes in), launch = {resume: a resumed spawn of the stored session, control: with the control endpoint}; constants = the session ids, the control endpoint (agent id, epoch, url, token, mcp-config file per harness, CLI path, grants, mail_allowed, and the token and token-env placeholders a guest gets in mail-attachment) and the profile env every case shares. expected.ops = the write_file / link_dir operations the harness asks for, in order, also when the result is a refusal (the guest's ops); expected.result = {ok: {artifacts, launch}} or {err: the refusal text}; launch = {ok: {program, args, env, cwd}} or {err}. The guest must reproduce every terminal case; a case's guest_rules turn the native answer into the guest expectation (comparison says how) — the control-channel env names and PATH entry the host adds are taken out, the token-env placeholder stands where the host substituted ENGRAM_TOKEN, and where the host refused an op the result is the guest's own materialize answer (artifacts, no launch: the guest test calls terminal-launch only where the expectation holds a launch). native_cases = the chat cases (native chat.legacy until S52.5).",
   "normalization": "<root> = a fixed fake root (never on disk); every spelling of it in a path field, an argument or a refusal (native, forward slashes, backslashes doubled up to three times by quoting) is the token, and the path after it is written with /. An op's path (write_file path, link_dir link) under the launch folder is written relative to it with / — as a WIT fs-op gives it; link_dir target stays absolute. Text holding a hook command rewritten with its folder — write_file contents, hook_args, hook_config, launch arguments that are hook lines, hook-path-unsafe refusals — is kept as written: that folder is //localhost/golden/root/… in forward-slash text on every OS (so the codex trust hashes do not depend on the OS either). <session-flags> = codex's session-flags source in a hook trust key as the recording OS spells it (Windows: C:\\<session-flags>\\config.toml), in any quoting; the other OS's spelling is not the token. PATH in launch env is joined with ;. Budget cases without hooks use a relative cwd so the terminal --cd count is the same on every OS. On the native recording the host console wrapping (Windows cmd.exe /c) is taken off the launch; guest output is compared as it is, nothing is unwrapped (the WIT launch-spec says the guest never wraps).",
-  "comparison": "Recorded from the native code on Windows (host-os windows); CI replays these goldens on Windows only. Compare a case by building the guest's answer in the shape of expected, applying the case's guest_rules (if any) to both sides, then comparing exactly: nothing else is exempt. Each guest rule names one spot of the recorded expected by a JSON pointer (at, RFC 6901) and says what happens there. Rules apply in their listed order. Transforms change both sides the same way: strip_prefix P = every string at the spot loses a leading P; remove_env [names] = the env pairs with those names go; unprepend_path D = the PATH value (entries joined with ;) loses its first entry when that entry is D; replace {from, to} = every from in the string at the spot becomes to. host_replaces {guest} = the host replaces the guest's answer at the spot after the call: on the expected side the spot becomes guest (what the guest must answer there), the guest side stays as it is. Then the skips: skip W = the entry at the spot goes; an object member goes from both sides, an array element goes from expected only (a line the guest does not produce; remove array elements from the highest index down). W is native-only (native behaviour the WIT contract cannot carry), host-answered (the host answers itself and never calls the guest) or host-set (the host sets the value; the guest's answer has none). A skip names one value, never a whole array or object; the only exception is /result, skipped only where the WIT gives the guest no way to give the native answer. os_dependent = the cases whose native answer depends on the host OS (they count codex's session-flags source, which each OS spells with a different length); the native replay skips exactly these on an OS other than Windows. A guest replaying with host-os windows compares them like every other case.",
+  "comparison": "Recorded from the native code on Windows (host-os windows); CI replays these goldens on Windows only. A case's expected value is the native recording. Its guest_rules, applied in their listed order to the expected side only, turn it into the guest expectation; the guest's raw answer, built in the same shape, is then compared with that expectation exactly. No rule changes the guest's answer, so a guest that does the host's work (sets an env name the host sets, puts the folder the host prepends on PATH, writes the value the host substitutes instead of the placeholder, writes an absolute path where the WIT gives a relative one) fails. Each rule names one spot of expected by a JSON pointer (at, RFC 6901): host_replaces {guest} = the spot becomes guest (the guest's own answer where the host answers in its place); remove_env [names] = the env pairs with those names go (the host sets them); unprepend_path D = the PATH value (entries joined with ;) loses its first entry D (the host puts it first); placeholder {host_value, placeholder} = the one occurrence of host_value (the exact field the host fills) in the string at the spot becomes placeholder (the guest writes the placeholder the WIT gives it, the host substitutes the value after the call; the same text anywhere else is the guest's as written); strip_prefix P = every string at the spot loses a leading P (native wrote an absolute path where the guest writes it relative). skip {kind, guest_may_carry} = the object member at the spot goes from the expectation; kind = native-only (native behaviour the WIT contract cannot carry), host-answered (the host answers itself and never calls the guest), host-set (the host sets the value) or host-observed (the host's record of what it did, not a guest output). guest_may_carry false = the guest's answer must not hold that member either; true = the WIT gives the guest a value there that cannot be compared, so that member is taken off the guest's answer before the compare — the only change ever made to the guest's side. A skip names an object member holding a single value; only /result (where the WIT gives the guest no way to give the native answer) and /written (host-observed) may hold an array or object. native_cases = cases that pin native code the guest does not implement (why says which); the guest crate does not replay them. os_dependent = the cases whose native answer depends on the host OS (they count codex's session-flags source, which each OS spells with a different length); the native replay skips exactly these on an OS other than Windows. A guest replaying with host-os windows compares them like every other case.",
   "os_dependent": [
     "codex/terminal/budget-exceeded-by-hooks"
   ],
+  "native_cases": {
+    "why": "chat mode stays on native chat.legacy until S52.5 — not a guest export; the guest crate replays the terminal cases only",
+    "ids": [
+      "claude/chat/noop-kit",
+      "claude/chat/real-empty-without-volatile",
+      "codex/chat/noop-kit",
+      "codex/chat/real-empty-without-volatile",
+      "claude/chat/full-kit",
+      "claude/chat/full-kit-resume-with-control",
+      "codex/chat/config-and-priming",
+      "codex/chat/config-and-priming-resume-with-control",
+      "codex/chat/instructions-hash-unchanged",
+      "codex/chat/instructions-blank",
+      "codex/chat/hooks-assembled",
+      "codex/chat/raw-hooks-table-line-last-wins",
+      "codex/chat/passthrough-hooks-with-hook-inputs",
+      "codex/chat/passthrough-hooks-without-hook-inputs",
+      "codex/chat/raw-not-a-list",
+      "codex/chat/raw-item-not-a-string",
+      "codex/chat/raw-line-without-equals",
+      "codex/chat/raw-line-empty-key",
+      "codex/chat/raw-line-leading-dash",
+      "codex/chat/raw-line-ampersand",
+      "codex/chat/raw-line-percent",
+      "codex/chat/raw-line-odd-quotes",
+      "codex/chat/raw-line-even-quotes-and-apostrophe",
+      "codex/chat/raw-hooks-line-unreadable-toml",
+      "codex/chat/raw-hooks-line-too-deep",
+      "codex/chat/raw-hooks-line-float",
+      "codex/chat/raw-hooks-state-duplicate-trimmed-keys",
+      "codex/chat/raw-hooks-line-with-ampersand-is-assembled",
+      "codex/chat/hook-dir-unsafe",
+      "codex/chat/budget-exceeded-by-raw-line",
+      "codex/chat/budget-exceeded-by-hooks",
+      "codex/chat/skills-and-extra-roots",
+      "codex/chat/skill-name-upper",
+      "codex/chat/skill-name-colon",
+      "codex/chat/skill-name-too-long",
+      "codex/chat/skill-name-empty",
+      "codex/chat/skills-same-name",
+      "codex/chat/skills-without-volatile",
+      "codex/chat/extra-root-relative"
+    ]
+  },
   "constants": {
     "endpoint": {
       "agent_id": "33333333-3333-4333-8333-333333333333",
@@ -953,14 +997,14 @@
               "ENGRAM_CLI_EXE"
             ]
           },
-          "why": "the host's control-channel injection (WIT mail-attachment: the host sets the variable that carries the token); every other pair, the profile env and its order included, is the guest's"
+          "why": "the host's control-channel injection (WIT mail-attachment: the host sets the variable that carries the token) — a guest that sets any of these names fails; every other pair, the profile env and its order included, is the guest's"
         },
         {
           "at": "/result/ok/launch/ok/env",
           "rule": {
             "unprepend_path": "/golden/bin"
           },
-          "why": "the host puts the engram CLI folder first on PATH of a launch with the control channel; the rest of PATH is the guest's"
+          "why": "the host puts the engram CLI folder first on PATH of a launch with the control channel — a guest that prepends it fails; the rest of PATH is the guest's"
         }
       ],
       "expected": {
@@ -1353,14 +1397,14 @@
               "ENGRAM_CLI_EXE"
             ]
           },
-          "why": "the host's control-channel injection (WIT mail-attachment: the host sets the variable that carries the token); every other pair, the profile env and its order included, is the guest's"
+          "why": "the host's control-channel injection (WIT mail-attachment: the host sets the variable that carries the token) — a guest that sets any of these names fails; every other pair, the profile env and its order included, is the guest's"
         },
         {
           "at": "/result/ok/launch/ok/env",
           "rule": {
             "unprepend_path": "/golden/bin"
           },
-          "why": "the host puts the engram CLI folder first on PATH of a launch with the control channel; the rest of PATH is the guest's"
+          "why": "the host puts the engram CLI folder first on PATH of a launch with the control channel — a guest that prepends it fails; the rest of PATH is the guest's"
         }
       ],
       "expected": {
@@ -2348,42 +2392,12 @@
                     "skill_roots": [
                       "<root>/data/launch/a-1/engram"
                     ]
-                  },
-                  "launch": {
-                    "ok": {
-                      "args": [
-                        "--permission-mode",
-                        "bypassPermissions",
-                        "--session-id",
-                        "11111111-1111-4111-8111-111111111111",
-                        "--system-prompt-snapshot",
-                        "off",
-                        "--plugin-dir",
-                        "<root>/data/launch/a-1/engram"
-                      ],
-                      "cwd": "<root>/work",
-                      "env": [
-                        [
-                          "PATH",
-                          "/golden/sys;/golden/tools"
-                        ],
-                        [
-                          "GOLDEN_FLAG",
-                          "1"
-                        ],
-                        [
-                          "DISABLE_AUTOUPDATER",
-                          "1"
-                        ]
-                      ],
-                      "program": "claude"
-                    }
                   }
                 }
               }
             }
           },
-          "why": "the host runs the ops confined to the launch folder (launch::place_in_volatile) and refuses the op that breaks it with this text; the guest still asks for every op (ops) and its own answer is guest"
+          "why": "the host runs the ops confined to the launch folder (launch::place_in_volatile), refuses the op that breaks it with this text and never calls terminal-launch; the guest still asks for every op (ops, binding) and its own materialize answer is guest — its artifacts, no launch"
         }
       ],
       "expected": {
@@ -2917,24 +2931,24 @@
               "ENGRAM_CLI_EXE"
             ]
           },
-          "why": "the host's control-channel injection (WIT mail-attachment: the host sets the variable that carries the token); every other pair, the profile env and its order included, is the guest's"
+          "why": "the host's control-channel injection (WIT mail-attachment: the host sets the variable that carries the token) — a guest that sets any of these names fails; every other pair, the profile env and its order included, is the guest's"
         },
         {
           "at": "/result/ok/launch/ok/env",
           "rule": {
             "unprepend_path": "/golden/bin"
           },
-          "why": "the host puts the engram CLI folder first on PATH of a launch with the control channel; the rest of PATH is the guest's"
+          "why": "the host puts the engram CLI folder first on PATH of a launch with the control channel — a guest that prepends it fails; the rest of PATH is the guest's"
         },
         {
           "at": "/result/ok/launch/ok/args/15",
           "rule": {
-            "replace": {
-              "from": "{mcp_token_env:golden-nonce}",
-              "to": "ENGRAM_TOKEN"
+            "placeholder": {
+              "host_value": "bearer_token_env_var='ENGRAM_TOKEN'",
+              "placeholder": "bearer_token_env_var='{mcp_token_env:golden-nonce}'"
             }
           },
-          "why": "the guest writes mail-attachment's token-env-placeholder where the name of the token variable stands; the host substitutes it after the call"
+          "why": "the field naming the token variable in the harness's MCP server line: the guest writes mail-attachment's token-env-placeholder there and the host substitutes ENGRAM_TOKEN after the call — a guest that writes ENGRAM_TOKEN there fails; any other ENGRAM_TOKEN text (a caller's) is the guest's as written"
         }
       ],
       "expected": {
@@ -5156,24 +5170,24 @@
               "ENGRAM_CLI_EXE"
             ]
           },
-          "why": "the host's control-channel injection (WIT mail-attachment: the host sets the variable that carries the token); every other pair, the profile env and its order included, is the guest's"
+          "why": "the host's control-channel injection (WIT mail-attachment: the host sets the variable that carries the token) — a guest that sets any of these names fails; every other pair, the profile env and its order included, is the guest's"
         },
         {
           "at": "/result/ok/launch/ok/env",
           "rule": {
             "unprepend_path": "/golden/bin"
           },
-          "why": "the host puts the engram CLI folder first on PATH of a launch with the control channel; the rest of PATH is the guest's"
+          "why": "the host puts the engram CLI folder first on PATH of a launch with the control channel — a guest that prepends it fails; the rest of PATH is the guest's"
         },
         {
           "at": "/result/ok/launch/ok/args/9",
           "rule": {
-            "replace": {
-              "from": "{mcp_token_env:golden-nonce}",
-              "to": "ENGRAM_TOKEN"
+            "placeholder": {
+              "host_value": "bearer_token_env_var='ENGRAM_TOKEN'",
+              "placeholder": "bearer_token_env_var='{mcp_token_env:golden-nonce}'"
             }
           },
-          "why": "the guest writes mail-attachment's token-env-placeholder where the name of the token variable stands; the host substitutes it after the call"
+          "why": "the field naming the token variable in the harness's MCP server line: the guest writes mail-attachment's token-env-placeholder there and the host substitutes ENGRAM_TOKEN after the call — a guest that writes ENGRAM_TOKEN there fails; any other ENGRAM_TOKEN text (a caller's) is the guest's as written"
         }
       ],
       "expected": {
@@ -7999,6 +8013,146 @@
                   [
                     "GOLDEN_FLAG",
                     "1"
+                  ]
+                ],
+                "program": "codex"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "codex/terminal/caller-literal-engram-token-with-control",
+      "input": {
+        "harness": "codex",
+        "mode": "terminal",
+        "extra_args": [],
+        "cwd": "<root>/work",
+        "kit": {
+          "plan": {
+            "instructions": [],
+            "skills": [],
+            "raw_settings": [
+              {
+                "preset": "p",
+                "source": "p.json",
+                "line": 1,
+                "value": [
+                  "model=ENGRAM_TOKEN"
+                ]
+              }
+            ],
+            "hooks": [],
+            "include_priming": true,
+            "real": true,
+            "folders": [],
+            "extra_skill_roots": []
+          },
+          "volatile_dir": "<root>/data/launch/a-1",
+          "instructions_file": null,
+          "instructions_text": null,
+          "skills": [],
+          "instructions_hash": null,
+          "last_applied_instructions_hash": null
+        },
+        "launch": {
+          "resume": false,
+          "control": true
+        }
+      },
+      "guest_rules": [
+        {
+          "at": "/result/ok/launch/ok/env",
+          "rule": {
+            "remove_env": [
+              "ENGRAM_TOKEN",
+              "ENGRAM_CONTROL_URL",
+              "ENGRAM_CLI_EXE"
+            ]
+          },
+          "why": "the host's control-channel injection (WIT mail-attachment: the host sets the variable that carries the token) — a guest that sets any of these names fails; every other pair, the profile env and its order included, is the guest's"
+        },
+        {
+          "at": "/result/ok/launch/ok/env",
+          "rule": {
+            "unprepend_path": "/golden/bin"
+          },
+          "why": "the host puts the engram CLI folder first on PATH of a launch with the control channel — a guest that prepends it fails; the rest of PATH is the guest's"
+        },
+        {
+          "at": "/result/ok/launch/ok/args/9",
+          "rule": {
+            "placeholder": {
+              "host_value": "bearer_token_env_var='ENGRAM_TOKEN'",
+              "placeholder": "bearer_token_env_var='{mcp_token_env:golden-nonce}'"
+            }
+          },
+          "why": "the field naming the token variable in the harness's MCP server line: the guest writes mail-attachment's token-env-placeholder there and the host substitutes ENGRAM_TOKEN after the call — a guest that writes ENGRAM_TOKEN there fails; any other ENGRAM_TOKEN text (a caller's) is the guest's as written"
+        }
+      ],
+      "expected": {
+        "ops": [],
+        "result": {
+          "ok": {
+            "artifacts": {
+              "add_dirs": [],
+              "args": [],
+              "config_args": [
+                "-c",
+                "model=ENGRAM_TOKEN"
+              ],
+              "env": [],
+              "hook_args": [],
+              "hook_config": null,
+              "hook_trust": [],
+              "instructions_changed": false,
+              "instructions_file": null,
+              "instructions_override": null,
+              "instructions_text": null,
+              "real": true,
+              "settings_file": null,
+              "skill_roots": []
+            },
+            "launch": {
+              "ok": {
+                "args": [
+                  "--cd",
+                  "<root>/work",
+                  "-s",
+                  "workspace-write",
+                  "-a",
+                  "on-request",
+                  "-c",
+                  "model=ENGRAM_TOKEN",
+                  "-c",
+                  "mcp_servers.engram={url='http://127.0.0.1:47000/mcp',bearer_token_env_var='ENGRAM_TOKEN',default_tools_approval_mode='approve'}"
+                ],
+                "cwd": "<root>/work",
+                "env": [
+                  [
+                    "PATH",
+                    "/golden/bin;/golden/sys;/golden/tools"
+                  ],
+                  [
+                    "GOLDEN_FLAG",
+                    "1"
+                  ],
+                  [
+                    "ENGRAM_TOKEN",
+                    "golden-token"
+                  ],
+                  [
+                    "ENGRAM_CONTROL_URL",
+                    "http://127.0.0.1:47000"
+                  ],
+                  [
+                    "ENGRAM_CLI_EXE",
+                    "/golden/bin/engram.exe"
+                  ],
+                  [
+                    "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+                    "engram-33333333-3333-4333-8333-333333333333-7"
                   ]
                 ],
                 "program": "codex"

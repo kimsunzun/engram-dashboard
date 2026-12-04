@@ -14,7 +14,7 @@
 
 mod harness_golden;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,8 +24,9 @@ use engram_dashboard_agent::usage::{
     UsageObservation, WindowObs,
 };
 use harness_golden::{
-    assert_header, assert_replay, assert_same_cases, read_fixture, regenerate_requested,
-    unwrap_console, write_fixture, GoldenFile, GuestRule, Norm, Replay, Rule, Skip, TempDir,
+    assert_header, assert_replay, assert_same_cases, guest_expectation, guest_matches,
+    read_fixture, regenerate_requested, unwrap_console, write_fixture, GoldenFile, GuestRule, Norm,
+    Replay, Rule, Skip, TempDir,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -45,7 +46,46 @@ struct Case {
     /// binds the guest exactly.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     guest_rules: Vec<GuestRule>,
+    /// Why the native probe ended this run differently from the WIT host's verdict (`expected.host.verdict`) — set
+    /// exactly where they differ; the guest's usage-parse answer is compared the same way either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_verdict_differs: Option<String>,
     expected: Value,
+}
+
+/// The guest's probe-spec for each harness (WIT `usage-probe-spec` — it does not see the run, so one per harness).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Constants {
+    probe_specs: BTreeMap<String, ProbeSpec>,
+}
+
+/// WIT `probe-spec` as the guest must return it, fields in WIT order. `env-remove` / `env-remove-prefixes` are not
+/// pinned (the native strip list depends on the daemon's env).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ProbeSpec {
+    program: String,
+    args: Vec<String>,
+    env_set: Vec<(String, String)>,
+    files: Vec<ProbeFile>,
+    steps: Vec<Step>,
+    grace_ms: u64,
+    timeout_ms: u64,
+    cooldown_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ProbeFile {
+    path: String,
+    contents: String,
+}
+
+/// WIT `probe-step`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Step {
+    WriteLine(String),
+    WaitFor { text: String, timeout_ms: u64 },
+    CloseStdin,
 }
 
 /// One recorded probe run — the shape of WIT `probe-output` as the native probe sees it.
@@ -92,9 +132,24 @@ struct Exit {
     not_installed: bool,
 }
 
+/// One thing the probe did with the child.
+#[derive(Debug, Clone, PartialEq)]
+enum Event {
+    Write(String),
+    Read,
+    Close,
+}
+
 /// What the run recorded beyond the answer.
 #[derive(Default)]
 struct Seen {
+    /// What the probe did with the child, in order, up to and including closing stdin (the reads after it drain).
+    events: Vec<Event>,
+    /// The time the probe gave its first read after closing stdin — the after-answer grace.
+    grace: Option<Duration>,
+    /// Every line the probe tried to write, the failed one included.
+    attempted: Vec<String>,
+    /// The lines whose write succeeded.
     written: Vec<String>,
     request_id: Option<String>,
     command: Option<Value>,
@@ -144,6 +199,7 @@ impl ProbeSpawner for ScriptedSpawner {
             write_error: self.input.write_error.clone(),
             stderr_lines: self.input.stderr_lines,
             seen: self.seen.clone(),
+            closed: false,
         }))
     }
 }
@@ -158,13 +214,11 @@ struct ScriptedChild {
     write_error: Option<String>,
     stderr_lines: u32,
     seen: Arc<Mutex<Seen>>,
+    closed: bool,
 }
 
 impl ProbeChild for ScriptedChild {
     fn write_line(&mut self, line: &str, _deadline: Instant) -> Result<(), ProbeError> {
-        if let Some(error) = self.write_error.take() {
-            return Err(ProbeError::Io(error));
-        }
         let mut seen = self.seen.lock().unwrap();
         if seen.request_id.is_none() {
             seen.request_id = serde_json::from_str::<Value>(line).ok().and_then(|v| {
@@ -173,13 +227,33 @@ impl ProbeChild for ScriptedChild {
                     .map(str::to_owned)
             });
         }
+        seen.attempted.push(line.to_owned());
+        if !self.closed {
+            seen.events.push(Event::Write(line.to_owned()));
+        }
+        if let Some(error) = self.write_error.take() {
+            return Err(ProbeError::Io(error));
+        }
         seen.written.push(line.to_owned());
         Ok(())
     }
 
-    fn close_stdin(&mut self) {}
+    fn close_stdin(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            self.seen.lock().unwrap().events.push(Event::Close);
+        }
+    }
 
-    fn read_line(&mut self, _deadline: Instant) -> Result<Option<String>, ProbeError> {
+    fn read_line(&mut self, deadline: Instant) -> Result<Option<String>, ProbeError> {
+        {
+            let mut seen = self.seen.lock().unwrap();
+            if !self.closed {
+                seen.events.push(Event::Read);
+            } else if seen.grace.is_none() {
+                seen.grace = Some(deadline.saturating_duration_since(Instant::now()));
+            }
+        }
         if self.delivered >= self.read_error_at {
             if let Some(error) = self.read_error.take() {
                 return Err(ProbeError::Io(error));
@@ -266,7 +340,19 @@ fn error(error: &ProbeError) -> Value {
     json!({ "kind": error.kind_word(), "text": text, "retry_after_ms": retry_after_ms })
 }
 
-fn run(input: &Input) -> Value {
+/// What one scripted run gave: the answer, every line the probe tried to write and the lines that were written, what
+/// it did with the child up to closing stdin (the request id as `<request-id>` throughout), the after-answer grace it
+/// gave, and the command it asked for.
+struct Run {
+    result: Value,
+    attempted: Vec<String>,
+    written: Vec<String>,
+    events: Vec<Event>,
+    grace: Option<Duration>,
+    command: Option<Value>,
+}
+
+fn probe_run(input: &Input) -> Run {
     let probe = usage_probe_for(&input.harness).expect("a native usage probe");
     let scratch_root = TempDir::new("usage");
     let seen = Arc::new(Mutex::new(Seen::default()));
@@ -286,20 +372,288 @@ fn run(input: &Input) -> Value {
         }
     };
     let seen = seen.lock().unwrap();
-    let id = seen.request_id.clone();
-    let written: Vec<String> = seen
-        .written
+    let token = |line: &str| match &seen.request_id {
+        Some(id) => line.replace(id.as_str(), REQUEST_ID_TOKEN),
+        None => line.to_owned(),
+    };
+    Run {
+        result,
+        attempted: seen.attempted.iter().map(|l| token(l)).collect(),
+        written: seen.written.iter().map(|l| token(l)).collect(),
+        events: seen
+            .events
+            .iter()
+            .map(|e| match e {
+                Event::Write(line) => Event::Write(token(line)),
+                other => other.clone(),
+            })
+            .collect(),
+        grace: seen.grace,
+        command: seen.command.clone(),
+    }
+}
+
+/// A server-request refusal the native probe writes mid-run (a WIT probe-spec never writes one).
+fn is_refusal(line: &str) -> bool {
+    line.contains("\"code\":-32601")
+}
+
+/// The text a WIT `wait-for` step looks for after the request `line` — the id the native probe matches its answer by:
+/// claude's `request_id` (the uuid it drew, `<request-id>`), a codex JSON-RPC request's `"id":N`. `None` = not a request.
+fn awaited_text(line: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if let Some(id) = value.get("request_id").and_then(Value::as_str) {
+        return Some(id.to_owned());
+    }
+    (value.get("method").is_some() && value.get("id").is_some())
+        .then(|| format!("\"id\":{}", value["id"]))
+}
+
+/// Native's after-answer grace (`usage::probe::FINISH_GRACE`, crate-private, so not readable here) — [`derive_spec`]
+/// checks the run gives it.
+const NATIVE_FINISH_GRACE_MS: u64 = 2000;
+
+fn millis(duration: Duration) -> u64 {
+    duration.as_millis() as u64
+}
+
+impl Constants {
+    /// The probe-specs as the native probes give them ([`derive_spec`]).
+    fn derived() -> Self {
+        Self {
+            probe_specs: ["claude", "codex"]
+                .into_iter()
+                .map(|h| (h.to_owned(), derive_spec(h)))
+                .collect(),
+        }
+    }
+}
+
+/// The probe-spec a guest returns for `harness`, read off the native probe's whole answered run
+/// (`<harness>/success-full`) and its policy:
+/// - steps = what it did up to closing stdin, in order: each write a `write-line`, each stretch of reads a `wait-for` of
+///   the id of the request written last ([`awaited_text`]) with the whole timeout (native has one deadline). The host
+///   closes stdin after the answer itself, so no `close-stdin` step.
+/// - grace = the time native gives the child after the answer; timeout and cooldown = the probe's `UsagePolicy`.
+/// - program, args, env_set and files = its command, args with the leading `<scratch>/` taken off (WIT probe-file paths
+///   are relative to the scratch folder, which is the working folder).
+fn derive_spec(harness: &str) -> ProbeSpec {
+    let id = format!("{harness}/success-full");
+    let (_, input) = cases()
+        .into_iter()
+        .find(|(case, _)| *case == id)
+        .expect("the success-full case");
+    let run = probe_run(&input);
+    assert!(run.result.get("observation").is_some(), "{id} is answered");
+    let policy = usage_probe_for(harness)
+        .expect("a native usage probe")
+        .policy();
+    let timeout_ms = millis(policy.timeout);
+    let mut steps = Vec::new();
+    let mut awaited: Option<String> = None;
+    let mut reading = false;
+    let wait = |awaited: &Option<String>| Step::WaitFor {
+        text: awaited.clone().expect("a wait follows a request"),
+        timeout_ms,
+    };
+    for event in &run.events {
+        match event {
+            Event::Write(line) => {
+                if reading {
+                    steps.push(wait(&awaited));
+                    reading = false;
+                }
+                steps.push(Step::WriteLine(line.clone()));
+                if let Some(text) = awaited_text(line) {
+                    awaited = Some(text);
+                }
+            }
+            Event::Read => reading = true,
+            Event::Close => break,
+        }
+    }
+    if reading {
+        steps.push(wait(&awaited));
+    }
+    let grace = millis(run.grace.expect("native gives a grace after the answer"));
+    // The grace is native's FINISH_GRACE (usage/probe.rs, crate-private): the reading side sees what is left of it, so it
+    //   may only lie a little under the constant.
+    assert!(
+        (NATIVE_FINISH_GRACE_MS - 500..=NATIVE_FINISH_GRACE_MS).contains(&grace),
+        "native's after-answer grace is {NATIVE_FINISH_GRACE_MS} ms (measured {grace} ms)"
+    );
+    let command = run.command.expect("the command");
+    let strings = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    let scratch = format!("{SCRATCH_TOKEN}/");
+    ProbeSpec {
+        program: command["program"].as_str().expect("a program").to_owned(),
+        args: strings(&command["args"])
+            .into_iter()
+            .map(|a| {
+                a.strip_prefix(scratch.as_str())
+                    .map(str::to_owned)
+                    .unwrap_or(a)
+            })
+            .collect(),
+        env_set: serde_json::from_value(command["env_set"].clone()).expect("env_set"),
+        files: serde_json::from_value(command["files"].clone()).expect("files"),
+        steps,
+        grace_ms: NATIVE_FINISH_GRACE_MS,
+        timeout_ms,
+        cooldown_ms: millis(policy.cooldown),
+    }
+}
+
+/// The verdict of the WIT host running `spec` against the case's scripted output, and the probe-output it hands
+/// usage-parse (`null` when it answers timeout itself) — WIT `probe-spec`:
+/// - steps in order: a write-line fails with the input's write error (the first write), which ends the steps; a
+///   wait-for reads lines until one contains its text, and at the end of stdout ends the steps (eof-step); a read past
+///   the deadline before the answer = the host answers timeout. A read error yields no line; probe-output carries its
+///   text (`read-error`, the first one) but not where it fell among the lines.
+/// - answered = the last wait-for matched: the host reads stdout to its end and waits for the exit within the grace;
+///   running out is no failure (exit none). Not answered: it reads to the end and waits for the exit up to the
+///   deadline; running out = the host answers timeout. Either way it has read stdout to its end, so it has seen the
+///   input's read error, and it counts the stderr lines.
+fn host_run(spec: &ProbeSpec, input: &Input) -> Value {
+    let host_timeout = json!({ "verdict": "host-timeout", "probe_output": null });
+    let lines = &input.stdout_lines;
+    let last_wait = spec
+        .steps
         .iter()
-        .map(|line| match &id {
-            Some(id) => line.replace(id.as_str(), REQUEST_ID_TOKEN),
-            None => line.clone(),
+        .rposition(|s| matches!(s, Step::WaitFor { .. }));
+    let mut next = 0;
+    let mut write_error = input.write_error.clone();
+    let (mut failed_write, mut eof_step, mut answered) = (None, None, false);
+    'steps: for (k, step) in spec.steps.iter().enumerate() {
+        match step {
+            Step::WriteLine(_) => {
+                if let Some(error) = write_error.take() {
+                    failed_write = Some(error);
+                    break;
+                }
+            }
+            Step::CloseStdin => {}
+            Step::WaitFor { text, .. } => loop {
+                if let Some(line) = lines.get(next) {
+                    next += 1;
+                    if line.contains(text.as_str()) {
+                        answered = Some(k) == last_wait;
+                        break;
+                    }
+                } else if input.end == End::Timeout {
+                    return host_timeout;
+                } else {
+                    eof_step = Some(k);
+                    break 'steps;
+                }
+            },
+        }
+    }
+    let exit = match (input.end, input.exit) {
+        (End::Timeout, _) | (End::Eof, None) if !answered => return host_timeout,
+        (End::Timeout, _) => None,
+        (End::Eof, exit) => exit,
+    };
+    json!({
+        "verdict": if answered { "answered" } else { "not-answered" },
+        "probe_output": {
+            "stdout_lines": lines,
+            "exit": exit.map(|e| json!({ "code": e.code, "not_installed": e.not_installed })),
+            "timed_out_step": null,
+            "eof_step": eof_step,
+            "write_error": failed_write,
+            "read_error": input.read_error,
+            "stderr_lines": input.stderr_lines,
+        },
+    })
+}
+
+/// How the native probe ended the run, in the WIT host's words: answered (it closed stdin after an answer), the
+/// deadline before an answer (host-timeout), or neither (not-answered).
+fn native_verdict(run: &Run) -> &'static str {
+    if run.events.contains(&Event::Close) {
+        "answered"
+    } else if run.result["error"]["class"]["kind"] == "timeout" {
+        "host-timeout"
+    } else {
+        "not-answered"
+    }
+}
+
+/// The cases where the native probe ends differently from the WIT host's verdict, and why — the guest's usage-parse
+/// sees the same lines and exit either way.
+const VERDICT_DIFFERS: &[(&str, &str)] = &[
+    (
+        "claude/our-response-not-json",
+        "native stops at once with a parse error on a non-JSON line holding its request id, without the \
+         after-answer grace; for the WIT host the wait-for matched (answered) — usage-parse gets the same lines and \
+         exit",
+    ),
+    (
+        "codex/initialize-refused",
+        "native takes the error answer to initialize as the answer and stops; the WIT host runs the remaining steps \
+         and the last wait-for meets the end of stdout (not-answered) — usage-parse gets the same lines and exit",
+    ),
+    (
+        "codex/our-id-with-result-and-error",
+        "native stops at once with a parse error on a reply to its read that carries both result and error, without \
+         the after-answer grace; for the WIT host the last wait-for matched (answered) — usage-parse gets the same \
+         lines and exit",
+    ),
+];
+
+/// The reason a case's native verdict differs from the host's, checked against [`VERDICT_DIFFERS`] both ways.
+fn verdict_note(id: &str, native: &str, host: &Value) -> Option<String> {
+    let host = host["verdict"].as_str().expect("a verdict");
+    let listed = VERDICT_DIFFERS.iter().find(|(case, _)| *case == id);
+    match (native != host, listed) {
+        (true, Some((_, why))) => Some((*why).to_owned()),
+        (false, None) => None,
+        (true, None) => {
+            panic!("case {id}: native {native}, the WIT host {host} — list it in VERDICT_DIFFERS")
+        }
+        (false, Some(_)) => {
+            panic!("case {id} is in VERDICT_DIFFERS but native and the WIT host agree ({host})")
+        }
+    }
+}
+
+/// The case's native answer — the WIT host's verdict for the harness's spec, the lines native wrote, the answer and
+/// (record_command) the command — and the reason native ended differently, if it did.
+fn run(id: &str, input: &Input) -> (Value, Option<String>) {
+    let spec = derive_spec(&input.harness);
+    let run = probe_run(input);
+    // The steps run in order, so what native tried and what it wrote (refusals aside) are each a start of the spec's
+    //   write-lines.
+    let declared: Vec<&String> = spec
+        .steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::WriteLine(line) => Some(line),
+            _ => None,
         })
         .collect();
-    let mut expected = json!({ "written": written, "result": result });
-    if input.record_command {
-        expected["command"] = seen.command.clone().unwrap_or(Value::Null);
+    for (what, lines) in [("tried", &run.attempted), ("wrote", &run.written)] {
+        let own: Vec<&String> = lines.iter().filter(|l| !is_refusal(l)).collect();
+        assert!(
+            own.len() <= declared.len() && own.iter().zip(&declared).all(|(a, b)| a == b),
+            "what the probe {what} is a start of the spec's write-lines: {own:?} vs {declared:?}"
+        );
     }
-    expected
+    let host = host_run(&spec, input);
+    let note = verdict_note(id, native_verdict(&run), &host);
+    let mut expected = json!({ "host": host, "written": run.written, "result": run.result });
+    if input.record_command {
+        expected["command"] = run.command.unwrap_or(Value::Null);
+    }
+    (expected, note)
 }
 
 // ── cases ────────────────────────────────────────────────────────────────────
@@ -878,42 +1232,47 @@ fn cases() -> Vec<(String, Input)> {
     out
 }
 
-/// The spots of a case's expected value the guest's answer is compared at differently ([`harness_golden::COMPARISON`]).
-fn guest_rules(id: &str, input: &Input) -> Vec<GuestRule> {
-    let mut out = Vec::new();
+/// The rules that turn a case's native answer into the guest expectation ([`harness_golden::COMPARISON`]).
+fn guest_rules(id: &str, input: &Input, expected: &Value) -> Vec<GuestRule> {
+    let mut out = vec![GuestRule::skip(
+        "/written",
+        Skip::HostObserved,
+        false,
+        if id == "codex/server-request-refused-while-waiting" {
+            "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec \
+             (constants.probe_specs, binding) until a write fails or the run ends; native also wrote two \
+             server-request refusals mid-run (lines 1 and 4), which a WIT probe-spec cannot ask for"
+        } else {
+            "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec \
+             (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        },
+    )];
     match id {
         "codex/read-error-before-initialize-answer-then-eof" | "codex/read-error-then-eof" => {
-            out.push(GuestRule::new(
+            out.push(GuestRule::skip(
                 "/result",
-                Rule::Skip(Skip::NativeOnly),
+                Skip::NativeOnly,
+                true,
                 "WIT probe-output carries no read-error position — these two runs give the guest the same \
-                 probe-output and the native answers differ",
-            ))
-        }
-        "codex/server-request-refused-while-waiting" => {
-            for line in [1, 4] {
-                out.push(GuestRule::new(
-                    format!("/written/{line}"),
-                    Rule::Skip(Skip::NativeOnly),
-                    "a server-request refusal native writes mid-run — a WIT probe-spec cannot answer server \
-                     requests; the initialize, initialized and account/rateLimits/read lines stay binding",
-                ));
-            }
-        }
-        "claude/read-times-out-before-response" | "claude/eof-and-exit-wait-times-out" | "codex/read-times-out" => {
-            out.push(GuestRule::new(
-                "/result",
-                Rule::Skip(Skip::HostAnswered),
-                "the deadline passes before the answer: under the WIT probe-spec the host answers timeout itself \
-                 and never calls usage-parse; written stays binding",
+                 probe-output and the native answers differ; the guest's usage-parse answer is not compared",
             ))
         }
         _ => {}
     }
+    if expected["host"]["verdict"] == "host-timeout" {
+        out.push(GuestRule::skip(
+            "/result",
+            Skip::HostAnswered,
+            false,
+            "the WIT host's verdict is host-timeout (host.verdict): the deadline passes before the answer, the host \
+             answers timeout itself and never calls usage-parse — the guest gives no result",
+        ));
+    }
     if input.record_command {
-        out.push(GuestRule::new(
+        out.push(GuestRule::skip(
             "/command/cwd",
-            Rule::Skip(Skip::HostSet),
+            Skip::HostSet,
+            false,
             "the host runs the probe in its scratch folder (WIT probe-file: the scratch folder is the working \
              folder); a probe-spec has no cwd",
         ));
@@ -922,11 +1281,15 @@ fn guest_rules(id: &str, input: &Input) -> Vec<GuestRule> {
                 "/command/args",
                 Rule::StripPrefix(format!("{SCRATCH_TOKEN}/")),
                 "native passes absolute scratch paths; a WIT probe-spec names its files relative to the scratch \
-                 folder, which is the working folder — both sides lose the leading <scratch>/",
+                 folder, which is the working folder — the guest writes settings.json, never <scratch>/settings.json",
             ));
         }
     }
     out
+}
+
+fn constants_of(golden: &GoldenFile<Case>) -> Constants {
+    serde_json::from_value(golden.constants.clone()).expect("the golden's constants")
 }
 
 #[test]
@@ -935,44 +1298,61 @@ fn usage_parse_matches_the_golden() {
     let results = golden
         .cases
         .iter()
-        .map(|case| Replay {
-            id: case.id.clone(),
-            expected: case.expected.clone(),
-            rules: case.guest_rules.clone(),
-            answer: run(&case.input),
-            rules_now: guest_rules(&case.id, &case.input),
+        .map(|case| {
+            let (answer, note) = run(&case.id, &case.input);
+            assert_eq!(
+                case.native_verdict_differs, note,
+                "the native-verdict note of case {}",
+                case.id
+            );
+            Replay {
+                id: case.id.clone(),
+                expected: case.expected.clone(),
+                rules: case.guest_rules.clone(),
+                rules_now: guest_rules(&case.id, &case.input, &answer),
+                answer,
+            }
         })
         .collect();
     assert_replay(NAME, "regenerate_usage_parse_golden", &[], results);
 }
 
-/// The golden holds the generator's cases — ids, inputs and guest rules — so a stale or cut-down golden fails; a
-/// native-only line is a server-request refusal.
+/// The golden's probe-specs are what the native probes do — steps in order, grace, timeout and cooldown — and each
+/// one's program, args, env_set and files are its success-full command as the guest gives it.
+#[test]
+fn the_probe_specs_are_what_the_native_probes_do() {
+    let golden: GoldenFile<Case> = read_fixture(NAME);
+    let constants = constants_of(&golden);
+    assert_eq!(
+        constants,
+        Constants::derived(),
+        "the probe-specs of {NAME} — regenerate it"
+    );
+    for (harness, spec) in &constants.probe_specs {
+        let full = golden
+            .cases
+            .iter()
+            .find(|c| c.id == format!("{harness}/success-full"))
+            .expect("the success-full case");
+        let command = guest_expectation(&full.expected, &full.guest_rules)["command"].clone();
+        assert_eq!(
+            command,
+            json!({ "program": spec.program, "args": spec.args, "env_set": spec.env_set, "files": spec.files }),
+            "the {harness} probe-spec's command"
+        );
+    }
+}
+
+/// The golden holds the generator's cases — ids, inputs, guest rules and native-verdict notes — so a stale or cut-down
+/// golden fails.
 #[test]
 fn the_usage_parse_golden_holds_every_generated_case() {
     let golden: GoldenFile<Case> = read_fixture(NAME);
     assert_header(NAME, &golden, &[]);
-    for case in &golden.cases {
-        for rule in &case.guest_rules {
-            if rule.at.starts_with("/written/") {
-                let line = case
-                    .expected
-                    .pointer(&rule.at)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                assert!(
-                    line.contains("\"code\":-32601"),
-                    "the native-only line {} of case {} is a server-request refusal: {line}",
-                    rule.at,
-                    case.id
-                );
-            }
-        }
-    }
-    let keyed = |id: &str, input: &Input, rules: &[GuestRule]| {
+    let keyed = |id: &str, input: &Input, rules: &[GuestRule], note: &Option<String>| {
         (
             id.to_owned(),
-            json!({ "input": input, "guest_rules": rules }),
+            json!({ "input": input, "guest_rules": rules, "native_verdict_differs": note }),
         )
     };
     assert_same_cases(
@@ -980,12 +1360,157 @@ fn the_usage_parse_golden_holds_every_generated_case() {
         golden
             .cases
             .iter()
-            .map(|c| keyed(&c.id, &c.input, &c.guest_rules))
+            .map(|c| keyed(&c.id, &c.input, &c.guest_rules, &c.native_verdict_differs))
             .collect(),
         cases()
             .iter()
-            .map(|(id, input)| keyed(id, input, &guest_rules(id, input)))
+            .map(|(id, input)| {
+                let (answer, note) = run(id, input);
+                keyed(id, input, &guest_rules(id, input, &answer), &note)
+            })
             .collect(),
+    );
+}
+
+/// A guest that does the host's work fails the comparison (no rule changes the guest's answer): an absolute scratch
+/// path in a probe arg, a cwd, a written list, a result where the host answers itself — while a result the WIT lets the
+/// guest give but cannot compare is not held against it.
+#[test]
+fn a_guest_doing_the_hosts_work_fails_the_usage_comparison() {
+    let golden: GoldenFile<Case> = read_fixture(NAME);
+    let case = |id: &str| {
+        golden
+            .cases
+            .iter()
+            .find(|c| c.id == id)
+            .expect("the case")
+            .clone()
+    };
+    let expect = |c: &Case| guest_expectation(&c.expected, &c.guest_rules);
+
+    let claude = case("claude/success-full");
+    let right = expect(&claude);
+    assert!(guest_matches(&right, &right, &claude.guest_rules));
+    let mut absolute = right.clone();
+    for arg in absolute["command"]["args"].as_array_mut().expect("args") {
+        if arg == "settings.json" {
+            *arg = json!(format!("{SCRATCH_TOKEN}/settings.json"));
+        }
+    }
+    assert_ne!(absolute, right, "the expectation holds settings.json");
+    assert!(
+        !guest_matches(&right, &absolute, &claude.guest_rules),
+        "an absolute scratch path"
+    );
+    let mut with_cwd = right.clone();
+    with_cwd["command"]["cwd"] = json!(SCRATCH_TOKEN);
+    assert!(
+        !guest_matches(&right, &with_cwd, &claude.guest_rules),
+        "a cwd"
+    );
+    let mut with_written = right.clone();
+    with_written["written"] = claude.expected["written"].clone();
+    assert!(
+        !guest_matches(&right, &with_written, &claude.guest_rules),
+        "a written list"
+    );
+
+    let timeout = case("codex/read-times-out");
+    let right = expect(&timeout);
+    let mut with_result = right.clone();
+    with_result["result"] = timeout.expected["result"].clone();
+    assert!(
+        !guest_matches(&right, &with_result, &timeout.guest_rules),
+        "a result the host answers"
+    );
+
+    let read_error = case("codex/read-error-then-eof");
+    let right = expect(&read_error);
+    let mut any_result = right.clone();
+    any_result["result"] = json!({"observation": null});
+    assert!(
+        guest_matches(&right, &any_result, &read_error.guest_rules),
+        "a result the WIT cannot compare"
+    );
+}
+
+/// A guest probe-spec that drops or moves a wait-for step is not the expected spec (codex writing initialized and the
+/// read before the initialize answer, claude with no wait-for, a claude wait-for that the init line already meets), and
+/// where the scripted run shows it the host verdict differs too.
+#[test]
+fn a_probe_spec_with_wrong_wait_for_steps_fails() {
+    let golden: GoldenFile<Case> = read_fixture(NAME);
+    let specs = constants_of(&golden).probe_specs;
+    let case = |id: &str| {
+        golden
+            .cases
+            .iter()
+            .find(|c| c.id == id)
+            .expect("the case")
+            .clone()
+    };
+
+    let codex = &specs["codex"];
+    let mut early = codex.clone();
+    let first_wait = early
+        .steps
+        .iter()
+        .position(|s| matches!(s, Step::WaitFor { .. }))
+        .expect("a wait-for");
+    let wait = early.steps.remove(first_wait);
+    early.steps.insert(early.steps.len() - 1, wait);
+    assert_ne!(&early, codex, "codex writes before the initialize answer");
+
+    let claude = &specs["claude"];
+    let mut no_wait = claude.clone();
+    no_wait.steps.retain(|s| !matches!(s, Step::WaitFor { .. }));
+    assert_ne!(&no_wait, claude, "claude without a wait-for");
+    let full = case("claude/success-full");
+    assert_eq!(full.expected["host"]["verdict"], "answered");
+    assert_ne!(
+        host_run(&no_wait, &full.input)["verdict"],
+        "answered",
+        "claude without a wait-for is never answered"
+    );
+
+    let mut init_line = claude.clone();
+    for step in &mut init_line.steps {
+        if let Step::WaitFor { text, .. } = step {
+            *text = "\"subtype\":\"init\"".to_owned();
+        }
+    }
+    assert_ne!(&init_line, claude, "a wait-for the init line meets");
+    let wait_times_out = case("claude/read-times-out-before-response");
+    assert_eq!(wait_times_out.expected["host"]["verdict"], "host-timeout");
+    assert_ne!(
+        host_run(&init_line, &wait_times_out.input)["verdict"],
+        "host-timeout",
+        "a wait-for on the init line answers a run that never answered"
+    );
+}
+
+/// A read error reaches the guest as probe-output text: where its place among the lines does not matter, as in
+/// claude/read-error-then-eof, the native answer is that text as an io error — the guest can give it from the recorded
+/// probe_output.
+#[test]
+fn the_read_error_reaches_usage_parse_in_the_probe_output() {
+    let golden: GoldenFile<Case> = read_fixture(NAME);
+    let case = golden
+        .cases
+        .iter()
+        .find(|c| c.id == "claude/read-error-then-eof")
+        .expect("the case");
+    let output = &case.expected["host"]["probe_output"];
+    assert_eq!(output["read_error"], json!(case.input.read_error));
+    assert_eq!(output["stderr_lines"], json!(case.input.stderr_lines));
+    assert!(
+        case.guest_rules.iter().all(|r| r.at != "/result"),
+        "its result binds the guest"
+    );
+    assert_eq!(case.expected["result"]["error"]["class"]["kind"], "io");
+    assert_eq!(
+        case.expected["result"]["error"]["class"]["text"],
+        output["read_error"]
     );
 }
 
@@ -997,30 +1522,47 @@ fn regenerate_usage_parse_golden() {
     }
     let cases = cases()
         .into_iter()
-        .map(|(id, input)| Case {
-            guest_rules: guest_rules(&id, &input),
-            expected: run(&input),
-            id,
-            input,
+        .map(|(id, input)| {
+            let (expected, note) = run(&id, &input);
+            Case {
+                guest_rules: guest_rules(&id, &input, &expected),
+                native_verdict_differs: note,
+                expected,
+                id,
+                input,
+            }
         })
         .collect();
     write_fixture(NAME, &GoldenFile::new(
         "UsageProbe::query of the native claude and codex probes over one scripted probe run (WIT usage-probe-spec \
-         + usage-parse). The guest must reproduce every case; a case's guest_rules name the only spots compared \
-         differently (comparison says how). input = the run as the host saw it: stdout_lines in order (<request-id> \
-         = the id the probe wrote), read_error delivered before line read_error_at (null = after the last line), \
-         then end (eof | timeout), the exit seen after stdout ended (null = not exited), write_error = the first \
-         stdin write fails with that text. expected.written = every line the probe wrote to stdin, in order (the \
-         guest's write-line steps); expected.result = {observation} or {error: {class: {kind, text, \
-         retry_after_ms}, detail}}; expected.command (record_command only) = the program, args, cwd, env_set and the \
-         scratch files the probe asked for (the guest's probe-spec program, args, env-set and files).",
-        "<request-id> = the request id claude's probe drew (a uuid); <scratch> = the probe's scratch folder, with \
-         the path after it written with /; on the native recording the host console wrapping (Windows cmd.exe /c) \
-         is taken off the command — guest output is compared as it is, nothing is unwrapped (the WIT launch-spec \
-         says the guest never wraps); env_remove (which daemon env keys are stripped) is not recorded — it depends \
-         on the daemon's own env.",
+         + usage-parse). constants.probe_specs = per harness the whole probe-spec the guest's usage-probe-spec must \
+         return, fields in WIT order (program, args, env_set, files, steps, grace_ms, timeout_ms, cooldown_ms; \
+         env-remove and env-remove-prefixes are not pinned): steps = what the native probe does up to the answer — \
+         each write a write-line, each wait a wait-for of the id the native probe matches its answer by, with the \
+         whole timeout. input = the run as the host saw it: stdout_lines in order (<request-id> = the id the probe \
+         wrote), read_error delivered before line read_error_at (null = after the last line), then end (eof | \
+         timeout), the exit seen after stdout ended (null = not exited), write_error = the first stdin write fails \
+         with that text. expected.host = the WIT host running the harness's probe-spec against that output: verdict \
+         (answered = the last wait-for matched; not-answered = the steps ended first, usage-parse is still called; \
+         host-timeout = the deadline before the answer, the host answers timeout itself) and the probe_output it \
+         hands usage-parse (null for host-timeout; every WIT probe-output field — a read error gives no line, its text is read_error, \
+         without its place); expected.written = the lines the \
+         native probe wrote (host-observed); expected.result = {observation} or {error: {class: {kind, text, \
+         retry_after_ms}, detail}}; expected.command (record_command only) = the program, args, cwd, env_set and \
+         scratch files the native probe asked for. native_verdict_differs = why the native probe ended a run \
+         differently from the host's verdict. A guest test compares its usage-probe-spec answer with \
+         constants.probe_specs, then per case runs that spec against the input under the WIT host rules and builds \
+         its answer = {host: {verdict, probe_output}, result: its usage-parse answer for that probe_output (none for \
+         host-timeout), command (record_command): its spec's program, args, env_set and files}; a case's guest_rules \
+         turn the native answer into the guest expectation (comparison says how).",
+        "<request-id> = the request id claude's probe drew (a uuid) — the guest writes its own id there; <scratch> = \
+         the probe's scratch folder, with the path after it written with /; on the native recording the host console \
+         wrapping (Windows cmd.exe /c) is taken off the command — guest output is compared as it is, nothing is \
+         unwrapped (the WIT launch-spec says the guest never wraps); env_remove (which daemon env keys are \
+         stripped) is not recorded — it depends on the daemon's own env; grace_ms is native's after-answer grace \
+         (2000 ms).",
         &[],
-        Value::Null,
+        serde_json::to_value(Constants::derived()).expect("serialize the constants"),
         cases,
     ));
 }

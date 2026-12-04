@@ -28,8 +28,9 @@ use engram_dashboard_agent::launch::{
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
 use engram_dashboard_agent::types::{ControlEndpoint, ToolGrant};
 use harness_golden::{
-    assert_header, assert_replay, assert_same_cases, at, fill, read_fixture, regenerate_requested,
-    root, unwrap_console, write_fixture, GoldenFile, GuestRule, Norm, Replay, Rule, TempDir,
+    assert_header, assert_replay, assert_same_cases, at, fill, guest_expectation, guest_matches,
+    read_fixture, regenerate_requested, root, unwrap_console, write_fixture, GoldenFile, GuestRule,
+    NativeCases, Norm, Replay, Rule, TempDir,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -544,7 +545,8 @@ fn outcome(
 }
 
 /// The case's answer through the dispatch (`ops` = what the harness asked for, `result` = the dispatch's), and what
-/// the harness itself answered without the dispatch's confinement — the guest's own answer under the WIT contract.
+/// the harness itself answered without the dispatch's confinement (its artifacts, no launch) — the guest's own
+/// materialize answer under the WIT contract.
 fn run(input: &Input, constants: &Constants) -> (Value, Value) {
     let temp = TempDir::new("materialize");
     let norm = Norm::default();
@@ -570,7 +572,12 @@ fn run(input: &Input, constants: &Constants) -> (Value, Value) {
             "without a confinement refusal every op reaches the file system"
         );
     }
-    let own = outcome(own, input, constants, &command, &norm);
+    // The guest's own answer is its materialize result alone: where the host refuses an op it never calls
+    //   terminal-launch, so no launch is built from it.
+    let own = match own {
+        Ok(artifacts) => json!({ "ok": { "artifacts": artifacts_json(&artifacts, &norm) } }),
+        Err(error) => json!({ "err": refusal_text(&norm, &error.to_string()) }),
+    };
     (json!({ "ops": asked, "result": result }), own)
 }
 
@@ -583,19 +590,27 @@ fn confinement_refused(result: &Value) -> bool {
         .is_some_and(|e| e.starts_with(CONFINEMENT_REFUSAL))
 }
 
+/// The codex MCP server field that names the token variable, holding `name` — the one spot the host substitutes the
+/// token-env placeholder (WIT `mail-attachment`).
+fn token_env_field(name: &str) -> String {
+    format!("bearer_token_env_var='{name}'")
+}
+
 /// The env names the host sets on a launch with the control channel (WIT `mail-attachment`).
 const HOST_ENV: [&str; 3] = ["ENGRAM_TOKEN", "ENGRAM_CONTROL_URL", "ENGRAM_CLI_EXE"];
 
-/// The spots of a case's expected value the guest's answer is compared at differently ([`harness_golden::COMPARISON`]):
-///   what the host adds or replaces under the WIT contract, found in the recorded answer.
+/// The rules that turn a case's native answer into the guest expectation ([`harness_golden::COMPARISON`]): what the
+///   host adds or replaces under the WIT contract, found in the recorded answer. They change the expected side only,
+///   so a guest that does this host work itself fails.
 fn guest_rules(answer: &Value, own: &Value, constants: &Constants) -> Vec<GuestRule> {
     let mut out = Vec::new();
     if confinement_refused(&answer["result"]) {
         out.push(GuestRule::new(
             "/result",
             Rule::HostReplaces { guest: own.clone() },
-            "the host runs the ops confined to the launch folder (launch::place_in_volatile) and refuses the op that \
-             breaks it with this text; the guest still asks for every op (ops) and its own answer is guest",
+            "the host runs the ops confined to the launch folder (launch::place_in_volatile), refuses the op that \
+             breaks it with this text and never calls terminal-launch; the guest still asks for every op (ops, \
+             binding) and its own materialize answer is guest — its artifacts, no launch",
         ));
     }
     let launch = "/result/ok/launch/ok";
@@ -612,7 +627,8 @@ fn guest_rules(answer: &Value, own: &Value, constants: &Constants) -> Vec<GuestR
             format!("{launch}/env"),
             Rule::RemoveEnv(names),
             "the host's control-channel injection (WIT mail-attachment: the host sets the variable that carries the \
-             token); every other pair, the profile env and its order included, is the guest's",
+             token) — a guest that sets any of these names fails; every other pair, the profile env and its order \
+             included, is the guest's",
         ));
         let path_first = env
             .into_iter()
@@ -627,24 +643,30 @@ fn guest_rules(answer: &Value, own: &Value, constants: &Constants) -> Vec<GuestR
             out.push(GuestRule::new(
                 format!("{launch}/env"),
                 Rule::UnprependPath(dir),
-                "the host puts the engram CLI folder first on PATH of a launch with the control channel; the rest of \
-                 PATH is the guest's",
+                "the host puts the engram CLI folder first on PATH of a launch with the control channel — a guest that \
+                 prepends it fails; the rest of PATH is the guest's",
             ));
         }
     }
     let args = answer
         .pointer(&format!("{launch}/args"))
         .and_then(Value::as_array);
+    let host_field = token_env_field("ENGRAM_TOKEN");
     for (i, arg) in args.into_iter().flatten().enumerate() {
-        if arg.as_str().is_some_and(|a| a.contains("ENGRAM_TOKEN")) {
+        if arg
+            .as_str()
+            .is_some_and(|a| a.contains(host_field.as_str()))
+        {
             out.push(GuestRule::new(
                 format!("{launch}/args/{i}"),
-                Rule::Replace {
-                    from: constants.endpoint.token_env_placeholder.clone(),
-                    to: "ENGRAM_TOKEN".to_owned(),
+                Rule::Placeholder {
+                    host_value: host_field.clone(),
+                    placeholder: token_env_field(&constants.endpoint.token_env_placeholder),
                 },
-                "the guest writes mail-attachment's token-env-placeholder where the name of the token variable \
-                 stands; the host substitutes it after the call",
+                "the field naming the token variable in the harness's MCP server line: the guest writes \
+                 mail-attachment's token-env-placeholder there and the host substitutes ENGRAM_TOKEN after the call — \
+                 a guest that writes ENGRAM_TOKEN there fails; any other ENGRAM_TOKEN text (a caller's) is the guest's \
+                 as written",
             ));
         }
     }
@@ -1137,6 +1159,25 @@ fn cases() -> Vec<(String, Input)> {
         );
     }
     // terminal-only refusals and rules
+    // A caller's own ENGRAM_TOKEN text beside the control channel: only the MCP server line's token-variable field is
+    //   the host's.
+    add(
+        s("codex/terminal/caller-literal-engram-token-with-control"),
+        Input {
+            launch: Launch {
+                resume: false,
+                control: true,
+            },
+            ..input(
+                "codex",
+                Mode::Terminal,
+                Plan {
+                    raw_settings: vec![raw("p", Some(1), json!(["model=ENGRAM_TOKEN"]))],
+                    ..real()
+                },
+            )
+        },
+    );
     let mut sources = input(
         "codex",
         Mode::Terminal,
@@ -1257,6 +1298,20 @@ fn constants_of(golden: &GoldenFile<Case>) -> Constants {
     serde_json::from_value(golden.constants.clone()).expect("the golden's constants")
 }
 
+/// The cases that pin native chat mode: chat stays on native `chat.legacy` until S52.5 — not a guest export.
+fn native_cases() -> NativeCases {
+    NativeCases {
+        why: "chat mode stays on native chat.legacy until S52.5 — not a guest export; the guest crate replays the \
+              terminal cases only"
+            .to_owned(),
+        ids: cases()
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| id.contains("/chat/"))
+            .collect(),
+    }
+}
+
 /// The cases whose native answer depends on the host OS: the refusal counts the hook trust keys, which name codex's
 /// session-flags source (spelled with a different length per OS), and the terminal `--cd` of the absolute working folder.
 const OS_DEPENDENT: &[&str] = &["codex/terminal/budget-exceeded-by-hooks"];
@@ -1289,6 +1344,11 @@ fn the_materialize_golden_holds_every_generated_case() {
     let golden: GoldenFile<Case> = read_fixture(NAME);
     assert_header(NAME, &golden, OS_DEPENDENT);
     assert_eq!(
+        golden.native_cases,
+        native_cases(),
+        "the native cases of {NAME} — regenerate it"
+    );
+    assert_eq!(
         constants_of(&golden),
         Constants::generated(),
         "the constants of {NAME} — regenerate it"
@@ -1312,6 +1372,121 @@ fn the_materialize_golden_holds_every_generated_case() {
             .into_iter()
             .map(|(id, input)| (id, json!(input)))
             .collect(),
+    );
+}
+
+/// A guest that does the host's work fails the comparison (no rule changes the guest's answer): it sets a host env
+/// name, puts the CLI folder first on PATH, writes ENGRAM_TOKEN instead of the placeholder, or builds a launch the host
+/// never asks for after it refused an op.
+#[test]
+fn a_guest_doing_the_hosts_work_fails_the_materialize_comparison() {
+    let golden: GoldenFile<Case> = read_fixture(NAME);
+    let case = |id: &str| {
+        golden
+            .cases
+            .iter()
+            .find(|c| c.id == id)
+            .expect("the case")
+            .clone()
+    };
+    let control = case("codex/terminal/config-and-priming-resume-with-control");
+    let rules = &control.guest_rules;
+    let right = guest_expectation(&control.expected, rules);
+    assert!(guest_matches(&right, &right, rules));
+    let launch = "/result/ok/launch/ok";
+    let env = format!("{launch}/env");
+    for name in ["ENGRAM_TOKEN", "ENGRAM_CONTROL_URL", "ENGRAM_CLI_EXE"] {
+        let mut wrong = right.clone();
+        let host_pair = control
+            .expected
+            .pointer(&env)
+            .and_then(Value::as_array)
+            .and_then(|pairs| pairs.iter().find(|pair| pair[0] == name).cloned());
+        wrong
+            .pointer_mut(&env)
+            .and_then(Value::as_array_mut)
+            .expect("env")
+            .push(host_pair.expect("a host pair"));
+        assert!(
+            !guest_matches(&right, &wrong, rules),
+            "a guest that sets {name}"
+        );
+    }
+    let mut prepended = right.clone();
+    for pair in prepended
+        .pointer_mut(&env)
+        .and_then(Value::as_array_mut)
+        .expect("env")
+    {
+        if pair[0] == "PATH" {
+            pair[1] = json!(format!("/golden/bin;{}", pair[1].as_str().expect("PATH")));
+        }
+    }
+    assert!(
+        !guest_matches(&right, &prepended, rules),
+        "a guest that prepends the CLI folder"
+    );
+    let token_arg = rules
+        .iter()
+        .find(|r| matches!(r.rule, Rule::Placeholder { .. }))
+        .expect("the placeholder rule")
+        .at
+        .clone();
+    let mut literal = right.clone();
+    *literal.pointer_mut(&token_arg).expect("the arg") = control
+        .expected
+        .pointer(&token_arg)
+        .expect("the arg")
+        .clone();
+    assert!(
+        !guest_matches(&right, &literal, rules),
+        "a guest that writes ENGRAM_TOKEN"
+    );
+    let placeholder = &constants_of(&golden).endpoint.token_env_placeholder;
+    assert!(
+        right
+            .pointer(&token_arg)
+            .and_then(Value::as_str)
+            .is_some_and(|a| a.contains(placeholder.as_str())),
+        "the expectation carries the placeholder"
+    );
+
+    let literal_case = case("codex/terminal/caller-literal-engram-token-with-control");
+    let right_literal = guest_expectation(&literal_case.expected, &literal_case.guest_rules);
+    let args = right_literal
+        .pointer(&format!("{launch}/args"))
+        .and_then(Value::as_array)
+        .expect("args");
+    assert!(
+        args.iter().any(|a| a == "model=ENGRAM_TOKEN"),
+        "a caller's ENGRAM_TOKEN stays as written"
+    );
+    assert_eq!(
+        literal_case
+            .guest_rules
+            .iter()
+            .filter(|r| matches!(r.rule, Rule::Placeholder { .. }))
+            .count(),
+        1,
+        "one placeholder spot"
+    );
+
+    let refused = case("claude/terminal/skill-empty-name");
+    let right = guest_expectation(&refused.expected, &refused.guest_rules);
+    assert!(
+        right["result"]["ok"].get("launch").is_none(),
+        "no launch after a refused op"
+    );
+    assert_eq!(
+        right["ops"].as_array().map(Vec::len),
+        Some(1),
+        "the link op the host refuses"
+    );
+    let mut launched = right.clone();
+    launched["result"]["ok"]["launch"] = json!({"ok": {}});
+    assert!(
+        !guest_matches(&right, &launched, &refused.guest_rules),
+        "a launch the host never builds"
     );
 }
 
@@ -1346,10 +1521,12 @@ fn regenerate_materialize_golden() {
          token and token-env placeholders a guest gets in mail-attachment) and the profile env every case shares. \
          expected.ops = the write_file / link_dir operations the harness asks for, in order, also when the result is \
          a refusal (the guest's ops); expected.result = {ok: {artifacts, launch}} or {err: the refusal text}; launch \
-         = {ok: {program, args, env, cwd}} or {err}. The guest must reproduce every case; a case's guest_rules name \
-         the only spots compared differently (comparison says how) — the control-channel env names and PATH entry \
-         the host adds, the token-env placeholder the host substitutes, the confinement refusal the host gives in \
-         place of the guest's answer.",
+         = {ok: {program, args, env, cwd}} or {err}. The guest must reproduce every terminal case; a case's guest_rules \
+         turn the native answer into the guest expectation (comparison says how) — the control-channel env names and \
+         PATH entry the host adds are taken out, the token-env placeholder stands where the host substituted \
+         ENGRAM_TOKEN, and where the host refused an op the result is the guest's own materialize answer (artifacts, \
+         no launch: the guest test calls terminal-launch only where the expectation holds a launch). native_cases = \
+         the chat cases (native chat.legacy until S52.5).",
         "<root> = a fixed fake root (never on disk); every spelling of it in a path field, an argument or a refusal \
          (native, forward slashes, backslashes doubled up to three times by quoting) is the token, and the path after \
          it is written with /. An op's path (write_file path, link_dir link) under the launch folder is written \
@@ -1365,5 +1542,6 @@ fn regenerate_materialize_golden() {
         OS_DEPENDENT,
         serde_json::to_value(&constants).expect("serialize the constants"),
         cases,
-    ));
+    )
+    .with_native_cases(native_cases()));
 }

@@ -1,8 +1,111 @@
 {
-  "about": "UsageProbe::query of the native claude and codex probes over one scripted probe run (WIT usage-probe-spec + usage-parse). The guest must reproduce every case; a case's guest_rules name the only spots compared differently (comparison says how). input = the run as the host saw it: stdout_lines in order (<request-id> = the id the probe wrote), read_error delivered before line read_error_at (null = after the last line), then end (eof | timeout), the exit seen after stdout ended (null = not exited), write_error = the first stdin write fails with that text. expected.written = every line the probe wrote to stdin, in order (the guest's write-line steps); expected.result = {observation} or {error: {class: {kind, text, retry_after_ms}, detail}}; expected.command (record_command only) = the program, args, cwd, env_set and the scratch files the probe asked for (the guest's probe-spec program, args, env-set and files).",
-  "normalization": "<request-id> = the request id claude's probe drew (a uuid); <scratch> = the probe's scratch folder, with the path after it written with /; on the native recording the host console wrapping (Windows cmd.exe /c) is taken off the command — guest output is compared as it is, nothing is unwrapped (the WIT launch-spec says the guest never wraps); env_remove (which daemon env keys are stripped) is not recorded — it depends on the daemon's own env.",
-  "comparison": "Recorded from the native code on Windows (host-os windows); CI replays these goldens on Windows only. Compare a case by building the guest's answer in the shape of expected, applying the case's guest_rules (if any) to both sides, then comparing exactly: nothing else is exempt. Each guest rule names one spot of the recorded expected by a JSON pointer (at, RFC 6901) and says what happens there. Rules apply in their listed order. Transforms change both sides the same way: strip_prefix P = every string at the spot loses a leading P; remove_env [names] = the env pairs with those names go; unprepend_path D = the PATH value (entries joined with ;) loses its first entry when that entry is D; replace {from, to} = every from in the string at the spot becomes to. host_replaces {guest} = the host replaces the guest's answer at the spot after the call: on the expected side the spot becomes guest (what the guest must answer there), the guest side stays as it is. Then the skips: skip W = the entry at the spot goes; an object member goes from both sides, an array element goes from expected only (a line the guest does not produce; remove array elements from the highest index down). W is native-only (native behaviour the WIT contract cannot carry), host-answered (the host answers itself and never calls the guest) or host-set (the host sets the value; the guest's answer has none). A skip names one value, never a whole array or object; the only exception is /result, skipped only where the WIT gives the guest no way to give the native answer. os_dependent = the cases whose native answer depends on the host OS (they count codex's session-flags source, which each OS spells with a different length); the native replay skips exactly these on an OS other than Windows. A guest replaying with host-os windows compares them like every other case.",
+  "about": "UsageProbe::query of the native claude and codex probes over one scripted probe run (WIT usage-probe-spec + usage-parse). constants.probe_specs = per harness the whole probe-spec the guest's usage-probe-spec must return, fields in WIT order (program, args, env_set, files, steps, grace_ms, timeout_ms, cooldown_ms; env-remove and env-remove-prefixes are not pinned): steps = what the native probe does up to the answer — each write a write-line, each wait a wait-for of the id the native probe matches its answer by, with the whole timeout. input = the run as the host saw it: stdout_lines in order (<request-id> = the id the probe wrote), read_error delivered before line read_error_at (null = after the last line), then end (eof | timeout), the exit seen after stdout ended (null = not exited), write_error = the first stdin write fails with that text. expected.host = the WIT host running the harness's probe-spec against that output: verdict (answered = the last wait-for matched; not-answered = the steps ended first, usage-parse is still called; host-timeout = the deadline before the answer, the host answers timeout itself) and the probe_output it hands usage-parse (null for host-timeout; every WIT probe-output field — a read error gives no line, its text is read_error, without its place); expected.written = the lines the native probe wrote (host-observed); expected.result = {observation} or {error: {class: {kind, text, retry_after_ms}, detail}}; expected.command (record_command only) = the program, args, cwd, env_set and scratch files the native probe asked for. native_verdict_differs = why the native probe ended a run differently from the host's verdict. A guest test compares its usage-probe-spec answer with constants.probe_specs, then per case runs that spec against the input under the WIT host rules and builds its answer = {host: {verdict, probe_output}, result: its usage-parse answer for that probe_output (none for host-timeout), command (record_command): its spec's program, args, env_set and files}; a case's guest_rules turn the native answer into the guest expectation (comparison says how).",
+  "normalization": "<request-id> = the request id claude's probe drew (a uuid) — the guest writes its own id there; <scratch> = the probe's scratch folder, with the path after it written with /; on the native recording the host console wrapping (Windows cmd.exe /c) is taken off the command — guest output is compared as it is, nothing is unwrapped (the WIT launch-spec says the guest never wraps); env_remove (which daemon env keys are stripped) is not recorded — it depends on the daemon's own env; grace_ms is native's after-answer grace (2000 ms).",
+  "comparison": "Recorded from the native code on Windows (host-os windows); CI replays these goldens on Windows only. A case's expected value is the native recording. Its guest_rules, applied in their listed order to the expected side only, turn it into the guest expectation; the guest's raw answer, built in the same shape, is then compared with that expectation exactly. No rule changes the guest's answer, so a guest that does the host's work (sets an env name the host sets, puts the folder the host prepends on PATH, writes the value the host substitutes instead of the placeholder, writes an absolute path where the WIT gives a relative one) fails. Each rule names one spot of expected by a JSON pointer (at, RFC 6901): host_replaces {guest} = the spot becomes guest (the guest's own answer where the host answers in its place); remove_env [names] = the env pairs with those names go (the host sets them); unprepend_path D = the PATH value (entries joined with ;) loses its first entry D (the host puts it first); placeholder {host_value, placeholder} = the one occurrence of host_value (the exact field the host fills) in the string at the spot becomes placeholder (the guest writes the placeholder the WIT gives it, the host substitutes the value after the call; the same text anywhere else is the guest's as written); strip_prefix P = every string at the spot loses a leading P (native wrote an absolute path where the guest writes it relative). skip {kind, guest_may_carry} = the object member at the spot goes from the expectation; kind = native-only (native behaviour the WIT contract cannot carry), host-answered (the host answers itself and never calls the guest), host-set (the host sets the value) or host-observed (the host's record of what it did, not a guest output). guest_may_carry false = the guest's answer must not hold that member either; true = the WIT gives the guest a value there that cannot be compared, so that member is taken off the guest's answer before the compare — the only change ever made to the guest's side. A skip names an object member holding a single value; only /result (where the WIT gives the guest no way to give the native answer) and /written (host-observed) may hold an array or object. native_cases = cases that pin native code the guest does not implement (why says which); the guest crate does not replay them. os_dependent = the cases whose native answer depends on the host OS (they count codex's session-flags source, which each OS spells with a different length); the native replay skips exactly these on an OS other than Windows. A guest replaying with host-os windows compares them like every other case.",
   "os_dependent": [],
+  "constants": {
+    "probe_specs": {
+      "claude": {
+        "args": [
+          "-p",
+          "--input-format",
+          "stream-json",
+          "--output-format",
+          "stream-json",
+          "--replay-user-messages",
+          "--verbose",
+          "--no-session-persistence",
+          "--settings",
+          "settings.json",
+          "--strict-mcp-config",
+          "--mcp-config",
+          "mcp.json"
+        ],
+        "cooldown_ms": 900000,
+        "env_set": [
+          [
+            "MAX_THINKING_TOKENS",
+            "8000"
+          ],
+          [
+            "ENABLE_CLAUDEAI_MCP_SERVERS",
+            "false"
+          ],
+          [
+            "CLAUDE_CODE_AUTO_CONNECT_IDE",
+            "0"
+          ],
+          [
+            "CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL",
+            "1"
+          ],
+          [
+            "DISABLE_AUTOUPDATER",
+            "1"
+          ]
+        ],
+        "files": [
+          {
+            "contents": "{\"mcpServers\":{}}",
+            "path": "mcp.json"
+          },
+          {
+            "contents": "{\"disableAllHooks\":true}",
+            "path": "settings.json"
+          }
+        ],
+        "grace_ms": 2000,
+        "program": "claude",
+        "steps": [
+          {
+            "write-line": "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+          },
+          {
+            "wait-for": {
+              "text": "<request-id>",
+              "timeout_ms": 15000
+            }
+          }
+        ],
+        "timeout_ms": 15000
+      },
+      "codex": {
+        "args": [
+          "app-server",
+          "--stdio"
+        ],
+        "cooldown_ms": 900000,
+        "env_set": [],
+        "files": [],
+        "grace_ms": 2000,
+        "program": "codex",
+        "steps": [
+          {
+            "write-line": "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}"
+          },
+          {
+            "wait-for": {
+              "text": "\"id\":1",
+              "timeout_ms": 30000
+            }
+          },
+          {
+            "write-line": "{\"method\":\"initialized\"}"
+          },
+          {
+            "write-line": "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+          },
+          {
+            "wait-for": {
+              "text": "\"id\":2",
+              "timeout_ms": 30000
+            }
+          }
+        ],
+        "timeout_ms": 30000
+      }
+    }
+  },
   "cases": [
     {
       "id": "claude/success-full",
@@ -28,9 +131,22 @@
       },
       "guest_rules": [
         {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        },
+        {
           "at": "/command/cwd",
           "rule": {
-            "skip": "host-set"
+            "skip": {
+              "kind": "host-set",
+              "guest_may_carry": false
+            }
           },
           "why": "the host runs the probe in its scratch folder (WIT probe-file: the scratch folder is the working folder); a probe-spec has no cwd"
         },
@@ -39,7 +155,7 @@
           "rule": {
             "strip_prefix": "<scratch>/"
           },
-          "why": "native passes absolute scratch paths; a WIT probe-spec names its files relative to the scratch folder, which is the working folder — both sides lose the leading <scratch>/"
+          "why": "native passes absolute scratch paths; a WIT probe-spec names its files relative to the scratch folder, which is the working folder — the guest writes settings.json, never <scratch>/settings.json"
         }
       ],
       "expected": {
@@ -94,6 +210,27 @@
           ],
           "program": "claude"
         },
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"subtype\":\"init\",\"type\":\"system\"}",
+              "not json at all",
+              "{\"response\":{\"request_id\":\"someone-else\",\"subtype\":\"success\"},\"type\":\"control_response\"}",
+              "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{\"five_hour\":{\"resets_at\":\"2026-12-04T10:00:00Z\",\"utilization\":42.5},\"model_scoped\":[{\"display_name\":\"Opus\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":12}],\"seven_day\":{\"resets_at\":\"2026-12-08T00:00:00+09:00\",\"utilization\":7},\"seven_day_opus\":{\"utilization\":99},\"seven_day_sonnet\":{\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":3}},\"rate_limits_available\":true,\"subscription_type\":\"max\"},\"subtype\":\"success\"},\"type\":\"control_response\"}",
+              "{\"type\":\"result\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": {
@@ -147,7 +284,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"request_id\":\"<request-id>\",\"response\":{\"response\":{\"rate_limits\":{\"five_hour\":{\"resets_at\":\"2026-12-04T10:00:00Z\",\"utilization\":42.5},\"model_scoped\":[{\"display_name\":\"Opus\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":12}],\"seven_day\":{\"resets_at\":\"2026-12-08T00:00:00+09:00\",\"utilization\":7},\"seven_day_opus\":{\"utilization\":99},\"seven_day_sonnet\":{\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":3}},\"rate_limits_available\":true,\"subscription_type\":\"max\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": {
@@ -201,7 +367,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{\"five_hour\":{\"resets_at\":\"2026-12-04T10:00:00\",\"utilization\":130},\"seven_day\":{\"resets_at\":\"not a time\",\"utilization\":-5},\"seven_day_oauth_apps\":null,\"seven_day_opus\":{\"resets_at\":1764900000,\"utilization\":\"50\"},\"seven_day_sonnet\":{\"utilization\":33.33333333}}},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": {
@@ -248,7 +443,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{\"five_hour\":{\"resets_at\":\"1969-12-31T23:59:59Z\",\"utilization\":1},\"seven_day\":{\"resets_at\":\"9999-12-31T23:59:59Z\",\"utilization\":2}}},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": {
@@ -287,7 +511,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{\"model_scoped\":[{\"display_name\":\"opus\",\"utilization\":50},{\"utilization\":1},{\"display_name\":7,\"utilization\":1},{\"display_name\":\"no window\"},{\"display_name\":\"LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL\",\"utilization\":9},{\"display_name\":\"Model 0\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":0},{\"display_name\":\"Model 1\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":1},{\"display_name\":\"Model 2\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":2},{\"display_name\":\"Model 3\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":3},{\"display_name\":\"Model 4\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":4},{\"display_name\":\"Model 5\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":5},{\"display_name\":\"Model 6\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":6},{\"display_name\":\"Model 7\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":7},{\"display_name\":\"Model 8\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":8},{\"display_name\":\"Model 9\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":9},{\"display_name\":\"Model 10\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":10},{\"display_name\":\"Model 11\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":11},{\"display_name\":\"Model 12\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":12},{\"display_name\":\"Model 13\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":13},{\"display_name\":\"Model 14\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":14},{\"display_name\":\"Model 15\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":15},{\"display_name\":\"Model 16\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":16},{\"display_name\":\"Model 17\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":17}],\"seven_day_opus\":{\"utilization\":99}},\"subscription_type\":\"PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": null,
@@ -433,7 +686,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{}},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": null,
@@ -466,7 +748,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{\"five_hour\":{\"utilization\":10}},\"rate_limits_available\":false,\"subscription_type\":null},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": null,
@@ -503,7 +814,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits_available\":false},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": null,
@@ -540,7 +880,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":null,\"rate_limits_available\":true,\"subscription_type\":\"pro\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -578,7 +947,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":null},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -616,7 +1014,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":null,\"rate_limits_available\":\"false\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -654,7 +1081,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"subscription_type\":\"pro\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -688,7 +1144,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":\"none\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -722,7 +1207,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":\"get_usage is not supported in this context\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -760,7 +1274,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":\"Rate limit exceeded, try later\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -798,7 +1341,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":\"HTTP 429\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -836,7 +1408,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":\"request 14290 failed\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -874,7 +1475,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":\"Too Many Requests\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -912,7 +1542,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":\"You are not logged in. Please run /login\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -950,7 +1609,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":\"Invalid API key\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -988,7 +1676,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":\"Request failed with status 401\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1026,7 +1743,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":\"GET /api/oauth/usage returned 500\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1064,7 +1810,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":\"something broke\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1102,7 +1877,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":{\"code\":1,\"message\":\"nope\"},\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1140,7 +1944,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":null,\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1178,7 +2011,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":\"   \",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1216,7 +2078,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":\"bad token sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd\\tline\\u0007end\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1254,7 +2145,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"error\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1292,7 +2212,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1330,7 +2279,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"subtype\":\"pending\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1364,7 +2342,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"request_id\":\"<request-id>\",\"response\":\"x\",\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1398,7 +2405,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1432,7 +2468,37 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
+      "native_verdict_differs": "native stops at once with a parse error on a non-JSON line holding its request id, without the after-answer grace; for the WIT host the wait-for matched (answered) — usage-parse gets the same lines and exit",
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"type\":\"control_response\",\"response\":{\"request_id\":\"<request-id>\",\"x\":NaN}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1466,7 +2532,36 @@
         "stderr_lines": 3,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": 1,
+            "exit": {
+              "code": 1,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 3,
+            "stdout_lines": [
+              "{\"subtype\":\"init\",\"type\":\"system\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "not-answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1498,7 +2593,34 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": 1,
+            "exit": {
+              "code": null,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "not-answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1530,7 +2652,34 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": 1,
+            "exit": {
+              "code": 9009,
+              "not_installed": true
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "not-answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1562,7 +2711,34 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 1,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [],
+            "timed_out_step": null,
+            "write_error": "The pipe is being closed. (os error 232)"
+          },
+          "verdict": "not-answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1592,7 +2768,34 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 1,
+              "not_installed": true
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [],
+            "timed_out_step": null,
+            "write_error": "The pipe is being closed. (os error 232)"
+          },
+          "verdict": "not-answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1622,7 +2825,34 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": 1,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": "a stdout line is over the bound",
+            "stderr_lines": 0,
+            "stdout_lines": [],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "not-answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -1656,7 +2886,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": "a stdout line is over the bound",
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{\"five_hour\":{\"resets_at\":\"2026-12-04T10:00:00Z\",\"utilization\":42.5},\"model_scoped\":[{\"display_name\":\"Opus\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":12}],\"seven_day\":{\"resets_at\":\"2026-12-08T00:00:00+09:00\",\"utilization\":7},\"seven_day_opus\":{\"utilization\":99},\"seven_day_sonnet\":{\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":3}},\"rate_limits_available\":true,\"subscription_type\":\"max\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": {
@@ -1712,14 +2971,31 @@
       },
       "guest_rules": [
         {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        },
+        {
           "at": "/result",
           "rule": {
-            "skip": "host-answered"
+            "skip": {
+              "kind": "host-answered",
+              "guest_may_carry": false
+            }
           },
-          "why": "the deadline passes before the answer: under the WIT probe-spec the host answers timeout itself and never calls usage-parse; written stays binding"
+          "why": "the WIT host's verdict is host-timeout (host.verdict): the deadline passes before the answer, the host answers timeout itself and never calls usage-parse — the guest gives no result"
         }
       ],
       "expected": {
+        "host": {
+          "probe_output": null,
+          "verdict": "host-timeout"
+        },
         "result": {
           "error": {
             "class": {
@@ -1750,14 +3026,31 @@
       },
       "guest_rules": [
         {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        },
+        {
           "at": "/result",
           "rule": {
-            "skip": "host-answered"
+            "skip": {
+              "kind": "host-answered",
+              "guest_may_carry": false
+            }
           },
-          "why": "the deadline passes before the answer: under the WIT probe-spec the host answers timeout itself and never calls usage-parse; written stays binding"
+          "why": "the WIT host's verdict is host-timeout (host.verdict): the deadline passes before the answer, the host answers timeout itself and never calls usage-parse — the guest gives no result"
         }
       ],
       "expected": {
+        "host": {
+          "probe_output": null,
+          "verdict": "host-timeout"
+        },
         "result": {
           "error": {
             "class": {
@@ -1788,7 +3081,33 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": null,
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{\"five_hour\":{\"resets_at\":\"2026-12-04T10:00:00Z\",\"utilization\":42.5},\"model_scoped\":[{\"display_name\":\"Opus\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":12}],\"seven_day\":{\"resets_at\":\"2026-12-08T00:00:00+09:00\",\"utilization\":7},\"seven_day_opus\":{\"utilization\":99},\"seven_day_sonnet\":{\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":3}},\"rate_limits_available\":true,\"subscription_type\":\"max\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": {
@@ -1847,9 +3166,22 @@
       },
       "guest_rules": [
         {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        },
+        {
           "at": "/command/cwd",
           "rule": {
-            "skip": "host-set"
+            "skip": {
+              "kind": "host-set",
+              "guest_may_carry": false
+            }
           },
           "why": "the host runs the probe in its scratch folder (WIT probe-file: the scratch folder is the working folder); a probe-spec has no cwd"
         }
@@ -1864,6 +3196,26 @@
           "env_set": [],
           "files": [],
           "program": "codex"
+        },
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"method\":\"account/rateLimits/updated\",\"params\":{}}",
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "not json",
+              "{\"id\":2,\"result\":{\"rateLimits\":{\"limitId\":\"codex\",\"planType\":\"pro\",\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":25,\"windowDurationMins\":300},\"secondary\":{\"resetsAt\":1765400000,\"usedPercent\":60,\"windowDurationMins\":10080}},\"rateLimitsByLimitId\":{\"codex\":{\"limitId\":\"codex\",\"planType\":\"pro\",\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":25,\"windowDurationMins\":300},\"secondary\":{\"resetsAt\":1765400000,\"usedPercent\":60,\"windowDurationMins\":10080}},\"codex_five_hour_only\":{\"limitName\":\"Five hour only\",\"primary\":{\"resetsAt\":1765400000,\"usedPercent\":10,\"windowDurationMins\":300}},\"codex_mini\":{\"limitId\":\"codex_mini\",\"limitName\":\"GPT-5 Codex Mini\",\"primary\":{\"resetsAt\":1765400000,\"usedPercent\":10,\"windowDurationMins\":10080}},\"codex_unnamed\":{\"secondary\":{\"resetsAt\":1765400000,\"usedPercent\":1,\"windowDurationMins\":10080}},\"codex_upper\":{\"limitName\":\"GPT-5 CODEX MINI\",\"primary\":{\"resetsAt\":null,\"usedPercent\":2,\"windowDurationMins\":10080}}}}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
         },
         "result": {
           "observation": {
@@ -1921,7 +3273,37 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"id\":2,\"result\":{\"rateLimits\":{\"limitId\":\"codex\",\"planType\":\"pro\",\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":25,\"windowDurationMins\":300},\"secondary\":{\"resetsAt\":1765400000,\"usedPercent\":60,\"windowDurationMins\":10080}}}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": {
@@ -1963,7 +3345,37 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":5,\"windowDurationMins\":300}}}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": {
@@ -2002,7 +3414,37 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"id\":2,\"result\":{\"rateLimits\":{\"limitId\":\"codex_mini\",\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":5,\"windowDurationMins\":300}}}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -2039,7 +3481,37 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"id\":2,\"result\":{\"rateLimits\":{\"limitId\":\"codex\",\"planType\":\"pro\",\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":25,\"windowDurationMins\":300},\"secondary\":{\"resetsAt\":1765400000,\"usedPercent\":60,\"windowDurationMins\":10080}},\"rateLimitsByLimitId\":{\"codex_mini\":{\"primary\":{\"resetsAt\":1765400000,\"usedPercent\":10,\"windowDurationMins\":10080}}}}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": {
@@ -2089,7 +3561,37 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"id\":2,\"result\":{\"rateLimitsByLimitId\":{\"codex_mini\":{\"primary\":{\"resetsAt\":1765400000,\"usedPercent\":10,\"windowDurationMins\":10080}}}}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -2126,7 +3628,37 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"id\":2,\"result\":[\"x\"]}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -2163,7 +3695,37 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"id\":2,\"result\":{\"rateLimits\":{\"limitId\":\"codex\",\"planType\":\"PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP\"},\"rateLimitsByLimitId\":{\"codex\":{\"planType\":7,\"primary\":{\"resetsAt\":0,\"usedPercent\":\"25\",\"windowDurationMins\":300},\"secondary\":{\"resetsAt\":1764900000,\"usedPercent\":70,\"windowDurationMins\":300}}}}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": {
@@ -2202,7 +3764,37 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"id\":2,\"result\":{\"rateLimitsByLimitId\":{\"codex\":{\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":25,\"windowDurationMins\":60},\"secondary\":{\"resetsAt\":1764900000,\"usedPercent\":-3,\"windowDurationMins\":null}}}}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": null,
@@ -2238,7 +3830,37 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"error\":{\"code\":-32000,\"message\":\"Not logged in. Run codex login.\"},\"id\":2}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -2279,7 +3901,37 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"error\":{\"code\":-32000,\"message\":\"upstream answered 401\"},\"id\":2}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -2320,7 +3972,37 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"error\":{\"code\":-32603,\"message\":\"rate limit reached\"},\"id\":2}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -2361,7 +4043,37 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"error\":{\"code\":-32603,\"message\":\"  \"},\"id\":2}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -2401,7 +4113,37 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
+      "native_verdict_differs": "native takes the error answer to initialize as the answer and stops; the WIT host runs the remaining steps and the last wait-for meets the end of stdout (not-answered) — usage-parse gets the same lines and exit",
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": 4,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"error\":{\"code\":-32600,\"message\":\"Already initialized\"},\"id\":1}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "not-answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -2444,21 +4186,37 @@
       },
       "guest_rules": [
         {
-          "at": "/written/1",
+          "at": "/written",
           "rule": {
-            "skip": "native-only"
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
           },
-          "why": "a server-request refusal native writes mid-run — a WIT probe-spec cannot answer server requests; the initialize, initialized and account/rateLimits/read lines stay binding"
-        },
-        {
-          "at": "/written/4",
-          "rule": {
-            "skip": "native-only"
-          },
-          "why": "a server-request refusal native writes mid-run — a WIT probe-spec cannot answer server requests; the initialize, initialized and account/rateLimits/read lines stay binding"
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends; native also wrote two server-request refusals mid-run (lines 1 and 4), which a WIT probe-spec cannot ask for"
         }
       ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":\"srv-1\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{}}",
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"id\":7,\"method\":\"currentTime/read\"}",
+              "{\"id\":2,\"result\":{\"rateLimits\":{\"limitId\":\"codex\",\"planType\":\"pro\",\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":25,\"windowDurationMins\":300},\"secondary\":{\"resetsAt\":1765400000,\"usedPercent\":60,\"windowDurationMins\":10080}}}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": {
@@ -2502,7 +4260,38 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
+      "native_verdict_differs": "native stops at once with a parse error on a reply to its read that carries both result and error, without the after-answer grace; for the WIT host the last wait-for matched (answered) — usage-parse gets the same lines and exit",
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"error\":{\"code\":1,\"message\":\"m\"},\"id\":2,\"result\":{}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -2540,7 +4329,38 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":9,\"result\":{}}",
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+              "{\"id\":2,\"result\":{\"rateLimits\":{\"limitId\":\"codex\",\"planType\":\"pro\",\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":25,\"windowDurationMins\":300},\"secondary\":{\"resetsAt\":1765400000,\"usedPercent\":60,\"windowDurationMins\":10080}}}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "answered"
+        },
         "result": {
           "observation": {
             "five_hour": {
@@ -2581,7 +4401,36 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": 4,
+            "exit": {
+              "code": 1,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "not-answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -2615,7 +4464,34 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": 1,
+            "exit": {
+              "code": 9009,
+              "not_installed": true
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "not-answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -2647,7 +4523,34 @@
         "stderr_lines": 0,
         "record_command": false
       },
+      "guest_rules": [
+        {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        }
+      ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": null,
+            "exit": {
+              "code": null,
+              "not_installed": false
+            },
+            "read_error": null,
+            "stderr_lines": 0,
+            "stdout_lines": [],
+            "timed_out_step": null,
+            "write_error": "The pipe is being closed. (os error 232)"
+          },
+          "verdict": "not-answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -2681,14 +4584,44 @@
       },
       "guest_rules": [
         {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        },
+        {
           "at": "/result",
           "rule": {
-            "skip": "native-only"
+            "skip": {
+              "kind": "native-only",
+              "guest_may_carry": true
+            }
           },
-          "why": "WIT probe-output carries no read-error position — these two runs give the guest the same probe-output and the native answers differ"
+          "why": "WIT probe-output carries no read-error position — these two runs give the guest the same probe-output and the native answers differ; the guest's usage-parse answer is not compared"
         }
       ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": 4,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": "a stdout line is over the bound",
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "not-answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -2726,14 +4659,44 @@
       },
       "guest_rules": [
         {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        },
+        {
           "at": "/result",
           "rule": {
-            "skip": "native-only"
+            "skip": {
+              "kind": "native-only",
+              "guest_may_carry": true
+            }
           },
-          "why": "WIT probe-output carries no read-error position — these two runs give the guest the same probe-output and the native answers differ"
+          "why": "WIT probe-output carries no read-error position — these two runs give the guest the same probe-output and the native answers differ; the guest's usage-parse answer is not compared"
         }
       ],
       "expected": {
+        "host": {
+          "probe_output": {
+            "eof_step": 4,
+            "exit": {
+              "code": 0,
+              "not_installed": false
+            },
+            "read_error": "a stdout line is over the bound",
+            "stderr_lines": 0,
+            "stdout_lines": [
+              "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}"
+            ],
+            "timed_out_step": null,
+            "write_error": null
+          },
+          "verdict": "not-answered"
+        },
         "result": {
           "error": {
             "class": {
@@ -2771,14 +4734,31 @@
       },
       "guest_rules": [
         {
+          "at": "/written",
+          "rule": {
+            "skip": {
+              "kind": "host-observed",
+              "guest_may_carry": false
+            }
+          },
+          "why": "the lines the host wrote: under the WIT the host writes the write-line steps of the guest's probe-spec (constants.probe_specs, binding) until a write fails or the run ends — the guest gives no written"
+        },
+        {
           "at": "/result",
           "rule": {
-            "skip": "host-answered"
+            "skip": {
+              "kind": "host-answered",
+              "guest_may_carry": false
+            }
           },
-          "why": "the deadline passes before the answer: under the WIT probe-spec the host answers timeout itself and never calls usage-parse; written stays binding"
+          "why": "the WIT host's verdict is host-timeout (host.verdict): the deadline passes before the answer, the host answers timeout itself and never calls usage-parse — the guest gives no result"
         }
       ],
       "expected": {
+        "host": {
+          "probe_output": null,
+          "verdict": "host-timeout"
+        },
         "result": {
           "error": {
             "class": {

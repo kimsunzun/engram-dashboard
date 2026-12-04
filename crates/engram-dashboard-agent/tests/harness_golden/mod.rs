@@ -303,22 +303,43 @@ pub fn assert_same_cases(
 
 /// How every harness golden is compared — written into each fixture (`comparison`) for the guest crate's author.
 pub const COMPARISON: &str = "Recorded from the native code on Windows (host-os windows); CI replays these goldens on \
-    Windows only. Compare a case by building the guest's answer in the shape of expected, applying the case's \
-    guest_rules (if any) to both sides, then comparing exactly: nothing else is exempt. Each guest rule names one spot \
-    of the recorded expected by a JSON pointer (at, RFC 6901) and says what happens there. Rules apply in their listed \
-    order. Transforms change both sides the same way: strip_prefix P = every string at the spot loses a leading P; \
-    remove_env [names] = the env pairs with those names go; unprepend_path D = the PATH value (entries joined with ;) \
-    loses its first entry when that entry is D; replace {from, to} = every from in the string at the spot becomes to. \
-    host_replaces {guest} = the host replaces the guest's answer at the spot after the call: on the expected side the \
-    spot becomes guest (what the guest must answer there), the guest side stays as it is. Then the skips: skip W = the \
-    entry at the spot goes; an object member goes from both sides, an array element goes from expected only (a line \
-    the guest does not produce; remove array elements from the highest index down). W is native-only (native \
-    behaviour the WIT contract cannot carry), host-answered (the host answers itself and never calls the guest) or \
-    host-set (the host sets the value; the guest's answer has none). A skip names one value, never a whole array or \
-    object; the only exception is /result, skipped only where the WIT gives the guest no way to give the native \
-    answer. os_dependent = the cases whose native answer depends on the host OS (they count codex's session-flags \
-    source, which each OS spells with a different length); the native replay skips exactly these on an OS other than \
-    Windows. A guest replaying with host-os windows compares them like every other case.";
+    Windows only. A case's expected value is the native recording. Its guest_rules, applied in their listed order to \
+    the expected side only, turn it into the guest expectation; the guest's raw answer, built in the same shape, is \
+    then compared with that expectation exactly. No rule changes the guest's answer, so a guest that does the host's \
+    work (sets an env name the host sets, puts the folder the host prepends on PATH, writes the value the host \
+    substitutes instead of the placeholder, writes an absolute path where the WIT gives a relative one) fails. Each \
+    rule names one spot of expected by a JSON pointer (at, RFC 6901): host_replaces {guest} = the spot becomes guest \
+    (the guest's own answer where the host answers in its place); remove_env [names] = the env pairs with those names \
+    go (the host sets them); unprepend_path D = the PATH value (entries joined with ;) loses its first entry D (the \
+    host puts it first); placeholder {host_value, placeholder} = the one occurrence of host_value (the exact field the host fills) in the \
+    string at the spot becomes placeholder (the guest writes the placeholder the WIT gives it, the host substitutes \
+    the value after the call; the same text anywhere else is the guest's as written); \
+    strip_prefix P = every string at the spot loses a leading P (native wrote an absolute path where the guest writes \
+    it relative). skip {kind, guest_may_carry} = the object member at the spot goes from the expectation; kind = \
+    native-only (native behaviour the WIT contract cannot carry), host-answered (the host answers itself and never \
+    calls the guest), host-set (the host sets the value) or host-observed (the host's record of what it did, not a \
+    guest output). guest_may_carry false = the guest's answer must not hold that member either; true = the WIT gives \
+    the guest a value there that cannot be compared, so that member is taken off the guest's answer before the \
+    compare — the only change ever made to the guest's side. A skip names an object member holding a single value; \
+    only /result (where the WIT gives the guest no way to give the native answer) and /written (host-observed) may \
+    hold an array or object. native_cases = cases that pin native code the guest does not implement (why says which); \
+    the guest crate does not replay them. os_dependent = the cases whose native answer depends on the host OS (they \
+    count codex's session-flags source, which each OS spells with a different length); the native replay skips \
+    exactly these on an OS other than Windows. A guest replaying with host-os windows compares them like every other \
+    case.";
+
+/// Cases that pin native code the guest does not implement — the guest crate does not replay them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NativeCases {
+    pub why: String,
+    pub ids: Vec<String>,
+}
+
+impl NativeCases {
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+}
 
 /// One golden file: what it pins, how its output is normalized, how it is compared, and its cases (inputs and expected
 /// outputs together).
@@ -330,6 +351,8 @@ pub struct GoldenFile<C> {
     pub comparison: String,
     /// The ids of the cases whose native answer depends on the host OS — skipped by the native replay off Windows.
     pub os_dependent: Vec<String>,
+    #[serde(default, skip_serializing_if = "NativeCases::is_empty")]
+    pub native_cases: NativeCases,
     /// Inputs every case shares (a fixture that has none leaves it out).
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub constants: Value,
@@ -349,9 +372,15 @@ impl<C> GoldenFile<C> {
             normalization: normalization.to_owned(),
             comparison: COMPARISON.to_owned(),
             os_dependent: os_dependent.iter().map(|id| (*id).to_owned()).collect(),
+            native_cases: NativeCases::default(),
             constants,
             cases,
         }
+    }
+
+    pub fn with_native_cases(mut self, native_cases: NativeCases) -> Self {
+        self.native_cases = native_cases;
+        self
     }
 }
 
@@ -388,7 +417,7 @@ pub fn write_fixture<C: Serialize>(name: &str, golden: &GoldenFile<C>) {
 
 // ── guest rules ──────────────────────────────────────────────────────────────
 
-/// Why a skipped entry is not the guest's ([`COMPARISON`]).
+/// Why a skipped member is not the guest's ([`COMPARISON`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Skip {
@@ -396,23 +425,33 @@ pub enum Skip {
     NativeOnly,
     /// The host answers here itself and never calls the guest.
     HostAnswered,
-    /// The host sets this value; the guest's answer has none.
+    /// The host sets this value.
     HostSet,
+    /// The host's record of what it did — not a guest output.
+    HostObserved,
 }
 
-/// What a guest rule does at its spot ([`COMPARISON`] says it in words for the guest crate).
+/// What a guest rule does to the expected side at its spot ([`COMPARISON`] says it in words for the guest crate).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rule {
-    Skip(Skip),
-    HostReplaces { guest: Value },
+    Skip {
+        kind: Skip,
+        guest_may_carry: bool,
+    },
+    HostReplaces {
+        guest: Value,
+    },
     StripPrefix(String),
     RemoveEnv(Vec<String>),
     UnprependPath(String),
-    Replace { from: String, to: String },
+    Placeholder {
+        host_value: String,
+        placeholder: String,
+    },
 }
 
-/// One spot of a case's expected value that the guest's answer is compared at differently, and why.
+/// One spot of a case's expected value that a rule turns into the guest expectation, and why.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GuestRule {
     /// A JSON pointer into the recorded expected value.
@@ -429,13 +468,17 @@ impl GuestRule {
             why: why.to_owned(),
         }
     }
-}
 
-/// Which side of a comparison [`guest_view`] shapes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Side {
-    Expected,
-    Guest,
+    pub fn skip(at: impl Into<String>, kind: Skip, guest_may_carry: bool, why: &str) -> Self {
+        Self::new(
+            at,
+            Rule::Skip {
+                kind,
+                guest_may_carry,
+            },
+            why,
+        )
+    }
 }
 
 /// Every string at or below `value`, changed by `change`.
@@ -448,14 +491,21 @@ fn each_string(value: &mut Value, change: &dyn Fn(&mut String)) {
     }
 }
 
-fn transform(value: &mut Value, rule: &Rule) {
+/// One non-skip rule on the expected side at its spot.
+fn apply(value: &mut Value, rule: &Rule) {
     match rule {
+        Rule::HostReplaces { guest } => *value = guest.clone(),
         Rule::StripPrefix(prefix) => each_string(value, &|text| {
             if let Some(rest) = text.strip_prefix(prefix.as_str()) {
                 *text = rest.to_owned();
             }
         }),
-        Rule::Replace { from, to } => each_string(value, &|text| *text = text.replace(from, to)),
+        Rule::Placeholder {
+            host_value,
+            placeholder,
+        } => each_string(value, &|text| {
+            *text = text.replacen(host_value, placeholder, 1)
+        }),
         Rule::RemoveEnv(names) => {
             if let Value::Array(pairs) = value {
                 pairs.retain(|pair| {
@@ -480,83 +530,58 @@ fn transform(value: &mut Value, rule: &Rule) {
                 }
             }
         }
-        Rule::Skip(_) | Rule::HostReplaces { .. } => {}
+        Rule::Skip { .. } => {}
     }
 }
 
-/// The parent pointer and the last token of `at`.
+/// The parent pointer and the member name of `at`.
 fn split_pointer(at: &str) -> (&str, String) {
     let (parent, last) = at.rsplit_once('/').unwrap_or(("", at));
     (parent, last.replace("~1", "/").replace("~0", "~"))
 }
 
-/// The skips of `rules`, array indexes from the highest down.
-fn skips(rules: &[GuestRule]) -> Vec<&GuestRule> {
-    let mut out: Vec<&GuestRule> = rules
-        .iter()
-        .filter(|r| matches!(r.rule, Rule::Skip(_)))
-        .collect();
-    let index = |r: &GuestRule| split_pointer(&r.at).1.parse::<usize>().unwrap_or(0);
-    out.sort_by_key(|r| std::cmp::Reverse(index(r)));
-    out
+fn remove_member(value: &mut Value, at: &str) {
+    let (parent, member) = split_pointer(at);
+    if let Some(Value::Object(map)) = value.pointer_mut(parent) {
+        map.remove(&member);
+    }
 }
 
-/// `value` as [`COMPARISON`] compares it on `side`: the transforms and host replacements of `rules` in order, then
-///   the skips.
-pub fn guest_view(value: &Value, rules: &[GuestRule], side: Side) -> Value {
-    let mut out = value.clone();
+/// The guest expectation ([`COMPARISON`]): `expected` with the rules applied in order, then the skipped members
+///   taken off. Only ever applied to an expected (native) value — never to a guest's answer.
+pub fn guest_expectation(expected: &Value, rules: &[GuestRule]) -> Value {
+    let mut out = expected.clone();
     for r in rules {
-        let Some(spot) = out.pointer_mut(&r.at) else {
-            continue;
-        };
-        match &r.rule {
-            Rule::HostReplaces { guest } if side == Side::Expected => *spot = guest.clone(),
-            rule => transform(spot, rule),
+        if let Some(spot) = out.pointer_mut(&r.at) {
+            apply(spot, &r.rule);
         }
     }
-    for r in skips(rules) {
-        let (parent, last) = split_pointer(&r.at);
-        match out.pointer_mut(parent) {
-            Some(Value::Object(map)) => {
-                map.remove(&last);
-            }
-            Some(Value::Array(items)) if side == Side::Expected => {
-                if let Ok(i) = last.parse::<usize>() {
-                    if i < items.len() {
-                        items.remove(i);
-                    }
-                }
-            }
-            _ => {}
+    for r in rules {
+        if matches!(r.rule, Rule::Skip { .. }) {
+            remove_member(&mut out, &r.at);
         }
     }
     out
 }
 
-/// The native answer as a guest under the WIT contract would answer — what the guest side of the native replay's guest
-///   view starts from: the guest's own answer at each host-replaced spot (from `rules` made by this run, never the
-///   golden's), and without the array elements only native writes.
-pub fn native_as_guest(answer: &Value, rules: &[GuestRule]) -> Value {
-    let mut out = answer.clone();
+/// Whether a guest's raw answer meets the expectation: exactly equal, once the members a skip lets the guest carry
+///   (`guest_may_carry`) are taken off the guest's answer — the only change made to the guest's side.
+pub fn guest_matches(expectation: &Value, guest: &Value, rules: &[GuestRule]) -> bool {
+    let mut guest = guest.clone();
     for r in rules {
-        if let (Rule::HostReplaces { guest }, Some(spot)) = (&r.rule, out.pointer_mut(&r.at)) {
-            *spot = guest.clone();
-        }
-    }
-    for r in skips(rules) {
-        let (parent, last) = split_pointer(&r.at);
-        if let (Some(Value::Array(items)), Ok(i)) = (out.pointer_mut(parent), last.parse::<usize>())
+        if let Rule::Skip {
+            guest_may_carry: true,
+            ..
+        } = r.rule
         {
-            if i < items.len() {
-                items.remove(i);
-            }
+            remove_member(&mut guest, &r.at);
         }
     }
-    out
+    *expectation == guest
 }
 
-/// What is wrong with `rules` against the recorded `expected`: a spot that is not there, a skip of a whole array or
-///   object (other than /result), a transform that changes nothing on the recorded side.
+/// What is wrong with `rules` against the recorded `expected`: a spot that is not there, a skip that does not name
+///   an object member or skips a whole array or object (other than /result and /written), a rule that changes nothing.
 pub fn rule_problems(expected: &Value, rules: &[GuestRule]) -> Vec<String> {
     let mut out = Vec::new();
     for r in rules {
@@ -570,10 +595,22 @@ pub fn rule_problems(expected: &Value, rules: &[GuestRule]) -> Vec<String> {
             all
         };
         let fine = match &r.rule {
-            Rule::Skip(_) => r.at == "/result" || !(spot.is_array() || spot.is_object()),
-            Rule::HostReplaces { .. } => true,
+            Rule::Skip { .. } => {
+                let member = expected
+                    .pointer(split_pointer(&r.at).0)
+                    .is_some_and(Value::is_object);
+                let whole = spot.is_array() || spot.is_object();
+                member && (!whole || r.at == "/result" || r.at == "/written")
+            }
+            Rule::HostReplaces { guest } => guest != spot,
             Rule::StripPrefix(prefix) => strings().iter().any(|s| s.starts_with(prefix.as_str())),
-            Rule::Replace { to, .. } => strings().iter().any(|s| s.contains(to.as_str())),
+            Rule::Placeholder { host_value, .. } => {
+                strings()
+                    .iter()
+                    .map(|s| s.matches(host_value.as_str()).count())
+                    .sum::<usize>()
+                    == 1
+            }
             Rule::RemoveEnv(names) => names.iter().all(|n| {
                 spot.as_array()
                     .into_iter()
@@ -629,9 +666,10 @@ impl Replay {
     }
 }
 
-/// Asserts every case agrees — the native answer exactly, the guest rules, and the guest view ([`COMPARISON`]) of the
-///   expected value against the native answer as a guest gives it — listing every case that drifted with its current
-///   answer. Off Windows the cases in `os_dependent` are skipped, counted and printed.
+/// Asserts every case agrees — the native answer exactly, the guest rules (as this run derives them, and fitting the
+///   recorded value), and the guest expectation ([`COMPARISON`]) met by the native answer with the host's work taken
+///   off by this run's rules (what a guest gives) — listing every case that drifted with its current answer. Off
+///   Windows the cases in `os_dependent` are skipped, counted and printed.
 pub fn assert_replay(name: &str, regenerate: &str, os_dependent: &[&str], results: Vec<Replay>) {
     assert!(!results.is_empty(), "the golden {name} has no case");
     for id in os_dependent {
@@ -662,14 +700,10 @@ pub fn assert_replay(name: &str, regenerate: &str, os_dependent: &[&str], result
             if r.rules != r.rules_now {
                 why.push("the guest rules differ".to_owned());
             }
-            let expected = guest_view(&r.expected, &r.rules, Side::Expected);
-            let guest = guest_view(
-                &native_as_guest(&r.answer, &r.rules_now),
-                &r.rules,
-                Side::Guest,
-            );
-            if expected != guest {
-                why.push("the guest view differs".to_owned());
+            let expectation = guest_expectation(&r.expected, &r.rules);
+            let as_guest = guest_expectation(&r.answer, &r.rules_now);
+            if !guest_matches(&expectation, &as_guest, &r.rules) {
+                why.push("the guest expectation differs".to_owned());
             }
             (!why.is_empty()).then(|| {
                 format!(
