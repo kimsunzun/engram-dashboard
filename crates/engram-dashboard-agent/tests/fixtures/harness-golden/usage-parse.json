@@ -1,0 +1,2800 @@
+{
+  "about": "UsageProbe::query of the native claude and codex probes over one scripted probe run (WIT usage-probe-spec + usage-parse). The guest must reproduce every case; a case's guest_rules name the only spots compared differently (comparison says how). input = the run as the host saw it: stdout_lines in order (<request-id> = the id the probe wrote), read_error delivered before line read_error_at (null = after the last line), then end (eof | timeout), the exit seen after stdout ended (null = not exited), write_error = the first stdin write fails with that text. expected.written = every line the probe wrote to stdin, in order (the guest's write-line steps); expected.result = {observation} or {error: {class: {kind, text, retry_after_ms}, detail}}; expected.command (record_command only) = the program, args, cwd, env_set and the scratch files the probe asked for (the guest's probe-spec program, args, env-set and files).",
+  "normalization": "<request-id> = the request id claude's probe drew (a uuid); <scratch> = the probe's scratch folder, with the path after it written with /; on the native recording the host console wrapping (Windows cmd.exe /c) is taken off the command — guest output is compared as it is, nothing is unwrapped (the WIT launch-spec says the guest never wraps); env_remove (which daemon env keys are stripped) is not recorded — it depends on the daemon's own env.",
+  "comparison": "Recorded from the native code on Windows (host-os windows); CI replays these goldens on Windows only. Compare a case by building the guest's answer in the shape of expected, applying the case's guest_rules (if any) to both sides, then comparing exactly: nothing else is exempt. Each guest rule names one spot of the recorded expected by a JSON pointer (at, RFC 6901) and says what happens there. Rules apply in their listed order. Transforms change both sides the same way: strip_prefix P = every string at the spot loses a leading P; remove_env [names] = the env pairs with those names go; unprepend_path D = the PATH value (entries joined with ;) loses its first entry when that entry is D; replace {from, to} = every from in the string at the spot becomes to. host_replaces {guest} = the host replaces the guest's answer at the spot after the call: on the expected side the spot becomes guest (what the guest must answer there), the guest side stays as it is. Then the skips: skip W = the entry at the spot goes; an object member goes from both sides, an array element goes from expected only (a line the guest does not produce; remove array elements from the highest index down). W is native-only (native behaviour the WIT contract cannot carry), host-answered (the host answers itself and never calls the guest) or host-set (the host sets the value; the guest's answer has none). A skip names one value, never a whole array or object; the only exception is /result, skipped only where the WIT gives the guest no way to give the native answer. os_dependent = the cases whose native answer depends on the host OS (they count codex's session-flags source, which each OS spells with a different length); the native replay skips exactly these on an OS other than Windows. A guest replaying with host-os windows compares them like every other case.",
+  "os_dependent": [],
+  "cases": [
+    {
+      "id": "claude/success-full",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"subtype\":\"init\",\"type\":\"system\"}",
+          "not json at all",
+          "{\"response\":{\"request_id\":\"someone-else\",\"subtype\":\"success\"},\"type\":\"control_response\"}",
+          "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{\"five_hour\":{\"resets_at\":\"2026-12-04T10:00:00Z\",\"utilization\":42.5},\"model_scoped\":[{\"display_name\":\"Opus\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":12}],\"seven_day\":{\"resets_at\":\"2026-12-08T00:00:00+09:00\",\"utilization\":7},\"seven_day_opus\":{\"utilization\":99},\"seven_day_sonnet\":{\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":3}},\"rate_limits_available\":true,\"subscription_type\":\"max\"},\"subtype\":\"success\"},\"type\":\"control_response\"}",
+          "{\"type\":\"result\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": true
+      },
+      "guest_rules": [
+        {
+          "at": "/command/cwd",
+          "rule": {
+            "skip": "host-set"
+          },
+          "why": "the host runs the probe in its scratch folder (WIT probe-file: the scratch folder is the working folder); a probe-spec has no cwd"
+        },
+        {
+          "at": "/command/args",
+          "rule": {
+            "strip_prefix": "<scratch>/"
+          },
+          "why": "native passes absolute scratch paths; a WIT probe-spec names its files relative to the scratch folder, which is the working folder — both sides lose the leading <scratch>/"
+        }
+      ],
+      "expected": {
+        "command": {
+          "args": [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--replay-user-messages",
+            "--verbose",
+            "--no-session-persistence",
+            "--settings",
+            "<scratch>/settings.json",
+            "--strict-mcp-config",
+            "--mcp-config",
+            "<scratch>/mcp.json"
+          ],
+          "cwd": "<scratch>",
+          "env_set": [
+            [
+              "MAX_THINKING_TOKENS",
+              "8000"
+            ],
+            [
+              "ENABLE_CLAUDEAI_MCP_SERVERS",
+              "false"
+            ],
+            [
+              "CLAUDE_CODE_AUTO_CONNECT_IDE",
+              "0"
+            ],
+            [
+              "CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL",
+              "1"
+            ],
+            [
+              "DISABLE_AUTOUPDATER",
+              "1"
+            ]
+          ],
+          "files": [
+            {
+              "contents": "{\"mcpServers\":{}}",
+              "path": "mcp.json"
+            },
+            {
+              "contents": "{\"disableAllHooks\":true}",
+              "path": "settings.json"
+            }
+          ],
+          "program": "claude"
+        },
+        "result": {
+          "observation": {
+            "five_hour": {
+              "resets_at": 1796378400,
+              "used_pct": 42.5
+            },
+            "limits_unavailable": null,
+            "model_scoped": [
+              {
+                "label": "Opus",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 12.0
+                }
+              },
+              {
+                "label": "Sonnet",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 3.0
+                }
+              }
+            ],
+            "plan": "max",
+            "weekly": {
+              "resets_at": 1796655600,
+              "used_pct": 7.0
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/success-id-at-envelope-top",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"request_id\":\"<request-id>\",\"response\":{\"response\":{\"rate_limits\":{\"five_hour\":{\"resets_at\":\"2026-12-04T10:00:00Z\",\"utilization\":42.5},\"model_scoped\":[{\"display_name\":\"Opus\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":12}],\"seven_day\":{\"resets_at\":\"2026-12-08T00:00:00+09:00\",\"utilization\":7},\"seven_day_opus\":{\"utilization\":99},\"seven_day_sonnet\":{\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":3}},\"rate_limits_available\":true,\"subscription_type\":\"max\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": {
+              "resets_at": 1796378400,
+              "used_pct": 42.5
+            },
+            "limits_unavailable": null,
+            "model_scoped": [
+              {
+                "label": "Opus",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 12.0
+                }
+              },
+              {
+                "label": "Sonnet",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 3.0
+                }
+              }
+            ],
+            "plan": "max",
+            "weekly": {
+              "resets_at": 1796655600,
+              "used_pct": 7.0
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/window-values-out-of-range-and-odd",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{\"five_hour\":{\"resets_at\":\"2026-12-04T10:00:00\",\"utilization\":130},\"seven_day\":{\"resets_at\":\"not a time\",\"utilization\":-5},\"seven_day_oauth_apps\":null,\"seven_day_opus\":{\"resets_at\":1764900000,\"utilization\":\"50\"},\"seven_day_sonnet\":{\"utilization\":33.33333333}}},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": {
+              "resets_at": null,
+              "used_pct": 100.0
+            },
+            "limits_unavailable": null,
+            "model_scoped": [
+              {
+                "label": "Sonnet",
+                "window": {
+                  "resets_at": null,
+                  "used_pct": 33.3333
+                }
+              }
+            ],
+            "plan": null,
+            "weekly": {
+              "resets_at": null,
+              "used_pct": 0.0
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/window-reset-before-1970-and-far-future",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{\"five_hour\":{\"resets_at\":\"1969-12-31T23:59:59Z\",\"utilization\":1},\"seven_day\":{\"resets_at\":\"9999-12-31T23:59:59Z\",\"utilization\":2}}},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": {
+              "resets_at": null,
+              "used_pct": 1.0
+            },
+            "limits_unavailable": null,
+            "model_scoped": [],
+            "plan": null,
+            "weekly": {
+              "resets_at": 253402300799,
+              "used_pct": 2.0
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/model-scoped-dedupe-cap-and-labels",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{\"model_scoped\":[{\"display_name\":\"opus\",\"utilization\":50},{\"utilization\":1},{\"display_name\":7,\"utilization\":1},{\"display_name\":\"no window\"},{\"display_name\":\"LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL\",\"utilization\":9},{\"display_name\":\"Model 0\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":0},{\"display_name\":\"Model 1\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":1},{\"display_name\":\"Model 2\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":2},{\"display_name\":\"Model 3\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":3},{\"display_name\":\"Model 4\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":4},{\"display_name\":\"Model 5\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":5},{\"display_name\":\"Model 6\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":6},{\"display_name\":\"Model 7\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":7},{\"display_name\":\"Model 8\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":8},{\"display_name\":\"Model 9\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":9},{\"display_name\":\"Model 10\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":10},{\"display_name\":\"Model 11\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":11},{\"display_name\":\"Model 12\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":12},{\"display_name\":\"Model 13\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":13},{\"display_name\":\"Model 14\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":14},{\"display_name\":\"Model 15\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":15},{\"display_name\":\"Model 16\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":16},{\"display_name\":\"Model 17\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":17}],\"seven_day_opus\":{\"utilization\":99}},\"subscription_type\":\"PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": null,
+            "limits_unavailable": null,
+            "model_scoped": [
+              {
+                "label": "opus",
+                "window": {
+                  "resets_at": null,
+                  "used_pct": 50.0
+                }
+              },
+              {
+                "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+                "window": {
+                  "resets_at": null,
+                  "used_pct": 9.0
+                }
+              },
+              {
+                "label": "Model 0",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 0.0
+                }
+              },
+              {
+                "label": "Model 1",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 1.0
+                }
+              },
+              {
+                "label": "Model 2",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 2.0
+                }
+              },
+              {
+                "label": "Model 3",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 3.0
+                }
+              },
+              {
+                "label": "Model 4",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 4.0
+                }
+              },
+              {
+                "label": "Model 5",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 5.0
+                }
+              },
+              {
+                "label": "Model 6",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 6.0
+                }
+              },
+              {
+                "label": "Model 7",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 7.0
+                }
+              },
+              {
+                "label": "Model 8",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 8.0
+                }
+              },
+              {
+                "label": "Model 9",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 9.0
+                }
+              },
+              {
+                "label": "Model 10",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 10.0
+                }
+              },
+              {
+                "label": "Model 11",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 11.0
+                }
+              },
+              {
+                "label": "Model 12",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 12.0
+                }
+              },
+              {
+                "label": "Model 13",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 13.0
+                }
+              }
+            ],
+            "plan": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
+            "weekly": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/model-scoped-empty-limits-object",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{}},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": null,
+            "limits_unavailable": null,
+            "model_scoped": [],
+            "plan": null,
+            "weekly": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/limits-unavailable-with-null-plan",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{\"five_hour\":{\"utilization\":10}},\"rate_limits_available\":false,\"subscription_type\":null},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": null,
+            "limits_unavailable": {
+              "code": null,
+              "kind": "limits_unavailable",
+              "upstream": "rate_limits_available: false, subscription_type: null"
+            },
+            "model_scoped": null,
+            "plan": null,
+            "weekly": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/limits-unavailable-without-plan-field",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits_available\":false},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": null,
+            "limits_unavailable": {
+              "code": null,
+              "kind": "limits_unavailable",
+              "upstream": "rate_limits_available: false"
+            },
+            "model_scoped": null,
+            "plan": null,
+            "weekly": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/rate-limits-null-flag-true",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":null,\"rate_limits_available\":true,\"subscription_type\":\"pro\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "claude could not fetch usage (rate_limits is null)"
+            },
+            "detail": {
+              "code": null,
+              "kind": "rate_limits_null",
+              "upstream": "rate_limits_available: true, rate_limits: null"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/rate-limits-null-no-flag",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":null},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "claude could not fetch usage (rate_limits is null)"
+            },
+            "detail": {
+              "code": null,
+              "kind": "rate_limits_null",
+              "upstream": "rate_limits: null"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/rate-limits-null-flag-not-bool",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":null,\"rate_limits_available\":\"false\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "claude could not fetch usage (rate_limits is null)"
+            },
+            "detail": {
+              "code": null,
+              "kind": "rate_limits_null",
+              "upstream": "rate_limits_available: \"false\", rate_limits: null"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/rate-limits-missing",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"subscription_type\":\"pro\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "parse",
+              "retry_after_ms": null,
+              "text": "claude usage response: the usage object has no rate_limits field"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/rate-limits-a-string",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":\"none\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "parse",
+              "retry_after_ms": null,
+              "text": "claude usage response: rate_limits is neither an object nor null"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-unsupported",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":\"get_usage is not supported in this context\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "unsupported",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": "get_usage is not supported in this context"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-rate-limit-words",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":\"Rate limit exceeded, try later\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "rate_limited",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": "Rate limit exceeded, try later"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-429",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":\"HTTP 429\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "rate_limited",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": "HTTP 429"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-429-inside-a-number",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":\"request 14290 failed\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "claude refused the usage query with an unclassified error"
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": "request 14290 failed"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-too-many-requests",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":\"Too Many Requests\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "rate_limited",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": "Too Many Requests"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-not-logged-in",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":\"You are not logged in. Please run /login\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "unauthenticated",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": "You are not logged in. Please run /login"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-invalid-api-key",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":\"Invalid API key\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "unauthenticated",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": "Invalid API key"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-401",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":\"Request failed with status 401\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "unauthenticated",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": "Request failed with status 401"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-oauth-endpoint-5xx",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":\"GET /api/oauth/usage returned 500\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "claude refused the usage query with an unclassified error"
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": "GET /api/oauth/usage returned 500"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-unclassified",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":\"something broke\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "claude refused the usage query with an unclassified error"
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": "something broke"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-object",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":{\"code\":1,\"message\":\"nope\"},\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "claude refused the usage query with an unclassified error"
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": "{\"code\":1,\"message\":\"nope\"}"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-null",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":null,\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "claude refused the usage query with an unclassified error"
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": null
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-blank",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":\"   \",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "claude refused the usage query with an unclassified error"
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": null
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-secret-and-controls",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":\"bad token sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd\\tline\\u0007end\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "claude refused the usage query with an unclassified error"
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": "bad token *** line�end"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-long",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"error\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "claude refused the usage query with an unclassified error"
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/error-field-missing",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"subtype\":\"error\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "claude refused the usage query with an unclassified error"
+            },
+            "detail": {
+              "code": null,
+              "kind": "claude_error",
+              "upstream": null
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/unknown-subtype",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"subtype\":\"pending\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "parse",
+              "retry_after_ms": null,
+              "text": "claude usage response: unknown subtype in the response"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/envelope-without-response-object",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"request_id\":\"<request-id>\",\"response\":\"x\",\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "parse",
+              "retry_after_ms": null,
+              "text": "claude usage response: the response envelope has no response object"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/success-without-usage-object",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "parse",
+              "retry_after_ms": null,
+              "text": "claude usage response: the success response has no usage object"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/our-response-not-json",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"type\":\"control_response\",\"response\":{\"request_id\":\"<request-id>\",\"x\":NaN}}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "parse",
+              "retry_after_ms": null,
+              "text": "the claude usage response line is not JSON"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/eof-without-response-exit-1",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"subtype\":\"init\",\"type\":\"system\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 1,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 3,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "claude ended without a usage response (exit code 1)"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/eof-without-response-no-exit-code",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": null,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "claude ended without a usage response (no exit code)"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/not-installed",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 9009,
+          "not_installed": true
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "not_installed",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/write-error-then-eof",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 1,
+          "not_installed": false
+        },
+        "write_error": "The pipe is being closed. (os error 232)",
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "io",
+              "retry_after_ms": null,
+              "text": "The pipe is being closed. (os error 232)"
+            },
+            "detail": null
+          }
+        },
+        "written": []
+      }
+    },
+    {
+      "id": "claude/write-error-and-not-installed",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 1,
+          "not_installed": true
+        },
+        "write_error": "The pipe is being closed. (os error 232)",
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "not_installed",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": null
+          }
+        },
+        "written": []
+      }
+    },
+    {
+      "id": "claude/read-error-then-eof",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [],
+        "read_error": "a stdout line is over the bound",
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "io",
+              "retry_after_ms": null,
+              "text": "a stdout line is over the bound"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/read-error-then-response",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{\"five_hour\":{\"resets_at\":\"2026-12-04T10:00:00Z\",\"utilization\":42.5},\"model_scoped\":[{\"display_name\":\"Opus\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":12}],\"seven_day\":{\"resets_at\":\"2026-12-08T00:00:00+09:00\",\"utilization\":7},\"seven_day_opus\":{\"utilization\":99},\"seven_day_sonnet\":{\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":3}},\"rate_limits_available\":true,\"subscription_type\":\"max\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": "a stdout line is over the bound",
+        "read_error_at": 0,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": {
+              "resets_at": 1796378400,
+              "used_pct": 42.5
+            },
+            "limits_unavailable": null,
+            "model_scoped": [
+              {
+                "label": "Opus",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 12.0
+                }
+              },
+              {
+                "label": "Sonnet",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 3.0
+                }
+              }
+            ],
+            "plan": "max",
+            "weekly": {
+              "resets_at": 1796655600,
+              "used_pct": 7.0
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/read-times-out-before-response",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"subtype\":\"init\",\"type\":\"system\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "timeout",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "guest_rules": [
+        {
+          "at": "/result",
+          "rule": {
+            "skip": "host-answered"
+          },
+          "why": "the deadline passes before the answer: under the WIT probe-spec the host answers timeout itself and never calls usage-parse; written stays binding"
+        }
+      ],
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "timeout",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/eof-and-exit-wait-times-out",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": null,
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "guest_rules": [
+        {
+          "at": "/result",
+          "rule": {
+            "skip": "host-answered"
+          },
+          "why": "the deadline passes before the answer: under the WIT probe-spec the host answers timeout itself and never calls usage-parse; written stays binding"
+        }
+      ],
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "timeout",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "claude/answer-then-read-times-out",
+      "input": {
+        "harness": "claude",
+        "stdout_lines": [
+          "{\"response\":{\"request_id\":\"<request-id>\",\"response\":{\"rate_limits\":{\"five_hour\":{\"resets_at\":\"2026-12-04T10:00:00Z\",\"utilization\":42.5},\"model_scoped\":[{\"display_name\":\"Opus\",\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":12}],\"seven_day\":{\"resets_at\":\"2026-12-08T00:00:00+09:00\",\"utilization\":7},\"seven_day_opus\":{\"utilization\":99},\"seven_day_sonnet\":{\"resets_at\":\"2026-12-08T00:00:00Z\",\"utilization\":3}},\"rate_limits_available\":true,\"subscription_type\":\"max\"},\"subtype\":\"success\"},\"type\":\"control_response\"}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "timeout",
+        "exit": null,
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": {
+              "resets_at": 1796378400,
+              "used_pct": 42.5
+            },
+            "limits_unavailable": null,
+            "model_scoped": [
+              {
+                "label": "Opus",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 12.0
+                }
+              },
+              {
+                "label": "Sonnet",
+                "window": {
+                  "resets_at": 1796688000,
+                  "used_pct": 3.0
+                }
+              }
+            ],
+            "plan": "max",
+            "weekly": {
+              "resets_at": 1796655600,
+              "used_pct": 7.0
+            }
+          }
+        },
+        "written": [
+          "{\"request\":{\"skip_behaviors\":true,\"subtype\":\"get_usage\"},\"request_id\":\"<request-id>\",\"type\":\"control_request\"}"
+        ]
+      }
+    },
+    {
+      "id": "codex/success-full",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"method\":\"account/rateLimits/updated\",\"params\":{}}",
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "not json",
+          "{\"id\":2,\"result\":{\"rateLimits\":{\"limitId\":\"codex\",\"planType\":\"pro\",\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":25,\"windowDurationMins\":300},\"secondary\":{\"resetsAt\":1765400000,\"usedPercent\":60,\"windowDurationMins\":10080}},\"rateLimitsByLimitId\":{\"codex\":{\"limitId\":\"codex\",\"planType\":\"pro\",\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":25,\"windowDurationMins\":300},\"secondary\":{\"resetsAt\":1765400000,\"usedPercent\":60,\"windowDurationMins\":10080}},\"codex_five_hour_only\":{\"limitName\":\"Five hour only\",\"primary\":{\"resetsAt\":1765400000,\"usedPercent\":10,\"windowDurationMins\":300}},\"codex_mini\":{\"limitId\":\"codex_mini\",\"limitName\":\"GPT-5 Codex Mini\",\"primary\":{\"resetsAt\":1765400000,\"usedPercent\":10,\"windowDurationMins\":10080}},\"codex_unnamed\":{\"secondary\":{\"resetsAt\":1765400000,\"usedPercent\":1,\"windowDurationMins\":10080}},\"codex_upper\":{\"limitName\":\"GPT-5 CODEX MINI\",\"primary\":{\"resetsAt\":null,\"usedPercent\":2,\"windowDurationMins\":10080}}}}}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": true
+      },
+      "guest_rules": [
+        {
+          "at": "/command/cwd",
+          "rule": {
+            "skip": "host-set"
+          },
+          "why": "the host runs the probe in its scratch folder (WIT probe-file: the scratch folder is the working folder); a probe-spec has no cwd"
+        }
+      ],
+      "expected": {
+        "command": {
+          "args": [
+            "app-server",
+            "--stdio"
+          ],
+          "cwd": "<scratch>",
+          "env_set": [],
+          "files": [],
+          "program": "codex"
+        },
+        "result": {
+          "observation": {
+            "five_hour": {
+              "resets_at": 1764900000,
+              "used_pct": 25.0
+            },
+            "limits_unavailable": null,
+            "model_scoped": [
+              {
+                "label": "GPT-5 Codex Mini",
+                "window": {
+                  "resets_at": 1765400000,
+                  "used_pct": 10.0
+                }
+              },
+              {
+                "label": "codex_unnamed",
+                "window": {
+                  "resets_at": 1765400000,
+                  "used_pct": 1.0
+                }
+              }
+            ],
+            "plan": "pro",
+            "weekly": {
+              "resets_at": 1765400000,
+              "used_pct": 60.0
+            }
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/top-level-only-names-default",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"id\":2,\"result\":{\"rateLimits\":{\"limitId\":\"codex\",\"planType\":\"pro\",\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":25,\"windowDurationMins\":300},\"secondary\":{\"resetsAt\":1765400000,\"usedPercent\":60,\"windowDurationMins\":10080}}}}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": {
+              "resets_at": 1764900000,
+              "used_pct": 25.0
+            },
+            "limits_unavailable": null,
+            "model_scoped": null,
+            "plan": "pro",
+            "weekly": {
+              "resets_at": 1765400000,
+              "used_pct": 60.0
+            }
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/top-level-only-without-limit-id",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":5,\"windowDurationMins\":300}}}}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": {
+              "resets_at": 1764900000,
+              "used_pct": 5.0
+            },
+            "limits_unavailable": null,
+            "model_scoped": null,
+            "plan": null,
+            "weekly": null
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/top-level-mirrors-another-bucket",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"id\":2,\"result\":{\"rateLimits\":{\"limitId\":\"codex_mini\",\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":5,\"windowDurationMins\":300}}}}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "parse",
+              "retry_after_ms": null,
+              "text": "codex usage response: there is no snapshot of the default bucket"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/map-without-default-top-level-default",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"id\":2,\"result\":{\"rateLimits\":{\"limitId\":\"codex\",\"planType\":\"pro\",\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":25,\"windowDurationMins\":300},\"secondary\":{\"resetsAt\":1765400000,\"usedPercent\":60,\"windowDurationMins\":10080}},\"rateLimitsByLimitId\":{\"codex_mini\":{\"primary\":{\"resetsAt\":1765400000,\"usedPercent\":10,\"windowDurationMins\":10080}}}}}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": {
+              "resets_at": 1764900000,
+              "used_pct": 25.0
+            },
+            "limits_unavailable": null,
+            "model_scoped": [
+              {
+                "label": "codex_mini",
+                "window": {
+                  "resets_at": 1765400000,
+                  "used_pct": 10.0
+                }
+              }
+            ],
+            "plan": "pro",
+            "weekly": {
+              "resets_at": 1765400000,
+              "used_pct": 60.0
+            }
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/map-without-default-no-top-level",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"id\":2,\"result\":{\"rateLimitsByLimitId\":{\"codex_mini\":{\"primary\":{\"resetsAt\":1765400000,\"usedPercent\":10,\"windowDurationMins\":10080}}}}}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "parse",
+              "retry_after_ms": null,
+              "text": "codex usage response: there is no snapshot of the default bucket"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/result-not-an-object",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"id\":2,\"result\":[\"x\"]}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "parse",
+              "retry_after_ms": null,
+              "text": "codex usage response: the response result is not an object"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/windows-odd-values",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"id\":2,\"result\":{\"rateLimits\":{\"limitId\":\"codex\",\"planType\":\"PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP\"},\"rateLimitsByLimitId\":{\"codex\":{\"planType\":7,\"primary\":{\"resetsAt\":0,\"usedPercent\":\"25\",\"windowDurationMins\":300},\"secondary\":{\"resetsAt\":1764900000,\"usedPercent\":70,\"windowDurationMins\":300}}}}}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": {
+              "resets_at": 1764900000,
+              "used_pct": 70.0
+            },
+            "limits_unavailable": null,
+            "model_scoped": [],
+            "plan": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
+            "weekly": null
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/windows-unknown-duration",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"id\":2,\"result\":{\"rateLimitsByLimitId\":{\"codex\":{\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":25,\"windowDurationMins\":60},\"secondary\":{\"resetsAt\":1764900000,\"usedPercent\":-3,\"windowDurationMins\":null}}}}}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": null,
+            "limits_unavailable": null,
+            "model_scoped": [],
+            "plan": null,
+            "weekly": null
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/read-error-unauthenticated",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"error\":{\"code\":-32000,\"message\":\"Not logged in. Run codex login.\"},\"id\":2}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "unauthenticated",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": {
+              "code": -32000,
+              "kind": "rpc_error",
+              "upstream": "Not logged in. Run codex login."
+            }
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/read-error-401",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"error\":{\"code\":-32000,\"message\":\"upstream answered 401\"},\"id\":2}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "unauthenticated",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": {
+              "code": -32000,
+              "kind": "rpc_error",
+              "upstream": "upstream answered 401"
+            }
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/read-error-other",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"error\":{\"code\":-32603,\"message\":\"rate limit reached\"},\"id\":2}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "codex refused the usage query with an error (code -32603)"
+            },
+            "detail": {
+              "code": -32603,
+              "kind": "rpc_error",
+              "upstream": "rate limit reached"
+            }
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/read-error-blank-message",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"error\":{\"code\":-32603,\"message\":\"  \"},\"id\":2}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "codex refused the usage query with an error (code -32603)"
+            },
+            "detail": {
+              "code": -32603,
+              "kind": "rpc_error",
+              "upstream": null
+            }
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/initialize-refused",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"error\":{\"code\":-32600,\"message\":\"Already initialized\"},\"id\":1}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "codex refused the usage query with an error (code -32600)"
+            },
+            "detail": {
+              "code": -32600,
+              "kind": "rpc_error",
+              "upstream": "Already initialized"
+            }
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/server-request-refused-while-waiting",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":\"srv-1\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{}}",
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"id\":7,\"method\":\"currentTime/read\"}",
+          "{\"id\":2,\"result\":{\"rateLimits\":{\"limitId\":\"codex\",\"planType\":\"pro\",\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":25,\"windowDurationMins\":300},\"secondary\":{\"resetsAt\":1765400000,\"usedPercent\":60,\"windowDurationMins\":10080}}}}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "guest_rules": [
+        {
+          "at": "/written/1",
+          "rule": {
+            "skip": "native-only"
+          },
+          "why": "a server-request refusal native writes mid-run — a WIT probe-spec cannot answer server requests; the initialize, initialized and account/rateLimits/read lines stay binding"
+        },
+        {
+          "at": "/written/4",
+          "rule": {
+            "skip": "native-only"
+          },
+          "why": "a server-request refusal native writes mid-run — a WIT probe-spec cannot answer server requests; the initialize, initialized and account/rateLimits/read lines stay binding"
+        }
+      ],
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": {
+              "resets_at": 1764900000,
+              "used_pct": 25.0
+            },
+            "limits_unavailable": null,
+            "model_scoped": null,
+            "plan": "pro",
+            "weekly": {
+              "resets_at": 1765400000,
+              "used_pct": 60.0
+            }
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"error\":{\"code\":-32601,\"message\":\"the engram-dashboard usage query does not handle server requests\"},\"id\":\"srv-1\"}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}",
+          "{\"error\":{\"code\":-32601,\"message\":\"the engram-dashboard usage query does not handle server requests\"},\"id\":7}"
+        ]
+      }
+    },
+    {
+      "id": "codex/our-id-with-result-and-error",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"error\":{\"code\":1,\"message\":\"m\"},\"id\":2,\"result\":{}}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "parse",
+              "retry_after_ms": null,
+              "text": "codex usage response: the response line to our request does not read as an envelope"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/other-id-response-ignored",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":9,\"result\":{}}",
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}",
+          "{\"id\":2,\"result\":{\"rateLimits\":{\"limitId\":\"codex\",\"planType\":\"pro\",\"primary\":{\"resetsAt\":1764900000,\"usedPercent\":25,\"windowDurationMins\":300},\"secondary\":{\"resetsAt\":1765400000,\"usedPercent\":60,\"windowDurationMins\":10080}}}}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "observation": {
+            "five_hour": {
+              "resets_at": 1764900000,
+              "used_pct": 25.0
+            },
+            "limits_unavailable": null,
+            "model_scoped": null,
+            "plan": "pro",
+            "weekly": {
+              "resets_at": 1765400000,
+              "used_pct": 60.0
+            }
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/eof-after-initialize-exit-1",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 1,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "codex ended without a usage response (exit code 1)"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/not-installed",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 9009,
+          "not_installed": true
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "not_installed",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/write-error-then-eof",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": null,
+          "not_installed": false
+        },
+        "write_error": "The pipe is being closed. (os error 232)",
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "io",
+              "retry_after_ms": null,
+              "text": "The pipe is being closed. (os error 232)"
+            },
+            "detail": null
+          }
+        },
+        "written": []
+      }
+    },
+    {
+      "id": "codex/read-error-before-initialize-answer-then-eof",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}"
+        ],
+        "read_error": "a stdout line is over the bound",
+        "read_error_at": 0,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "guest_rules": [
+        {
+          "at": "/result",
+          "rule": {
+            "skip": "native-only"
+          },
+          "why": "WIT probe-output carries no read-error position — these two runs give the guest the same probe-output and the native answers differ"
+        }
+      ],
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "upstream",
+              "retry_after_ms": null,
+              "text": "codex ended without a usage response (exit code 0)"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/read-error-then-eof",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}"
+        ],
+        "read_error": "a stdout line is over the bound",
+        "read_error_at": null,
+        "end": "eof",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "guest_rules": [
+        {
+          "at": "/result",
+          "rule": {
+            "skip": "native-only"
+          },
+          "why": "WIT probe-output carries no read-error position — these two runs give the guest the same probe-output and the native answers differ"
+        }
+      ],
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "io",
+              "retry_after_ms": null,
+              "text": "a stdout line is over the bound"
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    },
+    {
+      "id": "codex/read-times-out",
+      "input": {
+        "harness": "codex",
+        "stdout_lines": [
+          "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.171.0\"}}"
+        ],
+        "read_error": null,
+        "read_error_at": null,
+        "end": "timeout",
+        "exit": {
+          "code": 0,
+          "not_installed": false
+        },
+        "write_error": null,
+        "stderr_lines": 0,
+        "record_command": false
+      },
+      "guest_rules": [
+        {
+          "at": "/result",
+          "rule": {
+            "skip": "host-answered"
+          },
+          "why": "the deadline passes before the answer: under the WIT probe-spec the host answers timeout itself and never calls usage-parse; written stays binding"
+        }
+      ],
+      "expected": {
+        "result": {
+          "error": {
+            "class": {
+              "kind": "timeout",
+              "retry_after_ms": null,
+              "text": null
+            },
+            "detail": null
+          }
+        },
+        "written": [
+          "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"engram-dashboard\",\"version\":\"0.1.0\"}}}",
+          "{\"method\":\"initialized\"}",
+          "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}"
+        ]
+      }
+    }
+  ]
+}
