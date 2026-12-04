@@ -1,4 +1,4 @@
-//! The one stop path — [`DaemonClient::stop_daemon`] (TRD S21 trd-3-2-u5 §3-3). Tray 「Stop daemon」, app exit and the LLM `daemon.stop` (`commands::daemon_shutdown`) run it; the band has no stop button (ADR-0356). The wire half is `link::stop`.
+//! The one stop path — [`DaemonClient::stop_daemon`] (TRD S21 trd-3-2-u5 §3-3). Tray 「Stop daemon」, app exit and the bus `daemon.stop` (`layout::commands`) run it; the band has no stop button (ADR-0356). The wire half is `link::stop`.
 //! - One flight per client (R2): a stop while one runs joins it and gets its outcome; the first caller's plan rules. A [`StopPlan::Exit`] joiner waits only its own bound.
 //! - One absolute clock (R13): every deadline is measured from flight start (the instant the starting caller asked — the blocking wrapper takes it before its spawn) on the client's one clock, the `daemon.json` read and its retries included. [`StopPlan::User`] = 10 s graceful + 3 s margin, [`StopPlan::Exit`] = 3 s + 1 s.
 //! - Order (R1): target resolved once (the kill uses this identity, never a re-read) → the stop client → "gone" polled → the identity-checked kill (at once when nothing was sent, at the graceful deadline when it was; never without a start time; `Exit` on Windows only — ADR-0445) → the attach-only re-add fired, not awaited (not for `Exit`).
@@ -34,7 +34,7 @@ use crate::discovery::{PidLiveness, RealLiveness};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopPlan {
-    /// A user asked (tray · LLM `daemon.stop`): 10 s graceful, then the identity-checked kill.
+    /// A user asked (tray · bus `daemon.stop`): 10 s graceful, then the identity-checked kill.
     User,
     /// The app exits (ADR-0026): 3 s, then on Windows the identity-checked kill (ADR-0445); unix never kills. The app exits whatever the outcome.
     Exit,
@@ -68,12 +68,10 @@ pub enum StopOrigin {
     Command,
 }
 
-/// How a stop ended (the `daemon_shutdown` reply): `closed` — the daemon exited after the stop request · `killed` — it
+/// How a stop ended (the `daemon.stop` answer's `outcome`): `closed` — the daemon exited after the stop request · `killed` — it
 /// was killed after an identity check (the request could not be sent, or it did not exit in time) · `timeout` — it may still run (no identity, never
 /// killed, or the flight deadline passed; see the reason) · `no_target` — there was no daemon this app may stop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopOutcome {
     Closed,
     Killed,
@@ -81,10 +79,20 @@ pub enum StopOutcome {
     NoTarget,
 }
 
-/// Why a stop ended `no_target` or `timeout` — the `daemon_shutdown` reply's `reason`. Serialized snake_case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
+impl StopOutcome {
+    /// The word the `daemon.stop` answer carries (the declaration macro carries it as a string).
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            StopOutcome::Closed => "closed",
+            StopOutcome::Killed => "killed",
+            StopOutcome::Timeout => "timeout",
+            StopOutcome::NoTarget => "no_target",
+        }
+    }
+}
+
+/// Why a stop ended `no_target` or `timeout` — the `daemon.stop` answer's `reason` ([`Self::as_wire`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
     NoRecord,
     RecordUnreadable,
@@ -98,6 +106,24 @@ pub enum StopReason {
     StillRunning,
     FlightExpired,
     StopFailed,
+}
+
+impl StopReason {
+    /// The word the `daemon.stop` answer carries in `reason` (snake_case).
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            StopReason::NoRecord => "no_record",
+            StopReason::RecordUnreadable => "record_unreadable",
+            StopReason::RecordBroken => "record_broken",
+            StopReason::RecordBusy => "record_busy",
+            StopReason::DeadPid => "dead_pid",
+            StopReason::NewerDaemon => "newer_daemon",
+            StopReason::NoIdentity => "no_identity",
+            StopReason::StillRunning => "still_running",
+            StopReason::FlightExpired => "flight_expired",
+            StopReason::StopFailed => "stop_failed",
+        }
+    }
 }
 
 /// How one flight ended — `reason` is `None` where the outcome says it all (`closed` · `killed`).

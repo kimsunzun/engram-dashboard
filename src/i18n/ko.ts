@@ -306,7 +306,6 @@ export const ko = {
     dismiss: '알림 닫기',
     statusCmd: '연결 상태',
     reconnectCmd: '다시 연결',
-    stopCmd: '데몬 끄기',
   },
   /** Native OS dialog titles — user-visible text outside the webview. */
   dialog: {

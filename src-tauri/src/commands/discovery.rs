@@ -3,7 +3,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::daemon_client::shutdown::{StopOrigin, StopOutcome, StopPlan, StopReason, StopResult};
 use crate::daemon_client::start::{SpawnOptions, StartOrigin};
 use crate::daemon_client::{ConnectionStatus, DaemonClient};
 use crate::discovery;
@@ -145,36 +144,6 @@ pub fn daemon_connection_state(client: tauri::State<'_, Arc<DaemonClient>>) -> C
     client.status()
 }
 
-/// The reply of `daemon_shutdown` (TRD S21 trd-3-2-u5 §4-4): how the stop ended — the stop result only. The link's
-/// status is not in it (user decision 2026-11-09): a stop sets no band, and the caller reads the status separately.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
-#[ts(export)]
-pub struct DaemonShutdownReply {
-    pub outcome: StopOutcome,
-    /// Why a `no_target` or `timeout` ended so; `null` for `closed` · `killed`.
-    pub reason: Option<StopReason>,
-}
-
-impl From<StopResult> for DaemonShutdownReply {
-    fn from(end: StopResult) -> Self {
-        Self {
-            outcome: end.outcome,
-            reason: end.reason,
-        }
-    }
-}
-
-// The user's daemon stop from the LLM `daemon.stop` — the shell's one stop path (`daemon_client::shutdown`, plan `User`: graceful, then the identity-checked kill). Joins a stop already in flight. No confirm (TRD S21 trd-3-2-u5 D5); the band has no stop button (ADR-0356).
-#[tauri::command]
-pub async fn daemon_shutdown(
-    client: tauri::State<'_, Arc<DaemonClient>>,
-) -> Result<DaemonShutdownReply, String> {
-    let end = client
-        .stop_daemon_with_reason(StopPlan::User, StopOrigin::Command)
-        .await;
-    Ok(end.into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,44 +190,6 @@ mod tests {
         assert_eq!(request_timeout(Some(60_000)), Duration::from_secs(60));
         assert_eq!(request_timeout(Some(60_001)), Duration::from_secs(60));
         assert_eq!(request_timeout(Some(u64::MAX)), Duration::from_secs(60));
-    }
-
-    // TRD S21 trd-3-2-u5 §4-4: the reply `daemon.stop` hands the LLM — outcome word and optional reason, no status.
-    #[test]
-    fn the_shutdown_reply_carries_the_outcome_word_and_the_reason_only() {
-        for (outcome, word) in [
-            (StopOutcome::Closed, "closed"),
-            (StopOutcome::Killed, "killed"),
-            (StopOutcome::Timeout, "timeout"),
-            (StopOutcome::NoTarget, "no_target"),
-        ] {
-            let reply = DaemonShutdownReply::from(StopResult {
-                outcome,
-                reason: None,
-            });
-            assert_eq!(
-                serde_json::to_value(reply).unwrap(),
-                serde_json::json!({"outcome": word, "reason": null})
-            );
-        }
-        for (reason, word) in [
-            (StopReason::NoRecord, "no_record"),
-            (StopReason::RecordUnreadable, "record_unreadable"),
-            (StopReason::RecordBroken, "record_broken"),
-            (StopReason::RecordBusy, "record_busy"),
-            (StopReason::DeadPid, "dead_pid"),
-            (StopReason::NewerDaemon, "newer_daemon"),
-            (StopReason::NoIdentity, "no_identity"),
-            (StopReason::StillRunning, "still_running"),
-            (StopReason::FlightExpired, "flight_expired"),
-            (StopReason::StopFailed, "stop_failed"),
-        ] {
-            let reply = DaemonShutdownReply::from(StopResult {
-                outcome: StopOutcome::Timeout,
-                reason: Some(reason),
-            });
-            assert_eq!(serde_json::to_value(reply).unwrap()["reason"], word);
-        }
     }
 
     // ADR-0310: D23 ① — all three commands (`discover_daemon` · `daemon_start` · `read_daemon_info`) return this DTO, so its serialized form is what the WebView receives.

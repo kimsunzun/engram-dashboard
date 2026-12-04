@@ -343,7 +343,6 @@ export const en = {
     dismiss: 'Dismiss notice',
     statusCmd: 'Connection status',
     reconnectCmd: 'Reconnect',
-    stopCmd: 'Stop daemon',
   },
   /** Native OS dialog titles — user-visible text outside the webview. */
   dialog: {

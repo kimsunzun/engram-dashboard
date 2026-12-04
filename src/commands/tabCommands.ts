@@ -145,7 +145,7 @@ register({
 })
 
 // ── Window state commands (TRD S26-window-chrome §6-4) ──
-// Same ids as the shell bus table — ★no `help`★ (the same name on the daemon roster again bounces the whole registration packet — `offeredCommands` in `viewCommandBridge.ts`). All go to the single invoke `window_control`; the answer is trimmed to the bus answer's shape so both surfaces return the same fields.
+// Same ids as the shell bus table — ★no `help`★ (the same name on the daemon roster again bounces the whole registration packet — `offeredCommands` in `viewCommandBridge.ts`). All go to the single invoke `window_control`; each `answer` keeps exactly the fields of that bus answer (`layout/commands.rs` declarations) so both surfaces return the same fields.
 
 // The `outcome` spelling of the bus `window.close` — the invoke answer's `close` is snake_case.
 const CLOSE_OUTCOME: Record<WindowCloseResult, 'Closed' | 'HiddenAll' | 'Kept'> = {
@@ -185,7 +185,8 @@ registerWindowControl('window.raise', () => t('window.raise'), 'raise', o => ({
   pending: o.pending,
 }))
 registerWindowControl('window.hideAll', () => t('window.hideAll'), 'hide_all', () => ({}))
-registerWindowControl('window.showAll', () => t('window.showAll'), 'show_all', o => ({ focused: o.focused }))
+// ADR-0443: `ui` (shown · building) is part of the bus `window.showAll` answer — dropping it here would hide a UI still being built.
+registerWindowControl('window.showAll', () => t('window.showAll'), 'show_all', o => ({ focused: o.focused, ui: o.ui }))
 
 register({
   id: 'window.close',

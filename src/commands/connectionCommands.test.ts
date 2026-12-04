@@ -1,4 +1,4 @@
-// connection.status · connection.reconnect · daemon.stop — the band's LLM path (TRD S36 §3-6).
+// connection.status · connection.reconnect — the band's LLM path (TRD S36 §3-6). The stop is the shell's bus `daemon.stop` (`tests/layout_commands.rs`).
 //
 // The registration is checked through the manifest (`./contributions`, the reason = the head of
 // renderModeCommands.test.ts) in a main and in a popout window; the replies with fake dependencies.
@@ -6,7 +6,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { Band } from '../../src-tauri/bindings/Band'
-import type { DaemonShutdownReply } from '../../src-tauri/bindings/DaemonShutdownReply'
 import type { AgentClient, ConnectionState } from '../api/agentClient'
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -26,7 +25,7 @@ vi.mock('../api/clientFactory', () => ({
   getDaemonControl: vi.fn(),
 }))
 
-const IDS = ['connection.status', 'connection.reconnect', 'daemon.stop']
+const IDS = ['connection.status', 'connection.reconnect']
 const PLAIN: Band = { kind: 'not_connected', refused: false }
 const VERSION: Band = { kind: 'version', can_stop: false }
 
@@ -46,8 +45,11 @@ describe('connection commands — main window only', () => {
   }
 
   it('come in through the manifest in the main window, off the bus (no `help`)', async () => {
-    const cmds = (await registeredIn('#/')).filter(c => IDS.includes(c.id))
+    const all = await registeredIn('#/')
+    const cmds = all.filter(c => IDS.includes(c.id))
     expect(cmds.map(c => c.id).sort()).toEqual([...IDS].sort())
+    // ADR-0442 decision 9: the stop is the shell's bus `daemon.stop` only — an in-page one would be a second surface.
+    expect(all.map(c => c.id)).not.toContain('daemon.stop')
     for (const c of cmds) expect(c.help, c.id).toBeUndefined()
   })
 
@@ -67,23 +69,20 @@ describe('connection commands — replies', () => {
       connectionState: initial.state,
       connectionBand: initial.band,
       connectionError: initial.error ?? null,
-      disconnect: vi.fn(),
     }
   }
 
   async function install(
     client: ReturnType<typeof fakeClient>,
-    deps: { start?: () => Promise<unknown>; shutdown?: () => Promise<DaemonShutdownReply> } = {},
+    deps: { start?: () => Promise<unknown> } = {},
   ) {
     vi.resetModules()
     window.location.hash = '#/popup?window=slot-popup-1' // keep the module's own registration out
     registry = await import('./registry')
     const { registerConnectionCommands } = await import('./connectionCommands')
     const start = vi.fn(deps.start ?? (async () => undefined))
-    const closed = async (): Promise<DaemonShutdownReply> => ({ outcome: 'closed', reason: null })
-    const shutdown = vi.fn(deps.shutdown ?? closed)
-    registerConnectionCommands({ client: client as unknown as AgentClient, start, shutdown })
-    return { start, shutdown }
+    registerConnectionCommands({ client: client as unknown as AgentClient, start })
+    return { start }
   }
 
   it.each<[string, Status, { state: ConnectionState; band: Band | null; text: string | null }]>([
@@ -147,24 +146,5 @@ describe('connection commands — replies', () => {
       },
     })
     await expect(registry.run('connection.reconnect')).rejects.toBe(boom)
-  })
-
-  it('daemon.stop passes the shutdown reply through and never disconnects', async () => {
-    const client = fakeClient({ state: 'down', band: VERSION })
-    const { shutdown } = await install(client, {
-      shutdown: async (): Promise<DaemonShutdownReply> => ({ outcome: 'timeout', reason: 'still_running' }),
-    })
-    await expect(registry.run('daemon.stop')).resolves.toEqual({ outcome: 'timeout', reason: 'still_running' })
-    expect(shutdown).toHaveBeenCalledTimes(1)
-    expect(client.disconnect).not.toHaveBeenCalled()
-  })
-
-  it('daemon.stop passes a failed command through', async () => {
-    await install(fakeClient({ state: 'down', band: null }), {
-      shutdown: async () => {
-        throw 'state not managed'
-      },
-    })
-    await expect(registry.run('daemon.stop')).rejects.toBe('state not managed')
   })
 })

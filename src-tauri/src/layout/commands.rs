@@ -2,7 +2,7 @@
 //!
 //! Human clicks (`#[tauri::command]` in `commands/layout.rs`) and relayed LLM calls (the inbound receiver) land on **the same apply service** (`super::apply`); this file is the second thin wrapper onto it, not a second control surface (ADR-0081 decision 3).
 //!
-//! ★Shell commands outside the layout also live here★ — `window.setTheme` · `window.getTheme` · `settings.*` · `restore.*` skip the apply service but are shell-owned names. A second declaration block would split the registration packet, generation number and duplicate check per table (the macro also allows one block per module), so the ports carry their own services ([`LayoutPorts::themes`] · [`LayoutPorts::settings`] · [`LayoutPorts::settings_events`] · [`LayoutPorts::restore`]).
+//! ★Shell commands outside the layout also live here★ — `window.setTheme` · `window.getTheme` · `settings.*` · `restore.*` · `daemon.stop` skip the apply service but are shell-owned names. A second declaration block would split the registration packet, generation number and duplicate check per table (the macro also allows one block per module), so the ports carry their own services ([`LayoutPorts::themes`] · [`LayoutPorts::settings`] · [`LayoutPorts::settings_events`] · [`LayoutPorts::restore`] · [`LayoutPorts::daemon_stop`]).
 //!
 //! ## ★Where the declaration diverges from the service★
 //! The declaration macro's type alphabet has no `Uuid`, nested enums or recursive types:
@@ -20,6 +20,8 @@
 //! Fields marked `#[agent_ref]` (`tab_of` · `slot_of` · `assign` …): the daemon resolves names to ids before relaying and answers NOT_FOUND / CONFLICT itself without relaying (ADR-0308). So handlers see only ids there, and a non-UUID is a call that bypassed the daemon: INVALID_ARGUMENT ([`agent_arg`]). The shell does not resolve names; its display name cache is for display (ADR-0132).
 // ADR-0308 (TRD §4-⑦; TRD S28 §5-3; TRD S28 §7)
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use uuid::Uuid;
@@ -49,6 +51,7 @@ use super::{
     AgentSpawner, LabelSource, LayoutEvents, LayoutState, SlotContent, SplitDir, SubscriptionSync,
     WindowHost, MAIN_WINDOW_LABEL,
 };
+use crate::daemon_client::shutdown::StopResult;
 use crate::settings::{
     reset_and_notify, set_and_notify, SettingsError, SettingsEvents, SettingsService,
 };
@@ -67,13 +70,14 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 // Generation 23: the slot kind `ReferenceGraph` joins `SlotContentKind` and the row `SlotKind`, and the `layout.setSlotContent` /
 //   `layout.get` summaries list it (ADR-0428).
 // Generation 24: the `window.showAll` answer gains `ui` and the command declares `CONFLICT` (a UI that cannot open in this session · quitting) and `TIMEOUT` (the show job did not answer) (ADR-0443).
+// Generation 25: `daemon.stop` joins the shell table (ADR-0442 decision 9).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 24;
+    catalog_version: 25;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -795,6 +799,23 @@ declare_commands! {
         durable: bool,
     } errors [CONFLICT];
 
+    // ADR-0442 decision 9
+    /// Stops the daemon — the same stop as the tray's 「Stop daemon」: a graceful stop, and if the daemon has not exited within 10 s it is ended after an
+    /// identity check. Joins a stop already running. No confirm. Works with no UI open.
+    /// Over the bus the answer usually does not arrive: the daemon carrying it shuts down, and an agent calling this is ended with that daemon. So a cut, a
+    /// refusal, OUTCOME_UNKNOWN or TIMEOUT (a graceful exit slower than the daemon's 7 s wait) is the usual ending — and none of them proves the stop arrived
+    /// (the app can drop off between the daemon's lookup and the hand-over). Do not call it again blindly — a later call can stop a different daemon that
+    /// started in between; ask the person to check the tray first.
+    /// Answer = outcome · reason — outcome = closed (exited after the request) · killed (ended after the identity check) · timeout (may still run; see reason) ·
+    /// no_target (no daemon this app may stop). reason = a snake_case cause word for timeout · no_target (no_record · dead_pid · newer_daemon · still_running …),
+    /// null for closed · killed.
+    #[effect(Write)]
+    #[since(25)]
+    "daemon.stop" => args DaemonStopArgs {} -> ok DaemonStopOk {
+        outcome: String,
+        reason: Option<String>,
+    } errors [];
+
     // ── Commands taking a target (TRD S28 §4) — agent names are resolved by the one resolver of the daemon roster (ADR-0132) ──
     // ★errors also include the daemon's name resolution refusal codes★ — the daemon turns `#[agent_ref]` fields into ids before relaying, and if that name does not exist
     //   it answers instead of this command with NOT_FOUND · with CONFLICT if there are two or more (ADR-0308 · ADR-0156 discovery contract — list every code that actually goes
@@ -918,7 +939,7 @@ declare_commands! {
 /// Every real object the handlers of this table hold — ★injected at assembly★ (ADR-0155 decision 5 / rule T-1).
 ///
 /// The lock contract of the first five is owned by the apply service, and that of `control` by `super::window_ctl`; this struct only holds them in owned form (table handlers must be `'static`).
-/// ★Four ports are outside the apply service★ (`themes` · `settings` · `settings_events` · `restore`): one table, one port bundle (see the module header). They call only their own modules (`crate::theme` · `crate::settings` · `crate::state::restore`), which carry their own lock discipline.
+/// ★Five ports are outside the apply service★ (`themes` · `settings` · `settings_events` · `restore` · `daemon_stop`): one table, one port bundle (see the module header). They call only their own modules (`crate::theme` · `crate::settings` · `crate::state::restore` · `crate::daemon_client`), which carry their own lock discipline.
 pub struct LayoutPorts {
     pub state: LayoutState,
     pub subs: Arc<dyn SubscriptionSync>,
@@ -937,6 +958,15 @@ pub struct LayoutPorts {
     pub settings_events: Arc<dyn SettingsEvents>,
     /// Crash copy restore — **the same instance** as the human path (Tauri `restore_*` commands).
     pub restore: Arc<RestoreCoordinator>,
+    /// The user's daemon stop (`daemon.stop`) — production = the shell's one stop path, the same flight as the tray 「Stop daemon」.
+    pub daemon_stop: Arc<dyn DaemonStop>,
+}
+
+/// The stop port of `daemon.stop` (ADR-0012 seam). Production runs `DaemonClient::stop_daemon_with_reason(StopPlan::User, StopOrigin::Command)`
+/// (`commands::layout::OwnedDaemonStop`): it joins a flight already running, and the flight runs on the client runtime, so it goes on to its end even
+/// when the waiting future is dropped.
+pub trait DaemonStop: Send + Sync {
+    fn stop(&self) -> Pin<Box<dyn Future<Output = StopResult> + Send + '_>>;
 }
 
 /// Assembles the shell's command table — ★the only place where real handler objects come in★ (rule T-1); growing commands changes the declaration block and one line here, not the assembly site (`lib.rs`).
@@ -1153,6 +1183,14 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         &mut table,
         "agent.spawnInto",
         Arc::new(SpawnInto {
+            ports: Arc::clone(&ports),
+        }),
+    );
+    // ADR-0442 decision 9: async — the stop awaits the flight on the client runtime. Not `offloaded_handler` + `stop_daemon_blocking`: that wrapper asserts by thread name, and the client runtime names its blocking-pool threads the same as its async workers.
+    plug(
+        &mut table,
+        "daemon.stop",
+        Arc::new(DaemonStopHandler {
             ports: Arc::clone(&ports),
         }),
     );
@@ -1718,6 +1756,27 @@ impl CommandHandler for SpawnInto {
                 *layout = without_nulls(layout.take());
             }
             Ok(answer)
+        })
+    }
+}
+
+/// The handler of `daemon.stop` — async, like [`SpawnInto`]: the body runs inside the future and awaits the stop port.
+struct DaemonStopHandler {
+    ports: Arc<LayoutPorts>,
+}
+
+impl CommandHandler for DaemonStopHandler {
+    fn call(&self, args: serde_json::Value) -> CommandFuture {
+        let ports = Arc::clone(&self.ports);
+        Box::pin(async move {
+            let _: DaemonStopArgs = serde_json::from_value(args)
+                .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+            let end = ports.daemon_stop.stop().await;
+            let ok = DaemonStopOk {
+                outcome: end.outcome.as_wire().to_owned(),
+                reason: end.reason.map(|reason| reason.as_wire().to_owned()),
+            };
+            serde_json::to_value(ok).map_err(|e| CommandError::internal(e.to_string()))
         })
     }
 }

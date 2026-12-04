@@ -85,6 +85,9 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
   {tool} agent.cancelQueuedInput --target <name|id> --input_id <id>
       Cancels one item of that list. outcome is cancelled (withdrawn at once) or requested (see the list for the result).
 
+  {tool} daemon.stop
+      Stops the daemon, as the tray's Stop daemon does. Every agent ends with it, you included, so the answer usually does not arrive — a cut, a refusal, OUTCOME_UNKNOWN or TIMEOUT instead, and none of them proves the stop arrived. Do not call it again blindly — a later call can stop a different daemon that started in between; ask the person to check the tray first. Only while the dashboard app runs (otherwise UNKNOWN_COMMAND).
+
 Name clashes happen rarely. Then pointing by name is refused with CONFLICT, and candidates at the end of the message usually carry the ids of the clashing agents — pass one of those ids. An unknown name is NOT_FOUND, and candidates usually carry names you might pick (candidates: none if the registry is empty · no candidates at all if the agent vanished during the command).
 ## window
 {tool} window — windows · tabs · areas (splits), placing and moving agents in them, reading the layout.

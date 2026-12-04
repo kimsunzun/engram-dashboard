@@ -5,7 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: (cmd: string, ...rest: unknown[]) => invokeMock(cmd, ...rest),
 }))
 
-import { DaemonDaemonControl, shutdownDaemon } from './daemonControl'
+import { DaemonDaemonControl } from './daemonControl'
 import type { AgentClient, ConnectionState } from './agentClient'
 
 function fakeClient(
@@ -64,19 +64,5 @@ describe('DaemonDaemonControl (daemon mode)', () => {
     const s = await ctrl.status()
     expect(invokeMock).toHaveBeenCalledWith('daemon_status')
     expect(s).toEqual({ alive: true, pid: 42, port: 9999 })
-  })
-})
-
-describe('shutdownDaemon', () => {
-  it('invokes daemon_shutdown and returns its reply as is', async () => {
-    invokeMock.mockResolvedValueOnce({ outcome: 'closed', reason: null })
-    await expect(shutdownDaemon()).resolves.toEqual({ outcome: 'closed', reason: null })
-    expect(invokeMock).toHaveBeenCalledTimes(1)
-    expect(invokeMock).toHaveBeenCalledWith('daemon_shutdown')
-  })
-
-  it('passes a rejection through (the command did not run)', async () => {
-    invokeMock.mockRejectedValueOnce('no shell client')
-    await expect(shutdownDaemon()).rejects.toBe('no shell client')
   })
 })

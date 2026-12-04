@@ -14,6 +14,7 @@ use crate::commands::popout::{PopupCounter, TauriWindowHost};
 use crate::commands::settings::TauriSettingsEvents;
 use crate::commands::window_ctl::TauriWindowControl;
 use crate::daemon_client::protocol_state::CommandFailure;
+use crate::daemon_client::shutdown::{StopOrigin, StopPlan, StopResult};
 use crate::daemon_client::DaemonClient;
 use crate::layout::apply;
 use crate::layout::window_arg;
@@ -257,6 +258,21 @@ impl AgentSpawner for OwnedSpawner {
     }
 }
 
+/// The bus table's stop port (`daemon.stop`) — the shell's one stop path, plan `User` (graceful, then the identity-checked kill), the same flight as the tray 「Stop daemon」.
+// ADR-0442 decision 9
+pub(crate) struct OwnedDaemonStop {
+    pub(crate) client: Arc<DaemonClient>,
+}
+
+impl crate::layout::commands::DaemonStop for OwnedDaemonStop {
+    fn stop(&self) -> Pin<Box<dyn Future<Output = StopResult> + Send + '_>> {
+        Box::pin(
+            self.client
+                .stop_daemon_with_reason(StopPlan::User, StopOrigin::Command),
+        )
+    }
+}
+
 /// The bundle of ports the layout command table holds — made once by the assembly part (`lib.rs` setup). It receives the same state · router · issuer as the human click path: a different instance would leave an LLM-made window out of the list the human sees and collide labels (the concrete form of the single ADR-0035 layout authority). The settings service and the effective theme · restore coordinator likewise take the very instance managed in the builder (else the two paths see different values · push orders · in-progress markers).
 #[allow(clippy::too_many_arguments)]
 pub fn command_ports(
@@ -278,12 +294,15 @@ pub fn command_ports(
         events: Arc::new(OwnedEvents { app: app.clone() }),
         windows: Arc::new(OwnedWindowHost { app: app.clone() }),
         labels,
-        spawner: Arc::new(OwnedSpawner { client }),
+        spawner: Arc::new(OwnedSpawner {
+            client: Arc::clone(&client),
+        }),
         control: Arc::new(TauriWindowControl::new(app.clone())),
         themes: themes.clone(),
         settings,
         settings_events: Arc::new(TauriSettingsEvents::new(app, themes)),
         restore,
+        daemon_stop: Arc::new(OwnedDaemonStop { client }),
     }
 }
 

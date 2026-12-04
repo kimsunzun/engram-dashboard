@@ -295,7 +295,7 @@ pub fn run() {
                 Ok(client) => {
                     let client = std::sync::Arc::new(client);
                     // ── Plug the command table into that client (ADR-0155 decisions 4·5) ──
-                    // ★The order is the contract★: the table's spawn port holds this client, so the client must be up first; and the connection is not up yet, so the table is plugged in before the first envelope. If missed, commands the daemon delivered come back with a "no table" error.
+                    // ★The order is the contract★: the table's spawn and stop ports hold this client, so the client must be up first; and the connection is not up yet, so the table is plugged in before the first envelope. If missed, commands the daemon delivered come back with a "no table" error.
                     // ★Passes the **same** state · router · issuer as human clicks★, or a window an LLM created would not be in the list a person sees (ADR-0035).
                     match app.try_state::<crate::layout::LayoutState>() {
                         Some(state) => client.install_command_table(
@@ -459,7 +459,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::discover_daemon,
             commands::daemon_start,
-            commands::daemon_shutdown,
             commands::daemon_status,
             commands::read_daemon_info,
             commands::daemon_connect,

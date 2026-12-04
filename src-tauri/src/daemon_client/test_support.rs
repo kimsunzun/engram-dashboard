@@ -316,6 +316,22 @@ impl AgentSpawner for NoSpawner {
     }
 }
 
+struct NoDaemonStop;
+
+impl crate::layout::commands::DaemonStop for NoDaemonStop {
+    fn stop(
+        &self,
+    ) -> Pin<
+        Box<
+            dyn std::future::Future<Output = crate::daemon_client::shutdown::StopResult>
+                + Send
+                + '_,
+        >,
+    > {
+        panic!("this test does not stop the daemon")
+    }
+}
+
 struct NoThemeWindows;
 
 impl ThemeWindows for NoThemeWindows {
@@ -367,6 +383,7 @@ pub(crate) fn bus_table(state: &LayoutState, client: &Arc<DaemonClient>) -> Comm
             Arc::default(),
             Arc::new(PopupCounter::default()),
         )),
+        daemon_stop: Arc::new(NoDaemonStop),
     })
 }
 
