@@ -238,3 +238,106 @@ VS Code explorerDecorationsProvider.ts, explorerModel.ts, explorerViewer.ts, lis
 concepts-13.htm, ref-icons.htm (a frame page with no useful content); IntelliJ ContentRootPanel.java; MS Learn ms171487, kz8aa2es;
 1 web search; 4 GitHub code searches (2 hit the rate limit, 1 failed with a query parse error).
 
+
+## Addendum (2026-12-05) — text label next to an unavailable root
+Conclusion: a short text suffix next to the root name is a real convention in IDE solution/project trees — Visual Studio ("The project node caption has the suffix "(unavailable)"" — Microsoft Learn `_VSProjectUnloadStatus`), JetBrains Rider (unloaded projects "displayed in gray with their state displayed next to them"); VS Code uses no text (letter '!' + colour + tooltip); Eclipse icon only. Not universal; Windows Explorer, IntelliJ, Finder, Obsidian 미확인.
+
+### Collector notes
+# Root-unavailable label convention in tree views — light collection
+
+Date: 2026-12-06. Fetches used: 9 (plus 8 web searches). Everything below is either quoted from the page read, or marked **미확인** (not read in the original).
+
+## Conclusion first
+
+A short **text suffix next to the root name** is a real, documented convention, but it is concentrated in **IDE solution/project trees** (Visual Studio, JetBrains Rider). Lighter-weight file explorers (VS Code multi-root) use **badge letter + colour + tooltip only, no text suffix**. Eclipse uses an icon only. No source read here shows a file-manager tree (Windows Explorer nav pane, Finder sidebar) appending a text suffix to the name; Windows shows the state as a separate *text field* (Type/status), not as a suffix — and only as a quoted message in an old KB.
+
+Confidence: VS and VS Code findings = 확실 (primary source quoted). Rider "state next to name" = 확실 that text is shown, exact wording 미확인. Rest = 미확인 or weak.
+
+## Findings by app
+
+| App | Unavailable root shown as | Text next to name? | Source status |
+|---|---|---|---|
+| Visual Studio Solution Explorer | caption suffix "(unavailable)" / "(pending)"; child node message | **Yes** | 확실 (SDK doc) |
+| JetBrains Rider Solution Explorer | gray + state displayed next to name | **Yes** (wording 미확인) | 확실 (help doc) |
+| VS Code Explorer (multi-root, unresolved folder) | letter "!" + invalid-item colour + tooltip | **No** | 확실 (source) |
+| Eclipse Project Explorer (closed project) | distinct icon | No (icon only) | 확실 for icon; no suffix in doc |
+| Windows Explorer mapped drive | "Disconnected Network Drive" message | Separate field, not suffix | weak / 미확인 detail |
+| Xcode Project navigator (missing file) | red name | No (colour only) | user forum only; Apple doc 미확인 |
+| IntelliJ IDEA missing content root | — | 미확인 | not found in budget |
+| macOS Finder sidebar unmounted server | — | 미확인 | not fetched |
+| Obsidian | — | 미확인 | not fetched |
+
+### 1. Visual Studio — text suffix "(unavailable)" (확실)
+
+Source: _VSProjectUnloadStatus Enum, Microsoft Learn (VS SDK 2015–2022, updated 2024-05-06)
+https://learn.microsoft.com/en-us/dotnet/api/microsoft.visualstudio.shell.interop._vsprojectunloadstatus?view=visualstudiosdk-2022
+
+> "UNLOADSTATUS_UnloadedByUser | 0 | The user unloaded the project. The project node caption has the suffix "(unavailable)"."
+> "UNLOADSTATUS_LoadPendingIfNeeded | 1 | ... The project node caption has the suffix "(pending)"."
+> "UNLOADSTATUS_StorageNotAvailable | 3 | The project was unloaded because project storage is not available. The project node caption has the suffix "(unavailable)". The item node caption is set to "The project file or web cannot be found.""
+> "UNLOADSTATUS_UpgradeFailed | 4 | ... The project node caption has the suffix "(unavailable)". The item node caption is set to "The project has not been converted.""
+
+Notes:
+- Pattern: short suffix on the node itself + the *reason* as a child item caption (not only a tooltip).
+- Current VS UI may display "(unloaded)" rather than "(unavailable)" for user-unloaded projects; that wording is **미확인** (not in any page read). "(load failed)" was not found in any primary source read — **미확인**.
+- User-facing docs (filtered-solutions, updated 2026-04-29) only talk about "unloaded projects" and a Show/Hide Unloaded Projects toggle; they don't quote the suffix:
+  https://learn.microsoft.com/en-us/visualstudio/ide/filtered-solutions?view=visualstudio
+  > "Right-click on your solution and select **Show Unloaded Projects** or **Hide Unloaded Projects**."
+  > "If new projects are added to the original solution after you create the solution filter file, they appear as unloaded projects in **Solution Explorer**."
+
+### 2. JetBrains Rider — gray + state text next to name (확실; exact words 미확인)
+
+Source: https://www.jetbrains.com/help/rider/Solution_filters.html
+> "Filtered and unloaded projects will be displayed in gray with their state displayed next to them."
+
+Exact state strings ("unloaded", "not loaded", "load failed") are not in the pages read — **미확인**. https://www.jetbrains.com/help/rider/Extending_Your_Solution.html covers unload/load commands only, no display wording.
+
+### 3. VS Code — "!" badge + colour + tooltip, no text suffix (확실)
+
+Source: https://raw.githubusercontent.com/microsoft/vscode/main/src/vs/workbench/contrib/files/browser/views/explorerDecorationsProvider.ts
+
+```ts
+export function provideDecorations(fileStat: ExplorerItem): IDecorationData | undefined {
+	if (fileStat.isRoot && fileStat.error) {
+		return {
+			tooltip: localize('canNotResolve', "Unable to resolve workspace folder ({0})", toErrorMessage(fileStat.error)),
+			letter: '!',
+			color: listInvalidItemForeground,
+		};
+	}
+```
+
+The provider returns only tooltip/letter/color; nothing in this file changes the label text. (Whether some other code path appends text to an errored root label: not seen in this file; considered unlikely but strictly **미확인** elsewhere in the codebase.)
+
+### 4. Eclipse — closed project = icon only (확실 for doc)
+
+Source: https://help.eclipse.org/latest/topic/org.eclipse.platform.doc.user/reference/ref-65.htm
+> "| ![Closed Project icon](../images/cprj_obj.svg) | Project (closed) |"
+
+"Project (closed)" is the icon-legend description in the doc, not shown as a label suffix (as far as the doc says). Broken linked-resource decorators were not on this page — **미확인**.
+
+### 5. Windows Explorer — disconnected mapped drive (weak)
+
+Source (old KB 932463, page updated 2026-02-19 but describes XP/2003): https://learn.microsoft.com/en-us/troubleshoot/windows-server/networking/mapped-network-drive-disconnected
+> "you receive the following message for a mapped network drive in Windows Explorer: > Disconnected Network Drive"
+
+Red X overlay and the exact column ("Type"/"Status") where the text appears are **미확인** in a primary source (only community Q&A titles seen). The drive name itself is not documented as getting a suffix.
+
+### 6. Xcode — red file name (user report only)
+
+Source: https://developer.apple.com/forums/thread/679224 (user posts, no Apple engineer)
+> "It always shows up in red with no other files in the project navigator when I open Xcode."
+
+That red means "file not found at its referenced path" is not stated by Apple in anything read — **미확인** (widely believed).
+
+### 7. Not covered (미확인)
+- IntelliJ IDEA missing module / content root display in Project tool window.
+- macOS Finder sidebar for an unmounted server.
+- Obsidian vault/folder missing.
+
+## Takeaway for a library tree
+
+- Precedent for "name (missing)"-style suffix: Visual Studio (documented, "(unavailable)"/"(pending)") and Rider ("state displayed next to them"). Both pair the suffix with de-emphasis (gray) and, in VS, a reason line as a child node.
+- Precedent for icon/colour + tooltip only: VS Code ("!" + error colour + tooltip with reason), Xcode (red), Eclipse (icon).
+- So a short text label next to the root name is a legitimate convention for *project/root-level* nodes in IDE-style trees; it's not universal. Putting the reason in a tooltip (VS Code) or child line (VS) is the common complement.
+
