@@ -475,3 +475,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0450](0450-tray-only-build-has-one-reveal-tray-liveness-takes-a-starts.md) | Tray-only build has one reveal; tray liveness takes a start's find and orders facts by read time; visibility comes from completed shows | Accepted |
 | [0451](0451-agents-cannot-stop-the-daemon-daemonstop-is-removed-from-the.md) | Agents cannot stop the daemon; daemon.stop is removed from the bus as an exception to LLM-first control | Accepted |
 | [0454](0454-a-tree-kill-proves-exit-only-by-member-handles-it-holds-not.md) | A tree kill proves exit only by member handles it holds, not by the job count | Accepted |
+| [0455](0455-sign-in-start-has-one-run-value-per-install-keyed-by-an-id.md) | Sign-in start has one Run value per install, keyed by an ID stored in the data folder | Accepted |
