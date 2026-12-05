@@ -1,59 +1,63 @@
-# S53 tray-only launch — coding done (U1–U9 + tray flicker fix + ADR-0451); waiting for the user's manual test, then push → CI → merge
+# S55 tray follow-ups — all user decisions recorded; implementation not started (start with /engram-implement)
 
 ## First, know this
-- **Do not push or merge until the user says so.** The user decided (2026-12-04): test manually first, then merge — 「테스트 이후 머지하는게 좋겠지?」 → Claude agreed; 「ㅇㅇ 직접 테스트 할때 얘기해」. When the user starts testing, give them the checklist below; push the branch only when they ask.
-- The user is irritated by repeated questions on decided topics; internal timing/race review classes are decided by main and closed as accepted residuals (never asked) — see Decisions.
-- All commits are local (ahead 60 at save time, before this handoff commit).
+- S53 (tray-only launch) and S54 (four flaky tests) are merged to master (`f58937fa`, pushed, master CI green run 47521476505). The user asked to merge before finishing the manual tray test (「머지는 하고 내가 확인하고 있음 되는거 아님?」); test findings go to S55.
+- The user's manual tray test is still in progress (only the boot state was checked by logs). The tray-only release build is running from `target/release` (built from the S53 branch 2026-12-04 22:06): pids at save time engram-dashboard 20552, engram-dashboard-daemon 9608 (the daemon pid changed since launch — the user probably used Stop/Start). A third process `engram_dashboard_daemon-aabaa6416a01f49b` (pid 25872, a test binary name) was also running — not started by this session as far as known; do not kill.
+- The user dislikes repeated questions on decided topics and asked for decisions by Claude when enough was discussed (「너가 알아서 해 이정도 얘기했으면 판단 가능하지?」).
+- Keep worker load low: one diagnosis/test-loop worker at a time, loops in the foreground, temp dirs outside the repo (the machine piled up bash processes once with two parallel loop workers; the user restarted).
 
 ## One-line state · next first action
-- State: S53 implemented and committed — U4 `f81c9f5a`, U5 `a2a6673a` (QA partial, user OK), U6 `bed6f1dc`, U7 `87b09426`, tray flicker fix `4fee3a80` + `d08454be`, ADR-0450 `92b50e37`, U9 docs `b01a2e6c`, ADR-0451 + daemon.stop removal `b508f209`/`b322f053`/`2c9a6f6f`, CLAUDE.md LLM-first exception line `eea7d46c`. TRD all units Implemented.
-- Next first action (proposal): when the user says they will test, offer a release build (`scripts/rebuild-run-release.bat`, or build via build-release.ps1 ~25 min) and give the manual checklist: engram-tray.exe → tray only, no window; tray icon click / 「메인 창 열기」 opens and brings main to front; menu text en/ko; daemon item 「켜는 중…」→「데몬 끄기」 and Start/Stop clicks work; the two check items toggle as clicked; 「종료」 also ends the daemon. Then on the user's word: push → CI green → `--no-ff` merge (docs/handbook/branch-commit.md).
+- State: S55 branch `v0.5.0/feat/tray-followups` holds only `docs/process/S55-tray-followups/README.md` — the full list of items and user decisions. No TRD, no code.
+- Next first action (proposal): when the user says go, run `/engram-implement` for S55 from that README: TRD (likely one TRD with units: autostart per-install; status-text padding; tray menu + Close windows + first-hide notice + Quit confirm), PRD+TRD review full, coding, review, QA. Ask the user nothing already decided below.
 
-## Repo state (measured 20261204 21:45, before this handoff commit)
-- Worktree I:/Engram/apps/engram-dashboard-wt2, branch `v0.5.0/feat/tray-only-launch`, HEAD `eea7d46c`, vs upstream behind 0 / ahead 60, tracked changes: none. Untracked: old handoff attachments/history (pre-existing), root `bindings/` (pre-existing), `.claude/handoff/attachments/s53-trd-review-2026-12-03/` and `.claude/handoff/attachments/s53-coding-2026-12-04/` (QA reports, coder summaries — untracked on purpose).
-- Test runs rewrite `src-tauri/bindings/*.ts` with line endings only; revert with the qa binding's cleanup snippet (filter "warning" lines from git output).
-- Also committed in I:/Engram: feedback rows — engram-implement/feedback.md (`95e9069`, gate scope by entry path), engram-qa/feedback.md (`c97dd4d`, no qa recipe for tray-only scenes).
+## Repo state (measured 20261206-000131, before this handoff commit)
+- Worktree I:/Engram/apps/engram-dashboard-wt2, branch `v0.5.0/feat/tray-followups`, HEAD `d59e1068`, vs upstream 0/0, tracked changes none.
+- master = `f58937fa` (merge S54) ← `06d97733` (merge S53) ← `1c64af51`.
+- Untracked on purpose (worker reports, review briefs/diffs): `.claude/handoff/attachments/{s53-flake-fix-2026-12-05, s54-killed-diagnosis-2026-12-05, s54-trd1-review, s54-u1-review … s54-u4-review}/` plus older ones. `s54-killed-diagnosis-2026-12-05/s54a-job-count-early-diag.patch` = the instrumentation behind ADR-0454.
+- Also committed in I:/Engram: `443e281` feedback rows (engram-qa: workspace run stops at a failing crate; global: worker scratch target-dir must stay outside repos).
 
 ## Verification state
-- Ran (each unit: deep code review — Claude lead + Claude risk axis + GPT codex — then full regression QA via qa workers): last full regression on `b322f053`'s tree: workspace 7318, gates 34/34, npm 3037, claude lane 5/5×3, stop_smoke 4/4, mutation caught. GUI QA (release, 2026-12-04): G1–G5, G7, G9–G12, G14 PASS (Quit with idle agents 609–913 ms); real_wmi 2/2; tray Stop 1.9 s / Quit 2.1 s via a menu-command driver; flicker fix verified (hidden boot + band Reconnect render Starting → Stop). Re-run: qa binding 「전체 회귀」 (.claude/skill-bindings/qa-verify.md); reports in `.claude/handoff/attachments/s53-coding-2026-12-04/`.
-- Not verified: real tray mouse clicks and native menu text (no tray driver; a menu-command driver posted WM_COMMAND), window focus after a show (locked session / user in foreground), pre-UI bus commands in the real app (no bus client without a webview — qa binding gap), G13 (Quit inside the ~150 ms start window), G6 memory before/after medians.
-- Uncommitted: none. Gate-not-passed diffs: none.
-- Flaky (tracked T-160, ADR-0038): `two_concurrent_starts_spawn_once_and_the_second_attaches` (U3 test; failed 3× in coder runs, passed in every QA run); asset-library `a_mount_only_another_backends_entry_reaches_is_not_stat_ed_by_a_launch` (500 ms test budget under load; U7 QA committed as 넘어감(잠정)).
+- S53: CI green on `e147777f` (run 47369431373). S54: CI green on `04691334` (run 47422635825); QA full regression for U1 and U2–U4 PASS except the known `ws_e2e real_process::ignored_daemon_kill_cleans_pty_child`; claude/codex lanes PASS; mutations caught. Merged master: CI green (run 47521476505).
+- Not verified: the user's manual tray test (menu, open window, daemon stop/start, check toggles, Quit) — in progress; tray logs are `target/release/data/logs/app-20261205-122508-20552.log` and the daemon logs beside it.
 
 ## Failed approaches (do-not)
-- Do not re-open: refusal vs hidden materialize (ADR-0447, user); minimal form (one check per port, existing error types); agents stopping the daemon (ADR-0451, user); the closed residual classes below.
-- Do not patch recurring review classes case by case — after two rounds of new cases of the same class, decide as main and record an accepted residual (done for: Failed residual pop-out; LLM show/raise reply during Quit; tray Start cause routing; tray liveness ordering).
-- The tray-cause "person start exemption" (U6 r1) reopened the stale-cause case — reverted; keep the U3 filter.
-- Coder workers near 300–480k tokens: use a fresh fix coder for review rounds; codex threads past 200k tokens → new call.
+- Do not relax the job member-list completeness rule in production without the user (S54 TRD 4: GPT reviewer blocked it; held in T-167).
+- Do not fix flakes by raising timeouts/retries (ADR-0038); S54 fixed all four at the root.
+- Do not run two loop-heavy workers in parallel (bash pile-up, user had to restart).
+- Quit-confirm by counting busy agents: the turn signal exists only for claude stream-json and codex app-server and is not sent to the shell; agent-harness-plugins (wt3, `v0.5.0/feat/agent-harness-plugins`) is reworking that area — the user chose the simpler always-shown confirm instead.
 
 ## Resume command
-- `git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline -15` and read `docs/tracking.md` T-160.
+- `git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline -8 v0.5.0/feat/tray-followups` and read `docs/process/S55-tray-followups/README.md`.
 
 ## Decisions
-User decided (2026-12-04):
-- Pre-UI command gate · 상황: tray-only mode, commands needing a window/webview arrive with no UI; survey of 8 apps found no app building the app UI hidden for a command, Orca refuses (renderer_unavailable) · 선택지 build hidden first ★ (TRD at the time) / show visibly / refuse · 고른 것 「그냥 거절할까? 생각해보면 유저가 더블클릭해서 보지도 않았는데 띄우는게 이상한것같기도하고」 · 추천과 갈림 · 조건: 「열려있지 않은 이유를 ai한테 보내면 ai가 열라고 하거나 아니면 그냥 가만히 있겠지. window.ShowAll로 띄우라 그래」 → ADR-0447.
-- Refusal implementation form · 상황: refusal points spread over ports; Claude showed a C++ sketch with a token layer · 선택지 minimal (check at each port's start, existing error types) ★ / UiAccess token layer · 고른 것 「최소안으로 해서 고쳐」 · 추천과 같음.
-- U5 commit with QA partial · 상황: GUI focus/visibility unmeasurable (locked session) · 선택지 rerun GUI now / commit labelled ★ · 고른 것 「ㅇㅇ 쭉 진행해.」 · 추천과 같음.
-- Agents cannot stop the daemon · 상황: after U7 an LLM could stop the daemon via the bus except while a band shows · 선택지 (1) keep / (2) agents never stop it ★ · 고른 것 「에이전트는 데몬을 못끄는걸로 해야될듯. 예외사항으로 처리.」 · 추천과 같음 → ADR-0451; CLAUDE.md exception line (answer 「ㅇㅇ」 to that question).
-- Test before merge · 고른 것 「일단 테스트 머지되고 테스트해도 되긴하는데 테스트 이후 머지하는게 좋겠지?」 · 추천과 같음 · 조건: 「ㅇㅇ 직접 테스트 할때 얘기해」.
+User decided (2026-12-05), all recorded in the S55 README:
+- Merge before the manual test · 상황: S53 CI green, 60+ commits, findings would be fixed in a new branch anyway · 선택지 test then merge ★ / merge now · 고른 것 「어차피 테스트해도 수정 안하고 모은다는데 그럼 머지는 하고 내가 확인하고 있음 되는거 아님?」 · 추천과 갈림.
+- Fix S55 items after merging S53 in a new branch · 상황: the autostart bug predates S53 · 선택지 merge then fix ★ / fix in S53 · 고른 것 「니 생각에는 머지로 닫고 수정하는게 좋을것 같음/」 (asked my view; I recommended merge first) · 추천과 같음.
+- Flaky tests must be fixed · 상황: an agent flake appeared in S53 QA · 선택지 record only ★ / fix · 고른 것 「간헐 실패는 고쳐야지. 자꾸 CI 에러 떠서 짜증나는데」 · 추천과 갈림 → S54.
+- Sign-in autostart · 상황: one Run value name for all installs, entries left after deleting a portable folder · 선택지 per-install ID + delete StartupApproved on disable + prune dead own entries ★ / without pruning · 고른 것 「문제만 없으면 됨. 찌꺼기는제거하는게 맞지.」 · 추천과 같음 · 조건: 「뭔가 다른곳에서는 위험때문에 안한다고 하면 우리도 안하는 방향」 (survey found no risk reports) · also 「폴더 옮겨도 고유ID로 저장해서 똑같이 적용되게」 → ID in the data folder, move vs copy rule.
+- First-hide notice once per data folder, persisted · 고른 것 「ㅇㅇ 같은 방식이면 그렇게하고」 · 추천과 같음.
+- Main window: no close button in the title bar; window actions in the tray menu · 상황: a close next to hide invites accidental clicks · 선택지 title-bar × ★ (my earlier proposal) / tray menu · 고른 것 「내말은 트레이 메뉴에 초가하라는 얘기긴 했었는데? … 저기에 닫기하면 실수로 닫힐수가 있어서」 · 추천과 갈림.
+- Close windows = unload UI, keep tray/daemon/agents · 선택지 UI only ★ / quit app · 고른 것 「A 창과 화면 닫아야지. 앱 전체종료는 이미 있잖아?」 · 추천과 같음.
+- Label "Close windows" without a parenthesis · 선택지 (keep running) / (agents keep running) ★ / none · 고른 것 「그냥 괄호 없는게 맞는것 같은데?」 · 추천과 갈림.
+- Quit always confirms that the daemon stops, with "Don't ask again" · 선택지 confirm on alive agents + opt-out ★ / always + opt-out · 고른 것 「에이전트 상관없이 데몬이 종료된다고 알리고 다시보지 않기 하는게 더 심플하고 괜찮아 보이는데?」 · 추천과 갈림 · 근거: 「quit할때 같이 꺼지는게 의도는 맞긴한데」.
 Claude decided:
-- H6 root-cause fix (⑨ skips labels already open + re-check under the layout lock) instead of a Building refusal (CLAUDE.md: no policy around a bug).
-- Accepted residuals (recurring classes): pop-out a command opened during ⑧ when main then fails (no cleanup sweep — it raced and lost slot content); LLM show/raise reply during Quit; tray Start cause lost if it began before a stop's re-add (exemption reverted); tray liveness ordering (equal instants, find stamped after search, no op-watch thread) — all self-heal ≤3 s, clicks harmless.
-- Ordering of tray liveness facts by read time (ADR-0450), ShownWindows as the visibility source (T-160 hold), one reveal (Reveal removed).
-- Removed quit_app invoke and refused webview StopDaemon (codex musts under ADR-0451).
-Undecided:
-- Band 「다시 연결」 label when the daemon is off — convention (Podman Desktop "Run …", SyncTrayzor "Start Syncthing", Syncthing Tray Start/Connect) names a start; the shell cannot tell off vs lost today → needs a new status field. Not urgent; ask later.
-- Push/merge timing — on the user's word after manual testing.
+- Tray menu: one stateful window item "Hide main window / Open main window" (Signal, Telegram, OBS, qBittorrent), "Close windows" below it (disabled when no window is loaded), daemon item, checks, Quit last after a separator (OBS, qBittorrent, Podman, Rancher). Title bar unchanged.
+- Status-text padding: 8px horizontal + centered text like `SlotErrorBoundary`, one shared style for the six places.
+- Autostart safeguards: exact name pattern, skip when the drive is absent, never this install's entry; migrate the old fixed name.
+- S54 merge conflicts: dropped S53's T-166 (same flake S54 fixed), kept T-167; regenerated the ADR index.
+Undecided (not blocking):
+- S54 holds in `docs/tracking.md` T-167: (1) ADR-0454 late-birth residual report-only vs block; (2) member-list completeness rule strict (now) vs trust a whole reply.
+- Busy-agent signal for a narrower Quit confirm — revisit after wt3 merges (optional).
 
 ## In progress
-- None running.
+- None running (all workers finished). The user's manual tray test is ongoing outside the session.
 
 ## Worker threads
-- None to continue (all review targets closed; codex threads near/over budget).
+- None to continue.
 
 ## Stop conditions
-- Pushing/merging without the user's word.
-- Any change to user-visible behavior not covered above (e.g. the band label).
+- Any change to user-visible behavior not in the S55 README.
+- Touching agent-harness-plugins interfaces (wt3) — keep S55 off protocol/backend changes.
 
 ## Reference paths
-- docs/process/S53-tray-only-launch/{prd.md, trd.md, README.md} · docs/decisions/0442–0447, 0450, 0451 · docs/research/ui-absent-command-handling-2026-12-04.md · docs/tracking.md T-160 (open items, 권장 not fixed, flakes) · .claude/handoff/attachments/s53-coding-2026-12-04/
+- docs/process/S55-tray-followups/README.md · docs/process/S53-tray-only-launch/ · docs/process/S54-flaky-tests/ · docs/decisions/0443–0447, 0450, 0451, 0454 · docs/tracking.md T-167 · src-tauri/src/tray/ (menu, actions.rs `quit_app`, `toggle_autostart`) · src/components/layout/titleRow/CaptionButtons.tsx
