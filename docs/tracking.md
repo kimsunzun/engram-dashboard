@@ -54,7 +54,7 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-11 | Per-child permission scope (R7) | Main | Deferred — remote stage |
 | T-9 | claude process pooling | Main | Deferred |
 | T-6 | cwd workspace validation | Main | Deferred — operations stage |
-| T-166 | Flaky test `usage::process::tests::drop_kills_the_whole_tree` (S53 QA 2026-12-05) | Bug | Not started · seen once in a full workspace run |
+| T-167 | S54 flaky tests — four flakes fixed · open holds and leftovers | Bug | Holds open — two user decisions (late-birth residual, member-list rule) |
 | T-157 | Flaky Windows test `usage::scratch::tests::drop_retries_a_delete_that_fails_only_briefly` (master CI 2026-12-02) | Bug | Not started · seen once on master CI (attempt 2 green) |
 | T-151 | Replay · subscription leftovers — silent head truncation · `resume=false` · mobile sleep mode | Bug | Waiting for trigger — first observed truncation / mobile client |
 | T-150 | CI-only replay-order test failure recorded, not fixed (`subscribe_emits_…`); plus an observation-only record of two `stdio_…` smoke failures | Bug | Waiting for trigger — recurrence of the replay-order failure (no local repro) |
@@ -422,11 +422,14 @@ Full text before the simplification (investigation records · reverted attempts 
 
 ## Bug
 
-### T-166. Flaky test `usage::process::tests::drop_kills_the_whole_tree`
-- **Status:** Not started · recorded 2026-12-05 (S53 QA of the connection-test flake fix).
-- **Seen:** once, in a local `cargo test --workspace -- --test-threads=4` on the S53 branch (HEAD `fcf81429` + test-only changes in the shell and transport). Failure text verbatim: `panicked at crates\engram-dashboard-agent\src\usage\process.rs:978:9: descendants alive after drop returned: [23964]`. It passed alone on the base copy and in the agent crate run on the same tree; `engram-dashboard-agent` depends on neither changed crate.
-- **Where:** `crates/engram-dashboard-agent/src/usage/process.rs` test `drop_kills_the_whole_tree`.
-- **Next:** reproduce under load first; do not fix by raising a wait (ADR-0038 · debugging conventions).
+### T-167. S54 flaky tests — holds and leftovers
+- **Status:** In progress · recorded 2026-12-05. Topic folder `docs/process/S54-flaky-tests/`. Items fixed: 1 `usage::process::tests::drop_kills_the_whole_tree` (recurrence after S45 / T-145) at the root by ADR-0454 (TRD `trd-tree-kill-wait.md`); 2 T-157 (`trd-scratch-drop-retry.md`); 3 the asset-library launch/folder/lib tests (`trd-asset-library-test-budgets.md`); 4 T-59, test side only (`trd-job-member-list.md`, production rule held below); the S53 branch's T-166 (the same recurrence) is closed by item 1 and was dropped at the merge.
+- **Hold (user decision, default applied):** ADR-0454 accepts that a process born after the kill's member listing and before `terminate` is killed but not waited for; it is only reported (`LateMember::Possible`). Alternative = treat growth as "exit not proven" (cost: every spawn during a kill waits the full caller budget).
+- **Residual not in ADR-0454 (review, likely, impact unknown):** a member that exits on its own just before `kill` may already be off the PID list but not yet signaled — neither pinned nor seen as growth.
+- **Hold (user decision) — job member-list completeness (T-59, S54 TRD 4):** production keeps the strict rule (whole reply AND assigned == listed), so during a member's termination `member_pids` can fail for a short time; callers fail closed — a claude interrupt episode skips its hook-leftover sweep (ADR-0262), `TreeRoot::kill` marks coverage incomplete and the usage probe drop waits its full 2 s (ADR-0454). Alternative = trust any whole reply (cargo, hcsshim, VirtualBox do); cost = a member whose termination began but is not yet signaled can be missing from the W list / the tree-kill pins (review, S54 TRD 4 round 1).
+- **Flake candidate (seen once, S54 U2 diagnosis load loop, not investigated):** agent `backend::codex::transport::tests::refused_items_hold_one_slot_per_id_and_drop_the_oldest_past_the_cap` failed once at `transport.rs:11371`.
+- **Asset-library wall-clock test budgets (S54 U3 survey, not seen failing):** ~30 tests in `crates/engram-dashboard-asset-library/src/{folder,launch,lib,ops,agent_edit}.rs` let unheld ops answer on real threads within a sub-second budget, assert an elapsed upper bound, or a charge lower bound after a sleep (list: S54 U3 diagnosis report). Fix with the U3 pattern (settled IO / `ScriptedSpawn`) when one fails. Also: `lib.rs` `a_first_scan_whose_wait_for_the_load_judgement_runs_out_records_nothing_and_goes_round` still passes if a run-out wait recorded `Ok` for every mount (pre-existing weak assertion).
+- **Not fixed 권장 (S54 U1 review):** list/pin error kinds are dropped (warning says only "coverage incomplete"); `kill` reads per-member facts (command line) under the mutex before `terminate`, latency unmeasured; the slow-exit test helpers discard the nested helper's stderr (a failed launch shows as a 10 s ready timeout); the helper pair is duplicated in platform and agent tests; the platform slow-exit test leaks its temp folder on panic; a member under another user's token (e.g. a sandbox) would make every drop wait the full 2 s (not observed).
 
 ### T-157. Flaky Windows test `usage::scratch::tests::drop_retries_a_delete_that_fails_only_briefly`
 - **Status:** Not started · recorded 2026-12-02 by the tracking audit (S50).

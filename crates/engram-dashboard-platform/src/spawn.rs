@@ -6,7 +6,12 @@
 use std::io;
 use std::path::Path;
 use std::process::{Child, Command};
+#[cfg(windows)]
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
+
+#[cfg(any(windows, test))]
+use crate::group::ProcessCounts;
 
 #[cfg(windows)]
 mod cmd_lookup;
@@ -99,8 +104,25 @@ pub fn prepare_tree_root(cmd: &mut Command) {
 pub struct TreeRoot {
     #[cfg(windows)]
     group: crate::group::GroupOwner,
+    /// What the kills learned. [`Self::kill`] holds it from its first count read through the read after the ending, and
+    ///   [`Self::members_gone`] takes it too — a check never sees a kill's zero count without that kill's pins.
+    // ADR-0454
+    #[cfg(windows)]
+    kills: Mutex<KillState<crate::group::PinnedMember>>,
     #[cfg(unix)]
     pgid: u32,
+}
+
+/// The answer of [`TreeRoot::late_member`] — from the group's total process count, read before the last kill's member listing and
+///   after its ending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LateMember {
+    /// The total did not grow, or no kill yet.
+    NotSeen,
+    /// The total grew — the newcomer was either listed and pinned, or born after the listing (ended by the group, not pinned).
+    Possible,
+    /// A count read failed — not known; the kill itself is not affected.
+    Unknown,
 }
 
 impl TreeRoot {
@@ -111,7 +133,10 @@ impl TreeRoot {
         {
             let group = crate::group::GroupOwner::new()?;
             group.adopt(child.id())?;
-            Ok(Self { group })
+            Ok(Self {
+                group,
+                kills: Mutex::new(KillState::new()),
+            })
         }
         #[cfg(unix)]
         {
@@ -136,12 +161,18 @@ impl TreeRoot {
 
     /// Cuts the whole tree and the child — only starts the ending and returns; check with the child's exit and [`Self::members_gone`]. The
     ///   child kill's result is discarded (also called on an already-ended child). `Err` = the tree kill
-    /// (ending the Windows group · launching POSIX `kill`) failed — the child was cut then too. ★Known gap on POSIX★: called after the
+    /// (ending the Windows group · launching POSIX `kill`) failed — the child was cut then too.
+    /// Windows: before ending the group it lists the members once and pins each with a wait handle, kept until this handle drops
+    ///   (a later kill adds its own). A listing or pin error does not stop the ending; it leaves [`Self::coverage_complete`] false
+    ///   for good. A process born after the listing is ended by the group but not pinned — [`Self::late_member`] says whether that
+    ///   may have happened. Logs nothing; the caller reads those two.
+    /// ★Known gap on POSIX★: called after the
     ///   child was reaped (wait), while any member remains the number is not reused, but if none remain and the
     /// number passed to a new group meanwhile it hits someone else's group (microsecond window).
+    // ADR-0454: exit is proven by the pinned handles, never by the group's count.
     pub fn kill(&self, child: &mut Child) -> io::Result<()> {
         #[cfg(windows)]
-        let tree = self.group.terminate(1);
+        let tree = kill_group(&self.group, &mut self.lock_kills());
         #[cfg(unix)]
         let tree = {
             use std::process::Stdio;
@@ -159,18 +190,186 @@ impl TreeRoot {
         tree
     }
 
-    /// Have all descendants of the tree ended. Windows = is the group empty (true if the query fails — trusts only the child's exit) ·
-    ///   POSIX = always true (std cannot count group members — trusts only the child's exit).
+    /// Have all descendants of the tree ended. Windows = coverage is complete, every handle [`Self::kill`] pinned reports exited (a
+    ///   failed wait query counts as not exited), and the group's count is 0 (a failed count read counts as 0; before any kill the
+    ///   count alone decides). The count reaches 0 before the members exit, so it never proves exit by itself. POSIX = always true
+    ///   (std cannot count group members — trusts only the child's exit).
+    // ADR-0454: exit = the pinned handles, never the count.
     pub fn members_gone(&self) -> bool {
         #[cfg(windows)]
         {
-            self.group.active_processes().map_or(true, |n| n == 0)
+            group_exited(&self.group, &self.lock_kills())
         }
         #[cfg(unix)]
         {
             true
         }
     }
+
+    /// Did every kill so far list the group and pin each listed member. Once a listing or pin fails it stays false (after the ending
+    ///   the listing is empty, so it cannot recover) and [`Self::members_gone`] stays false. POSIX = always true.
+    pub fn coverage_complete(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.lock_kills().coverage_complete
+        }
+        #[cfg(unix)]
+        {
+            true
+        }
+    }
+
+    /// Whether a process may have joined between the last [`Self::kill`]'s listing and its ending — such a process is ended by the
+    ///   group but [`Self::members_gone`] does not wait for it. Read it right after the kill; the next kill replaces it. POSIX =
+    ///   always [`LateMember::NotSeen`].
+    pub fn late_member(&self) -> LateMember {
+        #[cfg(windows)]
+        {
+            self.lock_kills().late
+        }
+        #[cfg(unix)]
+        {
+            LateMember::NotSeen
+        }
+    }
+
+    /// The kill state — a panic while it was held left nothing half-written that matters (pins are only added), so a poisoned lock
+    ///   is used as is.
+    #[cfg(windows)]
+    fn lock_kills(&self) -> MutexGuard<'_, KillState<crate::group::PinnedMember>> {
+        self.kills.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The group operations a tree kill and its exit check need — [`crate::group::GroupOwner`] in production, a scripted fake in the
+///   tests (ADR-0266 decision 5).
+#[cfg(any(windows, test))]
+trait TreeGroup {
+    type Pin: MemberPin;
+    fn list_members(&self) -> io::Result<Vec<u32>>;
+    /// `Ok(None)` = gone, or not a member.
+    fn pin(&self, pid: u32) -> io::Result<Option<Self::Pin>>;
+    fn end_members(&self, exit_code: u32) -> io::Result<()>;
+    fn counts(&self) -> io::Result<ProcessCounts>;
+}
+
+/// A member pinned by [`TreeGroup::pin`].
+#[cfg(any(windows, test))]
+trait MemberPin {
+    /// Has it exited now — does not wait.
+    fn exited(&self) -> io::Result<bool>;
+}
+
+#[cfg(windows)]
+impl TreeGroup for crate::group::GroupOwner {
+    type Pin = crate::group::PinnedMember;
+
+    fn list_members(&self) -> io::Result<Vec<u32>> {
+        weak_handle(self)?.member_pids()
+    }
+
+    /// Query and wait rights only — the group's ending does the killing.
+    fn pin(&self, pid: u32) -> io::Result<Option<Self::Pin>> {
+        weak_handle(self)?.pin_member(pid, false)
+    }
+
+    fn end_members(&self, exit_code: u32) -> io::Result<()> {
+        self.terminate(exit_code)
+    }
+
+    fn counts(&self) -> io::Result<ProcessCounts> {
+        self.process_counts()
+    }
+}
+
+#[cfg(windows)]
+impl MemberPin for crate::group::PinnedMember {
+    fn exited(&self) -> io::Result<bool> {
+        crate::group::PinnedMember::exited(self)
+    }
+}
+
+/// The group's weak handle — Windows always hands one out; `Unsupported` otherwise, which a kill counts as a listing failure.
+#[cfg(windows)]
+fn weak_handle(group: &crate::group::GroupOwner) -> io::Result<crate::group::GroupRef> {
+    group
+        .downgrade()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))
+}
+
+/// What the kills of one [`TreeRoot`] learned — pins live until the tree handle drops and later kills add to them.
+#[cfg(any(windows, test))]
+struct KillState<Pin> {
+    pins: Vec<Pin>,
+    /// False once any listing or pin failed.
+    coverage_complete: bool,
+    /// The last kill's answer.
+    late: LateMember,
+}
+
+#[cfg(any(windows, test))]
+impl<Pin> KillState<Pin> {
+    fn new() -> Self {
+        Self {
+            pins: Vec::new(),
+            coverage_complete: true,
+            late: LateMember::NotSeen,
+        }
+    }
+}
+
+/// [`TreeRoot::kill`]'s group sequence: one listing, a pin per listed member, then the ending — which runs whatever the listing and
+///   pinning answered. One pass keeps the kill bounded; a re-listing loop would only shrink the late-birth window. The counts read
+///   before the listing and after the ending give [`KillState::late`]. Returns the ending's result.
+// ADR-0454
+#[cfg(any(windows, test))]
+fn kill_group<G: TreeGroup>(group: &G, state: &mut KillState<G::Pin>) -> io::Result<()> {
+    let before = group.counts();
+    match group.list_members() {
+        Ok(pids) => {
+            for pid in pids {
+                match group.pin(pid) {
+                    Ok(Some(pin)) => state.pins.push(pin),
+                    Ok(None) => {}
+                    Err(_) => state.coverage_complete = false,
+                }
+            }
+        }
+        Err(_) => state.coverage_complete = false,
+    }
+    let ended = group.end_members(1);
+    state.late = match (before, group.counts()) {
+        (Ok(before), Ok(after)) if after.total > before.total => LateMember::Possible,
+        (Ok(_), Ok(_)) => LateMember::NotSeen,
+        _ => LateMember::Unknown,
+    };
+    ended
+}
+
+/// [`TreeRoot::members_gone`]'s group check — gathers the inputs of [`exit_proven`].
+#[cfg(any(windows, test))]
+fn group_exited<G: TreeGroup>(group: &G, state: &KillState<G::Pin>) -> bool {
+    exit_proven(
+        state.coverage_complete,
+        state.pins.iter().map(MemberPin::exited),
+        group.counts().map(|counts| counts.active),
+    )
+}
+
+/// The tree has exited only when coverage is complete, every pin reports exited (a failed query = not exited) and the active
+///   count is 0 (a failed count read = 0 — the pins decide).
+// ADR-0454
+#[cfg(any(windows, test))]
+fn exit_proven(
+    coverage_complete: bool,
+    pins_exited: impl IntoIterator<Item = io::Result<bool>>,
+    active: io::Result<u32>,
+) -> bool {
+    coverage_complete
+        && pins_exited
+            .into_iter()
+            .all(|exited| matches!(exited, Ok(true)))
+        && active.map_or(true, |n| n == 0)
 }
 
 /// The "program we tried to launch is missing" decision — what it needs from the command is captured at launch, and on a non-zero exit
@@ -947,8 +1146,11 @@ mod tests {
                 .expect("wait for ping"),
             "that ping is alive even after the tree kill"
         );
-        assert!(tree.members_gone());
         let _ = child.wait();
+        // Every pinned member (cmd's console host too) must exit first, so "all ended" stands a little after ping's exit (ADR-0454).
+        wait_until("members_gone after the kill", || {
+            tree.members_gone().then_some(())
+        });
     }
 
     /// ★Asking to wake a process that was never suspended fails★ — if launch-suspended is lost, startup shows up as a failure.
@@ -970,5 +1172,406 @@ mod tests {
             result.is_err(),
             "said it woke a process that was not suspended"
         );
+    }
+
+    /// A scripted group for the kill sequence — fixed answers, a record of the calls in order, and pins whose exit the test flips.
+    struct ScriptedGroup {
+        /// `None` = the listing fails.
+        listing: std::cell::RefCell<Option<Vec<u32>>>,
+        /// PIDs whose pin fails.
+        pin_errors: Vec<u32>,
+        /// Count reads in order; `None` = that read fails. The last one repeats.
+        counts: std::cell::RefCell<std::collections::VecDeque<Option<ProcessCounts>>>,
+        end_fails: bool,
+        calls: std::cell::RefCell<Vec<String>>,
+        /// Each pin's exit answer, shared with the pins handed out — `None` = the query fails.
+        exits: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<u32, Option<bool>>>>,
+    }
+
+    struct ScriptedPin {
+        pid: u32,
+        exits: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<u32, Option<bool>>>>,
+    }
+
+    impl MemberPin for ScriptedPin {
+        fn exited(&self) -> io::Result<bool> {
+            self.exits.borrow()[&self.pid].ok_or_else(|| io::Error::other("scripted wait failure"))
+        }
+    }
+
+    fn counts(active: u32, total: u32) -> Option<ProcessCounts> {
+        Some(ProcessCounts { active, total })
+    }
+
+    impl ScriptedGroup {
+        /// Lists `pids` (all alive), counts read `counts` in turn, everything else succeeds.
+        fn new(pids: &[u32], reads: &[Option<ProcessCounts>]) -> Self {
+            Self {
+                listing: std::cell::RefCell::new(Some(pids.to_vec())),
+                pin_errors: Vec::new(),
+                counts: std::cell::RefCell::new(reads.iter().copied().collect()),
+                end_fails: false,
+                calls: std::cell::RefCell::new(Vec::new()),
+                exits: std::rc::Rc::new(std::cell::RefCell::new(
+                    pids.iter().map(|&pid| (pid, Some(false))).collect(),
+                )),
+            }
+        }
+
+        fn set_exit(&self, pid: u32, exited: Option<bool>) {
+            self.exits.borrow_mut().insert(pid, exited);
+        }
+
+        fn set_counts(&self, reads: &[Option<ProcessCounts>]) {
+            *self.counts.borrow_mut() = reads.iter().copied().collect();
+        }
+
+        fn took_calls(&self) -> Vec<String> {
+            std::mem::take(&mut *self.calls.borrow_mut())
+        }
+    }
+
+    impl TreeGroup for ScriptedGroup {
+        type Pin = ScriptedPin;
+
+        fn list_members(&self) -> io::Result<Vec<u32>> {
+            self.calls.borrow_mut().push("list".to_owned());
+            self.listing
+                .borrow()
+                .clone()
+                .ok_or_else(|| io::Error::other("scripted listing failure"))
+        }
+
+        fn pin(&self, pid: u32) -> io::Result<Option<ScriptedPin>> {
+            self.calls.borrow_mut().push(format!("pin {pid}"));
+            if self.pin_errors.contains(&pid) {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            Ok(Some(ScriptedPin {
+                pid,
+                exits: std::rc::Rc::clone(&self.exits),
+            }))
+        }
+
+        fn end_members(&self, exit_code: u32) -> io::Result<()> {
+            self.calls.borrow_mut().push(format!("end {exit_code}"));
+            if self.end_fails {
+                Err(io::Error::other("scripted ending failure"))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn counts(&self) -> io::Result<ProcessCounts> {
+            self.calls.borrow_mut().push("counts".to_owned());
+            let mut reads = self.counts.borrow_mut();
+            let read = if reads.len() > 1 {
+                reads.pop_front()
+            } else {
+                reads.front().copied()
+            };
+            read.flatten()
+                .ok_or_else(|| io::Error::other("scripted count failure"))
+        }
+    }
+
+    /// ADR-0454: exit stands only on complete coverage, every pin exited and a zero count; a failed count read leaves it to the pins.
+    #[test]
+    fn exit_is_proven_only_by_complete_coverage_exited_pins_and_a_zero_count() {
+        fn failed<T>() -> io::Result<T> {
+            Err(io::Error::other("failed"))
+        }
+        assert!(
+            !exit_proven(false, [Ok(true)], Ok(0)),
+            "incomplete coverage"
+        );
+        assert!(
+            !exit_proven(true, [Ok(true), Ok(false)], Ok(0)),
+            "a pin not exited"
+        );
+        assert!(
+            !exit_proven(true, [Ok(true), failed()], Ok(0)),
+            "a pin whose query failed"
+        );
+        assert!(!exit_proven(true, [Ok(true)], Ok(1)), "a count above 0");
+        assert!(
+            exit_proven(true, [Ok(true), Ok(true)], Ok(0)),
+            "all exited, count 0"
+        );
+        assert!(exit_proven(true, [], Ok(0)), "no pins, count 0");
+        assert!(!exit_proven(true, [], Ok(2)), "no pins, count above 0");
+        assert!(
+            exit_proven(true, [Ok(true)], failed()),
+            "count failed, all exited"
+        );
+        assert!(
+            !exit_proven(false, [Ok(true)], failed()),
+            "count failed, incomplete coverage"
+        );
+    }
+
+    /// The sequence is count → list → pin each → end → count, and a pinned member keeps the tree "not gone" past a zero count.
+    #[test]
+    fn a_kill_pins_every_listed_member_before_ending_the_group() {
+        let group = ScriptedGroup::new(&[7, 8], &[counts(2, 2), counts(0, 2)]);
+        let mut state = KillState::new();
+        kill_group(&group, &mut state).expect("the ending");
+        assert_eq!(
+            group.took_calls(),
+            ["counts", "list", "pin 7", "pin 8", "end 1", "counts"]
+        );
+        assert!(state.coverage_complete);
+        assert_eq!(state.late, LateMember::NotSeen);
+        assert!(
+            !group_exited(&group, &state),
+            "gone on a zero count while pins are alive"
+        );
+        group.set_exit(7, Some(true));
+        assert!(!group_exited(&group, &state), "gone with one pin alive");
+        group.set_exit(8, Some(true));
+        assert!(group_exited(&group, &state));
+    }
+
+    /// ADR-0454 (D2a): a failed listing still ends the group, and exit then stays unproven.
+    #[test]
+    fn a_failed_listing_still_ends_the_group_and_leaves_exit_unproven() {
+        let group = ScriptedGroup::new(&[], &[counts(1, 1), counts(0, 1)]);
+        *group.listing.borrow_mut() = None;
+        let mut state = KillState::new();
+        kill_group(&group, &mut state).expect("the ending");
+        assert_eq!(group.took_calls(), ["counts", "list", "end 1", "counts"]);
+        assert!(!state.coverage_complete);
+        assert!(
+            !group_exited(&group, &state),
+            "gone without knowing the members"
+        );
+    }
+
+    /// ADR-0454 (D2a): a failed pin still ends the group (the other members are pinned), and exit then stays unproven.
+    #[test]
+    fn a_failed_pin_still_ends_the_group_and_leaves_exit_unproven() {
+        let mut group = ScriptedGroup::new(&[7, 8], &[counts(2, 2), counts(0, 2)]);
+        group.pin_errors = vec![7];
+        let mut state = KillState::new();
+        kill_group(&group, &mut state).expect("the ending");
+        assert_eq!(
+            group.took_calls(),
+            ["counts", "list", "pin 7", "pin 8", "end 1", "counts"]
+        );
+        assert!(!state.coverage_complete);
+        assert_eq!(
+            state.pins.iter().map(|pin| pin.pid).collect::<Vec<_>>(),
+            [8]
+        );
+        group.set_exit(8, Some(true));
+        assert!(
+            !group_exited(&group, &state),
+            "gone with a known member unpinned"
+        );
+    }
+
+    /// Pins outlive a later kill whose listing is empty — exit waits for the first kill's member and stands once it exits.
+    #[test]
+    fn a_later_kill_keeps_the_earlier_pins() {
+        let group = ScriptedGroup::new(&[5], &[counts(1, 1), counts(0, 1)]);
+        let mut state = KillState::new();
+        kill_group(&group, &mut state).expect("first ending");
+        *group.listing.borrow_mut() = Some(Vec::new());
+        group.set_counts(&[counts(0, 1), counts(0, 1)]);
+        kill_group(&group, &mut state).expect("second ending");
+        assert!(state.coverage_complete);
+        assert!(
+            !group_exited(&group, &state),
+            "the second kill dropped the first one's pin"
+        );
+        group.set_exit(5, Some(true));
+        assert!(group_exited(&group, &state));
+    }
+
+    /// ADR-0454 (D2a): incomplete coverage is sticky — a later kill that lists and pins fine does not make exit provable again.
+    #[test]
+    fn incomplete_coverage_stays_after_a_later_complete_kill() {
+        let group = ScriptedGroup::new(&[5], &[counts(1, 1), counts(1, 1)]);
+        *group.listing.borrow_mut() = None;
+        let mut state = KillState::new();
+        kill_group(&group, &mut state).expect("first ending");
+        assert!(!state.coverage_complete);
+        *group.listing.borrow_mut() = Some(vec![5]);
+        group.set_counts(&[counts(1, 1), counts(0, 1)]);
+        kill_group(&group, &mut state).expect("second ending");
+        assert_eq!(
+            state.pins.iter().map(|pin| pin.pid).collect::<Vec<_>>(),
+            [5],
+            "the second kill did not pin its listed member"
+        );
+        assert!(
+            !state.coverage_complete,
+            "the second kill restored coverage"
+        );
+        group.set_exit(5, Some(true));
+        assert!(
+            !group_exited(&group, &state),
+            "gone after a kill whose members were not known"
+        );
+    }
+
+    /// A failed count read in the check leaves exit to the pins; a pin whose wait query fails counts as alive.
+    #[test]
+    fn a_failed_count_read_leaves_exit_to_the_pins() {
+        let group = ScriptedGroup::new(&[5], &[counts(1, 1), counts(0, 1)]);
+        let mut state = KillState::new();
+        kill_group(&group, &mut state).expect("the ending");
+        group.set_counts(&[None]);
+        assert!(!group_exited(&group, &state), "gone with the pin alive");
+        group.set_exit(5, None);
+        assert!(
+            !group_exited(&group, &state),
+            "gone with the pin's query failing"
+        );
+        group.set_exit(5, Some(true));
+        assert!(group_exited(&group, &state));
+    }
+
+    /// ADR-0454 (D4): total growth across the kill reports a possible late member and does not hold exit back.
+    #[test]
+    fn total_growth_across_a_kill_reports_a_possible_late_member() {
+        let group = ScriptedGroup::new(&[5], &[counts(1, 1), counts(0, 2)]);
+        let mut state = KillState::new();
+        kill_group(&group, &mut state).expect("the ending");
+        assert_eq!(state.late, LateMember::Possible);
+        assert!(state.coverage_complete);
+        group.set_exit(5, Some(true));
+        assert!(group_exited(&group, &state), "growth alone held exit back");
+    }
+
+    /// ADR-0454 (D4): a failed accounting read reports `Unknown` and changes neither the kill's result nor the coverage.
+    #[test]
+    fn a_failed_accounting_read_reports_an_unknown_late_member() {
+        let group = ScriptedGroup::new(&[5], &[None, counts(0, 1)]);
+        let mut state = KillState::new();
+        assert!(kill_group(&group, &mut state).is_ok());
+        assert_eq!(state.late, LateMember::Unknown);
+        assert!(state.coverage_complete);
+
+        let mut failing = ScriptedGroup::new(&[5], &[counts(1, 1), None]);
+        failing.end_fails = true;
+        let mut state = KillState::new();
+        assert!(
+            kill_group(&failing, &mut state).is_err(),
+            "the ending's error was lost"
+        );
+        assert_eq!(state.late, LateMember::Unknown);
+        assert!(state.coverage_complete);
+    }
+
+    /// The environment variable that turns [`slow_exit_parent`] and [`slow_exit_helper`] on — the path of the file the helper writes
+    ///   its pid to once its memory is touched.
+    #[cfg(windows)]
+    const SLOW_EXIT_READY: &str = "ENGRAM_TEST_SLOW_EXIT_READY";
+
+    /// The root of the test below (this test binary re-executed) — a no-op unless [`SLOW_EXIT_READY`] is set. It launches
+    ///   [`slow_exit_helper`] as its own child, so the helper is a grandchild without a shell in between: `cmd /c` would split a test
+    ///   binary path that contains spaces.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "root of members_gone_waits_for_a_slow_exiting_member — it runs this in a child process"]
+    fn slow_exit_parent() {
+        if std::env::var_os(SLOW_EXIT_READY).is_none() {
+            return;
+        }
+        let exe = std::env::current_exe().expect("this test binary");
+        let _helper = Command::new(exe)
+            .args([
+                "spawn::tests::slow_exit_helper",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("launch the slow-exiting helper");
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// The slow-to-exit member of the test below, launched by [`slow_exit_parent`] — a no-op unless [`SLOW_EXIT_READY`] is set.
+    ///   It touches 1 GiB, so tearing down its address space after the kill takes tens of ms (measured,
+    ///   S54 diagnosis) — long after the group's count reads 0.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "slow-exiting member of members_gone_waits_for_a_slow_exiting_member — it runs this in a child process"]
+    fn slow_exit_helper() {
+        let Some(ready) = std::env::var_os(SLOW_EXIT_READY) else {
+            return;
+        };
+        let memory = vec![1u8; 1 << 30];
+        std::hint::black_box(&memory);
+        let ready = std::path::PathBuf::from(ready);
+        let staged = ready.with_extension("tmp");
+        std::fs::write(&staged, std::process::id().to_string()).expect("write the ready file");
+        std::fs::rename(&staged, &ready).expect("publish the ready file");
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// ADR-0454: `members_gone` turns true only after a slow-to-exit member's own handle has signalled. The pass direction is
+    ///   deterministic; the count-only check failed this with high probability (10/10 measured), not with certainty.
+    #[cfg(windows)]
+    #[test]
+    fn members_gone_waits_for_a_slow_exiting_member() {
+        use crate::testing::wait_until;
+
+        let dir = std::env::temp_dir().join(format!(
+            "engram-platform-slow-exit-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir(&dir).expect("test folder");
+        let ready = dir.join("ready");
+        let mut cmd = Command::new(std::env::current_exe().expect("this test binary"));
+        cmd.args([
+            "spawn::tests::slow_exit_parent",
+            "--exact",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .env(SLOW_EXIT_READY, &ready)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        prepare_tree_root(&mut cmd);
+        let mut child = cmd.spawn().expect("launch");
+        let tree = match TreeRoot::attach(&child) {
+            Ok(tree) => tree,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("put into the group: {e}");
+            }
+        };
+        tree.start(&child).expect("wake");
+        let helper: u32 = wait_until("the helper's ready file", || {
+            std::fs::read_to_string(&ready).ok()?.trim().parse().ok()
+        });
+        let held = tree
+            .group
+            .downgrade()
+            .expect("the group's weak handle")
+            .pin_member(helper, false)
+            .expect("pin the helper")
+            .expect("the helper is a live member");
+
+        tree.kill(&mut child).expect("tree kill");
+        // Polled without sleeping, so the window between the count reaching 0 and the helper's exit is not stepped over.
+        let until = Instant::now() + Duration::from_secs(10);
+        while !tree.members_gone() {
+            assert!(Instant::now() < until, "the tree did not end within 10 s");
+            std::thread::yield_now();
+        }
+        let exited = held.exited().expect("wait query on the helper");
+        let _ = child.wait();
+        drop(tree);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(exited, "members_gone said true while the helper was alive");
     }
 }

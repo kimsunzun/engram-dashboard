@@ -122,6 +122,8 @@ impl ProcessGroup {
     /// A complete list of member PIDs (including the root). `Ok(empty list)` if the path is gone · `Err` if incomplete.
     ///
     /// ★A member that just ended may remain briefly★ — liveness is seen from the held handle ([`Pinned::exited`]), not the list.
+    /// While a member's termination is in progress the list can be briefly incomplete (`Err`), even after that member's handle signals
+    ///   exit — callers fail closed on it.
     pub(crate) fn member_pids(&self) -> io::Result<Vec<u32>> {
         self.group.member_pids()
     }

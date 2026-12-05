@@ -56,8 +56,8 @@ pub const OWNER_KILL_ENDS_MEMBERS: bool = cfg!(windows);
 /// Unix = the process group the first adopted child leads; it records that group's id and the leader's start time, nothing more
 ///   (fail-closed). [`Self::terminate`] and a drop that comes before any `terminate` send `SIGKILL` to that group, but only while it
 ///   provably is still ours (the [`Self::terminate`] doc). Descendants that leave the group themselves (`setsid`, `setpgid`, job-control
-///   background jobs of an interactive shell) are not reached — a Job would hold them. `active_processes` is `Unsupported` and
-///   `downgrade` `None` there.
+///   background jobs of an interactive shell) are not reached — a Job would hold them. `active_processes` and `process_counts` are
+///   `Unsupported` and `downgrade` `None` there.
 // ADR-0266, ADR-0275, ADR-0430
 pub struct GroupOwner {
     #[cfg(windows)]
@@ -115,8 +115,8 @@ impl GroupOwner {
         }
     }
 
-    /// Ends all members with `exit_code` — it only starts the ending and returns. Whether everything has ended is checked with
-    /// [`Self::active_processes`].
+    /// Ends all members with `exit_code` — it only starts the ending and returns. A member has ended only once a wait on a handle
+    ///   pinned to it says so ([`PinnedMember::exited`]); the group's count reaches 0 before the members exit (ADR-0454).
     /// Unix: `SIGKILL` to the recorded group (signals carry no exit code; `exit_code` is unused); nothing recorded, or the group
     ///   already ended (an earlier `terminate` or a successful [`LeaderExitSweep::end_rest`]) = `Ok` without any system call. It never signals group 1 or this process's own group, and checks the leader's number first: nobody holds it
     ///   (the usual case after the caller reaped the leader) → signal, since a number in use as a live group's id is never handed to
@@ -140,11 +140,22 @@ impl GroupOwner {
         }
     }
 
-    /// Number of processes in the group that have not yet ended. Outside Windows = `Unsupported` (no member count there — ADR-0430).
+    /// Number of processes in the group that have not yet ended — a hint, not proof that they have exited (ADR-0454). Outside
+    ///   Windows = `Unsupported` (no member count there — ADR-0430).
     pub fn active_processes(&self) -> io::Result<u32> {
+        self.process_counts().map(|counts| counts.active)
+    }
+
+    /// The group's process counts from one OS query — hints, not proof that members have exited (ADR-0454). Outside Windows =
+    ///   `Unsupported` (ADR-0430).
+    pub(crate) fn process_counts(&self) -> io::Result<ProcessCounts> {
         #[cfg(windows)]
         {
-            self.job.active_processes()
+            let counts = self.job.process_counts()?;
+            Ok(ProcessCounts {
+                active: counts.active,
+                total: counts.total,
+            })
         }
         #[cfg(not(windows))]
         {
@@ -190,6 +201,15 @@ impl Drop for GroupOwner {
             let _ = kill_recorded(self.leader.get());
         }
     }
+}
+
+/// The answer of [`GroupOwner::process_counts`]. `active` = members not yet counted as ended — it reaches 0 before they exit
+///   (ADR-0454); `total` = every process ever put in the group, ended ones included, so growth between two reads means a process
+///   joined in between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProcessCounts {
+    pub active: u32,
+    pub total: u32,
 }
 
 /// Ends the members left in a group after its leader exited and was reaped ([`GroupOwner::after_leader_exit`]).
@@ -341,6 +361,8 @@ impl GroupRef {
     ///   complete within the retry limit → `Err` (a missing member is not read as "outside the group").
     /// ★A member that has just ended may linger briefly★ — it may leave the list later than the ending (the pinned-handle wait returning;
     ///   CI measurement 2026-10-01); judge liveness by the pinned handle ([`PinnedMember::exited`]), not the list.
+    /// While a member's termination is in progress the list can be briefly incomplete (`Err`), even after that member's handle signals
+    ///   exit — callers fail closed on it.
     pub fn member_pids(&self) -> io::Result<Vec<u32>> {
         #[cfg(windows)]
         {
@@ -1152,8 +1174,8 @@ mod tests {
         let _ = ping.wait();
     }
 
-    /// ① A parent that has ended but whose handle holds it (zombie) — it drops out of the group list and the list is complete (a zombie
-    ///   left only in the member count would keep the list incomplete forever and cleanup would never run once).
+    /// ① A parent that has ended but whose handle holds it (zombie) — it drops out of the group list and the list becomes complete (a
+    ///   zombie left only in the member count would keep the list incomplete forever and cleanup would never run once).
     /// From the pinned child's view that parent has ended — read as alive, leftovers are missed.
     #[cfg(windows)]
     #[test]
@@ -1204,13 +1226,30 @@ mod tests {
         drop(gate);
         // `parent` is still held — that handle pins P's process object.
 
-        // Right after the wait returns, P may still be in the list (`member_pids` docs) — wait only for it to drop out, not for
-        //   completeness (that must hold on every call).
-        let members = wait_until("P gone from the list (ended but held by a handle)", || {
-            let members = group.member_pids().expect(
-                "the list must be complete even with a member that ended but is held by a handle",
-            );
-            (!members.contains(&parent_pid)).then_some(members)
+        // Right after the wait returns, P may still be in the list, and while its termination is in progress the list may be briefly
+        //   incomplete (`member_pids` docs) — both read as "not yet". The bounded wait fails only if P never leaves a complete list; the
+        //   message then names which of the two the last answer was.
+        let mut last = String::new();
+        let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait_until(
+                "P gone from a complete list (ended but held by a handle)",
+                || match group.member_pids() {
+                    Ok(members) if members.contains(&parent_pid) => {
+                        last = format!("P still in a complete list {members:?}");
+                        None
+                    }
+                    Ok(members) => Some(members),
+                    Err(e) => {
+                        last = format!("the list is not complete — {e}");
+                        None
+                    }
+                },
+            )
+        }));
+        let members = waited.unwrap_or_else(|_| {
+            panic!(
+                "P never left a complete list (ended but held by a handle) — last answer: {last}"
+            )
         });
         assert!(
             members.contains(&child_pid),

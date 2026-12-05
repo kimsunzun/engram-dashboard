@@ -2577,16 +2577,16 @@ mod tests {
     }
 
     /// The overlay follows references by the resolution's tag rule: a mount only another backend's entry reaches is
-    /// never stat'ed — its dead share neither spends the launch's required budget nor leaves the folder entries
-    /// unchecked — and nothing in it is read (ADR-0400 decision 19).
+    /// never stat'ed — its share, here one that denies access, does not block the launch — and nothing in it is read
+    /// (ADR-0400 decision 19).
     #[test]
     fn a_mount_only_another_backends_entry_reaches_is_not_stat_ed_by_a_launch() {
         let w = World::with(Setup {
             team: true,
-            waits: waits(500, 300),
+            settled_io: true,
             ..Setup::default()
         });
-        w.ops.hold_op("stat", &w.at("team"));
+        lock(&w.ops.state).denied.insert(w.at("team"));
         let folder = w.folder("rules", &[]);
         w.put("lib/rules/a.md", "A");
         w.put(
@@ -2597,17 +2597,18 @@ mod tests {
                 folder.display()
             ),
         );
-        let plan = w
+        let checked = w
             .svc
-            .check(&agent(codex(JSON), &["library/P.yaml"], &w.at("work")))
-            .unwrap();
+            .check(&agent(codex(JSON), &["library/P.yaml"], &w.at("work")));
+        // Before the unwrap: a stat of the denied share would otherwise show first as a blocked launch.
+        assert_eq!(w.ops.count("stat", &w.at("team")), 0, "team was stat'ed");
+        let plan = checked.unwrap();
         assert_eq!(
             sources(&plan),
             [("library/rules/a.md", w.at("lib/rules/a.md"))]
         );
         assert_eq!(plan.folders.len(), 1, "the folder entry was checked");
         assert!(plan.notices.is_empty(), "{:?}", plan.notices);
-        assert_eq!(w.ops.count("stat", &w.at("team")), 0);
         assert!(!w.store.read_any(&w.at("team/a.md")));
     }
 

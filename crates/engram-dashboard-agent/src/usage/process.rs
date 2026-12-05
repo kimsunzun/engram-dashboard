@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 use engram_dashboard_base::logging::mask_secrets;
 use engram_dashboard_base::sync;
 use engram_dashboard_platform::spawn::{
-    prepare_tree_root, MissingProgramCheck, MissingProgramVerdict, TargetLookup, TreeRoot,
+    prepare_tree_root, LateMember, MissingProgramCheck, MissingProgramVerdict, TargetLookup,
+    TreeRoot,
 };
 
 use super::{ExitInfo, ProbeChild, ProbeCommand, ProbeError, ProbeSpawner};
@@ -388,6 +389,15 @@ impl OsProbeChild {
                 "usage query: group kill failed — cutting off only the child: {e}"
             );
         }
+        // Read right after each kill — the next kill replaces it.
+        let late = self.tree.late_member();
+        if late != LateMember::NotSeen {
+            tracing::debug!(
+                pid = self.child.id(),
+                ?late,
+                "usage query: tree kill TreeRoot::late_member"
+            );
+        }
     }
 
     fn cut_at_deadline(&mut self, during: &'static str) -> ProbeError {
@@ -600,7 +610,8 @@ impl Drop for OsProbeChild {
             tracing::warn!(
                 pid,
                 wait_ms = KILL_WAIT.as_millis() as u64,
-                "the usage query process did not exit within the wait cap after kill — the scratch folder may remain"
+                coverage_complete = self.tree.coverage_complete(),
+                "usage query process tree: exit could not be confirmed within the wait cap after kill — the scratch folder may remain"
             );
         }
         let stderr_lines = sync::lock(&self.stderr_tail).total_lines;
@@ -978,6 +989,105 @@ mod tests {
         assert!(
             alive.is_empty(),
             "descendants alive after drop returned: {alive:?}"
+        );
+    }
+
+    /// The environment variable that turns [`slow_exit_parent`] and [`slow_exit_helper`] on — the path of the file the helper writes
+    ///   its pid to once its memory is touched.
+    #[cfg(windows)]
+    const SLOW_EXIT_READY: &str = "ENGRAM_USAGE_PROBE_TEST_SLOW_EXIT_READY";
+
+    /// The root of the test below (this test binary re-executed) — a no-op unless [`SLOW_EXIT_READY`] is set. It launches
+    ///   [`slow_exit_helper`] as its own child, so the helper is a grandchild without a shell in between: `cmd /c` would split a test
+    ///   binary path that contains spaces.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "test child process role — launched by drop_waits_for_a_slow_exiting_grandchild"]
+    fn slow_exit_parent() {
+        if std::env::var_os(SLOW_EXIT_READY).is_none() {
+            return;
+        }
+        let exe = std::env::current_exe().expect("test binary path");
+        let _helper = Command::new(exe)
+            .args([
+                "--ignored",
+                "--exact",
+                "usage::process::tests::slow_exit_helper",
+                "--test-threads=1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("launch the slow-exiting helper");
+        thread::sleep(Duration::from_secs(60));
+    }
+
+    /// The slow-to-exit grandchild of the test below, launched by [`slow_exit_parent`] — a no-op unless [`SLOW_EXIT_READY`] is set. It
+    ///   touches 1 GiB, so tearing down its address space after the kill takes tens of ms (measured, S54 diagnosis): after the root
+    ///   has exited and the group's count reads 0.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "test child process role — launched by drop_waits_for_a_slow_exiting_grandchild"]
+    fn slow_exit_helper() {
+        let Some(ready) = std::env::var_os(SLOW_EXIT_READY) else {
+            return;
+        };
+        let memory = vec![1u8; 1 << 30];
+        std::hint::black_box(&memory);
+        let ready = std::path::PathBuf::from(ready);
+        let staged = ready.with_extension("tmp");
+        std::fs::write(&staged, std::process::id().to_string()).expect("write the ready file");
+        std::fs::rename(&staged, &ready).expect("publish the ready file");
+        thread::sleep(Duration::from_secs(60));
+    }
+
+    /// ADR-0454: drop returns only after a slow-to-exit grandchild has exited, not when the root has and the group's count reads 0.
+    ///   Margin: the helper exits ~0.1 s after the kill (measured), well within [`KILL_WAIT`] (2 s) — past it drop would return
+    ///   with the warning and this test would fail. The pass direction is deterministic; the count-only check failed this with high
+    ///   probability, not with certainty.
+    #[cfg(windows)]
+    #[test]
+    fn drop_waits_for_a_slow_exiting_grandchild() {
+        use engram_dashboard_platform::process::{process_creation_time, ProcessIdentity};
+        use engram_dashboard_platform::testing::{wait_until, HeldProcess};
+
+        let root = TempRoot::new("probe-slow-exit");
+        let ready = root.path().join("ready");
+        let exe = std::env::current_exe().expect("test binary path");
+        let cmd = ProbeCommand {
+            program: exe.to_string_lossy().into_owned(),
+            args: [
+                "--ignored",
+                "--exact",
+                "usage::process::tests::slow_exit_parent",
+                "--test-threads=1",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            cwd: root.path().to_path_buf(),
+            env_set: vec![(
+                SLOW_EXIT_READY.to_owned(),
+                ready.to_string_lossy().into_owned(),
+            )],
+            env_remove: Vec::new(),
+        };
+        let child = OsProbeChild::spawn(&cmd, far()).expect("start");
+        let helper: u32 = wait_until("the helper's ready file", || {
+            std::fs::read_to_string(&ready).ok()?.trim().parse().ok()
+        });
+        let start = process_creation_time(helper).expect("the helper's start time");
+        let held = HeldProcess::pin(ProcessIdentity {
+            pid: helper,
+            start_time: start,
+        })
+        .unless_gone()
+        .expect("the helper is alive before drop");
+
+        drop(child);
+        assert!(
+            held.exited(),
+            "the slow-exiting grandchild is alive after drop returned"
         );
     }
 
