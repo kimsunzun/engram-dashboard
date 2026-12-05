@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use engram_dashboard_plugin_host::{
     CallError, HarnessRegistry, HarnessRow, HostEngine, LiveBearers, PluginFolders, PluginHarness,
-    PluginState, CALL_CAP,
+    PluginState, Trust, BUILTIN_PLUGIN_FOLDER, CALL_CAP, NOT_TRUSTED,
 };
 
 const ALL_INSTALL: &[&str] = &[
@@ -67,7 +67,8 @@ impl Layout {
     }
 
     fn load(&self) -> HarnessRegistry {
-        let registry = HarnessRegistry::scan(&self.folders);
+        let registry =
+            HarnessRegistry::scan(&self.folders, engram_dashboard_plugin_host::Trust::All);
         wire_bearers(&registry);
         let engine = HostEngine::new(None).expect("engine");
         registry.load_modules(&engine);
@@ -483,7 +484,7 @@ impl Drop for ReleaseAll<'_> {
 #[test]
 fn one_plugin_held_in_its_load_does_not_keep_another_from_turning_ready() {
     let layout = Layout::new(&["ok", "trap-call"], &[]);
-    let registry = HarnessRegistry::scan(&layout.folders);
+    let registry = HarnessRegistry::scan(&layout.folders, engram_dashboard_plugin_host::Trust::All);
     let gates = std::sync::Arc::new(Gates::default());
     let (entered, held) = std::sync::mpsc::channel::<String>();
     let entered = std::sync::Mutex::new(entered);
@@ -533,7 +534,7 @@ fn one_plugin_held_in_its_load_does_not_keep_another_from_turning_ready() {
 #[test]
 fn a_cap_trap_where_slow_file_imports_took_most_of_the_call_is_not_counted() {
     let layout = Layout::new(&["trap-call"], &[]);
-    let registry = HarnessRegistry::scan(&layout.folders);
+    let registry = HarnessRegistry::scan(&layout.folders, engram_dashboard_plugin_host::Trust::All);
     wire_bearers(&registry);
     assert!(registry.delay_file_imports(Duration::from_millis(300)));
     registry.load_modules(&HostEngine::new(None).expect("engine"));
@@ -584,4 +585,180 @@ fn reads_data_dir_is_refused_the_data_folder_and_allowed_its_own() {
         "ok"
     );
     assert_eq!(read(&outside), "ok");
+}
+
+fn write_manifest(dir: &Path, text: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("plugin.toml"), text).unwrap();
+}
+
+/// A manifest-only plugin with one harness `harness`, a terminal table and a chat table naming the claude chat path.
+fn manifest_with_chat(plugin: &str, harness: &str) -> String {
+    format!(
+        "id = \"{plugin}\"\nversion = \"1\"\napi = \"0.1.0\"\n[[agent_harnesses]]\nid = \"{harness}\"\nname = \"{harness}\"\ncli = \"x\"\n\
+         [agent_harnesses.terminal]\nargs = []\n[agent_harnesses.chat]\nadapter = \"x-acp\"\nlegacy = \"claude-stream-json\"\n"
+    )
+}
+
+/// The install folder's built-in plugin is admitted before every other plugin — even one whose folder sorts first — and
+/// alone may hold a reserved id; the same folder name in the data folder is not the built-in one. Only the built-in
+/// harness serves chat through the native path its manifest names: a third-party manifest naming it gets terminal only and
+/// its chat launch is refused (ADR-0436 · ADR-0441).
+#[test]
+fn the_builtin_plugin_is_admitted_first_and_alone_holds_reserved_ids_and_the_native_chat_path() {
+    let root =
+        std::env::temp_dir().join(format!("engram-plugin-host-builtin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let install = root.join("install").join("plugins");
+    let data = root.join("data").join("plugins");
+    write_manifest(&install.join("aaa"), &manifest_with_chat("aaa", "early"));
+    write_manifest(
+        &install.join(engram_dashboard_plugin_host::BUILTIN_PLUGIN_FOLDER),
+        &manifest_with_chat("builtin-agent-harnesses", "claude"),
+    );
+    write_manifest(
+        &install.join("thief"),
+        &manifest_with_chat("thief", "claude"),
+    );
+    write_manifest(
+        &data.join(engram_dashboard_plugin_host::BUILTIN_PLUGIN_FOLDER),
+        &manifest_with_chat("data-builtin", "codex"),
+    );
+    let folders = PluginFolders {
+        install: Some(install),
+        data,
+        data_root: root.join("data"),
+    };
+    let registry = HarnessRegistry::scan_reserving(
+        &folders,
+        &["claude", "codex"],
+        engram_dashboard_plugin_host::Trust::All,
+    );
+    wire_bearers(&registry);
+    let rows = registry.list();
+    assert_eq!(
+        rows[0].id, "claude",
+        "the built-in row comes first: {rows:?}"
+    );
+    assert!(rows[0].builtin && rows[0].admitted && rows[0].state == PluginState::Ready);
+    assert!(registry.is_builtin("claude"));
+    assert!(!registry.is_builtin("early"));
+    let early = row(&rows, "early");
+    assert!(early.admitted && !early.builtin, "{early:?}");
+    for refused in ["thief", "data-builtin"] {
+        let refused_row = rows
+            .iter()
+            .find(|r| r.plugin == refused)
+            .unwrap_or_else(|| panic!("{refused}: {rows:?}"));
+        assert!(
+            !refused_row.admitted
+                && matches!(&refused_row.state, PluginState::Error(why) if why.contains("built-in")),
+            "{refused_row:?}"
+        );
+    }
+    assert!(
+        registry.get("codex").is_none(),
+        "the data folder's copy holds no reserved id"
+    );
+
+    assert_eq!(registry.launch_modes("claude"), ["terminal", "chat"]);
+    assert_eq!(registry.launch_modes("early"), ["terminal"]);
+    let chat = |id: &str| {
+        engram_dashboard_agent::profile::AgentLaunch::harness(
+            id,
+            engram_dashboard_agent::profile::AgentOutputFormat::StreamJson,
+            Vec::new(),
+        )
+    };
+    let builtin = registry.agent_harness("claude").expect("admitted");
+    assert_eq!(
+        builtin.transport_shape(&chat("claude")),
+        engram_dashboard_agent::backend::TransportShape::StdioNdjson,
+        "the built-in chat mode is the native claude chat path"
+    );
+    let third = registry.agent_harness("early").expect("admitted");
+    assert_eq!(
+        third.transport_shape(&chat("early")),
+        engram_dashboard_agent::backend::TransportShape::Pty,
+        "a third-party harness is the plugin harness alone"
+    );
+    let refused = third.precheck_control_endpoint(
+        &chat("early"),
+        None,
+        &engram_dashboard_agent::backend::CallCtx::capped(),
+    );
+    assert!(
+        matches!(&refused, Err(e) if e.reason().contains("chat mode")),
+        "{refused:?}"
+    );
+    drop(registry);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A scan that trusts only the built-in plugin admits a third-party plugin with a module switched off ("not trusted")
+/// from the scan on — never `Loading`, so a wait on it ends at once and the load never begins for it (the hold seam runs
+/// at the start of every module load, before the module is read, started or asked for its `overrides()`) — while the
+/// built-in plugin loads and answers (ADR-0453).
+#[test]
+fn a_builtin_only_scan_never_loads_a_third_party_module() {
+    let layout = Layout::new(&[], &["trap-call"]);
+    copy_plugin(
+        "ok",
+        &layout
+            .folders
+            .install
+            .clone()
+            .unwrap()
+            .join(BUILTIN_PLUGIN_FOLDER),
+    );
+    let registry = HarnessRegistry::scan_reserving(&layout.folders, &[], Trust::BuiltinOnly);
+    wire_bearers(&registry);
+    let off = PluginState::Disabled(NOT_TRUSTED.to_owned());
+    let third = registry.get("trap-call").expect("admitted, holding its id");
+    assert_eq!(third.state(), off);
+    let started = Instant::now();
+    assert_eq!(
+        registry.wait_while_loading("trap-call", soon()),
+        Some(off.clone())
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "no loading wait: {:?}",
+        started.elapsed()
+    );
+    let began = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = began.clone();
+    assert!(registry.hold_loads(move |plugin| sink.lock().unwrap().push(plugin.to_owned())));
+    registry.load_modules(&HostEngine::new(None).expect("engine"));
+    assert_eq!(
+        *began.lock().unwrap(),
+        ["ok"],
+        "only the built-in module loaded"
+    );
+    assert!(registry.is_builtin("ok-a"));
+    assert_eq!(registry.get("ok-a").unwrap().state(), PluginState::Ready);
+    assert_eq!(third.state(), off);
+    let row = row(&registry.list(), "trap-call").clone();
+    assert!(row.admitted && !row.builtin && row.state == off, "{row:?}");
+}
+
+/// Empty resume evidence holds nothing to classify: the answer is "no kind" without a guest call — so a plugin whose
+/// queue is shut (every guest call fails) still answers it, while non-empty evidence reaches the shut queue and fails.
+#[test]
+fn empty_resume_evidence_is_answered_without_a_guest_call() {
+    use engram_dashboard_agent::backend::{AgentHarness, CallCtx};
+    let layout = Layout::new(&["trap-call"], &[]);
+    let registry = layout.load();
+    let harness = registry.get("trap-call").unwrap();
+    assert_eq!(harness.state(), PluginState::Ready);
+    registry.shutdown();
+    let ctx = CallCtx::until(soon());
+    assert!(
+        AgentHarness::resume_failure_kind(&harness, "hello", &ctx).is_err(),
+        "premise: a guest call fails once the queue is shut"
+    );
+    assert_eq!(
+        AgentHarness::resume_failure_kind(&harness, "", &ctx),
+        Ok(None)
+    );
 }

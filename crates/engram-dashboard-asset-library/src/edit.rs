@@ -77,7 +77,7 @@ use crate::mounts::{admits_inside, in_builtin, Mounts};
 use crate::path::{AssetRef, BuiltinId, FolderRef, ItemOrigin, LibPath, PresetItem};
 use crate::refs::{default_slot_count, referrers_of};
 use crate::resolve::{
-    ref_key, resolve, CatalogLookup, ItemView, Looked, Lookup, MountStates, Problem, RefKey,
+    ref_key, CatalogLookup, ItemView, Looked, Lookup, MountStates, Prepared, Problem, RefKey,
     Resolution, RootState, Target, BUILTIN_IN_LIBRARY_PRESET, FOLDER_NOT_FOUND,
     FOLDER_PATH_CLI_UNSAFE, FOLDER_UNREADABLE, PRESET_CYCLE,
 };
@@ -365,7 +365,8 @@ struct ViewBase {
 /// committed. The folder stats and link probes are still to run, outside every lock ([`LibraryService::settle`]).
 struct PendingView {
     base: ViewBase,
-    resolution: Resolution,
+    /// The preset's resolution as taken inside the change — resolved outside it (ADR-0441).
+    resolution: Prepared,
 }
 
 impl LibraryService {
@@ -491,8 +492,9 @@ impl LibraryService {
     }
 
     /// An edit's answer view, built inside its change from `catalog` as the edit left it (the preset as committed:
-    /// `doc` with `rev`) — the resolution is pure, each mount judged by its recorded state (the edit's own mount is
-    /// usable: the change refused it otherwise).
+    /// `doc` with `rev`) — each mount judged by its recorded state (the edit's own mount is usable: the change refused it
+    /// otherwise). Its resolution is only taken here and resolved in [`LibraryService::settle`], outside the change, so
+    /// no harness call holds the write lock (ADR-0441).
     // ADR-0400 decision 19
     fn pending_view(
         &self,
@@ -520,17 +522,16 @@ impl LibraryService {
         };
         PendingView {
             base,
-            resolution: resolve(&target, &lookup, &*self.values.backends, &CallCtx::capped()),
+            resolution: Prepared::take(target, &lookup),
         }
     }
 
     /// Finishes an edit's answer view outside every lock: the folder stats of its resolution on one read budget and
     /// the link probes of its `not-found` rows.
     fn settle(&self, pending: PendingView) -> PresetView {
-        let PendingView {
-            base,
-            mut resolution,
-        } = pending;
+        let PendingView { base, resolution } = pending;
+        let mut resolution = resolution.resolve(&*self.values.backends, &CallCtx::capped());
+        self.keep_rechecked(&resolution);
         self.settle_resolution(&mut resolution, &base.mounts);
         self.complete_view(base, resolution)
     }
@@ -548,6 +549,29 @@ impl LibraryService {
         attach_statuses(&mut view.folders, &folder_keys, &resolution);
         for row in rows_mut(&mut view) {
             self.mark_row_link(&mounts, &states, row);
+        }
+        // ADR-0441: a settings entry whose stored verdict was kept while its harness loaded reads the real answer this
+        //   response's own resolution got for it — the view never contradicts the resolution beside it.
+        for row in view.settings.iter_mut() {
+            if row
+                .state
+                .as_ref()
+                .is_some_and(crate::catalog::is_loading_reason)
+            {
+                let kept = AssetRef::parse(&row.path).ok().and_then(|at| {
+                    resolution
+                        .rechecked
+                        .iter()
+                        .find(|kept| ref_key(&kept.at) == ref_key(&at))
+                });
+                if let Some(kept) = kept {
+                    row.state = kept
+                        .verdict
+                        .problems
+                        .first()
+                        .map(|(_, refusal)| refusal.clone());
+                }
+            }
         }
         (view.conflicts, view.problems) = resolution
             .problems
@@ -1033,12 +1057,13 @@ impl LibraryService {
                 let at_launch = check
                     .folder_listing_at_launch(mode, &ctx)
                     .map_err(unavailable)?;
+                let unread = reads.unanswered_in(&set);
                 preview.loads.push(PreviewLoad {
                     backend: check.backend().to_owned(),
                     mode,
                     predicted: !at_launch,
                     set,
-                    unread: reads.unanswered.into_inner(),
+                    unread,
                 });
             }
         }
@@ -1286,7 +1311,7 @@ impl LibraryService {
         tag: ContentTag,
         read_seq: u64,
     ) -> Vec<PathKey> {
-        match yaml_item(bytes, &*self.values.backends) {
+        match yaml_item(bytes, &*self.values.backends, None) {
             Some((kind, content)) => catalog.apply_items(
                 vec![Item {
                     path: path.clone(),

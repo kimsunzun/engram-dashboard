@@ -27,6 +27,14 @@ impl ProbeSpawner for NoChildren {
             "test — does not spawn a child".to_owned(),
         ))
     }
+
+    fn spawn_resolved(
+        &self,
+        cmd: &ProbeCommand,
+        deadline: Instant,
+    ) -> Result<Box<dyn ProbeChild>, ProbeError> {
+        self.spawn(cmd, deadline)
+    }
 }
 
 /// A prober that reports it came in on every query, blocks until the test releases it, then returns one same 5-hour window.
@@ -117,7 +125,10 @@ pub(crate) fn service_with_wait(
 
 fn parts(probes: Vec<&'static dyn UsageProbe>, clock: Arc<dyn UsageClock>) -> UsageParts {
     UsageParts {
-        probes,
+        probes: probes
+            .into_iter()
+            .map(|probe| Arc::new(probe) as Arc<dyn UsageProbe>)
+            .collect(),
         spawner: Arc::new(NoChildren),
         scratch_root: std::env::temp_dir(),
         threads: Arc::new(OsProbeThreads),

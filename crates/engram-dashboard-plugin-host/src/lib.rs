@@ -4,7 +4,8 @@
 //! [`HarnessRegistry`] (harness id → [`PluginHarness`] + state loading / ready / error / disabled), the wasmtime host
 //! ([`HostEngine`], per-plugin threads, fuel and wall-clock budgets, host imports, the WASI surface), and
 //! [`PluginHarness`] as the agent crate's `AgentHarness` — manifest defaults, guest overrides, the host side of the
-//! launch, settings and usage calls, and the secret rule ([`LiveBearers`]).
+//! launch, settings and usage calls, and the secret rule ([`LiveBearers`]). The built-in plugin's harnesses serve their
+//! chat mode through the native chat path their manifest names ([`RoutedHarness`], until the ACP chat lands).
 //!
 //! **Why its own crate** (ADR-0439 decision 1): `wasmtime-wasi` 51 depends on tokio unconditionally, and the agent crate
 //! must stay free of an async runtime (CI platform gate 7, ADR-0282). So the agent crate never depends on this crate: it
@@ -39,13 +40,17 @@ mod harness;
 mod imports;
 pub mod manifest;
 mod registry;
+mod routed;
 mod runtime;
 mod secret;
 mod settings_view;
 mod usage;
 
 pub use harness::{GuestAnswer, PluginHarness};
-pub use registry::{HarnessRegistry, HarnessRow, PluginFolders};
+pub use registry::{
+    HarnessRegistry, HarnessRow, PluginFolders, Trust, BUILTIN_PLUGIN_FOLDER, NOT_TRUSTED,
+};
+pub use routed::RoutedHarness;
 pub use runtime::{CallError, HostEngine, PluginState, CALL_CAP, FUEL_PER_CALL, MAX_WAITING};
 pub use secret::LiveBearers;
 pub use settings_view::{PluginSettingsView, FOLDER_LISTING_CAP_BYTES, FOLDER_LISTING_PARTIAL};

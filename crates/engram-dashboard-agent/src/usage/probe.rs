@@ -120,10 +120,26 @@ pub trait UsageProbe: Send + Sync {
     /// - ★Call [`ProbeEnv::require_time_left`] first and pass `env.deadline` unchanged to startup and every child action★ — then this returns
     ///   within `deadline + KILL_WAIT` ([`super::KILL_WAIT`]) + the scratch-folder delete retry (~0.2 s). Do not make a longer deadline.
     ///   A plugin harness's prober adds one guest call after the run (its `usage-parse`, at most the harness call cap); its
-    ///   run's stderr wait ([`STDERR_DRAIN_WAIT`]) is capped by the deadline, so it adds nothing.
+    ///   run's stderr wait ([`STDERR_DRAIN_WAIT`]) is capped by the deadline, so it adds nothing. The daemon's registry
+    ///   prober finds its harness's prober within the same deadline before it runs it.
     /// - Once the answer is received, end the child with [`finish_after_answer`].
     /// - Do not panic on external data — a query is outside the containment mark, so a panic means daemon exit (ADR-0292).
     fn query(&self, env: &ProbeEnv<'_>) -> Result<UsageObservation, ProbeFailure>;
+}
+
+/// A `'static` prober (the native table's, a test's) where an owned one is taken.
+impl<P: UsageProbe + ?Sized> UsageProbe for &'static P {
+    fn key(&self) -> UsageVendorKey {
+        (**self).key()
+    }
+
+    fn policy(&self) -> UsagePolicy {
+        (**self).policy()
+    }
+
+    fn query(&self, env: &ProbeEnv<'_>) -> Result<UsageObservation, ProbeFailure> {
+        (**self).query(env)
+    }
 }
 
 pub struct ProbeEnv<'a> {
@@ -181,6 +197,21 @@ pub trait ProbeSpawner: Send + Sync {
     ///   <prog>`) starts successfully★ — a missing target arrives as the exit status ([`ExitInfo::looks_not_installed`]); no lookup before
     ///   spawning.
     fn spawn(
+        &self,
+        cmd: &ProbeCommand,
+        deadline: Instant,
+    ) -> Result<Box<dyn ProbeChild>, ProbeError>;
+
+    /// Spawns `cmd` as a launch starts a plain program (the agent harness WIT `probe-spec`: the host resolves and starts
+    ///   it as for `launch-spec`): `cmd.program` is looked up on the `PATH` of the child's environment, never in `cmd.cwd`
+    ///   itself (platform `resolve_program`), and started as platform `launch_command` says — a Windows script shim (an npm
+    ///   `.cmd`) through `cmd.exe`'s console line. Nothing starts when the program is not found there
+    ///   ([`ProbeError::NotInstalled`]), when the lookup has not answered by `deadline` ([`ProbeError::Timeout`] at the
+    ///   deadline — a stalled `PATH` entry never holds the query past it), or when the console line breaks `cmd.exe`'s
+    ///   rules or its line limit ([`ProbeError::Spawn`]); otherwise as [`ProbeSpawner::spawn`].
+    /// No default: a spawner that started the bare name would miss a shim.
+    // ADR-0439
+    fn spawn_resolved(
         &self,
         cmd: &ProbeCommand,
         deadline: Instant,
@@ -328,8 +359,9 @@ const KEPT_LINE_COST: usize = 16;
 /// A probe described as data — what a harness plugin's `usage-probe-spec` returns, run by [`run_probe_script`] over a
 ///   [`ProbeSpawner`]. The agent harness WIT record `probe-spec` is canonical for each field and for when a run stops.
 ///
-/// ★The program goes to the spawner as a plain program and args — never a console line★: the spawner does its own
-///   console wrapping ([`ProbeSpawner::spawn`]), and a usage probe has its own command type ([`ProbeCommand`]).
+/// ★The program is a plain program and args — never a console line★: [`run_probe_script`] hands it to
+///   [`ProbeSpawner::spawn_resolved`], which resolves it and wraps a Windows script shim itself; a usage probe has its own
+///   command type ([`ProbeCommand`]).
 // ADR-0439
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProbeScript {
@@ -409,6 +441,7 @@ pub struct ScriptOutput {
 
 /// Runs `script` within `env.deadline`: the scratch folder and its files, the start, the steps, then the end of the child.
 ///
+/// - The program starts as a launch would start it ([`ProbeSpawner::spawn_resolved`]).
 /// - `Err` = no output to parse: the start failed ([`ProbeError::NotInstalled`] · [`ProbeError::Spawn`] as the spawner
 ///   answered, a scratch file that could not be placed), or the deadline came before the answer ([`ProbeError::Timeout`]).
 /// - Answered = the last `WaitFor` step matched. Then stdin is closed, stdout read to its end and the exit awaited within
@@ -437,7 +470,8 @@ pub fn run_probe_script(
         env_set: script.env_set.clone(),
         env_remove: removed_names(script, std::env::vars_os()),
     };
-    let mut child = env.spawner.spawn(&cmd, env.deadline)?;
+    // ADR-0439: resolved as a launch's program — `spawn` would start the bare name, which misses a Windows `.cmd` shim.
+    let mut child = env.spawner.spawn_resolved(&cmd, env.deadline)?;
     let mut out = Kept::default();
     let answered = run_steps(&mut *child, &script.steps, env.deadline, &mut out)?;
     child.close_stdin();
@@ -843,6 +877,15 @@ mod tests {
             *self.seen.lock().unwrap() = Some(std::fs::read_to_string(cmd.cwd.join(self.relative)));
             self.inner.spawn(cmd, deadline)
         }
+
+        fn spawn_resolved(
+            &self,
+            cmd: &ProbeCommand,
+            deadline: Instant,
+        ) -> Result<Box<dyn ProbeChild>, ProbeError> {
+            *self.seen.lock().unwrap() = Some(std::fs::read_to_string(cmd.cwd.join(self.relative)));
+            self.inner.spawn_resolved(cmd, deadline)
+        }
     }
 
     #[test]
@@ -1184,6 +1227,14 @@ mod tests {
         );
         let out = run(&spawner, &script(Vec::new()), far()).expect("parsed");
         assert_eq!(out.stderr_lines, 40);
+    }
+
+    /// The run asks the spawner for its program resolved as a launch's, not started as given (ADR-0439).
+    #[test]
+    fn the_run_starts_its_program_as_a_launch_would() {
+        let spawner = ScriptedSpawner::new(ChildScript::new().exit_code(0));
+        run(&spawner, &script(Vec::new()), far()).expect("parsed");
+        assert!(spawner.spawned_resolved());
     }
 
     #[test]

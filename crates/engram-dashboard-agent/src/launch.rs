@@ -19,6 +19,7 @@ use engram_dashboard_platform::fs::same_path;
 use serde_json::{Map, Number, Value};
 
 use crate::backend::hooks::HookRef;
+use crate::backend::CallCtx;
 use crate::profile::{AgentLaunch, AgentProfile, PROGRAM_WORD};
 use crate::types::AgentId;
 
@@ -900,12 +901,16 @@ pub trait LaunchKitSource: Send + Sync + 'static {
         LaunchScope::default()
     }
 
-    /// [`LaunchKitSource::check`] inside one launch. The default ignores the scope and calls `check` — a source whose
-    /// `check` delegates here must override this, or the two recurse.
+    /// [`LaunchKitSource::check`] inside one launch. `ctx` = the activation's launch budget: every harness question the
+    /// check asks answers within it, so the check never runs past the activation's deadline (ADR-0441). The default ignores
+    /// the scope and the budget and calls `check` — a source whose `check` delegates here must override this, or the two
+    /// recurse.
+    // ADR-0441
     fn check_in(
         &self,
         _scope: &LaunchScope,
         profile: &AgentProfile,
+        _ctx: &CallCtx,
     ) -> Result<LaunchPlan, LaunchBlocked> {
         self.check(profile)
     }
@@ -2959,7 +2964,7 @@ mod tests {
         assert!(scope.get::<u32>().is_none(), "the default scope is empty");
         let p = profile(claude());
 
-        let plan = kits.check_in(&scope, &p).unwrap();
+        let plan = kits.check_in(&scope, &p, &CallCtx::capped()).unwrap();
         assert_eq!(plan, NoopLaunchKits.check(&p).unwrap());
         assert_eq!(*kits.checks.lock().unwrap(), 1);
 

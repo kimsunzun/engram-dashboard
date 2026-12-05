@@ -237,9 +237,7 @@ use crate::mounts::{
 };
 use crate::path::{AssetRef, BuiltinId, LibPath, PathError};
 use crate::refs::{closure_by, default_slot_count, reference_count, referrers_of};
-use crate::resolve::{
-    resolve, CatalogLookup, Lookup, MountStates, Resolution, RootState, TagRule, Target,
-};
+use crate::resolve::{CatalogLookup, Lookup, MountStates, Resolution, RootState, TagRule, Target};
 use crate::store::LibraryStore;
 
 /// The largest library file a scan or the list safety net reads. A longer file is a failed read: its item is kept as
@@ -842,7 +840,8 @@ impl LibraryService {
     }
 
     /// [`LibraryService::resolve_wants`] with `draft` standing in for the catalog item at its path (`preset.check`)
-    /// and `extra` run over the state, the same lookup and the same mount states inside the read lock that resolves.
+    /// and `extra` run over the state, the same lookup and the same mount states inside the read lock that takes what the
+    /// resolutions read — they resolve after it is released (ADR-0441).
     /// `library` = the computation reads library items; `false` skips the first-scan entrance and the mount stats and
     /// takes every mount as usable (only built-ins and `draft` are looked up).
     pub(crate) fn resolve_over<R>(
@@ -877,7 +876,9 @@ impl LibraryService {
         };
         let io = self.io.begin_read();
         let stats = self.stat_reached(&io, &reached);
-        let (mounts, mut resolved, extra) = self.gate.with_read(|state| {
+        // ADR-0441: the read lock below only takes what the resolutions read (`Snapshot`); every registry question and
+        //   harness call — a loading wait, the guest's answers — runs after it is released.
+        let (mounts, targets, snapshot, extra) = self.gate.with_read(|state| {
             // The states are judged over the mounts this lock resolves with: a mount renamed or removed after the
             //   stats is not judged under a name the lookup no longer knows.
             let states = match library {
@@ -894,7 +895,7 @@ impl LibraryService {
                 Some(overlaid) => overlaid,
                 None => &catalog,
             };
-            let resolved: Vec<Resolution> = wants
+            let targets: Vec<Target> = wants
                 .iter()
                 .map(|want| Target {
                     backend: want.backend.clone(),
@@ -904,11 +905,20 @@ impl LibraryService {
                     unparsed: want.unparsed.clone(),
                     mounts: states.clone(),
                 })
-                .map(|target| resolve(&target, lookup, backends, &ctx))
                 .collect();
+            let snapshot = resolve::Snapshot::take(&targets, lookup);
             let extra = extra(state, lookup, &states);
-            (state.mounts.clone(), resolved, extra)
+            (state.mounts.clone(), targets, snapshot, extra)
         });
+        let mut resolved: Vec<Resolution> = targets
+            .iter()
+            .map(|target| {
+                let asked = resolve::ask(target.backend.as_deref(), target.mode, backends, &ctx);
+                let resolution = resolve::resolve_asked(target, &asked, &snapshot, backends, &ctx);
+                self.keep_rechecked(&resolution);
+                resolution
+            })
+            .collect();
         let folders: Vec<(PathBuf, Need)> = resolved
             .iter()
             .flat_map(Resolution::folder_paths)
@@ -1262,6 +1272,112 @@ impl LibraryService {
             Ok(report) => report.share(folder),
             Err(why) => failed(why),
         }
+    }
+
+    /// Stores the real answers `resolution` got for settings verdicts kept while their harness loaded
+    /// ([`resolve::Rechecked`]) — so the catalog rows, the problems report, the preset editor and later resolutions read
+    /// the real verdict instead of asking again: for a library item, only its verdict is replaced, by a late merge handed
+    /// to a job (never written under a walk's lock) that checks under the write lock that the item is still the one this
+    /// answer judged ([`Catalog::replace_loading_verdict`]); for the built-in default settings, in place of their start
+    /// verdict. The answers stay in `resolution` (a view in the same response reads them — `preset.get`'s entry states).
+    /// Call it after the walk, outside every library lock.
+    // ADR-0441
+    pub(crate) fn keep_rechecked(&self, resolution: &Resolution) {
+        if resolution.rechecked.is_empty() {
+            return;
+        }
+        for kept in &resolution.rechecked {
+            if kept.at == AssetRef::BuiltIn(BuiltinId::DefaultSettings) {
+                self.builtins.keep_settings(&kept.doc, &kept.verdict);
+            }
+        }
+        let (noted, writes) = self.gate.with_read(|state| {
+            let writes: Vec<catalog::VerdictWrite> = resolution
+                .rechecked
+                .iter()
+                .filter_map(|kept| {
+                    let AssetRef::Library(path) = &kept.at else {
+                        return None;
+                    };
+                    let item = state.catalog.get(&key(path))?;
+                    let ItemContent::Settings { doc, verdict } = &item.content else {
+                        return None;
+                    };
+                    (catalog::answered_while_loading(&item.content) && *doc == kept.doc).then(
+                        || {
+                            catalog::VerdictWrite {
+                                key: key(path),
+                                // The read this item came from — the merge checks it is still there, so a newer read wins.
+                                read_seq: item.read_seq,
+                                doc: doc.clone(),
+                                loading: verdict.clone(),
+                                verdict: kept.verdict.clone(),
+                            }
+                        },
+                    )
+                })
+                .collect();
+            (self.gate.numbers(), writes)
+        });
+        if writes.is_empty() {
+            return;
+        }
+        let slot = Arc::new(Mutex::new(Some(writes)));
+        let write_back = move |gate: &Gate, slot: &Mutex<Option<Vec<catalog::VerdictWrite>>>| {
+            if let Some(writes) = lock(slot).take() {
+                gate.late_merge(noted, |catalog, _| {
+                    writes
+                        .into_iter()
+                        .filter_map(|write| catalog.replace_loading_verdict(write))
+                        .collect()
+                });
+            }
+        };
+        let job = {
+            let (slot, gate) = (Arc::clone(&slot), Arc::clone(&self.gate));
+            Box::new(move || write_back(&gate, &slot))
+        };
+        if let Err(e) = self.io.spawner().spawn(MERGE_JOB, job) {
+            tracing::warn!(
+                "library-merge spawn failed; settings write-back on the calling thread: {e}"
+            );
+            write_back(&self.gate, &slot);
+        }
+    }
+
+    /// Checks the built-in default settings again when the check made with the service was answered while their harness
+    /// was still loading ([`builtin::Builtins::recheck_settings`]) — no file is read. `true` = it asked again. The daemon
+    /// calls it once its plugin modules have loaded, before it tells the views to read again.
+    // ADR-0441
+    pub fn recheck_builtin_settings(&self) -> bool {
+        self.builtins.recheck_settings(&*self.values.backends)
+    }
+
+    /// Re-reads each settings file whose verdict was given while its harness was still loading
+    /// ([`catalog::answered_while_loading`]) — a one-file refresh per such file, so a mount holding none is not walked; none
+    /// such = no refresh at all. Returns how many files it re-read. The daemon calls it once its plugin modules have
+    /// loaded; a re-read that changes a verdict tells the changed port like any write (ADR-0426).
+    // ADR-0441
+    pub fn recheck_settings_answered_while_loading(&self) -> usize {
+        let paths: Vec<LibPath> = self.gate.with_read(|state| {
+            state
+                .catalog
+                .items()
+                .filter(|item| catalog::answered_while_loading(&item.content))
+                .map(|item| item.path.clone())
+                .collect()
+        });
+        for path in &paths {
+            let report = self.refresh(Some(path));
+            if !report.errors.is_empty() {
+                tracing::warn!(
+                    path = %escape_controls(path.as_str()),
+                    "settings recheck after plugin load failed: {}",
+                    escape_controls(&format!("{:?}", report.errors))
+                );
+            }
+        }
+        paths.len()
     }
 
     /// The first-scan entrance every method that reads the catalog passes first, before any ticket or lock (ADR-0324
@@ -2265,16 +2381,18 @@ impl LibraryService {
         tags: &Tags,
     ) -> io::Result<ScanResult> {
         let read = |path: &Path| self.store.read(path, LIBRARY_READ_CAP);
-        self.build_scan_reading(mount, under, tags, &read)
+        self.build_scan_reading(mount, under, tags, &read, None)
     }
 
-    /// [`LibraryService::build_scan`] with the file reads going through `read` (the launch overlay keeps the bytes).
+    /// [`LibraryService::build_scan`] with the file reads going through `read` (the launch overlay keeps the bytes) and
+    /// the settings verdicts within `budget` (a launch's; `None` = the call cap per item).
     fn build_scan_reading(
         &self,
         mount: &Mount,
         under: Option<&MountPath>,
         tags: &Tags,
         read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
+        budget: Option<&CallCtx>,
     ) -> io::Result<ScanResult> {
         // The racy rule's reference — taken before the walk (`ScanResult::build`).
         let now = SystemTime::now();
@@ -2290,6 +2408,7 @@ impl LibraryService {
             tags,
             read,
             &*self.values.backends,
+            budget,
             now,
         ))
     }
@@ -7182,7 +7301,7 @@ claude: {changed: true}
         assert_eq!(disk.store.scans().len(), 1);
         let scope = svc.begin_launch();
         let blocked = svc
-            .check_in(&scope, &claude_json(&["inner/P.yaml"]))
+            .check_in(&scope, &claude_json(&["inner/P.yaml"]), &CallCtx::capped())
             .expect_err("a launch reaching it is refused");
         assert!(
             blocked.reasons.iter().any(|reason| matches!(
@@ -7234,7 +7353,7 @@ claude: {changed: true}
             let launch = |svc: &LibraryService| {
                 let scope = svc.begin_launch();
                 let blocked = svc
-                    .check_in(&scope, &claude_json(&["inner/P.yaml"]))
+                    .check_in(&scope, &claude_json(&["inner/P.yaml"]), &CallCtx::capped())
                     .expect_err("a launch reaching the held mount is refused");
                 assert!(
                     blocked.reasons.iter().any(|reason| matches!(
@@ -7308,8 +7427,12 @@ claude: {changed: true}
         disk.ops.2.wait_parked();
         let launch = on_thread(&svc, |svc| {
             let scope = svc.begin_launch();
-            svc.check_in(&scope, &claude_json(&["library/P.yaml"]))
-                .is_ok()
+            svc.check_in(
+                &scope,
+                &claude_json(&["library/P.yaml"]),
+                &CallCtx::capped(),
+            )
+            .is_ok()
         });
         let reader = on_thread(&svc, |svc| svc.list(Some(&lp("library"))).is_ok());
         wait_judge_waiters(&svc, 2);
@@ -7424,7 +7547,7 @@ claude: {changed: true}
                 true => {
                     let scope = svc.begin_launch();
                     let blocked = svc
-                        .check_in(&scope, &claude_json(&["team/P.yaml"]))
+                        .check_in(&scope, &claude_json(&["team/P.yaml"]), &CallCtx::capped())
                         .expect_err("the dead mount blocks");
                     let [BlockReason::LibraryUnavailable { reason }] = blocked.reasons.as_slice()
                     else {

@@ -107,6 +107,18 @@ impl ControlRegistry {
         tracing::info!(agent = %id, epoch, mail_allowed, "control channel token issued (ADR-0086)");
     }
 
+    /// Whether `text` holds a token that is live now — the plugin host's secret check (ADR-0438). Answers yes or no only:
+    ///   no token leaves this registry.
+    // ADR-0438
+    pub fn holds_live_token(&self, text: &str) -> bool {
+        self.inner
+            .read()
+            .expect("control registry poisoned")
+            .token_to_binding
+            .keys()
+            .any(|token| !token.is_empty() && text.contains(token.as_str()))
+    }
+
     /// None if absent or discarded — the caller (auth middleware) returns 401.
     ///
     /// ★Identity and mail permission come out in one lookup★: separate lookups could straddle a discard or reissue and give "identity A, permission B", which has no defined answer.

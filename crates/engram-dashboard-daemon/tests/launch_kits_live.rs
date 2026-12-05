@@ -1,10 +1,13 @@
 //! Real launch materials, live — the library service as the manager's launch-kit source, over the repo `builtin\`,
-//! with real claude and codex (scenes L1–L7).
+//! with real claude and codex (scenes L1–L8). Both reach the harnesses through the daemon's registry over the repo
+//! `plugins\` (the built-in plugin, built by `node scripts/build-plugins.mjs`): terminal launches run through the
+//! built-in plugin, JSON launches through the native chat path, as in production (ADR-0441).
 //!
 //! ★Every scene is `#[ignore]`★ — the claude and codex lanes run them (`.claude/skill-bindings/qa.md`). L1, L2, L4,
 //!   claude L5, claude L6 and L7 spend **one real claude turn each** (claude L5 also spawns claude a second time, with no
 //!   turn); L3 and codex L5 each spawn codex twice (JSON and terminal) and spend **one real model turn** on the JSON
-//!   one; codex L6 spawns codex JSON once and spends one real model turn. Auth needed.
+//!   one; codex L6 spawns codex JSON once and spends one real model turn; claude L8 spawns claude terminal once with no
+//!   turn. Auth needed.
 //! ★The service is built here, not through the daemon assembly★ — the same values as production (the repo built-in
 //!   folder, the production folder waits), but a temporary launch root, home and profile store under one scene root
 //!   (removed on drop), so the launch writes nothing outside it and codex's own skill roots under the home are empty.
@@ -32,6 +35,8 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
+use engram_dashboard_agent::backend::native::RESERVED_IDS;
+use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{LaunchPorts, Notice, StdLaunchFs};
 use engram_dashboard_agent::manager::{AgentManager, NoticeDelivery};
 use engram_dashboard_agent::persistence::FileProfileStore;
@@ -56,6 +61,8 @@ use engram_dashboard_daemon::control::mcp_server::{
 };
 use engram_dashboard_daemon::control::registry::ControlRegistry;
 use engram_dashboard_daemon::control::DaemonControlChannel;
+use engram_dashboard_daemon::harnesses::{DaemonBearers, DaemonHarnesses};
+use engram_dashboard_plugin_host::{HarnessRegistry, HostEngine, PluginFolders, PluginState};
 
 /// How long a real model turn may take before the scene gives up.
 const TURN_DEADLINE: Duration = Duration::from_secs(240);
@@ -234,6 +241,32 @@ fn repo_builtin() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin")
 }
 
+/// The daemon's harness registry over the repo's `plugins\`, its modules loaded — as production builds it, with `control`'s
+/// live tokens as the secret check's source. The wasm cache lives under the temp folder across runs: a module compiles
+/// cold once (slow in a debug build), then loads from the cache.
+fn builtin_harnesses(root: &Path, control: &Arc<ControlRegistry>) -> Arc<dyn HarnessLookup> {
+    let registry = Arc::new(HarnessRegistry::scan_reserving(
+        &PluginFolders {
+            install: Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")),
+            data: root.join("plugins"),
+            data_root: root.to_path_buf(),
+        },
+        &RESERVED_IDS,
+        engram_dashboard_plugin_host::Trust::All,
+    ));
+    registry.set_live_bearers(Arc::new(DaemonBearers::new(control.clone(), String::new())));
+    let cache = std::env::temp_dir().join("engram-launch-kits-live-wasm-cache");
+    registry.load_modules(&HostEngine::new(Some(&cache)).expect("the wasm engine"));
+    for id in ["claude", "codex"] {
+        assert_eq!(
+            registry.get(id).map(|h| h.state()),
+            Some(PluginState::Ready),
+            "the built-in {id} harness — run: node scripts/build-plugins.mjs"
+        );
+    }
+    Arc::new(DaemonHarnesses(registry))
+}
+
 /// The built-in default preset's (`engram/default`) instructions file as a launch writes it: the shipped priming, merged on its own.
 fn merged_priming() -> String {
     let priming = std::fs::read_to_string(repo_builtin().join("instructions/priming.md"))
@@ -297,10 +330,11 @@ async fn live_mounts(root: &Path, mounts: &[(&str, &Path)]) -> Live {
         let config = serde_json::json!({ "schema_version": 2, "mounts": mounts });
         std::fs::write(state.join("library.json"), config.to_string()).expect("write library.json");
     }
+    let harnesses = builtin_harnesses(root, &control_registry);
     let library = Arc::new(LibraryService::new(
         LibraryValues {
             registry: profiles.clone(),
-            backends: Arc::new(AgentBackends::native()),
+            backends: Arc::new(AgentBackends::new(harnesses.clone())),
             config: engram_dashboard_asset_library::config::load(&state),
             default_root: root.join("default-library"),
             daemon_id: Uuid::new_v4().to_string(),
@@ -328,6 +362,7 @@ async fn live_mounts(root: &Path, mounts: &[(&str, &Path)]) -> Live {
     ));
     let manager = Arc::new(
         AgentManager::new_with_control(Arc::new(NoopStatus), profiles.clone(), tracker, control)
+            .with_harnesses(harnesses)
             .with_launch_ports(LaunchPorts {
                 kits: library,
                 fs: Arc::new(StdLaunchFs),
@@ -444,13 +479,14 @@ fn codex(output_format: AgentOutputFormat) -> AgentLaunch {
     AgentLaunch::harness("codex", output_format, extra_args)
 }
 
-/// The command line of the live `cmd.exe` whose line holds the full path `needle` — the whole path, so a `cmd.exe`
-/// left by an aborted earlier run (another scene root) cannot answer.
+/// The command line of the live process whose line holds the full path `needle` — a `cmd.exe` first (the console
+/// wrapper of a script shim, or of a native chat launch), else the program itself (a directly started CLI). The whole
+/// path, so a process left by an aborted earlier run (another scene root) cannot answer.
 #[cfg(windows)]
 fn command_line_holding(needle: &Path) -> Option<String> {
     let path = needle.to_string_lossy().replace('\'', "''");
     let script = format!(
-        "Get-CimInstance Win32_Process -Filter \"Name='cmd.exe'\" | Where-Object {{ $_.CommandLine -and $_.CommandLine.Contains('{path}') }} | Select-Object -First 1 -ExpandProperty CommandLine"
+        "Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains('{path}') }} | Sort-Object {{ $_.Name -ne 'cmd.exe' }} | Select-Object -First 1 -ExpandProperty CommandLine"
     );
     let output = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
@@ -598,6 +634,71 @@ async fn claude_l1_l2_real_kits_load_the_builtin_materials() {
     assert_engram_tools(&live, id, &events, "L2");
     live.kill_and_reap(id);
 
+    live.end().await;
+}
+
+/// A terminal launch through the built-in plugin: a script shim runs behind `cmd.exe /d /v:off /s /c "…"` (the platform's
+/// console line), never the native `cmd.exe /c` form; a directly started CLI has no wrapper. Checked only when the found
+/// line contains `cmd.exe` — a line with no wrapper passes without a wrapping check.
+#[cfg(windows)]
+fn assert_console_wrapping(line: &str, scene: &str) {
+    if line.to_ascii_lowercase().contains("cmd.exe") {
+        assert!(line.contains("/d /v:off /s /c \""), "{scene}: {line}");
+    }
+}
+
+// ── L8 — claude terminal through the built-in plugin ──────────────────────────────────────────
+
+/// L8 — claude terminal, one fresh launch with real kits and no model turn: the launch goes through the built-in plugin
+///   (the volatile folder holds the merged priming and one merged settings file, as L1's), the command line carries
+///   both and the session id — behind `cmd.exe /d /v:off /s /c` when `claude` is a script shim — and the TUI draws.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "real claude — no model turn"]
+async fn claude_l8_terminal_launch_goes_through_the_builtin_plugin() {
+    let root = scene_root("claude-terminal");
+    let live = live(&root, None).await;
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let profile = agent(
+        "live-claude-terminal",
+        AgentLaunch::harness("claude", AgentOutputFormat::Terminal, Vec::new()),
+        &work,
+    );
+    let id = profile.id;
+    let (info, events) = live.start(&profile);
+    let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
+    assert_eq!(
+        listing(&vol),
+        BTreeSet::from(["instructions.md".to_string(), "settings.json".to_string()]),
+        "L8: the volatile folder"
+    );
+    assert_eq!(
+        std::fs::read_to_string(vol.join("instructions.md")).unwrap(),
+        merged_priming(),
+        "L8: the instructions file is not the merged priming"
+    );
+    let drew = wait_until(Duration::from_secs(60), || {
+        !events.bytes.lock().unwrap().is_empty()
+    });
+    #[cfg(windows)]
+    let line = command_line_holding(&vol);
+    live.kill_and_reap(id);
+    assert!(drew, "L8: the TUI drew nothing");
+    #[cfg(windows)]
+    {
+        let line = line.expect("L8: the claude command line was not found");
+        println!("L8 command line: {line}");
+        let instructions = vol.join("instructions.md").to_string_lossy().into_owned();
+        assert!(line.contains("--append-system-prompt-file"), "L8: {line}");
+        assert!(line.contains(&instructions), "L8: {line}");
+        assert_eq!(line.matches("--settings ").count(), 1, "L8: {line}");
+        assert!(line.contains("--session-id"), "L8: {line}");
+        assert_console_wrapping(&line, "L8");
+    }
+    assert!(
+        wait_until(Duration::from_secs(10), || !vol.exists()),
+        "L8: the volatile folder outlived the reap"
+    );
     live.end().await;
 }
 
@@ -1016,8 +1117,9 @@ async fn codex_l3_real_kits_carry_the_builtin_priming() {
             );
             #[cfg(windows)]
             {
-                let line = line.expect("L3 terminal: the cmd.exe command line was not found");
+                let line = line.expect("L3 terminal: the codex command line was not found");
                 assert!(line.contains("developer_instructions="), "{scene}: {line}");
+                assert_console_wrapping(&line, scene);
             }
         } else {
             live.one_turn(id, &events, "Reply with the single word OK.");
@@ -1099,8 +1201,9 @@ async fn codex_l5_missing_items_reach_codex_as_a_launch_note() {
             assert!(ready, "{scene}: the TUI did not come up (no OSC 7501 idle)");
             #[cfg(windows)]
             {
-                let line = line.expect("L5 terminal: the cmd.exe command line was not found");
+                let line = line.expect("L5 terminal: the codex command line was not found");
                 println!("{scene} command line: {line}");
+                assert_console_wrapping(&line, scene);
                 assert!(line.contains("developer_instructions="), "{scene}: {line}");
                 assert!(line.contains(COUNT_NOTE_TWO), "{scene}: {line}");
                 assert!(!line.contains(&gone), "{scene}: {line}");

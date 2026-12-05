@@ -1121,6 +1121,14 @@ mod tests {
                 io_sent: false,
             }))
         }
+
+        fn spawn_resolved(
+            &self,
+            cmd: &ProbeCommand,
+            deadline: Instant,
+        ) -> Result<Box<dyn ProbeChild>, ProbeError> {
+            self.spawn(cmd, deadline)
+        }
     }
 
     impl ProbeChild for IoFirstChild {

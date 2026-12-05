@@ -144,6 +144,17 @@ impl PluginHarness {
         self.guest_resume_failure_kind(evidence, deadline)
     }
 
+    /// Test seam: the raw `usage-parse` call without the adapter's secret check — the built-in plugin's fuel tests feed it
+    ///   a full-size probe output.
+    #[cfg(feature = "test-support")]
+    pub fn raw_usage_parse(
+        &self,
+        output: api::ProbeOutput,
+        deadline: Instant,
+    ) -> GuestAnswer<Result<api::UsageObservation, api::ProbeError>> {
+        self.guest_usage_parse(output, deadline)
+    }
+
     pub(crate) fn guest_resume_failure_kind(
         &self,
         evidence: String,

@@ -1181,7 +1181,7 @@ pub struct ConnectionCore {
     #[cfg(test)]
     shutdowns_spawned: std::sync::atomic::AtomicUsize,
     /// The harness registry the create arms check ids and read modes through — the manager's own port
-    /// ([`AgentManager::harnesses`]), a shared handle; only tests swap in a fake (a plugin harness that cannot launch yet
+    /// ([`AgentManager::harnesses`]), a shared handle; only tests swap in a fake (an untrusted third-party plugin harness
     /// does not come from the native registry · ADR-0012).
     // ADR-0441
     harnesses: Arc<dyn HarnessLookup>,
@@ -5931,10 +5931,10 @@ mod tests {
         assert!(Arc::ptr_eq(&core.harnesses, &core.manager.harnesses()));
     }
 
-    /// The native registry plus a plugin harness `gemini` that is listed but cannot launch yet (`NotYetSupported`).
-    struct WithANotYetSupportedPlugin;
+    /// The native registry plus a third-party plugin harness `gemini` that is listed but not trusted (`Untrusted`).
+    struct WithAnUntrustedPlugin;
 
-    impl HarnessLookup for WithANotYetSupportedPlugin {
+    impl HarnessLookup for WithAnUntrustedPlugin {
         fn get(
             &self,
             id: &str,
@@ -5952,9 +5952,7 @@ mod tests {
             id: &str,
         ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
             if fold_harness_id(id) == "gemini" {
-                return Err(
-                    engram_dashboard_agent::harness_lookup::HarnessUnavailable::NotYetSupported,
-                );
+                return Err(engram_dashboard_agent::harness_lookup::HarnessUnavailable::Untrusted);
             }
             engram_dashboard_agent::backend::native::NativeHarnesses.known(id)
         }
@@ -5966,7 +5964,7 @@ mod tests {
                 name: "Gemini".into(),
                 source: engram_dashboard_agent::harness_lookup::HarnessSource::Plugin,
                 selectable: false,
-                selectable_why: Some("available in a later version".into()),
+                selectable_why: Some("not trusted".into()),
                 modes: vec![],
                 plugin: Some("g".into()),
                 folder: Some("D:/plugins/g".into()),
@@ -5977,13 +5975,13 @@ mod tests {
         }
     }
 
-    /// The wire doors refuse a plugin harness that cannot launch yet exactly like an unknown id — no profile, nothing
+    /// The wire doors refuse an untrusted third-party plugin harness exactly like an unknown id — no profile, nothing
     /// started (ADR-0441 decision 3).
     // ADR-0441
     #[tokio::test]
-    async fn the_wire_doors_refuse_a_not_yet_supported_harness_like_an_unknown_id() {
+    async fn the_wire_doors_refuse_an_untrusted_harness_like_an_unknown_id() {
         let (core, _rx) = test_core();
-        let core = core.with_harnesses(Arc::new(WithANotYetSupportedPlugin));
+        let core = core.with_harnesses(Arc::new(WithAnUntrustedPlugin));
         for (door, word) in [("SpawnByCwd", "Gemini"), ("CreateProfile", " gemini ")] {
             let req = rid();
             let command = match door {
@@ -6125,7 +6123,7 @@ mod tests {
         assert!(core.manager.list_agents().is_empty(), "nothing started");
     }
 
-    /// The wire doors refuse an id the registry does not accept now — unknown, or a plugin harness that cannot launch yet —
+    /// The wire doors refuse an id the registry does not accept now — unknown, or an untrusted third-party plugin harness —
     /// with the unknown-harness wording, without storing anything; any spelling of a native id passes
     /// the door (ADR-0441).
     #[tokio::test]

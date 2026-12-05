@@ -1,6 +1,6 @@
 //! Usage limit service — vendor-neutral.
 //!
-//! ★Vendor names · key lists · policy (cooldown · deadline) do not belong here★ — all of it comes from the probers handed in (real = `engram_dashboard_agent::backend::usage_probes()`). A vendor match or literal in this module violates 「backend extension」.
+//! ★Vendor names · key lists · policy (cooldown · deadline) do not belong here★ — all of it comes from the probers handed in (real = the harness registry's, `harnesses::usage_probes`). A vendor match or literal in this module violates 「backend extension」.
 //!
 //! [`UsageService`] holds the book ([`book::UsageBook`]) · the subscription registry ([`watch::UsageWatch`]) · the clock · the encoder · the probers · the scheduler wake sender, and drives pickup application · subscription replacement · requests · query launching · emission (TRD §1-4).
 //! ★Lock order = registry → book · the book is a leaf★ — while holding the book, do not touch the registry · outlets · encoder · wake · joiner wake · query thread start.
@@ -80,7 +80,7 @@ impl ProbeThreads for OsProbeThreads {
 /// What [`UsageService::new`] takes — the assembly gives the real ones.
 pub struct UsageParts {
     /// One default account cell per prober (key and policy from the prober · duplicate key: first wins · a key that cannot become a wire vendor has no cell — [`UsageBook::new`]).
-    pub probes: Vec<&'static dyn UsageProbe>,
+    pub probes: Vec<Arc<dyn UsageProbe>>,
     pub spawner: Arc<dyn ProbeSpawner>,
     /// Parent folder in which a temp folder is made per query ([`ProbeEnv::scratch_root`]) — daemon-only.
     pub scratch_root: PathBuf,
@@ -112,7 +112,7 @@ pub struct UsageService {
     /// Book lock — a leaf.
     desk: Mutex<Desk>,
     watch: UsageWatch,
-    probes: Vec<&'static dyn UsageProbe>,
+    probes: Vec<Arc<dyn UsageProbe>>,
     spawner: Arc<dyn ProbeSpawner>,
     scratch_root: PathBuf,
     threads: Arc<dyn ProbeThreads>,
@@ -498,8 +498,8 @@ impl UsageService {
         let _ = self.wake.try_send(());
     }
 
-    fn probe_for(&self, vendor: UsageVendorKey) -> Option<&'static dyn UsageProbe> {
-        self.probes.iter().copied().find(|p| p.key() == vendor)
+    fn probe_for(&self, vendor: UsageVendorKey) -> Option<Arc<dyn UsageProbe>> {
+        self.probes.iter().find(|p| p.key() == vendor).cloned()
     }
 
     fn now(&self) -> Now {
@@ -652,6 +652,14 @@ mod tests {
                 "test — does not spawn a child".to_owned(),
             ))
         }
+
+        fn spawn_resolved(
+            &self,
+            cmd: &ProbeCommand,
+            deadline: Instant,
+        ) -> Result<Box<dyn ProbeChild>, ProbeError> {
+            self.spawn(cmd, deadline)
+        }
     }
 
     #[derive(Default)]
@@ -718,7 +726,7 @@ mod tests {
             UsageParts {
                 probes: probes
                     .iter()
-                    .map(|&p| p as &'static dyn UsageProbe)
+                    .map(|&p| Arc::new(p) as Arc<dyn UsageProbe>)
                     .collect(),
                 spawner: Arc::new(NoChildren),
                 scratch_root: std::env::temp_dir(),

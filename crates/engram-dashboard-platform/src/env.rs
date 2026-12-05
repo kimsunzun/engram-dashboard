@@ -43,7 +43,7 @@ pub fn env_key_eq(a: &str, b: &str) -> bool {
 
 /// The value of the env the child will receive — order `env_set` (last wins) → `env_remove` → this process's own value; names
 ///   compared by [`env_key_eq`] (case-insensitive on Windows).
-pub(crate) fn child_env(
+pub fn child_env(
     env_set: &[(String, String)],
     env_remove: &[String],
     key: &str,

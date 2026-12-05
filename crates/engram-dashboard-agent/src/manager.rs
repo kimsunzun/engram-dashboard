@@ -556,6 +556,15 @@ fn resume_handle_for(mode: SpawnMode, stored: Option<uuid::Uuid>) -> Option<uuid
     }
 }
 
+/// Whether a spawn handed `resume_session_id` continues a conversation. A nil id is no handle: a harness whose id the
+///   held-file capture discovers launches fresh on it, and one that resumes by the stored id refuses it, so no spawn
+///   that came up resumed a nil id. Same rule as the plugin harness's `resume_handle` (plugin-host `agent_impl.rs`) and
+///   native codex's `resume_argument`.
+// ADR-0218
+fn continues_conversation(resume_session_id: Option<uuid::Uuid>) -> bool {
+    resume_session_id.is_some_and(|id| !id.is_nil())
+}
+
 /// **Our side's session id** handed to the backend and the first-submission latch — `Some` only for issuing-axis backends (Fresh = newly
 /// drawn · Resume = the stored value).
 /// ★Decided by the issuing axis (`assigns_session_id`) — not the resume axis (ADR-0185)★: handing a value to a backend that issues its own
@@ -1356,6 +1365,7 @@ impl AgentManager {
         scope: &LaunchScope,
         profile: &AgentProfile,
         entry: Entry,
+        call: &CallCtx,
     ) -> Result<bool, PtyError> {
         // An existing id has no name allocation at all, so the gate is not taken. Between 「is it there」 and 「insert」 this id's spawn
         //   reservation covers — two spawns of the same id never come here together.
@@ -1364,7 +1374,7 @@ impl AgentManager {
         }
         // **Before** taking the name-assignment gate — the check is called holding no manager lock (asset-library lock → manager lock, one
         //   direction).
-        self.check_before_create(scope, profile)?;
+        self.check_before_create(scope, profile, call)?;
         let mut fresh = profile.clone();
         fresh.display_name = normalize_display_name(fresh.display_name.take());
         let _gate = self.lock_name_allocation();
@@ -1511,11 +1521,11 @@ impl AgentManager {
         let scope = self.launch.kits.begin_launch();
         // Preprocessing reads the roster entry, so an absent id (on-the-spot creation) is inserted first (the pre-insert check runs inside).
         // TRD S25 §1-5 (ga) 0
-        let inserted = self.ensure_registered(&scope, profile, entry)?;
+        let inserted = self.ensure_registered(&scope, profile, entry, &call)?;
         // ★Launch preprocessing goes here — **after** the reservation · running check, **before** the incarnation marker · session derivation
         //   (ADR-0319)★: before the reservation, two launches of one agent would check together; after the marker · session derivation, the
         //   latch · marker would see a copy before alignment. A block cuts off before the control channel is issued.
-        let (plan, plan_notices) = self.prelaunch(&scope, profile)?;
+        let (plan, plan_notices) = self.prelaunch(&scope, profile, &call)?;
 
         // A just-inserted id is not merged — the inserted value is the copy, and with no previous incarnation there is no late record to slip in
         //   before the marker below.
@@ -1815,7 +1825,7 @@ impl AgentManager {
         // ★The materials reclaim lease comes from the guard★ — so it reclaims through the source that prepared (not the port caught at manager construction).
         // TRD S25 §5-2 4 (c2) ③
         let incarnation = SpawnIncarnation {
-            continues_conversation: resume_session_id.is_some(),
+            continues_conversation: continues_conversation(resume_session_id),
             latch,
             launch_lease: kit_guard.lease(),
         };
@@ -2791,6 +2801,8 @@ impl AgentManager {
         // ★Only links **without** a connection axis come here★ (claude · shell · stdio · codex terminal); the axis side waits for delivery in [`AgentManager::link_activation_verdict`]. **Byte for byte** as before
         //   round 2 (one window, outcome `Alive`).
         let deadline = Instant::now() + window;
+        // One log line per activation, not one per 100 ms poll.
+        let mut unanswered_logged = false;
         loop {
             let status = session.status();
             if matches!(
@@ -2802,10 +2814,18 @@ impl AgentManager {
                     evidence: Self::terminal_evidence(&session),
                 };
             }
-            if let Some(kind) =
-                backend::resume_failure_kind(harness, &session.diagnostic_tail(), call)
-            {
-                return EarlyVerdict::Diagnosed(kind);
+            match backend::live_resume_failure_kind(harness, &session.diagnostic_tail(), call) {
+                Ok(Some(kind)) => return EarlyVerdict::Diagnosed(kind),
+                Ok(None) => {}
+                Err(why) => {
+                    if !std::mem::replace(&mut unanswered_logged, true) {
+                        tracing::warn!(
+                            agent = %id,
+                            "live resume_failure_kind unanswered; not settled: {}",
+                            crate::launch::escape_controls(&why.to_string())
+                        );
+                    }
+                }
             }
             if Instant::now() >= deadline {
                 return EarlyVerdict::Alive;
@@ -4774,7 +4794,7 @@ mod tests {
         for unavailable in [
             HarnessUnavailable::Unknown,
             HarnessUnavailable::Loading,
-            HarnessUnavailable::NotYetSupported,
+            HarnessUnavailable::Untrusted,
             HarnessUnavailable::Error("bad manifest".into()),
             HarnessUnavailable::Disabled("3 traps".into()),
         ] {
@@ -5493,6 +5513,121 @@ mod tests {
         );
     }
 
+    /// A harness that could not answer the live classification (busy, late) has not settled the session — it stays `Alive`,
+    ///   never `Diagnosed(Other)`, which would end a live resume (ADR-0441) — and the unanswered polls log one warning for
+    ///   the activation, not one per poll.
+    #[test]
+    fn a_live_session_whose_harness_cannot_answer_is_not_diagnosed() {
+        struct Unanswering(std::sync::atomic::AtomicUsize);
+        impl AgentHarness for Unanswering {
+            fn assigns_session_id(&self, _: &crate::profile::AgentLaunch) -> bool {
+                false
+            }
+            fn can_resume_stored_session(&self, _: &crate::profile::AgentLaunch) -> bool {
+                true
+            }
+            fn supports_control_channel(&self) -> bool {
+                false
+            }
+            fn accepts_mcp_config(&self) -> bool {
+                false
+            }
+            #[allow(clippy::too_many_arguments)]
+            fn build_spec(
+                &self,
+                _: &crate::profile::AgentLaunch,
+                _: SpawnMode,
+                _: Option<Uuid>,
+                _: Option<Uuid>,
+                _: std::path::PathBuf,
+                _: Vec<(String, String)>,
+                _: Option<crate::types::ControlEndpoint>,
+                _: &crate::launch::LaunchArtifacts,
+                _: &CallCtx,
+            ) -> Result<CommandSpec, crate::backend::HarnessCallError> {
+                Err(crate::backend::HarnessCallError::Refused("unused".into()))
+            }
+            fn capabilities(
+                &self,
+                command: &crate::profile::AgentLaunch,
+            ) -> crate::types::BackendCaps {
+                crate::backend::ClaudeBackend.capabilities(command)
+            }
+            fn resume_failure_kind(
+                &self,
+                _: &str,
+                _: &CallCtx,
+            ) -> Result<Option<AgentFailureKind>, crate::backend::HarnessCallError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(crate::backend::HarnessCallError::Unavailable("busy".into()))
+            }
+        }
+        /// Counts the warnings logged on this thread.
+        struct Warnings(Arc<std::sync::atomic::AtomicUsize>);
+        impl tracing::Subscriber for Warnings {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                if *event.metadata().level() == tracing::Level::WARN {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        let manager = bare_manager();
+        let id = AgentId::new_v4();
+        let core = put_live_session(&manager, id, 1);
+        core.push_diagnostic("No conversation found with session ID: 8b1c");
+
+        let harness = Unanswering(std::sync::atomic::AtomicUsize::new(0));
+        let warnings = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let verdict = tracing::subscriber::with_default(Warnings(warnings.clone()), || {
+            manager.early_activation_verdict(
+                id,
+                &harness,
+                &launch_budget(),
+                Duration::from_millis(250),
+                LINK_RESOLUTION_BACKSTOP,
+            )
+        });
+        assert!(
+            harness.0.load(Ordering::SeqCst) >= 2,
+            "premise: the window polls more than once"
+        );
+        assert_eq!(
+            warnings.load(Ordering::SeqCst),
+            1,
+            "one warning per activation"
+        );
+
+        assert!(
+            matches!(verdict, EarlyVerdict::Alive),
+            "an unanswered live classification is not a failure — got {}",
+            match verdict {
+                EarlyVerdict::Diagnosed(k) => format!("Diagnosed({k:?})"),
+                EarlyVerdict::Alive => "Alive".into(),
+                EarlyVerdict::Terminal { ref status, .. } => format!("Terminal({status:?})"),
+                EarlyVerdict::LinkFailed { ref reason } => format!("LinkFailed({reason})"),
+                EarlyVerdict::Ready { .. } => "Ready".into(),
+            }
+        );
+    }
+
+    /// A nil stored id is no handle: the spawn it was handed to did not continue a conversation (ADR-0218).
+    #[test]
+    fn a_nil_resume_handle_does_not_continue_a_conversation() {
+        assert!(!continues_conversation(None));
+        assert!(!continues_conversation(Some(Uuid::nil())));
+        assert!(continues_conversation(Some(Uuid::new_v4())));
+    }
+
     /// ★A dead session's evidence includes **the diagnostic stream**★ — a structured session's console ring is empty and only stderr fills; missing it was defect (2) (stream-json is the default, so the classifier ran
     /// blind for most agents).
     #[test]
@@ -5819,7 +5954,12 @@ mod tests {
     impl AgentManager {
         /// The two registration steps of a spawn (insert if absent · merge the copy if the id existed) — launch preprocessing runs between them in production.
         fn register_like_spawn(&self, profile: &AgentProfile) -> Result<(), PtyError> {
-            if self.ensure_registered(&LaunchScope::default(), profile, Entry::Caller)? {
+            if self.ensure_registered(
+                &LaunchScope::default(),
+                profile,
+                Entry::Caller,
+                &CallCtx::capped(),
+            )? {
                 return Ok(());
             }
             self.register_for_spawn(profile, Entry::Caller)
@@ -5942,6 +6082,7 @@ mod tests {
                 &LaunchScope::default(),
                 &agent_profile("C:/adhoc", Some("adhoc")),
                 Entry::Caller,
+                &CallCtx::capped(),
             )
             .expect_err("ad-hoc new registration is also refused");
         assert!(matches!(err, PtyError::RosterFull { .. }), "{err}");
@@ -5954,7 +6095,12 @@ mod tests {
         // ★Existing agents are not hostages★: re-registration of the same id (restore · respawn) and rename keep working even at the cap.
         assert!(
             !manager
-                .ensure_registered(&LaunchScope::default(), &last, Entry::Caller)
+                .ensure_registered(
+                    &LaunchScope::default(),
+                    &last,
+                    Entry::Caller,
+                    &CallCtx::capped()
+                )
                 .expect("an existing id passes without insertion — the cap does not apply"),
             "answers that it inserted an existing id"
         );
@@ -7384,6 +7530,11 @@ mod tests {
                 "letcall=harness.call;",
             ),
             (
+                "fn ensure_registered(",
+                "fn register_for_spawn(",
+                "self.check_before_create(scope,profile,call)?;",
+            ),
+            (
                 "fn resume_no_fallback(",
                 "fn tear_down_failed_activation(",
                 "resume_failure_kind(harness.harness(),&reason,&harness.call)",
@@ -7494,7 +7645,7 @@ mod tests {
         );
         assert!(
             spawning.contains(
-                "SpawnIncarnation{continues_conversation:resume_session_id.is_some(),latch,launch_lease:kit_guard.lease()}"
+                "SpawnIncarnation{continues_conversation:continues_conversation(resume_session_id),latch,launch_lease:kit_guard.lease()}"
             ),
             "the latch spawn made · the materials lease of the source that prepared are not carried in `SpawnIncarnation`"
         );

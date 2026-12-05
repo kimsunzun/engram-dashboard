@@ -16,6 +16,7 @@
 // TRD S25 §1-5 (ga)
 
 use super::{profile_vanished_mid_spawn, AgentManager};
+use crate::backend::CallCtx;
 use crate::launch::{
     notice_fingerprint, reports_launch_skip, LaunchBlocked, LaunchPlan, LaunchScope, Notice,
     PrepareError,
@@ -31,15 +32,17 @@ impl AgentManager {
     /// Checks a profile not in the roster with the caller's copy **before** inserting it — when blocked nothing is inserted. A passing plan is
     /// dropped (after insertion [`Self::prelaunch`] checks again with the roster values).
     ///
-    /// `scope` = this launch's scope — the one the prelaunch and the prepare of the same launch get.
+    /// `scope` = this launch's scope — the one the prelaunch and the prepare of the same launch get. `call` = the
+    /// activation's launch budget (ADR-0441).
     // ADR-0360
     // TRD S25 §1-5 (ga) 1 ②
     pub(super) fn check_before_create(
         &self,
         scope: &LaunchScope,
         profile: &AgentProfile,
+        call: &CallCtx,
     ) -> Result<(), PtyError> {
-        match self.launch.kits.check_in(scope, profile) {
+        match self.launch.kits.check_in(scope, profile, call) {
             Ok(_) => Ok(()),
             Err(blocked) => Err(launch_blocked(profile.id, blocked)),
         }
@@ -54,13 +57,15 @@ impl AgentManager {
     /// unchanged.
     /// With the plan comes its notice comparison against the fingerprint on the same roster read ([`PlanNotices`]) —
     ///   compared here, recorded by nobody here.
-    /// `scope` = this launch's scope — both attempts check inside it.
+    /// `scope` = this launch's scope — both attempts check inside it, within `call`, the activation's launch budget
+    ///   (ADR-0441).
     // ADR-0341
     // ADR-0360
     pub(super) fn prelaunch(
         &self,
         scope: &LaunchScope,
         caller: &AgentProfile,
+        call: &CallCtx,
     ) -> Result<(LaunchPlan, PlanNotices), PtyError> {
         let id = caller.id;
         for attempt in 1..=PRELAUNCH_ATTEMPTS {
@@ -72,7 +77,7 @@ impl AgentManager {
             let seen = LaunchInputs::of(&profile);
             // ★Compare first while holding the answer — even a block is an answer only when the comparison matches★: a block from
             //   attachments that changed during the check is already stale (fixed attachments would be cut off by a stale block).
-            let checked = self.launch.kits.check_in(scope, &profile);
+            let checked = self.launch.kits.check_in(scope, &profile, call);
             match self.profiles.launch_inputs_unchanged(id, &seen) {
                 Some(true) => {
                     return settle(caller, &seen, checked).map(|plan| {
@@ -220,6 +225,8 @@ mod tests {
 
     use engram_dashboard_base::sync;
     use engram_dashboard_platform::shell::console_command;
+
+    use crate::backend::CallCtx;
     use serde::Deserialize;
     use serde_json::json;
     use uuid::Uuid;
@@ -1478,7 +1485,7 @@ mod tests {
 
         let (_, notices) = rig
             .manager
-            .prelaunch(&LaunchScope::default(), &p)
+            .prelaunch(&LaunchScope::default(), &p, &CallCtx::capped())
             .expect("passes");
         assert!(
             notices.shown.is_empty(),
@@ -1493,7 +1500,7 @@ mod tests {
         stale_copy.notice_fingerprint = Some(shown_before);
         let (_, notices) = rig
             .manager
-            .prelaunch(&LaunchScope::default(), &stale_copy)
+            .prelaunch(&LaunchScope::default(), &stale_copy, &CallCtx::capped())
             .expect("passes");
         assert_eq!(notices.shown, x, "nothing recorded on the roster");
     }
@@ -1993,6 +2000,7 @@ mod tests {
             &self,
             scope: &LaunchScope,
             profile: &AgentProfile,
+            _: &CallCtx,
         ) -> Result<LaunchPlan, LaunchBlocked> {
             self.record(scope, ScopedCall::Check, "check_in outside a scope");
             let number = self.checks.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2199,8 +2207,8 @@ mod tests {
                 "SpawnReservation::reserve(",
                 "self.get_session(profile.id)",
                 "letscope=self.launch.kits.begin_launch();",
-                "letinserted=self.ensure_registered(&scope,profile,entry)?;",
-                "self.prelaunch(&scope,profile)?;",
+                "letinserted=self.ensure_registered(&scope,profile,entry,&call)?;",
+                "self.prelaunch(&scope,profile,&call)?;",
                 "if!inserted{self.register_for_spawn(profile,entry)?;}",
                 ".epoch_for_spawn(profile.id)",
                 "letreread=self.profiles.get(profile.id)",
@@ -2222,7 +2230,7 @@ mod tests {
             &[
                 "self.profiles.get(id)",
                         // Compare right away while holding the answer (blocks included) — unpacking in between would let a block of changed inputs go out as is.
-                "letchecked=self.launch.kits.check_in(scope,&profile);matchself.profiles.launch_inputs_unchanged(id,&seen)",
+                "letchecked=self.launch.kits.check_in(scope,&profile,call);matchself.profiles.launch_inputs_unchanged(id,&seen)",
                 "Some(true)=>{returnsettle(caller,&seen,checked)",
             ],
         );
@@ -2232,7 +2240,7 @@ mod tests {
             &ensure,
             &[
                 "self.profiles.get(profile.id).is_some()",
-                "self.check_before_create(scope,profile)?;",
+                "self.check_before_create(scope,profile,call)?;",
                 "self.lock_name_allocation()",
                 ".upsert_preserving_hierarchy(&self.profiles,fresh)",
             ],
@@ -2282,7 +2290,7 @@ mod tests {
         assert_in_order(
             &spawn,
             &[
-                "let(plan,plan_notices)=self.prelaunch(&scope,profile)?;",
+                "let(plan,plan_notices)=self.prelaunch(&scope,profile,&call)?;",
                 ".epoch_for_spawn(profile.id)",
                 "letmutkit_guard=LaunchKitGuard::arm(self.launch.kits.clone(),profile.id,epoch);",
                 ".kits.prepare_in(&scope,plan,profile.id,epoch)",

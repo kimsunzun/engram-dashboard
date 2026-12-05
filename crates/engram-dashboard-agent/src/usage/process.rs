@@ -11,17 +11,24 @@
 //!   - stderr drain: ends at EOF. Discards the content and keeps only the last few masked lines (only the line count goes to logs).
 // ADR-0230
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStderr, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use engram_dashboard_base::logging::mask_secrets;
 use engram_dashboard_base::sync;
+use engram_dashboard_platform::env::child_env;
+use engram_dashboard_platform::shell::{
+    console_line_fits, launch_command, lookup_depends_on_cwd, process_command, resolve_program,
+    LaunchCommand, ResolvedProgram,
+};
 use engram_dashboard_platform::spawn::{
     prepare_tree_root, MissingProgramCheck, MissingProgramVerdict, TargetLookup, TreeRoot,
 };
@@ -53,6 +60,14 @@ impl ProbeSpawner for OsProbeSpawner {
         deadline: Instant,
     ) -> Result<Box<dyn ProbeChild>, ProbeError> {
         Ok(Box::new(OsProbeChild::spawn(cmd, deadline)?))
+    }
+
+    fn spawn_resolved(
+        &self,
+        cmd: &ProbeCommand,
+        deadline: Instant,
+    ) -> Result<Box<dyn ProbeChild>, ProbeError> {
+        Ok(Box::new(OsProbeChild::spawn_resolved(cmd, deadline)?))
     }
 }
 
@@ -287,7 +302,55 @@ struct OsProbeChild {
 }
 
 impl OsProbeChild {
+    /// Starts `cmd.program` as given ([`ProbeSpawner::spawn`]).
     fn spawn(cmd: &ProbeCommand, deadline: Instant) -> Result<Self, ProbeError> {
+        Self::start(cmd, deadline, |cmd| {
+            Ok(LaunchCommand::Direct {
+                program: cmd.program.clone(),
+                args: cmd.args.clone(),
+            })
+        })
+    }
+
+    /// Starts `cmd.program` resolved on the child's `PATH` (within the deadline — [`lookup_within`]) and as
+    ///   `launch_command` says, a console line only when it fits `cmd.exe`'s limit ([`ProbeSpawner::spawn_resolved`]).
+    // ADR-0439
+    fn spawn_resolved(cmd: &ProbeCommand, deadline: Instant) -> Result<Self, ProbeError> {
+        Self::spawn_resolved_with(cmd, deadline, resolve_program)
+    }
+
+    /// [`Self::spawn_resolved`] with the lookup itself given — platform `resolve_program`; a test stalls it.
+    fn spawn_resolved_with(
+        cmd: &ProbeCommand,
+        deadline: Instant,
+        resolve: Resolver,
+    ) -> Result<Self, ProbeError> {
+        Self::start(cmd, deadline, |cmd| {
+            let (program, env_set, env_remove, cwd) = (
+                cmd.program.clone(),
+                cmd.env_set.clone(),
+                cmd.env_remove.clone(),
+                cmd.cwd.clone(),
+            );
+            let resolved = lookup_within(LookupKey::of(cmd), deadline, move || {
+                resolve(&program, &env_set, &env_remove, &cwd)
+            })?
+            .map_err(|why| {
+                tracing::debug!(program = %cmd.program, "usage query: program not found: {why}");
+                ProbeError::NotInstalled
+            })?;
+            let launch = launch_command(&resolved, cmd.args.clone()).map_err(ProbeError::Spawn)?;
+            console_line_fits(&launch).map_err(ProbeError::Spawn)?;
+            Ok(launch)
+        })
+    }
+
+    /// `launch` = how to start `cmd`, asked once the deadline and the working folder have been checked.
+    fn start(
+        cmd: &ProbeCommand,
+        deadline: Instant,
+        launch: impl FnOnce(&ProbeCommand) -> Result<LaunchCommand, ProbeError>,
+    ) -> Result<Self, ProbeError> {
         if remaining(deadline).is_none() {
             return Err(ProbeError::Timeout);
         }
@@ -297,9 +360,21 @@ impl OsProbeChild {
                 "the working folder is missing".to_owned(),
             ));
         }
-        let mut command = Command::new(&cmd.program);
+        let launch = launch(cmd)?;
+        // Building the launch may have used the deadline up (a lookup answering just before it): past it, nothing starts.
+        if remaining(deadline).is_none() {
+            return Err(ProbeError::Timeout);
+        }
+        // A console line is `cmd.exe` with no args here: its target was resolved before the start, so only `cmd.exe`'s own
+        //   not-found exit is judged then.
+        let (program, args): (&str, &[String]) = match &launch {
+            LaunchCommand::Direct { program, args } => (program, args),
+            LaunchCommand::ConsoleLine { program, .. } => (program, &[]),
+        };
+        let not_installed =
+            MissingProgramCheck::new(program, args, &cmd.env_set, &cmd.env_remove, &cmd.cwd);
+        let mut command = process_command(&launch).map_err(|e| ProbeError::Spawn(e.to_string()))?;
         command
-            .args(&cmd.args)
             .current_dir(&cmd.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -349,13 +424,7 @@ impl OsProbeChild {
         let this = Self {
             child,
             tree,
-            not_installed: MissingProgramCheck::new(
-                &cmd.program,
-                &cmd.args,
-                &cmd.env_set,
-                &cmd.env_remove,
-                &cmd.cwd,
-            ),
+            not_installed,
             stdin_tx: Some(stdin_tx),
             write_acks,
             stdout_rx,
@@ -457,6 +526,176 @@ impl OsProbeChild {
     #[cfg(test)]
     fn has_exited(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+}
+
+/// How a program is looked up (platform `resolve_program`'s signature).
+type Resolver = fn(&str, &[(String, String)], &[String], &Path) -> Result<ResolvedProgram, String>;
+
+/// A lookup's answer: the program, or why it was not found.
+type Lookup = Result<ResolvedProgram, String>;
+
+/// Every input a program lookup depends on: the name, the child's `PATH` and `PATHEXT` as it will see them (platform
+///   `env::child_env`), and the working folder — only when the answer depends on it (platform `lookup_depends_on_cwd`: a
+///   relative program path or a relative `PATH` entry). A probe's working folder is a fresh scratch folder per query, so
+///   with it in every key no two queries would ever share a lookup.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct LookupKey {
+    program: String,
+    path: Option<OsString>,
+    pathext: Option<OsString>,
+    cwd: Option<PathBuf>,
+}
+
+impl LookupKey {
+    fn of(cmd: &ProbeCommand) -> Self {
+        let env = |name| child_env(&cmd.env_set, &cmd.env_remove, name);
+        Self {
+            program: cmd.program.clone(),
+            path: env("PATH"),
+            pathext: env("PATHEXT"),
+            cwd: lookup_depends_on_cwd(&cmd.program, &cmd.env_set, &cmd.env_remove)
+                .then(|| cmd.cwd.clone()),
+        }
+    }
+
+    /// The same lookup but for the working folder.
+    fn same_but_cwd(&self, other: &Self) -> bool {
+        (&self.program, &self.path, &self.pathext) == (&other.program, &other.path, &other.pathext)
+    }
+}
+
+/// One lookup in flight — every query of the same key waits on it.
+#[derive(Default)]
+struct Pending {
+    state: Mutex<PendingState>,
+    done: Condvar,
+}
+
+#[derive(Default)]
+enum PendingState {
+    #[default]
+    Running,
+    Answered(Lookup),
+    /// The lookup thread ended without an answer (a panicking lookup).
+    Ended,
+}
+
+/// The lookups still running ([`lookup_within`]), one held past its deadline included.
+static LOOKUPS_IN_FLIGHT: Mutex<BTreeMap<LookupKey, Arc<Pending>>> = Mutex::new(BTreeMap::new());
+
+/// Ends a lookup when its thread ends, a panicking lookup included: takes the key out of [`LOOKUPS_IN_FLIGHT`] and wakes
+///   every waiter.
+struct InFlight {
+    key: LookupKey,
+    pending: Arc<Pending>,
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        {
+            let mut lookups = sync::lock(&LOOKUPS_IN_FLIGHT);
+            if lookups
+                .get(&self.key)
+                .is_some_and(|pending| Arc::ptr_eq(pending, &self.pending))
+            {
+                lookups.remove(&self.key);
+            }
+        }
+        let mut state = sync::lock(&self.pending.state);
+        if matches!(*state, PendingState::Running) {
+            *state = PendingState::Ended;
+        }
+        drop(state);
+        self.pending.done.notify_all();
+    }
+}
+
+/// Runs a program lookup on a thread of its own and waits for its answer until `deadline`: a `PATH` entry that does not
+///   answer (one unresponsive remote entry held a lookup 21 s, measured — platform `spawn::MissingProgramCheck`) must not
+///   hold the query past it. Past the deadline → `Err(Timeout)`, and a late answer is dropped, so nothing starts.
+/// - A query whose [`LookupKey`] matches a lookup still running joins it: it waits for that answer, up to its own
+///   deadline, and starts none. A key leaves out the per-query working folder unless the answer depends on it, so real
+///   queries of one program on one `PATH` share a key — a stuck lookup holds one thread, never one per query.
+/// - A key that does hold the working folder never shares one, so while a lookup of the same program, `PATH` and
+///   `PATHEXT` runs in another folder, the query starts none and answers `Timeout` at once — still one thread per stuck
+///   program and `PATH`.
+/// - A stuck lookup blocks no query of another program, `PATH` or `PATHEXT`.
+// ADR-0439
+fn lookup_within(
+    key: LookupKey,
+    deadline: Instant,
+    lookup: impl FnOnce() -> Lookup + Send + 'static,
+) -> Result<Lookup, ProbeError> {
+    let program = key.program.clone();
+    let (pending, first) = {
+        let mut lookups = sync::lock(&LOOKUPS_IN_FLIGHT);
+        match lookups.get(&key) {
+            Some(pending) => (Arc::clone(pending), false),
+            None if key.cwd.is_some()
+                && lookups.keys().any(|running| running.same_but_cwd(&key)) =>
+            {
+                tracing::debug!(
+                    program,
+                    "usage query: a lookup of the program on this PATH is still running in another folder"
+                );
+                return Err(ProbeError::Timeout);
+            }
+            None => {
+                let pending = Arc::new(Pending::default());
+                lookups.insert(key.clone(), Arc::clone(&pending));
+                (pending, true)
+            }
+        }
+    };
+    if first {
+        let in_flight = InFlight {
+            key,
+            pending: Arc::clone(&pending),
+        };
+        thread::Builder::new()
+            .name("usage-probe-lookup".to_owned())
+            .spawn(move || {
+                let answer = lookup();
+                *sync::lock(&in_flight.pending.state) = PendingState::Answered(answer);
+                drop(in_flight);
+            })
+            .map_err(|e| ProbeError::Spawn(format!("could not start the lookup thread: {e}")))?;
+    } else {
+        tracing::debug!(
+            program,
+            "usage query: joins the lookup of the program already running"
+        );
+    }
+    await_answer(&pending, deadline, &program)
+}
+
+/// Waits for `pending`'s answer until `deadline`. The deadline is checked first on every wake, so an answer published
+///   after it is a `Timeout` too — never a "not installed" or a start failure the query no longer has time for.
+fn await_answer(pending: &Pending, deadline: Instant, program: &str) -> Result<Lookup, ProbeError> {
+    let mut state = sync::lock(&pending.state);
+    loop {
+        let Some(left) = remaining(deadline) else {
+            tracing::debug!(
+                program,
+                "usage query: the program lookup outlived the deadline"
+            );
+            return Err(ProbeError::Timeout);
+        };
+        match &*state {
+            PendingState::Answered(found) => return Ok(found.clone()),
+            PendingState::Ended => {
+                return Err(ProbeError::Spawn(
+                    "the program lookup ended without an answer".to_owned(),
+                ))
+            }
+            PendingState::Running => {}
+        }
+        state = pending
+            .done
+            .wait_timeout(state, left)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
     }
 }
 
@@ -638,9 +877,11 @@ impl Drop for OsProbeChild {
 mod tests {
     use super::*;
     use crate::usage::testing::TempRoot;
-    use crate::usage::ScratchDir;
+    use crate::usage::{
+        run_probe_script, ProbeEnv, ProbeScript, ScratchDir, ScriptOutput, ScriptStep,
+    };
     use std::io::Cursor;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use uuid::Uuid;
 
     const FAR: Duration = Duration::from_secs(20);
@@ -1181,6 +1422,393 @@ mod tests {
         assert!(
             !path.exists(),
             "the scratch folder remained after the child was cut off"
+        );
+    }
+
+    // ── run_probe_script over the real spawner ──
+
+    fn probe_script(
+        program: &str,
+        args: Vec<String>,
+        env_set: Vec<(String, String)>,
+    ) -> ProbeScript {
+        ProbeScript {
+            program: program.to_owned(),
+            args,
+            env_set,
+            env_remove: Vec::new(),
+            env_remove_prefixes: Vec::new(),
+            env_keep: Vec::new(),
+            files: Vec::new(),
+            steps: Vec::new(),
+            grace: Duration::from_secs(2),
+        }
+    }
+
+    fn run_script(script: &ProbeScript, root: &Path) -> Result<ScriptOutput, ProbeError> {
+        run_probe_script(
+            script,
+            &ProbeEnv {
+                spawner: &OsProbeSpawner,
+                deadline: far(),
+                scratch_root: root,
+            },
+        )
+    }
+
+    /// A program reachable only as a script in its own `bin` folder under `root` — a Windows `.cmd` shim (as npm installs
+    ///   claude and codex), elsewhere an executable `sh` script. Started, it leaves `bin/started.txt` and prints
+    ///   `shim-ran <first argument>`. Answers its name and the folder for the child's `PATH`.
+    fn script_shim(root: &Path) -> (String, PathBuf) {
+        let bin = root.join("bin");
+        std::fs::create_dir(&bin).expect("bin");
+        let name = format!("engram-probe-tool-{}", Uuid::new_v4().simple());
+        #[cfg(windows)]
+        std::fs::write(
+            bin.join(format!("{name}.cmd")),
+            "@echo started> \"%~dp0started.txt\"\r\n@echo shim-ran %1\r\n",
+        )
+        .expect("shim");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let script = bin.join(&name);
+            std::fs::write(
+                &script,
+                "#!/bin/sh\necho started > \"${0%/*}/started.txt\"\necho \"shim-ran $1\"\n",
+            )
+            .expect("script");
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("executable");
+        }
+        (name, bin)
+    }
+
+    /// A probe of the [`script_shim`] with `arg`, waiting for its line.
+    fn shim_probe(name: &str, bin: &Path, arg: String) -> ProbeScript {
+        let mut script = probe_script(
+            name,
+            vec![arg],
+            vec![("PATH".to_owned(), bin.to_string_lossy().into_owned())],
+        );
+        script.steps = vec![ScriptStep::WaitFor {
+            text: "shim-ran".to_owned(),
+            timeout: FAR,
+        }];
+        script
+    }
+
+    /// A probe program found on the child's `PATH` only as a script — a Windows `.cmd` shim, as npm installs claude and
+    ///   codex — starts and gets its argument (ADR-0439). Elsewhere the script is an executable file and starts directly.
+    #[test]
+    fn a_probe_program_reachable_only_as_a_script_shim_starts() {
+        let root = TempRoot::new("probe-shim");
+        let (name, bin) = script_shim(root.path());
+        let script = shim_probe(&name, &bin, "probe-arg".to_owned());
+        let out = run_script(&script, root.path()).expect("the shim started");
+        assert_eq!(out.stdout_lines, ["shim-ran probe-arg"]);
+        assert_eq!(out.exit.map(|exit| exit.code()), Some(Some(0)));
+    }
+
+    /// A shim whose console line would pass `cmd.exe`'s 8191-unit limit is refused before anything starts (Windows); a
+    ///   directly started script has no such line and starts.
+    #[test]
+    fn a_shim_probe_whose_console_line_is_too_long_starts_nothing() {
+        let root = TempRoot::new("probe-shim-long");
+        let (name, bin) = script_shim(root.path());
+        let got = run_script(&shim_probe(&name, &bin, "x".repeat(8_000)), root.path());
+        if cfg!(windows) {
+            assert!(
+                matches!(&got, Err(ProbeError::Spawn(why)) if why.contains("8191")),
+                "{got:?}"
+            );
+            assert!(!bin.join("started.txt").exists(), "the shim started");
+        } else {
+            got.expect("a direct script has no console line");
+            assert!(bin.join("started.txt").exists());
+        }
+    }
+
+    /// A guest argument the console-line rule refuses (an unquoted `&`, which `cmd.exe` would run as a second command)
+    ///   starts nothing (Windows); a directly started script gets it unchanged.
+    #[test]
+    fn a_shim_probe_argument_the_console_line_refuses_starts_nothing() {
+        let root = TempRoot::new("probe-shim-refused");
+        let (name, bin) = script_shim(root.path());
+        let got = run_script(&shim_probe(&name, &bin, "a&b".to_owned()), root.path());
+        if cfg!(windows) {
+            assert!(
+                matches!(&got, Err(ProbeError::Spawn(why)) if why.contains("a&b")),
+                "{got:?}"
+            );
+            assert!(!bin.join("started.txt").exists(), "the shim started");
+        } else {
+            assert_eq!(got.expect("started").stdout_lines, ["shim-ran a&b"]);
+        }
+    }
+
+    fn key(program: &str, path: &str) -> LookupKey {
+        LookupKey {
+            program: program.to_owned(),
+            path: Some(path.into()),
+            pathext: None,
+            cwd: None,
+        }
+    }
+
+    /// The key of a real probe command: `program` on a `PATH` of `entries`, run in the scratch folder `cwd`.
+    fn probe_key(program: &str, entries: &[&Path], cwd: &str) -> LookupKey {
+        LookupKey::of(&ProbeCommand {
+            program: program.to_owned(),
+            args: Vec::new(),
+            cwd: PathBuf::from(cwd),
+            env_set: vec![(
+                "PATH".to_owned(),
+                std::env::join_paths(entries)
+                    .expect("a PATH")
+                    .to_string_lossy()
+                    .into_owned(),
+            )],
+            env_remove: Vec::new(),
+        })
+    }
+
+    fn found(path: &str) -> Lookup {
+        Ok(ResolvedProgram {
+            path: PathBuf::from(path),
+            shim: false,
+        })
+    }
+
+    /// A lookup that does not answer gives the query up at its deadline (ADR-0439); while it stays stuck, a second query of
+    ///   the same key waits for it up to its own deadline and starts no lookup, a query with another `PATH` gets its own
+    ///   answer, and once the stuck lookup ends the key is free again.
+    #[test]
+    fn a_stalled_lookup_gives_up_at_the_deadline_and_blocks_no_other_path() {
+        let name = format!("engram-stalled-{}", Uuid::new_v4().simple());
+        let (release, stalled) = mpsc::channel::<()>();
+        let started = Instant::now();
+        let got = lookup_within(
+            key(&name, "a"),
+            started + Duration::from_millis(200),
+            move || {
+                let _ = stalled.recv_timeout(FAR);
+                found("late")
+            },
+        );
+        let took = started.elapsed();
+        assert_eq!(got, Err(ProbeError::Timeout));
+        assert!(
+            took >= Duration::from_millis(200) && took < Duration::from_secs(2),
+            "{took:?}"
+        );
+        let ran = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&ran);
+        let again = Instant::now();
+        let joined = lookup_within(
+            key(&name, "a"),
+            again + Duration::from_millis(200),
+            move || {
+                seen.store(true, Ordering::SeqCst);
+                found("second")
+            },
+        );
+        assert_eq!(joined, Err(ProbeError::Timeout));
+        assert!(
+            again.elapsed() >= Duration::from_millis(200),
+            "the joined query did not wait"
+        );
+        assert!(!ran.load(Ordering::SeqCst), "a second lookup started");
+        assert_eq!(
+            lookup_within(key(&name, "b"), far(), || found("other")),
+            Ok(found("other"))
+        );
+        release.send(()).expect("release the stalled lookup");
+        eventually("the stalled lookup ended", || {
+            !sync::lock(&LOOKUPS_IN_FLIGHT).contains_key(&key(&name, "a"))
+        });
+        assert_eq!(
+            lookup_within(key(&name, "a"), far(), || found("fresh")),
+            Ok(found("fresh"))
+        );
+    }
+
+    /// Two queries of one program on one absolute-entry `PATH`, each in its own scratch folder as real probes run, have one
+    ///   key and both get the one lookup's answer.
+    #[test]
+    fn concurrent_queries_in_different_scratch_folders_share_one_lookup() {
+        let name = format!("engram-shared-{}", Uuid::new_v4().simple());
+        let bin = std::env::temp_dir();
+        let key_in = |scratch: &str| probe_key(&name, &[&bin], scratch);
+        assert_eq!(key_in("scratch-1"), key_in("scratch-2"));
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (release, held) = mpsc::channel::<()>();
+        let query = |scratch: &str, held: Option<Receiver<()>>| {
+            let runs = Arc::clone(&runs);
+            let key = key_in(scratch);
+            thread::spawn(move || {
+                lookup_within(key, far(), move || {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    if let Some(held) = held {
+                        let _ = held.recv_timeout(FAR);
+                    }
+                    found("one")
+                })
+            })
+        };
+        // The map, the lookup thread and each waiting query hold the pending lookup.
+        let holders = || {
+            sync::lock(&LOOKUPS_IN_FLIGHT)
+                .get(&key_in("any"))
+                .map_or(0, Arc::strong_count)
+        };
+        let first = query("scratch-1", Some(held));
+        eventually("the first query waits", || holders() == 3);
+        let second = query("scratch-2", None);
+        eventually("the second query waits on the same lookup", || {
+            holders() == 4
+        });
+        release.send(()).expect("release the lookup");
+        assert_eq!(first.join().expect("first"), Ok(found("one")));
+        assert_eq!(second.join().expect("second"), Ok(found("one")));
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "one lookup ran");
+    }
+
+    /// A lookup that depends on its folder (a relative `PATH` entry) keys the folder; while one is stuck, a query of the
+    ///   same program and `PATH` in another folder starts none and answers `Timeout` at once — one thread per stuck
+    ///   program and `PATH`, not per query.
+    #[test]
+    fn a_folder_dependent_lookup_holds_one_thread_per_program_and_path() {
+        let name = format!("engram-relative-{}", Uuid::new_v4().simple());
+        let bin = std::env::temp_dir();
+        let entries: [&Path; 2] = [&bin, Path::new("rel")];
+        let one = probe_key(&name, &entries, "scratch-1");
+        let two = probe_key(&name, &entries, "scratch-2");
+        assert_ne!(one, two, "the folder is part of a folder-dependent key");
+        let (release, stalled) = mpsc::channel::<()>();
+        let got = lookup_within(
+            one.clone(),
+            Instant::now() + Duration::from_millis(100),
+            move || {
+                let _ = stalled.recv_timeout(FAR);
+                found("late")
+            },
+        );
+        assert_eq!(got, Err(ProbeError::Timeout));
+        let ran = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&ran);
+        let started = Instant::now();
+        let other = lookup_within(two, far(), move || {
+            seen.store(true, Ordering::SeqCst);
+            found("second")
+        });
+        assert_eq!(other, Err(ProbeError::Timeout));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "it waited instead of answering at once"
+        );
+        assert!(!ran.load(Ordering::SeqCst), "a second lookup started");
+        release.send(()).expect("release the stalled lookup");
+        eventually("the stalled lookup ended", || {
+            !sync::lock(&LOOKUPS_IN_FLIGHT).contains_key(&one)
+        });
+    }
+
+    /// An answer that is there only once the query's deadline has passed is a `Timeout` — not the answer, nor a start
+    ///   failure — while one in time is the answer.
+    #[test]
+    fn an_answer_after_the_deadline_is_a_timeout() {
+        let answered = |lookup: Lookup| Pending {
+            state: Mutex::new(PendingState::Answered(lookup)),
+            done: Condvar::new(),
+        };
+        let passed = Instant::now();
+        thread::sleep(Duration::from_millis(5));
+        let missing: Lookup = Err("not found".to_owned());
+        assert_eq!(
+            await_answer(&answered(missing.clone()), passed, "p"),
+            Err(ProbeError::Timeout)
+        );
+        let ended = Pending {
+            state: Mutex::new(PendingState::Ended),
+            done: Condvar::new(),
+        };
+        assert_eq!(await_answer(&ended, passed, "p"), Err(ProbeError::Timeout));
+        assert_eq!(
+            await_answer(&answered(missing.clone()), far(), "p"),
+            Ok(missing)
+        );
+    }
+
+    fn stalled_resolve(
+        program: &str,
+        env_set: &[(String, String)],
+        env_remove: &[String],
+        cwd: &Path,
+    ) -> Result<ResolvedProgram, String> {
+        thread::sleep(Duration::from_secs(3));
+        resolve_program(program, env_set, env_remove, cwd)
+    }
+
+    /// A resolved spawn whose lookup stalls answers `Timeout` at its deadline, not when the lookup returns.
+    #[test]
+    fn a_resolved_spawn_whose_lookup_stalls_answers_at_its_deadline() {
+        let root = TempRoot::new("probe-stalled-resolve");
+        let cmd = shell("echo x> started.txt", "echo x > started.txt", root.path());
+        let started = Instant::now();
+        let got = OsProbeChild::spawn_resolved_with(
+            &cmd,
+            started + Duration::from_millis(300),
+            stalled_resolve,
+        );
+        let took = started.elapsed();
+        assert!(matches!(got, Err(ProbeError::Timeout)));
+        assert!(took < Duration::from_millis(1_500), "{took:?}");
+    }
+
+    /// A launch that is ready only after the deadline (its lookup answered late) starts nothing.
+    #[test]
+    fn a_launch_ready_only_after_the_deadline_starts_nothing() {
+        let root = TempRoot::new("probe-late-launch");
+        let cmd = shell("echo x> started.txt", "echo x > started.txt", root.path());
+        let got = OsProbeChild::start(&cmd, Instant::now() + Duration::from_millis(150), |cmd| {
+            thread::sleep(Duration::from_millis(300));
+            Ok(LaunchCommand::Direct {
+                program: cmd.program.clone(),
+                args: cmd.args.clone(),
+            })
+        });
+        assert!(matches!(got, Err(ProbeError::Timeout)));
+        thread::sleep(Duration::from_millis(300));
+        assert!(!root.path().join("started.txt").exists(), "it started");
+    }
+
+    /// A program that resolves to a binary starts as itself with its args.
+    #[test]
+    fn a_probe_program_that_resolves_to_a_binary_starts_directly() {
+        let root = TempRoot::new("probe-direct");
+        let cmd = shell("echo direct", "echo direct", root.path());
+        let out = run_script(
+            &probe_script(&cmd.program, cmd.args, Vec::new()),
+            root.path(),
+        )
+        .expect("started");
+        assert_eq!(out.stdout_lines, ["direct"]);
+        assert_eq!(out.exit.map(|exit| exit.code()), Some(Some(0)));
+    }
+
+    /// A probe program not on the child's `PATH` is not installed — found before anything starts.
+    #[test]
+    fn a_probe_program_missing_from_the_path_is_not_installed() {
+        let root = TempRoot::new("probe-unresolved");
+        let script = probe_script(
+            &format!("engram-no-such-program-{}", Uuid::new_v4().simple()),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(
+            run_script(&script, root.path()),
+            Err(ProbeError::NotInstalled)
         );
     }
 

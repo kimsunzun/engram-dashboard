@@ -1,8 +1,10 @@
 //! OS rules for launching console programs — the default interactive shell · wrapping a CLI in that OS's console shell ·
 //! which path and text values survive that wrapping · resolving a program as its child would and picking how to start it
-//! (`resolve_program` · `launch_command`). Uses only std.
+//! (`resolve_program` · `launch_command`) · a pipe-spawn `Command` for that start (`process_command`). Uses only std.
 
+use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 #[cfg(windows)]
 pub fn default_shell() -> &'static str {
@@ -100,8 +102,7 @@ pub fn resolve_program(
     if program.is_empty() {
         return Err("the program is empty".to_owned());
     }
-    let has_separator = program.contains('/') || (cfg!(windows) && program.contains(['\\', ':']));
-    let found = if has_separator {
+    let found = if has_separator(program) {
         find_in(&cwd.join(program), env_set, env_remove)
     } else {
         let path = crate::env::child_env(env_set, env_remove, "PATH");
@@ -111,6 +112,29 @@ pub fn resolve_program(
             .find_map(|entry| find_in(&cwd.join(entry).join(program), env_set, env_remove))
     };
     found.ok_or_else(|| format!("{program:?} was not found on the PATH of the launch environment"))
+}
+
+/// Whether [`resolve_program`] takes `program` as a path (relative to `cwd`) rather than a name looked up on `PATH`.
+fn has_separator(program: &str) -> bool {
+    program.contains('/') || (cfg!(windows) && program.contains(['\\', ':']))
+}
+
+/// Whether [`resolve_program`]'s answer depends on its `cwd`: a program given as a relative path is taken against it, and
+///   so is every relative entry of the child's `PATH` (same arguments, same rules). `false` = the answer is the same in
+///   any working folder.
+// ADR-0439
+pub fn lookup_depends_on_cwd(
+    program: &str,
+    env_set: &[(String, String)],
+    env_remove: &[String],
+) -> bool {
+    if has_separator(program) {
+        return Path::new(program).is_relative();
+    }
+    crate::env::child_env(env_set, env_remove, "PATH")
+        .iter()
+        .flat_map(std::env::split_paths)
+        .any(|entry| !entry.as_os_str().is_empty() && entry.is_relative())
 }
 
 #[cfg(windows)]
@@ -240,6 +264,53 @@ pub fn launch_command(
         program: "cmd.exe".to_owned(),
         line: format!("/d /v:off /s /c \"{line}\""),
     })
+}
+
+/// Refuses a console line (a Windows script shim) longer than `cmd.exe` runs: the line, `cmd.exe`'s program token
+///   ([`CONSOLE_PROGRAM_TOKEN_BOUND`]) and the room a shim takes when it expands `%*` again ([`SHIM_MARGIN`]), against
+///   [`CONSOLE_LINE_LIMIT_UTF16`]. A direct launch always fits. `Err` = the reason, naming lengths only (a line may hold
+///   a token).
+// ADR-0439
+pub fn console_line_fits(launch: &LaunchCommand) -> Result<(), String> {
+    let LaunchCommand::ConsoleLine { line, .. } = launch else {
+        return Ok(());
+    };
+    let needed = CONSOLE_PROGRAM_TOKEN_BOUND + 1 + line.encode_utf16().count() + SHIM_MARGIN;
+    if needed > CONSOLE_LINE_LIMIT_UTF16 {
+        return Err(format!(
+            "the command line needs {needed} UTF-16 units through cmd.exe (a script shim, its re-expansion counted), \
+             over its limit of {CONSOLE_LINE_LIMIT_UTF16}"
+        ));
+    }
+    Ok(())
+}
+
+/// A `std::process::Command` that starts `launch` — the pipe-spawn counterpart of [`crate::pty::spawn_console_line`]: a
+///   direct program with its args, or `cmd.exe` with the console line appended to its command line as is (Windows
+///   `raw_arg`), so the line reaches `cmd.exe` exactly as [`launch_command`] built it. The caller adds pipes, env and cwd.
+/// `Err` (`Unsupported`) = a console line outside Windows, where [`launch_command`] never makes one.
+// ADR-0266
+// ADR-0439
+pub fn process_command(launch: &LaunchCommand) -> io::Result<Command> {
+    match launch {
+        LaunchCommand::Direct { program, args } => {
+            let mut command = Command::new(program);
+            command.args(args);
+            Ok(command)
+        }
+        #[cfg(windows)]
+        LaunchCommand::ConsoleLine { program, line } => {
+            use std::os::windows::process::CommandExt;
+            let mut command = Command::new(program);
+            command.raw_arg(line);
+            Ok(command)
+        }
+        #[cfg(not(windows))]
+        LaunchCommand::ConsoleLine { .. } => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a console line starts only on Windows",
+        )),
+    }
 }
 
 /// One item quoted by the Windows argv convention (`ArgvQuote`, as portable-pty's `append_quoted` spells it): left as is
@@ -629,6 +700,101 @@ mod tests {
         let (received, _) = run_probe(&dir, &dir, "/v:on ", &["!PATH!", "a !OS! b"]);
         assert_eq!(received.as_deref(), Some(r#"!PATH! "a !OS! b""#));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A bare name on a `PATH` of absolute entries resolves the same in any working folder; a relative program path or a
+    ///   relative `PATH` entry depends on it.
+    #[test]
+    fn a_lookup_depends_on_the_working_folder_only_through_relative_paths() {
+        let absolute = std::env::temp_dir();
+        let path_of = |entries: &[&Path]| {
+            vec![(
+                "PATH".to_owned(),
+                std::env::join_paths(entries)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            )]
+        };
+        let abs_only = path_of(&[&absolute]);
+        assert!(!lookup_depends_on_cwd("tool", &abs_only, &[]));
+        assert!(lookup_depends_on_cwd(
+            "tool",
+            &path_of(&[&absolute, Path::new("rel")]),
+            &[]
+        ));
+        assert!(lookup_depends_on_cwd("bin/tool", &abs_only, &[]));
+        let absolute_program = absolute.join("tool");
+        assert!(!lookup_depends_on_cwd(
+            absolute_program.to_str().unwrap(),
+            &abs_only,
+            &[]
+        ));
+    }
+
+    /// A console line fits up to cmd.exe's limit with the program token and the shim's re-expansion counted; past it the
+    ///   reason names the limit. A direct launch of any length fits.
+    #[test]
+    fn console_line_fits_counts_the_program_token_and_the_shim_margin() {
+        let line = |len: usize| LaunchCommand::ConsoleLine {
+            program: "cmd.exe".into(),
+            line: "\u{e9}".repeat(len),
+        };
+        let room = CONSOLE_LINE_LIMIT_UTF16 - CONSOLE_PROGRAM_TOKEN_BOUND - 1 - SHIM_MARGIN;
+        assert_eq!(console_line_fits(&line(room)), Ok(()));
+        let long = console_line_fits(&line(room + 1)).unwrap_err();
+        assert!(long.contains("8191"), "{long}");
+        assert_eq!(
+            console_line_fits(&LaunchCommand::Direct {
+                program: "p".into(),
+                args: vec!["x".repeat(20_000)],
+            }),
+            Ok(())
+        );
+    }
+
+    /// A direct launch is the program with its args; a console line starts the shim through real `cmd.exe` (Windows) — the
+    ///   shim exits with the code its argument names — and is refused before anything starts elsewhere.
+    #[test]
+    fn process_command_starts_a_direct_program_as_is_and_a_console_line_only_on_windows() {
+        let direct = process_command(&LaunchCommand::Direct {
+            program: "prog".into(),
+            args: vec!["a b".into(), "c".into()],
+        })
+        .expect("a direct command");
+        assert_eq!(direct.get_program(), "prog");
+        assert_eq!(direct.get_args().collect::<Vec<_>>(), ["a b", "c"]);
+
+        let dir = std::env::temp_dir().join(format!("engram-shim-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shim = dir.join("exit code.cmd");
+        std::fs::write(&shim, "@exit /b %1\r\n").unwrap();
+        let resolved = ResolvedProgram {
+            path: shim,
+            shim: true,
+        };
+        let line = launch_command(&resolved, vec!["7".into()]).expect("the rule passes");
+        assert!(
+            matches!(line, LaunchCommand::ConsoleLine { .. }),
+            "{line:?}"
+        );
+        let started = process_command(&line).map(|mut command| {
+            command
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("cmd.exe starts")
+                .code()
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+        if cfg!(windows) {
+            assert_eq!(started.expect("a console line command"), Some(7));
+        } else {
+            assert_eq!(
+                started.expect_err("refused").kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
     }
 
     /// Why the rule refuses an unquoted `&`: real `cmd.exe` runs what follows it as a second command.

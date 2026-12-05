@@ -185,6 +185,8 @@ impl ChildScript {
 #[derive(Default)]
 struct Record {
     commands: Vec<ProbeCommand>,
+    /// A spawn came through [`ProbeSpawner::spawn_resolved`].
+    resolved: bool,
     written: Vec<String>,
     stdin_closed: bool,
     cut_at_deadline: bool,
@@ -222,6 +224,11 @@ impl ScriptedSpawner {
 
     pub(crate) fn commands(&self) -> Vec<ProbeCommand> {
         lock(&self.record).commands.clone()
+    }
+
+    /// Whether the querier asked for the program resolved as a launch's ([`ProbeSpawner::spawn_resolved`]).
+    pub(crate) fn spawned_resolved(&self) -> bool {
+        lock(&self.record).resolved
     }
 
     pub(crate) fn written(&self) -> Vec<String> {
@@ -271,6 +278,16 @@ impl ProbeSpawner for ScriptedSpawner {
             record: self.record.clone(),
             cut: false,
         }))
+    }
+
+    /// Records the request and spawns as [`ProbeSpawner::spawn`] — the script stands in for the resolved program.
+    fn spawn_resolved(
+        &self,
+        cmd: &ProbeCommand,
+        deadline: Instant,
+    ) -> Result<Box<dyn ProbeChild>, ProbeError> {
+        lock(&self.record).resolved = true;
+        self.spawn(cmd, deadline)
     }
 }
 

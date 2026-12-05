@@ -20,6 +20,11 @@
 #       That rule looks for .git·[workspace] markers among the exe's ancestors regardless of build mode — for a release folder assembled
 #       outside the checkout there is no marker, so install_root = the exe directory, and for one inside a checkout like launch\release of launch\build.bat,
 #       it is that checkout's root, so it reads the repository's prompts/ and builtin/ rather than the distribution folder's.
+#     - plugins/builtin-agent-harnesses/ (plugin.toml + harnesses.wasm) is the built-in agent harness plugin (ADR-0436): claude and
+#       codex launch through it. The daemon scans the plugins/ folder beside its exe when that holds this folder; else only a dev exe
+#       in a cargo output folder under <repo>/target/ reads <repo>/plugins (data_dir::find_install_plugins_dir) — so, unlike prompts/ and builtin/, a release inside a checkout never reads an
+#       ancestor's; the folder name is plugin-host BUILTIN_PLUGIN_FOLDER. scripts/build-plugins.mjs builds the module (build output, not in the
+#       repository). Without the folder those ids do not exist in the release; without the module they are error rows.
 #     - The daemon reads prompts/engram-help.md, the body of the `engram help` screen, with the **same anchor** on every request and serves it as /control/help
 #       (ADR-0092-family externalization · ADR-0285 — engram.exe only asks the daemon for the screen and does not read this file).
 #       ★There is no copy★ — in a distribution missing this file, every help call is answered with a bounce (INTERNAL). The tripwire below is the
@@ -51,6 +56,10 @@ $PromptsSrc  = Join-Path $ProjectRoot 'prompts'
 # The daemon's data_dir::BUILTIN_DIR — a daemon test reads this line.
 $BuiltinDirName = 'builtin'
 $BuiltinSrc  = Join-Path $ProjectRoot $BuiltinDirName
+# The daemon's data_dir::PLUGINS_DIR and plugin-host BUILTIN_PLUGIN_FOLDER.
+$PluginsDirName    = 'plugins'
+$BuiltinPluginName = 'builtin-agent-harnesses'
+$BuiltinPluginSrc  = Join-Path (Join-Path $ProjectRoot $PluginsDirName) $BuiltinPluginName
 # $TargetRel (the cargo output release directory) is not hardcoded — it is fixed below by measuring with cargo metadata (FIX-2).
 
 # ── manifest: the exact set that goes into the release folder (single source). exe = from target/release, prompt = from prompts/, built-in = from builtin/, doc = from the step (0) output. ──
@@ -59,6 +68,9 @@ $ExpectedPrompts = @('engram-help.md')
 # Paths relative to builtin/, '/'-separated — the file names are the asset library's builtin::file_of (B14).
 # ADR-0368
 $ExpectedBuiltins = @('presets/default.yaml', 'instructions/priming.md', 'settings/default.yaml')
+# The built-in plugin's files: its manifest and the module the manifest's `wasm` key names.
+# ADR-0436
+$ExpectedPluginFiles = @('plugin.toml', 'harnesses.wasm')
 # ADR-0294 · ADR-0100: third-party license notices — the runtime does not read them, so they are unrelated to the co-location invariant above, and are only
 #   shipped at the top level next to the exes (the manifest tripwire sees them together with the other items). Not kept in the repository — step (0) below regenerates them on every build.
 $NoticeName      = 'THIRD_PARTY_LICENSES.txt'
@@ -129,6 +141,15 @@ Invoke-Step 'generate third-party notice (gen-third-party-licenses.mjs)' {
     & node (Join-Path $ScriptDir 'gen-third-party-licenses.mjs') $NoticeFile
 }
 
+# ── (0.5) The built-in plugin's module (ADR-0436) ─────────────────────────────────────────────────────────
+#   ★Delete the previous module first★ — the same stale hole as the notice above: a build that ends without writing it must not
+#   leave an old module to pass the existence check. Needs the wasm32-wasip2 target (`rustup target add wasm32-wasip2`).
+$BuiltinModule = Join-Path $BuiltinPluginSrc 'harnesses.wasm'
+if (Test-Path -LiteralPath $BuiltinModule) { Remove-Item -Force -LiteralPath $BuiltinModule }
+Invoke-Step 'build plugin modules (build-plugins.mjs)' {
+    & node (Join-Path $ScriptDir 'build-plugins.mjs') --locked
+}
+
 # ── (a) UI app: embed dist/ with a Tauri CLI production build (FIX-5, ADR-0100) ──────────────────
 #   ★Production context invariant★: plain `cargo build --release -p engram-dashboard` (the old Option A) cannot put Tauri into
 #   the production context — that exe does not embed frontendDist and loads devUrl (http://localhost:1420),
@@ -191,6 +212,10 @@ foreach ($doc in $ExpectedDocs) {
     $p = Join-Path $DocsSrc $doc
     if (-not (Test-Path $p)) { Fail "notice output missing: $p (stage (0) did not produce this file)" }
 }
+foreach ($f in $ExpectedPluginFiles) {
+    $p = Join-Path $BuiltinPluginSrc $f
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Fail "built-in plugin file missing: $p (stage (0.5) did not produce it)" }
+}
 
 # ── (b) release/ clean regeneration ────────────────────────────────────────────────────────────
 #
@@ -237,6 +262,9 @@ $ReleasePrompts = Join-Path $ReleaseDir 'prompts'
 New-Item -ItemType Directory -Path $ReleasePrompts | Out-Null
 $ReleaseBuiltin = Join-Path $ReleaseDir $BuiltinDirName
 New-Item -ItemType Directory -Path $ReleaseBuiltin | Out-Null
+$ReleasePlugins = Join-Path $ReleaseDir $PluginsDirName
+$ReleaseBuiltinPlugin = Join-Path $ReleasePlugins $BuiltinPluginName
+New-Item -ItemType Directory -Path $ReleaseBuiltinPlugin | Out-Null
 
 # ── (c) Copy only the manifest (nothing else) ───────────────────────────────────────────
 foreach ($exe in $ExpectedExes)    { Copy-Item (Join-Path $TargetRel $exe) $ReleaseDir }
@@ -247,11 +275,12 @@ foreach ($rel in $ExpectedBuiltins) {
     Copy-Item -LiteralPath (Join-Path $BuiltinSrc $rel) -Destination $dest
 }
 foreach ($doc in $ExpectedDocs)    { Copy-Item (Join-Path $DocsSrc $doc) $ReleaseDir }
+foreach ($f in $ExpectedPluginFiles) { Copy-Item -LiteralPath (Join-Path $BuiltinPluginSrc $f) -Destination $ReleaseBuiltinPlugin }
 
 # ── (d) Verify the manifest (tripwire): whether release/ is exactly the expected set — both missing and extra fail ───────
 $errors = @()
 
-# Top level: exactly the $ExpectedExes + $ExpectedDocs files + the prompts/ and builtin/ directories. Any other file or directory is a stray.
+# Top level: exactly the $ExpectedExes + $ExpectedDocs files + the prompts/, builtin/ and plugins/ directories. Any other file or directory is a stray.
 # FIX-3: only enumerating hidden/system items too with -Force makes the tripwire's strictness actually hold (prevents evading it with a hidden stray).
 $topFiles = @(Get-ChildItem -Force -File      -Path $ReleaseDir | ForEach-Object Name)
 $topDirs  = @(Get-ChildItem -Force -Directory -Path $ReleaseDir | ForEach-Object Name)
@@ -263,7 +292,7 @@ foreach ($top in $ExpectedTopFiles) {
 foreach ($f in $topFiles) {
     if ($ExpectedTopFiles -notcontains $f) { $errors += "extra (top file): $f" }
 }
-$ExpectedTopDirs = @('prompts', $BuiltinDirName)
+$ExpectedTopDirs = @('prompts', $BuiltinDirName, $PluginsDirName)
 foreach ($d in $topDirs) {
     if ($ExpectedTopDirs -notcontains $d) { $errors += "extra (top dir): $d" }
 }
@@ -305,6 +334,28 @@ if (Test-Path $ReleaseBuiltin) {
     }
     foreach ($d in $bDirs) {
         if ($expectedBDirs -notcontains $d) { $errors += "extra (builtin dir): $d" }
+    }
+}
+
+# plugins/: exactly the built-in plugin's folder, holding exactly $ExpectedPluginFiles and no subdirectory.
+if (Test-Path $ReleasePlugins) {
+    $plFiles = @(Get-ChildItem -Force -File      -Path $ReleasePlugins | ForEach-Object Name)
+    $plDirs  = @(Get-ChildItem -Force -Directory -Path $ReleasePlugins | ForEach-Object Name)
+    foreach ($f in $plFiles) { $errors += "extra (plugins file): $f" }
+    foreach ($d in $plDirs) {
+        if ($d -ne $BuiltinPluginName) { $errors += "extra (plugins dir): $d" }
+    }
+    if ($plDirs -notcontains $BuiltinPluginName) { $errors += "missing (plugins dir): $BuiltinPluginName/" }
+    if (Test-Path $ReleaseBuiltinPlugin) {
+        $bpFiles = @(Get-ChildItem -Force -File      -Path $ReleaseBuiltinPlugin | ForEach-Object Name)
+        $bpDirs  = @(Get-ChildItem -Force -Directory -Path $ReleaseBuiltinPlugin | ForEach-Object Name)
+        foreach ($f in $ExpectedPluginFiles) {
+            if ($bpFiles -notcontains $f) { $errors += "missing (built-in plugin): $f" }
+        }
+        foreach ($f in $bpFiles) {
+            if ($ExpectedPluginFiles -notcontains $f) { $errors += "extra (built-in plugin file): $f" }
+        }
+        foreach ($d in $bpDirs) { $errors += "extra (built-in plugin dir): $d" }
     }
 }
 

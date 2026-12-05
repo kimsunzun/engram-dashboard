@@ -12,7 +12,8 @@
 //! - `build_spec`: the request again, now with the session, the profile env without `ENGRAM_*` names and — with a
 //!   control channel — this launch's placeholders (a fresh nonce per launch); then the guest's `terminal-launch` (or the
 //!   manifest default) with the `ENGRAM_*` names the guest set dropped, the placeholders replaced in env values, the
-//!   control-channel env added by the host ([`mechanisms::inject_cli_entrance`]), the program resolved with the final env,
+//!   profile's own `ENGRAM_*` entries added back, the control-channel env added by the host
+//!   ([`mechanisms::inject_cli_entrance`]), the program resolved with the final env,
 //!   the platform's launch command built while the args still hold the placeholders, then the placeholders replaced in
 //!   it ([`CommandSpec::from_launch`]). The trait gives this call no kit either, so the request's kit is empty — the
 //!   materials reach the guest as `terminal-launch`'s `artifacts`.
@@ -46,10 +47,7 @@ use engram_dashboard_agent::types::{
 use engram_dashboard_agent::usage::UsageProbe;
 use engram_dashboard_agent_harness_api as api;
 use engram_dashboard_platform::fs::{path_key, same_path, PathKey};
-use engram_dashboard_platform::shell::{
-    launch_command, resolve_program, LaunchCommand, CONSOLE_LINE_LIMIT_UTF16,
-    CONSOLE_PROGRAM_TOKEN_BOUND, SHIM_MARGIN,
-};
+use engram_dashboard_platform::shell::{self, launch_command, resolve_program, LaunchCommand};
 use uuid::Uuid;
 
 use crate::convert::{self, Placeholders};
@@ -525,7 +523,8 @@ impl AgentHarness for PluginHarness {
         evidence: &str,
         ctx: &CallCtx,
     ) -> Result<Option<AgentFailureKind>, HarnessCallError> {
-        if !self.overrides("resume-failure-kind") {
+        // An empty evidence holds nothing to classify — no guest call (the live poll asks every 100 ms, ADR-0172).
+        if evidence.is_empty() || !self.overrides("resume-failure-kind") {
             return Ok(None);
         }
         let evidence = evidence.to_owned();
@@ -603,6 +602,12 @@ impl PluginHarness {
     ) -> Result<CommandSpec, HarnessCallError> {
         let extra_args = self.terminal_extra_args(command)?;
         let placeholders = Placeholders::new(&Uuid::new_v4().simple().to_string());
+        // The profile's own `ENGRAM_*` entries never go to the guest (`guest_env`); they rejoin the child's env below.
+        let profile_engram: Vec<(String, String)> = env
+            .iter()
+            .filter(|(name, _)| is_engram_name(name))
+            .cloned()
+            .collect();
         // The trait gives this call no kit: `terminal-launch` gets the materials as `artifacts`, and the request's kit is empty.
         let kit = empty_launch_kit();
         let (agent_id, epoch) = control.as_ref().map_or((String::new(), 0), |endpoint| {
@@ -658,6 +663,9 @@ impl PluginHarness {
                     "terminal-launch: ENGRAM_* names the guest set are dropped (secret rule)"
                 );
             }
+            // As the native harnesses pass them: the profile's `ENGRAM_*` entries reach the child, and the control-channel
+            //   env added after them wins a name both set.
+            env.extend(profile_engram);
         }
         if let Some(endpoint) = &control {
             for (_, value) in &mut env {
@@ -714,22 +722,11 @@ fn with_token(
     })
 }
 
-/// Refuses a console line (a Windows script shim) longer than `cmd.exe` runs: the line, `cmd.exe`'s program token and the
-///   room a shim takes when it expands `%*` again, against the platform's limit. The guest's own budget does not count the
-///   wrapping (`/d /v:off /s /c`, the outer quotes, the resolved shim path), so the host checks the final line. The reason
-///   names lengths only — the line holds the token.
+/// Refuses a console line (a Windows script shim) longer than `cmd.exe` runs (platform `shell::console_line_fits`). The
+///   guest's own budget does not count the wrapping (`/d /v:off /s /c`, the outer quotes, the resolved shim path), so the
+///   host checks the final line. The reason names lengths only — the line holds the token.
 fn console_line_fits(launch: &LaunchCommand) -> Result<(), HarnessCallError> {
-    let LaunchCommand::ConsoleLine { line, .. } = launch else {
-        return Ok(());
-    };
-    let needed = CONSOLE_PROGRAM_TOKEN_BOUND + 1 + line.encode_utf16().count() + SHIM_MARGIN;
-    if needed > CONSOLE_LINE_LIMIT_UTF16 {
-        return Err(HarnessCallError::Refused(format!(
-            "the launch command line needs {needed} UTF-16 units through cmd.exe (a script shim, its re-expansion \
-             counted), over its limit of {CONSOLE_LINE_LIMIT_UTF16}"
-        )));
-    }
-    Ok(())
+    shell::console_line_fits(launch).map_err(HarnessCallError::Refused)
 }
 
 /// What a reason shows in place of a bearer token.
@@ -925,6 +922,9 @@ mod tests {
 
     #[test]
     fn the_token_goes_into_the_launch_command_after_it_is_built_and_never_into_a_reason() {
+        use engram_dashboard_platform::shell::{
+            CONSOLE_LINE_LIMIT_UTF16, CONSOLE_PROGRAM_TOKEN_BOUND, SHIM_MARGIN,
+        };
         let placeholders = Placeholders::new("n1");
         let direct = LaunchCommand::Direct {
             program: "p".into(),

@@ -83,8 +83,8 @@ use crate::gate::NOT_FOUND;
 use crate::mounts::{admits_inside, Mount, MountName, Mounts};
 use crate::path::{AssetRef, BuiltinId, LibPath};
 use crate::resolve::{
-    folder_item, resolve, CatalogLookup, ItemView, Looked, Lookup, MountStates, Resolution,
-    RootState, TagRule, Target,
+    self, folder_item, CatalogLookup, ItemView, Looked, Lookup, MountStates, Resolution, RootState,
+    TagRule, Target,
 };
 
 use crate::{
@@ -399,7 +399,8 @@ pub(crate) struct FolderReads<'a> {
     io: &'a LaunchIo,
     root: &'a Path,
     need: Need,
-    pub(crate) unanswered: RefCell<Option<String>>,
+    /// Every read that got no answer, with its reason ([`FolderReads::unanswered_in`]).
+    unanswered: RefCell<Vec<(PathBuf, String)>>,
     texts: RefCell<HashMap<PathBuf, String>>,
 }
 
@@ -415,9 +416,33 @@ impl<'a> FolderReads<'a> {
             io,
             root,
             need,
-            unanswered: RefCell::new(None),
+            unanswered: RefCell::new(Vec::new()),
             texts: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// The reason of the first read without an answer whose file `set` names (a load, an unsure or malformed entry, a
+    ///   skill name, an omitted or carried load). A read the answer does not name gives no reason to give the folder up:
+    ///   a view that is handed the whole folder before its call (a plugin harness's, ADR-0438) has every listed file
+    ///   read, and one unrelated file without an answer must not cost the folder. A view that reads only what it needs
+    ///   names every file whose read failed (`UnsureWhy::Unreadable`), so for it nothing changes.
+    // ADR-0438
+    pub(crate) fn unanswered_in(&self, set: &FolderLoadSet) -> Option<String> {
+        let named = |path: &Path| {
+            set.loads
+                .iter()
+                .chain(&set.omitted)
+                .chain(&set.carried)
+                .any(|load| load.path == path)
+                || set.unsure.iter().any(|unsure| unsure.path == path)
+                || set.malformed.iter().any(|bad| bad.path == path)
+                || set.skill_names.iter().any(|skill| skill.path == path)
+        };
+        self.unanswered
+            .borrow()
+            .iter()
+            .find(|(path, _)| named(path))
+            .map(|(_, why)| why.clone())
     }
 
     pub(crate) fn read(&self, rel: &Path) -> io::Result<String> {
@@ -435,7 +460,7 @@ impl<'a> FolderReads<'a> {
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                 self.unanswered
                     .borrow_mut()
-                    .get_or_insert_with(|| e.to_string());
+                    .push((rel.to_path_buf(), e.to_string()));
             }
             Err(_) => {}
         }
@@ -478,7 +503,8 @@ impl StampEntry {
 
 impl LaunchKitSource for LibraryService {
     fn check(&self, profile: &AgentProfile) -> Result<LaunchPlan, LaunchBlocked> {
-        self.check_in(&self.begin_launch(), profile)
+        // ADR-0441: no activation, so no budget of its own — the call cap.
+        self.check_in(&self.begin_launch(), profile, &CallCtx::capped())
     }
 
     fn prepare(
@@ -502,8 +528,9 @@ impl LaunchKitSource for LibraryService {
         &self,
         scope: &LaunchScope,
         profile: &AgentProfile,
+        ctx: &CallCtx,
     ) -> Result<LaunchPlan, LaunchBlocked> {
-        self.launch_check(&self.launch_of(scope), profile)
+        self.launch_check(&self.launch_of(scope), profile, ctx)
     }
 
     fn prepare_in(
@@ -657,11 +684,13 @@ impl LibraryService {
         })
     }
 
-    /// The launch check of `profile` on `launch` (module rules; TRD S25 step-7 §3-8 steps 1–9).
+    /// The launch check of `profile` on `launch` (module rules; TRD S25 step-7 §3-8 steps 1–9). Every harness question it
+    /// asks answers within `ctx` — the activation's launch budget (ADR-0441).
     fn launch_check(
         &self,
         launch: &Launch,
         profile: &AgentProfile,
+        ctx: &CallCtx,
     ) -> Result<LaunchPlan, LaunchBlocked> {
         // ADR-0441: a program is resolved by its kind — it takes no preset and never asks the harness registry.
         if matches!(profile.command, AgentLaunch::Program { .. }) {
@@ -669,11 +698,10 @@ impl LibraryService {
         }
         let backends = &*self.values.backends;
         let word = backend_word(&profile.command);
-        // ADR-0441: one call context for this launch check; a harness that cannot answer fails the check closed with its
-        //   reason — never read as a harness without settings (which would launch with no presets).
-        let ctx = CallCtx::capped();
+        // ADR-0441: a harness that cannot answer fails the check closed with its reason — never read as a harness without
+        //   settings (which would launch with no presets).
         // B13: a backend with no settings check takes no preset.
-        let check = match backends.for_word(&word, &ctx) {
+        let check = match backends.for_word(&word, ctx) {
             SettingsAnswer::Ready(check) => check,
             SettingsAnswer::Unknown => return NoopLaunchKits.check(profile),
             SettingsAnswer::Unavailable(why) => {
@@ -684,7 +712,7 @@ impl LibraryService {
         };
         let check = Asked {
             view: &*check,
-            ctx: &ctx,
+            ctx,
             failed: RefCell::new(None),
         };
         let Some(want) = self.want_of(profile) else {
@@ -701,7 +729,7 @@ impl LibraryService {
             .gate
             .with_read(|state| (self.gate.numbers(), state.mounts.clone()));
         let mut stats = MountStats::default();
-        let overlay = self.read_overlay(io, &mounts, &want, &mut stats);
+        let overlay = self.read_overlay(io, &mounts, &want, &mut stats, ctx);
         let target = Target {
             backend: want.backend,
             mode: want.mode,
@@ -710,7 +738,8 @@ impl LibraryService {
             unparsed: want.unparsed,
             mounts: stats.states(&mounts),
         };
-        let mut resolution = self.gate.with_read(|state| {
+        // ADR-0441: the read lock only takes what the resolution reads; its registry questions and harness calls run after.
+        let prepared = self.gate.with_read(|state| {
             let lookup = OverlayLookup {
                 overlay: &overlay,
                 catalog: CatalogLookup {
@@ -719,8 +748,10 @@ impl LibraryService {
                     builtins: &self.builtins,
                 },
             };
-            resolve(&target, &lookup, backends, &ctx)
+            resolve::Prepared::take(target, &lookup)
         });
+        let mut resolution = prepared.resolve(backends, ctx);
+        self.keep_rechecked(&resolution);
         // ADR-0361
         // ADR-0387 · ADR-0400 decision 19: a launch's ④ rows are mounts that exist but cannot be read (an absent
         //   mount's items are skipped rows). User decision 2026-11-12: a launch reaching one runs no folder IO and no
@@ -1062,6 +1093,7 @@ impl LibraryService {
         mounts: &Mounts,
         want: &Want,
         stats: &mut MountStats,
+        ctx: &CallCtx,
     ) -> Overlay {
         let mut overlay = Overlay {
             mounts: mounts.clone(),
@@ -1098,7 +1130,7 @@ impl LibraryService {
                     }
                     Some(Some(true)) => {}
                 }
-                let seen = self.overlay_read(&path, &mut overlay);
+                let seen = self.overlay_read(&path, &mut overlay, ctx);
                 if let Seen::Item(i) = &seen {
                     if let ItemContent::Preset { doc, .. } = &overlay.items[*i].content {
                         todo.extend(rule.refs(doc).into_iter().cloned());
@@ -1136,8 +1168,9 @@ impl LibraryService {
     }
 
     /// One library path read for the overlay in its mount's folder; the items it makes and their bytes go into
-    /// `overlay`. A path in no registered mount, or a mount's top, is absent (a mount's top is no item).
-    fn overlay_read(&self, path: &LibPath, overlay: &mut Overlay) -> Seen {
+    /// `overlay`. A path in no registered mount, or a mount's top, is absent (a mount's top is no item). A settings
+    /// item's harness questions answer within `ctx`, the launch's budget (ADR-0441).
+    fn overlay_read(&self, path: &LibPath, overlay: &mut Overlay, ctx: &CallCtx) -> Seen {
         // The scan never admits such a name, so the catalog never holds it either.
         if !admits_inside(path) {
             return Seen::Absent;
@@ -1152,10 +1185,11 @@ impl LibraryService {
             bytes.borrow_mut().insert(path_key(file), read.clone());
             Ok(read)
         };
-        let result = match self.build_scan_reading(&mount, Some(&under), &Tags::new(), &read) {
-            Ok(result) => result,
-            Err(e) => return Seen::Failed(e.to_string()),
-        };
+        let result =
+            match self.build_scan_reading(&mount, Some(&under), &Tags::new(), &read, Some(ctx)) {
+                Ok(result) => result,
+                Err(e) => return Seen::Failed(e.to_string()),
+            };
         let bytes = bytes.into_inner();
         let mut found = None;
         for entry in result.entries {
@@ -1260,7 +1294,7 @@ impl LibraryService {
             }) else {
                 continue;
             };
-            let unanswered = reads.unanswered.into_inner();
+            let unanswered = reads.unanswered_in(&set);
             // ADR-0387: a file the port could not read (an answer, not a timeout) is skipped and named.
             let unreadable: Vec<String> = match unanswered {
                 Some(_) => Vec::new(),
@@ -1487,7 +1521,7 @@ impl LibraryService {
             }) else {
                 continue;
             };
-            if let Some(why) = reads.unanswered.into_inner() {
+            if let Some(why) = reads.unanswered_in(&set) {
                 tracing::warn!(
                     root = %escape_controls(&root.to_string_lossy()),
                         "native skill root file read TimedOut; left out of the same-name skill check: {}",
@@ -3319,6 +3353,320 @@ mod tests {
         fn exit(&self, _: &tracing::span::Id) {}
     }
 
+    /// The real registry behind one that answers every known harness "still loading" until `loaded` is set.
+    struct LoadingUntil {
+        inner: Registry,
+        loaded: AtomicBool,
+        /// How many times `codex` was asked for once loaded.
+        asked: AtomicUsize,
+    }
+
+    impl Backends for LoadingUntil {
+        fn knows(&self, word: &str) -> bool {
+            self.inner.knows(word)
+        }
+        fn for_word(&self, word: &str, ctx: &CallCtx) -> crate::backends::SettingsAnswer {
+            if !self.loaded.load(Ordering::SeqCst) && self.inner.knows(word) {
+                return crate::backends::SettingsAnswer::Unavailable(
+                    engram_dashboard_agent::harness_lookup::HarnessUnavailable::Loading.to_string(),
+                );
+            }
+            if word.eq_ignore_ascii_case("codex") {
+                self.asked.fetch_add(1, Ordering::SeqCst);
+            }
+            self.inner.for_word(word, ctx)
+        }
+        fn all(&self, ctx: &CallCtx) -> Vec<(String, crate::backends::SettingsAnswer)> {
+            self.inner.all(ctx)
+        }
+    }
+
+    /// A settings file whose verdict was answered while its harness loaded is re-read once the load is over — that file
+    /// alone, its change told through the changed port; with nothing answered while loading the recheck reads nothing
+    /// (ADR-0441).
+    #[test]
+    fn settings_answered_while_loading_are_re_read_once_the_load_is_over() {
+        let backends = Arc::new(LoadingUntil {
+            inner: Registry::real_and(Vec::new()),
+            loaded: AtomicBool::new(false),
+            asked: AtomicUsize::new(0),
+        });
+        let w = World::with(Setup {
+            backends: backends.clone(),
+            ..Setup::default()
+        });
+        w.put(
+            "lib/s.yaml",
+            "kind: settings\nversion: 1\ncodex:\n  - model=m\n",
+        );
+        w.put(
+            "lib/other.yaml",
+            "kind: settings\nversion: 1\ngamma:\n  x: 1\n",
+        );
+        w.svc.first_scan_join().unwrap();
+        let unavailable = |rel: &str| {
+            let path = LibPath::parse(rel).unwrap();
+            w.svc.with_read(
+                |state| match &state.catalog.get(&key(&path)).unwrap().content {
+                    ItemContent::Settings { verdict, .. } => {
+                        verdict.problems.iter().any(|(_, reason)| {
+                            reason.code == engram_dashboard_agent::launch::AGENT_HARNESS_UNAVAILABLE
+                        })
+                    }
+                    other => panic!("{rel}: {other:?}"),
+                },
+            )
+        };
+        assert!(
+            unavailable("library/s.yaml"),
+            "premise: answered while loading"
+        );
+        assert!(!unavailable("library/other.yaml"));
+
+        backends.loaded.store(true, Ordering::SeqCst);
+        let changes = w.svc.count_changes();
+        assert_eq!(w.svc.recheck_settings_answered_while_loading(), 1);
+        assert!(
+            !unavailable("library/s.yaml"),
+            "re-read with the loaded harness"
+        );
+        assert!(changes.load(Ordering::SeqCst) >= 1, "the change was told");
+        assert_eq!(w.svc.recheck_settings_answered_while_loading(), 0);
+    }
+
+    /// A settings verdict kept while its harness loaded and stored after the after-load recheck collected its list (a late
+    /// merge, a refresh in that window) never shows once the harness answers: a resolution over the catalog asks again,
+    /// and a launch (whose overlay reads the file afresh) passes (ADR-0441).
+    #[test]
+    fn a_loading_verdict_stored_after_the_recheck_never_shows_once_the_harness_answers() {
+        let backends = Arc::new(LoadingUntil {
+            inner: Registry::real_and(Vec::new()),
+            loaded: AtomicBool::new(false),
+            asked: AtomicUsize::new(0),
+        });
+        let w = World::with(Setup {
+            backends: backends.clone(),
+            ..Setup::default()
+        });
+        w.put(
+            "lib/s.yaml",
+            "kind: settings\nversion: 1\ncodex:\n  - model=m\n",
+        );
+        w.put("lib/P.yaml", &preset(&[], &[], &["library/s.yaml"], &[]));
+        w.svc.first_scan_join().unwrap();
+        backends.loaded.store(true, Ordering::SeqCst);
+        let path = LibPath::parse("library/s.yaml").unwrap();
+        let kept = w.svc.with_read(|state| {
+            crate::catalog::answered_while_loading(&state.catalog.get(&key(&path)).unwrap().content)
+        });
+        assert!(kept, "premise: nothing re-read the loading verdict");
+        let resolution = w
+            .svc
+            .resolve_preset(&LibPath::parse("library/P.yaml").unwrap());
+        assert!(
+            !resolution.problems.iter().any(|problem| matches!(
+                problem,
+                BlockReason::Broken { reason, .. }
+                    if reason.code == engram_dashboard_agent::launch::AGENT_HARNESS_UNAVAILABLE
+            )),
+            "{:?}",
+            resolution.problems
+        );
+        let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));
+        let scope = w.svc.begin_launch();
+        w.svc
+            .check_in(&scope, &profile, &CallCtx::capped())
+            .expect("the loaded harness answers the settings again");
+    }
+
+    /// A real answer a resolution gets for a loading verdict stored after the after-load recheck is written back: the list
+    /// row and the preset editor's entry state read it — the first `preset.get`'s own entry states already do — and a later
+    /// resolution asks the harness no more (ADR-0441).
+    #[test]
+    fn a_real_answer_for_a_late_loading_verdict_is_written_back() {
+        let backends = Arc::new(LoadingUntil {
+            inner: Registry::real_and(Vec::new()),
+            loaded: AtomicBool::new(false),
+            asked: AtomicUsize::new(0),
+        });
+        let w = World::with(Setup {
+            backends: backends.clone(),
+            ..Setup::default()
+        });
+        w.put(
+            "lib/s.yaml",
+            "kind: settings\nversion: 1\ncodex:\n  - model=m\n",
+        );
+        w.put("lib/P.yaml", &preset(&[], &[], &["library/s.yaml"], &[]));
+        w.svc.first_scan_join().unwrap();
+        backends.loaded.store(true, Ordering::SeqCst);
+        let settings = LibPath::parse("library/s.yaml").unwrap();
+        let kept_loading = || {
+            w.svc.with_read(|state| {
+                crate::catalog::answered_while_loading(
+                    &state.catalog.get(&key(&settings)).unwrap().content,
+                )
+            })
+        };
+        assert!(kept_loading(), "premise: the loading verdict is stored");
+        let loading =
+            engram_dashboard_agent::harness_lookup::HarnessUnavailable::Loading.to_string();
+        let preset_path = LibPath::parse("library/P.yaml").unwrap();
+        let preset_ref = AssetRef::Library(preset_path.clone());
+        // The first resolution (a `preset.get`) asks the settings again and gets the real answer — its entry states, in
+        //   the same response, read that answer, not the stored one.
+        let before = backends.asked.load(Ordering::SeqCst);
+        let first_view = format!("{:?}", w.svc.preset_get(&preset_ref).unwrap());
+        assert!(!first_view.contains(&loading), "{first_view}");
+        let first = backends.asked.load(Ordering::SeqCst) - before;
+        assert_eq!(first, 1, "the first resolution asked the settings again");
+        let until = Instant::now() + Duration::from_secs(10);
+        while kept_loading() {
+            assert!(Instant::now() < until, "the real answer was never stored");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let rows = format!(
+            "{:?}",
+            w.svc
+                .list(Some(&LibPath::parse("library").unwrap()))
+                .unwrap()
+        );
+        assert!(!rows.contains(&loading), "{rows}");
+        let view = format!("{:?}", w.svc.preset_get(&preset_ref).unwrap());
+        assert!(!view.contains(&loading), "{view}");
+
+        let before = backends.asked.load(Ordering::SeqCst);
+        w.svc.resolve_preset(&preset_path);
+        let second = backends.asked.load(Ordering::SeqCst) - before;
+        assert_eq!(second, 0, "the second resolution asked the settings again");
+    }
+
+    /// The write-back replaces only the verdict of the very item its answer judged: a scan that drew its number before the
+    /// write-back was queued, read an edited document and applied it before the write-back ran keeps that document and
+    /// its own verdict (ADR-0441).
+    #[test]
+    fn a_write_back_never_overwrites_a_newer_read() {
+        let backends = Arc::new(LoadingUntil {
+            inner: Registry::real_and(Vec::new()),
+            loaded: AtomicBool::new(false),
+            asked: AtomicUsize::new(0),
+        });
+        let w = World::with(Setup {
+            backends: backends.clone(),
+            merges: Merges::Defer,
+            ..Setup::default()
+        });
+        let file = w.put(
+            "lib/s.yaml",
+            "kind: settings\nversion: 1\ncodex:\n  - model=m\n",
+        );
+        w.put("lib/P.yaml", &preset(&[], &[], &["library/s.yaml"], &[]));
+        w.svc.first_scan_join().unwrap();
+        backends.loaded.store(true, Ordering::SeqCst);
+        let settings = LibPath::parse("library/s.yaml").unwrap();
+        let preset_path = LibPath::parse("library/P.yaml").unwrap();
+        fs::write(
+            &file,
+            "kind: settings\nversion: 1\ncodex:\n  - model=edited\n",
+        )
+        .unwrap();
+        // While the refresh reads the edited file (its number already drawn), a resolution queues its write-back of the
+        //   old document's real answer.
+        let svc = Arc::downgrade(&w.svc);
+        let fired = AtomicBool::new(false);
+        let probed = file.clone();
+        *lock(&w.store.probe) = Some(Box::new(move |path: &Path| {
+            if path == probed && !fired.swap(true, Ordering::SeqCst) {
+                if let Some(svc) = svc.upgrade() {
+                    svc.resolve_preset(&preset_path);
+                }
+            }
+        }));
+        w.svc.refresh(Some(&settings));
+        *lock(&w.store.probe) = None;
+        let content = || {
+            w.svc
+                .with_read(|state| state.catalog.get(&key(&settings)).unwrap().content.clone())
+        };
+        let ItemContent::Settings { doc, verdict } = content() else {
+            panic!("settings");
+        };
+        assert!(
+            format!("{:?}", doc.raw).contains("model=edited"),
+            "premise: {doc:?}"
+        );
+        let jobs = w.spawn.take_deferred();
+        assert!(!jobs.is_empty(), "premise: a write-back was queued");
+        for job in jobs {
+            job();
+        }
+        let ItemContent::Settings {
+            doc: after,
+            verdict: kept,
+        } = content()
+        else {
+            panic!("settings");
+        };
+        assert_eq!(after, doc, "the newer read's document stays");
+        assert_eq!(kept, verdict, "its verdict is not replaced");
+    }
+
+    /// A registry that records the deadline of every lookup it is asked.
+    struct DeadlineSeen {
+        inner: Registry,
+        seen: Mutex<Vec<Instant>>,
+    }
+
+    impl Backends for DeadlineSeen {
+        fn knows(&self, word: &str) -> bool {
+            self.inner.knows(word)
+        }
+        fn for_word(&self, word: &str, ctx: &CallCtx) -> crate::backends::SettingsAnswer {
+            self.seen.lock().unwrap().push(ctx.deadline());
+            self.inner.for_word(word, ctx)
+        }
+        fn all(&self, ctx: &CallCtx) -> Vec<(String, crate::backends::SettingsAnswer)> {
+            self.seen.lock().unwrap().push(ctx.deadline());
+            self.inner.all(ctx)
+        }
+    }
+
+    /// A launch check inside an activation asks the harness registry within the activation's budget it is handed — the
+    /// attached settings file read into the launch overlay included — never a fresh capped one, which could run the check
+    /// past the activation's deadline (ADR-0441).
+    #[test]
+    fn a_launch_check_asks_the_registry_within_the_budget_it_is_handed() {
+        let backends = Arc::new(DeadlineSeen {
+            inner: Registry::real_and(Vec::new()),
+            seen: Mutex::new(Vec::new()),
+        });
+        let w = World::with(Setup {
+            backends: backends.clone(),
+            ..Setup::default()
+        });
+        w.put(
+            "lib/s.yaml",
+            "kind: settings\nversion: 1\ncodex:\n  - model=m\n",
+        );
+        w.put("lib/P.yaml", &preset(&[], &[], &["library/s.yaml"], &[]));
+        let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));
+        let deadline = Instant::now() + Duration::from_secs(7);
+        backends.seen.lock().unwrap().clear();
+        let scope = w.svc.begin_launch();
+        w.svc
+            .check_in(&scope, &profile, &CallCtx::until(deadline))
+            .unwrap();
+        let seen = backends.seen.lock().unwrap().clone();
+        assert!(
+            seen.len() >= 3,
+            "the check, the resolution and the overlay's settings verdict asked the registry: {seen:?}"
+        );
+        assert!(
+            seen.iter().all(|asked| *asked == deadline),
+            "{seen:?} vs {deadline:?}"
+        );
+    }
+
     /// Both forms refused while the text without a note fits: the launch runs with no note, the checks (as many as a
     /// launch runs) log nothing about it, and `prepare` logs it once at `warn`; the reply notice still names the skip.
     #[test]
@@ -3343,7 +3691,11 @@ mod tests {
         let kit = tracing::subscriber::with_default(subscriber, || {
             let scope = w.svc.begin_launch();
             let mut plans: Vec<LaunchPlan> = (0..3)
-                .map(|_| w.svc.check_in(&scope, &profile).unwrap())
+                .map(|_| {
+                    w.svc
+                        .check_in(&scope, &profile, &CallCtx::capped())
+                        .unwrap()
+                })
                 .collect();
             assert_eq!(dropped.load(Ordering::SeqCst), 0, "the checks log nothing");
             let plan = plans.pop().unwrap();
@@ -3938,6 +4290,44 @@ mod tests {
         );
     }
 
+    /// A view handed the whole folder reads every listed file before it answers (a plugin harness's host does, ADR-0438):
+    ///   an unrelated file without an answer leaves the folder usable; the file the view loads without an answer — which
+    ///   the view names — still makes the folder unreadable and blocks the launch.
+    // ADR-0438
+    #[test]
+    fn only_an_unanswered_read_of_a_file_the_view_names_makes_a_folder_unreadable() {
+        for (held, blocks) in [("notes.txt", false), ("RULES.md", true)] {
+            let mut view = Scripted::new("gemini");
+            view.reads_every_file = true;
+            let w = World::with(Setup {
+                backends: Arc::new(Registry(vec![Arc::new(view)])),
+                waits: waits(300, 300),
+                ..Setup::default()
+            });
+            let folder = w.folder("rules", &[("RULES.md", "r"), ("notes.txt", "n")]);
+            w.put("lib/P.yaml", &preset(&[], &[], &[], &[&folder]));
+            w.ops.hold_op("read", &folder.join(held));
+            let gemini = AgentLaunch::harness("gemini", JSON, Vec::new());
+            let checked = w
+                .svc
+                .check(&agent(gemini, &["library/P.yaml"], &w.at("work")));
+            assert!(
+                w.ops.count("read", &folder.join(held)) > 0,
+                "{held}: premise — the view read it"
+            );
+            match (checked, blocks) {
+                (Ok(plan), false) => assert_eq!(plan.folders, [folder.clone()], "{held}"),
+                (Err(blocked), true) => assert!(
+                    codes(&blocked)
+                        .iter()
+                        .any(|(_, code)| code.contains("folder-unreadable")),
+                    "{held}: {blocked:?}"
+                ),
+                (other, _) => panic!("{held}: {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn notice_codes_come_from_the_port_of_a_backend_no_code_here_names() {
         let w = World::with(Setup {
@@ -4037,6 +4427,7 @@ mod tests {
             .check_in(
                 &scope,
                 &agent(codex(JSON), &["library/P.yaml"], &w.at("work")),
+                &CallCtx::capped(),
             )
             .unwrap_err();
         match &blocked.reasons[..] {
@@ -4210,7 +4601,7 @@ mod tests {
         let scope = w.svc.begin_launch();
         let (svc, in_scope) = (Arc::clone(&w.svc), scope.clone());
         let (answered, answer) = mpsc::channel();
-        thread::spawn(move || answered.send(svc.check_in(&in_scope, &profile)));
+        thread::spawn(move || answered.send(svc.check_in(&in_scope, &profile, &CallCtx::capped())));
         ack(&at_overlay);
         let guard = w
             .svc
@@ -4311,7 +4702,11 @@ mod tests {
         let scope = w.svc.begin_launch();
         let plan = w
             .svc
-            .check_in(&scope, &agent(codex(JSON), &["library/P.yaml"], &cwd))
+            .check_in(
+                &scope,
+                &agent(codex(JSON), &["library/P.yaml"], &cwd),
+                &CallCtx::capped(),
+            )
             .unwrap();
         assert!(plan.notices.is_empty(), "{:?}", plan.notices);
         assert_eq!(
@@ -4340,7 +4735,7 @@ mod tests {
         let cwd = w.at("gone");
         let scope = w.svc.begin_launch();
         w.svc
-            .check_in(&scope, &agent(codex(JSON), &[], &cwd))
+            .check_in(&scope, &agent(codex(JSON), &[], &cwd), &CallCtx::capped())
             .unwrap();
         assert_eq!(w.svc.working_folder(&scope, &cwd), cwd);
         assert_eq!(
@@ -4359,7 +4754,11 @@ mod tests {
         link_dir(&other_target, &other).unwrap();
         let scope = w.svc.begin_launch();
         w.svc
-            .check_in(&scope, &agent(codex(TERMINAL), &[], &cwd))
+            .check_in(
+                &scope,
+                &agent(codex(TERMINAL), &[], &cwd),
+                &CallCtx::capped(),
+            )
             .unwrap();
         assert_eq!(w.svc.working_folder(&scope, &cwd), cwd);
         assert_eq!(w.ops.count("canonical", &cwd), 1);
@@ -4524,7 +4923,7 @@ mod tests {
         let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));
         let scope = w.svc.begin_launch();
         let (svc, in_scope) = (Arc::clone(&w.svc), scope.clone());
-        let check = thread::spawn(move || svc.check_in(&in_scope, &profile));
+        let check = thread::spawn(move || svc.check_in(&in_scope, &profile, &CallCtx::capped()));
         w.ops.wait_started("list", &folder);
         assert_eq!(
             (w.ops.ops("canonical"), w.ops.count("list", &native)),
@@ -4568,8 +4967,13 @@ mod tests {
         w.put("lib/P.yaml", &preset(&[], &[], &[], &[&folder]));
         let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));
         let scope = w.svc.begin_launch();
-        w.svc.check_in(&scope, &profile).unwrap();
-        let plan = w.svc.check_in(&scope, &profile).unwrap();
+        w.svc
+            .check_in(&scope, &profile, &CallCtx::capped())
+            .unwrap();
+        let plan = w
+            .svc
+            .check_in(&scope, &profile, &CallCtx::capped())
+            .unwrap();
         w.svc.prepare_in(&scope, plan, profile.id, 1).unwrap();
         let agents_md = folder.join("AGENTS.md");
         assert_eq!(
@@ -4600,8 +5004,13 @@ mod tests {
         w.put("lib/P.yaml", &preset(&[], &[], &[], &[&folder]));
         let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));
         let scope = w.svc.begin_launch();
-        w.svc.check_in(&scope, &profile).unwrap();
-        let plan = w.svc.check_in(&scope, &profile).unwrap();
+        w.svc
+            .check_in(&scope, &profile, &CallCtx::capped())
+            .unwrap();
+        let plan = w
+            .svc
+            .check_in(&scope, &profile, &CallCtx::capped())
+            .unwrap();
         assert_eq!(
             w.ops.count("list", &native),
             1,
@@ -4631,7 +5040,8 @@ mod tests {
         let w = World::new();
         let profile = agent(codex(JSON), &[], &w.at("work"));
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            w.svc.check_in(&LaunchScope::default(), &profile)
+            w.svc
+                .check_in(&LaunchScope::default(), &profile, &CallCtx::capped())
         }));
         if cfg!(debug_assertions) {
             assert!(outcome.is_err(), "a debug build asserts");

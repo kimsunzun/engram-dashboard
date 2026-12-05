@@ -228,8 +228,8 @@ pub fn no_turn_signals(_event: &OutputEvent) -> Option<TurnSignal> {
 
 // ── Usage prober registry ───────────────────────────────────────────────────────
 
-/// All active usage probers — the receiver (the daemon) gets the key list, cooldowns and time limits only from here (it hardcodes no
-///   vendor policy).
+/// All active usage probers — the table the usage wire maps its vendor words to keys with, and the probers of native-only assemblies.
+///   The daemon takes its probers from the harness registry (ADR-0441) and hardcodes no vendor policy.
 /// ★A new key must be an `AgentBackendKind` wire word★ — daemon `usage_service::book::wire_vendor` drops any other with a warning; the shell
 ///   `SlotContent::Usage` `show_*` fields, `usage_interest::interest_from_layout` and TS `SHOW_FIELD` (`usageCommands.ts`) must gain it too.
 ///
@@ -426,6 +426,18 @@ pub fn resume_failure_kind(
     harness
         .resume_failure_kind(evidence, ctx)
         .unwrap_or(Some(AgentFailureKind::Other))
+}
+
+/// [`resume_failure_kind`] for a session still running: `Err` = the harness could not answer (busy, past the deadline), so
+///   the resume is not settled — the caller keeps polling and never reads it as `Other`, which would end a live resume. The
+///   classification after the exit is [`resume_failure_kind`] (ADR-0441).
+// ADR-0441
+pub fn live_resume_failure_kind(
+    harness: &dyn AgentHarness,
+    evidence: &str,
+    ctx: &CallCtx,
+) -> Result<Option<AgentFailureKind>, HarnessCallError> {
+    harness.resume_failure_kind(evidence, ctx)
 }
 
 // ── Input encoding (ADR-0044/0004) ────────────────────────────────────────────────

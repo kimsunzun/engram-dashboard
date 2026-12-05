@@ -216,6 +216,33 @@ impl DaemonWiring {
     }
 }
 
+/// What the daemon asks again once its plugin modules have loaded (the module load's own thread runs it): what the
+/// library answered while the built-in harnesses were loading named them unavailable. First the built-in default settings
+/// (checked when the service was made — before any module loads; no file read), then every view is told to read again
+/// at once (`library_changed`; what a view pulled during the load is pulled again), then — after the first scan, which may
+/// itself have checked during the load — only the settings files whose verdict was answered while loading are re-read;
+/// a re-read that changes one tells the views again through the library's own changed port. Nothing answered while
+/// loading = no library walk at all.
+// ADR-0441
+fn after_plugin_load(library: Option<&LibraryService>, library_changed: &dyn Fn()) {
+    if let Some(library) = library {
+        library.recheck_builtin_settings();
+    }
+    library_changed();
+    let Some(library) = library else {
+        return;
+    };
+    if let Err(why) = library.first_scan_join() {
+        tracing::warn!(
+            "settings recheck after plugin load skipped; first library scan failed: {}",
+            engram_dashboard_agent::launch::escape_controls(&why)
+        );
+        return;
+    }
+    let rechecked = library.recheck_settings_answered_while_loading();
+    tracing::debug!(rechecked, "settings recheck after plugin load done");
+}
+
 fn build_daemon_wiring(
     layout: &DataLayout,
     harnesses: Arc<dyn HarnessLookup>,
@@ -243,7 +270,7 @@ fn build_daemon_wiring(
     let wiring = build_daemon_wiring_with_store(
         profile_store,
         UsageInputs {
-            probes: engram_dashboard_agent::backend::usage_probes().to_vec(),
+            probes: harnesses::usage_probes(&harnesses),
             spawner: Arc::new(OsProbeSpawner),
             threads: Arc::new(OsProbeThreads),
             scratch_root,
@@ -359,7 +386,7 @@ pub fn build_library_service(
 
 /// The parts the usage service receives from outside the assembly — production has the real ones ([`build_daemon_wiring`]), the test server 0 probers.
 struct UsageInputs {
-    probes: Vec<&'static dyn UsageProbe>,
+    probes: Vec<Arc<dyn UsageProbe>>,
     spawner: Arc<dyn ProbeSpawner>,
     threads: Arc<dyn ProbeThreads>,
     scratch_root: PathBuf,
@@ -767,7 +794,13 @@ pub async fn run() -> Result<(), i32> {
     // 5d) Agent harness plugins: read the manifests only — fast, so it may come before the publish; the modules compile
     //   after the publish (8.5). ADR-0439
     let harness_registry = Arc::new(harnesses::scan_plugins(&layout));
-    // ADR-0441: the one registry the stack reaches harnesses through — native first, then the scanned plugins.
+    // ADR-0438: the secret rule must know the live bearers before any guest call — the module load (8.5) runs one, and so
+    //   may the first library or launch question after the wiring below.
+    harness_registry.set_live_bearers(Arc::new(harnesses::DaemonBearers::new(
+        control_registry.clone(),
+        token.clone(),
+    )));
+    // ADR-0441: the one registry the stack reaches harnesses through — the built-in plugin first, then the other plugins.
     let harness_port: Arc<dyn HarnessLookup> =
         Arc::new(harnesses::DaemonHarnesses(harness_registry.clone()));
 
@@ -883,8 +916,15 @@ pub async fn run() -> Result<(), i32> {
         "daemon started — {DAEMON_FILE} written"
     );
 
-    // 8.5) Compile the plugin modules off the start-up path, with wasmtime's cache in the data folder (ADR-0439).
-    harnesses::spawn_module_load(harness_registry.clone(), layout.wasm_cache_dir());
+    // 8.5) Compile the plugin modules off the start-up path, with wasmtime's cache in the data folder (ADR-0439), then ask
+    //   again what the library answered while the built-in harnesses were loading ([`after_plugin_load`]).
+    let loaded_library = wiring.library.clone();
+    let library_changed = connection_core::library_changed_port(Arc::new(wiring.registry.clone()));
+    harnesses::spawn_module_load(
+        harness_registry.clone(),
+        layout.wasm_cache_dir(),
+        Box::new(move || after_plugin_load(loaded_library.as_deref(), &library_changed)),
+    );
 
     // Do not revive a periodic job that republishes a vanished file (ADR-0135 decision 4): the file cannot be deleted while we hold it, and an app
     //   silently rewriting a file the user just deleted is reported as a bug in every precedent.
@@ -1416,6 +1456,111 @@ mod tests {
         assert_eq!(answer.root_generation + 1, kept.root_generation);
     }
 
+    /// The native harnesses behind a port that answers `Loading` until `loaded` is set — the daemon's registry while its
+    /// plugin modules load, waiting as it waits: up to the shorter of `LOADING_WAIT` and the caller's deadline.
+    struct LoadingUntil {
+        loaded: std::sync::atomic::AtomicBool,
+    }
+
+    impl HarnessLookup for LoadingUntil {
+        fn get(
+            &self,
+            id: &str,
+            ctx: &engram_dashboard_agent::backend::CallCtx,
+        ) -> Result<
+            engram_dashboard_agent::harness_lookup::HarnessHandle,
+            engram_dashboard_agent::harness_lookup::HarnessUnavailable,
+        > {
+            if self.loaded.load(std::sync::atomic::Ordering::SeqCst) {
+                return engram_dashboard_agent::backend::native::NativeHarnesses.get(id, ctx);
+            }
+            let until = (std::time::Instant::now()
+                + engram_dashboard_agent::harness_lookup::LOADING_WAIT)
+                .min(ctx.deadline());
+            std::thread::sleep(until.saturating_duration_since(std::time::Instant::now()));
+            Err(engram_dashboard_agent::harness_lookup::HarnessUnavailable::Loading)
+        }
+        fn known(
+            &self,
+            id: &str,
+        ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
+            engram_dashboard_agent::backend::native::NativeHarnesses.known(id)
+        }
+        fn list(&self) -> Vec<engram_dashboard_agent::harness_lookup::HarnessListing> {
+            engram_dashboard_agent::backend::native::NativeHarnesses.list()
+        }
+    }
+
+    /// ★The production wiring around the plugin load★: the library is made while the harnesses load — without waiting for
+    /// them (the wiring runs before `daemon.json` is published); a claude launch with the built-in default preset is
+    /// refused while they load; once the load is over [`after_plugin_load`] tells the views once and the same launch
+    /// passes. Without a library the views are still told. (That the kept built-in verdict is replaced only by a real
+    /// answer: asset-library `builtin` tests; that a loading verdict never refuses after the load: `launch` tests.)
+    // ADR-0441
+    #[test]
+    fn after_the_plugin_load_the_library_asks_again_what_it_was_answered_while_loading() {
+        use engram_dashboard_agent::backend::CallCtx;
+        use engram_dashboard_agent::launch::LaunchKitSource;
+        use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, AgentProfile};
+
+        let temp = std::env::temp_dir().join(format!("engram-wiring-{}", uuid::Uuid::new_v4()));
+        let layout = DataLayout::new(&temp);
+        let work = temp.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let port = Arc::new(LoadingUntil {
+            loaded: std::sync::atomic::AtomicBool::new(false),
+        });
+        let (flush_tx, _flush_rx) = tokio::sync::mpsc::unbounded_channel();
+        let started = std::time::Instant::now();
+        let (wiring, _logged) = log_capture::capture_loud(|| {
+            build_daemon_wiring(
+                &layout,
+                port.clone(),
+                Arc::new(engram_dashboard_agent::types::NoopControlChannel),
+                flush_tx,
+                Arc::new(messaging_host::IdleCoalescer::new()),
+            )
+        });
+        let wired_in = started.elapsed();
+        let library = wiring
+            .library
+            .clone()
+            .expect("production plugs the library");
+        let profile = AgentProfile::new(
+            "wired".into(),
+            AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, Vec::new()),
+            work.clone(),
+            Vec::new(),
+            false,
+        );
+        let check = |ctx: CallCtx| library.check_in(&library.begin_launch(), &profile, &ctx);
+        let loading = check(CallCtx::until(
+            std::time::Instant::now() + std::time::Duration::from_millis(100),
+        ));
+        port.loaded.store(true, std::sync::atomic::Ordering::SeqCst);
+        let told = std::sync::atomic::AtomicUsize::new(0);
+        after_plugin_load(Some(&library), &|| {
+            told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let after = check(CallCtx::capped());
+        after_plugin_load(None, &|| {
+            told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        wiring.manager.shutdown_all();
+        let _ = std::fs::remove_dir_all(&temp);
+
+        assert!(
+            wired_in < engram_dashboard_agent::harness_lookup::LOADING_WAIT / 2,
+            "the wiring waited for the loading harness: {wired_in:?}"
+        );
+        assert!(
+            loading.is_err(),
+            "a launch while the harness loads is refused: {loading:?}"
+        );
+        assert!(after.is_ok(), "{after:?}");
+        assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
     /// The debug launch-block hook is gone with the real kits (its env vars included).
     #[test]
     fn the_debug_launch_block_hook_is_gone() {
@@ -1431,6 +1576,7 @@ mod tests {
     /// in this launch's volatile folder, is the shipped priming. No process is spawned.
     #[test]
     fn the_production_wiring_plugs_the_library_with_the_builtin_priming() {
+        use engram_dashboard_agent::backend::CallCtx;
         use engram_dashboard_agent::launch::LaunchKitSource;
         use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, AgentProfile};
 
@@ -1459,7 +1605,7 @@ mod tests {
         );
         let scope = library.begin_launch();
         let plan = library
-            .check_in(&scope, &profile)
+            .check_in(&scope, &profile, &CallCtx::capped())
             .expect("the built-in default preset passes");
         let kit = library
             .prepare_in(&scope, plan, profile.id, 1)

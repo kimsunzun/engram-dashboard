@@ -179,10 +179,13 @@ impl TreeRoot {
 ///   **1**, the inner errorlevel 9009; 9009 is the widely known value), and 1 is
 /// indistinguishable from the target's own failure. So for a failure other than 9009 it looks up the target of `cmd.exe /c <target> …` by
 ///   cmd's rules (working folder → `PATH`, extension = `PATHEXT`), and only when absent is it "missing"; if the
-/// target cannot be singled out, only 9009 remains. ★Do not look it up before launching — do not revive★: one unresponsive remote `PATH`
-///   entry held startup past the deadline (measured 21 s), and if cmd's AutoRun changes `PATH` a pre-launch
+/// target cannot be singled out, only 9009 remains. ★This decision does not look the target up before launching — do not revive★: one
+///   unresponsive remote `PATH` entry held startup past the deadline (measured 21 s), and if cmd's AutoRun changes `PATH` a pre-launch
 /// decision is always wrong (the post-failure decision sees the same env, so on an AutoRun-changed `PATH` it can be wrong, but only when
-///   the target really failed). POSIX has nothing to decide (startup fails with `NotFound`) —
+///   the target really failed). A lookup before launching is only for a program that must be resolved to be started at all — a
+///   plugin's usage probe, whose program the host resolves as for a launch (agent `usage::process` `spawn_resolved`): there the
+///   lookup runs on its own thread and the query gives up at its deadline, and the shim runs under `cmd.exe /d` (no AutoRun).
+///   POSIX has nothing to decide (startup fails with `NotFound`) —
 /// always [`MissingProgramVerdict::NotJudged`] outside Windows.
 pub struct MissingProgramCheck {
     #[cfg(windows)]

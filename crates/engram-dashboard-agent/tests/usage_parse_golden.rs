@@ -202,6 +202,14 @@ impl ProbeSpawner for ScriptedSpawner {
             closed: false,
         }))
     }
+
+    fn spawn_resolved(
+        &self,
+        cmd: &ProbeCommand,
+        deadline: Instant,
+    ) -> Result<Box<dyn ProbeChild>, ProbeError> {
+        self.spawn(cmd, deadline)
+    }
 }
 
 struct ScriptedChild {

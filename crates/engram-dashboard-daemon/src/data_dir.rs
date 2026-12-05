@@ -190,13 +190,47 @@ fn builtin_dir_of(exe: &Path) -> Option<PathBuf> {
     install_root_of(exe).map(|root| root.join(BUILTIN_DIR))
 }
 
-/// The install folder's agent harness plugins: `<install root>\plugins`, beside `builtin` on the same anchor as
-/// [`find_install_root`]. `None` = the exe path cannot be read; whether the folder exists is not checked (a missing one
-/// holds no plugins).
+/// The install folder's agent harness plugins, where the built-in plugin lives: `<exe folder>\plugins` when it holds the
+/// built-in plugin's folder (a release — `scripts/build-release.ps1` ships it beside the exes — wherever it is
+/// unpacked); else `<repo>\plugins` for a dev build — an exe in a cargo output folder under `<workspace root>\target\`
+/// ([`find_workspace_root`]'s walk-up, [`in_cargo_output`]); else `<exe folder>\plugins`. Unlike `builtin` and `prompts`, a release unpacked inside a checkout never walks
+/// up — a copy missing its own built-in plugin has no claude or codex rather than trusting an ancestor's. `None` = the
+/// exe path cannot be read; whether the chosen folder exists is not checked (a missing one holds no plugins —
+/// [`holds_builtin_plugin`] lets the daemon say so).
 // ADR-0436
 // ADR-0439
+// ADR-0453: the built-in plugin runs without asking, so only the dev layout may reach a folder outside the exe's own.
 pub fn find_install_plugins_dir() -> Option<PathBuf> {
-    find_install_root().map(|root| root.join(PLUGINS_DIR))
+    install_plugins_dir_of(&std::env::current_exe().ok()?)
+}
+
+fn install_plugins_dir_of(exe: &Path) -> Option<PathBuf> {
+    let beside = exe.parent()?.join(PLUGINS_DIR);
+    if holds_builtin_plugin(&beside) {
+        return Some(beside);
+    }
+    match find_workspace_root(exe) {
+        Some(root) if in_cargo_output(exe, &root.join("target")) => Some(root.join(PLUGINS_DIR)),
+        _ => Some(beside),
+    }
+}
+
+/// Whether `exe` is cargo output under `target` (`<root>\target`): some folder between it and `target` holds the
+/// `.fingerprint` folder cargo writes in each profile folder — the profile folder itself, or one below it (`deps\`, a
+/// test binary's `build\…\out\`). A folder merely named under `target\` (a copied release) is not a dev build; a copy
+/// placed inside a profile folder still reads as one.
+fn in_cargo_output(exe: &Path, target: &Path) -> bool {
+    exe.ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(target) && *dir != target)
+        .any(|dir| dir.join(".fingerprint").is_dir())
+}
+
+/// Whether `plugins` (an install plugins folder) holds the built-in plugin's folder.
+pub fn holds_builtin_plugin(plugins: &Path) -> bool {
+    plugins
+        .join(engram_dashboard_plugin_host::BUILTIN_PLUGIN_FOLDER)
+        .is_dir()
 }
 
 /// The built-in folder's name under the install root — `scripts/build-release.ps1` ships a folder of this name beside
@@ -692,6 +726,113 @@ mod tests {
             .expect("`$BuiltinDirName = '...'` line");
         let names: Vec<&str> = line.split('\'').skip(1).step_by(2).collect();
         assert_eq!(names, [BUILTIN_DIR], "{line}");
+    }
+
+    /// The release script copies the built-in plugin's manifest and the module that manifest names into
+    /// `<release>\<PLUGINS_DIR>\<BUILTIN_PLUGIN_FOLDER>` — the folder names this daemon scans and the plugin host admits
+    /// first (`$PluginsDirName`, `$BuiltinPluginName`). Renaming a folder on one side alone, or a module the script does not
+    /// copy, would leave a release without its built-in harnesses. A text check of the script — the copy itself runs only
+    /// in a release build.
+    // ADR-0436
+    #[test]
+    fn the_release_script_copies_the_builtin_plugin_files_into_the_folders_the_daemon_reads() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let script = std::fs::read_to_string(root.join("scripts/build-release.ps1")).unwrap();
+        let quoted = |variable: &str| -> Vec<String> {
+            let line = script
+                .lines()
+                .find(|line| line.trim_start().starts_with(&format!("{variable} ")))
+                .unwrap_or_else(|| panic!("`{variable} = ...` line"));
+            line.split('\'')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(quoted("$PluginsDirName"), [PLUGINS_DIR]);
+        let builtin = engram_dashboard_plugin_host::BUILTIN_PLUGIN_FOLDER;
+        assert_eq!(quoted("$BuiltinPluginName"), [builtin]);
+        let manifest =
+            std::fs::read_to_string(root.join(PLUGINS_DIR).join(builtin).join("plugin.toml"))
+                .unwrap();
+        let module = manifest
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("wasm = "))
+            .expect("the built-in manifest names its module")
+            .trim_matches('"');
+        assert_eq!(quoted("$ExpectedPluginFiles"), ["plugin.toml", module]);
+        let squashed: String = script.split_whitespace().collect();
+        for step in [
+            "$ReleasePlugins=Join-Path$ReleaseDir$PluginsDirName",
+            "$ReleaseBuiltinPlugin=Join-Path$ReleasePlugins$BuiltinPluginName",
+            "foreach($fin$ExpectedPluginFiles){Copy-Item-LiteralPath(Join-Path$BuiltinPluginSrc$f)-Destination$ReleaseBuiltinPlugin}",
+        ] {
+            assert!(squashed.contains(step), "build-release.ps1 lacks: {step}");
+        }
+    }
+
+    /// The folder beside the exe wins whenever it holds the built-in plugin — a portable release unpacked even under a
+    /// checkout's `target\`; without one only a dev build (an exe in a cargo profile folder under `<repo>\target\` — one
+    /// holding `.fingerprint` — or a folder below it) walks up to the repository's plugins; a copy elsewhere under `target\` does
+    /// not, and a release unpacked elsewhere in a checkout (`launch\release` of `launch\build.bat`)
+    /// keeps the folder beside its exes — never the repository's copy (ADR-0453).
+    // ADR-0436
+    #[test]
+    fn only_a_dev_build_walks_up_to_the_repository_plugins() {
+        let root = unique_tmp("plugins-choice");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let builtin = engram_dashboard_plugin_host::BUILTIN_PLUGIN_FOLDER;
+        std::fs::create_dir_all(root.join("plugins").join(builtin)).unwrap();
+        let release = root.join("launch").join("release");
+        std::fs::create_dir_all(release.join("plugins").join(builtin)).unwrap();
+        let deps = root.join("target").join("debug").join("deps");
+        std::fs::create_dir_all(&deps).unwrap();
+        std::fs::create_dir_all(root.join("target").join("debug").join(".fingerprint")).unwrap();
+
+        assert_eq!(
+            install_plugins_dir_of(&release.join("engram-dashboard-daemon.exe")),
+            Some(release.join("plugins")),
+            "the release's own plugins"
+        );
+        assert_eq!(
+            install_plugins_dir_of(&deps.join("engram-dashboard-daemon.exe")),
+            Some(root.join("plugins")),
+            "the dev build walks up to the repository"
+        );
+        let profile = root.join("target").join("release");
+        std::fs::create_dir_all(profile.join(".fingerprint")).unwrap();
+        assert_eq!(
+            install_plugins_dir_of(&profile.join("engram-dashboard-daemon.exe")),
+            Some(root.join("plugins")),
+            "any cargo profile under target"
+        );
+        let copied = root.join("target").join("copied");
+        std::fs::create_dir_all(copied.join("plugins")).unwrap();
+        assert_eq!(
+            install_plugins_dir_of(&copied.join("engram-dashboard-daemon.exe")),
+            Some(copied.join("plugins")),
+            "a copy under target without its built-in and no cargo fingerprint does not walk up"
+        );
+        assert!(
+            !holds_builtin_plugin(&copied.join("plugins")),
+            "so the start warns"
+        );
+        let portable = root.join("target").join("portable");
+        std::fs::create_dir_all(portable.join("plugins").join(builtin)).unwrap();
+        assert_eq!(
+            install_plugins_dir_of(&portable.join("engram-dashboard-daemon.exe")),
+            Some(portable.join("plugins")),
+            "a release under target keeps its own built-in plugin"
+        );
+        let bare = root.join("launch").join("renamed");
+        std::fs::create_dir_all(bare.join("plugins")).unwrap();
+        assert_eq!(
+            install_plugins_dir_of(&bare.join("engram-dashboard-daemon.exe")),
+            Some(bare.join("plugins")),
+            "no built-in beside the exe: no walk-up to the repository's"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

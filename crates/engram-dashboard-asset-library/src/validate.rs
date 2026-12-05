@@ -25,6 +25,15 @@ pub struct SettingsVerdict {
     pub problems: Vec<(String, Reason)>,
 }
 
+/// Whether `verdict` holds a row of a harness that could not answer (loading, busy, late, failed) — no real answer.
+// ADR-0441
+pub(crate) fn harness_unanswered(verdict: &SettingsVerdict) -> bool {
+    verdict
+        .problems
+        .iter()
+        .any(|(_, reason)| reason.code == engram_dashboard_agent::launch::AGENT_HARNESS_UNAVAILABLE)
+}
+
 /// Checks every raw field of `doc` whose name `backends` knows (ASCII case-insensitive), each on its own, with that
 /// backend's [`SettingsView::command_line_args`]. A refusal takes the field's line — the port sees only the value, so
 /// a line it gives is not one of the file. A field no backend knows is not checked (a later backend may claim it). A

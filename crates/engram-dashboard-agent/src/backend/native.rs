@@ -1,9 +1,11 @@
 //! The native harness registrations — today's claude and codex code behind [`AgentHarness`] under reserved ids — and the
-//! native implementation of `Program` launches. The daemon registers these before any plugin, so a plugin cannot take their
-//! ids; [`NativeHarnesses`] is the native-only port for assemblies that scan no plugin folder.
+//! native implementation of `Program` launches. The daemon serves these ids from the built-in plugin and reaches the native
+//! code as the plugin manifest's chat mechanism ([`legacy_chat`]), through `harness_for_encoder` and through the usage
+//! wire's word mapping; no other plugin may take the reserved ids.
+//! [`NativeHarnesses`] is the native-only port for assemblies that scan no plugin folder.
 //!
 //! ★The one place outside the harness folders that names a native harness★ (with `pub mod` · `pub use` in `backend/mod.rs`):
-//!   the registrations, the usage-probe table and the encoder exception below.
+//!   the registrations, the chat mechanism words, the usage-probe table and the encoder exception below.
 // ADR-0004
 // ADR-0441
 
@@ -70,6 +72,17 @@ pub fn native_harness(launch: &AgentLaunch) -> Option<&'static dyn AgentHarness>
             "codex" => Some(&CODEX),
             _ => None,
         },
+    }
+}
+
+/// The native chat path a built-in plugin manifest names in its chat table's `legacy` key — the mechanism that serves that
+///   id's chat mode until the ACP chat lands; `None` = no native chat path has this name.
+// ADR-0441
+pub fn legacy_chat(mechanism: &str) -> Option<Arc<dyn AgentHarness>> {
+    match mechanism {
+        "claude-stream-json" => Some(Arc::new(ClaudeBackend)),
+        "codex-app-server" => Some(Arc::new(CodexBackend)),
+        _ => None,
     }
 }
 
@@ -207,6 +220,32 @@ mod tests {
             );
         }
         assert_eq!(program_handle().id(), PROGRAM_WORD);
+    }
+
+    /// Each chat mechanism word names the native harness whose chat mode it is; any other word names none.
+    #[test]
+    fn the_legacy_chat_words_name_the_native_chat_paths() {
+        let json = |id: &str| AgentLaunch::harness(id, AgentOutputFormat::StreamJson, vec![]);
+        for (word, id) in [
+            ("claude-stream-json", "claude"),
+            ("codex-app-server", "codex"),
+        ] {
+            let chat = legacy_chat(word).expect(word);
+            let native = native_harness(&json(id)).unwrap();
+            assert_eq!(
+                chat.transport_shape(&json(id)),
+                native.transport_shape(&json(id)),
+                "{word}"
+            );
+            assert_eq!(
+                chat.input_encoder(&json(id)),
+                native.input_encoder(&json(id)),
+                "{word}"
+            );
+        }
+        for unknown in ["", "claude", "acp", "Claude-Stream-Json"] {
+            assert!(legacy_chat(unknown).is_none(), "{unknown:?}");
+        }
     }
 
     /// The reserved ids are the native ids and the program word — what the daemon refuses a plugin.

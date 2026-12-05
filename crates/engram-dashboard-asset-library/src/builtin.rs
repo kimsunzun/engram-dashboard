@@ -1,5 +1,6 @@
 //! The built-in assets: `engram/…` → files of the same shape as the library under the distribution's `builtin\`
-//! folder (a constructor value), read once when the service is made.
+//! folder (a constructor value), read once when the service is made. Only the default settings' harness check may be
+//! made once more, when the first one was answered while the harnesses were still loading ([`Builtins::recheck_settings`]).
 //!
 //! - The id set is closed ([`BuiltinId`] — B23); file names per [`file_of`] (B14).
 //! - **A built-in that cannot be read never blocks** (ADR-0361 decision 2): with no folder, or a file that cannot be
@@ -13,11 +14,13 @@
 // TRD S25 step-7 §3-7
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
+use engram_dashboard_agent::backend::CallCtx;
 use engram_dashboard_agent::launch::escape_controls;
 
 use crate::backends::Backends;
-use crate::catalog::{yaml_item, ItemContent, ItemKind};
+use crate::catalog::{answered_while_loading, yaml_item, ItemContent, ItemKind};
 use crate::excerpt::excerpt;
 use crate::format::{PresetDoc, SettingsDoc};
 use crate::launch::sha256_hex;
@@ -40,6 +43,9 @@ pub struct Builtins {
     default_preset: Entry,
     priming: Entry,
     default_settings: Entry,
+    /// The default settings checked again once the harnesses loaded, when the check at start was answered while they
+    /// were still loading ([`Builtins::recheck_settings`]); unset = the start's answer stands.
+    default_settings_rechecked: OnceLock<ItemContent>,
     /// Why the built-in folder cannot be read: there is none, or no built-in file in it could be read (every one
     /// stands in for a read failure, not for its content); `None` = it can.
     folder_unreadable: Option<String>,
@@ -109,8 +115,57 @@ impl Builtins {
             default_preset,
             priming,
             default_settings,
+            default_settings_rechecked: OnceLock::new(),
             folder_unreadable,
         }
+    }
+
+    /// Checks the default settings again when the check at start was answered while their harness was still loading —
+    /// the service is made before the daemon's plugin modules load, so a built-in harness's field would otherwise keep
+    /// "harness unavailable" for the daemon's life and refuse every launch it reaches. Kept only when the harnesses really
+    /// answered — a busy, late or failed answer is not kept, so the start's verdict stays (fail closed) and a resolution
+    /// asks again on every use until one is (`resolve`'s settings step). `true` = it asked the harnesses again (ADR-0441).
+    // ADR-0441
+    pub(crate) fn recheck_settings(&self, backends: &dyn Backends) -> bool {
+        if self.default_settings_rechecked.get().is_some()
+            || !answered_while_loading(&self.default_settings.content)
+        {
+            return false;
+        }
+        let ItemContent::Settings { doc, .. } = &self.default_settings.content else {
+            return false;
+        };
+        let content = ItemContent::Settings {
+            doc: doc.clone(),
+            verdict: crate::validate::check_settings(doc, backends, &CallCtx::capped()),
+        };
+        if !harness_unanswered(&content) {
+            let _ = self.default_settings_rechecked.set(content);
+        }
+        true
+    }
+
+    /// Keeps `verdict` — a real answer a resolution got for the default settings ([`crate::resolve::Rechecked`]) — in place
+    /// of the start's verdict kept while their harness loaded, when it judges the same document. Not a real answer, or
+    /// one already kept = nothing. `true` = kept (ADR-0441).
+    // ADR-0441
+    pub(crate) fn keep_settings(&self, doc: &SettingsDoc, verdict: &SettingsVerdict) -> bool {
+        let ItemContent::Settings { doc: kept, .. } = &self.default_settings.content else {
+            return false;
+        };
+        if self.default_settings_rechecked.get().is_some()
+            || !answered_while_loading(&self.default_settings.content)
+            || kept != doc
+            || crate::validate::harness_unanswered(verdict)
+        {
+            return false;
+        }
+        self.default_settings_rechecked
+            .set(ItemContent::Settings {
+                doc: doc.clone(),
+                verdict: verdict.clone(),
+            })
+            .is_ok()
     }
 
     /// Why the built-in folder cannot be read — there is none ([`NO_FOLDER`]), or not one built-in file in it could
@@ -133,9 +188,16 @@ impl Builtins {
             BuiltinId::Priming => &self.priming,
             BuiltinId::DefaultSettings => &self.default_settings,
         };
+        let content = match id {
+            BuiltinId::DefaultSettings => self
+                .default_settings_rechecked
+                .get()
+                .unwrap_or(&entry.content),
+            _ => &entry.content,
+        };
         ItemView {
             kind: &entry.kind,
-            content: &entry.content,
+            content,
             file: entry.file.as_ref().ok().cloned(),
             stand_in: entry.file.as_ref().err().map(String::as_str),
         }
@@ -174,7 +236,9 @@ fn load(
             Ok((ItemKind::Instruction, content, text))
         }
         BuiltinId::DefaultPreset | BuiltinId::DefaultSettings => {
-            match yaml_item(&bytes, backends) {
+            // ADR-0441: the service is made before the daemon's modules load — a loading harness answers at once, as
+            //   loading, and [`Builtins::recheck_settings`] asks again once the load is over.
+            match yaml_item(&bytes, &NoWait(backends), None) {
                 None => Err(LoadError::Content(NO_KIND.to_owned())),
                 Some((_, ItemContent::Broken { reason })) => {
                     // `ParseError::to_reason` always writes `message` as a string.
@@ -184,6 +248,29 @@ fn load(
                 Some((kind, content)) => Ok((kind, content, text)),
             }
         }
+    }
+}
+
+/// Whether `content`'s settings verdict holds a row of a harness that could not answer (loading, busy, late, failed).
+fn harness_unanswered(content: &ItemContent) -> bool {
+    matches!(
+        content,
+        ItemContent::Settings { verdict, .. } if crate::validate::harness_unanswered(verdict)
+    )
+}
+
+/// `backends` whose settings lookups never wait for a loading harness ([`Backends::for_word_now`]).
+struct NoWait<'a>(&'a dyn Backends);
+
+impl Backends for NoWait<'_> {
+    fn knows(&self, word: &str) -> bool {
+        self.0.knows(word)
+    }
+    fn for_word(&self, word: &str, ctx: &CallCtx) -> crate::backends::SettingsAnswer {
+        self.0.for_word_now(word, ctx)
+    }
+    fn all(&self, ctx: &CallCtx) -> Vec<(String, crate::backends::SettingsAnswer)> {
+        self.0.all(ctx)
     }
 }
 
@@ -270,6 +357,87 @@ pub(crate) mod tests {
             (file_of(BuiltinId::Priming), PRIMING),
             (file_of(BuiltinId::DefaultSettings), DEFAULT_SETTINGS),
         ])
+    }
+
+    /// The real registry behind one that answers `claude` loading, then busy, then as itself (`phase` 0 · 1 · 2).
+    struct Phases {
+        inner: AgentBackends,
+        phase: std::sync::atomic::AtomicU8,
+    }
+
+    impl Backends for Phases {
+        fn knows(&self, word: &str) -> bool {
+            self.inner.knows(word)
+        }
+        fn for_word(&self, word: &str, ctx: &CallCtx) -> crate::backends::SettingsAnswer {
+            match self.phase.load(std::sync::atomic::Ordering::SeqCst) {
+                0 => crate::backends::SettingsAnswer::Unavailable(
+                    engram_dashboard_agent::harness_lookup::HarnessUnavailable::Loading.to_string(),
+                ),
+                1 => crate::backends::SettingsAnswer::Unavailable("claude busy".to_owned()),
+                _ => self.inner.for_word(word, ctx),
+            }
+        }
+        fn all(&self, ctx: &CallCtx) -> Vec<(String, crate::backends::SettingsAnswer)> {
+            self.inner.all(ctx)
+        }
+    }
+
+    /// The default settings checked while their harness loaded are checked again once the load is over; a busy answer
+    /// is not kept (the start's verdict stays — fail closed — and a later recheck asks again); only a real answer is
+    /// kept (ADR-0441).
+    #[test]
+    fn a_busy_recheck_of_the_default_settings_is_not_kept() {
+        let dir = folder(&[("settings/default.yaml", DEFAULT_SETTINGS)]);
+        let backends = Phases {
+            inner: AgentBackends::native(),
+            phase: std::sync::atomic::AtomicU8::new(0),
+        };
+        let builtins = Builtins::new(Some(dir.path()), &backends);
+        let held = |builtins: &Builtins| {
+            harness_unanswered(builtins.view(BuiltinId::DefaultSettings).content)
+        };
+        assert!(answered_while_loading(
+            builtins.view(BuiltinId::DefaultSettings).content
+        ));
+        backends.phase.store(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(builtins.recheck_settings(&backends));
+        assert!(
+            answered_while_loading(builtins.view(BuiltinId::DefaultSettings).content),
+            "a busy answer replaced the start's verdict"
+        );
+        backends.phase.store(2, std::sync::atomic::Ordering::SeqCst);
+        assert!(builtins.recheck_settings(&backends), "asked again");
+        assert!(!held(&builtins), "the real answer is kept");
+        assert!(!builtins.recheck_settings(&backends), "nothing left to ask");
+    }
+
+    /// A real answer a resolution got for the default settings replaces the start's loading verdict; an answer of a harness
+    /// that still could not answer does not (ADR-0441).
+    #[test]
+    fn a_resolution_s_real_answer_for_the_default_settings_is_kept() {
+        let dir = folder(&[("settings/default.yaml", DEFAULT_SETTINGS)]);
+        let backends = Phases {
+            inner: AgentBackends::native(),
+            phase: std::sync::atomic::AtomicU8::new(0),
+        };
+        let builtins = Builtins::new(Some(dir.path()), &backends);
+        let ItemContent::Settings { doc, verdict } =
+            builtins.view(BuiltinId::DefaultSettings).content.clone()
+        else {
+            panic!("settings");
+        };
+        assert!(
+            !builtins.keep_settings(&doc, &verdict),
+            "a loading answer is not kept"
+        );
+        let real =
+            crate::validate::check_settings(&doc, &AgentBackends::native(), &CallCtx::capped());
+        assert!(builtins.keep_settings(&doc, &real));
+        assert!(!harness_unanswered(
+            builtins.view(BuiltinId::DefaultSettings).content
+        ));
+        assert!(!builtins.recheck_settings(&backends), "nothing left to ask");
     }
 
     #[test]
@@ -487,9 +655,11 @@ pub(crate) mod tests {
         };
         assert!(doc.presets.is_empty() && doc.instructions.is_empty());
         assert_eq!(preset.file, None);
-        let Some((_, ItemContent::Broken { reason })) =
-            yaml_item(b"kind: preset\nversion: [\n", &AgentBackends::native())
-        else {
+        let Some((_, ItemContent::Broken { reason })) = yaml_item(
+            b"kind: preset\nversion: [\n",
+            &AgentBackends::native(),
+            None,
+        ) else {
             panic!("the reader refuses it")
         };
         let message = reason.args["message"].as_str().unwrap();

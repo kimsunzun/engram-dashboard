@@ -65,6 +65,14 @@ pub trait Backends: Send + Sync {
 
     /// Every harness the registry accepts now with its answer, in registry order.
     fn all(&self, ctx: &CallCtx) -> Vec<(String, SettingsAnswer)>;
+
+    /// [`Backends::for_word`] without the loading wait: a harness still loading answers `Unavailable` with its loading
+    /// reason at once; any other answer is `for_word`'s, its harness calls within `ctx`. For a caller that must not
+    /// block — the service's construction, before the daemon's modules load (ADR-0441). The default is `for_word` (a
+    /// registry that never waits).
+    fn for_word_now(&self, word: &str, ctx: &CallCtx) -> SettingsAnswer {
+        self.for_word(word, ctx)
+    }
 }
 
 /// The reason of a harness that could not answer a settings question (`why` = its reason): a launch check fails closed on it
@@ -99,22 +107,18 @@ impl AgentBackends {
     pub fn native() -> Self {
         Self(Arc::new(NativeHarnesses))
     }
-}
 
-impl Backends for AgentBackends {
-    fn knows(&self, word: &str) -> bool {
-        self.0.known(word).is_ok()
-    }
-
-    fn for_word(&self, word: &str, ctx: &CallCtx) -> SettingsAnswer {
-        // ADR-0441: the no-wait known-id check first — a word no harness the doors accept has (unknown, or a plugin harness
-        //   that cannot launch yet) answers `Unknown` at once, never after a loading wait.
+    /// The settings answer for `word`: the harness looked up within `lookup` (how long a loading harness is waited for),
+    /// then asked for its view within `ctx`.
+    fn answer(&self, word: &str, lookup: &CallCtx, ctx: &CallCtx) -> SettingsAnswer {
+        // ADR-0441: the no-wait known-id check first — a word no harness the doors accept has (unknown, or an untrusted
+        //   third-party plugin harness — ADR-0453) answers `Unknown` at once, never after a loading wait.
         if self.0.known(word).is_err() {
             return SettingsAnswer::Unknown;
         }
-        match self.0.get(word, ctx) {
-            // A plugin harness that cannot launch yet answers like a word no harness has, as before plugins.
-            Err(HarnessUnavailable::Unknown | HarnessUnavailable::NotYetSupported) => {
+        match self.0.get(word, lookup) {
+            // An untrusted third-party plugin harness answers like a word no harness has, as before plugins.
+            Err(HarnessUnavailable::Unknown | HarnessUnavailable::Untrusted) => {
                 SettingsAnswer::Unknown
             }
             Err(other) => SettingsAnswer::Unavailable(other.to_string()),
@@ -124,6 +128,23 @@ impl Backends for AgentBackends {
                 Err(why) => SettingsAnswer::Unavailable(why.to_string()),
             },
         }
+    }
+}
+
+impl Backends for AgentBackends {
+    fn knows(&self, word: &str) -> bool {
+        self.0.known(word).is_ok()
+    }
+
+    fn for_word(&self, word: &str, ctx: &CallCtx) -> SettingsAnswer {
+        self.answer(word, ctx, ctx)
+    }
+
+    fn for_word_now(&self, word: &str, ctx: &CallCtx) -> SettingsAnswer {
+        // The lookup's deadline is now, so `get` does not wait (its contract: up to the shorter of the loading wait and
+        //   the deadline); the harness calls after it keep the caller's whole `ctx` — a loaded harness answers as ever,
+        //   never "past the deadline".
+        self.answer(word, &CallCtx::until(std::time::Instant::now()), ctx)
     }
 
     fn all(&self, ctx: &CallCtx) -> Vec<(String, SettingsAnswer)> {
@@ -151,8 +172,8 @@ pub(crate) mod fake {
 
     use engram_dashboard_agent::backend::settings_check::{
         CommandLine, ConfigOrigin, FolderEntry, FolderLoad, FolderLoadKind, FolderLoadSet,
-        FrontMatterParser, InstructionLoad, ModeLoads, NativePlaces, NativeSkillRoots, NoticeCodes,
-        SkillFormat,
+        FolderUnsure, FrontMatterParser, InstructionLoad, ModeLoads, NativePlaces,
+        NativeSkillRoots, NoticeCodes, SkillFormat, UnsureWhy,
     };
     use engram_dashboard_agent::backend::{CallCtx, HarnessCallError, SettingsView};
     use engram_dashboard_agent::launch::{Notice, Reason};
@@ -594,6 +615,9 @@ pub(crate) mod fake {
         /// The code of the notice `command_line_fits` answers for a line that fits — `None` (the default) = none.
         pub fit_notice: Option<&'static str>,
         pub append: bool,
+        /// Whether `folder_load_set` reads every listed file first, as a plugin harness's host does (ADR-0438), naming a
+        ///   failed read of the file it loads as `unsure`, as the native views do.
+        pub reads_every_file: bool,
     }
 
     impl Scripted {
@@ -614,6 +638,7 @@ pub(crate) mod fake {
                 hook_paths: Default::default(),
                 fit_notice: None,
                 append: false,
+                reads_every_file: false,
             }
         }
 
@@ -677,6 +702,23 @@ pub(crate) mod fake {
             _: &dyn FrontMatterParser,
             mode: AgentOutputFormat,
         ) -> FolderLoadSet {
+            let mut unsure = Vec::new();
+            if self.reads_every_file {
+                for entry in entries {
+                    let FolderEntry::File(path) = entry else {
+                        continue;
+                    };
+                    if let Err(error) = read(path) {
+                        if path == Path::new("RULES.md") {
+                            unsure.push(FolderUnsure {
+                                path: path.clone(),
+                                kind: Some(FolderLoadKind::Instructions),
+                                why: UnsureWhy::Unreadable(error.to_string()),
+                            });
+                        }
+                    }
+                }
+            }
             let rows: Vec<FolderLoad> = entries
                 .iter()
                 .filter_map(|entry| match entry {
@@ -693,10 +735,12 @@ pub(crate) mod fake {
                 AgentOutputFormat::StreamJson => FolderLoadSet {
                     loads: rows.clone(),
                     carried: rows,
+                    unsure,
                     ..FolderLoadSet::default()
                 },
                 AgentOutputFormat::Terminal => FolderLoadSet {
                     omitted: rows,
+                    unsure,
                     ..FolderLoadSet::default()
                 },
             }
@@ -876,10 +920,7 @@ mod tests {
     /// `get` (which may wait for a loading harness) — tag classification never waits (ADR-0441).
     #[test]
     fn for_word_answers_unknown_from_the_no_wait_check_without_asking_get() {
-        for refusal in [
-            HarnessUnavailable::Unknown,
-            HarnessUnavailable::NotYetSupported,
-        ] {
+        for refusal in [HarnessUnavailable::Unknown, HarnessUnavailable::Untrusted] {
             let port = Arc::new(Refuses(refusal.clone(), Default::default()));
             let backends = AgentBackends::new(port.clone());
             assert!(
@@ -897,15 +938,12 @@ mod tests {
         }
     }
 
-    /// The seam is tri-state (ADR-0441): an id no harness has — or a plugin harness that cannot launch yet — is today's
+    /// The seam is tri-state (ADR-0441): an id no harness has — or an untrusted third-party plugin harness — is today's
     /// unknown word; a harness that is loading, failed or switched off is a notice with its reason, never an unknown word.
     #[test]
     fn the_seam_answers_unknown_unavailable_or_ready() {
         let ctx = CallCtx::capped();
-        for unknown in [
-            HarnessUnavailable::Unknown,
-            HarnessUnavailable::NotYetSupported,
-        ] {
+        for unknown in [HarnessUnavailable::Unknown, HarnessUnavailable::Untrusted] {
             let backends = AgentBackends::new(Arc::new(Answers(unknown.clone())));
             assert!(
                 matches!(backends.for_word("x", &ctx), SettingsAnswer::Unknown),
@@ -931,6 +969,51 @@ mod tests {
         }
         assert!(matches!(
             AgentBackends::native().for_word("codex", &ctx),
+            SettingsAnswer::Ready(_)
+        ));
+    }
+
+    /// A port that records the deadline each lookup was given and answers `Loading`, or the native harness once loaded.
+    struct Records(std::sync::Mutex<Vec<std::time::Instant>>, bool);
+
+    impl HarnessLookup for Records {
+        fn get(&self, id: &str, ctx: &CallCtx) -> Result<HarnessHandle, HarnessUnavailable> {
+            self.0.lock().unwrap().push(ctx.deadline());
+            match self.1 {
+                true => NativeHarnesses.get(id, ctx),
+                false => Err(HarnessUnavailable::Loading),
+            }
+        }
+        fn known(&self, id: &str) -> Result<(), HarnessUnavailable> {
+            NativeHarnesses.known(id)
+        }
+        fn list(&self) -> Vec<HarnessListing> {
+            NativeHarnesses.list()
+        }
+    }
+
+    /// The no-wait lookup gives the registry a deadline already reached, so a loading harness answers at once as
+    /// loading; a loaded one still answers `Ready` (ADR-0441).
+    #[test]
+    fn for_word_now_never_waits_for_a_loading_harness_and_answers_a_loaded_one() {
+        let ctx = CallCtx::capped();
+        let loading = Arc::new(Records(Default::default(), false));
+        let asked = std::time::Instant::now();
+        match AgentBackends::new(loading.clone()).for_word_now("claude", &ctx) {
+            SettingsAnswer::Unavailable(why) => {
+                assert_eq!(why, HarnessUnavailable::Loading.to_string())
+            }
+            other => panic!("{other:?}"),
+        }
+        let given = loading.0.lock().unwrap().clone();
+        assert!(
+            given.len() == 1 && given[0] <= std::time::Instant::now() && given[0] >= asked,
+            "the lookup's deadline is now, not the caller's: {given:?}"
+        );
+        assert!(given[0] < ctx.deadline());
+        let loaded = Arc::new(Records(Default::default(), true));
+        assert!(matches!(
+            AgentBackends::new(loaded).for_word_now("claude", &ctx),
             SettingsAnswer::Ready(_)
         ));
     }

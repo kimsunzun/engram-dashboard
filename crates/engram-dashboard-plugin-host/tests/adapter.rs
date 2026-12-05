@@ -94,7 +94,7 @@ impl Loaded {
             data_root: root.join("data"),
         };
         std::fs::create_dir_all(&folders.data_root).unwrap();
-        let registry = HarnessRegistry::scan(&folders);
+        let registry = HarnessRegistry::scan(&folders, engram_dashboard_plugin_host::Trust::All);
         if let Some(live) = live {
             assert!(registry.set_live_bearers(live));
         }
@@ -497,6 +497,8 @@ fn a_guest_err_is_the_harness_refusal_and_chat_is_refused_typed() {
 fn terminal_launch_gets_placeholders_and_the_host_substitutes_them_and_adds_the_control_env() {
     let live = Arc::new(Live::default());
     let token = live.token();
+    // A live bearer as a profile `ENGRAM_*` value: had the guest been sent it, the secret check would refuse the call.
+    let profile_secret = live.token();
     let loaded = Loaded::new(Some(live));
     let full = loaded.harness("full");
     let program = loaded.program("adapter-full-program");
@@ -519,7 +521,7 @@ fn terminal_launch_gets_placeholders_and_the_host_substitutes_them_and_adds_the_
                     "ADAPTER_PROGRAM".into(),
                     program.to_string_lossy().into_owned(),
                 ),
-                ("ENGRAM_FROM_PROFILE".into(), "hidden".into()),
+                ("ENGRAM_FROM_PROFILE".into(), profile_secret.clone()),
             ],
             Some(endpoint(&token)),
             &artifacts,
@@ -564,8 +566,15 @@ fn terminal_launch_gets_placeholders_and_the_host_substitutes_them_and_adds_the_
     );
     assert_eq!(
         env_value(&spec.env, "ENGRAM_FROM_PROFILE"),
-        None,
-        "ENGRAM_* never reaches the guest"
+        Some(profile_secret.as_str()),
+        "a profile ENGRAM_* entry never reaches the guest (the call passed the secret check) but reaches the child"
+    );
+    assert_eq!(
+        spec.env
+            .iter()
+            .filter(|(name, _)| name == "ENGRAM_FROM_PROFILE")
+            .count(),
+        1
     );
     assert_eq!(spec.cwd, cwd);
 
@@ -1067,6 +1076,14 @@ impl ProbeSpawner for ReplySpawner {
             closed: false,
             oversleep: self.oversleep,
         }))
+    }
+
+    fn spawn_resolved(
+        &self,
+        cmd: &ProbeCommand,
+        deadline: Instant,
+    ) -> Result<Box<dyn ProbeChild>, ProbeError> {
+        self.spawn(cmd, deadline)
     }
 }
 

@@ -34,7 +34,7 @@ crates/engram-dashboard-agent/src/backend/mod.rs:21-22 · native-harness · S52.
 crates/engram-dashboard-agent/src/backend/mod.rs@enum InputEncoder · native-harness · S52.5
 crates/engram-dashboard-agent/src/backend/mod.rs@fn submit_sequence · native-harness · S52.5
 crates/engram-dashboard-agent/src/backend/mod.rs@fn submits_turn · native-harness · S52.5
-crates/engram-dashboard-agent/src/backend/native.rs:89 · native-harness · S52.5
+crates/engram-dashboard-agent/src/backend/native.rs:102 · native-harness · S52.5
 
 # ── third-party asset-format tokens (hooks.json's plugin-root variable, ADR-0420) — permanent ────────
 crates/engram-dashboard-agent/src/backend/hooks.rs@BRACED · asset-format · permanent

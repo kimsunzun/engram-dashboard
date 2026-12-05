@@ -1,5 +1,5 @@
 //! The agent harness registry port — how the stack reaches a harness by id. Injected, never global (tests inject fakes): the
-//! daemon fills it from the native registrations and the plugin host; assemblies that scan no plugin folder plug
+//! daemon fills it from the plugin host (the built-in plugin, then the scanned ones); assemblies that scan no plugin folder plug
 //! [`crate::backend::native::NativeHarnesses`]. No async runtime here (gate 7) — [`HarnessLookup::get`] waits on the calling
 //! thread, so it is never called from an async task.
 //!
@@ -28,8 +28,10 @@ pub enum HarnessUnavailable {
     Unknown,
     /// Its module is still loading (after the wait).
     Loading,
-    /// A plugin harness — plugin harnesses cannot launch yet.
-    NotYetSupported,
+    /// A third-party plugin harness — it runs only after the user trusted its plugin, which the host cannot record yet
+    ///   (ADR-0453): listed, never launched.
+    // ADR-0453
+    Untrusted,
     /// Its plugin failed to load — the reason.
     Error(String),
     /// Its plugin was switched off — the reason.
@@ -41,9 +43,9 @@ impl std::fmt::Display for HarnessUnavailable {
         match self {
             HarnessUnavailable::Unknown => f.write_str("no agent harness has this id"),
             HarnessUnavailable::Loading => f.write_str("the agent harness is still loading"),
-            HarnessUnavailable::NotYetSupported => {
-                f.write_str("this agent harness is available in a later version")
-            }
+            HarnessUnavailable::Untrusted => f.write_str(
+                "this agent harness comes from a third-party plugin that is not trusted yet",
+            ),
             HarnessUnavailable::Error(why) | HarnessUnavailable::Disabled(why) => f.write_str(why),
         }
     }
@@ -91,8 +93,9 @@ pub trait HarnessLookup: Send + Sync {
     ///   then is `Loading`. ★Blocks the calling thread — never call it on an async task★.
     fn get(&self, id: &str, ctx: &CallCtx) -> Result<HarnessHandle, HarnessUnavailable>;
 
-    /// The no-wait door check: `Ok` = the creation doors accept this id now. `Err` is `Unknown` or `NotYetSupported` — the doors
-    ///   answer both with the unknown-harness wording ([`unknown_id_text`]).
+    /// The no-wait door check: `Ok` = the creation doors accept this id now, whatever its load state ([`HarnessLookup::get`]
+    ///   reports the state). `Err` is `Unknown` or `Untrusted` — the doors answer both with the unknown-harness wording
+    ///   ([`unknown_id_text`]).
     fn known(&self, id: &str) -> Result<(), HarnessUnavailable>;
 
     /// Every harness, built-in first, then the scanned plugins in scan order (a plugin that admitted no harness — an

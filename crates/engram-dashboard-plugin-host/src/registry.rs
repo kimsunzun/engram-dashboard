@@ -7,12 +7,18 @@
 //! ([`manifest::read_plugin_file`]); icons are read after every module has loaded, so an icon read never keeps a
 //! module `loading`.
 //!
-//! Folders: `<install>/plugins/` first, then `<data>/plugins/`, each in name order. A plugin whose plugin id or one of
-//! whose harness ids an earlier plugin already holds is an error for that plugin — so the install folder wins over the
-//! data folder. The registry is fixed after the scan (only plugin states change), so a lookup takes no lock and hands
+//! Folders: `<install>/plugins/` first — its built-in plugin ([`BUILTIN_PLUGIN_FOLDER`]) before anything else — then
+//! `<data>/plugins/`, each in name order. A plugin whose plugin id or one of whose harness ids an earlier plugin already
+//! holds is an error for that plugin — so the built-in plugin's ids win, and the install folder wins over the data folder.
+//! Only the built-in plugin may hold the ids the host reserves; it alone serves chat mode through the native chat path its
+//! manifest names (`routed`). The registry is fixed after the scan (only plugin states change), so a lookup takes no lock and hands
 //! out an owned [`PluginHarness`].
+//!
+//! Trust ([`Trust`], ADR-0453): a scan that trusts only the built-in plugin admits every other plugin `Disabled`
+//! ([`NOT_TRUSTED`]) — its module is never compiled, started or asked anything, `overrides()` included.
 // ADR-0436
 // ADR-0439
+// ADR-0453
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
@@ -21,9 +27,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use engram_dashboard_agent::backend::{native, AgentHarness};
+
 use crate::harness::PluginHarness;
 use crate::imports::PluginImports;
 use crate::manifest::{self, Manifest};
+use crate::routed::RoutedHarness;
 use crate::runtime::{self, CallError, HostEngine, PluginShared, PluginState, StateSignal};
 use crate::secret::{BearerSlot, LiveBearers};
 
@@ -34,6 +43,26 @@ const MAX_ICON_BYTES: u64 = 256 * 1024;
 /// The largest module file read. The test plugins, built like the built-in one, are 141–149 KB (measured 2026-12-03);
 /// this leaves room for a guest a hundred times larger.
 const MAX_WASM_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The built-in plugin's folder name under `<install>/plugins/` — `scripts/build-release.ps1` ships a folder of this name
+/// and `scripts/build-plugins.mjs` builds its module.
+// ADR-0436
+pub const BUILTIN_PLUGIN_FOLDER: &str = "builtin-agent-harnesses";
+
+/// The reason of a third-party plugin a [`Trust::BuiltinOnly`] scan admits switched off.
+// ADR-0453
+pub const NOT_TRUSTED: &str = "not trusted";
+
+/// Which plugins a scan lets run code. The built-in plugin always may (ADR-0453 decision 3).
+// ADR-0453
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trust {
+    /// Every admitted plugin loads — test registries and tools.
+    All,
+    /// Only the built-in plugin loads; every other admitted plugin is `Disabled` ([`NOT_TRUSTED`]) from the scan on, so
+    /// none of its code ever runs. The daemon's scan until the user can trust a plugin (T-165).
+    BuiltinOnly,
+}
 
 /// Where plugins are looked for, and the data folder the file imports refuse.
 #[derive(Debug, Clone)]
@@ -69,6 +98,8 @@ pub struct HarnessRow {
     /// Whether this row is the harness the registry admitted under `id` — `false` for a row of a plugin refused for a taken
     /// or reserved id, or whose manifest could not be read.
     pub admitted: bool,
+    /// Whether the row comes from the built-in plugin (its folder in the install folder).
+    pub builtin: bool,
 }
 
 struct Plugin {
@@ -79,6 +110,8 @@ struct Plugin {
     /// Whether the scan admitted this plugin — its plugin id and harness ids are its own in the registry. Fixed by the
     /// scan: a later load error keeps it admitted.
     admitted: bool,
+    /// Whether this is the install folder's built-in plugin ([`BUILTIN_PLUGIN_FOLDER`]).
+    builtin: bool,
     /// Harness id → icon data URI; set by [`HarnessRegistry::load_icons`].
     icons: OnceLock<BTreeMap<String, Arc<str>>>,
 }
@@ -90,6 +123,8 @@ type LoadHold = Box<dyn Fn(&str) + Send + Sync>;
 pub struct HarnessRegistry {
     plugins: Vec<Plugin>,
     harnesses: BTreeMap<String, PluginHarness>,
+    /// The harness ids the built-in plugin admitted.
+    builtin_ids: BTreeSet<String>,
     /// Every plugin's state changes ([`HarnessRegistry::revision`] · [`HarnessRegistry::on_change`]).
     signal: Arc<StateSignal>,
     data_root_final: Option<PathBuf>,
@@ -108,21 +143,26 @@ pub struct HarnessRegistry {
 }
 
 impl HarnessRegistry {
-    /// Reads every manifest under `folders` — no module is compiled. Plugins with a module are `Loading`; manifest-only
-    /// plugins are `Ready`; a bad manifest, an unsupported api or a taken id is `Error`.
-    pub fn scan(folders: &PluginFolders) -> Self {
-        Self::scan_reserving(folders, &[])
+    /// Reads every manifest under `folders` — no module is compiled. Plugins with a module that `trust` lets load are
+    /// `Loading`; manifest-only plugins are `Ready`; a plugin `trust` keeps from running is `Disabled` ([`NOT_TRUSTED`]);
+    /// a bad manifest, an unsupported api or a taken id is `Error`.
+    // ADR-0453: no default — every caller says which plugins may run code.
+    pub fn scan(folders: &PluginFolders, trust: Trust) -> Self {
+        Self::scan_reserving(folders, &[], trust)
     }
 
     /// [`HarnessRegistry::scan`] where the harness ids in `reserved` belong to the host (its built-in harnesses): a plugin
-    /// claiming one is that plugin's `Error` ("taken by a built-in harness"), and its manifest supplies nothing for it.
+    /// other than the built-in one claiming one is that plugin's `Error` ("taken by a built-in harness"), and its manifest
+    /// supplies nothing for it.
     // ADR-0441
-    pub fn scan_reserving(folders: &PluginFolders, reserved: &[&str]) -> Self {
+    // ADR-0453
+    pub fn scan_reserving(folders: &PluginFolders, reserved: &[&str], trust: Trust) -> Self {
         let signal = Arc::new(StateSignal::default());
         let bearers = Arc::new(BearerSlot::default());
         let started = Instant::now();
         let mut plugins = Vec::new();
         let mut harnesses = BTreeMap::new();
+        let mut builtin_ids = BTreeSet::new();
         let mut plugin_ids = BTreeSet::new();
         // One folder is scanned once: a data folder that is the install folder would list each plugin twice.
         let data_is_install = folders
@@ -133,9 +173,10 @@ impl HarnessRegistry {
             .install
             .iter()
             .flat_map(|dir| {
-                plugin_folders(dir)
-                    .into_iter()
-                    .map(|f| (f, Origin::Install))
+                let mut found = plugin_folders(dir);
+                // ADR-0436: the built-in manifest is admitted first, so its ids win the registry order.
+                found.sort_by_key(|f| !is_builtin_folder(f));
+                found.into_iter().map(|f| (f, Origin::Install))
             })
             .chain(
                 (!data_is_install)
@@ -150,10 +191,21 @@ impl HarnessRegistry {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            let builtin = origin == Origin::Install && is_builtin_folder(&folder);
             let (manifest, state) = match manifest::read_manifest(&folder) {
                 Err(why) => (None, PluginState::Error(why)),
                 Ok(manifest) => {
-                    let state = admit(&manifest, &plugin_ids, &harnesses, origin, reserved);
+                    // ADR-0441: the reserved ids are the built-in plugin's.
+                    let reserved = if builtin { &[][..] } else { reserved };
+                    let state = match admit(&manifest, &plugin_ids, &harnesses, origin, reserved) {
+                        // ADR-0453: never `Loading`, so `load_modules` never picks it up — no code of it runs.
+                        PluginState::Loading | PluginState::Ready
+                            if !builtin && trust == Trust::BuiltinOnly =>
+                        {
+                            PluginState::Disabled(NOT_TRUSTED.to_owned())
+                        }
+                        state => state,
+                    };
                     (Some(manifest), state)
                 }
             };
@@ -169,6 +221,9 @@ impl HarnessRegistry {
             if let Some(manifest) = manifest.as_ref().filter(|_| admitted) {
                 plugin_ids.insert(manifest.id.clone());
                 for harness in &manifest.agent_harnesses {
+                    if builtin {
+                        builtin_ids.insert(harness.id.clone());
+                    }
                     harnesses.insert(
                         harness.id.clone(),
                         PluginHarness::new(
@@ -189,6 +244,7 @@ impl HarnessRegistry {
                 folder_name,
                 manifest,
                 admitted,
+                builtin,
                 icons: OnceLock::new(),
             });
         }
@@ -205,6 +261,7 @@ impl HarnessRegistry {
         Self {
             plugins,
             harnesses,
+            builtin_ids,
             signal,
             data_root_final,
             shut_down: AtomicBool::new(false),
@@ -388,6 +445,55 @@ impl HarnessRegistry {
         self.harnesses.get(id).cloned()
     }
 
+    /// Whether the built-in plugin admitted harness `id`.
+    pub fn is_builtin(&self, id: &str) -> bool {
+        self.builtin_ids.contains(id)
+    }
+
+    /// Harness `id` as the agent crate's harness: a built-in harness whose manifest names a native chat path serves its chat
+    /// mode there and every other answer from the plugin ([`crate::RoutedHarness`]); any other harness is the plugin
+    /// harness alone. `None` = no admitted harness has this id.
+    // ADR-0441
+    pub fn agent_harness(&self, id: &str) -> Option<Arc<dyn AgentHarness>> {
+        let plugin = self.get(id)?;
+        Some(match self.legacy_chat(id) {
+            Some(chat) => Arc::new(RoutedHarness::new(plugin, chat)),
+            None => Arc::new(plugin),
+        })
+    }
+
+    /// The modes harness `id` launches in through [`HarnessRegistry::agent_harness`]: `terminal` when its manifest has a
+    /// terminal table, `chat` when it is served by a native chat path — the plugin harness itself has no chat mode yet.
+    pub fn launch_modes(&self, id: &str) -> Vec<&'static str> {
+        let Some(harness) = self.harnesses.get(id) else {
+            return Vec::new();
+        };
+        let mut modes = Vec::new();
+        if harness.manifest().terminal.is_some() {
+            modes.push("terminal");
+        }
+        if self.legacy_chat(id).is_some() {
+            modes.push("chat");
+        }
+        modes
+    }
+
+    /// The native chat path of built-in harness `id`, by the `legacy` key of its manifest's chat table.
+    fn legacy_chat(&self, id: &str) -> Option<Arc<dyn AgentHarness>> {
+        if !self.is_builtin(id) {
+            return None;
+        }
+        let mechanism = self
+            .harnesses
+            .get(id)?
+            .manifest()
+            .chat
+            .as_ref()?
+            .legacy
+            .as_deref()?;
+        native::legacy_chat(mechanism)
+    }
+
     /// The state of harness `id` once it is no longer `Loading`, or `Loading` when `until` comes first; `None` = no admitted
     /// harness has this id. Blocks the calling thread — never call it on an async task. A state change ends the wait.
     // ADR-0441
@@ -438,6 +544,7 @@ impl HarnessRegistry {
                                 .and_then(|icons| icons.get(&harness.id))
                                 .cloned(),
                             admitted: true,
+                            builtin: plugin.builtin,
                         }
                     }))
                 }
@@ -464,6 +571,7 @@ impl HarnessRegistry {
                         state,
                         icon: None,
                         admitted: false,
+                        builtin: plugin.builtin,
                     })
                 }
             }
@@ -550,6 +658,13 @@ fn admit(
         };
     }
     PluginState::Loading
+}
+
+/// Whether `folder` (a plugin folder of the install folder) is the built-in plugin's.
+fn is_builtin_folder(folder: &Path) -> bool {
+    folder
+        .file_name()
+        .is_some_and(|name| name == BUILTIN_PLUGIN_FOLDER)
 }
 
 /// Whether `a` and `b` name one folder — compared as canonical paths when both resolve, else as given.
@@ -663,7 +778,7 @@ mod tests {
         plugin(&f.data, "b", "beta", &["one"], "");
         plugin(&f.data, "c", "gamma", &["two"], "");
         plugin(&f.data, "d", "delta", &["two"], "");
-        let registry = HarnessRegistry::scan(&f);
+        let registry = HarnessRegistry::scan(&f, Trust::All);
         let rows = registry.list();
         assert_eq!(state_of(&rows, "one", "alpha"), PluginState::Ready);
         // A refused plugin is one diagnostic row under its folder name — never a second row of the id it lost.
@@ -708,7 +823,7 @@ mod tests {
             "id = \"future\"\nversion = \"1\"\napi = \"9.0.0\"\n[[agent_harnesses]]\nid = \"fut\"\nname = \"F\"\n",
         )
         .unwrap();
-        let rows = HarnessRegistry::scan(&f).list();
+        let rows = HarnessRegistry::scan(&f, Trust::All).list();
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(rows[0].id, "broken");
         assert!(rows[0].modes.is_empty());
@@ -723,7 +838,7 @@ mod tests {
         let root = temp_dir("loading");
         let f = folders(&root);
         plugin(&f.data, "w", "w", &["wh"], "wasm = \"plugin.wasm\"\n");
-        let registry = HarnessRegistry::scan(&f);
+        let registry = HarnessRegistry::scan(&f, Trust::All);
         let harness = registry.get("wh").unwrap();
         assert_eq!(harness.state(), PluginState::Loading);
         let deadline = Instant::now() + Duration::from_secs(1);
@@ -745,7 +860,7 @@ mod tests {
         let f = folders(&root);
         plugin(&f.data, "a", "a", &["claude", "mine"], "");
         plugin(&f.data, "b", "b", &["other"], "");
-        let registry = HarnessRegistry::scan_reserving(&f, &["claude", "codex"]);
+        let registry = HarnessRegistry::scan_reserving(&f, &["claude", "codex"], Trust::All);
         let rows = registry.list();
         // One diagnostic row for the refused plugin, named by its folder — no row under the reserved id and nothing from
         //   its manifest.
@@ -773,7 +888,7 @@ mod tests {
         let f = folders(&root);
         std::fs::create_dir_all(f.data.join("claude")).unwrap();
         std::fs::write(f.data.join("claude").join("plugin.toml"), "id = 3").unwrap();
-        let rows = HarnessRegistry::scan_reserving(&f, &["claude", "codex"]).list();
+        let rows = HarnessRegistry::scan_reserving(&f, &["claude", "codex"], Trust::All).list();
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].id, f.data.join("claude").display().to_string());
         assert!(matches!(&rows[0].state, PluginState::Error(_)));
@@ -788,7 +903,7 @@ mod tests {
         let f = folders(&root);
         plugin(f.install.as_ref().unwrap(), "a", "alpha", &["one"], "");
         plugin(&f.data, "a-copy", "alpha", &["one"], "");
-        let rows = HarnessRegistry::scan(&f).list();
+        let rows = HarnessRegistry::scan(&f, Trust::All).list();
         assert_eq!(rows.len(), 2, "{rows:?}");
         let one: Vec<_> = rows.iter().filter(|r| r.id == "one").collect();
         assert_eq!(one.len(), 1, "{rows:?}");
@@ -809,7 +924,7 @@ mod tests {
             std::fs::create_dir_all(dir.join("broken")).unwrap();
             std::fs::write(dir.join("broken").join("plugin.toml"), "id = 3").unwrap();
         }
-        let rows = HarnessRegistry::scan(&f).list();
+        let rows = HarnessRegistry::scan(&f, Trust::All).list();
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(rows[0].id, "broken");
         assert_eq!(rows[1].id, f.data.join("broken").display().to_string());
@@ -833,7 +948,7 @@ mod tests {
             data: root.join("x").join("..").join("plugins"),
             data_root: root.clone(),
         };
-        let rows = HarnessRegistry::scan_reserving(&f, &["claude"]).list();
+        let rows = HarnessRegistry::scan_reserving(&f, &["claude"], Trust::All).list();
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].id, install.join("claude").display().to_string());
         std::fs::remove_dir_all(&root).unwrap();
@@ -846,7 +961,7 @@ mod tests {
         let root = temp_dir("wait");
         let f = folders(&root);
         plugin(&f.data, "w", "w", &["wh"], "wasm = \"plugin.wasm\"\n");
-        let registry = Arc::new(HarnessRegistry::scan(&f));
+        let registry = Arc::new(HarnessRegistry::scan(&f, Trust::All));
         assert_eq!(registry.wait_while_loading("nope", Instant::now()), None);
 
         let started = Instant::now();
@@ -880,7 +995,9 @@ mod tests {
     #[test]
     fn a_missing_plugin_folder_lists_nothing() {
         let root = temp_dir("none");
-        assert!(HarnessRegistry::scan(&folders(&root)).list().is_empty());
+        assert!(HarnessRegistry::scan(&folders(&root), Trust::All)
+            .list()
+            .is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -904,7 +1021,7 @@ mod tests {
         let f = folders(&root);
         let folder = icon_plugin(&f, &[("h", "i.svg")]);
         std::fs::write(folder.join("i.svg"), "<svg/>").unwrap();
-        let registry = HarnessRegistry::scan(&f);
+        let registry = HarnessRegistry::scan(&f, Trust::All);
         assert_eq!(registry.list()[0].icon, None, "the scan read an icon");
         registry.load_icons();
         assert_eq!(
@@ -920,7 +1037,7 @@ mod tests {
         let f = folders(&root);
         let folder = icon_plugin(&f, &[("a", "i.svg"), ("b", "i.svg")]);
         std::fs::write(folder.join("i.svg"), "<svg/>").unwrap();
-        let registry = HarnessRegistry::scan(&f);
+        let registry = HarnessRegistry::scan(&f, Trust::All);
         registry.load_icons();
         let rows = registry.list();
         let (a, b) = (rows[0].icon.clone().unwrap(), rows[1].icon.clone().unwrap());
@@ -945,7 +1062,7 @@ mod tests {
                 .unwrap_err()
                 .contains("outside the plugin folder")
         );
-        let registry = HarnessRegistry::scan(&f);
+        let registry = HarnessRegistry::scan(&f, Trust::All);
         registry.load_icons();
         let rows = registry.list();
         assert_eq!(rows[0].icon, None, "{rows:?}");
@@ -970,7 +1087,7 @@ mod tests {
                 .unwrap_err()
                 .contains("limit")
         );
-        let registry = HarnessRegistry::scan(&f);
+        let registry = HarnessRegistry::scan(&f, Trust::All);
         registry.load_icons();
         let rows = registry.list();
         assert_eq!(rows[0].icon, None, "an oversized icon was sent");
@@ -998,7 +1115,7 @@ mod tests {
         let f = folders(&root);
         plugin(&f.data, "w", "w", &["wh"], "wasm = \"plugin.wasm\"\n");
         plugin(&f.data, "m", "m", &["mh"], "");
-        let registry = HarnessRegistry::scan(&f);
+        let registry = HarnessRegistry::scan(&f, Trust::All);
         registry.fail_loading("plugin load thread not started: test");
         let rows = registry.list();
         assert_eq!(
@@ -1015,7 +1132,7 @@ mod tests {
         let f = folders(&root);
         let folder = icon_plugin(&f, &[("h", "i.svg")]);
         std::fs::write(folder.join("i.svg"), "<svg/>").unwrap();
-        let registry = HarnessRegistry::scan(&f);
+        let registry = HarnessRegistry::scan(&f, Trust::All);
         registry.shutdown();
         registry.load_icons();
         assert_eq!(registry.list()[0].icon, None);
@@ -1027,7 +1144,7 @@ mod tests {
         let root = temp_dir("after-shutdown");
         let f = folders(&root);
         plugin(&f.data, "w", "w", &["wh"], "wasm = \"plugin.wasm\"\n");
-        let registry = HarnessRegistry::scan(&f);
+        let registry = HarnessRegistry::scan(&f, Trust::All);
         registry.shutdown();
         registry.load_modules(&HostEngine::new(None).unwrap());
         assert!(

@@ -222,6 +222,7 @@ impl LibraryService {
             &HashMap::new(),
             &read,
             &*self.values.backends,
+            None,
             SystemTime::now(),
         )
         .entries

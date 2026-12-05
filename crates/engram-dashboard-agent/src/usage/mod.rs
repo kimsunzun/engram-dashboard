@@ -37,8 +37,8 @@ pub use text::{display_text, has_word};
 /// ★The canonical spelling is the single `&'static str` the vendor declared★ — incoming words (wire lowercase · bus capitalized) are
 ///   folded to it before use as a key; an unfolded key makes the two entrances hit different entries.
 /// ★Only `&'static str` is accepted, on purpose — do not widen to `String`★: a string from disk · wire cannot make a key (unless leaked),
-///   so it must go through the canonical form. Literals cannot be blocked — only vendor declarations and test doubles should call `new`
-///   (the daemon doing so violates ADR-0004).
+///   so it must go through the canonical form. Literals cannot be blocked — only vendor declarations, test doubles and the daemon's
+///   registry prober (it interns an admitted harness id once) call `new`; the daemon spelling a vendor literal violates ADR-0004.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UsageVendorKey(&'static str);
 

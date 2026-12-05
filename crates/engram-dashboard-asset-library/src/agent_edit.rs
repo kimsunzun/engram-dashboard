@@ -57,7 +57,7 @@ use crate::launch::sha256_hex;
 use crate::mounts::{Mount, MountName, Mounts};
 use crate::path::{AssetRef, BuiltinId};
 use crate::resolve::{
-    ref_key, resolve, CatalogLookup, Looked, Lookup, MountStates, Problem, RefKey, Resolution,
+    ref_key, CatalogLookup, Looked, Lookup, MountStates, Prepared, Problem, RefKey, Resolution,
     ResolvedFolder, TagRule, Target,
 };
 use crate::{
@@ -128,7 +128,8 @@ pub struct NewPresets {
 struct PendingAgentView {
     profile: AgentProfile,
     workspace_lock: Option<WorkspaceLock>,
-    resolution: Option<Resolution>,
+    /// The committed attachments' resolution as taken inside the change — resolved outside it (ADR-0441).
+    resolution: Option<Prepared>,
     /// The mounts its link probes run in.
     mounts: Mounts,
     /// The mounts the committed attachments reach that the edit did not stat before its change — another writer
@@ -510,7 +511,7 @@ impl LibraryService {
         };
         let unprobed = before.unprobed(catalog, mounts, &committed, self.tag_rule(&committed));
         let states = before.states(mounts, |name| mounts.seen(name));
-        let resolution = self.resolve_profile(&committed, &lookup, states);
+        let resolution = self.prepare_profile(&committed, &lookup, states);
         let pending = PendingAgentView {
             profile: committed,
             workspace_lock,
@@ -531,32 +532,41 @@ impl LibraryService {
         let PendingAgentView {
             profile,
             workspace_lock,
-            mut resolution,
+            resolution: prepared,
             mut mounts,
             unprobed,
         } = pending;
-        if !unprobed.is_empty() {
+        let mut resolution = if unprobed.is_empty() {
+            prepared.map(|prepared| {
+                let resolution = prepared.resolve(&*self.values.backends, &CallCtx::capped());
+                self.keep_rechecked(&resolution);
+                resolution
+            })
+        } else {
             let mut seen = before.seen;
             seen.extend(self.stat_reached(&self.io.begin_read(), &unprobed));
             let seen = RootSeen {
                 joined: before.joined,
                 seen,
             };
+            let resolution;
             (resolution, mounts) = self.resolve_committed(&profile, &seen);
-        }
+            resolution
+        };
         if let Some(resolution) = &mut resolution {
             self.settle_resolution(resolution, &mounts);
         }
         view_of(&profile, workspace_lock, resolution)
     }
 
-    /// `profile`'s attachments resolved under one read lock with the mount stats of `seen`, and the mounts it read.
+    /// `profile`'s attachments taken under one read lock with the mount stats of `seen` and resolved after it (ADR-0441),
+    /// and the mounts it read.
     fn resolve_committed(
         &self,
         profile: &AgentProfile,
         seen: &RootSeen,
     ) -> (Option<Resolution>, Mounts) {
-        self.gate.with_read(|state| {
+        let (prepared, mounts) = self.gate.with_read(|state| {
             let lookup = CatalogLookup {
                 catalog: &state.catalog,
                 mounts: &state.mounts,
@@ -564,20 +574,26 @@ impl LibraryService {
             };
             let states = seen.states(&state.mounts, |name| state.seen(name));
             (
-                self.resolve_profile(profile, &lookup, states),
+                self.prepare_profile(profile, &lookup, states),
                 state.mounts.clone(),
             )
-        })
+        });
+        let resolution = prepared.map(|prepared| {
+            let resolution = prepared.resolve(&*self.values.backends, &CallCtx::capped());
+            self.keep_rechecked(&resolution);
+            resolution
+        });
+        (resolution, mounts)
     }
 
-    /// `profile`'s attachments resolved over `lookup` under the mount states `states` (`None` = it takes no preset) —
-    /// the answer view's resolution.
-    fn resolve_profile(
+    /// What resolving `profile`'s attachments over `lookup` under the mount states `states` reads, taken while `lookup`'s
+    /// lock is held (`None` = it takes no preset) — the answer view's resolution, resolved after the lock (ADR-0441).
+    fn prepare_profile(
         &self,
         profile: &AgentProfile,
         lookup: &CatalogLookup<'_>,
         states: MountStates,
-    ) -> Option<Resolution> {
+    ) -> Option<Prepared> {
         self.want_of(profile).map(|want| {
             let target = Target {
                 backend: want.backend,
@@ -587,7 +603,7 @@ impl LibraryService {
                 unparsed: want.unparsed,
                 mounts: states,
             };
-            resolve(&target, lookup, &*self.values.backends, &CallCtx::capped())
+            Prepared::take(target, lookup)
         })
     }
 }

@@ -2410,7 +2410,7 @@ pub const NEW_AGENT_OUTPUT_FORMAT: CoreAgentOutputFormat = CoreAgentOutputFormat
 // ★No LLM creation policy★ — no door asks whether this surface creates a known harness: that check never refused anything
 //   and was removed (ADR-0448 decision 3). A creation limit, if one is ever needed, is a caller-side design in a new ADR,
 //   not a per-harness flag.
-// ★Every door refuses an id the registry does not accept now★ — unknown, or a plugin harness that cannot launch yet —
+// ★Every door refuses an id the registry does not accept now★ — unknown, or an untrusted third-party plugin harness —
 //   with the unknown-harness wording ([`crate::harness_lookup::unknown_id_text`]), before anything is registered and
 //   with no wait (ADR-0441 decision 3 · ADR-0448 decision 4). The doors:
 //   ① `agent.new` ([`verb_new`]).
@@ -2424,7 +2424,7 @@ pub const NEW_AGENT_OUTPUT_FORMAT: CoreAgentOutputFormat = CoreAgentOutputFormat
 //   harness — no id check.
 
 /// The id check every creation door runs first: folded like every entry, `Ok(id)` when the registry accepts it now, else
-/// `INVALID_ARGUMENT` with the unknown-harness wording (a plugin harness that cannot launch yet is refused the same way).
+/// `INVALID_ARGUMENT` with the unknown-harness wording (an untrusted third-party plugin harness is refused the same way).
 // ADR-0441
 fn door_id(harnesses: &dyn HarnessLookup, raw: &str) -> Result<String, CommandError> {
     let id = fold_harness_id(raw);
@@ -4156,7 +4156,7 @@ mod tests {
     }
 
     /// Fake harness registry port — answers the planted rows (the native ones by default); an id the doors accept is one
-    /// whose row is selectable, any other listed id is a plugin harness that cannot launch yet.
+    /// whose row is selectable, any other listed id is an untrusted third-party plugin harness.
     struct FakeHarnesses(Vec<HarnessListing>);
 
     impl Default for FakeHarnesses {
@@ -4166,8 +4166,8 @@ mod tests {
     }
 
     impl FakeHarnesses {
-        /// The native rows plus a plugin harness `gemini` that is listed but cannot launch yet (`NotYetSupported`).
-        fn with_a_not_yet_supported_plugin() -> Self {
+        /// The native rows plus a third-party plugin harness `gemini` that is listed but not trusted (`Untrusted`).
+        fn with_an_untrusted_plugin() -> Self {
             let mut rows = crate::backend::native::native_listings();
             rows.push(HarnessListing {
                 id: "gemini".to_owned(),
@@ -4199,7 +4199,7 @@ mod tests {
         fn known(&self, id: &str) -> Result<(), crate::harness_lookup::HarnessUnavailable> {
             match self.0.iter().find(|row| row.id == fold_harness_id(id)) {
                 Some(row) if row.selectable => Ok(()),
-                Some(_) => Err(crate::harness_lookup::HarnessUnavailable::NotYetSupported),
+                Some(_) => Err(crate::harness_lookup::HarnessUnavailable::Untrusted),
                 None => Err(crate::harness_lookup::HarnessUnavailable::Unknown),
             }
         }
@@ -5436,12 +5436,12 @@ mod tests {
         assert_eq!(*notify.calls.lock().unwrap(), 0);
     }
 
-    /// The original's harness passes the door check: an unknown id and a plugin harness that cannot launch yet are refused
+    /// The original's harness passes the door check: an unknown id and an untrusted third-party plugin harness are refused
     /// with the unknown-harness wording before the host is called — no profile behind, nothing announced; a native original
     /// is copied (ADR-0441 decision 3 · ADR-0448 decision 4).
     // ADR-0448
     #[test]
-    fn duplicate_refuses_an_unknown_or_not_yet_supported_harness_like_an_unknown_id() {
+    fn duplicate_refuses_an_unknown_or_untrusted_harness_like_an_unknown_id() {
         for (name, id) in [("gem", "gemini"), ("old", "retired")] {
             let host = FakeHost::new();
             host.with_status_command(
@@ -5451,7 +5451,7 @@ mod tests {
                 AgentLaunch::harness(id, CoreAgentOutputFormat::Terminal, vec![]),
             );
             let (table, notify) =
-                wiring_with_harnesses(&host, FakeHarnesses::with_a_not_yet_supported_plugin());
+                wiring_with_harnesses(&host, FakeHarnesses::with_an_untrusted_plugin());
             let before = host.profiles.lock().unwrap().len();
 
             let err = call(&table, "agent.duplicate", json!({ "target": name })).expect_err(id);
@@ -5481,7 +5481,7 @@ mod tests {
             AgentLaunch::harness("codex", CoreAgentOutputFormat::Terminal, vec![]),
         );
         let (table, notify) =
-            wiring_with_harnesses(&host, FakeHarnesses::with_a_not_yet_supported_plugin());
+            wiring_with_harnesses(&host, FakeHarnesses::with_an_untrusted_plugin());
         call(&table, "agent.duplicate", json!({ "target": "cx" }))
             .expect("a native original is copied");
         assert_eq!(host.duplicate_calls.lock().unwrap().len(), 1);
@@ -5576,14 +5576,14 @@ mod tests {
         assert_eq!(*notify.calls.lock().unwrap(), 0);
     }
 
-    /// The bus cwd arm refuses a plugin harness that cannot launch yet exactly like an unknown id — no profile behind
+    /// The bus cwd arm refuses an untrusted third-party plugin harness exactly like an unknown id — no profile behind
     /// (ADR-0441 decision 3 · ADR-0448 decision 4).
     // ADR-0448
     #[test]
-    fn the_bus_cwd_arm_refuses_a_not_yet_supported_harness_like_an_unknown_id() {
+    fn the_bus_cwd_arm_refuses_an_untrusted_harness_like_an_unknown_id() {
         let host = FakeHost::new();
         let (table, notify) =
-            wiring_with_harnesses(&host, FakeHarnesses::with_a_not_yet_supported_plugin());
+            wiring_with_harnesses(&host, FakeHarnesses::with_an_untrusted_plugin());
         for word in ["gemini", " Gemini ", "retired"] {
             let err = call(
                 &table,
@@ -5612,10 +5612,10 @@ mod tests {
         assert_eq!(*notify.calls.lock().unwrap(), 0);
     }
 
-    /// `agent.new` refuses a plugin harness that cannot launch yet exactly like an unknown id — with the unknown-harness
+    /// `agent.new` refuses an untrusted third-party plugin harness exactly like an unknown id — with the unknown-harness
     /// wording, registering nothing (ADR-0441: no profile that could never wake).
     #[test]
-    fn new_refuses_a_plugin_harness_that_cannot_launch_yet_like_an_unknown_id() {
+    fn new_refuses_an_untrusted_harness_like_an_unknown_id() {
         let mut rows = crate::backend::native::native_listings();
         rows.push(HarnessListing {
             id: "gemini".into(),
@@ -5936,11 +5936,11 @@ mod tests {
         assert_eq!(*notify.calls.lock().unwrap(), 0);
     }
 
-    /// An id the registry does not accept — unknown, or a plugin harness that cannot launch yet — is refused at the door
+    /// An id the registry does not accept — unknown, or an untrusted third-party plugin harness — is refused at the door
     /// with the unknown-harness wording; the host is not called. Any spelling of a native id creates it.
     // ADR-0441
     #[test]
-    fn the_body_refuses_an_unknown_or_not_yet_supported_id_at_the_door() {
+    fn the_body_refuses_an_unknown_or_untrusted_id_at_the_door() {
         let mut rows = crate::backend::native::native_listings();
         rows.push(HarnessListing {
             id: "gemini".to_owned(),

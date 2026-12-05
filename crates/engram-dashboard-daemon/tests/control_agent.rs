@@ -2250,11 +2250,14 @@ fn plant_test_plugins(data_root: &std::path::Path, names: &[&str]) {
 
 /// The daemon's start-up order over one data folder: scan, then compile the modules and read the icons (here waited for).
 fn scanned_registry(data_root: &std::path::Path) -> Arc<HarnessRegistry> {
-    let registry = Arc::new(HarnessRegistry::scan(&PluginFolders {
-        install: None,
-        data: data_root.join("plugins"),
-        data_root: data_root.to_path_buf(),
-    }));
+    let registry = Arc::new(HarnessRegistry::scan(
+        &PluginFolders {
+            install: None,
+            data: data_root.join("plugins"),
+            data_root: data_root.to_path_buf(),
+        },
+        engram_dashboard_plugin_host::Trust::All,
+    ));
     registry.load_modules(&HostEngine::new(None).expect("engine"));
     registry.load_icons();
     registry

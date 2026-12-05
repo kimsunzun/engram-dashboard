@@ -263,6 +263,18 @@ impl ProbeSpawner for PatientSpawner {
             log: Arc::clone(&self.log),
         }))
     }
+
+    fn spawn_resolved(
+        &self,
+        cmd: &ProbeCommand,
+        deadline: Instant,
+    ) -> Result<Box<dyn ProbeChild>, ProbeError> {
+        Ok(Box::new(PatientChild {
+            inner: OsProbeSpawner.spawn_resolved(cmd, deadline)?,
+            config: self.config.clone(),
+            log: Arc::clone(&self.log),
+        }))
+    }
 }
 
 struct PatientChild {
@@ -589,23 +601,41 @@ impl Recorder {
     }
 }
 
-impl ProbeSpawner for Recorder {
-    fn spawn(
-        &self,
-        cmd: &ProbeCommand,
-        deadline: Instant,
-    ) -> Result<Box<dyn ProbeChild>, ProbeError> {
+impl Recorder {
+    /// `cmd` with the tweaks layered on, recorded as the command.
+    fn tweaked(&self, cmd: &ProbeCommand) -> ProbeCommand {
         let mut cmd = cmd.clone();
         cmd.env_remove
             .extend(self.tweaks.env_remove.iter().cloned());
         cmd.env_set.extend(self.tweaks.env_set.iter().cloned());
         self.log.lock().expect("record lock").command =
             Some(format!("{} {}", cmd.program, cmd.args.join(" ")));
-        let inner = OsProbeSpawner.spawn(&cmd, deadline)?;
-        Ok(Box::new(RecordingChild {
+        cmd
+    }
+
+    fn recording(&self, inner: Box<dyn ProbeChild>) -> Box<dyn ProbeChild> {
+        Box::new(RecordingChild {
             inner,
             log: Arc::clone(&self.log),
-        }))
+        })
+    }
+}
+
+impl ProbeSpawner for Recorder {
+    fn spawn(
+        &self,
+        cmd: &ProbeCommand,
+        deadline: Instant,
+    ) -> Result<Box<dyn ProbeChild>, ProbeError> {
+        Ok(self.recording(OsProbeSpawner.spawn(&self.tweaked(cmd), deadline)?))
+    }
+
+    fn spawn_resolved(
+        &self,
+        cmd: &ProbeCommand,
+        deadline: Instant,
+    ) -> Result<Box<dyn ProbeChild>, ProbeError> {
+        Ok(self.recording(OsProbeSpawner.spawn_resolved(&self.tweaked(cmd), deadline)?))
     }
 }
 

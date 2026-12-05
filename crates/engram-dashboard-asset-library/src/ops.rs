@@ -1665,6 +1665,7 @@ impl LibraryService {
             &HashMap::new(),
             &read,
             &*self.values.backends,
+            None,
             SystemTime::now(),
         );
         if let Some((_, why)) = result.errors.into_iter().next() {
