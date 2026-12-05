@@ -1,6 +1,6 @@
 # TRD — Tray follow-ups (S55)
 
-- Status: draft 0.2 · 2026-12-06 (PRD+TRD review round 1 applied) · PRD: `prd.md` 0.2 (R1–R12 · AC1–AC11) · canonical ADRs: ADR-0443 (amended — the UI can be unloaded again, §5) · ADR-0444 (amended — decision 1 menu table, decision 9 LLM paths, §6) · ADR-0451 (Quit stays off the LLM surface) · ADR-0446 / failure-reporting conventions · ADR-0281 (tray boxes do not block the main thread) · ADR-0266 (OS code in `platform`) · ADR-0372/0373 (UI text) · user decisions of 2026-12-05 in `README.md`.
+- Status: draft 0.3 · 2026-12-06 (PRD+TRD review rounds 1–2 applied) · PRD: `prd.md` 0.2 (R1–R12 · AC1–AC11) · canonical ADRs: ADR-0443 (amended — the UI can be unloaded again, §5) · ADR-0444 (amended — decision 1 menu table, decision 9 LLM paths, §6) · ADR-0451 (Quit stays off the LLM surface) · ADR-0446 / failure-reporting conventions · ADR-0281 (tray boxes do not block the main thread) · ADR-0266 (OS code in `platform`) · ADR-0372/0373 (UI text) · user decisions of 2026-12-05 in `README.md`.
 
 ## 1. Scope and relation to the PRD
 
@@ -45,11 +45,10 @@
 - Same file = `platform::fs::file_identity` equal; when either side cannot be read, fall back to `path_key` equality.
 
 ### 3-3. Reconcile at start (failures log a warning and never block start; nobody asked, so no box)
-- Before the first tray render (local file + local registry only):
-  1. Identity: no file → new id, store current exe. Stored exe is the same file as the current exe → keep (store the current path string if it differs). Stored exe missing → moved: keep id; if our Run value exists (whatever its StartupApproved state) rewrite its data to the current exe; then store the current exe — registry first, file second, so a failed write is retried next start. Stored exe present and a different file → copy: new id, store current exe (the copy starts off).
-  2. Migration: an old fixed-name value (`engram-dashboard` or `engram-dashboard-dev`) whose data equals, case-insensitively, `<current exe> --hidden` or `"<current exe>" --hidden` → write our new value with the same enabled state, then delete the old `Run` and `StartupApproved` values. Any other old value is left alone.
-- After the first render, on a worker (UNC root checks can wait on the network):
-  3. Cleanup: every value whose name is exactly `engram-dashboard::` + 12 lowercase hex, is not ours, whose exe (quoted or unquoted data, exact parse of the quoted form; unquoted = the data minus a trailing ` --hidden`) is missing and whose root exists → delete its `Run` and `StartupApproved` values. Root absent or data unparsable → skip.
+- The whole reconcile runs on a worker after the first tray render (a stored or dead path on a UNC share can wait on the network), holding `AutostartLock`; a sign-in toggle or `get_autostart` waits for it. Until it ends the check keeps its first-render value; it re-renders when done.
+  1. Identity: no file → new id, store current exe. Stored exe is the same file as the current exe → keep. Stored exe missing → moved: keep id. Stored exe present and a different file → copy: new id (the copy starts off). In every branch but copy, if our entry is enabled and its data is not `"<current exe>" --hidden`, rewrite the data (this covers a move and an alias such as another path string to the same file). Then store the current exe — registry first, file second, so a failed write is retried next start.
+  2. Migration (same worker): an old fixed-name value (`engram-dashboard` or `engram-dashboard-dev`) whose data equals, case-insensitively, `<current exe> --hidden` or `"<current exe>" --hidden` → write our new value with the same enabled state, then delete the old `Run` and `StartupApproved` values. Any other old value is left alone.
+  3. Cleanup (same worker): every value whose name is exactly `engram-dashboard::` + 12 lowercase hex, is not ours, whose exe (quoted or unquoted data, exact parse of the quoted form; unquoted = the data minus a trailing ` --hidden`) is missing and whose root exists → re-read the value right before deleting and delete its `Run` and `StartupApproved` values only if the data is unchanged (another install may have just repaired it; the remaining read-delete gap is accepted). Root absent or data unparsable → skip.
 
 ### 3-4. Not changed
 - The tray item and invoke `get_autostart`/`set_autostart` keep their shape; only the implementation behind `AutostartEntry` changes. `tray/mod.rs` `current_view` reads through the same seam (no direct `app.autolaunch()`).
@@ -63,28 +62,30 @@
 - `UiHost` gains `Built → Unloading → Absent`. Only `Built` can unload. After `Absent` the existing build-on-demand path builds again exactly as from a tray-only boot (boot-only steps — the crash-copy question, `start_saver`, the tray, the daemon launch — are outside the build and are not repeated). A new ADR records the amendment (written after this review, before coding).
 
 ### 5-2. Requests per phase during `Unloading`
-- `ui_gate` / `require_ui`: refuse every window creation (pop-out, spare, restore accept) with the existing "UI not open" error.
-- Show (tray, relaunch, `window.showAll`): queued; runs a normal build when `Absent` is reached. `window.showAll` answers with the state at reply time (as for a Show during `Building`).
+- `ui_gate` / `require_ui`: refuse every window creation (pop-out, spare, restore accept) with the existing "UI not open" error. The spare pool's unload mark also gates its "rebuild" answer, not only `reserve`.
+- Show (tray, relaunch, `window.showAll`): queued; runs a normal build when `Absent` is reached, or shows the existing windows if the unload falls back to `Built`. When several Shows are queued, a tray click / relaunch activation wins over a no-steal show. `window.showAll` answers with the state at reply time (as for a Show during `Building`).
 - Hide: no-op. `window.unloadAll` while `Unloading`: joins the running unload and replies with its outcome. In `Absent`, `Building`, `Failed`: refused with the current state.
-- Request-table arms for `Unloading` are added wherever phases are matched (`ui_gate`, `decide`, `RequestFound`/`show_step` in `layout/window_ctl.rs`).
+- Request-table arms for `Unloading` are added wherever phases are matched (`ui_gate`, `decide`, `RequestFound` in `ui_host.rs`, `show_step` in `commands/window_ctl.rs`).
 
 ### 5-3. The unload sequence
-1. Main thread: phase `Unloading`; the spare pool gets an unload mark (like `begin_exit`: no new spare starts). Every UI label (spares, pop-outs, main) goes into a per-label "unloading" set.
-2. Destroy the spare(s), then every pop-out, then main.
+- UI generation: `UiHost` keeps a generation number, bumped when an unload starts. Every window creation (spare, pop-out, restore accept) records the generation that admitted it; `UiHost` counts admitted creations still in flight per generation.
+1. Main thread: phase `Unloading`; generation bumped; the spare pool gets an unload mark (no new spare starts, no rebuild). Every UI label (spares, pop-outs, main) goes into a per-label "unloading" set.
+2. Destroy the spare(s) and every pop-out. Main is destroyed only after all of their `Destroyed` events have arrived and no creation of the old generation is in flight, so any failure before that leaves a valid `Built` with main intact.
 3. Each label's `Destroyed`: the same per-label cleanup for main and pop-outs — Channel unregister, shown-window set, first-paint hold, chrome/frame records, deferred maximize, tab-drop ledger, pending webview-command replies of that host (failed at once) — **without** the model drop and tombstone, and without a spare rebuild, because the label is in the unloading set. Then the label leaves the set.
-4. When the set is empty: unsubscribe every output subscription and leave the router empty, set usage interest as a tray-only boot does, phase `Absent`, re-render the tray, run a queued Show.
-5. Time limit 5 s from step 2: if labels remain, the unload fails — phase back to `Built`, remaining windows hidden, the unloading set and the spare mark cleared, the failure reported (§5-4); "Close windows" stays enabled for a retry (a retry destroys what remains; pop-outs already destroyed are still in the model and come back at the next build).
-- A window creation that completes while the phase is neither `Building` nor `Built` (a spare or pop-out build that passed its check before step 1) destroys its own window at once.
+4. When the set is empty and no creation of an old generation is in flight: unsubscribe every output subscription and leave the router empty, set usage interest as a tray-only boot does, clear the spare pool's unload mark, phase `Absent`, re-render the tray, run a queued Show. These decisions are taken under the `UiCore` lock, so exactly one transition wins.
+5. A `destroy()` call that itself returns `Err` means that window really remains: if main has not been destroyed yet, the unload fails — remaining labels leave the set (pop-outs whose `destroy()` returned Ok stay in it until their `Destroyed`), phase back to `Built`, the remaining windows hidden, the spare mark cleared, the failure reported (§5-4); "Close windows" stays enabled for a retry; pop-outs already destroyed stay in the model and come back at the next build. If main's own `destroy()` returns `Err` it is the same, main stays.
+6. A `destroy()` that returned Ok is never cancelled (its message is queued), so labels stay in the set until their `Destroyed`, however late. A time limit of 4 s from step 2 only reports (log line; §5-4) and the phase stays `Unloading`.
+- A window creation of an old generation destroys its own window when it completes, whatever the phase (also during the rebuild's `Building`), and leaves the in-flight count. A restore accept checks its generation before its commit; a stale accept fails without consuming the answer (the crash copy is kept) and reports through its own error path.
 - The model is not changed by the unload, so no extra save is needed (the periodic save and `Final` stay as they are).
-- Restore ports are not cleared; the rebuild's second `attach` with the same ports is quiet. `restore.answer` accept in `Absent` after an unload is refused as with no UI (ADR-0447).
+- Restore ports are not cleared; `attach` becomes idempotent (the warning is dropped for the same ports). `restore.answer` accept in `Absent` after an unload is refused as with no UI (ADR-0447).
 - `Failed` on the rebuild after an unload stays terminal as at launch (hold H2, §12).
 
 ### 5-4. Failure reporting (failure-reporting conventions · ADR-0446)
-- Tray "Close windows" (a person's action, no window may remain): a tray box naming the windows that did not close.
-- `window.unloadAll` (a command's action): the error reply (with the remaining labels) and a log line; no box.
+- Tray "Close windows" (a person's action, no window may remain): a tray box naming the windows that did not close (step 5), or that the unload is still waiting after 4 s (step 6).
+- `window.unloadAll` (a command's action): the error reply (with the state and the remaining labels) and a log line; no box.
 
 ### 5-5. Bus command
-- `window.unloadAll` (args {} → ok { state }) replies after the unload ends (`Absent`) or fails (error); deadline covers the 5 s limit. `#[effect(Write)]`, a new catalog generation; documented in `prompts/engram-help.md`. `window.showAll` already builds from `Absent`.
+- `window.unloadAll` (args {} → ok { state }) replies when the unload ends (`Absent`), fails (error, state `Built`), or at the 4 s report (error, state `Unloading`, the unload continues) — inside the daemon's 7 s budget for an ordinary command (`command_delivery.rs`), counting the main-thread hop. `#[effect(Write)]`, a new catalog generation; documented in `prompts/engram-help.md`. `window.showAll` already builds from `Absent`.
 
 ### 5-6. Not changed
 - Hide stays hide (ADR-0229 / 0302). The daemon link, agents and the tray are untouched. State held only in a webview (an unsent draft) is lost on unload, as on Quit.
@@ -98,7 +99,7 @@
 - Labels: en "Hide main window" / "Open main window" / "Close windows"; ko 「메인 창 숨기기」 / 「메인 창 열기」 / 「창 닫기」.
 
 ## 7. First-hide notice (U4 — R9)
-- A hide carries its origin: `User` (title-bar eye-slash, OS close of main, tray item) or `Command` (bus `window.hideAll`, LLM calls). The title-bar click passes `User` through its invoke; the bus handler passes `Command`.
+- A hide carries its origin: `User` (title-bar eye-slash, OS close of main, tray item) or `Command` (bus `window.hideAll`, in-page `run` / `__engramCmd` calls of `window.close`). The title-bar button runs the registry command `window.close` through `fireAndForget` → `runAsHuman`; that human mark is carried to the shell close/hide as `User`, and every other caller of the same command is `Command`.
 - Hook: `hide_main_ui` with origin `User`, when it actually hid at least one window and the flag is not set. `Command` hides neither show nor set it.
 - Flag file `<data>/shell/state/notices.json` = `{ "trayHide": true }` (internal; not a setting). Set before showing, so a crash never repeats it.
 - Form (default, see §12 hold H1): a non-blocking native information box through the existing dialog plugin (ADR-0281 pattern), title "Engram", text en "Engram keeps running in the tray. Open it again from the tray icon; quit from the tray menu." / ko 「Engram은 트레이에서 계속 실행됩니다. 트레이 아이콘으로 다시 열고, 종료는 트레이 메뉴에서 합니다.」
@@ -123,10 +124,10 @@
 - `prompts/engram-help.md`: `window.unloadAll`, `app.confirmQuit`.
 
 ## 10. Test plan
-- U1: unit tests of the reconcile function (first run, same file via another path string, moved with entry on / off / Task-Manager-disabled, moved with a failed registry write retried, copy, old names release and dev → this exe / other exe / unquoted path with spaces, cleanup: dead, alive, root absent, unparsable, name near-misses, own entry, already-deleted value); platform registry test against a scratch subkey under HKCU (not `Run`) — write/list/delete/StartupApproved bytes/delete-absent; existing `AutostartEntry` tests keep passing. QA: `reg query` before/after with release builds in two folders run one after the other (AC1–AC5).
+- U1: unit tests of the reconcile function (first run, same file via another path string with the entry on (data rewritten), moved with entry on / off / Task-Manager-disabled (not rewritten), moved with a failed registry write retried, copy, old names release and dev → this exe / other exe / unquoted path with spaces, cleanup: dead, alive, root absent, unparsable, name near-misses, own entry, already-deleted value, value repaired between read and delete); platform registry test against a scratch subkey under HKCU (not `Run`) — write/list/delete/StartupApproved bytes/delete-absent; existing `AutostartEntry` tests keep passing. QA: `reg query` before/after with release builds in two folders run one after the other (AC1–AC5).
 - U2: frontend test that each site carries the shared class; GUI: narrow slot screenshot (AC6).
-- U3: `ui_host` request-table tests with `Unloading` (every request × phase); unload sequence over fake ports: destroy order, no model drop or tombstone on `Destroyed` of an unloading label, no spare rebuild, `Absent` only after the last `Destroyed`, queued Show runs after `Absent`, time-limit failure returns to `Built` with remaining windows hidden, a creation finishing in `Unloading`/`Absent` destroys itself, router emptied; `restore.answer` accept refused after an unload; `item_views` tests for the new items, labels per UI state, disabled state, click acting on the rendered meaning; `layout_commands` test that `window.unloadAll` reaches the port and replies after completion; GUI: unload with an agent running, then reopen — layout and pop-outs restored, agent still alive, WebView2 processes of the destroyed windows gone (also an immediate reopen right after the unload) (AC7–AC8, AC11).
-- U4: notice logic over a fake flag store (User vs Command origin, once); quit decision over fakes (setting false → no dialog; confirm/cancel/checked; dialog Unsupported → plain box); `SETTINGS` schema test; i18n parity tests; QA: the daemon and platform test exes start (no static `TaskDialogIndirect` import); GUI/manual: Quit dialog confirm/cancel/check, restart (AC9–AC10). The tray menu click itself is checked by the user's manual test.
+- U3: `ui_host` request-table tests with `Unloading` (every request × phase); unload sequence over fake ports: destroy order, no model drop or tombstone on `Destroyed` of an unloading label, no spare rebuild, main destroyed only after the other labels' `Destroyed`, `Absent` only after the last `Destroyed` and no stale creation in flight, queued Show runs after `Absent`, a `destroy()` `Err` before main returns to `Built` with main, the 4 s report keeps `Unloading` and a late `Destroyed` still skips the model drop, a creation of an old generation destroys itself also during the next `Building`, spare mark cleared at `Absent` (the rebuild prewarms a spare), a stale restore accept keeps the crash copy, router emptied; `restore.answer` accept refused after an unload; `item_views` tests for the new items, labels per UI state, disabled state, click acting on the rendered meaning; `layout_commands` test that `window.unloadAll` reaches the port and replies after completion; GUI: unload with an agent running, then reopen — layout and pop-outs restored, agent still alive, WebView2 processes of the destroyed windows gone (also an immediate reopen right after the unload) (AC7–AC8, AC11).
+- U4: notice logic over a fake flag store (User vs Command origin, once; the title-bar `runAsHuman` path is `User`, an in-page `run` of `window.close` is `Command`); quit decision over fakes (setting false → no dialog; confirm/cancel/checked; dialog Unsupported → plain box); `SETTINGS` schema test; i18n parity tests; QA: the daemon and platform test exes start (no static `TaskDialogIndirect` import); GUI/manual: Quit dialog confirm/cancel/check, restart (AC9–AC10). The tray menu click itself is checked by the user's manual test.
 
 ## 11. Implementation units
 - U1 sign-in entry (platform + shell `sign_in`). Parallel with U2 (no shared files).
@@ -144,7 +145,7 @@
 ### Main decided (default)
 - Registry access in `platform`, policy in the shell; plugin kept only as the other-OS path.
 - Identity file in `shell/config/install.json`; notice flag in `shell/state/notices.json`; Quit opt-out as the setting `app.confirmQuit` (LLM-visible so it can be turned back on).
-- Unload phases, fences, wait for `Destroyed`, 5 s limit, failure back to `Built` (§5); bus name `window.unloadAll`.
+- Unload phases, UI generation fence, main destroyed last, wait for every `Destroyed` (4 s limit only reports), failure back to `Built` only on a `destroy()` error (§5); bus name `window.unloadAll`.
 - Window item acts on the rendered meaning (ADR-0444 decision 5).
 - Notice only for hides a person started.
 - Quit dialog = `TaskDialogIndirect` (run-time lookup) with a verification check; check saved only on confirm.
@@ -157,6 +158,7 @@
 - H3. Stored exe missing because its drive is absent (copied off a USB stick, then unplugged): default = treated as a move (the user's rule: missing exe → moved; the two installs then share one ID); alternative = an absent drive counts as a copy.
 - H4. An old fixed-name value whose exe is gone is never cleaned (cleanup matches only the new names, per the user's "exact names only"): default = left alone.
 - H5. Drive-letter reuse: another volume taking a removed USB install's letter makes that install's entry look dead to other installs' cleanup: default = accepted.
+- H6. Quit dialog alternative raised by review: three plugin buttons (Quit / Quit and don't ask again / Cancel), no platform code, every OS; default = the check box the user chose.
 
 ### Not in scope
 - A bus command for the sign-in toggle (not a new action; invoke only today).

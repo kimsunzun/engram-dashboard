@@ -1,6 +1,6 @@
 # PRD — Tray follow-ups (S55)
 
-- Status: draft 0.2 · 2026-12-06 (PRD+TRD review round 1 applied) · every user-visible choice was decided by the user on 2026-12-05 (recorded in `README.md`) · no decision open · tracking: none (this folder is the list).
+- Status: draft 0.3 · 2026-12-06 (PRD+TRD review rounds 1–2 applied) · every user-visible choice was decided by the user on 2026-12-05 (recorded in `README.md`) · no decision open · tracking: none (this folder is the list).
 
 ## 1. What · why
 
@@ -27,14 +27,14 @@ Non-goals:
 - Counting busy agents for a narrower Quit confirmation (the turn signal is not available to the shell; revisit after agent-harness-plugins merges).
 - A settings screen (none exists — ADR-0372).
 - Per-install entries on other OSes: the product ships Windows only (CI and release are windows-x64); elsewhere the plugin path stays as it is.
-- Two release installs running at the same time: the single-instance lock is the bundle identifier (`{identifier}-sim`, ADR-0029/0137), so only one release install runs at a time — pre-existing, not changed. At sign-in with two release entries on, the first one started runs and the others hand over to it.
+- Two release installs running at the same time: the single-instance lock is the bundle identifier (`{identifier}-sim`, ADR-0029/0137), so only one release install runs at a time — pre-existing, not changed. At sign-in with two release entries on, the first one started runs; the later `--hidden` launches reach it and are ignored.
 - Changing what Quit does (it still stops the daemon — S53 R13).
 
 ## 3. Requirements
 
 Autostart (item 1):
 - R1. Each install has its own sign-in entry. The value name is `engram-dashboard::<ID>`; the ID is created once and stored in the data folder together with the exe path it was created at.
-- R2. On start: if the stored exe path no longer exists, the folder moved — keep the ID and, if our Run value exists (whatever its Task Manager state), rewrite its path to the current exe. If the stored exe path still exists and is a different file from the current exe, this is a copy — create a new ID (the copy starts with sign-in off).
+- R2. On start: if the stored exe path no longer exists, the folder moved — keep the ID and, only if our entry is enabled, rewrite our Run value's path to the current exe. If the stored exe path still exists and is a different file from the current exe, this is a copy — create a new ID (the copy starts with sign-in off).
 - R3. The tray check shows only this install's entry.
 - R4. Turning it off deletes this install's `Run` value and its `StartupApproved\Run` value.
 - R5. On start, delete our own dead entries: only exact `engram-dashboard::<ID>` names whose exe path is missing; skip an entry whose drive is absent (removable media); never this install's own entry. On start, an old fixed-name value (`engram-dashboard` from release builds, `engram-dashboard-dev` from dev builds) that points to this exe is migrated to this install's new name.
