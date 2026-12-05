@@ -1,63 +1,58 @@
-# S55 tray follow-ups — all user decisions recorded; implementation not started (start with /engram-implement)
+# S55 tray follow-ups — U1+U2 coded and code-reviewed, QA blocked by an unrelated-looking flake (T-169); U3 waits for the user's H7 answer
 
 ## First, know this
-- S53 (tray-only launch) and S54 (four flaky tests) are merged to master (`f58937fa`, pushed, master CI green run 47521476505). The user asked to merge before finishing the manual tray test (「머지는 하고 내가 확인하고 있음 되는거 아님?」); test findings go to S55.
-- The user's manual tray test is still in progress (only the boot state was checked by logs). The tray-only release build is running from `target/release` (built from the S53 branch 2026-12-04 22:06): pids at save time engram-dashboard 20552, engram-dashboard-daemon 9608 (the daemon pid changed since launch — the user probably used Stop/Start). A third process `engram_dashboard_daemon-aabaa6416a01f49b` (pid 25872, a test binary name) was also running — not started by this session as far as known; do not kill.
-- The user dislikes repeated questions on decided topics and asked for decisions by Claude when enough was discussed (「너가 알아서 해 이정도 얘기했으면 판단 가능하지?」).
-- Keep worker load low: one diagnosis/test-loop worker at a time, loops in the foreground, temp dirs outside the repo (the machine piled up bash processes once with two parallel loop workers; the user restarted).
+- **U1 (per-install sign-in) and U2 (status-text padding) are NOT committed.** They passed code review (U1 deep: lens PASS, Claude lead PASS, Codex round-2 FIX moved to hold H8 by the same-class rule; U2 light PASS) but the QA gate did not pass. Backup of the uncommitted code: `.claude/handoff/attachments/s55-u1u2-uncommitted-2026-12-06/` (`tracked.patch` + `untracked/` copies of the 5 new files). Do not discard the working tree.
+- **QA blocker (label-less):** `daemon_client::connection::tests::the_first_band_after_a_failed_launch_start_carries_its_cause` failed once inside `cargo test --workspace -- --test-threads=4` (`connection/tests.rs:116:9: not reached within 10 s: the next attempt's gap`; 1687 passed, 1 failed). Same run standalone lib_unit passed 1688; base 6215eb94 passed it with `--exact`; `src-tauri/src/daemon_client/**` untouched by S55. Recorded as T-169. Binding forbids re-running a flaky test to pass (ADR-0038). Unverified assumption: load-induced flake, not caused by U1 (미검 추정 — U1 adds registry/mutex tests to lib_unit, which could add load).
+- **The user's open question (asked 2026-12-06, unanswered):** how "Close windows" works — A = in-process unload (TRD §5, review kept finding liveness cases) / B = end the app process without stopping the daemon and start a fresh `--hidden` instance (recommended, tray icon blinks). U3 must not start before the answer.
+- The user's release build is running from `target/release` (pids 20552 app, 9608 daemon at last check) — never kill it; builds that hit os error 5 use `--target-dir` under $TEMP.
+- Keep worker load low (one test-loop worker at a time).
 
 ## One-line state · next first action
-- State: S55 branch `v0.5.0/feat/tray-followups` holds only `docs/process/S55-tray-followups/README.md` — the full list of items and user decisions. No TRD, no code.
-- Next first action (proposal): when the user says go, run `/engram-implement` for S55 from that README: TRD (likely one TRD with units: autostart per-install; status-text padding; tray menu + Close windows + first-hide notice + Quit confirm), PRD+TRD review full, coding, review, QA. Ask the user nothing already decided below.
+- State: TRD 0.6 reviewed (PASS with holds H1–H8, deep, 5 rounds). ADR-0455 (sign-in per install), ADR-0456 (Quit confirm + first-hide notice), ADR-0457 (amends 0455: adoption, session-local mutex) committed. U1+U2 code in the working tree, reviewed, QA FAIL (blocker above) — everything else in QA round 2 passed: build, all backend module lines (agent 1995, platform 184, daemon 945, lib_unit 1688 standalone …), ts-rs sync, 34/34 gates, vitest 3044, tsc. Not yet run: lanes (would be "n/a — paths untouched, versions same"), mutation check (candidates `reconcile.rs:541` && → || and `:559` || → &&, pkg `engram-dashboard/lib_unit`), GUI (U2 AC6 screenshots + slot menu alignment; U1 real-registry scenarios with Run-key backup/compare — brief at `.claude/handoff/attachments/s55-coding/qa-brief.md`).
+- Next first action (proposal): ask the user how to treat T-169 for this gate — (a) fix the flake first (user rule from S54: 「간헐 실패는 고쳐야지」) as its own small topic, then rerun QA; or (b) rerun QA once more and, if it passes, commit U1+U2 with T-169 noted. Also get the H7 answer. Then: U4 coding (ADR-0456; TRD §7–§8; files overlap U1 in tray/actions.rs, ui_text.rs, platform — start after U1+U2 are committed).
 
-## Repo state (measured 20261206-000131, before this handoff commit)
-- Worktree I:/Engram/apps/engram-dashboard-wt2, branch `v0.5.0/feat/tray-followups`, HEAD `d59e1068`, vs upstream 0/0, tracked changes none.
-- master = `f58937fa` (merge S54) ← `06d97733` (merge S53) ← `1c64af51`.
-- Untracked on purpose (worker reports, review briefs/diffs): `.claude/handoff/attachments/{s53-flake-fix-2026-12-05, s54-killed-diagnosis-2026-12-05, s54-trd1-review, s54-u1-review … s54-u4-review}/` plus older ones. `s54-killed-diagnosis-2026-12-05/s54a-job-count-early-diag.patch` = the instrumentation behind ADR-0454.
-- Also committed in I:/Engram: `443e281` feedback rows (engram-qa: workspace run stops at a failing crate; global: worker scratch target-dir must stay outside repos).
+## Repo state (measured 20261206-023656, before this handoff commit)
+- Worktree I:/Engram/apps/engram-dashboard-wt2, branch `v0.5.0/feat/tray-followups`, HEAD `e1783059`, vs upstream 0 behind / 13 ahead (not pushed; all 13 are docs/ADR commits).
+- Uncommitted (미커밋 + 게이트 미통과 — QA not passed): 18 modified files (`crates/engram-dashboard-platform/{Cargo.toml,src/fs.rs,src/lib.rs}`, `src-tauri/src/{commands/autostart.rs,lib.rs,tray/actions.rs,tray/mod.rs,ui_text.rs}`, 10 files under `src/` for U2) + 5 untracked new files (`crates/engram-dashboard-platform/src/{startup,user_mutex}.rs`, `src-tauri/src/sign_in/{fake,mod,reconcile}.rs`).
+- `src-tauri/bindings/*.ts` may show LF-only rewrites after test runs — restore with `git checkout -- src-tauri/bindings` (content identical).
+- Review/coding material (untracked on purpose): `.claude/handoff/attachments/s55-trd-review/`, `.claude/handoff/attachments/s55-coding/`.
 
 ## Verification state
-- S53: CI green on `e147777f` (run 47369431373). S54: CI green on `04691334` (run 47422635825); QA full regression for U1 and U2–U4 PASS except the known `ws_e2e real_process::ignored_daemon_kill_cleans_pty_child`; claude/codex lanes PASS; mutations caught. Merged master: CI green (run 47521476505).
-- Not verified: the user's manual tray test (menu, open window, daemon stop/start, check toggles, Quit) — in progress; tray logs are `target/release/data/logs/app-20261205-122508-20552.log` and the daemon logs beside it.
+- Ran: PRD+TRD review deep (Claude lead + Claude lifecycle lens + Codex gpt-6.2-sol high), 5 rounds → PASS with holds. U2 code review light → PASS (round 2). U1 code review deep → lead PASS, registry lens PASS (round 2), Codex FIX round 2 (6 musts, same class → hold H8). QA round 1 FAIL (Hangul gate, fixed), QA round 2 FAIL (T-169 only).
+- Re-run commands: QA = `/engram-qa` with `.claude/handoff/attachments/s55-coding/qa-brief.md` (base point 6215eb94); the flake alone: `cargo test -p engram-dashboard --test lib_unit -- --exact daemon_client::connection::tests::the_first_band_after_a_failed_launch_start_carries_its_cause`.
+- Not verified: mutation check, GUI (U2 AC6, U1 AC2–AC5 real registry), tray toggle click (user's manual test), the user's S53 manual tray test (still theirs).
 
 ## Failed approaches (do-not)
-- Do not relax the job member-list completeness rule in production without the user (S54 TRD 4: GPT reviewer blocked it; held in T-167).
-- Do not fix flakes by raising timeouts/retries (ADR-0038); S54 fixed all four at the root.
-- Do not run two loop-heavy workers in parallel (bash pile-up, user had to restart).
-- Quit-confirm by counting busy agents: the turn signal exists only for claude stream-json and codex app-server and is not sent to the shell; agent-harness-plugins (wt3, `v0.5.0/feat/agent-harness-plugins`) is reworking that area — the user chose the simpler always-shown confirm instead.
+- Do not patch the "Close windows" in-process unload case by case — three TRD rounds each found new liveness cases (async `destroy()`, never-created windows, stale creations, restore race, late joiners) → held as H7.
+- Do not keep patching sign-in edge cases — TRD rounds 2–5 and U1 code rounds 1–2 kept finding new environment cases → held as H8 (Codex round-2 musts listed in T-168).
+- Running the sign-in reconcile on a worker behind a lock was tried in TRD 0.3–0.4 and caused main-thread waits/races; now inline before tray + local-disk-only probes.
+- Do not re-run a flaky test to pass the QA gate (binding, ADR-0038).
 
 ## Resume command
-- `git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline -8 v0.5.0/feat/tray-followups` and read `docs/process/S55-tray-followups/README.md`.
+- `git -C I:/Engram/apps/engram-dashboard-wt2 status --short --untracked-files=all -- crates src src-tauri` and read `docs/process/S55-tray-followups/trd.md` §12 + `docs/tracking.md` T-168/T-169.
 
 ## Decisions
-User decided (2026-12-05), all recorded in the S55 README:
-- Merge before the manual test · 상황: S53 CI green, 60+ commits, findings would be fixed in a new branch anyway · 선택지 test then merge ★ / merge now · 고른 것 「어차피 테스트해도 수정 안하고 모은다는데 그럼 머지는 하고 내가 확인하고 있음 되는거 아님?」 · 추천과 갈림.
-- Fix S55 items after merging S53 in a new branch · 상황: the autostart bug predates S53 · 선택지 merge then fix ★ / fix in S53 · 고른 것 「니 생각에는 머지로 닫고 수정하는게 좋을것 같음/」 (asked my view; I recommended merge first) · 추천과 같음.
-- Flaky tests must be fixed · 상황: an agent flake appeared in S53 QA · 선택지 record only ★ / fix · 고른 것 「간헐 실패는 고쳐야지. 자꾸 CI 에러 떠서 짜증나는데」 · 추천과 갈림 → S54.
-- Sign-in autostart · 상황: one Run value name for all installs, entries left after deleting a portable folder · 선택지 per-install ID + delete StartupApproved on disable + prune dead own entries ★ / without pruning · 고른 것 「문제만 없으면 됨. 찌꺼기는제거하는게 맞지.」 · 추천과 같음 · 조건: 「뭔가 다른곳에서는 위험때문에 안한다고 하면 우리도 안하는 방향」 (survey found no risk reports) · also 「폴더 옮겨도 고유ID로 저장해서 똑같이 적용되게」 → ID in the data folder, move vs copy rule.
-- First-hide notice once per data folder, persisted · 고른 것 「ㅇㅇ 같은 방식이면 그렇게하고」 · 추천과 같음.
-- Main window: no close button in the title bar; window actions in the tray menu · 상황: a close next to hide invites accidental clicks · 선택지 title-bar × ★ (my earlier proposal) / tray menu · 고른 것 「내말은 트레이 메뉴에 초가하라는 얘기긴 했었는데? … 저기에 닫기하면 실수로 닫힐수가 있어서」 · 추천과 갈림.
-- Close windows = unload UI, keep tray/daemon/agents · 선택지 UI only ★ / quit app · 고른 것 「A 창과 화면 닫아야지. 앱 전체종료는 이미 있잖아?」 · 추천과 같음.
-- Label "Close windows" without a parenthesis · 선택지 (keep running) / (agents keep running) ★ / none · 고른 것 「그냥 괄호 없는게 맞는것 같은데?」 · 추천과 갈림.
-- Quit always confirms that the daemon stops, with "Don't ask again" · 선택지 confirm on alive agents + opt-out ★ / always + opt-out · 고른 것 「에이전트 상관없이 데몬이 종료된다고 알리고 다시보지 않기 하는게 더 심플하고 괜찮아 보이는데?」 · 추천과 갈림 · 근거: 「quit할때 같이 꺼지는게 의도는 맞긴한데」.
+User decided (this session):
+- (묻지 않음) start implementing S55 · 상황: all S55 user decisions recorded in the README, no TRD yet · 선택지 없음 · 고른 것 「진행해. 결정 다 된거 아님?」 · 추천과 — 
+- (묻지 않음) autonomous continuation while away · 상황: work mid-pipeline (U1/U2 review, H7 question open) · 선택지 없음 · 고른 것 「잘테니깐 진행계속하고 막히면 멈추거나 또는 핸드오프가 이득이면 핸드오프」 · 추천과 — · 조건: 「막히면 멈추거나 또는 핸드오프가 이득이면 핸드오프」
 Claude decided:
-- Tray menu: one stateful window item "Hide main window / Open main window" (Signal, Telegram, OBS, qBittorrent), "Close windows" below it (disabled when no window is loaded), daemon item, checks, Quit last after a separator (OBS, qBittorrent, Podman, Rancher). Title bar unchanged.
-- Status-text padding: 8px horizontal + centered text like `SlotErrorBoundary`, one shared style for the six places.
-- Autostart safeguards: exact name pattern, skip when the drive is absent, never this install's entry; migrate the old fixed name.
-- S54 merge conflicts: dropped S53's T-166 (same flake S54 fixed), kept T-167; regenerated the ADR index.
-Undecided (not blocking):
-- S54 holds in `docs/tracking.md` T-167: (1) ADR-0454 late-birth residual report-only vs block; (2) member-list completeness rule strict (now) vs trust a whole reply.
-- Busy-agent signal for a narrower Quit confirm — revisit after wt3 merges (optional).
+- Review strength deep for PRD+TRD and U1 code (lifetime, registry migration, dependency, cross-process lock); U2 light.
+- Same-class rule applied twice (unload → H7; sign-in edge cases → H8); §3-3 redesigned to inline reconcile + local-disk-only probes + one bounded per-user mutex (instead of more patches).
+- Unknown/network stored exe = copy; absent local root = move (H3 default); plugin kept only as the other-OS path; mutex session-local (`Local\`) after Codex DoS finding (ADR-0457).
+- U4 moved ahead of U3 because U3 waits for H7.
+- Codex's two U1 round-1 musts (shared data folder, UNC data dir) were asked back and downgraded to notes by Codex.
+Undecided (ask the user, one at a time; listed in T-168): H7 (blocks U3) · T-169 handling for the gate · H8 sign-in edge class (alternative: drop cleanup/adoption) · H9 roaming profiles · H10 moved-not-yet-started install loses its entry · H3 · H1 notice form · H2 · H4/H5 · H6 · sign-in start failures log-only vs failure-reporting rule c · U2 "replace local centering copies" not done.
 
 ## In progress
-- None running (all workers finished). The user's manual tray test is ongoing outside the session.
+- None running. All workers finished.
 
 ## Worker threads
-- None to continue.
+- None to continue (U1 coder context ~414k tokens; start a fresh coder for further U1 changes with the patch + review files).
 
 ## Stop conditions
-- Any change to user-visible behavior not in the S55 README.
-- Touching agent-harness-plugins interfaces (wt3) — keep S55 off protocol/backend changes.
+- Do not start U3 before the H7 answer.
+- Do not commit U1+U2 without a passing QA gate or the user's call on T-169.
+- Any change touching agent-harness-plugins (wt3) interfaces.
 
 ## Reference paths
-- docs/process/S55-tray-followups/README.md · docs/process/S53-tray-only-launch/ · docs/process/S54-flaky-tests/ · docs/decisions/0443–0447, 0450, 0451, 0454 · docs/tracking.md T-167 · src-tauri/src/tray/ (menu, actions.rs `quit_app`, `toggle_autostart`) · src/components/layout/titleRow/CaptionButtons.tsx
+- docs/process/S55-tray-followups/{README.md,prd.md,trd.md} · docs/decisions/0455-*, 0456-*, 0457-* · docs/tracking.md T-168, T-169 · .claude/handoff/attachments/s55-coding/{qa-brief.md,u1-brief.md,u2-brief.md,u1-review.diff,u1-delta-r2.diff,u1-codex-r2.md} · src-tauri/src/sign_in/reconcile.rs (plan_start, run_start, cleanup) · crates/engram-dashboard-platform/src/{startup,user_mutex}.rs
