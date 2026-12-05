@@ -21,7 +21,8 @@ pub enum WindowAction {
 /// Branches of show-all-windows (TRD §6-2) — both skip the prewarmed window.
 /// - `TrayClick` = only a person's hand (tray icon click · the single instance's second launch): also withdraws the wait of a window waiting for first paint, shows it and focuses per window (main last — the click grants foreground permission).
 /// - `NoSteal` = everything else (bus `window.showAll` · `window.raise` of a hidden window · invoke `show_main_ui`): skips windows waiting for first paint and runs [`show_one_no_steal`] per window — focus goes only to main, and only when our process already holds the foreground.
-// ADR-0302
+/// - Exception for both: with no UI yet (a tray-only launch), the show starts the one UI build instead, and its windows are shown and activated at first paint like a launch (`ui_host::gate`).
+// ADR-0302 · ADR-0443
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Activation {
     TrayClick,
@@ -39,6 +40,38 @@ pub struct Applied {
     pub pending: bool,
     pub shown_all: bool,
     pub focused: bool,
+}
+
+/// What a show of all windows answers an LLM caller (bus `window.showAll` · invoke `show_main_ui` · invoke `window_control` `show_all`) — decided by the UI phase (or the exiting flag) when the call came, and once built by whether the show job answered; none of them waits for a UI build.
+// ADR-0443 — the caller learns a build failure on its next call
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShowAll {
+    /// Today's show ran on the windows that exist; `focused` = main is then the OS foreground window.
+    Shown { focused: bool },
+    /// The UI is being built (this call may have started it) and its windows show at first paint — call again.
+    Building,
+    /// The UI could not be built in this app session; only a restart opens it.
+    Failed,
+    /// The app is quitting: nothing was built or shown.
+    Quitting,
+    /// The UI exists, but today's show job gave no answer — it may not have run.
+    NoAnswer(NoAnswer),
+}
+
+/// The text of [`ShowAll::Quitting`].
+pub const QUITTING: &str = "Engram is quitting; nothing was shown";
+
+/// A main-thread job of the real port that gave no answer: `timed_out` = none within the deadline (the job may still run later); otherwise it never ran. `text` says which job and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoAnswer {
+    pub timed_out: bool,
+    pub text: String,
+}
+
+impl From<NoAnswer> for String {
+    fn from(no_answer: NoAnswer) -> String {
+        no_answer.text
+    }
 }
 
 /// Snapshot of the OS state of one window. All false (`Default`) = the OS window could not be read (`window.list` row — TRD §6-3).
@@ -134,14 +167,14 @@ pub trait WindowOps {
     fn show_all_no_steal(&self);
 }
 
-/// Window state port the service calls. The real one (`commands::window_ctl`) runs `apply` · `show_all` · `hide_all` each as one main-thread job (`run_on_main_thread`) and waits for the answer (TRD §5-2 · §6-2); the bus runs the verbs calling it in the blocking pool (`offloaded_handler` of `super::commands`).
+/// Window state port the service calls. The real one (`commands::window_ctl`) runs `apply` · `hide_all` each as one main-thread job (`run_on_main_thread`) and waits for the answer (TRD §5-2 · §6-2); `show_all` does so only once the UI is built — while it builds, the show is posted without waiting, and with no UI (or while quitting) no job runs. With no UI `apply` refuses before any job. The bus runs the verbs calling it in the blocking pool (`offloaded_handler` of `super::commands`).
 /// - Do not call it while holding the layout lock: the job takes the same lock again (non-reentrant — from the main thread the same thread locks twice; from another thread the caller waits for the job while the job waits for the lock).
 /// - Calling from the main thread is not a deadlock: tauri-runtime-wry 2.11.3 `send_user_message` runs a job passed from the main thread on the spot. So the real one receives the answer through a buffered channel (`mpsc::channel()` · `sync_channel(1)`) — with a zero-capacity channel the send of a job running on that spot waits forever for a receive not yet issued.
-/// - The real one waits with `recv_timeout` so a stalled main thread does not hold the calling thread; after the deadline `apply` = `Err` · `show_all` = false · `hide_all` = no-op.
+/// - The real one waits with `recv_timeout` so a stalled main thread does not hold the calling thread; after the deadline `apply` = `Err` · `show_all` = [`ShowAll::NoAnswer`] · `hide_all` = no-op.
 // ADR-0302
 pub trait WindowControl: Send + Sync {
     fn apply(&self, label: &str, action: WindowAction) -> Result<Applied, String>;
-    fn show_all(&self, how: Activation) -> bool;
+    fn show_all(&self, how: Activation) -> ShowAll;
     /// ADR-0229
     fn hide_all(&self);
     fn state(&self, label: &str) -> Option<OsWindowState>;
@@ -542,7 +575,7 @@ mod tests {
             (Unmaximize, awaiting(false, false), Plan::Settle(false)),
             (Unmaximize, awaiting(false, true), Plan::Defer(false)),
             (Raise, awaiting(false, false), Plan::Pending),
-            // hidden (hide all · --hidden)
+            // hidden (hide all)
             (Minimize, hidden(false, false), hidden_refused),
             (Minimize, hidden(true, false), hidden_refused),
             (Maximize, hidden(false, false), Plan::Defer(true)),
@@ -1364,9 +1397,9 @@ mod tests {
             Ok(Applied::default())
         }
 
-        fn show_all(&self, how: Activation) -> bool {
+        fn show_all(&self, how: Activation) -> ShowAll {
             self.outside(format!("show_all:{how:?}"));
-            false
+            ShowAll::Shown { focused: false }
         }
 
         fn hide_all(&self) {
@@ -1450,6 +1483,10 @@ mod tests {
         fn committed(&self, _claim: &SpareClaim) {}
 
         fn release_spare(&self, _claim: &SpareClaim) {}
+
+        fn require_ui(&self) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     struct Subs;
@@ -1621,6 +1658,10 @@ mod tests {
         fn committed(&self, _claim: &SpareClaim) {}
 
         fn release_spare(&self, _claim: &SpareClaim) {}
+
+        fn require_ui(&self) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     struct NextIsPop;

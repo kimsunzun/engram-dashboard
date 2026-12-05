@@ -6,9 +6,9 @@
 //! - ★Every add is one actor step★: `register` (a fresh dial address) + `adopt` + `Registry::add` + `spawn_pump`, with `adopt`'s output applied; a re-add of the key takes the same step. Every `Ended` gives its dial registration back, current or replaced handle.
 //! - ★Routing is the only source of connection state★: `close` removes the peer and shows nothing itself; the `Closed` that follows shows `Down`.
 //! - ★Retries never run out★: network failures retry without limit on the capped backoff ([`link_policy`], ADR-0346). ★No refusal is retried★: terminal ones stop in the transport (the dialer's version check · `ShellHandshake`), and a refusal the transport would retry (a refusal close code other than 4001 — `RejectKind::of`; 1000 · 1001 · 4000 are not refusals) stops here: the actor removes the peer when it routes that `ConnectFailed`. Best effort: the transport has already scheduled its next attempt, so an actor delayed past the first backoff lets one more dial out before the stop lands. A first connect shows its first failure as `Down` at once and keeps retrying in the background (`link::route`).
-//! - ★Every decision that a close must order runs on the actor★: "already connected" and "was this connect overtaken by a close" are answered there, in channel order after any earlier `Close`. A close bumps the close epoch at once; a connect / ensure carries the epoch it began under, and an add older than the last close builds nothing (a close during `connect`'s daemon search wins).
+//! - ★Every decision that a close must order runs on the actor★: "already connected" and "was this connect overtaken by a close" are answered there, in channel order after any earlier `Close`. A close bumps the close epoch at once; a connect / ensure carries the epoch it began under, and an add older than the last close builds nothing (a close during a start's daemon search wins over that start's attach — the start reads the epoch before its search, `daemon_client::start`).
 //! - `connect` / `ensure` resolve on their handle's first answer: `Connected` (once shown: status watch and frontend event first — the frontend relies on that order), or its first failure; no live daemon (no or an unusable record) answers `NoLiveDaemon`. A connect that a re-add overtakes gets the new handle's answer; a close before the answer ends it with `ClosedBeforeHello`.
-//! - ★The boot hold★: the production client holds every band of a never-connected handle from its construction until the main window's boot start answers (its failed `daemon_start`, or its `daemon_connect` returning — `commands::discovery` gates both on the window), or any handle connects, or a bound passes: 60 s from construction until main's daemon search begins, then that search's timeout + [`BOOT_START_MARGIN`] from its start. Its end is an actor step that shows what each current handle's last answer calls for (`RouteState::end_boot_start_hold`).
+//! - ★The boot hold★: the production client holds every band of a never-connected handle from its construction until the app's launch start answers (its last attempt failed, or the attach after it answered; with `daemon.startOnLaunch` off it ends in setup — `daemon_client::start`), or any handle connects, or [`BOOT_START_CAP`] passes from construction. A window opened later is never held. Its end is an actor step that shows what each current handle's last answer calls for (`RouteState::end_boot_start_hold`).
 //! - ★Subscribe · Unsubscribe · RequestReplay go through this one actor, in order, onto one peer queue★. A replay request checks the window routing when the actor takes it, so an `Unsubscribe` queued before it is written first and the check sees the routing that `Unsubscribe` came from; the `Subscribe` of a merged request is checked again when the one before it resolves.
 //! - ★Replay flights belong to the routed connection★ (`LinkUp` … `LinkDown`): every write goes out with `notify_in` on that connection only, and `LinkDown` clears the flights. A replay `Subscribe` that cannot be written, or an output frame too short to read, drops that connection (`Peer::drop_link_in`, back to the backoff); the actor clears its flights at once and handles none of its later output frames or driver events (its broadcasts and lifecycle events still pass).
 //! - ★A connection is opened by the actor before any caller writes on it★: on `LinkUp` the actor queues the usage subscribe and the command registration (`RegisterCommands`, every connect), then publishes the generation as opened, with the close epoch of its handle. Callers bind their writes to the connection live when they were called and write only once it is published, never on "the peer is live" alone: a round trip that comes while that connection is live but not yet opened waits for the publish (bounded by the request timeout) and fails if the connection ends meanwhile — it never moves on to a later connection (ADR-0195); a fire-and-forget waits in the gate's pending list, which the actor writes out when that connection opens (older ones dropped). So a command sent while a connection opens goes out after that connection's on-open writes, and a publish older than a close the caller saw counts as closed, so `close()` followed by a write fails at once.
@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use engram_dashboard_base::sync;
 use engram_dashboard_command::{CommandEnvelope, CommandError, CommandReply as BusReply};
+use engram_dashboard_platform::process::ProcessIdentity;
 use engram_dashboard_protocol::{
     AgentBackendKind, AgentCommand, AgentEvent, AgentId, UsageLimitSnapshot,
 };
@@ -45,7 +46,7 @@ use super::events::DaemonEvents;
 use super::frame_relay::{relay_binary_frame, FrameRelay, UnknownTagLog};
 use super::inbound::{registration_command, InboundSlot};
 use super::link::dialer::{no_live_daemon_cause, LocalDaemonDialer};
-use super::link::endpoint::{Endpoint, EndpointSource};
+use super::link::endpoint::{endpoint_of, Endpoint, EndpointSource};
 use super::link::errors::{
     request_error_text, require_live, send_error_text, SEND_FAILED_PREFIX, UNSENT_ON_DISCONNECT,
 };
@@ -63,8 +64,8 @@ use super::replay_events::{
 };
 use super::replay_flight::{encode_marker_frame, ReplayFlightSet};
 use super::{
-    AgentNamesSink, ConnectionStatus, SharedUsageInterest, CHANNEL_GONE, DEFAULT_CONNECT_TIMEOUT,
-    NOT_CONNECTED, NO_REQUEST_ID, REPLAY_UNSENT,
+    AgentNamesSink, ConnectionStatus, SharedUsageInterest, CHANNEL_GONE, NOT_CONNECTED,
+    NO_REQUEST_ID, REPLAY_UNSENT,
 };
 use crate::output_channel::{send_to_windows, WindowChannelRegistry};
 use crate::output_router::{OutputRouter, WindowLabel};
@@ -72,8 +73,6 @@ use crate::output_router::{OutputRouter, WindowLabel};
 /// Why a `connect` / `ensure` failed — its `Display` is the text callers get.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HandshakeError {
-    /// `connect`'s daemon search (which may start a daemon) failed — carries its error (no token).
-    Discovery(String),
     /// No live daemon to attach to — no endpoint record, or one that cannot be used. Carries a local diagnostic cause (no file content). The text names the cause and asks whether the daemon runs; it does not tell the caller to start one (ADR-0021: attaching never spawns).
     NoLiveDaemon(String),
     /// The daemon could not be reached (a network-class failure).
@@ -89,7 +88,6 @@ pub enum HandshakeError {
 impl std::fmt::Display for HandshakeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            HandshakeError::Discovery(m) => write!(f, "daemon discovery failed: {m}"),
             HandshakeError::NoLiveDaemon(cause) => {
                 write!(f, "no live daemon ({cause}) — is the daemon running?")
             }
@@ -110,10 +108,8 @@ pub(super) const DAEMON: &str = "local";
 /// Room in the pumps → actor channel. A full channel is backpressure, not loss (`link::pump`).
 const ROUTABLE_QUEUE: usize = 256;
 
-/// The boot hold's bound from the client's construction: "the main window never booted". (TRD S21 trd-3-2-u5)
+/// The boot hold's bound from the client's construction: "the launch start never answered". (TRD S21 trd-3-2-u5)
 const BOOT_START_CAP: Duration = Duration::from_secs(60);
-/// Added to the main window's `daemon_start` search timeout for the boot hold's short bound; covers the `connect` that follows the search. The bound is armed once the search holds the ensure lock, so another window's search is not in it.
-const BOOT_START_MARGIN: Duration = Duration::from_secs(5);
 
 /// Fire-and-forget commands pending in the gate for a connection not opened yet; past it the caller drops the command (logged).
 const QUEUED_FIRES_MAX: usize = 512;
@@ -201,12 +197,20 @@ pub(crate) struct Ports {
     pub refusals: Arc<RefusalAlerts>,
     /// The usage interest — the `DaemonClient`'s own, which the layout recomputes and the webview pull reads.
     pub usage: SharedUsageInterest,
+    /// Gets the daemon each connection of the current handle reached ([`AttachedSink`]).
+    pub attached: Arc<dyn AttachedSink>,
+}
+
+/// Gets the daemon each connection of the current handle reached, as its dial resolved it (`LocalDaemonDialer::connected`), in the
+///   actor step of its `LinkUp` — the one start's launch admission drops it from the spawned, not-published identities. Called on the
+///   actor, so it never blocks beyond a leaf lock.
+// ADR-0445
+pub(crate) trait AttachedSink: Send + Sync {
+    fn attached(&self, daemon: ProcessIdentity);
 }
 
 pub(crate) struct LinkClient {
     key: DaemonKey,
-    rt: Handle,
-    source: Arc<dyn EndpointSource>,
     registry: Registry<ShellWire>,
     /// The actor's dialer, held for tests of its registrations.
     #[cfg(test)]
@@ -242,6 +246,7 @@ impl LinkControl {
             return;
         };
         tracing::info!(peer = %self.key.peer_id(), "re-attaching to the daemon after a stop");
+        let _ = cmd_tx.send(DriverCmd::StopReAdded);
         // Nobody waits for the first answer — the actor ignores a gone caller.
         let (first, _answer) = oneshot::channel();
         let _ = cmd_tx.send(DriverCmd::Add {
@@ -249,6 +254,26 @@ impl LinkControl {
             found: None,
             first,
         });
+    }
+}
+
+/// The one start's steps to routing — "began" drops the previous failure cause, "failed" shows this one (ADR-0442). Does not keep
+///   the actor alive; after the client is gone it does nothing. A start sends both while it holds the start serialization, so two
+///   starts' steps reach routing in the starts' order.
+pub(crate) struct StartSteps(mpsc::WeakUnboundedSender<DriverCmd>);
+
+impl StartSteps {
+    pub(crate) fn began(&self) {
+        if let Some(cmd_tx) = self.0.upgrade() {
+            let _ = cmd_tx.send(DriverCmd::StartBegan);
+        }
+    }
+
+    /// Sent before the start's end of the boot hold, so the first band after the hold carries it.
+    pub(crate) fn failed(&self, cause: String) {
+        if let Some(cmd_tx) = self.0.upgrade() {
+            let _ = cmd_tx.send(DriverCmd::StartFailed { cause });
+        }
     }
 }
 
@@ -270,7 +295,7 @@ enum DriverCmd {
     /// Start a handle for the key (the first one or a re-add) unless the current peer is live (`first` gets `Ok`) or a close came after `closes` was read (`first` gets an error); otherwise `first` gets the new handle's first answer.
     Add {
         closes: u64,
-        /// The endpoint `connect`'s daemon search found — the new registration's last-known endpoint.
+        /// The endpoint the one start's search found (`attach_found`) — the new registration's last-known endpoint.
         found: Option<Endpoint>,
         first: oneshot::Sender<Result<(), HandshakeError>>,
     },
@@ -289,14 +314,18 @@ enum DriverCmd {
     UsageNudge,
     /// Start the boot hold (module doc) — bounded by [`BOOT_START_CAP`] from now.
     HoldForBootStart,
-    /// The main window's daemon search began with timeout `search`: the hold now ends `search` + [`BOOT_START_MARGIN`] from now, replacing the 60 s cap. Nothing when no hold is on.
-    BoundBootStart {
-        search: Duration,
-    },
-    /// The main window's boot start answered — the hold ends now. Nothing when no hold is on.
+    /// The launch start answered — the hold ends now. Nothing when no hold is on.
     EndBootStartHold {
         why: &'static str,
     },
+    /// A start attempt began: the previous start's failure cause goes (ADR-0442).
+    StartBegan,
+    /// A start failed with `cause` — shown with the status from now on (ADR-0442).
+    StartFailed {
+        cause: String,
+    },
+    /// A stop's re-add follows — a start that began before it reports a stale cause (`RouteState::stop_re_added`).
+    StopReAdded,
     #[cfg(test)]
     CurrentHandle {
         reply: oneshot::Sender<Option<HandleToken>>,
@@ -316,14 +345,13 @@ impl LinkClient {
         clock: Arc<dyn Clock>,
         ports: Ports,
     ) -> Self {
-        let (client, driver, cmd_rx, routable_rx) = Self::build(rt, inner, source, clock, ports);
+        let (client, driver, cmd_rx, routable_rx) = Self::build(inner, source, clock, ports);
         rt.spawn(driver.run(cmd_rx, routable_rx));
         client
     }
 
     /// The client and its actor, not yet running.
     fn build(
-        rt: &Handle,
         inner: Arc<dyn Dialer>,
         source: Arc<dyn EndpointSource>,
         clock: Arc<dyn Clock>,
@@ -356,11 +384,10 @@ impl LinkClient {
             inbound,
             refusals,
             usage,
+            attached,
         } = ports;
         let client = Self {
             key: key.clone(),
-            rt: rt.clone(),
-            source: source.clone(),
             registry: registry.clone(),
             #[cfg(test)]
             dialer: dialer.clone(),
@@ -402,6 +429,7 @@ impl LinkClient {
             usage,
             gate,
             opened_tx,
+            attached,
         };
         (client, driver, cmd_rx, routable_rx)
     }
@@ -415,14 +443,19 @@ impl LinkClient {
         let _ = self.cmd_tx.send(DriverCmd::HoldForBootStart);
     }
 
-    /// The main window's daemon search began with timeout `search` (module doc).
-    pub(crate) fn bound_boot_start(&self, search: Duration) {
-        let _ = self.cmd_tx.send(DriverCmd::BoundBootStart { search });
-    }
-
-    /// The main window's boot start answered (module doc) — `why` is logged.
+    /// The launch start answered (module doc) — `why` is logged.
     pub(crate) fn end_boot_start_hold(&self, why: &'static str) {
         let _ = self.cmd_tx.send(DriverCmd::EndBootStartHold { why });
+    }
+
+    /// The one start's steps to routing (ADR-0442).
+    pub(crate) fn start_steps(&self) -> StartSteps {
+        StartSteps(self.cmd_tx.downgrade())
+    }
+
+    /// The close epoch now — a start reads it before its search, so a close during the search wins over its attach.
+    pub(crate) fn close_epoch(&self) -> u64 {
+        self.closes.load(Ordering::SeqCst)
     }
 
     /// Whether the boot hold is on as the actor sees it (every command sent before is applied by then).
@@ -448,34 +481,28 @@ impl LinkClient {
         }
     }
 
-    /// Explicit connect (ADR-0021 — may start a daemon). A failed search still starts the handle unless a close overtook this connect (then nothing is built): it reads `daemon.json` on every attempt and connects once a daemon is there, and the caller gets the search's error.
+    /// Attach-only connect (ADR-0442 — the link never starts a daemon): "already live" answers `Ok` without a re-add; otherwise a handle is added, which reads `daemon.json` on every attempt.
     pub(crate) async fn connect(&self) -> Result<(), HandshakeError> {
         let closes = self.closes.load(Ordering::SeqCst);
         if self.is_live().await {
             return Ok(());
         }
-        tracing::info!(peer = %self.key.peer_id(), "connecting to the daemon (may start it)");
-        let source = self.source.clone();
-        let searched = match self
-            .rt
-            .spawn_blocking(move || source.ensure(DEFAULT_CONNECT_TIMEOUT))
-            .await
-        {
-            Ok(found) => found,
-            Err(e) => Err(format!("the daemon search task failed: {e}")),
-        };
-        let first = self.add(closes, searched.as_ref().ok().cloned());
-        match searched {
-            Ok(_) => first.await,
-            Err(e) => {
-                tracing::warn!(
-                    peer = %self.key.peer_id(),
-                    error = %e,
-                    "finding or starting the daemon failed — retrying daemon.json in the background"
-                );
-                Err(HandshakeError::Discovery(e))
-            }
+        tracing::info!(peer = %self.key.peer_id(), "connecting to a running daemon");
+        self.add(closes, None).await
+    }
+
+    /// The one start's attach to the daemon its search found (ADR-0442): [`Self::connect`] under the close epoch the start read before its search, with `found` as the new registration's last-known endpoint — a record held busy right after the search (a daemon it just spawned) still dials that daemon.
+    pub(crate) async fn attach_found(
+        &self,
+        closes: u64,
+        found: engram_dashboard_protocol::DaemonInfo,
+    ) -> Result<(), HandshakeError> {
+        if self.is_live().await {
+            return Ok(());
         }
+        tracing::info!(peer = %self.key.peer_id(), pid = found.pid, "attaching to the daemon the start found");
+        self.add(closes, Some(endpoint_of(self.key.clone(), found)))
+            .await
     }
 
     /// Attach-only connect (ADR-0021 — never starts a daemon).
@@ -759,6 +786,8 @@ struct Driver {
     /// Shared with the callers (module doc): its opened connection is set at the end of a `LinkUp` step and cleared by that connection's `LinkDown`, its drop and a close.
     gate: Arc<Mutex<Gate>>,
     opened_tx: watch::Sender<()>,
+    /// [`Ports::attached`]
+    attached: Arc<dyn AttachedSink>,
 }
 
 impl Driver {
@@ -802,8 +831,16 @@ impl Driver {
                     }
                     Some(DriverCmd::UsageNudge) => self.nudge_usage(),
                     Some(DriverCmd::HoldForBootStart) => self.hold_for_boot_start(),
-                    Some(DriverCmd::BoundBootStart { search }) => self.bound_boot_start(search),
                     Some(DriverCmd::EndBootStartHold { why }) => self.end_boot_start_hold(why),
+                    Some(DriverCmd::StartBegan) => {
+                        let out = self.route.start_began();
+                        self.apply(out);
+                    }
+                    Some(DriverCmd::StartFailed { cause }) => {
+                        let out = self.route.start_failed(cause);
+                        self.apply(out);
+                    }
+                    Some(DriverCmd::StopReAdded) => self.route.stop_re_added(),
                     #[cfg(test)]
                     Some(DriverCmd::CurrentHandle { reply }) => {
                         let _ = reply.send(self.current);
@@ -855,17 +892,9 @@ impl Driver {
     }
 
     fn hold_for_boot_start(&mut self) {
-        tracing::info!(peer = %self.key.peer_id(), "holding connection bands until the boot start answers");
+        tracing::info!(peer = %self.key.peer_id(), "holding connection bands until the launch start answers");
         self.route.hold_for_boot_start();
         self.boot_deadline = Some(self.clock.now() + BOOT_START_CAP);
-    }
-
-    // The search's own bound replaces the cap: a main start that begins late keeps its whole search.
-    fn bound_boot_start(&mut self, search: Duration) {
-        if !self.route.boot_start_held() {
-            return;
-        }
-        self.boot_deadline = Some(self.clock.now() + search + BOOT_START_MARGIN);
     }
 
     fn end_boot_start_hold(&mut self, why: &'static str) {
@@ -950,6 +979,11 @@ impl Driver {
                 let connected = matches!(item, Incoming::Event(TransportEvent::Connected { .. }));
                 let out = self.route_item(&key, token, item);
                 let linked = out.iter().any(|r| matches!(r, Routed::LinkUp { .. }));
+                // ADR-0445: before `apply` publishes `Connected` — a Quit that sees the link connected must not find the daemon it
+                //   reached still in the not-published list (it would kill an attached daemon whose record it cannot read).
+                if linked {
+                    self.report_attached(token);
+                }
                 self.apply(out);
                 // A link that connected ends a cold boot; the boot hold has nothing left to wait for.
                 if linked {
@@ -969,6 +1003,25 @@ impl Driver {
                 let out = route_end(&mut self.route, &key, token);
                 self.apply(out);
             }
+        }
+    }
+
+    /// Hands the daemon `token`'s connection reached to [`Ports::attached`] — the one that connection's own dial resolved (taken in
+    ///   `Connected` order, `LocalDaemonDialer::connected`), never a fresh read of `daemon.json`, so a record that is busy or gone by
+    ///   now cannot keep a daemon the link reached in the not-published list. Call once per `LinkUp` of `token`. The queue pairs one
+    ///   `Hello` with one routed `LinkUp`; a `LinkUp` that finds it empty breaks that pairing and is logged.
+    // ADR-0445
+    fn report_attached(&self, token: HandleToken) {
+        let daemon = self
+            .registrations
+            .get(&token)
+            .and_then(|address| self.dialer.connected(address));
+        match daemon {
+            Some(daemon) => self.attached.attached(daemon),
+            None => tracing::warn!(
+                peer = %self.key.peer_id(),
+                "a daemon link came up with no daemon identity queued for it — not settling a spawned daemon"
+            ),
         }
     }
 
@@ -1531,7 +1584,7 @@ impl Driver {
         for routed in out {
             match routed {
                 Routed::Status(status) => {
-                    self.status_tx.send_replace(status);
+                    self.status_tx.send_replace(status.clone());
                     self.events.connection_status(&status);
                 }
                 Routed::Broadcast(event) => {

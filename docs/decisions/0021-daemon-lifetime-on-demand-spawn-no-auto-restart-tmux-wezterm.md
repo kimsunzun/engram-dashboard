@@ -1,7 +1,7 @@
 # ADR-0021: Daemon lifetime — on-demand spawn + no auto-restart (tmux/wezterm model)
 
-- Status: Accepted (2026-06-17, basis: daemon-server prior-art survey [tmux/wezterm/emacs/gpg-agent/LSP] + user decision + extension of ADR-0015) · partly replaced by ADR-0350 (the daemon_stop command in decision 5 and the stop replacement order in Impact)
-- Related: ADR-0015 (daemon persist-until-kill · console = detachable viewer · ensure-on-open) **extended/corrected** · ADR-0008 (S9 restore_all) · `crates/engram-dashboard-discovery/src/lib.rs` (ensure_daemon/Spawner — moved from src-tauri to the discovery crate in S12) · `src/api/wsTransport.ts` (connect/reconnect) · `crates/engram-dashboard-protocol` (StopDaemon) · Amended by ADR-0350 (the daemon_stop command in decision 5 and the stop replacement order in Impact)
+- Status: Accepted (2026-06-17, basis: daemon-server prior-art survey [tmux/wezterm/emacs/gpg-agent/LSP] + user decision + extension of ADR-0015) · partly replaced by ADR-0350 (the daemon_stop command in decision 5 and the stop replacement order in Impact) · partly replaced by ADR-0442 (decision 1 spawn moments, the Consequences boot ensure lines and the decision 5 stop surface)
+- Related: ADR-0015 (daemon persist-until-kill · console = detachable viewer · ensure-on-open) **extended/corrected** · ADR-0008 (S9 restore_all) · `crates/engram-dashboard-discovery/src/lib.rs` (ensure_daemon/Spawner — moved from src-tauri to the discovery crate in S12) · `src/api/wsTransport.ts` (connect/reconnect) · `crates/engram-dashboard-protocol` (StopDaemon) · Amended by ADR-0350 (the daemon_stop command in decision 5 and the stop replacement order in Impact) · Amended by ADR-0442 (decision 1 spawn moments, the Consequences boot ensure lines and the decision 5 stop surface)
 - Scope: daemon (infrastructure) lifetime — auto-start / stop / crash handling. **A different axis from agent lifetime (ADR-0016/0019).**
 
 ## Context

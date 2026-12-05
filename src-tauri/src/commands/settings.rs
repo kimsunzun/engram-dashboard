@@ -1,4 +1,4 @@
-//! The Tauri adapter of shell settings · per-window theme — four settings commands · a boot query command · the settings notification · theme push · the UI language hook's ports.
+//! The Tauri adapter of shell settings · per-window theme — four settings commands · a boot query command · the settings notification · theme push · the UI language hook's ports · the tray check's hook.
 //! No logic in this file: setting values · validation · storage belong to `crate::settings`, the per-window effective theme to `crate::theme`; what remains is translation into the Tauri world (query response · counting live webviews · `emit`/`emit_to`) (same division as `commands/layout.rs`). The four settings commands are a second shell calling the same service · write entry point as the bus `settings.*` (`layout::commands`) (ADR-0081 decision 3).
 //! Why two places read the per-window theme:
 //! - Boot = the frontend pulls (`get_ui_settings`): the shell does not know when a window has finished loading its scripts, so pushing would lose the first value — the race layout went through (ADR-0102).
@@ -172,5 +172,10 @@ impl SettingsEvents for TauriSettingsEvents {
             &TauriEvents { app: &self.app },
             &TauriTrayText(&self.app),
         );
+    }
+
+    // ADR-0444 decision 6: the tray check follows every writer; the render reads the effective value itself.
+    fn daemon_start_on_launch_changed(&self) {
+        crate::tray::post_render(&self.app);
     }
 }

@@ -29,13 +29,25 @@ mod windows;
 
 #[cfg(windows)]
 pub(crate) use self::windows::resume_suspended_process;
+// `process::launched_identity` reads a launched pid's image and creation time through one handle (ADR-0445).
 #[cfg(all(windows, any(test, feature = "test-support")))]
-pub(crate) use self::windows::{creation_time, image_path, signaled_within};
+pub(crate) use self::windows::signaled_within;
+#[cfg(windows)]
+pub(crate) use self::windows::{creation_time, image_path};
 
 /// The `Err` kind [`GroupRef::watch_births`] and [`GroupRef::unwatch_births`] return when the owner is already gone and there is no group
 ///   — not an OS failure, so kept separate; OS failures in creating, attaching or
 /// detaching the port are `Other` (but a `start` that returns this kind cannot be told apart).
 pub const GROUP_GONE: io::ErrorKind = io::ErrorKind::NotConnected;
+
+/// Whether killing the process that owns groups also ends their members.
+///
+/// `true` on Windows: the owner's exit — graceful or killed — closes each Job handle and `KILL_ON_JOB_CLOSE` ends the members (pinned
+/// by the daemon's ignored real-process test `ignored_daemon_kill_cleans_pty_child`). `false` elsewhere: a unix group is signalled by
+/// its owner's drop, which a killed process never runs — what happens to the members then is not verified, so a caller does not count
+/// on it.
+// ADR-0266 · ADR-0445
+pub const OWNER_KILL_ENDS_MEMBERS: bool = cfg!(windows);
 
 /// The strong owner of a group — while alive the group exists. Dropping it on Windows closes the Job handle and the OS ends the remaining
 ///   members (`KILL_ON_JOB_CLOSE`) — if a [`GroupRef`] is mid-call the handle closes when that call ends.

@@ -168,6 +168,7 @@ fn stop_a_real_daemon(exe: &Path, record_at: RecordAt) -> Stopped {
             &clock,
             StopPlan::User,
             clock.now(),
+            &std::sync::OnceLock::new(),
         )
         .await
         .outcome

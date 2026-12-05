@@ -69,6 +69,8 @@ raw-window-handle = "0.6"
 #   (`Wdk_System_SystemServices`) is twice this module (the measurement that both answer the same is in `src/fs/path_key.rs`).
 # `Win32_NetworkManagement_WNet` = `fs::share_root`'s remembered network connection of a drive letter with no volume
 #   (`WNetGetConnectionW`) — a mapped drive that is not connected (ADR-0387).
+# `Win32_System_SystemInformation` = `process::precise_now` (`GetSystemTimePreciseAsFileTime`) — the "`Create` returned" instant the
+#   launch identity check compares a creation time against (ADR-0445).
 # ★Not split into per-feature cargo features★ — turns on the union of the binding features used by this one dependency (ADR-0275
 #   decision 13). When moving a module over, add the features that module uses here.
 [target.'cfg(windows)'.dependencies]
@@ -97,6 +99,7 @@ windows = { version = "0.58", features = [
     "Win32_Storage_FileSystem",
     "Win32_Globalization",
     "Win32_NetworkManagement_WNet",
+    "Win32_System_SystemInformation",
 ] }
 
 # `fs::rename_no_replace` on Unix — `renameat2(RENAME_NOREPLACE)` through `syscall` (Linux, Android) and `renamex_np(RENAME_EXCL)`

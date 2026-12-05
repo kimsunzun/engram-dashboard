@@ -29,6 +29,10 @@ pub const THEME_DEFAULT: &str = "theme.default";
 // ADR-0372
 pub const UI_LANGUAGE: &str = "ui.language";
 
+/// Whether the app starts the daemon when it starts (`"true"` | `"false"`) — read once at the launch start site; a change takes effect at the next app start, and the tray's check follows at once ([`SettingsEvents::daemon_start_on_launch_changed`]).
+// ADR-0442
+pub const DAEMON_START_ON_LAUNCH: &str = "daemon.startOnLaunch";
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SettingsError {
     #[error("{0}")]
@@ -268,14 +272,51 @@ impl SettingsService {
         let value = def
             .normalize(value)
             .map_err(|e| SettingsError::InvalidArgument(format!("{}: {e}", def.key)))?;
-        let stored = (value != def.default).then(|| value.clone());
+        self.write_one(def, |_| value, announce)
+    }
 
+    /// Inverts a `"true"` | `"false"` key — writes the inverse of its effective value, read inside the write serialization; otherwise as [`Self::set`]. A key with other choices is `InvalidArgument`. It emits no notification — the shell's write calls [`toggle_and_notify`].
+    // ADR-0444 decision 6: the value is read under `io`, never taken from the caller (a check item's mark is already flipped) — two
+    //   toggles, or a toggle racing a `set` of the same key, apply in the order they take `io`, each inverting what the last write left.
+    fn toggle_announced(
+        &self,
+        key: &str,
+        announce: impl FnOnce(&SetOutcome),
+    ) -> Result<SetOutcome, SettingsError> {
+        let def =
+            registry::find(key).ok_or_else(|| SettingsError::NotFound(NOT_FOUND.to_string()))?;
+        let mut choices = def.choices().unwrap_or_default();
+        choices.sort();
+        if choices != ["false", "true"] {
+            return Err(SettingsError::InvalidArgument(format!(
+                "{}: only a \"true\" | \"false\" setting can be toggled",
+                def.key
+            )));
+        }
+        self.write_one(
+            def,
+            |current| if current == "true" { "false" } else { "true" }.to_string(),
+            announce,
+        )
+    }
+
+    /// One key's write — `pick` gives the new value from the effective one, read under `io`.
+    fn write_one(
+        &self,
+        def: &'static SettingDef,
+        pick: impl FnOnce(&str) -> String,
+        announce: impl FnOnce(&SetOutcome),
+    ) -> Result<SetOutcome, SettingsError> {
         let io = self.lock_io();
-        let memory_changed = {
+        let (value, memory_changed) = {
             let state = self.lock_state();
             state.ensure_writable()?;
-            state.effective(def) != value
+            let current = state.effective(def);
+            let value = pick(current);
+            let changed = current != value;
+            (value, changed)
         };
+        let stored = (value != def.default).then(|| value.clone());
         let document = store::read_document(&**io);
         if needs_write(
             &document,
@@ -412,6 +453,11 @@ impl SettingsService {
         Some(self.lock_state().effective(def).to_string())
     }
 
+    /// The effective [`DAEMON_START_ON_LAUNCH`] — only `"false"` turns it off.
+    pub fn starts_daemon_on_launch(&self) -> bool {
+        self.effective(DAEMON_START_ON_LAUNCH).as_deref() != Some("false")
+    }
+
     /// Called while holding `io` — on failure memory · `rev` stay. A newer-version file = `Conflict` · cannot read the current file = `Unreadable` · write failure = `Internal`.
     fn persist(
         &self,
@@ -481,6 +527,8 @@ pub trait SettingsEvents: Send + Sync {
     /// Never called on the main thread: its callers (the `settings_set` · `settings_reset` commands and the bus verbs) run on the blocking pool, and the production implementation does not wait for the main thread either — it posts the tray relabel there and returns, so the write's reply is not held by a busy main thread.
     // ADR-0373
     fn ui_language_changed(&self);
+    /// The changed keys include [`DAEMON_START_ON_LAUNCH`] — once, after the hooks above of the same write, holding none of the service's locks. Carries no value: the tray reads the effective value when it renders its check (ADR-0444).
+    fn daemon_start_on_launch_changed(&self);
 }
 
 /// [`SettingsService::set`] + notification — the write both the human path (Tauri command) and the LLM path (bus command) call. Waits for the disk (up to `sync_all`) — do not call it from an async worker.
@@ -491,27 +539,48 @@ pub fn set_and_notify(
     key: &str,
     value: &str,
 ) -> Result<SetOutcome, SettingsError> {
-    let outcome = service.set_announced(key, value, |outcome| {
-        if outcome.changed {
-            let is_default =
-                registry::find(&outcome.key).is_some_and(|def| def.default == outcome.value);
-            events.changed(&SettingsSnapshot {
-                rev: outcome.rev,
-                items: vec![SettingItem {
-                    key: outcome.key.clone(),
-                    value: outcome.value.clone(),
-                    is_default,
-                }],
-            });
-        }
-    })?;
+    let outcome = service.set_announced(key, value, |outcome| announce_set(events, outcome))?;
+    hooks_after_set(events, &outcome);
+    Ok(outcome)
+}
+
+/// [`SettingsService::toggle_announced`] + notification — the tray check item's write (ADR-0444); notifies like [`set_and_notify`].
+pub fn toggle_and_notify(
+    service: &SettingsService,
+    events: &dyn SettingsEvents,
+    key: &str,
+) -> Result<SetOutcome, SettingsError> {
+    let outcome = service.toggle_announced(key, |outcome| announce_set(events, outcome))?;
+    hooks_after_set(events, &outcome);
+    Ok(outcome)
+}
+
+// Called under the notification order lock (`SettingsService::set_announced`).
+fn announce_set(events: &dyn SettingsEvents, outcome: &SetOutcome) {
+    if outcome.changed {
+        let is_default =
+            registry::find(&outcome.key).is_some_and(|def| def.default == outcome.value);
+        events.changed(&SettingsSnapshot {
+            rev: outcome.rev,
+            items: vec![SettingItem {
+                key: outcome.key.clone(),
+                value: outcome.value.clone(),
+                is_default,
+            }],
+        });
+    }
+}
+
+fn hooks_after_set(events: &dyn SettingsEvents, outcome: &SetOutcome) {
     if outcome.changed && outcome.key == THEME_DEFAULT {
         events.theme_default_changed();
     }
     if outcome.changed && outcome.key == UI_LANGUAGE {
         events.ui_language_changed();
     }
-    Ok(outcome)
+    if outcome.changed && outcome.key == DAEMON_START_ON_LAUNCH {
+        events.daemon_start_on_launch_changed();
+    }
 }
 
 /// [`SettingsService::reset`] + notification — the pair of [`set_and_notify`].
@@ -534,6 +603,13 @@ pub fn reset_and_notify(
     }
     if outcome.changed.iter().any(|item| item.key == UI_LANGUAGE) {
         events.ui_language_changed();
+    }
+    if outcome
+        .changed
+        .iter()
+        .any(|item| item.key == DAEMON_START_ON_LAUNCH)
+    {
+        events.daemon_start_on_launch_changed();
     }
     Ok(outcome)
 }

@@ -10,5 +10,6 @@ import type { WindowCloseResult } from "./WindowCloseResult";
  * - `focused` = after finishing, that window (main for `show_all`) is the OS foreground window — the fact as it is (if another app is foreground, it is only
  *   raised to the top and false) — `raise` · `show_all`.
  * - `close` = the outcome of `close` — `null` for other actions.
+ * - `ui` = `show_all` only — `shown` · `building` (the UI is being built and its windows show when they paint; call again); absent for other actions. A refusal of bus `window.showAll` (the UI cannot open in this session · quitting · the show job gave no answer) is `Err` with its text instead.
  */
-export type WindowControlOutcome = { deferred: boolean, pending: boolean, shown_all: boolean, focused: boolean, close: WindowCloseResult | null, };
+export type WindowControlOutcome = { deferred: boolean, pending: boolean, shown_all: boolean, focused: boolean, close: WindowCloseResult | null, ui?: string, };

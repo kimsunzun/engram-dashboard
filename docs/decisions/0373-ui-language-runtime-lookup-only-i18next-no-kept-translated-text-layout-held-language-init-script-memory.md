@@ -1,7 +1,7 @@
 # ADR-0373: UI language runtime — lookup-only i18next, no kept translated text, layout-held language, init-script language memory
 
-- Status: Accepted (2026-11-17, basis: S35 TRD edition 2.3, PRD+TRD deep review PASS on f7868b2a — main-agent design decisions)
-- Related: ADR-0372 (English source, Korean selectable, live switch) · ADR-0349 (i18next behind `t()`) · ADR-0301 (shell builds tab names; a write that changes an effective name bumps the version) · ADR-0265 (shell settings, theme pushed live) · `docs/process/S35-i18next-backend/trd.md` · `docs/reference/structure/i18n.md` · Amends ADR-0065 (container descriptor gets a required id and a lazy title)
+- Status: Accepted (2026-11-17, basis: S35 TRD edition 2.3, PRD+TRD deep review PASS on f7868b2a — main-agent design decisions) · partly replaced by ADR-0444 (decision 5 tray set_text step)
+- Related: ADR-0372 (English source, Korean selectable, live switch) · ADR-0349 (i18next behind `t()`) · ADR-0301 (shell builds tab names; a write that changes an effective name bumps the version) · ADR-0265 (shell settings, theme pushed live) · `docs/process/S35-i18next-backend/trd.md` · `docs/reference/structure/i18n.md` · Amends ADR-0065 (container descriptor gets a required id and a lazy title) · Amended by ADR-0444 (decision 5 tray set_text step)
 
 ## Context
 ADR-0372 makes the UI language switchable at run time with no restart, in every window, the tray, the refusal dialog, shell-made tab names and OS window titles. The S35 design review (2026-11-17) found the places where a live switch silently fails: translated text captured once or used as an identity, layout notifications dropped as not newer, a shell-wide language racing between hooks and tests, and a boot path that never read the setting.

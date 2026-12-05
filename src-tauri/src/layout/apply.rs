@@ -160,7 +160,7 @@ pub struct SpareClaim {
 ///
 /// Pop-out releases the lock once between the window check and the model mutation. No debris remains if the user closes the target window in that gap because a popout's close request first removes the window from the model and tombstones the label in one lock (`commands::popout::close_requested_popup_window`; `window.close` of a window outside the model does the same — `window_ctl::close`). An existing-window target then fails at phase C's `insert_tab_into`, a new-window target at `attach_view_as_new_window`, and both roll back (the slot to move stays at the source). That premise (a popout's close request is not reverted) and its check command are in the `CloseRequested` handler of `lib.rs`.
 ///
-/// ★No default body for `open_at` · `move_window` · the three prewarm ones (`claim_spare` · `committed` · `release_spare`)★: the forwarding adapter (`OwnedWindowHost`) would inherit it and silently drop position · size · activation · prewarm windows. (TRD S21-slot-docking §3-9; TRD S21-slot-docking 5.8th edition §1-2)
+/// ★No default body for `open_at` · `move_window` · the three prewarm ones (`claim_spare` · `committed` · `release_spare`) · `require_ui`★: the forwarding adapter (`OwnedWindowHost`) would inherit it and silently drop position · size · activation · prewarm windows · the no-UI refusal. (TRD S21-slot-docking §3-9; TRD S21-slot-docking 5.8th edition §1-2)
 pub trait WindowHost: Send + Sync {
     fn open(&self, label: &str) -> Result<(), String>;
     /// Like [`Self::open`] but picks position · activation. `at.pos` absent or overlapping no monitor → the label's default position; `at.size` absent → the default popout size. `activate = false` = create without taking focus. `Err` = the window could not be created, or its picked position could not be applied and the window was reaped; either way no window is up and the caller ends without changing the model.
@@ -177,6 +177,9 @@ pub trait WindowHost: Send + Sync {
     fn committed(&self, claim: &SpareClaim);
     /// Takes back the handed-over window before the confirm (a rollback that could not insert into the model); it can be handed over again while hidden. No-op for a stale ticket. Rolling back a newly built window is [`Self::close`], which always closes, even for a prewarm window label.
     fn release_spare(&self, claim: &SpareClaim);
+    /// Whether a UI exists to put windows in — `Err` = the refusal text (the UI is not open). The real port's `open` · `open_at` · `move_window` · `claim_spare` check it themselves first; a path that would change the model before it reaches one of them asks this at its start.
+    // ADR-0447
+    fn require_ui(&self) -> Result<(), String>;
 }
 
 /// The new window label issuing port. ★Monotonic★: reusing a closed label makes a window of that label impossible to create again. Split from `WindowHost` because paths that only close windows (`close_tab` · `close_window`) should not depend on the issuer.
@@ -1160,6 +1163,8 @@ fn move_slot<T>(
     to_window: Option<String>,
     with_rows: bool,
 ) -> Result<(SlotMove, T, Vec<LayoutRow>), TargetError> {
+    // ADR-0447: asked before the label issue and phase A — with no UI, a move into an existing pop-out would answer "target window not found" and a new-window move would detach the content only to roll it back.
+    host.require_ui().map_err(TargetError::Apply)?;
     let is_new_window = to_window.is_none();
     let (target_label, claim) = match to_window {
         Some(label) => (label, None),

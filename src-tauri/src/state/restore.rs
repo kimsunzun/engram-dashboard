@@ -508,7 +508,7 @@ pub struct RestorePorts {
 /// - One commit point (③, inside one `ViewManager` lock): a failure before it (① preparation · ② hidden window creation) withdraws created windows and rolls back to `awaiting`; a failure after it (④ theme push · notification · placement · show · removing vanished popouts · withdrawing old popouts) only logs.
 /// - Restored popouts follow main's visibility (ADR-0229): kept hidden so none appears alone beside a hidden main, revealed together by the tray 「Show」; the copy's maximize applies at first show ([`RestoreWindows::open_hidden`]).
 /// - Lock order: the service and session fields are leaves; window ports · notifications · recorder waits hold no lock.
-/// - Ports ([`RestorePorts`]) are made in the builder and received with [`Self::attach`] at the end of shell setup; an acceptance before that is [`AnswerError::NotReady`] (still `awaiting`), a decline stands without ports.
+/// - Ports ([`RestorePorts`]) are made in the builder and received with [`Self::attach`] by the one UI build, after its restored popouts (`ui_host` — inside setup, or at the first show after a tray-only launch); an acceptance before that is [`AnswerError::NotReady`] (still `awaiting`), a decline stands without ports.
 pub struct RestoreCoordinator {
     service: Arc<RestoreService>,
     layout: LayoutState,

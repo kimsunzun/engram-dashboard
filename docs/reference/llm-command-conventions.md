@@ -4,6 +4,7 @@ Rules to follow when you create or change a command that an LLM calls through th
 
 - **Status:** draft (S27 · 2026-10-26). 「정함」 (decided) is what was agreed with the user; 「미정」 (undecided) is not yet decided — do not follow an undecided item as if it were decided.
 - **Decision record:** ADR-0307 (`docs/decisions/0307-llm-command-rules-a-command-is-one-call-a-query-prints.md`)
+- **Recorded exceptions to LLM-first control** (an agent cannot do these; the person does): emptying the library trash (ADR-0322 decision 1 · ADR-0419 decision 2 — `library.emptyTrash` is shell-only) · stopping or restarting the daemon (ADR-0451 — no bus, CLI or MCP verb; the tray and Quit only). A new exception needs its own ADR.
 - **Supporting research:** `docs/research/llm-command-design-query-vs-action-2026-10-26.md` · `docs/research/pane-positional-addressing-2026-10-26.md`
 - **This document is edited in place** (settled doctrine). The *reason* a rule changed and the alternatives dropped are kept in an ADR.
 

@@ -5,6 +5,9 @@ Who talks to whom over what, and the runtime invariants. Extracted from the curr
 ## Connection diagram
 
 ```text
+[트레이 런처 engram-tray.exe — crates/engram-dashboard-tray-launch, std only]
+    │  starts the sibling engram-dashboard.exe with --hidden and exits (app already running → single-instance no-op)
+    ▼
 [앱 프로세스 engram-dashboard.exe]
   프론트(React, 창마다 한 벌)
     │  Tauri invoke · event · Channel
@@ -12,6 +15,7 @@ Who talks to whom over what, and the runtime invariants. Extracted from the curr
   셸(src-tauri)
     │  WS 127.0.0.1 — 연결 1개, daemon.json 으로 찾는다
     │  (daemon launch = outside the Job — Windows WMI · unix setsid; stop = StopDaemon frame)
+    │  (daemon start = the app process only — at launch per daemon.startOnLaunch, the tray item, explicit requests; windows only attach — ADR-0442)
     ▼
 [데몬 프로세스 engram-dashboard-daemon.exe]
   link(WS 행 — transport 위) · agent(런타임) · 명령 버스 · messaging(우편) · 제어 평면(HTTP)
@@ -30,7 +34,7 @@ daemon        ─▶ agent · asset-library · protocol · transport(ws) · mess
 cli           ─▶ agent · command
 agent         ─▶ command · base · platform
 asset-library ─▶ agent · command · base · platform
-base · platform · command · messaging · transport · protocol
+base · platform · command · messaging · transport · protocol · tray-launch
               ─▶ 워크스페이스 의존 0
 ```
 
@@ -80,7 +84,7 @@ The 「리뷰」 column = what a reviewer checks in a change that touches that a
 
 ## Windows
 
-- The static window is main only — declared in `src-tauri/tauri.conf.json` but `"create": false`, so the shell creates it at boot at the saved position.
+- The static window is main only — declared in `src-tauri/tauri.conf.json` but `"create": false`, so the shell creates it at the saved position in its one UI build (`ui_host`): at boot, or at the first show after a tray-only launch (`--hidden` builds no window). (ADR-0443)
 - Pop-outs are created at run time (`/popup` route · `PopoutPage` — it owns the tabs, ADR-0057). label = `slot-popup-<실행 표식>-<n>`, so it changes with every run — what points to the same window across restarts is the persistent id. (ADR-0302)
 - All code that creates a window passes through `WebviewEnv::finish` (`src-tauri/src/webview_env.rs` — webview data folder · browser arguments · background · OS frame). On an OS where the app draws the window buttons (currently Windows) the OS frame is withdrawn (`decorations(false)` · `shadow(true)`) and a web title bar stands in its place. (ADR-0054 · ADR-0283)
 - The window buttons call registry commands (invoke `window_control`) — the same service as the bus window state commands. OS window title · minimum window size = the shell `chrome` module. (ADR-0300 · ADR-0301 · ADR-0302 · ADR-0303)

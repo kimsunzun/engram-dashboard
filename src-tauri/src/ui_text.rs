@@ -1,4 +1,4 @@
-//! Shell-made UI text in both UI languages — tray menu labels, the command-refusal box, and the words of automatic tab names. Pure: every function takes the [`Lang`] explicitly; nothing here knows Tauri.
+//! Shell-made UI text in both UI languages — tray menu labels and the tray's failure boxes, the command-refusal box, the UI restart box, and the words of automatic tab names. Pure: every function takes the [`Lang`] explicitly; nothing here knows Tauri.
 //! There is no process-global language: the layout's language is a `ViewManager` field (changed under the layout lock, bumping the version when an automatic tab name changes), and the tray and the refusal box read the effective `ui.language` setting when needed. A global would make parallel tests share one language and let a late settings hook apply an older value last.
 //! The frontend has its own tables (`src/i18n/en.ts` · `ko.ts`) — the shell does not read them; the one word pinned equal on both sides is the `Foreign` tab-name word, by `layout::tab_name`'s test against `slot.foreignContent`.
 // ADR-0372 — the shell keeps its own small en/ko table
@@ -6,7 +6,7 @@
 
 use crate::daemon_client::refusal::RefusalSite;
 use crate::settings::{SettingsService, UI_LANGUAGE};
-use crate::tray::core::MenuAction;
+use crate::tray::core::{DaemonItem, MenuAction};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
@@ -38,16 +38,62 @@ impl Lang {
     }
 }
 
-pub(crate) const fn tray_label(lang: Lang, action: MenuAction) -> &'static str {
+/// The tray menu label of `action` — `daemon` is read only for the daemon item, whose label follows its state ([`daemon_label`]).
+// ADR-0444 decision 1
+pub(crate) const fn tray_label(lang: Lang, action: MenuAction, daemon: DaemonItem) -> &'static str {
     match (lang, action) {
-        (Lang::En, MenuAction::StartDaemon) => "Start daemon",
-        (Lang::En, MenuAction::StopDaemon) => "Stop daemon",
-        (Lang::En, MenuAction::QuitApp) => "Quit Engram",
+        (_, MenuAction::ToggleDaemon) => daemon_label(lang, daemon),
+        (Lang::En, MenuAction::OpenMainWindow) => "Open main window",
         (Lang::En, MenuAction::ToggleAutostart) => "Start at sign-in",
-        (Lang::Ko, MenuAction::StartDaemon) => "데몬 켜기",
-        (Lang::Ko, MenuAction::StopDaemon) => "데몬 끄기",
-        (Lang::Ko, MenuAction::QuitApp) => "완전 종료",
-        (Lang::Ko, MenuAction::ToggleAutostart) => "부팅 시 자동 시작",
+        (Lang::En, MenuAction::ToggleStartOnLaunch) => "Start daemon on launch",
+        (Lang::En, MenuAction::QuitApp) => "Quit",
+        (Lang::Ko, MenuAction::OpenMainWindow) => "메인 창 열기",
+        (Lang::Ko, MenuAction::ToggleAutostart) => "로그인 시 시작",
+        (Lang::Ko, MenuAction::ToggleStartOnLaunch) => "시작 시 데몬 켜기",
+        (Lang::Ko, MenuAction::QuitApp) => "종료",
+    }
+}
+
+pub(crate) const fn daemon_label(lang: Lang, item: DaemonItem) -> &'static str {
+    match (lang, item) {
+        (Lang::En, DaemonItem::Start) => "Start daemon",
+        (Lang::En, DaemonItem::Starting) => "Starting daemon…",
+        (Lang::En, DaemonItem::Stop) => "Stop daemon",
+        (Lang::En, DaemonItem::Stopping) => "Stopping daemon…",
+        (Lang::Ko, DaemonItem::Start) => "데몬 켜기",
+        (Lang::Ko, DaemonItem::Starting) => "데몬 켜는 중…",
+        (Lang::Ko, DaemonItem::Stop) => "데몬 끄기",
+        (Lang::Ko, DaemonItem::Stopping) => "데몬 끄는 중…",
+    }
+}
+
+pub(crate) const fn start_failed_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Engram — Daemon could not start",
+        Lang::Ko => "Engram — 데몬을 켤 수 없음",
+    }
+}
+
+/// The body of the tray Start failure box — `cause` is the start's error text, untranslated like band ①'s cause (ADR-0134 decision 4).
+pub(crate) fn start_failed_body(lang: Lang, cause: &str) -> String {
+    match lang {
+        Lang::En => format!("The daemon could not be started.\n\nCause:\n{cause}"),
+        Lang::Ko => format!("데몬을 켜지 못했습니다.\n\n원인:\n{cause}"), // hangul-ok: the Korean UI table
+    }
+}
+
+pub(crate) const fn setting_failed_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Engram — Setting not changed",
+        Lang::Ko => "Engram — 설정을 바꾸지 못함",
+    }
+}
+
+/// The body of a tray check item's write failure box — `item` = the item's label, `cause` = the write's error text.
+pub(crate) fn setting_failed_body(lang: Lang, item: &str, cause: &str) -> String {
+    match lang {
+        Lang::En => format!("\"{item}\" could not be changed.\n\nCause:\n{cause}"),
+        Lang::Ko => format!("「{item}」 설정을 바꾸지 못했습니다.\n\n원인:\n{cause}"), // hangul-ok: the Korean UI table
     }
 }
 
@@ -85,6 +131,22 @@ pub(crate) fn refusal_body(lang: Lang, lead: &str, daemon_message: &str) -> Stri
         Lang::Ko => format!(
             "{lead}\n\n데몬 답:\n{daemon_message}\n\n원인이 된 명령 선언을 고친 뒤 다시 빌드하세요." // hangul-ok: the Korean UI table
         ),
+    }
+}
+
+pub(crate) const fn ui_failed_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Engram — Window could not open",
+        Lang::Ko => "Engram — 창을 열 수 없음", // hangul-ok: the Korean UI table
+    }
+}
+
+/// The restart box after the UI build failed — the English sentence is also the error an LLM show gets in that state.
+// ADR-0443 decision 8
+pub(crate) const fn ui_failed_body(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "The Engram window could not be opened in this session. Restart Engram.",
+        Lang::Ko => "이번 세션에서는 Engram 창을 열 수 없습니다. Engram을 다시 시작하세요.", // hangul-ok: the Korean UI table
     }
 }
 
@@ -156,17 +218,57 @@ mod tests {
         assert_eq!(Lang::default(), Lang::En);
     }
 
+    // ADR-0444 decision 1: every item and every daemon state has its own label in each language, and the languages share none.
     #[test]
     fn every_tray_label_exists_in_both_languages() {
+        let mut all = Vec::new();
         for lang in Lang::ALL {
-            let labels: Vec<&str> = MenuAction::ALL
+            let mut labels: Vec<&str> = MenuAction::ALL
                 .iter()
-                .map(|&a| tray_label(lang, a))
+                .filter(|&&a| a != MenuAction::ToggleDaemon)
+                .map(|&a| tray_label(lang, a, DaemonItem::Start))
                 .collect();
+            labels.extend(DaemonItem::ALL.iter().map(|&item| daemon_label(lang, item)));
+            for item in DaemonItem::ALL {
+                assert_eq!(
+                    tray_label(lang, MenuAction::ToggleDaemon, item),
+                    daemon_label(lang, item)
+                );
+            }
             assert_distinct_and_filled(&labels, &format!("{lang:?} tray"));
+            all.extend(labels);
         }
-        assert_eq!(tray_label(Lang::En, MenuAction::QuitApp), "Quit Engram");
-        assert_eq!(tray_label(Lang::Ko, MenuAction::QuitApp), "완전 종료"); // hangul-ok: the Korean UI table
+        assert_distinct_and_filled(&all, "both languages");
+        assert_eq!(
+            tray_label(Lang::En, MenuAction::QuitApp, DaemonItem::Start),
+            "Quit"
+        );
+        assert_eq!(
+            tray_label(Lang::Ko, MenuAction::QuitApp, DaemonItem::Start),
+            "종료" // hangul-ok: the Korean UI table
+        );
+    }
+
+    #[test]
+    fn the_tray_failure_boxes_exist_in_both_languages_and_carry_the_cause() {
+        for lang in Lang::ALL {
+            assert_distinct_and_filled(
+                &[start_failed_title(lang), setting_failed_title(lang)],
+                &format!("{lang:?} tray box titles"),
+            );
+            assert!(start_failed_body(lang, "CAUSE").ends_with("\nCAUSE"));
+            let body = setting_failed_body(lang, "ITEM", "CAUSE");
+            assert!(body.contains("ITEM") && body.ends_with("\nCAUSE"), "{body}");
+        }
+        assert_ne!(start_failed_title(Lang::En), start_failed_title(Lang::Ko));
+        assert_ne!(
+            start_failed_body(Lang::En, "x"),
+            start_failed_body(Lang::Ko, "x")
+        );
+        assert_ne!(
+            setting_failed_body(Lang::En, "i", "x"),
+            setting_failed_body(Lang::Ko, "i", "x")
+        );
     }
 
     #[test]
@@ -183,6 +285,22 @@ mod tests {
             assert!(body.contains(":\nDAEMON\n\n"), "{lang:?}: {body}");
         }
         assert_ne!(refusal_title(Lang::En), refusal_title(Lang::Ko));
+    }
+
+    #[test]
+    fn the_ui_restart_box_exists_in_both_languages() {
+        for lang in Lang::ALL {
+            assert_distinct_and_filled(
+                &[ui_failed_title(lang), ui_failed_body(lang)],
+                &format!("{lang:?} restart box"),
+            );
+        }
+        assert_ne!(ui_failed_title(Lang::En), ui_failed_title(Lang::Ko));
+        assert_ne!(ui_failed_body(Lang::En), ui_failed_body(Lang::Ko));
+        assert_eq!(
+            ui_failed_body(Lang::En),
+            "The Engram window could not be opened in this session. Restart Engram."
+        );
     }
 
     #[test]

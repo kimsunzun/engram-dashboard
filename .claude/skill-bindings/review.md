@@ -15,8 +15,13 @@
 - **명령 핸들러는 패닉하지 않고 `CommandError` 값으로 실패한다** — 가둔 자리(에이전트 펌프·입력 라이터) 밖의 패닉은 프로세스를 끝낸다. (ADR-0292 · ADR-0293)
 - **새 전역 핸들을 늘리지 않는다** — LLM 제어는 데몬 버스와 `__engramCmd`에 얹는다. 확인 = `rg "\)\.__ENGRAM_|\)\.__engram" src/ -g '!*.test.*'` — 결과 중 `__engramCmd`는 정식 표면이고 나머지는 갭이다. 변경 전보다 줄이 늘면 지적한다.
 - **로깅이 걸린 변경이면 `docs/reference/logging-conventions.md`를 준다** — 레벨·계측 의무·토큰 비노출 판정의 정본.
+- **실패를 알리는 경로(안내창 · 띠 · 오류 응답 · 로그)가 걸린 변경이면 `docs/reference/failure-reporting-conventions.md`를 준다** — 누가 시킨 일인지에 따른 알림 경로의 정본.
 - **이 변경이 `docs/reference/` 문장 · 크레이트 `lib.rs` 머리 주석 · 약속 주석을 틀리게 만들면 같은 커밋에서 고쳤나.**
 - **다른 코드가 기대는 약속을 새로 만들었으면 그 약속을 깨뜨릴 코드 바로 위에 주석으로 적었나** (implement 바인딩 「레퍼런스」).
+
+## prd · trd 단계 규약
+
+- **TRD가 실패를 알리는 경로(안내창 · 띠 · 오류 응답 · 로그)를 설계하면 `docs/reference/failure-reporting-conventions.md`를 준다** — 누가 시킨 일인지에 따른 알림 경로의 정본.
 
 ## 화면 확인 조건
 

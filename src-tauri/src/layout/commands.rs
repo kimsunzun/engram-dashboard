@@ -42,7 +42,8 @@ use super::target::{self, LocateError, Place, Target};
 use super::tree;
 use super::window_arg::{self, WindowArgError};
 use super::window_ctl::{
-    self, Activation, Applied, CloseOutcome, WindowAction, WindowControl, WindowCtlError,
+    self, Activation, Applied, CloseOutcome, ShowAll, WindowAction, WindowControl, WindowCtlError,
+    QUITTING,
 };
 use super::{
     AgentSpawner, LabelSource, LayoutEvents, LayoutState, SlotContent, SplitDir, SubscriptionSync,
@@ -65,13 +66,16 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 //   the launch deadline class (ADR-0369).
 // Generation 23: the slot kind `ReferenceGraph` joins `SlotContentKind` and the row `SlotKind`, and the `layout.setSlotContent` /
 //   `layout.get` summaries list it (ADR-0428).
+// Generation 24: the `window.showAll` answer gains `ui` and the command declares `CONFLICT` (a UI that cannot open in this session · quitting) and `TIMEOUT` (the show job did not answer) (ADR-0443).
+// Generation 25: `daemon.stop` joins the shell table (ADR-0442 decision 9).
+// Generation 26: `daemon.stop` leaves the shell table (ADR-0451).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 23;
+    catalog_version: 26;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -379,12 +383,17 @@ declare_commands! {
     "window.hideAll" => args WindowHideAllArgs {} -> ok WindowHideAllOk {} errors [];
 
     /// Shows all hidden windows — without stealing focus (if another app is in front, it only shows them). Windows before their first paint are skipped (they show
-    /// by themselves soon). focused = whether main is then the OS foreground window.
+    /// by themselves soon). focused = whether main is then the OS foreground window. ui = shown · building — ui=building → the UI is being built; call again.
+    /// With no UI open, this opens it. Until then window.create and the actions on one window (minimize · maximize · unmaximize · raise) refuse; window.close
+    /// still removes a saved popout from the layout (on main there is nothing to hide), window.hideAll does nothing, and reads such as window.list answer from the layout model.
+    /// CONFLICT with args.ui=failed → the UI cannot open in this app session; a person must restart Engram. CONFLICT without args → Engram is quitting.
+    /// TIMEOUT → the show did not answer in time and may still run; call again.
     #[effect(Write)]
     #[since(20)]
     "window.showAll" => args WindowShowAllArgs {} -> ok WindowShowAllOk {
         focused: bool,
-    } errors [];
+        ui: String,
+    } errors [CONFLICT, TIMEOUT];
 
     // ADR-0265
     /// Reads one window's theme. window = window_id from window.list (the same window across restarts) or a label within the same run —
@@ -788,6 +797,8 @@ declare_commands! {
         durable: bool,
     } errors [CONFLICT];
 
+    // ADR-0451: no command here stops the daemon — agents cannot stop it (it ends them all); the person stops it from the tray or with Quit.
+
     // ── Commands taking a target (TRD S28 §4) — agent names are resolved by the one resolver of the daemon roster (ADR-0132) ──
     // ★errors also include the daemon's name resolution refusal codes★ — the daemon turns `#[agent_ref]` fields into ids before relaying, and if that name does not exist
     //   it answers instead of this command with NOT_FOUND · with CONFLICT if there are two or more (ADR-0308 · ADR-0156 discovery contract — list every code that actually goes
@@ -912,6 +923,7 @@ declare_commands! {
 ///
 /// The lock contract of the first five is owned by the apply service, and that of `control` by `super::window_ctl`; this struct only holds them in owned form (table handlers must be `'static`).
 /// ★Four ports are outside the apply service★ (`themes` · `settings` · `settings_events` · `restore`): one table, one port bundle (see the module header). They call only their own modules (`crate::theme` · `crate::settings` · `crate::state::restore`), which carry their own lock discipline.
+// ADR-0451: no daemon stop port — the bus does not stop the daemon.
 pub struct LayoutPorts {
     pub state: LayoutState,
     pub subs: Arc<dyn SubscriptionSync>,
@@ -1042,9 +1054,7 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         &mut table,
         "window.showAll",
         offloaded_handler(move |_: WindowShowAllArgs| {
-            Ok(WindowShowAllOk {
-                focused: p.control.show_all(Activation::NoSteal),
-            })
+            show_all_reply(p.control.show_all(Activation::NoSteal))
         }),
     );
     let p = Arc::clone(&ports);
@@ -1622,10 +1632,46 @@ fn verb_restore_answer(
     ports: &LayoutPorts,
     args: RestoreAnswerArgs,
 ) -> Result<RestoreAnswerOk, CommandError> {
+    // ADR-0447: an accept opens windows, so it is refused with no UI before the coordinator takes its answer ticket (the copy stays `awaiting`); a decline opens none.
+    if args.accept {
+        ports
+            .windows
+            .require_ui()
+            .map_err(|text| CommandError::of(ErrorCode::Conflict, text))?;
+    }
     let reply = ports.restore.answer(args.accept).map_err(restore_error)?;
     Ok(RestoreAnswerOk {
         restored_windows: reply.restored_windows,
         durable: reply.durable,
+    })
+}
+
+/// The `window.showAll` answer (invoke `show_main_ui` · `window_control` `show_all` answer the same — `commands::window_ctl::show_all_invoke`): `ui` = shown · building. Refusals: `Failed` = `CONFLICT` with the restart sentence and `args.ui` = failed · `Quitting` = `CONFLICT` · no answer from the show job = `TIMEOUT` past the deadline (it may still run), else `INTERNAL` (it never ran).
+pub(crate) fn show_all_reply(shown: ShowAll) -> Result<WindowShowAllOk, CommandError> {
+    let (focused, ui) = match shown {
+        ShowAll::Shown { focused } => (focused, "shown"),
+        ShowAll::Building => (false, "building"),
+        ShowAll::Failed => {
+            let mut args = serde_json::Map::new();
+            args.insert("ui".to_owned(), "failed".into());
+            return Err(CommandError::of(
+                ErrorCode::Conflict,
+                crate::ui_text::ui_failed_body(crate::ui_text::Lang::En),
+            )
+            .with_args(args));
+        }
+        ShowAll::Quitting => return Err(CommandError::of(ErrorCode::Conflict, QUITTING)),
+        ShowAll::NoAnswer(no_answer) => {
+            let code = match no_answer.timed_out {
+                true => ErrorCode::Timeout,
+                false => ErrorCode::Internal,
+            };
+            return Err(CommandError::of(code, no_answer.text));
+        }
+    };
+    Ok(WindowShowAllOk {
+        focused,
+        ui: ui.to_owned(),
     })
 }
 

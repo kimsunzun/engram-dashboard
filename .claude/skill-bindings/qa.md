@@ -93,7 +93,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 
 | 모듈 | 명령 |
 |---|---|
-| base · command · protocol · messaging · asset-library | `cargo test -p engram-dashboard-<이름>` |
+| base · command · protocol · messaging · asset-library · tray-launch | `cargo test -p engram-dashboard-<이름>` |
 | platform · agent · daemon | `cargo test -p engram-dashboard-<이름> -- --test-threads=4` |
 | cli | `cargo test -p engram-dashboard-cli --bins --test engram_cli -- --test-threads=4` |
 | transport | `cargo test -p engram-dashboard-transport` · 그 줄에 `--all-features` · `cargo check -p engram-dashboard-transport --features ws` — 셋 다 |
@@ -204,6 +204,7 @@ git worktree add --detach "$QA_TMP/base" <기준점>
 | Rust 통합(`tests/<타깃>.rs`) | `<crate>/<타깃>` | 그 파일 안 경로(`real_process::<이름>`) |
 | 셸 lib 단위 | `engram-dashboard/lib_unit` | 〃 |
 | cli bin | `engram-dashboard-cli/bins` | 〃 |
+| tray-launch bin(lib 없음) | `engram-dashboard-tray-launch/bins` | 〃 |
 | 프론트 | `frontend` | 시험 파일(`src/…/<이름>.test.ts`) — 파일 통째 |
 
 - `<crate>` = 패키지 이름 전체(`engram-dashboard-agent`). 셸 패키지를 타깃 없이 주거나 `/lib` 로 주면 래퍼가 거부한다.
@@ -291,7 +292,7 @@ DAEMON_EXE="$(PYTHONIOENCODING=utf-8 py -c "import sys,json; a=[json.loads(l) fo
 
 - `CLIENT_EXE` = `build-client-shell.mjs` 가 찍은 경로, `DAEMON_EXE` = cargo 가 이번 빌드의 산출물로 찍은 `executable`. 둘 중 하나라도 비면 빌드 실패다 — 여기서 멈춘다.
 
-릴리스(1420 주인이 다른 워크트리의 vite 일 때 · 데몬 재기동 장면) — `scripts/build-release.ps1` 이 앱 · 데몬 · CLI 를 따로 짓고 `-OutDir` 에 한 폴더로 조립한다:
+릴리스(1420 주인이 다른 워크트리의 vite 일 때 · 데몬 재기동 장면) — `scripts/build-release.ps1` 이 앱 · 데몬 · CLI · 트레이 실행기를 따로 짓고 `-OutDir` 에 한 폴더로 조립한다:
 
 ```bash
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Command "pwsh -NoProfile -File scripts/build-release.ps1 -OutDir \"$QA_TMP/release\"" -WorkDir "<워크트리 루트>" -LogFile "$QA_TMP/release-build.log"

@@ -42,12 +42,16 @@ class MockTransport implements Transport {
   }
 
   private _band: Band | null = null
+  private _cause: string | null = null
 
   get connectionState(): ConnectionState {
     return this._state
   }
   get connectionBand(): Band | null {
     return this._band
+  }
+  get connectionCause(): string | null {
+    return this._cause
   }
   onConnectionStateChange(cb: (s: ConnectionState) => void): () => void {
     this.stateCbs.add(cb)
@@ -123,9 +127,10 @@ class MockTransport implements Transport {
     this._state = s
     for (const cb of this.stateCbs) cb(s)
   }
-  /** The shell's `(state, band)` status, as `TauriTransport` notifies it — a band change alone notifies too. */
-  setStatus(s: ConnectionState, band: Band | null): void {
+  /** The shell's `(state, band, cause)` status, as `TauriTransport` notifies it — a band or cause change alone notifies too. */
+  setStatus(s: ConnectionState, band: Band | null, cause: string | null = null): void {
     this._band = band
+    this._cause = cause
     this.setState(s)
   }
   lastSent<T = Record<string, unknown>>(key: string): T | undefined {
@@ -1049,7 +1054,7 @@ describe('roster attach — continuing the same incarnation vs rebuilding for a 
   })
 })
 
-// ── connection failure reason (ADR-0134) ────────────────────────────────────────────────────────
+// ── connection failure reason (ADR-0134 · ADR-0442: the shell's status carries it) ───────────────────────────────
 describe('the connection failure reason is carried on the connection state surface too', () => {
   it('subscribers are notified when a reason appears even if the state stays the same', () => {
     const t = new MockTransport('down')
@@ -1059,52 +1064,45 @@ describe('the connection failure reason is carried on the connection state surfa
     expect(seen).toEqual(['down']) // once right at registration
     expect(c.connectionError).toBeNull()
 
-    c.reportConnectionError('cannot write to the data folder (C:\\x): Access is denied. (os error 5) — please extract to a writable location')
+    t.setStatus('down', null, 'cannot write to the data folder (C:\\x): Access is denied. (os error 5) — please extract to a writable location')
 
     // The state string stays 'down', but it must be notified again for the screen to draw the reason.
     expect(seen).toEqual(['down', 'down'])
     expect(c.connectionError).toContain('writable location')
   })
 
-  it('reporting the same reason again does not notify', () => {
+  it('the reason is the shell\'s — it goes when the shell\'s status drops it', () => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    const seen: Array<ConnectionState> = []
-    c.onConnectionStateChange((s) => seen.push(s))
-    c.reportConnectionError('same reason')
-    c.reportConnectionError('same reason')
-    expect(seen.length).toBe(2) // first 1 + change 1
+    t.setStatus('down', null, 'folder problem')
+    expect(c.connectionError).toBe('folder problem')
+    t.setStatus('down', null, null)
+    expect(c.connectionError).toBeNull()
   })
 
   it('the reason is cleared on the transition to connected', () => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    c.reportConnectionError('folder problem')
+    t.setStatus('down', null, 'folder problem')
     expect(c.connectionError).toBe('folder problem')
     t.setState('connected')
     expect(c.connectionError).toBeNull()
   })
 
-  // ★R4 regression guard★: recording a reason while connected means the clearing transition never comes and the banner sticks; this surface is exposed as window.__ENGRAM_AGENT__ (LLM and cdp reach it).
+  // ★R4 regression guard★: a reason must never show while connected; this surface is exposed as window.__ENGRAM_AGENT__ (LLM and cdp reach it).
   it('a reason reported while already connected does not stay', () => {
     const t = new MockTransport('connected')
     const c = new ProtocolClient(t)
-    const seen: Array<ConnectionState> = []
-    c.onConnectionStateChange((s) => seen.push(s))
-
-    c.reportConnectionError('a reason that came in while connected')
-
+    t.setStatus('connected', null, 'a reason that came in while connected')
     expect(c.connectionError).toBeNull()
-    expect(seen).toEqual(['connected']) // only the registration once — no notification either
   })
 
   it('a reason recorded after the disconnect stays until the reconnect', () => {
     const t = new MockTransport('connected')
     const c = new ProtocolClient(t)
-    t.setState('down')
-    c.reportConnectionError('folder problem')
+    t.setStatus('down', null, 'folder problem')
     expect(c.connectionError).toBe('folder problem')
-    t.setState('connected')
+    t.setStatus('connected', null, null)
     expect(c.connectionError).toBeNull()
   })
 
@@ -1114,7 +1112,7 @@ describe('the connection failure reason is carried on the connection state surfa
     const seen: Array<ConnectionState> = []
     const off = c.onConnectionStateChange((s) => seen.push(s))
     off()
-    c.reportConnectionError('reason')
+    t.setStatus('down', null, 'reason')
     t.setState('connected')
     expect(seen).toEqual(['down'])
   })
@@ -1143,47 +1141,31 @@ describe('connection band and the start cause', () => {
   it("keeps a failed start's cause through that attempt's own plain band ①", () => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    c.reportConnectionError('folder problem')
-    t.setStatus('down', plain)
+    t.setStatus('down', plain, 'folder problem')
     expect(c.connectionError).toBe('folder problem')
   })
 
   it.each([
     ['band ②', version],
     ['band ① refused', refused],
-  ])('clears the cause when %s arrives', (_name, band) => {
+  ])('does not read the cause while %s holds', (_name, band) => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    c.reportConnectionError('folder problem')
-    t.setStatus('down', band)
+    t.setStatus('down', band, 'folder problem')
     expect(c.connectionError).toBeNull()
   })
 
+  // A version-mismatch boot records the failed start's text; ② hides it; the tray stop's re-add then shows a plain ①. The shell's
+  //   routing drops the cause on the refusal (link/route.rs `shows_a_plain_one_with_no_stale_cause_after_a_refusal_and_a_stop`);
+  //   here: the client keeps no cause of its own past the shell's status.
   it.each([
     ['band ②', version],
     ['band ① refused', refused],
-  ])('ignores a cause set while %s holds', (_name, band) => {
+  ])('keeps no cause of its own: the plain ① after %s shows the shell status\'s none', (_name, band) => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    t.setStatus('down', band)
-    const seen: Array<ConnectionState> = []
-    c.onConnectionStateChange((s) => seen.push(s))
-    c.reportConnectionError('a reason that came late')
-    expect(c.connectionError).toBeNull()
-    expect(seen).toEqual(['down']) // registration only — nothing changed
-  })
-
-  // A version-mismatch boot records the failed start's text; ② hides it; the tray stop's re-add then shows a plain ① — which must not carry that stale text.
-  it.each([
-    ['band ②', version],
-    ['band ① refused', refused],
-  ])('shows a plain ① with no stale cause after %s and a stop', (_name, band) => {
-    const t = new MockTransport('down')
-    const c = new ProtocolClient(t)
-    c.reportConnectionError('protocol version mismatch')
-    t.setStatus('down', band)
-    c.reportConnectionError('protocol version mismatch') // a retried start under the same band
-    t.setStatus('down', plain)
+    t.setStatus('down', band, 'protocol version mismatch')
+    t.setStatus('down', plain, null)
     expect(c.connectionBand).toEqual(plain)
     expect(c.connectionError).toBeNull()
   })

@@ -80,7 +80,7 @@ vi.mock('../api/clientFactory', () => ({
   agentClient: client,
   getAgentClient: vi.fn(),
   getDaemonControl: () => ({ start: vi.fn(async () => undefined) }),
-  bootstrapDaemonIfNeeded: vi.fn(async () => {}),
+  attachDaemonAtBoot: vi.fn(async () => {}),
 }))
 
 // App's global wiring is out of scope (`App.test.tsx`).

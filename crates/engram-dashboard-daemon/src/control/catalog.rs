@@ -332,8 +332,9 @@ pub fn relayed(reply: CommandReply) -> ControlQueryResult {
 fn refused(e: CommandError) -> ControlQueryResult {
     let message = preview_within(e.message(), MESSAGE_PREVIEW_CHARS);
     let hint = match e.code() {
-        ErrorCode::InvalidArgument | ErrorCode::UnknownCommand => {
-            format!("{message} — {CATALOG_RECOVERY}.")
+        ErrorCode::InvalidArgument => format!("{message} — {CATALOG_RECOVERY}."),
+        ErrorCode::UnknownCommand => {
+            format!("{message} — {CATALOG_RECOVERY}; {UI_NOT_OPEN_CLAUSE}.")
         }
         _ => message,
     };
@@ -365,6 +366,11 @@ const MESSAGE_PREVIEW_CHARS: usize = 2048;
 const CATALOG_RECOVERY: &str =
     "list the command catalog (POST /control/commands) for every callable name and its fields";
 
+/// The clause both `UNKNOWN_COMMAND` wordings carry: a dashboard UI command is unknown here while no webview has reported it, and this entrance cannot tell that apart from a typo (the shell registers webview names under its own token, with opaque `help`). `window.showAll` is a shell command, declared whether or not the UI is open.
+// ADR-0447 decision 4
+const UI_NOT_OPEN_CLAUSE: &str =
+    "if this is a dashboard UI command, the UI may not be open: window.showAll opens it, then call again";
+
 /// Nobody declared that name — not in the daemon table and no attached owner.
 ///
 /// Do not revive "someone else's name, unreachable" (`UNSUPPORTED`): that branch goes to delivery ([`CallOutcome::Relay`] · ADR-0160); reviving
@@ -374,7 +380,7 @@ fn unknown_name(name: &str) -> ControlQueryResult {
     ControlQueryResult::Error {
         code: ErrorCode::UnknownCommand.as_str(),
         hint: format!(
-            "unknown command '{}' — neither this daemon nor any connected client declares that name; {CATALOG_RECOVERY}.",
+            "unknown command '{}' — neither this daemon nor any connected client declares that name; {CATALOG_RECOVERY}; {UI_NOT_OPEN_CLAUSE}.",
             preview(name)
         ),
         args: None,
@@ -788,6 +794,7 @@ mod tests {
                 assert_eq!(code, "UNKNOWN_COMMAND");
                 assert!(hint.contains("nope.nope"), "{hint}");
                 assert!(hint.contains(CATALOG_RECOVERY), "{hint}");
+                assert!(hint.contains("window.showAll"), "{hint}");
             }
             other => panic!("an unknown name must be bounced: {other:?}"),
         }
@@ -901,6 +908,33 @@ mod tests {
 
         fn agent_roster(&self) -> Vec<engram_dashboard_agent::commands::AgentRosterRow> {
             Vec::new()
+        }
+    }
+
+    /// A dashboard UI command whose owner left between lookup and delivery comes back relayed as `UNKNOWN_COMMAND` and is worded here — the same `window.showAll` clause as `unknown_name`. An argument fault is not a missing UI and gets no such clause.
+    // ADR-0447 decision 4
+    #[test]
+    fn a_relayed_unknown_command_names_window_show_all_and_an_argument_fault_does_not() {
+        let unknown = relayed(CommandReply::err(
+            RequestId::new(),
+            CommandError::of(
+                ErrorCode::UnknownCommand,
+                "no owner for 'tab.rename' any more",
+            ),
+        ));
+        let argument = refused(CommandError::invalid_argument("bad field"));
+
+        match (unknown, argument) {
+            (
+                ControlQueryResult::Error { code, hint, .. },
+                ControlQueryResult::Error { hint: argument, .. },
+            ) => {
+                assert_eq!(code, "UNKNOWN_COMMAND");
+                assert!(hint.contains("window.showAll"), "{hint}");
+                assert!(hint.contains(CATALOG_RECOVERY), "{hint}");
+                assert!(!argument.contains("window.showAll"), "{argument}");
+            }
+            other => panic!("both must be bounces: {other:?}"),
         }
     }
 

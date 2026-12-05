@@ -6,7 +6,7 @@
 
 use super::*;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,57 +16,58 @@ use engram_dashboard_protocol::{
 };
 use engram_dashboard_transport::testing::{ManualClock, MemoryEndpoint, MemoryNetwork};
 use engram_dashboard_transport::{
-    Arrival, Close, CloseCode, DisconnectCause, Frame, GaveUpReason, PeerState, QueueFullPolicy,
+    Arrival, Close, CloseCode, DialFailure, DisconnectCause, Frame, GaveUpReason, LinkRx, LinkTx,
+    PeerState, QueueFullPolicy,
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::task::JoinHandle;
 
 use engram_dashboard_command::{CommandDecl, CommandTable, OwnerLookup, OwnerToken};
 
-use crate::commands::discovery::BootStartWatch;
 use crate::commands::layout::RouterSubs;
 use crate::commands::popout::{close_requested_popup_window, drop_window_in_model, PopupCounter};
 use crate::daemon_client::inbound::{BoxedTask, InboundReceiver, TaskSpawner, ViewCommandPort};
 use crate::daemon_client::link::endpoint::{Current, Endpoint};
 use crate::daemon_client::link::route::{AUTH_REFUSED, VERSION_REFUSED};
+use crate::daemon_client::link::stop::{RecordRead, RecordReader};
+use crate::daemon_client::op::DaemonOp;
 use crate::daemon_client::refusal::RecordingRefusals;
 use crate::daemon_client::replay_flight::MARKER_TAG;
+use crate::daemon_client::shutdown::TargetProcess;
+use crate::daemon_client::start::{
+    DaemonEnsure, SpawnOptions, StartOrigin, StartPorts, LAUNCH_RETRY_GAPS,
+};
 use crate::daemon_client::test_support::{
     active_slot, bus_request, bus_table, relayout, state_edges, status_lines, usage_update,
     wire_agent, NoLayoutEvents, OpenWindows, RecordingEvents, POPUP,
 };
 use crate::daemon_client::usage_interest::{InterestAction, USAGE_INTEREST_SHRINK_DELAY};
 use crate::daemon_client::{Band, ConnectionState, ConnectionStatus, DaemonClient};
+use crate::discovery::{DiscoveryError, LaunchGate};
 use crate::layout::commands::CATALOG_VERSION;
 use crate::layout::{apply, LayoutState, MAIN_WINDOW_LABEL};
 use crate::output_channel::register_window;
 use crate::output_router::DropCause;
 use crate::tray::actions::{for_each_ui_window, LayoutUsageVisibility, UsageVisibility};
+use engram_dashboard_platform::process::{Presence, ProcessIdentity};
+use engram_dashboard_protocol::DaemonInfo;
 
 const TOKEN: &str = "cccc2222cccc2222cccc2222cccc2222cccc2222cccc2222cccc2222cccc2222";
 
-/// The daemon's endpoint record as the test sets it. `ensure` (the search that may start a daemon) answers the record
-/// unless the test made it fail, and counts its calls.
+/// The daemon's endpoint record as the test sets it; counts the dialer's reads.
 struct Record {
     now: Mutex<Current>,
-    search_fails: Mutex<Option<String>>,
-    /// Set: the search answers this endpoint whatever the record says.
-    search_finds: Mutex<Option<Endpoint>>,
-    /// Set: the search reports that it started and waits for the release.
-    search_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
     reads: AtomicUsize,
-    searches: AtomicUsize,
+    /// Set: the one start's reads of `daemon.json` ([`RecordFile`]) answer busy — the dialer's reads are not affected.
+    start_reads_busy: AtomicBool,
 }
 
 impl Record {
     fn new(now: Current) -> Arc<Self> {
         Arc::new(Self {
             now: Mutex::new(now),
-            search_fails: Mutex::new(None),
-            search_finds: Mutex::new(None),
-            search_gate: Mutex::new(None),
             reads: AtomicUsize::new(0),
-            searches: AtomicUsize::new(0),
+            start_reads_busy: AtomicBool::new(false),
         })
     }
 
@@ -74,62 +75,25 @@ impl Record {
         *self.now.lock().unwrap() = now;
     }
 
-    fn fail_search(&self, why: &str) {
-        *self.search_fails.lock().unwrap() = Some(why.to_owned());
-    }
-
-    fn search_finds(&self, endpoint: Endpoint) {
-        *self.search_finds.lock().unwrap() = Some(endpoint);
-    }
-
-    /// Holds the next search: returns "it started" and the release.
-    fn hold_search(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        *self.search_gate.lock().unwrap() = Some((entered_tx, release_rx));
-        (entered_rx, release_tx)
-    }
-
     fn reads(&self) -> usize {
         self.reads.load(Ordering::SeqCst)
-    }
-
-    fn searches(&self) -> usize {
-        self.searches.load(Ordering::SeqCst)
     }
 }
 
 impl EndpointSource for Record {
-    fn ensure(&self, _timeout: Duration) -> Result<Endpoint, String> {
-        self.searches.fetch_add(1, Ordering::SeqCst);
-        if let Some((entered, release)) = self.search_gate.lock().unwrap().take() {
-            let _ = entered.send(());
-            // Bounded, so a failing test does not leave a blocked pool thread behind.
-            let _ = release.recv_timeout(Duration::from_secs(10));
-        }
-        if let Some(why) = self.search_fails.lock().unwrap().clone() {
-            return Err(why);
-        }
-        if let Some(endpoint) = self.search_finds.lock().unwrap().clone() {
-            return Ok(endpoint);
-        }
-        match self.now.lock().unwrap().clone() {
-            Current::Live(endpoint) => Ok(endpoint),
-            other => Err(format!("no live daemon: {other:?}")),
-        }
-    }
-
     fn current(&self) -> Current {
         self.reads.fetch_add(1, Ordering::SeqCst);
         self.now.lock().unwrap().clone()
     }
 }
 
+/// The live record — it names [`SPAWNED`], the daemon the one start's fake search launches.
 fn live() -> Current {
     Current::Live(Endpoint {
         key: DaemonKey::new(DAEMON),
         address: Address::new("ws://127.0.0.1:5123"),
         credential: Secret::new(TOKEN),
+        daemon: SPAWNED,
     })
 }
 
@@ -171,6 +135,11 @@ struct Harness {
 
 impl Harness {
     fn new(now: Current) -> Self {
+        Self::with_dialer(now, MemoryNetwork::dialer)
+    }
+
+    /// A client whose link dials through `dialer`, given the harness's network.
+    fn with_dialer(now: Current, dialer: impl FnOnce(&MemoryNetwork) -> Arc<dyn Dialer>) -> Self {
         let net = MemoryNetwork::new();
         let clock = ManualClock::new();
         let record = Record::new(now);
@@ -178,7 +147,7 @@ impl Harness {
         let refusals = Arc::new(RecordingRefusals::new());
         let client = Arc::new(DaemonClient::new_on_link(
             Handle::current(),
-            net.dialer(),
+            dialer(&net),
             record.clone(),
             clock.handle(),
             events.clone(),
@@ -240,6 +209,55 @@ impl Harness {
             Frame::Text(auth) => (endpoint, auth),
             other => panic!("the first frame must be the Auth text, got {other:?}"),
         }
+    }
+
+    /// [`Self::next_link`] where a re-add can close a supervisor that already dialed: a link whose client end is gone without a frame
+    ///   is `None` — it can never send Auth.
+    async fn next_live_link(&self) -> Option<(Arc<MemoryEndpoint>, String)> {
+        wait_for("a link is opened", || self.net.open_endpoints() > 0).await;
+        let endpoint = self.net.accept().unwrap();
+        let mut frames = Vec::new();
+        wait_for(
+            "the Auth frame is written or the client end is gone",
+            || {
+                frames.extend(endpoint.frames());
+                !frames.is_empty() || endpoint.client_gone()
+            },
+        )
+        .await;
+        if frames.is_empty() {
+            return None;
+        }
+        match frames.remove(0) {
+            Frame::Text(auth) => Some((endpoint, auth)),
+            other => panic!("the first frame must be the Auth text, got {other:?}"),
+        }
+    }
+
+    /// Answers every link's Auth with `Hello` until `done`; returns the links it served (keep them — a dropped endpoint cuts its
+    ///   link) and how many it skipped as abandoned ([`Self::next_live_link`]).
+    async fn serve_links_until(
+        &self,
+        what: &str,
+        mut done: impl FnMut() -> bool,
+    ) -> (Vec<Arc<MemoryEndpoint>>, usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut served = Vec::new();
+        let mut skipped = 0;
+        while !done() {
+            assert!(Instant::now() < deadline, "not reached within 10 s: {what}");
+            if self.net.open_endpoints() > 0 {
+                match self.next_live_link().await {
+                    Some((endpoint, _)) => {
+                        endpoint.push(hello());
+                        served.push(endpoint);
+                    }
+                    None => skipped += 1,
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        (served, skipped)
     }
 
     /// Connects and lets the daemon accept.
@@ -341,7 +359,6 @@ async fn a_first_connect_resolves_on_hello_and_broadcasts_reach_the_frontend_bef
     endpoint.push(hello());
     joined("connect", task).await.expect("connected");
     assert_eq!(h.client.state(), ConnectionState::Connected);
-    assert_eq!(h.record.searches(), 1, "connect may start a daemon");
 
     let agent = AgentId::new_v4();
     endpoint.push(text(&AgentEvent::AgentListUpdated {
@@ -368,11 +385,10 @@ async fn a_first_connect_resolves_on_hello_and_broadcasts_reach_the_frontend_bef
 async fn a_cold_start_failure_shows_down_at_once_and_retries_without_limit_until_a_daemon_is_there()
 {
     let h = Harness::new(Current::Absent);
-    h.record.fail_search("the daemon exe is missing");
     let err = joined("connect", h.connect())
         .await
-        .expect_err("the search failed");
-    assert!(matches!(err, HandshakeError::Discovery(_)), "{err:?}");
+        .expect_err("no daemon to attach to");
+    assert!(matches!(err, HandshakeError::NoLiveDaemon(_)), "{err:?}");
     wait_for("Down", || h.states() == ["state:down"]).await;
 
     // Far past the transport's default budget (3) — the handle keeps reading the record.
@@ -399,7 +415,6 @@ async fn a_cold_start_failure_shows_down_at_once_and_retries_without_limit_until
     })
     .await;
     assert_eq!(h.states(), ["state:down", "state:connected"]);
-    assert_eq!(h.record.searches(), 1, "retries never search (ADR-0021)");
 }
 
 #[tokio::test]
@@ -411,7 +426,6 @@ async fn ensure_never_searches_and_a_missing_daemon_shows_down() {
         "no live daemon (no endpoint record) — is the daemon running?"
     );
     wait_for("Down", || h.states() == ["state:down"]).await;
-    assert_eq!(h.record.searches(), 0);
 }
 
 // A record whose daemon is gone says so in the same shape — the endpoint source's cause in place of "no record".
@@ -713,18 +727,17 @@ async fn a_connect_right_after_a_close_connects_again() {
 }
 
 #[tokio::test]
-async fn a_close_during_the_daemon_search_wins_over_the_connect() {
-    let h = Harness::new(live());
-    let (entered, release) = h.record.hold_search();
-    let task = h.connect();
+async fn a_close_during_a_starts_search_wins_over_its_attach() {
+    let (h, search) = Harness::with_search(live());
+    let (entered, release) = search.hold();
+    let task = h.start(StartOrigin::Request);
     wait_for("the search started", || entered.try_recv().is_ok()).await;
 
     h.client.close();
     release.send(()).unwrap();
-    let err = joined("connect", task)
+    joined("start", task)
         .await
-        .expect_err("overtaken by the close");
-    assert_eq!(err, HandshakeError::TaskGone);
+        .expect("the search found the daemon");
     for _ in 0..10 {
         h.clock.advance(Duration::from_secs(60));
         tokio::time::sleep(Duration::from_millis(1)).await;
@@ -797,12 +810,18 @@ struct Bench {
     _net: MemoryNetwork,
 }
 
+/// Discards the daemons the links reached.
+struct NoAttached;
+
+impl AttachedSink for NoAttached {
+    fn attached(&self, _daemon: ProcessIdentity) {}
+}
+
 impl Bench {
     fn new() -> Self {
         let net = MemoryNetwork::new();
         let events = Arc::new(RecordingEvents::default());
         let (client, driver, cmd_rx, routable_rx) = LinkClient::build(
-            &Handle::current(),
             net.dialer(),
             Record::new(live()),
             ManualClock::new().handle(),
@@ -814,6 +833,7 @@ impl Bench {
                 inbound: Arc::new(InboundSlot::new()),
                 refusals: Arc::new(RefusalAlerts::new(Arc::new(RecordingRefusals::new()))),
                 usage: SharedUsageInterest::default(),
+                attached: Arc::new(NoAttached),
             },
         );
         Self {
@@ -868,6 +888,7 @@ async fn a_retryable_refusal_on_a_first_connect_gives_its_notice_before_down() {
                 Routed::Status(ConnectionStatus {
                     state: ConnectionState::Down,
                     band: Some(Band::NotConnected { refused: false }),
+                    cause: None,
                 }),
             ]
         ),
@@ -989,16 +1010,13 @@ async fn a_connect_resolves_only_after_its_connected_is_shown() {
     assert_eq!(answer.lock().unwrap().try_recv(), Ok(Ok(())));
 }
 
-// The endpoint `connect`'s search found is the first dial's fallback: a record held busy right after the search (a
+// The endpoint a start's search found is the first dial's fallback: a record held busy right after the search (a
 // daemon it just spawned) still connects to that daemon, with its credential.
 #[tokio::test]
-async fn a_connect_dials_the_daemon_its_search_found_while_the_record_is_busy() {
-    let h = Harness::new(Current::Busy);
-    let Current::Live(found) = live() else {
-        unreachable!("live() is a live record")
-    };
-    h.record.search_finds(found);
-    let task = h.connect();
+async fn a_start_dials_the_daemon_its_search_found_while_the_record_is_busy() {
+    let (h, search) = Harness::with_search(Current::Busy);
+    search.finds();
+    let task = h.start(StartOrigin::Request);
     let (endpoint, auth) = h.next_link().await;
     assert!(auth.contains(TOKEN), "the found endpoint's credential");
     assert!(
@@ -1006,7 +1024,8 @@ async fn a_connect_dials_the_daemon_its_search_found_while_the_record_is_busy() 
         "the dial still read the record first"
     );
     endpoint.push(hello());
-    assert_eq!(joined("connect", task).await, Ok(()));
+    joined("start", task).await.expect("started");
+    assert_eq!(h.client.state(), ConnectionState::Connected);
 }
 
 // The replay deadline sweep runs only while a replay waits for its deadline — an idle actor sets no timer.
@@ -3146,7 +3165,7 @@ async fn the_production_transport_attaches_answers_and_follows_the_daemon_to_a_n
 
 // Ported from the old driver's suite (TRD §6-2 「shell test fate」).
 
-// A second connect on a connected client answers at once — no second search, no second dial.
+// A second connect on a connected client answers at once — no second dial.
 #[tokio::test]
 async fn connect_idempotent_when_already_connected() {
     let h = Harness::new(live());
@@ -3154,47 +3173,29 @@ async fn connect_idempotent_when_already_connected() {
     joined("the second connect", h.connect())
         .await
         .expect("already connected");
-    assert_eq!(h.record.searches(), 1, "no second search");
     assert_eq!(h.net.dials(), 1, "no second dial");
 }
 
-/// A daemon search that panics — `connect`'s search runs on the blocking pool, so the panic ends that task only.
-struct PanickingSearch;
-
-impl EndpointSource for PanickingSearch {
-    fn ensure(&self, _timeout: Duration) -> Result<Endpoint, String> {
-        panic!("the daemon search panicked (test)");
-    }
-
-    fn current(&self) -> Current {
-        Current::Absent
-    }
-}
-
-// A search that dies is a search failure: the caller gets `Discovery`, and every window learns `down` once.
+// A search that dies is a start failure with its cause — the search runs on the blocking pool, so the panic ends that task only.
 #[tokio::test]
-async fn connect_discovery_join_failure_tells_every_window_down() {
-    let net = MemoryNetwork::new();
-    let clock = ManualClock::new();
-    let events = Arc::new(RecordingEvents::default());
-    let client = DaemonClient::new_on_link(
-        Handle::current(),
-        net.dialer(),
-        Arc::new(PanickingSearch),
-        clock.handle(),
-        events.clone(),
-        events.clone(),
-        Arc::new(RecordingRefusals::new()),
-    );
-    let err = client.connect().await.expect_err("the search died");
+async fn a_start_whose_search_panics_fails_with_its_cause() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    search.panic_next();
+    let err = joined("start", h.start(StartOrigin::Request))
+        .await
+        .expect_err("the search died");
     assert!(
-        matches!(&err, HandshakeError::Discovery(m) if m.contains("the daemon search task failed")),
+        matches!(&err, DiscoveryError::Io(m) if m.contains("the daemon search task failed")),
         "{err:?}"
     );
-    wait_for("Down", || client.state() == ConnectionState::Down).await;
-    wait_for("the down event", || !events.seen().is_empty()).await;
-    // One status — `down` with band ① (TRD S21 trd-3-2-u5 R7: a never-connected handle's first failure).
-    assert_eq!(events.seen(), ["status:down:not_connected"]);
+    assert!(joined("attach", h.ensure()).await.is_err());
+    wait_for("band ① with the cause", || {
+        h.client
+            .status()
+            .cause
+            .is_some_and(|cause| cause.contains("the daemon search task failed"))
+    })
+    .await;
 }
 
 // A webview `UsageSubscribe` never reaches the daemon (usage subscriptions are the shell's alone) — having no request
@@ -3216,6 +3217,33 @@ async fn forward_drops_a_webview_usage_subscribe() {
         label(&h.command(&endpoint).await),
         m,
         "the webview's usage subscription does not go out on the socket"
+    );
+}
+
+// A webview `StopDaemon` fails the invoke and never reaches the daemon: no page (LLM · cdp) stops it — the shell's own stop
+// runs on its own dial. The marker being the next frame means nothing went out.
+// ADR-0451
+#[tokio::test]
+async fn forward_refuses_a_webview_stop_daemon_and_writes_nothing() {
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    for (force, kill_agents) in [(false, false), (true, true)] {
+        let cmd = serde_json::to_value(AgentCommand::StopDaemon {
+            force,
+            kill_agents,
+            request_id: RequestId::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            crate::commands::agent::forward_to_daemon(&h.client, cmd).await,
+            Err(crate::commands::agent::WEBVIEW_STOP_REFUSED.to_string())
+        );
+    }
+    let m = marker(&h.client);
+    assert_eq!(
+        label(&h.command(&endpoint).await),
+        m,
+        "the webview's StopDaemon does not go out on the socket"
     );
 }
 
@@ -3446,21 +3474,23 @@ const IDLE_SOCKET: u64 = 1;
 
 fn idle_client() -> Idle {
     let mut parts = None;
+    let clock = ManualClock::new().handle();
     let client = DaemonClient::around_link(
         Handle::current(),
         None,
+        clock.clone(),
         Arc::new(RecordingEvents::default()),
         Arc::new(crate::daemon_client::NoAgentNames),
         Arc::new(RefusalAlerts::new(Arc::new(RecordingRefusals::new()))),
         Arc::new(OutputRouter::new()),
         WindowChannelRegistry::default(),
         crate::daemon_client::shutdown::inert_ports(MemoryNetwork::new().dialer()),
-        |rt, ports| {
+        crate::daemon_client::start::inert_ports(),
+        |_rt, ports| {
             let (link, driver, cmds, routable_rx) = LinkClient::build(
-                rt,
                 MemoryNetwork::new().dialer(),
                 Record::new(Current::Absent),
-                ManualClock::new().handle(),
+                clock,
                 ports,
             );
             parts = Some((driver, cmds, routable_rx));
@@ -3490,8 +3520,10 @@ fn kinds(cmds: &[DriverCmd]) -> Vec<&'static str> {
             DriverCmd::RequestReplay { .. } => "RequestReplay",
             DriverCmd::UsageNudge => "UsageNudge",
             DriverCmd::HoldForBootStart => "HoldForBootStart",
-            DriverCmd::BoundBootStart { .. } => "BoundBootStart",
             DriverCmd::EndBootStartHold { .. } => "EndBootStartHold",
+            DriverCmd::StartBegan => "StartBegan",
+            DriverCmd::StartFailed { .. } => "StartFailed",
+            DriverCmd::StopReAdded => "StopReAdded",
             DriverCmd::CurrentHandle { .. } => "CurrentHandle",
             DriverCmd::BootStartHeld { .. } => "BootStartHeld",
         })
@@ -4081,6 +4113,7 @@ async fn a_daemon_that_dies_while_connected_shows_band_one_after_the_first_faile
         ConnectionStatus {
             state: ConnectionState::Reconnecting,
             band: BAND_ONE,
+            cause: None,
         }
     );
     assert_eq!(
@@ -4116,6 +4149,7 @@ async fn a_refusal_tells_the_token_from_the_version_in_the_band_and_in_the_answe
         ConnectionStatus {
             state: ConnectionState::Down,
             band: Some(Band::NotConnected { refused: true }),
+            cause: None,
         }
     );
 
@@ -4136,6 +4170,7 @@ async fn a_refusal_tells_the_token_from_the_version_in_the_band_and_in_the_answe
             ConnectionStatus {
                 state: ConnectionState::Down,
                 band: Some(Band::Version { .. }),
+                cause: None,
             }
         ),
         "{:?}",
@@ -4153,16 +4188,19 @@ async fn an_explicit_close_takes_the_band_away() {
     assert_eq!(h.client.state(), ConnectionState::Down);
 }
 
-// R20 — a cold boot with a spare: the spare's attach fails before main's start answers.
+// R20 · ADR-0442 — a cold boot: a window's attach fails before the launch start answered; the band waits for it.
 #[tokio::test]
-async fn a_cold_boot_shows_no_band_until_the_main_windows_start_answers() {
-    let h = Harness::held(Current::Absent);
-    assert!(joined("the spare's attach", h.ensure()).await.is_err());
+async fn a_cold_boot_shows_no_band_until_the_launch_start_answers() {
+    let (h, search) = Harness::held_with_search(Current::Absent);
+    search.fail("no daemon exe");
+    assert!(joined("a window's attach", h.ensure()).await.is_err());
     wait_for("down", || h.states() == ["state:down"]).await;
     assert!(h.boot_start_held().await);
     assert_eq!(h.statuses(), ["status:down:none"]);
 
-    main_window(&h).start_answered::<()>(&Err("no daemon exe".into()));
+    let launch = h.launch_start();
+    h.advance_through_retries(&search).await;
+    joined("the launch start", launch).await;
     wait_for("band ①", || h.client.status().band == BAND_ONE).await;
     assert!(!h.boot_start_held().await);
 }
@@ -4178,71 +4216,26 @@ async fn a_refusal_while_the_boot_hold_is_on_shows_when_it_ends() {
     wait_for("down", || h.states() == ["state:down"]).await;
     assert!(h.boot_start_held().await);
     assert_eq!(h.client.status().band, None);
-    main_window(&h).start_answered::<()>(&Err("version mismatch".into()));
+    h.link()
+        .end_boot_start_hold("the launch start answered (test)");
     wait_for("band ②", || {
         matches!(h.client.status().band, Some(Band::Version { .. }))
     })
     .await;
 }
 
-fn main_window(h: &Harness) -> BootStartWatch<'_> {
-    BootStartWatch::of(MAIN_WINDOW_LABEL, Some(&h.client))
-}
-
-fn popout(h: &Harness) -> BootStartWatch<'_> {
-    BootStartWatch::of(POPUP, Some(&h.client))
-}
-
-// M1 — only the main window's boot start answers for the cold boot: a popout's (or the spare's) failed connect keeps
-//   the hold; main's answer ends it.
+// ADR-0442 — no window ends the cold boot: a window's failed connect or attach keeps the hold; only the launch start does.
 #[tokio::test]
-async fn a_non_main_connect_failure_keeps_the_boot_hold_and_mains_connect_answer_ends_it() {
+async fn a_window_connect_failure_keeps_the_boot_hold() {
     let h = Harness::held(Current::Absent);
     assert!(joined("attach", h.ensure()).await.is_err());
-    h.record.fail_search("no daemon exe");
-    assert!(matches!(
-        joined("the popout's connect", h.connect()).await,
-        Err(HandshakeError::Discovery(_))
-    ));
-    popout(&h).connect_answered();
+    assert!(joined("connect", h.connect()).await.is_err());
+    let_the_actor_run().await;
     assert!(
         h.boot_start_held().await,
-        "a popout's connect is not the boot start"
+        "a window's connect is not the launch start"
     );
-    let_the_actor_run().await;
     assert_eq!(h.client.status().band, None);
-
-    assert!(joined("main's connect", h.connect()).await.is_err());
-    main_window(&h).connect_answered();
-    wait_for("band ①", || h.client.status().band == BAND_ONE).await;
-    assert!(!h.boot_start_held().await);
-}
-
-// R-d — the window gate of each boot-start step.
-#[tokio::test]
-async fn only_the_main_windows_boot_start_steps_reach_the_hold() {
-    let h = Harness::held(Current::Absent);
-    // A popout's search start does not bound the hold — only the 60 s cap does.
-    popout(&h).search_began(Duration::from_secs(5));
-    assert!(h.boot_start_held().await);
-    h.clock.advance(Duration::from_secs(30));
-    let_the_actor_run().await;
-    assert!(h.boot_start_held().await, "no bound armed by a popout");
-    // A popout's failure, and main's success, end nothing.
-    popout(&h).start_answered::<()>(&Err("x".into()));
-    main_window(&h).start_answered(&Ok(()));
-    assert!(h.boot_start_held().await);
-    // No client — nothing to tell, nothing breaks.
-    BootStartWatch::of(MAIN_WINDOW_LABEL, None).connect_answered();
-    // Main's search start bounds it.
-    main_window(&h).search_began(Duration::from_secs(5));
-    assert!(h.boot_start_held().await, "armed");
-    h.clock.advance(Duration::from_secs(5) + BOOT_START_MARGIN);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while h.boot_start_held().await {
-        assert!(Instant::now() < deadline, "the bound did not end the hold");
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
 }
 
 // R-h — the first `Connected` of any handle ends the cold boot: a later handle that never connected is not held.
@@ -4275,25 +4268,791 @@ async fn the_boot_hold_ends_by_itself_60_s_after_construction() {
     wait_for("band ①", || h.client.status().band == BAND_ONE).await;
 }
 
-// R-g (TRD R24) — main's search bound replaces the cap: a search that begins at +55 s keeps its whole bound past +60 s.
+// ADR-0442 — setting `daemon.startOnLaunch` off: no launch start; the hold ends in setup and the link attaches.
 #[tokio::test]
-async fn a_main_search_that_begins_late_bounds_the_hold_from_its_own_start_past_the_cap() {
-    let h = Harness::held(Current::Absent);
-    assert!(joined("attach", h.ensure()).await.is_err());
-    wait_for("down", || h.states() == ["state:down"]).await;
-    h.clock.advance(Duration::from_secs(55));
-    let_the_actor_run().await;
-    assert_eq!(h.client.status().band, None, "no band before main's search");
+async fn with_the_setting_off_the_launch_ends_the_hold_at_once_and_only_attaches() {
+    let (h, search) = Harness::held_with_search(Current::Absent);
+    h.client.attach_at_launch();
+    wait_for("band ① without waiting for a start", || {
+        h.client.status().band == BAND_ONE
+    })
+    .await;
+    assert!(!h.boot_start_held().await);
+    assert_eq!(search.searches(), 0, "no start");
+}
 
-    main_window(&h).search_began(Duration::from_secs(5));
-    assert!(h.boot_start_held().await, "the bound is armed");
-    // +61 s: past the cap, within the search and its margin (+55 + 5 + 5 = +65).
-    h.clock.advance(Duration::from_secs(6));
+// ── the one start (ADR-0442 · ADR-0445) ───────────────────────────────────────────────────────
+
+/// The identity the fake search's launch reports.
+const SPAWNED: ProcessIdentity = ProcessIdentity {
+    pid: 4242,
+    start_time: 777,
+};
+
+/// The daemon record the one start's fake search returns, naming [`SPAWNED`] at [`live`]'s address.
+fn spawned_info() -> DaemonInfo {
+    DaemonInfo {
+        pid: SPAWNED.pid,
+        host: "127.0.0.1".into(),
+        port: 5123,
+        token: Secret::new(TOKEN),
+        protocol_version: PROTOCOL_VERSION,
+        start_time: SPAWNED.start_time,
+    }
+}
+
+/// The one start's search in these tests: a live record is found (no spawn); otherwise it launches through the admission and the
+/// launched daemon publishes the record. Counts its searches and launches; can fail, hold, or panic.
+struct Search {
+    record: Arc<Record>,
+    searches: AtomicUsize,
+    launches: AtomicUsize,
+    fails: Mutex<Option<String>>,
+    /// Set: the next search reports that it started and waits for the release.
+    gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+    /// Set: the next launch call reports that it began and waits for the release.
+    launch_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+    /// Set: the search answers the found daemon whatever the record says.
+    finds: AtomicBool,
+    panics: AtomicBool,
+    /// Cleared: the launched daemon never writes its record within the search.
+    publishes: AtomicBool,
+    /// Set: the next search, once it launched, reports it and waits for the release before the daemon publishes its record.
+    publish_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+}
+
+impl Search {
+    fn no_publish(&self) {
+        self.publishes.store(false, Ordering::SeqCst);
+    }
+
+    fn fail(&self, why: &str) {
+        *self.fails.lock().unwrap() = Some(why.to_owned());
+    }
+
+    fn finds(&self) {
+        self.finds.store(true, Ordering::SeqCst);
+    }
+
+    fn panic_next(&self) {
+        self.panics.store(true, Ordering::SeqCst);
+    }
+
+    fn hold(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        gate(&self.gate)
+    }
+
+    fn hold_launch(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        gate(&self.launch_gate)
+    }
+
+    fn hold_publish(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        gate(&self.publish_gate)
+    }
+
+    fn searches(&self) -> usize {
+        self.searches.load(Ordering::SeqCst)
+    }
+
+    fn launches(&self) -> usize {
+        self.launches.load(Ordering::SeqCst)
+    }
+}
+
+fn gate(
+    slot: &Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    *slot.lock().unwrap() = Some((entered_tx, release_rx));
+    (entered_rx, release_tx)
+}
+
+/// Waits at a held gate, if one is set — bounded, so a failing test does not leave a blocked pool thread behind.
+fn pass(slot: &Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>) {
+    let held = slot.lock().unwrap().take();
+    if let Some((entered, release)) = held {
+        let _ = entered.send(());
+        let _ = release.recv_timeout(Duration::from_secs(10));
+    }
+}
+
+impl DaemonEnsure for Search {
+    fn ensure(
+        &self,
+        launch: &dyn LaunchGate,
+        timeout: Duration,
+        _console: bool,
+    ) -> Result<DaemonInfo, DiscoveryError> {
+        self.searches.fetch_add(1, Ordering::SeqCst);
+        pass(&self.gate);
+        if self.panics.swap(false, Ordering::SeqCst) {
+            panic!("the daemon search panicked (test)");
+        }
+        if let Some(why) = self.fails.lock().unwrap().clone() {
+            return Err(DiscoveryError::Io(why));
+        }
+        let published = matches!(*self.record.now.lock().unwrap(), Current::Live(_));
+        if published || self.finds.load(Ordering::SeqCst) {
+            return Ok(spawned_info());
+        }
+        launch.launch(&mut || {
+            pass(&self.launch_gate);
+            self.launches.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(SPAWNED))
+        })?;
+        if !self.publishes.load(Ordering::SeqCst) {
+            return Err(DiscoveryError::Timeout(timeout));
+        }
+        pass(&self.publish_gate);
+        self.record.set(live());
+        Ok(spawned_info())
+    }
+}
+
+/// `daemon.json` as the fake search leaves it — the record names [`SPAWNED`] once it is live.
+struct RecordFile(Arc<Record>);
+
+impl RecordReader for RecordFile {
+    fn read(&self) -> RecordRead {
+        if self.0.start_reads_busy.load(Ordering::SeqCst) {
+            return RecordRead::Busy;
+        }
+        match *self.0.now.lock().unwrap() {
+            Current::Live(_) => RecordRead::Bytes(spawned_info().to_json_pretty().unwrap()),
+            _ => RecordRead::Absent,
+        }
+    }
+}
+
+/// Every process is alive.
+struct AllAlive;
+
+impl TargetProcess for AllAlive {
+    fn presence(&self, _pid: u32, _start_time: u64) -> Presence {
+        Presence::Alive
+    }
+
+    fn terminate_if_same(&self, _pid: u32, _start_time: u64) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+impl Harness {
+    /// A client whose one start searches with [`Search`].
+    fn with_search(now: Current) -> (Self, Arc<Search>) {
+        let net = MemoryNetwork::new();
+        let clock = ManualClock::new();
+        let record = Record::new(now);
+        let events = Arc::new(RecordingEvents::default());
+        let refusals = Arc::new(RecordingRefusals::new());
+        let search = Arc::new(Search {
+            record: record.clone(),
+            searches: AtomicUsize::new(0),
+            launches: AtomicUsize::new(0),
+            fails: Mutex::new(None),
+            gate: Mutex::new(None),
+            launch_gate: Mutex::new(None),
+            finds: AtomicBool::new(false),
+            panics: AtomicBool::new(false),
+            publishes: AtomicBool::new(true),
+            publish_gate: Mutex::new(None),
+        });
+        let client = Arc::new(DaemonClient::new_on_link_with_ports(
+            Handle::current(),
+            net.dialer(),
+            record.clone(),
+            clock.handle(),
+            events.clone(),
+            events.clone(),
+            refusals.clone(),
+            crate::daemon_client::shutdown::inert_ports(net.dialer()),
+            StartPorts {
+                ensure: search.clone(),
+                reader: Arc::new(RecordFile(record.clone())),
+                process: Arc::new(AllAlive),
+            },
+        ));
+        (
+            Self {
+                net,
+                clock,
+                record,
+                events,
+                refusals,
+                client,
+            },
+            search,
+        )
+    }
+
+    fn held_with_search(now: Current) -> (Self, Arc<Search>) {
+        let (h, search) = Self::with_search(now);
+        h.client.link.hold_bands_for_boot_start();
+        (h, search)
+    }
+
+    /// One start with its token taken here, on the calling thread.
+    fn start(&self, origin: StartOrigin) -> JoinHandle<Result<DaemonInfo, DiscoveryError>> {
+        let client = self.client.clone();
+        let token = client.start_token();
+        tokio::spawn(async move { client.start(token, origin, SpawnOptions::default()).await })
+    }
+
+    fn launch_start(&self) -> JoinHandle<()> {
+        let client = self.client.clone();
+        let token = client.start_token();
+        tokio::spawn(async move { client.launch_start(token).await })
+    }
+
+    /// Moves the clock through the launch start's retry gaps, one gap once its sleep is armed.
+    async fn advance_through_retries(&self, search: &Search) {
+        for (n, gap) in LAUNCH_RETRY_GAPS.iter().enumerate() {
+            wait_for("the next attempt's gap", || {
+                search.searches() == n + 1 && self.clock.sleepers() > 0
+            })
+            .await;
+            self.clock.advance(*gap);
+        }
+    }
+}
+
+// ADR-0442 — one start at a time process-wide: the second waits, then finds the daemon the first published and attaches.
+#[tokio::test]
+async fn two_concurrent_starts_spawn_once_and_the_second_attaches() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    let (entered, release) = search.hold();
+    let first = h.start(StartOrigin::Launch);
+    wait_for("the first search started", || entered.try_recv().is_ok()).await;
+    let second = h.start(StartOrigin::Tray);
     let_the_actor_run().await;
-    assert!(h.boot_start_held().await, "the cap no longer applies");
-    assert_eq!(h.client.status().band, None);
-    h.clock.advance(Duration::from_secs(4));
+    assert_eq!(search.searches(), 1, "the second waits for the first");
+    release.send(()).unwrap();
+    wait_for("the second search found the daemon", || {
+        search.searches() == 2 && h.net.open_endpoints() > 0
+    })
+    .await;
+    let_the_actor_run().await;
+    assert!(
+        !second.is_finished(),
+        "the second answers only once its attach answered"
+    );
+    // ADR-0442: each start attaches, and a second attach before the first connected re-adds the handle — serve every link. The
+    //   re-add closes the first supervisor, which may already have dialed: if it closes before writing Auth, that link is skipped (at most one).
+    let (_served, skipped) = h
+        .serve_links_until("the starts answered", || {
+            first.is_finished() && second.is_finished()
+        })
+        .await;
+    assert!(
+        skipped <= 1,
+        "only the replaced handle's dial is abandoned: {skipped}"
+    );
+    joined("the first start", first).await.expect("spawned");
+    joined("the second start", second).await.expect("attached");
+    assert_eq!(
+        h.client.state(),
+        ConnectionState::Connected,
+        "the second start answered with the link up"
+    );
+    assert_eq!(search.searches(), 2);
+    assert_eq!(search.launches(), 1, "one spawn");
+}
+
+/// The memory network with its first dial held: that dial opens its link, reports it, then waits for the release — a dial in flight
+///   that a re-add can close.
+struct GatedDial {
+    net: MemoryNetwork,
+    gate: Mutex<Option<(mpsc::Sender<()>, oneshot::Receiver<()>)>>,
+}
+
+impl Dialer for GatedDial {
+    fn dial(
+        &self,
+        addr: &Address,
+    ) -> BoxFuture<'_, Result<(Box<dyn LinkTx>, Box<dyn LinkRx>), DialFailure>> {
+        let held = self.gate.lock().unwrap().take();
+        let opening = self.net.dial(addr);
+        Box::pin(async move {
+            let link = opening.await;
+            if let Some((entered, release)) = held {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
+            link
+        })
+    }
+}
+
+// ADR-0442 — a re-add closes the first supervisor while its dial is in flight: that link never gets Auth, and both connects answer
+//   on the new handle's link.
+#[tokio::test]
+async fn a_re_add_during_the_first_dial_abandons_that_link_and_both_connects_answer_on_the_new_one()
+{
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, release_rx) = oneshot::channel();
+    let gate = Mutex::new(Some((entered_tx, release_rx)));
+    let h = Harness::with_dialer(live(), |net| {
+        Arc::new(GatedDial {
+            net: net.clone(),
+            gate,
+        })
+    });
+    let first = h.connect();
+    wait_for("the first dial opened its link", || {
+        entered.try_recv().is_ok()
+    })
+    .await;
+    let replaced = h.current_handle().await;
+    let second = h.connect();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.current_handle().await == replaced {
+        assert!(
+            Instant::now() < deadline,
+            "not reached within 10 s: the second connect re-added"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    // The closed supervisor may have dropped the held dial already — the release then has no receiver.
+    let _ = release.send(());
+    wait_for("the replaced handle ended", || {
+        h.link().dialer.registered() == 1
+    })
+    .await;
+    let_the_actor_run().await;
+    assert!(
+        !first.is_finished() && !second.is_finished(),
+        "no connect answers before the new handle's link is up"
+    );
+    let (served, skipped) = h
+        .serve_links_until("both connects answered", || {
+            first.is_finished() && second.is_finished()
+        })
+        .await;
+    assert_eq!(skipped, 1, "the replaced handle's link");
+    assert_eq!(served.len(), 1, "the new handle's link");
+    joined("the first connect", first)
+        .await
+        .expect("answered by the new handle");
+    joined("the second connect", second)
+        .await
+        .expect("connected");
+    assert_eq!(h.client.state(), ConnectionState::Connected);
+}
+
+#[tokio::test]
+async fn next_live_link_skips_a_link_whose_client_left_without_a_frame_and_serves_the_next() {
+    let h = Harness::new(live());
+    // What a closed supervisor leaves: a dialed link whose client end drops before any frame.
+    drop(h.net.dial(&Address::new("mem")).await.expect("dialed"));
+    let task = h.connect();
+    assert!(h.next_live_link().await.is_none(), "the abandoned link");
+    let (endpoint, auth) = h.next_live_link().await.expect("the connect's link");
+    assert!(auth.contains(TOKEN), "the record's credential");
+    endpoint.push(hello());
+    joined("connect", task).await.expect("connected");
+}
+
+// ADR-0442 — a start whose caller stopped waiting keeps the serialization and `Starting` until its search returns: no second start
+//   searches beside it, so no second daemon is spawned.
+#[tokio::test]
+async fn a_dropped_start_keeps_the_serialization_and_starting_until_its_search_returns() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    let op = h.client.daemon_op();
+    let (entered, release) = search.hold();
+    let first = h.start(StartOrigin::Request);
+    wait_for("the first search started", || entered.try_recv().is_ok()).await;
+    first.abort();
+    wait_for("the first start's future dropped", || first.is_finished()).await;
+    assert_eq!(op.borrow().op, DaemonOp::Starting, "its search still runs");
+    let second = h.start(StartOrigin::Tray);
+    let_the_actor_run().await;
+    assert_eq!(
+        search.searches(),
+        1,
+        "the second waits for the dropped start's search"
+    );
+    release.send(()).unwrap();
+    // The first search spawns and publishes; the second finds that daemon and attaches.
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    joined("the second start", second).await.expect("attached");
+    assert_eq!(search.searches(), 2);
+    assert_eq!(search.launches(), 1, "one spawn");
+    assert_eq!(op.borrow().op, DaemonOp::Idle);
+}
+
+// ADR-0442 — `Starting` shows from the token, taken on the dispatching thread, and ends with the search, on success and on failure.
+#[tokio::test]
+async fn starting_shows_from_the_token_and_ends_with_the_search() {
+    let (h, search) = Harness::with_search(live());
+    let op = h.client.daemon_op();
+    assert_eq!(op.borrow().op, DaemonOp::Idle);
+    let token = h.client.start_token();
+    assert_eq!(op.borrow().op, DaemonOp::Starting, "before any worker runs");
+    let client = h.client.clone();
+    let ok = tokio::spawn(async move {
+        client
+            .start(token, StartOrigin::Tray, SpawnOptions::default())
+            .await
+    });
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    joined("start", ok).await.expect("found");
+    assert_eq!(op.borrow().op, DaemonOp::Idle, "after a success");
+
+    search.fail("cannot write to the data folder");
+    let failed = h.start(StartOrigin::Request);
+    assert_eq!(op.borrow().op, DaemonOp::Starting);
+    assert!(joined("start", failed).await.is_err());
+    assert_eq!(op.borrow().op, DaemonOp::Idle, "after a failure");
+}
+
+// ADR-0444 — a search that found its daemon publishes it to the op watch (the tray marks it alive before `Starting` ends); a failed
+//   one publishes nothing.
+#[tokio::test]
+async fn a_start_that_found_its_daemon_publishes_it_and_a_failed_one_does_not() {
+    let (h, search) = Harness::with_search(live());
+    let op = h.client.daemon_op();
+    assert_eq!(op.borrow().last_found, None);
+    let ok = h.start(StartOrigin::Tray);
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    joined("start", ok).await.expect("found");
+    let found = op.borrow().last_found;
+    assert_eq!(
+        found.map(|found| (found.seq, found.daemon)),
+        Some((1, SPAWNED))
+    );
+
+    search.fail("cannot write to the data folder");
+    assert!(joined("start", h.start(StartOrigin::Request))
+        .await
+        .is_err());
+    assert_eq!(
+        op.borrow().last_found,
+        found,
+        "a failed start publishes nothing"
+    );
+}
+
+// ADR-0442 · ADR-0445 — the launch start makes 4 attempts 150 · 300 · 600 ms apart, each through the admission.
+#[tokio::test]
+async fn the_launch_start_retries_four_times_150_300_600_ms_apart() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    search.fail("no daemon exe");
+    let launch = h.launch_start();
+    for (n, gap) in LAUNCH_RETRY_GAPS.iter().enumerate() {
+        wait_for("an attempt", || {
+            search.searches() == n + 1 && h.clock.sleepers() > 0
+        })
+        .await;
+        h.clock.advance(*gap - Duration::from_millis(1));
+        let_the_actor_run().await;
+        assert_eq!(search.searches(), n + 1, "not before its gap");
+        h.clock.advance(Duration::from_millis(1));
+    }
+    joined("the launch start", launch).await;
+    assert_eq!(search.searches(), 4);
+    assert_eq!(h.client.daemon_op().borrow().op, DaemonOp::Idle);
+}
+
+#[tokio::test]
+async fn the_launch_start_stops_retrying_once_the_admission_closed() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    assert_eq!(h.client.launch_admission().close(), 0);
+    joined("the launch start", h.launch_start()).await;
+    assert_eq!(search.searches(), 0, "refused before its first search");
+    assert_eq!(search.launches(), 0);
+}
+
+// ADR-0445 — an attempt that fails before the launch call (no daemon exe) is not run again once Quit closed the admission in the gap.
+#[tokio::test]
+async fn the_launch_start_makes_no_attempt_after_the_admission_closed_in_a_gap() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    search.fail("no daemon exe");
+    let launch = h.launch_start();
+    wait_for("the first attempt's gap", || {
+        search.searches() == 1 && h.clock.sleepers() > 0
+    })
+    .await;
+    h.client.launch_admission().close();
+    h.clock.advance(LAUNCH_RETRY_GAPS[0]);
+    joined("the launch start", launch).await;
+    assert_eq!(search.searches(), 1, "no attempt after the close");
+    assert_eq!(search.launches(), 0);
+}
+
+// ADR-0445 — every queue point passes the admission: a start queued behind the serialization when Quit closes it spawns nothing.
+#[tokio::test]
+async fn a_start_queued_behind_another_spawns_nothing_after_the_admission_closed() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    search.fail("the first start fails");
+    let (entered, release) = search.hold();
+    let first = h.start(StartOrigin::Launch);
+    wait_for("the first search started", || entered.try_recv().is_ok()).await;
+    let queued = h.start(StartOrigin::Tray);
+    h.client.launch_admission().close();
+    *search.fails.lock().unwrap() = None;
+    release.send(()).unwrap();
+    assert!(joined("the first start", first).await.is_err());
+    let err = joined("the queued start", queued)
+        .await
+        .expect_err("refused");
+    assert!(matches!(err, DiscoveryError::LaunchClosed), "{err:?}");
+    assert_eq!(search.launches(), 0);
+    assert!(h.client.launch_admission().unpublished().is_empty());
+}
+
+// ADR-0445 — a launch admitted before Quit closes the admission is counted until it returns, then its identity is recorded.
+#[tokio::test]
+async fn a_launch_admitted_before_the_close_is_waited_for_and_its_identity_recorded() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    // Not published: the launched daemon has not written its record by the end of the search.
+    search.no_publish();
+    let (began, release) = search.hold_launch();
+    let task = h.start(StartOrigin::Launch);
+    wait_for("the launch call began", || began.try_recv().is_ok()).await;
+    let admission = h.client.launch_admission();
+    assert_eq!(admission.close(), 1, "one launch in flight");
+    let waiter = {
+        let client = h.client.clone();
+        tokio::task::spawn_blocking(move || client.launch_admission().wait_launches_ended())
+    };
+    let_the_actor_run().await;
+    assert!(!waiter.is_finished(), "Quit waits for the launch call");
+    release.send(()).unwrap();
+    joined("Quit's wait", waiter).await;
+    assert_eq!(
+        h.client.launch_admission().unpublished(),
+        [SPAWNED],
+        "recorded before the count dropped"
+    );
+    assert!(
+        joined("start", task).await.is_err(),
+        "the record never came"
+    );
+    assert_eq!(search.launches(), 1);
+}
+
+// ADR-0445 — a spawned identity stays not-published until the record names it.
+#[tokio::test]
+async fn a_spawned_identity_is_kept_until_the_record_names_it() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    let (launched, publish) = search.hold_publish();
+    let task = h.start(StartOrigin::Launch);
+    wait_for("launched, not published yet", || {
+        launched.try_recv().is_ok()
+    })
+    .await;
+    assert_eq!(
+        h.client.launch_admission().unpublished(),
+        [SPAWNED],
+        "kept while no record names it"
+    );
+    publish.send(()).unwrap();
+    // The start's attach dials only after its search ended — no link has connected yet.
+    let (endpoint, _) = h.next_link().await;
+    assert!(
+        h.client.launch_admission().unpublished().is_empty(),
+        "the record names the spawned daemon"
+    );
+    endpoint.push(hello());
+    joined("start", task).await.expect("spawned and published");
+    assert_eq!(search.launches(), 1);
+}
+
+// ADR-0445 — a daemon whose search gave up (timed out) and that published later is settled when the link attaches to it, from the
+//   record the dial read — a read of `daemon.json` after the connect (busy here) has no say — before the link shows `Connected`.
+#[tokio::test]
+async fn a_daemon_published_after_its_search_gave_up_is_settled_when_the_link_attaches() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    search.no_publish();
+    assert!(
+        joined("start", h.start(StartOrigin::Request))
+            .await
+            .is_err(),
+        "the search timed out"
+    );
+    assert_eq!(h.client.launch_admission().unpublished(), [SPAWNED]);
+    // Read at the moment `Connected` is published — a Quit that sees the link connected must not find the attached daemon in the list.
+    let at_connected = Arc::new(Mutex::new(None));
+    {
+        let client = h.client.clone();
+        let at_connected = at_connected.clone();
+        h.events.then_on_connected(move || {
+            *at_connected.lock().unwrap() = Some(client.launch_admission().unpublished());
+        });
+    }
+    h.record.start_reads_busy.store(true, Ordering::SeqCst);
+    h.record.set(live());
+    let attach = h.ensure();
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    joined("attach", attach).await.expect("attached");
+    assert_eq!(
+        *at_connected.lock().unwrap(),
+        Some(Vec::new()),
+        "settled before `Connected` was published"
+    );
+}
+
+// ADR-0442 · ADR-0445 — the tray's path: `start_blocking` on a blocking worker, its token taken on the dispatching thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tray_start_on_a_blocking_worker_spawns_and_attaches() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    let tray = tray_start(&h);
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    let info = joined("the tray start", tray).await.expect("spawned");
+    assert_eq!(info.pid, SPAWNED.pid);
+    assert_eq!(search.launches(), 1);
+    assert_eq!(h.client.state(), ConnectionState::Connected);
+    assert_eq!(h.client.daemon_op().borrow().op, DaemonOp::Idle);
+}
+
+// ADR-0445 — a tray start queued on its blocking worker behind another start's search is refused once Quit closed the admission.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tray_start_queued_on_a_blocking_worker_is_refused_after_the_close() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    search.fail("the first start fails");
+    let (entered, release) = search.hold();
+    let first = h.start(StartOrigin::Launch);
+    wait_for("the first search started", || entered.try_recv().is_ok()).await;
+    let queued = tray_start(&h);
+    let_the_actor_run().await;
+    assert!(!queued.is_finished(), "queued behind the first search");
+    h.client.launch_admission().close();
+    *search.fails.lock().unwrap() = None;
+    release.send(()).unwrap();
+    assert!(joined("the first start", first).await.is_err());
+    let err = joined("the queued tray start", queued)
+        .await
+        .expect_err("refused");
+    assert!(matches!(err, DiscoveryError::LaunchClosed), "{err:?}");
+    assert_eq!(search.searches(), 1, "the refused start never searched");
+    assert_eq!(search.launches(), 0);
+}
+
+/// A tray start as `tray::spawn_daemon_action` runs it: the token on this thread, `start_blocking` on a blocking worker.
+fn tray_start(h: &Harness) -> JoinHandle<Result<DaemonInfo, DiscoveryError>> {
+    let client = h.client.clone();
+    let token = client.start_token();
+    tokio::task::spawn_blocking(move || client.start_blocking(token, StartOrigin::Tray))
+}
+
+// ── the start failure cause (ADR-0442 · ADR-0134 decision 4) ─────────────────────────────────
+
+#[tokio::test]
+async fn a_start_failure_cause_reaches_the_status_with_state_and_band_unchanged() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    assert!(joined("attach", h.ensure()).await.is_err());
     wait_for("band ①", || h.client.status().band == BAND_ONE).await;
+    search.fail("cannot write to the data folder");
+    assert!(joined("start", h.start(StartOrigin::Request))
+        .await
+        .is_err());
+    wait_for("the cause", || h.client.status().cause.is_some()).await;
+    assert_eq!(
+        h.client.status(),
+        ConnectionStatus {
+            state: ConnectionState::Down,
+            band: BAND_ONE,
+            cause: Some("io: cannot write to the data folder".to_owned()),
+        }
+    );
+    assert_eq!(
+        h.statuses(),
+        [
+            "status:down:not_connected",
+            "status:down:not_connected:io: cannot write to the data folder"
+        ],
+        "a second emit with the same state and band"
+    );
+}
+
+#[tokio::test]
+async fn a_new_start_attempt_clears_the_cause_and_a_connect_clears_it_too() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    assert!(joined("attach", h.ensure()).await.is_err());
+    search.fail("first cause");
+    assert!(joined("start", h.start(StartOrigin::Request))
+        .await
+        .is_err());
+    wait_for("the cause", || h.client.status().cause.is_some()).await;
+    let (entered, release) = search.hold();
+    let next = h.start(StartOrigin::Request);
+    wait_for("the next search started", || entered.try_recv().is_ok()).await;
+    wait_for("the cause cleared", || h.client.status().cause.is_none()).await;
+    release.send(()).unwrap();
+    assert!(joined("start", next).await.is_err());
+    wait_for("the cause again", || h.client.status().cause.is_some()).await;
+
+    h.record.set(live());
+    h.advance_until("a dial to the new daemon", || h.net.open_endpoints() > 0)
+        .await;
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    wait_for("connected", || {
+        h.client.state() == ConnectionState::Connected
+    })
+    .await;
+    assert_eq!(
+        h.client.status().cause,
+        None,
+        "a link that connects clears it"
+    );
+}
+
+// ADR-0442 — a refusal (here ②) ends a failed start's cause: the plain ① of the re-add that follows carries none.
+#[tokio::test]
+async fn a_refusal_ends_a_failed_starts_cause_and_a_later_plain_one_carries_none() {
+    let (h, search) = Harness::with_search(Current::VersionMismatch {
+        daemon: PROTOCOL_VERSION - 1,
+        pid: 9,
+        start_time: 0,
+    });
+    search.fail("protocol version mismatch");
+    assert!(joined("start", h.start(StartOrigin::Request))
+        .await
+        .is_err());
+    assert!(joined("attach", h.ensure()).await.is_err());
+    wait_for("band ②", || {
+        matches!(h.client.status().band, Some(Band::Version { .. }))
+    })
+    .await;
+    assert_eq!(h.client.status().cause, None, "② carries no cause");
+    h.record.set(Current::Absent);
+    assert!(joined("the re-add", h.ensure()).await.is_err());
+    wait_for("band ①", || h.client.status().band == BAND_ONE).await;
+    assert_eq!(h.client.status().cause, None, "no stale cause");
+}
+
+// The cause is written before the launch start ends the hold, so the first band after the hold carries it.
+#[tokio::test]
+async fn the_first_band_after_a_failed_launch_start_carries_its_cause() {
+    let (h, search) = Harness::held_with_search(Current::Absent);
+    search.fail("cannot write to the data folder");
+    let launch = h.launch_start();
+    h.advance_through_retries(&search).await;
+    joined("the launch start", launch).await;
+    wait_for("band ①", || h.client.status().band == BAND_ONE).await;
+    assert_eq!(
+        h.statuses(),
+        ["status:down:not_connected:io: cannot write to the data folder"],
+        "no band without its cause"
+    );
+}
+
+// ADR-0442 — no window path spawns: connect, ensure and the link's redials never search.
+#[tokio::test]
+async fn no_window_path_runs_the_start() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    assert!(joined("connect", h.connect()).await.is_err());
+    assert!(joined("ensure", h.ensure()).await.is_err());
+    h.advance_until("five failed redials", || h.record.reads() >= 5)
+        .await;
+    assert_eq!(search.searches(), 0);
 }
 
 // ── launch reply deadlines (ADR-0369) ───────────────────────────────────────────────────────────

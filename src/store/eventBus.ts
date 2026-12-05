@@ -73,7 +73,7 @@ export function initEventBus(): Promise<void> {
           unlistenFns.forEach(fn => fn())
           unlistenFns = []
           initPromise = null
-          // ★__engramCmd is not removed here★: the reinstall happens in initEventBus, and App awaits bootstrapDaemonIfNeeded first (App.tsx), so removing it would make cdp calls in between hit undefined for as long as the retry delay. A dev-only HMR quirk; a full refresh clears it.
+          // ★__engramCmd is not removed here★: the reinstall happens in initEventBus, which App runs only after attachDaemonAtBoot answers (App.tsx), so removing it would make cdp calls in between hit undefined until that attach answers. A dev-only HMR quirk; a full refresh clears it.
         })
       }
 

@@ -13,7 +13,8 @@ Tauri v2 + React 19 + Rust(portable-pty) 기반 **Claude 에이전트 관리 네
 ## 사용자 대면 동작 — 관례를 먼저 확인한다
 
 - 사용자가 체감하는 동작·정책·기본값을 정하거나 선택지로 올리기 전에 업계·오픈소스 관례를 먼저 확인한다. 대상 = UI 동작 · 타임아웃·재시도 횟수 같은 기본값 · 닫기·재연결 같은 흐름.
-  - 확인은 가볍게 한다 — 오픈소스 소스 몇 곳을 직접 본다. 로컬 조사 문서에 없으면 웹에서 찾는다. 조사 스킬은 관례가 갈리거나 결정이 클 때만 돌린다.
+  - 확인 순서 = `docs/reference/` 규약 → `docs/research/` 조사 보고서 → 오픈소스 원문(소스·공식 문서 — 워커에 맡겨도 된다). 규약이 정한 것은 묻지 않고 따른다. 조사 스킬은 관례가 갈리거나 결정이 클 때만 돌린다.
+  - 리뷰가 올린 보류·결정 항목을 사용자에게 올릴 때도 같다 — 확인 전에 선택지를 올리지 않는다.
   - 관례가 정하는 부분은 관례를 기본안으로 내고 묻는다.
   - 관례를 말할 땐 참고한 앱·프로젝트 이름을 같은 문장에 붙인다.
   - 「관례 미확인」은 찾아봤는데도 없을 때만 쓰고, 찾아본 앱·프로젝트 이름을 같이 적는다. 워커가 단 「관례 미확인」도 같은 기준으로 다시 본다.
@@ -44,7 +45,7 @@ Tauri v2 + React 19 + Rust(portable-pty) 기반 **Claude 에이전트 관리 네
 - **백엔드 확장** — 에이전트 백엔드 전용 지식(claude 의 `--session-id`·`--resume` 등)은 agent crate 의 `backend` 에만 둔다. manager 는 dispatch 만 부르고 transport 는 백엔드를 모른다. (ADR-0004)
 - **플랫폼 중립** — 운영 코드의 OS 분기는 `platform` crate 안에만 두고 부르는 쪽에 `cfg!(windows)` 를 흩뿌리지 않는다(ADR-0266). 시험 파일을 통째로 `#![cfg(windows)]` 로 막지 않는다(ADR-0230 결정 2).
 - **최소한만 막기** — 백엔드(claude·codex)가 스스로 처리하는 것은 그쪽 규칙에 맡기고, 우리는 실행이 깨지거나 보안 구멍이 되는 것만 막는다.
-- **LLM-우선 제어** — 모든 기능은 LLM으로 제어할 수 있어야 한다. 기존 표면(데몬 버스 · 프론트 `__engramCmd`) 위에 얹고 두 번째 표면을 만들지 않는다. 새 UI에는 LLM 경로를 같이 만들고, 모양은 `docs/reference/llm-command-conventions.md`를 따른다. (ADR-0055 · 0307)
+- **LLM-우선 제어** — 모든 기능은 LLM으로 제어할 수 있어야 한다. 기존 표면(데몬 버스 · 프론트 `__engramCmd`) 위에 얹고 두 번째 표면을 만들지 않는다. 새 UI에는 LLM 경로를 같이 만들고, 모양은 `docs/reference/llm-command-conventions.md`를 따른다. (ADR-0055 · 0307) 예외(LLM에 일부러 열지 않는 기능 — 데몬 끄기 ADR-0451 · 휴지통 비우기 ADR-0322/0419)는 ADR로 남기고 그 문서의 예외 목록에 적는다.
 
 ## 모듈
 
@@ -59,6 +60,7 @@ Tauri v2 + React 19 + Rust(portable-pty) 기반 **Claude 에이전트 관리 네
 - **command** — 명령 버스 도구(명령 0개 — 명령은 생산자 옆에서 선언).
 - **messaging** — 에이전트 간 우편 커널(워크스페이스 의존 0, 포트 trait 로만 접합).
 - **asset-library** — 프리셋 라이브러리. 이름 붙은 마운트 폴더들(가상 루트 하나) 아래 지시서·스킬·설정·프리셋 파일을 읽고 검사·해석해 에이전트 실행 재료를 만든다(Tauri 0 · 네트워크 0).
+- **tray-launch** — `engram-tray.exe`. 옆의 앱 exe 를 `--hidden` 으로 띄우고 바로 끝난다(std 만 · 의존 0 · 실패 = exit 1).
 - **base** · **platform** — 잎 crate. 범용 도우미 · OS 에 따라 갈리는 운영 코드.
 - **transport** — 재사용 전송 lib. 셸의 데몬 연결(`daemon_client/link/` · 구동 = `daemon_client/connection.rs`)과 데몬의 접속 받기(`daemon/src/link/` · 연결 포트 = `daemon/src/conn_port.rs`)가 그 위에서 돈다.
 

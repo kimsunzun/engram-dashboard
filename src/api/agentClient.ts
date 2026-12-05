@@ -161,29 +161,20 @@ export interface AgentClient {
   /** The shell's connection band (TRD S21 trd-3-2-u5 §4-1) — `null` = none. The shell decides it; the frontend only renders it. A carrier without a shell never has one. */
   readonly connectionBand: Band | null
   /**
-   * Cause text of one failed start attempt (human-readable, e.g. the unwritable data folder of ADR-0134), or null. Only a cause shown under band ① (TRD S21 trd-3-2-u5 R14): it never raises a band.
+   * Cause text of the shell's last failed daemon start (human-readable, e.g. the unwritable data folder of ADR-0134), or null — whichever start failed:
+   * the app's launch start, the tray item or an explicit request (ADR-0442). Only a cause shown under band ① (TRD S21 trd-3-2-u5 R14): it never raises a band.
    * It rides the connection state surface because a daemon that cannot start (data folder not writable) is otherwise indistinguishable from a causeless timeout (ADR-0134; §5 one control surface).
-   * Cleared on `connected`, when band ② (`version`) or band ① `refused` arrives, and when a new start attempt begins.
+   * The shell writes it (`ConnectionStatus.cause`) and clears it when a new start attempt begins or a link connects; read as null while connected, under band ② (`version`) and under band ① `refused`.
    */
   readonly connectionError: string | null
   /**
    * Subscribes to state changes; returns the release function. Also notified when [`connectionBand`] or [`connectionError`] changes with the state word unchanged, so the subscriber can redraw.
    */
   onConnectionStateChange(cb: (state: ConnectionState) => void): () => void
-  /**
-   * Records the cause of a failed start (null = clear). Ignored while connected, under band ② and under band ① `refused` (TRD S21 trd-3-2-u5 R21): those arrivals are the automatic clears, so a cause written
-   * while one holds would never be cleared and would surface later as a stale cause of an unrelated ① (e.g. after a tray stop). Public on `window.__ENGRAM_AGENT__`, so the LLM and cdp reach it too.
-   *
-   * Exactly one writer — `DaemonControl.start()` (boot bootstrap, `window.__ENGRAM_DAEMON__.start()`, the band's 「Reconnect」 and the LLM `connection.reconnect` all go through it).
-   * Known gaps — paths not covered:
-   * - `AgentClient.connect()` — goes as far as a spawn but not through `DaemonControl`; a direct LLM/cdp call does not surface the failure reason.
-   * - The native tray's "start daemon" — Rust calls `discovery::ensure_daemon` directly (the tray shows it with its own icon state).
-   */
-  reportConnectionError(reason: string | null): void
 
   /**
-   * **Explicit connection (spawn allowed)** — ADR-0021 §1. Called once at boot / by the user's daemon_start (DaemonControl.start). The only place the daemon is spawned when absent
-   * (the command path `ensureReady` is attach-only). Resets the state stopped by reconnecting (closedByUser/attempt).
+   * **Explicit connection** — ADR-0021 §1. Called after the user's start (`DaemonControl.start`); attach-only over the shell: only the shell's
+   * one start brings the daemon up (ADR-0442). Resets the state stopped by reconnecting (closedByUser/attempt).
    */
   connect(): Promise<void>
   /**

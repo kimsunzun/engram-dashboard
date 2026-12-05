@@ -46,7 +46,7 @@ const switchTabSpy = vi.fn(async () => undefined)
 const closeTabSpy = vi.fn(async () => undefined)
 const NEW_WINDOW = { window: 'slot-popup-0a1b2c3d-1', window_id: '7d2f0b8e-1c3a-4f5e-9b6d-2a4c6e8f0a1b', number: 2 }
 const createWindowSpy = vi.fn(async () => NEW_WINDOW)
-/** Imitates the shell `window_control` answer — every field is true, so it shows whether each command trimmed it to the bus answer shape. `close` is main = hide. */
+/** Imitates the shell `window_control` answer — every field is set (booleans true, `ui` too), so it shows whether each command trimmed it to the bus answer shape. `close` is main = hide. */
 const controlWindowSpy = vi.fn(
   async (window: string, action: WindowControlAction, ifEmpty?: boolean): Promise<WindowControlOutcome> => ({
     deferred: true,
@@ -54,6 +54,7 @@ const controlWindowSpy = vi.fn(
     shown_all: true,
     focused: true,
     close: action !== 'close' ? null : window === 'main' ? 'hidden_all' : ifEmpty ? 'kept' : 'closed',
+    ui: 'building',
   }),
 )
 const renameTabSpy = vi.fn(async () => undefined)
@@ -229,7 +230,7 @@ describe('tabCommands routing (window resolution)', () => {
 
   it.each([
     ['window.hideAll', 'hide_all', {}],
-    ['window.showAll', 'show_all', { focused: true }],
+    ['window.showAll', 'show_all', { focused: true, ui: 'building' }],
   ] as const)('%s → window_control %s · does not pick a window by the window argument and fills this window label', async (id, action, answer) => {
     window.location.hash = `#/popup?window=${POPUP}`
     for (const w of [undefined, null, 'main', POPUP_ID]) {

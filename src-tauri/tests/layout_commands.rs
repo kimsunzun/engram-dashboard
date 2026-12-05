@@ -8,6 +8,7 @@
 //! What real code does not cover is listed at the section 「byte path walked by the connection drive」.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -47,10 +48,10 @@ use engram_dashboard_lib::layout::commands::{
 use engram_dashboard_lib::layout::geometry::Insets;
 use engram_dashboard_lib::layout::tab_name::effective_tab_name;
 use engram_dashboard_lib::layout::window_ctl::{
-    Activation, Applied, OsWindowState, WindowAction, WindowControl,
+    Activation, Applied, NoAnswer, OsWindowState, ShowAll, WindowAction, WindowControl,
 };
 use engram_dashboard_lib::layout::{
-    tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, SlotContent, SpareClaim,
+    tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SlotContent, SpareClaim,
     SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied, SplitRatioOutcome, SubscriptionSync,
     UiMetrics, ViewManager, ViewSnapshot, WindowBounds, WindowHost, WindowPlace, WindowTabsPayload,
     MAIN_WINDOW_LABEL,
@@ -130,7 +131,13 @@ struct Windows {
     placed: Mutex<Vec<(String, WindowPlace, bool)>>,
     /// Runs once before the next `open_at` — a write slipping between the two locks of new-window docking.
     on_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// No UI exists — the real port's `require_ui` refusal: `require_ui` · `open` · `open_at` · `move_window` refuse with [`NO_UI`] and `claim_spare` asks no pool.
+    no_ui: AtomicBool,
 }
+
+/// The refusal text this fake port answers with no UI (the real one is the shell's `ui_host::UI_NOT_OPEN`).
+const NO_UI: &str =
+    "the Engram UI is not open (test port) — open it with window.showAll, then retry";
 
 impl Windows {
     fn new(state: LayoutState) -> Self {
@@ -142,6 +149,15 @@ impl Windows {
             spare_calls: Mutex::new(Vec::new()),
             placed: Mutex::new(Vec::new()),
             on_open: Mutex::new(None),
+            no_ui: AtomicBool::new(false),
+        }
+    }
+
+    fn ui(&self) -> Result<(), String> {
+        if self.no_ui.load(Ordering::SeqCst) {
+            Err(NO_UI.to_string())
+        } else {
+            Ok(())
         }
     }
 }
@@ -149,6 +165,7 @@ impl Windows {
 impl WindowHost for Windows {
     // Must come before entering the model: the bus `window.create` · `slot.popout` also open the window first (TRD S21-slot-docking §3-9 · ADR-0299). It takes no lock — the lock position is measured by `layout_apply.rs`, and waiting here would turn a defect into a hang.
     fn open(&self, label: &str) -> Result<(), String> {
+        self.ui()?;
         if let Ok(mgr) = self.state.0.try_lock() {
             assert!(
                 !mgr.windows.contains_key(label),
@@ -160,6 +177,7 @@ impl WindowHost for Windows {
     }
 
     fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
+        self.ui()?;
         let meddle = self.on_open.lock().unwrap().take();
         if let Some(meddle) = meddle {
             meddle();
@@ -183,10 +201,14 @@ impl WindowHost for Windows {
     }
 
     fn move_window(&self, _label: &str, _at: &WindowPlace) -> Result<(), MoveFailed> {
-        Ok(())
+        self.ui().map_err(|error| MoveFailed {
+            step: MoveStep::Position,
+            error,
+        })
     }
 
     fn claim_spare(&self) -> Option<SpareClaim> {
+        self.ui().ok()?;
         let label = self.spare.lock().unwrap().take()?;
         self.spare_calls
             .lock()
@@ -211,6 +233,10 @@ impl WindowHost for Windows {
             .unwrap()
             .push(format!("release:{}", claim.label));
     }
+
+    fn require_ui(&self) -> Result<(), String> {
+        self.ui()
+    }
 }
 
 /// Window state port stand-in — records calls (`"apply:<label>:<action>"` · `"apply_unmodeled:<label>:<action>"` · `"show_all:<branch>"` · `"hide_all"` · `"state:<label>"`) and the calling thread. A label not in `states` has no OS window; `unmodeled` labels answer as windows outside the model.
@@ -220,6 +246,8 @@ struct Control {
     threads: Mutex<Vec<std::thread::ThreadId>>,
     answer: Mutex<Option<Result<Applied, String>>>,
     focused: Mutex<bool>,
+    /// The show-all answer; `None` = `Shown` with `focused`.
+    shown: Mutex<Option<ShowAll>>,
     states: Mutex<BTreeMap<String, OsWindowState>>,
     unmodeled: Mutex<BTreeSet<String>>,
 }
@@ -252,9 +280,15 @@ impl WindowControl for Control {
             .unwrap_or(Ok(Applied::default()))
     }
 
-    fn show_all(&self, how: Activation) -> bool {
+    fn show_all(&self, how: Activation) -> ShowAll {
         self.note(format!("show_all:{how:?}"));
-        *self.focused.lock().unwrap()
+        self.shown
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(ShowAll::Shown {
+                focused: *self.focused.lock().unwrap(),
+            })
     }
 
     fn hide_all(&self) {
@@ -394,6 +428,8 @@ impl SettingsEvents for FakeSettingsEvents {
     }
 
     fn ui_language_changed(&self) {}
+
+    fn daemon_start_on_launch_changed(&self) {}
 }
 
 impl FakeSettingsEvents {
@@ -773,7 +809,7 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // Rises with any declaration change (answer shape, vocabulary, error declarations), not only when the name count grows.
     // ADR-0219 · ADR-0227 · ADR-0276 · ADR-0225 · ADR-0291 · ADR-0308 · ADR-0314
     // TRD S21 usage-limit-slot §1-7 · TRD S21-storage §5-4 · §5-6 · §5-7 · §6-5 · §6-7 · TRD S26-window-chrome §3-2 · §4-5 · §5-3 · §6-1 · §6-6 · TRD S28 §4 · §7 · TRD S25-preset-library §5-2 1
-    assert_eq!(CATALOG_VERSION, 23);
+    assert_eq!(CATALOG_VERSION, 26);
     assert_eq!(COMMAND_SPECS.len(), 36);
     for since in [
         TabMoveArgs::SPEC.since,
@@ -1235,7 +1271,10 @@ async fn hide_all_and_show_all_reach_the_port() {
     .await
     .outcome
     .expect("show all");
-    assert_eq!((hidden, shown), (json!({}), json!({ "focused": true })));
+    assert_eq!(
+        (hidden, shown),
+        (json!({}), json!({ "focused": true, "ui": "shown" }))
+    );
     assert_eq!(world.control.calls(), ["hide_all", "show_all:NoSteal"]);
 }
 
@@ -2578,7 +2617,7 @@ async fn settings_get_answers_from_the_shared_service() {
         .expect("success reply");
     assert_eq!(all["rev"], 0);
     let items = all["items"].as_array().expect("items");
-    assert_eq!(items.len(), 13);
+    assert_eq!(items.len(), 14);
     assert_eq!(
         items[0],
         json!({"key": "theme.default", "value": "dark", "is_default": true})
@@ -3022,7 +3061,7 @@ async fn settings_schema_describes_the_keys() {
         .await
         .outcome
         .expect("success reply");
-    assert_eq!(all["items"].as_array().expect("items").len(), 13);
+    assert_eq!(all["items"].as_array().expect("items").len(), 14);
 }
 
 /// ADR-0373: the LLM path of a `ui.language` write reaches the language hook, which here does what production does to the layout (`apply::language_changed`), so `tab.list` answers in the new language.
@@ -3049,6 +3088,8 @@ async fn a_bus_ui_language_write_reaches_the_language_hook_and_renames_auto_tabs
             )
             .unwrap();
         }
+
+        fn daemon_start_on_launch_changed(&self) {}
     }
 
     let (world, mut ports) = World::build();
@@ -3130,6 +3171,8 @@ async fn a_bus_theme_default_write_reaches_every_window_without_its_own_theme() 
         }
 
         fn ui_language_changed(&self) {}
+
+        fn daemon_start_on_launch_changed(&self) {}
     }
 
     let (world, mut ports) = World::build();
@@ -7915,4 +7958,258 @@ async fn spawn_into_a_tab_takes_its_window_and_refuses_another_before_spawning()
     let layout = rows(&ok, "layout");
     assert_eq!(layout.len(), 1);
     assert_eq!(layout[0]["window"], json!(pop));
+}
+
+// ── No UI (ADR-0447) — the window port refuses with its text; nothing changes ─────────────────────
+
+impl World {
+    fn without_ui(&self) {
+        self.windows.no_ui.store(true, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn with_no_ui_window_create_is_refused_with_the_ports_text_and_the_model_unchanged() {
+    let (world, queue, receiver) = queued();
+    let version = world.version();
+    world.without_ui();
+
+    let error = refused(&receiver, &queue, "window.create", json!({})).await;
+
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(error.message(), NO_UI);
+    assert_eq!(world.version(), version);
+    assert_eq!(
+        apply::list_windows(&world.state).unwrap(),
+        [MAIN_WINDOW_LABEL]
+    );
+    assert!(world.windows.opened.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn with_no_ui_slot_popout_is_refused_before_moving_anything_into_a_new_or_an_existing_window()
+{
+    for existing in [false, true] {
+        let (world, queue, receiver) = queued();
+        let target = existing.then(|| world.popout().0);
+        let (view, slot) = world.filled_slot();
+        *world.windows.spare.lock().unwrap() = Some(popup_label(99));
+        let version = world.version();
+        world.without_ui();
+        let mut args = json!({ "view_id": view.to_string(), "slot_id": slot.to_string() });
+        if let Some(target) = &target {
+            args["to_window"] = json!(target);
+        }
+
+        let error = refused(&receiver, &queue, "slot.popout", args).await;
+
+        assert_eq!(error.code(), ErrorCode::Conflict, "existing={existing}");
+        assert_eq!(
+            error.message(),
+            NO_UI,
+            "not \"target window not found\" — existing={existing}"
+        );
+        assert_eq!(world.version(), version, "existing={existing}");
+        assert!(
+            world.slots(view).contains(&slot),
+            "the slot stays — existing={existing}"
+        );
+        assert!(
+            world.windows.spare_calls.lock().unwrap().is_empty(),
+            "no prewarmed window asked — existing={existing}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn with_no_ui_tab_detach_is_refused_whether_it_creates_a_window_or_reuses_its_own() {
+    let (world, queue, receiver) = queued();
+    let a = world.main_tabs().active;
+    let b = world.add_tab(MAIN_WINDOW_LABEL, a);
+    world.show(b, world.empty_slot(b), agent_id(ALPHA), "alpha");
+    let (pop, p0) = world.popout();
+    world.show(p0, world.empty_slot(p0), agent_id(BETA), "beta");
+    let opened = world.windows.opened.lock().unwrap().len();
+    let version = world.version();
+    world.without_ui();
+
+    for (agent, how) in [(ALPHA, "create"), (BETA, "reuse")] {
+        let error = refused(&receiver, &queue, "tab.detach", json!({ "tab_of": agent })).await;
+
+        assert_eq!(error.code(), ErrorCode::Conflict, "{how}");
+        assert!(
+            error.message().contains(NO_UI),
+            "{how}: {}",
+            error.message()
+        );
+    }
+    assert_eq!(world.version(), version);
+    assert_eq!(world.tab_ids(MAIN_WINDOW_LABEL), [a, b]);
+    assert_eq!(world.tab_ids(&pop), [p0]);
+    assert_eq!(
+        world.windows.opened.lock().unwrap().len(),
+        opened,
+        "no window opened"
+    );
+}
+
+/// The real window-state port refuses with the UI text before its main-thread job (`commands::window_ctl`); the verb carries that text, not "no OS window".
+#[tokio::test]
+async fn with_no_ui_a_window_action_answers_the_ports_text() {
+    let (world, queue, receiver) = queued();
+    world.control.answer_with(Err(NO_UI.to_string()));
+
+    let error = refused(
+        &receiver,
+        &queue,
+        "window.minimize",
+        json!({ "window": MAIN_WINDOW_LABEL }),
+    )
+    .await;
+
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(error.message(), NO_UI);
+}
+
+#[tokio::test]
+async fn with_no_ui_a_restore_accept_is_refused_and_the_copy_still_waits_while_a_decline_is_answered(
+) {
+    let (world, queue, receiver) = queued();
+    world.crash_copy_awaits(0);
+    world.without_ui();
+
+    let error = refused(
+        &receiver,
+        &queue,
+        "restore.answer",
+        json!({ "accept": true }),
+    )
+    .await;
+
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(error.message(), NO_UI);
+    assert_eq!(world.restore.status().crash_copy, CrashCopyStatus::Awaiting);
+
+    let declined = ok_of(
+        &receiver,
+        &queue,
+        "restore.answer",
+        json!({ "accept": false }),
+    )
+    .await;
+    assert_eq!(declined["restored_windows"], 0);
+    assert_eq!(world.restore.status().crash_copy, CrashCopyStatus::Answered);
+}
+
+// ── window.showAll — answers at once from the UI phase (ADR-0443) ──
+
+#[tokio::test]
+async fn window_show_all_answers_shown_or_building_and_a_failed_ui_is_a_conflict() {
+    for (shown, want) in [
+        (
+            ShowAll::Shown { focused: true },
+            json!({ "focused": true, "ui": "shown" }),
+        ),
+        (
+            ShowAll::Building,
+            json!({ "focused": false, "ui": "building" }),
+        ),
+    ] {
+        let (world, queue, receiver) = queued();
+        *world.control.shown.lock().unwrap() = Some(shown.clone());
+
+        let answer = ok_of(&receiver, &queue, "window.showAll", json!({})).await;
+
+        assert_eq!(answer, want, "{shown:?}");
+        assert_eq!(world.control.calls(), ["show_all:NoSteal"]);
+    }
+
+    let (world, queue, receiver) = queued();
+    *world.control.shown.lock().unwrap() = Some(ShowAll::Failed);
+
+    let error = refused(&receiver, &queue, "window.showAll", json!({})).await;
+
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(
+        error.message(),
+        "The Engram window could not be opened in this session. Restart Engram."
+    );
+    assert_eq!(
+        error.args().and_then(|a| a.get("ui")),
+        Some(&json!("failed"))
+    );
+}
+
+// An honest error instead of "shown": quitting builds and shows nothing; a show job that did not answer may not have run.
+#[tokio::test]
+async fn window_show_all_refuses_while_quitting_and_when_the_show_job_did_not_answer() {
+    for (shown, code, text) in [
+        (
+            ShowAll::Quitting,
+            ErrorCode::Conflict,
+            "Engram is quitting; nothing was shown",
+        ),
+        (
+            ShowAll::NoAnswer(NoAnswer {
+                timed_out: true,
+                text: "show all windows — late".to_owned(),
+            }),
+            ErrorCode::Timeout,
+            "show all windows — late",
+        ),
+        (
+            ShowAll::NoAnswer(NoAnswer {
+                timed_out: false,
+                text: "show all windows — not run".to_owned(),
+            }),
+            ErrorCode::Internal,
+            "show all windows — not run",
+        ),
+    ] {
+        let (world, queue, receiver) = queued();
+        *world.control.shown.lock().unwrap() = Some(shown.clone());
+
+        let error = refused(&receiver, &queue, "window.showAll", json!({})).await;
+
+        assert_eq!(error.code(), code, "{shown:?}");
+        assert_eq!(error.message(), text, "{shown:?}");
+        assert_eq!(error.args(), None, "{shown:?}: no ui word");
+    }
+}
+
+/// The daemon's and the CLI's unknown-command clauses and the shell's no-UI refusal all name `window.showAll` — it must stay a shell command, declared with its `ui` answer and `CONFLICT`.
+#[test]
+fn window_show_all_stays_declared_with_its_ui_answer_and_conflict() {
+    let spec = spec_of("window.showAll").expect("the shell declares window.showAll");
+    let shape: serde_json::Value =
+        serde_json::from_str(spec.ok_schema).expect("the schema is JSON");
+    assert_eq!(shape["properties"]["ui"]["type"], "string", "{shape}");
+    assert_eq!(shape["properties"]["focused"]["type"], "boolean", "{shape}");
+    assert_declared("window.showAll", ErrorCode::Conflict);
+    assert_declared("window.showAll", ErrorCode::Timeout);
+    for word in [
+        "building",
+        "failed",
+        "quitting",
+        "window.list",
+        "window.close",
+        "window.hideAll",
+    ] {
+        assert!(spec.summary.contains(word), "{word}: {}", spec.summary);
+    }
+}
+
+// ── No daemon stop on the bus (ADR-0451) ──
+
+/// Agents cannot stop the daemon (a stop ends every agent, the caller included): no linked declaration and no entry of the shell's registration packet is `daemon.stop`.
+// ADR-0451
+#[test]
+fn no_shell_declaration_is_named_daemon_stop() {
+    assert!(spec_of("daemon.stop").is_none());
+    let (_world, ports) = World::build();
+    let decls = make_table(ports).decls();
+    assert!(
+        decls.iter().all(|decl| decl.name != "daemon.stop"),
+        "the registration carries daemon.stop"
+    );
 }

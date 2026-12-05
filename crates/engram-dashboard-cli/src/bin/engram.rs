@@ -1418,7 +1418,7 @@ fn exit_code_for_agent_response(agent: &ParsedAgent, status: u16, resp_body: &st
     //   the old shape then reports a successful operation as exit 2. Written only as a candidate: the CLI cannot know the daemon's build
     //   generation.
     eprintln!(
-        "{CLI_EXE_NAME}: one possible cause is a daemon from an older build — rebuilding this CLI does not relink a daemon that is already running, so restart the daemon and retry before reporting it (`cargo build` alone is not enough)"
+        "{CLI_EXE_NAME}: one possible cause is a daemon from an older build — rebuilding this CLI does not relink a daemon that is already running, so ask the person to restart the daemon from the tray (Stop daemon, then Start daemon) and retry before reporting it (`cargo build` alone is not enough)"
     );
     EXIT_MALFORMED_SUCCESS
 }
@@ -1784,7 +1784,7 @@ fn exit_code_for_call_response(
     // The same candidate cause as the old family — the path where this exit 2 happens most often in dev is a build generation gap, not a
     //   daemon defect.
     eprintln!(
-        "{CLI_EXE_NAME}: one possible cause is a daemon from an older build — rebuilding this CLI does not relink a daemon that is already running, so restart the daemon and retry before reporting it (`cargo build` alone is not enough)"
+        "{CLI_EXE_NAME}: one possible cause is a daemon from an older build — rebuilding this CLI does not relink a daemon that is already running, so ask the person to restart the daemon from the tray (Stop daemon, then Start daemon) and retry before reporting it (`cargo build` alone is not enough)"
     );
     EXIT_MALFORMED_SUCCESS
 }
@@ -1823,13 +1823,18 @@ fn required_keys(schema: &serde_json::Value) -> Vec<String> {
 fn unknown_command_hint(name: &str, skipped: usize) -> String {
     if skipped > 0 {
         return format!(
-            "cannot call '{name}' — it is not among the catalog rows this CLI could read, and {skipped} row(s) were unreadable, so it may be listed but unreadable rather than absent; run `{CLI_EXE_NAME} {CLI_VERB_COMMANDS}` to see what was readable"
+            "cannot call '{name}' — it is not among the catalog rows this CLI could read, and {skipped} row(s) were unreadable, so it may be listed but unreadable rather than absent; run `{CLI_EXE_NAME} {CLI_VERB_COMMANDS}` to see what was readable; {UI_NOT_OPEN_CLAUSE}"
         );
     }
     format!(
-        "unknown command '{name}' — the daemon's catalog does not list that name; run `{CLI_EXE_NAME} {CLI_VERB_COMMANDS}` for every name it does list"
+        "unknown command '{name}' — the daemon's catalog does not list that name; run `{CLI_EXE_NAME} {CLI_VERB_COMMANDS}` for every name it does list; {UI_NOT_OPEN_CLAUSE}"
     )
 }
+
+/// The catalog lists a dashboard UI command only while a webview has reported it, so a missing name may be a UI that is not open. `window.showAll` is a shell command, listed whether or not the UI is open.
+// ADR-0447 decision 4
+const UI_NOT_OPEN_CLAUSE: &str =
+    "if this is a dashboard UI command, the UI may not be open: window.showAll opens it, then call again";
 
 /// Try **reading the `help` blob as a JSON object**. Failing to read it is not a defect (ADR-0156 — the shape is decided by the owner).
 fn parse_help_blob(help: &str) -> Option<serde_json::Value> {
@@ -5071,6 +5076,15 @@ mod tests {
         );
         for token in ["unreadable", "2", CLI_VERB_COMMANDS] {
             assert!(dropped.contains(token), "{token} in the wording: {dropped}");
+        }
+    }
+
+    // ADR-0447 decision 4: a dashboard UI command is not in the catalog while the UI is not open — both wordings name the command that opens it.
+    #[test]
+    fn the_unknown_command_hint_names_window_show_all() {
+        for skipped in [0, 2] {
+            let hint = unknown_command_hint("tab.rename", skipped);
+            assert!(hint.contains("window.showAll"), "{hint}");
         }
     }
 

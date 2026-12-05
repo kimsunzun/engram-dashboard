@@ -56,6 +56,13 @@ pub(super) const SETTINGS: &[SettingDef] = &[
         default: "en",
         desc: "UI language (en = English, ko = Korean) — applied live to every window, the tray, tab names, and window titles",
     },
+    // ADR-0442 — values and default are an LLM-facing contract once shipped; a choice because the table has no boolean kind
+    SettingDef {
+        key: "daemon.startOnLaunch",
+        kind: Kind::Choice(&["true", "false"]),
+        default: "true",
+        desc: "start the local daemon when the app starts (any launch mode): the string \"true\" or \"false\"; takes effect at the next app start",
+    },
     spacing(
         "chat.style.railRowPt",
         "0.8rem",
@@ -297,12 +304,12 @@ mod tests {
     // ── table ──
 
     #[test]
-    fn the_table_has_thirteen_unique_keys() {
-        assert_eq!(SETTINGS.len(), 13);
+    fn the_table_has_fourteen_unique_keys() {
+        assert_eq!(SETTINGS.len(), 14);
         let mut keys: Vec<&str> = SETTINGS.iter().map(|d| d.key).collect();
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), 13, "keys overlap");
+        assert_eq!(keys.len(), 14, "keys overlap");
     }
 
     #[test]
@@ -349,6 +356,22 @@ mod tests {
         assert!(e.contains("en · ko"), "{e}");
         refused("ui.language", "en-US");
         refused("ui.language", "");
+    }
+
+    #[test]
+    fn starting_the_daemon_on_launch_is_true_or_false_and_defaults_to_true() {
+        let start = def("daemon.startOnLaunch");
+        assert_eq!(start.kind_name(), "choice");
+        assert_eq!(start.default, "true");
+        assert_eq!(start.choices(), Some(vec!["true".into(), "false".into()]));
+        assert!(
+            start.desc.contains("\"true\"") && start.desc.contains("\"false\""),
+            "the description names the two strings settings.set takes: {}",
+            start.desc
+        );
+        assert_eq!(ok("daemon.startOnLaunch", " FALSE "), "false");
+        refused("daemon.startOnLaunch", "off");
+        refused("daemon.startOnLaunch", "");
     }
 
     // ── selector ──

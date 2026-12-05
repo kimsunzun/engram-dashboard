@@ -1,27 +1,27 @@
 //! Where a daemon is and which credential it takes (TRD S21 trd-3 §3-6 — the seam that replaced the old `DaemonDiscovery`).
-//! - [`EndpointSource::ensure`] may spawn a daemon; [`EndpointSource::current`] never does. Only the first connection calls `ensure`, outside `Registry::add`; every dial calls `current` (`link::dialer`) — so a reconnect cannot wake a daemon by construction (ADR-0021).
+//! - [`EndpointSource::current`] reads where the daemon is and never spawns one; every dial calls it (`link::dialer`). The link has no spawn path at all — only the one start does (`daemon_client::start`, ADR-0442) — so no connect, reconnect or attach can wake a daemon by construction (ADR-0021).
 //! - `current` returns why there is no usable endpoint instead of `None`, because the dialer treats the reasons differently (D25 ① · D20 ①): only a sharing violation falls back to the last-known address, a version mismatch is a terminal refusal, everything else is one failed attempt.
 // ADR-0021 · ADR-0310
 
 use std::io;
 use std::path::PathBuf;
-use std::time::Duration;
 
+use engram_dashboard_platform::process::ProcessIdentity;
 use engram_dashboard_protocol::{DaemonInfo, Secret};
 use engram_dashboard_transport::Address;
 
 use super::wire::json_class;
 use super::DaemonKey;
 use crate::discovery::layout::DAEMON_FILE;
-use crate::discovery::{
-    check_acceptable, AcceptCheck, DataLayout, DiscoveryError, PidLiveness, RealLiveness,
-};
+use crate::discovery::{check_acceptable, AcceptCheck, DataLayout, PidLiveness, RealLiveness};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
     pub key: DaemonKey,
     pub address: Address,
     pub credential: Secret,
+    /// The daemon the record names there — its pid and start time as recorded (`start_time` 0 = it could not read its own).
+    pub daemon: ProcessIdentity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,8 +41,20 @@ pub enum Current {
 }
 
 pub trait EndpointSource: Send + Sync {
-    fn ensure(&self, timeout: Duration) -> Result<Endpoint, String>;
     fn current(&self) -> Current;
+}
+
+/// The endpoint of `key` that a daemon record names.
+pub(crate) fn endpoint_of(key: DaemonKey, info: DaemonInfo) -> Endpoint {
+    Endpoint {
+        key,
+        address: Address::new(format!("ws://{}:{}", info.host, info.port)),
+        credential: info.token,
+        daemon: ProcessIdentity {
+            pid: info.pid,
+            start_time: info.start_time,
+        },
+    }
 }
 
 /// The local daemon of one data folder (`daemon.json`). It reads the file itself instead of through `discovery::FileReader`, which turns the read error into text and loses the `io::Error` that tells a sharing violation apart (D25 ①).
@@ -75,11 +87,7 @@ impl LocalEndpointSource {
     }
 
     fn endpoint(&self, info: DaemonInfo) -> Endpoint {
-        Endpoint {
-            key: self.key.clone(),
-            address: Address::new(format!("ws://{}:{}", info.host, info.port)),
-            credential: info.token,
-        }
+        endpoint_of(self.key.clone(), info)
     }
 
     fn judge(&self, read: io::Result<Vec<u8>>) -> Current {
@@ -118,24 +126,6 @@ impl LocalEndpointSource {
 }
 
 impl EndpointSource for LocalEndpointSource {
-    fn ensure(&self, timeout: Duration) -> Result<Endpoint, String> {
-        let exe = crate::discovery::locate_daemon_exe().map_err(|e| e.to_string())?;
-        // console = false: a windowless spawn, as the shell has always spawned its daemon.
-        match crate::discovery::ensure_daemon(&self.data_dir, &exe, timeout, false) {
-            Ok(info) => Ok(self.endpoint(info)),
-            Err(e) => {
-                if let DiscoveryError::VersionMismatch { daemon, expected } = &e {
-                    tracing::warn!(
-                        daemon,
-                        expected,
-                        "the local daemon speaks another protocol version — not connecting"
-                    );
-                }
-                Err(e.to_string())
-            }
-        }
-    }
-
     fn current(&self) -> Current {
         let path = DataLayout::new(&self.data_dir).daemon_file();
         self.judge(std::fs::read(path))
@@ -200,6 +190,10 @@ mod tests {
                 key: DaemonKey::new("local"),
                 address: Address::new("ws://127.0.0.1:5123"),
                 credential: Secret::new(TOKEN),
+                daemon: ProcessIdentity {
+                    pid: 4242,
+                    start_time: 0,
+                },
             })
         );
     }

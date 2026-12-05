@@ -34,6 +34,12 @@ export interface Transport {
    */
   readonly connectionBand: Band | null
 
+  /**
+   * Why the shell's last daemon start failed, untranslated (`ConnectionStatus.cause` — ADR-0442), or null. Absent on a carrier
+   * without a shell. A cause change is notified through [`onConnectionStateChange`] like a band change.
+   */
+  readonly connectionCause?: string | null
+
   /** Notifies the current state once immediately on registration, then is called on change. Returns a release function. */
   onConnectionStateChange(cb: (state: ConnectionState) => void): () => void
 
@@ -49,7 +55,8 @@ export interface Transport {
   ensureReady(): Promise<void>
 
   /**
-   * **The explicit spawn entry point** (ADR-0021 §1) — the only path that can bring up the daemon (boot connect / user daemon_start); separate from ensureReady to block "respawn as a side effect of a command".
+   * **The explicit connect** — resets a user close and connects. Over the shell (`TauriTransport`) it only attaches: the shell's one start
+   * (invoke `daemon_start`) is the only path that brings up the daemon (ADR-0442). Separate from ensureReady, which a user close blocks.
    */
   start(): Promise<void>
 

@@ -1,6 +1,6 @@
 # ADR-0025: Keep the one UI-boot daemon ensure — discard ADR-0024 C3 ("no UI ensure")
 
-- Status: Accepted (2026-06-18, dashboard7 session — user decision) · partly replaced by ADR-0350 (the scope of the single boot-time ensure and the means of reviving a dead daemon)
+- Status: **Superseded by ADR-0442** — the app process now starts the daemon at launch (setting daemon.startOnLaunch, default on) and the UI only attaches (S53, user decision S2-D2). ~~Accepted (2026-06-18, dashboard7 session — user decision) · partly replaced by ADR-0350 (the scope of the single boot-time ensure and the means of reviving a dead daemon)~~
 - Related: ADR-0024 (C3 is the discard target) · ADR-0023 (topology) · ADR-0021 (on-demand · no restart) · CLAUDE.md §5 · `src/api/clientFactory.ts` (bootstrapDaemonIfNeeded) · `src/App.tsx` · Amends ADR-0024 (C3 UI ensure ban) · Amended by ADR-0350 (the scope of the single boot-time ensure and the means of reviving a dead daemon)
 - Scope: the decision on "may the UI start the daemon" in daemon mode. It reverses only C3 of ADR-0024 (C1 · C2 · C4 · data location remain valid).
 

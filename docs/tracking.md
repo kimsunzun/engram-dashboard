@@ -33,7 +33,7 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-109 | The S25 library screen as a plugin-shaped extension (public surfaces only); a plugin system later | Main | Waiting for trigger — S25 client stage (steps 11–13 TRD) · user 2026-11-14 |
 | T-104 | Library file watcher — show files changed outside Engram without a refresh | Main | Deferred by the user (2026-11-11) — target = UI step 13 or later |
 | T-86 | Tray 「데몬 켜기」 reconnects but slots keep the daemon-down icon | Main | Deferred to the multi-daemon topic with the tray work (user 2026-11-10) |
-| T-85 | A new window starts a daemon the user stopped (boot start in every window) | Main | Deferred to the multi-daemon topic (user 2026-11-10) |
+| T-85 | A new window starts a daemon the user stopped (boot start in every window) | Main | Closed by S53 (ADR-0442 — windows only attach; U3 `162db1b1`) |
 | T-84 | Update system — replace a version-mismatched daemon | Main | Not started — deferred by the user (ADR-0356) |
 | T-81 | Split the tray out of the app (client) process | Main | Not started — idea/refactor; keep as is for now (user 2026-11-09) · folded into T-126 (tray launcher) on the unmerged `v0.5.0/feat/multi-daemon` branch (not master's T-126) — reconcile on merge |
 | T-77 | LLM control — remaining gaps (moved from todo) | Main | Waiting for trigger — close each gap when its feature is touched |
@@ -54,6 +54,7 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-11 | Per-child permission scope (R7) | Main | Deferred — remote stage |
 | T-9 | claude process pooling | Main | Deferred |
 | T-6 | cwd workspace validation | Main | Deferred — operations stage |
+| T-166 | Flaky test `usage::process::tests::drop_kills_the_whole_tree` (S53 QA 2026-12-05) | Bug | Not started · seen once in a full workspace run |
 | T-157 | Flaky Windows test `usage::scratch::tests::drop_retries_a_delete_that_fails_only_briefly` (master CI 2026-12-02) | Bug | Not started · seen once on master CI (attempt 2 green) |
 | T-151 | Replay · subscription leftovers — silent head truncation · `resume=false` · mobile sleep mode | Bug | Waiting for trigger — first observed truncation / mobile client |
 | T-150 | CI-only replay-order test failure recorded, not fixed (`subscribe_emits_…`); plus an observation-only record of two `stdio_…` smoke failures | Bug | Waiting for trigger — recurrence of the replay-order failure (no local repro) |
@@ -128,6 +129,28 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-16 | Frontend exit decision · generation filter | Minor feature · cleanup | Decision pending (user) — circular prerequisite with T-32 |
 
 ## Main
+
+### T-160. S53 tray-only launch — open decisions after the PRD+TRD review
+- **Status:** PRD+TRD review passed with holds on 2026-12-03 (deep, rounds 4–7; TRD 0.5.3 at `3fe5d1f2`, `docs/process/S53-tray-only-launch/trd.md` §18). The round 1–3 class holds, UD3 and H1–H5 were decided by the user on 2026-12-03 (TRD §16 S2-D1…S2-D10); the user kept the pid-kill Quit design after a convention check (Bazel precedent). Next: ADRs, then coding (U1–U9). Tray quit label = "Quit" / 「종료」 (user).
+- **Decided — S2-D7 (user, 2026-12-03):** Quit vs a ready daemon that does not stop within the Exit bound or whose request is not delivered → the identity-checked kill of the User plan with Exit's bound (TRD §16); unix keeps "never kills" until a real-process test exists. QA scene G14 measures the real shutdown time against the 3 s grace.
+- **Holds — recurring-class findings (codex round 7), default = TRD 0.5.3 as written; proposed fixes to apply in coding and verify in code review:**
+  - Show reply (class: LLM pre-UI show reply, rounds 4–7): the `Built` branch must answer `shown`/`focused` only after the show job ran on the main thread (keep today's window_control adapter ordering); other phases answer at once.
+  - Tray check toggle (class: tray check concurrency, rounds 5–7): the main-thread render reads the current effective value when it runs (never a value carried from the toggle), so an older toggle cannot overwrite a newer mark; the sign-in toggle's lock also wraps the `set_autostart` IPC setter.
+  - Tray Start failure routing (class: visibility, rounds 5–7): "a window is visible" comes from completed show/hide (visibility) events, not usage-interest marks (a `Launch` build marks windows visible before first paint); add a test for a failure before first paint.
+- **Coding progress (2026-12-03):** U1 `923a2c9e`, U8 `b4f340f7`, U2 `5dc0555e`, U3 `162db1b1`, U4 `f81c9f5a`, U5 `a2a6673a`, U6 `bed6f1dc`, U7 `87b09426` committed (each: code review + full-regression QA PASS; U5 QA PARTIAL — see below). 2026-12-04: ADR-0447 (with no UI, refuse window/webview commands and point to `window.showAll` — user) and TRD 0.5.5 (U4/U5 delta reviewed, deep). Coding done (U1–U9 Implemented, 2026-12-04): tray Starting-flicker fix `4fee3a80` (+ `d08454be`, reviewed in U9), ADR-0450 records the U4–U6 deviations, U9 docs. Follow-up ADR-0451 committed. Open: the band label below; tray click/menu-text GUI checks need a tray driver (a menu-command driver was used once); push/merge not done.
+- **GUI QA (2026-12-04, release build, with U7):** G1–G5, G7, G9–G12, G14 PASS (Quit with idle agents 609–913 ms, under the 3 s grace); real_wmi 2/2. Not measured: tray clicks and native menu text (no tray driver), pre-UI bus commands incl. daemon.stop with no UI (no bus client without a webview — qa binding gap; launch-detached.ps1 also cannot pass `--hidden`), G13 (Quit inside the ~150 ms start window); G6 memory after-build only. Found: tray daemon item showed an enabled Start between Starting and Stop (fix in progress).
+- **Decided (user, 2026-12-04):** agents cannot stop the daemon in any state — ADR-0451 (LLM-first exception); daemon.stop removed from the bus, quit_app invoke removed, webview StopDaemon refused (commit below). The person stops it from the tray or with Quit.
+- **Flake candidate (unrelated, recorded 2026-12-04):** asset-library `launch::tests::a_mount_only_another_backends_entry_reaches_is_not_stat_ed_by_a_launch` failed once under the full crate run (500 ms test budget, folder stat timed out); 10/10 alone on both trees; the base copy failed two other folder.rs timing tests under the same load. ADR-0038 applies.
+- **U9 doc items from U5/U6 (done in U9 except the 권장 list):** ADR-0444 decision 7 — "a window is visible" now comes from the ShownWindows record (completed show/hide/close), not usage marks; TRD §6-1/§12 say Quit reads DaemonOp — it reads the launch admission and the stop-flight slot; ADR-0350, ADR-0356, ADR-0021 and failure-reporting-conventions.md:37 still name daemon_shutdown / the in-page daemon.stop. Not fixed 권장 from U6 review: a down+up queued before the main thread runs emits `true` twice; the visibility source-scan test misses a `show().is_err()` mutation; the Exit tests select their expectation by the same platform constant as production.
+- **U5 QA PARTIAL (user OK to commit, 2026-12-04):** window focus/visibility after a show were not measured (locked session) — rerun in the post-U7 GUI QA; the pre-UI bus refusal is covered by tests only — the qa binding has no way to send a bus command without a page. U7 carries the in-page `window.showAll` `ui` field (`src/commands/tabCommands.ts`).
+- **Flaky (U3 test) — fixed 2026-12-05:** `daemon_client::connection::tests::two_concurrent_starts_spawn_once_and_the_second_attaches` (also failed branch CI run 47351164878) was a test-harness bug: a re-add closes the first supervisor, which may already have dialed, so an abandoned endpoint was first in the accept queue and the serve loop waited for its Auth. The harness now skips a link whose client left with no frame (at most one), and a gated-dialer test forces the case. Production unchanged.
+- **Holds — U3 code review (codex round 3, recurring classes; default = code as committed):**
+  - Identity settle vs Quit snapshot: the driver publishes `Connected` before admission applies the attachment on another task, so a Quit that snapshots `unpublished` in that gap and finds `daemon.json` missing/malformed could kill an attached daemon. Proposed fix: settle the identity before publishing `Connected`.
+  - Stale cause after a stop-triggered re-add: a delayed `StartFailed` arriving after the re-add but before its first dial result is accepted (the new handle's answer is `None`), so the first plain ① can show the old refusal's cause. Proposed fix: ignore start failures older than the re-add (generation) and test that order.
+  - Queue pairing (lead 권장): the per-connection identity queue assumes one `Hello` ↔ one routed `LinkUp`; pair entries by generation or log a mismatch.
+- **Carry-overs for later units:** U6 — wire Quit to `LaunchAdmission::close` / `wait_launches_ended` / `unpublished` (until then a Quit during a launch start can orphan the daemon), make a tray start refused with `LaunchClosed` skip the background attach like `launch_start`, rename the tray-private `DaemonOp` enum; U9 — architecture.md crate diagram line for tray-launch. The ignored test `discovery::tests::real_wmi_spawn_smoke` has not been run (touches `.engram-dev`; the user allowed it on 2026-12-03 — run in the GUI QA).
+- **Open (user, not urgent):** the connection band's 「다시 연결」 when the daemon is off — convention (Podman Desktop "Run …", SyncTrayzor "Start Syncthing", Syncthing Tray "Start"/"Connect") names a start; the shell cannot tell "daemon off" from "connection lost" today, so a separate label needs a new status field.
+- **Review files:** `.claude/handoff/attachments/s53-trd-review-2026-12-03/` (untracked) — codex thread `01a23b46-9865-7262-9ec5-01d84927be63` (last tokens used 168,389; exceeds 200k → next codex call is a new thread).
 
 ### T-148. Frontend module split
 - **Status:** Decision pending (user) — owned: the user is reviewing whether to do it (2026-08-26) and the scope is not settled. Other sessions must not start it. Moved from the former todo list (2026-12-01).
@@ -263,6 +286,7 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Guess (unverified):** the tray start reattaches only the shell link (`attach_in_background`); the frontend's reconnect path that re-reads agents and slot state does not run.
 
 ### T-85. A new window starts a daemon the user stopped (boot start in every window)
+- **Status:** Closed 2026-12-04 by S53 — the app process owns daemon start; windows only attach (ADR-0442, U3 `162db1b1`).
 - **Status:** deferred to the multi-daemon topic — user 2026-11-10: 「나중에 다중에이전트 선택할때 결정하는게 좋을듯? 일단은 이대로 유지하자」.
 - **Fact (code trace by the S36 PRD+TRD review, not run):** every window runs the boot start (`bootstrapDaemonIfNeeded` → `daemon_start` → `ensure_daemon`, which spawns a daemon when none runs). After a tray 「데몬 끄기」 or LLM `daemon.stop`, opening a popout claims the spare, the rebuilt spare boots, and a daemon starts again; the main window's link reattaches. Pre-existing on master.
 - **Decided but not landed:** ADR-0350 decision 5 (boot start in the main window only, R17) and decision 2's attach-after-failed-start (R15) were to land in S21 U5b-2; S36 replaced U5b-2 without them. R17 needs the listener single-flight (parked `4d25dfa7`, `tauriTransport.ts`) with it. R15 looks unnecessary — the boot pulls already create the handle (S21 U5b-1).
@@ -278,6 +302,7 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Status:** not started — idea/refactor. Keep the current shape for now (user 2026-11-09: 「트레이는 지금 클라에 종속되어있는데 분리해야되긴함. 일단은 이대로」). The unmerged branch `origin/v0.5.0/feat/multi-daemon` (`94059168`) folds T-15 and T-81 into that branch's T-126 (tray launcher) — master's T-126 is a different item; reconcile the numbers when that branch merges (see T-159).
 - **Fact:** the tray is part of the app process today, so it lives and dies with the client. The user wants it split from the client later.
 - **Next:** when picked up, decide where the tray lives (its own process or with the daemon) and how its stop path relates to the shell's single stop path (ADR-0350).
+- **Basis:** `docs/research/tray-process-topology-survey-2026-12-02.md` — tray in the GUI host process is mainstream; a native tray process with an on-demand GUI also ships (Windhawk · PowerToys · KDE Connect), so ADR-0026's 「no precedent」 no longer holds as stated.
 
 ### T-77. LLM control — operations the formal surfaces do not reach yet
 - **Status:** waiting for trigger — close each gap when work touches that feature. Moved from the former todo list (`llm-control-gaps`) on 2026-11-03; the todo list was discarded on 2026-12-01 (new items go here). Principle = CLAUDE.md 「LLM-우선 제어」. Formal surfaces = daemon bus · front `__engramCmd`.
@@ -396,6 +421,12 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Reintroduction:** In the operation stage, decide the allowed cwd policy (e.g. only under the Engram workspace) and then validate in manager.spawn_agent or the command layer.
 
 ## Bug
+
+### T-166. Flaky test `usage::process::tests::drop_kills_the_whole_tree`
+- **Status:** Not started · recorded 2026-12-05 (S53 QA of the connection-test flake fix).
+- **Seen:** once, in a local `cargo test --workspace -- --test-threads=4` on the S53 branch (HEAD `fcf81429` + test-only changes in the shell and transport). Failure text verbatim: `panicked at crates\engram-dashboard-agent\src\usage\process.rs:978:9: descendants alive after drop returned: [23964]`. It passed alone on the base copy and in the agent crate run on the same tree; `engram-dashboard-agent` depends on neither changed crate.
+- **Where:** `crates/engram-dashboard-agent/src/usage/process.rs` test `drop_kills_the_whole_tree`.
+- **Next:** reproduce under load first; do not fix by raising a wait (ADR-0038 · debugging conventions).
 
 ### T-157. Flaky Windows test `usage::scratch::tests::drop_retries_a_delete_that_fails_only_briefly`
 - **Status:** Not started · recorded 2026-12-02 by the tracking audit (S50).

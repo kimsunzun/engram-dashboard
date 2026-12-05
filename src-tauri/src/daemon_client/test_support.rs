@@ -17,7 +17,9 @@ use super::{Band, ConnectionState, ConnectionStatus, DaemonClient, SharedUsageIn
 use crate::commands::layout::OwnedSubs;
 use crate::commands::popout::PopupCounter;
 use crate::layout::commands::{make_table, LayoutPorts, CATALOG_VERSION};
-use crate::layout::window_ctl::{Activation, Applied, OsWindowState, WindowAction, WindowControl};
+use crate::layout::window_ctl::{
+    Activation, Applied, OsWindowState, ShowAll, WindowAction, WindowControl,
+};
 use crate::layout::{
     tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SlotContent, SpareClaim,
     SpawnRefusal, SpawnedAgent, ViewManager, ViewSnapshot, WindowHost, WindowPlace,
@@ -56,7 +58,7 @@ impl RecordingEvents {
 
 const STATUS_TAG: &str = "status:";
 
-/// One emitted status as the record writes it: `status:<state word>:<band>` — the state's serialized word (what the frontend receives) and the band as `none` · `not_connected` · `refused` · `version` · `version_can_stop`.
+/// One emitted status as the record writes it: `status:<state word>:<band>` — the state's serialized word (what the frontend receives) and the band as `none` · `not_connected` · `refused` · `version` · `version_can_stop` — then `:<cause>` when a start failure cause rides along.
 pub(crate) fn status_line(status: &ConnectionStatus) -> String {
     let word = serde_json::to_value(status.state).expect("a state word");
     let band = match status.band {
@@ -66,7 +68,11 @@ pub(crate) fn status_line(status: &ConnectionStatus) -> String {
         Some(Band::Version { can_stop: false }) => "version",
         Some(Band::Version { can_stop: true }) => "version_can_stop",
     };
-    format!("{STATUS_TAG}{}:{band}", word.as_str().expect("a string"))
+    let line = format!("{STATUS_TAG}{}:{band}", word.as_str().expect("a string"));
+    match &status.cause {
+        Some(cause) => format!("{line}:{cause}"),
+        None => line,
+    }
 }
 
 pub(crate) fn status_lines(lines: &[String]) -> Vec<String> {
@@ -277,6 +283,9 @@ impl WindowHost for NoWindows {
     }
     fn committed(&self, _claim: &SpareClaim) {}
     fn release_spare(&self, _claim: &SpareClaim) {}
+    fn require_ui(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 struct NoWindowControl;
@@ -285,8 +294,8 @@ impl WindowControl for NoWindowControl {
     fn apply(&self, _label: &str, _action: WindowAction) -> Result<Applied, String> {
         Err(NO_OS_WINDOW.to_string())
     }
-    fn show_all(&self, _how: Activation) -> bool {
-        false
+    fn show_all(&self, _how: Activation) -> ShowAll {
+        ShowAll::Shown { focused: false }
     }
     fn hide_all(&self) {}
     fn state(&self, _label: &str) -> Option<OsWindowState> {
@@ -324,6 +333,7 @@ impl SettingsEvents for NoSettingsEvents {
     fn changed(&self, _change: &SettingsSnapshot) {}
     fn theme_default_changed(&self) {}
     fn ui_language_changed(&self) {}
+    fn daemon_start_on_launch_changed(&self) {}
 }
 
 // A command table for layout that includes the same subscription-resync adapter as the production bus table (`OwnedSubs` — passed to the human path's `RouterSubs`).
@@ -403,4 +413,7 @@ impl WindowHost for OpenWindows {
     }
     fn committed(&self, _claim: &SpareClaim) {}
     fn release_spare(&self, _claim: &SpareClaim) {}
+    fn require_ui(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
