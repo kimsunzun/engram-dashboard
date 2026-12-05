@@ -1,7 +1,7 @@
 # ADR-0455: Sign-in start has one Run value per install, keyed by an ID stored in the data folder
 
-- Status: Accepted (2026-12-06, basis: user decisions 2026-12-05 in `docs/process/S55-tray-followups/README.md` · S55 PRD+TRD review, deep)
-- Related: S55 TRD `docs/process/S55-tray-followups/trd.md` §3 · ADR-0266 (OS code in `platform`) · ADR-0137 (dev and release bundle identifiers)
+- Status: Accepted (2026-12-06, basis: user decisions 2026-12-05 in `docs/process/S55-tray-followups/README.md` · S55 PRD+TRD review, deep) · partly replaced by ADR-0457 (decisions 3 and 5)
+- Related: S55 TRD `docs/process/S55-tray-followups/trd.md` §3 · ADR-0266 (OS code in `platform`) · ADR-0137 (dev and release bundle identifiers) · Amended by ADR-0457 (decisions 3 and 5)
 
 ## Context
 `tauri-plugin-autostart` wrote one `HKCU\...\CurrentVersion\Run\<productName>` value (`engram-dashboard` for release, `engram-dashboard-dev` for dev). Two installs of the same build overwrote each other, both trays showed the check, and turning it off in one turned it off in both. The plugin's disable deleted only the `Run` value and left the `StartupApproved\Run` value. Deleting a portable folder left a dead entry. The user decided (2026-12-05): a value per install whose ID survives a folder move (「폴더 옮겨도 고유ID로 저장해서 똑같이 적용되게」), delete both values on disable, and remove our own dead entries (「문제만 없으면 됨. 찌꺼기는제거하는게 맞지.」), under the condition that we do not do what others avoid for risk (「뭔가 다른곳에서는 위험때문에 안한다고 하면 우리도 안하는 방향」).
