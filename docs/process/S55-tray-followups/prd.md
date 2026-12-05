@@ -37,7 +37,7 @@ Autostart (item 1):
 - R2. On start: if the stored exe path no longer exists, the folder moved — keep the ID and, only if our entry is enabled, rewrite our Run value's path to the current exe. If the stored exe path still exists and is a different file from the current exe, this is a copy — create a new ID (the copy starts with sign-in off).
 - R3. The tray check shows only this install's entry.
 - R4. Turning it off deletes this install's `Run` value and its `StartupApproved\Run` value.
-- R5. On start, delete our own dead entries: only exact `engram-dashboard::<ID>` names whose exe path is missing; skip an entry whose drive is absent (removable media); never this install's own entry. On start, an old fixed-name value (`engram-dashboard` from release builds, `engram-dashboard-dev` from dev builds) that points to this exe is migrated to this install's new name.
+- R5. On start, delete our own dead entries: only exact `engram-dashboard::<ID>` names whose exe path is missing; skip an entry whose drive is absent (removable media) or on a network path; never this install's own entry. On start, an old fixed-name value (`engram-dashboard` from release builds, `engram-dashboard-dev` from dev builds) that points to this exe is migrated to this install's new name.
 
 Status texts (item 2):
 - R6. The centered status texts (agent tree empty list, agent slot connecting / no target, reference graph status, window boot failure, view loading) get 8px horizontal padding and centered text, from one shared style.
