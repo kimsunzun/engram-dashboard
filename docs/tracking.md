@@ -54,6 +54,8 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-11 | Per-child permission scope (R7) | Main | Deferred — remote stage |
 | T-9 | claude process pooling | Main | Deferred |
 | T-6 | cwd workspace validation | Main | Deferred — operations stage |
+| T-169 | Flaky shell test `daemon_client::connection::tests::the_first_band_after_a_failed_launch_start_carries_its_cause` under workspace load (S55 QA) | Bug | Not started · seen once (S55 QA 2026-12-06), blocks the S55 U1+U2 QA gate |
+| T-168 | S55 tray follow-ups — open holds (unload design, sign-in edge cases, roaming profiles, notice form) | Main | Holds open — user decisions pending (H7 blocks U3) |
 | T-167 | S54 flaky tests — four flakes fixed · open holds and leftovers | Bug | Holds open — two user decisions (late-birth residual, member-list rule) |
 | T-157 | Flaky Windows test `usage::scratch::tests::drop_retries_a_delete_that_fails_only_briefly` (master CI 2026-12-02) | Bug | Not started · seen once on master CI (attempt 2 green) |
 | T-151 | Replay · subscription leftovers — silent head truncation · `resume=false` · mobile sleep mode | Bug | Waiting for trigger — first observed truncation / mobile client |
@@ -129,6 +131,18 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-16 | Frontend exit decision · generation filter | Minor feature · cleanup | Decision pending (user) — circular prerequisite with T-32 |
 
 ## Main
+
+### T-168. S55 tray follow-ups — open holds
+- **Status:** In progress · recorded 2026-12-06. Topic folder `docs/process/S55-tray-followups/` (TRD §12 holds H1–H8). U1 (ADR-0455 / 0457) and U2 implemented; U4 (ADR-0456) next; U3 waits for H7.
+- **H7 (blocks U3) — how "Close windows" unloads the UI.** Default = in-process unload (TRD §5); review rounds 1–3 kept finding liveness cases (async `destroy()`, never-created windows, stale creations, restore race, late joiners). Alternative (recommended by main) = end the app process without stopping the daemon and start a fresh `--hidden` instance after the old one exits (tray icon disappears for a moment).
+- **H8 — sign-in edge cases (default = accept).** Raised across TRD review rounds 2–5 and U1 code review rounds 1–2: a local path linked to a network target can wait inside a probe; two sessions of one user are not serialized (session-local mutex); a different user in the same session can reserve the mutex name; a hard-linked exe in another folder can be adopted; a failing `Run` delete after the record delete turns a Task-Manager-disabled value on; adoption stores the id before duplicate deletes; a missing `StartupApproved\Run` key during migration writes an enabled value. Alternative = drop the cross-install cleanup and adoption.
+- **H9 — roaming profiles (default = current).** HKCU `Run` roams; on another machine a value whose exe exists only on the first machine looks dead (local disk present, exe missing) and cleanup deletes it. Options: drop step 3, or skip cleanup when the profile roams.
+- **H10 — a moved install not yet started (default = current).** Another install's cleanup can delete its value before it starts and repairs it; the moved install then reads as off (ADR-0455 decisions 3 and 4 meet).
+- **H3 — absent drive at start** treated as a move; a removable drive with no media (`NotReady`) currently ends as a copy.
+- **H1 — first-hide notice form** (native box by default vs an OS notification). **H2** — a failed rebuild after an unload stays terminal (only if H7 keeps the in-process unload). **H4/H5** — old fixed-name values with a dead exe are never cleaned; drive-letter reuse. **H6** — three-button Quit dialog alternative.
+- **Failure reporting:** sign-in reconcile failures at start are log-only (TRD); failure-reporting rule c asks for a lasting signal — user decision with H8.
+- **U2:** TRD §4 "replace the local centering copies" was not done (the sites differ); the shared class only adds padding / centering / wrapping.
+
 
 ### T-160. S53 tray-only launch — open decisions after the PRD+TRD review
 - **Status:** PRD+TRD review passed with holds on 2026-12-03 (deep, rounds 4–7; TRD 0.5.3 at `3fe5d1f2`, `docs/process/S53-tray-only-launch/trd.md` §18). The round 1–3 class holds, UD3 and H1–H5 were decided by the user on 2026-12-03 (TRD §16 S2-D1…S2-D10); the user kept the pid-kill Quit design after a convention check (Bazel precedent). Next: ADRs, then coding (U1–U9). Tray quit label = "Quit" / 「종료」 (user).
@@ -421,6 +435,10 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Reintroduction:** In the operation stage, decide the allowed cwd policy (e.g. only under the Engram workspace) and then validate in manager.spawn_agent or the command layer.
 
 ## Bug
+
+### T-169. Flaky shell test under workspace load — `the_first_band_after_a_failed_launch_start_carries_its_cause`
+- **Status:** Not started · recorded 2026-12-06 by the S55 QA (round 2). In `cargo test --workspace -- --test-threads=4` the `lib_unit` test failed: `connection/tests.rs:116:9: not reached within 10 s: the next attempt's gap` (`wait_for` 10 s limit); 1687 passed, 1 failed. The same run's standalone `cargo test -p engram-dashboard --test lib_unit` passed (1688), and the base point 6215eb94 passed it with `--exact` (isolated, not under load). `src-tauri/src/daemon_client/**` is untouched by S55. Not re-run to pass (ADR-0038). Repro (may need load): `cargo test -p engram-dashboard --test lib_unit -- --exact daemon_client::connection::tests::the_first_band_after_a_failed_launch_start_carries_its_cause`. Fix at the root per the user's rule for flakes (S54).
+
 
 ### T-167. S54 flaky tests — holds and leftovers
 - **Status:** In progress · recorded 2026-12-05. Topic folder `docs/process/S54-flaky-tests/`. Items fixed: 1 `usage::process::tests::drop_kills_the_whole_tree` (recurrence after S45 / T-145) at the root by ADR-0454 (TRD `trd-tree-kill-wait.md`); 2 T-157 (`trd-scratch-drop-retry.md`); 3 the asset-library launch/folder/lib tests (`trd-asset-library-test-budgets.md`); 4 T-59, test side only (`trd-job-member-list.md`, production rule held below); the S53 branch's T-166 (the same recurrence) is closed by item 1 and was dropped at the merge.
