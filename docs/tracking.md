@@ -17,7 +17,7 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-141 | S41 Reference Graph — open follow-ups (dragging, default-edge style, layout tuning, review holds, QA observations) | Main | Decision pending (user) |
 | T-140 | S42 unix port — Linux and macOS support: part 1 (platform stubs) designed and reviewed, coding not started; part 2 (unix test fixtures) after | Main | Paused — resume with coding (user 2026-11-29) |
 | T-139 | asset-library in-flight folder calls: remove the entry before filling the answer, so a new ask never reuses a finished call | Bug | Idea — reviewers split; tests use SettledSpawn meanwhile |
-| T-137 | S25 step 22 P4 — a lone `hooks.json` delete now asks; a `SKILL.md` arriving in a referenced hook folder asks nothing | Main | Decision pending (user) — current: delete asks, arrival does not |
+| T-137 | S25 step 22 P4 — a lone `hooks.json` delete now asks; a `SKILL.md` arriving in a referenced hook folder asks nothing | Main | Decided for the screen (user 2026-12-05 — S25 OD10): every delete that breaks references asks and lists each referencing asset; arrival does not ask |
 | T-134 | Agent backends as external modules others can add | Main | Idea — waiting for trigger (after S25) |
 | T-133 | S25 step 10b — a writing library command repeated after the CLI's long wait ran out can overlap the first (extra staging) | Main | Recorded — closing it is outside 10b |
 | T-132 | S25 step 9b U5 review recommendations left unfixed (rare cases) | Main | Recorded — revisit when the code is touched |
@@ -28,9 +28,9 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-121 | Step-21 U4a / U4b review recommendations left unfixed (rare cases) | Main | Recorded — revisit when the code is touched |
 | T-120 | T-112 review recommendations left unfixed (rare cases) | Main | Recorded — revisit when the code is touched (user 2026-11-20: minor items need not be shown) |
 | T-105 | Launch folder wait as an advanced setting (once file-based settings loading exists) | Main | Deferred by the user (2026-11-11 — ADR-0360 decision 6) |
-| T-110 | Launch waiting cue — ADR-0181 decision 5 never built; launch waits grow to 88 s in S25 step 8 | Main | Deferred by the user to the UI work (2026-11-15) |
+| T-110 | Launch waiting cue — ADR-0181 decision 5 never built; launch waits grow to 88 s in S25 step 8 | Main | Folded into S25 OD8 (user 2026-12-05) — row ⟳ cue after about 0.3 s; failures in the ADR-0452 shared popup |
 | T-109 | The S25 library screen as a plugin-shaped extension (public surfaces only); a plugin system later | Main | Waiting for trigger — S25 client stage (steps 11–13 TRD) · user 2026-11-14 |
-| T-104 | Library file watcher — show files changed outside Engram without a refresh | Main | Deferred by the user (2026-11-11) — target = UI step 13 or later |
+| T-104 | Library file watcher — show files changed outside Engram without a refresh | Main | Deferred by the user (2026-11-11; kept out of S25 by OD7, 2026-12-05 「폴더감시는 너무 비효율」) |
 | T-86 | Tray 「데몬 켜기」 reconnects but slots keep the daemon-down icon | Main | Deferred to the multi-daemon topic with the tray work (user 2026-11-10) |
 | T-85 | A new window starts a daemon the user stopped (boot start in every window) | Main | Deferred to the multi-daemon topic (user 2026-11-10) |
 | T-84 | Update system — replace a version-mismatched daemon | Main | Not started — deferred by the user (ADR-0356) |
