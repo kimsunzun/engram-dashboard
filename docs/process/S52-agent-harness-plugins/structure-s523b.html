@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>S52.3b 하네스 플러그인 구조</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one reading column (~72ch) with wide figures that may scroll sideways inside their own frame.
+   Two semantic hues carry the argument: steel blue = host-native code, amber = wasm guest (sandbox). Rose = the secret rule. */
+:root {
+  --bg: #12161d; --panel: #1a2029; --panel2: #202835; --line: #2e3846;
+  --fg: #dde4ee; --muted: #93a0b4; --faint: #5d6878;
+  --host: #80b2ea; --host-tint: rgba(128,178,234,.10);
+  --guest: #e7b95e; --guest-tint: rgba(231,185,94,.10);
+  --secret: #ef9191; --ok: #7ec79c; --warn: #e7b95e;
+  --f-text: "IBM Plex Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
+  --f-code: "JetBrains Mono", Consolas, "D2Coding", monospace;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) {
+  --bg: #f4f6f9; --panel: #ffffff; --panel2: #eef1f6; --line: #d3dae4;
+  --fg: #19212c; --muted: #566174; --faint: #9aa4b3;
+  --host: #2c66aa; --host-tint: rgba(44,102,170,.08);
+  --guest: #9a6a0c; --guest-tint: rgba(196,140,30,.12);
+  --secret: #b5403f; --ok: #2d8653; --warn: #9a6a0c; color-scheme: light; } }
+:root[data-theme="light"] {
+  --bg: #f4f6f9; --panel: #ffffff; --panel2: #eef1f6; --line: #d3dae4;
+  --fg: #19212c; --muted: #566174; --faint: #9aa4b3;
+  --host: #2c66aa; --host-tint: rgba(44,102,170,.08);
+  --guest: #9a6a0c; --guest-tint: rgba(196,140,30,.12);
+  --secret: #b5403f; --ok: #2d8653; --warn: #9a6a0c; color-scheme: light; }
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+[hidden] { display: none !important; }
+img, svg { max-width: 100%; }
+body {
+  background: var(--bg); color: var(--fg);
+  font: 15px/1.7 var(--f-text);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 40px 80px;
+}
+main { max-width: 980px; margin: 0 auto; display: grid; gap: 56px; }
+.prose { max-width: 72ch; }
+h1, h2, h3 { line-height: 1.3; text-wrap: balance; margin: 0; font-weight: 700; }
+h1 { font-size: 1.9rem; letter-spacing: -.01em; }
+h2 { font-size: 1.3rem; }
+h3 { font-size: 1.02rem; }
+p { margin: 0; }
+section { display: grid; gap: 16px; min-width: 0; }
+code, .mono { font-family: var(--f-code); font-size: .86em; }
+code { background: var(--panel2); padding: .08em .35em; border-radius: 4px; }
+strong { font-weight: 600; }
+.eyebrow { font-size: .74rem; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.lede { font-size: 1.08rem; max-width: 72ch; }
+.muted { color: var(--muted); }
+.host { color: var(--host); } .guest { color: var(--guest); } .secret { color: var(--secret); }
+header { display: grid; gap: 12px; }
+.meta { font-size: .82rem; color: var(--muted); }
+
+.callout { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 14px 16px; max-width: 72ch; }
+.callout.now { border-color: var(--warn); }
+
+/* figure frames */
+figure { margin: 0; display: grid; gap: 10px; min-width: 0; }
+.fig-frame { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+.fig-frame svg { display: block; width: 100%; min-width: 760px; height: auto; }
+figcaption { font-size: .9rem; color: var(--muted); max-width: 80ch; }
+figcaption strong { color: var(--fg); }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: .82rem; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 22px; height: 12px; border-radius: 3px; display: inline-block; }
+.sw.host { border: 1.5px solid var(--host); background: var(--host-tint); }
+.sw.guest { border: 1.5px dashed var(--guest); background: var(--guest-tint); }
+.sw.proc { border: 1.5px dashed var(--faint); }
+.sw.dep { height: 0; border-top: 1.5px solid var(--muted); border-radius: 0; }
+.sw.load { height: 0; border-top: 2px dotted var(--guest); border-radius: 0; }
+
+/* SVG classes (page CSS reaches inline SVG) */
+.s-proc { fill: none; stroke: var(--faint); stroke-width: 1.2; stroke-dasharray: 5 4; }
+.s-plabel { fill: var(--muted); font: 600 11px var(--f-text); letter-spacing: .06em; }
+.s-host { fill: var(--host-tint); stroke: var(--host); stroke-width: 1.4; }
+.s-guest { fill: var(--guest-tint); stroke: var(--guest); stroke-width: 1.6; stroke-dasharray: 6 4; }
+.s-plain { fill: var(--panel2); stroke: var(--line); stroke-width: 1.2; }
+.s-name { fill: var(--fg); font: 700 13px var(--f-code); }
+.s-d { fill: var(--muted); font: 400 11px var(--f-code); }
+.s-k { fill: var(--muted); font: 400 11.5px var(--f-text); }
+.s-dep { fill: none; stroke: var(--muted); stroke-width: 1.3; }
+.s-load { fill: none; stroke: var(--guest); stroke-width: 1.8; stroke-dasharray: 2 4; }
+.s-ws { fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-dasharray: 6 3; }
+.s-mk { fill: var(--muted); }
+.s-mkg { fill: var(--guest); }
+.s-mkh { fill: var(--host); }
+.s-life { stroke: var(--faint); stroke-width: 1; stroke-dasharray: 4 4; }
+.s-call { fill: none; stroke: var(--host); stroke-width: 1.5; }
+.s-ret { fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-dasharray: 5 4; }
+.s-gcall { fill: none; stroke: var(--guest); stroke-width: 1.6; }
+.s-lbl { fill: var(--fg); font: 400 11.5px var(--f-code); }
+.s-lblk { fill: var(--fg); font: 400 11.5px var(--f-text); }
+.s-note { fill: var(--panel2); stroke: var(--line); stroke-width: 1; }
+.s-notesec { fill: var(--panel2); stroke: var(--secret); stroke-width: 1.2; }
+.s-num { fill: var(--panel2); stroke: var(--faint); stroke-width: 1; }
+.s-numt { fill: var(--muted); font: 600 10.5px var(--f-code); }
+.s-sandbox { fill: var(--guest-tint); stroke: none; }
+.s-sbl { fill: var(--guest); font: 600 11px var(--f-text); letter-spacing: .04em; }
+.s-tag { fill: none; stroke: var(--warn); stroke-width: 1; }
+.s-tagt { fill: var(--warn); font: 600 10px var(--f-text); }
+
+/* structure view */
+.units { display: grid; grid-template-columns: 1fr; gap: 10px; }
+@media (min-width: 640px) { .units { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 900px) { .units { grid-template-columns: repeat(3, minmax(0, 1fr)); } .unit.wide { grid-column: span 2; } }
+.unit { border: 1px solid var(--line); border-left: 3px solid var(--host); border-radius: 8px; background: var(--panel); padding: 12px 14px; display: grid; gap: 6px; align-content: start; min-width: 0; }
+.unit.g { border-left-color: var(--guest); border-style: dashed; border-left-style: solid; background: linear-gradient(var(--guest-tint), var(--guest-tint)), var(--panel); }
+.unit.c { border-left-color: var(--faint); }
+.unit h3 { font-family: var(--f-code); font-size: .95rem; display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.unit h3 small { font-family: var(--f-text); font-weight: 500; font-size: .74rem; color: var(--muted); letter-spacing: .03em; }
+.unit p { font-size: .88rem; overflow-wrap: anywhere; }
+.unit .types { font-size: .8rem; color: var(--muted); overflow-wrap: anywhere; }
+.bounds { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+.bound { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 14px; display: grid; gap: 8px; align-content: start; min-width: 0; }
+.bound .kind { font-size: .72rem; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.bound.wit { border-color: var(--guest); }
+.bound dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 4px 10px; font-size: .86rem; }
+.bound dt { color: var(--muted); }
+.bound dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.bound ul { margin: 0; padding-left: 1.1em; font-size: .86rem; display: grid; gap: 3px; }
+.bound p { font-size: .86rem; color: var(--muted); }
+
+/* tables */
+.tbl-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+table { border-collapse: collapse; width: 100%; font-size: .88rem; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+th { font-size: .74rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; background: var(--panel2); }
+tr:last-child td { border-bottom: none; }
+table.types { table-layout: fixed; min-width: 900px; }
+table.types code { overflow-wrap: anywhere; }
+.group td { background: var(--panel2); font-weight: 600; font-size: .8rem; color: var(--muted); letter-spacing: .04em; }
+.pill { display: inline-block; font-size: .72rem; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+
+ol.steps { margin: 0; padding-left: 1.6em; display: grid; gap: 6px; max-width: 80ch; font-size: .92rem; }
+ol.steps li::marker { color: var(--muted); font-family: var(--f-code); font-size: .85em; }
+
+/* status strip */
+.strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.chunk { border: 1px solid var(--line); border-radius: 8px; padding: 12px 12px 14px; background: var(--panel); display: grid; gap: 6px; align-content: start; min-width: 0; }
+.chunk .top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.chunk .no { font: 700 1rem var(--f-code); }
+.chunk p { font-size: .84rem; color: var(--muted); overflow-wrap: anywhere; }
+.chunk.done { border-top: 3px solid var(--ok); }
+.chunk.done .pill { color: var(--ok); }
+.chunk.now { border-top: 3px solid var(--warn); background: linear-gradient(var(--guest-tint), var(--guest-tint)), var(--panel); }
+.chunk.now .pill { color: var(--warn); }
+.chunk.todo { border-top: 3px solid var(--faint); }
+.chunk.todo .pill { color: var(--muted); }
+
+details { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+summary { cursor: pointer; padding: 14px 16px; font-weight: 600; }
+summary:focus-visible, a:focus-visible { outline: 2px solid var(--host); outline-offset: 2px; }
+.ref { padding: 0 16px 16px; display: grid; gap: 18px; }
+.ref h3 { font-family: var(--f-code); font-size: .92rem; }
+.ref ul { margin: 6px 0 0; padding-left: 1.2em; display: grid; gap: 3px; font-size: .86rem; }
+.ref li { color: var(--muted); }
+.ref li code { color: var(--fg); }
+
+.compare td:nth-child(2) { color: var(--fg); }
+.compare td:nth-child(3) { color: var(--muted); }
+@media (max-width: 520px) { h1 { font-size: 1.5rem; } body { font-size: 14.5px; } }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <div class="eyebrow">Engram Dashboard · S52 에이전트 하네스 플러그인 · 단계 S52.3b</div>
+  <h1>S52.3b 하네스 플러그인 구조</h1>
+  <p class="lede"><strong>claude·codex를 어떻게 띄우고, 설정을 어떻게 읽고, 사용량을 어떻게 재는지</strong>(하네스 정책)를 데몬 네이티브 코드에서 꺼내 <strong>wasm 플러그인 모듈 하나</strong>(<code>builtin-agent-harnesses</code>)로 옮기는 단계다. 데몬은 그 모듈을 다른 하네스와 똑같이 <code>AgentHarness</code> 인터페이스 뒤에서 부른다.</p>
+  <p class="meta">기준: 브랜치 <code>v0.5.0/feat/agent-harness-plugins</code> HEAD <code>70c8a896</code>(2026-12-05)에서 쓰고 청크 6 커밋 <code>7741c5db</code> 뒤 상태 줄만 고쳤다. 이름은 전부 코드에서 확인했다.</p>
+</header>
+
+<section>
+  <div class="eyebrow">왜</div>
+  <h2>정책을 플러그인으로, 토큰은 밖에</h2>
+  <div class="prose" style="display:grid;gap:12px">
+    <p><strong>새 하네스를 데몬 수정 없이 더하려고</strong>(ADR-0436). 지금은 claude·codex 지식이 agent crate 안에 컴파일돼 있어서, Gemini·OpenCode 같은 걸 하나 더하려면 Engram을 다시 빌드해야 한다. 앞으로는 내장 claude·codex도 남이 만든 하네스와 <strong>같은 경로(폴더 스캔 → 플러그인)</strong>로 들어온다.</p>
+    <p><strong>왜 DLL이 아니라 wasm인가</strong>(같은 ADR의 기각안). Rust는 안정 ABI가 없어서 네이티브 DLL은 앱 릴리스마다 다시 빌드해야 하고, DLL이 죽으면 데몬이 같이 죽고, OS마다 파일이 따로 필요하다. wasm 모듈은 한 파일이 모든 OS에서 돌고, 무한 루프나 크래시는 그 호출만 끊긴다(연료·시간 예산 초과 → trap).</p>
+    <p><strong class="secret">비밀 규칙</strong>: 데몬 제어용 Bearer 토큰은 <strong>절대 게스트(wasm) 메모리에 들어가지 않는다</strong>. 게스트는 토큰 자리에 놓인 자리표시(실행마다 새로 만드는 무작위 표식)만 보고 인자를 만들며, 진짜 토큰은 게스트가 답한 뒤 호스트가 끼워 넣는다. 게스트로 가는 문자열은 전부 호출 전에 살아 있는 토큰이 섞였는지 검사되고, 섞였으면 호출 자체를 거절한다.</p>
+  </div>
+</section>
+
+<section>
+  <div class="eyebrow">읽는 법</div>
+  <h2>C++ / UE로 대 보면</h2>
+  <div class="tbl-wrap">
+    <table class="compare">
+      <thead><tr><th>Rust 쪽</th><th>비슷한 것</th><th>다른 점</th></tr></thead>
+      <tbody>
+        <tr><td><strong>crate</strong></td><td>UE 모듈 / 라이브러리 프로젝트</td><td>기본은 정적 링크라서 데몬 exe 하나에 다 들어간다. 의존은 crate마다 선언하고 순환 의존은 빌드가 막는다.</td></tr>
+        <tr><td><strong>trait</strong> + <code>Arc&lt;dyn AgentHarness&gt;</code></td><td>순수 가상 인터페이스 <code>IAgentHarness</code> + <code>TSharedPtr&lt;IAgentHarness&gt;</code></td><td>상속 계층이 없다. 구현은 struct 바깥에 <code>impl AgentHarness for PluginHarness</code>로 따로 붙는다.</td></tr>
+        <tr><td><strong>wasm 플러그인</strong></td><td>실행 중 읽어 들이는 DLL</td><td>샌드박스다. 호스트 메모리·파일·네트워크를 직접 못 만지고 호스트가 열어 준 import만 쓴다. 호출마다 연료·시간 한도가 있다.</td></tr>
+        <tr><td><strong>WIT</strong></td><td>호스트와 플러그인이 같이 include하는 인터페이스 헤더</td><td>언어 중립 IDL이라 양쪽 코드를 생성(bindgen)한다. 포인터 없이 값(문자열·레코드)을 복사해서만 주고받는다.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <div class="eyebrow">단위 지도</div>
+  <h2>어느 crate가 무엇을 맡나</h2>
+  <figure>
+    <div class="fig-frame">
+<svg viewBox="0 0 960 500" role="img" aria-label="데몬 프로세스 안에서 daemon crate가 plugin-host와 agent를 쓰고, plugin-host가 wasm 게스트를 실행 중에 로드하며, 게스트는 WIT crate에만 의존한다. 실제 claude/codex 자식은 platform의 ConPTY spawn으로 뜬다.">
+  <defs>
+    <marker id="m1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="s-mk"/></marker>
+    <marker id="m1g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="s-mkg"/></marker>
+  </defs>
+
+  <!-- process frames -->
+  <rect x="16" y="20" width="192" height="124" rx="10" class="s-proc"/>
+  <text x="28" y="40" class="s-plabel">앱 프로세스</text>
+  <rect x="222" y="20" width="566" height="462" rx="12" class="s-proc"/>
+  <text x="234" y="40" class="s-plabel">데몬 프로세스</text>
+  <rect x="812" y="370" width="134" height="104" rx="10" class="s-proc"/>
+  <text x="824" y="390" class="s-plabel">에이전트 프로세스</text>
+
+  <!-- app -->
+  <rect x="30" y="52" width="164" height="76" rx="7" class="s-plain"/>
+  <text x="112" y="84" text-anchor="middle" class="s-name">src-tauri</text>
+  <text x="112" y="104" text-anchor="middle" class="s-k">셸 + React 프론트</text>
+
+  <!-- protocol -->
+  <rect x="30" y="196" width="164" height="58" rx="7" class="s-plain"/>
+  <text x="112" y="221" text-anchor="middle" class="s-name">protocol</text>
+  <text x="112" y="240" text-anchor="middle" class="s-k">셸↔데몬 wire 계약</text>
+
+  <!-- daemon crate -->
+  <rect x="420" y="52" width="220" height="56" rx="7" class="s-host"/>
+  <text x="530" y="75" text-anchor="middle" class="s-name">daemon</text>
+  <text x="530" y="94" text-anchor="middle" class="s-k">하네스 레지스트리를 채워 꽂음</text>
+
+  <!-- plugin-host -->
+  <rect x="262" y="148" width="208" height="72" rx="7" class="s-host"/>
+  <text x="366" y="170" text-anchor="middle" class="s-name">plugin-host</text>
+  <text x="366" y="188" text-anchor="middle" class="s-k">플러그인 로드 · 게스트 감싸기</text>
+  <text x="366" y="206" text-anchor="middle" class="s-k">wasmtime 호스트 · 비밀 규칙</text>
+
+  <!-- asset-library -->
+  <rect x="590" y="148" width="180" height="72" rx="7" class="s-host"/>
+  <text x="680" y="170" text-anchor="middle" class="s-name">asset-library</text>
+  <text x="680" y="188" text-anchor="middle" class="s-k">프리셋 라이브러리</text>
+  <text x="680" y="206" text-anchor="middle" class="s-k">설정 검사 때 하네스에 물음</text>
+
+  <!-- agent-harness-api -->
+  <rect x="262" y="266" width="208" height="58" rx="7" class="s-plain"/>
+  <text x="366" y="290" text-anchor="middle" class="s-name">agent-harness-api</text>
+  <text x="366" y="309" text-anchor="middle" class="s-k">WIT 계약 (export 22개)</text>
+
+  <!-- agent -->
+  <rect x="530" y="266" width="240" height="90" rx="7" class="s-host"/>
+  <text x="650" y="287" text-anchor="middle" class="s-name">agent</text>
+  <text x="650" y="305" text-anchor="middle" class="s-d">AgentHarness 인터페이스 정의</text>
+  <text x="650" y="322" text-anchor="middle" class="s-k">세션 id 장치 · 사용량 프로브 실행</text>
+  <text x="650" y="340" text-anchor="middle" class="s-k">오늘의 네이티브 claude · codex</text>
+
+  <!-- guest -->
+  <rect x="262" y="380" width="208" height="88" rx="7" class="s-guest"/>
+  <text x="366" y="402" text-anchor="middle" class="s-name">builtin-agent-harnesses</text>
+  <text x="366" y="420" text-anchor="middle" class="s-k">claude · codex 정책</text>
+  <text x="366" y="437" text-anchor="middle" class="s-d" style="font-size:10px">wasm32-wasip2 → harnesses.wasm</text>
+  <text x="366" y="455" text-anchor="middle" class="s-k">workspace 밖 · plugins/</text>
+
+  <!-- platform -->
+  <rect x="530" y="396" width="240" height="72" rx="7" class="s-host"/>
+  <text x="650" y="418" text-anchor="middle" class="s-name">platform</text>
+  <text x="650" y="436" text-anchor="middle" class="s-k">ConPTY 실행 (명령줄 원문 그대로)</text>
+  <text x="650" y="454" text-anchor="middle" class="s-k">OS가 갈리는 코드 전부</text>
+
+  <!-- agent process -->
+  <text x="879" y="420" text-anchor="middle" class="s-k">claude · codex CLI</text>
+  <text x="879" y="440" text-anchor="middle" class="s-k">(ConPTY 자식)</text>
+
+  <!-- WS -->
+  <line x1="208" y1="64" x2="418" y2="64" class="s-ws" marker-start="url(#m1)" marker-end="url(#m1)"/>
+  <text x="314" y="58" text-anchor="middle" class="s-k">WS 연결 하나</text>
+
+  <!-- dependency arrows -->
+  <line x1="112" y1="128" x2="112" y2="194" class="s-dep" marker-end="url(#m1)"/>
+  <polyline points="420,84 214,84 214,225 196,225" class="s-dep" marker-end="url(#m1)"/>
+  <polyline points="450,108 450,128 366,128 366,146" class="s-dep" marker-end="url(#m1)"/>
+  <polyline points="620,108 620,128 680,128 680,146" class="s-dep" marker-end="url(#m1)"/>
+  <line x1="575" y1="108" x2="575" y2="264" class="s-dep" marker-end="url(#m1)"/>
+  <line x1="366" y1="220" x2="366" y2="264" class="s-dep" marker-end="url(#m1)"/>
+  <polyline points="470,200 497,200 497,300 528,300" class="s-dep" marker-end="url(#m1)"/>
+  <polyline points="497,300 497,432 528,432" class="s-dep" marker-end="url(#m1)"/>
+  <line x1="680" y1="220" x2="680" y2="264" class="s-dep" marker-end="url(#m1)"/>
+  <line x1="650" y1="356" x2="650" y2="394" class="s-dep" marker-end="url(#m1)"/>
+  <line x1="440" y1="380" x2="440" y2="326" class="s-dep" marker-end="url(#m1)"/>
+  <text x="432" y="352" text-anchor="end" class="s-k">빌드 때 의존</text>
+
+  <!-- runtime load -->
+  <polyline points="262,184 238,184 238,424 260,424" class="s-load" marker-end="url(#m1g)"/>
+  <text x="248" y="372" class="s-sbl">실행 중 로드 · 호출</text>
+
+  <!-- spawn -->
+  <line x1="770" y1="432" x2="810" y2="432" class="s-dep" marker-end="url(#m1)"/>
+  <text x="790" y="424" text-anchor="middle" class="s-k">spawn</text>
+</svg>
+    </div>
+    <div class="legend">
+      <span><i class="sw host"></i>호스트 네이티브 crate (데몬 exe에 링크)</span>
+      <span><i class="sw guest"></i>wasm 게스트 (샌드박스)</span>
+      <span><i class="sw dep"></i>의존: A → B = A가 B를 쓴다</span>
+      <span><i class="sw load"></i>실행 중 로드</span>
+      <span><i class="sw proc"></i>프로세스 경계</span>
+    </div>
+    <figcaption><strong>하네스 정책(게스트)은 WIT crate 하나에만 기대고, 데몬은 그 게스트를 plugin-host를 통해서만 만진다.</strong> agent crate는 plugin-host를 모른다(데몬이 꽂아 주는 레지스트리 포트로만 하네스를 받음) — plugin-host가 끌고 오는 wasmtime·tokio를 agent에서 떼어 두려는 배치다(ADR-0439). daemon → platform·base·command 등 이 이야기와 상관없는 화살표는 뺐다.</figcaption>
+  </figure>
+
+  <div class="callout">
+    <p><strong>「codex를 띄우는 방식을 바꾸려면 어디를 여나?」</strong><br>
+    청크 6 전환 뒤: <strong>게스트 crate</strong>(<code>builtin-agent-harnesses</code>)의 codex 모듈과 그 manifest(<code>plugin.toml</code>).<br>
+    오늘: 아직 <strong>agent crate</strong>의 네이티브 codex 코드가 실제로 돈다. 게스트 쪽은 같은 답을 내도록 골든 테스트로 묶여 있다.<br>
+    토큰 끼우기·프로그램 찾기·<code>cmd.exe</code> 감싸기처럼 모든 하네스에 공통인 부분은 <strong>plugin-host</strong>와 <strong>platform</strong>이다. 파일 이름은 맨 아래 참고 칸에 있다.</p>
+  </div>
+</section>
+
+<section>
+  <div class="eyebrow">구조</div>
+  <h2>단위별 역할</h2>
+  <div class="units">
+    <div class="unit"><h3>daemon <small>데몬 프로세스의 주인</small></h3><p>하네스 레지스트리를 하나 채워서(네이티브 먼저, 그다음 플러그인) 매니저와 프리셋 라이브러리에 꽂아 준다. 하네스 id를 코드에 박지 않는다.</p><div class="types">핵심 타입: <code>DaemonHarnesses</code></div></div>
+    <div class="unit"><h3>agent <small>에이전트 런타임</small></h3><p>하네스 인터페이스를 정의하고, 하네스는 그 인터페이스로만 부른다. 세션 id 읽기·사용량 프로브 실행처럼 하네스와 무관한 공용 장치도 여기 있다. plugin-host는 모른다.</p><div class="types">핵심 타입: <code>AgentHarness</code> · <code>AgentManager</code> · <code>HarnessLookup</code>(레지스트리 포트)</div></div>
+    <div class="unit"><h3>plugin-host <small>wasm 호스트</small></h3><p>플러그인 폴더를 읽어 모듈을 띄우고, 게스트를 <code>AgentHarness</code>로 감싼다. 파일 쓰기·토큰 끼우기·프로세스 띄우기 같은 「손이 필요한 일」은 전부 여기서 한다.</p><div class="types">핵심 타입: <code>HarnessRegistry</code> · <code>PluginHarness</code> · <code>LiveBearers</code>(비밀 규칙)</div></div>
+    <div class="unit g wide"><h3>builtin-agent-harnesses <small>wasm 게스트 · workspace 밖</small></h3><p>claude·codex 정책 전부: 인자 조립, 설정 폴더 해석, 사용량 출력 파싱. 디스크·프로세스·토큰에는 손을 못 대고, 「무엇을 할지」를 값으로만 답한다.</p><div class="types">구성: <code>plugin.toml</code>(manifest) + <code>harnesses.wasm</code></div></div>
+    <div class="unit c"><h3>agent-harness-api <small>공유 계약</small></h3><p>호스트와 게스트가 같이 쓰는 WIT 계약. 실행 코드는 거의 없고, 양쪽 바인딩이 여기서 생성된다.</p><div class="types">핵심: WIT world <code>harness</code></div></div>
+    <div class="unit"><h3>asset-library <small>프리셋 라이브러리</small></h3><p>지시서·스킬·설정 파일을 검사할 때 하네스에 「이 폴더를 어떻게 읽나」를 묻는다. 전환 뒤엔 그 답이 게스트에서 온다.</p><div class="types">핵심 타입: <code>SettingsView</code></div></div>
+    <div class="unit wide"><h3>platform <small>OS별 코드</small></h3><p>운영 코드의 OS 분기는 여기만. 이번 단계에서 명령줄을 ConPTY에 원문 그대로 넘기는 실행 경로가 생겼다.</p><div class="types">핵심 타입: <code>LaunchCommand</code></div></div>
+  </div>
+
+  <h3 style="margin-top:8px">호출이 넘는 경계 셋</h3>
+  <div class="bounds">
+    <div class="bound">
+      <div class="kind">① 같은 프로세스 · 인터페이스 호출</div>
+      <h3>AgentHarness</h3>
+      <p>agent의 매니저가 하네스를 부르는 유일한 문. C++로는 순수 가상 인터페이스 호출이다.</p>
+      <dl>
+        <dt><code>materialize</code></dt><dd>실행 재료를 임시 폴더에 놓기</dd>
+        <dt><code>build_spec</code></dt><dd>실행 명령 만들기</dd>
+        <dt><code>open_spawn</code></dt><dd>프로세스 띄우기</dd>
+        <dt><code>settings_view</code></dt><dd>설정 질문 창구 받기</dd>
+        <dt><code>usage_probe</code></dt><dd>사용량 재는 장치 받기</dd>
+      </dl>
+      <p>구현: 청크 6부터 터미널 모드는 <code>PluginHarness</code>(내장 플러그인), 채팅 모드는 네이티브 claude·codex — 둘을 <code>RoutedHarness</code>가 모드로 나눔.</p>
+    </div>
+    <div class="bound wit">
+      <div class="kind">② 샌드박스 경계 · WIT</div>
+      <h3 class="guest">plugin-host ↔ 게스트</h3>
+      <ul>
+        <li><strong>호스트 → 게스트</strong>: <code>materialize</code>, <code>terminal-launch</code>, <code>resume-failure-kind</code>, <code>settings-*</code> 13개, <code>usage-probe-spec</code> · <code>usage-parse</code></li>
+        <li><strong>게스트 → 호스트</strong>: 호스트가 열어 준 것만: 파일 읽기, 폴더 목록, env, 홈 폴더, OS 종류, 로그</li>
+        <li><strong>오가는 것</strong>: 문자열·레코드의 복사본뿐. 포인터·핸들은 없다.</li>
+        <li><strong class="secret">안 오가는 것</strong>: 토큰. 게스트는 자리표시만 본다.</li>
+      </ul>
+      <p>게스트 호출은 플러그인마다 하나인 전용 스레드에서만 돌고, 마감(기본 5 s)과 연료 한도가 있다.</p>
+    </div>
+    <div class="bound">
+      <div class="kind">③ 프로세스 경계</div>
+      <h3>platform → claude·codex</h3>
+      <p>호스트가 완성한 명령줄로 ConPTY 위에 CLI를 띄운다. codex처럼 <code>.cmd</code> shim으로 깔린 CLI는 <code>cmd.exe /d /v:off /s /c "…"</code> 한 줄이 따옴표 추가 없이 그대로 넘어간다(청크 2). 데몬이 에이전트를 소유하므로 앱을 꺼도 에이전트는 산다.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="eyebrow">흐름 하나</div>
+  <h2>전환 뒤 터미널 모드 codex 실행</h2>
+  <div class="callout now"><p><strong>이 흐름은 청크 6(전환, 커밋 <code>7741c5db</code>)으로 실제 경로가 됐다.</strong> 2–7은 청크 5에서 만들었고, 1의 연결(레지스트리 → 플러그인)을 청크 6에서 바꿨다.</p></div>
+  <figure>
+    <div class="fig-frame">
+<svg viewBox="0 0 980 560" role="img" aria-label="매니저가 레지스트리에서 PluginHarness를 받고, PluginHarness가 게스트를 두 번 불러 할 일을 값으로 받은 뒤, 호스트가 토큰을 끼워 ConPTY로 codex를 띄운다. 게스트는 자리표시만 본다.">
+  <defs>
+    <marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="s-mkh"/></marker>
+    <marker id="m2r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="s-mk"/></marker>
+    <marker id="m2g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="s-mkg"/></marker>
+  </defs>
+
+  <rect x="545" y="14" width="130" height="536" rx="8" class="s-sandbox"/>
+  <text x="610" y="543" text-anchor="middle" class="s-sbl">wasm 샌드박스</text>
+
+  <rect x="30" y="20" width="130" height="48" rx="7" class="s-host"/>
+  <text x="95" y="41" text-anchor="middle" class="s-name">매니저</text>
+  <text x="95" y="58" text-anchor="middle" class="s-k">agent</text>
+  <rect x="175" y="20" width="130" height="48" rx="7" class="s-host"/>
+  <text x="240" y="41" text-anchor="middle" class="s-name">레지스트리</text>
+  <text x="240" y="58" text-anchor="middle" class="s-k">daemon</text>
+  <rect x="355" y="20" width="130" height="48" rx="7" class="s-host"/>
+  <text x="420" y="41" text-anchor="middle" class="s-name">PluginHarness</text>
+  <text x="420" y="58" text-anchor="middle" class="s-k">plugin-host</text>
+  <rect x="550" y="20" width="120" height="48" rx="7" class="s-guest"/>
+  <text x="610" y="41" text-anchor="middle" class="s-name">게스트</text>
+  <text x="610" y="58" text-anchor="middle" class="s-k">codex 정책</text>
+  <rect x="680" y="20" width="120" height="48" rx="7" class="s-host"/>
+  <text x="740" y="41" text-anchor="middle" class="s-name">platform</text>
+  <text x="740" y="58" text-anchor="middle" class="s-k">ConPTY</text>
+  <rect x="850" y="20" width="120" height="48" rx="7" class="s-plain"/>
+  <text x="910" y="41" text-anchor="middle" class="s-name">codex</text>
+  <text x="910" y="58" text-anchor="middle" class="s-k">자식 프로세스</text>
+
+  <line x1="95" y1="68" x2="95" y2="530" class="s-life"/>
+  <line x1="240" y1="68" x2="240" y2="160" class="s-life"/>
+  <line x1="420" y1="68" x2="420" y2="530" class="s-life"/>
+  <line x1="610" y1="68" x2="610" y2="420" class="s-life"/>
+  <line x1="740" y1="68" x2="740" y2="530" class="s-life"/>
+  <line x1="910" y1="68" x2="910" y2="530" class="s-life"/>
+
+  <circle cx="14" cy="104" r="9" class="s-num"/><text x="14" y="108" text-anchor="middle" class="s-numt">1</text>
+  <circle cx="14" cy="180" r="9" class="s-num"/><text x="14" y="184" text-anchor="middle" class="s-numt">2</text>
+  <circle cx="14" cy="216" r="9" class="s-num"/><text x="14" y="220" text-anchor="middle" class="s-numt">3</text>
+  <circle cx="14" cy="286" r="9" class="s-num"/><text x="14" y="290" text-anchor="middle" class="s-numt">4</text>
+  <circle cx="14" cy="330" r="9" class="s-num"/><text x="14" y="334" text-anchor="middle" class="s-numt">5</text>
+  <circle cx="14" cy="444" r="9" class="s-num"/><text x="14" y="448" text-anchor="middle" class="s-numt">6</text>
+  <circle cx="14" cy="494" r="9" class="s-num"/><text x="14" y="498" text-anchor="middle" class="s-numt">7</text>
+
+  <line x1="95" y1="104" x2="238" y2="104" class="s-call" marker-end="url(#m2)"/>
+  <text x="167" y="98" text-anchor="middle" class="s-lblk">codex 하네스 찾기</text>
+  <line x1="240" y1="136" x2="97" y2="136" class="s-ret" marker-end="url(#m2r)"/>
+  <text x="167" y="130" text-anchor="middle" class="s-lblk">PluginHarness 핸들</text>
+  <rect x="252" y="124" width="96" height="18" rx="9" class="s-tag"/>
+  <text x="300" y="137" text-anchor="middle" class="s-tagt">청크 6에서 연결됨</text>
+
+  <line x1="95" y1="180" x2="418" y2="180" class="s-call" marker-end="url(#m2)"/>
+  <text x="257" y="174" text-anchor="middle" class="s-lblk">재료 놓기</text>
+  <rect x="300" y="205" width="106" height="22" rx="5" class="s-notesec"/>
+  <text x="353" y="220" text-anchor="middle" class="s-lblk">토큰 검사</text>
+  <line x1="420" y1="216" x2="608" y2="216" class="s-gcall" marker-end="url(#m2g)"/>
+  <text x="514" y="210" text-anchor="middle" class="s-lblk">무엇을 쓸까?</text>
+  <line x1="610" y1="248" x2="422" y2="248" class="s-ret" marker-end="url(#m2r)"/>
+  <text x="514" y="242" text-anchor="middle" class="s-lblk">쓸 파일 목록</text>
+  <rect x="200" y="272" width="212" height="28" rx="5" class="s-note"/>
+  <text x="306" y="290" text-anchor="middle" class="s-lblk">실행 폴더 안에만 파일 기록</text>
+
+  <line x1="95" y1="330" x2="418" y2="330" class="s-call" marker-end="url(#m2)"/>
+  <text x="257" y="324" text-anchor="middle" class="s-lblk">실행 명령 만들기</text>
+  <rect x="300" y="355" width="106" height="22" rx="5" class="s-notesec"/>
+  <text x="353" y="370" text-anchor="middle" class="s-lblk">토큰 검사</text>
+  <line x1="420" y1="366" x2="608" y2="366" class="s-gcall" marker-end="url(#m2g)"/>
+  <text x="514" y="360" text-anchor="middle" class="s-lblk">인자는?</text>
+  <line x1="610" y1="398" x2="422" y2="398" class="s-ret" marker-end="url(#m2r)"/>
+  <text x="514" y="392" text-anchor="middle" class="s-lblk">인자 · env (자리표시만)</text>
+  <rect x="150" y="426" width="262" height="36" rx="5" class="s-notesec"/>
+  <text x="281" y="449" text-anchor="middle" class="s-lblk">자리표시 → 토큰 · cmd.exe 줄 완성</text>
+
+  <line x1="420" y1="494" x2="738" y2="494" class="s-call" marker-end="url(#m2)"/>
+  <text x="580" y="488" text-anchor="middle" class="s-lblk">이 줄로 띄우기</text>
+  <line x1="740" y1="494" x2="908" y2="494" class="s-call" marker-end="url(#m2)"/>
+  <text x="824" y="488" text-anchor="middle" class="s-lblk">ConPTY 실행</text>
+</svg>
+    </div>
+    <div class="legend">
+      <span><i class="sw" style="height:0;border-top:1.5px solid var(--host);border-radius:0"></i>호스트 호출</span>
+      <span><i class="sw" style="height:0;border-top:1.6px solid var(--guest);border-radius:0"></i>게스트 호출 (샌드박스 안으로)</span>
+      <span><i class="sw" style="height:0;border-top:1.3px dashed var(--muted);border-radius:0"></i>답</span>
+      <span><i class="sw" style="border:1.2px solid var(--secret)"></i>비밀 규칙이 걸리는 단계</span>
+    </div>
+    <figcaption><strong>게스트는 두 번 불리고, 두 번 다 「무엇을 할지」만 값으로 답한다. 파일 쓰기, 토큰 넣기, 프로세스 띄우기는 전부 호스트가 한다.</strong> 샌드박스 안에서 도는 건 3과 5의 게스트 코드뿐이다.</figcaption>
+  </figure>
+  <ol class="steps">
+    <li>매니저가 레지스트리에 codex를 묻고 <code>PluginHarness</code> 핸들을 받는다. 이 연결이 청크 6이다.</li>
+    <li>매니저가 실행 재료(지시서·스킬·설정)를 놓아 달라고 한다.</li>
+    <li>보낼 값에 토큰이 섞이지 않았는지 검사한 뒤 게스트에 묻는다. 게스트는 쓸 파일 목록만 답한다.</li>
+    <li>호스트가 경로를 확인하고 이번 실행용 폴더 안에만 파일을 쓴다.</li>
+    <li>실행 명령 요청. 다시 검사한 뒤 묻고, 게스트는 토큰 자리에 자리표시가 든 인자와 env를 답한다.</li>
+    <li>호스트가 자리표시를 진짜 토큰으로 바꾸고, codex shim용 <code>cmd.exe</code> 한 줄을 만든다.</li>
+    <li>platform이 그 줄을 ConPTY에 그대로 넘겨 codex를 띄운다.</li>
+  </ol>
+</section>
+
+<section>
+  <div class="eyebrow">진행 상태</div>
+  <h2>청크 1–8</h2>
+  <div class="callout now"><p><strong>오늘 터미널 모드는 여전히 네이티브 코드로 돈다.</strong> 플러그인은 빌드되고 테스트도 있지만, 레지스트리가 아직 그쪽으로 보내지 않는다.</p></div>
+  <div class="strip">
+    <div class="chunk done"><div class="top"><span class="no">1</span><span class="pill">완료</span></div><p>plugin-host 런타임: 호출 중에만 시간 감시, 종료 때 대기 호출 정리, 플러그인 병렬 로드.</p></div>
+    <div class="chunk done"><div class="top"><span class="no">2</span><span class="pill">완료</span></div><p>platform: shim 명령줄을 ConPTY에 원문 그대로 넘기는 실행 경로.</p></div>
+    <div class="chunk done"><div class="top"><span class="no">3</span><span class="pill">완료</span></div><p>골든: 네이티브 정책의 답(재료 배치·설정 답·사용량 파싱·resume 실패 분류)을 기록. 게스트를 대조할 기준.</p></div>
+    <div class="chunk done"><div class="top"><span class="no">4a</span><span class="pill">완료</span></div><p>게스트 crate 골격 + <code>plugin.toml</code> + claude 정책, 골든과 대조.</p></div>
+    <div class="chunk done"><div class="top"><span class="no">4b</span><span class="pill">완료</span></div><p>게스트에 codex 정책(hook 조립, 명령줄 예산, settings, usage).</p></div>
+    <div class="chunk done"><div class="top"><span class="no">5</span><span class="pill">완료</span></div><p>plugin-host가 게스트를 <code>AgentHarness</code>로 감쌈: 파일 기록, 비밀 규칙, 설정·사용량 질문.</p></div>
+    <div class="chunk done"><div class="top"><span class="no">6</span><span class="pill">완료</span></div><p>전환: 레지스트리가 claude·codex 터미널 모드를 플러그인으로 보냄, 토큰 공급원 연결, 사용량 프로브도 레지스트리에서.</p></div>
+    <div class="chunk todo"><div class="top"><span class="no">7</span><span class="pill">예정</span></div><p>네이티브 축소: agent crate에 남은 claude·codex 터미널 정책 삭제.</p></div>
+    <div class="chunk todo"><div class="top"><span class="no">8</span><span class="pill">예정</span></div><p>UI: 만들기 메뉴의 Loading/Error 줄.</p></div>
+  </div>
+  <p class="prose muted" style="font-size:.88rem">chat 모드는 S52.5까지 네이티브 경로로 남는다.</p>
+</section>
+
+<details>
+  <summary>참고: crate별 S52.3b 주요 파일</summary>
+  <div class="ref">
+    <div><h3>crates/engram-dashboard-agent-harness-api</h3><ul>
+      <li><code>wit/agent-harness.wit</code> — 호스트↔게스트 계약. export 22개(materialize, terminal-launch, settings-* 13개, usage-*…). 청크 4a에 probe env-keep 추가.</li>
+      <li><code>src/lib.rs</code> — WIT 레코드의 Rust 미러.</li>
+      <li><code>src/guest.rs</code> — 게스트 쪽 <code>AgentHarnessPlugin</code>, <code>export_harness_plugin!</code>.</li>
+    </ul></div>
+    <div><h3>plugins/builtin-agent-harnesses (wasm 게스트, workspace 밖)</h3><ul>
+      <li><code>plugin.toml</code> — manifest: 하네스 id <code>claude</code>·<code>codex</code>, 세션 인자, <code>session_id_source</code>, chat <code>legacy</code>.</li>
+      <li><code>src/lib.rs</code> — <code>overrides()</code>: 게스트가 직접 답하는 export 목록(나머지는 manifest로).</li>
+      <li><code>src/wit.rs</code> — WIT export를 각 하네스 모듈로 잇는 접착 코드.</li>
+      <li><code>src/claude/{launch,settings,usage}.rs</code> — claude 정책.</li>
+      <li><code>src/codex/{launch,cmdline,hook_assembly,settings,usage}.rs</code> — codex 정책.</li>
+      <li><code>src/frontmatter.rs</code>, <code>src/hooks.rs</code>, <code>src/os.rs</code>, <code>src/usage_text.rs</code> — 공용 도우미.</li>
+      <li><code>tests/golden.rs</code> — 청크 3 골든과 대조(호스트 타깃에서 실행).</li>
+    </ul></div>
+    <div><h3>crates/engram-dashboard-plugin-host</h3><ul>
+      <li><code>src/runtime.rs</code> — 플러그인별 스레드, 연료·시간 예산, <code>CallError</code> (청크 1).</li>
+      <li><code>src/registry.rs</code> — <code>HarnessRegistry</code>: 스캔, 병렬 로드, <code>set_live_bearers</code>.</li>
+      <li><code>src/harness.rs</code> — <code>PluginHarness</code>와 export별 게스트 호출 메서드.</li>
+      <li><code>src/agent_impl.rs</code> — <code>impl AgentHarness for PluginHarness</code>, fs-op 검사, 토큰 대입 순서.</li>
+      <li><code>src/settings_view.rs</code> — <code>PluginSettingsView</code>, 폴더 목록 8 MiB 상한.</li>
+      <li><code>src/usage.rs</code> — <code>PluginUsageProbe</code>.</li>
+      <li><code>src/secret.rs</code> — <code>LiveBearers</code>, <code>BearerSlot</code>, <code>GuestBound</code>.</li>
+      <li><code>src/convert.rs</code> — agent 타입 ↔ WIT 레코드 변환, <code>Placeholders</code>.</li>
+      <li><code>src/imports.rs</code>, <code>src/manifest.rs</code> — 게스트가 부르는 호스트 함수, manifest 파서.</li>
+      <li><code>tests/adapter.rs</code>, <code>tests/registry.rs</code>, <code>tests/builtin_manifest.rs</code> — 통합 테스트.</li>
+    </ul></div>
+    <div><h3>crates/engram-dashboard-agent</h3><ul>
+      <li><code>src/backend/harness.rs</code> — <code>AgentHarness</code>, <code>CallCtx</code>, <code>HarnessCallError</code>.</li>
+      <li><code>src/harness_lookup.rs</code> — <code>HarnessLookup</code>, <code>HarnessHandle</code>, <code>HarnessUnavailable</code>.</li>
+      <li><code>src/mechanisms.rs</code> — <code>PidJson</code>, <code>HeldFileThreadId</code>, <code>inject_cli_entrance</code> (청크 5).</li>
+      <li><code>src/usage/probe.rs</code> — <code>ProbeScript</code>, <code>run_probe_script</code>.</li>
+      <li><code>src/backend/settings_check.rs</code> — <code>SettingsView</code>.</li>
+      <li><code>src/transport/pty.rs</code>, <code>src/transport/spawn.rs</code>, <code>src/types.rs</code> — console line 실행 경로, <code>CommandSpec::from_launch</code> (청크 2).</li>
+      <li><code>src/backend/claude/session_file.rs</code>, <code>src/backend/codex/thread_lock.rs</code> — 네이티브 쪽을 공용 메커니즘 위로 얇게.</li>
+      <li><code>tests/*_golden.rs</code>, <code>tests/fixtures/harness-golden/</code> — 골든 기록 (청크 3).</li>
+    </ul></div>
+    <div><h3>crates/engram-dashboard-platform</h3><ul>
+      <li><code>src/pty.rs</code>, <code>src/pty/windows.rs</code> — <code>ConsoleSpawn</code>, <code>PseudoConsole</code>, <code>ConsoleChild</code>, <code>spawn_console_line</code> (청크 2).</li>
+      <li><code>src/shell.rs</code> — <code>LaunchCommand</code>, <code>launch_command</code>, <code>resolve_program</code>.</li>
+    </ul></div>
+    <div><h3>crates/engram-dashboard-daemon · asset-library · 기타</h3><ul>
+      <li><code>daemon/src/harnesses.rs</code> — <code>scan_plugins</code>, <code>spawn_module_load</code>, <code>DaemonHarnesses</code> (청크 6의 주 무대).</li>
+      <li><code>asset-library/src/backends.rs</code> — <code>AgentBackends</code>, <code>SettingsAnswer</code>.</li>
+      <li><code>scripts/build-plugins.mjs</code> — 게스트를 <code>harnesses.wasm</code>으로 빌드.</li>
+      <li><code>.github/workflows/ci.yml</code> — plugin-host·platform 게이트 목록, 게스트 빌드·테스트.</li>
+    </ul></div>
+  </div>
+</details>
+
+</main>
+</body>
+</html>
