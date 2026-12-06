@@ -1,61 +1,45 @@
-# Handoff: S37 PC-link UI redo — all UI questions closed, final draft HTML ready; next = TRD (user away, autonomous)
+# Handoff: S37 PC-link UI redo — UI decided, PRD/TRD draft 2 committed; next = merge master into the S37 branch (user chose), then TRD review → coding
 
 ## Know first
-- Mode: autonomous; user is away (said 「쭉 진행해 나 외출할게」). Auto-save threshold 60%. Korean, short, answer first; explain from the user's side; draw screens as HTML when the user is confused (they asked for one-page-per-screen, then "all in the settings window").
-- **Branch `v0.5.0/feat/multi-daemon` (S37) is NOT merged to master.** master is at S54 (f58937fa). tracking.md IDs collide: S37 branch T-126..T-131 are different items from master's T-126..T-139. Decide with the user: continue the UI redo on the S37 branch (it is S37's remaining item) vs merge S37 into master first (renumber tracking items). Do not merge to master without the user.
-- wt1 (`I:/Engram/apps/engram-dashboard-wt1`, v0.5.0/feat/library-screen, S25 screen stage) will refactor tree right-click menus / agent tree — the agent-tree PC filter must not overlap: put it as the last unit, start after S25 lands.
-- CLAUDE.md: user decision → TRD → user decision → implement. TRD not yet written; coding only after the user approves the TRD.
+- Mode: autonomous; user said 「막히기전까지 진행하고, 너가 추천하는걸로 알아서해」 — proceed through TRD review and coding until blocked. Korean, SHORT (user hates long text; one picture + ≤3 lines). Never coin words (「입구」 drew a feedback row). UI mocks show only real UI (no annotations) — explanations go in chat.
+- **Before showing any UI, audit the whole screen against conventions in ONE research pass** (feedback rows 2026-12-07 ×2 in global-feedback.md). Research workers must count only sources opened this session.
+- **User chose option A:** merge master into `v0.5.0/feat/multi-daemon` first, then implement. Dry run `git merge-tree --write-tree --name-only master HEAD` → exit 1, **~79 conflicting paths** (Cargo.lock, CLAUDE.md, ci.yml, daemon control/*, protocol, src-tauri daemon_client/*, layout/*, state/*, slotContentCommands, docs/tracking.md, decisions README …). This is a big integration: do it in a temporary worktree with a senior worker, resolve tracking-ID collisions (S37 branch T-126..T-131 differ from master's; next free ID after T-170), gates green, then continue. Do NOT push master; do not merge S37 into master (user did not ask).
+- wt1 (S25 library-screen) will touch tree menus — agent-tree PC filter (U5) stays last, after S25 lands and T-130 is decided.
 
 ## One-line state · next first action
-UI design interview finished; final approval draft = `.claude/explain/2026-11-27-pc-link-ui.html` (untracked). The user did not explicitly approve the whole page but said 「이정도면 쭉쭉 진행할 정도」 and told me to proceed.
-**Next first action:** /engram-implement for the PC-link UI redo — read `.claude/skill-bindings/implement.md`, write PRD+TRD (in docs/process/S37-multi-daemon/ or a new S<n> folder per the branch decision above), run PRD+TRD review, then STOP for the user's TRD decision. Copy research for "add device" finished after the last report (Syncthing: button "+ Add Remote Device", field "Device ID", helper says where to find the ID on the other device and that the other side must add you too) — the user already picked 「+ 다른 PC 추가」.
+UI design closed (mock `.claude/explain/2026-11-27-pc-link-ui.html`, UI-only). PRD/TRD draft 2 committed (04d10c43) but **later decisions below are not yet in the TRD**. Next: (1) merge master into this branch (temp worktree, senior worker); (2) update TRD with the "after draft 2" decisions; (3) /engram-review prd+trd; (4) write ADRs; (5) code U1→U4 (U5 gated).
 
-## Repo state (measured 20261206-144248)
+## Repo state (measured 20261207-040831)
 ```
-## v0.5.0/feat/multi-daemon...origin/v0.5.0/feat/multi-daemon [ahead 1]
- M docs/tracking.md
+## v0.5.0/feat/multi-daemon...origin/v0.5.0/feat/multi-daemon [ahead 4]
 ?? .claude/explain/
-863c2130
+04d10c43 S37: docs(prd,trd,tracking): PC-link UI draft 2 after user decisions; T-127/T-118/T-131/T-170 — review pending
+b02f7228 S37: docs(prd,trd): PC-link UI redo and settings slot — draft, review pending
+ac8cdfdc S37: chore(handoff): PC-link UI design closed; next = TRD (S37 not merged to master)
+863c2130 S37: chore(handoff): daemon link done; PC list slot UI to be redone with the user
 ```
-- Ahead 1 = the previous handoff commit (unpushed). This handoff commit comes after.
-- **Uncommitted (not gate-related, docs only):** docs/tracking.md — T-127 rewritten (app → remote daemon directly with per-device identity, shape B, own topic), T-118 (headless approval candidate = one-time pairing code, orca precedent), new T-131 (command palette). These IDs will collide with master on merge.
-- Untracked: .claude/explain/ (sketch pages; final = 2026-11-27-pc-link-ui.html; network explainer = 2026-11-29-pc-link-network.html; older sketches and the 2026-11-27-pc-link-ui/ folder are obsolete — delete only with the user's OK).
-- Stale worktrees under .claude/worktrees/ — removal needs the user's OK.
+- Untracked: .claude/explain/ (mocks; final = 2026-11-27-pc-link-ui.html; network explainer 2026-11-29-pc-link-network.html; first-pairing 2026-12-06-first-pairing.html; older sketches obsolete — delete only with user OK).
+- Unpushed commits on this branch (handoffs + docs). Stale worktrees under .claude/worktrees/ — removal needs user OK.
 
 ## Verification state
-- No code changed this session. Draft HTML checked by headless-Edge screenshots (last full check before the copy edits; copy edits not re-screenshotted).
-- S37 code state unchanged from the previous handoff (CI green on d5b516f3; 1e9b32fc test-only fix still review pending; two-PC real test never run).
+- No code changed. Mocks checked by headless-Edge screenshots (several last edits not re-screenshotted: names 현재 PC/다른 PC/근처 PC, switch label, close/cancel, ID hint).
+- S37 code unchanged from earlier handoff (CI green d5b516f3; 1e9b32fc test-only fix review pending; two-PC test never run).
 
-## Do-not / lessons
-- When writing HTML by string replace of `</style>`, re-add `</style>` — I blanked the page twice this session. Screenshot after writing.
-- Research workers may answer from memory: require "only sources opened this session count" (feedback row filed in global-feedback.md, committed in Engram 658dff1).
-- Do not assume app UI pieces exist: there is no floating in-window slot; popout (`slot.popout`) exists and is dockable.
+## Decisions (user-decided unless marked)
+In PRD/TRD draft 2 already: settings = a slot (SlotContent::Settings{tab}), ⚙ in tab row → popout, dockable, per-feature tab registry; shortcut/right-click tabs and app-link section shown dimmed 「준비 중」; PeersSlot removed; master switch default OFF, agent may only request it; three methods (same network / relay / external direct) each toggle, default off; no public address lookup by default — dial by ID + whole relay map + last addrs (Reason Network own-relay mode); LAN name via mDNS only; new-PC window 5 min; redial 2→60 s cap forever, hard-coded (T-170 = settings unification + make tunables settings); jitter already exists (worker found ±20% in ReconnectPolicy default); deny cooldown removed; X = deny; agent card + incoming card copy (Android/Syncthing ko).
+**After draft 2 (must be added to TRD):**
+- Approval route: **app running → in-app popup; app not running → Windows popup** (user 「앱이 켜져있으면 앱안에 팝업, 꺼져있으면 os 팝업이 맞지」) — replaces "settings PC tab open" (ADR-0410 amend). Headless Linux: waits/expires; answer later via remote app (T-127).
+- Agent card copy: 「에이전트 「builder」에서 PC 「회사PC」를 추가하도록 허용하시겠습니까?」 [허용][거부][거부 및 다시 묻지 않음]; "don't ask again" lasts until daemon restart, no unblock UI (Android allows unblock in settings — noted, not decided).
+- 4th toggle 「주소 조회 서버」 (default off; on = publish ID+IP to n0 or own lookup URL) — user 「이것도 온오프」.
+- Screen (convention audit applied): switch label 「다른 PC와 연결」 (Claude-chosen, not convention); sections 현재 PC (name hint 「다른 PC에 '…'로 표시됩니다」, full ID + 복사) · 다른 PC (was 연결한 PC/내 PC; status 연결됨 / 연결 요청됨 · 상대 수락 대기 / 연결 끊김 · 최근 연결: …; no agent count) above 근처 PC (Syncthing/LocalSend/Android naming); row action = one [편집] → edit dialog with [제거] bottom-left + confirm 「「X」를 제거하시겠습니까?」[취소][제거]; buttons 「새 PC 연결 허용」 (on: 「다른 PC의 연결 요청 받는 중 (4:32)」 [허용 중지]) and 「다른 PC 추가」; system questions (list changed outside / adopt) shown as a warning line in 현재 PC (Claude-decided).
+- Add dialog: ID (editable even when prefilled from 근처 PC), 이름 (my label, default = their broadcast name), 주소 only when external direct is on; hint under ID 「상대 PC의 설정 › PC 연결 › 현재 PC에서 ID를 복사해 붙여 넣으세요」; errors inline (bad ID / own ID / 이미 추가된 PC입니다); [추가] → fields read-only, button 「◐ 연결하는 중…」, [취소] aborts (Carbon/HA/Primer); connected OR request-pending → dialog closes, row shows state (Syncthing/KDE/Android); no response → stays with inline error, [닫기][다시 시도]; all other buttons 「닫기」 (only connecting = 취소) — user rule.
+- Redial cap 60 s confirmed with 10-source survey (daemons 30–128 s).
+Open: tracking ID collision resolution during merge; T-130; two-PC test; Cato/company network policy is the security team's call.
 
 ## Resume command
-`git -C I:/Engram/apps/engram-dashboard status -sb && git -C I:/Engram/apps/engram-dashboard log --oneline -3 && git merge-base --is-ancestor v0.5.0/feat/multi-daemon master; echo merged=$?`
-
-## Decisions (this session)
-User-decided:
-- (묻지 않음) slot extensibility · 「여기서 플러그인 시스템을 설계할건 아니고 … 대비해서 작업」 · then 「수정이 크지 않은 방향으로만」 → T-116 stays; prepare only (one folder per slot, data via daemon commands).
-- Same-LAN auto-approve · 선택지 keep human approval ★ / LLM auto-approve · 고른 것 「어쨋든 승인 유지해. 에이전트 기준에서는 연결했으니? ok 누르시면 됩니다」 · 같음 · 조건: no option to turn approval off (Claude recommended, user did not object).
-- Client→remote daemon shape · 상황: no empty-daemon precedent (Docker, VS Code Remote, herdr, orca) · 선택지 A empty daemon on viewer PCs / B app connects directly ★ (after research) · 고른 것 「일단 자리만 만들어두고 클라 연결은 별도 주제」 · 같음 → T-127.
-- Settings location · 고른 것 「설정UI에 탭만 추가」 + settings = a slot, opened by ⚙ in the tab row as a popout, dockable (「팝아웃하면 되는거아냐? … 슬롯으로 띄우라니깐」); generic settings shell with per-feature tab registration (「옵션 패널도 만들어줘 껍데기만」).
-- ⚙ placement · 선택지 tab-row empty space ★ / menu slot · 고른 것 「니말대로 좋아보이네 탭줄에 빈 공간 있으니」 · 같음; command palette → T-131 later.
-- Old PC list slot (PeersSlot) · 선택지 remove ★ / keep · 고른 것 「몰라 없애」 · 같음 · consequence: approval route becomes "settings PC tab open → app, else OS dialog" (ADR-0410 change).
-- Agent tree · other PCs grouped; per-slot PC filter (default all, last one cannot be unchecked, saved with layout) · 고른 것 「PC별 필터」 · 조건: avoid overlap with wt1 refactor.
-- Same-network discovery · 선택지 include ★ / later · 고른 것 「같은망 찾기 넣어」 · 같음 · name broadcast via iroh user data (≤245 B), user-set name default = computer name, show ID suffix.
-- Add-PC confirmation step · user: 「UI 디자인은 … 너가 채워줘서 html 보고 때 함께」 → Claude designed (wait ≤10 s, 3 results, PC stays in list) — 10 s convention unchecked.
-- Deny cooldown · 상황: no source uses a timer after one deny (Chromium embargo only after 3 dismissals) · 고른 것 「x닫기든 뭐든 거절이 맞는데 다시 시키면 팝업 다시 뜨는게 맞지」 → X = deny, remove the 10-min cooldown (ADR-0394 change).
-- 「준비 중」 placeholders shown dimmed in the real app (app-link section, shortcut/right-click tabs) · 「실제 앱에서 흐리게 해서 준비 중이라고 짧막하게」.
-- Field help · always-visible one-line descriptions (VS Code/Windows/GNOME/Obsidian), no 「? 자세히」 links · 「어차피 상대방도 클로드에 물어볼거라서」.
-- Button copy 「+ 다른 PC 추가」 · 「다른 pc 추가가 맞음」; deny-forever copy → Claude decided 「거절하고 다시 묻지 않기」 + helper (Android "Don't allow & don't ask again") per user 「리서치 해서 결정」.
-Claude-decided: regenerate key = destructive button + confirm dialog, default Cancel (GNOME); network section collapsed; discovered PCs already paired are not listed.
-Open: branch base (S37 vs merge first); TRD; T-130 (S37 directory row cap); two-PC test; tracking ID collision.
+`git -C I:/Engram/apps/engram-dashboard status -sb && git -C I:/Engram/apps/engram-dashboard merge-tree --write-tree --name-only master HEAD | head -5`
 
 ## Reference paths
-- .claude/explain/2026-11-27-pc-link-ui.html (final draft — the spec source for PRD/TRD)
-- .claude/explain/2026-11-29-pc-link-network.html
-- src/components/slot/PeersSlot.tsx (to remove) · src-tauri/src/layout/types.rs `SlotContent` · src/commands/slotMenu.ts `registerSlotMenu`
-- crates/engram-dashboard-daemon/src/link/peer/approvals.rs (`DENY_COOLDOWN`) · ask_user.rs:378 (Closed → Deny) · transport/src/iroh.rs (`MdnsAddressLookup`)
-- iroh-1.4.1 endpoint.rs:648 `user_data_for_address_lookup` · iroh-mdns-address-lookup-0.6.1 lib.rs `subscribe` / `DiscoveryEvent`
-- docs/decisions/0394, 0410, 0060 (to supersede/amend)
+- .claude/explain/2026-11-27-pc-link-ui.html (UI spec) · docs/process/S37-multi-daemon/prd-pc-link-ui.md · trd-pc-link-ui.md
+- crates/engram-dashboard-daemon/src/ask_user.rs (route) · link/peer/approvals.rs (DENY_COOLDOWN) · link/peer/runtime.rs (dial policy) · transport/src/iroh.rs
+- Feedback rows this session: global-feedback.md (memory-only research; coined term; mock without conventions; whole-screen audit).
