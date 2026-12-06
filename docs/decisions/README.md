@@ -491,3 +491,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0450](0450-tray-only-build-has-one-reveal-tray-liveness-takes-a-starts.md) | Tray-only build has one reveal; tray liveness takes a start's find and orders facts by read time; visibility comes from completed shows | Accepted |
 | [0451](0451-agents-cannot-stop-the-daemon-daemonstop-is-removed-from-the.md) | Agents cannot stop the daemon; daemon.stop is removed from the bus as an exception to LLM-first control | Accepted |
 | [0454](0454-a-tree-kill-proves-exit-only-by-member-handles-it-holds-not.md) | A tree kill proves exit only by member handles it holds, not by the job count | Accepted |
+| [0462](0462-settings-slot-is-one-slotcontent-variant-with-the-tab-as.md) | Settings slot is one SlotContent variant with the tab as data; tabs come from a frontend registry; settings.open reuses one slot | Accepted |
