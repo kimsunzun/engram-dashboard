@@ -1226,15 +1226,24 @@ mod tests {
     #[tokio::test]
     async fn a_sleeper_is_due_in_exactly_its_remaining_time_and_not_once_dropped() {
         let clock = ManualClock::new();
-        assert!(!clock.sleeper_due_in(Duration::from_millis(300)), "nothing armed yet");
+        assert!(
+            !clock.sleeper_due_in(Duration::from_millis(300)),
+            "nothing armed yet"
+        );
         let sleep = clock.sleep(Duration::from_millis(300));
         assert!(clock.sleeper_due_in(Duration::from_millis(300)));
         assert!(!clock.sleeper_due_in(Duration::from_millis(299)));
         clock.advance(Duration::from_millis(100));
-        assert!(clock.sleeper_due_in(Duration::from_millis(200)), "the deadline stays fixed");
+        assert!(
+            clock.sleeper_due_in(Duration::from_millis(200)),
+            "the deadline stays fixed"
+        );
         assert!(!clock.sleeper_due_in(Duration::from_millis(300)));
         drop(sleep);
-        assert!(!clock.sleeper_due_in(Duration::from_millis(200)), "a dropped timer is not due");
+        assert!(
+            !clock.sleeper_due_in(Duration::from_millis(200)),
+            "a dropped timer is not due"
+        );
     }
 
     #[tokio::test]
