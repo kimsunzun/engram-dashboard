@@ -272,6 +272,10 @@ pub fn run() {
                 app.handle(),
                 &crate::discovery::DataLayout::resolve().shell_config_dir(),
             ));
+            // ADR-0456: the first-hide notice flag, read once before any window can hide.
+            app.manage(tray::notices::Notices::load(
+                &crate::discovery::DataLayout::resolve().shell_state_dir(),
+            ));
 
             // ── Output plane (ADR-0046 — stateless pass-through): OutputRouter + window Channel registry ──
             // ★Two shared Arcs★: router and registry, the same instance on both sides.
@@ -404,7 +408,10 @@ pub fn run() {
                     // ADR-0229: there is one hide path — hiding the window separately here would split which windows each entry hides.
                     if label == crate::layout::MAIN_WINDOW_LABEL {
                         api.prevent_close();
-                        crate::tray::actions::hide_main_ui(window.app_handle());
+                        crate::tray::actions::hide_main_ui(
+                            window.app_handle(),
+                            crate::layout::window_ctl::HideOrigin::User,
+                        );
                     } else if crate::commands::popout::is_popup_label(label) {
                         // A popout removes the model first on a close request and puts a tombstone on the label, blocking a confirm that would attach to a closing window. ★Premise: a popout's close request is never reverted★ — cancelling happens only in the main branch above, the frontend has no close-request listener, and the runtime closes the window as soon as this callback returns (tauri-runtime-wry 2.11.3 `on_close_requested` → `on_window_close`). If a listener or close cancel appears, the removed window survives; then change to "closing mark + release if blocked". Check (every `/engram-qa`, repo root): `rg -i "close.?requested" src/` → 0 lines · `rg "prevent[_]close" src-tauri/src/` → 1 line (the main branch above). (TRD S21-slot-docking 5.8th edition §1-2)
                         let app = window.app_handle();

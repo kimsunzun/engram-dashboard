@@ -16,8 +16,8 @@ use crate::commands::popout::TauriWindowHost;
 use crate::daemon_client::DaemonClient;
 use crate::layout::window_arg;
 use crate::layout::window_ctl::{
-    self, Activation, Applied, CloseOutcome, NoAnswer, OsWindowState, ShowAll, WindowAction,
-    WindowControl, WindowOps,
+    self, Activation, Applied, CloseOutcome, HideOrigin, NoAnswer, OsWindowState, ShowAll,
+    WindowAction, WindowControl, WindowOps,
 };
 use crate::layout::{LayoutState, SubscriptionSync, ViewManager, MAIN_WINDOW_LABEL};
 use crate::output_router::OutputRouter;
@@ -82,9 +82,9 @@ impl WindowControl for TauriWindowControl {
         }
     }
 
-    fn hide_all(&self) {
-        if let Err(e) = on_main_thread(&self.app, "hide all windows", |app| {
-            crate::tray::actions::hide_main_ui(app)
+    fn hide_all(&self, origin: HideOrigin) {
+        if let Err(e) = on_main_thread(&self.app, "hide all windows", move |app| {
+            crate::tray::actions::hide_main_ui(app, origin)
         }) {
             tracing::warn!(module = "window_ctl", "{}", e.text);
         }
@@ -482,9 +482,10 @@ impl From<CloseOutcome> for WindowCloseResult {
     }
 }
 
-/// One window-state action (async — it waits for a main-thread job, so it runs on the blocking pool) — `invoke('window_control', { window, action, ifEmpty? })` (Tauri accepts camelCase JS argument names); the same service as the bus verbs (ADR-0081).
+/// One window-state action (async — it waits for a main-thread job, so it runs on the blocking pool) — `invoke('window_control', { window, action, ifEmpty?, origin? })` (Tauri accepts camelCase JS argument names); the same service as the bus verbs (ADR-0081).
 /// - `window` = the window argument (window_id or a same-run label — TRD §4-5). `hide_all` · `show_all` do not distinguish the window (all windows) — the value is only checked for numeric rejection.
 /// - `if_empty` = only for `close` (`true` → `window` is that window's window_id and bypasses the resolver · TRD §5-5); `true` on another action is `Err`.
+/// - `origin` = who started a hide (`hide_all` · `close` of main); omitted = [`HideOrigin::Command`]. Only the registry's human path names `user` (ADR-0456).
 /// - Order (TRD §5-4): ① a digits-only argument is `Err` for any action (even with `if_empty`) ② `if_empty` ③ argument resolution.
 /// - `Err` = that message (same as the bus `INVALID_ARGUMENT` · `CONFLICT` messages).
 #[tauri::command]
@@ -493,9 +494,18 @@ pub async fn window_control(
     window: String,
     action: WindowControlAction,
     if_empty: Option<bool>,
+    origin: Option<HideOrigin>,
 ) -> Result<WindowControlOutcome, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        control(&app, &window, action, if_empty.unwrap_or(false))
+        control(
+            &app,
+            &window,
+            action,
+            if_empty.unwrap_or(false),
+            // A page can send `user` itself (cdp eval reaches this invoke) — accepted: the only effect is the first-hide notice showing
+            //   once. The registry's `run` drops a forged human mark, so `__engramCmd` and the bus cannot (ADR-0456).
+            origin.unwrap_or(HideOrigin::Command),
+        )
     })
     .await
     .map_err(|e| format!("window state action did not finish: {e}"))?
@@ -506,6 +516,7 @@ fn control(
     window: &str,
     action: WindowControlAction,
     if_empty: bool,
+    origin: HideOrigin,
 ) -> Result<WindowControlOutcome, String> {
     window_arg::reject_number(window).map_err(|e| e.to_string())?;
     if if_empty && action != WindowControlAction::Close {
@@ -526,7 +537,7 @@ fn control(
         WindowControlAction::Unmaximize => act(WindowAction::Unmaximize),
         WindowControlAction::Raise => act(WindowAction::Raise),
         WindowControlAction::HideAll => {
-            control.hide_all();
+            control.hide_all(origin);
             Ok(WindowControlOutcome::default())
         }
         WindowControlAction::ShowAll => {
@@ -544,7 +555,7 @@ fn control(
                 || window_ctl::resolve(&state, window)
                     .is_ok_and(|label| label == MAIN_WINDOW_LABEL);
             let outcome = if no_subs {
-                window_ctl::close(&state, &NoSubs, &host, &control, window, if_empty)
+                window_ctl::close(&state, &NoSubs, &host, &control, window, if_empty, origin)
             } else {
                 let router = app
                     .try_state::<Arc<OutputRouter>>()
@@ -562,6 +573,7 @@ fn control(
                     &control,
                     window,
                     if_empty,
+                    origin,
                 )
             }
             .map_err(|e| e.to_string())?;
@@ -808,5 +820,13 @@ mod tests {
             .unwrap()["close"],
             json!("hidden_all")
         );
+    }
+
+    // ADR-0456: the registry's human path sends `user`; an omitted origin is a command's (`window_control`).
+    #[test]
+    fn the_hide_origin_spells_the_wire_names() {
+        let origins: Vec<HideOrigin> = serde_json::from_value(json!(["user", "command"])).unwrap();
+        assert_eq!(origins, [HideOrigin::User, HideOrigin::Command]);
+        assert!(serde_json::from_value::<HideOrigin>(json!("User")).is_err());
     }
 }

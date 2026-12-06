@@ -48,7 +48,7 @@ use engram_dashboard_lib::layout::commands::{
 use engram_dashboard_lib::layout::geometry::Insets;
 use engram_dashboard_lib::layout::tab_name::effective_tab_name;
 use engram_dashboard_lib::layout::window_ctl::{
-    Activation, Applied, NoAnswer, OsWindowState, ShowAll, WindowAction, WindowControl,
+    Activation, Applied, HideOrigin, NoAnswer, OsWindowState, ShowAll, WindowAction, WindowControl,
 };
 use engram_dashboard_lib::layout::{
     tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SlotContent, SpareClaim,
@@ -239,7 +239,7 @@ impl WindowHost for Windows {
     }
 }
 
-/// Window state port stand-in — records calls (`"apply:<label>:<action>"` · `"apply_unmodeled:<label>:<action>"` · `"show_all:<branch>"` · `"hide_all"` · `"state:<label>"`) and the calling thread. A label not in `states` has no OS window; `unmodeled` labels answer as windows outside the model.
+/// Window state port stand-in — records calls (`"apply:<label>:<action>"` · `"apply_unmodeled:<label>:<action>"` · `"show_all:<branch>"` · `"hide_all:<origin>"` · `"state:<label>"`) and the calling thread. A label not in `states` has no OS window; `unmodeled` labels answer as windows outside the model.
 #[derive(Default)]
 struct Control {
     calls: Mutex<Vec<String>>,
@@ -291,8 +291,8 @@ impl WindowControl for Control {
             })
     }
 
-    fn hide_all(&self) {
-        self.note("hide_all".to_string());
+    fn hide_all(&self, origin: HideOrigin) {
+        self.note(format!("hide_all:{origin:?}"));
     }
 
     fn state(&self, label: &str) -> Option<OsWindowState> {
@@ -1275,7 +1275,11 @@ async fn hide_all_and_show_all_reach_the_port() {
         (hidden, shown),
         (json!({}), json!({ "focused": true, "ui": "shown" }))
     );
-    assert_eq!(world.control.calls(), ["hide_all", "show_all:NoSteal"]);
+    // ADR-0456 decision 5: a bus hide is a command's — it never shows the first-hide notice.
+    assert_eq!(
+        world.control.calls(),
+        ["hide_all:Command", "show_all:NoSteal"]
+    );
 }
 
 /// Closing main hides everything instead of refusing; closing a pop-out closes it (TRD §5-4).
@@ -1293,7 +1297,7 @@ async fn window_close_hides_everything_for_main_and_closes_a_popout() {
     .outcome
     .expect("close main");
     assert_eq!(main, json!({ "outcome": "HiddenAll" }));
-    assert_eq!(world.control.calls(), ["hide_all"]);
+    assert_eq!(world.control.calls(), ["hide_all:Command"]);
     assert!(
         world.windows.closed.lock().unwrap().is_empty(),
         "main is not closed"
@@ -2617,7 +2621,7 @@ async fn settings_get_answers_from_the_shared_service() {
         .expect("success reply");
     assert_eq!(all["rev"], 0);
     let items = all["items"].as_array().expect("items");
-    assert_eq!(items.len(), 14);
+    assert_eq!(items.len(), 15);
     assert_eq!(
         items[0],
         json!({"key": "theme.default", "value": "dark", "is_default": true})
@@ -3061,7 +3065,7 @@ async fn settings_schema_describes_the_keys() {
         .await
         .outcome
         .expect("success reply");
-    assert_eq!(all["items"].as_array().expect("items").len(), 14);
+    assert_eq!(all["items"].as_array().expect("items").len(), 15);
 }
 
 /// ADR-0373: the LLM path of a `ui.language` write reaches the language hook, which here does what production does to the layout (`apply::language_changed`), so `tab.list` answers in the new language.

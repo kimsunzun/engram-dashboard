@@ -15,11 +15,11 @@ afterEach(() => {
 })
 
 describe('fireAndForget (ADR-0055 fire-and-forget safety net)', () => {
-  it('runs a synchronous handler and passes the argument (single bag)', () => {
+  it('runs a synchronous handler and passes the argument (single bag) with the human mark', () => {
     const spy = vi.fn()
     register({ id: 'x', title: () => 'x', run: spy })
     fireAndForget('x', { a: 1 })
-    expect(spy).toHaveBeenCalledWith({ a: 1 })
+    expect(spy).toHaveBeenCalledWith({ a: 1 }, { human: true })
   })
 
   it('swallows a synchronous throw (no propagation) + warn', () => {

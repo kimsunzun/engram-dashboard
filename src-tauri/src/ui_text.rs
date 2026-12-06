@@ -1,4 +1,4 @@
-//! Shell-made UI text in both UI languages — tray menu labels and the tray's failure boxes, the command-refusal box, the UI restart box, and the words of automatic tab names. Pure: every function takes the [`Lang`] explicitly; nothing here knows Tauri.
+//! Shell-made UI text in both UI languages — tray menu labels and the tray's failure boxes, the first-hide notice and the Quit confirmation, the command-refusal box, the UI restart box, and the words of automatic tab names. Pure: every function takes the [`Lang`] explicitly; nothing here knows Tauri.
 //! There is no process-global language: the layout's language is a `ViewManager` field (changed under the layout lock, bumping the version when an automatic tab name changes), and the tray and the refusal box read the effective `ui.language` setting when needed. A global would make parallel tests share one language and let a late settings hook apply an older value last.
 //! The frontend has its own tables (`src/i18n/en.ts` · `ko.ts`) — the shell does not read them; the one word pinned equal on both sides is the `Foreign` tab-name word, by `layout::tab_name`'s test against `slot.foreignContent`.
 // ADR-0372 — the shell keeps its own small en/ko table
@@ -182,6 +182,56 @@ pub(crate) const fn ui_failed_body(lang: Lang) -> &'static str {
     }
 }
 
+/// The title of the first-hide notice — the product name, the same in both languages.
+// ADR-0456 decision 7
+pub(crate) const TRAY_HIDE_NOTICE_TITLE: &str = "Engram";
+
+/// The body of the first-hide notice (shown once per data folder, after the first hide a person started).
+// ADR-0456 decision 7
+pub(crate) const fn tray_hide_notice_body(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => {
+            "Engram keeps running in the tray. Open it again from the tray icon; quit from the tray menu."
+        }
+        Lang::Ko => {
+            "Engram은 트레이에서 계속 실행됩니다. 트레이 아이콘으로 다시 열고, 종료는 트레이 메뉴에서 합니다." // hangul-ok: the Korean UI table
+        }
+    }
+}
+
+/// The Quit confirmation's texts — `heading` is the dialog's large first line, `check` the opt-out check's label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct QuitConfirmText {
+    pub title: &'static str,
+    pub heading: &'static str,
+    pub body: &'static str,
+    pub confirm: &'static str,
+    pub cancel: &'static str,
+    pub check: &'static str,
+}
+
+// ADR-0456 decision 2
+pub(crate) const fn quit_confirm_text(lang: Lang) -> QuitConfirmText {
+    match lang {
+        Lang::En => QuitConfirmText {
+            title: "Quit Engram",
+            heading: "Quit Engram?",
+            body: "The daemon and every agent it runs will stop too.",
+            confirm: "Quit",
+            cancel: "Cancel",
+            check: "Don't ask again",
+        },
+        Lang::Ko => QuitConfirmText {
+            title: "Engram 종료",            // hangul-ok: the Korean UI table
+            heading: "Engram을 종료할까요?", // hangul-ok: the Korean UI table
+            body: "데몬과 데몬이 실행 중인 모든 에이전트도 함께 종료됩니다.", // hangul-ok: the Korean UI table
+            confirm: "종료",         // hangul-ok: the Korean UI table
+            cancel: "취소",          // hangul-ok: the Korean UI table
+            check: "다시 묻지 않기", // hangul-ok: the Korean UI table
+        },
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabWord {
     EmptySlot,
@@ -347,6 +397,39 @@ mod tests {
         assert_eq!(
             ui_failed_body(Lang::En),
             "The Engram window could not be opened in this session. Restart Engram."
+        );
+    }
+
+    #[test]
+    fn the_first_hide_notice_exists_in_both_languages() {
+        let bodies = Lang::ALL.map(tray_hide_notice_body);
+        assert_distinct_and_filled(&bodies, "first-hide notice bodies");
+        assert_eq!(
+            tray_hide_notice_body(Lang::En),
+            "Engram keeps running in the tray. Open it again from the tray icon; quit from the tray menu."
+        );
+        assert_eq!(TRAY_HIDE_NOTICE_TITLE, "Engram");
+    }
+
+    #[test]
+    fn the_quit_confirmation_exists_in_both_languages() {
+        let fields =
+            |t: QuitConfirmText| [t.title, t.heading, t.body, t.confirm, t.cancel, t.check];
+        let mut all = Vec::new();
+        for lang in Lang::ALL {
+            let texts = fields(quit_confirm_text(lang));
+            assert_distinct_and_filled(&texts, &format!("{lang:?} quit confirmation"));
+            all.extend(texts);
+        }
+        assert_distinct_and_filled(&all, "both languages");
+        let en = quit_confirm_text(Lang::En);
+        assert_eq!(
+            (en.heading, en.body, en.check),
+            (
+                "Quit Engram?",
+                "The daemon and every agent it runs will stop too.",
+                "Don't ask again"
+            )
         );
     }
 

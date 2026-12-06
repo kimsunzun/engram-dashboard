@@ -24,7 +24,7 @@ use crate::commands::window_ctl::TauriOps;
 use crate::daemon_client::op::{OpState, StartFound, StopEnd};
 use crate::daemon_client::shutdown::{StopOrigin, StopOutcome, StopPlan};
 use crate::daemon_client::DaemonClient;
-use crate::layout::window_ctl::{self, Activation, WindowOps};
+use crate::layout::window_ctl::{self, Activation, HideOrigin, WindowOps};
 use crate::layout::{LayoutState, MAIN_WINDOW_LABEL};
 use crate::settings::{toggle_and_notify, SettingsService, DAEMON_START_ON_LAUNCH};
 use crate::sign_in::SignIn;
@@ -297,13 +297,15 @@ fn show_ui_windows<'a>(
 }
 
 // Hide all of main and the popout windows (not destruction — the WebView stays resident and [`show_main_ui`] brings it back). Main's X comes here too. Targets equal [`show_main_ui`]'s — a hidden window show cannot bring back could never be recovered. With no UI or a failed one it does nothing (`ui_host::gate`); during the build it hides the windows that exist then, but a popout built later and a window created but not yet held for first paint (its hold is armed after the hide) are revealed at first paint, and that reveal marks the window visible in usage interest again (`first_paint`), overtaking the hide (known limit, ADR-0443 decision 5).
-// ADR-0229 · ADR-0299 · ADR-0443
-pub fn hide_main_ui(app: &AppHandle) {
+// `origin` = who started it: a person's hide that hid at least one window may show the first-hide notice once (`super::notices`).
+// ADR-0229 · ADR-0299 · ADR-0443 · ADR-0456
+pub fn hide_main_ui(app: &AppHandle, origin: HideOrigin) {
     if !ui_host::gate(app, UiRequest::Hide) {
         return;
     }
     let windows = app.webview_windows();
     let labels: Vec<&str> = windows.keys().map(String::as_str).collect();
+    let mut hid_any = false;
     with_usage_visibility(app, |usage| {
         hide_ui_windows(
             &labels,
@@ -315,9 +317,15 @@ pub fn hide_main_ui(app: &AppHandle) {
                 };
                 // If the window was waiting for first paint, withdraw that raise — a notification · time limit after hiding would show it again (`crate::first_paint`). Withdrawn even if hiding fails: it was asked to hide.
                 crate::first_paint::cancel_hold(app, label);
-                match w.hide() {
-                    Ok(()) => {
+                match hide_window(
+                    label,
+                    origin == HideOrigin::User,
+                    || w.is_visible(),
+                    || w.hide(),
+                ) {
+                    Ok(was_shown) => {
                         note_shown(app, label, false);
+                        hid_any |= was_shown;
                         true
                     }
                     Err(e) => {
@@ -332,6 +340,34 @@ pub fn hide_main_ui(app: &AppHandle) {
             |label| crate::first_paint::cancel_hold(app, label),
         );
     });
+    if let Some(notices) = app.try_state::<super::notices::Notices>() {
+        if super::notices::take_first_hide_notice(origin, hid_any, notices.inner()) {
+            super::notices::show_tray_hide_notice(app);
+        }
+    }
+}
+
+/// One window's OS hide for [`hide_main_ui`] — `Ok(was_shown)` = hidden, and whether it was on screen before (read first: after
+///   the hide it is always hidden). The OS hide also answers `Ok` for a window already hidden or waiting for first paint, so only
+///   `was_shown` tells a hide that changed the screen. `read_visibility` = false (a command's hide, whose `was_shown` nobody reads)
+///   skips the query and answers `false`; an unreadable visibility is logged and counts as not shown.
+// ADR-0456: a person's hide that changed nothing must not use up the first-hide notice.
+fn hide_window<E: std::fmt::Display>(
+    label: &str,
+    read_visibility: bool,
+    is_visible: impl FnOnce() -> Result<bool, E>,
+    hide: impl FnOnce() -> Result<(), E>,
+) -> Result<bool, E> {
+    let was_shown = read_visibility
+        && is_visible().unwrap_or_else(|e| {
+            tracing::debug!(
+                label,
+                "[tray] is_visible failed; hide counted as not shown: {e}"
+            );
+            false
+        });
+    hide()?;
+    Ok(was_shown)
 }
 
 // The order of the tray hide — after running [`for_each_ui_window`] as a hide, withdraw the raise of all popout labels regardless of the prewarm predicate (`cancel_hold` — no-op for a label with no raise): that order never calls `hide` on predicate-skipped windows (a handed-over prewarmed window included), so a raise set at hand-over would make adoption ③ show that window over the hidden UI.
@@ -1710,6 +1746,71 @@ mod tests {
                 out.push((rel, std::fs::read_to_string(&path).unwrap()));
             }
         }
+    }
+
+    // ADR-0456: the first-hide notice counts only a window that was on screen — its visibility is read before the hide (which makes
+    //   every window hidden), and an already-hidden window's `Ok` hide does not count.
+    #[test]
+    fn only_a_window_on_screen_that_was_hidden_counts_for_the_first_hide_notice() {
+        let hide_from = |shown: bool| {
+            let visible = Cell::new(shown);
+            hide_window(
+                MAIN_WINDOW_LABEL,
+                true,
+                || Ok::<_, String>(visible.get()),
+                || {
+                    visible.set(false);
+                    Ok(())
+                },
+            )
+        };
+        assert_eq!(
+            hide_from(true),
+            Ok(true),
+            "visibility is read before the hide"
+        );
+        assert_eq!(
+            hide_from(false),
+            Ok(false),
+            "already hidden: the hide changed nothing"
+        );
+        assert_eq!(
+            hide_window(
+                MAIN_WINDOW_LABEL,
+                true,
+                || Ok::<_, String>(true),
+                || Err("refused".to_owned())
+            ),
+            Err("refused".to_owned()),
+            "a failed hide is the hide's error"
+        );
+        assert_eq!(
+            hide_window(
+                MAIN_WINDOW_LABEL,
+                true,
+                || Err("gone".to_owned()),
+                || Ok(())
+            ),
+            Ok(false),
+            "an unreadable visibility counts as not shown"
+        );
+    }
+
+    // A command's hide never reads the window's visibility — its answer would be unused.
+    #[test]
+    fn a_command_hide_skips_the_visibility_query() {
+        let hidden = Cell::new(false);
+        let answer = hide_window(
+            MAIN_WINDOW_LABEL,
+            false,
+            || -> Result<bool, String> { panic!("visibility queried for a command's hide") },
+            || {
+                hidden.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(answer, Ok(false));
+        assert!(hidden.get(), "the window is still hidden");
     }
 
     // ADR-0444 decision 7: only an OS show or hide that returned `Ok` (and a window's destruction) feeds `ShownWindows` — never the

@@ -4,10 +4,13 @@
 // hangul-ok-end
 //! - [`core`] — pure (no OS/Tauri/discovery): the MenuAction intent enum, menu_id↔action mapping, the daemon item and the menu's item views, IconState, `to_grayscale_rgba`. The unit-test target.
 //! - [`actions`] — impure shared side effects (show/hide windows, `quit_app`, `refresh_tray_icon`, the check-item toggles, the tray's failure boxes) so the tray handler and the invoke commands call the same function (Quit has no invoke — ADR-0451).
+//! - [`notices`] — the first-hide notice (once per data folder); [`quit`] — the Quit confirmation in front of `quit_app` (ADR-0456).
 //! - This file (`mod.rs`) — Tauri wiring: TrayIconBuilder, menu creation, `on_menu_event` dispatch, the two icon sets (TrayIcons state), the menu item handles (TrayItems state) and the one render that writes them ([`post_render`] — ADR-0444).
 
 pub mod actions;
 pub mod core;
+pub(crate) mod notices;
+pub(crate) mod quit;
 
 use std::sync::{Arc, Mutex};
 
@@ -348,7 +351,7 @@ fn dispatch_menu(app: &AppHandle, menu_id: &str) {
         MenuAction::ToggleDaemon => click_daemon_item(app),
         MenuAction::ToggleAutostart => actions::toggle_autostart(app),
         MenuAction::ToggleStartOnLaunch => actions::toggle_start_on_launch(app),
-        MenuAction::QuitApp => actions::quit_app(app),
+        MenuAction::QuitApp => quit::quit_clicked(app),
     }
 }
 

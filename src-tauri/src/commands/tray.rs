@@ -4,7 +4,7 @@
 //! is the shell's stop path (`daemon_client::shutdown`) that the tray menu calls.
 
 use crate::commands::window_ctl::{show_all_invoke, TauriWindowControl};
-use crate::layout::window_ctl::{Activation, WindowControl};
+use crate::layout::window_ctl::{Activation, HideOrigin, WindowControl};
 use crate::tray::actions;
 
 /// Revive main and all pop-out windows — a show that does not steal focus, the same as bus `window.showAll` (ADR-0229 · TRD
@@ -28,9 +28,9 @@ pub struct ShowMainUiReply {
     pub ui: String,
 }
 
-/// Hide main and all pop-out windows — the same action as main X (ADR-0229).
+/// Hide main and all pop-out windows — the same action as main X (ADR-0229), but a command's: it never shows the first-hide notice (ADR-0456).
 #[tauri::command]
 pub fn hide_main_ui(app: tauri::AppHandle) {
-    actions::hide_main_ui(&app);
+    actions::hide_main_ui(&app, HideOrigin::Command);
 }
 // ADR-0451: no quit invoke — Quit stops the daemon, so only the tray 「Quit」 item (a person) runs it; a page (LLM · cdp) cannot.

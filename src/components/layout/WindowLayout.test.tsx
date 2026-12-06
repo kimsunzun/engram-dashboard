@@ -522,7 +522,7 @@ describe('WindowLayout — keep-alive no-remount(ADR-0056, S4-F5)', () => {
 })
 
 describe('WindowLayout — 0-tab self-close (§5-2/G2 · TRD S26-window-chrome §5-5)', () => {
-  const CLOSE_IF_EMPTY = ['window_control', { window: 'wid-slot-popup-1', action: 'close', ifEmpty: true }]
+  const CLOSE_IF_EMPTY = ['window_control', { window: 'wid-slot-popup-1', action: 'close', ifEmpty: true, origin: 'user' }]
 
   it('0-tab signal (window:tabs-updated{tabs:[]}) → registry window.close{if_empty} with the window_id received when it had tabs', async () => {
     render(<WindowLayout label="slot-popup-1" />)
@@ -1102,7 +1102,9 @@ describe('WindowLayout — title row', () => {
     const close = screen.getByTestId('caption-close')
     expect(close.getAttribute('aria-label')).toBe('Close window')
     fireEvent.click(close)
-    expect(closeCalls()).toEqual([['window_control', { window: 'slot-popup-4', action: 'close', ifEmpty: false }]])
+    expect(closeCalls()).toEqual([
+      ['window_control', { window: 'slot-popup-4', action: 'close', ifEmpty: false, origin: 'user' }],
+    ])
   })
 
   it('the title row follows the focused · maximized of the window fact (window:frame)', async () => {
@@ -1174,7 +1176,7 @@ describe('WindowLayout — place of the notice layer', () => {
       expect(closeCalls()).toEqual([
         ['window_control', { window: 'slot-popup-6', action: 'minimize', ifEmpty: null }],
         ['window_control', { window: 'slot-popup-6', action: 'maximize', ifEmpty: null }],
-        ['window_control', { window: 'slot-popup-6', action: 'close', ifEmpty: false }],
+        ['window_control', { window: 'slot-popup-6', action: 'close', ifEmpty: false, origin: 'user' }],
       ]),
     )
   })
@@ -1613,7 +1615,9 @@ describe('WindowLayout — waiting mode (window_role · spare:adopted)', () => {
 
     emit('window:tabs-updated', { label: SPARE, tabs: [], active: 'p1', version: 4 })
     await waitFor(() =>
-      expect(closeCalls()).toEqual([['window_control', { window: 'w-spare', action: 'close', ifEmpty: true }]]),
+      expect(closeCalls()).toEqual([
+        ['window_control', { window: 'w-spare', action: 'close', ifEmpty: true, origin: 'user' }],
+      ]),
     )
   })
 

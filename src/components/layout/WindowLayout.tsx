@@ -236,6 +236,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
       return
     }
     closingRef.current = true
+    // The human path labels this hide origin `user` (ADR-0456); `if_empty` never hides main (it closes this pop-out or keeps it), so the label has no effect here.
     fireAndForget('window.close', { window: windowId, if_empty: true })
   }, [win, normal, label])
 

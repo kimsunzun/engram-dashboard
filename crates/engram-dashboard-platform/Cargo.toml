@@ -75,6 +75,10 @@ raw-window-handle = "0.6"
 #   `RegQueryValueExW` · `RegSetValueExW` · `RegDeleteValueW`). ADR-0455
 # `Win32_Security_Authorization` = `user_mutex`'s SID text for the mutex name (`ConvertSidToStringSidW`); the token query
 #   (`GetTokenInformation`) is under `Win32_Security` and the mutex calls under `Win32_System_Threading`. ADR-0455
+# `Win32_UI_Controls` = `dialog`'s task dialog types (`TASKDIALOGCONFIG` · `TASKDIALOG_BUTTON` · the flags and notifications) —
+#   ★types only★: the function `TaskDialogIndirect` is looked up with `Win32_System_LibraryLoader`'s `GetModuleHandleW` ·
+#   `GetProcAddress`, never called through the binding (that would import it statically and kill every exe without the comctl32
+#   v6 manifest at load). ADR-0456
 # ★Not split into per-feature cargo features★ — turns on the union of the binding features used by this one dependency (ADR-0275
 #   decision 13). When moving a module over, add the features that module uses here.
 [target.'cfg(windows)'.dependencies]
@@ -106,6 +110,8 @@ windows = { version = "0.58", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Registry",
     "Win32_Security_Authorization",
+    "Win32_UI_Controls",
+    "Win32_System_LibraryLoader",
 ] }
 
 # `fs::rename_no_replace` on Unix — `renameat2(RENAME_NOREPLACE)` through `syscall` (Linux, Android) and `renamex_np(RENAME_EXCL)`

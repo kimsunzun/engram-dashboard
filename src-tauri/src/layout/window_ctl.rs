@@ -29,6 +29,21 @@ pub enum Activation {
     NoSteal,
 }
 
+/// Who started a hide of every window — only a hide a person started may show the first-hide notice.
+/// - `User` = a person's hide: the title-bar eye-slash (the registry's human path, `runAsHuman`) and the OS close of main.
+/// - `Command` = every other caller: bus `window.hideAll` · bus `window.close` on main · an in-page `run` / `__engramCmd` of
+///   `window.close` or `window.hideAll` · invoke `hide_main_ui`. Also what invoke `window_control` takes when the caller names none.
+///
+/// The wire value (invoke `window_control` `origin`) is snake_case.
+// ADR-0456 decision 5: a hide by a command never shows or uses up the notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum HideOrigin {
+    User,
+    Command,
+}
+
 /// The answer of one action — bus `window.maximize` · `window.unmaximize` carry `deferred`, `window.raise` the other three.
 /// - `deferred` = the window is not visible, so the desired maximize state was written down without touching the OS window; applied when it is shown.
 /// - `pending` = a window waiting for first paint, so nothing was done (the first-paint gate shows it soon).
@@ -175,8 +190,8 @@ pub trait WindowOps {
 pub trait WindowControl: Send + Sync {
     fn apply(&self, label: &str, action: WindowAction) -> Result<Applied, String>;
     fn show_all(&self, how: Activation) -> ShowAll;
-    /// ADR-0229
-    fn hide_all(&self);
+    /// `origin` = who started it (the first-hide notice reads it). ADR-0229
+    fn hide_all(&self, origin: HideOrigin);
     fn state(&self, label: &str) -> Option<OsWindowState>;
     /// Is it a window outside the model — a `label` not in the model whose popout OS window is open and not a prewarm pool window (TRD S26-window-chrome §6-2 「window outside the model」 — e.g. an old popout on the boot failure screen). The service checks the model first. Default false.
     fn is_unmodeled(&self, _label: &str) -> bool {
@@ -396,7 +411,7 @@ pub enum CloseOutcome {
     Kept,
 }
 
-/// Closes a window (TRD §5-4) — order: ① digits-only argument → `NumberGiven` (even with `if_empty`) ② with `if_empty`, [`close_if_empty`] (argument = persistent id, bypasses the resolver — that window is usually already not in the model) ③ resolve the argument; main → hide all windows, popout → `apply::close_window`. An argument not in the model that is the label of a window outside the model is closed by [`close_unmodeled`] and gives `Closed`.
+/// Closes a window (TRD §5-4) — order: ① digits-only argument → `NumberGiven` (even with `if_empty`) ② with `if_empty`, [`close_if_empty`] (argument = persistent id, bypasses the resolver — that window is usually already not in the model) ③ resolve the argument; main → hide all windows (as `origin`), popout → `apply::close_window`. An argument not in the model that is the label of a window outside the model is closed by [`close_unmodeled`] and gives `Closed`.
 pub fn close(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,
@@ -404,6 +419,7 @@ pub fn close(
     control: &dyn WindowControl,
     window: &str,
     if_empty: bool,
+    origin: HideOrigin,
 ) -> Result<CloseOutcome, WindowCtlError> {
     window_arg::reject_number(window)?;
     if if_empty {
@@ -420,7 +436,7 @@ pub fn close(
     };
     if label == MAIN_WINDOW_LABEL {
         // ADR-0229
-        control.hide_all();
+        control.hide_all(origin);
         return Ok(CloseOutcome::HiddenAll);
     }
     apply::close_window(state, subs, host, &label).map_err(WindowCtlError::NotApplied)?;
@@ -1402,8 +1418,8 @@ mod tests {
             ShowAll::Shown { focused: false }
         }
 
-        fn hide_all(&self) {
-            self.outside("hide_all".to_string());
+        fn hide_all(&self, origin: HideOrigin) {
+            self.outside(format!("hide_all:{origin:?}"));
         }
 
         fn state(&self, label: &str) -> Option<OsWindowState> {
@@ -1590,7 +1606,15 @@ mod tests {
         host.open_os(POP);
 
         assert_eq!(
-            close(&layout, &Subs, &host, &control, POP, false),
+            close(
+                &layout,
+                &Subs,
+                &host,
+                &control,
+                POP,
+                false,
+                HideOrigin::Command
+            ),
             Ok(CloseOutcome::Closed)
         );
         assert_eq!(host.closed(), [POP]);
@@ -1600,7 +1624,15 @@ mod tests {
             "no model window stands under that label"
         );
         assert_eq!(
-            close(&layout, &Subs, &host, &control, POP2, false),
+            close(
+                &layout,
+                &Subs,
+                &host,
+                &control,
+                POP2,
+                false,
+                HideOrigin::Command
+            ),
             Err(WindowCtlError::Arg(WindowArgError::NotFound(
                 POP2.to_string()
             )))
@@ -1624,7 +1656,15 @@ mod tests {
         fn open(&self, label: &str) -> Result<(), String> {
             self.host.open_os(label);
             assert_eq!(
-                close(&self.host.layout, &Subs, self, self.control, label, false),
+                close(
+                    &self.host.layout,
+                    &Subs,
+                    self,
+                    self.control,
+                    label,
+                    false,
+                    HideOrigin::Command
+                ),
                 Ok(CloseOutcome::Closed)
             );
             Ok(())
@@ -1764,7 +1804,15 @@ mod tests {
         host.open_os(POP);
 
         assert_eq!(
-            close(&layout, &Subs, &host, &control, POP, false),
+            close(
+                &layout,
+                &Subs,
+                &host,
+                &control,
+                POP,
+                false,
+                HideOrigin::Command
+            ),
             Ok(CloseOutcome::Closed)
         );
         assert_eq!(host.closed(), [POP]);
@@ -1785,15 +1833,35 @@ mod tests {
         let (control, host) = (Control::new(&layout), Host::new(&layout));
         host.open_os(POP);
         assert_eq!(
-            close(&layout, &Subs, &host, &control, MAIN_WINDOW_LABEL, false),
+            close(
+                &layout,
+                &Subs,
+                &host,
+                &control,
+                MAIN_WINDOW_LABEL,
+                false,
+                HideOrigin::User
+            ),
             Ok(CloseOutcome::HiddenAll)
         );
-        assert_eq!(control.calls(), ["hide_all"]);
+        assert_eq!(
+            control.calls(),
+            ["hide_all:User"],
+            "main hides with the caller's origin"
+        );
         assert!(host.closed().is_empty(), "main is not closed");
 
         let id = window_id(&layout, POP);
         assert_eq!(
-            close(&layout, &Subs, &host, &control, &id, false),
+            close(
+                &layout,
+                &Subs,
+                &host,
+                &control,
+                &id,
+                false,
+                HideOrigin::Command
+            ),
             Ok(CloseOutcome::Closed)
         );
         assert_eq!(host.closed(), [POP]);
@@ -1807,7 +1875,15 @@ mod tests {
         let (control, host) = (Control::new(&layout), Host::new(&layout));
         for if_empty in [false, true] {
             assert_eq!(
-                close(&layout, &Subs, &host, &control, " 2 ", if_empty),
+                close(
+                    &layout,
+                    &Subs,
+                    &host,
+                    &control,
+                    " 2 ",
+                    if_empty,
+                    HideOrigin::Command
+                ),
                 Err(WindowCtlError::Arg(WindowArgError::NumberGiven)),
                 "if_empty={if_empty}"
             );
@@ -1823,7 +1899,17 @@ mod tests {
         host.open_os(POP);
         host.open_os(POP2);
         let (gone, kept) = (window_id(&layout, POP), window_id(&layout, POP2));
-        let close_if_empty_of = |id: &str| close(&layout, &Subs, &host, &control, id, true);
+        let close_if_empty_of = |id: &str| {
+            close(
+                &layout,
+                &Subs,
+                &host,
+                &control,
+                id,
+                true,
+                HideOrigin::Command,
+            )
+        };
 
         assert_eq!(
             close_if_empty_of(&kept),

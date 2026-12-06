@@ -42,8 +42,8 @@ use super::target::{self, LocateError, Place, Target};
 use super::tree;
 use super::window_arg::{self, WindowArgError};
 use super::window_ctl::{
-    self, Activation, Applied, CloseOutcome, ShowAll, WindowAction, WindowControl, WindowCtlError,
-    QUITTING,
+    self, Activation, Applied, CloseOutcome, HideOrigin, ShowAll, WindowAction, WindowControl,
+    WindowCtlError, QUITTING,
 };
 use super::{
     AgentSpawner, LabelSource, LayoutEvents, LayoutState, SlotContent, SplitDir, SubscriptionSync,
@@ -1045,7 +1045,7 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         &mut table,
         "window.hideAll",
         offloaded_handler(move |_: WindowHideAllArgs| {
-            p.control.hide_all();
+            p.control.hide_all(HideOrigin::Command);
             Ok(WindowHideAllOk {})
         }),
     );
@@ -1374,6 +1374,7 @@ fn verb_window_close(
         ports.control.as_ref(),
         window,
         args.if_empty.unwrap_or(false),
+        HideOrigin::Command,
     )
     .map_err(window_ctl_error)?;
     Ok(WindowCloseOk {

@@ -13,6 +13,11 @@ export type CommandArgs = Record<string, unknown>
  */
 export interface RunContext {
   requestId?: string
+  /**
+   * Set by [`runAsHuman`] alone ([`run`] drops it from its caller's context) — the call is a person's click or key. A handler whose shell action reads who started it passes
+   * it on (`window.close` → the hide's `origin`, ADR-0456: only a person's hide may show the first-hide notice).
+   */
+  human?: true
 }
 
 /**
@@ -120,7 +125,12 @@ export function run(id: string, args?: CommandArgs, context?: RunContext): unkno
       `[commands] '${id}' is not run through this surface (LLM · bus) — ${cmd.humanOnly}`,
     )
   }
-  return context === undefined ? cmd.run(args) : cmd.run(args, context)
+  if (context === undefined) return cmd.run(args)
+  // ADR-0456: the human mark belongs to `runAsHuman` alone — a caller of this surface (`__engramCmd.run` passes its third argument
+  //   here) cannot claim it.
+  const passed: RunContext = { ...context }
+  delete passed.human
+  return cmd.run(args, passed)
 }
 
 /**
@@ -128,7 +138,7 @@ export function run(id: string, args?: CommandArgs, context?: RunContext): unkno
  * ★Do not expose this to `__engramCmd` (`store/eventBus.ts`) or the bus bridge (`commands/viewCommandBridge.ts`)★ — exposing it gives the gate of [`run`] a bypass. ★No gate measures that prohibition (call-site discipline)★ — `commands/registry.test.ts` only shows the two entry points behave differently.
  */
 export function runAsHuman(id: string, args?: CommandArgs): unknown {
-  return resolve(id).run(args)
+  return resolve(id).run(args, { human: true })
 }
 
 /**

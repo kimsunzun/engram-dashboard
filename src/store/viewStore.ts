@@ -28,6 +28,7 @@ import type {
   SplitRect,
   ViewMeta,
   ViewSnapshot,
+  HideOrigin,
   WindowControlAction,
   WindowControlOutcome,
 } from '../api/layoutTypes'
@@ -115,11 +116,13 @@ interface ViewState {
    * One window state action — invoke `window_control` (TRD S26-window-chrome §6-4; same service as the bus `window.*`). `window` is the argument the shell resolves (window_id or a label within the same run — numbers are refused);
    * `hide_all` · `show_all` pick no window. `ifEmpty` is only for `close` — then `window` is that window's window_id (§5-5). Refusal = rejects with the shell text (a string, not an Error); the registry `window.*` adds the command name.
    * ★Closing a window also goes this way★ — main's `close` hides all windows (answer `close: 'hidden_all'`).
+   * `origin` = who started a hide; omitted, the shell reads it as `command` (ADR-0456 — only a person's hide may show the first-hide notice).
    */
   controlWindow: (
     window: string,
     action: WindowControlAction,
     ifEmpty?: boolean,
+    origin?: HideOrigin,
   ) => Promise<WindowControlOutcome>
 
   // ── operations inside a View (view_id is globally unique, so the signature stays — the owning window is derived from the backend view_owner) ──
@@ -192,8 +195,13 @@ export const useViewStore = create<ViewState>((set, get) => ({
   switchTab: (window, viewId) => invoke<void>('switch_tab', { window, view: viewId }),
   switchTabIf: (window, viewId, expect) => invoke<boolean>('switch_tab_if', { window, view: viewId, expect }),
   createWindow: () => invoke<NewWindow>('create_window'),
-  controlWindow: (window, action, ifEmpty) =>
-    invoke<WindowControlOutcome>('window_control', { window, action, ifEmpty: ifEmpty ?? null }),
+  controlWindow: (window, action, ifEmpty, origin) =>
+    invoke<WindowControlOutcome>('window_control', {
+      window,
+      action,
+      ifEmpty: ifEmpty ?? null,
+      ...(origin === undefined ? {} : { origin }),
+    }),
 
   split: (viewId, slotId, dir) => invoke<string>('split_slot', { viewId, slotId, dir }),
   setSplitRatio: (viewId, splitId, ratio) =>

@@ -25,7 +25,8 @@
 //!   foreground checks, title bar chrome, snap overlay behind feature `snap-overlay`) ·
 //! [`input`] (cursor position, primary button, Esc state) · [`os`] (whether the host uses Windows path rules) · [`pty`]
 //!   (whether closing a pseudo-terminal waits for its output to be read) · [`startup`] (sign-in start values of the current
-//!   user — Windows `Run` and its Task Manager record) · [`user_mutex`] (a mutex shared by the signed-in user's processes in one session).
+//!   user — Windows `Run` and its Task Manager record) · [`user_mutex`] (a mutex shared by the signed-in user's processes in one session) ·
+//!   [`dialog`] (a confirmation with a "don't ask again" check — Windows task dialog, looked up at run time).
 //!   Module headers and public docs are the source of truth.
 //!
 //! Functions that take a window accept `raw-window-handle`'s `HasWindowHandle`; variant matching happens here too (TRD S21-slot-docking
@@ -226,6 +227,7 @@
 
 // ADR-0266, ADR-0275, ADR-0278
 // ADR-0278
+pub mod dialog;
 pub mod env;
 pub mod file_holders;
 pub mod fs;

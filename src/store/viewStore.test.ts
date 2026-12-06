@@ -136,6 +136,13 @@ describe('viewStore tab/window actions → invoke (tab ownership model, ADR-0057
       action: 'maximize',
       ifEmpty: null,
     })
+    await useViewStore.getState().controlWindow('main', 'close', false, 'user')
+    expect(invokeMock).toHaveBeenLastCalledWith('window_control', {
+      window: 'main',
+      action: 'close',
+      ifEmpty: false,
+      origin: 'user',
+    })
   })
 
   it('split → split_slot invoke(viewId/slotId/dir) + returns the new slot id', async () => {
