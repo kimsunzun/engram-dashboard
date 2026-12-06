@@ -10,4 +10,4 @@ Engram daemons on the user's own PCs (same LAN, or home ↔ office across NAT) l
 
 - `prd.md` — draft 2, D1–D7 decided.
 - `trd.md` — draft 2, all decisions taken (D1–D7, X1–X6); before PRD+TRD review.
-- `prd-pc-link-ui.md` · `trd-pc-link-ui.md` — PC-link UI redo, the settings slot and how PCs find each other; draft 3.1 (2026-12-07), before PRD+TRD review.
+- `prd-pc-link-ui.md` · `trd-pc-link-ui.md` — PC-link UI redo, the settings slot and how PCs find each other; draft 3.2 (2026-12-07), before PRD+TRD review.
