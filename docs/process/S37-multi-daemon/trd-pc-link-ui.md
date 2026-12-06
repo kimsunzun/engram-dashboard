@@ -244,3 +244,5 @@ Order by file overlap; each ends green. U1 → U2a → U2b → U3 → U4 sequent
 Reference files this step updates: `docs/reference/architecture.md` "Modules" frontend / shell / transport bullets and "Frontend rules" (U2a · U3 · U4) · transport `src/lib.rs` head and `iroh.rs` head (U2a) · protocol `lib.rs` `PROTOCOL_VERSION` doc (U2b) · the `SlotContent` comment (U3 · U4) · `prompts/engram-help.md` (U1–U4). No new `docs/reference/structure/` file (S48; M13).
 
 ## Review record
+
+- PRD+TRD review passed 2026-12-07 · deep (Claude lead + Claude risk-axis lens "trust and security boundary" + Codex) · PASS on draft 3.5 (commit edb53e4f) · holds for the user: O23, O24, O25 (incoming-card machinery class).
