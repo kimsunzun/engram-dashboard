@@ -478,3 +478,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0453](0453-third-party-plugins-are-trusted-on-an-explicit-user-act-ui.md) | Third-party plugins are trusted on an explicit user act: UI add enables with a warning, a hand-dropped folder asks once before it runs | Accepted |
 | [0458](0458-built-in-harnesses-run-terminal-mode-through-the-plugin-and.md) | Built-in harnesses run terminal mode through the plugin and chat natively; third-party plugins stay unloaded until trusted | Accepted |
 | [0459](0459-native-backends-keep-only-chatlegacy-and-the-named.md) | Native backends keep only chat.legacy and the named mechanisms after the terminal switch-over | Accepted |
+| [0461](0461-the-built-in-plugins-first-load-compiles-in-parallel-not.md) | The built-in plugin's first load compiles in parallel, not from a precompiled module | Accepted |
