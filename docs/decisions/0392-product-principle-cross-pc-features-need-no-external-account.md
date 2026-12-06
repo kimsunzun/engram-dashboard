@@ -1,7 +1,7 @@
 # ADR-0392: Product principle — cross-PC features need no external account and no separate install
 
-- Status: Accepted (2026-11-20, basis: user decisions 2026-11-11 · 2026-11-15 (PRD §1) + D4 2026-11-19 + S37 PRD+TRD review PASS, 4 rounds, 2026-11-20)
-- Related: ADR-0388 (iroh chosen under this principle) · ADR-0390 (mail only, pairing by pasted IDs) · ADR-0179 (decision 2: shell → N daemons) · `docs/process/S37-multi-daemon/prd.md` (§1 · D4 · D7 · R10 · R13 · §6) · `docs/process/S37-multi-daemon/trd.md` (§3-1 network settings · T10 · T13) · `docs/research/multi-daemon-iroh-link-plan-2026-11-11.md` (user criteria · §1 · §3) · `docs/research/multi-daemon-federation-direction-2026-11-11.md` (§7)
+- Status: Accepted (2026-11-20, basis: user decisions 2026-11-11 · 2026-11-15 (PRD §1) + D4 2026-11-19 + S37 PRD+TRD review PASS, 4 rounds, 2026-11-20) · partly replaced by ADR-0463 (decision 2 helper values and the helper-setting and nothing-runs consequences)
+- Related: ADR-0388 (iroh chosen under this principle) · ADR-0390 (mail only, pairing by pasted IDs) · ADR-0179 (decision 2: shell → N daemons) · `docs/process/S37-multi-daemon/prd.md` (§1 · D4 · D7 · R10 · R13 · §6) · `docs/process/S37-multi-daemon/trd.md` (§3-1 network settings · T10 · T13) · `docs/research/multi-daemon-iroh-link-plan-2026-11-11.md` (user criteria · §1 · §3) · `docs/research/multi-daemon-federation-direction-2026-11-11.md` (§7) · Amended by ADR-0463 (decision 2 helper values and the helper-setting and nothing-runs consequences)
 
 ## Context
 The user runs agent teams on more than one PC and wants agents to mail each other across PCs (S37). The common ways to connect machines either require an account with a service (an overlay VPN, a vendor relay) or a separate program to install and run. When a login requirement came up, the user rejected it: 「로그인을 해야된다고? 그럼 우리게 아니잖아」 (2026-11-11). The shape was fixed across 2026-11-11 and 2026-11-15 (PRD §1).
