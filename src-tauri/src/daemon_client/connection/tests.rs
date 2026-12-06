@@ -4745,7 +4745,7 @@ async fn the_launch_start_retries_four_times_150_300_600_ms_apart() {
     search.fail("no daemon exe");
     let launch = h.launch_start();
     for (n, gap) in LAUNCH_RETRY_GAPS.iter().enumerate() {
-        wait_for("an attempt", || {
+        wait_for(&format!("attempt {}'s {gap:?} gap", n + 1), || {
             search.searches() == n + 1 && h.clock.sleeper_due_in(*gap)
         })
         .await;

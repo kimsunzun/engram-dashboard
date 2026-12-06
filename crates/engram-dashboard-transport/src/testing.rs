@@ -94,7 +94,8 @@ impl ManualClock {
     }
 
     /// Whether a live sleeper is due exactly `d` from now. ★Wait on this before `advance`★ when the test means one timer — an advance
-    /// made before that timer is armed is lost (the timer counts from the new time and never fires), and the test hangs.
+    /// made before that timer is armed is lost: the timer counts from the new time and fires only if the clock is advanced again, so
+    /// the test runs into its real-time guard. ★Identifies the timer only if no other sleeper shares that deadline★.
     pub fn sleeper_due_in(&self, d: Duration) -> bool {
         let mut st = self.inner.lock().unwrap();
         st.prune();
@@ -1220,6 +1221,20 @@ mod tests {
         assert_eq!(clock.sleepers(), 1);
         drop(kept);
         assert_eq!(clock.sleepers(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_sleeper_is_due_in_exactly_its_remaining_time_and_not_once_dropped() {
+        let clock = ManualClock::new();
+        assert!(!clock.sleeper_due_in(Duration::from_millis(300)), "nothing armed yet");
+        let sleep = clock.sleep(Duration::from_millis(300));
+        assert!(clock.sleeper_due_in(Duration::from_millis(300)));
+        assert!(!clock.sleeper_due_in(Duration::from_millis(299)));
+        clock.advance(Duration::from_millis(100));
+        assert!(clock.sleeper_due_in(Duration::from_millis(200)), "the deadline stays fixed");
+        assert!(!clock.sleeper_due_in(Duration::from_millis(300)));
+        drop(sleep);
+        assert!(!clock.sleeper_due_in(Duration::from_millis(200)), "a dropped timer is not due");
     }
 
     #[tokio::test]
