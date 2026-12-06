@@ -46,7 +46,7 @@ const switchTabSpy = vi.fn(async () => undefined)
 const closeTabSpy = vi.fn(async () => undefined)
 const NEW_WINDOW = { window: 'slot-popup-0a1b2c3d-1', window_id: '7d2f0b8e-1c3a-4f5e-9b6d-2a4c6e8f0a1b', number: 2 }
 const createWindowSpy = vi.fn(async () => NEW_WINDOW)
-/** Imitates the shell `window_control` answer — every field is true, so it shows whether each command trimmed it to the bus answer shape. `close` is main = hide. */
+/** Imitates the shell `window_control` answer — every field is set (booleans true, `ui` too), so it shows whether each command trimmed it to the bus answer shape. `close` is main = hide. */
 const controlWindowSpy = vi.fn(
   async (window: string, action: WindowControlAction, ifEmpty?: boolean): Promise<WindowControlOutcome> => ({
     deferred: true,
@@ -54,6 +54,7 @@ const controlWindowSpy = vi.fn(
     shown_all: true,
     focused: true,
     close: action !== 'close' ? null : window === 'main' ? 'hidden_all' : ifEmpty ? 'kept' : 'closed',
+    ui: 'building',
   }),
 )
 const renameTabSpy = vi.fn(async () => undefined)
@@ -229,7 +230,7 @@ describe('tabCommands routing (window resolution)', () => {
 
   it.each([
     ['window.hideAll', 'hide_all', {}],
-    ['window.showAll', 'show_all', { focused: true }],
+    ['window.showAll', 'show_all', { focused: true, ui: 'building' }],
   ] as const)('%s → window_control %s · does not pick a window by the window argument and fills this window label', async (id, action, answer) => {
     window.location.hash = `#/popup?window=${POPUP}`
     for (const w of [undefined, null, 'main', POPUP_ID]) {
@@ -350,23 +351,33 @@ describe('layout.setSlotContent variant shape validation', () => {
     expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's1', { type: 'agent', agent_id: 'a-1' })
   })
 
-  it('unit variants (empty/agent_list/preset_palette) pass without extra fields', () => {
+  it('unit variants (empty/agent_list) pass without extra fields', () => {
     run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'empty' } })
     run('layout.setSlotContent', { viewId: 'v1', slotId: 's2', content: { type: 'agent_list' } })
-    run('layout.setSlotContent', { viewId: 'v1', slotId: 's3', content: { type: 'preset_palette' } })
     expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's1', { type: 'empty' })
     expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's2', { type: 'agent_list' })
-    expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's3', { type: 'preset_palette' })
+  })
+
+  it('the reference_graph unit variant passes the whitelist · its tag folds to the declared spelling', () => {
+    run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'reference_graph' } })
+    run('layout.setSlotContent', { viewId: 'v1', slotId: 's2', content: { type: 'Reference_Graph' } })
+    expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's1', { type: 'reference_graph' })
+    expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's2', { type: 'reference_graph' })
+  })
+
+  it('the removed kind preset_palette is refused by the whitelist', () => {
+    expect(() =>
+      run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'preset_palette' } }),
+    ).toThrow(/SlotContent variant/)
+    expect(setSlotContentSpy).not.toHaveBeenCalled()
   })
 
   // ★Case-insensitive acceptance + normalization to the declared spelling★: the tag flowing to the store and backend must be the declared spelling of the SlotContent union, not the caller's (wire bytes identical).
   it('type accepted case-insensitively → normalized to the declared spelling and routed', () => {
     run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'EMPTY' } })
     run('layout.setSlotContent', { viewId: 'v1', slotId: 's2', content: { type: 'Agent_List' } })
-    run('layout.setSlotContent', { viewId: 'v1', slotId: 's3', content: { type: 'PRESET_PALETTE' } })
     expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's1', { type: 'empty' })
     expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's2', { type: 'agent_list' })
-    expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's3', { type: 'preset_palette' })
   })
 
   it('agent variant folds only the tag and carries agent_id as is', () => {

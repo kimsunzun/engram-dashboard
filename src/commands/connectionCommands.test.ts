@@ -1,4 +1,4 @@
-// connection.status · connection.reconnect · daemon.stop — the band's LLM path (TRD S36 §3-6).
+// connection.status · connection.reconnect — the band's LLM path (TRD S36 §3-6). No LLM path stops the daemon (ADR-0451).
 //
 // The registration is checked through the manifest (`./contributions`, the reason = the head of
 // renderModeCommands.test.ts) in a main and in a popout window; the replies with fake dependencies.
@@ -6,7 +6,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { Band } from '../../src-tauri/bindings/Band'
-import type { DaemonShutdownReply } from '../../src-tauri/bindings/DaemonShutdownReply'
 import type { AgentClient, ConnectionState } from '../api/agentClient'
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -24,10 +23,9 @@ vi.mock('../api/clientFactory', () => ({
   agentClient: new Proxy({}, { get: () => vi.fn(async () => undefined) }),
   getAgentClient: vi.fn(),
   getDaemonControl: vi.fn(),
-  bootstrapDaemonIfNeeded: vi.fn(async () => undefined),
 }))
 
-const IDS = ['connection.status', 'connection.reconnect', 'daemon.stop']
+const IDS = ['connection.status', 'connection.reconnect']
 const PLAIN: Band = { kind: 'not_connected', refused: false }
 const VERSION: Band = { kind: 'version', can_stop: false }
 
@@ -47,8 +45,11 @@ describe('connection commands — main window only', () => {
   }
 
   it('come in through the manifest in the main window, off the bus (no `help`)', async () => {
-    const cmds = (await registeredIn('#/')).filter(c => IDS.includes(c.id))
+    const all = await registeredIn('#/')
+    const cmds = all.filter(c => IDS.includes(c.id))
     expect(cmds.map(c => c.id).sort()).toEqual([...IDS].sort())
+    // ADR-0451: agents cannot stop the daemon — no in-page stop either.
+    expect(all.map(c => c.id)).not.toContain('daemon.stop')
     for (const c of cmds) expect(c.help, c.id).toBeUndefined()
   })
 
@@ -68,23 +69,20 @@ describe('connection commands — replies', () => {
       connectionState: initial.state,
       connectionBand: initial.band,
       connectionError: initial.error ?? null,
-      disconnect: vi.fn(),
     }
   }
 
   async function install(
     client: ReturnType<typeof fakeClient>,
-    deps: { start?: () => Promise<unknown>; shutdown?: () => Promise<DaemonShutdownReply> } = {},
+    deps: { start?: () => Promise<unknown> } = {},
   ) {
     vi.resetModules()
     window.location.hash = '#/popup?window=slot-popup-1' // keep the module's own registration out
     registry = await import('./registry')
     const { registerConnectionCommands } = await import('./connectionCommands')
     const start = vi.fn(deps.start ?? (async () => undefined))
-    const closed = async (): Promise<DaemonShutdownReply> => ({ outcome: 'closed', reason: null })
-    const shutdown = vi.fn(deps.shutdown ?? closed)
-    registerConnectionCommands({ client: client as unknown as AgentClient, start, shutdown })
-    return { start, shutdown }
+    registerConnectionCommands({ client: client as unknown as AgentClient, start })
+    return { start }
   }
 
   it.each<[string, Status, { state: ConnectionState; band: Band | null; text: string | null }]>([
@@ -92,7 +90,7 @@ describe('connection commands — replies', () => {
     [
       'band ① with a start cause',
       { state: 'down', band: PLAIN, error: 'folder problem' },
-      { state: 'down', band: PLAIN, text: '데몬에 연결하지 못했습니다. folder problem' },
+      { state: 'down', band: PLAIN, text: 'Could not connect to the daemon. folder problem' },
     ],
     [
       'band ① refused',
@@ -100,7 +98,7 @@ describe('connection commands — replies', () => {
       {
         state: 'down',
         band: { kind: 'not_connected', refused: true },
-        text: '데몬에 연결하지 못했습니다. 데몬이 이 앱의 인증을 거절했습니다',
+        text: 'Could not connect to the daemon. The daemon refused authentication from this app.',
       },
     ],
     [
@@ -109,7 +107,7 @@ describe('connection commands — replies', () => {
       {
         state: 'reconnecting',
         band: VERSION,
-        text: '데몬에 연결하지 못했습니다. 실행 중인 데몬이 이 앱과 버전이 다릅니다. 데몬을 끈 뒤 다시 연결하세요',
+        text: 'Could not connect to the daemon. The running daemon is a different version from this app. Stop the daemon, then reconnect.',
       },
     ],
     ['no band while down (boot hold)', { state: 'down', band: null, error: 'folder problem' }, { state: 'down', band: null, text: null }],
@@ -148,24 +146,5 @@ describe('connection commands — replies', () => {
       },
     })
     await expect(registry.run('connection.reconnect')).rejects.toBe(boom)
-  })
-
-  it('daemon.stop passes the shutdown reply through and never disconnects', async () => {
-    const client = fakeClient({ state: 'down', band: VERSION })
-    const { shutdown } = await install(client, {
-      shutdown: async (): Promise<DaemonShutdownReply> => ({ outcome: 'timeout', reason: 'still_running' }),
-    })
-    await expect(registry.run('daemon.stop')).resolves.toEqual({ outcome: 'timeout', reason: 'still_running' })
-    expect(shutdown).toHaveBeenCalledTimes(1)
-    expect(client.disconnect).not.toHaveBeenCalled()
-  })
-
-  it('daemon.stop passes a failed command through', async () => {
-    await install(fakeClient({ state: 'down', band: null }), {
-      shutdown: async () => {
-        throw 'state not managed'
-      },
-    })
-    await expect(registry.run('daemon.stop')).rejects.toBe('state not managed')
   })
 })

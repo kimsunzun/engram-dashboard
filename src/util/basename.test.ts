@@ -1,4 +1,4 @@
-// ADR-0061: the cwd basename derivation rule. The single source of PresetPalette · AgentList display names.
+// ADR-0061: the cwd basename derivation rule — the single source of path display names.
 
 import { describe, expect, it } from 'vitest'
 
@@ -40,11 +40,11 @@ describe('basename (cwd display name derivation)', () => {
 describe('basename — blank path in the current UI language', () => {
   it('follows a language switch', () => {
     try {
-      expect(basename('')).toBe('(경로 없음)')
-      setLanguage('en')
       expect(basename('')).toBe('(no path)')
-    } finally {
       setLanguage('ko')
+      expect(basename('')).toBe('(경로 없음)') // hangul-ok
+    } finally {
+      setLanguage('en')
     }
   })
 })

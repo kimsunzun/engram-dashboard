@@ -2,9 +2,10 @@
 # scripts/build-release.ps1 — ADR-0100 release packaging (portable-folder-only).
 #
 # ★ADR-0100 invariant (this script owns it) — co-location★
-#   A release ships not as an installer/sidecar but as "only what is needed in one folder". The three exes and prompts/
+#   A release ships not as an installer/sidecar but as "only what is needed in one folder". The four exes, prompts/ and builtin/
 #   **must live together in the same directory (release/)** so that they can find each other at runtime:
 #     - The running app (engram-dashboard.exe) spawns the sibling engram-dashboard-daemon.exe.
+#     - The tray-only launcher (engram-tray.exe) starts the sibling engram-dashboard.exe with --hidden (ADR-0443).
 #     - The daemon finds the sibling engram.exe (control-plane CLI) with locate_send_exe(current_exe().parent()) (ADR-0086 F1).
 #       ★The source of truth for that file name is the agent's CLI_EXE_NAME★ — the manifest below is a hand copy of that value.
 #       A mismatch usually breaks loudly: if the [[bin]] is renamed, the --bin argument of the build step below fails, and if only the constant
@@ -13,10 +14,13 @@
 #       clean target/release, so if an exe with the old name is left over and you fix only the manifest below to that old name,
 #       both the existence check and the tripwire pass and **that stale binary gets packaged as is** (even though the build did not
 #       update that file). When you fix the manifest, check the output directory too.
-#     - The daemon resolves the priming file prompts/agent-priming.md relative to find_install_root (ADR-0092).
+#     - builtin/ is the asset library's built-in folder (engram/…, the priming builtin/instructions/priming.md included),
+#       found relative to find_install_root (data_dir::find_builtin_dir — ADR-0327 · ADR-0370). The file list is $ExpectedBuiltins below,
+#       which tests keep equal to the code's set (asset-library builtin.rs · daemon data_dir.rs). A missing built-in will not
+#       block a launch (it is stood in for — ADR-0361), so the tripwire below is what keeps a release from shipping without one.
 #       That rule looks for .git·[workspace] markers among the exe's ancestors regardless of build mode — for a release folder assembled
-#       outside the checkout there is no marker, so install_root = the exe directory, and for one inside a checkout like launch\release of launch\빌드.bat,
-#       it is that checkout's root, so it reads the repository's prompts/ rather than the distribution folder's.
+#       outside the checkout there is no marker, so install_root = the exe directory, and for one inside a checkout like launch\release of launch\build.bat,
+#       it is that checkout's root, so it reads the repository's prompts/ and builtin/ rather than the distribution folder's.
 #     - The daemon reads prompts/engram-help.md, the body of the `engram help` screen, with the **same anchor** on every request and serves it as /control/help
 #       (ADR-0092-family externalization · ADR-0285 — engram.exe only asks the daemon for the screen and does not read this file).
 #       ★There is no copy★ — in a distribution missing this file, every help call is answered with a bounce (INTERNAL). The tripwire below is the
@@ -45,11 +49,17 @@ if (-not [string]::IsNullOrWhiteSpace($OutDir)) {
     $ReleaseDir = Join-Path $ProjectRoot 'release'
 }
 $PromptsSrc  = Join-Path $ProjectRoot 'prompts'
+# The daemon's data_dir::BUILTIN_DIR — a daemon test reads this line.
+$BuiltinDirName = 'builtin'
+$BuiltinSrc  = Join-Path $ProjectRoot $BuiltinDirName
 # $TargetRel (the cargo output release directory) is not hardcoded — it is fixed below by measuring with cargo metadata (FIX-2).
 
-# ── manifest: the exact set that goes into the release folder (single source). exe = from target/release, prompt = from prompts/, doc = from the step (0) output. ──
-$ExpectedExes    = @('engram-dashboard.exe', 'engram-dashboard-daemon.exe', 'engram.exe')
-$ExpectedPrompts = @('agent-priming.md', 'engram-help.md')
+# ── manifest: the exact set that goes into the release folder (single source). exe = from target/release, prompt = from prompts/, built-in = from builtin/, doc = from the step (0) output. ──
+$ExpectedExes    = @('engram-dashboard.exe', 'engram-dashboard-daemon.exe', 'engram.exe', 'engram-tray.exe')
+$ExpectedPrompts = @('engram-help.md')
+# Paths relative to builtin/, '/'-separated — the file names are the asset library's builtin::file_of (B14).
+# ADR-0368
+$ExpectedBuiltins = @('presets/default.yaml', 'instructions/priming.md', 'settings/default.yaml')
 # ADR-0294 · ADR-0100: third-party license notices — the runtime does not read them, so they are unrelated to the co-location invariant above, and are only
 #   shipped at the top level next to the exes (the manifest tripwire sees them together with the other items). Not kept in the repository — step (0) below regenerates them on every build.
 $NoticeName      = 'THIRD_PARTY_LICENSES.txt'
@@ -142,15 +152,16 @@ if (-not (Test-Path (Join-Path $ProjectRoot 'dist\index.html'))) {
     Fail 'dist/index.html missing — the beforeBuildCommand (frontend build) of tauri build did not produce its output (risk of a failed embed)'
 }
 
-# ── (a) Release binaries: daemon + CLI ─────────────────────────────────────────────────────────
+# ── (a) Release binaries: daemon + CLI + tray launcher ─────────────────────────────────────────────────────────
 #   The daemon and the CLI are **two packages** separate from the UI app (engram-dashboard-daemon · engram-dashboard-cli — ADR-0273)
-#    — tauri build does not build them, so they are compiled separately.
-#   Build only with an **explicit --bin** (the measurement-only bins (saturation-pilot/priming-smoke/roundtrip-smoke)
+#    — tauri build does not build them, so they are compiled separately. The tray launcher (engram-dashboard-tray-launch → engram-tray.exe,
+#    ADR-0443) is a third package, built the same way with its own call.
+#   Build only with an **explicit --bin** (the measurement-only bins (saturation-pilot/roundtrip-smoke)
 #    are already excluded from the release graph by required-features=test-harness, but an explicit --bin shuts out any chance of them flowing in).
 #   ★--all-targets forbidden★: through the unification of the daemon crate's self-dev-dependency (test-harness · test-support), the
 #    yield-seam hook can get baked into the operational binary, and the daemon lib of that call is built holding even the in-process test server
 #    (Cargo.toml warning · ADR-0286). The commands below do not use --all-targets.
-#   ★Do not put the two calls in one Invoke-Step block★: Invoke-Step looks at $LASTEXITCODE only once after the block ends
+#   ★Do not put these calls in one Invoke-Step block★: Invoke-Step looks at $LASTEXITCODE only once after the block ends
 #    — the success of the later call covers up the failure of the earlier one, and the existence check below accepts a stale exe left by a previous build.
 #    Nor are they merged into one cargo call (two -p) — the shipped engram.exe must be built with the CLI package's own graph (the one
 #    that `-p engram-dashboard-cli` alone measures in tests), but with one call the features merge and it is built with the daemon's feature set. The two builds
@@ -164,6 +175,10 @@ Invoke-Step 'cargo build cli (engram-dashboard-cli)' {
     & cargo build --release --manifest-path (Join-Path $ProjectRoot 'Cargo.toml') `
         -p engram-dashboard-cli --bin engram
 }
+Invoke-Step 'cargo build tray launcher (engram-dashboard-tray-launch)' {
+    & cargo build --release --manifest-path (Join-Path $ProjectRoot 'Cargo.toml') `
+        -p engram-dashboard-tray-launch --bin engram-tray
+}
 
 # ── Confirm output exe locations (no assuming — check that the actual files exist) ───────────────────────────────────
 foreach ($exe in $ExpectedExes) {
@@ -172,7 +187,11 @@ foreach ($exe in $ExpectedExes) {
 }
 foreach ($md in $ExpectedPrompts) {
     $p = Join-Path $PromptsSrc $md
-    if (-not (Test-Path $p)) { Fail "priming source missing: $p" }
+    if (-not (Test-Path $p)) { Fail "prompt source missing: $p" }
+}
+foreach ($rel in $ExpectedBuiltins) {
+    $p = Join-Path $BuiltinSrc $rel
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Fail "built-in source missing: $p" }
 }
 foreach ($doc in $ExpectedDocs) {
     $p = Join-Path $DocsSrc $doc
@@ -185,7 +204,7 @@ foreach ($doc in $ExpectedDocs) {
 #   running from that folder, the daemon holds data\daemon\run\daemon.json (ADR-0135 — no delete sharing), so the deletion is
 #   refused, but by measurement the registry had already been deleted before that (measured in the layout where the registry was data\agents.json —
 #   not re-measured at the current location data\daemon\state\). Result = only the agent registry is lost, and the build cannot even
-#   start, with a raw PowerShell error. `launch\빌드.bat` does not taskkill and `launch\실행.bat` launches the app from the same
+#   start, with a raw PowerShell error. `launch\build.bat` does not taskkill and `launch\run.bat` launches the app from the same
 #   folder, so "run it, then build again" is an ordinary entry path.
 #   ★Do not fix this by quietly preserving data★: the clean regeneration deleting data with it is the behavior the ADR
 #   intended. What is fixed here is only **stopping midway**, so it is refused before anything is touched.
@@ -222,16 +241,23 @@ if (Test-Path $ReleaseDir) {
 New-Item -ItemType Directory -Path $ReleaseDir | Out-Null
 $ReleasePrompts = Join-Path $ReleaseDir 'prompts'
 New-Item -ItemType Directory -Path $ReleasePrompts | Out-Null
+$ReleaseBuiltin = Join-Path $ReleaseDir $BuiltinDirName
+New-Item -ItemType Directory -Path $ReleaseBuiltin | Out-Null
 
 # ── (c) Copy only the manifest (nothing else) ───────────────────────────────────────────
 foreach ($exe in $ExpectedExes)    { Copy-Item (Join-Path $TargetRel $exe) $ReleaseDir }
 foreach ($md in $ExpectedPrompts)  { Copy-Item (Join-Path $PromptsSrc $md) $ReleasePrompts }
+foreach ($rel in $ExpectedBuiltins) {
+    $dest = Join-Path $ReleaseBuiltin $rel
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
+    Copy-Item -LiteralPath (Join-Path $BuiltinSrc $rel) -Destination $dest
+}
 foreach ($doc in $ExpectedDocs)    { Copy-Item (Join-Path $DocsSrc $doc) $ReleaseDir }
 
 # ── (d) Verify the manifest (tripwire): whether release/ is exactly the expected set — both missing and extra fail ───────
 $errors = @()
 
-# Top level: exactly the $ExpectedExes + $ExpectedDocs files + one prompts/ directory. Any other file or directory is a stray.
+# Top level: exactly the $ExpectedExes + $ExpectedDocs files + the prompts/ and builtin/ directories. Any other file or directory is a stray.
 # FIX-3: only enumerating hidden/system items too with -Force makes the tripwire's strictness actually hold (prevents evading it with a hidden stray).
 $topFiles = @(Get-ChildItem -Force -File      -Path $ReleaseDir | ForEach-Object Name)
 $topDirs  = @(Get-ChildItem -Force -Directory -Path $ReleaseDir | ForEach-Object Name)
@@ -243,10 +269,13 @@ foreach ($top in $ExpectedTopFiles) {
 foreach ($f in $topFiles) {
     if ($ExpectedTopFiles -notcontains $f) { $errors += "extra (top file): $f" }
 }
+$ExpectedTopDirs = @('prompts', $BuiltinDirName)
 foreach ($d in $topDirs) {
-    if ($d -ne 'prompts') { $errors += "extra (top dir): $d" }
+    if ($ExpectedTopDirs -notcontains $d) { $errors += "extra (top dir): $d" }
 }
-if ($topDirs -notcontains 'prompts') { $errors += 'missing (top dir): prompts/' }
+foreach ($d in $ExpectedTopDirs) {
+    if ($topDirs -notcontains $d) { $errors += "missing (top dir): $d/" }
+}
 
 # prompts/: exactly the .md files of $ExpectedPrompts, no subdirectories. ★Do not count them here★ — a number that was counted
 #   falls behind every time the manifest grows (it actually did). The source of truth is the $ExpectedPrompts array above itself.
@@ -260,6 +289,29 @@ if (Test-Path $ReleasePrompts) {
         if ($ExpectedPrompts -notcontains $f) { $errors += "extra (prompts file): $f" }
     }
     foreach ($d in $pDirs) { $errors += "extra (prompts dir): $d" }
+}
+
+# builtin/: exactly the files of $ExpectedBuiltins (compared as '/'-separated relative paths), and no directory that is
+#   not the parent of one of them — an empty stray folder would pass a file-only comparison.
+if (Test-Path $ReleaseBuiltin) {
+    $relOf = { param($full) $full.Substring($ReleaseBuiltin.Length + 1).Replace('\', '/') }
+    $bFiles = @(Get-ChildItem -Force -Recurse -File      -Path $ReleaseBuiltin | ForEach-Object { & $relOf $_.FullName })
+    $bDirs  = @(Get-ChildItem -Force -Recurse -Directory -Path $ReleaseBuiltin | ForEach-Object { & $relOf $_.FullName })
+    $expectedBDirs = @()
+    foreach ($rel in $ExpectedBuiltins) {
+        for ($cut = $rel.LastIndexOf('/'); $cut -gt 0; $cut = $rel.LastIndexOf('/', $cut - 1)) {
+            $expectedBDirs += $rel.Substring(0, $cut)
+        }
+    }
+    foreach ($rel in $ExpectedBuiltins) {
+        if ($bFiles -notcontains $rel) { $errors += "missing (builtin): $rel" }
+    }
+    foreach ($f in $bFiles) {
+        if ($ExpectedBuiltins -notcontains $f) { $errors += "extra (builtin file): $f" }
+    }
+    foreach ($d in $bDirs) {
+        if ($expectedBDirs -notcontains $d) { $errors += "extra (builtin dir): $d" }
+    }
 }
 
 if ($errors.Count -gt 0) {

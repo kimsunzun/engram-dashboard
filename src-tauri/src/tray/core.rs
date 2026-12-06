@@ -2,13 +2,16 @@
 // hangul-ok-begin
 //! Purity invariant: zero tauri/discovery imports — only slices/enums (CLAUDE.md 「코어 격리」).
 // hangul-ok-end
-//! Seams of the Launcher/DaemonProbe/dispatch kind are deliberately absent — in the integrated app the tray handler calls the discovery command directly (ADR-0026, TRD §2). There is no QuitTray in the menu because tray = app integration makes it meaningless (ADR-0026).
-//! The show_main_ui/hide_main_ui actions·commands are kept: only the ShowUi/HideUi menu item was removed
+//! Seams of the Launcher/DaemonProbe kind are deliberately absent — in the integrated app the tray handler calls the daemon client directly (ADR-0026). There is no QuitTray in the menu because tray = app integration makes it meaningless (ADR-0026).
+//! The menu (ADR-0444): 「Open main window」 (the same show as the left click), one daemon item whose label and enabled state follow
+//!   [`daemon_item`], two check items, 「Quit」 — every item's text, enabled state and mark come from [`item_views`].
 // hangul-ok-begin
-//! (the tray left click replaces it), and LLM/cdp control (CLAUDE.md 「LLM-우선 제어」) keeps using the same actions functions.
+//! LLM/cdp control (CLAUDE.md 「LLM-우선 제어」) reaches the same actions through commands, not through the menu.
 // hangul-ok-end
 
+use crate::daemon_client::op::DaemonOp;
 use crate::layout::MAIN_WINDOW_LABEL;
+use crate::ui_text::{tray_label, Lang};
 
 // ── Menu intent ──────────────────────────────────────────────────────────────────
 
@@ -16,33 +19,155 @@ use crate::layout::MAIN_WINDOW_LABEL;
 // on this intent (CLAUDE.md 「LLM-우선 제어」). // hangul-ok
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
-    StartDaemon,
-    StopDaemon,
-    QuitApp,
+    OpenMainWindow,
+    /// The one daemon item — what a click does depends on the item last rendered ([`daemon_click`]).
+    ToggleDaemon,
     ToggleAutostart,
+    ToggleStartOnLaunch,
+    QuitApp,
 }
 
 impl MenuAction {
     // Stable id — unchanged even if the label changes or follows the UI language (click mapping stays stable); the label is `ui_text::tray_label`.
     pub const fn menu_id(self) -> &'static str {
         match self {
-            MenuAction::StartDaemon => "start_daemon",
-            MenuAction::StopDaemon => "stop_daemon",
-            MenuAction::QuitApp => "quit_app",
+            MenuAction::OpenMainWindow => "open_main_window",
+            MenuAction::ToggleDaemon => "daemon_toggle",
             MenuAction::ToggleAutostart => "toggle_autostart",
+            MenuAction::ToggleStartOnLaunch => "toggle_start_on_launch",
+            MenuAction::QuitApp => "quit_app",
         }
     }
 
-    pub const ALL: [MenuAction; 4] = [
-        MenuAction::StartDaemon,
-        MenuAction::StopDaemon,
+    /// Menu order — the separators sit after [`MenuAction::ToggleDaemon`] and after [`MenuAction::ToggleStartOnLaunch`].
+    // ADR-0444 decision 1
+    pub const ALL: [MenuAction; 5] = [
+        MenuAction::OpenMainWindow,
+        MenuAction::ToggleDaemon,
         MenuAction::ToggleAutostart,
+        MenuAction::ToggleStartOnLaunch,
         MenuAction::QuitApp,
     ];
 }
 
 pub fn action_for_menu_id(id: &str) -> Option<MenuAction> {
     MenuAction::ALL.into_iter().find(|a| a.menu_id() == id)
+}
+
+// ── The daemon item and the menu render (pure) ─────────────────────────────────────────────
+
+/// The daemon item's four states — the two transitional ones are disabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonItem {
+    Start,
+    Starting,
+    Stop,
+    Stopping,
+}
+
+impl DaemonItem {
+    #[cfg(test)]
+    pub const ALL: [DaemonItem; 4] = [
+        DaemonItem::Start,
+        DaemonItem::Starting,
+        DaemonItem::Stop,
+        DaemonItem::Stopping,
+    ];
+
+    pub const fn enabled(self) -> bool {
+        matches!(self, DaemonItem::Start | DaemonItem::Stop)
+    }
+}
+
+/// The daemon item for the tray's liveness (`None` = not probed yet) and the operation in flight.
+// ADR-0444 decision 2: an operation in flight wins over liveness — `DaemonOp` already resolves a start racing a stop to `Stopping`.
+pub fn daemon_item(alive: Option<bool>, op: DaemonOp) -> DaemonItem {
+    match (op, alive) {
+        (DaemonOp::Stopping, _) => DaemonItem::Stopping,
+        (DaemonOp::Starting, _) => DaemonItem::Starting,
+        (DaemonOp::Idle, Some(true)) => DaemonItem::Stop,
+        (DaemonOp::Idle, Some(false) | None) => DaemonItem::Start,
+    }
+}
+
+/// The liveness a render shows: `alive` as the tray last applied it, except that a start find newer than the last one applied
+///   (`found` = the op watch's last find sequence, `applied_find` = the last applied, 0 = none) counts as alive once the start is
+///   over (`Idle`).
+// ADR-0444: a render posted earlier can run after the start shows `Idle` and before the op watch applies the find — reading the
+//   cached liveness alone it would show an enabled 「Start」 for a daemon the start just found.
+pub fn shown_alive(
+    alive: Option<bool>,
+    op: DaemonOp,
+    found: Option<u64>,
+    applied_find: u64,
+) -> Option<bool> {
+    if op == DaemonOp::Idle && found.is_some_and(|seq| seq > applied_find) {
+        Some(true)
+    } else {
+        alive
+    }
+}
+
+/// What a click on the daemon item asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonRequest {
+    Start,
+    Stop,
+}
+
+/// A click on the daemon item — `rendered` = the item last rendered, `op` = the operation in flight at click time; `None` = a no-op.
+// ADR-0444 decision 5: it acts on what the person read, never on a fresh probe (a probe could turn a click on 「Stop daemon」 into a
+//   start); a click while an operation runs (a stale click) does nothing.
+pub fn daemon_click(rendered: DaemonItem, op: DaemonOp) -> Option<DaemonRequest> {
+    match (rendered, op) {
+        (_, DaemonOp::Starting | DaemonOp::Stopping) => None,
+        (DaemonItem::Start, DaemonOp::Idle) => Some(DaemonRequest::Start),
+        (DaemonItem::Stop, DaemonOp::Idle) => Some(DaemonRequest::Stop),
+        (DaemonItem::Starting | DaemonItem::Stopping, DaemonOp::Idle) => None,
+    }
+}
+
+/// The values one render shows, each read when the render runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuView {
+    pub daemon: DaemonItem,
+    /// The 「Start at sign-in」 mark ([`sign_in_mark`]).
+    pub sign_in: bool,
+    /// The effective `daemon.startOnLaunch`.
+    pub start_on_launch: bool,
+}
+
+/// The 「Start at sign-in」 mark — the registry entry read now, or the mark last rendered when it could not be read.
+// ADR-0444 decision 6: never the mark as the click left it — muda flips it before the click is dispatched, so after a failed write
+//   and a failed read it would show a change that was not written.
+pub fn sign_in_mark(read: Option<bool>, last_rendered: bool) -> bool {
+    read.unwrap_or(last_rendered)
+}
+
+/// What a render writes into one menu item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemView {
+    pub action: MenuAction,
+    pub text: &'static str,
+    pub enabled: bool,
+    /// The check mark — `None` for a plain item.
+    pub checked: Option<bool>,
+}
+
+/// Every item's text, enabled state and mark in `lang`, in [`MenuAction::ALL`] order.
+// ADR-0444 decision 4: one render writes all of it from the current language and the current values, so a language change cannot
+//   reset a state label and a state change cannot reset the language.
+pub fn item_views(lang: Lang, view: MenuView) -> [ItemView; 5] {
+    MenuAction::ALL.map(|action| ItemView {
+        action,
+        text: tray_label(lang, action, view.daemon),
+        enabled: action != MenuAction::ToggleDaemon || view.daemon.enabled(),
+        checked: match action {
+            MenuAction::ToggleAutostart => Some(view.sign_in),
+            MenuAction::ToggleStartOnLaunch => Some(view.start_on_launch),
+            MenuAction::OpenMainWindow | MenuAction::ToggleDaemon | MenuAction::QuitApp => None,
+        },
+    })
 }
 
 // ── State → display mapping (pure) ─────────────────────────────────────────────────────────
@@ -133,19 +258,149 @@ mod tests {
     #[test]
     fn toggle_autostart_id_label_roundtrip() {
         assert_eq!(MenuAction::ToggleAutostart.menu_id(), "toggle_autostart");
-        use crate::ui_text::{tray_label, Lang};
         assert_eq!(
-            tray_label(Lang::Ko, MenuAction::ToggleAutostart),
-            "부팅 시 자동 시작" // hangul-ok: the Korean UI table
+            tray_label(Lang::Ko, MenuAction::ToggleAutostart, DaemonItem::Start),
+            "로그인 시 시작" // hangul-ok: the Korean UI table
         );
         assert_eq!(
-            tray_label(Lang::En, MenuAction::ToggleAutostart),
+            tray_label(Lang::En, MenuAction::ToggleAutostart, DaemonItem::Start),
             "Start at sign-in"
         );
         assert_eq!(
             action_for_menu_id("toggle_autostart"),
             Some(MenuAction::ToggleAutostart)
         );
+    }
+
+    // ADR-0444 decision 1: the ids and the order of the menu.
+    #[test]
+    fn the_menu_ids_and_order() {
+        assert_eq!(
+            MenuAction::ALL.map(MenuAction::menu_id),
+            [
+                "open_main_window",
+                "daemon_toggle",
+                "toggle_autostart",
+                "toggle_start_on_launch",
+                "quit_app",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_daemon_item_follows_the_operation_first_then_liveness() {
+        use DaemonOp::{Idle, Starting, Stopping};
+        let table = [
+            (Some(true), Stopping, DaemonItem::Stopping),
+            (Some(false), Stopping, DaemonItem::Stopping),
+            (None, Stopping, DaemonItem::Stopping),
+            (Some(true), Starting, DaemonItem::Starting),
+            (Some(false), Starting, DaemonItem::Starting),
+            (None, Starting, DaemonItem::Starting),
+            (Some(true), Idle, DaemonItem::Stop),
+            (Some(false), Idle, DaemonItem::Start),
+            (None, Idle, DaemonItem::Start),
+        ];
+        for (alive, op, item) in table {
+            assert_eq!(daemon_item(alive, op), item, "{alive:?} {op:?}");
+        }
+        let enabled: Vec<DaemonItem> = DaemonItem::ALL
+            .into_iter()
+            .filter(|item| item.enabled())
+            .collect();
+        assert_eq!(enabled, [DaemonItem::Start, DaemonItem::Stop]);
+    }
+
+    // ADR-0444: a render between the start's `Idle` and the op watch applying its find shows 「Stop」, not an enabled 「Start」.
+    #[test]
+    fn a_find_not_applied_yet_shows_alive_once_the_start_is_over() {
+        use DaemonOp::{Idle, Starting, Stopping};
+        let down = Some(false);
+        assert_eq!(shown_alive(down, Idle, Some(1), 0), Some(true));
+        assert_eq!(
+            daemon_item(shown_alive(down, Idle, Some(1), 0), Idle),
+            DaemonItem::Stop
+        );
+        assert_eq!(shown_alive(down, Idle, Some(1), 1), down, "already applied");
+        assert_eq!(shown_alive(None, Idle, Some(2), 1), Some(true));
+        assert_eq!(shown_alive(down, Idle, None, 0), down, "no find yet");
+        assert_eq!(shown_alive(down, Starting, Some(1), 0), down);
+        assert_eq!(shown_alive(down, Stopping, Some(1), 0), down);
+    }
+
+    #[test]
+    fn a_daemon_click_acts_on_the_rendered_item_and_never_while_an_operation_runs() {
+        use DaemonOp::{Idle, Starting, Stopping};
+        for item in DaemonItem::ALL {
+            for op in [Starting, Stopping] {
+                assert_eq!(daemon_click(item, op), None, "{item:?} {op:?}");
+            }
+        }
+        assert_eq!(
+            daemon_click(DaemonItem::Start, Idle),
+            Some(DaemonRequest::Start)
+        );
+        assert_eq!(
+            daemon_click(DaemonItem::Stop, Idle),
+            Some(DaemonRequest::Stop)
+        );
+        assert_eq!(daemon_click(DaemonItem::Starting, Idle), None);
+        assert_eq!(daemon_click(DaemonItem::Stopping, Idle), None);
+    }
+
+    fn view(daemon: DaemonItem) -> MenuView {
+        MenuView {
+            daemon,
+            sign_in: true,
+            start_on_launch: false,
+        }
+    }
+
+    fn daemon_view(lang: Lang, daemon: DaemonItem) -> ItemView {
+        item_views(lang, view(daemon))[1]
+    }
+
+    #[test]
+    fn the_render_keeps_the_state_on_a_language_change_and_the_language_on_a_state_change() {
+        let stopping = daemon_view(Lang::En, DaemonItem::Stopping);
+        assert_eq!(
+            (stopping.action, stopping.text, stopping.enabled),
+            (MenuAction::ToggleDaemon, "Stopping daemon…", false)
+        );
+        let relabelled = daemon_view(Lang::Ko, DaemonItem::Stopping);
+        assert_eq!(
+            (relabelled.text, relabelled.enabled),
+            ("데몬 끄는 중…", false) // hangul-ok: the Korean UI table
+        );
+        let next = daemon_view(Lang::Ko, DaemonItem::Start);
+        assert_eq!((next.text, next.enabled), ("데몬 켜기", true)); // hangul-ok: the Korean UI table
+        for item in DaemonItem::ALL {
+            let shown = daemon_view(Lang::Ko, item);
+            assert_eq!(shown.text, crate::ui_text::daemon_label(Lang::Ko, item));
+            assert_eq!(shown.enabled, item.enabled());
+        }
+    }
+
+    #[test]
+    fn the_render_sets_only_the_check_items_marks_from_the_values_it_read() {
+        let views = item_views(Lang::En, view(DaemonItem::Stop));
+        assert_eq!(views.map(|v| v.action), MenuAction::ALL);
+        assert_eq!(
+            views.map(|v| v.checked),
+            [None, None, Some(true), Some(false), None]
+        );
+        assert!(views.iter().all(|v| v.enabled));
+    }
+
+    // ADR-0444 decision 6: muda flipped the mark to "on" on the click; the toggle's read failed (nothing written) and so does the
+    //   render's — the mark goes back to what was last rendered, not the flipped one.
+    #[test]
+    fn a_sign_in_entry_that_cannot_be_read_keeps_the_mark_last_rendered() {
+        let last_rendered = false;
+        assert!(!sign_in_mark(None, last_rendered));
+        assert!(sign_in_mark(None, true));
+        assert!(sign_in_mark(Some(true), last_rendered), "a read value wins");
+        assert!(!sign_in_mark(Some(false), true));
     }
 
     #[test]
@@ -169,15 +424,16 @@ mod tests {
                 "{a:?} is missing from MenuAction::ALL — silently dropped from routing"
             );
         }
-        match MenuAction::StartDaemon {
-            MenuAction::StartDaemon => assert_in_all(MenuAction::StartDaemon),
-            MenuAction::StopDaemon => assert_in_all(MenuAction::StopDaemon),
-            MenuAction::QuitApp => assert_in_all(MenuAction::QuitApp),
+        match MenuAction::OpenMainWindow {
+            MenuAction::OpenMainWindow => assert_in_all(MenuAction::OpenMainWindow),
+            MenuAction::ToggleDaemon => assert_in_all(MenuAction::ToggleDaemon),
             MenuAction::ToggleAutostart => assert_in_all(MenuAction::ToggleAutostart),
+            MenuAction::ToggleStartOnLaunch => assert_in_all(MenuAction::ToggleStartOnLaunch),
+            MenuAction::QuitApp => assert_in_all(MenuAction::QuitApp),
         }
         assert_eq!(
             MenuAction::ALL.len(),
-            4,
+            5,
             "variant count and ALL length do not match"
         );
     }
@@ -194,10 +450,10 @@ mod tests {
 
     #[test]
     fn labels_are_unique_and_nonempty() {
-        for lang in crate::ui_text::Lang::ALL {
+        for lang in Lang::ALL {
             let labels: Vec<&str> = MenuAction::ALL
                 .iter()
-                .map(|&a| crate::ui_text::tray_label(lang, a))
+                .map(|&a| tray_label(lang, a, DaemonItem::Start))
                 .collect();
             assert!(
                 labels.iter().all(|l| !l.is_empty()),

@@ -764,8 +764,7 @@ async fn the_control_entrance_waits_from_its_arrival_and_answers_unconfirmed() {
 
 /// An agent manager with no agents — the entrance reads the sender's name from it (falls back to the id).
 fn test_manager() -> Arc<engram_dashboard_agent::manager::AgentManager> {
-    use engram_dashboard_agent::persistence::{FilePresetStore, FileProfileStore};
-    use engram_dashboard_agent::preset::PresetRegistry;
+    use engram_dashboard_agent::persistence::FileProfileStore;
     use engram_dashboard_agent::profile::ProfileRegistry;
     use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
     use engram_dashboard_agent::types::{AgentInfo, AgentStatus};
@@ -782,9 +781,6 @@ fn test_manager() -> Arc<engram_dashboard_agent::manager::AgentManager> {
         Arc::new(NoopSink),
         Arc::new(ProfileRegistry::new(Arc::new(FileProfileStore::new(dir(
             "prof",
-        ))))),
-        Arc::new(PresetRegistry::new(Arc::new(FilePresetStore::new(dir(
-            "preset",
         ))))),
         Arc::new(SessionTracker::new(
             TrackerConfig {

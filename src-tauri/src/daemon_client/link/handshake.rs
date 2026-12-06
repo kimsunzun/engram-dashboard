@@ -1,28 +1,63 @@
 //! The shell side of the daemon handshake as a transport [`Handshake`] (TRD S21 trd-3 §6-2 U2 · §3-0 ⑤ · D20 ①). Two steps: `start` sends the Auth frame, the daemon's `Hello` ends the handshake. An `Error` frame before `Hello` ends the handshake as a terminal refusal (`HANDSHAKE_REJECTED` — no retry, no budget): a net-era daemon closed without a close code after it (the current one sends a code), which the transport would read as "could not connect" and retry without limit — the Error frame ends the handshake either way, and no refusal is retried on the local path (ADR-0346). Which refusal it was (token · version · other) is never read from the daemon's text — the text is only logged, masked. Anything else arriving before `Hello` is dropped.
-//! The credential comes from a [`CredentialSlot`] that the same registration's dialer fills on every dial (`link::dialer`) — one attempt's dial and handshake run in that order on one supervisor task, so the credential read for an attempt reaches its Auth frame.
+//! The credential comes from a [`CredentialSlot`] that the same registration's dialer fills on every dial (`link::dialer`) — one attempt's dial and handshake run in that order on one supervisor task, so the credential read for an attempt reaches its Auth frame. The slot also carries the daemon that attempt dialed; the handshake's `Hello` queues it as connected — the transport turns that `Done` into the next `Connected` in the same step, so the queue is in the order of the registration's `Connected` events (ADR-0445).
 // ADR-0310 · ADR-0346
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use engram_dashboard_platform::process::ProcessIdentity;
 use engram_dashboard_protocol::handshake::AuthFrame;
 use engram_dashboard_protocol::{AgentEvent, Secret, PROTOCOL_VERSION};
 use engram_dashboard_transport::{mask_reason, Frame, Handshake, HandshakeStep, RejectKind};
 
 /// The credential the next handshake of one registration sends — shared by that registration's dial (writer) and handshake (reader). Empty until the first dial resolved a live endpoint. `Debug` shows no value ([`Secret`]).
+/// With it, the daemon that dial resolved, and the daemons of the handshakes that ended in `Hello`, oldest first, until the
+///   registration's driver takes each at its `LinkUp` ([`Self::take_connected`]).
 #[derive(Debug, Default)]
-pub struct CredentialSlot(Mutex<Option<Secret>>);
+pub struct CredentialSlot {
+    credential: Mutex<Option<Secret>>,
+    daemon: Mutex<Option<ProcessIdentity>>,
+    connected: Mutex<VecDeque<ProcessIdentity>>,
+}
 
 impl CredentialSlot {
     /// `None` = the endpoint had no credential — the dialer then hands out no link, so the handshake never starts with an empty slot.
     pub(super) fn set(&self, credential: Option<Secret>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = credential;
+        *self
+            .credential
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = credential;
     }
 
     fn get(&self) -> Option<Secret> {
-        self.0
+        self.credential
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The daemon this attempt's dial resolved (as the record named it).
+    pub(super) fn set_daemon(&self, daemon: ProcessIdentity) {
+        *self.daemon.lock().unwrap_or_else(PoisonError::into_inner) = Some(daemon);
+    }
+
+    // The attempt's dial wrote `daemon` before this handshake began, and the next dial of the registration starts only after it.
+    fn handshake_done(&self) {
+        let daemon = *self.daemon.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(daemon) = daemon {
+            self.connected
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push_back(daemon);
+        }
+    }
+
+    /// The daemon of the oldest connection not taken yet — the driver takes one per `LinkUp` of the registration's handle.
+    pub(super) fn take_connected(&self) -> Option<ProcessIdentity> {
+        self.connected
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
     }
 }
 
@@ -93,7 +128,10 @@ impl Handshake for ShellHandshake {
             return HandshakeStep::Await;
         };
         match serde_json::from_str::<AgentEvent>(text) {
-            Ok(AgentEvent::Hello { .. }) => HandshakeStep::Done,
+            Ok(AgentEvent::Hello { .. }) => {
+                self.slot.handshake_done();
+                HandshakeStep::Done
+            }
             Ok(AgentEvent::Error { message, .. }) => {
                 match self.loggable(&message) {
                     Some(detail) => tracing::warn!(
@@ -191,6 +229,8 @@ mod tests {
         let error = text(&AgentEvent::Error {
             request_id: None,
             message: "auth failed".into(),
+            launch_blocked: None,
+            created_agent_id: None,
         });
         match handshake_with(TOKEN).on_frame(&error) {
             HandshakeStep::Reject {
@@ -208,6 +248,8 @@ mod tests {
         let error = text(&AgentEvent::Error {
             request_id: None,
             message: "protocol_version mismatch\r\nforged line\u{202e}".into(),
+            launch_blocked: None,
+            created_agent_id: None,
         });
         capture(lines.clone(), || handshake_with(TOKEN).on_frame(&error));
         let lines = lines.lock().unwrap();
@@ -228,6 +270,8 @@ mod tests {
         let echo = text(&AgentEvent::Error {
             request_id: None,
             message: format!("bad token {TOKEN}"),
+            launch_blocked: None,
+            created_agent_id: None,
         });
         let step = capture(lines.clone(), || handshake_with(TOKEN).on_frame(&echo));
         let lines = lines.lock().unwrap();
@@ -244,6 +288,8 @@ mod tests {
         let echo = text(&AgentEvent::Error {
             request_id: None,
             message: format!("{}{head}\u{200b}{tail}", "x".repeat(230)),
+            launch_blocked: None,
+            created_agent_id: None,
         });
         capture(lines.clone(), || handshake_with(TOKEN).on_frame(&echo));
         let lines = lines.lock().unwrap();

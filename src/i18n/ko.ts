@@ -26,8 +26,8 @@ export const ko = {
     close: '닫기',
     resolveSpatial: '공간 타깃 해소',
     fillAgentList: '에이전트 트리 열기',
-    fillPresetPalette: '프리셋 팔레트 열기',
     fillUsage: '사용량 한도 열기',
+    fillReferenceGraph: '참조 그래프 열기',
     fillPeers: 'PC 목록 열기',
     newContent: '새 콘텐츠', // ADR-0065 "New content ▶" submenu container label.
     renderModeSet: '렌더 모드 지정',
@@ -85,7 +85,7 @@ export const ko = {
     treeLabel: '에이전트 트리',
     emptyList: '에이전트 없음 — 우클릭으로 생성',
     rowActivate: '활성화(spawn)', // reserved row.
-    rowCancelReserved: '삭제', // reserved row — same vocabulary as preset.deleteBtn.
+    rowCancelReserved: '삭제', // reserved row.
     rowOpen: '열기', // running row.
     rowKill: '종료', // running row.
     rowRename: '이름 변경', // running/reserved row (ADR-0061 enrichment).
@@ -119,15 +119,43 @@ export const ko = {
     cancelQueuedInput: '대기 입력을 목록에서 빼기', // ADR-0231 — the same command as the list ✕.
     interrupt: '응답 중단',
   },
-  preset: {
-    create: '프리셋 생성',
-    list: '프리셋 목록 조회',
-    delete: '프리셋 삭제', // Reuses the value of the PresetPalette row delete aria-label.
-    add: '추가',
-    rename: '이름 변경', // Reuses the value of the PresetPalette row right-click menu.
-    label: '프리셋',
-    empty: '프리셋 없음 — 우클릭 "추가"로 폴더를 선택하세요.',
-    deleteBtn: '삭제',
+  // Reference graph slot (ADR-0428).
+  referenceGraph: {
+    title: '참조 그래프',
+    toolbar: '참조 그래프 도구',
+    search: '이름으로 찾기',
+    searchPlaceholder: '찾기…',
+    kindAgent: '에이전트',
+    kindPreset: '프리셋',
+    kindInstruction: '지시서',
+    kindSkill: '스킬',
+    kindHook: '훅',
+    kindSettings: '설정',
+    kindFolder: '폴더',
+    kindMissing: '없음',
+    kindUnknown: '알 수 없음',
+    unused: '미사용',
+    refresh: '새로고침',
+    fit: '맞춤',
+    focusChip: '포커스: {name}',
+    exitFocus: '포커스 끝내기',
+    loading: '불러오는 중…',
+    empty: '그래프가 비어 있습니다.',
+    loadFailed: '참조 그래프를 불러오지 못했습니다: {err}',
+    refreshFailed: '새로고침 실패: {err}',
+    minimap: '그래프 개요',
+    mountMissing: '마운트 없음',
+    mountUnreadable: '마운트 읽을 수 없음',
+    mountUnavailable: '마운트 사용 불가',
+    nodeLabel: '{kind}: {name}',
+    nodeLabelProblem: '{kind}: {name} (문제 있음)',
+    tipPath: '경로: {path}',
+    tipProblem: '문제: {code}',
+    tipEdgeProblem: '{code} → {target}',
+    tipBuiltin: '기본 제공',
+    tipUnused: '미사용',
+    tipMore: '외 {count}개',
+    showCommand: '참조 그래프에서 보기',
   },
   /**
    * Usage limit slot (TRD S21 usage-limit-slot §1-8). The daemon and wire carry only status codes and numbers; the text is made here (PRD R28·R31).
@@ -289,12 +317,10 @@ export const ko = {
     dismiss: '알림 닫기',
     statusCmd: '연결 상태',
     reconnectCmd: '다시 연결',
-    stopCmd: '데몬 끄기',
   },
   /** Native OS dialog titles — user-visible text outside the webview. */
   dialog: {
     pickAgentCwd: '에이전트 작업 디렉토리 선택',
-    pickPresetPath: '프리셋 경로 선택',
   },
   common: {
     emptySlot: '- 비어있음 -',

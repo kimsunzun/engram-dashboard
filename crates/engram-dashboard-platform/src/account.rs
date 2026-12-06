@@ -3,7 +3,7 @@
 //!   compares them with `==`.
 //!
 //! Windows only for now: outside Windows every function is `Unsupported` without trying (no OS code); the behaviour defined for other OSes
-//!   is written on each function and is built with T-118 / T-119.
+//!   is written on each function and is built with T-174 / T-175.
 
 // ADR-0266, ADR-0389, ADR-0395
 
@@ -40,7 +40,7 @@ use windows::Win32::System::Threading::{
 use crate::win::{io_error, LocalMem};
 
 /// The id of the OS account this process runs under. Windows = the user SID of the process token as text (`S-1-5-21-…`) — the same
-///   text [`tcp_client_account`] / [`tcp_server_account`] return. Outside Windows = `Unsupported` (defined: the numeric uid as text — T-118 / T-119).
+///   text [`tcp_client_account`] / [`tcp_server_account`] return. Outside Windows = `Unsupported` (defined: the numeric uid as text — T-174 / T-175).
 #[cfg(windows)]
 pub fn current_account_id() -> io::Result<String> {
     // SAFETY: the pseudo-handle of this process needs no closing; the token handle goes straight into an owner that closes it.
@@ -59,7 +59,7 @@ pub fn current_account_id() -> io::Result<String> {
 /// This machine's id. Windows = `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`, read from the 64-bit registry view (a 32-bit build
 ///   would otherwise read the WOW6432Node view, which has no such value). Returned as stored and not validated — a caller that puts it in
 ///   a file name checks its characters. A missing or empty value is an error. Outside Windows = `Unsupported` (defined: Linux
-///   `/etc/machine-id` — T-118 / T-119).
+///   `/etc/machine-id` — T-174 / T-175).
 #[cfg(windows)]
 pub fn machine_id() -> io::Result<String> {
     let subkey = windows::core::w!("SOFTWARE\\Microsoft\\Cryptography");
@@ -180,7 +180,7 @@ impl std::error::Error for TcpOwnerError {
 /// The account (the text of [`current_account_id`]) running the **client** end of the established IPv4 TCP connection from `client`
 ///   to `server` — what a server asks about a connection it accepted (`client` = the observed peer address, `server` = its own address).
 ///   Both ends must be on this machine (the table lists only local sockets), so in practice both are loopback. How the owner is proven:
-///   [`tcp_server_account`]. Outside Windows = `Os(Unsupported)` (defined: the socket owner's uid — T-118 / T-119).
+///   [`tcp_server_account`]. Outside Windows = `Os(Unsupported)` (defined: the socket owner's uid — T-174 / T-175).
 #[cfg(windows)]
 pub fn tcp_client_account(
     client: SocketAddrV4,
@@ -207,7 +207,7 @@ pub fn tcp_client_account(
 ///   number is refused ([`TcpOwnerError::OwnerUnproven`]). Dating ([`date_endpoint`]): a connecting socket's row carries its creation
 ///   time; an accepted socket's row carries the accept time, so a server end is dated by its listening row instead. The two addresses
 ///   passed the wrong way round end in `OwnerUnproven` both ways (a client end has no listener; a server end asked as a client has one).
-///   Outside Windows = `Os(Unsupported)` (defined: the socket owner's uid — T-118 / T-119).
+///   Outside Windows = `Os(Unsupported)` (defined: the socket owner's uid — T-174 / T-175).
 #[cfg(windows)]
 pub fn tcp_server_account(
     server: SocketAddrV4,

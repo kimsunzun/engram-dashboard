@@ -1,0 +1,678 @@
+// Reference graph slot (ADR-0428) — draws the asset library's reference graph and keeps it current.
+// ★Read-only★: the only commands it sends are `library.referenceGraph` (the graph) and `library.refresh` (the Refresh button,
+//   whose scan then raises the changed signal); it never calls a write command.
+// ADR-0427: every fact (problems, unused, mount state) comes from the daemon; this folder computes only screen state —
+//   coordinates (layout.ts), selection / focus / search / filters (viewState.ts), the anchor rule (anchor.ts) and what changed (diff.ts).
+// Wiring: graphSource.ts re-fetches on the triggers of triggers.ts and hands every reply to `applyReply` below.
+// LLM path (`referenceGraph.show`): each mounted viewer registers a random instance id for its slot, reports pointer-down and
+//   wheel touches, and takes the request the shell holds for its slot (showChannel.ts) — on the shell's event and right after
+//   registering, so a viewer still mounting gets it too. A request taken before the first graph, or naming a node the graph does
+//   not have yet, waits for the next graph (applyShow).
+
+import '@xyflow/react/dist/base.css'
+import './referenceGraph.css'
+
+import {
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from 'react'
+import {
+  Background,
+  BackgroundVariant,
+  MarkerType,
+  MiniMap,
+  ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
+  type Viewport,
+} from '@xyflow/react'
+
+import type { GraphNodeKind, LibraryReferenceGraphOk } from '../../api/busTypes'
+import type { GraphShowRequest } from '../../api/layoutTypes'
+import { agentClient } from '../../api/clientFactory'
+import { t, type StringKey } from '../../i18n'
+import { useLanguage } from '../../i18n/react'
+import { fitTargetIds, fitViewport, MAX_ZOOM, MIN_ZOOM, planViewport, sameViewport, survivor, type Size } from './anchor'
+import { diffGraph } from './diff'
+import GraphNodeView, { kindColour, type GraphFlowNode } from './GraphNode'
+import {
+  holdsProblem,
+  inUnusableMount,
+  indexGraph,
+  isUnused,
+  matchingIds,
+  severalMounts,
+  TOGGLE_KINDS,
+  type GraphIndex,
+} from './graphModel'
+import { startGraphSource } from './graphSource'
+import { layoutGraph, lerpPositions, lerpRoutes, NODE_HEIGHT, NODE_WIDTH, type Layout } from './layout'
+import Popup from './Popup'
+import RoutedEdgeView, { type RoutedFlowEdge } from './RoutedEdge'
+import { createTouchReporter, graphShowChannel, showSteps } from './showChannel'
+import { graphTriggers } from './triggers'
+import { deriveVisuals, INITIAL_VIEW, planShow, pruneHidden, searchClearPlan, viewReducer, type ViewState } from './viewState'
+
+const NODE_TYPES = { graphNode: GraphNodeView }
+const EDGE_TYPES = { routed: RoutedEdgeView }
+
+/** Node moves and the viewport move that goes with them take this long, on the same easing, so the anchor node holds still. */
+const ANIMATE_MS = 300
+const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2)
+
+const KIND_TEXT = {
+  Agent: 'referenceGraph.kindAgent',
+  Preset: 'referenceGraph.kindPreset',
+  Instruction: 'referenceGraph.kindInstruction',
+  Skill: 'referenceGraph.kindSkill',
+  Hook: 'referenceGraph.kindHook',
+  Settings: 'referenceGraph.kindSettings',
+  Folder: 'referenceGraph.kindFolder',
+  Missing: 'referenceGraph.kindMissing',
+  Unknown: 'referenceGraph.kindUnknown',
+} as const satisfies Record<GraphNodeKind, StringKey>
+
+function kindText(kind: GraphNodeKind): string {
+  return t(KIND_TEXT[kind])
+}
+
+function mountStateText(state: string | undefined): string {
+  if (state === 'missing') return t('referenceGraph.mountMissing')
+  if (state === 'unreadable') return t('referenceGraph.mountUnreadable')
+  return t('referenceGraph.mountUnavailable')
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/** `args.message` of a reason, when it carries one. */
+function reasonMessage(args: unknown): string | null {
+  if (typeof args === 'object' && args !== null && 'message' in args) {
+    const m = (args as { message: unknown }).message
+    if (typeof m === 'string') return m
+  }
+  return null
+}
+
+/** What a key on a focused node does: Enter = click, Space or Shift+Enter = double-click (focus mode). */
+export function nodeKeyAction(key: string, shift: boolean): 'click' | 'focus' | null {
+  if (key === 'Enter') return shift ? 'focus' : 'click'
+  if (key === ' ') return 'focus'
+  return null
+}
+
+/** A tooltip takes no pointer, so it cannot scroll: past this many problem lines it says how many more there are. */
+const TIP_PROBLEM_LINES = 8
+
+function visibleIds(g: GraphIndex, state: ViewState): Set<string> {
+  const ids = new Set<string>()
+  for (const [id, v] of deriveVisuals(g, state).nodes) if (!v.hidden) ids.add(id)
+  return ids
+}
+
+interface Banner {
+  kind: 'load' | 'refresh'
+  err: string
+}
+
+export default function ReferenceGraphSlot({ slotId }: { slotId: string }) {
+  return (
+    <ReactFlowProvider>
+      <GraphView slotId={slotId} />
+    </ReactFlowProvider>
+  )
+}
+
+function GraphView({ slotId }: { slotId: string }) {
+  const lang = useLanguage()
+  const rf = useReactFlow<GraphFlowNode>()
+  const rootRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLDivElement>(null)
+  const [view, dispatch] = useReducer(viewReducer, INITIAL_VIEW)
+  const viewRef = useRef(view)
+  viewRef.current = view
+  const [graph, setGraph] = useState<GraphIndex | null>(null)
+  const graphRef = useRef<GraphIndex | null>(null)
+  const [layout, setLayout] = useState<Layout>(() => ({ positions: new Map(), routes: new Map() }))
+  const layoutRef = useRef<Layout>(layout)
+  const [flash, setFlash] = useState<ReadonlyMap<string, number>>(() => new Map())
+  const flashSeq = useRef(0)
+  const [banner, setBanner] = useState<Banner | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null)
+  const animRef = useRef<number | null>(null)
+  /** A fit was due while the canvas had no size (a hidden tab) — done when it gets one. */
+  const pendingFitRef = useRef(false)
+  /** This mounted viewer's id with the shell — drawn anew by every registration, so a reload, a remount or a StrictMode
+   *  re-run is a new instance and the previous one's late unregister or touch cannot hit it. */
+  const instanceRef = useRef<string>('')
+  /**
+   * A show request waiting for a graph: taken before the first one arrived, or naming a node the graph did not have yet (the
+   * daemon resolved a file or agent the viewer's re-fetch had not brought) — `retried` = it already missed once, so the next
+   * graph that still lacks the node drops it.
+   */
+  const heldShowRef = useRef<{ request: GraphShowRequest; retried: boolean } | null>(null)
+  /** The layout being animated to — fits aim at where nodes end up, not at a frame of the move. */
+  const targetLayoutRef = useRef<Layout>(layout)
+
+  const canvasSize = (): Size => {
+    const box = canvasRef.current?.getBoundingClientRect()
+    return { width: box?.width ?? 0, height: box?.height ?? 0 }
+  }
+
+  const showLayout = (l: Layout) => {
+    layoutRef.current = l
+    setLayout(l)
+  }
+
+  /** The viewport this component last asked for — a move that ends anywhere else was the user's (minimap included). */
+  const expectedViewportRef = useRef<Viewport | null>(null)
+  const moveTo = (vp: Viewport | null, animate: boolean) => {
+    if (vp === null) return
+    expectedViewportRef.current = vp
+    void rf.setViewport(vp, animate ? { duration: ANIMATE_MS, ease } : undefined)
+  }
+
+  const fitIds = (ids: Iterable<string>, animate: boolean) => {
+    const size = canvasSize()
+    if (size.width === 0 || size.height === 0) {
+      pendingFitRef.current = true
+      return
+    }
+    moveTo(fitViewport(ids, targetLayoutRef.current.positions, size), animate)
+  }
+
+  const fitVisible = (state: ViewState, animate: boolean) => {
+    const g = graphRef.current
+    if (g !== null) fitIds(visibleIds(g, state), animate)
+  }
+
+  /** A fit with nothing more specific: the search matches while a search has any, else everything visible. */
+  const fitDefault = (state: ViewState, animate: boolean) => {
+    const g = graphRef.current
+    if (g !== null) fitIds(fitTargetIds(g, state.query, visibleIds(g, state)), animate)
+  }
+
+  /** Routes move with the nodes, so every edge stays on its handles and lands on its new route with them. */
+  const animate = (from: Layout, to: Layout) => {
+    if (animRef.current !== null) cancelAnimationFrame(animRef.current)
+    const start = performance.now()
+    const step = (now: number) => {
+      const x = Math.min(1, (now - start) / ANIMATE_MS)
+      const k = ease(x)
+      showLayout(
+        x < 1
+          ? { positions: lerpPositions(from.positions, to.positions, k), routes: lerpRoutes(from.routes, to.routes, k) }
+          : to,
+      )
+      animRef.current = x < 1 ? requestAnimationFrame(step) : null
+    }
+    animRef.current = requestAnimationFrame(step)
+  }
+
+  const applyReply = (reply: LibraryReferenceGraphOk) => {
+    const next = indexGraph(reply)
+    const prev = graphRef.current
+    const diff = diffGraph(prev, next)
+    setBanner(null)
+    if (prev === null) {
+      graphRef.current = next
+      setGraph(next)
+      const first = layoutGraph(next)
+      targetLayoutRef.current = first
+      showLayout(first)
+      // A query typed while loading frames its matches, as an update during a search does.
+      if (viewRef.current.fitted || viewRef.current.query.trim() !== '') fitDefault(viewRef.current, false)
+      return
+    }
+    if (!diff.structural) {
+      graphRef.current = next
+      setGraph(next)
+      if (diff.changed.length > 0) {
+        const seq = ++flashSeq.current
+        setFlash(new Map(diff.changed.map(id => [id, seq])))
+      }
+      return
+    }
+    const state = viewRef.current
+    const oldLayout = layoutRef.current
+    const newLayout = layoutGraph(next)
+    targetLayoutRef.current = newLayout
+    const oldPositions = oldLayout.positions
+    const newPositions = newLayout.positions
+    const focus = state.focus === null ? null : survivor(state.focus, prev, next, oldPositions)
+    const selected = state.selected !== null && next.nodes.has(state.selected) ? state.selected : null
+    const size = canvasSize()
+    const plan = planViewport({
+      focus,
+      query: state.query,
+      fitted: state.fitted,
+      selected: state.selected,
+      oldGraph: prev,
+      newGraph: next,
+      oldPositions,
+      newPositions,
+      oldVisible: visibleIds(prev, state),
+      newVisible: visibleIds(next, { ...state, focus, selected }),
+      viewport: rf.getViewport(),
+      size,
+    })
+    dispatch({ type: 'graphChanged', selected, focus })
+    graphRef.current = next
+    setGraph(next)
+    animate(oldLayout, newLayout)
+    if (size.width === 0 || size.height === 0) pendingFitRef.current = true
+    else moveTo(plan, true)
+  }
+  const applyRef = useRef(applyReply)
+  applyRef.current = applyReply
+
+  useEffect(() => {
+    const stop = startGraphSource({
+      fetch: () => agentClient.busCommand('library.referenceGraph', {}),
+      triggers: graphTriggers(agentClient, rootRef.current!),
+      onReply: reply => applyRef.current(reply),
+      onError: err => setBanner({ kind: 'load', err: errorText(err) }),
+    })
+    return () => {
+      stop()
+      if (animRef.current !== null) cancelAnimationFrame(animRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    const instance = crypto.randomUUID()
+    instanceRef.current = instance
+    let alive = true
+    const take = () => {
+      graphShowChannel
+        .take(slotId, instance)
+        .then(request => {
+          if (alive && request !== null) applyShowRef.current(request)
+        })
+        .catch((e: unknown) => console.warn('[referenceGraph] taking the show request failed:', e))
+    }
+    // The first take waits for both: registered (the shell hands a request only to the registered instance) and listening
+    //   (a notice emitted before the listener is attached is lost — the same rule as viewStore's pull after listen).
+    const sub = graphShowChannel.onRequest(slotId, take)
+    Promise.all([sub.ready, graphShowChannel.register(slotId, instance)])
+      .then(take)
+      .catch((e: unknown) => console.warn('[referenceGraph] registering the viewer or listening for its requests failed:', e))
+    return () => {
+      alive = false
+      sub.off()
+      graphShowChannel
+        .unregister(slotId, instance)
+        .catch((e: unknown) => console.warn('[referenceGraph] unregistering the viewer failed:', e))
+    }
+  }, [slotId])
+
+  const touches = useMemo(
+    () =>
+      createTouchReporter(atMs => {
+        graphShowChannel
+          .touch(slotId, instanceRef.current, atMs)
+          .catch((e: unknown) => console.warn('[referenceGraph] reporting a touch failed:', e))
+      }),
+    [slotId],
+  )
+  useEffect(() => () => touches.dispose(), [touches])
+
+  const fitDefaultRef = useRef(fitDefault)
+  fitDefaultRef.current = fitDefault
+  useEffect(() => {
+    const ro = new ResizeObserver(() => {
+      if (!pendingFitRef.current) return
+      const size = canvasSize()
+      if (size.width === 0 || size.height === 0) return
+      pendingFitRef.current = false
+      fitDefaultRef.current(viewRef.current, false)
+    })
+    ro.observe(canvasRef.current!)
+    return () => ro.disconnect()
+  }, [])
+
+  // A selection or focus that went hidden (Unused off) is cleared; deriveVisuals already draws as if it were.
+  useEffect(() => {
+    if (graph === null) return
+    const pruned = pruneHidden(graph, view)
+    if (pruned !== view) dispatch({ type: 'prune', selected: pruned.selected, focus: pruned.focus })
+  }, [graph, view])
+
+  const visuals = useMemo(() => (graph === null ? null : deriveVisuals(graph, view)), [graph, view])
+  const several = useMemo(() => (graph === null ? false : severalMounts(graph)), [graph])
+
+  const nodes = useMemo<GraphFlowNode[]>(() => {
+    if (graph === null || visuals === null) return []
+    return [...graph.nodes.values()].map(row => {
+      const v = visuals.nodes.get(row.id)!
+      const kindLabel = kindText(row.kind)
+      const mountDown = inUnusableMount(row)
+      const badge = holdsProblem(graph, row.id)
+      const extra = mountDown
+        ? mountStateText(row.mount ? graph.mountState.get(row.mount) : undefined)
+        : several && row.mount
+          ? row.mount
+          : null
+      return {
+        id: row.id,
+        type: 'graphNode' as const,
+        position: layout.positions.get(row.id) ?? { x: 0, y: 0 },
+        width: NODE_WIDTH,
+        height: NODE_HEIGHT,
+        hidden: v.hidden,
+        ariaRole: 'button',
+        ariaLabel: t(badge ? 'referenceGraph.nodeLabelProblem' : 'referenceGraph.nodeLabel', {
+          kind: kindLabel,
+          name: row.name,
+        }),
+        data: {
+          row,
+          kindLabel,
+          extra,
+          mountDown,
+          badge,
+          dimmed: v.dimmed,
+          selected: v.selected,
+          matched: v.matched,
+          flash: flash.get(row.id) ?? 0,
+        },
+      }
+    })
+  }, [graph, visuals, layout.positions, flash, several, lang])
+
+  const edges = useMemo<RoutedFlowEdge[]>(() => {
+    if (graph === null || visuals === null) return []
+    return graph.edges.map(e => {
+      const v = visuals.edges.get(e.id)!
+      const from = graph.nodes.get(e.row.from)
+      const to = graph.nodes.get(e.row.to)
+      const problem = e.row.problem != null
+      const quiet =
+        e.row.via === 'default' || (from !== undefined && inUnusableMount(from)) || (to !== undefined && inUnusableMount(to))
+      const stroke = problem ? 'var(--graph-problem)' : v.lit ? 'var(--graph-edge-lit)' : 'var(--graph-edge)'
+      const label = [problem ? '⚠' : '', e.row.backend ?? ''].filter(s => s !== '').join(' ')
+      return {
+        id: e.id,
+        type: 'routed' as const,
+        source: e.row.from,
+        target: e.row.to,
+        data: { route: layout.routes.get(e.id) ?? [] },
+        hidden: v.hidden,
+        selectable: false,
+        focusable: false,
+        className: v.dimmed ? 'rg-edge-dim' : quiet ? 'rg-edge-quiet' : undefined,
+        zIndex: v.lit ? 1 : 0,
+        label: label === '' ? undefined : label,
+        labelStyle: { fill: problem ? 'var(--graph-problem)' : 'var(--text-muted)', fontSize: 10 },
+        labelBgStyle: { fill: 'var(--bg)' },
+        style: {
+          stroke,
+          strokeWidth: e.row.via === 'default' ? 1 : v.lit ? 2 : 1.4,
+          strokeDasharray: problem ? '6 4' : undefined,
+        },
+        markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 14, height: 14 },
+      }
+    })
+  }, [graph, visuals, layout.routes])
+
+  const onSearch = (query: string) => {
+    const prev = viewRef.current
+    // Before the first graph is laid out the viewport means nothing, so none is kept.
+    const action = { type: 'search' as const, query, viewport: graphRef.current === null ? null : rf.getViewport() }
+    const next = viewReducer(prev, action)
+    dispatch(action)
+    const cleared = searchClearPlan(prev, next)
+    if (cleared === 'fit') {
+      dispatch({ type: 'fitted', value: true })
+      fitVisible(next, true)
+      return
+    }
+    if (cleared !== null) {
+      moveTo(cleared, true)
+      return
+    }
+    const g = graphRef.current
+    if (g === null || query.trim() === '') return
+    const shown = visibleIds(g, next)
+    const ids = [...matchingIds(g, query)].filter(id => shown.has(id))
+    if (ids.length > 0) fitIds(ids, true)
+  }
+
+  const onFocus = (id: string) => {
+    dispatch({ type: 'focus', id })
+    fitVisible({ ...viewRef.current, focus: id, selected: id }, true)
+  }
+
+  const onExitFocus = () => {
+    dispatch({ type: 'exitFocus' })
+    dispatch({ type: 'fitted', value: true })
+    fitVisible({ ...viewRef.current, focus: null }, true)
+  }
+
+  const onFit = () => {
+    dispatch({ type: 'fitted', value: true })
+    fitVisible(viewRef.current, true)
+  }
+
+  /**
+   * A `referenceGraph.show` request (`planShow`: reveal the target, then search · select or focus · fit, the viewport move
+   * computed on the state those lead to). Held when there is no graph yet, or when its node is not in this graph — applied with
+   * the next graph, and dropped with a warning if that one lacks the node too. A newer request replaces a held one.
+   */
+  const applyShow = (request: GraphShowRequest, retried = false) => {
+    const g = graphRef.current
+    if (g === null) {
+      heldShowRef.current = { request, retried: false }
+      return
+    }
+    const plan = planShow(g, viewRef.current, showSteps(request), rf.getViewport())
+    if (plan === null) {
+      if (retried) {
+        heldShowRef.current = null
+        console.warn('[referenceGraph] show: its node is still not in the graph after a re-fetch — dropped')
+      } else heldShowRef.current = { request, retried: true }
+      return
+    }
+    heldShowRef.current = null
+    for (const action of plan.actions) dispatch(action)
+    if (plan.move?.kind === 'fit') fitIds(plan.move.ids, true)
+    else if (plan.move?.kind === 'viewport') moveTo(plan.move.viewport, true)
+  }
+  const applyShowRef = useRef(applyShow)
+  applyShowRef.current = applyShow
+
+  // A held request is tried against each graph after it is committed — the view state then already holds the update's survivors.
+  useEffect(() => {
+    if (graph === null) return
+    const held = heldShowRef.current
+    if (held === null) return
+    applyShowRef.current(held.request, held.retried)
+  }, [graph])
+
+  /** Keyboard on a focused node: Enter = click, Space or Shift+Enter = double-click (focus mode). React Flow's own selection stays off. */
+  const onCanvasKeyDown = (event: ReactKeyboardEvent) => {
+    const action = nodeKeyAction(event.key, event.shiftKey)
+    if (action === null) return
+    const id = (event.target as HTMLElement).closest<HTMLElement>('.react-flow__node')?.dataset.id
+    if (id === undefined || !graphRef.current?.nodes.has(id)) return
+    event.preventDefault()
+    if (action === 'click') dispatch({ type: 'click', id })
+    else onFocus(id)
+  }
+
+  const onRefresh = () => {
+    setRefreshing(true)
+    agentClient
+      .busCommand('library.refresh', {})
+      .catch((err: unknown) => setBanner({ kind: 'refresh', err: errorText(err) }))
+      .finally(() => setRefreshing(false))
+  }
+
+  const focusRow = view.focus !== null ? graph?.nodes.get(view.focus) : undefined
+  const status =
+    graph === null
+      ? banner === null
+        ? t('referenceGraph.loading')
+        : null
+      : graph.nodes.size === 0
+        ? t('referenceGraph.empty')
+        : null
+
+  return (
+    <div
+      ref={rootRef}
+      className="rg-root"
+      data-reference-graph-slot=""
+      role="region"
+      aria-label={t('referenceGraph.title')}
+      // Capture phase: React Flow stops some events on the canvas, and every touch inside the viewer counts.
+      onPointerDownCapture={touches.pointerDown}
+      onWheelCapture={touches.wheel}
+    >
+      <div className="rg-toolbar" role="toolbar" aria-label={t('referenceGraph.toolbar')}>
+        <input
+          type="search"
+          className="rg-search"
+          aria-label={t('referenceGraph.search')}
+          placeholder={t('referenceGraph.searchPlaceholder')}
+          value={view.query}
+          onChange={e => onSearch(e.target.value)}
+        />
+        {TOGGLE_KINDS.map(kind => (
+          <button
+            key={kind}
+            type="button"
+            className="rg-chip"
+            data-kind-toggle={kind}
+            aria-pressed={!view.dimmedKinds.has(kind)}
+            style={{ '--rg-kind': kindColour(kind) } as CSSProperties}
+            onClick={() => dispatch({ type: 'toggleKind', kind })}
+          >
+            <span className="rg-swatch" aria-hidden="true" />
+            {kindText(kind)}
+          </button>
+        ))}
+        <span className="rg-sep" aria-hidden="true" />
+        <button
+          type="button"
+          className="rg-chip"
+          data-unused-toggle=""
+          aria-pressed={view.showUnused}
+          onClick={() => dispatch({ type: 'toggleUnused' })}
+        >
+          {t('referenceGraph.unused')}
+        </button>
+        <button type="button" className="rg-button rg-push" disabled={refreshing} onClick={onRefresh}>
+          {t('referenceGraph.refresh')}
+        </button>
+        <button type="button" className="rg-button" onClick={onFit}>
+          {t('referenceGraph.fit')}
+        </button>
+      </div>
+      {banner !== null && (
+        <div className="rg-banner" role="alert">
+          {banner.kind === 'load'
+            ? t('referenceGraph.loadFailed', { err: banner.err })
+            : t('referenceGraph.refreshFailed', { err: banner.err })}
+        </div>
+      )}
+      <div ref={canvasRef} className="rg-canvas" onKeyDown={onCanvasKeyDown}>
+        <ReactFlow<GraphFlowNode, RoutedFlowEdge>
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
+          onNodeClick={(_, node) => dispatch({ type: 'click', id: node.id })}
+          onNodeDoubleClick={(_, node) => onFocus(node.id)}
+          onPaneClick={() => dispatch({ type: 'paneClick' })}
+          onMoveEnd={(_, viewport) => {
+            // A minimap pan carries no input event, so the end point decides: anywhere but where we asked = the user moved it.
+            if (!sameViewport(viewport, expectedViewportRef.current)) dispatch({ type: 'fitted', value: false })
+          }}
+          onNodeMouseEnter={(event: ReactMouseEvent, node) => setHover({ id: node.id, x: event.clientX, y: event.clientY })}
+          onNodeMouseLeave={() => setHover(null)}
+          nodesDraggable={false}
+          nodesConnectable={false}
+          elementsSelectable={false}
+          edgesFocusable={false}
+          zoomOnDoubleClick={false}
+          deleteKeyCode={null}
+          minZoom={MIN_ZOOM}
+          maxZoom={MAX_ZOOM}
+          // The attribution is a link; inside the app window a click would navigate the webview away from the app.
+          proOptions={{ hideAttribution: true }}
+        >
+          <Background variant={BackgroundVariant.Dots} gap={22} />
+          <MiniMap<GraphFlowNode>
+            pannable
+            zoomable
+            ariaLabel={t('referenceGraph.minimap')}
+            nodeColor={node => kindColour(node.data.row.kind)}
+          />
+        </ReactFlow>
+        {focusRow !== undefined && (
+          <button
+            type="button"
+            className="rg-button rg-focus-chip"
+            data-focus-chip=""
+            aria-label={`${t('referenceGraph.focusChip', { name: focusRow.name })}, ${t('referenceGraph.exitFocus')}`}
+            onClick={onExitFocus}
+          >
+            {t('referenceGraph.focusChip', { name: focusRow.name })} ×
+          </button>
+        )}
+        {status !== null && <div className="rg-status">{status}</div>}
+      </div>
+      {hover !== null && graph !== null && graph.nodes.has(hover.id) && (
+        <Popup x={hover.x} y={hover.y} role="tooltip">
+          <NodeTip g={graph} id={hover.id} />
+        </Popup>
+      )}
+    </div>
+  )
+}
+
+function NodeTip({ g, id }: { g: GraphIndex; id: string }) {
+  const row = g.nodes.get(id)!
+  const ownProblem = row.problem && !inUnusableMount(row) ? row.problem : null
+  const problems = (g.out.get(id) ?? []).filter(e => e.row.problem != null)
+  return (
+    <>
+      <div className="rg-popup-title">{t('referenceGraph.nodeLabel', { kind: kindText(row.kind), name: row.name })}</div>
+      <div>{t('referenceGraph.tipPath', { path: row.id })}</div>
+      {row.builtin && <div>{t('referenceGraph.tipBuiltin')}</div>}
+      {isUnused(row) && <div>{t('referenceGraph.tipUnused')}</div>}
+      {inUnusableMount(row) && (
+        <div className="rg-popup-problem">
+          {mountStateText(row.mount ? g.mountState.get(row.mount) : undefined)}
+          {reasonMessage(row.problem?.args) !== null && ` — ${reasonMessage(row.problem?.args)}`}
+        </div>
+      )}
+      {ownProblem && (
+        <div className="rg-popup-problem">
+          {t('referenceGraph.tipProblem', { code: ownProblem.code })}
+          {reasonMessage(ownProblem.args) !== null && ` — ${reasonMessage(ownProblem.args)}`}
+        </div>
+      )}
+      {problems.slice(0, TIP_PROBLEM_LINES).map(e => (
+        <div key={e.id} className="rg-popup-problem">
+          {t('referenceGraph.tipEdgeProblem', {
+            code: e.row.problem!.code,
+            target: g.nodes.get(e.row.to)?.name ?? e.row.to,
+          })}
+        </div>
+      ))}
+      {problems.length > TIP_PROBLEM_LINES && (
+        <div>{t('referenceGraph.tipMore', { count: String(problems.length - TIP_PROBLEM_LINES) })}</div>
+      )}
+    </>
+  )
+}

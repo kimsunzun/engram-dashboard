@@ -173,7 +173,7 @@ describe('RichSlot(live) — awaiting released when send() fails', () => {
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
 
     // send() turns the streaming hint on at once with awaiting=true.
-    const textarea = screen.getByPlaceholderText(/메시지 입력/)
+    const textarea = screen.getByPlaceholderText(/Enter to send/)
     fireEvent.change(textarea, { target: { value: 'hello' } })
     fireEvent.keyDown(textarea, { key: 'Enter' })
 
@@ -195,7 +195,7 @@ describe('RichSlot(live) — awaiting released when send() fails', () => {
     feedCompletedTurn()
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
 
-    const textarea = screen.getByPlaceholderText(/메시지 입력/)
+    const textarea = screen.getByPlaceholderText(/Enter to send/)
     fireEvent.change(textarea, { target: { value: 'hello' } })
     fireEvent.keyDown(textarea, { key: 'Enter' })
     await flush()
@@ -213,7 +213,7 @@ describe('RichSlot(live) — waiting indicator line', () => {
     feedCompletedTurn()
     const strip = document.querySelector('[data-wait-strip="1"]') as HTMLElement
     const viewport = document.querySelector('[data-radix-scroll-area-viewport]') as HTMLElement
-    const textarea = screen.getByPlaceholderText(/메시지 입력/)
+    const textarea = screen.getByPlaceholderText(/Enter to send/)
     const label = document.querySelector('[data-rich-label="1"]') as HTMLElement
     expect(strip).not.toBeNull()
     expect(viewport.contains(strip)).toBe(false)
@@ -233,7 +233,7 @@ describe('RichSlot(live) — waiting indicator line', () => {
     expect(wait.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(document.querySelector('[data-rich-label="1"]')).toBe(label)
     // The input box is the same node even when the row is inserted (textarea comment — the same element in both layouts).
-    expect(screen.getByPlaceholderText(/메시지 입력/)).toBe(textarea)
+    expect(screen.getByPlaceholderText(/Enter to send/)).toBe(textarea)
   })
 
   it('the first-run screen (empty state) has neither the line nor the label', async () => {
@@ -260,7 +260,7 @@ describe('RichSlot(live) — a synthetic user echo on a follow-up send does not 
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
 
     // Follow-up send — streaming hint on with awaiting=true.
-    const textarea = screen.getByPlaceholderText(/메시지 입력/)
+    const textarea = screen.getByPlaceholderText(/Enter to send/)
     fireEvent.change(textarea, { target: { value: 'follow-up' } })
     fireEvent.keyDown(textarea, { key: 'Enter' })
     await flush()
@@ -294,7 +294,7 @@ describe('RichSlot(live) — a frame of an unknown kind does not switch off "Wai
     feedCompletedTurn() // turnDone=true + content present
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
 
-    const textarea = screen.getByPlaceholderText(/메시지 입력/)
+    const textarea = screen.getByPlaceholderText(/Enter to send/)
     fireEvent.change(textarea, { target: { value: 'follow-up' } })
     fireEvent.keyDown(textarea, { key: 'Enter' })
     await flush()
@@ -579,7 +579,7 @@ describe('RichSlot(live) — ADR-0145 first-run empty state', () => {
     fireState('live')
 
     expect(textarea().placeholder).toBe(t('agent.emptyInputPlaceholder'))
-    expect(textarea().placeholder).toBe('메시지를 입력하세요')
+    expect(textarea().placeholder).toBe('Type a message')
 
     fireEvent.change(textarea(), { target: { value: 'hi' } })
     fireEvent.keyDown(textarea(), { key: 'Enter' })
@@ -1441,7 +1441,7 @@ describe('RichSlot(live) — scroll follow (ADR-0242)', () => {
     fireEvent.wheel(viewport(), { deltaY: -40 })
     expect(followAttr()).toBe('free')
 
-    const textarea = screen.getByPlaceholderText(/메시지 입력/)
+    const textarea = screen.getByPlaceholderText(/Enter to send/)
     fireEvent.change(textarea, { target: { value: 'hello' } })
     fireEvent.keyDown(textarea, { key: 'Enter' })
     expect(followAttr()).toBe('pinned')
@@ -1514,7 +1514,7 @@ describe('RichSlot(live) — Esc interrupts the running turn (ADR-0237)', () => 
   const interrupts = (): unknown[][] =>
     dispatchMock.fireAndForget.mock.calls.filter(([id]) => id === 'agent.interrupt')
   const root = (): HTMLElement => document.querySelector('[data-rich-live="1"]') as HTMLElement
-  const input = (): HTMLTextAreaElement => screen.getByPlaceholderText(/메시지 입력/) as HTMLTextAreaElement
+  const input = (): HTMLTextAreaElement => screen.getByPlaceholderText(/Enter to send/) as HTMLTextAreaElement
 
   /** The turn of an agent with the interrupt capability is running (only deltas have come — no turn end). */
   async function mountStreaming(interrupt: boolean | 'absent' = true): Promise<void> {
@@ -1528,13 +1528,13 @@ describe('RichSlot(live) — Esc interrupts the running turn (ADR-0237)', () => 
 
   it('if all conditions are true it calls the command once and consumes the key — optimistic state and the input box text are unchanged', async () => {
     await mountStreaming()
-    fireEvent.change(input(), { target: { value: '초안' } })
+    fireEvent.change(input(), { target: { value: 'draft' } })
 
     const notPrevented = fireEvent.keyDown(input(), { key: 'Escape' })
 
     expect(notPrevented).toBe(false)
     expect(interrupts()).toEqual([['agent.interrupt', { agentId: AGENT }]])
-    expect(input().value).toBe('초안')
+    expect(input().value).toBe('draft')
     expect(screen.queryByText(t('chat.wait'))).not.toBeNull()
   })
 
@@ -1663,7 +1663,7 @@ describe('RichSlot(live) — Esc interrupts the running turn (ADR-0237)', () => 
 // ★「interrupting」 after Esc (ADR-0244)★: the window command sets it and the area lifts it; here the human path runs to the real command (the ADR-0237 table above only imitates it, so its second Esc is still called).
 describe('RichSlot(live) — 「interrupting…」 after Esc · Esc ignored until the turn ends (ADR-0244)', () => {
   const root = (): HTMLElement => document.querySelector('[data-rich-live="1"]') as HTMLElement
-  const input = (): HTMLTextAreaElement => screen.getByPlaceholderText(/메시지 입력/) as HTMLTextAreaElement
+  const input = (): HTMLTextAreaElement => screen.getByPlaceholderText(/Enter to send/) as HTMLTextAreaElement
   const indicator = (): Element | null => document.querySelector('[data-wait-interrupting="1"]')
   const interrupting = (agentId = AGENT): boolean =>
     pendingInterrupt(useInterruptStore.getState(), agentId) !== undefined
@@ -2167,7 +2167,7 @@ describe('RichSlot(live) — tool group attachment (ADR-0239)', () => {
     act(() => captured.onChunk!(turnEndFrame(1)))
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
 
-    const input = screen.getByPlaceholderText(/메시지 입력/)
+    const input = screen.getByPlaceholderText(/Enter to send/)
     fireEvent.change(input, { target: { value: 'next' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await flush()

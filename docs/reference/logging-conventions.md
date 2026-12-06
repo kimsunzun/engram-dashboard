@@ -1,6 +1,6 @@
 # Logging conventions (engram-dashboard)
 
-**Status:** codifies the de-facto practice of the crates (agent/daemon) and the shell. The masking **layer** is not a *goal* — it is an **explicitly rejected direction** (see Security (보안) below — ADR-0138. A caller explicitly invoking a helper does not fall under that rejection). This document is the single source when writing or reviewing load-bearing paths.
+**Status:** codifies the de-facto practice of the crates (agent/daemon) and the shell. The masking **layer** is not a *goal* — it is an **explicitly rejected direction** (see Security below — ADR-0138. A caller explicitly invoking a helper does not fall under that rejection). This document is the single source when writing or reviewing load-bearing paths.
 
 > This covers "what to log, when, and at which level" (convention). "How to turn it on and off" (infrastructure) is in `crates/engram-dashboard-base/src/logging/mod.rs`.
 
@@ -29,14 +29,16 @@ One-line reading: **data at risk/unrecoverable (error) → odd but safe fallback
 
 ## Format
 
-- **Message = one line in English (what happened)**.
+- **Message = one short line in English, plain and simple so anyone can read it** (user 2026-11-13 — 「대신에 서술이 아니라 누구나 알아볼 수 있게 심플하게 구성해야겠지.」 · earlier the same day 「로그 메세지는 AI체로 하지 말아야되는거 알지?」): what happened and what the code did. Code names a developer greps for (function · type · constant · reason code) over descriptions; no narrative or explanatory prose, no literal translation of internal concepts.
+  - Example: `작업 폴더 canonicalize 실패, 프로필 경로로 진행` → `cwd canonicalize failed; using profile path`.
+- **Logs are English and are not localized** (user 2026-11-13 — 「로그는 그냥 영어.」, the answer to whether log text gets translated).
 - **Identifiers and numbers go into structured fields (key=val)** — they become filter and search keys, so do not interpolate them into the message. `%`=Display, `?`=Debug.
   - Example: `tracing::info!(agent = %profile.id, epoch, ?mode, "agent spawned");`
 - **Error detail (`: {e}`) may be interpolated at the end of the message** (de-facto) — "no interpolation" applies only to *identifiers and numbers* (agent · epoch · pid · conn), and `{e}` is the exception.
 - **The `[component]` prefix** (`[tray]`/`[layout]`) is a practice of **only some src-tauri modules**, not a crate-wide rule. New code should prefer a **field** (`module=`) over a prefix (unification is undecided).
 - **span/`#[instrument]` unused** (currently 0 cases, flat event). If introduced, update this document.
 
-## Groups (그룹) — the unit to turn on and off (target)
+## Groups — the unit to turn on and off (target)
 
 Logs are not wrapped — each crate calls `tracing` directly, and the filtering is done by the `EnvFilter` that base installed (ADR-0268). A group is the **target** that filter looks at.
 
@@ -59,7 +61,7 @@ The following **must** leave a log at an appropriate level (do not silently drop
 
 > The shell's daemon connection is instrumented to this duty (`src-tauri/src/daemon_client/{connection.rs, link/route.rs}` — S21 3-2): link up/down and state transitions (info), connect/handshake failures and refusals (warn, throttled per handle), stale items of a replaced handle (debug). The transport crate does not log (it reports events to its owner). Example of a connection/auth flow: `crates/engram-dashboard-daemon/src/link/{server,auth}.rs`.
 
-## Security (보안)
+## Security
 
 - **Do not log tokens · credentials · passwords in plaintext.** Do not put them in errors either — measured: the daemon's `link/auth.rs` (`AuthCheck::check_text` — the token mismatch branch, the `constant_time_eq` comparison part) leaves the token value out of the log, and the `daemon_client` connection failure error carries only the url and excludes the token.
 - **★A masking · redaction layer for logs was rejected (ADR-0138)★** — the token is already in **the same folder in plaintext** (the connection key file). Hiding a copy of it protects nothing. **The discipline adopted instead = do not put credentials into the sentences we write** (the first item above is that discipline). ★The `Secret` type in protocol does not reverse this rejection★ — it is not a layer that filters log output but an implementation of this discipline, where the type itself hides the value so that our sentences cannot print it.

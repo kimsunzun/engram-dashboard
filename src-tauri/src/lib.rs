@@ -15,6 +15,7 @@ pub mod state;
 pub mod tab_drop;
 pub mod theme;
 mod tray;
+mod ui_host;
 // The shell-made UI text in both UI languages, and applying a `ui.language` change to it (ADR-0373).
 mod ui_language;
 pub mod ui_text;
@@ -27,6 +28,69 @@ use tauri::Manager;
 
 /// The process exit code of a start that could not create the main window (setup ⑧).
 const STARTUP_FAILED_EXIT_CODE: i32 = 1;
+
+/// The argv token of a tray-only launch (sign-in autostart registration · `engram-tray.exe`). Matched exactly.
+/// engram-tray copies this value (`crates/engram-dashboard-tray-launch/src/main.rs` `HIDDEN_ARG`) — change both.
+const HIDDEN_ARG: &str = "--hidden";
+
+fn is_hidden_launch<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> bool {
+    args.into_iter().any(|a| a.as_ref() == HIDDEN_ARG)
+}
+
+/// What setup does about the UI in each launch mode — the rest of setup is the same in both.
+#[derive(Debug, PartialEq, Eq)]
+enum BootUi {
+    /// Build the UI inside setup, on the main thread (`ui_host`).
+    Build,
+    /// Build no window; mark every model window hidden in usage interest. The first show builds the UI.
+    TrayOnly,
+}
+
+// ADR-0443 decision 2: a `--hidden` launch builds no WebView window — no main, no restored pop-out, no spare.
+fn boot_ui(hidden: bool) -> BootUi {
+    if hidden {
+        BootUi::TrayOnly
+    } else {
+        BootUi::Build
+    }
+}
+
+/// The single-instance callback: a relaunch with `--hidden` does nothing, any other relaunch calls `show`.
+// ADR-0443: a `--hidden` relaunch never hides an open UI nor opens a closed one; any other relaunch is a person's launch.
+fn on_relaunch(argv: &[String], show: impl FnOnce()) {
+    if is_hidden_launch(argv) {
+        tracing::info!("relaunch with --hidden ignored");
+    } else {
+        show();
+    }
+}
+
+/// `RunEvent::ExitRequested`: `code: None` calls only `prevent`; `code: Some(_)` calls only `mark_exiting` and the exit goes on.
+// ADR-0443: zero windows never end the app — `None` is raised only when the last window is destroyed (tauri-runtime-wry 2.11.3), and a prevented request is not an exit, so it sets no exiting marker (the spare pool keeps rebuilding). Only `app.exit` (tray Quit · boot main failure) exits.
+fn on_exit_request(code: Option<i32>, prevent: impl FnOnce(), mark_exiting: impl FnOnce()) {
+    match code {
+        None => prevent(),
+        Some(_) => mark_exiting(),
+    }
+}
+
+/// What the launch does about the daemon — the same in every launch mode (ADR-0442).
+#[derive(Debug, PartialEq, Eq)]
+enum LaunchDaemon {
+    /// The one start, origin `Launch`.
+    Start,
+    /// No start — attach to a daemon left running.
+    AttachOnly,
+}
+
+/// `start_on_launch` = the effective `daemon.startOnLaunch`, read once from the settings loaded before the builder.
+fn launch_daemon_plan(start_on_launch: bool) -> LaunchDaemon {
+    if start_on_launch {
+        LaunchDaemon::Start
+    } else {
+        LaunchDaemon::AttachOnly
+    }
+}
 
 // Daemon agent list → the tab auto-name ledger; the connection task calls it after the frontend notice. The layout must be the same instance as human clicks and the bus (ADR-0035: one layout authority). (TRD S26-window-chrome §4-3)
 struct LayoutAgentNames {
@@ -60,8 +124,8 @@ pub fn run() {
     // ADR-0292
     engram_dashboard_base::panic::install_hook();
 
-    // ADR-0029: a boot launch (autostart registration arguments include --hidden) keeps only the tray resident, without a window.
-    let hidden = std::env::args().any(|a| a == "--hidden");
+    // ADR-0443: a tray-only launch (`--hidden` — sign-in autostart · `engram-tray.exe`) keeps only the tray resident, without a window.
+    let hidden = is_hidden_launch(std::env::args());
 
     // ── Screen state (TRD S21-storage §6) — the boot-stage plugin · user setup · exit see the same instance ──
     let layout = crate::layout::LayoutState::new();
@@ -85,9 +149,14 @@ pub fn run() {
     let mut builder = tauri::Builder::default();
     // The single-instance plugin is registered first (plugin convention), always (ADR-0029).
     // ★"Global single" = the bundle identifier★: the plugin names the Windows mutex `{identifier}-sim` (tauri-plugin-single-instance 2.4.2 `platform_impl/windows.rs:67`), so two builds sharing the identifier kill each other. The dev build splits the identifier through the `src-tauri/tauri.dev.conf.json` overlay and coexists with the release. ★Do not unify the two identifiers★.
-    // A second run is a person running the app again — the same "press" branch as a tray press. (TRD S26-window-chrome §6-2)
-    builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-        crate::tray::actions::show_main_ui(app, crate::layout::window_ctl::Activation::TrayClick);
+    // A second run without `--hidden` is a person running the app again — the same show as a tray click (`on_relaunch`). (TRD S26-window-chrome §6-2)
+    builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        on_relaunch(&argv, || {
+            crate::tray::actions::show_main_ui(
+                app,
+                crate::layout::window_ctl::Activation::TrayClick,
+            );
+        });
     }));
     // ★Right after the single instance★: log init, shell run lock, state file decision and model fill happen after the gate and before any window (canonical = that module's head). (TRD S21-storage §6-5)
     builder = builder.plugin(crate::state::boot_plugin::init(
@@ -100,14 +169,14 @@ pub fn run() {
         },
     ));
     builder = builder.plugin(tauri_plugin_opener::init());
-    // Native folder picker (adding a preset path) — the frontend PresetPalette "Add" calls it via `open({directory:true})`; permission is `dialog:allow-open` in default.json.
+    // Native folder picker — the frontend's agent creation (the tree slot menu's create-agent item, etc.) calls it via `open({directory:true})`; permission is `dialog:allow-open` in default.json · popup.json.
     // ★Not a plugin only for folder picking★: the command refusal box (`daemon_client/refusal.rs`) uses it through the Rust API, and `dialog()` panics without this registration — do not remove it even if folder picking goes.
     builder = builder.plugin(tauri_plugin_dialog::init());
 
     // ★Plugin registration ≠ activation★: default OFF, enabled only via the set_autostart command / tray toggle (writes the registry Run entry).
     builder = builder.plugin(tauri_plugin_autostart::init(
         tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-        Some(vec!["--hidden"]),
+        Some(vec![HIDDEN_ARG]),
     ));
 
     // ADR-0102: ★LayoutState must be managed pre-build (in the builder), not in setup()★. A webview loads JS as soon as its window exists and invokes `list_tabs`; with the state unregistered the command fails and main has no recovery path (`window:tabs-updated` fires only on tab changes), so it sticks on the loading placeholder forever (this happened when registration was in setup() and Tauri created the settings window before setup()). Registered in the builder, the state exists before any window regardless of order inside setup(). `LayoutState::new()` needs no app handle or runtime, so this is possible.
@@ -119,7 +188,7 @@ pub fn run() {
     builder = builder.manage(crate::state::placement::DeferredMaximize::default());
     // The restore status, for the same reason (ADR-0102): a window's first `restore_status` pull sees the value boot stage ⑥ decided.
     builder = builder.manage(restore);
-    // The coordinator, for the same reason (ADR-0102). The window port, notices and subscription source need an `AppHandle`, so they are plugged in at the end of setup; an accept before that is `INTERNAL` (copy kept, can answer again) and a refusal stands without the port (`RestoreCoordinator` docs).
+    // The coordinator, for the same reason (ADR-0102). The window port, notices and subscription source need an `AppHandle`, so they are plugged in by the UI build after the restored pop-outs (`ui_host`); an accept before that is `INTERNAL` (copy kept, can answer again) and a refusal stands without the port (`RestoreCoordinator` docs).
     let setup_restore = restore_coordinator.clone();
     builder = builder.manage(restore_coordinator);
     // Windows built hidden that wait for the first-paint notice; must exist before any window is created (otherwise they show right away) and before the prewarm pool, which holds its handle (the app handle is plugged in at the start of setup).
@@ -157,6 +226,12 @@ pub fn run() {
     let setup_webview_env = webview_env.clone();
     builder = builder.manage(webview_env);
 
+    // ADR-0443: whether the UI exists and its one build entry — managed before any window; setup hands it the build inputs.
+    let ui_host = std::sync::Arc::new(crate::ui_host::UiHost::default());
+    let setup_ui_host = ui_host.clone();
+    let exit_ui_host = ui_host.clone();
+    builder = builder.manage(ui_host);
+
     let exit_session = state_session.clone();
     // The marker that the start failed — setup ⑧ sets it and the exit event reads it (`run` below).
     let startup_failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -186,6 +261,9 @@ pub fn run() {
             // ADR-0029: the app always has a tray (no mode gate).
             // ADR-0028: the single owned state of the daemon liveness push; it is managed first so build_tray's initial refresh goes through publish (duplicate blocking, suppression window).
             app.manage(tray::actions::LivenessState::default());
+            // ADR-0444: the windows on screen (the tray Start failure's routing) and the 「Start at sign-in」 write lock.
+            app.manage(tray::actions::ShownWindows::default());
+            app.manage(tray::actions::AutostartLock::default());
 
             // ── Output plane (ADR-0046 — stateless pass-through): OutputRouter + window Channel registry ──
             // ★Two shared Arcs★: router and registry, the same instance on both sides.
@@ -204,7 +282,7 @@ pub fn run() {
 
             // ── DaemonClient (single authority of the daemon WS connection) registration ──────────
             // A client owning a dedicated multithreaded runtime (setup is outside a tokio context — `DaemonClient::new_real_with_owned_runtime`).
-            // ★App-startup connect is deferred to T6/connect★: only the cmd plane is wired here; the frontend/boot sequence calls connect/ensure.
+            // Only the cmd plane is wired here; the launch start (or attach) runs after the tray below — windows only attach (ADR-0442).
             match crate::daemon_client::DaemonClient::new_real_with_owned_runtime(
                 router.clone(),
                 registry.clone(),
@@ -251,76 +329,63 @@ pub fn run() {
                 }
             }
 
-            // ── Boot stages ⑧ ⑨: create the static window (main) at the saved position · restored popout windows · theme once ──
-            // The first window is created here (`"create": false` in the config). With `--hidden`, main is not shown even at first paint, and popouts are kept hidden by the hide below withdrawing their first-paint wait (F13). (TRD S21-storage §4 · §6-5)
-            if crate::state::placement::restore_windows(
-                app.handle(),
-                &setup_webview_env,
-                hidden,
-                &setup_layout,
-                &theme_control,
-            )
-            .is_err()
-            {
-                // ADR-0283
-                // If main cannot be created the app ends: an exit request, not a panic, so the exit event (`RunEvent::Exit`, `run` below) does the writer `Final` and the shell run lock release, and the set marker decides the exit code. Setup ends here since the remaining stages are of no use to an app about to end.
-                setup_startup_failed.store(true, std::sync::atomic::Ordering::SeqCst);
-                app.handle().exit(STARTUP_FAILED_EXIT_CODE);
-                return Ok(());
-            }
-            // Apply the OS title once to each built window, after ⑨ removed the popouts it could not open from the model. Without it the title stays at the build-time "Engram" until the next tab change. (TRD S26-window-chrome §4-4 ③)
-            if let Err(e) = crate::layout::apply::sync_titles(
-                &setup_layout,
-                &crate::commands::layout::TauriEvents { app: app.handle() },
-            ) {
-                tracing::warn!("could not apply the window titles after boot (applied on the next tab change): {e}");
-            }
-
-            // ── Boot stage ⑩: recompute the derived tables (router · usage interest) once with the final window set ──
-            // The boot-stage plugin runs before this client and could not call it, and it must follow ⑨ (popout removal). Without it, agent output of restored slots goes to no window until the next layout change.
-            if let Some(client) = app.try_state::<std::sync::Arc<crate::daemon_client::DaemonClient>>() {
-                match setup_layout.0.lock() {
-                    Ok(mgr) => crate::layout::SubscriptionSync::resync(
-                        &crate::commands::layout::RouterSubs {
-                            router: &router,
-                            client: &client,
-                        },
-                        &mgr,
-                    ),
-                    Err(_) => {
-                        tracing::error!("the layout lock is poisoned, so the post-boot subscription recompute could not run")
+            // ── Boot stages ⑧ ⑨ ⑩, the restore ports and the spare: the one UI build (`ui_host`) ──
+            // The first window is created here or by the first show (`"create": false` in the config). (TRD S21-storage §4 · §6-5)
+            setup_ui_host.provide(crate::ui_host::UiBuildInputs {
+                app: app.handle().clone(),
+                webview_env: setup_webview_env.clone(),
+                layout: setup_layout.clone(),
+                themes: theme_control,
+                router: router.clone(),
+                client: app
+                    .try_state::<std::sync::Arc<crate::daemon_client::DaemonClient>>()
+                    .map(|client| client.inner().clone()),
+                restore: setup_restore.clone(),
+                webview_runtime_found: tauri::webview_version().is_ok(),
+            });
+            match boot_ui(hidden) {
+                BootUi::Build => {
+                    if setup_ui_host.build_ui()
+                        == Err(crate::ui_host::BuildUiError::MainWindowFailed)
+                    {
+                        // ADR-0283
+                        // If main cannot be created the app ends: an exit request, not a panic, so the exit event (`RunEvent::Exit`, `run` below) does the writer `Final` and the shell run lock release, and the set marker decides the exit code. Setup ends here since the remaining stages are of no use to an app about to end.
+                        setup_startup_failed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        app.handle().exit(STARTUP_FAILED_EXIT_CODE);
+                        return Ok(());
+                    }
+                }
+                // Before the launch start below, so the first usage subscription the link sends is already off.
+                BootUi::TrayOnly => {
+                    if let Some(client) =
+                        app.try_state::<std::sync::Arc<crate::daemon_client::DaemonClient>>()
+                    {
+                        crate::ui_host::mark_model_windows(&setup_layout, &client, false);
                     }
                 }
             }
-            // ── Restore coordinator port (TRD S21-storage §6-7) ──────────────────────────────────────────
-            // ★Plugged in after ⑨ · ⑩★: ⑨ (`open_restored_popouts`) is boot-only; an accept committed before it would fail recreating the window the accept already created, remove that popout from the model and orphan the OS window (docs in `state::placement`).
-            setup_restore.attach(crate::state::restore::RestorePorts {
-                windows: std::sync::Arc::new(crate::state::placement::TauriRestoreWindows::new(
-                    app.handle().clone(),
-                )),
-                events: std::sync::Arc::new(crate::commands::layout::OwnedEvents {
-                    app: app.handle().clone(),
-                }),
-                subs: std::sync::Arc::new(crate::commands::layout::AppSubscriptions {
-                    app: app.handle().clone(),
-                }),
-                themes: theme_control,
-            });
-            // TODO(T6/connect): set up the connection automatically at boot via DaemonClient.ensure()/connect().
             if let Err(e) = tray::build_tray(app) {
                 tracing::warn!("failed to create the tray (the app continues): {e}");
             }
             // ADR-0028: daemon liveness cycle (external changes reach the tray and emit too); after build_tray settles the initial icon it pushes only changes.
             tray::spawn_daemon_observer(&app.handle().clone());
+            // ADR-0444: every stop flight's end reaches the tray icon, whatever the stop's origin.
+            tray::spawn_daemon_op_watch(&app.handle().clone());
 
-            // ── Spare window — build one in advance and keep it waiting hidden ──
-            // ★Built on a worker thread★: the event loop creates windows after this setup returns. The spare is written to the pool before it is built so the `--hidden` hide and the tray below do not see it, and it comes after main (⑧) so the first window does not change.
-            // ADR-0295 · ADR-0299 (TRD S21-slot-docking §3-9)
-            crate::commands::spare::spawn_spare_build(app.handle());
-
-            // `--hidden`: main was not raised at first paint (⑧); here the raise ⑨ gave the popouts is withdrawn (F13 — otherwise the first-paint notice or deadline shows only the popouts while main stays in the tray) and those windows leave the usage interest — one hide path (ADR-0229). The first-paint show decides on the main thread right before showing and this setup is on the main thread too, so it runs only after this withdrawal.
-            if hidden {
-                crate::tray::actions::hide_main_ui(app.handle());
+            // ADR-0442: the app process starts the daemon at launch in every launch mode when `daemon.startOnLaunch` is on — the token is taken here on the main thread, the start runs on a worker and refreshes the tray icon when it answered; off → it only attaches to a daemon left running. After the command table (the first `LinkUp` registers the shell commands) and after the tray.
+            if let Some(client) = app.try_state::<std::sync::Arc<crate::daemon_client::DaemonClient>>() {
+                let client = client.inner().clone();
+                match launch_daemon_plan(settings.starts_daemon_on_launch()) {
+                    LaunchDaemon::Start => {
+                        let token = client.start_token();
+                        let app = app.handle().clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            client.launch_start_blocking(token);
+                            crate::tray::actions::refresh_tray_icon(&app);
+                        });
+                    }
+                    LaunchDaemon::AttachOnly => client.attach_at_launch(),
+                }
             }
             Ok(())
         })
@@ -351,6 +416,7 @@ pub fn run() {
                 // ★Popup window Destroyed cleanup (lifetime/leak critical)★: runs when a popup is actually destroyed (normal close or program destroy); main is never a target (it is only hidden above). A forced process kill takes all state with it, so this path is not taken (accepted). ADR-0046.
                 tauri::WindowEvent::Destroyed => {
                     let label = window.label().to_string();
+                    crate::tray::actions::note_shown(window.app_handle(), &label, false);
                     // Outside the popout/state conditions below, so even if those filter the window out its title ledger entry does not remain (TRD S26-window-chrome §4-4).
                     crate::chrome::forget(window.app_handle(), &label);
                     if crate::commands::popout::is_popup_label(&label) {
@@ -396,7 +462,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::discover_daemon,
             commands::daemon_start,
-            commands::daemon_shutdown,
             commands::daemon_status,
             commands::read_daemon_info,
             commands::daemon_connect,
@@ -407,7 +472,6 @@ pub fn run() {
             commands::get_usage_snapshot,
             commands::show_main_ui,
             commands::hide_main_ui,
-            commands::quit_app,
             commands::set_autostart,
             commands::get_autostart,
             commands::create_tab,
@@ -460,6 +524,13 @@ pub fn run() {
             // Webview-owned commands (ADR-0155) — the pair of boot report and outcome collection (`commands/view_bus.rs`).
             commands::report_view_commands,
             commands::report_command_outcome,
+            commands::reference_graph_register,
+            commands::reference_graph_unregister,
+            commands::reference_graph_touch,
+            commands::reference_graph_take,
+            commands::reference_graph_last_touched,
+            commands::reference_graph_open,
+            commands::reference_graph_send,
             commands::agent_spawn,
             commands::agent_kill,
             commands::agent_interrupt,
@@ -474,12 +545,23 @@ pub fn run() {
         .expect("error while building tauri application")
         // ADR-0029: no in-proc agents, so nothing to reap at exit (the daemon handles its own agents). Here: the normal exit write of the screen state, releasing the shell run lock, and deciding the exit code if the start failed — the tray's exit item (`app.exit(0)`) also emits this event. (TRD S21-storage §6-6)
         .run(move |handle, event| {
-            // While exiting, a vanished spare window is not rebuilt. Nothing blocks exit (`rg "prevent[_]exit" src-tauri/src/` → 0 lines), so a request is the exit — if a blocking path appears, move this marker to `Exit` only. (TRD S21-slot-docking §3-9)
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                crate::commands::spare::on_app_exiting(handle);
+            // While exiting, a vanished spare window is not rebuilt and `UiHost` starts no build: both markers are set on an exit request that goes on (`on_exit_request`) and at `Exit`, never on a prevented one. (TRD S21-slot-docking §3-9)
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
+                on_exit_request(
+                    *code,
+                    || {
+                        api.prevent_exit();
+                        tracing::warn!("ExitRequested code=None prevented; app keeps running");
+                    },
+                    || {
+                        crate::commands::spare::on_app_exiting(handle);
+                        exit_ui_host.mark_exiting();
+                    },
+                );
             }
             if let tauri::RunEvent::Exit = event {
                 crate::commands::spare::on_app_exiting(handle);
+                exit_ui_host.mark_exiting();
                 exit_session.shutdown();
                 // An exit request's code does not become the process exit code (tauri-runtime-wry 2.11.3 ends it with `ControlFlow::Exit`, tao 0.35 = code 0), so exit directly here. Plugins' exit handling (releasing the single-instance mutex) ran before this callback; the only thing skipped is Tauri's later `cleanup_before_exit` (tray icon removal, hiding windows), and this path ends setup before creating the tray and has no main, so there is nothing to remove.
                 if startup_failed.load(std::sync::atomic::Ordering::SeqCst) {
@@ -487,4 +569,107 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn argv(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
+    /// (prevent calls, mark_exiting calls) for one exit request.
+    fn exit_request_calls(code: Option<i32>) -> (u32, u32) {
+        let prevented = Cell::new(0);
+        let marked = Cell::new(0);
+        on_exit_request(
+            code,
+            || prevented.set(prevented.get() + 1),
+            || marked.set(marked.get() + 1),
+        );
+        (prevented.get(), marked.get())
+    }
+
+    /// No invoke a page (LLM · cdp) can call stops the daemon: Quit and the daemon stop are tray items only. The registered list is read from this file's
+    /// production part, so a re-added `quit_app` (or a stop invoke) under any of these names turns this red.
+    // ADR-0451
+    #[test]
+    fn no_registered_invoke_quits_the_app_or_stops_the_daemon() {
+        let source = include_str!("lib.rs");
+        let production = &source[..source.find("#[cfg(test)]").expect("the test module")];
+        let start = production
+            .find("generate_handler![")
+            .expect("the invoke list");
+        let list =
+            &production[start..start + production[start..].find("])").expect("the list ends")];
+        assert!(list.contains("commands::show_main_ui,"), "{list}");
+        for name in ["quit_app", "daemon_shutdown", "daemon_stop", "stop_daemon"] {
+            assert!(!list.contains(name), "{name} is registered: {list}");
+        }
+    }
+
+    fn relaunch_shows(args: &[&str]) -> bool {
+        let shown = Cell::new(false);
+        on_relaunch(&argv(args), || shown.set(true));
+        shown.get()
+    }
+
+    #[test]
+    fn exit_request_without_a_code_is_prevented_and_sets_no_exiting_marker() {
+        assert_eq!(exit_request_calls(None), (1, 0));
+    }
+
+    #[test]
+    fn exit_request_with_a_code_proceeds_and_sets_the_exiting_marker() {
+        for code in [0, STARTUP_FAILED_EXIT_CODE] {
+            assert_eq!(exit_request_calls(Some(code)), (0, 1), "code {code}");
+        }
+    }
+
+    #[test]
+    fn relaunch_with_hidden_does_not_show() {
+        assert!(!relaunch_shows(&[
+            "C:\\Engram\\engram-dashboard.exe",
+            "--hidden"
+        ]));
+        assert!(!relaunch_shows(&[
+            "engram-dashboard.exe",
+            "--other",
+            "--hidden"
+        ]));
+    }
+
+    #[test]
+    fn relaunch_without_hidden_shows() {
+        assert!(relaunch_shows(&["C:\\Engram\\engram-dashboard.exe"]));
+        assert!(relaunch_shows(&["engram-dashboard.exe", "--other"]));
+        assert!(relaunch_shows(&[]));
+    }
+
+    #[test]
+    fn the_launch_starts_the_daemon_only_when_the_setting_is_on() {
+        assert_eq!(launch_daemon_plan(true), LaunchDaemon::Start);
+        assert_eq!(launch_daemon_plan(false), LaunchDaemon::AttachOnly);
+    }
+
+    // The setup arms behind the mapping (TrayOnly builds nothing, Build builds inline) are checked by GUI scenes G1 and G9.
+    #[test]
+    fn boot_ui_maps_a_hidden_launch_to_tray_only_and_any_other_launch_to_build() {
+        assert_eq!(boot_ui(true), BootUi::TrayOnly);
+        assert_eq!(boot_ui(false), BootUi::Build);
+    }
+
+    #[test]
+    fn only_the_exact_hidden_token_counts_as_hidden() {
+        for token in ["--hidden=1", "--HIDDEN", "-hidden", "hidden", " --hidden"] {
+            assert!(
+                relaunch_shows(&["engram-dashboard.exe", token]),
+                "{token:?}"
+            );
+            assert!(!is_hidden_launch([token]), "{token:?}");
+        }
+        assert!(is_hidden_launch(["engram-dashboard.exe", "--hidden"]));
+    }
 }

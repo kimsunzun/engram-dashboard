@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>S41 참조 그래프 TRD</title>
+<style>
+/* Layout: one reading column, picture first; each section = claim heading + one figure + one-line caption; details folded at the end. Dark first.
+   Colour roles: --data = the viewer's data half (daemon), --scr = the viewer's screen half (frontend). */
+:root{
+  --bg:#111318; --paper:#181b22; --ink:#e3e6ec; --muted:#98a0ad; --line:#2b2f39;
+  --data:#62a6ff; --data-soft:#132238;
+  --scr:#e2a65a; --scr-soft:#2c2214;
+  --ok:#4cbf6a; --ok-soft:#14261a;
+  --err:#f06a62; --err-soft:#2e1719;
+  --f-body:"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;
+  --f-mono:Consolas,"Cascadia Mono",ui-monospace,monospace;
+  color-scheme:dark;
+}
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]){
+  --bg:#f3f4f7; --paper:#ffffff; --ink:#171a20; --muted:#5a6170; --line:#d8dbe2;
+  --data:#0b62c4; --data-soft:#e4eefb; --scr:#9a5a00; --scr-soft:#fbf0de;
+  --ok:#1b7f3a; --ok-soft:#e3f4e8; --err:#c9252f; --err-soft:#fde8ea; color-scheme:light}}
+:root[data-theme="light"]{
+  --bg:#f3f4f7; --paper:#ffffff; --ink:#171a20; --muted:#5a6170; --line:#d8dbe2;
+  --data:#0b62c4; --data-soft:#e4eefb; --scr:#9a5a00; --scr-soft:#fbf0de;
+  --ok:#1b7f3a; --ok-soft:#e3f4e8; --err:#c9252f; --err-soft:#fde8ea; color-scheme:light}
+
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:15px;line-height:1.65}
+.wrap{max-width:1000px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 96px;display:flex;flex-direction:column;gap:48px}
+h1,h2{margin:0;line-height:1.3;text-wrap:balance}
+h1{font-size:28px}
+h2{font-size:19px;display:flex;gap:10px;align-items:baseline}
+h2 .n{font-size:13px;color:var(--muted);font-weight:600;letter-spacing:.06em;font-variant-numeric:tabular-nums}
+p{margin:0;max-width:70ch}
+code,.mono{font-family:var(--f-mono);font-size:.88em}
+section{display:flex;flex-direction:column;gap:14px;min-width:0}
+.eyebrow{font-size:12.5px;letter-spacing:.06em;color:var(--muted);font-weight:600}
+.lead{font-size:17px;font-weight:600;max-width:none}
+.lead .d{color:var(--data)} .lead .s{color:var(--scr)}
+.facts{display:flex;flex-wrap:wrap;gap:6px 22px;color:var(--muted);font-size:13.5px}
+.facts b{color:var(--ink);font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--muted)}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;border:1.5px solid;vertical-align:-1px;margin-right:6px}
+.legend i.lg-d{background:var(--data-soft);border-color:var(--data)} .legend i.lg-s{background:var(--scr-soft);border-color:var(--scr)}
+.legend i.lg-n{background:var(--paper);border-color:var(--muted)}
+
+figure{margin:0;background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.scroll{overflow-x:auto}
+figure svg{display:block;width:100%;height:auto;min-width:760px}
+figcaption{font-size:14px;color:var(--ink);font-weight:600}
+figcaption small{display:block;font-weight:400;color:var(--muted);font-size:13px;margin-top:2px}
+.note{font-size:13.5px;color:var(--muted)}
+
+/* svg tokens */
+svg text{font-family:var(--f-body);fill:var(--ink);font-size:12px}
+svg .ti{font-size:13px;font-weight:700}
+svg .mu{fill:var(--muted)}
+svg .sm{font-size:11px}
+svg .mo{font-family:var(--f-mono);font-size:11.5px}
+svg .mob{font-family:var(--f-mono);font-size:12.5px;font-weight:700}
+svg .td{fill:var(--data)} svg .ts{fill:var(--scr)} svg .tok{fill:var(--ok)} svg .ter{fill:var(--err)}
+svg .cont{fill:none;stroke:var(--line);stroke-width:1.5}
+svg .bx{fill:var(--bg);stroke:var(--muted);stroke-width:1.2}
+svg .bxd{fill:var(--data-soft);stroke:var(--data);stroke-width:1.5}
+svg .bxs{fill:var(--scr-soft);stroke:var(--scr);stroke-width:1.5}
+svg .bxok{fill:var(--ok-soft);stroke:var(--ok);stroke-width:1.5}
+svg .bxer{fill:var(--err-soft);stroke:var(--err);stroke-width:1.5}
+svg .dash{stroke-dasharray:5 4}
+svg .ln{stroke:var(--muted);stroke-width:1.5;fill:none}
+svg .lnd{stroke:var(--data);stroke-width:1.8;fill:none}
+svg .lns{stroke:var(--scr);stroke-width:1.5;fill:none}
+svg .lnok{stroke:var(--ok);stroke-width:1.5;fill:none}
+svg .ah{fill:var(--muted)} svg .ahd{fill:var(--data)} svg .ahs{fill:var(--scr)}
+
+/* role split (fig 3) */
+.rule{align-self:center;text-align:center;background:var(--bg);border:1.5px solid var(--ink);border-radius:8px;padding:10px 18px;font-weight:700;font-size:15.5px}
+.branch{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.col{border-radius:8px;padding:12px 14px;min-width:0;display:flex;flex-direction:column;gap:8px}
+.col.d{background:var(--data-soft);border:1.5px solid var(--data)}
+.col.s{background:var(--scr-soft);border:1.5px solid var(--scr)}
+.col h3{margin:0;font-size:15px}
+.col.d h3{color:var(--data)} .col.s h3{color:var(--scr)}
+.col .why{font-size:12.5px;color:var(--muted)}
+.col ul{margin:0;padding-left:1.1em;display:flex;flex-direction:column;gap:4px;font-size:14px}
+.yn{display:grid;grid-template-columns:1fr 1fr;gap:14px;text-align:center;font-size:13px;font-weight:700}
+.yn .d{color:var(--data)} .yn .s{color:var(--scr)}
+@media (max-width:620px){.branch,.yn{grid-template-columns:1fr}}
+
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12.5px;color:var(--muted);font-weight:600;letter-spacing:.04em}
+td:first-child{white-space:nowrap}
+
+details{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
+details>summary{cursor:pointer;font-weight:700;font-size:15px}
+details>summary:focus-visible,button:focus-visible{outline:2px solid var(--data);outline-offset:2px}
+details .body{display:flex;flex-direction:column;gap:10px;padding-top:10px;font-size:14px}
+details ul{margin:0;padding-left:1.2em;display:flex;flex-direction:column;gap:4px}
+details h4{margin:4px 0 0;font-size:14px;color:var(--muted)}
+
+/* revision bar (design review doc) */
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--paper)}
+.revbar{position:sticky;top:env(safe-area-inset-top,0px);z-index:9;background:var(--paper);border-bottom:1px solid var(--line);font-size:13px}
+.revbar .in{max-width:1000px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:7px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;color:var(--muted)}
+.revbar button{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:3px 10px;cursor:pointer}
+.revbar b{color:var(--ink)}
+.hist li{cursor:pointer}
+.hist li.on{color:var(--data)}
+/* marks for later rounds: element with data-rev="N" is highlighted when round N is on; .rev-old holds the wording before round N */
+.rev-old{display:none}
+body[data-rev-on] [data-rev].rev-hit{outline:2px solid var(--scr);outline-offset:3px;border-radius:4px}
+body[data-rev-on] .rev-old.rev-hit{display:inline;text-decoration:line-through;color:var(--muted)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div class="revbar" role="region" aria-label="회차 표시">
+  <div class="in">
+    <span>회차 표시 <b id="revState">1회차 (초판)</b></span>
+    <button type="button" id="revToggle" aria-pressed="true">끄기</button>
+    <span>초판이라 바뀐 곳 표시는 아직 없음</span>
+  </div>
+</div>
+
+<div class="wrap">
+
+<header style="display:flex;flex-direction:column;gap:12px">
+  <div class="eyebrow">S41 · TRD 초안 1 · 2026-11-27</div>
+  <h1>참조 그래프 TRD</h1>
+  <p class="lead">프리셋 라이브러리의 참조 그래프를 그리는 읽기 전용 슬롯. 그래프는 <span class="d">데몬이 만들고</span>, 프론트는 <span class="s">그리기만</span> 한다. 갱신은 Engram이 쓸 때 오는 신호와 Refresh 버튼으로만 일어난다.</p>
+  <div class="facts">
+    <span>PRD <b>승인 2026-11-27</b></span>
+    <span>PRD 변경 <b>1건</b> — R14 · AC6을 D1로 좁힘 (6절)</span>
+    <span>ADR은 PRD+TRD 리뷰 뒤에 씀</span>
+  </div>
+  <div class="legend">
+    <span><i class="lg-d"></i>뷰어의 데이터 반쪽 (데몬)</span>
+    <span><i class="lg-s"></i>뷰어의 화면 반쪽 (프론트)</span>
+    <span><i class="lg-n"></i>기존 부분</span>
+  </div>
+</header>
+
+<!-- 1 -->
+<section>
+  <h2><span class="n">1</span>전체 구조</h2>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 960 380" role="img" aria-label="뷰어는 두 반쪽이다. 데이터 반쪽(library.referenceGraph, LibraryChanged 신호)은 데몬에, 화면 반쪽은 프론트의 src/slots/reference-graph/에 있고, 셸은 전달만 한다.">
+      <defs>
+        <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
+        <marker id="a1d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ahd"/></marker>
+      </defs>
+      <!-- process containers -->
+      <rect x="16" y="30" width="254" height="262" rx="10" class="cont"/>
+      <text x="32" y="56" class="ti">프론트</text><text x="82" y="56" class="mu sm">Tauri 웹뷰</text>
+      <rect x="306" y="30" width="208" height="262" rx="10" class="cont"/>
+      <text x="322" y="56" class="ti">셸</text><text x="342" y="56" class="mu sm">전달만 한다</text>
+      <rect x="550" y="30" width="394" height="262" rx="10" class="cont"/>
+      <text x="566" y="56" class="ti">데몬</text>
+
+      <!-- frontend: screen half -->
+      <rect x="32" y="96" width="222" height="176" rx="8" class="bxs"/>
+      <text x="48" y="120" class="ti ts">참조 그래프 · 화면 반쪽</text>
+      <text x="48" y="142" class="mo">src/slots/reference-graph/</text>
+      <text x="48" y="172">좌표 계산 (dagre)</text>
+      <text x="48" y="196">클릭 · 포커스 · 검색 · 필터</text>
+      <text x="48" y="220">갱신 때 화면 유지</text>
+      <text x="48" y="244" class="mu">읽기 전용</text>
+
+      <!-- daemon: data half -->
+      <rect x="566" y="96" width="210" height="64" rx="8" class="bxd"/>
+      <text x="582" y="122" class="mob td">LibraryChanged</text>
+      <text x="582" y="144">"바뀜" 신호 · 내용 없음</text>
+      <rect x="566" y="192" width="210" height="80" rx="8" class="bxd"/>
+      <text x="582" y="218" class="mob td">library.referenceGraph</text>
+      <text x="582" y="240">그래프 조립</text>
+      <text x="582" y="260" class="mu sm">노드 · 연결선 · 문제</text>
+
+      <!-- daemon: existing data -->
+      <rect x="836" y="96" width="94" height="176" rx="8" class="bx"/>
+      <text x="883" y="146" text-anchor="middle">프리셋</text>
+      <text x="883" y="164" text-anchor="middle">라이브러리</text>
+      <text x="883" y="200" text-anchor="middle">에이전트</text>
+      <text x="883" y="218" text-anchor="middle">프로필</text>
+      <text x="883" y="252" text-anchor="middle" class="mu sm">메모리에 있음</text>
+      <line x1="836" y1="128" x2="780" y2="128" class="lnd" marker-end="url(#a1d)"/>
+      <text x="806" y="120" text-anchor="middle" class="sm td">바뀌면</text>
+      <line x1="836" y1="232" x2="780" y2="232" class="ln" marker-end="url(#a1)"/>
+      <text x="806" y="224" text-anchor="middle" class="sm mu">읽음</text>
+
+      <!-- cross-process lines -->
+      <line x1="566" y1="128" x2="258" y2="128" class="lnd" marker-end="url(#a1d)"/>
+      <text x="410" y="120" text-anchor="middle" class="td">"바뀜" 신호</text>
+      <text x="410" y="146" text-anchor="middle" class="mo mu">library-changed</text>
+      <line x1="254" y1="214" x2="562" y2="214" class="ln" marker-end="url(#a1)"/>
+      <text x="410" y="206" text-anchor="middle">그래프 요청</text>
+      <line x1="566" y1="248" x2="258" y2="248" class="ln" marker-end="url(#a1)"/>
+      <text x="410" y="240" text-anchor="middle">그래프 응답 (전체)</text>
+
+      <!-- LLM -->
+      <rect x="566" y="318" width="210" height="50" rx="8" class="bx"/>
+      <text x="582" y="338" class="ti">LLM · CLI</text>
+      <text x="582" y="357" class="mo">engram library.referenceGraph</text>
+      <line x1="671" y1="318" x2="671" y2="276" class="ln" marker-end="url(#a1)"/>
+      <text x="682" y="304" class="sm mu">같은 그래프를 받음</text>
+    </svg>
+    </div>
+    <figcaption>데이터는 데몬에서 만들고, 화면은 프론트 폴더 하나에서 그린다. 셸은 가운데서 전달만 한다.
+      <small>새로 생기는 것: 데몬의 <code>library.referenceGraph</code> 명령과 <code>LibraryChanged</code> 신호 · 프론트의 <code>src/slots/reference-graph/</code> 폴더. 셸에는 신호 전달과 슬롯 종류 추가(6절 닿는 곳)만 들어간다.</small>
+    </figcaption>
+  </figure>
+</section>
+
+<!-- 2 -->
+<section>
+  <h2><span class="n">2</span>갱신은 언제 일어나나</h2>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 960 290" role="img" aria-label="세 가지 경우. 슬롯을 열면 그래프를 묻고 그린다. Engram 명령으로 수정하면 데몬이 바뀜 신호를 보내고 뷰어가 다시 묻는다. 밖에서 파일을 고치면 Refresh를 눌러야 반영된다. 감시와 폴링은 없다.">
+      <defs>
+        <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
+      </defs>
+      <!-- lane A -->
+      <text x="16" y="44" class="ti">① 슬롯 열기</text>
+      <text x="16" y="62" class="sm mu">메뉴 또는 LLM 명령</text>
+      <rect x="200" y="24" width="128" height="46" rx="7" class="bx"/><text x="264" y="52" text-anchor="middle">뷰어 열림</text>
+      <rect x="352" y="24" width="128" height="46" rx="7" class="bxd"/><text x="416" y="44" text-anchor="middle" class="mo td">library.referenceGraph</text><text x="416" y="61" text-anchor="middle" class="sm">요청</text>
+      <rect x="504" y="24" width="128" height="46" rx="7" class="bxd"/><text x="568" y="52" text-anchor="middle">그래프 받음</text>
+      <rect x="656" y="24" width="128" height="46" rx="7" class="bxs"/><text x="720" y="44" text-anchor="middle">배치</text><text x="720" y="61" text-anchor="middle" class="sm mu">dagre · 왼→오</text>
+      <rect x="808" y="24" width="128" height="46" rx="7" class="bxs"/><text x="872" y="52" text-anchor="middle">그림</text>
+      <g class="ln"><line x1="329" y1="47" x2="350" y2="47" marker-end="url(#a2)"/><line x1="481" y1="47" x2="502" y2="47" marker-end="url(#a2)"/><line x1="633" y1="47" x2="654" y2="47" marker-end="url(#a2)"/><line x1="785" y1="47" x2="806" y2="47" marker-end="url(#a2)"/></g>
+      <line x1="16" y1="92" x2="944" y2="92" stroke="var(--line)"/>
+
+      <!-- lane B -->
+      <text x="16" y="130" class="ti">② Engram 명령으로 수정</text>
+      <text x="16" y="148" class="sm mu">LLM · 사용자가 engram 명령</text>
+      <rect x="200" y="110" width="128" height="46" rx="7" class="bx"/><text x="264" y="130" text-anchor="middle">engram 명령</text><text x="264" y="147" text-anchor="middle" class="sm mu">preset · agent …</text>
+      <rect x="352" y="110" width="128" height="46" rx="7" class="bxd"/><text x="416" y="130" text-anchor="middle">데몬이</text><text x="416" y="147" text-anchor="middle">쓰기 확정</text>
+      <rect x="504" y="110" width="128" height="46" rx="7" class="bxd"/><text x="568" y="130" text-anchor="middle" class="td" font-weight="700">"바뀜" 신호</text><text x="568" y="147" text-anchor="middle" class="sm mu">내용 없음</text>
+      <rect x="656" y="110" width="128" height="46" rx="7" class="bxd"/><text x="720" y="130" text-anchor="middle">다시 요청</text><text x="720" y="147" text-anchor="middle" class="sm mu">그래프 전체</text>
+      <rect x="808" y="110" width="128" height="46" rx="7" class="bxs"/><text x="872" y="138" text-anchor="middle">다시 그림</text>
+      <g class="ln"><line x1="329" y1="133" x2="350" y2="133" marker-end="url(#a2)"/><line x1="481" y1="133" x2="502" y2="133" marker-end="url(#a2)"/><line x1="633" y1="133" x2="654" y2="133" marker-end="url(#a2)"/><line x1="785" y1="133" x2="806" y2="133" marker-end="url(#a2)"/></g>
+      <line x1="16" y1="178" x2="944" y2="178" stroke="var(--line)"/>
+
+      <!-- lane C -->
+      <text x="16" y="216" class="ti">③ 밖에서 파일 수정</text>
+      <text x="16" y="234" class="sm mu">에디터로 직접 저장</text>
+      <rect x="200" y="196" width="128" height="46" rx="7" class="bx dash"/><text x="264" y="216" text-anchor="middle">파일 저장</text><text x="264" y="233" text-anchor="middle" class="sm mu">Engram 밖</text>
+      <rect x="352" y="196" width="128" height="46" rx="7" class="bxs"/><text x="416" y="216" text-anchor="middle">Refresh 누름</text><text x="416" y="233" text-anchor="middle" class="sm mu">사용자</text>
+      <rect x="504" y="196" width="128" height="46" rx="7" class="bxd"/><text x="568" y="216" text-anchor="middle" class="mo td">library.refresh</text><text x="568" y="233" text-anchor="middle" class="sm">디스크 다시 읽기</text>
+      <rect x="656" y="196" width="128" height="46" rx="7" class="bxd"/><text x="720" y="216" text-anchor="middle">스캔 끝</text><text x="720" y="233" text-anchor="middle" class="sm td">→ "바뀜" 신호</text>
+      <rect x="808" y="196" width="128" height="46" rx="7" class="bxs"/><text x="872" y="216" text-anchor="middle">다시 요청</text><text x="872" y="233" text-anchor="middle" class="sm">다시 그림</text>
+      <line x1="329" y1="219" x2="350" y2="219" class="ln dash" marker-end="url(#a2)"/>
+      <g class="ln"><line x1="481" y1="219" x2="502" y2="219" marker-end="url(#a2)"/><line x1="633" y1="219" x2="654" y2="219" marker-end="url(#a2)"/><line x1="785" y1="219" x2="806" y2="219" marker-end="url(#a2)"/></g>
+      <text x="200" y="268" class="ter sm" font-weight="700">파일을 저장해도 뷰어는 모른다 — 폴더 감시 없음 · 주기적 폴링 없음</text>
+    </svg>
+    </div>
+    <figcaption>신호는 "바뀜"만 알리고, 뷰어는 매번 그래프 전체를 다시 받는다. Engram 밖에서 고친 파일은 Refresh를 눌러야 보인다.
+      <small>에이전트 생성 · 삭제 · 이름 변경은 기존 <code>AgentListUpdated</code> 이벤트로도 다시 받는다. 신호가 몰려 와도 프론트가 짧게 모아서 한 번만 다시 받는다.</small>
+    </figcaption>
+  </figure>
+</section>
+
+<!-- 3 -->
+<section>
+  <h2><span class="n">3</span>무엇을 데몬이, 무엇을 프론트가 하나</h2>
+  <figure>
+    <div class="rule">LLM이 CLI로 물어봐도 같은 답이어야 하나?</div>
+    <div class="yn"><span class="d">예 → 데몬</span><span class="s">아니오 → 프론트</span></div>
+    <div class="branch">
+      <div class="col d">
+        <h3>데몬 — 화면 없이도 성립하는 사실</h3>
+        <ul>
+          <li>노드: 모든 에이전트 · 프리셋 · 항목 · 폴더 항목 (안 쓰는 항목 포함)</li>
+          <li>연결선: 붙임 · 중첩 · 항목 (backend 태그 포함)</li>
+          <li>깨진 참조 → Missing 노드 + 문제 표시</li>
+          <li>아무도 안 쓰는 항목인지</li>
+          <li>기본 프리셋 연결선 = <code>default_preset</code>을 켠 에이전트만</li>
+          <li>두 에이전트가 같이 쓰는 프리셋 = 노드 하나</li>
+        </ul>
+        <div class="why">문제 판정은 실행 검사(<code>agent.presets</code> · <code>preset.check</code>)와 같은 코드를 쓴다.</div>
+      </div>
+      <div class="col s">
+        <h3>프론트 — 화면에 따라 달라지는 것</h3>
+        <ul>
+          <li>좌표: dagre로 왼쪽 → 오른쪽 배치</li>
+          <li>클릭 · 더블클릭 포커스 · 검색 · 종류 필터 · 안 쓰는 항목 토글</li>
+          <li>새 그래프와 이전 그래프 비교 → 바뀐 노드 깜빡임</li>
+          <li>갱신 때 화면 유지 (앵커 규칙, 4절)</li>
+        </ul>
+        <div class="why">쓰기 명령은 하나도 부르지 않는다.</div>
+      </div>
+    </div>
+    <figcaption>나누는 기준은 한 문장이다: LLM이 CLI로 물어봐도 같은 답이어야 하면 데몬, 아니면 프론트.</figcaption>
+  </figure>
+</section>
+
+<!-- 4 -->
+<section>
+  <h2><span class="n">4</span>갱신 때 화면 유지</h2>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 960 290" role="img" aria-label="구조가 바뀌면 다시 배치하고 노드를 애니메이션으로 옮기지만, 클릭한 노드는 같은 화면 위치와 같은 줌에 남는다.">
+      <defs>
+        <marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
+        <marker id="a4s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="ahs"/></marker>
+      </defs>
+      <text x="20" y="28" class="ti">갱신 전</text>
+      <text x="540" y="28" class="ti">갱신 후 — 구조 바뀜</text>
+      <rect x="20" y="40" width="400" height="230" rx="8" class="cont"/>
+      <rect x="540" y="40" width="400" height="230" rx="8" class="cont"/>
+      <!-- guides through anchor -->
+      <line x1="20" y1="145" x2="940" y2="145" class="lns dash" opacity=".55"/>
+      <line x1="212" y1="44" x2="212" y2="266" class="lns dash" opacity=".55"/>
+      <line x1="732" y1="44" x2="732" y2="266" class="lns dash" opacity=".55"/>
+
+      <!-- before -->
+      <g class="ln">
+        <line x1="124" y1="95" x2="168" y2="140" marker-end="url(#a4)"/>
+        <line x1="124" y1="195" x2="168" y2="150" marker-end="url(#a4)"/>
+        <line x1="254" y1="140" x2="298" y2="86" marker-end="url(#a4)"/>
+        <line x1="254" y1="145" x2="298" y2="145" marker-end="url(#a4)"/>
+        <line x1="254" y1="150" x2="298" y2="204" marker-end="url(#a4)"/>
+      </g>
+      <rect x="40" y="80" width="84" height="30" rx="6" class="bx"/><text x="82" y="100" text-anchor="middle">에이전트 A</text>
+      <rect x="40" y="180" width="84" height="30" rx="6" class="bx"/><text x="82" y="200" text-anchor="middle">에이전트 B</text>
+      <rect x="170" y="130" width="84" height="30" rx="6" class="bxs" stroke-width="2.5"/><text x="212" y="150" text-anchor="middle" font-weight="700">프리셋 P</text>
+      <rect x="300" y="70" width="84" height="30" rx="6" class="bx"/><text x="342" y="90" text-anchor="middle">스킬 1</text>
+      <rect x="300" y="130" width="84" height="30" rx="6" class="bx"/><text x="342" y="150" text-anchor="middle">스킬 2</text>
+      <rect x="300" y="190" width="84" height="30" rx="6" class="bx"/><text x="342" y="210" text-anchor="middle">훅 1</text>
+      <text x="212" y="180" text-anchor="middle" class="sm ts" font-weight="700">클릭한 노드 = 앵커</text>
+
+      <!-- middle -->
+      <line x1="428" y1="100" x2="532" y2="100" class="lns" marker-end="url(#a4s)"/>
+      <text x="480" y="88" text-anchor="middle" class="sm">다시 배치</text>
+      <text x="480" y="118" text-anchor="middle" class="sm mu">~300 ms 이동</text>
+
+      <!-- after -->
+      <g class="ln">
+        <line x1="644" y1="110" x2="688" y2="140" marker-end="url(#a4)"/>
+        <line x1="644" y1="225" x2="688" y2="225" marker-end="url(#a4)"/>
+        <line x1="774" y1="140" x2="818" y2="76" marker-end="url(#a4)"/>
+        <line x1="774" y1="150" x2="818" y2="134" marker-end="url(#a4)"/>
+        <line x1="774" y1="225" x2="818" y2="200" marker-end="url(#a4)"/>
+      </g>
+      <rect x="560" y="95" width="84" height="30" rx="6" class="bx"/><text x="602" y="115" text-anchor="middle">에이전트 A</text>
+      <rect x="560" y="210" width="84" height="30" rx="6" class="bx"/><text x="602" y="230" text-anchor="middle">에이전트 B</text>
+      <rect x="690" y="130" width="84" height="30" rx="6" class="bxs" stroke-width="2.5"/><text x="732" y="150" text-anchor="middle" font-weight="700">프리셋 P</text>
+      <rect x="690" y="210" width="84" height="30" rx="6" class="bxd"/><text x="732" y="230" text-anchor="middle">프리셋 Q</text>
+      <text x="732" y="256" text-anchor="middle" class="sm td">새로 붙음</text>
+      <rect x="820" y="60" width="84" height="30" rx="6" class="bx"/><text x="862" y="80" text-anchor="middle">스킬 1</text>
+      <rect x="820" y="120" width="84" height="30" rx="6" class="bx"/><text x="862" y="140" text-anchor="middle">스킬 2</text>
+      <rect x="820" y="185" width="84" height="30" rx="6" class="bx"/><text x="862" y="205" text-anchor="middle">훅 1</text>
+      <text x="732" y="180" text-anchor="middle" class="sm ts" font-weight="700">같은 화면 위치 · 같은 줌</text>
+    </svg>
+    </div>
+    <figcaption>노드나 연결선이 생기거나 없어질 때만 다시 배치한다. 다른 노드는 움직여도 앵커는 그 자리에 남는다.</figcaption>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>갱신 때 상황</th><th>화면이 하는 일</th></tr></thead>
+      <tbody>
+        <tr><td>내용만 바뀜 (노드 · 연결선 목록은 같음)</td><td>위치 그대로, 바뀐 노드만 잠깐 깜빡임</td></tr>
+        <tr><td>맞춤(Fit) 상태였음</td><td>다시 맞춤</td></tr>
+        <tr><td>포커스 중</td><td>새 체인에 맞춤</td></tr>
+        <tr><td>검색 중</td><td>새로 일치한 노드에 맞춤</td></tr>
+        <tr><td>그 밖</td><td>앵커 = 클릭한 노드, 없으면 화면 가운데에 가장 가까운 노드. 같은 화면 위치 · 같은 줌 유지</td></tr>
+        <tr><td>앵커가 사라짐</td><td>남은 가장 가까운 이웃이 앵커 (그래프 거리, 그다음 옛 위치)</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </figure>
+</section>
+
+<!-- 5 -->
+<section>
+  <h2><span class="n">5</span>LLM이 쓰는 명령</h2>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 960 250" role="img" aria-label="LLM은 library.referenceGraph로 그래프를 읽고, referenceGraph.show 한 번으로 뷰어를 열고 포커스·선택·검색·맞춤을 하며, Refresh는 기존 library.refresh다.">
+      <defs>
+        <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
+      </defs>
+      <rect x="16" y="70" width="110" height="110" rx="8" class="bx"/>
+      <text x="71" y="120" text-anchor="middle" class="ti">LLM</text>
+      <text x="71" y="140" text-anchor="middle" class="mo mu">engram</text>
+      <g class="ln">
+        <line x1="126" y1="110" x2="168" y2="48" marker-end="url(#a5)"/>
+        <line x1="126" y1="125" x2="168" y2="125" marker-end="url(#a5)"/>
+        <line x1="126" y1="140" x2="168" y2="202" marker-end="url(#a5)"/>
+      </g>
+      <!-- row 1 -->
+      <rect x="170" y="22" width="220" height="52" rx="7" class="bxd"/>
+      <text x="186" y="44" class="mob td">library.referenceGraph</text><text x="186" y="63" class="sm mu">--item 선택 (경로나 에이전트)</text>
+      <rect x="420" y="22" width="150" height="52" rx="7" class="bx"/><text x="495" y="53" text-anchor="middle">데몬</text>
+      <rect x="600" y="22" width="344" height="52" rx="7" class="bx"/>
+      <text x="616" y="44">읽기: 노드 · 연결선 · 문제</text><text x="616" y="63" class="sm mu">item을 주면 그 노드를 지나는 체인만</text>
+      <!-- row 2 -->
+      <rect x="170" y="99" width="220" height="52" rx="7" class="bxs"/>
+      <text x="186" y="121" class="mob ts">referenceGraph.show</text><text x="186" y="140" class="mo mu">focus · select · search · fit</text>
+      <rect x="420" y="99" width="150" height="52" rx="7" class="bx"/><text x="495" y="121" text-anchor="middle">열린 뷰어</text><text x="495" y="140" text-anchor="middle" class="sm mu">프론트</text>
+      <rect x="600" y="99" width="344" height="52" rx="7" class="bx"/>
+      <text x="616" y="121">답 = 호출 뒤 뷰어 상태</text><text x="616" y="140" class="sm mu">뷰어가 없으면 빈 슬롯에 연다 · 빈 슬롯도 없으면 오류</text>
+      <!-- row 3 -->
+      <rect x="170" y="176" width="220" height="52" rx="7" class="bxd"/>
+      <text x="186" y="198" class="mob td">library.refresh</text><text x="186" y="217" class="sm mu">기존 명령 = Refresh 버튼</text>
+      <rect x="420" y="176" width="150" height="52" rx="7" class="bx"/><text x="495" y="198" text-anchor="middle">데몬</text><text x="495" y="217" text-anchor="middle" class="sm mu">디스크 다시 읽기</text>
+      <rect x="600" y="176" width="344" height="52" rx="7" class="bx"/>
+      <text x="616" y="198">스캔 끝 → "바뀜" 신호</text><text x="616" y="217" class="sm mu">열린 뷰어가 다시 받아 그림</text>
+      <g class="ln">
+        <line x1="390" y1="48" x2="418" y2="48" marker-end="url(#a5)"/><line x1="570" y1="48" x2="598" y2="48" marker-end="url(#a5)"/>
+        <line x1="390" y1="125" x2="418" y2="125" marker-end="url(#a5)"/><line x1="570" y1="125" x2="598" y2="125" marker-end="url(#a5)"/>
+        <line x1="390" y1="202" x2="418" y2="202" marker-end="url(#a5)"/><line x1="570" y1="202" x2="598" y2="202" marker-end="url(#a5)"/>
+      </g>
+    </svg>
+    </div>
+    <figcaption>읽기는 <code>library.referenceGraph</code> 하나, 뷰어 조작은 <code>referenceGraph.show</code> 하나로 끝난다.
+      <small>CLI의 <code>library.referenceGraph</code> 답과 슬롯이 그리는 그래프가 같아야 한다 (PRD AC5). 빈 슬롯이 없을 때 오류에는 <code>layout.setSlotContent</code> 힌트를 붙인다. 최종 이름은 코딩 때 정한다.</small>
+    </figcaption>
+  </figure>
+</section>
+
+<!-- 6 -->
+<section>
+  <h2><span class="n">6</span>슬롯 종류 — D1: 지금은 하드코딩</h2>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 960 270" role="img" aria-label="지금은 참조 그래프 슬롯을 사용량 슬롯처럼 하드코딩 종류로 추가한다. 나중에 모든 슬롯을 레지스트리로 한꺼번에 옮기며, TRD 4.3 목록이 그때 할 일 목록이다. v0.5.0 태그 전에 옮기면 저장된 레이아웃 마이그레이션이 필요 없고, 뒤에 옮기면 필요하다.">
+      <defs>
+        <marker id="a6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
+      </defs>
+      <!-- timeline -->
+      <line x1="30" y1="160" x2="930" y2="160" class="ln" marker-end="url(#a6)"/>
+      <text x="930" y="184" text-anchor="end" class="sm mu">시간</text>
+      <circle cx="130" cy="160" r="6" fill="var(--scr)"/>
+      <line x1="560" y1="20" x2="560" y2="262" class="ln dash"/>
+      <text x="566" y="34" class="ti">v0.5.0 태그</text>
+
+      <!-- now -->
+      <rect x="30" y="44" width="300" height="88" rx="8" class="bxs"/>
+      <text x="46" y="68" class="ti ts">지금 (S41)</text>
+      <text x="46" y="90">참조 그래프 슬롯을 하드코딩 종류로 추가</text>
+      <text x="46" y="110" class="sm mu">사용량(Usage) 슬롯과 같은 방식</text>
+      <line x1="130" y1="132" x2="130" y2="154" class="lns"/>
+
+      <!-- later -->
+      <rect x="600" y="44" width="330" height="88" rx="8" class="bx"/>
+      <text x="616" y="68" class="ti">나중 — 플러그인 토픽 (T-109)</text>
+      <text x="616" y="90">모든 슬롯을 레지스트리로 한꺼번에</text>
+      <text x="616" y="110" class="sm mu">할 일 목록 = TRD §4.3 닿는 곳 목록</text>
+      <line x1="330" y1="88" x2="596" y2="88" class="ln" marker-end="url(#a6)"/>
+      <text x="444" y="80" text-anchor="middle" class="sm mu">§4.3 목록을 넘김</text>
+
+      <!-- conversion before / after tag -->
+      <circle cx="450" cy="160" r="6" fill="var(--ok)"/>
+      <rect x="330" y="194" width="220" height="56" rx="8" class="bxok"/>
+      <line x1="450" y1="166" x2="450" y2="194" class="lnok"/>
+      <text x="346" y="216" class="tok" font-weight="700">태그 전에 옮기면</text>
+      <text x="346" y="236" class="sm">저장된 레이아웃 마이그레이션 없음</text>
+      <circle cx="740" cy="160" r="6" fill="var(--err)"/>
+      <rect x="630" y="194" width="220" height="56" rx="8" class="bxer"/>
+      <line x1="740" y1="166" x2="740" y2="194" stroke="var(--err)" stroke-width="1.5"/>
+      <text x="646" y="216" class="ter" font-weight="700">태그 뒤에 옮기면</text>
+      <text x="646" y="236" class="sm">저장된 레이아웃 마이그레이션 필요</text>
+    </svg>
+    </div>
+    <figcaption>지금은 기존 슬롯처럼 셸 · 프론트 몇 곳에 이름을 박아 넣고, 레지스트리 전환은 모든 슬롯과 함께 나중에 한다.
+      <small>그래서 PRD R14 · AC6이 좁혀졌다: 슬롯을 "빼낸다" = 뷰어 폴더 <b>와</b> §4.3 닿는 곳을 함께 지운다. 뷰어의 나머지는 모두 <code>src/slots/reference-graph/</code> 폴더 하나에 있다. 태그 전후 조건(ADR-0398)은 T-109로 넘긴다.</small>
+    </figcaption>
+  </figure>
+  <details>
+    <summary>§4.3 닿는 곳 목록 (레지스트리로 옮길 때 되돌릴 곳)</summary>
+    <div class="body">
+      <h4>셸</h4>
+      <ul>
+        <li><code>layout/types.rs</code> (enum + <code>agent_id()</code> match) · <code>state/convert.rs</code> (match 두 곳) · <code>state/schema.rs</code> / <code>codec.rs</code> 테스트</li>
+        <li><code>layout/rows.rs</code> <code>SlotKind</code> · <code>layout/commands.rs</code> (<code>SlotKind</code> 매핑, <code>SlotContentKind</code>, <code>slot_content()</code>)</li>
+        <li><code>layout/tab_name.rs</code> <code>slot_label</code> + <code>ui_text.rs</code> en/ko</li>
+      </ul>
+      <h4>프론트</h4>
+      <ul>
+        <li><code>LayoutLeaf.tsx</code> (렌더러 분기, <code>hasContent</code>, 포커스 허용 목록) · <code>src/commands/slotContentCommands.ts</code> (<code>slot.fill.referenceGraph</code>, 메뉴 항목, <code>hideOn</code>)</li>
+        <li><code>src/components/agent/selectOpenTarget.ts</code> · <code>src/i18n/en.ts</code> / <code>ko.ts</code></li>
+        <li>테스트: <code>slotContentCommands.test.ts</code> · <code>SlotContextMenu.test.tsx</code> · <code>ViewLayoutRenderer.test.tsx</code> · <code>convert.rs</code> · <code>manager.rs</code></li>
+      </ul>
+    </div>
+  </details>
+</section>
+
+<!-- 7 -->
+<section>
+  <h2><span class="n">7</span>구현 순서</h2>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 960 196" role="img" aria-label="U1 그래프 조회, U2 신호와 프론트 호출 경로, U3 슬롯 종류, U4 뷰어 순서로 만들고, U5 T-136 경고 수준은 따로 아무 때나 한다.">
+      <defs>
+        <marker id="a7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
+      </defs>
+      <rect x="16" y="24" width="206" height="90" rx="8" class="bxd"/>
+      <text x="32" y="50" class="ti">U1 · 그래프 조회</text>
+      <text x="32" y="74" class="mo td">library.referenceGraph</text>
+      <text x="32" y="96" class="sm mu">데몬 쪽 + 테스트</text>
+      <rect x="254" y="24" width="206" height="90" rx="8" class="bxd"/>
+      <text x="270" y="50" class="ti">U2 · 신호 + 호출 경로</text>
+      <text x="270" y="74" class="sm">LibraryChanged · 셸 전달</text>
+      <text x="270" y="96" class="sm mu">프론트에서 명령 호출 · 구독</text>
+      <rect x="492" y="24" width="206" height="90" rx="8" class="bxs"/>
+      <text x="508" y="50" class="ti">U3 · 슬롯 종류</text>
+      <text x="508" y="74" class="sm">§4.3 닿는 곳</text>
+      <text x="508" y="96" class="sm mu">빈 자리 화면 + 테스트</text>
+      <rect x="730" y="24" width="206" height="90" rx="8" class="bxs"/>
+      <text x="746" y="50" class="ti">U4 · 뷰어</text>
+      <text x="746" y="74" class="mo ts">src/slots/reference-graph/</text>
+      <text x="746" y="96" class="sm mu">referenceGraph.show · 새 라이브러리</text>
+      <g class="ln">
+        <line x1="222" y1="69" x2="252" y2="69" marker-end="url(#a7)"/>
+        <line x1="460" y1="69" x2="490" y2="69" marker-end="url(#a7)"/>
+        <line x1="698" y1="69" x2="728" y2="69" marker-end="url(#a7)"/>
+      </g>
+      <rect x="16" y="140" width="500" height="44" rx="8" class="bx dash"/>
+      <text x="32" y="167"><tspan font-weight="700">U5 · T-136</tspan><tspan class="mu"> — codex 훅 알림 로그를 info → warn (독립 · 아무 때나)</tspan></text>
+    </svg>
+    </div>
+    <figcaption>U1 → U2 → U3 → U4 순서로, 각 단위는 테스트가 녹색인 채로 끝난다. U5는 겹치는 파일이 없을 것으로 보여 따로 돌린다.
+      <small>U5가 U1~U4와 파일이 안 겹치는지는 스폰 때 확인한다.</small>
+    </figcaption>
+  </figure>
+</section>
+
+<!-- folded details -->
+<section>
+  <h2><span class="n">+</span>더 볼 것</h2>
+  <details>
+    <summary>결정 목록 (TRD §9)</summary>
+    <div class="body">
+      <h4>사용자가 정함 (2026-11-26/27)</h4>
+      <ul>
+        <li>그래프는 데몬이 조립, 프론트는 그리기만 (「결국 리스트를 서버에서 보내주고」).</li>
+        <li>쓰기 때 내용 없는 신호 + 다시 받기. 밖에서 고친 건 Refresh. 감시 · 폴링 없음.</li>
+        <li><b>D1</b> 슬롯 종류는 지금 하드코딩, 모든 슬롯을 플러그인 토픽에서 레지스트리로 한꺼번에 옮김. v0.5.0 태그 전 전환 = 마이그레이션 불필요, 뒤 = 필요 (T-109로 넘김).</li>
+        <li>플러그인의 데이터 반쪽은 데몬에 컴파일된 채로 둠 (지금 DLL 없음). DLL이냐 별도 프로세스냐는 플러그인 토픽에서 (T-109 / T-134).</li>
+        <li>기본 프리셋 보임 · 안 쓰는 항목은 토글과 함께 보임 · 문제만 보기 토글 없음 · 깊이 슬라이더 없음.</li>
+      </ul>
+      <h4>메인이 정함</h4>
+      <ul>
+        <li>신호에 내용 없음 — 그래프가 작아서 변경분 프로토콜은 지금 값어치가 없음.</li>
+        <li>스캔이 끝날 때도 신호 — 안 그러면 일찍 연 뷰어가 빈 채로 남음.</li>
+        <li><code>referenceGraph.show</code> 하나에 선택 인자 — 동작마다 명령을 따로 두지 않음.</li>
+        <li>앵커가 사라지면 가장 가까운 남은 이웃 — 전체 맞춤으로 돌아가지 않음.</li>
+        <li>폴더 이름 <code>src/slots/reference-graph/</code>, 슬롯 이름 "Reference Graph" / "참조 그래프" (기존 UI에 같은 말이 있는지는 코딩 때 확인).</li>
+      </ul>
+      <h4>리뷰 뒤 쓸 ADR</h4>
+      <ul>
+        <li>라이브러리 변경 신호 (S25의 「브로드캐스트 없음」 방침에서 벗어남) · 그래프는 데몬이 조립 + 데이터/화면 나누는 기준 · D1과 릴리즈 조건.</li>
+      </ul>
+    </div>
+  </details>
+  <details>
+    <summary>위험 (TRD §10)</summary>
+    <div class="body">
+      <ul>
+        <li>구조가 바뀌면 dagre가 노드를 많이 옮긴다. 애니메이션 + 앵커가 실제로 괜찮은지는 써 봐야 안다.</li>
+        <li>노드 수백 개일 때 그래프 크기 · 배치 시간은 안 재 봤다.</li>
+        <li>에이전트가 많을 때 기본 프리셋 연결선이 한 곳으로 몰린다 — 에이전트 10개 장면 스크린샷으로 판단, 안 되면 연결선 대신 에이전트 노드에 "default" 배지.</li>
+        <li>나중에 생긴 쓰기 경로가 신호를 빠뜨리면 Refresh 전까지 뷰어가 낡는다 — 신호를 공통 확정 지점에 걸고, U2 테스트가 쓰기 종류를 하나씩 확인한다.</li>
+        <li>프로토콜 버전이 오른다 — 옛 셸은 새 데몬을 기존 버전 규칙대로 거부한다 (예상된 동작).</li>
+      </ul>
+    </div>
+  </details>
+  <details>
+    <summary>변경 이력</summary>
+    <div class="body">
+      <ul class="hist" id="hist">
+        <li data-round="1" class="on">1회차 · 2026-11-27 · 초판 (TRD 초안 1 기준)</li>
+      </ul>
+    </div>
+  </details>
+</section>
+
+</div>
+<script>
+(function(){
+  var rounds={1:"1회차 (초판)"};
+  var last=1, cur=last, on=true;
+  var state=document.getElementById('revState'), btn=document.getElementById('revToggle');
+  function apply(){
+    document.querySelectorAll('.rev-hit').forEach(function(el){el.classList.remove('rev-hit')});
+    if(on){
+      document.body.setAttribute('data-rev-on',cur);
+      document.querySelectorAll('[data-rev="'+cur+'"]').forEach(function(el){el.classList.add('rev-hit')});
+      state.textContent=rounds[cur]||(cur+'회차');
+    }else{
+      document.body.removeAttribute('data-rev-on');
+      state.textContent='꺼짐';
+    }
+    btn.textContent=on?'끄기':'켜기';
+    btn.setAttribute('aria-pressed',on?'true':'false');
+    document.querySelectorAll('#hist li').forEach(function(li){li.classList.toggle('on',on&&+li.dataset.round===cur)});
+  }
+  btn.addEventListener('click',function(){on=!on;apply()});
+  document.querySelectorAll('#hist li').forEach(function(li){li.addEventListener('click',function(){cur=+li.dataset.round;on=true;apply()})});
+  apply();
+})();
+</script>
+</body>
+</html>

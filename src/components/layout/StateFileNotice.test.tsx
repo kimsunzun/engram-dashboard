@@ -43,7 +43,7 @@ describe('StateFileNotice', () => {
     render(<StateFileNotice stateFile="unreadable" saves={false} />)
     const text = screen.getByRole('status').textContent ?? ''
     expect(text).toContain('state.json')
-    expect(text).toContain('저장하지 않')
+    expect(text).toContain('is not being saved')
   })
 
   // ADR-0291: a file saved by a newer version is separate from the corruption wording — since we do not copy it aside, we do not mention .corrupt.
@@ -52,9 +52,9 @@ describe('StateFileNotice', () => {
     expect(screen.getAllByRole('status')).toHaveLength(1)
     const text = screen.getByRole('status').textContent ?? ''
     expect(text).toContain('state.json')
-    expect(text).toContain('새 버전')
-    expect(text).toContain('저장하지 않')
-    expect(text).toContain('그대로 둡니다')
+    expect(text).toContain('a newer version')
+    expect(text).toContain('is not being saved')
+    expect(text).toContain('the file is left as is')
     expect(text).not.toContain('.corrupt')
     expect(text).not.toContain(t('restore.stateFileNotSaving'))
   })
@@ -62,9 +62,9 @@ describe('StateFileNotice', () => {
   it('when it could not leave a copy, it says .corrupt was left by an earlier run, not this run\'s backup', () => {
     render(<StateFileNotice stateFile="corrupt_not_copied" saves={true} />)
     const text = screen.getByRole('status').textContent ?? ''
-    expect(text).toContain('보관하지 못했습니다')
-    expect(text).toContain('이전 실행에서 남긴 것')
-    expect(text).toContain('백업이 아닙니다')
+    expect(text).toContain('could not be kept aside')
+    expect(text).toContain('was left by an earlier session')
+    expect(text).toContain('is not a backup of this file')
   })
 
   it('when it left a copy it points to state.json.corrupt', () => {
@@ -86,8 +86,8 @@ describe('StateFileNotice — guard ⅱ (could not make a copy so this run does 
     render(<StateFileNotice stateFile="ok" saves={false} />)
     const notice = screen.getByRole('status')
     expect(notice.textContent).toContain(t('restore.stateFileNotSaving'))
-    expect(notice.textContent).toContain('저장하지 않')
-    expect(notice.textContent).toContain('다시 묻')
+    expect(notice.textContent).toContain('is not being saved')
+    expect(notice.textContent).toContain('You will be asked again')
     expect(notice.getAttribute('data-saves')).toBe('false')
   })
 

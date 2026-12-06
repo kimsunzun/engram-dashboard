@@ -40,6 +40,7 @@ use uuid::Uuid;
 use super::dock::{self, DockAnchor, DockSide, DockTreeError};
 use super::geometry::{self, has_area, PxRect, RectF64};
 use super::numbering;
+use super::reference_graph::GraphViewers;
 use super::tab_name::effective_tab_name;
 use super::tree;
 use super::types::{
@@ -315,6 +316,8 @@ pub struct ViewManager {
     pub view_owner: HashMap<ViewId, WindowLabel>,
     pub windows: HashMap<WindowLabel, WindowTabs>,
     // +1 on every change (for the get_view race — popup pull vs listen). Starts at 0.
+    // Also the state.json writer's change number (`state::convert::StateRevision`, `state/saver.rs`) and the freshness key of title/tab notices —
+    //   every persisted-visible mutation must bump it, or the save and the notice skip it.
     pub version: u64,
     // +1 whenever window attributes (`WindowTabs::attrs`) change; `version` is not bumped. The writer only compares both for equality, so ★never revert or reset★: a value equal to the last seen one would hide the changes in between. (TRD S21-storage §6-4)
     attrs_rev: u64,
@@ -329,6 +332,8 @@ pub struct ViewManager {
     // The language automatic tab names (and so OS window titles) are made in. Not saved; it is the effective `ui.language` setting, set before the boot model is swapped in and changed only through `set_language`; `adopt_restored` keeps it.
     // ADR-0373
     lang: Lang,
+    // The Reference Graph viewers' registrations, last-touched value and pending requests (`referenceGraph.show`), not saved; pruned on every change (`bump_version`). Rules: `super::reference_graph`.
+    pub(super) graph_viewers: GraphViewers,
 }
 
 impl Default for ViewManager {
@@ -413,6 +418,7 @@ impl ViewManager {
             closing: HashMap::new(),
             agent_names: HashMap::new(),
             lang: Lang::default(),
+            graph_viewers: GraphViewers::default(),
         }
     }
 
@@ -727,6 +733,7 @@ impl ViewManager {
 
     fn bump_version(&mut self) {
         self.version += 1;
+        self.prune_graph_viewers();
     }
 
     // ── Internal helpers ───────────────────────────────────────────────────────────
@@ -1119,7 +1126,7 @@ impl ViewManager {
         Ok(())
     }
 
-    // Replaces the content of slot slot_id in view with `content` (§5 path, ADR-0063 placement control surface). Like assign_agent but takes the whole union (Empty/Agent/AgentList/PresetPalette/Usage). ★Overwrite semantics★: an occupied slot is replaced unconditionally (a placement command intends an explicit replacement; no occupancy defense).
+    // Replaces the content of slot slot_id in view with `content` (§5 path, ADR-0063 placement control surface). Like assign_agent but takes the whole union (Empty/Agent/AgentList/Usage). ★Overwrite semantics★: an occupied slot is replaced unconditionally (a placement command intends an explicit replacement; no occupancy defense).
     pub fn set_slot_content(
         &mut self,
         view_id: Uuid,
@@ -1532,6 +1539,7 @@ impl ViewManager {
             agent_names: seeds,
             // ADR-0373 — the live manager's language stays; the restored model was built without the setting
             lang: _,
+            graph_viewers: _,
         } = restored;
         let main = windows
             .remove(MAIN_WINDOW_LABEL)
@@ -2832,7 +2840,7 @@ mod tests {
         let v = mgr.create_tab(MAIN_WINDOW_LABEL, None).unwrap();
         let ver = mgr.version;
         assert!(matches!(
-            mgr.set_slot_content(v, Uuid::new_v4(), SlotContent::PresetPalette)
+            mgr.set_slot_content(v, Uuid::new_v4(), SlotContent::AgentList)
                 .unwrap_err(),
             LayoutError::SlotNotFound(_)
         ));
@@ -3209,6 +3217,23 @@ mod tests {
     }
 
     #[test]
+    fn resolve_some_reference_graph_slot_is_occupied() {
+        let mut mgr = ViewManager::new();
+        let v = mgr.create_tab(MAIN_WINDOW_LABEL, None).unwrap();
+        let root = first_slot_of(&mgr, v);
+        mgr.set_slot_content(v, root, SlotContent::ReferenceGraph)
+            .unwrap();
+        assert_eq!(
+            mgr.resolve_spawn_slot(v, Some(root)),
+            Err(SpawnSlotError::SlotOccupied(root))
+        );
+        assert_eq!(
+            mgr.resolve_spawn_slot(v, None),
+            Err(SpawnSlotError::NoEmptySlot)
+        );
+    }
+
+    #[test]
     fn resolve_some_usage_slot_is_occupied() {
         let mut mgr = ViewManager::new();
         let v = mgr.create_tab(MAIN_WINDOW_LABEL, None).unwrap();
@@ -3369,10 +3394,6 @@ mod tests {
             ("set_slot_content(agent_list)", |m, v, s| {
                 m.set_slot_content(v, s, SlotContent::AgentList).unwrap()
             }),
-            ("set_slot_content(preset_palette)", |m, v, s| {
-                m.set_slot_content(v, s, SlotContent::PresetPalette)
-                    .unwrap()
-            }),
             ("set_slot_content(usage)", |m, v, s| {
                 m.set_slot_content(
                     v,
@@ -3383,6 +3404,10 @@ mod tests {
                     },
                 )
                 .unwrap()
+            }),
+            ("set_slot_content(reference_graph)", |m, v, s| {
+                m.set_slot_content(v, s, SlotContent::ReferenceGraph)
+                    .unwrap()
             }),
         ];
         for (name, write) in writes {

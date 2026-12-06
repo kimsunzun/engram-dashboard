@@ -81,10 +81,14 @@ pub fn saved_bounds(x: i32, y: i32, w: u32, h: u32, scale: f64) -> Option<Window
     )
 }
 
-/// Boot step 9 — open a window with `open` for each popout in the model (in label issue order). A window that could not be opened is removed from the model (the next periodic save carries that); returns the removed labels. Call `open` outside the lock (creating a window = an OS call). Boot only: it assumes the model's popouts have no windows yet — at runtime window creation fails for every popout already up (its label exists), removing it from the model while the OS window stays; runtime restore (P3c1) takes a different path.
+/// Boot step 9 — open a window for each popout in the model (in label issue order) through `windows`. A window that could not be opened is removed from the model (the next periodic save carries that); returns the removed labels. `windows` is called outside the lock (creating and closing a window = OS calls). Once per process (the one UI build — `ui_host`); runtime restore (P3c1) takes a different path.
+/// - Commands run during the build (ADR-0447 decision 3), so the list read at the start is not trusted: a label whose OS window is already open (a command opened it while main was being built) is skipped, and after each open the label is confirmed in the model under the lock — a window whose label left the model meanwhile is closed (after the lock is released).
+/// - `exiting`: once the app is exiting, an open failure is an exit failure, so it must not remove a saved popout from the layout the saver writes at exit. Read before each open (best effort — a Quit can land during an open; the popouts not opened yet stay in the model) and again under the layout lock right before the removal (the guarantee). Once setup has handed the build inputs, every setter of the flag holds the layout lock (`ui_host::UiHost::mark_exiting`; before that no build, so no removal, can run), so the flag cannot change between that check and the removal: a Quit before it removes nothing, a removal before it was a real open failure. `exiting` reads a leaf lock, so it may be called under the layout lock.
+// ADR-0443 decision 9
 pub fn open_restored_popouts(
     layout: &LayoutState,
-    mut open: impl FnMut(&str, WindowAttrs) -> Result<(), String>,
+    exiting: &dyn Fn() -> bool,
+    windows: &mut impl PopoutWindows,
 ) -> Vec<String> {
     let mut popouts: Vec<(String, WindowAttrs)> = match layout.0.lock() {
         Ok(mgr) => mgr
@@ -104,54 +108,128 @@ pub fn open_restored_popouts(
     // Same prefix · same run marker (one issuer) + a decimal sequence number, so (length, characters) order is issue order — they pile up in the saved order.
     popouts.sort_by_key(|(label, _)| (label.len(), label.clone()));
 
-    let failed: Vec<String> = popouts
-        .into_iter()
-        .filter_map(|(label, attrs)| match open(&label, attrs) {
-            Ok(()) => None,
-            Err(e) => {
-                tracing::warn!(
+    let mut failed: Vec<String> = Vec::new();
+    for (label, attrs) in popouts {
+        if exiting() {
+            tracing::info!(
+                module = "state",
+                label,
+                "app exiting — the remaining restored popouts are not opened"
+            );
+            break;
+        }
+        // ADR-0447 decision 3: a window a command opened during the build — opening it again would fail and drop it from the model, orphaning that window.
+        if windows.is_open(&label) {
+            tracing::info!(
+                module = "state",
+                label,
+                "the restored popout already has an OS window — not opened again"
+            );
+            continue;
+        }
+        if let Err(e) = windows.open(&label, attrs) {
+            tracing::warn!(
+                module = "state",
+                label,
+                error = %e,
+                "could not open the restored popout window — removing it from the model"
+            );
+            failed.push(label);
+            continue;
+        }
+        // ADR-0447 decision 3: a command may remove the label while it is opened (`window.close`, `tab.close` of its last tab, a dock that empties it) and its port `close` may run before this window exists — confirm the label after the open, or the window stays outside the model.
+        let in_model = match layout.0.lock() {
+            Ok(mgr) => mgr.windows.contains_key(&label),
+            Err(_) => {
+                tracing::error!(
                     module = "state",
                     label,
-                    error = %e,
-                    "could not open the restored popout window — removing it from the model"
+                    "the layout lock is poisoned, so the opened restored popout was not confirmed in the model — its window stays"
                 );
-                Some(label)
+                true
             }
-        })
-        .collect();
-    if !failed.is_empty() {
-        match layout.0.lock() {
-            Ok(mut mgr) => {
-                for label in &failed {
-                    let _ = mgr.drop_window_gone(label);
-                }
-            }
-            Err(_) => tracing::error!(
+        };
+        if !in_model {
+            tracing::info!(
                 module = "state",
-                ?failed,
-                "the layout lock is poisoned, so the popout that could not be opened could not be removed from the model"
-            ),
+                label,
+                "the restored popout left the model while it was opened — closing its window"
+            );
+            windows.close(&label);
         }
     }
+    if failed.is_empty() {
+        return failed;
+    }
+    match layout.0.lock() {
+        Ok(mut mgr) => {
+            if exiting() {
+                drop(mgr);
+                tracing::info!(
+                    module = "state",
+                    ?failed,
+                    "app exiting — the popouts that could not be opened stay in the model"
+                );
+                return Vec::new();
+            }
+            for label in &failed {
+                let _ = mgr.drop_window_gone(label);
+            }
+        }
+        Err(_) => tracing::error!(
+            module = "state",
+            ?failed,
+            "the layout lock is poisoned, so the popout that could not be opened could not be removed from the model"
+        ),
+    }
     failed
+}
+
+/// The OS window side of boot step 9 ([`open_restored_popouts`]) — a seam so step 9 is measured without windows (ADR-0012). All three are called outside the layout lock.
+pub trait PopoutWindows {
+    /// Whether the label's OS window is up now.
+    fn is_open(&self, label: &str) -> bool;
+    fn open(&mut self, label: &str, attrs: WindowAttrs) -> Result<(), String>;
+    /// Withdraws the label's window — its `Destroyed` cleanup takes the layout lock.
+    fn close(&mut self, label: &str);
+}
+
+struct TauriPopouts<'a> {
+    app: &'a AppHandle,
+    monitors: &'a [MonitorArea],
+}
+
+impl PopoutWindows for TauriPopouts<'_> {
+    fn is_open(&self, label: &str) -> bool {
+        self.app.get_webview_window(label).is_some()
+    }
+
+    fn open(&mut self, label: &str, attrs: WindowAttrs) -> Result<(), String> {
+        open_popout(self.app, label, attrs, self.monitors)
+    }
+
+    fn close(&mut self, label: &str) {
+        crate::commands::popout::destroy_window(self.app, label);
+    }
 }
 
 /// The end of boot step 9 — open the restored popout windows ([`open_restored_popouts`], its return value too) and then push the effective theme to all windows once (§5-6): after opening, new popouts are in the receiving window list and unopenable ones are already out of the model. The caller holds no lock.
 fn open_popouts_then_push_themes(
     layout: &LayoutState,
-    open: impl FnMut(&str, WindowAttrs) -> Result<(), String>,
+    windows: &mut impl PopoutWindows,
     themes: &ThemeControl,
+    exiting: &dyn Fn() -> bool,
 ) -> Vec<String> {
-    let failed = open_restored_popouts(layout, open);
+    let failed = open_restored_popouts(layout, exiting, windows);
     themes.push();
     failed
 }
 
 /// The maximize desire to apply when that window becomes visible — one per label (true = maximize · false = original size · a later write overrides an earlier one).
 /// - Writers: the paths applying placement · maximize to main (boot ⑧ [`restore_windows`] · runtime restore acceptance [`TauriRestoreWindows`] — while main is hidden, until it is shown; if visible, until applied on the spot — [`DeferredMaximize::apply_now`]) · maximized popouts created hidden (boot restore [`open_popout`] · runtime restore acceptance `RestoreWindows::open_hidden` — always true here) · window-state commands on a non-visible window (`window.maximize` · `window.unmaximize` — [`defer_maximize`] · TRD S26-window-chrome §5-2). Clearers: the path that applied it successfully · every show path (the first-paint show [`show_placed`] · the no-focus show in `first_paint` · the tray show · the show that does not steal focus — all through [`apply_deferred_maximize`]) · a window-state command on a window already at that size ([`drop_deferred_maximize`]) · runtime restore applying a non-maximized copy (main) · window destruction ([`forget_deferred_maximize`]).
-/// - Maximizing a hidden window makes tao emit `SW_MAXIMIZE` (shows and activates) and only then hide it again with `SW_HIDE` (tao 0.35.3 `platform_impl/windows/window_state.rs` `apply_diff`) — a `--hidden` boot's main would flash and take focus. Unmaximize is recorded as a desire for the same reason (TRD §5-2).
+/// - Maximizing a hidden window makes tao emit `SW_MAXIMIZE` (shows and activates) and only then hide it again with `SW_HIDE` (tao 0.35.3 `platform_impl/windows/window_state.rs` `apply_diff`) — a hidden main would flash and take focus. Unmaximize is recorded as a desire for the same reason (TRD §5-2).
 /// - While a desire exists (any value) that window's placement is not recorded ([`record`]): a `Moved` · `Resized` arriving while hidden reads the restore-applied normal placement as "not maximized", and recording it lowers the model's maximize marker (finishing before the window is shown, the next boot loses the maximize). So with only the desire left, recording that window's placement and pushing `window:frame` stop.
-/// - Boot always creates main and popouts hidden ([`restore_windows`]) and the desire stays until they are shown — a visible boot until the first-paint show, a `--hidden` boot until the tray show. For runtime restore acceptance on a hidden main (the LLM's answer after a tray hide · a `--hidden` boot) it stays until shown.
+/// - The UI build always creates main and popouts hidden ([`restore_windows`]) and the desire stays until the first-paint show. For runtime restore acceptance on a hidden main (the LLM's answer after a tray hide) it stays until shown.
 /// - The lock is a leaf — while holding it, no window call · log · other lock.
 #[derive(Debug, Default)]
 pub struct DeferredMaximize(Mutex<Wishes>);
@@ -239,17 +317,18 @@ impl DeferredMaximize {
     }
 }
 
-/// Boot steps 8 and 9 — create the static window (main) the config declares at the saved placement (a hidden main's maximize is deferred until shown — [`DeferredMaximize`]), open the restored popout windows (one that cannot be opened is removed from the model), and push the effective theme to all windows once (§5-6). The caller holds no lock; the subscription recompute that follows (⑩) is the caller's — the model after this function is the final window set.
-/// - Call it after the run marker (⑤) (I6): if the app dies while creating windows the next boot reads it as abnormal. The user setup always comes after the boot step plugins, so inside setup it holds.
-/// - `boot_hidden` = a `--hidden` boot — main is not shown even at first paint and waits for the tray show. Popouts are still raised so they are visible at first paint, and the caller's hide withdraws that raise and keeps them hidden together with main (user decision F13 · `crate::first_paint`).
-/// - `Err` = main could not be created — stop right there (no popouts · no theme push) and the caller ends the app (user decision 2026-10-07).
-/// Boot only: assumes neither static windows nor popouts exist yet (what a runtime call does is in [`open_restored_popouts`]).
+/// Boot steps 8 and 9 — create the static window (main) the config declares at the saved placement (its maximize is deferred until shown — [`DeferredMaximize`]), open the restored popout windows (one that cannot be opened is removed from the model unless `exiting` — [`open_restored_popouts`]), and push the effective theme to all windows once (§5-6). The caller holds no lock; the subscription recompute that follows (⑩) is the caller's — the model after this function is the final window set.
+/// - Call it after the run marker (⑤) (I6): if the app dies while creating windows the next boot reads it as abnormal. The UI build always comes after the boot step plugins (setup, or later from a show), so it holds.
+/// - Main and popouts are created hidden and shown by the first-paint gate (`crate::first_paint`), like a visible boot, whoever started the build.
+/// - `Err` = main could not be created — stop right there (no popouts · no theme push); the caller decides what follows (a boot ends the app — user decision 2026-10-07; a runtime build ends `Failed` — `ui_host`).
+/// Called once per process by the one UI build (`ui_host`): assumes main does not exist yet (a second call fails creating it).
+// ADR-0443
 pub(crate) fn restore_windows(
     app: &AppHandle,
     env: &WebviewEnv,
-    boot_hidden: bool,
     layout: &LayoutState,
     themes: &ThemeControl,
+    exiting: &dyn Fn() -> bool,
 ) -> Result<(), MainWindowFailed> {
     let monitors = monitors(app);
     let main = match layout.0.lock() {
@@ -263,11 +342,15 @@ pub(crate) fn restore_windows(
         }
     };
     open_boot_windows(
-        static_window(main, &monitors, boot_hidden),
+        static_window(main, &monitors),
         |window| open_static(app, env, window),
         layout,
-        |label, attrs| open_popout(app, label, attrs, &monitors),
+        &mut TauriPopouts {
+            app,
+            monitors: &monitors,
+        },
         themes,
+        exiting,
     )
     .map(drop)
 }
@@ -275,27 +358,21 @@ pub(crate) fn restore_windows(
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct MainWindowFailed;
 
-/// The static window (main) boot ⑧ creates — the saved attributes laid on top of the config's declaration (TRD S21-storage §4). `at` = the saved normal placement and its monitor (`None` = open with the config's placement · size). `hide` = create it hidden even if the config says visible (`--hidden`).
+/// The static window (main) boot ⑧ creates — the saved attributes laid on top of the config's declaration (TRD S21-storage §4). `at` = the saved normal placement and its monitor (`None` = open with the config's placement · size).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct StaticWindow {
     at: Option<(WindowBounds, Landing)>,
     maximized: bool,
-    hide: bool,
 }
 
-/// `main` = the model's main field (`None` = unreadable — open as configured) · `boot_hidden` = a `--hidden` boot. A placement overlapping no monitor is discarded ([`land`]).
-fn static_window(
-    main: Option<WindowAttrs>,
-    monitors: &[MonitorArea],
-    boot_hidden: bool,
-) -> StaticWindow {
+/// `main` = the model's main field (`None` = unreadable — open as configured). A placement overlapping no monitor is discarded ([`land`]).
+fn static_window(main: Option<WindowAttrs>, monitors: &[MonitorArea]) -> StaticWindow {
     let main = main.unwrap_or_default();
     StaticWindow {
         at: main.bounds.and_then(|bounds| {
             land(MAIN_WINDOW_LABEL, bounds, monitors, Fallback::DefaultPlace).map(|at| (bounds, at))
         }),
         maximized: main.maximized,
-        hide: boot_hidden,
     }
 }
 
@@ -304,36 +381,33 @@ fn open_boot_windows(
     main: StaticWindow,
     open_static: impl FnOnce(StaticWindow) -> Result<(), String>,
     layout: &LayoutState,
-    open_popout: impl FnMut(&str, WindowAttrs) -> Result<(), String>,
+    popouts: &mut impl PopoutWindows,
     themes: &ThemeControl,
+    exiting: &dyn Fn() -> bool,
 ) -> Result<Vec<String>, MainWindowFailed> {
     if let Err(e) = open_static(main) {
         tracing::error!(
             module = "state",
             label = MAIN_WINDOW_LABEL,
             error = %e,
-            "could not create the main window — ending the app"
+            "could not create the main window"
         );
         return Err(MainWindowFailed);
     }
-    Ok(open_popouts_then_push_themes(layout, open_popout, themes))
+    Ok(open_popouts_then_push_themes(
+        layout, popouts, themes, exiting,
+    ))
 }
 
 // Create main and apply the saved placement — the same path as runtime restore acceptance ([`place_main`] — defers the maximize of a hidden main).
 fn open_static(app: &AppHandle, env: &WebviewEnv, window: StaticWindow) -> Result<(), String> {
-    let StaticWindow {
-        at,
-        maximized,
-        hide,
-    } = window;
-    let built = build_static(app, env, MAIN_WINDOW_LABEL, at.map(first_place), hide)?;
+    let StaticWindow { at, maximized } = window;
+    let built = build_static(app, env, MAIN_WINDOW_LABEL, at.map(first_place))?;
     // If the saved size is narrower than the minimum width, the first minimum-size report widens and pulls it in (TRD S26-window-chrome §7-7 · D14).
     crate::chrome::mark_opening(app, MAIN_WINDOW_LABEL);
     place_main(app, &built.as_ref().window(), at, maximized);
-    // A visible boot shows at first paint after applying the placement (maximize deferred). A `--hidden` boot waits for the tray show.
-    if !hide {
-        crate::first_paint::hold_window(&built);
-    }
+    // Shown at first paint after applying the placement (maximize deferred).
+    crate::first_paint::hold_window(&built);
     Ok(())
 }
 
@@ -344,7 +418,6 @@ fn build_static(
     env: &WebviewEnv,
     label: &str,
     at: Option<(LogicalPosition<f64>, LogicalSize<f64>)>,
-    hide: bool,
 ) -> Result<WebviewWindow, String> {
     let config = app
         .config()
@@ -359,14 +432,10 @@ fn build_static(
             .position(position.x, position.y)
             .inner_size(size.width, size.height);
     }
-    // Always created hidden — even a visible boot shows at first paint after applying the placement (`crate::first_paint`).
+    // Always created hidden — shown at first paint after applying the placement (`crate::first_paint`).
     builder = builder.visible(false);
-    // Hidden windows must not take focus — they would steal the foreground from the visible window (ADR-0225).
-    // wry 0.55.1 focuses a new `focused` webview via `MoveFocus` [unverified — GUI]; tao 0.35.3 shows it with `SW_SHOWNOACTIVATE`, so the tray show calls `set_focus`.
-    // Visible boot: the first-paint show must be the activating `SW_SHOW` so the deferred maximize applies without a normal-size frame ([`show_placed`]).
-    if hide {
-        builder = builder.focused(false);
-    }
+    // ADR-0225: no `focused(false)` here although the window starts hidden — it is shown at first paint, and that show must be the activating `SW_SHOW` so the deferred maximize applies without a normal-size frame ([`show_placed`]).
+    // [unverified — GUI] wry 0.55.1 may give a new `focused` webview focus through `MoveFocus` while it is still hidden — main is now always built that way, also by a runtime build an LLM `window.showAll` started while another app holds the foreground.
     let built = env
         .finish(builder, Backdrop::for_window(app, label))
         .build()
@@ -736,6 +805,7 @@ pub(crate) fn show_placed(window: &Window) {
     if let Some(seen) = seen {
         match show_maximized(window) {
             Ok(()) => {
+                crate::tray::actions::note_shown(app, label, true);
                 // Match the tao visibility flag — left false, the next flag setter hides the window and the tray hide does nothing (with no changed flag tao 0.35.3 `apply_diff` returns early · source reading).
                 if let Err(e) = window.show() {
                     tracing::warn!(module = "state", label, error = %e, "could not sync the visible flag of a window shown maximized");
@@ -756,6 +826,7 @@ pub(crate) fn show_placed(window: &Window) {
         tracing::warn!(module = "state", label, error = %e, "could not show the hidden window");
         return;
     }
+    crate::tray::actions::note_shown(app, label, true);
     apply_deferred_maximize(window);
 }
 
@@ -915,7 +986,10 @@ impl RestoreWindows for TauriRestoreWindows {
                     }
                     crate::first_paint::cancel_hold(&self.app, label);
                     match window.hide() {
-                        Ok(()) => true,
+                        Ok(()) => {
+                            crate::tray::actions::note_shown(&self.app, label, false);
+                            true
+                        }
                         Err(e) => {
                             tracing::warn!(module = "state", label, error = %e, "could not hide the restored window");
                             false
@@ -1264,11 +1338,15 @@ mod tests {
         }
 
         let mut opened = Vec::new();
-        let removed = open_restored_popouts(&layout, |label, attrs| {
-            assert!(layout.0.try_lock().is_ok(), "opened outside the lock");
-            opened.push((label.to_string(), attrs));
-            Ok(())
-        });
+        let removed = open_restored_popouts(
+            &layout,
+            &|| false,
+            &mut popouts(|label, attrs| {
+                assert!(layout.0.try_lock().is_ok(), "opened outside the lock");
+                opened.push((label.to_string(), attrs));
+                Ok(())
+            }),
+        );
 
         assert!(removed.is_empty());
         let labels: Vec<&str> = opened.iter().map(|(l, _)| l.as_str()).collect();
@@ -1283,13 +1361,17 @@ mod tests {
         let layout = layout_with_popouts(&["slot-popup-1", "slot-popup-2"]);
         let version = layout.0.lock().unwrap().version;
 
-        let removed = open_restored_popouts(&layout, |label, _| {
-            if label == "slot-popup-1" {
-                Err("window creation failed (test)".into())
-            } else {
-                Ok(())
-            }
-        });
+        let removed = open_restored_popouts(
+            &layout,
+            &|| false,
+            &mut popouts(|label, _| {
+                if label == "slot-popup-1" {
+                    Err("window creation failed (test)".into())
+                } else {
+                    Ok(())
+                }
+            }),
+        );
 
         assert_eq!(removed, ["slot-popup-1"]);
         let mut mgr = layout.0.lock().unwrap();
@@ -1307,12 +1389,184 @@ mod tests {
         mgr.assert_number_invariants();
     }
 
+    // ADR-0443 decision 9: a build cut by quit must not drop the saved popouts from the layout the saver writes at exit. The flag turns true only once the removal holds the layout lock — the Quit that lands after every open and before the removal.
+    #[test]
+    fn exiting_set_after_the_opens_keeps_the_failed_popouts_in_the_model() {
+        let layout = layout_with_popouts(&["slot-popup-1", "slot-popup-2"]);
+        let version = layout.0.lock().unwrap().version;
+        let exiting = || layout.0.try_lock().is_err();
+
+        let removed = open_restored_popouts(
+            &layout,
+            &exiting,
+            &mut popouts(|_, _| Err("window creation failed during exit (test)".into())),
+        );
+
+        assert!(removed.is_empty());
+        let mgr = layout.0.lock().unwrap();
+        let mut windows = mgr.list_windows();
+        windows.sort();
+        assert_eq!(windows, [MAIN_WINDOW_LABEL, "slot-popup-1", "slot-popup-2"]);
+        assert_eq!(mgr.version, version, "no layout change");
+    }
+
+    // ADR-0443 decision 9: Quit during ⑨ — no popout is opened after the flag is set, and the unopened ones stay in the model.
+    #[test]
+    fn exiting_set_during_an_open_stops_the_remaining_opens() {
+        let layout = layout_with_popouts(&["slot-popup-1", "slot-popup-2", "slot-popup-3"]);
+        let quit = std::sync::atomic::AtomicBool::new(false);
+        let mut opened = Vec::new();
+
+        let removed = open_restored_popouts(
+            &layout,
+            &|| quit.load(std::sync::atomic::Ordering::SeqCst),
+            &mut popouts(|label, _| {
+                opened.push(label.to_string());
+                quit.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+
+        assert!(removed.is_empty());
+        assert_eq!(opened, ["slot-popup-1"]);
+        let mut windows = layout.0.lock().unwrap().list_windows();
+        windows.sort();
+        assert_eq!(
+            windows,
+            [
+                MAIN_WINDOW_LABEL,
+                "slot-popup-1",
+                "slot-popup-2",
+                "slot-popup-3"
+            ]
+        );
+    }
+
+    /// A step-9 window side from the test's `open` closure: labels in `up` already have an OS window, closes are recorded.
+    struct Popouts<F> {
+        open: F,
+        up: Vec<String>,
+        closed: Vec<String>,
+    }
+
+    fn popouts<F: FnMut(&str, WindowAttrs) -> Result<(), String>>(open: F) -> Popouts<F> {
+        Popouts {
+            open,
+            up: Vec::new(),
+            closed: Vec::new(),
+        }
+    }
+
+    impl<F: FnMut(&str, WindowAttrs) -> Result<(), String>> PopoutWindows for Popouts<F> {
+        fn is_open(&self, label: &str) -> bool {
+            self.up.iter().any(|l| l == label)
+        }
+
+        fn open(&mut self, label: &str, attrs: WindowAttrs) -> Result<(), String> {
+            (self.open)(label, attrs)
+        }
+
+        fn close(&mut self, label: &str) {
+            self.closed.push(label.to_string());
+        }
+    }
+
+    // ADR-0447 decision 3: a command during the build opened this label's window before step 9 read its list — opening it again fails (the label exists), and today's removal would orphan that window.
+    #[test]
+    fn a_popout_whose_window_is_already_open_is_not_opened_again_and_stays_in_the_model() {
+        let layout = layout_with_popouts(&["slot-popup-1", "slot-popup-2"]);
+        let version = layout.0.lock().unwrap().version;
+        let mut opened = Vec::new();
+        let mut windows = popouts(|label: &str, _| {
+            opened.push(label.to_string());
+            if label == "slot-popup-1" {
+                Err(format!(
+                    "a webview with label {label} already exists (test)"
+                ))
+            } else {
+                Ok(())
+            }
+        });
+        windows.up.push("slot-popup-1".to_string());
+
+        let removed = open_restored_popouts(&layout, &|| false, &mut windows);
+
+        assert!(removed.is_empty(), "{removed:?}");
+        assert!(windows.closed.is_empty(), "{:?}", windows.closed);
+        drop(windows);
+        assert_eq!(opened, ["slot-popup-2"]);
+        let mgr = layout.0.lock().unwrap();
+        let mut labels = mgr.list_windows();
+        labels.sort();
+        assert_eq!(labels, [MAIN_WINDOW_LABEL, "slot-popup-1", "slot-popup-2"]);
+        assert_eq!(mgr.version, version, "no layout change");
+    }
+
+    /// Records closes and checks each comes outside the layout lock; `open` removes `leaves` from the model before it returns — a command's close that ran before the window existed.
+    struct LeavesWhileOpening<'a> {
+        layout: &'a LayoutState,
+        leaves: &'a str,
+        closed: Vec<String>,
+        version_after_removal: Option<u64>,
+    }
+
+    impl PopoutWindows for LeavesWhileOpening<'_> {
+        fn is_open(&self, _label: &str) -> bool {
+            false
+        }
+
+        fn open(&mut self, label: &str, _attrs: WindowAttrs) -> Result<(), String> {
+            if label == self.leaves {
+                let mut mgr = self.layout.0.lock().unwrap();
+                mgr.drop_window_gone(label).unwrap();
+                self.version_after_removal = Some(mgr.version);
+            }
+            Ok(())
+        }
+
+        fn close(&mut self, label: &str) {
+            assert!(
+                self.layout.0.try_lock().is_ok(),
+                "closed outside the layout lock — its `Destroyed` cleanup takes it"
+            );
+            self.closed.push(label.to_string());
+        }
+    }
+
+    // ADR-0447 decision 3: a saved popout removed from the model while step 9 opens it (`window.close` during the build) must not leave its window outside the model.
+    #[test]
+    fn a_popout_removed_from_the_model_while_it_opens_gets_its_window_closed() {
+        let layout = layout_with_popouts(&["slot-popup-1", "slot-popup-2"]);
+        let mut windows = LeavesWhileOpening {
+            layout: &layout,
+            leaves: "slot-popup-1",
+            closed: Vec::new(),
+            version_after_removal: None,
+        };
+
+        let removed = open_restored_popouts(&layout, &|| false, &mut windows);
+
+        assert!(removed.is_empty(), "{removed:?}");
+        assert_eq!(windows.closed, ["slot-popup-1"]);
+        let mgr = layout.0.lock().unwrap();
+        let mut labels = mgr.list_windows();
+        labels.sort();
+        assert_eq!(labels, [MAIN_WINDOW_LABEL, "slot-popup-2"]);
+        assert_eq!(
+            Some(mgr.version),
+            windows.version_after_removal,
+            "step 9 itself changes nothing in the model"
+        );
+    }
+
     #[test]
     fn a_model_without_popouts_opens_nothing() {
         let layout = LayoutState::new();
-        let removed = open_restored_popouts(&layout, |label, _| {
-            panic!("no popout to open: {label}");
-        });
+        let removed = open_restored_popouts(
+            &layout,
+            &|| false,
+            &mut popouts(|label, _| panic!("no popout to open: {label}")),
+        );
         assert!(removed.is_empty());
     }
 
@@ -1365,11 +1619,12 @@ mod tests {
 
         let removed = open_popouts_then_push_themes(
             &layout,
-            |label, _| {
+            &mut popouts(|label, _| {
                 screen.live.lock().unwrap().push(label.to_string());
                 Ok(())
-            },
+            }),
             &themes,
+            &|| false,
         );
 
         assert!(removed.is_empty());
@@ -1397,13 +1652,12 @@ mod tests {
     #[test]
     fn the_static_window_opens_at_its_saved_place() {
         let main = rect(1700.0, 100.0, 400.0, 300.0);
-        let statics = static_window(Some(attrs(Some(main), true)), &[PRIMARY, RIGHT], false);
+        let statics = static_window(Some(attrs(Some(main), true)), &[PRIMARY, RIGHT]);
         assert_eq!(
             statics,
             StaticWindow {
                 at: landing(1700, 100, 1.5).map(|at| (main, at)),
                 maximized: true,
-                hide: false,
             }
         );
     }
@@ -1411,13 +1665,12 @@ mod tests {
     #[test]
     fn a_static_window_saved_off_every_monitor_opens_at_the_config_place() {
         let off = rect(-3000.0, 100.0, 800.0, 600.0);
-        let statics = static_window(Some(attrs(Some(off), false)), &[PRIMARY], false);
+        let statics = static_window(Some(attrs(Some(off), false)), &[PRIMARY]);
         assert_eq!(
             statics,
             StaticWindow {
                 at: None,
                 maximized: false,
-                hide: false,
             }
         );
     }
@@ -1425,32 +1678,12 @@ mod tests {
     #[test]
     fn an_unread_main_opens_as_the_config_declares() {
         assert_eq!(
-            static_window(None, &[PRIMARY], false),
+            static_window(None, &[PRIMARY]),
             StaticWindow {
                 at: None,
                 maximized: false,
-                hide: false,
             }
         );
-    }
-
-    #[test]
-    fn a_hidden_boot_creates_main_hidden_with_its_maximize() {
-        let saved = Some(attrs(Some(rect(80.0, 60.0, 1280.0, 800.0)), true));
-        let main = static_window(saved, &[PRIMARY], true);
-        assert!(
-            matches!(
-                main,
-                StaticWindow {
-                    hide: true,
-                    maximized: true,
-                    ..
-                }
-            ),
-            "created hidden (does not show then hide) · the maximize is carried as is (for a hidden main it is deferred until shown)"
-        );
-        let main = static_window(saved, &[PRIMARY], false);
-        assert!(matches!(main, StaticWindow { hide: false, .. }));
     }
 
     // A config-declared window is created by boot ⑧, not Tauri — letting Tauri create it would skip the webview finishing step (ADR-0054) and ⑧'s creation of the same label would fail; a window only declared that ⑧ does not know is created by no one.
@@ -1493,7 +1726,7 @@ mod tests {
     }
 
     fn main_window() -> StaticWindow {
-        static_window(None, &[], false)
+        static_window(None, &[])
     }
 
     fn pushed(screen: &Screen) -> Vec<String> {
@@ -1522,11 +1755,12 @@ mod tests {
                 Ok(())
             },
             &layout,
-            |label, _| {
+            &mut popouts(|label, _| {
                 screen.live.lock().unwrap().push(label.to_string());
                 Ok(())
-            },
+            }),
             &themes,
+            &|| false,
         );
 
         assert_eq!(removed, Ok(Vec::new()));
@@ -1547,8 +1781,9 @@ mod tests {
             main_window(),
             |_| Err("window creation failed (test)".into()),
             &layout,
-            |label, _| panic!("does not open popouts: {label}"),
+            &mut popouts(|label, _| panic!("does not open popouts: {label}")),
             &themes,
+            &|| false,
         );
 
         assert_eq!(outcome, Err(MainWindowFailed));

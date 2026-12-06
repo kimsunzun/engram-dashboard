@@ -164,7 +164,6 @@ fn persisted_content(
             agent_id: agent_id.clone(),
         },
         SlotContent::AgentList => SlotContent::AgentList,
-        SlotContent::PresetPalette => SlotContent::PresetPalette,
         SlotContent::Usage {
             show_claude,
             show_codex,
@@ -172,6 +171,7 @@ fn persisted_content(
             show_claude: *show_claude,
             show_codex: *show_codex,
         },
+        SlotContent::ReferenceGraph => SlotContent::ReferenceGraph,
         SlotContent::Peers => SlotContent::Peers,
     })
 }
@@ -694,7 +694,6 @@ fn known_content(content: SlotContent) -> SlotContent {
         SlotContent::Empty => SlotContent::Empty,
         SlotContent::Agent { agent_id } => SlotContent::Agent { agent_id },
         SlotContent::AgentList => SlotContent::AgentList,
-        SlotContent::PresetPalette => SlotContent::PresetPalette,
         SlotContent::Usage {
             show_claude,
             show_codex,
@@ -702,6 +701,7 @@ fn known_content(content: SlotContent) -> SlotContent {
             show_claude,
             show_codex,
         },
+        SlotContent::ReferenceGraph => SlotContent::ReferenceGraph,
         SlotContent::Peers => SlotContent::Peers,
     }
 }
@@ -813,8 +813,15 @@ mod tests {
 
         let p1 = mgr.create_window("slot-popup-7").unwrap();
         let s = first_slot(&mgr, p1);
-        mgr.set_slot_content(p1, s, SlotContent::PresetPalette)
-            .unwrap();
+        mgr.set_slot_content(
+            p1,
+            s,
+            SlotContent::Usage {
+                show_claude: false,
+                show_codex: true,
+            },
+        )
+        .unwrap();
         mgr.set_window_theme("slot-popup-7", Some(UiTheme::EInk))
             .unwrap();
         place(&mut mgr, "slot-popup-7", 100.0, false);
@@ -1094,16 +1101,16 @@ mod tests {
             "빈 칸",           // hangul-ok: the Korean word-table entry
             "에이전트",        // hangul-ok: the Korean word-table entry
             "에이전트 트리",   // hangul-ok: the Korean word-table entry
-            "프리셋",          // hangul-ok: the Korean word-table entry
             "사용량",          // hangul-ok: the Korean word-table entry
             "알 수 없는 내용", // hangul-ok: the Korean word-table entry
+            "참조 그래프",     // hangul-ok: the Korean word-table entry
             // hangul-ok-end
             "Empty slot",
             "Agent",
             "Agent tree",
-            "Presets",
             "Usage",
             "Unknown content",
+            "Reference graph",
             "",
             "  ",
         ] {
@@ -1228,6 +1235,39 @@ mod tests {
         );
         assert_eq!(back.layout.views[&v], mgr.views[&v]);
         assert_eq!(to_persisted(&back.layout), written);
+    }
+
+    // ADR-0428: the reference graph slot is a known kind — written as its own tag and read back as itself, never as unknown content.
+    #[test]
+    fn a_reference_graph_slot_round_trips_through_the_state_file() {
+        let mut mgr = ViewManager::new();
+        let v = main_active(&mgr);
+        let s = first_slot(&mgr, v);
+        mgr.set_slot_content(v, s, SlotContent::ReferenceGraph)
+            .unwrap();
+        let written = to_persisted(&mgr);
+        assert_eq!(
+            content_of(&main_strip(&written).tabs[0].layout, s),
+            Some(&PersistedContent::Known(SlotContent::ReferenceGraph))
+        );
+
+        let text = codec::encode(&StateFile {
+            version: STATE_VERSION,
+            saved_at_ms: 1,
+            clean_exit: true,
+            resolved_crash_copy: None,
+            windows: written,
+        })
+        .unwrap();
+        let (decoded, decode_warnings) = codec::decode(&text).unwrap();
+        assert_eq!(decode_warnings, vec![]);
+        let back = ViewManager::from_persisted(decoded.windows, &Labels::default());
+        assert_eq!(back.warnings, vec![]);
+        assert_eq!(
+            tree::find_slot(&back.layout.views[&v].layout, s),
+            Some(&SlotContent::ReferenceGraph)
+        );
+        assert_eq!(back.layout.unknown_content(v, s), None);
     }
 
     // ── persisted → memory: fixes ──
@@ -1523,8 +1563,10 @@ mod tests {
     fn a_dropped_popout_holds_no_ids_against_the_windows_after_it() {
         // A popout written before main shares tab ids · slot ids with main and is discarded because of the label.
         let (shared_view, view_slot) = slot_tab(PersistedContent::Known(SlotContent::AgentList));
-        let (shared_node, node_slot) =
-            slot_tab(PersistedContent::Known(SlotContent::PresetPalette));
+        let (shared_node, node_slot) = slot_tab(PersistedContent::Known(SlotContent::Usage {
+            show_claude: true,
+            show_codex: false,
+        }));
         let mut same_view = empty_tab();
         same_view.id = shared_view.id;
         let mut same_node = empty_tab();
@@ -1555,7 +1597,10 @@ mod tests {
         );
         assert_eq!(
             layout.slot_content(shared_node.id, node_slot),
-            Ok(SlotContent::PresetPalette)
+            Ok(SlotContent::Usage {
+                show_claude: true,
+                show_codex: false,
+            })
         );
         assert_eq!(layout.windows.len(), 1);
 

@@ -1,0 +1,710 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>S53 트레이 전용 실행 TRD</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0}
+h1,h2,h3,p,ul,ol,figure{margin:0}
+ul,ol{padding:0;list-style:none}
+button{font:inherit;color:inherit}
+[hidden]{display:none!important}
+
+:root{
+  color-scheme:dark;
+  --sans:"Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"Cascadia Mono",Consolas,monospace;
+  --bg:#111418;
+  --surface:#171b21;
+  --surface-2:#1e232b;
+  --line:#2b323c;
+  --line-strong:#4a5361;
+  --text:#e5e8ed;
+  --text-2:#b4bbc6;
+  --muted:#8790a0;
+  --accent:#e1a24a;
+  --accent-ink:#f0bf78;
+  --accent-soft:rgba(225,162,74,.13);
+  --accent-line:rgba(225,162,74,.6);
+  --focus:#86b6ff;
+}
+@media (prefers-color-scheme: light){
+  :root{
+    color-scheme:light;
+    --bg:#f5f4f1;
+    --surface:#ffffff;
+    --surface-2:#efede8;
+    --line:#d8d4cc;
+    --line-strong:#a29c91;
+    --text:#1c1f25;
+    --text-2:#3b414b;
+    --muted:#666d78;
+    --accent:#a9620c;
+    --accent-ink:#844b06;
+    --accent-soft:rgba(169,98,12,.10);
+    --accent-line:rgba(169,98,12,.55);
+    --focus:#1d5cc2;
+  }
+}
+
+body{
+  background:var(--bg);color:var(--text);
+  font-family:var(--sans);font-size:15px;line-height:1.6;
+  -webkit-text-size-adjust:100%;
+}
+.mono,code{font-family:var(--mono);font-size:.92em}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:3px}
+@media (prefers-reduced-motion: no-preference){html{scroll-behavior:smooth}}
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+
+/* revision bar */
+.revbar{
+  position:sticky;top:0;z-index:10;
+  background:var(--surface);border-bottom:1px solid var(--line);
+  padding:8px max(16px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
+  display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:13px;color:var(--text-2);
+}
+.revbar strong{color:var(--text);font-weight:500}
+.revbar button{
+  background:var(--surface-2);border:1px solid var(--line-strong);border-radius:5px;
+  padding:3px 10px;cursor:pointer;font-size:13px;
+}
+.revbar button[aria-pressed="true"]{border-color:var(--accent-line);color:var(--accent-ink)}
+
+.wrap{
+  max-width:940px;margin:0 auto;
+  padding:28px max(16px, env(safe-area-inset-right)) 64px max(16px, env(safe-area-inset-left));
+}
+h1{font-size:26px;line-height:1.3;font-weight:700;letter-spacing:-.01em}
+.lede{margin-top:10px;font-size:16px;color:var(--text)}
+.status{margin-top:8px;font-size:13px;color:var(--muted)}
+.status .hot{color:var(--accent-ink);font-weight:500}
+.howto{margin-top:4px;font-size:13px;color:var(--muted)}
+
+section,figure.fig{margin-top:40px;padding-inline-start:14px}
+h2{font-size:18px;font-weight:700;line-height:1.35}
+h2 .k{font-family:var(--mono);font-size:13px;font-weight:500;color:var(--muted);margin-inline-start:6px}
+h3{font-size:14px;font-weight:500;color:var(--text-2);margin-top:20px}
+
+[data-rev].rev-hit{box-shadow:inset 3px 0 0 var(--accent-line)}
+
+/* figures */
+figure.fig h2{margin-bottom:10px}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:8px}
+.scroll svg{display:block;width:100%;height:auto;max-width:100%;min-width:var(--min,600px)}
+figcaption{margin-top:8px;font-size:14px;color:var(--text-2)}
+
+.dg text{font-family:var(--sans);font-size:12px;fill:var(--text)}
+.dg text.m{font-family:var(--mono)}
+.dg text.s{font-size:11px;fill:var(--muted)}
+.dg text.t{font-size:13px;font-weight:500;fill:var(--text-2)}
+.dg text.a{fill:var(--accent-ink)}
+.dg text.g{fill:var(--muted)}
+.dg .bx{fill:var(--surface-2);stroke:var(--line-strong);stroke-width:1}
+.dg .bx-a{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5}
+.dg .bx-g{fill:none;stroke:var(--muted);stroke-width:1;stroke-dasharray:5 4}
+.dg .grp{fill:var(--surface);stroke:var(--line-strong);stroke-width:1}
+.dg .frame{fill:none;stroke:var(--line-strong);stroke-width:1;stroke-dasharray:2 3}
+.dg .div{stroke:var(--line);stroke-width:1}
+.dg .ln{fill:none;stroke:var(--text-2);stroke-width:1.4;marker-end:url(#ah)}
+.dg .ln.a{stroke:var(--accent);marker-end:url(#ah-a)}
+.dg .ln.both{marker-start:url(#ah-a)}
+.dg .ln.d{stroke-dasharray:5 4}
+.dg .ln.n{marker-end:none;stroke:var(--muted)}
+.dg .x{stroke:var(--accent);stroke-width:2}
+.mk{fill:var(--text-2)}
+.mk-a{fill:var(--accent)}
+
+/* triggers */
+.chips{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:8px;margin-top:10px}
+.chips li{border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:7px 10px;font-size:14px;line-height:1.45}
+.id{
+  display:inline-block;font-family:var(--mono);font-size:12px;font-weight:500;
+  padding:0 6px;border-radius:4px;border:1px solid var(--line-strong);color:var(--text);
+  margin-inline-end:6px;vertical-align:1px;white-space:nowrap;
+}
+.sub{display:block;font-size:12.5px;color:var(--muted);margin-top:2px}
+.chips.hot li{border-color:var(--accent-line);background:var(--accent-soft)}
+.chips.hot .id{border-color:var(--accent);color:var(--accent-ink)}
+.chips.hot .sub b{color:var(--accent-ink);font-weight:500}
+
+.map{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.map li{font-size:13px;border:1px solid var(--line);border-radius:5px;padding:2px 8px;background:var(--surface);color:var(--text-2)}
+.map li .id{border:0;padding:0;margin-inline-end:4px}
+.map li a{color:var(--muted);text-decoration:none;margin-inline-start:4px}
+.map li a:hover{text-decoration:underline}
+
+.strip{display:flex;flex-wrap:wrap;align-items:stretch;gap:6px;margin-top:10px}
+.strip li{border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:6px 10px;font-size:14px;line-height:1.4;flex:1 1 110px}
+.strip li.arrow{border:0;background:none;padding:6px 0;flex:0 0 auto;color:var(--muted);align-self:center}
+.strip li.end{border-style:dashed;color:var(--text-2)}
+.par{margin-top:8px}
+.par .tag{font-size:12px;color:var(--muted);margin-inline-end:4px}
+
+ol.risks{counter-reset:r;margin-top:10px;display:grid;gap:6px}
+ol.risks li{counter-increment:r;position:relative;padding:6px 10px 6px 34px;border:1px solid var(--line);border-radius:6px;background:var(--surface);font-size:14px}
+ol.risks li::before{content:counter(r);position:absolute;left:10px;top:6px;font-family:var(--mono);font-size:12px;color:var(--muted)}
+
+.hist{margin-top:10px}
+.hist button{
+  display:block;width:100%;text-align:left;cursor:pointer;
+  background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:14px;
+}
+.hist button[aria-current="true"]{border-color:var(--accent-line)}
+.note{font-size:12.5px;color:var(--muted);margin-top:6px}
+</style>
+</head>
+<body>
+
+<div class="revbar" role="region" aria-label="회차 표시">
+  <span>회차 표시: <strong id="revState">1회차 (켜짐)</strong></span>
+  <button type="button" id="revToggle" aria-pressed="true">끄기</button>
+</div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ah-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk-a" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+</svg>
+
+<main class="wrap">
+
+<header data-rev="1">
+  <h1>S53 트레이 전용 실행 — TRD</h1>
+  <p class="lede"><code>--hidden</code> 부팅은 창(WebView)을 만들지 않고 트레이와 데몬만 띄우며, UI는 처음 열 때 만듭니다.</p>
+  <p class="status">TRD draft 0.1 · 리뷰 전 · <span class="hot">결정 필요 4건</span> · 근거 <code>trd.md</code> · <code>prd.md</code> 0.2</p>
+  <p class="howto">그림은 구조만, 내용은 ID로 물어보세요 — 예: 「M7이 뭐야?」, 「§5-5 설명해」.</p>
+</header>
+
+<section data-rev="1" aria-labelledby="h-map">
+  <h2 id="h-map">TRD 지도<span class="k">§1–§18</span></h2>
+  <ul class="map">
+    <li><span class="id">§1</span>PRD 대응표</li>
+    <li><span class="id">§2</span>근거 사실 F1–F9</li>
+    <li><span class="id">§3</span>모듈 경계</li>
+    <li><span class="id">§4</span>부팅 분할<a href="#fig-b">그림 B</a></li>
+    <li><span class="id">§5-1</span>UiHost 상태<a href="#fig-c">그림 C</a></li>
+    <li><span class="id">§5-2</span>요청별 처리</li>
+    <li><span class="id">§5-3</span>build_ui 순서</li>
+    <li><span class="id">§5-4</span>스레드</li>
+    <li><span class="id">§5-5</span>UI 전 창 생성 명령</li>
+    <li><span class="id">§5-6</span>사용 관심(usage interest)</li>
+    <li><span class="id">§5-7</span>런타임 빌드 실패</li>
+    <li><span class="id">§5-8</span>첫 열기 때 daemon 시작</li>
+    <li><span class="id">§6</span>셸 daemon 시작<a href="#fig-a">그림 A</a></li>
+    <li><span class="id">§7</span>창 0개 생존<a href="#fig-d">그림 D</a></li>
+    <li><span class="id">§8</span>단일 인스턴스<a href="#fig-e">그림 E</a></li>
+    <li><span class="id">§9</span>engram-tray.exe<a href="#fig-e">그림 E</a></li>
+    <li><span class="id">§10</span>daemon.stop 이동<a href="#fig-f">그림 F</a></li>
+    <li><span class="id">§11</span>데이터 모양</li>
+    <li><span class="id">§12</span>동시성 요약</li>
+    <li><span class="id">§13</span>문서 · ADR</li>
+    <li><span class="id">§14</span>시험 계획</li>
+    <li><span class="id">§15</span>구현 단위</li>
+    <li><span class="id">§16</span>결정</li>
+    <li><span class="id">§17</span>위험</li>
+    <li><span class="id">§18</span>리뷰 기록 (대기)</li>
+  </ul>
+</section>
+
+<!-- Figure A -->
+<figure class="fig" id="fig-a" data-rev="1">
+  <h2>그림 A · 지금과 바뀐 뒤의 프로세스<span class="k">R1 · R2 · §4 · §6</span></h2>
+  <div class="scroll" tabindex="0" role="region" aria-label="그림 A 스크롤 영역">
+  <svg class="dg" viewBox="0 0 800 320" style="--min:620px" role="img" aria-label="지금은 --hidden 부팅에도 engram-dashboard.exe와 숨겨진 msedgewebview2.exe 묶음(main, 팝아웃, spare)이 뜨고 프런트엔드가 daemon을 시작·연결한다. 바뀐 뒤에는 engram-dashboard.exe와 daemon만 있고 셸이 daemon을 ensure하고 WS로 연결하며, WebView2 묶음은 UI를 처음 열 때 생긴다.">
+    <text class="t" x="20" y="22">지금 — --hidden 부팅</text>
+    <text class="t a" x="420" y="22">바뀐 뒤 — --hidden 부팅</text>
+    <line class="div" x1="400" y1="10" x2="400" y2="312"/>
+
+    <!-- before -->
+    <rect class="bx" x="40" y="44" width="180" height="56" rx="6"/>
+    <text class="m" x="130" y="67" text-anchor="middle">engram-dashboard.exe</text>
+    <text class="s" x="130" y="87" text-anchor="middle">셸 · 트레이</text>
+    <rect class="bx" x="290" y="44" width="90" height="56" rx="6"/>
+    <text class="m" x="335" y="67" text-anchor="middle">daemon</text>
+    <text class="s" x="335" y="87" text-anchor="middle">별도 프로세스</text>
+    <line class="ln n d" x1="222" y1="74" x2="288" y2="74"/>
+    <text class="s" x="255" y="66" text-anchor="middle">셸 연결</text>
+    <text class="s" x="255" y="91" text-anchor="middle">없음 · F2</text>
+
+    <rect class="grp" x="40" y="170" width="340" height="130" rx="8"/>
+    <text class="m" x="52" y="190">msedgewebview2.exe 묶음</text>
+    <text class="s" x="368" y="190" text-anchor="end">숨김 상주</text>
+    <rect class="bx" x="56" y="204" width="96" height="52" rx="5"/>
+    <text class="m" x="104" y="226" text-anchor="middle">main</text>
+    <text class="s" x="104" y="244" text-anchor="middle">숨김</text>
+    <rect class="bx" x="162" y="204" width="96" height="52" rx="5"/>
+    <text x="210" y="226" text-anchor="middle">팝아웃</text>
+    <text class="s" x="210" y="244" text-anchor="middle">저장된 것 전부</text>
+    <rect class="bx" x="268" y="204" width="96" height="52" rx="5"/>
+    <text class="m" x="316" y="226" text-anchor="middle">spare</text>
+    <text class="s" x="316" y="244" text-anchor="middle">미리 빌드</text>
+    <text class="s" x="52" y="286">React 앱 · 레이아웃 복원까지 상주 (PRD §1)</text>
+
+    <path class="ln" d="M130 100 V168"/>
+    <text class="s" x="122" y="132" text-anchor="end">만들고</text>
+    <text class="s" x="122" y="147" text-anchor="end">끝에 숨김 · F1</text>
+    <path class="ln" d="M335 170 V102"/>
+    <text class="s" x="327" y="132" text-anchor="end">프런트엔드가</text>
+    <text class="s" x="327" y="147" text-anchor="end">시작 · 연결 · F2</text>
+
+    <!-- after -->
+    <rect class="bx" x="430" y="44" width="180" height="56" rx="6"/>
+    <text class="m" x="520" y="67" text-anchor="middle">engram-dashboard.exe</text>
+    <text class="s" x="520" y="87" text-anchor="middle">셸 · 트레이</text>
+    <rect class="bx-a" x="680" y="44" width="90" height="56" rx="6"/>
+    <text class="m" x="725" y="67" text-anchor="middle">daemon</text>
+    <text class="s" x="725" y="87" text-anchor="middle">별도 프로세스</text>
+    <path class="ln a" d="M612 62 H678"/>
+    <text class="s a" x="645" y="56" text-anchor="middle">ensure</text>
+    <path class="ln a both" d="M614 84 H676"/>
+    <text class="s a" x="645" y="98" text-anchor="middle">WS 링크</text>
+    <text class="s" x="645" y="118" text-anchor="middle">§6 · M1 · M2</text>
+
+    <rect class="bx-g" x="430" y="170" width="340" height="130" rx="8"/>
+    <text class="g" x="600" y="198" text-anchor="middle" style="font-size:13px">WebView2 묶음 없음</text>
+    <text class="s" x="600" y="218" text-anchor="middle">UI를 처음 열 때 생김 · §5 · 그림 C</text>
+    <rect class="bx-g" x="446" y="244" width="96" height="36" rx="5"/>
+    <text class="m g" x="494" y="267" text-anchor="middle">main</text>
+    <rect class="bx-g" x="552" y="244" width="96" height="36" rx="5"/>
+    <text class="g" x="600" y="267" text-anchor="middle">팝아웃</text>
+    <rect class="bx-g" x="658" y="244" width="96" height="36" rx="5"/>
+    <text class="m g" x="706" y="267" text-anchor="middle">spare</text>
+    <path class="ln d n" d="M520 100 V168"/>
+    <text class="s" x="512" y="132" text-anchor="end">열 때만</text>
+    <text class="s" x="512" y="147" text-anchor="end">build_ui</text>
+  </svg>
+  </div>
+  <figcaption><code>--hidden</code> 부팅에서 WebView2 묶음이 통째로 빠지고, daemon 시작·연결은 프런트엔드 대신 셸이 맡습니다.</figcaption>
+</figure>
+
+<!-- Figure B -->
+<figure class="fig" id="fig-b" data-rev="1">
+  <h2>그림 B · 부팅 분할<span class="k">§4 · §5-6 · §6</span></h2>
+  <div class="scroll" tabindex="0" role="region" aria-label="그림 B 스크롤 영역">
+  <svg class="dg" viewBox="0 0 800 516" style="--min:620px" role="img" aria-label="builder 단계와 공통 setup은 두 모드가 같고, --hidden 여부로 갈린다. 일반 부팅은 build_ui(Reveal::Launch), 트레이, 프런트엔드의 daemon 시작 순. --hidden 부팅은 UiHost=Absent, 사용 관심 hidden 표시, 트레이, 셸 daemon 시작이고 끝의 hide_main_ui는 삭제된다.">
+    <rect class="bx" x="230" y="12" width="340" height="46" rx="6"/>
+    <text x="400" y="31" text-anchor="middle">builder 단계 — 두 모드 같음</text>
+    <text class="s" x="400" y="49" text-anchor="middle">플러그인 · managed state · UiHost 등록 · §4 · M3</text>
+    <path class="ln" d="M400 58 V76"/>
+    <rect class="bx" x="150" y="78" width="500" height="46" rx="6"/>
+    <text x="400" y="97" text-anchor="middle">공통 setup — 같은 순서</text>
+    <text class="s" x="400" y="115" text-anchor="middle">paint gate · webview 폴더 · saver · 설정 · output plane · DaemonClient + command table</text>
+    <path class="ln" d="M400 124 V142"/>
+    <polygon class="bx" points="400,144 480,168 400,192 320,168"/>
+    <text class="m" x="400" y="172" text-anchor="middle">--hidden?</text>
+    <path class="ln" d="M320 168 H200 V214"/>
+    <text class="s" x="262" y="160" text-anchor="middle">아니오 — 일반</text>
+    <path class="ln a" d="M480 168 H600 V214"/>
+    <text class="s a" x="540" y="160" text-anchor="middle">예 — 트레이 전용</text>
+
+    <!-- normal lane -->
+    <rect class="bx" x="30" y="216" width="340" height="46" rx="6"/>
+    <text class="m" x="200" y="235" text-anchor="middle">build_ui(Reveal::Launch)</text>
+    <text class="s" x="200" y="253" text-anchor="middle">⑧ main → ⑨ 팝아웃 → … → spare · §5-3</text>
+    <path class="ln" d="M200 262 V274"/>
+    <rect class="bx" x="30" y="276" width="340" height="46" rx="6"/>
+    <text x="200" y="295" text-anchor="middle">트레이 + liveness 관찰자</text>
+    <text class="s" x="200" y="313" text-anchor="middle">§4</text>
+    <path class="ln" d="M200 322 V334"/>
+    <rect class="bx" x="30" y="336" width="340" height="46" rx="6"/>
+    <text x="200" y="355" text-anchor="middle">daemon 시작 = 프런트엔드</text>
+    <text class="s" x="200" y="373" text-anchor="middle">bootstrapDaemonIfNeeded · F2 · §5-8</text>
+    <text class="s" x="30" y="406">main 실패 → exit 1 (ADR-0283, 그대로)</text>
+    <text class="s" x="30" y="424">spare 빌드는 트레이 뒤 → build_ui 끝으로 이동</text>
+
+    <!-- hidden lane -->
+    <rect class="bx-a" x="430" y="216" width="340" height="46" rx="6"/>
+    <text class="m" x="600" y="235" text-anchor="middle">UiHost = Absent</text>
+    <text class="s" x="600" y="253" text-anchor="middle">창 · WebView 안 만듦 · R1</text>
+    <path class="ln" d="M600 262 V274"/>
+    <rect class="bx" x="430" y="276" width="340" height="46" rx="6"/>
+    <text x="600" y="295" text-anchor="middle">사용 관심: 모델 창 전부 hidden 표시</text>
+    <text class="s" x="600" y="313" text-anchor="middle">§5-6 · M8</text>
+    <path class="ln" d="M600 322 V334"/>
+    <rect class="bx" x="430" y="336" width="340" height="46" rx="6"/>
+    <text x="600" y="355" text-anchor="middle">트레이 + liveness 관찰자</text>
+    <text class="s" x="600" y="373" text-anchor="middle">§4</text>
+    <path class="ln" d="M600 382 V394"/>
+    <rect class="bx-a" x="430" y="396" width="340" height="46" rx="6"/>
+    <text x="600" y="415" text-anchor="middle">셸 daemon 시작 + 연결</text>
+    <text class="s" x="600" y="433" text-anchor="middle">트레이 「Start daemon」 동작 그대로 · §6 · M1 · M2</text>
+    <path class="ln" d="M600 442 V454"/>
+    <rect class="bx-g" x="430" y="456" width="340" height="46" rx="6"/>
+    <text class="m g" x="600" y="475" text-anchor="middle">끝의 hide_main_ui</text>
+    <text class="s" x="600" y="493" text-anchor="middle">삭제 — 숨길 창 없음 · §4</text>
+    <line class="div" x1="520" y1="471" x2="680" y2="471"/>
+  </svg>
+  </div>
+  <figcaption>두 모드는 공통 setup까지 같고, <code>--hidden</code>이면 창 빌드 자리에 UiHost=Absent가 들어가고 daemon 시작을 셸이 합니다.</figcaption>
+</figure>
+
+<!-- Figure C -->
+<figure class="fig" id="fig-c" data-rev="1">
+  <h2>그림 C · UiHost 상태와 요청<span class="k">§5-1 · §5-2 · §5-4 · §5-5</span></h2>
+  <div class="scroll" tabindex="0" role="region" aria-label="그림 C 스크롤 영역">
+  <svg class="dg" viewBox="0 0 800 400" style="--min:640px" role="img" aria-label="UiHost는 Absent, Building, Built 세 상태다. 첫 요청이 Absent에서 Building으로, 완료하면 Built로, 실패하면 Absent로 돌아간다. 들어오는 요청은 Show(TrayClick), Show(NoSteal), Materialize 세 가지이고, Built에서는 오늘 경로를 그대로 탄다.">
+    <rect class="bx" x="30" y="14" width="230" height="64" rx="6"/>
+    <text class="m" x="145" y="36" text-anchor="middle">Show(TrayClick)</text>
+    <text class="s" x="145" y="54" text-anchor="middle">트레이 클릭 · 단일 인스턴스 재실행</text>
+    <rect class="bx" x="285" y="14" width="230" height="64" rx="6"/>
+    <text class="m" x="400" y="36" text-anchor="middle">Show(NoSteal)</text>
+    <text class="s m" x="400" y="54" text-anchor="middle">window.showAll · show_main_ui</text>
+    <text class="s a" x="400" y="70" text-anchor="middle">포커스 = UD2</text>
+    <rect class="bx" x="540" y="14" width="230" height="64" rx="6"/>
+    <text class="m" x="655" y="36" text-anchor="middle">Materialize</text>
+    <text class="s" x="655" y="54" text-anchor="middle">UI 전 window.create 등 · §5-5</text>
+    <text class="s" x="655" y="70" text-anchor="middle">M6 · M15</text>
+    <path class="ln" d="M145 78 V108"/>
+    <path class="ln" d="M400 78 V108"/>
+    <path class="ln" d="M655 78 V108"/>
+
+    <rect class="frame" x="14" y="110" width="772" height="278" rx="10"/>
+    <text class="m" x="30" y="132">UiHost</text>
+    <text class="s" x="88" y="132">§5-1 · M3 · 프로세스당 빌드 한 번 (§12)</text>
+
+    <rect class="bx" x="55" y="160" width="170" height="56" rx="6"/>
+    <text class="m" x="140" y="183" text-anchor="middle">Absent</text>
+    <text class="s" x="140" y="201" text-anchor="middle">UI 없음</text>
+    <rect class="bx" x="315" y="160" width="170" height="56" rx="6"/>
+    <text class="m" x="400" y="183" text-anchor="middle">Building</text>
+    <text class="s" x="400" y="201" text-anchor="middle">빌드 중</text>
+    <rect class="bx-a" x="575" y="160" width="170" height="56" rx="6"/>
+    <text class="m" x="660" y="183" text-anchor="middle">Built</text>
+    <text class="s" x="660" y="201" text-anchor="middle">오늘 경로 그대로 · R5</text>
+    <path class="ln" d="M225 180 H313"/>
+    <text class="s" x="269" y="172" text-anchor="middle">첫 요청</text>
+    <path class="ln" d="M485 180 H573"/>
+    <text class="s" x="529" y="172" text-anchor="middle">완료</text>
+    <path class="ln d" d="M400 216 V246 H140 V218"/>
+    <text class="s" x="270" y="262" text-anchor="middle">실패 → Absent · 다음 열기에 재시도 · §5-7 · UD3</text>
+
+    <text class="t" x="30" y="290" style="font-size:12px">요청별 반응 (§5-2 표)</text>
+    <text class="s" x="140" y="312" text-anchor="middle">Show → build_ui(Launch)</text>
+    <text class="s" x="140" y="330" text-anchor="middle">Materialize → build_ui(Hidden) + 대기</text>
+    <text class="s" x="140" y="348" text-anchor="middle">대기 한도 &lt; 7 s · §5-5</text>
+    <text class="s" x="400" y="312" text-anchor="middle">Show → 기억, 끝나면 실행 · M11</text>
+    <text class="s" x="400" y="330" text-anchor="middle">Materialize → 대기</text>
+    <text class="s" x="400" y="348" text-anchor="middle">빌드 중 show 응답 = false</text>
+    <text class="s" x="660" y="312" text-anchor="middle">Show → 오늘 show 경로</text>
+    <text class="s" x="660" y="330" text-anchor="middle">Materialize → 즉시 반환</text>
+    <text class="s" x="660" y="348" text-anchor="middle">UI 해제 없음 (PRD 비목표)</text>
+    <text class="s" x="30" y="376">빌드 스레드: 부팅 = main 스레드 · 런타임 = worker, 핸들러는 요청만 올림 · §5-4 · M4 · M12</text>
+  </svg>
+  </div>
+  <figcaption>UI가 있는지와 UI를 만드는 입구는 UiHost 하나로 모이고, Built가 되면 그 뒤는 오늘 코드 경로입니다.</figcaption>
+</figure>
+
+<!-- Figure D -->
+<figure class="fig" id="fig-d" data-rev="1">
+  <h2>그림 D · 종료 정책<span class="k">R4 · §7 · F3</span></h2>
+  <div class="scroll" tabindex="0" role="region" aria-label="그림 D 스크롤 영역">
+  <svg class="dg" viewBox="0 0 800 232" style="--min:620px" role="img" aria-label="마지막 창 파괴는 ExitRequested code None을 내고 항상 prevent_exit 된다. 트레이 Quit, quit_app, 부팅 main 실패는 app.exit(c)로 ExitRequested code Some(c)를 내고 종료가 진행된다.">
+    <rect class="bx" x="20" y="20" width="200" height="58" rx="6"/>
+    <text x="120" y="44" text-anchor="middle">마지막 창 파괴</text>
+    <text class="s" x="120" y="62" text-anchor="middle">F3 · §5-5 이후엔 방어선</text>
+    <rect class="bx" x="280" y="20" width="240" height="58" rx="6"/>
+    <text class="m" x="400" y="44" text-anchor="middle">ExitRequested</text>
+    <text class="s m" x="400" y="62" text-anchor="middle">{ code: None }</text>
+    <rect class="bx-a" x="580" y="20" width="200" height="58" rx="6"/>
+    <text x="680" y="44" text-anchor="middle"><tspan class="m">prevent_exit</tspan> — 항상</text>
+    <text class="s" x="680" y="62" text-anchor="middle">앱 유지 · spare 표시 안 함 · M9</text>
+    <path class="ln" d="M220 49 H278"/>
+    <path class="ln a" d="M520 49 H578"/>
+
+    <rect class="bx" x="20" y="130" width="200" height="58" rx="6"/>
+    <text x="120" y="154" text-anchor="middle">트레이 Quit · <tspan class="m">quit_app</tspan></text>
+    <text class="s" x="120" y="172" text-anchor="middle">부팅 main 실패 (ADR-0283)</text>
+    <rect class="bx" x="280" y="130" width="240" height="58" rx="6"/>
+    <text class="m" x="400" y="154" text-anchor="middle">ExitRequested</text>
+    <text class="s m" x="400" y="172" text-anchor="middle">{ code: Some(c) } ← app.exit(c)</text>
+    <rect class="bx" x="580" y="130" width="200" height="58" rx="6"/>
+    <text x="680" y="154" text-anchor="middle">종료 진행</text>
+    <text class="s" x="680" y="172" text-anchor="middle">spare 종료 표시는 이쪽으로 이동</text>
+    <path class="ln" d="M220 159 H278"/>
+    <path class="ln" d="M520 159 H578"/>
+
+    <text class="s" x="20" y="218">RunEvent::Exit (saver Final · run lock · exit 1) 변경 없음 · §7</text>
+  </svg>
+  </div>
+  <figcaption>창이 0개가 되어도 앱은 남고, 명시적 종료(<code>code: Some</code>)만 앱을 끝냅니다.</figcaption>
+</figure>
+
+<!-- Figure E -->
+<figure class="fig" id="fig-e" data-rev="1">
+  <h2>그림 E · 진입점과 단일 인스턴스<span class="k">R6 · R7 · §8 · §9</span></h2>
+  <div class="scroll" tabindex="0" role="region" aria-label="그림 E 스크롤 영역">
+  <svg class="dg" viewBox="0 0 880 300" style="--min:680px" role="img" aria-label="engram-tray.exe와 로그인 자동 시작은 engram-dashboard.exe --hidden을 띄우고, 사용자는 인자 없이 띄운다. 단일 인스턴스 게이트에서 실행 중이 아니면 새로 부팅하고, 실행 중이면 --hidden은 no-op, 인자 없음은 Show(TrayClick)이다.">
+    <rect class="bx-a" x="20" y="24" width="180" height="50" rx="6"/>
+    <text class="m" x="110" y="45" text-anchor="middle">engram-tray.exe</text>
+    <text class="s" x="110" y="63" text-anchor="middle">새 crate · std 전용 · §9</text>
+    <rect class="bx" x="20" y="120" width="180" height="50" rx="6"/>
+    <text x="110" y="141" text-anchor="middle">로그인 자동 시작</text>
+    <text class="s" x="110" y="159" text-anchor="middle">등록 내용 그대로 · §9</text>
+    <rect class="bx" x="20" y="216" width="180" height="50" rx="6"/>
+    <text x="110" y="237" text-anchor="middle">사용자가 앱 실행</text>
+    <text class="s" x="110" y="255" text-anchor="middle">인자 없음</text>
+
+    <rect class="bx" x="260" y="72" width="230" height="50" rx="6"/>
+    <text class="m" x="375" y="93" text-anchor="middle">engram-dashboard.exe</text>
+    <text class="s m" x="375" y="111" text-anchor="middle">--hidden</text>
+    <rect class="bx" x="260" y="216" width="230" height="50" rx="6"/>
+    <text class="m" x="375" y="237" text-anchor="middle">engram-dashboard.exe</text>
+    <text class="s" x="375" y="255" text-anchor="middle">인자 없음</text>
+    <path class="ln a" d="M200 49 H230 V88 H258"/>
+    <text class="s a" x="206" y="42">spawn</text>
+    <path class="ln" d="M200 145 H230 V106 H258"/>
+    <path class="ln" d="M200 241 H258"/>
+
+    <rect class="bx" x="550" y="128" width="130" height="60" rx="6"/>
+    <text x="615" y="153" text-anchor="middle">단일 인스턴스</text>
+    <text class="s" x="615" y="171" text-anchor="middle">이미 실행 중?</text>
+    <path class="ln" d="M490 97 H520 V150 H548"/>
+    <path class="ln" d="M490 241 H520 V166 H548"/>
+
+    <rect class="bx" x="720" y="24" width="150" height="56" rx="6"/>
+    <text x="795" y="46" text-anchor="middle">실행 중 아님</text>
+    <text class="s" x="795" y="65" text-anchor="middle">인자대로 부팅 → 그림 B</text>
+    <rect class="bx-a" x="720" y="128" width="150" height="56" rx="6"/>
+    <text x="795" y="150" text-anchor="middle">실행 중 · <tspan class="m">--hidden</tspan></text>
+    <text class="s" x="795" y="169" text-anchor="middle">no-op · 로그 한 줄 · R7</text>
+    <rect class="bx" x="720" y="232" width="150" height="56" rx="6"/>
+    <text x="795" y="254" text-anchor="middle">실행 중 · 인자 없음</text>
+    <text class="s m" x="795" y="273" text-anchor="middle">Show(TrayClick) · AC4</text>
+    <path class="ln" d="M680 140 H700 V52 H718"/>
+    <path class="ln a" d="M680 156 H718"/>
+    <path class="ln" d="M680 172 H700 V260 H718"/>
+  </svg>
+  </div>
+  <figcaption><code>engram-tray.exe</code>는 앱을 <code>--hidden</code>으로 띄울 뿐이고, 이미 떠 있으면 단일 인스턴스 게이트가 <code>--hidden</code> 재실행을 무시합니다.</figcaption>
+</figure>
+
+<!-- Figure F -->
+<figure class="fig" id="fig-f" data-rev="1">
+  <h2>그림 F · daemon.stop 이동<span class="k">R9 · §10 · F5 · F6 · UD1</span></h2>
+  <div class="scroll" tabindex="0" role="region" aria-label="그림 F 스크롤 영역">
+  <svg class="dg" viewBox="0 0 800 346" style="--min:640px" role="img" aria-label="지금 daemon.stop은 프런트엔드 레지스트리에만 있고 help가 없어 버스에 광고되지 않아 버스 호출은 UNKNOWN_COMMAND이며, 창 안의 window.__engramCmd로만 닿는다. 바뀐 뒤에는 셸 command table에 등록되어 버스로 닿고 stop port로 하나의 정지 경로를 부르지만, 응답은 이미 꺼진 daemon을 거쳐야 해서 유실된다.">
+    <text class="t" x="20" y="22">지금</text>
+    <text class="t a" x="420" y="22">바뀐 뒤</text>
+    <line class="div" x1="400" y1="10" x2="400" y2="338"/>
+
+    <!-- before -->
+    <rect class="bx" x="40" y="40" width="160" height="46" rx="6"/>
+    <text x="120" y="59" text-anchor="middle">LLM 호출자</text>
+    <text class="s m" x="120" y="77" text-anchor="middle">engram CLI · MCP</text>
+    <rect class="bx" x="40" y="120" width="160" height="46" rx="6"/>
+    <text class="m" x="120" y="139" text-anchor="middle">daemon</text>
+    <text class="s" x="120" y="157" text-anchor="middle">버스</text>
+    <rect class="bx" x="40" y="200" width="160" height="46" rx="6"/>
+    <text x="120" y="219" text-anchor="middle">셸 command table</text>
+    <text class="s" x="120" y="237" text-anchor="middle">daemon.stop 없음</text>
+    <path class="ln" d="M100 86 V118"/>
+    <path class="ln d" d="M150 120 V88"/>
+    <text class="s m" x="158" y="106">UNKNOWN_COMMAND</text>
+
+    <rect class="bx" x="230" y="40" width="150" height="46" rx="6"/>
+    <text class="m" x="305" y="59" text-anchor="middle">window.__engramCmd</text>
+    <text class="s" x="305" y="77" text-anchor="middle">cdp · 창 안에서만</text>
+    <path class="ln" d="M305 86 V118"/>
+    <rect class="grp" x="230" y="120" width="150" height="126" rx="6"/>
+    <text x="305" y="141" text-anchor="middle">프런트엔드 레지스트리</text>
+    <rect class="bx" x="250" y="152" width="110" height="24" rx="4"/>
+    <text class="m" x="305" y="168" text-anchor="middle">daemon.stop</text>
+    <text class="s" x="305" y="196" text-anchor="middle">help 없음 → 광고 안 됨</text>
+    <text class="s" x="305" y="214" text-anchor="middle">창이 있을 때만 존재</text>
+    <text class="s" x="305" y="232" text-anchor="middle">F5</text>
+
+    <rect class="bx" x="40" y="286" width="340" height="46" rx="6"/>
+    <text class="m" x="210" y="305" text-anchor="middle">daemon_client::shutdown</text>
+    <text class="s" x="210" y="323" text-anchor="middle">하나의 정지 경로 · 변경 없음</text>
+    <path class="ln" d="M305 246 V284"/>
+    <text class="s m" x="297" y="270" text-anchor="end">invoke daemon_shutdown</text>
+
+    <!-- after -->
+    <rect class="bx" x="430" y="40" width="160" height="46" rx="6"/>
+    <text x="510" y="59" text-anchor="middle">LLM 호출자</text>
+    <text class="s m" x="510" y="77" text-anchor="middle">engram CLI · MCP</text>
+    <rect class="bx" x="430" y="120" width="160" height="46" rx="6"/>
+    <text class="m" x="510" y="139" text-anchor="middle">daemon</text>
+    <text class="s" x="510" y="157" text-anchor="middle">버스 · 정지 대상</text>
+    <rect class="bx-a" x="430" y="200" width="160" height="46" rx="6"/>
+    <text x="510" y="219" text-anchor="middle">셸 command table</text>
+    <text class="s m" x="510" y="237" text-anchor="middle">daemon.stop · M14</text>
+    <path class="ln" d="M470 86 V118"/>
+    <path class="ln" d="M470 166 V198"/>
+    <path class="ln a d" d="M560 200 V168"/>
+    <line class="x" x1="553" y1="177" x2="567" y2="191"/>
+    <line class="x" x1="567" y1="177" x2="553" y2="191"/>
+    <text class="s a" x="574" y="182">응답 유실</text>
+    <text class="s a" x="574" y="197">UD1 · F6</text>
+
+    <rect class="bx-g" x="610" y="40" width="170" height="104" rx="6"/>
+    <text class="g" x="695" y="60" text-anchor="middle">삭제 · M14</text>
+    <text class="s" x="695" y="80" text-anchor="middle">프런트엔드 등록</text>
+    <text class="s m" x="695" y="96" text-anchor="middle">shutdownDaemon</text>
+    <text class="s m" x="695" y="112" text-anchor="middle">invoke daemon_shutdown</text>
+    <text class="s m" x="695" y="128" text-anchor="middle">connection.stopCmd</text>
+
+    <rect class="bx" x="430" y="286" width="340" height="46" rx="6"/>
+    <text class="m" x="600" y="305" text-anchor="middle">daemon_client::shutdown</text>
+    <text class="s" x="600" y="323" text-anchor="middle">하나의 정지 경로 · 변경 없음</text>
+    <path class="ln a" d="M510 246 V284"/>
+    <text class="s m" x="518" y="270">stop port</text>
+  </svg>
+  </div>
+  <figcaption><code>daemon.stop</code>은 셸 command table로 옮겨 처음으로 버스에 올라가지만, 응답이 이미 꺼진 daemon을 거쳐야 해서 버스 호출자에게 닿지 않습니다(UD1).</figcaption>
+</figure>
+
+<!-- Triggers -->
+<section data-rev="1" aria-labelledby="h-ud">
+  <h2 id="h-ud">결정 필요<span class="k">§16 · UD1–UD4</span></h2>
+  <ul class="chips hot">
+    <li><span class="id">UD1</span>버스 daemon.stop 응답이 안 돌아옴<span class="sub"><b>(a) 기본</b> R9 그대로 — 정지는 됨, 호출자는 끊김·TIMEOUT</span></li>
+    <li><span class="id">UD2</span>LLM 첫 UI 열기의 포커스<span class="sub"><b>(a) 기본</b> 실행 때처럼 전면으로 (R3 문자 그대로)</span></li>
+    <li><span class="id">UD3</span>런타임 UI 빌드 실패<span class="sub"><b>(a) 기본</b> 오류 상자 한 번 · 트레이 유지 · 다음 열기에 재시도</span></li>
+    <li><span class="id">UD4</span>트레이에서 daemon 정지 뒤 첫 UI 열기<span class="sub"><b>(a) 기본</b> daemon 다시 시작 (앱 열 때와 같음)</span></li>
+  </ul>
+</section>
+
+<section data-rev="1" aria-labelledby="h-m">
+  <h2 id="h-m">메인이 정한 것<span class="k">§16 · M1–M16</span></h2>
+  <ul class="chips">
+    <li><span class="id">M1</span>셸 부팅 시작은 --hidden에서만</li>
+    <li><span class="id">M2</span>그 시작 = 트레이 Start 동작 그대로</li>
+    <li><span class="id">M3</span>UiHost를 읽는 곳을 한정</li>
+    <li><span class="id">M4</span>부팅·런타임 공용 build_ui 하나</li>
+    <li><span class="id">M5</span>restore 포트는 build_ui 안, ⑨ 뒤</li>
+    <li><span class="id">M6</span>UI 전 창 생성 → 숨긴 채 먼저 빌드</li>
+    <li><span class="id">M7</span>숨김 빌드는 팝아웃을 hold하지 않음</li>
+    <li><span class="id">M8</span>사용 관심 hidden / visible 표시</li>
+    <li><span class="id">M9</span>code: None은 항상 prevent</li>
+    <li><span class="id">M10</span>단일 인스턴스: --hidden = no-op</li>
+    <li><span class="id">M11</span>빌드 중 show는 끝난 뒤 실행</li>
+    <li><span class="id">M12</span>런타임 빌드는 worker에서만</li>
+    <li><span class="id">M13</span>engram-tray = std 전용 별도 crate</li>
+    <li><span class="id">M14</span>daemon.stop은 셸 표 한 곳으로</li>
+    <li><span class="id">M15</span>UI 전 창별 동작은 오늘 답 그대로</li>
+    <li><span class="id">M16</span>stop_smoke 레인도 돌림</li>
+  </ul>
+</section>
+
+<section data-rev="1" aria-labelledby="h-u">
+  <h2 id="h-u">구현 단위<span class="k">§15 · U1–U7</span></h2>
+  <ol class="strip" aria-label="순차 단위">
+    <li><span class="id">U1</span>종료 정책 + 단일 인스턴스</li>
+    <li class="arrow" aria-hidden="true">→</li>
+    <li><span class="id">U2</span>UiHost + build_ui 추출 (동작 그대로)</li>
+    <li class="arrow" aria-hidden="true">→</li>
+    <li><span class="id">U3</span>hidden 부팅 + show 경로</li>
+    <li class="arrow" aria-hidden="true">→</li>
+    <li><span class="id">U4</span>Materialize</li>
+    <li class="arrow" aria-hidden="true">→</li>
+    <li><span class="id">U5</span>daemon.stop 이동</li>
+    <li class="arrow" aria-hidden="true">→</li>
+    <li class="end">GUI QA (U5 + U6 뒤)</li>
+  </ol>
+  <ul class="strip par" aria-label="병행 단위">
+    <li><span class="tag">병행 · 언제든</span><span class="id">U6</span>engram-tray crate + 릴리즈 스크립트</li>
+    <li><span class="tag">코드와 함께</span><span class="id">U7</span>ADR · 문서 수정 (§13)</li>
+  </ul>
+</section>
+
+<section data-rev="1" aria-labelledby="h-f">
+  <h2 id="h-f">근거 사실<span class="k">§2 · F1–F9 · 2026-12-03 코드 기준</span></h2>
+  <ul class="chips">
+    <li><span class="id">F1</span>부팅 setup이 전부 만들고 끝에 숨김</li>
+    <li><span class="id">F2</span>셸은 부팅 때 연결 안 함</li>
+    <li><span class="id">F3</span>code: None이 나는 유일한 곳</li>
+    <li><span class="id">F4</span>모든 show 경로 → show_main_ui</li>
+    <li><span class="id">F5</span>daemon.stop은 버스에 광고 안 됨</li>
+    <li><span class="id">F6</span>버스 응답은 같은 daemon 경유 · 7 s / 13 s</li>
+    <li><span class="id">F7</span>트레이 「Start daemon」 동작의 구성</li>
+    <li><span class="id">F8</span>부팅 band hold가 끝나는 조건</li>
+    <li><span class="id">F9</span>ADR-0029엔 「트레이만 상주」 문장 없음</li>
+  </ul>
+</section>
+
+<section data-rev="1" aria-labelledby="h-r">
+  <h2 id="h-r">요구사항 → 자리<span class="k">§1 · R1–R9</span></h2>
+  <ul class="chips">
+    <li><span class="id">R1</span>--hidden 부팅에 WebView 창 없음<span class="sub">§4</span></li>
+    <li><span class="id">R2</span>트레이 + daemon + 셸 링크<span class="sub">§4 · §6</span></li>
+    <li><span class="id">R3</span>첫 열기 = 실행과 같은 빌드, 그 뒤 spare<span class="sub">§5</span></li>
+    <li><span class="id">R4</span>창 0개 생존, 명시적 종료만<span class="sub">§7</span></li>
+    <li><span class="id">R5</span>창이 생긴 뒤 동작 그대로<span class="sub">§5-1</span></li>
+    <li><span class="id">R6</span>사용자가 띄우는 트레이 전용 진입<span class="sub">§9 · D1 = engram-tray.exe</span></li>
+    <li><span class="id">R7</span>실행 중 --hidden 재실행 = no-op<span class="sub">§8</span></li>
+    <li><span class="id">R8</span>LLM이 기존 표면으로 UI 열기<span class="sub">§5-2</span></li>
+    <li><span class="id">R9</span>daemon.stop을 셸 쪽 버스로<span class="sub">§10</span></li>
+  </ul>
+</section>
+
+<section data-rev="1" aria-labelledby="h-risk">
+  <h2 id="h-risk">위험<span class="k">§17 · 번호는 이 페이지 순서</span></h2>
+  <ol class="risks">
+    <li>런타임에 worker에서 static main 빌드 — 측정 안 됨 (§5-4)</li>
+    <li>트레이 클릭 → 첫 페인트 지연 중 전면 표시 허용 여부 모름</li>
+    <li>큰 저장 레이아웃의 Materialize가 버스 한도 초과 (§5-5)</li>
+    <li>daemon.stop 응답 유실 (UD1)</li>
+    <li>hidden 부팅 시작 vs 빠른 첫 열기 — WMI 두 번 (§6)</li>
+    <li>None prevent → 미래의 main 파괴 버그가 창 없는 상주로</li>
+    <li>tray-launch crate가 릴리즈 산출물 추가</li>
+  </ol>
+</section>
+
+<section data-rev="1" aria-labelledby="h-g">
+  <h2 id="h-g">시험 장면<span class="k">§14 · G1–G9 · GUI</span></h2>
+  <ul class="chips">
+    <li><span class="id">G1</span>hidden 부팅<span class="sub">AC1</span></li>
+    <li><span class="id">G2</span>셸 링크<span class="sub">AC2</span></li>
+    <li><span class="id">G3</span>첫 열기<span class="sub">AC3</span></li>
+    <li><span class="id">G4</span>재실행<span class="sub">AC4</span></li>
+    <li><span class="id">G5</span>생존<span class="sub">AC5</span></li>
+    <li><span class="id">G6</span>메모리 측정 방법<span class="sub">AC6</span></li>
+    <li><span class="id">G7</span>트레이 진입<span class="sub">AC7</span></li>
+    <li><span class="id">G8</span>정지<span class="sub">AC8</span></li>
+    <li><span class="id">G9</span>회귀 — 일반 실행</li>
+  </ul>
+  <p class="note">자동 시험 목록(lib_unit · layout_commands · tray-launch · stop_smoke)도 §14에 있습니다.</p>
+</section>
+
+<section aria-labelledby="h-hist">
+  <h2 id="h-hist">변경 이력</h2>
+  <ul class="hist">
+    <li data-rev="1"><button type="button" data-rev-pick="1">1회차 · 2026-12-03 · 첫 판 (TRD draft 0.1)</button></li>
+  </ul>
+</section>
+
+</main>
+
+<script>
+(function(){
+  var KEY = 's53-trd-rev';
+  var state = { on: true, rev: '1' };
+  try { var s = JSON.parse(localStorage.getItem(KEY)); if (s && typeof s.on === 'boolean' && s.rev) state = s; } catch (e) {}
+  var label = document.getElementById('revState');
+  var btn = document.getElementById('revToggle');
+  var picks = document.querySelectorAll('[data-rev-pick]');
+  function apply(){
+    document.querySelectorAll('[data-rev]').forEach(function(el){
+      el.classList.toggle('rev-hit', state.on && el.getAttribute('data-rev') === state.rev);
+    });
+    label.textContent = state.rev + '회차 (' + (state.on ? '켜짐' : '꺼짐') + ')';
+    btn.setAttribute('aria-pressed', String(state.on));
+    btn.textContent = state.on ? '끄기' : '켜기';
+    picks.forEach(function(p){ p.setAttribute('aria-current', String(state.on && p.getAttribute('data-rev-pick') === state.rev)); });
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+  }
+  btn.addEventListener('click', function(){ state.on = !state.on; apply(); });
+  picks.forEach(function(p){ p.addEventListener('click', function(){ state.rev = p.getAttribute('data-rev-pick'); state.on = true; apply(); }); });
+  apply();
+})();
+</script>
+</body>
+</html>

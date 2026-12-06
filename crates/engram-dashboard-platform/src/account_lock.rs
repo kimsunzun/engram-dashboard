@@ -10,7 +10,7 @@
 //!   `docs/unverified-tests.md`.
 //!
 //! Windows only for now: outside Windows [`acquire`] is `Unsupported` without trying; the behaviour defined there (an exclusive `flock`
-//!   on a file under the account's runtime folder) is built with T-118 / T-119.
+//!   on a file under the account's runtime folder) is built with T-174 / T-175.
 
 // ADR-0266, ADR-0401 (amends ADR-0389 d9): no name another account can create; held elsewhere never means running without the lock
 

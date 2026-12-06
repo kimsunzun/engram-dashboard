@@ -17,8 +17,10 @@
 // and the held amount is bounded only by the hold cap — on overflow it returns to the buffer phase and claims a full replay again (`holdLive`).
 
 import type { Band } from '../../src-tauri/bindings/Band'
+import { BusCommandError } from './agentClient'
 import type {
   AgentClient,
+  BusCommands,
   ConnectionState,
   OutputChunk,
   OutputSubscription,
@@ -30,7 +32,6 @@ import type {
   ViewPhase,
   ViewResetFn,
 } from './agentClient'
-import { DaemonCommandError } from './agentClient'
 import type { QueuedInputRow } from '../../crates/engram-dashboard-protocol/bindings/QueuedInputRow'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
@@ -41,7 +42,6 @@ import type {
   AgentProfile,
   AgentStatus,
   AgentOutputFormat,
-  Preset,
   RestoreReport,
 } from './types'
 
@@ -124,6 +124,10 @@ interface Pending {
 
 type WireEvent = Record<string, unknown>
 
+function isRecord(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === 'object' && raw !== null
+}
+
 /** Band ②, the account band (ADR-0395), the volume band (ADR-0399) or ① `refused` — the bands a start attempt's cause never shows under (TRD S21 trd-3-2-u5 R21). */
 function refusesCause(band: Band | null): boolean {
   return band !== null && (band.kind !== 'not_connected' || band.refused)
@@ -145,17 +149,15 @@ export class ProtocolClient implements AgentClient {
   private statusCbs = new Set<(id: string, status: AgentStatus, epoch: number) => void>()
   private restoreCbs = new Set<(report: RestoreReport) => void>()
   private profileListCbs = new Set<(profiles: AgentProfile[]) => void>()
-  private presetListCbs = new Set<(presets: Preset[]) => void>()
   private usageCbs = new Set<(snapshot: UsageLimitSnapshot, socketEpoch: number) => void>()
   private peerStateCbs = new Set<(state: PeerState) => void>()
+  private libraryCbs = new Set<() => void>()
 
   private offMessage: (() => void) | null = null
   private offState: (() => void) | null = null
 
   private lastState: ConnectionState
 
-  // ADR-0134: failure reason on the same surface as the connection state; held here because subscribers must be notified even when the state string does not change (the transport knows only state transitions).
-  private connError: string | null = null
   private stateCbs = new Set<(state: ConnectionState) => void>()
 
   constructor(transport: Transport) {
@@ -166,7 +168,6 @@ export class ProtocolClient implements AgentClient {
       const prev = this.lastState
       this.lastState = s
       if (s === 'connected' && prev !== 'connected') {
-        this.connError = null
         // Views are not revived here: socket up ≠ agent exists. Re-requests come from the roster observation (observeRoster) — pushed by broadcast or pulled by getAgents of eventBus.resyncAfterReconnect.
       } else if (s !== 'connected' && prev === 'connected') {
         const lost = new Error('connection lost')
@@ -174,8 +175,6 @@ export class ProtocolClient implements AgentClient {
         this.pending.clear()
         this.detachAllViews()
       }
-      // TRD S21 trd-3-2-u5 R21: a cause never shows under band ②, the account band, the volume band or ① `refused` — drop it when one arrives.
-      if (refusesCause(transport.connectionBand)) this.connError = null
       this.notifyState()
     })
   }
@@ -189,18 +188,11 @@ export class ProtocolClient implements AgentClient {
     return this.transport.connectionBand
   }
 
+  // ADR-0442: the shell is the one writer of the cause (its `ConnectionStatus`); it is read through, never kept here.
   get connectionError(): string | null {
-    return this.connError
-  }
-
-  reportConnectionError(reason: string | null): void {
-    // ★Not recorded while connected, under ②, the account band, the volume band or ① `refused` (load-bearing)★: the clears are transitions into those states, so a cause written while one holds would wait for a clear that never comes
-    //   (contract on `AgentClient.reportConnectionError`).
-    const blocked = this.transport.connectionState === 'connected' || refusesCause(this.transport.connectionBand)
-    const next = blocked ? null : reason
-    if (this.connError === next) return
-    this.connError = next
-    this.notifyState()
+    // TRD S21 trd-3-2-u5 R21: a cause never shows while connected, under band ②, the account band, the volume band or under ① `refused`.
+    if (this.transport.connectionState === 'connected' || refusesCause(this.transport.connectionBand)) return null
+    return this.transport.connectionCause ?? null
   }
 
   onConnectionStateChange(cb: (state: ConnectionState) => void): () => void {
@@ -680,14 +672,15 @@ export class ProtocolClient implements AgentClient {
       for (const cb of this.profileListCbs) cb(profiles)
       return
     }
-    if ('PresetList' in msg) {
-      const p = msg.PresetList as { request_id: string; presets: Preset[] }
-      this.resolvePending(p.request_id, p.presets)
+    // ADR-0426: bare — nothing to read.
+    if ('LibraryChanged' in msg) {
+      for (const cb of this.libraryCbs) cb()
       return
     }
-    if ('PresetListUpdated' in msg) {
-      const presets = (msg.PresetListUpdated as { presets: Preset[] }).presets
-      for (const cb of this.presetListCbs) cb(presets)
+    // ADR-0272: the reply of `busCommand` and `peerCommand` (ADR-0394), the pair of the `Command` envelope they send — without this branch that promise never resolves
+    //   (`AgentEvent::CommandReply` doc in messages.rs). The correlation key is inside `reply`: the envelope's `request_id`.
+    if ('CommandReply' in msg) {
+      this.settleCommandReply((msg.CommandReply as { reply?: unknown }).reply)
       return
     }
     if ('UsageLimitsUpdated' in msg) {
@@ -700,22 +693,6 @@ export class ProtocolClient implements AgentClient {
     if ('PeerStateUpdated' in msg) {
       const p = msg.PeerStateUpdated as { state: PeerState }
       for (const cb of this.peerStateCbs) cb(p.state)
-      return
-    }
-    // The dedicated reply of a daemon command this window sent (`peerCommand`) — the key is inside `reply` (protocol `AgentEvent::CommandReply`).
-    //   ★Without this branch such a call never settles★: the invoke ended in success, so nothing else rejects it.
-    if ('CommandReply' in msg) {
-      const r = (msg.CommandReply as { reply?: { request_id?: unknown; outcome?: unknown } }).reply
-      if (!r || typeof r.request_id !== 'string') {
-        console.warn('[ProtocolClient] a command reply without a request id — dropped')
-        return
-      }
-      const outcome = r.outcome as { Ok?: unknown; Err?: { code?: string | null; message?: string | null } } | undefined
-      if (outcome && 'Ok' in outcome) this.resolvePending(r.request_id, outcome.Ok)
-      else {
-        const err = outcome?.Err
-        this.rejectPending(r.request_id, new DaemonCommandError(err?.code ?? 'INTERNAL', err?.message ?? 'the command failed'))
-      }
       return
     }
     if ('Snapshot' in msg) {
@@ -757,6 +734,27 @@ export class ProtocolClient implements AgentClient {
       return
     }
     // Hello/InputLeaseChanged etc. are not consumed here. Ignored.
+  }
+
+  /**
+   * Settles the `busCommand` waiting on one `CommandReply`: `Ok` resolves its value, `Err` rejects a [`BusCommandError`]. A reply whose shape does not read
+   * still rejects its waiter when the number reads, so it does not hang; one without a number wakes nothing and is logged — the shell never passes one
+   * (its pairing gives such a reply no number, and that wait ends at the shell's reply limit).
+   */
+  private settleCommandReply(reply: unknown): void {
+    const r = isRecord(reply) ? reply : {}
+    if (typeof r.request_id !== 'string') {
+      console.warn('[ProtocolClient] command reply without a request_id — dropped')
+      return
+    }
+    const outcome = isRecord(r.outcome) ? r.outcome : {}
+    if ('Ok' in outcome) {
+      this.resolvePending(r.request_id, outcome.Ok)
+    } else if (isRecord(outcome.Err)) {
+      this.rejectPending(r.request_id, new BusCommandError(outcome.Err))
+    } else {
+      this.rejectPending(r.request_id, new Error('INTERNAL: a command reply with no outcome'))
+    }
   }
 
   // ── request_id pending helpers ──────────────────────────────────────────────────────
@@ -1004,20 +1002,13 @@ export class ProtocolClient implements AgentClient {
     }))
   }
 
-  // ── preset CRUD (ADR-0061) ──────────────────────────────────────────────────────
-  listPresets(): Promise<Preset[]> {
-    return this.sendCommand<Preset[]>((request_id) => ({ ListPresets: { request_id } }))
-  }
-  createPreset(cwd: string): Promise<void> {
-    // Reply=Ack(void); the preset enters the store through the next PresetListUpdated broadcast (unlike createClaudeProfile's Created{profile} — a preset carries no name).
-    return this.sendCommand<void>((request_id) => ({ CreatePreset: { cwd, request_id } }))
-  }
-  deletePreset(id: string): Promise<void> {
-    return this.sendCommand<void>((request_id) => ({ DeletePreset: { preset_id: id, request_id } }))
-  }
-  renamePreset(id: string, name: string | null): Promise<void> {
-    // Reply=Ack(void); the update comes with the next PresetListUpdated broadcast (no optimistic update, ADR-0061).
-    return this.sendCommand<void>((request_id) => ({ RenamePreset: { preset_id: id, name, request_id } }))
+  // ── daemon bus commands (ADR-0155 · ADR-0272) ────────────────────────────────────────────
+  // `owner` is the destination token, which the daemon fills from its own roster by `name`, so the webview leaves it empty; `proto_ver` is the
+  //   sender's declaration generation, for diagnostics only (`CommandEnvelope`) — the webview declares nothing it sends here, so 1.
+  busCommand<N extends keyof BusCommands>(name: N, args: BusCommands[N]['args']): Promise<BusCommands[N]['ok']> {
+    return this.sendCommand<BusCommands[N]['ok']>((request_id) => ({
+      Command: { envelope: { name, request_id, owner: '', proto_ver: 1, args } },
+    }))
   }
 
   // ── usage (TRD S21 usage-limit-slot §1-8) ──────────────────────────────────────
@@ -1062,12 +1053,6 @@ export class ProtocolClient implements AgentClient {
       this.profileListCbs.delete(cb)
     }
   }
-  onPresetListUpdated(cb: (presets: Preset[]) => void): () => void {
-    this.presetListCbs.add(cb)
-    return () => {
-      this.presetListCbs.delete(cb)
-    }
-  }
   onUsageLimitsUpdated(cb: (snapshot: UsageLimitSnapshot, socketEpoch: number) => void): () => void {
     this.usageCbs.add(cb)
     return () => {
@@ -1078,6 +1063,13 @@ export class ProtocolClient implements AgentClient {
     this.peerStateCbs.add(cb)
     return () => {
       this.peerStateCbs.delete(cb)
+    }
+  }
+
+  onLibraryChanged(cb: () => void): () => void {
+    this.libraryCbs.add(cb)
+    return () => {
+      this.libraryCbs.delete(cb)
     }
   }
 

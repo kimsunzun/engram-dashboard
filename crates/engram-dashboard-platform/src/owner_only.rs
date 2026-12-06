@@ -4,7 +4,7 @@
 //!   call itself, never set after it.
 //!
 //! Windows only for now: outside Windows all three are `Unsupported` without trying (no OS code); the behaviour defined for other OSes
-//!   (mode 0600 at create, owner uid checked) is built with T-118 / T-119.
+//!   (mode 0600 at create, owner uid checked) is built with T-174 / T-175.
 
 // ADR-0266, ADR-0395, ADR-0399
 
@@ -60,7 +60,7 @@ const FILE_PERSISTENT_ACLS: u32 = 0x8;
 ///   write and delete, as with `std::fs::File::create`. ★A volume that does not store ACLs (FAT, exFAT) cannot keep the protection★ —
 ///   the file is removed again and `Unsupported` returned (also when the volume's flags cannot be read); what to do then is the caller's
 ///   decision.
-/// Outside Windows = `Unsupported` (defined: `create_new` with mode 0600 — T-118 / T-119).
+/// Outside Windows = `Unsupported` (defined: `create_new` with mode 0600 — T-174 / T-175).
 #[cfg(windows)]
 pub fn create_owner_only(path: &Path) -> io::Result<File> {
     let me = current_account_id()?;
@@ -169,7 +169,7 @@ fn require_persistent_acls(volume_flags: u32) -> io::Result<()> {
 /// Whether the volume `folder` is on keeps file ACLs ([`FILE_PERSISTENT_ACLS`]) — where it does not (FAT, exFAT), [`create_owner_only`]
 ///   cannot succeed. `Ok(true)` / `Ok(false)` only when the volume's flags were read; `Err` when the folder could not be opened or the
 ///   flags could not be read (a missing folder = `NotFound`) — never read as either answer. A file path works too.
-/// Outside Windows = `Unsupported` (defined: T-118 / T-119).
+/// Outside Windows = `Unsupported` (defined: T-174 / T-175).
 #[cfg(windows)]
 pub fn volume_stores_acls(folder: &Path) -> io::Result<bool> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -190,7 +190,7 @@ pub fn volume_stores_acls(_folder: &Path) -> io::Result<bool> {
 ///   narrow access and are accepted; any other entry type is not; an empty DACL grants no one and counts). `Ok(false)` = a wider or
 ///   foreign-owned file — callers delete and recreate it; a file whose security this account may not even read (a foreign owner
 ///   denying it `READ_CONTROL`) is `Ok(false)` too. `Err` = any other failure to read it (a missing file = `NotFound`).
-/// Outside Windows = `Unsupported` (defined: mode 0600 and owner uid = the current uid — T-118 / T-119).
+/// Outside Windows = `Unsupported` (defined: mode 0600 and owner uid = the current uid — T-174 / T-175).
 #[cfg(windows)]
 pub fn is_owner_only(path: &Path) -> io::Result<bool> {
     let me = current_account_id()?;

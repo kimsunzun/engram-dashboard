@@ -3,7 +3,8 @@
 Rules to follow when you create or change a command that an LLM calls through the bus or the `engram` CLI. **Goal = the fewest calls · the least amount loaded into context** (the user's standard: 「LLM 시나리오는 여러 번 거치지 않아야 실수가 적다」).
 
 - **Status:** draft (S27 · 2026-10-26). 「정함」 (decided) is what was agreed with the user; 「미정」 (undecided) is not yet decided — do not follow an undecided item as if it were decided.
-- **Decision record:** ADR-0307 (`docs/decisions/0307-llm-명령-규칙-명령은-한-호출-조회는-영역별로-바로-출력.md`)
+- **Decision record:** ADR-0307 (`docs/decisions/0307-llm-command-rules-a-command-is-one-call-a-query-prints.md`)
+- **Recorded exceptions to LLM-first control** (an agent cannot do these; the person does): emptying the library trash (ADR-0322 decision 1 · ADR-0419 decision 2 — `library.emptyTrash` is shell-only) · stopping or restarting the daemon (ADR-0451 — no bus, CLI or MCP verb; the tray and Quit only). A new exception needs its own ADR.
 - **Supporting research:** `docs/research/llm-command-design-query-vs-action-2026-10-26.md` · `docs/research/pane-positional-addressing-2026-10-26.md`
 - **This document is edited in place** (settled doctrine). The *reason* a rule changed and the alternatives dropped are kept in an ADR.
 
@@ -23,7 +24,7 @@ Rules to follow when you create or change a command that an LLM calls through th
 
 1. **Query only when you do not know the word to call with.** If you can call with the words of §1-2, go to the command without a query.
 2. **One query per area + a filter argument.** Split by area, like layout · agent · settings (font · theme …), and provide an argument that picks 「어느 부분만」 (only which part) (precedent = the key prefix of `settings.get`). If you know the word to look for, use a pinpoint query narrowed by that argument.
-3. **Output the result straight into the context.** Do not write it to a file and make the LLM find it with bash — the result of one area is small (estimate = ADR-0307 「근거」 — the assumptions and the method are written there), and file + search adds calls. If you know the word to look for, the pinpoint finishes in one call, and if you do not, you have to read all of it anyway.
+3. **Output the result straight into the context.** Do not write it to a file and make the LLM find it with bash — the result of one area is small (estimate = ADR-0307 「Rationale」 — the assumptions and the method are written there), and file + search adds calls. If you know the word to look for, the pinpoint finishes in one call, and if you do not, you have to read all of it anyway.
 4. **One shared safeguard that hands a large result off to a file — where to put it is undecided.** When a response crosses a threshold, write it to a file and output only the path + the beginning (precedent = LangChain Deep Agents' 20,000-token threshold · path + first 10 lines). Candidate places: ① the `engram` CLI — every response on the agent path passes through it, but it collides with the user's decision that the CLI only does authentication + delivery (ADR-0285 decision 1) ② the shell handler · the daemon — the side that holds the content, but the places to touch differ per area. Where to write the file (the data location) is also the user's decision. The threshold value is set at implementation. (Not implemented yet — today the CLI prints the body as is.)
 5. **Do not build a query that outputs all areas at once** (until it becomes necessary). If it ever gets built, that is the size where item 4's file + search fits.
 
@@ -50,6 +51,7 @@ Rules to follow when you create or change a command that an LLM calls through th
 - Is there an argument left that takes only an id · does each kind of word have its own argument (§1-2)?
 - Does it resolve an agent name with the daemon resolver's semantics (§1-2)?
 - Mark an argument that takes an agent with `#[agent_ref]` — the daemon converts it to an id before relaying (ADR-0308). For a marked command, list `NOT_FOUND` · `CONFLICT` in `errors` (if the daemon cannot resolve it, it answers with those codes — `lint_spec` catches this).
+- Does it launch an agent (create and start · start · resume), or is it a library file operation that can run long (a move, rename, copy, delete or restore, or emptying the trash)? Declare it `#[deadline(Launch)]` — the daemon seat and the CLI wait then follow the launch budget instead of the shared 7 s / 10 s (ADR-0369 · ADR-0419). Only Rust declarations carry the class; a webview command is always ordinary.
 - Do the candidates go into the ambiguous · missing error (§1-3)?
 - Does the response carry what the next call needs (a new id · the changed layout) (§1-4)?
 - Did you write the usage in `prompts/engram-help.md` — the usage instructions the LLM reads are there.

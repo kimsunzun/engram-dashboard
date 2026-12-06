@@ -30,7 +30,8 @@
 //!
 //! A slow receiver is never discarded on; this crate stops reading that peer (backpressure).
 //!
-//! 1. ★Do not await [`Peer::request`] on the task that drains the [`Inbox`]★ — backpressure blocks the reply too, so it hangs until [`Policy::request_timeout`].
+//! 1. ★Do not await [`Peer::request`] on the task that drains the [`Inbox`]★ — backpressure blocks the reply too, so it hangs until
+//!    [`Policy::request_timeout`] (or the request's own `reply_deadline`).
 //! 2. ★While held by backpressure, that peer's silence decision and the resume window's deadline stop★ (we blocked it); the window may close later than the
 //!    held time, never earlier (`Supervisor::track_pause`). ★Exception★: a window deadline passing during a write can close it before a replay already in the
 //!    read-ahead queue (「known limits」). Our ping still goes out while `Policy::supervisor_keepalive` is on.
@@ -52,7 +53,7 @@
 //! ★Do not replace this with grep on the manifest text, nor shrink the flags★ — rename · `[dependencies.<name>]` · `[build-dependencies]` · inactive target ·
 //! `optional` all slip through. ★Two holes★ (members are identified by the `engram-dashboard` **name prefix** — ADR-0151 「the rename trap」): a member without
 //! the prefix passes untouched; and if this crate drops the prefix, other crates' cap gates and messaging name regex can no longer see edges to it (list in
-//! CLAUDE.md 「build and verification commands」).
+//! `ci.yml` — the messaging isolation step — and `docs/testing-strategy.md`; not copied here).
 //!
 //! **② Tauri import 0** (ADR-0003): `rg "^\s*use tauri" crates/engram-dashboard-transport/src/` → **0 lines**. ① does not cover third-party `tauri`.
 //!
@@ -64,7 +65,7 @@
 //! header's self-quotation is not a false positive; precedent = `replay_flight` purity gate, ADR-0175 decision 3). ★No compiler backstop★ — this regex is the
 //! only wall. ★A missing file reads as a pass★ — after a rename check with `test -f`. ★Keep the `\s*` around `::`★ (catches `tokio :: spawn`; reason in
 //! `.github/workflows/ci.yml`). Known limit: aliases (`use tokio as rt;`), final-segment imports (`use std::net;`) and multi-item groups are not seen
-//! (`docs/todo/observed-only.md`).
+//! (`docs/tracking.md` T-156).
 //!
 //! **④ Each of the four feature combinations compiles** (`-p`), decided by **success**, not line count:
 //! `cargo test -p engram-dashboard-transport` (0 features) · `cargo test -p engram-dashboard-transport --all-features` (`test-support` · `ws` · `iroh`) ·
@@ -85,7 +86,8 @@
 //! empty suite or a vanished target is caught.
 //!
 //! **Consumer side — `test-support` stays out of release graphs.** Turn the feature on only in `[dev-dependencies]`; `.github/workflows/ci.yml` `shell gate 5`
-//! holds the shell's release graph at 0 lines of it (the daemon line was left out under the 3-3 replace-only scope — that step's comment).
+//! holds the shell's release graph at 0 lines of it. The daemon also depends on this crate but has no such line (reason: the `shell gate 5`
+//! comment).
 //!
 //! ## Known limits (do not read as guarantees)
 //!
@@ -130,11 +132,11 @@
 //! - ★**The harness settle family ([`testing::settle`] · [`testing::settle_until`]) is current_thread-only**★ (panics on violation); the other in-memory parts and
 //!   [`PermitPool`] also run on multi_thread with real-time waits.
 //! - ★**The only receiving-side permit is the upgrade permit**★ (the iroh adapter's accept permit plays the same role) — [`Registry::attach`] holds it until the
-//!   operating phase and also bears the auth-wait permit's share (TRD 3 §5 14); accepted peers are uncapped while operating. [`Accepted`] comes from
-//!   `ws::WsListener`, `iroh::IrohListener` and in-memory `testing::MemoryListener`. The auth-wait and operating permits do not exist.
+//!   operating phase, so it also covers the auth wait (TRD 3 §5 14); accepted peers are uncapped while operating. [`Accepted`] comes from `ws::WsListener`,
+//!   `iroh::IrohListener` and in-memory `testing::MemoryListener`. There is no separate auth-wait or operating permit.
 //! - ★**An accepted peer's label is assumed not reused**★ — accepted peers stay out of the generation table, so a label never `add`ed and absent from the registry
 //!   restarts at generation 1 on re-attach or [`Registry::add`] ([`Registry::attach_with_policy`] · [`Registry::add_with_policy`]); fine with a new label per
-//!   connection (TRD 3 §3-1 ① `conn-<ConnId>`).
+//!   connection (the daemon labels `accepted-<n>`, `link/server.rs`).
 //! - ★**Two adapters, both opt-in**★ — `ws` (feature `ws`: the loopback shell link) and `iroh` (feature `iroh`: the daemon-to-daemon QUIC link, ADR-0388); their
 //!   limits are canonical in the `src/ws.rs` and `src/iroh.rs` headers 「known limits」 · 「link properties」, not copied here.
 //!

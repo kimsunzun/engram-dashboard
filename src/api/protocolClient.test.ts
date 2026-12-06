@@ -11,6 +11,7 @@ import { ProtocolClient } from './protocolClient'
 import connectionCoreSource from '../../crates/engram-dashboard-daemon/src/connection_core.rs?raw'
 import { StructuredEventAccumulator } from '../components/slot/structuredAccumulator'
 import {
+  BusCommandError,
   INPUT_LOCKED_REFUSAL,
   type ConnectionState,
   type OutputChunk,
@@ -18,7 +19,7 @@ import {
 } from './agentClient'
 import type { InboundMessage, Transport } from './transport'
 import type { Band } from '../../src-tauri/bindings/Band'
-import type { AgentInfo, AgentProfile, Preset, RestoreReport } from './types'
+import type { AgentInfo, AgentProfile, RestoreReport } from './types'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 
 class MockTransport implements Transport {
@@ -41,12 +42,16 @@ class MockTransport implements Transport {
   }
 
   private _band: Band | null = null
+  private _cause: string | null = null
 
   get connectionState(): ConnectionState {
     return this._state
   }
   get connectionBand(): Band | null {
     return this._band
+  }
+  get connectionCause(): string | null {
+    return this._cause
   }
   onConnectionStateChange(cb: (s: ConnectionState) => void): () => void {
     this.stateCbs.add(cb)
@@ -122,9 +127,10 @@ class MockTransport implements Transport {
     this._state = s
     for (const cb of this.stateCbs) cb(s)
   }
-  /** The shell's `(state, band)` status, as `TauriTransport` notifies it — a band change alone notifies too. */
-  setStatus(s: ConnectionState, band: Band | null): void {
+  /** The shell's `(state, band, cause)` status, as `TauriTransport` notifies it — a band or cause change alone notifies too. */
+  setStatus(s: ConnectionState, band: Band | null, cause: string | null = null): void {
     this._band = band
+    this._cause = cause
     this.setState(s)
   }
   lastSent<T = Record<string, unknown>>(key: string): T | undefined {
@@ -162,6 +168,9 @@ describe('request_id pending matching', () => {
     expect(sent.cwd).toBe('C:/work')
     // The picked word must be carried in the envelope — otherwise the daemon refuses (no default).
     expect(sent.backend).toBe('codex')
+    // The webview does not show `Spawned.notices` yet, so it must not ask the daemon to record them as shown
+    // (ADR-0348 — absent = false; TRD S25 step 20 §7-1, step 11 turns it on).
+    expect(sent).not.toHaveProperty('deliver_notices')
     t.control({ Spawned: { request_id: sent.request_id, agent: { id: 'a1' } } })
     expect(await p).toEqual({ id: 'a1' })
   })
@@ -284,64 +293,7 @@ describe('queued input commands (ADR-0231) — ListQueuedInputs · CancelQueuedI
   })
 })
 
-// ── preset CRUD (ADR-0061 — wire command/reply matching) ─────────────────────────────────────
-describe('preset CRUD (ADR-0061)', () => {
-  it('listPresets → sends ListPresets{request_id} + resolves on PresetList{request_id,presets}', async () => {
-    const t = new MockTransport()
-    const c = new ProtocolClient(t)
-    const p = c.listPresets()
-    await Promise.resolve()
-    const rid = t.lastSent<{ request_id: string }>('ListPresets')!.request_id
-    const presets = [{ id: 'pr1', cwd: 'C:/proj' }] as Preset[]
-    t.control({ PresetList: { request_id: rid, presets } })
-    expect(await p).toEqual(presets)
-  })
-
-  it('createPreset(cwd) → sends CreatePreset{cwd,request_id} + resolves void on Ack', async () => {
-    const t = new MockTransport()
-    const c = new ProtocolClient(t)
-    const p = c.createPreset('C:/work')
-    await Promise.resolve()
-    const sent = t.lastSent<{ request_id: string; cwd: string }>('CreatePreset')!
-    expect(sent.cwd).toBe('C:/work')
-    t.control({ Ack: { request_id: sent.request_id } })
-    await expect(p).resolves.toBeUndefined()
-  })
-
-  it('deletePreset(id) → sends DeletePreset{preset_id,request_id} + resolves void on Ack', async () => {
-    const t = new MockTransport()
-    const c = new ProtocolClient(t)
-    const p = c.deletePreset('pr1')
-    await Promise.resolve()
-    const sent = t.lastSent<{ request_id: string; preset_id: string }>('DeletePreset')!
-    expect(sent.preset_id).toBe('pr1')
-    t.control({ Ack: { request_id: sent.request_id } })
-    await expect(p).resolves.toBeUndefined()
-  })
-
-  it('renamePreset(id, name) → sends RenamePreset{preset_id,name,request_id} + resolves void on Ack', async () => {
-    const t = new MockTransport()
-    const c = new ProtocolClient(t)
-    const p = c.renamePreset('pr1', 'my preset')
-    await Promise.resolve()
-    const sent = t.lastSent<{ request_id: string; preset_id: string; name: string | null }>('RenamePreset')!
-    expect(sent.preset_id).toBe('pr1')
-    expect(sent.name).toBe('my preset')
-    t.control({ Ack: { request_id: sent.request_id } })
-    await expect(p).resolves.toBeUndefined()
-  })
-
-  it('renamePreset(id, null) → sends name=null (clear the override)', async () => {
-    const t = new MockTransport()
-    const c = new ProtocolClient(t)
-    const p = c.renamePreset('pr1', null)
-    await Promise.resolve()
-    const sent = t.lastSent<{ request_id: string; preset_id: string; name: string | null }>('RenamePreset')!
-    expect(sent.name).toBeNull()
-    t.control({ Ack: { request_id: sent.request_id } })
-    await expect(p).resolves.toBeUndefined()
-  })
-
+describe('profile rename (wire command/reply matching)', () => {
   it('renameProfile(id, name) → sends RenameProfile{profile_id,name,request_id} + resolves void on Ack', async () => {
     const t = new MockTransport()
     const c = new ProtocolClient(t)
@@ -1102,7 +1054,7 @@ describe('roster attach — continuing the same incarnation vs rebuilding for a 
   })
 })
 
-// ── connection failure reason (ADR-0134) ────────────────────────────────────────────────────────
+// ── connection failure reason (ADR-0134 · ADR-0442: the shell's status carries it) ───────────────────────────────
 describe('the connection failure reason is carried on the connection state surface too', () => {
   it('subscribers are notified when a reason appears even if the state stays the same', () => {
     const t = new MockTransport('down')
@@ -1112,52 +1064,45 @@ describe('the connection failure reason is carried on the connection state surfa
     expect(seen).toEqual(['down']) // once right at registration
     expect(c.connectionError).toBeNull()
 
-    c.reportConnectionError('cannot write to the data folder (C:\\x): Access is denied. (os error 5) — please extract to a writable location')
+    t.setStatus('down', null, 'cannot write to the data folder (C:\\x): Access is denied. (os error 5) — please extract to a writable location')
 
     // The state string stays 'down', but it must be notified again for the screen to draw the reason.
     expect(seen).toEqual(['down', 'down'])
     expect(c.connectionError).toContain('writable location')
   })
 
-  it('reporting the same reason again does not notify', () => {
+  it('the reason is the shell\'s — it goes when the shell\'s status drops it', () => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    const seen: Array<ConnectionState> = []
-    c.onConnectionStateChange((s) => seen.push(s))
-    c.reportConnectionError('same reason')
-    c.reportConnectionError('same reason')
-    expect(seen.length).toBe(2) // first 1 + change 1
+    t.setStatus('down', null, 'folder problem')
+    expect(c.connectionError).toBe('folder problem')
+    t.setStatus('down', null, null)
+    expect(c.connectionError).toBeNull()
   })
 
   it('the reason is cleared on the transition to connected', () => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    c.reportConnectionError('folder problem')
+    t.setStatus('down', null, 'folder problem')
     expect(c.connectionError).toBe('folder problem')
     t.setState('connected')
     expect(c.connectionError).toBeNull()
   })
 
-  // ★R4 regression guard★: recording a reason while connected means the clearing transition never comes and the banner sticks; this surface is exposed as window.__ENGRAM_AGENT__ (LLM and cdp reach it).
+  // ★R4 regression guard★: a reason must never show while connected; this surface is exposed as window.__ENGRAM_AGENT__ (LLM and cdp reach it).
   it('a reason reported while already connected does not stay', () => {
     const t = new MockTransport('connected')
     const c = new ProtocolClient(t)
-    const seen: Array<ConnectionState> = []
-    c.onConnectionStateChange((s) => seen.push(s))
-
-    c.reportConnectionError('a reason that came in while connected')
-
+    t.setStatus('connected', null, 'a reason that came in while connected')
     expect(c.connectionError).toBeNull()
-    expect(seen).toEqual(['connected']) // only the registration once — no notification either
   })
 
   it('a reason recorded after the disconnect stays until the reconnect', () => {
     const t = new MockTransport('connected')
     const c = new ProtocolClient(t)
-    t.setState('down')
-    c.reportConnectionError('folder problem')
+    t.setStatus('down', null, 'folder problem')
     expect(c.connectionError).toBe('folder problem')
-    t.setState('connected')
+    t.setStatus('connected', null, null)
     expect(c.connectionError).toBeNull()
   })
 
@@ -1167,7 +1112,7 @@ describe('the connection failure reason is carried on the connection state surfa
     const seen: Array<ConnectionState> = []
     const off = c.onConnectionStateChange((s) => seen.push(s))
     off()
-    c.reportConnectionError('reason')
+    t.setStatus('down', null, 'reason')
     t.setState('connected')
     expect(seen).toEqual(['down'])
   })
@@ -1198,8 +1143,7 @@ describe('connection band and the start cause', () => {
   it("keeps a failed start's cause through that attempt's own plain band ①", () => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    c.reportConnectionError('folder problem')
-    t.setStatus('down', plain)
+    t.setStatus('down', plain, 'folder problem')
     expect(c.connectionError).toBe('folder problem')
   })
 
@@ -1208,41 +1152,26 @@ describe('connection band and the start cause', () => {
     ['band ① refused', refused],
     ['the account band', account],
     ['the volume band', volume],
-  ])('clears the cause when %s arrives', (_name, band) => {
+  ])('does not read the cause while %s holds', (_name, band) => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    c.reportConnectionError('folder problem')
-    t.setStatus('down', band)
+    t.setStatus('down', band, 'folder problem')
     expect(c.connectionError).toBeNull()
   })
 
+  // A version-mismatch boot records the failed start's text; ② hides it; the tray stop's re-add then shows a plain ①. The shell's
+  //   routing drops the cause on the refusal (link/route.rs `shows_a_plain_one_with_no_stale_cause_after_a_refusal_and_a_stop`);
+  //   here: the client keeps no cause of its own past the shell's status.
   it.each([
     ['band ②', version],
     ['band ① refused', refused],
     ['the account band', account],
     ['the volume band', volume],
-  ])('ignores a cause set while %s holds', (_name, band) => {
+  ])('keeps no cause of its own: the plain ① after %s shows the shell status\'s none', (_name, band) => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    t.setStatus('down', band)
-    const seen: Array<ConnectionState> = []
-    c.onConnectionStateChange((s) => seen.push(s))
-    c.reportConnectionError('a reason that came late')
-    expect(c.connectionError).toBeNull()
-    expect(seen).toEqual(['down']) // registration only — nothing changed
-  })
-
-  // A version-mismatch boot records the failed start's text; ② hides it; the tray stop's re-add then shows a plain ① — which must not carry that stale text.
-  it.each([
-    ['band ②', version],
-    ['band ① refused', refused],
-  ])('shows a plain ① with no stale cause after %s and a stop', (_name, band) => {
-    const t = new MockTransport('down')
-    const c = new ProtocolClient(t)
-    c.reportConnectionError('protocol version mismatch')
-    t.setStatus('down', band)
-    c.reportConnectionError('protocol version mismatch') // a retried start under the same band
-    t.setStatus('down', plain)
+    t.setStatus('down', band, 'protocol version mismatch')
+    t.setStatus('down', plain, null)
     expect(c.connectionBand).toEqual(plain)
     expect(c.connectionError).toBeNull()
   })
@@ -1692,17 +1621,20 @@ describe('event routing (eventBus common surface)', () => {
     expect(seen).toEqual([profiles])
   })
 
-  it('PresetListUpdated → the onPresetListUpdated cb receives presets (ADR-0061)', () => {
+  // ADR-0426: bare — the callback takes nothing; off() stops it.
+  it('LibraryChanged → every onLibraryChanged cb, once per event, until off()', () => {
     const t = new MockTransport()
     const c = new ProtocolClient(t)
-    const seen: Preset[][] = []
-    const off = c.onPresetListUpdated((p) => seen.push(p))
-    const presets = [{ id: 'pr1', cwd: 'C:/proj' }] as Preset[]
-    t.control({ PresetListUpdated: { presets } })
-    expect(seen).toEqual([presets])
+    let first = 0
+    let second = 0
+    const off = c.onLibraryChanged(() => (first += 1))
+    c.onLibraryChanged(() => (second += 1))
+    t.control({ LibraryChanged: {} })
+    t.control({ LibraryChanged: {} })
+    expect([first, second]).toEqual([2, 2])
     off()
-    t.control({ PresetListUpdated: { presets: [{ id: 'pr2', cwd: 'C:/x' }] } })
-    expect(seen).toEqual([presets])
+    t.control({ LibraryChanged: {} })
+    expect([first, second]).toEqual([2, 3])
   })
 
   it('does not piggyback on a broadcast AgentListUpdated while getAgents is in progress', async () => {
@@ -1823,7 +1755,7 @@ describe('peer state and peer commands', () => {
     const p = c.peerCommand('peer.deny', { request: 'gone' })
     await Promise.resolve()
     t.control({ CommandReply: { reply: { request_id: 'req-1', outcome: { Err: { code: 'NOT_FOUND', message: 'no such request' } } } } })
-    await expect(p).rejects.toMatchObject({ name: 'DaemonCommandError', code: 'NOT_FOUND', message: 'no such request' })
+    await expect(p).rejects.toMatchObject({ name: 'BusCommandError', code: 'NOT_FOUND', message: 'NOT_FOUND: no such request' })
   })
 
   it('a name outside peer.* is refused before anything is sent', async () => {
@@ -2149,5 +2081,104 @@ describe('seq continuity (ADR-0231) — live hold · flush starting point = max(
       .snapshot()
       .flatMap((it) => (it.kind === 'structured' && it.label === 'user' ? [JSON.parse(it.json)] : []))
     expect(userBubbles).toEqual([{ type: 'text', text: 'hello', uuid: 'X' }])
+  })
+})
+
+// ── daemon bus commands — busCommand ↔ the CommandReply branch (ADR-0155 · ADR-0272) ─────────────────────────
+// The two go as a pair (`AgentEvent::CommandReply` doc in messages.rs): without the branch the promise below never settles.
+describe('busCommand — one Command envelope, settled by its CommandReply', () => {
+  type Envelope = { name: string; request_id: string; owner: string; proto_ver: number; args: unknown }
+
+  async function sent(t: MockTransport): Promise<Envelope> {
+    await Promise.resolve()
+    return t.lastSent<{ envelope: Envelope }>('Command')!.envelope
+  }
+
+  it('sends the name and args in an envelope the daemon routes by name, and resolves the Ok value of the reply with its request_id', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.busCommand('library.referenceGraph', { target: 'alpha' })
+    const envelope = await sent(t)
+    expect(envelope).toEqual({
+      name: 'library.referenceGraph',
+      request_id: envelope.request_id,
+      owner: '',
+      proto_ver: 1,
+      args: { target: 'alpha' },
+    })
+    expect(t.ensureReadyCalls).toBe(1)
+    const ok = { nodes: [{ id: 'agent:1', kind: 'Agent', name: 'alpha' }], edges: [] }
+    t.control({ CommandReply: { reply: { request_id: 'someone-else', outcome: { Ok: { nodes: [], edges: [] } } } } })
+    t.control({ CommandReply: { reply: { request_id: envelope.request_id, outcome: { Ok: ok } } } })
+    await expect(p).resolves.toEqual(ok)
+  })
+
+  it('rejects a refusal as a BusCommandError carrying its code, arguments and retry word', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.busCommand('library.referenceGraph', { item: 'a.md' })
+    const { request_id } = await sent(t)
+    t.control({
+      CommandReply: {
+        reply: {
+          request_id,
+          outcome: {
+            Err: { code: 'CONFLICT', message: 'item-ambiguous', retry: 'never', args: { candidates: ['library/a.md', 'team/a.md'] } },
+          },
+        },
+      },
+    })
+    const err = await p.catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(BusCommandError)
+    expect(err).toMatchObject({
+      message: 'CONFLICT: item-ambiguous',
+      code: 'CONFLICT',
+      retry: 'never',
+      args: { candidates: ['library/a.md', 'team/a.md'] },
+    })
+  })
+
+  it('reads a refusal whose fields are missing or null — the edge accepts them — without throwing', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.busCommand('library.referenceGraph', {})
+    const { request_id } = await sent(t)
+    t.control({ CommandReply: { reply: { request_id, outcome: { Err: { code: null, message: null } } } } })
+    const err = await p.catch((e: unknown) => e)
+    expect(err).toMatchObject({ message: 'INTERNAL: ', code: 'INTERNAL', retry: null, args: null })
+  })
+
+  it('a reply with no outcome rejects its waiter instead of leaving it pending', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.busCommand('library.referenceGraph', {})
+    const { request_id } = await sent(t)
+    t.control({ CommandReply: { reply: { request_id } } })
+    await expect(p).rejects.toThrow('INTERNAL: a command reply with no outcome')
+  })
+
+  it('a reply without a request_id wakes nothing and is logged', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.busCommand('library.referenceGraph', {})
+    const { request_id } = await sent(t)
+    let settled = false
+    void p.then(() => (settled = true)).catch(() => (settled = true))
+    t.control({ CommandReply: { reply: { outcome: { Ok: null } } } })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    expect(warn).toHaveBeenCalledWith('[ProtocolClient] command reply without a request_id — dropped')
+    t.control({ CommandReply: { reply: { request_id, outcome: { Ok: null } } } })
+    await expect(p).resolves.toBeNull()
+  })
+
+  it('a dropped connection rejects a waiting command', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.busCommand('library.referenceGraph', {})
+    await sent(t)
+    t.setState('reconnecting')
+    await expect(p).rejects.toThrow('connection lost')
   })
 })

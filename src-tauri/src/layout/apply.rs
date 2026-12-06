@@ -52,6 +52,7 @@ use super::manager::{
     CloseTabOutcome, DockError, DockMove, DockTo, Docked, FocusPolicy, NewWindowPlan, ViewId,
     ViewManager, WindowLabel, WindowTabsSnapshot, MAIN_WINDOW_LABEL,
 };
+use super::reference_graph::{self as graph_viewers, GraphViewerOpened};
 use super::rows::{self, LayoutRow, RowFilter};
 use super::spatial::{resolve_spatial as resolve_spatial_token, SpatialToken};
 use super::tab_name::window_title;
@@ -159,7 +160,7 @@ pub struct SpareClaim {
 ///
 /// Pop-out releases the lock once between the window check and the model mutation. No debris remains if the user closes the target window in that gap because a popout's close request first removes the window from the model and tombstones the label in one lock (`commands::popout::close_requested_popup_window`; `window.close` of a window outside the model does the same — `window_ctl::close`). An existing-window target then fails at phase C's `insert_tab_into`, a new-window target at `attach_view_as_new_window`, and both roll back (the slot to move stays at the source). That premise (a popout's close request is not reverted) and its check command are in the `CloseRequested` handler of `lib.rs`.
 ///
-/// ★No default body for `open_at` · `move_window` · the three prewarm ones (`claim_spare` · `committed` · `release_spare`)★: the forwarding adapter (`OwnedWindowHost`) would inherit it and silently drop position · size · activation · prewarm windows. (TRD S21-slot-docking §3-9; TRD S21-slot-docking 5.8th edition §1-2)
+/// ★No default body for `open_at` · `move_window` · the three prewarm ones (`claim_spare` · `committed` · `release_spare`) · `require_ui`★: the forwarding adapter (`OwnedWindowHost`) would inherit it and silently drop position · size · activation · prewarm windows · the no-UI refusal. (TRD S21-slot-docking §3-9; TRD S21-slot-docking 5.8th edition §1-2)
 pub trait WindowHost: Send + Sync {
     fn open(&self, label: &str) -> Result<(), String>;
     /// Like [`Self::open`] but picks position · activation. `at.pos` absent or overlapping no monitor → the label's default position; `at.size` absent → the default popout size. `activate = false` = create without taking focus. `Err` = the window could not be created, or its picked position could not be applied and the window was reaped; either way no window is up and the caller ends without changing the model.
@@ -176,6 +177,9 @@ pub trait WindowHost: Send + Sync {
     fn committed(&self, claim: &SpareClaim);
     /// Takes back the handed-over window before the confirm (a rollback that could not insert into the model); it can be handed over again while hidden. No-op for a stale ticket. Rolling back a newly built window is [`Self::close`], which always closes, even for a prewarm window label.
     fn release_spare(&self, claim: &SpareClaim);
+    /// Whether a UI exists to put windows in — `Err` = the refusal text (the UI is not open). The real port's `open` · `open_at` · `move_window` · `claim_spare` check it themselves first; a path that would change the model before it reaches one of them asks this at its start.
+    // ADR-0447
+    fn require_ui(&self) -> Result<(), String>;
 }
 
 /// The new window label issuing port. ★Monotonic★: reusing a closed label makes a window of that label impossible to create again. Split from `WindowHost` because paths that only close windows (`close_tab` · `close_window`) should not depend on the issuer.
@@ -187,17 +191,62 @@ pub trait LabelSource: Send + Sync {
     fn next_label(&self) -> String;
 }
 
-/// The agent spawn port — the agent id on success. ★Awaited while not holding the lock★ (daemon round trip).
+/// Agent spawn port — creates a new agent for `cwd` and starts it. ★Awaited with no lock held★ (a daemon round trip).
 ///
-/// Returned errors go out to the caller as is (fail-loud). Interpreting the response (which frame is success) is the implementation's job (the transport contract).
+/// The refusal goes out to the caller as is (fail-loud). Reading the reply (which frame is success) is the
+/// implementation's job — that is a transport contract this service does not know.
 ///
-/// `backend` is **in the wire vocabulary as is**: a vocabulary of its own here would let the words the shell passes diverge from the daemon's, and the divergence would show only as a different backend quietly starting. `None` = not picked — **the daemon refuses** (the shell invents no default).
+/// `backend` is **the wire vocabulary as is**: a vocabulary of its own here could let the word the shell passes and
+/// the word the daemon knows drift apart, and that drift shows only as a different backend starting silently.
+/// `None` = not chosen — **the daemon refuses it** (the shell invents no default).
 pub trait AgentSpawner: Send + Sync {
     fn spawn_by_cwd<'a>(
         &'a self,
         cwd: String,
         backend: Option<AgentBackendKind>,
-    ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<SpawnedAgent, SpawnRefusal>> + Send + 'a>>;
+}
+
+/// A started agent. `notices` = the daemon's launch notice rows (`AgentEvent::Spawned.notices`, `[]` when absent),
+/// passed on undecoded — the shell does not know the agent types (ADR-0270).
+// ADR-0348
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnedAgent {
+    pub id: String,
+    pub notices: Vec<serde_json::Value>,
+}
+
+/// Why a spawn-and-place did not end placed. `message` is the whole text (`Display`); the other fields are the
+/// structured part a bus answer carries as `args`:
+/// - `launch_blocked` = the daemon's `{"reasons": […]}` object, verbatim;
+/// - `created_agent_id` = the daemon added this agent to the roster and it did not start — it is asleep and not placed;
+/// - `live_agent_id` = a spawn succeeded before the placement failed — this agent runs and is not placed;
+/// - `notices` = the rows of that spawn — the daemon may have recorded them as shown, so they must reach the caller
+///   with the failure.
+///
+/// A refusal of the shell's own (validation, placement) has only `message` and, after a spawn, `live_agent_id` and
+/// `notices`.
+// ADR-0348
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct SpawnRefusal {
+    pub message: String,
+    pub launch_blocked: Option<serde_json::Map<String, serde_json::Value>>,
+    pub created_agent_id: Option<engram_dashboard_protocol::AgentId>,
+    pub live_agent_id: Option<String>,
+    pub notices: Vec<serde_json::Value>,
+}
+
+impl From<String> for SpawnRefusal {
+    fn from(message: String) -> Self {
+        SpawnRefusal {
+            message,
+            launch_blocked: None,
+            created_agent_id: None,
+            live_agent_id: None,
+            notices: Vec::new(),
+        }
+    }
 }
 
 // Window already gone → None → skip the tab notice (e.g. closing a popup's last tab just removed the entry).
@@ -687,6 +736,57 @@ pub fn set_slot_content(
     Ok(())
 }
 
+/// Opens a Reference Graph viewer in an empty slot of main's active tab (`referenceGraph.show` when no viewer is open) —
+/// the slot `resolve_spawn_slot` picks with no slot given. Refused, with nothing changed, once `deadline` has passed
+/// (the bridge's instant for that request id; `None` = a call from inside the window) or when that tab has no empty
+/// slot. When a Reference Graph is open by the time the lock is taken (another first call opened one), that viewer
+/// ([`ViewManager::chosen_graph_slot`]) is answered with `opened: false` and nothing changes — two concurrent first
+/// calls never open two viewers.
+// ADR-0427
+pub fn open_reference_graph(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    deadline: Option<std::time::Instant>,
+) -> Result<GraphViewerOpened, String> {
+    let (opened, layout, tabs) = {
+        let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
+        graph_viewers::within(deadline, std::time::Instant::now()).map_err(|e| e.to_string())?;
+        if let Some((window, slot)) = mgr.chosen_graph_slot() {
+            return Ok(GraphViewerOpened {
+                window,
+                slot,
+                opened: false,
+            });
+        }
+        let view = mgr
+            .list_tabs(MAIN_WINDOW_LABEL)
+            .map_err(|e| e.to_string())?
+            .active;
+        let slot = mgr.resolve_spawn_slot(view, None).map_err(|e| {
+            format!(
+                "{e} — or put the viewer into an occupied area with layout.setSlotContent <area> --content ReferenceGraph"
+            )
+        })?;
+        mgr.set_slot_content(view, slot, SlotContent::ReferenceGraph)
+            .map_err(|e| e.to_string())?;
+        let layout = mgr.snapshot(view).ok();
+        let tabs = owner_tabs(&mgr, view);
+        subs.resync(&mgr);
+        (
+            GraphViewerOpened {
+                window: MAIN_WINDOW_LABEL.to_string(),
+                slot,
+                opened: true,
+            },
+            layout,
+            tabs,
+        )
+    };
+    notify(events, layout, tabs);
+    Ok(opened)
+}
+
 /// Makes a slot a usage view; a missing field (`None`) is the current value if the slot is already `Usage`, otherwise `true`. ★Reading the current value and writing it happen in one lock★: merging with a value the caller read earlier would overwrite another toggle that came in between.
 pub fn set_usage_slot(
     state: &LayoutState,
@@ -762,7 +862,7 @@ pub async fn spawn_into(
     slot: Option<Uuid>,
     backend: Option<String>,
     cwd: String,
-) -> Result<String, String> {
+) -> Result<String, SpawnRefusal> {
     spawn_into_placed(
         state,
         subs,
@@ -775,11 +875,13 @@ pub async fn spawn_into(
         cwd,
     )
     .await
-    .map(|placed| placed.out)
+    .map(|placed| placed.out.id)
 }
 
-/// The outcome edition of [`spawn_into`]: the id of the agent brought up (`out`) · the place it landed · the layout rows of that tab (taken in the very lock that placed it). `window` = the window to place in; `None` → the window of `tab` if given, otherwise main. Rejection texts are as `spawn_into`.
-// ADR-0307 (TRD S28 §7)
+/// The outcome form of [`spawn_into`] — the started agent (`out`, with its launch notices), where it was placed and
+/// that tab's layout rows (taken under the lock that placed it · TRD S28 §7). `window` = the window to place in — `None`
+/// = the tab's window when `tab` is given, else main. The refusal texts are those of `spawn_into`.
+// ADR-0307 · ADR-0348
 pub async fn spawn_into_placed(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,
@@ -790,7 +892,7 @@ pub async fn spawn_into_placed(
     slot: Option<Uuid>,
     backend: Option<String>,
     cwd: String,
-) -> Result<Wrote<String>, String> {
+) -> Result<Wrote<SpawnedAgent>, SpawnRefusal> {
     // ── 0) Pre-spawn validation (before the agent exists, so alive_err is unnecessary) ──────────────
     let backend = match backend.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
         None => None,
@@ -799,7 +901,8 @@ pub async fn spawn_into_placed(
     if tab.is_none() && slot.is_some() {
         return Err(
             "cannot specify a particular slot for a tab that will be newly created — omit slot or specify tab. Not spawned."
-                .to_string(),
+                .to_string()
+                .into(),
         );
     }
     // If a tab is given, place it in that tab's window, and do not bring it up if that window is not the tab's owner (learning that afterwards would leave an agent with nowhere to be placed). The same decision in the placement lock below covers the tab moving during the spawn.
@@ -857,10 +960,12 @@ pub enum SpawnAtError {
     Unplaced(TargetError),
     /// Otherwise the text has the same form as [`spawn_into`] (a pre-spawn rejection is "Not spawned", a post-spawn placement failure carries the living agent's id).
     #[error("{0}")]
-    Failed(String),
+    Failed(SpawnRefusal),
 }
 
-/// The spatial-word edition of [`spawn_into`]: brings it up in the area that `at` picks in window `window`'s visible tab; that area must be empty (`resolve_spawn_slot`'s occupancy decision). Outcome = agent id (`out`) · the resolved place · the layout rows of that tab (taken in the very lock that placed it).
+/// The spatial-word form of [`spawn_into`] — starts the agent in the slot `at` picks in window `window`'s shown tab.
+/// That slot must be empty (`resolve_spawn_slot`'s occupancy check). Outcome = the started agent (`out`), the resolved
+/// place and that tab's layout rows (taken under the lock that placed it).
 ///
 /// The word is resolved twice: in the pre-spawn lock (cannot pick or occupied → ends without spawning) and again in the placement lock (the first lock after the spawn). If the layout changed during the spawn and it now cannot pick, is occupied, or ★picks a different area than the one confirmed★ (a relative word follows focus), it is not placed in another area. The spawn already happened, so the text is the same as the placement failure of [`spawn_into`] (the living agent's id).
 // ADR-0307 (TRD S28 §5-2)
@@ -873,10 +978,10 @@ pub async fn spawn_into_at(
     at: SpatialToken,
     backend: Option<String>,
     cwd: String,
-) -> Result<Wrote<String>, SpawnAtError> {
+) -> Result<Wrote<SpawnedAgent>, SpawnAtError> {
     let backend = match backend.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
         None => None,
-        Some(word) => Some(parse_backend(word).map_err(SpawnAtError::Failed)?),
+        Some(word) => Some(parse_backend(word).map_err(|e| SpawnAtError::Failed(e.into()))?),
     };
     let target = Target::At {
         token: at,
@@ -911,7 +1016,11 @@ fn spawn_slot_at(mgr: &ViewManager, target: &Target) -> Result<(ViewId, Uuid), T
     Ok((at.view, slot))
 }
 
-// Placement after the spawn (a single critical section under the lock). `place` picks (tab, empty area) inside that lock; the failure text is made by attaching the living agent's id (spawn-first). Outcome = agent id · placed place · the layout rows of that tab (same lock).
+// Spawn (async with no lock held — a daemon round trip), then place (one critical section under the lock). `place`
+//   picks (tab, empty slot) under that lock. A placement failure names the live agent id (spawn-first — failure
+//   visibility above) and keeps the spawn's notices (M11). Outcome = the started agent · where it was placed · that tab's layout
+//   rows (same lock).
+// ADR-0348
 async fn spawn_then_place(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,
@@ -921,13 +1030,22 @@ async fn spawn_then_place(
     backend: Option<AgentBackendKind>,
     cwd: String,
     place: impl FnOnce(&mut ViewManager) -> Result<(ViewId, Uuid), String>,
-) -> Result<Wrote<String>, String> {
+) -> Result<Wrote<SpawnedAgent>, SpawnRefusal> {
     // ── 1) Spawn (async, no lock — daemon round trip) ──────────────────────────────────────────
-    let agent_id = spawner.spawn_by_cwd(cwd, backend).await?;
+    let spawned = spawner.spawn_by_cwd(cwd, backend).await?;
+    let agent_id = spawned.id.clone();
 
     // ── 2) Placement (one critical section under the lock) ────────────────────────────────────────────────────────
     let alive_err = |detail: String| {
-        format!("placement failed ({detail}) — agent {agent_id} is alive (can be re-attached with list_agents)")
+        SpawnRefusal {
+        message: format!(
+            "placement failed ({detail}) — agent {agent_id} is alive (do not start it again; attach it with layout.setSlotContent <slot> --content Agent --assign {agent_id} · it is in agent.list)"
+        ),
+        launch_blocked: None,
+        created_agent_id: None,
+        live_agent_id: Some(agent_id.clone()),
+        notices: spawned.notices.clone(),
+    }
     };
     let (view_id, target_slot, layout, tabs, rows) = {
         // A lock acquisition failure (mutex poison) also keeps the living agent id. (FIX 4)
@@ -957,7 +1075,7 @@ async fn spawn_then_place(
             view: view_id,
             slot: Some(target_slot),
         },
-        out: agent_id,
+        out: spawned,
         rows,
     })
 }
@@ -976,7 +1094,7 @@ pub struct SlotMove {
 // ★MOVE a slot to a new tab of another window (not a mirror)★: moves the **content (SlotContent)** of the original slot to the new tab and removes the original slot from the original View. The agent process is untouched; only the display surface moves.
 // `to_window` unspecified → a new window (label = the handed-over prewarmed window's, otherwise a new one from the issuer); specified → a new tab of that existing window.
 //
-// ★ADR-0064 all slot content★: agent_list/preset_palette and empty slots (ADR-0228) move too. Non-agent content has no backend output subscription, so re-sync is naturally a no-op. The only rejections are a nonexistent view/slot, returned as the `LayoutError` reason.
+// ★ADR-0064 all slot content★: agent_list/usage and empty slots (ADR-0228) move too. Non-agent content has no backend output subscription, so re-sync is naturally a no-op. The only rejections are a nonexistent view/slot, returned as the `LayoutError` reason.
 //
 // ## ★2-phase rollback + no orphan for an existing-window target (G4)★
 // While the lock is released the target window may be destroyed/closed concurrently, so **tab insertion is deferred to phase C**, and the target window is re-checked there (absent → rollback). The source detach is closed in the 2nd lock with a still-ours guard.
@@ -1045,6 +1163,8 @@ fn move_slot<T>(
     to_window: Option<String>,
     with_rows: bool,
 ) -> Result<(SlotMove, T, Vec<LayoutRow>), TargetError> {
+    // ADR-0447: asked before the label issue and phase A — with no UI, a move into an existing pop-out would answer "target window not found" and a new-window move would detach the content only to roll it back.
+    host.require_ui().map_err(TargetError::Apply)?;
     let is_new_window = to_window.is_none();
     let (target_label, claim) = match to_window {
         Some(label) => (label, None),

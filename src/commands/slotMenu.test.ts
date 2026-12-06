@@ -62,7 +62,7 @@ describe('buildSlotMenu — merge + deterministic sort', () => {
       { commandId: 's1', group: 'slot-ops', order: 10 },
       { commandId: 's2', group: 'slot-ops', order: 20 },
     ])
-    const items = buildSlotMenu('preset_palette')
+    const items = buildSlotMenu('agent_list')
     expect(items.map(i => i.id)).toEqual(['s1', 's2'])
     expect(items[0].separatorBefore).toBe(false)
   })
@@ -459,7 +459,7 @@ describe('validateSlotMenuContributions — full check at boot (FIX-1)', () => {
 // ADR-0373: a container's identity is its id — the key, the resolved id and the sort tie-break do not change with the title's language.
 describe('container identity across a language switch', () => {
   afterEach(() => {
-    setLanguage('ko')
+    setLanguage('en')
   })
 
   it('two containers tied on (group, order) keep their ids and order; only the titles change', () => {
@@ -471,14 +471,14 @@ describe('container identity across a language switch', () => {
       { id: 'a.create', title: () => t('agent.create'), group: 'content', order: 10, children: [{ commandId: 'kid.b', group: 'content', order: 10 }] },
     ])
 
-    const ko = buildSlotMenu('empty')
-    setLanguage('en')
     const en = buildSlotMenu('empty')
+    setLanguage('ko')
+    const ko = buildSlotMenu('empty')
 
-    expect(ko.map(i => i.id)).toEqual(['container:a.create', 'container:b.new'])
     expect(en.map(i => i.id)).toEqual(['container:a.create', 'container:b.new'])
-    expect(ko.map(i => i.title)).toEqual(['에이전트 생성', '새 콘텐츠'])
+    expect(ko.map(i => i.id)).toEqual(['container:a.create', 'container:b.new'])
     expect(en.map(i => i.title)).toEqual(['Create agent', 'New content'])
+    expect(ko.map(i => i.title)).toEqual(['에이전트 생성', '새 콘텐츠']) // hangul-ok
   })
 
   it('re-registering a container with the same id replaces it, whatever its title', () => {
@@ -486,7 +486,7 @@ describe('container identity across a language switch', () => {
     reg('kid')
     const container = { id: 'c', group: 'content', order: 10, children: [{ commandId: 'kid', group: 'content', order: 10 }] }
     registerSlotMenu('empty', [{ ...container, title: () => t('slot.newContent') }])
-    setLanguage('en')
+    setLanguage('ko')
     registerSlotMenu('empty', [{ ...container, title: () => t('slot.newContent') }])
 
     expect(buildSlotMenu('empty')).toHaveLength(1)

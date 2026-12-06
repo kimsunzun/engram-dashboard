@@ -1,6 +1,6 @@
 # Usage display — 「몇 분 전」 (minutes ago) · reset label · on/off toggle peer survey (2026-09-30)
 
-- **Status:** started at medium but **adversarial review skipped — no cross-family verification** (stopped at the session context limit; only collector results + a main-session grounding spot-check). The user made the decision on top of this survey (「결정」 (Decision) below).
+- **Status:** started at medium but **adversarial review skipped — no cross-family verification** (stopped at the session context limit; only collector results + a main-session grounding spot-check). The user made the decision on top of this survey (「Decision」 below).
 - **Method:** 4 collector tracks (① freshness label ② reset label: words vs icon ③ how conventional it is to merge freshness and refresh ④ switch: hide from the bar vs show in detail). We read the local-clone sources (`I:\Engram_Workspace\opensource\`) and the GitHub originals.
 - **Confidence:** certain = verified down to the source line · likely = docs · README · part of the source · uncertain = memory · search fragments.
 - **Earlier surveys:** [manual refresh peers](usage-manual-refresh-peers-2026-09-29.md) · [reset time format peers](usage-reset-time-format-peers-2026-09-29.md).

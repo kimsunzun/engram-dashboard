@@ -1,4 +1,4 @@
-//! The dialer the shell's registry uses — resolves a logical daemon address to where that daemon is now (TRD S21 trd-3 §3-6 · D25 ① · D20 ①). The registry dials one fixed address per peer for its whole life while a daemon moves to a new port and token on every restart, so the registry gets a logical address (`engram-local:<key>#<n>`) and every dial here asks that registration's [`EndpointSource::current`] — never `ensure`, so a reconnect cannot spawn a daemon (ADR-0021):
+//! The dialer the shell's registry uses — resolves a logical daemon address to where that daemon is now (TRD S21 trd-3 §3-6 · D25 ① · D20 ①). The registry dials one fixed address per peer for its whole life while a daemon moves to a new port and token on every restart, so the registry gets a logical address (`engram-local:<key>#<n>`) and every dial here asks that registration's [`EndpointSource::current`], which never spawns — so a reconnect cannot wake a daemon (ADR-0021 · ADR-0442):
 //! - `Live` → remember it as the last-known endpoint, put its credential in the registration's [`CredentialSlot`], dial it.
 //! After every dial, before the link is handed out (so before the handshake sends the token), the source checks that the listener runs under this app's OS account ([`EndpointSource::verify_server`], ADR-0395): another account or an unreadable one → the link is dropped unsent, the refusal recorded in the registration's [`RefusalSlot`] and returned as a terminal refusal (no redial, no budget); a listener that went away during the check → dropped unsent, one failed attempt (the daemon may be restarting) — but [`VANISHED_LIMIT`] of those in a row at one address end as the terminal "could not verify" refusal, so a listener that always vanishes (security software intercepting loopback, a listener closing right after accept) does not retry forever with no cause on the band. A dial that passes but has no credential (the token file was unreadable) fails that attempt without sending anything.
 //! - `Busy` (sharing violation only) → dial the last-known endpoint with its credential; none known → one failed attempt.
@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use engram_dashboard_platform::process::ProcessIdentity;
 use engram_dashboard_protocol::PROTOCOL_VERSION;
 use engram_dashboard_transport::{
     Address, CloseCode, DialFailure, Dialer, Handshake, LinkError, LinkRx, LinkTx,
@@ -122,7 +123,7 @@ impl LocalDaemonDialer {
         }
     }
 
-    /// Registers one `Registry::add` of `key` and returns the logical address, the handshake to pass to it and the registration's [`RefusalSlot`]; every call makes a new registration, also for a key registered before. `found` = the endpoint the daemon search of this connect just returned (`EndpointSource::ensure`) — the registration starts with it as its last-known endpoint, so a record held busy right after the search (a daemon it just spawned) still dials that daemon. Every dial still reads the record first.
+    /// Registers one `Registry::add` of `key` and returns the logical address, the handshake to pass to it and the registration's [`RefusalSlot`]; every call makes a new registration, also for a key registered before. `found` = the endpoint the one start's search just returned (`daemon_client::start`) — the registration starts with it as its last-known endpoint, so a record held busy right after the search (a daemon it just spawned) still dials that daemon. Every dial still reads the record first.
     pub fn register(
         &self,
         key: &DaemonKey,
@@ -153,6 +154,20 @@ impl LocalDaemonDialer {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(address);
+    }
+
+    /// The daemon of `address`'s oldest connection not taken yet — the daemon that connection's dial resolved (pid and start time as
+    ///   the record named it), queued when its handshake ended. Take one per `LinkUp` of the registration's handle: the queue is
+    ///   in the order of its `Connected` events, so a redial that resolved another daemon before the `LinkUp` is routed does not
+    ///   change the answer. `None` = no connection queued, or the registration is gone.
+    pub(crate) fn connected(&self, address: &Address) -> Option<ProcessIdentity> {
+        self.registrations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(address)
+            .cloned()?
+            .credential
+            .take_connected()
     }
 
     #[cfg(test)]
@@ -234,6 +249,7 @@ impl LocalDaemonDialer {
                 });
             }
         };
+        registration.credential.set_daemon(endpoint.daemon);
         registration.credential.set(endpoint.credential.clone());
         Ok(endpoint)
     }
@@ -322,11 +338,10 @@ mod tests {
     const TOKEN_A: &str = "aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000";
     const TOKEN_B: &str = "bbbb1111bbbb1111bbbb1111bbbb1111bbbb1111bbbb1111bbbb1111bbbb1111";
 
-    /// Answers `current()` from a script; the last answer repeats. Counts `ensure` calls — dials must make none (ADR-0021).
+    /// Answers `current()` from a script; the last answer repeats.
     struct ScriptedSource {
         answers: Mutex<VecDeque<Current>>,
         reads: AtomicUsize,
-        ensures: AtomicUsize,
         /// The listener check's answer — `None` = this account's listener.
         listener: Mutex<Option<CheckFailure>>,
     }
@@ -336,7 +351,6 @@ mod tests {
             Arc::new(Self {
                 answers: Mutex::new(answers.into_iter().collect()),
                 reads: AtomicUsize::new(0),
-                ensures: AtomicUsize::new(0),
                 listener: Mutex::new(None),
             })
         }
@@ -352,20 +366,9 @@ mod tests {
         fn reads(&self) -> usize {
             self.reads.load(Ordering::SeqCst)
         }
-
-        fn ensures(&self) -> usize {
-            self.ensures.load(Ordering::SeqCst)
-        }
     }
 
     impl EndpointSource for ScriptedSource {
-        fn ensure(&self, _timeout: Duration) -> Result<Endpoint, crate::discovery::StartFailure> {
-            self.ensures.fetch_add(1, Ordering::SeqCst);
-            Err(crate::discovery::StartFailure::other(
-                "dials never call ensure",
-            ))
-        }
-
         fn verify_server(
             &self,
             _ends: Option<engram_dashboard_transport::SocketEnds>,
@@ -394,12 +397,6 @@ mod tests {
     }
 
     impl EndpointSource for GatedSource {
-        fn ensure(&self, _timeout: Duration) -> Result<Endpoint, crate::discovery::StartFailure> {
-            Err(crate::discovery::StartFailure::other(
-                "dials never call ensure",
-            ))
-        }
-
         fn verify_server(
             &self,
             _ends: Option<engram_dashboard_transport::SocketEnds>,
@@ -442,6 +439,8 @@ mod tests {
         inbox: Inbox<ShellWire>,
         events: Vec<TransportEvent<ShellWire>>,
         messages: usize,
+        /// The dialer and the logical address of the one registration.
+        logical: (Arc<LocalDaemonDialer>, Address),
         // Keeps the supervisors' registry alive for the test.
         _registry: Registry<ShellWire>,
     }
@@ -459,11 +458,11 @@ mod tests {
             let clock = ManualClock::new();
             let registry = Registry::new(
                 Arc::new(ShellWire),
-                dialer,
+                dialer.clone(),
                 clock.handle(),
                 Policy::default(),
             );
-            let (peer, inbox) = registry.add(key.peer_id().clone(), address, handshake);
+            let (peer, inbox) = registry.add(key.peer_id().clone(), address.clone(), handshake);
             Self {
                 net,
                 recording,
@@ -472,8 +471,14 @@ mod tests {
                 inbox,
                 events: Vec::new(),
                 messages: 0,
+                logical: (dialer, address),
                 _registry: registry,
             }
+        }
+
+        /// The daemon of the registration's oldest connection not taken yet.
+        fn connected_daemon(&self) -> Option<ProcessIdentity> {
+            self.logical.0.connected(&self.logical.1)
         }
 
         fn dialed(&self) -> Vec<Address> {
@@ -550,6 +555,7 @@ mod tests {
             key: DaemonKey::new("local"),
             address: ws(port),
             credential: Some(Secret::new(token)),
+            daemon: daemon_at(port),
         })
     }
 
@@ -558,7 +564,16 @@ mod tests {
             key: DaemonKey::new("local"),
             address: ws(port),
             credential: None,
+            daemon: daemon_at(port),
         })
+    }
+
+    /// The daemon [`live`] names on `port`.
+    fn daemon_at(port: u16) -> ProcessIdentity {
+        ProcessIdentity {
+            pid: u32::from(port),
+            start_time: 77,
+        }
     }
 
     fn version_mismatch(daemon: u32) -> Current {
@@ -593,6 +608,8 @@ mod tests {
         text(&AgentEvent::Error {
             request_id: None,
             message: "auth failed".into(),
+            launch_blocked: None,
+            created_agent_id: None,
         })
     }
 
@@ -617,7 +634,6 @@ mod tests {
             h.messages, 0,
             "the handshake consumed the frames before Hello"
         );
-        assert_eq!(source.ensures(), 0);
     }
 
     /// The dial ends in a terminal refusal after one dial — an `Error` frame (the real daemon then closes without a code — ADR-0346) or a bare 4001 close.
@@ -633,7 +649,6 @@ mod tests {
         settle().await;
         assert_eq!(h.net.dials(), 1, "a refusal is never re-dialed");
         assert_eq!(source.reads(), 1);
-        assert_eq!(source.ensures(), 0);
     }
 
     #[tokio::test]
@@ -684,7 +699,6 @@ mod tests {
         settle().await;
         assert_eq!(h.net.dials(), 0);
         assert_eq!(source.reads(), 1);
-        assert_eq!(source.ensures(), 0);
     }
 
     #[tokio::test]
@@ -705,7 +719,6 @@ mod tests {
             );
             assert_eq!(h.net.dials(), 0, "{answer:?}");
             assert_eq!(source.reads(), 1, "{answer:?}");
-            assert_eq!(source.ensures(), 0, "{answer:?}");
         }
     }
 
@@ -777,6 +790,12 @@ mod tests {
         assert_eq!(h.dialed(), vec![ws(5123), ws(5123)]);
         assert_eq!(second_auth, auth(TOKEN_A), "the last-known credential");
         h.go_live(&second).await;
+        assert_eq!(h.connected_daemon(), Some(daemon_at(5123)), "the first");
+        assert_eq!(
+            h.connected_daemon(),
+            Some(daemon_at(5123)),
+            "the busy fallback went to the last-known endpoint's daemon"
+        );
 
         h.drop_live_link(&second).await;
         wait_for("the third read failed the attempt", || {
@@ -788,7 +807,6 @@ mod tests {
             h.connect_failures().as_slice(),
             [ConnectFailure::Unreachable(_)]
         ));
-        assert_eq!(source.ensures(), 0);
     }
 
     #[tokio::test]
@@ -798,7 +816,6 @@ mod tests {
         wait_for("backoff", || h.state() == PeerState::Backoff).await;
         assert_eq!(h.net.dials(), 0);
         assert_eq!(h.connect_failures().len(), 1);
-        assert_eq!(source.ensures(), 0);
     }
 
     #[tokio::test]
@@ -813,7 +830,33 @@ mod tests {
         assert_eq!(h.dialed(), vec![ws(5123), ws(6234)]);
         assert_eq!(second_auth, auth(TOKEN_B));
         h.go_live(&second).await;
-        assert_eq!(source.ensures(), 0);
+    }
+
+    // ADR-0445 — the daemon reported for a connection is the one its own dial resolved: a redial that resolved another daemon before
+    //   the first connection's `LinkUp` is taken does not change the first's answer.
+    #[tokio::test]
+    async fn each_connection_reports_the_daemon_its_own_dial_resolved() {
+        let source = ScriptedSource::new([live(5123, TOKEN_A), live(6234, TOKEN_B)]);
+        let h = Harness::start(source.clone());
+        assert_eq!(h.connected_daemon(), None, "no connection yet");
+        let (first, _) = h.next_link().await;
+        h.go_live(&first).await;
+
+        h.drop_live_link(&first).await;
+        let (second, second_auth) = h.next_link().await;
+        assert_eq!(
+            second_auth,
+            auth(TOKEN_B),
+            "the redial resolved the other daemon"
+        );
+        assert_eq!(
+            h.connected_daemon(),
+            Some(daemon_at(5123)),
+            "the first connection's own daemon"
+        );
+        assert_eq!(h.connected_daemon(), None, "the redial has not connected");
+        h.go_live(&second).await;
+        assert_eq!(h.connected_daemon(), Some(daemon_at(6234)));
     }
 
     fn sent_auth(handshake: &Arc<dyn Handshake>) -> String {
@@ -843,7 +886,6 @@ mod tests {
             );
             assert_eq!(net.dials(), 1, "{gone:?}");
             assert_eq!(source.reads(), 3, "{gone:?}");
-            assert_eq!(source.ensures(), 0, "{gone:?}");
         }
     }
 

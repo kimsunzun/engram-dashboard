@@ -22,12 +22,12 @@ Today everything about other PCs lives in one "PC list" slot (`PeersSlot`) place
 In scope: R1–R15 below.
 
 Non-goals:
-- Filling the Shortcuts tab, the Right-click menu tab or the App connection section — dimmed "Coming soon" only (T-127 holds app connection; T-131 the command palette).
-- Opening a remote agent's chat or terminal from the tree (view only; T-127).
+- Filling the Shortcuts tab, the Right-click menu tab or the App connection section — dimmed "Coming soon" only (T-183 holds app connection; T-187 the command palette).
+- Opening a remote agent's chat or terminal from the tree (view only; T-183).
 - Any auto-approve option, on a LAN or otherwise.
 - Making the redial timing a setting (T-170, settings unification).
 - Self-hosted address lookup (pkarr) servers — dropped with public lookup (§5 O13).
-- Taskbar flash for a new question (T-126 on this branch).
+- Taskbar flash for a new question (T-182 on this branch).
 - Merging S37 into master (see §6).
 
 ## 3. Requirements
@@ -48,7 +48,7 @@ PC connection tab (top to bottom)
 - R5c — ② **This PC** — Name (announced on the same network, default = the computer name, editable); ID with [Copy] ("the value to give your other PCs"); the **「새 PC 연결 받기」** button: opens a 5-minute window with a visible countdown, closable early, closed at once after a successful pairing, closed when the PC connection tab closes (§5 O16). Disabled while the master switch is off.
 - R5d — ③ **PCs found on this network** — rows: name · ID end · address, [Add] opens R6 prefilled. This PC and trusted PCs are not listed. While Same network is off, one line says so. Below it, **PCs that tried to connect** — unknown PCs refused this run (ID end or announced name, try count, last time), [Add] opens R6 prefilled; no card (Syncthing-style visibility).
 - R5e — ④ **Connected PCs** — rows: name and state (Connected · agent count / The other PC has not added this PC yet / Offline / the other existing state words). Expanding shows ID and address with Rename, Edit address, Remove. "+ Add another PC" opens R6 empty; the helper line says a PC on another network is added by pasting its ID (found in that PC's settings under "This PC"), that the other side must add this PC too, and that both need a common connection method.
-- R5f — ⑤ **App connection — Coming soon** — dimmed placeholder (T-127).
+- R5f — ⑤ **App connection — Coming soon** — dimmed placeholder (T-183).
 - R5g — ⑥ **Network** (collapsed, "Advanced") — port (External direct), relay URL (Relay: default or a URL), each with its one-line description, and Apply. Separated below: the destructive "Make a new ID key…" with a confirm dialog whose default button is Cancel. The address-lookup row is gone (R8).
 
 Add-PC dialog
@@ -110,10 +110,10 @@ Decided by the user 2026-12-07 (no longer open): the master switch (replaces the
 
 ## 6. Risks
 
-- **Integration base** — written on `v0.5.0/feat/multi-daemon` (S37), not merged to master (master is at S54). Tracking IDs used on this branch (T-126 … T-131) collide with other items on master (checked: T-126, T-129, T-130). Renumbering and the merge block integration but are outside this step.
+- **Integration base** — written on `v0.5.0/feat/multi-daemon` (S37), not merged to master (master is at S54). Tracking IDs used on this branch (T-182 … T-187) collide with other items on master (checked: T-182, T-185, T-186). Renumbering and the merge block integration but are outside this step.
 - **Defaults all off** — dev users of this branch lose their links after the upgrade until they turn PC connection and a method on (S37 never shipped, so no released user is affected).
 - **Same relay map** — a PC on n0's map and one on a private relay cannot meet without a direct address; the UI says so (R5a).
 - **Corporate LANs** often block multicast — ③ may stay empty; ID + relay or direct stays the path.
 - **Spoofed names** — any LAN host can announce any name and an ID with a matching end; the full grouped ID and 「내 PC가 맞는 경우에만 추가하세요」 are the guard.
 - **S25 overlap** — R15 collides with the tree refactor on `v0.5.0/feat/library-screen`; last unit, starts after S25's screen stage merges.
-- **T-130** (no row cap on another PC's directory copy) — R15 pushes agent rows to the app; R15 waits for T-130's decision or carries its own cap.
+- **T-186** (no row cap on another PC's directory copy) — R15 pushes agent rows to the app; R15 waits for T-186's decision or carries its own cap.

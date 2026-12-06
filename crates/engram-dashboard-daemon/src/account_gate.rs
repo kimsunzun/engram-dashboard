@@ -318,7 +318,7 @@ mod tests {
     async fn the_real_lookup_admits_a_client_of_this_process() {
         let own = match engram_dashboard_platform::account::current_account_id() {
             Ok(own) => own,
-            // Outside Windows the account functions are not built (T-118 / T-119) — nothing to measure.
+            // Outside Windows the account functions are not built (T-174 / T-175) — nothing to measure.
             Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return,
             Err(e) => panic!("current account: {e}"),
         };

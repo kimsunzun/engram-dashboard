@@ -152,6 +152,10 @@ pub async fn forward_daemon_command(
     forward_to_daemon(&client, cmd).await
 }
 
+/// The refusal of a webview `StopDaemon` — the daemon is stopped only by the person (tray 「Stop daemon」 · Quit).
+pub(crate) const WEBVIEW_STOP_REFUSED: &str =
+    "StopDaemon is refused: a page cannot stop the daemon — the person stops it from the tray (Stop daemon) or with Quit";
+
 pub(crate) async fn forward_to_daemon(
     client: &DaemonClient,
     cmd: serde_json::Value,
@@ -161,6 +165,15 @@ pub(crate) async fn forward_to_daemon(
     // The command fields (envelope · reply · registration list) are raw text, so the parse above does not look at their shape — a broken field not stopped here would send an envelope one-way with no number (the frontend pending never rejected) and let the daemon receive a reply as a numberless rejection (the frontend never learns of the failure) (ADR-0272).
     let agent_cmd = crate::daemon_client::protocol_state::reseal_webview_command_slots(agent_cmd)
         .map_err(|e| format!("failed to parse the AgentCommand command field: {e}"))?;
+
+    // ADR-0451: a page (LLM · cdp) never stops the daemon — the shell's own stop is the tray and Quit, on its own one-shot dial (`daemon_client::link::stop`), never this path.
+    if matches!(
+        agent_cmd,
+        engram_dashboard_protocol::AgentCommand::StopDaemon { .. }
+    ) {
+        tracing::warn!("forward_daemon_command: webview StopDaemon refused (ADR-0451)");
+        return Err(WEBVIEW_STOP_REFUSED.to_string());
+    }
 
     // Daemon subscription ownership = src-tauri alone (ADR-0035/0037 — BLOCK-1): Subscribe/Unsubscribe the frontend sends are blocked (dropped) here, not passed to the daemon. Daemon subscribe and resubscribe are triggered only by the layout subscription delta (ViewManager authority, `send_subscription_delta` in commands/layout.rs) with `after_seq=the buffer's latest seq` (axis A) — the frontend forwarding `Subscribe{after_seq:null}` (FromOldest) from N windows would make the daemon replay FromOldest N times and collapse the monotonic shared-buffer seq (the lossless premise). The frontend ProtocolClient does not send Subscribe on the first subscribeOutput, but `resubscribeAll` (reconnect resume) or a future carrier change could, so Rust ignores it as a second line of defense (either way 0 direct daemon subscriptions).
     // The usage subscription (`UsageSubscribe`) is also shell-only (TRD S21 usage-limit-slot §1-7): the interest is computed by the shell from the layout and only the connection task uses that set; one webview page reaching the daemon would diverge the shell's `sent` set from the daemon subscription — it has no request_id, so unblocked it goes straight to the fire-and-forget below.
@@ -187,8 +200,17 @@ pub(crate) async fn forward_to_daemon(
         return Ok(None);
     }
 
-    // Reply serialization: the daemon reply (Ack/Spawned/…) is an externally-tagged AgentEvent, so serializing it gives the `{"Ack":{"request_id":…}}` shape the frontend handleEvent expects. Disconnect: if `send_command` returns Err (disconnected / no response received) that message goes to the frontend so ProtocolClient.sendCommand's `send().catch` rejects the pending (no permanent hang).
-    // A reply that never comes while the link stays up (the daemon drops one answer) is bounded by the transport's request timeout — the shared one of every round trip (ADR-0181 · ADR-0310 D15 ① · `daemon_client::connection::link_policy`), text `link::errors::reply_timeout_text`. No second timeout here. A command sent while the connection is live but not yet opened by the driver first waits for the open, bounded by the same value — worst case about twice it (the open gap is normally milliseconds).
+    // ★reply serialization★: the daemon reply (Ack/Spawned/…) is an externally-tagged AgentEvent, so serializing it gives
+    //   the `{"Ack":{"request_id":…}}` shape as is — isomorphic to the wire shape the frontend handleEvent expects.
+    // ★Disconnect handling★: if send_command returns Err (disconnected / no response received), that message is passed to the frontend so that
+    //   the send().catch of ProtocolClient.sendCommand rejects the corresponding pending (blocks a permanent hang).
+    //
+    // A reply that never comes while the link stays up (the daemon drops one answer) is bounded by the transport's
+    //   request timeout — the shared 30 s, or the launch wait for `Spawn` · `SpawnByCwd` · `SpawnProfile` (ADR-0181 ·
+    //   ADR-0310 D15 ① · ADR-0369 · `daemon_client::connection::reply_deadline_of`), whose text is
+    //   `link::errors::reply_timeout_text`. No second timeout here. A command sent while the connection is live but not
+    //   yet opened by the driver first waits for the open, bounded by the shared 30 s — so the worst case is that plus
+    //   its reply deadline (the open gap is normally milliseconds).
     let event = client.send_command(agent_cmd).await?;
     let value =
         serde_json::to_value(&event).map_err(|e| format!("failed to serialize reply: {e}"))?;

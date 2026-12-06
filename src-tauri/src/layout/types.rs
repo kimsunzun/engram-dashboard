@@ -9,6 +9,8 @@ use super::spatial::SlotSpatial;
 /// The name states the resulting layout — `LeftRight` is always left/right, `TopBottom` is always top/bottom.
 /// Do not go back to the axis vocabulary (`Horizontal`/`Vertical`): the tmux (by axis) and vim (by divider line) conventions
 /// are opposite, so the name alone did not tell which layout it was. // ADR-0140
+// ★Persisted in state.json★: serde names (variants, fields, the `type` tag key) are stored — keep an old name readable with `#[serde(alias)]`
+//   (`state/schema.rs` "Rename rule"; the tag key takes no alias).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -19,13 +21,17 @@ pub enum SplitDir {
 
 /// Slot occupant = typed union (ADR-0060).
 ///
-/// Later content kinds (FileTree/ControlPanel) are added as variants, and user customization (a preset button set) is expressed not as a new
+/// Later content kinds (FileTree/ControlPanel) are added as variants, and user customization is expressed not as a new
 /// variant but as config data inside a variant (prevents enum explosion — the key insight of ADR-0060).
 ///
 /// ★Invariant (ADR-0060)★: the `Agent` variant holds **only the binding (the agent_id reference string)** of a daemon agent —
 /// the live output stream is not held here; `OutputRouter` routes it separately by agent_id (ADR-0041/0042/0046).
 /// The epoch (incarnation marker, ADR-0163) is also outside the layout tree (owned by agentStore) — the trigger for re-subscription is not this field but
 /// observation of the authoritative roster (ADR-0164 decision 8).
+// ★Persisted in state.json★: serde names (variants, fields, the `type` tag key) are stored — keep an old name readable with `#[serde(alias)]`
+//   (`state/schema.rs` "Rename rule"; the tag key takes no alias).
+// Adding or removing a variant also touches lists the compiler does not check: `SLOT_CONTENT_TYPES` (`src/commands/tabCommands.ts`),
+//   the control-slot `hideOn` in `slotContentCommands.ts`, and the content lists in `prompts/engram-help.md` (ADR-0428).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export)]
@@ -36,9 +42,6 @@ pub enum SlotContent {
     Agent { agent_id: String },
     /// MVP = a unit with no fields — only names the render target, and the data is held by agentStore (expresses only the content kind, ADR-0060).
     AgentList,
-    /// Preset palette (a button set of registered cwd presets) view. MVP = a unit with no fields — the preset list data is
-    /// owned by the daemon (presets.json, ADR-0061), so it is not held here and flows separately over the PresetRegistry wire.
-    PresetPalette,
     /// Usage limit view. The two fields = the companies this slot switched on — the shell computes the daemon usage subscription (interest) from them
     /// (`daemon_client::usage_interest`). The values themselves are not held here.
     /// An input missing a field is read as `true` — a bare `{"type":"usage"}` is a slot with both companies on.
@@ -48,6 +51,8 @@ pub enum SlotContent {
         #[serde(default = "enabled")]
         show_codex: bool,
     },
+    /// Reference graph of the asset library — a unit with no fields; the viewer fetches its own data. Kept as a variant until all slot kinds move to a registry together (ADR-0428).
+    ReferenceGraph,
     /// The PC list (this user's daemons on other PCs — ADR-0394). A unit with no fields: the peer state is the daemon's, relayed
     /// to the webview; the shell only reads whether this slot is open somewhere to tell the daemon, which then routes the approval
     /// questions to the app (`daemon_client::peer_watch`). Older `state.json` files never hold it, so they load unchanged.
@@ -68,8 +73,8 @@ impl SlotContent {
             SlotContent::Agent { agent_id } => Some(agent_id),
             SlotContent::Empty
             | SlotContent::AgentList
-            | SlotContent::PresetPalette
             | SlotContent::Usage { .. }
+            | SlotContent::ReferenceGraph
             | SlotContent::Peers => None,
         }
     }
@@ -267,7 +272,6 @@ mod tests {
         for (old, want) in [
             (r#"{"type":"empty"}"#, SlotContent::Empty),
             (r#"{"type":"agent_list"}"#, SlotContent::AgentList),
-            (r#"{"type":"preset_palette"}"#, SlotContent::PresetPalette),
             (
                 r#"{"type":"agent","agent_id":"a"}"#,
                 SlotContent::Agent {
@@ -313,5 +317,20 @@ mod tests {
             .unwrap(),
             serde_json::json!({ "type": "usage", "show_claude": false, "show_codex": true })
         );
+    }
+
+    #[test]
+    fn a_reference_graph_slot_is_a_bare_snake_case_tag() {
+        let wire = serde_json::json!({ "type": "reference_graph" });
+        assert_eq!(
+            serde_json::to_value(SlotContent::ReferenceGraph).unwrap(),
+            wire
+        );
+        assert_eq!(
+            serde_json::from_value::<SlotContent>(wire).unwrap(),
+            SlotContent::ReferenceGraph
+        );
+        assert_eq!(SlotContent::ReferenceGraph.agent_id(), None);
+        assert!(!SlotContent::ReferenceGraph.is_empty());
     }
 }

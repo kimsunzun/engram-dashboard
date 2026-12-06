@@ -3,7 +3,7 @@
 //!   and never with a UI prompt. The blob is the caller's to store.
 //!
 //! Windows only for now: outside Windows sealing is `Unsupported` without trying (no OS code). The behaviour defined for other OSes is not
-//!   sealing — macOS Keychain, Linux the raw secret in an owner-only 0600 file — and is built with T-118 / T-119; the `Unsupported` answer
+//!   sealing — macOS Keychain, Linux the raw secret in an owner-only 0600 file — and is built with T-174 / T-175; the `Unsupported` answer
 //!   is how a caller tells there is no sealing here.
 
 // ADR-0266, ADR-0389

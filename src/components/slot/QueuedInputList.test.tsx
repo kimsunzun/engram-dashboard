@@ -113,7 +113,7 @@ describe('QueuedInputList(ADR-0231)', () => {
   })
 
   it('cut to one line and the full text goes in the tooltip', () => {
-    const long = '아주 긴 글 '.repeat(40)
+    const long = 'a very long line '.repeat(40)
     render(<QueuedInputList agentId={AGENT} entries={[waiting('A', long)]} />)
     const text = document.querySelector('[data-queued-input="A"] span') as HTMLElement
     expect(text.className).toContain('truncate')
@@ -126,7 +126,7 @@ describe('QueuedInputList(ADR-0231)', () => {
     const buttons = screen.getAllByRole('button', { name: t('chat.queuedRemove') })
     expect(buttons).toHaveLength(2)
     for (const b of buttons) {
-      expect(b.getAttribute('title')).toBe('목록에서 빼기')
+      expect(b.getAttribute('title')).toBe('Remove from list')
       expect(b.getAttribute('tabindex')).not.toBe('-1')
       expect((b as HTMLButtonElement).type).toBe('button')
     }

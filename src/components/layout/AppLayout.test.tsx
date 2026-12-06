@@ -141,13 +141,13 @@ describe('AppLayout — notices cover the layout (ADR-0276 · ADR-0277)', () => 
     const { overlay, layer } = await mount(view('awaiting', { saves: false }), 'folder problem')
     expect(layer.hasAttribute('inert')).toBe(true)
     expect(layer.contains(overlay)).toBe(true)
-    expect(overlay.contains(screen.getByLabelText('알림 닫기'))).toBe(true)
+    expect(overlay.contains(screen.getByLabelText('Dismiss notice'))).toBe(true)
     expect(overlay.contains(screen.getByLabelText(t('restore.dismissNotice')))).toBe(true)
   })
 
   it('inside the layer each notice closes separately with ✕', async () => {
     await mount(view('answered', { saves: false }), 'folder problem')
-    fireEvent.click(screen.getByLabelText('알림 닫기'))
+    fireEvent.click(screen.getByLabelText('Dismiss notice'))
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByRole('status')).toBeTruthy()
 
@@ -159,6 +159,6 @@ describe('AppLayout — notices cover the layout (ADR-0276 · ADR-0277)', () => 
 describe('AppLayout — the main window band carries 「reconnect」 (TRD S36 §3-4)', () => {
   it('shows 「reconnect」 on band ①', async () => {
     await mount(view('none'), 'folder problem')
-    expect(screen.getByRole('button', { name: '다시 연결' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeTruthy()
   })
 })

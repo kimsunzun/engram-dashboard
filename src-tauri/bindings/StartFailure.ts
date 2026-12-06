@@ -2,7 +2,7 @@
 import type { VolumeRefusal } from "./VolumeRefusal";
 
 /**
- * A failed daemon search as its callers carry it — `daemon_start`'s rejection and `EndpointSource::ensure`'s error. `refusal` = the
+ * A failed daemon start as `daemon_start` rejects it (the frontend reads it — `src/api/daemonControl.ts`). `refusal` = the
  *   typed band cause when the failure is one (ADR-0399), `null` otherwise; `message` = the English text for the log, and band ①'s cause
  *   when there is no `refusal`.
  */

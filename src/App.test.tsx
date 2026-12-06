@@ -1,4 +1,4 @@
-// App boot wiring — a tab window runs the global wiring (settings · keys · bus command report · scroll · daemon boot · list query).
+// App boot wiring — a tab window runs the global wiring (settings · keys · bus command report · scroll · daemon attach · list query).
 
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,11 +8,10 @@ const wiring = vi.hoisted(() => ({
   installKeybindings: vi.fn(() => () => {}),
   installViewCommandBridge: vi.fn(() => () => {}),
   installNativeScrollActivity: vi.fn(() => () => {}),
-  bootstrapDaemonIfNeeded: vi.fn(async () => {}),
+  attachDaemonAtBoot: vi.fn(async () => {}),
   initEventBus: vi.fn(async () => {}),
   getAgents: vi.fn(async () => []),
   listProfiles: vi.fn(async () => []),
-  listPresets: vi.fn(async () => []),
 }))
 
 vi.mock('./theme/uiSettings', () => ({ installUiSettings: wiring.installUiSettings }))
@@ -22,8 +21,8 @@ vi.mock('./components/ui/nativeScrollActivity', () => ({
   installNativeScrollActivity: wiring.installNativeScrollActivity,
 }))
 vi.mock('./api/clientFactory', () => ({
-  bootstrapDaemonIfNeeded: wiring.bootstrapDaemonIfNeeded,
-  agentClient: { getAgents: wiring.getAgents, listProfiles: wiring.listProfiles, listPresets: wiring.listPresets },
+  attachDaemonAtBoot: wiring.attachDaemonAtBoot,
+  agentClient: { getAgents: wiring.getAgents, listProfiles: wiring.listProfiles },
 }))
 vi.mock('./store/eventBus', () => ({ initEventBus: wiring.initEventBus }))
 vi.mock('./commands/contributions', () => ({}))
@@ -62,7 +61,7 @@ describe('App — boot wiring', () => {
 describe('App — language switch', () => {
   afterEach(() => {
     act(() => {
-      setLanguage('ko')
+      setLanguage('en')
     })
   })
 
@@ -70,14 +69,14 @@ describe('App — language switch', () => {
     window.location.hash = '#/'
     render(<App />)
     const layout = screen.getByTestId('app-layout')
-    expect(layout.textContent).toBe('새 탭')
+    expect(layout.textContent).toBe('New tab')
 
     act(() => {
-      setLanguage('en')
+      setLanguage('ko')
     })
 
     expect(screen.getByTestId('app-layout')).toBe(layout)
-    expect(layout.textContent).toBe('New tab')
+    expect(layout.textContent).toBe('새 탭') // hangul-ok
     await waitFor(() => expect(wiring.getAgents).toHaveBeenCalled())
   })
 })

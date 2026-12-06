@@ -2,10 +2,8 @@
 //! ENGRAM_DATA_DIR isolation (unlike the WMI path): this test spawns directly with `std::process::Command`, so the env is inherited and it is fully isolated to a temp folder — it does not touch the production `.engram-dev` (a direct spawn suffices for the stop round trip; WMI's detached nature is unrelated).
 //! Run: `cargo test -p engram-dashboard --test stop_smoke -- --ignored --test-threads=1` (skipped by `#[ignore]` in the default `cargo test` — needs the daemon exe + a real process; kept as a verification asset).
 
-#![cfg(windows)]
-
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use std::path::PathBuf;
@@ -23,17 +21,17 @@ fn daemon_exe_path() -> PathBuf {
     let mut p = std::env::current_exe().expect("current_exe");
     p.pop(); // deps
     p.pop(); // <profile> (debug/release)
-    p.join("engram-dashboard-daemon.exe")
+    p.join(format!(
+        "engram-dashboard-daemon{}",
+        std::env::consts::EXE_SUFFIX
+    ))
 }
 
 /// Waits until `daemon.json` names a pid that is in the OS — whatever its protocol version (`daemon_status` reports an incompatible record's pid too, only `alive` is false). The data folder is a fresh temp folder, so the record can only be the daemon this test started.
 fn wait_published(data_dir: &Path, timeout: Duration) -> Option<u32> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if let Some(pid) = daemon_status(data_dir)
-            .pid
-            .filter(|&pid| pid_in_tasklist(pid))
-        {
+        if let Some(pid) = daemon_status(data_dir).pid.filter(|&pid| pid_running(pid)) {
             return Some(pid);
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -42,7 +40,8 @@ fn wait_published(data_dir: &Path, timeout: Duration) -> Option<u32> {
 }
 
 /// Why tasklist instead of daemon_status (load-bearing): this test spawns the daemon directly with std::process, so the parent holds the Child's process HANDLE; as long as it is open, even after the daemon exits (code 0) OpenProcess+GetProcessTimes keeps returning a creation_time for the dead PID (Windows keeps the process object alive). tasklist shows only active processes, so it sees whether it actually exited regardless of the handle — an independent witness next to the stop path's own exit-code check.
-fn pid_in_tasklist(pid: u32) -> bool {
+#[cfg(windows)]
+fn pid_running(pid: u32) -> bool {
     let out = Command::new("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
         .output()
@@ -54,7 +53,7 @@ fn pid_in_tasklist(pid: u32) -> bool {
 fn wait_pid_gone(pid: u32, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if !pid_in_tasklist(pid) {
+        if !pid_running(pid) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -62,27 +61,40 @@ fn wait_pid_gone(pid: u32, timeout: Duration) -> bool {
     false
 }
 
-fn force_kill(pid: u32) {
+/// Elsewhere the daemon this test spawned stays an unreaped child after it exits; platform liveness counts that zombie as gone.
+#[cfg(not(windows))]
+fn pid_running(pid: u32) -> bool {
+    engram_dashboard_platform::process::pid_alive(pid)
+}
+
+/// Windows: `taskkill /T` also takes the daemon's tree; the held `Child` handle keeps its pid from being reused.
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
     let _ = Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/F", "/T"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status();
 }
 
-/// RAII cleanup — even on an assertion failure/panic, reclaim the child + the published daemon with taskkill.
+/// Elsewhere nothing beyond the `Child` handle's kill: a pid number is not signalled (once reaped it can be recycled), and this test
+///   starts no agents under the daemon.
+#[cfg(not(windows))]
+fn kill_tree(_pid: u32) {}
+
+/// RAII cleanup from spawn onward — even on an assertion failure/panic, reclaim the daemon this test spawned: the `Child` handle's
+///   kill (it never signals a child already reaped), [`kill_tree`], then a wait so it does not stay a zombie until the test binary exits.
+/// ★Only the spawned child★ — the pid a `daemon.json` names is never signalled on its own: a wrong record could name another live
+///   process. The stop tests assert the published pid is the spawned one.
 struct Guard {
     child: Child,
-    pids: Vec<u32>,
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        // child.kill covers only the direct child — if anything is still alive, taskkill /T takes the whole tree.
         let _ = self.child.kill();
-        for &pid in &self.pids {
-            force_kill(pid);
-        }
+        kill_tree(self.child.id());
+        let _ = self.child.wait();
     }
 }
 
@@ -112,7 +124,7 @@ fn adopt_root_record(data_dir: &Path, timeout: Duration) {
     while Instant::now() < deadline {
         let live = std::fs::read(&root).ok().filter(|bytes| {
             engram_dashboard_protocol::DaemonInfo::parse(bytes)
-                .is_ok_and(|info| pid_in_tasklist(info.pid))
+                .is_ok_and(|info| pid_running(info.pid))
         });
         if let Some(bytes) = live {
             std::fs::create_dir_all(target.parent().expect("a parent")).expect("the run folder");
@@ -136,10 +148,7 @@ fn stop_a_real_daemon(exe: &Path, record_at: RecordAt) -> Stopped {
         .spawn()
         .expect("spawn the daemon");
     let spawned = child.id();
-    let mut guard = Guard {
-        child,
-        pids: vec![spawned],
-    };
+    let mut guard = Guard { child };
 
     if record_at == RecordAt::Root {
         adopt_root_record(&data_dir, Duration::from_secs(15));
@@ -150,7 +159,6 @@ fn stop_a_real_daemon(exe: &Path, record_at: RecordAt) -> Stopped {
             daemon_status(&data_dir)
         )
     });
-    guard.pids.push(published);
 
     let rt = tokio::runtime::Runtime::new().expect("a runtime for the stop flight");
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -160,6 +168,7 @@ fn stop_a_real_daemon(exe: &Path, record_at: RecordAt) -> Stopped {
             &clock,
             StopPlan::User,
             clock.now(),
+            &std::sync::OnceLock::new(),
         )
         .await
         .outcome
@@ -182,7 +191,7 @@ fn stop_a_real_daemon(exe: &Path, record_at: RecordAt) -> Stopped {
 }
 
 #[test]
-#[ignore = "real-process stop path round trip — needs the daemon exe (Windows only, manual integration)"]
+#[ignore = "real-process stop path round trip — needs the daemon exe (manual integration)"]
 fn stop_flight_makes_a_real_daemon_exit_gracefully() {
     let exe = daemon_exe_path();
     assert!(
@@ -250,11 +259,12 @@ fn diag_send_with_close_mode(mode: &str) -> bool {
     );
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = tmp.path().to_path_buf();
-    let mut child = Command::new(&exe)
+    let child = Command::new(&exe)
         .env("ENGRAM_DATA_DIR", &data_dir)
         .spawn()
         .unwrap();
-    let spawn_pid = child.id();
+    // Under the guard from spawn on — every panic below (publication timeout, a failed handshake) still reclaims the daemon.
+    let mut guard = Guard { child };
 
     let daemon_pid = wait_published(&data_dir, Duration::from_secs(15)).expect("published");
     let layout = engram_dashboard_lib::discovery::DataLayout::new(&data_dir);
@@ -291,10 +301,9 @@ fn diag_send_with_close_mode(mode: &str) -> bool {
     let gone = wait_pid_gone(daemon_pid, Duration::from_secs(10));
     eprintln!(
         "[diag:{mode}] gone={gone} exit={:?}",
-        child.try_wait().ok().flatten()
+        guard.child.try_wait().ok().flatten()
     );
-    let _ = child.kill();
-    force_kill(spawn_pid);
+    drop(guard);
     gone
 }
 

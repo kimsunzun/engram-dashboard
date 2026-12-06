@@ -8,12 +8,17 @@ import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type {
+  LibraryReferenceGraphArgs,
+  LibraryReferenceGraphOk,
+  LibraryRefreshArgs,
+  LibraryRefreshOk,
+} from './busTypes'
+import type {
   AgentBackendKind,
   AgentInfo,
   AgentProfile,
   AgentStatus,
   AgentOutputFormat,
-  Preset,
   RestoreReport,
 } from './types'
 
@@ -43,15 +48,34 @@ export type ConnectionState = 'connected' | 'reconnecting' | 'down'
 export type PeerCommandName = `peer.${string}`
 
 /**
- * A daemon command refused — `code` = the command bus error code (`NOT_FOUND` · `CONFLICT` · `INVALID_ARGUMENT` …), `message` = the daemon's
- * English text (for a log or a detail line, not a translated sentence).
+ * The daemon bus commands [`AgentClient.busCommand`] sends, each with its arguments and its answer (the agent crate bindings — `busTypes.ts`).
+ * A command joins this map when a screen first calls it.
  */
-export class DaemonCommandError extends Error {
+export interface BusCommands {
+  // ADR-0427
+  'library.referenceGraph': { args: LibraryReferenceGraphArgs; ok: LibraryReferenceGraphOk }
+  // ADR-0426: the reference graph's Refresh button — the scan's changed signal then re-fetches the graph.
+  'library.refresh': { args: LibraryRefreshArgs; ok: LibraryRefreshOk }
+}
+
+/**
+ * A bus command's refusal (the reply's `Err` — the command crate's `CommandError`). `message` = `CODE: text`, the shape the other refusals of this client take.
+ * Every field may be missing on the wire (the edge accepts that — `AgentEvent::CommandReply` doc in messages.rs), so each is read defensively.
+ * `args` = the code's arguments (absent = none); `retry` = the retry word (`never` · `same-request-id` · …) as sent.
+ */
+export class BusCommandError extends Error {
   readonly code: string
-  constructor(code: string, message: string) {
-    super(message)
-    this.name = 'DaemonCommandError'
+  readonly retry: string | null
+  readonly args: Record<string, unknown> | null
+
+  constructor(err: Record<string, unknown>) {
+    const code = typeof err.code === 'string' ? err.code : 'INTERNAL'
+    const text = typeof err.message === 'string' ? err.message : ''
+    super(`${code}: ${text}`)
+    this.name = 'BusCommandError'
     this.code = code
+    this.retry = typeof err.retry === 'string' ? err.retry : null
+    this.args = typeof err.args === 'object' && err.args !== null && !Array.isArray(err.args) ? (err.args as Record<string, unknown>) : null
   }
 }
 
@@ -141,29 +165,21 @@ export interface AgentClient {
   /** The shell's connection band (TRD S21 trd-3-2-u5 §4-1) — `null` = none. The shell decides it; the frontend only renders it. A carrier without a shell never has one. */
   readonly connectionBand: Band | null
   /**
-   * Cause text of one failed start attempt (human-readable, e.g. the unwritable data folder of ADR-0134), or null. Only a cause shown under band ① (TRD S21 trd-3-2-u5 R14): it never raises a band.
+   * Cause text of the shell's last failed daemon start (human-readable, e.g. the unwritable data folder of ADR-0134), or null — whichever start failed:
+   * the app's launch start, the tray item or an explicit request (ADR-0442). Only a cause shown under band ① (TRD S21 trd-3-2-u5 R14): it never raises a band.
    * It rides the connection state surface because a daemon that cannot start (data folder not writable) is otherwise indistinguishable from a causeless timeout (ADR-0134; §5 one control surface).
-   * Cleared on `connected`, when band ② (`version`), the account band (ADR-0395), the volume band (ADR-0399) or band ① `refused` arrives, and when a new start attempt begins.
+   * The shell writes it (`ConnectionStatus.cause`) and clears it when a new start attempt begins or a link connects; read as null while connected, under band ② (`version`),
+   * the account band (ADR-0395), the volume band (ADR-0399) and under band ① `refused`.
    */
   readonly connectionError: string | null
   /**
    * Subscribes to state changes; returns the release function. Also notified when [`connectionBand`] or [`connectionError`] changes with the state word unchanged, so the subscriber can redraw.
    */
   onConnectionStateChange(cb: (state: ConnectionState) => void): () => void
-  /**
-   * Records the cause of a failed start (null = clear). Ignored while connected, under band ②, the account band, the volume band and band ① `refused` (TRD S21 trd-3-2-u5 R21): those arrivals are the automatic clears, so a cause written
-   * while one holds would never be cleared and would surface later as a stale cause of an unrelated ① (e.g. after a tray stop). Public on `window.__ENGRAM_AGENT__`, so the LLM and cdp reach it too.
-   *
-   * Exactly one writer — `DaemonControl.start()` (boot bootstrap, `window.__ENGRAM_DAEMON__.start()`, the band's 「Reconnect」 and the LLM `connection.reconnect` all go through it).
-   * Known gaps — paths not covered:
-   * - `AgentClient.connect()` — goes as far as a spawn but not through `DaemonControl`; a direct LLM/cdp call does not surface the failure reason.
-   * - The native tray's "start daemon" — Rust calls `discovery::ensure_daemon` directly (the tray shows it with its own icon state).
-   */
-  reportConnectionError(reason: string | null): void
 
   /**
-   * **Explicit connection (spawn allowed)** — ADR-0021 §1. Called once at boot / by the user's daemon_start (DaemonControl.start). The only place the daemon is spawned when absent
-   * (the command path `ensureReady` is attach-only). Resets the state stopped by reconnecting (closedByUser/attempt).
+   * **Explicit connection** — ADR-0021 §1. Called after the user's start (`DaemonControl.start`); attach-only over the shell: only the shell's
+   * one start brings the daemon up (ADR-0442). Resets the state stopped by reconnecting (closedByUser/attempt).
    */
   connect(): Promise<void>
   /**
@@ -198,13 +214,16 @@ export interface AgentClient {
   onRestoreResult(cb: (report: RestoreReport) => void): () => void
   /** Live update of the profile list (create/delete/activate broadcast, AgentEvent::ProfileListUpdated routing); the store mirror is updated. */
   onProfileListUpdated(cb: (profiles: AgentProfile[]) => void): () => void
-  /** Live update of the preset list (ADR-0061 — same shape as the profile version); the store mirror is updated (AgentEvent::PresetListUpdated routing). */
-  onPresetListUpdated(cb: (presets: Preset[]) => void): () => void
   /**
    * Usage snapshot broadcast (TRD S21 usage-limit-slot §1-8). Only the ones the shell picked for this window come. `socketEpoch` = that of [`UsageSnapshotPull`]; daemon frames of the direct carrier (no shell) carry none and come as `0`.
    * An old copy of the same vendor can come late (no ordering guarantee vs the pull) — telling them apart is the receiver's job.
    */
   onUsageLimitsUpdated(cb: (snapshot: UsageLimitSnapshot, socketEpoch: number) => void): () => void
+  /**
+   * The library changed (the daemon's bare `LibraryChanged` broadcast — ADR-0426): no payload; a view showing library data asks again. Bursts come — the receiver coalesces.
+   * A connection the daemon skipped while its queue was full gets none, so a view also asks again on its own triggers.
+   */
+  onLibraryChanged(cb: () => void): () => void
   /**
    * Peer-state broadcast for the PC list slot (ADR-0394) — the daemon sends it while the shell reports a PC list slot in some window, on every
    * change; the copies of one connection come in order, so the last one is the current state. Same shape as the `peer.list` answer.
@@ -214,7 +233,7 @@ export interface AgentClient {
   // ── peer (ADR-0394) ─────────────────────────────────────────────────────────
   /**
    * Runs a daemon `peer.*` command on this app's own daemon connection — the daemon types that caller as the human (ADR-0394). resolve = the
-   * command's answer object; reject = [`DaemonCommandError`] (the daemon refused) or a connection error.
+   * command's answer object; reject = [`BusCommandError`] (the daemon refused) or a connection error.
    * ★Callers are the PC list slot's human-only commands (`commands/peerCommands.ts`) and its reads★: `peers.read` (open on the LLM
    * surface) calls only `peer.list`, which answers the same whoever asks; every write goes through a `humanOnly` command, which the
    * relayable paths (`__engramCmd.run`, the bus bridge) refuse — a relayed agent call must never reach the daemon as the human.
@@ -253,6 +272,12 @@ export interface AgentClient {
    * the input lease refusal is the [`INPUT_LOCKED_REFUSAL`] text as is, with no code prefix (same as `WriteStdin`).
    */
   cancelQueuedInput(agentId: string, inputId: string): Promise<string>
+  /**
+   * Sends one daemon bus command (WS `Command{envelope}`, answered by `CommandReply`) and resolves its `Ok` value as the typed answer of [`BusCommands`].
+   * Rejects with [`BusCommandError`] on the command's refusal; with the carrier's error when the connection drops or the shell's reply limit passes.
+   * The daemon finds the command's owner by name — a command another client owns is delivered there.
+   */
+  busCommand<N extends keyof BusCommands>(name: N, args: BusCommands[N]['args']): Promise<BusCommands[N]['ok']>
 
   // ── profile CRUD ────────────────────────────────────────────────────────────
   listProfiles(): Promise<AgentProfile[]>
@@ -292,20 +317,4 @@ export interface AgentClient {
    * Reply=Ack(void); the hierarchy update comes with the next ProfileListUpdated broadcast (no optimistic update). Human drag and LLM calls share the entry point.
    */
   reparentProfile(childId: string, parentId: string | null): Promise<void>
-
-  // ── preset CRUD (ADR-0061 — cwd bookmarks, no spawn) ─────────────────────────────
-  /** Queries all saved presets. Collected through the PresetList-only reply (request_id echo). */
-  listPresets(): Promise<Preset[]>
-  /**
-   * Preset creation (cwd bookmark). The name is not passed — the backend stores only {id,cwd}; the frontend derives the display name from the cwd basename (ADR-0061).
-   * Reply=Ack(void); the created Preset reaches the store only through the PresetListUpdated broadcast (unlike CreateProfile returning Created{profile}).
-   */
-  createPreset(cwd: string): Promise<void>
-  /** Preset deletion (agents live on regardless — ADR-0061). no-op (Ack) for an unknown id. */
-  deletePreset(id: string): Promise<void>
-  /**
-   * Set/clear the preset display-name override (ADR-0061, §5): string → store, null → clear. trim, empty-string refusal and unchanged-value skipping are the caller's (UI) job.
-   * Reply=Ack(void); the update comes with the next PresetListUpdated broadcast (no optimistic update). no-op (Ack) for an unknown id.
-   */
-  renamePreset(id: string, name: string | null): Promise<void>
 }

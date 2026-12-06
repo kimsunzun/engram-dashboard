@@ -14,7 +14,7 @@
 //!
 //! ## ★ Name collision note
 //! This crate's [`AgentCommand`] = **client→daemon request envelope** (design §3). The agent crate's `profile.rs::AgentCommand` = **spawn
-//!   kind** (Claude/Shell);
+//!   kind** (Claude/Shell/Codex);
 //! its wire mirror is [`AgentSpawnCommand`].
 //!
 //! ## TS mapping of seq
@@ -43,11 +43,11 @@ pub use discovery::{token_file_name, DaemonInfo};
 pub use domain::{
     AgentBackendKind, AgentFailureKind, AgentInfo, AgentOutputFormat, AgentProfile,
     AgentSpawnCommand, AgentStatus, Capabilities, ControlCaps, EnvelopeFormat, InputCaps,
-    ModelCaps, OutputCaps, Preset, RestartPolicy, RestoreOutcome, RestoreReport, SessionCaps,
+    ModelCaps, OutputCaps, RestartPolicy, RestoreOutcome, RestoreReport, SessionCaps,
     SnapshotChunk, UsageLimitSnapshot, UsageScopedWindow, UsageStateDetail, UsageVendorState,
     UsageWindow,
 };
-pub use ids::{AgentId, OwnerToken, PresetId, ProfileId, RequestId};
+pub use ids::{AgentId, OwnerToken, ProfileId, RequestId};
 pub use messages::{
     AgentCommand, AgentEvent, CommandListEntry, DeliveredCopy, DropCause, OutputChunk,
     QueuedInputCancel, QueuedInputEvent, QueuedInputRow, StructuredEvent, SubscribeAction,
@@ -59,7 +59,7 @@ pub use peer::{
 pub use placeholder::{placeholder_error_frame, PLACEHOLDER_ERROR_MESSAGE};
 pub use secret::Secret;
 
-/// +1 only on breaking changes (field meaning change·removal) (design decision #6: version handling deferred; for now only the constant exists, carried in Hello).
+/// +1 only on breaking changes (field meaning change·removal). Carried in `daemon.json`, the Auth frame and `Hello`; enforced as below.
 ///
 /// ★Bump criterion = silent malfunction★, not shape. Adding a command or spawn-kind variant is **non-tolerant additive**: an old daemon cannot decode the unknown
 /// externally-tagged key / `kind`, and the failure is the whole response or an uncorrelated `Error{request_id: None}` the shell cannot match (it then waits forever).
@@ -81,12 +81,29 @@ pub use secret::Secret;
 /// - v7: usage limit slot (TRD S21 usage-limit-slot §1-6) — `AgentCommand::UsageSubscribe` (replaces the whole subscription set, no answer)·`RefreshUsageLimits` (answer = `Ack`)
 ///   + `AgentEvent::UsageLimitsUpdated`. Command axis: an old daemon's uncorrelated parse-failure `Error` leaves a subscribe failure invisible and ⟳ hanging.
 ///   Not a reason: the snapshot shape (`UsageLimitSnapshot`'s `revision` · `detail`) and `subscribed`.
-/// - v8: the shell token left `daemon.json` for the owner-only per-account file ([`token_file_name`]) and the record gained the
+/// - v8: the old preset (working-folder bookmark) wire is removed — commands `ListPresets` · `CreatePreset` · `DeletePreset` ·
+///   `RenamePreset` and events `PresetList` · `PresetListUpdated` (TRD S25-preset-library §5-2 1). Command axis, non-tolerant like v3 · v6:
+///   old shell + new daemon = the daemon cannot decode the preset command and answers `Error{request_id: None}`, so the shell's request
+///   hangs until its reply cap.
+///   v8 also widens the activation replies (TRD S25-preset-library §5-2 16) — `AgentEvent::Error.launch_blocked`
+///   (the structured launch block) and `AgentEvent::Spawned.notices` (the launch notices). Both are optional fields:
+///   absent = the old bytes, and an old reader drops the unknown key. The other direction (an earlier v8 daemon, a new
+///   shell) is also safe: that daemon ran Noop launch kits, which neither block nor notify, so absent is the truth.
+///   v8 also gains `AgentCommand::SpawnByCwd.deliver_notices` and `AgentEvent::Error.created_agent_id` (TRD S25 step 20,
+///   ADR-0348) — optional both ways: absent = `false` / `None` = the old bytes, and an old peer drops the unknown key (an
+///   earlier v8 daemon answers withheld, which only shows the set again; an old shell still has the asleep agent named in
+///   the message text).
+///
+/// - v9: `AgentEvent::LibraryChanged` (ADR-0426) — a new broadcast. Old daemon + new shell is the silent malfunction: a view
+///   that re-asks on the signal never hears it and stays stale with nothing loud.
+///
+/// - v10: the multi-daemon branch (S37) bumped to v8 and v9 apart from the line above, so its two changes land here as one bump.
+///   (a) The shell token left `daemon.json` for the owner-only per-account file ([`token_file_name`]) and the record gained the
 ///   owner account (ADR-0395). Discovery axis: a new shell reading an old daemon's record finds no token file — the bump makes it take
 ///   the version-mismatch path instead (the old record still parses: the new type ignores its `token`). The other direction is not
 ///   covered by the bump: an old shell's `DaemonInfo` requires `token` (no `#[serde(default)]`), so a new record does not parse for it
 ///   and it takes its "not ready yet" path until its discovery times out.
-/// - v9: the app's PC list slot (ADR-0394) — `AgentCommand::PeerSubscribe` + `AgentEvent::PeerStateUpdated`. Development axis:
+///   (b) The app's PC list slot (ADR-0394) — `AgentCommand::PeerSubscribe` + `AgentEvent::PeerStateUpdated`. Development axis:
 ///   a daemon built before them meets a rebuilt shell routinely, answers the subscribe with an uncorrelated `Error` the shell only
 ///   logs, and never broadcasts — the slot would stay silently stale after its one `peer.list` read on mount. The bump sends that pair
 ///   down the version-mismatch path instead. Not a reason: the additive question fields of `PeerStateRequest` and the directory fields of `PeerStatePc` (`#[serde(default)]`).
@@ -97,4 +114,4 @@ pub use secret::Secret;
 /// [`AgentCommand::SetUiLanguage`] — fire-and-forget, so nothing waits on it: an old daemon cannot decode it and answers an uncorrelated
 /// `Error` the shell only logs, and an old daemon has no dialogs for the language to reach; a new daemon behind an old shell is never told
 /// and shows its dialogs in English, the documented default.
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;

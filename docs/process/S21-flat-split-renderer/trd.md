@@ -197,7 +197,7 @@ Other things that depend on allotment: `src/main.tsx:5-8` (CSS import) · `src/i
 - Move everything the renderer instance held — `lastMountRef` (`ViewLayoutRenderer.tsx:62`) · menu coordinates (`:67`) · derived values·effects (`:72-97`) · the slot branches (`:99-273`) — to `LayoutLeaf` (key = slot id), **logic unchanged**.
 - **Effect:** the preserved memory and the terminal instance survive after a split·close·promotion.
   - A split keeps the original slot as `a` and keeps its id (`src-tauri/src/layout/tree.rs:57-77`).
-  - So the renderer comment 「알려진 한계 ①」 (`:57-60`) and the 「승격된 서브트리는 다시 마운트된다」 in the 「영향」 of ADR-0223 are resolved.
+  - So the renderer comment 「알려진 한계 ①」 (`:57-60`) and the 「승격된 서브트리는 다시 마운트된다」 in the 「Consequences」 of ADR-0223 are resolved.
   - A popout is a new slot id·new webview, so it still remounts.
 
 ### 2h. Shell neighbors·order — not breaking even on very thin leaves
@@ -208,7 +208,7 @@ The px enforcement of §2c protects only **the two sides of the dragged split**.
   - There is no panic path. The order is `partial_cmp(..).unwrap_or(Equal)` with a stable sort (`spatial.rs:212-222`), so it is deterministic. Corner selection also keeps the first one seen on a tie (`:305-317`). There is no division, and `ordinal_of[&i]` (`:241`) is safe because every index is in the order table.
   - But the adjacency decision uses an **absolute EPS** (`EPS = 1e-4` `:28`, `edge_eq` `:55`, `overlap > EPS` `:184`). On a leaf whose width·height is below EPS it is **silently wrong, without panicking.**
     - ① If that leaf is split again, the child overlap is exactly EPS and so is dropped (a neighbor is lost).
-    - ② A pane beyond it is misjudged as adjacent by `edge_eq` and skips the thin leaf (the comment at `:66-77`, ADR-0068 「영향」 :43).
+    - ② A pane beyond it is misjudged as adjacent by `edge_eq` and skips the thin leaf (the comment at `:66-77`, ADR-0068 「Consequences」 :43).
     - The same comment itself writes that the per-split `[EPS,1-EPS]` clamp (`:78`) is a product along the path and cannot prevent this.
 - **What changes:**
   - `spatial.rs` takes the boundary-form f64 rectangles of `geometry.rs` as input (replacing `leaf_rects` `:115`).
@@ -364,7 +364,7 @@ The px enforcement of §2c protects only **the two sides of the dragged split**.
 | 6 | TS | `splitPreview.ts` + `Splitter.tsx` + `viewStore.setSplitRatio` + tests (not wired) | `npm test`·`tsc` |
 | 7 | TS | Replace the `ViewLayoutRenderer` body with the flat root (keep prop `node`) · pane frame/border separation · `TabCanvas` optional props · position CSS (`index.css` — the `src/index.css.test.ts` gate that reads the source text runs along) · metrics report (first leaf) · rewrite split tests (`:563-658`) · move the target of frame style assertions (`emptyIcons`·`:263-305`) + positive counterpart · test-only rectangle helper · new `.flat.test.tsx` · delete `.allotment.test.tsx` (move the 5 error-isolation tests) | `npm test`·`tsc` · **`/qa full`** |
 | 8 | TS | Remove allotment: `main.tsx:5-8` · `index.css:33-40` · `package.json:28`+lock · `slotDaemonRestart.test.tsx:72-74` · the `TerminalSlot.tsx:301` comment | `npm test`·`tsc` · `/qa full` |
-| 9 | Docs | The header stamps of ADR-0223·0068·0140·0168 are already in (ADR-0227 reservation `fad7a7f` + scope widening). **The body of ADR-0223 「영향」 is not fixed** — ADRs are accumulated, not overwritten (`docs/decisions/README.md:13`). The widened stamp (「결정 2 Allotment key와 영향의 승격 재마운트 조항」) covers that clause · the renderer's 「알려진 한계 ①」 comment and the wrong ADR-0063 citation at `ViewLayoutRenderer.tsx:291` disappear with the renderer replacement (7) · `CLAUDE.md` tech stack · the `qa.md:262` line pointer · the `types.rs:118-120` comment · **the `types.rs:73-75` `Split.id` doc comment** (「프론트는 렌더러 인스턴스를 이 값으로 가른다(`ViewLayoutRenderer`)」 → splitter·preview key) + the 「0.0~1.0 클램프」 at `:71` → 0.1~0.9 (the lines of these three are now (step 9)). The id comment is exported into `LayoutNode.ts`, so **regenerate the bindings and include them in the same commit** (lib_unit + CI binding sync gate) | `/review doc` · lib_unit · binding sync · since the stamps are already on this branch, the pre-merge condition is met — do not revert them |
+| 9 | Docs | The header stamps of ADR-0223·0068·0140·0168 are already in (ADR-0227 reservation `fad7a7f` + scope widening). **The body of ADR-0223 「Consequences」 is not fixed** — ADRs are accumulated, not overwritten (`docs/decisions/README.md:13`). The widened stamp (「결정 2 Allotment key와 영향의 승격 재마운트 조항」) covers that clause · the renderer's 「알려진 한계 ①」 comment and the wrong ADR-0063 citation at `ViewLayoutRenderer.tsx:291` disappear with the renderer replacement (7) · `CLAUDE.md` tech stack · the `qa.md:262` line pointer · the `types.rs:118-120` comment · **the `types.rs:73-75` `Split.id` doc comment** (「프론트는 렌더러 인스턴스를 이 값으로 가른다(`ViewLayoutRenderer`)」 → splitter·preview key) + the 「0.0~1.0 클램프」 at `:71` → 0.1~0.9 (the lines of these three are now (step 9)). The id comment is exported into `LayoutNode.ts`, so **regenerate the bindings and include them in the same commit** (lib_unit + CI binding sync gate) | `/review doc` · lib_unit · binding sync · since the stamps are already on this branch, the pre-merge condition is met — do not revert them |
 
 - 1~4 do not change screen behavior (the new fields·commands are not used yet). 1b changes the shell's neighbor·order answers only on thin leaves (they become correct). 7 is the only commit that changes what users feel.
 - 7 is the largest — replacing the renderer and rewriting two test files must be in one commit to be green. 2 ties the Rust·bindings·TS test literals into one commit.
@@ -422,16 +422,16 @@ The px enforcement of §2c protects only **the two sides of the dragged split**.
     - dockview·golden-layout·Lumino·FlexLayout (own their model·imperative) · Split.js·react-split (stagnant) (F6).
   - Size·geometry: the discarded options in the D1·D1+ rows (§3).
 - **Old decisions being revised** (the stamp wording is the same in three places — the old ADR's status line · the old ADR's related line · ADR-0227's related line):
-  - **ADR-0223** 「결정 2 Allotment key와 영향의 승격 재마운트 조항」 → discarded. Decision 1 (split id) is kept and used as the splitter·preview key. The body of 「영향」 is not fixed (accumulation principle — `docs/decisions/README.md:13`).
+  - **ADR-0223** 「결정 2 Allotment key와 영향의 승격 재마운트 조항」 → discarded. Decision 1 (split id) is kept and used as the splitter·preview key. The body of 「Consequences」 is not fixed (accumulation principle — `docs/decisions/README.md:13`).
   - **ADR-0068** 「결정 3과 거부 대안 백엔드 투영 px와 영향의 실측 픽셀 및 최소 칸 조항」:
     - Decision 3 (coordinate exposure deferred — `docs/decisions/0068-*.md:21`) → revised toward carrying normalized coordinates in the snapshot and having the shell compute px.
     - The rejected alternative 「백엔드 투영 물리 px」 (`:26`) is **revived.** The reason for rejecting it then (modeling gutter·sash·min-size·collapse → duplicating the render engine·drift) does not hold in this design. The renderer draws the shell rectangles as they are, the splitter is a zero-space overlay, and the border is measured, not assumed.
     - `:28` (normalized ≠ actual render — because of sash·min-size·border) is resolved structurally for the same reason.
-  - The 「실측 픽셀 추가 시 프론트 실측 rect 는 **versioned 관측값** — 창크기/render epoch 가 바뀌면 stale」 in the 「영향」 of ADR-0068 (`:41`, the same model as decision 3 `:21`) → **we deliberately deviate.** What this design receives from measurement is not a per-pane rect but one pair of canvas sizes per window (+ metrics sent once), and it keeps only the latest value with no version.
+  - The 「실측 픽셀 추가 시 프론트 실측 rect 는 **versioned 관측값** — 창크기/render epoch 가 바뀌면 stale」 in the 「Consequences」 of ADR-0068 (`:41`, the same model as decision 3 `:21`) → **we deliberately deviate.** What this design receives from measurement is not a per-pane rect but one pair of canvas sizes per window (+ metrics sent once), and it keeps only the latest value with no version.
     - Reason: the layout authority (the rectangles) is still the shell tree, and the measurement is one scale factor that multiplies, so no dual authority arises.
     - The width by which it can be late is the 100ms debounce, and the current consumer (the px-minimum clamp) tolerates an error of that size (R4c).
     - Attaching a version is revisited when px is exposed to the LLM (R10).
-  - The 「리사이즈 명령은 UX 최소 칸 크기 강제」 in the 「영향」 of ADR-0068 :43 → **REPLACED — not satisfied.**
+  - The 「리사이즈 명령은 UX 최소 칸 크기 강제」 in the 「Consequences」 of ADR-0068 :43 → **REPLACED — not satisfied.**
     - The minimum-size enforcement applies only to the two sides of the dragged split. Deep panes below 30px are accepted (D2), and splits that create panes below 30px are also allowed (R11).
     - Defects ①② are fixed by exact adjacency (removing `EPS`·`edge_eq` — §2h).
   - **ADR-0140** 「영향의 allotment 매핑 진실 경계」 → the truth boundary moves to the direction mapping in the shell's `geometry.rs`. A `// ADR-0140` anchor is placed there.
@@ -441,4 +441,4 @@ The px enforcement of §2c protects only **the two sides of the dragged split**.
   - The rejection reasons of D1~D6·R11 are the verbatim user statements (quoted in the §3 table — 2026-09-24).
   - For renderer A it is 「일단 쭈그림만 막고 머지하고」, for B it is 「하긴 개념적으로 하위개념이 아닌데 트리로 되는게 이상한거지」 + survey F3.
   - C is the user's answer 「ㅇㅇ 이것 상관없이 쭉 진행하고, 직접 구현하는걸로 하자」 to the main agent's question, which recommended D and described C's cost as the stagnant `react-dnd` family — the description of reasons is survey F5.
-  - The strength marking of each reason is in ADR-0227 「거부한 대안」, which is the source of truth.
+  - The strength marking of each reason is in ADR-0227 「Rejected alternatives」, which is the source of truth.

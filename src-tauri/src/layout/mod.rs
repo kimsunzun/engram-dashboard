@@ -9,6 +9,8 @@ pub mod drag_size;
 pub mod geometry;
 pub mod manager;
 pub mod numbering;
+// `referenceGraph.show`'s memory: viewer registrations, last touched, pending requests (in `ViewManager`, not saved).
+pub mod reference_graph;
 pub mod rows;
 pub mod spatial;
 pub mod tab_name;
@@ -20,8 +22,8 @@ pub mod window_ctl;
 
 pub use apply::{
     AgentSpawner, DockDest, DockOutcome, DockRequest, LabelSource, LayoutEvents, MoveFailed,
-    MoveStep, NewWindow, SlotMove, SpareClaim, SubscriptionSync, WindowHost, WindowPlace,
-    WindowTabsPayload,
+    MoveStep, NewWindow, SlotMove, SpareClaim, SpawnRefusal, SpawnedAgent, SubscriptionSync,
+    WindowHost, WindowPlace, WindowTabsPayload,
 };
 pub use manager::{
     CanvasPx, CloseTabOutcome, LayoutError, SlotPx, SpawnSlotError, SplitRatioResult, ViewManager,

@@ -1,7 +1,7 @@
 // S38 TRD §4: regression net for the Hangul check (`scripts/check-hangul.mjs`) — code and config stay English, and the only
-//   Hangul that passes is the allowlist (the Korean UI tables, frontend test values, recorded fixtures, `hangul-ok` markers,
-//   Korean file-name paths). Each case is planted in a temp dir and the script runs over that dir, so the rule paths
-//   (`src/i18n/ko.ts` · `src-tauri/src/ui_text.rs` · `src/**/*.test.ts`) are the real ones.
+//   Hangul that passes is the allowlist (the Korean UI tables, recorded fixtures, `hangul-ok` markers, Korean file-name
+//   paths). Each case is planted in a temp dir and the script runs over that dir, so the rule paths (`src/i18n/ko.ts` ·
+//   `src-tauri/src/ui_text.rs`) are the real ones.
 // ★Every planted Hangul character is built from `\u` escapes★ — this file must itself pass the check it tests, and a
 //   literal would also hide which string is meant to be a hit.
 // Placement exception = the same as `devConfigOverlay.test.ts` (the target is in `scripts/`, and vitest only collects `src/**`).
@@ -71,7 +71,7 @@ beforeAll(() => {
       `        (Lang::Ko, MenuAction::Stop) => "x", // ${KO2}`,
     ].join('\n'),
   )
-  // A frontend test file: assertion values pass; titles, comments and `console.` lines are hits.
+  // ADR-0432: a frontend test file is ordinary code — values, titles, comments and `console.` lines are all hits.
   plant(
     'src/a/b.test.ts',
     [
@@ -85,19 +85,17 @@ beforeAll(() => {
       `})`,
     ].join('\n'),
   )
-  // A .tsx test file: a comment after a JSX closing or self-closing tag is still a comment (not read as a regex), JSX
-  //   text is a value, and a title is the whole first argument (a concatenation, or on its own line).
+  // A .tsx test file: JSX text is a hit; a marked line and a marked block (Korean inside a multi-line template) pass.
   plant(
     'src/c/d.test.tsx',
     [
-      `render(<p>x</p>) // ${KO}`,
-      `render(<Foo bar={x} />) // ${KO}`,
       `render(<p>${KO}</p>)`,
-      `it('a ' + '${KO2}', () => {})`,
-      `it(`,
-      `  '${KO}',`,
-      `  () => {},`,
-      `)`,
+      `render(<p>${KO}</p>) // hangul-ok`,
+      '// hangul-ok-begin',
+      `const text = \`${KO}`,
+      `${KO2}\``,
+      '// hangul-ok-end',
+      `expect(f()).toBe('${KO2}')`,
     ].join('\n'),
   )
   // A .test.ts outside src/ is not a frontend test file — its values are hits too.
@@ -150,12 +148,12 @@ describe('check-hangul', () => {
     expect(hitsOf('src-tauri/src/ui_text.rs')).toEqual([2, 3])
   })
 
-  it('allows test values but flags test titles, comments and console lines', () => {
-    expect(hitsOf('src/a/b.test.ts')).toEqual([1, 2, 4, 5, 7])
+  it('flags Hangul anywhere in a frontend test file — values, titles, comments and console lines', () => {
+    expect(hitsOf('src/a/b.test.ts')).toEqual([1, 2, 3, 4, 5, 7])
   })
 
-  it('flags a comment after a JSX tag and a concatenated or multi-line title, but allows JSX text', () => {
-    expect(hitsOf('src/c/d.test.tsx')).toEqual([1, 2, 4, 6])
+  it('flags JSX text in a frontend .tsx test, but allows a marked line and a marked block', () => {
+    expect(hitsOf('src/c/d.test.tsx')).toEqual([1, 7])
   })
 
   it('treats a .test.ts outside src/ as ordinary code', () => {

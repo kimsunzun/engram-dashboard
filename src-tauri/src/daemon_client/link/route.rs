@@ -13,7 +13,7 @@
 //! A handle that has not connected shows its first failed attempt as `Down` at once — no `Reconnecting` phase on a first connect (TRD revision 9 ①); the transport retries in the background and a later `Connected` is an edge. Failed attempts are logged throttled (`FailureLog` — ADR-0346 decision 5): retries never run out, so a line per attempt would repeat as long as the daemon is away.
 //!
 //! ## Bands (TRD S21 trd-3-2-u5 §4 · R7)
-//! The shown status is `(state, band)`, emitted when either changes. The band comes from the current handle's last answer: `Connected` · `Disconnected` → none; `ConnectFailed` → ① (for a handle that connected before, the first failed reconnect: ① appears while `state` stays `reconnecting`, D1); `Rejected` → ② when the handle's dial refused the daemon's version ([`RefusalSlot`]), the account band when it refused the listener's OS account (ADR-0395), else ① `refused`; an explicit frontend close ([`RouteState::close`]) → none for the rest of that handle. Two holds on top: a never-connected handle shows none while a cold boot's start has not answered (R20); a re-add keeps the shown band until the new handle's first answer. A daemon stop holds nothing.
+//! The shown status is `(state, band, cause)`, emitted when any changes; `cause` = the last failed start's cause (ADR-0442), cleared by a new start attempt, by a link that connects and by a refusal (band ② or ① `refused` — the band is the signal there, and a later plain ① must not bring the old cause back); a start failure that comes while a handle's answer is a refusal is not kept, for the same reason, nor one of a start that began before a stop's re-add (the handle it failed against is gone). The band comes from the current handle's last answer: `Connected` · `Disconnected` → none; `ConnectFailed` → ① (for a handle that connected before, the first failed reconnect: ① appears while `state` stays `reconnecting`, D1); `Rejected` → ② when the handle's dial refused the daemon's version ([`RefusalSlot`]), the account band when it refused the listener's OS account (ADR-0395), else ① `refused`; an explicit frontend close ([`RouteState::close`]) → none for the rest of that handle. Two holds on top: a never-connected handle shows none while a cold boot's start has not answered (R20); a re-add keeps the shown band until the new handle's first answer. A daemon stop holds nothing.
 //! The volume band (ADR-0399) is no handle's answer: an ensure attempt refused before a spawn ([`RouteState::set_start_refusal`]) holds it on the key — over every handle answer except an explicit close, across re-adds and the background retries' `ConnectFailed`, and through the boot hold (it is the start's own answer) — until a later ensure attempt's answer, a `Connected` or a `Rejected` replaces it or an explicit close drops it. One ordering rule decides between start answers: the latest-started attempt wins — each answer carries the place its attempt took in the client's start-attempt order when it began, a close takes a place too, and an answer older than the newest answer or close applied is ignored. Cleared before any handle answer, it leaves ① as that route's answer (held by the boot hold like any answer), never the old volume band. A refusal while the connection is open is ignored. A key with no handle yet gets a handle-less route to show it.
 //!
 //! ## Replies skip this path (§3-3 B2)
@@ -52,9 +52,9 @@ pub enum Routed {
     LinkUp { generation: Generation },
     /// Connection `generation` ended — the driver drops its per-connection state (replay flights, usage socket). Exactly one per `LinkUp`, also when a re-add ([`RouteState::adopt`]) or an abnormal inbox end ([`route_end`]) ends it.
     LinkDown { generation: Generation },
-    /// A status for the frontend and the status watch, emitted only when the shown `(state, band)` changes. Routing is the only emitter of the link's connection status — a driver also emitting (e.g. `Down` from its own `close()`) would double the edges; a close shows `Down` through the `Closed` it produces.
+    /// A status for the frontend and the status watch, emitted only when the shown `(state, band, cause)` changes. Routing is the only emitter of the link's connection status — a driver also emitting (e.g. `Down` from its own `close()`) would double the edges; a close shows `Down` through the `Closed` it produces.
     Status(ConnectionStatus),
-    /// A value for the connection-failure surface (`ConnectionNotice` — ADR-0342).
+    /// A connection-failure notice — log-only: the driver debug-logs it; the UI band comes from [`Routed::Status`].
     Notice(LinkNotice),
     /// An event for the frontend — the driver hands it to [`emit_broadcast`].
     Broadcast(AgentEvent),
@@ -70,7 +70,7 @@ pub enum Routed {
     },
 }
 
-/// What the connection-failure surface gets. A value only — what the UI does with it is wired in 3-2 U4.
+/// A connection-failure notice. Log-only — no UI reads it; the band comes from [`Routed::Status`] (ADR-0342).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkNotice {
     /// The daemon refused for good — `GaveUp(Rejected)` follows for a terminal refusal; for one the transport would retry the driver removes the peer instead (`Closed` follows). Log-only: UI text comes from the band and [`refusal_message`] (needs the handle's refusal slot: token vs version) — never the daemon's own text (ADR-0342).
@@ -201,12 +201,18 @@ pub struct RouteState {
     start_order: HashMap<DaemonKey, u64>,
 }
 
-/// What a band depends on besides the handle's own answers.
+/// What a status depends on besides the handle's own answers.
 struct BandView {
-    /// TRD R20 — a cold boot's start has not answered yet.
+    /// TRD R20 — the launch start has not answered yet (ADR-0442).
     boot_pending: bool,
     /// This app process's creation time ([`can_stop`]).
     own_start: Option<u64>,
+    /// The cause of the last failed start — every status carries it (ADR-0442).
+    start_cause: Option<String>,
+    /// Stop re-adds routed so far ([`RouteState::stop_re_added`]).
+    stop_re_adds: u64,
+    /// `stop_re_adds` when the last start began.
+    start_began_at: u64,
 }
 
 impl RouteState {
@@ -217,6 +223,9 @@ impl RouteState {
             view: BandView {
                 boot_pending: false,
                 own_start: engram_dashboard_platform::process::current_process_start_time(),
+                start_cause: None,
+                stop_re_adds: 0,
+                start_began_at: 0,
             },
             start_order: HashMap::new(),
         }
@@ -265,7 +274,7 @@ impl RouteState {
             if let Some(status) = shown.as_mut() {
                 if status.state == ConnectionState::Connected {
                     status.state = ConnectionState::Reconnecting;
-                    out.push(Routed::Status(*status));
+                    out.push(Routed::Status(status.clone()));
                 }
             }
         }
@@ -351,7 +360,10 @@ impl RouteState {
             route.answered(Some(NOT_CONNECTED));
         }
         route.start_refusal = refusal;
-        let state = route.shown.map_or(ConnectionState::Down, |s| s.state);
+        let state = route
+            .shown
+            .as_ref()
+            .map_or(ConnectionState::Down, |s| s.state);
         route.show(state, &self.view).into_iter().collect()
     }
 
@@ -372,6 +384,52 @@ impl RouteState {
             return Vec::new();
         }
         self.view.boot_pending = false;
+        self.refresh_all()
+    }
+
+    /// A start attempt began — the previous start's cause goes (ADR-0442).
+    #[must_use]
+    pub fn start_began(&mut self) -> Vec<Routed> {
+        self.view.start_began_at = self.view.stop_re_adds;
+        self.set_start_cause(None)
+    }
+
+    /// A start failed — its cause shows with every status until a new attempt begins, a link connects or a handle is refused. Not
+    ///   kept while a handle's last answer is a refusal: that band shows no cause, and the plain ① of its re-add must not bring it.
+    #[must_use]
+    pub fn start_failed(&mut self, cause: String) -> Vec<Routed> {
+        // ADR-0442
+        if self.keys.values().any(KeyRoute::refused) {
+            tracing::debug!("a start failure cause under a refusal band — not kept");
+            return Vec::new();
+        }
+        // ADR-0442: the re-add replaced the handle whose answer (a refusal, say) the start failed against, and the new handle has no
+        //   answer yet — a cause from before it would ride on the re-add's first plain ①.
+        // ADR-0446 accepted limit: a tray Start that began before a stop's re-add (a tray Stop whose worker was still queued can land
+        //   during it) loses its cause here and, with a window visible, opens no box; the cause is in the log.
+        if self.view.start_began_at != self.view.stop_re_adds {
+            tracing::debug!("a start failure from before a stop's re-add — not kept");
+            return Vec::new();
+        }
+        self.set_start_cause(Some(cause))
+    }
+
+    /// A stop's re-add is about to be added: a start that began before it reports against the world before the stop, so its failure
+    ///   is not kept.
+    pub fn stop_re_added(&mut self) {
+        self.view.stop_re_adds += 1;
+    }
+
+    fn set_start_cause(&mut self, cause: Option<String>) -> Vec<Routed> {
+        if self.view.start_cause == cause {
+            return Vec::new();
+        }
+        self.view.start_cause = cause;
+        self.refresh_all()
+    }
+
+    /// Every current handle's shown status again, with the view of now — only what changed.
+    fn refresh_all(&mut self) -> Vec<Routed> {
         let view = &self.view;
         self.keys
             .values_mut()
@@ -570,6 +628,16 @@ impl KeyRoute {
         Vec::new()
     }
 
+    /// The handle's last answer is a refusal — band ② or ① `refused`.
+    fn refused(&self) -> bool {
+        matches!(
+            self.answer,
+            Answer::Band(Some(
+                Band::Version { .. } | Band::NotConnected { refused: true }
+            ))
+        )
+    }
+
     /// Records the band the handle's last answer calls for — not after an explicit close.
     fn answered(&mut self, band: Option<Band>) {
         if !self.closed_by_user {
@@ -584,7 +652,7 @@ impl KeyRoute {
                 unreadable: refusal == VolumeRefusal::Unreadable,
             });
         }
-        let shown = self.shown.and_then(|status| status.band);
+        let shown = self.shown.as_ref().and_then(|status| status.band);
         match self.answer {
             Answer::Band(_) if view.boot_pending && self.seen.is_none() => None,
             Answer::Band(band) => band,
@@ -596,17 +664,18 @@ impl KeyRoute {
         let status = ConnectionStatus {
             state,
             band: self.band(view),
+            cause: view.start_cause.clone(),
         };
-        if self.shown == Some(status) {
+        if self.shown.as_ref() == Some(&status) {
             return None;
         }
-        self.shown = Some(status);
+        self.shown = Some(status.clone());
         Some(Routed::Status(status))
     }
 
-    /// The shown state again, with the band of now — nothing when nothing was shown yet or nothing changed.
+    /// The shown state again, with the band and cause of now — nothing when nothing was shown yet or nothing changed.
     fn refresh(&mut self, view: &BandView) -> Option<Routed> {
-        let state = self.shown?.state;
+        let state = self.shown.as_ref()?.state;
         self.show(state, view)
     }
 
@@ -633,7 +702,7 @@ impl KeyRoute {
         key: &DaemonKey,
         event: TransportEvent<ShellWire>,
         clock: &dyn Clock,
-        view: &BandView,
+        view: &mut BandView,
     ) -> Vec<Routed> {
         let peer = key.peer_id();
         match event {
@@ -641,6 +710,8 @@ impl KeyRoute {
                 if self.is_stale(generation) {
                     return self.drop_stale(key, "Connected", generation);
                 }
+                // ADR-0442: a link that connects ends what a failed start reported.
+                view.start_cause = None;
                 let unlogged_failures = self.failures.reset();
                 tracing::info!(
                     %peer,
@@ -717,6 +788,9 @@ impl KeyRoute {
             }
             // The band shows with the `Down` of the `GaveUp(Rejected)` that follows.
             TransportEvent::Rejected { code, reason, .. } => {
+                // ADR-0442: a refusal ends what a failed start reported — ② or ① `refused` shows no cause, and the plain ① of a
+                //   later handle (a stop's re-add) must not carry it.
+                view.start_cause = None;
                 let version = self.refusal.get();
                 let account = self.refusal.account();
                 // The daemon's text can echo what we sent (the Auth token) — its length only.
@@ -864,9 +938,9 @@ pub(crate) fn emit_broadcast(
         AgentEvent::ProfileListUpdated { profiles } => {
             events.profile_list_updated(profiles);
         }
-        // ADR-0061: every webview mirrors the preset list, so the broadcast is wired through before any frontend listener consumes it.
-        AgentEvent::PresetListUpdated { presets } => {
-            events.preset_list_updated(presets);
+        // ADR-0426
+        AgentEvent::LibraryChanged {} => {
+            events.library_changed();
         }
         // ADR-0394: the PC list slot's peer state — a 1:1 relay; the slot keeps the last one (copies of one connection come in order).
         AgentEvent::PeerStateUpdated { state } => {
@@ -877,6 +951,7 @@ pub(crate) fn emit_broadcast(
         AgentEvent::Error {
             request_id: None,
             message,
+            ..
         } => {
             tracing::warn!(%message, "daemon error event (outside a command round trip)");
         }
@@ -892,8 +967,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use engram_dashboard_protocol::{
-        AgentBackendKind, AgentId, AgentInfo, AgentProfile, AgentStatus, Preset, RequestId,
-        RestoreReport, SubscribeAction, UsageLimitSnapshot, UsageVendorState,
+        AgentBackendKind, AgentId, AgentInfo, AgentProfile, AgentStatus, RequestId, RestoreReport,
+        SubscribeAction, UsageLimitSnapshot, UsageVendorState,
     };
     use engram_dashboard_transport::testing::{
         settle, settle_until, ImmediateHandshake, ManualClock, MemoryNetwork,
@@ -1021,14 +1096,18 @@ mod tests {
     fn statuses(out: &[Routed]) -> Vec<ConnectionStatus> {
         out.iter()
             .filter_map(|r| match r {
-                Routed::Status(s) => Some(*s),
+                Routed::Status(s) => Some(s.clone()),
                 _ => None,
             })
             .collect()
     }
 
     fn status(state: ConnectionState, band: Option<Band>) -> ConnectionStatus {
-        ConnectionStatus { state, band }
+        ConnectionStatus {
+            state,
+            band,
+            cause: None,
+        }
     }
 
     const REFUSED: Band = Band::NotConnected { refused: true };
@@ -1094,6 +1173,7 @@ mod tests {
                     Routed::Status(ConnectionStatus {
                         state: ConnectionState::Reconnecting,
                         band: None,
+                        cause: None,
                     })
                 ] if generation.0 == 1
             ),
@@ -1167,6 +1247,7 @@ mod tests {
                     Routed::Status(ConnectionStatus {
                         state: ConnectionState::Down,
                         band: Some(NOT_CONNECTED),
+                        cause: None,
                     }),
                     Routed::Notice(LinkNotice::Refused {
                         code: CloseCode::HANDSHAKE_REJECTED
@@ -1174,6 +1255,7 @@ mod tests {
                     Routed::Status(ConnectionStatus {
                         state: ConnectionState::Down,
                         band: Some(REFUSED),
+                        cause: None,
                     }),
                 ]
             ),
@@ -1538,6 +1620,7 @@ mod tests {
                     Routed::Status(ConnectionStatus {
                         state: ConnectionState::Down,
                         band: Some(NOT_CONNECTED),
+                        cause: None,
                     })
                 ] if generation.0 == 3
             ),
@@ -1590,6 +1673,7 @@ mod tests {
                         Routed::Status(ConnectionStatus {
                             state: ConnectionState::Down,
                             band: Some(NOT_CONNECTED),
+                            cause: None,
                         }),
                         Routed::Notice(LinkNotice::BudgetExhausted { last: got }),
                     ] if *got == last
@@ -1872,6 +1956,128 @@ mod tests {
         assert_eq!(statuses(&out), [status(Down, Some(NOT_CONNECTED))]);
     }
 
+    // ADR-0442 — a refusal (② or ① `refused`) ends a failed start's cause, so the plain ① of a later handle (a stop's re-add)
+    //   carries none.
+    #[test]
+    fn shows_a_plain_one_with_no_stale_cause_after_a_refusal_and_a_stop() {
+        use ConnectionState::*;
+        for version in [true, false] {
+            let mut st = route_state().with_own_start(Some(1_000));
+            let old = HandleToken::mint();
+            let refusal = slot();
+            let _ = st.adopt(key(), old, refusal.clone());
+            assert!(st
+                .start_failed("protocol version mismatch".to_owned())
+                .is_empty());
+            if version {
+                refusal.set(Some(VersionRefusal {
+                    daemon: PROTOCOL_VERSION - 1,
+                    pid: 7,
+                    start_time: 0,
+                }));
+            }
+            let band = if version {
+                Band::Version { can_stop: true }
+            } else {
+                REFUSED
+            };
+            let out = run(
+                &mut st,
+                old,
+                [rejected("x"), gave_up(GaveUpReason::Rejected)],
+            );
+            assert_eq!(
+                statuses(&out),
+                [status(Down, Some(band))],
+                "version refusal {version}: the refusal shows without the cause"
+            );
+            let new = HandleToken::mint();
+            let _ = st.adopt(key(), new, slot());
+            let out = run(&mut st, new, [connect_failed(unreachable())]);
+            assert_eq!(
+                statuses(&out),
+                [status(Down, Some(NOT_CONNECTED))],
+                "version refusal {version}: a plain ① with no stale cause"
+            );
+        }
+    }
+
+    // ADR-0442 — a start that began before a stop's re-add and fails after it (its failure delayed past the re-add, whose handle has
+    //   no answer yet) leaves no cause on the re-add's first plain ①; a start that began after the re-add keeps its cause.
+    #[test]
+    fn a_start_failure_from_before_a_stops_re_add_is_not_kept() {
+        use ConnectionState::*;
+        let mut st = route_state().with_own_start(Some(1_000));
+        let old = HandleToken::mint();
+        let _ = st.adopt(key(), old, slot());
+        let _ = run(
+            &mut st,
+            old,
+            [rejected("x"), gave_up(GaveUpReason::Rejected)],
+        );
+        let _ = st.start_began();
+        st.stop_re_added();
+        let new = HandleToken::mint();
+        let _ = st.adopt(key(), new, slot());
+        assert!(
+            st.start_failed("protocol version mismatch".to_owned())
+                .is_empty(),
+            "the stale failure changes nothing"
+        );
+        let out = run(&mut st, new, [connect_failed(unreachable())]);
+        assert_eq!(statuses(&out), [status(Down, Some(NOT_CONNECTED))]);
+
+        let _ = st.start_began();
+        let out = st.start_failed("cannot write to the data folder".to_owned());
+        assert_eq!(
+            statuses(&out),
+            [ConnectionStatus {
+                state: Down,
+                band: Some(NOT_CONNECTED),
+                cause: Some("cannot write to the data folder".to_owned()),
+            }],
+            "a start after the re-add reports its cause"
+        );
+    }
+
+    // ADR-0442 — a start failure that comes while the handle's answer is a refusal is not kept: the refusal shows without it, and
+    //   the plain ① of the re-add that follows carries none.
+    #[test]
+    fn a_start_failure_under_a_refusal_is_not_kept_for_the_re_adds_plain_one() {
+        use ConnectionState::*;
+        for version in [true, false] {
+            let mut st = route_state().with_own_start(Some(1_000));
+            let old = HandleToken::mint();
+            let refusal = slot();
+            let _ = st.adopt(key(), old, refusal.clone());
+            if version {
+                refusal.set(Some(VersionRefusal {
+                    daemon: PROTOCOL_VERSION - 1,
+                    pid: 7,
+                    start_time: 0,
+                }));
+            }
+            let _ = run(
+                &mut st,
+                old,
+                [rejected("x"), gave_up(GaveUpReason::Rejected)],
+            );
+            assert!(
+                st.start_failed("protocol version mismatch".to_owned())
+                    .is_empty(),
+                "version refusal {version}: the refusal band shows no cause"
+            );
+            let new = HandleToken::mint();
+            let _ = st.adopt(key(), new, slot());
+            let out = run(&mut st, new, [connect_failed(unreachable())]);
+            assert_eq!(
+                statuses(&out),
+                [status(Down, Some(NOT_CONNECTED))],
+                "version refusal {version}: a plain ① with no stale cause"
+            );
+        }
+    }
+
     #[test]
     fn the_stop_button_is_offered_for_an_older_daemon_that_did_not_start_after_this_app() {
         let refusal = |daemon, start_time| VersionRefusal {
@@ -2041,9 +2247,12 @@ mod tests {
                 epoch: 1,
             },
             AgentEvent::ProfileListUpdated { profiles: vec![] },
+            AgentEvent::LibraryChanged {},
             AgentEvent::Error {
                 request_id: None,
                 message: "x".into(),
+                launch_blocked: None,
+                created_agent_id: None,
             },
         ] {
             let out = route(&mut st, &key(), token, event(4, ev));
@@ -2103,8 +2312,8 @@ mod tests {
         fn profile_list_updated(&self, _profiles: &[AgentProfile]) {
             self.push("profiles".into());
         }
-        fn preset_list_updated(&self, _presets: &[Preset]) {
-            self.push("presets".into());
+        fn library_changed(&self) {
+            self.push("library".into());
         }
         fn usage_limits_updated(
             &self,
@@ -2128,6 +2337,20 @@ mod tests {
                 .expect("no lock is held while the names sink runs");
             log.push(format!("names:{}", names_of(agents)));
         }
+    }
+
+    // ADR-0426: `emit_broadcast` ends in a wildcard arm, so a missing relay compiles — this test is the guard. The
+    //   profile list rides the same broadcast path; both are what a reference-graph view re-asks on.
+    #[test]
+    fn the_library_and_profile_list_broadcasts_reach_the_frontend_port() {
+        let rec = Recorder::default();
+        emit_broadcast(&rec, &rec, &AgentEvent::LibraryChanged {});
+        emit_broadcast(
+            &rec,
+            &rec,
+            &AgentEvent::ProfileListUpdated { profiles: vec![] },
+        );
+        assert_eq!(rec.lines(), ["library", "profiles"]);
     }
 
     #[test]

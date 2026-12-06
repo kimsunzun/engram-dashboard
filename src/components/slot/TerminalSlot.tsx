@@ -205,7 +205,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
   //   so a collapsed axis is pressed to the floor (2 columns · 1 row), and computed values under display:none are not real layout (measured, WebView2: a cell mounted hidden has computed width·height "100%", so fit() read 100px and produced 11×6;
   //   a cell visible then hidden keeps its previous grid because nobody calls fit() while hidden).
   // ★So the dimensions themselves are not inspected★: that grid cannot be told from a normal one by value, and after fit() cols/rows are neither 0 nor NaN (`@xterm/addon-fit` contract) — no outlier marker; so it is split by **when to send** — both branches drop out before reaching fit().
-  // ★The RO callback and onReset are still looser than this decision★ (RO = only when both axes are 0 · onReset = offsetParent only) — a known gap for a one-axis-collapsed box, to be matched when the four send points are folded together (docs/todo/terminal-sizing.md). Do not loosen this decision back to match theirs.
+  // ★The RO callback and onReset are still looser than this decision★ (RO = only when both axes are 0 · onReset = offsetParent only) — a known gap for a one-axis-collapsed box, to be matched when the four send points are folded together (docs/tracking.md T-149). Do not loosen this decision back to match theirs.
   // ☐ Not caught: a visible slot with a sound box whose cell size is still 0 — fit() is a no-op so the previous dimensions go out; no retry, the next layout or visibility event fixes it.
   const sendSizeIfMeasurable = (aid: string, terminal: Terminal) => {
     const container = containerRef.current

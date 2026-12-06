@@ -12,15 +12,13 @@
 // Allowed Hangul:
 //   - `src/i18n/ko.ts` — anywhere except comments (the Korean UI table).
 //   - `src-tauri/src/ui_text.rs` — inside string literals on lines that contain `Lang::Ko` (the Korean arms).
-//   - frontend test files (`src/**/*.test.ts(x)`) — anywhere except comments, test titles (the whole first argument of
-//     `describe` / `it` / `test`) and lines with `console.`.
 //   - a line carrying `hangul-ok`, and the lines between a `hangul-ok-begin` and a `hangul-ok-end` comment line (a
 //     comment that starts with the marker — `// hangul-ok-begin …`, `# hangul-ok-end`; prose that only mentions a
 //     marker opens nothing). An unterminated `hangul-ok-begin` is itself a hit, so a stray marker cannot open the rest
 //     of a file.
 //   - the path text of a file or folder name that holds Hangul, when it follows `/` or `\` (`launch\<name>.bat`) — the
 //     names come from the same file list.
-// Accepted residual (TRD §4): Hangul in a test file's assertion diagnostic or in a multi-line `console.*` argument passes.
+// ADR-0432: frontend test files have no exemption — Korean kept in a test carries a marker like any other code.
 //
 // The rules live in `checkText` and `isSkipped`; the test (`src/util/checkHangul.test.ts`) plants each case in a temp dir.
 // Node standard library only — no dependencies.
@@ -57,13 +55,12 @@ export function isSkipped(rel) {
 }
 
 // ── Lexers ──────────────────────────────────────────────────────────────────────────────────────────
-// Each returns a per-UTF-16-unit class array (0 = code, 1 = comment, 2 = string or template text). The JS/TS lexer also
-//   returns the significant tokens, which the test-title rule reads.
+// Each returns a per-UTF-16-unit class array (0 = code, 1 = comment, 2 = string or template text).
 
 const COMMENT = 1
 const STRING = 2
 
-// No `<` here: `</tag>` is a JSX closing tag (test files are often .tsx), and a regex right after `<` does not occur.
+// No `<` here: `</tag>` is a JSX closing tag, and a regex right after `<` does not occur.
 const REGEX_AFTER = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '>', '~', '^'])
 const REGEX_AFTER_WORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'instanceof', 'yield', 'await'])
 
@@ -85,22 +82,20 @@ export function lexJs(text) {
   // Reads template text from `i` (just after a backtick or a closing `}` of `${`) to the closing backtick or the next `${`.
   const readTemplate = (start) => {
     let j = i
-    // `opens` = the piece starts the template (a backtick), not after a `${…}`; `closes` = it ends the template.
-    const opens = text[start] === '`'
     while (j < n) {
       const c = text[j]
       if (c === '\\') { j += 2; continue }
       if (c === '`') {
         kind.fill(STRING, start, j + 1)
         i = j + 1
-        tokens.push({ type: 'template', start, end: i, opens, closes: true })
+        tokens.push({ type: 'template', start, end: i })
         return
       }
       if (c === '$' && text[j + 1] === '{') {
         kind.fill(STRING, start, j + 2)
         i = j + 2
         braceStack.push(true)
-        tokens.push({ type: 'template', start, end: i, opens, closes: false })
+        tokens.push({ type: 'template', start, end: i })
         return
       }
       j++
@@ -180,7 +175,7 @@ export function lexJs(text) {
       i++
     }
   }
-  return { kind, tokens }
+  return kind
 }
 
 export function lexRust(text) {
@@ -234,61 +229,6 @@ export function lexRust(text) {
 
 // ── Rules ───────────────────────────────────────────────────────────────────────────────────────────
 
-const TEST_FN = new Set(['describe', 'it', 'test'])
-const TEST_MOD_WITH_ARGS = new Set(['each', 'runIf', 'skipIf', 'for', 'extend'])
-
-// Spans of the first argument of `describe` / `it` / `test` calls (with modifiers such as `.skip` · `.each(table)`).
-export function testTitleSpans(tokens) {
-  const spans = []
-  for (let t = 0; t < tokens.length; t++) {
-    const tok = tokens[t]
-    if (tok.type !== 'ident' || !TEST_FN.has(tok.value)) continue
-    const prev = tokens[t - 1]
-    if (prev && prev.type === 'punct' && prev.value === '.') continue
-    let k = t + 1
-    for (;;) {
-      const a = tokens[k]
-      if (a && a.type === 'punct' && a.value === '.' && tokens[k + 1]?.type === 'ident') {
-        const mod = tokens[k + 1].value
-        k += 2
-        if (TEST_MOD_WITH_ARGS.has(mod)) {
-          if (tokens[k]?.type === 'template') { k++; continue } // test.each`table`
-          if (tokens[k]?.type === 'punct' && tokens[k].value === '(') {
-            let depth = 0
-            for (; k < tokens.length; k++) {
-              if (tokens[k].type !== 'punct') continue
-              if (tokens[k].value === '(') depth++
-              else if (tokens[k].value === ')' && --depth === 0) { k++; break }
-            }
-          }
-        }
-        continue
-      }
-      break
-    }
-    if (!(tokens[k]?.type === 'punct' && tokens[k].value === '(')) continue
-    // The title is the whole first argument: up to the `,` or `)` that ends it outside any `(…)` · `[…]` · `{…}` and
-    //   template `${…}` (so `'a' + '…'` and a title on its own line count).
-    let depth = 0
-    let tpl = 0
-    let last = null
-    let ended = false
-    for (let m = k + 1; m < tokens.length; m++) {
-      const tk = tokens[m]
-      if (tk.type === 'template') {
-        tpl += (tk.opens ? 0 : -1) + (tk.closes ? 0 : 1)
-      } else if (tk.type === 'punct') {
-        if (depth === 0 && tpl === 0 && (tk.value === ',' || tk.value === ')')) { ended = true; break }
-        if (tk.value === '(' || tk.value === '[' || tk.value === '{') depth++
-        else if (tk.value === ')' || tk.value === ']' || tk.value === '}') depth--
-      }
-      last = tk
-    }
-    if (ended && last) spans.push([tokens[k + 1].start, last.end])
-  }
-  return spans
-}
-
 /** Returns the names (file or folder) holding Hangul in a file list — the path text that may appear after `/` or `\`. */
 export function hangulNames(relPaths) {
   const names = new Set()
@@ -328,16 +268,9 @@ export function checkText(rel, text, names = []) {
 
   const isKo = rel === 'src/i18n/ko.ts'
   const isUiText = rel === 'src-tauri/src/ui_text.rs'
-  const isFrontTest = rel.startsWith('src/') && /\.test\.tsx?$/.test(rel)
   let kind = null
-  let titleMask = null
-  if (isKo || isFrontTest) {
-    const lexed = lexJs(masked)
-    kind = lexed.kind
-    if (isFrontTest) {
-      titleMask = new Uint8Array(masked.length)
-      for (const [s, e] of testTitleSpans(lexed.tokens)) titleMask.fill(1, s, e)
-    }
+  if (isKo) {
+    kind = lexJs(masked)
   } else if (isUiText) {
     kind = lexRust(masked)
   }
@@ -362,9 +295,6 @@ export function checkText(rel, text, names = []) {
     } else if (isUiText) {
       const koLine = line.includes('Lang::Ko')
       bad = someHangul(line, (col) => !(koLine && kind[lineStart + col] === STRING))
-    } else if (isFrontTest) {
-      bad = line.includes('console.') ||
-        someHangul(line, (col) => kind[lineStart + col] === COMMENT || titleMask[lineStart + col] === 1)
     } else {
       bad = true
     }

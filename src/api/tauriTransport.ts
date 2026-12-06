@@ -2,7 +2,7 @@
 // (Fix-C / Fix-D labels in the body and tests = S14 review fix anchors pointing at the corresponding guard comments.)
 //
 // The frontend talks to the Rust DaemonClient (src-tauri) through this transport; 3 communication planes:
-//  ① control broadcast (list/status/profile): Rust `app.emit(event)` → `listen` → control InboundMessage.
+//  ① control broadcast (list/status/profile/library): Rust `app.emit(event)` → `listen` → control InboundMessage.
 //  ② command upstream: `invoke('forward_daemon_command', { cmd })` → Rust → daemon WS.
 //  ③-a reply downstream (answer to ②): forward_daemon_command return (reply AgentEvent) → control InboundMessage.
 //  ③-b output downstream: per-window Tauri Channel (`subscribe_output` invoke) → raw bytes → decodeOutputFrame → output InboundMessage.
@@ -38,8 +38,9 @@ interface ShellUsageLimitsUpdated {
 /**
  * One `daemon-connection-state` payload or `daemon_connection_state` reply (`ConnectionStatus`), read defensively: an unknown `state` reads as `down`
  * and an unknown `band.kind` as band ① without a cause, each with a warning (TRD S21 trd-3-2-u5 §4-2) — a word the shell adds later is never misread as `connected` or as no band.
+ * `cause` = the shell's last start failure (ADR-0442); anything but a string reads as none.
  */
-function parseConnectionStatus(raw: unknown): { state: ConnectionState; band: Band | null } {
+function parseConnectionStatus(raw: unknown): { state: ConnectionState; band: Band | null; cause: string | null } {
   const status = isRecord(raw) ? raw : {}
   let state: ConnectionState
   if (status.state === 'connected' || status.state === 'reconnecting' || status.state === 'down') {
@@ -48,7 +49,7 @@ function parseConnectionStatus(raw: unknown): { state: ConnectionState; band: Ba
     console.warn(`[TauriTransport] unknown connection state '${String(status.state)}' — treated as down`)
     state = 'down'
   }
-  return { state, band: parseBand(status.band) }
+  return { state, band: parseBand(status.band), cause: typeof status.cause === 'string' ? status.cause : null }
 }
 
 function parseBand(raw: unknown): Band | null {
@@ -78,6 +79,7 @@ function sameBand(a: Band | null, b: Band | null): boolean {
 export class TauriTransport implements Transport {
   private _state: ConnectionState = 'down'
   private _band: Band | null = null
+  private _cause: string | null = null
   private stateListeners = new Set<(s: ConnectionState) => void>()
   private messageCb: ((msg: InboundMessage) => void) | null = null
 
@@ -132,24 +134,30 @@ export class TauriTransport implements Transport {
     return this._band
   }
 
-  private setStatus(s: ConnectionState, band: Band | null): void {
-    if (this._state === s && sameBand(this._band, band)) return
+  /** The shell's last start failure cause (ADR-0442) — `null` = none. Listeners hear a cause change like a band change. */
+  get connectionCause(): string | null {
+    return this._cause
+  }
+
+  private setStatus(s: ConnectionState, band: Band | null, cause: string | null): void {
+    if (this._state === s && sameBand(this._band, band) && this._cause === cause) return
     this._state = s
     this._band = band
+    this._cause = cause
     for (const cb of this.stateListeners) cb(s)
   }
 
   // ── Applying the shell's connection status (the single source of truth) ────────────────────────
-// The one path the `daemon-connection-state` event handler and the self-heal pull share (both carry the shell's `ConnectionStatus` {state, band}).
+// The one path the `daemon-connection-state` event handler and the self-heal pull share (both carry the shell's `ConnectionStatus` {state, band, cause}).
 //
 // Idempotent (FIX 5): when already connected (wasConnected) the output Channel is not registered again — an overlapping self-heal pull and real event register once per transition.
 //   The self-heal feeds its reply here at once; an event landing between its query and reply makes the stateVersion compare drop the pull result (the event wins; see selfHeal).
   private applyConnectionStatus(raw: unknown): void {
-    const { state, band } = parseConnectionStatus(raw)
+    const { state, band, cause } = parseConnectionStatus(raw)
     // Version bump (FIX 5): +1 on every applied call even when setStatus is a no-op (same state) — the fact that an event came must be marked for selfHeal.
     this.stateVersion += 1
     const wasConnected = this._state === 'connected'
-    this.setStatus(state, band)
+    this.setStatus(state, band, cause)
     if (state === 'connected' && !wasConnected) {
       this.registerOutputChannel().catch((err: unknown) => {
         console.warn('[TauriTransport] output Channel registration failed:', err)
@@ -242,12 +250,10 @@ export class TauriTransport implements Transport {
           })
         }),
       )
+      // ADR-0426: bare — the payload carries nothing.
       registered.push(
-        await listen<unknown>('preset-list-updated', (e) => {
-          this.messageCb?.({
-            kind: 'control',
-            event: { PresetListUpdated: { presets: e.payload } },
-          })
+        await listen<unknown>('library-changed', () => {
+          this.messageCb?.({ kind: 'control', event: { LibraryChanged: {} } })
         }),
       )
       // The shell emits to every webview; the target is picked by the payload's `labels` (windows that have a usage slot) — dropped if its own label is not in it.
@@ -407,15 +413,15 @@ export class TauriTransport implements Transport {
     return this.connectPromise
   }
 
-  // ── explicit spawn entry point (ADR-0021 §1) ──────────────────────────────────────────
-// Calls Rust DaemonClient.connect() (may spawn) through invoke.
+  // ── explicit connect (ADR-0021 §1) ──────────────────────────────────────────
+// Calls Rust DaemonClient.connect() through invoke — attach-only: the shell's one start (`daemon_start`) is the only spawn (ADR-0442).
 //
 // ★Re-entry guard (Fix-C ①)★: if a doConnect is in progress (connectPromise), reuse its promise — overwriting it would send a duplicate `daemon_connect` invoke and make Rust raise the generation twice.
-//   The meaning of start (explicit spawn intent = closedByUser reset) is kept either way: after the user closed it, start again must allow reconnecting.
+//   The meaning of start (explicit connect intent = closedByUser reset) is kept either way: after the user closed it, start again must allow reconnecting.
   start(): Promise<void> {
     if (this._state === 'connected') return Promise.resolve()
     this.closedByUser = false
-    // Even if the one in progress was ensure (no-spawn), start's spawn intent is already reflected by the closedByUser reset — if that ensure fails and retries, the next call takes the spawn path.
+    // Even if the one in progress was ensure, start's intent is already reflected by the closedByUser reset — if that ensure fails and retries, the next call takes the connect path.
     if (this.connectPromise) return this.connectPromise
     this.connectPromise = this.doConnect(true)
     return this.connectPromise
@@ -426,13 +432,13 @@ export class TauriTransport implements Transport {
   //   Setting `connected` after the invoke resolves could diverge from Rust's real state (stale discard · reconnect).
   // ★Close generation guard (Fix-C ①)★: if close() cuts in during the invoke await (myGen != generation), the guard keeps a stale doConnect from wrongly clearing connectPromise (finally).
   // Failures propagate as is (the ensureReady/start caller catches).
-  private async doConnect(allowSpawn: boolean): Promise<void> {
+  private async doConnect(explicit: boolean): Promise<void> {
     const myGen = this.generation
     try {
       // ★Register listeners idempotently *before* the invoke (order load-bearing)★: on connect success Rust emits `daemon-connection-state="connected"` and *then* resolves the invoke;
       // attaching after the resolve can miss that event and leave _state stuck at 'down'.
       await this.registerListeners()
-      await invoke(allowSpawn ? 'daemon_connect' : 'daemon_ensure')
+      await invoke(explicit ? 'daemon_connect' : 'daemon_ensure')
       // ★Generation guard★: if close() cut in during the invoke await, this connection is stale. State and Channel revival are already blocked (u5 is the single source; close() removed its listeners),
       //   so there is no extra side effect — it just drops out quietly.
       if (myGen !== this.generation || this.closedByUser) {
@@ -507,7 +513,7 @@ export class TauriTransport implements Transport {
       console.warn('[TauriTransport] daemon_close failed:', e)
     })
     // An explicit close shows no band (TRD S21 trd-3-2-u5 R7), and its listener is gone, so the shell's status never arrives here.
-    this.setStatus('down', null)
+    this.setStatus('down', null, null)
   }
 
   // ProtocolClient takes the transport in its constructor and listener registration is async, so init is called separately (or awaited in clientFactory).

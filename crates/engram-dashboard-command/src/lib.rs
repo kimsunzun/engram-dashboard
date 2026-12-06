@@ -2,7 +2,8 @@
 //!
 //! Holds only the envelope · error vocabulary · declaration macro · table · routing. Commands themselves are declared **next to the
 //!   producer module**
-//! (`agent` = `agent.*`, `daemon` = `peer.*`, `src-tauri` = `window/tab/slot`).
+//! (`agent` = `agent.*` · `usage.*` · `library.*` · `preset.*`, `daemon` = `peer.*`, `src-tauri` = `window/tab/slot`; the daemon also
+//!   plugs real handlers into agent's declarations).
 //!
 //! ## Three invariants (break them and this crate loses its reason to exist)
 //!
@@ -20,16 +21,15 @@
 //! [`declare_commands!`] declaration · [`CommandTable`] own table · [`Roster`] registry · [`route`] 3-step delivery ·
 //! [`CommandTable::check_args`] entrance-only argument check · [`command_specs`] all declarations linked into this binary.
 //!
-//! ## Known planned items (read before starting Step 2)
+//! ## Known limits
 //!
 //! - **The entrance check is not called by the wiring (ADR-0157).** [`CommandTable::check_args`] is called only on **surfaces typed by
 //!   people·LLMs** — inside [`route`] it would hard-fail old owners on new fields
 //!   from a newer-version caller, killing additive evolution (TRD §4-③). Per-surface guidance text is appended by the adapter.
 //!
-//! - **The envelope types do not implement ts-rs.** `protocol`'s wire messages are all `#[derive(TS)]`, so adding
-//!   [`CommandEnvelope`]·[`CommandReply`]·[`RequestId`]·[`CommandDecl`] to that enum as variants
-//!   **stops binding generation with a compile error.** Not taking ts-rs is intended (minimal dependencies); Step 2 must choose "add ts-rs
-//!   to the tool crate" or "cover it in `protocol` with `#[ts(type = …)]`" — a wire contract decision.
+//! - **The envelope types do not implement ts-rs** (intended — minimal dependencies). `protocol` carries them as raw JSON
+//!   (`Box<RawValue>`) with a hand-written `#[ts(type = …)]` (ADR-0272); putting [`CommandEnvelope`]·[`CommandReply`]·[`RequestId`]·
+//!   [`CommandDecl`] into a `#[derive(TS)]` wire enum as typed fields fails to compile.
 //! - **The panic net is not reached in production processes** — see [`route`]'s panic net (ADR-0292 · ADR-0293); it lives in test builds
 //!   without the hook.
 // ADR-0155
@@ -56,10 +56,15 @@ pub use roster::{OwnerLookup, OwnerLookupSource, Roster, RosterEntry};
 pub use route::route;
 pub use spec::{
     catalog_json, command_specs, duplicate_command_names, lint_spec, spec_item_json, spec_of,
-    CommandDecl, CommandSpec, Effect, LinkedSpec, COMMON_ERRORS,
+    CommandDecl, CommandSpec, DeadlineClass, Effect, LinkedSpec, COMMON_ERRORS,
 };
 pub use table::{blocking_handler, CommandFuture, CommandHandler, CommandTable, TableError};
 
 /// Used by the declaration macro when it builds linker-collected items — keeps consuming crates from depending on `inventory` directly.
 #[doc(hidden)]
 pub use inventory;
+
+/// The declaration macro's `Json` field type expands to `serde_json::Value` through this path, so a declaring
+/// crate need not depend on `serde_json` itself.
+#[doc(hidden)]
+pub use serde_json;

@@ -9,7 +9,7 @@
 //!   default, and has neither topmost nor a way to close the dialog from outside.
 //!
 //! Windows only for now: outside Windows [`ask_approval`] is `Unsupported` without trying (no OS code); the behaviour defined for other
-//!   OSes (a native dialog where a display exists, [`ApprovalAnswer::NoDesktop`] otherwise) is built with T-118 / T-119.
+//!   OSes (a native dialog where a display exists, [`ApprovalAnswer::NoDesktop`] otherwise) is built with T-174 / T-175.
 
 // ADR-0266, ADR-0394
 

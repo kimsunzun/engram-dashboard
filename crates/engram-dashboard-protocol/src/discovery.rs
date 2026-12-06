@@ -15,6 +15,8 @@
 
 use serde::{Deserialize, Serialize};
 
+/// ★Scripts read these fields by name★ (`scripts/engram.mjs`, `scripts/rebuild-run-{debug,release}.bat`) — renaming or removing one breaks them. A reader must
+///   open daemon.json with a share mode that allows the daemon's write access (daemon `instance.rs` header) or it fails with error 32.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DaemonInfo {
     pub pid: u32,
@@ -23,8 +25,9 @@ pub struct DaemonInfo {
     /// The port the daemon actually bound (random).
     pub port: u16,
     pub protocol_version: u32,
-    /// The daemon process's start time (Windows GetProcessTimes creation FILETIME: 100-ns intervals since 1601-01-01 UTC). It tells PID reuse
-    /// apart (PID alive AND creation time matches). 0 = unknown.
+    /// The daemon process's start time on the scale of platform `process::process_creation_time` (Windows GetProcessTimes creation
+    /// FILETIME: 100-ns intervals since 1601-01-01 UTC; unix values are described there). It tells PID reuse apart (PID alive AND
+    /// creation time matches). 0 = unknown.
     ///
     /// ★wire compatibility★: an appended field — old readers ignore it; an old daemon.json without it parses via `#[serde(default)]` (0), and 0 makes
     /// liveness decide by PID survival alone, so a live daemon is not wrongly declared stale.

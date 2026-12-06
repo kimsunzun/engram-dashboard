@@ -1,5 +1,5 @@
 //! Where a daemon is and which credential it takes (TRD S21 trd-3 §3-6 — the seam that replaced the old `DaemonDiscovery`).
-//! - [`EndpointSource::ensure`] may spawn a daemon; [`EndpointSource::current`] never does. Only the first connection calls `ensure`, outside `Registry::add`; every dial calls `current` (`link::dialer`) — so a reconnect cannot wake a daemon by construction (ADR-0021).
+//! - [`EndpointSource::current`] reads where the daemon is and never spawns one; every dial calls it (`link::dialer`). The link has no spawn path at all — only the one start does (`daemon_client::start`, ADR-0442) — so no connect, reconnect or attach can wake a daemon by construction (ADR-0021).
 //! - `current` returns why there is no usable endpoint instead of `None`, because the dialer treats the reasons differently (D25 ① · D20 ①): only a sharing violation falls back to the last-known address, a version mismatch is a terminal refusal, everything else is one failed attempt.
 //! - The credential is this account's token file, read after `daemon.json` (ADR-0395). A live record whose token file cannot be read is still
 //!   dialed — the account check on that connection ([`EndpointSource::verify_server`]) is what tells "another account's daemon" apart; the
@@ -8,10 +8,10 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use std::sync::Arc;
 
+use engram_dashboard_platform::process::ProcessIdentity;
 use engram_dashboard_protocol::{DaemonInfo, Secret};
 use engram_dashboard_transport::{Address, SocketEnds};
 
@@ -19,10 +19,7 @@ use super::account::{verify_server, Accounts, CheckFailure, OsAccounts};
 use super::wire::json_class;
 use super::DaemonKey;
 use crate::discovery::layout::DAEMON_FILE;
-use crate::discovery::{
-    check_acceptable, AcceptCheck, DataLayout, DiscoveryError, PidLiveness, RealLiveness,
-    StartFailure,
-};
+use crate::discovery::{check_acceptable, AcceptCheck, DataLayout, PidLiveness, RealLiveness};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
@@ -31,6 +28,8 @@ pub struct Endpoint {
     /// This account's token for that daemon; `None` = its token file could not be read (the dialer still checks the listener's account,
     ///   then fails the attempt without sending anything).
     pub credential: Option<Secret>,
+    /// The daemon the record names there — its pid and start time as recorded (`start_time` 0 = it could not read its own).
+    pub daemon: ProcessIdentity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,12 +49,34 @@ pub enum Current {
 }
 
 pub trait EndpointSource: Send + Sync {
-    /// `Err` carries the typed start refusal the band shows when the search was refused before a spawn (ADR-0399).
-    fn ensure(&self, timeout: Duration) -> Result<Endpoint, StartFailure>;
     fn current(&self) -> Current;
     /// Whether the server end of a connection just dialed to this source's endpoint runs under this app's OS account — asked after every
     ///   dial, before the token goes out (ADR-0395). Blocking (OS tables). `ends` = the dialed link's TCP ends.
     fn verify_server(&self, ends: Option<SocketEnds>) -> Result<(), CheckFailure>;
+    /// The endpoint the record `info` names for `key`, with this source's credential for it — the start's attach seeds its
+    ///   registration with it (`LinkClient::attach_found`). Default: no credential (the dialer then fails the attempt without sending
+    ///   anything and the next dial reads [`Self::current`]); [`LocalEndpointSource`] reads this account's token file (ADR-0395).
+    fn endpoint_for(&self, key: DaemonKey, info: DaemonInfo) -> Endpoint {
+        endpoint_of(key, info, None)
+    }
+}
+
+/// The endpoint of `key` that a daemon record names, with `credential` — this account's token for it, read from the token file after
+///   the record (ADR-0395); the record itself carries none.
+pub(crate) fn endpoint_of(
+    key: DaemonKey,
+    info: DaemonInfo,
+    credential: Option<Secret>,
+) -> Endpoint {
+    Endpoint {
+        key,
+        address: Address::new(format!("ws://{}:{}", info.host, info.port)),
+        credential,
+        daemon: ProcessIdentity {
+            pid: info.pid,
+            start_time: info.start_time,
+        },
+    }
 }
 
 /// The local daemon of one data folder (`daemon.json`). It reads the file itself instead of through `discovery::FileReader`, which turns the read error into text and loses the `io::Error` that tells a sharing violation apart (D25 ①).
@@ -93,11 +114,7 @@ impl LocalEndpointSource {
 
     /// The endpoint of the record `info` — its token read now, after the record (ADR-0395).
     fn endpoint(&self, info: DaemonInfo) -> Endpoint {
-        Endpoint {
-            key: self.key.clone(),
-            address: Address::new(format!("ws://{}:{}", info.host, info.port)),
-            credential: self.token(),
-        }
+        endpoint_of(self.key.clone(), info, self.token())
     }
 
     /// This account's token, or `None` (logged) — another account's live daemon leaves no file of ours, so this is not an error yet.
@@ -151,24 +168,6 @@ impl LocalEndpointSource {
 }
 
 impl EndpointSource for LocalEndpointSource {
-    fn ensure(&self, timeout: Duration) -> Result<Endpoint, StartFailure> {
-        let exe = crate::discovery::locate_daemon_exe()?;
-        // console = false: a windowless spawn, as the shell has always spawned its daemon.
-        match crate::discovery::ensure_daemon(&self.data_dir, &exe, timeout, false) {
-            Ok(info) => Ok(self.endpoint(info)),
-            Err(e) => {
-                if let DiscoveryError::VersionMismatch { daemon, expected } = &e {
-                    tracing::warn!(
-                        daemon,
-                        expected,
-                        "the local daemon speaks another protocol version — not connecting"
-                    );
-                }
-                Err(e.into())
-            }
-        }
-    }
-
     fn current(&self) -> Current {
         let path = DataLayout::new(&self.data_dir).daemon_file();
         self.judge(std::fs::read(path))
@@ -176,6 +175,10 @@ impl EndpointSource for LocalEndpointSource {
 
     fn verify_server(&self, ends: Option<SocketEnds>) -> Result<(), CheckFailure> {
         verify_server(self.accounts.as_ref(), ends)
+    }
+
+    fn endpoint_for(&self, key: DaemonKey, info: DaemonInfo) -> Endpoint {
+        endpoint_of(key, info, self.token())
     }
 }
 
@@ -253,6 +256,10 @@ mod tests {
                 key: DaemonKey::new("local"),
                 address: Address::new("ws://127.0.0.1:5123"),
                 credential: Some(Secret::new(TOKEN)),
+                daemon: ProcessIdentity {
+                    pid: 4242,
+                    start_time: 0,
+                },
             })
         );
     }

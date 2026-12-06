@@ -51,7 +51,7 @@ The code is not signed, so a SmartScreen warning may appear on first launch.
 
 Node.js 22.12+ (the tests depend on flagless `require(ESM)`) · Rust stable · Windows are required.
 
-The release build (`launch\빌드.bat` · `scripts/build-release.ps1`) additionally needs cargo-about 0.9.2 (`cargo install cargo-about --locked --features cli --version 0.9.2`) and `npm install` — see [scripts/README.md](scripts/README.md). Node 22.22.2+ or 24.15+ is recommended (anything lower only gives an engine warning at install time).
+The release build (`launch\build.bat` · `scripts/build-release.ps1`) additionally needs cargo-about 0.9.2 (`cargo install cargo-about --locked --features cli --version 0.9.2`) and `npm install` — see [scripts/README.md](scripts/README.md). Node 22.22.2+ or 24.15+ is recommended (anything lower only gives an engine warning at install time).
 
 ```bash
 git clone https://github.com/kimsunzun/engram-dashboard.git
@@ -64,7 +64,8 @@ The list of launchers and how to run builds and tests are in [scripts/README.md]
 
 ## Documentation
 
-- [Architecture](docs/reference/architecture.md) — modules, connections, runtime invariants
+- [Architecture](https://kimsunzun.github.io/engram-dashboard/architecture.html) — overview page: the three processes, crate dependencies, and how input, output and commands flow (English / Korean)
+- [architecture.md](docs/reference/architecture.md) — the canonical text for contributors: cross-crate wiring and runtime invariants
 - [Documentation index](docs/README.md) — all documents, including design decisions and development logs
 
 ## License

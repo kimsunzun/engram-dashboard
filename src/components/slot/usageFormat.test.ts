@@ -135,25 +135,25 @@ describe('age · stale · expired', () => {
 // ── Phrasing ──
 describe('time text', () => {
   it('remaining time — rounds up by minute · does not go below 1 minute', () => {
-    expect(formatDuration(1)).toBe('1분')
-    expect(formatDuration(60)).toBe('1분')
-    expect(formatDuration(61)).toBe('2분')
-    expect(formatDuration(3_600)).toBe('1시간')
-    expect(formatDuration(7_980)).toBe('2시간 13분')
-    expect(formatDuration(86_400 * 3 + 7_200)).toBe('3일 2시간')
-    expect(formatDuration(86_400)).toBe('1일')
+    expect(formatDuration(1)).toBe('1m')
+    expect(formatDuration(60)).toBe('1m')
+    expect(formatDuration(61)).toBe('2m')
+    expect(formatDuration(3_600)).toBe('1h')
+    expect(formatDuration(7_980)).toBe('2h 13m')
+    expect(formatDuration(86_400 * 3 + 7_200)).toBe('3d 2h')
+    expect(formatDuration(86_400)).toBe('1d')
   })
 
   it('age — just now · N minutes ago · N hours ago · N days ago', () => {
-    expect(formatAge(59)).toBe('방금')
-    expect(formatAge(60)).toBe('1분 전')
-    expect(formatAge(3_599)).toBe('59분 전')
-    expect(formatAge(3_600 * 5)).toBe('5시간 전')
-    expect(formatAge(86_400 * 2)).toBe('2일 전')
+    expect(formatAge(59)).toBe('Just now')
+    expect(formatAge(60)).toBe('1m ago')
+    expect(formatAge(3_599)).toBe('59m ago')
+    expect(formatAge(3_600 * 5)).toBe('5h ago')
+    expect(formatAge(86_400 * 2)).toBe('2d ago')
   })
 
   it('time is the Intl locale format (R28) — 24-hour 「HH:MM」', () => {
-    const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    const clock = new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
     expect(formatClock(NOW)).toBe(clock.format(new Date(NOW * 1000)))
   })
 })
@@ -168,7 +168,7 @@ describe('reset time', () => {
     expect(formatResetAt(at(9, 30, 21, 5), at(9, 30, 9, 0))).toBe('21:05')
     expect(formatResetAt(at(10, 1, 1, 48), at(9, 30, 9, 0))).toBe('10/1 01:48')
     expect(formatResetAt(at(10, 3, 1, 48), at(9, 30, 9, 0))).toBe('10/3 01:48')
-    expect(formatResetAt(at(10, 1, 1, 48), at(9, 30, 9, 0))).not.toMatch(/[일월화수목금토]/)
+    expect(formatResetAt(at(10, 1, 1, 48), at(9, 30, 9, 0))).not.toMatch(/Mon|Tue|Wed|Thu|Fri|Sat|Sun/)
   })
 
   it('around midnight — if the date changes it attaches the date · until the end of the same day only the time', () => {
@@ -190,8 +190,8 @@ describe('reset time', () => {
 
   it('the name of the reset time (tooltip · assistive tech) = 「reset 」 + the same rule — common to small display · popup (regardless of window kind · no ↻ symbol)', () => {
     const now = at(9, 30, 22, 0)
-    expect(formatResetClock(at(9, 30, 23, 58), now)).toBe('리셋 23:58')
-    expect(formatResetClock(at(10, 1, 1, 48), now)).toBe('리셋 10/1 01:48')
+    expect(formatResetClock(at(9, 30, 23, 58), now)).toBe('Resets at 23:58')
+    expect(formatResetClock(at(10, 1, 1, 48), now)).toBe('Resets at 10/1 01:48')
     expect(formatResetClock(at(10, 1, 1, 48), now)).not.toContain('↻')
   })
 })
@@ -202,18 +202,18 @@ describe('status sentence', () => {
 
   it('five state phrases — Ready has no sentence', () => {
     expect(statusSentence({ kind: 'Ready' }, 0, NOW)).toBeNull()
-    expect(statusSentence({ kind: 'NotInstalled', detail: null }, 0, NOW)).toBe('설치 안 됨')
-    expect(statusSentence({ kind: 'NeedsLogin', detail: null }, 0, NOW)).toBe('로그인 필요')
-    expect(statusSentence({ kind: 'Unavailable', detail: null }, 0, NOW)).toBe('이 계정의 한도 정보를 받을 수 없음')
+    expect(statusSentence({ kind: 'NotInstalled', detail: null }, 0, NOW)).toBe('Not installed')
+    expect(statusSentence({ kind: 'NeedsLogin', detail: null }, 0, NOW)).toBe('Sign-in required')
+    expect(statusSentence({ kind: 'Unavailable', detail: null }, 0, NOW)).toBe('Limit information is unavailable for this account')
     expect(statusSentence({ kind: 'Failed', next_attempt_in_secs: 300, detail: null }, 0, NOW)).toBe(
-      `조회 실패 · 다음 시도 ${at(300)}`,
+      `Could not fetch · next try at ${at(300)}`,
     )
-    expect(statusSentence({ kind: 'Rejected', retry_in_secs: 720, detail: null }, 0, NOW)).toBe('거절됨 — 12분 뒤')
+    expect(statusSentence({ kind: 'Rejected', retry_in_secs: 720, detail: null }, 0, NOW)).toBe('Rejected — retry in 12m')
   })
 
   it('the Unavailable phrase does not assert a cause (§6 #20)', () => {
     const s = statusSentence({ kind: 'Unavailable', detail: null }, 0, NOW)!
-    expect(s).not.toMatch(/로그아웃|API 키|한도가 없는/)
+    expect(s).not.toMatch(/log(ged)?[ -]?out|sign(ed)?[ -]?out|API key|no limit/i)
   })
 
   it('upstream raw text as is without translation · company name not repeated · code in parentheses after the source', () => {
@@ -224,18 +224,18 @@ describe('status sentence', () => {
         0,
         NOW,
       ),
-    ).toBe(`조회 실패 — 응답: ${upstream} · 다음 시도 ${at(60)}`)
+    ).toBe(`Could not fetch — Response: ${upstream} · next try at ${at(60)}`)
     expect(
       statusSentence(
         { kind: 'NeedsLogin', detail: { kind: 'rpc_error', code: -32600, upstream: 'Unauthorized' } },
         0,
         NOW,
       ),
-    ).toBe('로그인 필요 — 응답 (-32600): Unauthorized')
+    ).toBe('Sign-in required — Response (-32600): Unauthorized')
     // The raw text of not-installed may be an execution error, not the company's response.
     expect(
       statusSentence({ kind: 'NotInstalled', detail: { kind: 'spawn', code: null, upstream: 'program not found' } }, 0, NOW),
-    ).toBe('설치 안 됨 — 오류: program not found')
+    ).toBe('Not installed — Error: program not found')
   })
 
   it('without raw text (kind) · with only code (kind · code)', () => {
@@ -245,10 +245,10 @@ describe('status sentence', () => {
         0,
         NOW,
       ),
-    ).toBe(`조회 실패 (timeout) · 다음 시도 ${at(60)}`)
+    ).toBe(`Could not fetch (timeout) · next try at ${at(60)}`)
     expect(
       statusSentence({ kind: 'NeedsLogin', detail: { kind: 'rpc_error', code: -32001, upstream: null } }, 0, NOW),
-    ).toBe('로그인 필요 (rpc_error · -32001)')
+    ).toBe('Sign-in required (rpc_error · -32001)')
   })
 
   it('refusal — detail after the head\'s wait time · raw text joined with 「·」 (so 「—」 does not overlap)', () => {
@@ -258,45 +258,45 @@ describe('status sentence', () => {
         0,
         NOW,
       ),
-    ).toBe('거절됨 — 2분 뒤 (rate_limited)')
+    ).toBe('Rejected — retry in 2m (rate_limited)')
     expect(
       statusSentence(
         { kind: 'Rejected', retry_in_secs: 120, detail: { kind: 'rate_limited', code: 429, upstream: 'Too Many' } },
         0,
         NOW,
       ),
-    ).toBe('거절됨 — 2분 뒤 · 응답 (429): Too Many')
+    ).toBe('Rejected — retry in 2m · Response (429): Too Many')
     expect(
       statusSentence(
         { kind: 'Rejected', retry_in_secs: 120, detail: { kind: 'rate_limited', code: null, upstream: 'slow down' } },
         0,
         NOW,
       ),
-    ).toBe('거절됨 — 2분 뒤 · 응답: slow down')
+    ).toBe('Rejected — retry in 2m · Response: slow down')
   })
 
   it('refusal wait is human-language time — there is no 「in 1440 min」·「in 0 min」', () => {
     const rejected = (secs: number, elapsed = 0) =>
       statusSentence({ kind: 'Rejected', retry_in_secs: secs, detail: null }, elapsed, NOW)
-    expect(rejected(4_800)).toBe('거절됨 — 1시간 20분 뒤')
-    expect(rejected(86_400)).toBe('거절됨 — 1일 뒤')
-    expect(rejected(720, 300)).toBe('거절됨 — 7분 뒤')
-    expect(rejected(60, 600)).toBe('거절됨 — 1분 뒤')
+    expect(rejected(4_800)).toBe('Rejected — retry in 1h 20m')
+    expect(rejected(86_400)).toBe('Rejected — retry in 1d')
+    expect(rejected(720, 300)).toBe('Rejected — retry in 7m')
+    expect(rejected(60, 600)).toBe('Rejected — retry in 1m')
   })
 
   it('the next attempt points to the same moment reduced by the time elapsed since receipt', () => {
     expect(statusSentence({ kind: 'Failed', next_attempt_in_secs: 600, detail: null }, 240, NOW)).toBe(
-      `조회 실패 · 다음 시도 ${at(360)}`,
+      `Could not fetch · next try at ${at(360)}`,
     )
   })
 
   it('one line = company name + sentence · short name = without detail·number', () => {
-    expect(statusLine('Claude', '로그인 필요')).toBe('Claude 로그인 필요')
+    expect(statusLine('Claude', 'Sign-in required')).toBe('Claude: Sign-in required')
     expect(stateHead({ kind: 'Ready' }, 0)).toBeNull()
     expect(stateHead({ kind: 'Failed', next_attempt_in_secs: 60, detail: { kind: 'x', code: 1, upstream: 'y' } }, 0)).toBe(
-      '조회 실패',
+      'Could not fetch',
     )
-    expect(stateHead({ kind: 'Rejected', retry_in_secs: 600, detail: null }, 0)).toBe('거절됨 — 10분 뒤')
+    expect(stateHead({ kind: 'Rejected', retry_in_secs: 600, detail: null }, 0)).toBe('Rejected — retry in 10m')
   })
 })
 

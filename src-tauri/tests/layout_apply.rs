@@ -28,8 +28,9 @@ use uuid::Uuid;
 use engram_dashboard_lib::commands::popout::{popup_label, PopupCounter};
 use engram_dashboard_lib::layout::apply::{
     self, AgentSpawner, DockDest, DockOutcome, DockRequest, LabelSource, LayoutEvents, MoveFailed,
-    MoveStep, NewWindow, SpareClaim, SubscriptionSync, TabBarSpot, TargetDest, TargetDockError,
-    TargetDockRequest, TargetError, WindowHost, WindowPlace, WindowTabsPayload,
+    MoveStep, NewWindow, SpareClaim, SpawnRefusal, SpawnedAgent, SubscriptionSync, TabBarSpot,
+    TargetDest, TargetDockError, TargetDockRequest, TargetError, WindowHost, WindowPlace,
+    WindowTabsPayload,
 };
 use engram_dashboard_lib::layout::bands::{attach_share, PointCss, SizeCss};
 use engram_dashboard_lib::layout::dock::{DockAnchor, DockSide, DOCK_NEW_SHARE};
@@ -195,7 +196,13 @@ struct Host {
     vanished: Mutex<Vec<String>>,
     /// If true, `close` only records — a window removed from the model while its OS window remains (TRD S26-window-chrome §2-3).
     close_does_nothing: AtomicBool,
+    /// No UI exists — as the real port: `require_ui` · `open` · `open_at` · `move_window` refuse with [`NO_UI`] and `claim_spare` asks no pool. Each refusal is journaled as `refused:<method>`.
+    no_ui: AtomicBool,
 }
+
+/// The refusal text this fake port answers with no UI.
+const NO_UI: &str =
+    "the Engram UI is not open (test port) — open it with window.showAll, then retry";
 
 impl Host {
     fn new(state: &LayoutState, fail_open: bool, journal: Journal) -> Self {
@@ -218,7 +225,16 @@ impl Host {
             generation: AtomicU32::new(0),
             vanished: Mutex::new(Vec::new()),
             close_does_nothing: AtomicBool::new(false),
+            no_ui: AtomicBool::new(false),
         }
+    }
+
+    fn ui(&self, method: &str) -> Result<(), String> {
+        if !self.no_ui.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.journal.note(format!("refused:{method}"));
+        Err(NO_UI.to_string())
     }
 
     // Blows up if the same claim ticket or a different one is received.
@@ -276,11 +292,13 @@ impl WindowHost for Host {
     // Must come before entering the model: all three new-window places open the window first (TRD S21-slot-docking §3-9 · ADR-0299).
     fn open(&self, label: &str) -> Result<(), String> {
         self.probe.assert_outside("WindowHost::open");
+        self.ui("open")?;
         self.opening("open", label)
     }
 
     fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
         self.probe.assert_outside("WindowHost::open_at");
+        self.ui("open_at")?;
         self.opened_at
             .lock()
             .unwrap()
@@ -290,6 +308,7 @@ impl WindowHost for Host {
 
     fn claim_spare(&self) -> Option<SpareClaim> {
         self.probe.assert_outside("WindowHost::claim_spare");
+        self.ui("claim_spare").ok()?;
         self.claims_asked.fetch_add(1, Ordering::Relaxed);
         let label = self.spare.lock().unwrap().take()?;
         let claim = SpareClaim {
@@ -317,6 +336,10 @@ impl WindowHost for Host {
     // Contract = port docs: position → size, stops at the first failure; an empty field skips that step.
     fn move_window(&self, label: &str, at: &WindowPlace) -> Result<(), MoveFailed> {
         self.probe.assert_outside("WindowHost::move_window");
+        self.ui("move_window").map_err(|error| MoveFailed {
+            step: MoveStep::Position,
+            error,
+        })?;
         self.moves.lock().unwrap().push((label.to_string(), *at));
         if let Some(hook) = self.during_move.lock().unwrap().take() {
             hook(&self.probe.0);
@@ -358,6 +381,11 @@ impl WindowHost for Host {
             || (self.opened.lock().unwrap().iter().any(|l| l == label)
                 && !self.closed.lock().unwrap().iter().any(|l| l == label))
     }
+
+    fn require_ui(&self) -> Result<(), String> {
+        self.probe.assert_outside("WindowHost::require_ui");
+        self.ui("require_ui")
+    }
 }
 
 // Wraps the real issuer rather than replacing it: the inner one keeps label monotonicity and this shell only adds a view of the call position. Today's implementation is pure, so only this probe pins that place — a state-touching one would deadlock with `Destroyed → cleanup_popup_window → state.0.lock()`.
@@ -375,7 +403,7 @@ impl LabelSource for Labels {
 
 struct Spawner {
     probe: Probe,
-    reply: Result<String, String>,
+    reply: Result<SpawnedAgent, SpawnRefusal>,
     calls: AtomicUsize,
     cwds: Mutex<Vec<String>>,
     /// Did the chosen backend reach the port — the call count alone cannot tell.
@@ -385,14 +413,23 @@ struct Spawner {
 
 impl Spawner {
     fn ok(state: &LayoutState, agent: Uuid) -> Self {
-        Spawner::new(state, Ok(agent.to_string()))
+        Spawner::new(
+            state,
+            Ok(SpawnedAgent {
+                id: agent.to_string(),
+                notices: Vec::new(),
+            }),
+        )
     }
 
     fn failing(state: &LayoutState) -> Self {
-        Spawner::new(state, Err("spawn failed: daemon refused".to_string()))
+        Spawner::new(
+            state,
+            Err("spawn failed: daemon refused".to_string().into()),
+        )
     }
 
-    fn new(state: &LayoutState, reply: Result<String, String>) -> Self {
+    fn new(state: &LayoutState, reply: Result<SpawnedAgent, SpawnRefusal>) -> Self {
         Spawner {
             probe: Probe::new(state),
             reply,
@@ -413,7 +450,7 @@ impl AgentSpawner for Spawner {
         &'a self,
         cwd: String,
         backend: Option<AgentBackendKind>,
-    ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<SpawnedAgent, SpawnRefusal>> + Send + 'a>> {
         Box::pin(async move {
             // An await inside the lock would make the command future lose `Send` and not compile; this probe checks the same wall as the sibling port.
             self.probe.assert_outside("AgentSpawner::spawn_by_cwd");
@@ -1569,6 +1606,93 @@ fn set_slot_content_replaces_content() {
     assert_eq!(w.layout_events(), 1);
 }
 
+/// `referenceGraph.show` with no viewer open puts one into the empty slot of main's active tab and says where.
+#[test]
+fn open_reference_graph_fills_an_empty_slot_of_mains_active_tab() {
+    let w = World::new();
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+
+    let opened = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap();
+
+    assert_eq!(
+        (opened.window.as_str(), opened.slot, opened.opened),
+        (MAIN_WINDOW_LABEL, slot, true)
+    );
+    assert_eq!(
+        tree::find_slot(&w.snapshot(view).layout, slot),
+        Some(&SlotContent::ReferenceGraph)
+    );
+    assert_eq!(w.layout_events(), 1);
+}
+
+/// Two first `show` calls that both saw no viewer: the second open finds the first one's viewer under the lock and
+/// answers it (`opened: false`) instead of opening another in main's second empty slot.
+#[test]
+fn a_second_open_answers_the_viewer_the_first_opened_instead_of_opening_another() {
+    let w = World::new();
+    let view = w.main_active();
+    let first = w.empty_slot(view);
+    let second =
+        apply::split_slot(&w.state, &w.subs, &w.ev, view, first, SplitDir::LeftRight).unwrap();
+    let events = w.layout_events();
+
+    let a = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap();
+    let b = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap();
+
+    assert!(a.opened);
+    assert_eq!(
+        (b.window.as_str(), b.slot, b.opened),
+        (MAIN_WINDOW_LABEL, a.slot, false)
+    );
+    let layout = w.snapshot(view).layout;
+    let graphs = [first, second]
+        .into_iter()
+        .filter(|s| tree::find_slot(&layout, *s) == Some(&SlotContent::ReferenceGraph))
+        .count();
+    assert_eq!(graphs, 1, "one viewer");
+    assert_eq!(
+        w.layout_events(),
+        events + 1,
+        "the second open changes nothing"
+    );
+}
+
+/// An open past the request's deadline changes nothing — the caller has already been answered `TIMEOUT`.
+#[test]
+fn open_reference_graph_past_its_deadline_changes_nothing() {
+    let w = World::new();
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+
+    let err =
+        apply::open_reference_graph(&w.state, &w.subs, &w.ev, Some(std::time::Instant::now()))
+            .unwrap_err();
+
+    assert!(err.contains("deadline"), "err={err}");
+    assert_eq!(
+        tree::find_slot(&w.snapshot(view).layout, slot),
+        Some(&SlotContent::Empty)
+    );
+    assert_eq!(w.layout_events(), 0);
+}
+
+/// No empty slot in main's active tab: refused with the way out (`layout.setSlotContent` into an occupied area).
+#[test]
+fn open_reference_graph_without_an_empty_slot_names_layout_set_slot_content() {
+    let w = World::new();
+    let (_view, _slot, _content) = w.view_with_filled_slot();
+
+    let err = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap_err();
+
+    assert!(err.contains("no empty slot"), "err={err}");
+    assert!(
+        err.contains("layout.setSlotContent <area> --content ReferenceGraph"),
+        "err={err}"
+    );
+    assert_eq!(w.layout_events(), 1, "only the fill above");
+}
+
 #[test]
 fn set_slot_content_unknown_view_is_err() {
     let w = World::new();
@@ -2422,9 +2546,9 @@ async fn spawn_into_rejects_an_unknown_backend_before_spawning() {
     .await
     .unwrap_err();
 
-    assert!(err.contains("Not spawned"), "err={err}");
+    assert!(err.message.contains("Not spawned"), "err={err}");
     assert!(
-        err.contains("claude") && err.contains("codex"),
+        err.message.contains("claude") && err.message.contains("codex"),
         "must say what works: {err}"
     );
     assert_eq!(spawner.calls(), 0, "★rejected before the spawn★");
@@ -2532,7 +2656,7 @@ async fn spawn_into_rejects_slot_without_tab_before_spawning() {
     .await
     .unwrap_err();
 
-    assert!(err.contains("Not spawned"), "err={err}");
+    assert!(err.message.contains("Not spawned"), "err={err}");
     assert_eq!(spawner.calls(), 0, "orphan-tab guard = pre-spawn");
 }
 
@@ -2565,7 +2689,7 @@ async fn spawn_into_reports_live_agent_when_placement_fails() {
         "the spawn already happened (no hard rollback)"
     );
     assert!(
-        err.contains(&agent.to_string()),
+        err.message.contains(&agent.to_string()),
         "the living agent id is embedded in the error to prevent an invisible agent: err={err}"
     );
 }
@@ -2597,7 +2721,7 @@ async fn spawn_into_takes_the_window_from_the_tab_and_refuses_a_foreign_one_befo
         .await
         .unwrap_err();
         assert_eq!(never.calls(), 0, "{tab}: does not spawn");
-        assert!(err.contains("Not spawned"), "err={err}");
+        assert!(err.message.contains("Not spawned"), "err={err}");
         assert_eq!(w.version(), version);
     }
 
@@ -2616,7 +2740,7 @@ async fn spawn_into_takes_the_window_from_the_tab_and_refuses_a_foreign_one_befo
     )
     .await
     .unwrap();
-    assert_eq!(placed.out, agent.to_string());
+    assert_eq!(placed.out.id, agent.to_string());
     assert_eq!(
         (placed.at.window.as_str(), placed.at.view),
         (label.as_str(), foreign_tab)
@@ -2644,7 +2768,10 @@ async fn spawn_into_propagates_spawn_failure_untouched() {
     .await
     .unwrap_err();
 
-    assert_eq!(err, "spawn failed: daemon refused");
+    assert_eq!(
+        err,
+        SpawnRefusal::from("spawn failed: daemon refused".to_string())
+    );
     assert_eq!(
         apply::list_tabs(&w.state, MAIN_WINDOW_LABEL)
             .unwrap()
@@ -2661,7 +2788,7 @@ async fn spawn_into_propagates_spawn_failure_untouched() {
 async fn spawn_into_passes_a_daemon_refusal_through_without_placing() {
     let w = World::new();
     let refusal = "backend 'codex' is a known word, but this surface does not create it now — test reason. Not spawned.";
-    let spawner = Spawner::new(&w.state, Err(refusal.to_string()));
+    let spawner = Spawner::new(&w.state, Err(refusal.to_string().into()));
 
     let err = apply::spawn_into(
         &w.state,
@@ -2687,7 +2814,7 @@ async fn spawn_into_passes_a_daemon_refusal_through_without_placing() {
         &[Some(AgentBackendKind::Codex)],
         "the chosen word reached the port"
     );
-    assert_eq!(err, refusal, "the daemon text comes back as is");
+    assert_eq!(err.message, refusal, "the daemon text comes back as is");
     assert_eq!(
         apply::list_tabs(&w.state, MAIN_WINDOW_LABEL)
             .unwrap()
@@ -2697,6 +2824,107 @@ async fn spawn_into_passes_a_daemon_refusal_through_without_placing() {
         "on refusal no tab is made either"
     );
     assert_eq!(w.resyncs(), 0);
+}
+
+/// ★The daemon's structured refusal reaches the caller whole★ (ADR-0348) — the block reasons and the created-asleep id
+/// travel next to the text, and the agent the daemon left asleep is not placed (it did not start).
+#[tokio::test]
+async fn spawn_into_passes_the_structured_daemon_refusal_through_without_placing() {
+    let w = World::new();
+    let asleep = Uuid::new_v4();
+    let refusal = SpawnRefusal {
+        message: format!("INTERNAL: agent 'a' ({asleep}) was created but did not start"),
+        launch_blocked: serde_json::json!({ "reasons": [{ "kind": "missing" }] })
+            .as_object()
+            .cloned(),
+        created_agent_id: Some(asleep),
+        live_agent_id: None,
+        notices: Vec::new(),
+    };
+    let spawner = Spawner::new(&w.state, Err(refusal.clone()));
+
+    let err = apply::spawn_into_placed(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        &spawner,
+        None,
+        None,
+        None,
+        Some("claude".to_string()),
+        "C:/tmp".to_string(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(err, refusal);
+    assert_eq!(
+        apply::list_tabs(&w.state, MAIN_WINDOW_LABEL)
+            .unwrap()
+            .tabs
+            .len(),
+        1,
+        "the asleep agent is not placed"
+    );
+    assert_eq!(w.resyncs(), 0);
+}
+
+/// The notices of a spawn ride on its outcome — placed, or refused at placement (M11: the daemon may have recorded them
+/// as shown, so a placement failure must not drop them).
+// ADR-0348
+#[tokio::test]
+async fn the_spawn_notices_reach_the_caller_placed_or_not() {
+    let notices = vec![serde_json::json!({ "code": "skipped-field", "args": {}, "text": "t" })];
+    let started = |agent: Uuid| SpawnedAgent {
+        id: agent.to_string(),
+        notices: notices.clone(),
+    };
+
+    let w = World::new();
+    let agent = Uuid::new_v4();
+    let spawner = Spawner::new(&w.state, Ok(started(agent)));
+    let placed = apply::spawn_into_placed(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        &spawner,
+        None,
+        None,
+        None,
+        None,
+        "C:/tmp".to_string(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(placed.out, started(agent));
+
+    let w = World::new();
+    let main = w.main_active();
+    let taken = w.empty_slot(main);
+    w.put_agent(main, taken);
+    let agent = Uuid::new_v4();
+    let spawner = Spawner::new(&w.state, Ok(started(agent)));
+    let err = apply::spawn_into_placed(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        &spawner,
+        None,
+        Some(main),
+        Some(taken),
+        None,
+        "C:/tmp".to_string(),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.message.contains(&agent.to_string()), "{err}");
+    assert_eq!(err.notices, notices, "placement failed after the spawn");
+    assert_eq!(
+        err.live_agent_id,
+        Some(agent.to_string()),
+        "the running agent, by id"
+    );
+    assert_eq!((err.launch_blocked, err.created_agent_id), (None, None));
 }
 
 // ── set_split_ratio (ADR-0227 — the layout notification only on Applied) ──────
@@ -6157,7 +6385,7 @@ async fn spawn_into_at_places_the_agent_in_the_slot_the_word_picks() {
     )
     .await
     .unwrap();
-    let (id, found) = (placed.out, placed.at);
+    let (id, found) = (placed.out.id, placed.at);
     assert_eq!(id, agent.to_string());
     assert_eq!(found, at(MAIN_WINDOW_LABEL, main, Some(right)));
     assert_eq!(
@@ -6590,4 +6818,134 @@ fn a_reused_detach_whose_tab_left_and_whose_window_closed_answers_moved_by_targe
         );
         assert_invariants(&w);
     }
+}
+
+// ── No UI (ADR-0447) — the port refuses and the model stays as it was ─────────────────────────
+
+impl World {
+    fn without_ui(&self) {
+        self.host.no_ui.store(true, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn with_no_ui_create_window_is_refused_and_changes_nothing() {
+    let w = World::new();
+    let spare = w.prewarm();
+    let (version, resyncs) = (w.version(), w.resyncs());
+    w.forget();
+    w.without_ui();
+
+    let err = apply::create_window(&w.state, &w.subs, &w.ev, &w.host, &w.labels).unwrap_err();
+
+    assert_eq!(err, NO_UI);
+    assert_eq!(w.journal.take(), ["refused:claim_spare", "refused:open"]);
+    assert_eq!(w.version(), version);
+    assert_eq!(w.resyncs(), resyncs);
+    assert_eq!(apply::list_windows(&w.state).unwrap(), [MAIN_WINDOW_LABEL]);
+    assert_eq!(
+        w.host.spare.lock().unwrap().as_deref(),
+        Some(spare.as_str()),
+        "the pool was not asked"
+    );
+}
+
+// `move_slot` asks once at its start: no label, no claim, no phase A (its resync and temporary View), no open or existence check.
+#[test]
+fn with_no_ui_a_slot_move_is_refused_before_phase_a_into_a_new_or_an_existing_window() {
+    for existing in [false, true] {
+        let w = World::new();
+        let target = existing.then(|| w.popup());
+        let (view, slot, content) = w.view_with_filled_slot();
+        let spare = w.prewarm();
+        let (version, views, resyncs) = (w.version(), w.view_count(), w.resyncs());
+        w.forget();
+        w.without_ui();
+
+        let err = apply::move_slot_to_window(
+            &w.state,
+            &w.subs,
+            &w.ev,
+            &w.host,
+            &w.labels,
+            view,
+            slot,
+            target.clone(),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            err, NO_UI,
+            "not \"target window not found\" — existing={existing}"
+        );
+        assert_eq!(
+            w.journal.take(),
+            ["refused:require_ui"],
+            "existing={existing}"
+        );
+        assert_eq!(
+            w.resyncs(),
+            resyncs,
+            "phase A did not run — existing={existing}"
+        );
+        assert_eq!(
+            w.view_count(),
+            views,
+            "no temporary View — existing={existing}"
+        );
+        assert_eq!(w.version(), version, "existing={existing}");
+        assert_eq!(
+            tree::find_slot(&w.snapshot(view).layout, slot),
+            Some(&content),
+            "existing={existing}"
+        );
+        assert_eq!(
+            w.host.spare.lock().unwrap().as_deref(),
+            Some(spare.as_str()),
+            "existing={existing}"
+        );
+    }
+}
+
+#[test]
+fn with_no_ui_a_docking_new_window_is_refused_and_changes_nothing() {
+    let w = World::new();
+    let source = apply::create_tab(&w.state, &w.subs, &w.ev, MAIN_WINDOW_LABEL, None).unwrap();
+    let (version, resyncs) = (w.version(), w.resyncs());
+    w.forget();
+    w.without_ui();
+
+    let out = w.dock(source, DockDest::NewWindow { at: AT }, FocusPolicy::Reveal);
+
+    assert!(
+        matches!(&out, Err(DockError::WindowOpen(e)) if e == NO_UI),
+        "{out:?}"
+    );
+    assert_eq!(w.journal.take(), ["refused:claim_spare", "refused:open_at"]);
+    assert_eq!(w.version(), version);
+    assert_eq!(w.resyncs(), resyncs);
+    assert_eq!(w.owner(source).as_deref(), Some(MAIN_WINDOW_LABEL));
+    assert_invariants(&w);
+}
+
+#[test]
+fn with_no_ui_a_reuse_dock_is_refused_before_the_window_moves() {
+    let w = World::new();
+    let (label, view) = w.lone_popout();
+    let version = w.version();
+    w.forget();
+    w.without_ui();
+
+    let out = w.dock(view, DockDest::NewWindow { at: AT }, FocusPolicy::Reveal);
+
+    assert!(
+        matches!(&out, Err(DockError::WindowOpen(e)) if e.contains(NO_UI)),
+        "{out:?}"
+    );
+    assert_eq!(w.journal.take(), ["refused:move_window"]);
+    assert!(w.host.steps().is_empty(), "no setter ran");
+    assert!(w.host.placed.lock().unwrap().is_empty());
+    assert_eq!(w.version(), version);
+    assert_eq!(w.owner(view).as_deref(), Some(label.as_str()));
+    assert_invariants(&w);
 }

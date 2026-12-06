@@ -1,6 +1,6 @@
 # TRD — Boundary refactoring 1-3: gather OS code into the `platform` crate (S21)
 
-> Status: **4th edition (2026-10-04) — decisions reflected (§7 · §8).** Not a single line of code has changed yet.
+> Status: **Implemented · 2026-10-06** (merge `cf693f41`) · **4th edition (2026-10-04) — decisions reflected (§7 · §8).** Not a single line of code has changed yet.
 > ★**Start order — 1-3 starts only after 1-1 (base generic helpers) is merged**★ (the files overlap heavily — §5 Prerequisites · §5-3). **Unifying atomic writes (`write_atomic`) waits until storage P3 lands on master** (§5 U-W).
 > **Revision (2026-10-04, decisions reflected):** ① Turned the three choices of §7 into a decision record — user delegation (2026-10-04 「알아서 진행해」) → adopted the 3rd edition's recommendation: **D1 = (a) do not split the `windows` feature · D2 = `engram-dashboard-platform` · D3 = B (only the OS layer in platform · neutral handle `ProcessGroup` · `RetiringSignal` in the agent adapter `agent/src/transport/process_group.rs`)** ② Aligned the whole document to the single branch D3=B — the description of branch A was reduced to one paragraph, 「왜 A 가 아닌가」, in §3-4 (§2-2 · §2-5 · §3-4 · §3-8 · §5-1 U3 · §5-2 · §5-3 · §6) ③ Newly wrote the list of amendments to be recorded in ADR-0275 (§8 — 0274 is written by another branch) ④ Aligned the four decisions of the sibling 1-1 (S2=(e) reclaim without a warning · N1 feature name `test-support` · C4=(a) the fake clock is inside base `time` · C5=(b) transport → base goes to stage 3) to this document (§3-8 · §4-3 · §5 Prerequisites · §5-1 U5) ⑤ Moved 「미검 · 열린 것」 to §9.
 > **Revision (2026-10-03, 2nd-round review reflected):** ① Wrote out the weak-handle creation path of D3=B to the end — the stdio `process_group()` puts `RetiringSignal::of(&self.retiring)` on top of `GroupRef` of `GroupOwner::downgrade()` and wraps it in the agent adapter (without the retiring flag, leftover cleanup loses its stop condition) · if B, the test helper `new_group` stays in the agent adapter's test support and platform `testing` exports only the four OS-level helpers · also wrote the same place for A (§2-2 · §2-5 · §3-4 · §3-8 · U3 · §7) ② discovery still uses base after 1-3 — 1-1, which lands first, makes discovery `Clock` a sub-trait of base `time::Clock` (ADR-0269 decision 3-2). What drops out of the 「링크된다」 description of base is only `net` (§4-1 · §4-3 · §5-1 U1 · §6) ③ Stated the `codex/transport.rs` overlap with 1-1 by 「1-1 의 U3b 범위」 instead of by count (§5 Prerequisites) ④ U3's `usage/process.rs` part = five `crate::platform` references (three operational · two test) (§5-1) ⑤ Added `thread_lock.rs:1236` to the U1 pointers (§5-1) ⑥ Added the CLAUDE.md net gate 2b line to the places to fix (§4-3 · §6).
@@ -92,7 +92,7 @@
 ### 2-3. To keep
 
 - **Files with test branches only** (every branch is under that file's `#[cfg(test)]` · `#[cfg(all(test, windows))]` module · `tests/`): agent `backend/claude/{leftover.rs, mod.rs, usage_probe.rs}` · `backend/codex/{mod.rs, transport.rs(6198~)}` · `backend/codex/thread_lock.rs:1222` · `backend/mod.rs:1595` · `manager.rs:3063~` · `session.rs:1213` · `usage/scratch.rs` · `transport/pty.rs:682 · 783` · `transport/stdio.rs:559~` · base `logging/mod.rs:618` · daemon `messaging_host.rs` · net `portfile.rs` · net `instance.rs:319 · 333` (test module) · discovery `lib.rs:1553 · 2754 · 2828` · agent 8 · daemon 1 · discovery 1 files under `tests/`. ★The first `#[cfg(test)]` (1059) of `backend/claude/mod.rs` is not a module but a single item★ — cutting at 「첫 `#[cfg(test)]` 뒤 = 시험」 misclassifies operational branch R4 (1829) as a test. This table cuts at the start line of the test **module** (1967).
-- **Harness bins · examples · harness modules** (ADR-0266 「근거」 — not included in operational builds): daemon `src/bin/roundtrip_smoke.rs:905` · `src/bin/saturation_pilot.rs:1657` (both `required-features = ["test-harness"]`) · agent `examples/spike.rs` · `examples/spike_breakaway.rs` · ★daemon `src/experiment/transcript.rs:69-70` `claude_projects_dir` (R7 of the 1st edition — a third copy of the home directory, chosen at runtime in the order `USERPROFILE` → `HOME` without `cfg`)★. The 1st edition counted this as operational, but the entire `experiment` module sits behind `#[cfg(feature = "test-harness")]` (`daemon/src/lib.rs:17-18` · the only caller = `saturation_pilot`). Since the rule is to leave harnesses in place, we do not move it — moving it would follow the meaning of R4 · R5 (Windows = `USERPROFILE` only) and remove the `HOME` fallback on Windows.
+- **Harness bins · examples · harness modules** (ADR-0266 「Rationale」 — not included in operational builds): daemon `src/bin/roundtrip_smoke.rs:905` · `src/bin/saturation_pilot.rs:1657` (both `required-features = ["test-harness"]`) · agent `examples/spike.rs` · `examples/spike_breakaway.rs` · ★daemon `src/experiment/transcript.rs:69-70` `claude_projects_dir` (R7 of the 1st edition — a third copy of the home directory, chosen at runtime in the order `USERPROFILE` → `HOME` without `cfg`)★. The 1st edition counted this as operational, but the entire `experiment` module sits behind `#[cfg(feature = "test-harness")]` (`daemon/src/lib.rs:17-18` · the only caller = `saturation_pilot`). Since the rule is to leave harnesses in place, we do not move it — moving it would follow the meaning of R4 · R5 (Windows = `USERPROFILE` only) and remove the `HOME` fallback on Windows.
 - **Binary attributes · build scripts:** the `windows_subsystem` of `daemon/src/main.rs:9` · `src-tauri/src/main.rs:2` (a crate-level linker attribute — cannot be moved to another crate) · `src-tauri/build.rs` (host ≠ target, so it reads `CARGO_CFG_TARGET_OS` at runtime rather than `cfg` — ADR-0174).
 - **Comments only:** net `src/lib.rs:44 · 91` (quotes `cfg(unix)` in prose).
 
@@ -104,11 +104,11 @@
 
 | Record | Actual (measured `0ef6292`) |
 |---|---|
-| Memo §1 · ADR-0230 「영향」: `daemon/src/lib.rs:96,146` (app · CLI, two places) | There is **one** operational branch, `daemon/src/lib.rs:109` (the CLI). There is no place that branched on the app name. |
+| Memo §1 · ADR-0230 「Consequences」: `daemon/src/lib.rs:96,146` (app · CLI, two places) | There is **one** operational branch, `daemon/src/lib.rs:109` (the CLI). There is no place that branched on the app name. |
 | Memo §1: `discovery/src/lib.rs:1119-1320` · `:981` | `1060-1323` (starting with the COM classification) · `987`. |
 | Memo §1: `agent/src/manager.rs:75` · `backend/claude/mod.rs:1012` · `backend/mod.rs:44,136` · `codex/transport.rs:177` | `77` · `1829` · `46-60, 138` · `183`. |
 | Memo §1: 「셸(`src-tauri/src`)에는 OS 분기가 없다」 | There is a `src-tauri/src/fsutil.rs:107` operational branch (ADR-0266's re-measurement already reflects it — only the memo is stale). |
-| ADR-0266 「맥락」 · re-measurement list | The three copies of 「창 없이 띄우기」 (§2-1) are not in the list. (The third copy of the home directory, `daemon/src/experiment/transcript.rs:69`, is not there either, but since it is harness-only it matches the harness rule in ADR 「근거」 — §2-3.) |
+| ADR-0266 「Context」 · re-measurement list | The three copies of 「창 없이 띄우기」 (§2-1) are not in the list. (The third copy of the home directory, `daemon/src/experiment/transcript.rs:69`, is not there either, but since it is harness-only it matches the harness rule in ADR 「Rationale」 — §2-3.) |
 | ADR-0266 decision 6 「`platform/process_group.rs:118-119`」 | The `Weak<JobObjectHandle>` field is `117-118` (trivial). |
 | 「agent 의 `windows` feature 가 platform 으로 옮겨 간다」, which CLAUDE.md 「의존성」 implies | agent `examples/spike*.rs` uses the `windows` crate **directly** (`rg -l 'windows::(Win32|Wdk|core)' crates`) — since `cargo test` compiles the examples, agent must keep `windows` **as a dev-dependency** (§3-9). `spike.rs` also uses `portable-pty`, so it cannot move to platform. |
 | ADR-0266 decision 6 「Job Object 래퍼와 `ProcessGroup` 을 한 덩이로 옮긴다」 | It does not end with two files — leftover's real-process tests use `crate::platform::process_group::tests::{new_group, open_gate, spawn_gated_cmd, wait_until, is_ping}` and the `#[cfg(test)]` constructor `ProcessGroup::detached` (`leftover.rs:4221 · 6571` · `claude/mod.rs:6357-6359`). Across the crate boundary `#[cfg(test)]` is not visible, so the four OS-level helpers (`spawn_gated_cmd` · `open_gate` · `wait_until` · `is_ping` — currently `windows.rs:729-758`) are opened with a feature flag. `new_group` and `detached` build the agent-side `ProcessGroup` · `RetiringSignal`, so they stay in the agent adapter's test support (D3 = B · §3-8). |
@@ -128,7 +128,7 @@
 [package]
 name = "engram-dashboard-platform"
 
-# ★워크스페이스 crate 를 여기 적지 않는다★ — base 도 아니다(ADR-0266 「거부한 대안」 둘째 · ADR-0268).
+# ★워크스페이스 crate 를 여기 적지 않는다★ — base 도 아니다(ADR-0266 「Rejected alternatives」 둘째 · ADR-0268).
 [dependencies]
 tracing = "0.1"          # Drop 경로처럼 돌려줄 곳이 없는 실패만 직접 찍는다(ADR-0266 결정 9)
 
@@ -294,7 +294,7 @@ pub fn spawn_outside_job(exe: &Path, console: bool) -> Result<(), DetachedSpawnE
 | daemon | agent · base · command · discovery · messaging · net · protocol | same + **platform** (`current_process_start_time` · `exe_file_name` · `default_shell`) |
 | shell (`engram-dashboard`) | agent · base · command · discovery · net · protocol | **no change** (platform is reached only transitively through discovery. A direct dependency appears at U-W) |
 
-### 4-2. New gates — platform (ADR-0266 「영향」)
+### 4-2. New gates — platform (ADR-0266 「Consequences」)
 
 ```bash
 # ① 워크스페이스 의존 상한 → 정확히 1줄(자기 자신). windows · tracing 은 접두가 달라 세지 않는다.
@@ -451,7 +451,7 @@ rg -l "^(?:[^/]|/[^/])*?\b(cfg!?|cfg_attr)\((?:[^)]|\([^()]*\))*?\b(windows|unix
 8. **Crate headers · manifest comments** — base `src/lib.rs` header (tenants · gate ③ · 「왜 바닥 crate 인가」 · `:35` remove only `net` from the link description) · base `Cargo.toml` description · net `src/lib.rs` gate 2 · 3 sections · agent `Cargo.toml:21` comment · `agent/src/transport/input_queue.rs:41` · `backend/codex/thread_lock.rs:6` · the `engram_dashboard_base::platform` path in the `process_tree` head comment · ★root `Cargo.toml` head comment (`:2` 「멤버 10」 · base = 「로깅·PID 판정」 · `:12-13` 「로깅 + PID 판정만 담는 잎 crate」)★ · ★net `Cargo.toml` dependency-rule comment (`:43-45` 「지금 그 조건을 만족하는 것은 protocol·base」 · `:73-77` edge history · `:135` 「base 의 `platform::` 헬퍼」)★ · ★discovery `Cargo.toml:19`'s forward closure `{net, base, protocol}`★ · the base-line comment of discovery `Cargo.toml:12-14` (the reason for sharing liveness moves to the platform line — the base dependency itself stays because of 1-1's `time::Clock`).
 9. **ADR** — record the amendments of §8 in the new ADR-0275 and stamp the ADRs being amended (numbering · stamping · linking = the `/adr` skill, 0274 is written by another branch). ★**Only this item is recorded before U0 starts — recorded on 2026-10-04 (together with the 1-1 part in one ADR · §8)**★ — it is not the part of each unit or U8 (CLAUDE.md 「설계 결정 기록」 — large decisions are recorded as soon as they are made). What goes stale only in paths (end of §8) is fixed by each unit when it moves those paths.
 10. **Memo `docs/refactoring/architecture-discussion-2026-09-26.md`** — the line numbers in the §1 table (§2-5) · 「셸에는 OS 분기가 없다」 · the processed marker for the first line of §11.
-11. **Code anchors** — `// ADR-0266` on the platform crate header and the group-owner · handle types (ADR-0266 「영향」). Add `// ADR-0275` to those two (`GroupOwner` · `GroupRef`) and to the head of the agent adapter `transport/process_group.rs` (the adapter together with the current `// ADR-0262`).
+11. **Code anchors** — `// ADR-0266` on the platform crate header and the group-owner · handle types (ADR-0266 「Consequences」). Add `// ADR-0275` to those two (`GroupOwner` · `GroupRef`) and to the head of the agent adapter `transport/process_group.rs` (the adapter together with the current `// ADR-0262`).
 
 ---
 
@@ -468,7 +468,7 @@ rg -l "^(?:[^/]|/[^/])*?\b(cfg!?|cfg_attr)\((?:[^)]|\([^()]*\))*?\b(windows|unix
 ### D1. Whether to split the `windows` binding into per-capability cargo features (ADR-0266 「열린 것」) → (a)
 
 - **What was chosen:** one `windows` dependency of platform with the union features (§3-9). The cost = when the consumers that use only PID decisions (net · discovery) are built **standalone**, the Job · Restart Manager · WMI bindings are compiled too (compile time — the linker drops unused functions · unmeasured statement · §9).
-- **Reason:** in workspace builds · `cargo test --workspace` features are merged in one go and agent turns them all on, so the gain exists only for `-p` standalone builds (the same observation as ADR-0175 「거부한 대안」 option C — the shell takes the daemon as a dev-dependency, so they merge). And the two 「PID 만 쓰는 소비자」 that ADR-0266 named are about to disappear — net is stripped in 3-3, and discovery is split into daemon · shell in 2-2. The remaining consumers are only the daemon (turns all of them on through agent anyway) and the shell (uses WMI · stopping · PID, and takes the daemon as a dev-dependency).
+- **Reason:** in workspace builds · `cargo test --workspace` features are merged in one go and agent turns them all on, so the gain exists only for `-p` standalone builds (the same observation as ADR-0175 「Rejected alternatives」 option C — the shell takes the daemon as a dev-dependency, so they merge). And the two 「PID 만 쓰는 소비자」 that ADR-0266 named are about to disappear — net is stripped in 3-3, and discovery is split into daemon · shell in 2-2. The remaining consumers are only the daemon (turns all of them on through agent anyway) and the shell (uses WMI · stopping · PID, and takes the daemon as a dev-dependency).
 - **Rejected:**
   - (b) per-capability features (`process` · `group` · `file-holders` · `spawn` …) · default empty (precedent: net `server`) — each capability would carry `#[cfg(feature = …)]` inside platform, CI would gain feature-combination gates (the net 5a · 5b form), and tests would split per capability. The only gain is the standalone build time above.
   - (c) a for now, b when a condition is met (trigger = a consumer not linked together with agent shows measured compile cost · recorded as T-) — the net · discovery that would be such consumers are about to disappear, so there is nothing left to watch.
@@ -508,30 +508,30 @@ rg -l "^(?:[^/]|/[^/])*?\b(cfg!?|cfg_attr)\((?:[^)]|\([^()]*\))*?\b(windows|unix
    - **What changes:** `windows.rs` is moved not whole but without the domain constant `LEFTOVER_EXIT_CODE = 0x7440` of claude leftover cleanup (`windows.rs:53` — the exit code that leftover cleanup gives to a process it has finished, ADR-0262 decision 6 · G2). platform's `terminate_raw` takes the exit code as an argument and the constant goes back to the agent leftover-cleanup side — **decision 3 wins.** ADR-0262 also gets `Amended by` attached by this item.
    - **Rejected alternative:** moving the constant whole — a domain value would enter platform (§2-5).
    - **Reason:** decision 3 is itself the criterion that separates OS code from domain knowledge. Even when it takes the value as an argument, `terminate_raw` remains one OS call · no logging, so the leftover-cleanup lock rule (ADR-0262 decision 8) is unchanged. ★「통째로 옮길 수 있게」 is text that came from a user decision (2026-09-29)★ — its substance (`windows.rs` is a leaf that uses only the `windows` crate and io) stays; what changes is only that one constant goes out as an argument.
-4. **ADR-0266 「영향」 「열린 것 — `windows` crate feature 를 기능별 cargo feature 로 나눌지」**
+4. **ADR-0266 「Consequences」 「열린 것 — `windows` crate feature 를 기능별 cargo feature 로 나눌지」**
    - **What changes:** closed — we do not split (D1 (a)). One `windows` dependency of platform with the union, and platform's only cargo feature is `test-support`.
    - **Rejected alternative:** (b) per-capability features · default empty · (c) a for now, b when a condition is met (§7 D1).
    - **Reason:** §7 D1.
-5. **The crate-name placeholder of ADR-0266** (the `<platform>` of the gate command in 「영향」)
+5. **The crate-name placeholder of ADR-0266** (the `<platform>` of the gate command in 「Consequences」)
    - **What changes:** filled with `engram-dashboard-platform` (D2).
    - **Rejected alternative:** `engram-dashboard-os` · `engram-dashboard-sys` (§7 D2).
    - **Reason:** §7 D2.
-6. **ADR-0266 「영향」 invariant 「`#[cfg(windows)]` · `cfg!(windows)` 는 platform crate 안에만」 and the timing of decision 8 (「이 단계(1-3)로 온다 — platform 이 생긴 뒤에 합친다」)** — this comes not from D1~D3 but from this TRD's scope decision (user 「알아서」 2026-10-03 → main-session recommendation · §1).
+6. **ADR-0266 「Consequences」 invariant 「`#[cfg(windows)]` · `cfg!(windows)` 는 platform crate 안에만」 and the timing of decision 8 (「이 단계(1-3)로 온다 — platform 이 생긴 뒤에 합친다」)** — this comes not from D1~D3 but from this TRD's scope decision (user 「알아서」 2026-10-03 → main-session recommendation · §1).
    - **What changes:** one time-limited exception — `cfg!(windows)` of shell `src-tauri/src/fsutil.rs:107` stays until U-W (after storage P3 lands on master), and in the meantime is on the expected list of the invariant gate (§4-4). The work of decision 8 (merging the several copies of atomic write into platform `fs`) is within 1-3 but goes after P3.
    - **Rejected alternative:** move now — storage P3 changes the same file heavily (`write_atomic_unless` · `copy_atomic` · `copy_aside` · new `retry_denied` — §2-4).
    - **Reason:** if it is moved before P3, the same file must be adjusted again when P3 lands.
 
 **Nothing to fix (checked):**
 
-- **ADR-0175** — ADR-0266 has already amended the platform side of decisions 1 · 2 and of the first item of 「거부한 대안」. D1 (a) rests on the same observation as that ADR's rejection of option C (features are merged in the workspace), and D2 follows that ADR's rejection of `-sys` — no wording conflicts.
+- **ADR-0175** — ADR-0266 has already amended the platform side of decisions 1 · 2 and of the first item of 「Rejected alternatives」. D1 (a) rests on the same observation as that ADR's rejection of option C (features are merged in the workspace), and D2 follows that ADR's rejection of `-sys` — no wording conflicts.
 - **ADR-0218** — ADR-0266 has already amended the home of decision 11 (agent `platform`). On top of that, this TRD only decides the location of `file_holders` · `process_tree` (→ platform `process::subtree` · name is a draft), and leaves the lock directory · 「파일 이름 = 스레드 id」 knowledge in `backend/codex` (that half of decision 11 · ADR-0266 decision 3) — no wording conflicts.
 
-**Only paths · facts go stale — not an amendment** (record them as facts in 「근거」 of ADR-0275 and do not fix the old ADR bodies · on the code side the `// ADR-` anchors follow):
+**Only paths · facts go stale — not an amendment** (record them as facts in 「Rationale」 of ADR-0275 and do not fix the old ADR bodies · on the code side the `// ADR-` anchors follow):
 
 - ADR-0262 「OS 조각」 · 「[구현] 고른 것」's `platform/windows.rs` · `process_group.rs` paths → platform `group/windows.rs` · agent `transport/process_group.rs`.
-- ADR-0230 「관련」 · 「영향」's precedent path `backend/mod.rs:44` (`console_command`) → platform `shell::console_command` (name is a draft).
-- `crates/engram-dashboard-agent/src/platform` of ADR-0218 「관련」 → platform crate.
-- ADR-0266 「맥락」 · the re-measurement list lacks the three copies of 「창 없이 띄우기」 (`CREATE_NO_WINDOW`) (§2-1 · §2-5) · 「`windows` feature 목록이 crate 별로 옮겨 간다」 in 「영향」 does not entirely leave agent — it remains as a dev-dependency because of two examples (§2-5 · §3-9) · the line number of `Weak<JobObjectHandle>` in decision 6 is `117-118` (§2-5).
+- ADR-0230 「Related」 · 「Consequences」's precedent path `backend/mod.rs:44` (`console_command`) → platform `shell::console_command` (name is a draft).
+- `crates/engram-dashboard-agent/src/platform` of ADR-0218 「Related」 → platform crate.
+- ADR-0266 「Context」 · the re-measurement list lacks the three copies of 「창 없이 띄우기」 (`CREATE_NO_WINDOW`) (§2-1 · §2-5) · 「`windows` feature 목록이 crate 별로 옮겨 간다」 in 「Consequences」 does not entirely leave agent — it remains as a dev-dependency because of two examples (§2-5 · §3-9) · the line number of `Weak<JobObjectHandle>` in decision 6 is `117-118` (§2-5).
 
 ---
 

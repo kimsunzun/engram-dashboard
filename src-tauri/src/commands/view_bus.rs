@@ -10,8 +10,7 @@ use tauri::{AppHandle, Manager, State, Window};
 use crate::daemon_client::protocol_state::{self, CommandFailure};
 use crate::daemon_client::refusal::RefusalSite;
 use crate::daemon_client::DaemonClient;
-use crate::view_commands::{ViewCommandBridge, ViewCommandDecl};
-use engram_dashboard_command::{CommandError, ErrorCode};
+use crate::view_commands::{webview_failure, ViewCommandBridge, ViewCommandDecl};
 
 /// One window announces its own command list at boot — once per window (`src/commands/viewCommandBridge.ts`). It does not take the window label as an argument: a webview stating it itself could, with one mistyped label, send an envelope to someone else's window; the injected [`Window`] is the sole authority. It is the window label, not the webview label — it must equal what the webview subscribes with (`getCurrentWindow().label`) for `emit_to` to hit that listener; the two are the same string today (one webview per window), but the one that points at the same thing is chosen. Always `Ok` — a dropped reserved name is the shell's policy, not a failure of the reporter (reason = the `view_commands` module header), and the log carries it.
 #[tauri::command]
@@ -97,7 +96,7 @@ async fn push_delta(
             tracing::info!(window = %label, "webview command diff registered");
             None
         }
-        Err(CommandFailure::Daemon { message }) => {
+        Err(CommandFailure::Daemon { message, .. }) => {
             tracing::warn!(
                 window = %label,
                 "webview command diff registration refused (the shell still holds that name, so unless the declaration is fixed the next reconnect's full registration may be refused too): {message}"
@@ -116,7 +115,7 @@ async fn push_delta(
 }
 
 /// The webview finishes one command and returns the outcome. Which window answered is given by [`Window`], not an argument: opened by a correlation key alone, a window that did not receive the envelope could end someone else's round trip (the caller gets a forged outcome, the real window's side effects still happen and only its answer is bounced); the bridge does the check (`ViewCommandBridge::settle`).
-/// The webview cannot pick the error kind (known limit): an argument mistake and a real failure both go out as `INTERNAL` + message; telling them apart would need typed codes thrown by the webview registry, which is not this adapter's decision (the advertised error set states that as is — `ViewCommandHelp::to_catalog_item`).
+/// A failure may name a `code` (and its `args`); only the advertised webview codes pass, anything else is `INTERNAL` (`view_commands::webview_failure`).
 #[tauri::command]
 pub fn report_command_outcome(
     window: Window,
@@ -124,9 +123,11 @@ pub fn report_command_outcome(
     request_id: String,
     ok: Option<serde_json::Value>,
     error: Option<String>,
+    code: Option<String>,
+    args: Option<serde_json::Value>,
 ) -> Result<(), String> {
     let outcome = match error {
-        Some(message) => Err(CommandError::of(ErrorCode::Internal, message)),
+        Some(message) => Err(webview_failure(code.as_deref(), message, args)),
         None => Ok(ok.unwrap_or(serde_json::Value::Null)),
     };
     if let Err(detail) = bridge.settle(window.label(), &request_id, outcome) {

@@ -27,9 +27,20 @@ describe('selectOpenTarget (pure)', () => {
     expect(selectOpenTarget(layout, 'tree', [])).toBe('empty')
   })
 
-  it('focused slot content=preset_palette (control) + no empty slot → null (no clobbering)', () => {
-    const layout = split(slot('palette', { type: 'preset_palette' }), slot('busy', { type: 'agent', agent_id: 'y' }))
-    expect(selectOpenTarget(layout, 'palette', [])).toBeNull()
+  it('focused slot content=usage (control) + no empty slot → null (no clobbering)', () => {
+    const layout = split(
+      slot('usage', { type: 'usage', show_claude: true, show_codex: true }),
+      slot('busy', { type: 'agent', agent_id: 'y' }),
+    )
+    expect(selectOpenTarget(layout, 'usage', [])).toBeNull()
+  })
+
+  // The open guard is the isContentSlot allowlist, so a new control variant is excluded without being listed.
+  it('focused slot content=reference_graph (control) → the empty slot if one exists, otherwise null (no clobbering)', () => {
+    const withEmpty = split(slot('graph', { type: 'reference_graph' }), slot('empty', { type: 'empty' }))
+    expect(selectOpenTarget(withEmpty, 'graph', [])).toBe('empty')
+    const full = split(slot('graph', { type: 'reference_graph' }), slot('busy', { type: 'agent', agent_id: 'y' }))
+    expect(selectOpenTarget(full, 'graph', [])).toBeNull()
   })
 
   it('focus=null + an empty slot exists → the first empty slot (a→b order)', () => {

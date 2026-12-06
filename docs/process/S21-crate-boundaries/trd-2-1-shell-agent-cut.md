@@ -1,9 +1,9 @@
 # TRD — Boundary refactoring 2-1: cut the shell → agent dependency (S21)
 
-> Status: **4th edition (2026-10-06) — `/review trd` round 2 (codex PASS · doc-aware FIX) incorporated.** Not a single line of code has changed yet.
+> Status: **Implemented · 2026-10-07** (merge `175800bf`) · **4th edition (2026-10-06) — `/review trd` round 2 (codex PASS · doc-aware FIX) incorporated.** Not a single line of code has changed yet.
 > **Decision source:** user delegation (2026-10-06 「알아서 해 … 단계 착수」) → main decision. D1~D7 · the handling of O1~O5 in §8 · the review fixes of the 3rd edition (including the 「감수한 대가」 of F1) come from here. Beyond that, 「LLM 통지 없음」 · 「warn 로그 유지」 of D4 are the user's decisions in ADR-0270 decision 4 (2026-10-02).
 > **Revision (2026-10-06, 4th edition — review round 2):** ① U3 gets slot-contract comments at two places (`connection.rs:61-64` · `:183`) and an anchor `:971` (N1 · §2-4 · §3-1) ② order inside U3 — `:971` is flipped last (N2 · §3-4) ③ U1 test ㉢ gets a word outside the table (N3 · §3-2) ④ the `layout_commands` binary **calls** the daemon (`:3033`) — the fact is corrected and the 「전」 measurement moves before U2 ① (N4 · §2-5 · §3-3 · §9) ⑤ the `send_command` text-invariance test becomes a byte comparison (N5 · §3-4) ⑥ the table doc gets 「`refusal` 을 `Some` 으로 바꾸기 전에 ADR-0279 재론」 (leftover of F1 · §2-1) ⑦ the structs and constructors that gain a new field (minor finding · §2-1 · §2-4 · §3-1).
-> **Revision (2026-10-06, 3rd edition — review round 1):** ① D4's decision on daemon refusal changes from splitting string codes to **the source type at the reply boundary** — an unknown or new daemon code also raises the box (codex C1 · §2-4 · §3-4 · §7 3) ② D1's door does not distinguish callers — the human path also seeing the 「LLM 제어 표면」 policy is recorded as 「감수한 대가」 with a reconsideration trigger · correcting the agent comments to match the facts goes into U1 (F1 · §2-1 · §7 1) ③ a dispatch-level test for the refusal branch — a policy seam in `ConnectionCore` (F2 · §2-1 · §3-2) ④ the spelling reason is withdrawn from rejection (a) (F3 · §1-5 · §2-1) ⑤ §7 1 adds the 「정책을 보는 문은 데몬 `agent.new` 하나」 of ADR-0270 「영향」 (F4) ⑥ unit file list · documentation follow-up addendum (F5 · F6 · §2-5 · §3-1 · §6) ⑦ four minor findings (capitalization of the message · causality in memo §11 · the U1 comment is true at every commit · the local message list is withdrawn under C1).
+> **Revision (2026-10-06, 3rd edition — review round 1):** ① D4's decision on daemon refusal changes from splitting string codes to **the source type at the reply boundary** — an unknown or new daemon code also raises the box (codex C1 · §2-4 · §3-4 · §7 3) ② D1's door does not distinguish callers — the human path also seeing the 「LLM 제어 표면」 policy is recorded as 「감수한 대가」 with a reconsideration trigger · correcting the agent comments to match the facts goes into U1 (F1 · §2-1 · §7 1) ③ a dispatch-level test for the refusal branch — a policy seam in `ConnectionCore` (F2 · §2-1 · §3-2) ④ the spelling reason is withdrawn from rejection (a) (F3 · §1-5 · §2-1) ⑤ §7 1 adds the 「정책을 보는 문은 데몬 `agent.new` 하나」 of ADR-0270 「Consequences」 (F4) ⑥ unit file list · documentation follow-up addendum (F5 · F6 · §2-5 · §3-1 · §6) ⑦ four minor findings (capitalization of the message · causality in memo §11 · the U1 comment is true at every commit · the local message list is withdrawn under C1).
 > **Revision (2026-10-06, 2nd edition):** ① removed 「슬롯 즉석 에이전트가 영속 프로필이 된다」 from the D1 rejection reasons (end of §2-1 「바로잡은 사실」 · §8 O1) ② corrected: `SpawnByCwd` does reach the registry cap (§1-5 · §8 O2) ③ widened the D4 trigger to every refusal the daemon issues (§8 O3) ④ handed O5 off to a single line in memo §11.
 > ★**Precondition for starting — D1 is a partial amendment of ADR-0270 decision 3.1 → record the new ADR (ADR-0279 · §7) before starting U1**★ (CLAUDE.md 「설계 결정 기록」 — major decisions are recorded the moment they are made).
 > **Scope = all of work order 2-1** (`docs/refactoring/architecture-discussion-2026-09-26.md` §3 decision candidate 5 · §10 2-1) — set up the backend-policy wall for slot spawn in the daemon, remove the shell's policy check and the daemon half of the reserved list so that the shell no longer depends on agent operations, and report registration refusals with an OS message box.
@@ -69,7 +69,7 @@
 
 - The shell's direct workspace dependencies (normal · build) = agent · base · command · discovery · net · protocol. After 2-1 only agent drops out.
 - `cargo tree --locked -p engram-dashboard -e normal,build --target all --all-features --prefix none | rg "^engram-dashboard-agent "` → **1 line today** (one direct edge — no other normal path). The same shape `-p engram-dashboard-daemon` → 1 line.
-- dev graph — shell → (dev) daemon (`src-tauri/Cargo.toml:108`) → agent. It remains after 2-1 too (ADR-0270 「영향」 · work order 2-4).
+- dev graph — shell → (dev) daemon (`src-tauri/Cargo.toml:108`) → agent. It remains after 2-1 too (ADR-0270 「Consequences」 · work order 2-4).
 - `cargo tree -i engram-dashboard-agent` **dies with rc=101** if the target is not in the graph (measured `-p engram-dashboard-net -e normal,build`).
 - Seen in the form in which the shell uses net (default feature), the workspace dependencies are 0; with `server` turned on they are {platform, protocol} (measured `--depth 1` both combinations · `net/Cargo.toml:31-41`). → The 「forward 폐포는 {net, agent, protocol}」 in `src-tauri/Cargo.toml:82` is stale.
 
@@ -77,10 +77,10 @@
 
 | Record | Actual (measured `cf693f4`) |
 |---|---|
-| Memo §3 · ADR-0270 「맥락」 — the shell uses 「세 가지」 from agent | Two (operational). `normalize_cwd` was moved to base by 1-1 — the shell `Cargo.toml:64` comment is already 「둘」 |
+| Memo §3 · ADR-0270 「Context」 — the shell uses 「세 가지」 from agent | Two (operational). `normalize_cwd` was moved to base by 1-1 — the shell `Cargo.toml:64` comment is already 「둘」 |
 | ADR-0270 decision 3.1 · memo §3 · §10 — 「슬롯 스폰을 데몬 `agent.new` 명령 경로로」 | `agent.new` only registers (a sleeping state — `commands.rs:194`). To start it, `agent.spawn {target}` is needed once more. → D1 |
 | Investigation input — 「`agent.new` 의 `backend` 는 PascalCase 라 셸이 lowercase wire 낱말과 갈린다(손 JSON 필요)」 | **The spelling does not diverge** — before the command table calls it, it moves the case of the enum field to the declared spelling (`command/src/table.rs:130-131` → `coerce::enum_words_to_declared_spelling` · `coerce.rs:101-109`). The only reason the shell has to build the argument JSON by hand is one — it cannot use agent's argument type (`AgentNewArgs`) (the purpose of 2-1) |
-| ADR-0270 「맥락」 · memo §3 — the refusal-handling place = only `connection.rs` | Two (diff `view_bus.rs:96`) |
+| ADR-0270 「Context」 · memo §3 — the refusal-handling place = only `connection.rs` | Two (diff `view_bus.rs:96`) |
 | Memo §3 line numbers `view_commands.rs:204` · `apply.rs:597` · `:585-620` · `layout/commands.rs:35` · agent `commands.rs:1077` | `:205` · `:598` · `:574-644` · `:38` (base import) · `:1078` |
 | Memo §11 second line — shell `Cargo.toml` comment 「`COMMAND_SPECS` 하나만 남았다(실제 셋)」 | Actually two, and the comment (`:64`) has already been fixed. 2-1 deletes the dependency along with it |
 | agent `commands.rs:600-614` — ③ frontend `humanOnly` among the 「LLM 제어 표면이 셋」 that ask the policy | Withdrawn on 2026-09-22 (`src/commands/agentCommands.ts:41`). The doors that consult the policy are now two |
@@ -132,9 +132,9 @@
 ### 2-3. D3 — reserved list: keep the shell table half (decided from the code)
 
 - Delete only the agent half (`view_commands.rs:205`).
-- **The shell table half still has work to do (code)** — ① the shell table declaration and the webview declaration go as one packet (`inbound.rs:183-187`) ② the registry folds the same names within one packet without an error (`roster.rs:130` · test `:624`) ③ the daemon refusal only looks at names the daemon answers (`connection_core.rs:1160-1190`). So if someone attaches `help` to `tab.create` · `slot.close` of the webview registry, nothing except that half blocks it, and no refusal box appears either. The same conclusion as ADR-0270 decision 2 · the second item of its 「거부한 대안」.
+- **The shell table half still has work to do (code)** — ① the shell table declaration and the webview declaration go as one packet (`inbound.rs:183-187`) ② the registry folds the same names within one packet without an error (`roster.rs:130` · test `:624`) ③ the daemon refusal only looks at names the daemon answers (`connection_core.rs:1160-1190`). So if someone attaches `help` to `tab.create` · `slot.close` of the webview registry, nothing except that half blocks it, and no refusal box appears either. The same conclusion as ADR-0270 decision 2 · the second item of its 「Rejected alternatives」.
 - `reserved_names` stays, and fix the doc · module header (`view_commands.rs:8-15` · `:196-203`) — 「데몬 이름의 벽 = 데몬 거절 + 거절 박스(U3)」. The 「데몬 어휘를 전부 덮지는 못한다(`mail.*`)」 sentence loses its meaning (the shell no longer sees daemon names).
-- The names filtered out today are 0 (code reading — the only webview commands carrying `help` are `tab.next` · `slot.empty` · ADR-0270 「맥락」) → app behavior invariant. Confirm with the GUI (§5-1).
+- The names filtered out today are 0 (code reading — the only webview commands carrying `help` are `tab.next` · `slot.empty` · ADR-0270 「Context」) → app behavior invariant. Confirm with the GUI (§5-1).
 
 ### 2-4. D4 — the refusal as an OS message box
 
@@ -208,7 +208,7 @@ cargo tree --locked -p engram-dashboard-daemon -e normal,build --target all --al
 - **Deliberately leaves out dev** — shell → (dev) daemon → agent remains until 2-4.
 - **What the pair blocks** — the first line passing blind after an agent rename · a prefix change · a pattern typo.
 - **The `^…␣` anchor (trailing space)** — without it a different name with the same prefix gets caught (the same reason as the comment on the discovery gate).
-- It is the **resolved graph**, not a manifest grep — it also catches transitive paths where another dependency pulls in agent. It is the mechanical wall for the 「영향」 invariant (「`src-tauri` 의 매니페스트에 `engram-dashboard-agent` 가 없다(운영 의존)」) of ADR-0270.
+- It is the **resolved graph**, not a manifest grep — it also catches transitive paths where another dependency pulls in agent. It is the mechanical wall for the 「Consequences」 invariant (「`src-tauri` 의 매니페스트에 `engram-dashboard-agent` 가 없다(운영 의존)」) of ADR-0270.
 - **Where to register** — `.github/workflows/ci.yml` `gates` job (proposal = after `platform gate 3` (`:761`)) · a new entry in `.claude/skill-bindings/qa.md` standard · a new line in CLAUDE.md 「빌드·검증 명령」 + one phrase in the src-tauri entry of 「백엔드 모듈 맵」 · `docs/testing-strategy.md` §1 src-tauri section.
 
 ### 2-7. D7 — in passing
@@ -231,7 +231,7 @@ cargo tree --locked -p engram-dashboard-daemon -e normal,build --target all --al
 | **U2** | D2 · D3 · D5 (② · shell rewrite · duplicate-name test doc) · D6 · D7 · delete the agent dependency | agent `src/commands.rs` (test · delete the shell door line of `:600-614`) · shell `src/layout/apply.rs` · `src/view_commands.rs` · `tests/layout_apply.rs` · `tests/layout_commands.rs` (including `:629-634`) · `Cargo.toml` · root `Cargo.lock` · frontend `src/commands/agentCommands.ts:46-51` (comments — 「형제 문 둘」 · 「재는 자리 = `layout_apply.rs`」) · `docs/reference/structure/agent-backend.md` (`:98` · `:107` · `:209` · `:217`) · `docs/reference/structure/agent-backend.html` (`:605` · `:616` — the pair of `.md`) · `ci.yml` · `qa.md` · `CLAUDE.md` · `docs/testing-strategy.md` | `/implement standard` · `/review code full` (+ doc lens — a load-bearing document) · `/qa full` (GUI) |
 | **U3** | D4 + GUI measurement | Shell `src/daemon_client/{protocol_state.rs(`reply_outcome` → source classification · its test `:433-450`), connection.rs(`:971` + `// ADR-0279` · slot-contract comments `:61-64` · `:183` · outcome task `:1961-1976`), mod.rs(`send_command` `:804-831` · sibling · `DaemonClient` one field + four literals `:246` · `:281` · `:307` · `:337`), refusal.rs(new), events.rs(header `:3-8`), tests.rs}` · `src/commands/view_bus.rs` | `/implement standard` · `/review code full` · `/qa full` (GUI) |
 
-**Order U1 → U2 → U3.** U1 must come before U2 — in reverse, the moment the shell check is deleted a policy hole opens in slot spawn (the third item of ADR-0270 「거부한 대안」). U3's code is unrelated to U2, but the trigger of the GUI measurement (§5-2) relies on D3 (the shell does not filter daemon names), so it comes after U2. The only file overlap is agent `commands.rs` (U1 comments · U2 tests and the shell-door line) — even so, **one coder at a time, in series**, is recommended (U3 may touch U2's Cargo.lock · CLAUDE.md again).
+**Order U1 → U2 → U3.** U1 must come before U2 — in reverse, the moment the shell check is deleted a policy hole opens in slot spawn (the third item of ADR-0270 「Rejected alternatives」). U3's code is unrelated to U2, but the trigger of the GUI measurement (§5-2) relies on D3 (the shell does not filter daemon names), so it comes after U2. The only file overlap is agent `commands.rs` (U1 comments · U2 tests and the shell-door line) — even so, **one coder at a time, in series**, is recommended (U3 may touch U2's Cargo.lock · CLAUDE.md again).
 
 ### 3-2. U1 — the daemon wall
 
@@ -251,7 +251,7 @@ cargo tree --locked -p engram-dashboard-daemon -e normal,build --target all --al
 - **Acceptance criteria:** ① the two D6 lines = 0 lines · 1 or more lines ② 0 `engram_dashboard_agent` in shell sources · tests (`rg engram_dashboard_agent src-tauri` → 0 lines) ③ `agent.spawnInto` launches claude · codex and places them as it does now, and refuses typos before the spawn ④ the names filtered out of the registration packet are 0 today (GUI log — §5-1) ⑤ the bus error code is unchanged (`CONFLICT`) ⑥ no text pointing to 「셸 `gate_backend` 문」 remains in code or docs (`rg gate_backend` → only the date-stamped snapshot `architecture-map-notes.md` and old records).
 - **Tests:** the U2 part of the §2-5 table.
 - **Gate:** `cargo build` · `cargo fmt --check` · `cargo test -p engram-dashboard --test layout_apply` · `--test layout_commands` · `--test lib_unit` · `cargo test -p engram-dashboard-agent -- --test-threads=4` · `npm test` · `npx tsc --noEmit` (even comment-only frontend changes pass through that file) · the two D6 lines · generated-output sync (the bindings must not change) · CI (`--locked` sees the new `Cargo.lock`).
-- **QA = full (GUI)** — ADR-0270 「영향」 set 「슬롯 스폰 경로 교체 뒤 레이아웃 불변 · 셸 명령 등록(로그의 `refused` 로 「오늘 걸러 내는 이름 0」 measured)」 as a completion condition (§5-1).
+- **QA = full (GUI)** — ADR-0270 「Consequences」 set 「슬롯 스폰 경로 교체 뒤 레이아웃 불변 · 셸 명령 등록(로그의 `refused` 로 「오늘 걸러 내는 이름 0」 measured)」 as a completion condition (§5-1).
 - **Risks:** deleting the shell tests first leaves a regression-net gap (① · U1 comes first) · if `Cargo.lock` is left out, CI `--locked` turns red · the gate copies in CLAUDE.md · qa · testing-strategy drift apart from each other (fix them together in one unit) · the `agent-backend.md` and `.html` pair splits (same commit) · if the daemon message is read as a typo message, a caller tries to fix a typo that does not exist (U1 ㉡ measures this).
 
 ### 3-4. U3 — the refusal box
@@ -314,7 +314,7 @@ The procedure (launch arguments · environment variables · PID · teardown) is 
 
 ### 5-1. U2 — slot spawn · registration
 
-1. **Once before starting + once after U2** — the boot log has 「셸 명령 등록 완료」 (`connection.rs:1963`) and does not have 「웹뷰 명령 일부를 등록에서 뺐다」 (`view_bus.rs:53`) → 「오늘 걸러 내는 이름 0」 measured (the unverified item of ADR-0270 「근거」).
+1. **Once before starting + once after U2** — the boot log has 「셸 명령 등록 완료」 (`connection.rs:1963`) and does not have 「웹뷰 명령 일부를 등록에서 뺐다」 (`view_bus.rs:53`) → 「오늘 걸러 내는 이름 0」 measured (the unverified item of ADR-0270 「Rationale」).
 2. **Slot spawn** — `node scripts/cdp.mjs eval "window.__engramCmd.run('agent.spawnInto', { cwd: '<scratch>/ws-2-1', backend: 'claude' })"` · the same shape `'codex'` (needs the local codex CLI) → placed in a new tab · id returned. `backend: 'codx'` → 「를 모른다 … 스폰 안 함」 · tab count unchanged (compare before and after with `list_tabs` — the direct invoke of qa recipe B).
 3. The policy-refusal branch cannot be reached by the GUI today (the table closes nothing) — U1 test ㉡ carries it.
 
@@ -324,7 +324,7 @@ The procedure (launch arguments · environment variables · PID · teardown) is 
    ```bash
    node scripts/cdp.mjs eval "window.__TAURI__.core.invoke('report_view_commands', { commands: [{ name: 'agent.rename', help: { summary: '2-1 GUI 탐침', effect: 'write' } }] })"
    ```
-   The report of the main window now takes this list → after U2 the shell does not filter `agent.rename` (D3) → `UpdateCommands` → daemon `CONFLICT` → **box ① (diff)**. Log = warn 「웹뷰 명령 차분 등록 실패」 + info (shown · Update). The reason `agent.rename` was chosen = it is a daemon name that really exists in the webview registry (ADR-0270 「맥락」), so it imitates the accident of 「누가 그 이름에 `help` 를 단 날」 as is.
+   The report of the main window now takes this list → after U2 the shell does not filter `agent.rename` (D3) → `UpdateCommands` → daemon `CONFLICT` → **box ① (diff)**. Log = warn 「웹뷰 명령 차분 등록 실패」 + info (shown · Update). The reason `agent.rename` was chosen = it is a daemon name that really exists in the webview registry (ADR-0270 「Context」), so it imitates the accident of 「누가 그 이름에 `help` 를 단 날」 as is.
 2. **Registration place** — reconnect in the same session:
    ```bash
    node scripts/cdp.mjs eval "(async () => { const i = window.__TAURI__.core.invoke; await i('daemon_close'); await i('daemon_connect'); return 'ok' })()"
@@ -362,14 +362,14 @@ The procedure (launch arguments · environment variables · PID · teardown) is 
 
 1. **Partial amendment of ADR-0270 (D1)** — the text being amended:
    - Decision 3.1 「슬롯 스폰을 데몬의 `agent.new` 명령 경로로 바꾼다」 → 「데몬 `SpawnByCwd` 처리부가 스폰 전에 정책 표를 본다 · 슬롯 스폰 경로는 그대로」.
-   - The 「(ADR-0219 를 고친다 — …) 정책을 보는 문은 데몬 `agent.new` 하나가 된다」 of 「영향」 → **the two doors of the daemon** — `agent.new` (`verb_new`) · the `SpawnByCwd` handler.
-   - The code anchor 「슬롯 스폰의 `agent.new` 경로」 of 「영향」 and the GUI completion condition 「슬롯 스폰 경로 교체 뒤 레이아웃 불변」 are also read in this sense.
+   - The 「(ADR-0219 를 고친다 — …) 정책을 보는 문은 데몬 `agent.new` 하나가 된다」 of 「Consequences」 → **the two doors of the daemon** — `agent.new` (`verb_new`) · the `SpawnByCwd` handler.
+   - The code anchor 「슬롯 스폰의 `agent.new` 경로」 of 「Consequences」 and the GUI completion condition 「슬롯 스폰 경로 교체 뒤 레이아웃 불변」 are also read in this sense.
    - The order of decisions 3.2 · 3.3 (policy wall → delete the shell check → reserved list) stays, the 「셸의 정책 검사(`gate_backend`)를 지운다」 of 3.2 is the policy part, and the word net (`parse_backend`) remains (D2).
    - Rejection = §2-1 (a) · (b) · reason = §2-1. In the rationale, write in one line the 「바로잡은 사실」 at the end of §2-1 (`SpawnByCwd` also registers · saves an on-the-fly profile · the spelling is matched by the command table) — so that the same reason does not come up again.
    - ★**Accepted cost**★ — because this door does not distinguish callers, the human path (`slot.createAgentHere` · frontend `agent.spawn` — the claude-pinned door of ADR-0219 decision 5) also consults the 「LLM 제어 표면」 policy · the frontend `agent.spawn` and the agent bus `agent.spawn` diverge on that point · the frontend `agent.spawnInto` was already like that since the shell door · zero impact today. **Trigger for reconsideration = the day any backend is closed to the LLM or its declaration is missing — add a caller axis to the spawn packet.** Link it to ADR-0219 decision 5.
-2. **ADR-0219 「영향」 link (D7)** — the door that consults the policy ② = shell `gate_backend` → daemon `SpawnByCwd` (does not distinguish callers). Of the three measuring places, `src-tauri/tests/layout_apply.rs::every_creation_door_reads_one_backend_policy` → the daemon · agent tests (§2-5). Of the claude-pinned doors of decision 5, the frontend `agent.spawn` now consults the policy (「감수한 대가」 in 1 above). The body is not edited.
+2. **ADR-0219 「Consequences」 link (D7)** — the door that consults the policy ② = shell `gate_backend` → daemon `SpawnByCwd` (does not distinguish callers). Of the three measuring places, `src-tauri/tests/layout_apply.rs::every_creation_door_reads_one_backend_policy` → the daemon · agent tests (§2-5). Of the claude-pinned doors of decision 5, the frontend `agent.spawn` now consults the policy (「감수한 대가」 in 1 above). The body is not edited.
 3. **Fill in the 「구현 때 고른다」 of ADR-0270 decision 4 (D4 — not an amendment)** — tauri-plugin-dialog Rust API · a new port that does not widen `DaemonEvents` · two places · trigger = every case where the daemon answered registration or diff with `Error` (code-independent · including unknown codes) · shell-local failures excluded · ★the distinction is the source type at the reply boundary — string codes are not read (the reason = adding a code is a permitted extension)★ · repeat-suppression key (place, message) · the lifetime of the shell process and its reason (§2-4).
-4. **The mechanical wall for the 「영향」 invariant of ADR-0270 (D6)** — gate shape · the reason `-i` is not used · the reason dev is left out.
+4. **The mechanical wall for the 「Consequences」 invariant of ADR-0270 (D6)** — gate shape · the reason `-i` is not used · the reason dev is left out.
 
 ---
 

@@ -7,9 +7,10 @@
 //!   defect is "the wait was measured **from the wrong moment**", which a call-record oracle lets pass; only the real read boundary tells
 //!   them apart.
 //!
-//! ★Windows only★: the child is powershell (a project premise).
+//! The child is a byte-level reader in a script: powershell on Windows, perl or POSIX sh elsewhere (`common::script_child`).
 // ADR-0088 · ADR-0038
-#![cfg(windows)]
+
+mod common;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU8;
@@ -72,13 +73,7 @@ impl StatusSink for NoopStatusSink {
 /// Stands up `AgentSession` on a real pipe child. ★encoder = `Raw`★ so `submit_sequence()` is `Some(b"\r")` and the **body/submit
 ///   two-write** path runs.
 /// ★Pacing · sleeper stay at production defaults★ (no `with_submit_pacing`) — we measure the physical interval that wait creates.
-fn session_over(script: &str) -> (AgentSession, TextSink) {
-    let spec = CommandSpec {
-        program: "powershell.exe".into(),
-        args: vec!["-NoProfile".into(), "-Command".into(), script.into()],
-        env: vec![],
-        cwd: PathBuf::from("."),
-    };
+fn session_over(spec: CommandSpec) -> (AgentSession, TextSink) {
     let (transport, _pid) = StdioTransport::open(&spec, false, None).expect("open");
     let id = Uuid::new_v4();
     let core = Arc::new(OutputCore::new(
@@ -91,7 +86,7 @@ fn session_over(script: &str) -> (AgentSession, TextSink) {
     transport.start(core.clone());
 
     let shell_cmd = engram_dashboard_agent::profile::AgentCommand::Shell {
-        program: "powershell.exe".into(),
+        program: spec.program.clone(),
         args: vec![],
     };
     let backend_caps = ShellBackend.capabilities(&shell_cmd);
@@ -135,6 +130,7 @@ fn session_over(script: &str) -> (AgentSession, TextSink) {
 fn submit_byte_lands_in_its_own_read_even_when_the_body_takes_many_write_cycles() {
     // Reads 8KiB at a time, reports each read, then rests briefly — a "normal but slow receiver". Draining the body (512KiB+ below) takes
     //   ~64 cycles, longer than SUBMIT_PACING (500ms).
+    //   Elsewhere perl's `sysread`: one report per OS read, as powershell's `Read` gives.
     let script = "\
 $stdin=[Console]::OpenStandardInput();\
 $out=New-Object System.IO.StreamWriter([Console]::OpenStandardOutput());\
@@ -142,8 +138,10 @@ $buf=New-Object byte[] 8192;\
 while(($n=$stdin.Read($buf,0,$buf.Length)) -gt 0){\
 $out.WriteLine(\"READ $n $($buf[$n-1])\");$out.Flush();\
 Start-Sleep -Milliseconds 10}";
+    let perl = "$|=1; while (($n = sysread(STDIN, $b, 8192)) > 0) { \
+printf(\"READ %d %d\\n\", $n, ord(substr($b, -1))); select(undef, undef, undef, 0.01) }";
 
-    let (session, sink) = session_over(script);
+    let (session, sink) = session_over(common::script_child(script, ("perl", perl)));
 
     // ★Avoid multiples of 8192★: if it divides exactly, the body's last read ends exactly at the boundary and the CR may **by chance**
     //   ride alone — passing even with the defect (the oracle goes blind).
@@ -231,7 +229,7 @@ fn receipt_is_refused_when_the_body_never_reaches_the_child() {
 $stdin=[Console]::OpenStandardInput();\
 $buf=New-Object byte[] 8192;\
 while(($n=$stdin.Read($buf,0,$buf.Length)) -gt 0){}";
-        let (session, _sink) = session_over(script);
+        let (session, _sink) = session_over(common::script_child(script, ("sh", "cat >/dev/null")));
         session
             .submit_input_observed(b"healthy-recipient")
             .expect("★control group★ delivery to a normal receiver must produce a receipt");
@@ -252,7 +250,11 @@ if($n -le 0){{break}};\
 $total+=$n}};\
 exit 0"
     );
-    let (session, _sink) = session_over(&script);
+    // Elsewhere `head -c` stops after K bytes (it may read a little past K — still far short of the body).
+    let (session, _sink) = session_over(common::script_child(
+        &script,
+        ("sh", &format!("head -c {K} >/dev/null")),
+    ));
 
     let result = session.submit_input_observed(&vec![b'y'; 512 * 1024]);
     assert!(

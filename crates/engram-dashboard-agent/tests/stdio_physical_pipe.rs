@@ -8,11 +8,11 @@
 //!   `send_input`'s `Ok`
 //!   as **"accepted"**, not "delivered"; delivery is always measured by the child's echo.
 //!
-//! ★Windows only★: the child is powershell (a project premise).
+//! The child is a byte-level echo in a script: powershell on Windows, perl or POSIX sh elsewhere (`common::script_child`).
 // ADR-0088
-#![cfg(windows)]
 
-use std::path::PathBuf;
+mod common;
+
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,8 +24,8 @@ use engram_dashboard_agent::transport::stdio::StdioTransport;
 use engram_dashboard_agent::transport::AgentTransport;
 use engram_dashboard_agent::types::OutputSink;
 use engram_dashboard_agent::types::{
-    AgentId, AgentInfo, AgentStatus, CommandSpec, InputEvent, OutputFrame, OutputPayload, PtyError,
-    SinkError, SinkId, StatusSink,
+    AgentId, AgentInfo, AgentStatus, InputEvent, OutputFrame, OutputPayload, PtyError, SinkError,
+    SinkId, StatusSink,
 };
 
 // ── Collecting sink ───────────────────────────────────────────────────────────────────────
@@ -80,15 +80,6 @@ impl StatusSink for NoopStatusSink {
     fn agent_list_updated(&self, _agents: Vec<AgentInfo>) {}
 }
 
-fn spec(program: &str, args: &[&str]) -> CommandSpec {
-    CommandSpec {
-        program: program.to_string(),
-        args: args.iter().map(|s| s.to_string()).collect(),
-        env: vec![],
-        cwd: PathBuf::from("."),
-    }
-}
-
 // Test 1 — physical OS-pipe concurrent write with no interleaving (stdin.lock() regression net)
 
 /// ★Proves★: **application-layer serialization** of the physical pipe — even if one logical message is split across several OS writes,
@@ -109,17 +100,19 @@ fn spec(program: &str, args: &[&str]) -> CommandSpec {
 #[test]
 fn physical_pipe_concurrent_sends_no_interleave() {
     // Slow reader echo child (1 ms per 8 KiB chunk) → the pipe fills with backpressure, which **widens the interleaving window** for a
-    //   write split across several OS writes. A byte loop over the Console standard streams — cmd.exe cannot (no byte-level control), so
-    //   powershell.
+    //   write split across several OS writes. A byte loop over the standard streams — cmd.exe cannot (no byte-level control), so
+    //   powershell; perl elsewhere.
     let child_script = "\
 $stdin=[Console]::OpenStandardInput();\
 $stdout=[Console]::OpenStandardOutput();\
 $buf=New-Object byte[] 8192;\
 while(($n=$stdin.Read($buf,0,$buf.Length)) -gt 0){\
 $stdout.Write($buf,0,$n);$stdout.Flush();Start-Sleep -Milliseconds 1}";
+    let perl = "while (($n = sysread(STDIN, $b, 8192)) > 0) { \
+syswrite(STDOUT, $b, $n); select(undef, undef, undef, 0.001) }";
 
     let (transport, _pid) = StdioTransport::open(
-        &spec("powershell.exe", &["-NoProfile", "-Command", child_script]),
+        &common::script_child(child_script, ("perl", perl)),
         false, // Plain-text stdio — TerminalBytes direct (decoder=None)
         None,
     )
@@ -283,7 +276,7 @@ while(($n=$stdin.Read($buf,0,$buf.Length)) -gt 0){\
 $stdout.Write($buf,0,$n);$stdout.Flush()}";
 
     let (transport, _pid) = StdioTransport::open(
-        &spec("powershell.exe", &["-NoProfile", "-Command", child_script]),
+        &common::script_child(child_script, ("sh", "cat")),
         false,
         None,
     )
@@ -371,8 +364,9 @@ $total+=$n}};\
 exit 0"
     );
 
+    // Elsewhere `head -c` echoes exactly K bytes and exits (it may read a little past K — the echo stays exactly K).
     let (transport, _pid) = StdioTransport::open(
-        &spec("powershell.exe", &["-NoProfile", "-Command", &child_script]),
+        &common::script_child(&child_script, ("sh", &format!("head -c {K}"))),
         false, // Plain-text stdio — TerminalBytes direct (decoder=None)
         None,
     )

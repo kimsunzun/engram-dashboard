@@ -2,7 +2,7 @@
 
 > Written: 2026-07-16  
 > Scope: persists the key findings of the two independent investigations (the main `/research` fan-out + the user's separate Codex investigation) that ended the two-day control-channel debate.  
-> **Final decision source of truth = [ADR-0086](../../decisions/0086-제어-채널-듀얼-typed-입구mcpcli-sqlite-메일박스-first-마커m3-폐기.md).** The purpose of this document is to preserve the research content that was the basis of the decision.  
+> **Final decision source of truth = [ADR-0086](../../decisions/0086-control-channel-dual-typed-entrances-mcpcli-sqlite-mailbox.md).** The purpose of this document is to preserve the research content that was the basis of the decision.  
 > Original Codex investigation: `I:\claude-code-multiagent-messaging-research.md` (outside the repo — at risk of loss, so the key content is recorded in this document).
 
 ---
@@ -205,7 +205,7 @@ A case demonstrating the environment-variable identity pattern at the CLI entry 
 
 ## 8. Final decision pointer
 
-The final decision made on the basis of the research above is recorded in **[ADR-0086](../../decisions/0086-제어-채널-듀얼-typed-입구mcpcli-sqlite-메일박스-first-마커m3-폐기.md)**.
+The final decision made on the basis of the research above is recorded in **[ADR-0086](../../decisions/0086-control-channel-dual-typed-entrances-mcpcli-sqlite-mailbox.md)**.
 
 Summary: **dual typed ingress (MCP `McpIngress` + CLI `CliIngress`) + a common `ControlIngress` seam + SQLite WAL `Mailbox` (source of truth) + `Dispatcher` push.** The choice of default ingress (MCP vs CLI) is decided by the user after the step 6 A/B measurement.
 
@@ -217,5 +217,5 @@ The earlier decision ADR-0086 discarded: ADR-0085 (marker = main channel — dis
 
 1. **Original Codex investigation (primary):** `I:\claude-code-multiagent-messaging-research.md` — outside the repo, at risk of loss, so the key content is recorded in this document. Research reference date 2026-07-16.
 2. **Session handoff:** `.claude/handoff/latest.md` — records the convergence of the two independent investigations, the 2 Codex corrections, the 4 spikes and the architecture approval state.
-3. **ADR-0086:** `docs/decisions/0086-제어-채널-듀얼-typed-입구mcpcli-sqlite-메일박스-first-마커m3-폐기.md` — the final decision source of truth.
+3. **ADR-0086:** `docs/decisions/0086-control-channel-dual-typed-entrances-mcpcli-sqlite-mailbox.md` — the final decision source of truth.
 4. **M3-era review note:** `docs/process/S17-llm-control-surface/control-channel-deliberation-m3.md` — snapshot of the issues and measurements when ADR-0085 was decided (now superseded).

@@ -58,7 +58,7 @@ git ls-files -co -- $B | while read -r f; do echo "$(git hash-object "$f") $f"; 
 - `npm ls --depth=0` 이 빠짐(`missing`) · 어긋남(`invalid`)을 찍을 때만 분리 실행으로 `npm ci` 를 돈다.
 - 이 워크트리의 vite 가 떠 있으면 `npm ci` 를 돌지 않는다 — vite 가 쥔 `esbuild.exe` 때문에 `EPERM` 으로 죽고 `node_modules` 가 반쯤 지워진다. 확인 = `qa.md` 「띄우기 전 점검」 넷째 줄(포트와 무관). 떠 있으면 끄지 않고 사용자에게 알린다.
 - 변경이 `package.json` · `package-lock.json` 을 건드리면(`git diff --name-only <기준점>`) 따로 만든 사본 `$QA_TMP/npm` 에서도 분리 실행으로 `npm ci` 를 돈다 — 설치된 패키지가 멀쩡하면 위 조건이 `npm ci` 를 건너뛰어 불일치가 안 드러난다. 사용자 트리에서는 이 이유로 `npm ci` 를 돌지 않는다.
-- 그 사본은 `qa.md` 「변이 확인」 › 「격리 사본 — 대체」 세 줄의 `$QA_TMP/wt` 를 `$QA_TMP/npm` 으로 바꿔 만들고, `npm ci` 판정 직후 `git worktree remove --force "$QA_TMP/npm"` 으로 지운다 — `$QA_TMP/wt` 는 변이 확인 몫이라 쓰지 않는다.
+- 그 사본은 `qa.md` 「변이 확인」 › 「격리 사본」 세 줄의 `$QA_TMP/wt` 를 `$QA_TMP/npm` 으로 바꿔 만들고, `npm ci` 판정 직후 `git worktree remove --force "$QA_TMP/npm"` 으로 지운다 — `$QA_TMP/wt` 는 변이 확인 몫이라 쓰지 않는다.
 - `npm ci` 가 `EUSAGE`(`package.json` · `package-lock.json` 불일치)로 죽으면 사용자 트리든 사본이든 FAIL 이다 — CI 도 같은 데서 죽는 저장소 결함이다.
 
 그 뒤 `ci.yml` 의 bash 스텝을 뽑아 현재 셸의 서브셸에서 그대로 돈다(하네스의 `rg` 는 셸 함수라 새 `bash` 에는 없다):
@@ -115,6 +115,7 @@ for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; sour
 
 - 창마다 하나이고 릴리스 빌드에도 있다. 레지스트리에 없는 프로필 일을 여기서 한다.
 - `createClaudeProfile(name, cwd, extraArgs, env, autoRestore, outputFormat?)` · `createCodexProfile(…같은 인자)` → 프로필. `spawnProfile(id, resume)` · `deleteProfile(id)` · `setProfileAutoRestore(id, bool)`.
+- `env` 는 객체가 아니라 `[키, 값]` 쌍의 배열이다 — 없으면 `[]` 를 넘긴다.
 - `outputFormat` 을 빼면 `'Terminal'` 이다 — 레지스트리 경로의 기본(`'StreamJson'`)과 다르다.
 - `window.__engram`(store 스냅샷)은 DEV 빌드에만 있다.
 - view 캐시(`useViewStore`)는 `__engram` 에 없다 — `performance.getEntriesByType('resource')` 에서 페이지가 받은 `/src/store/viewStore.ts…` URL 을 찾아 그 URL 그대로 `import()` 한다(DEV). 쿼리를 뗀 URL 은 빈 새 스토어를 연다.
@@ -147,7 +148,7 @@ for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; sour
 
 ## 창 조작 · 세션
 
-- 창 · 포커스 · 화면 캡처 · 네이티브 입력을 재기 전에 세션이 잠기지 않았는지 본다 — `powershell -NoProfile -Command "Get-Process LogonUI -ErrorAction SilentlyContinue"` 가 무엇이든 찍으면 잠김이다(미검 판별). 잠겼으면 그 실측은 수단 없음 PARTIAL 로 일찍 멈춘다.
+- 창 · 포커스 · 화면 캡처 · 네이티브 입력을 재기 전에 세션이 잠기지 않았는지 본다 — `powershell -NoProfile -Command "\$s = (Get-Process -Id \$PID).SessionId; Get-Process LogonUI -ErrorAction SilentlyContinue | Where-Object { \$_.SessionId -eq \$s }"` 가 무엇이든 찍으면 잠김이다(미검 판별). 다른 세션(콘솔 · 다른 RDP)의 LogonUI 는 잠김이 아니다. 잠겼으면 그 실측은 수단 없음 PARTIAL 로 일찍 멈춘다.
 - 창 옮기기 · 최대화 · 최소화 · 닫기 · 전경 판정은 웹뷰 JS 로 안 된다(capability 가 막는다).
 - 숨은 창 판정 = 그 창(`CDP_MATCH`)에서 `window.__TAURI__.window.getCurrentWindow().isVisible()`. `document.visibilityState` 는 숨긴 창에서도 `visible` 이다.
 - PowerShell `Add-Type` P/Invoke 는 훅이 막는다 — C# 헬퍼(user32 `SetWindowPos` · `ShowWindow` · `GetForegroundWindow` · `EnumWindows`)를 `$QA_TMP` 에 짓는다:

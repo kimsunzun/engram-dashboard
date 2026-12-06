@@ -7,7 +7,7 @@
 //! with real-time-bounded waits.
 //!
 //! ★Production code must not reference this module★ (absent from the default build). ★Consumers enable `test-support` only in `[dev-dependencies]`★ — CI checks the consumer
-//! (`.github/workflows/ci.yml` `shell gate 5`; the daemon line comes with TRD 3 §6-3 U4).
+//! (`.github/workflows/ci.yml` `shell gate 5` — the shell only; the daemon consumer has no CI line).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -201,6 +201,13 @@ impl MemoryEndpoint {
 
     pub fn push(&self, frame: Frame) {
         self.send(ServerMsg::Frame(frame));
+    }
+
+    /// The client's writing end is gone (dropped, or closed by [`MemoryEndpoint::fail_writes`]) and every item it wrote has been taken —
+    /// nothing more can come from it. ★Unread items keep it `false`★: a client that writes and then drops is not one that left without writing.
+    pub fn client_gone(&self) -> bool {
+        let rx = self.from_client.lock().unwrap();
+        rx.is_closed() && rx.is_empty()
     }
 
     /// Items (frames, closes, failures) pushed but not yet read by the client. ★Shows whether backpressure reached the link★ — an undrained read-ahead queue or bytes over the read share stop the read task.
@@ -1263,6 +1270,23 @@ mod tests {
         let _link = net.dial(&Address::new("mem://x")).await.unwrap();
         assert_eq!(net.open_endpoints(), 1);
         assert_eq!(net.dials(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_client_is_gone_only_once_its_end_is_dropped_and_what_it_wrote_is_read() {
+        let net = MemoryNetwork::new();
+        let (mut tx, rx) = net.dial(&Address::new("mem://x")).await.unwrap();
+        let endpoint = net.accept().unwrap();
+        assert!(
+            !endpoint.client_gone(),
+            "nothing written, the client end is alive"
+        );
+        tx.send(Frame::Text("auth".into())).await.unwrap();
+        assert!(!endpoint.client_gone(), "the client end is alive");
+        drop((tx, rx));
+        assert!(!endpoint.client_gone(), "its frame is not read yet");
+        assert_eq!(endpoint.frames(), vec![Frame::Text("auth".into())]);
+        assert!(endpoint.client_gone());
     }
 
     // ── H5: the harness also carries the 「no close is emitted after a failure」 latch ──

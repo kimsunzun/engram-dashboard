@@ -18,8 +18,8 @@ use crate::daemon_client::DaemonClient;
 use crate::first_paint::NewWindowShow;
 use crate::layout::tab_name::window_title;
 use crate::layout::{
-    apply, LabelSource, LayoutState, MoveFailed, SlotMove, SpareClaim, WindowHost, WindowPlace,
-    MAIN_WINDOW_LABEL,
+    apply, LabelSource, LayoutState, MoveFailed, MoveStep, SlotMove, SpareClaim, WindowHost,
+    WindowPlace, MAIN_WINDOW_LABEL,
 };
 use crate::output_router::{DropCause, OutputRouter};
 use crate::spare::pool::Opening;
@@ -60,18 +60,23 @@ pub(crate) struct TauriWindowHost<'a> {
     pub app: &'a AppHandle,
 }
 
+// ADR-0447: `open` · `open_at` · `move_window` · `claim_spare` ask `ui_host::require_ui` before anything else — with no UI a command would open a pop-out with no main, or load a spare WebView.
 impl WindowHost for TauriWindowHost<'_> {
     fn open(&self, label: &str) -> Result<(), String> {
+        crate::ui_host::require_ui(self.app)?;
         open_new_window(self.app, label, None, true)
     }
 
     fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
+        crate::ui_host::require_ui(self.app)?;
         open_new_window(self.app, label, Some(at), activate)
     }
 
     // ADR-0299
     fn claim_spare(&self) -> Option<SpareClaim> {
-        crate::commands::spare::claim(self.app)
+        claim_with_ui(crate::ui_host::require_ui(self.app), || {
+            crate::commands::spare::claim(self.app)
+        })
     }
 
     fn committed(&self, claim: &SpareClaim) {
@@ -91,6 +96,11 @@ impl WindowHost for TauriWindowHost<'_> {
     }
 
     fn move_window(&self, label: &str, at: &WindowPlace) -> Result<(), MoveFailed> {
+        // Refused before the first step, so nothing moved; the step named is that first one.
+        crate::ui_host::require_ui(self.app).map_err(|error| MoveFailed {
+            step: MoveStep::Position,
+            error,
+        })?;
         placement::move_window(self.app, label, at)
     }
 
@@ -99,6 +109,19 @@ impl WindowHost for TauriWindowHost<'_> {
             crate::state::placement::record(&window.as_ref().window());
         }
     }
+
+    fn require_ui(&self) -> Result<(), String> {
+        crate::ui_host::require_ui(self.app)
+    }
+}
+
+// ADR-0447: decided before the pool is asked — `spare::claim` starts a spare build when the pool is empty, which would load a WebView with no UI.
+fn claim_with_ui(
+    ui: Result<(), String>,
+    ask_pool: impl FnOnce() -> Option<SpareClaim>,
+) -> Option<SpareClaim> {
+    ui.ok()?;
+    ask_pool()
 }
 
 // The window port's open new window — an entrusted prewarmed window is placed hidden rather than built; a label unrelated to the pool is built anew. `at = None` = `open` (staircase place · default size). A new build decides at open: an activating request with our foreground is built receiving focus, otherwise built without focus and shown raise-only (I30). An entrusted window's activation is decided right before showing (I5). The `window_open` line separates prewarm vs fresh-build latency (TRD S21-slot-docking §3-9 「log」 · M14 — open → visible is `reveal_ms` of the first-paint release line, build wait is `wait_ms` of the `spare_claim` line).
@@ -515,6 +538,30 @@ pub(crate) fn drop_window_in_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_host::{ui_gate, UiPhase};
+
+    // ADR-0447: with no UI the pool is never asked — its claim would start a spare build (a WebView).
+    #[test]
+    fn claim_spare_asks_the_pool_only_while_a_ui_exists() {
+        let claim = SpareClaim {
+            label: popup_label(9),
+            generation: 1,
+        };
+        for (phase, asks) in [
+            (UiPhase::Absent, false),
+            (UiPhase::Building, true),
+            (UiPhase::Built, true),
+            (UiPhase::Failed, false),
+        ] {
+            let mut asked = false;
+            let got = claim_with_ui(ui_gate(phase).map_err(str::to_owned), || {
+                asked = true;
+                Some(claim.clone())
+            });
+            assert_eq!(asked, asks, "{phase:?}");
+            assert_eq!(got, asks.then(|| claim.clone()), "{phase:?}");
+        }
+    }
 
     #[test]
     fn popup_counter_monotonic_never_reuses() {
@@ -880,6 +927,9 @@ mod close_request_tests {
             );
             self.note(format!("release:{}", claim.label));
             self.returned.lock().unwrap().push(claim.clone());
+        }
+        fn require_ui(&self) -> Result<(), String> {
+            Ok(())
         }
     }
 

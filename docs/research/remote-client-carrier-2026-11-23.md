@@ -1,6 +1,6 @@
 # Remote client → daemon carrier — how local-daemon products let a phone or another PC in (2026-11-23)
 
-- Status: light survey · no decision (direction recorded as T-127 in `docs/tracking.md`)
+- Status: light survey · no decision (direction recorded as T-183 in `docs/tracking.md`)
 - Method: `/engram-research` light — one collector (Claude, worker-scout-sonnet) + main grounding spot check (zedra README and Happy doc re-opened by the main session). No cross-family review (light).
 - Starts from: `docs/research/transport-security-build-vs-adopt-2026-10-12.md` (general programs leave the remote leg to an existing secure channel — SSH · mTLS · E2E relay · Tailscale; iroh lists Android / iOS support). Only the gaps were collected here.
 - Trigger: user question — local app ↔ daemon stays WS; should a remote / mobile client reach the daemon over iroh, and is our "local daemon + outside client" shape common at all?
@@ -22,7 +22,7 @@
 | Tailscale LocalAPI | GUI ↔ tailscaled over a unix socket / named pipe | none — local only (not a same-protocol-two-carriers example) | likely — deepwiki summary |
 
 ## Implications for us (main session inference — one notch lower confidence)
-- T-127's direction (local stays WS; a remote / mobile client reaches the daemon over iroh) has a direct precedent in zedra, which has the same shape as ours (desktop daemon for coding agents + phone, iroh, QR pairing). The common alternative is Happy's own E2E relay server, which needs a server we would run.
+- T-183's direction (local stays WS; a remote / mobile client reaches the daemon over iroh) has a direct precedent in zedra, which has the same shape as ours (desktop daemon for coding agents + phone, iroh, QR pairing). The common alternative is Happy's own E2E relay server, which needs a server we would run.
 - Pairing by QR with a one-time key (Happy, zedra) is the convention for adding a phone; our peer link pairs by pasted ids (ADR-0390) — a phone stage would likely add QR.
 
 ## Gaps
