@@ -1,7 +1,7 @@
 # ADR-0410: Approval questions go to the app while it is attached with a PC list slot open, else the OS dialog; no visibility or focus test
 
-- Status: Accepted (2026-11-23, basis: user decision 2026-11-23 (「그냥 앱이 있냐없냐만 구분하면 되지 않음?」 · 「묻히는건 알아서 유저가 해야지」 · 「일단 작업표시줄 깜박임으로 한다고 치고 당장은 하지마」))
-- Related: Amends ADR-0394 (decision 5 app route rule) · ADR-0406 (dialog text) · `docs/process/S37-multi-daemon/trd.md` (U4) · `docs/tracking.md` T-182 (taskbar flash, tray launcher)
+- Status: Accepted (2026-11-23, basis: user decision 2026-11-23 (「그냥 앱이 있냐없냐만 구분하면 되지 않음?」 · 「묻히는건 알아서 유저가 해야지」 · 「일단 작업표시줄 깜박임으로 한다고 치고 당장은 하지마」)) · partly replaced by ADR-0468 (decision 1 route rule and the open-slot consequence)
+- Related: Amends ADR-0394 (decision 5 app route rule) · ADR-0406 (dialog text) · `docs/process/S37-multi-daemon/trd.md` (U4) · `docs/tracking.md` T-182 (taskbar flash, tray launcher) · Amended by ADR-0468 (decision 1 route rule and the open-slot consequence)
 
 ## Context
 ADR-0394 decision 5 routes an "ask the user" question to the app while it shows a PC list slot, defined as visible = in the active tab of a non-minimized window. The U4 brief made it stricter (active tab of the focused window, a 30 s fallback to the OS dialog while the app shows the question, a 1 s delay before reporting "no longer seen"). Both need the app to keep reporting visibility changes to the daemon. The user asked why the route does not just tell whether the app is there.
