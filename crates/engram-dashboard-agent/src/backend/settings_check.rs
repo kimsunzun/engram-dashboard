@@ -12,8 +12,8 @@
 //!   (agent has no YAML dependency — the front-matter types are defined here and the caller only deserializes into
 //!   them).
 //!
-//! Callers reach it without an agent (checking a settings asset, previewing a folder), so it is not an
-//! [`super::AgentHarness`] method — the same reason as [`super::usage_probes`].
+//! Callers reach it without an agent (checking a settings asset, previewing a folder), so a harness hands it out as a
+//! value ([`super::AgentHarness::settings_view`]) instead of answering through per-agent methods.
 // ADR-0359
 // ADR-0334
 // ADR-0004

@@ -1,6 +1,7 @@
 //! A stand-in with which tests outside the service (connection layer · assembly) set up the usage service without a real CLI.
 //!
-//! ★Prober keys and policy are borrowed from the real prober★ — vendor literals are not put in tests either. The service attaches the real encoder.
+//! ★Prober keys come from the agent's usage vendor table and the policy is the one the daemon gives every registry prober★ ([`vendors`]) —
+//! vendor literals are not put in tests either. The service attaches the real encoder.
 
 use std::collections::BTreeSet;
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
@@ -84,17 +85,24 @@ impl UsageProbe for GatedProbe {
     }
 }
 
-/// A [`GatedProbe`] borrowing `real`'s key and policy — a prober is `'static` so one leaks each time it is called.
+/// The usage cells tests take, in table order: each usage vendor key with the policy the daemon gives every registry prober
+/// ([`crate::harnesses::DEFAULT_USAGE_POLICY`] — what production cells hold until S52.6).
+pub(crate) fn vendors() -> [(UsageVendorKey, UsagePolicy); 2] {
+    engram_dashboard_agent::backend::usage_vendor_keys()
+        .map(|key| (key, crate::harnesses::DEFAULT_USAGE_POLICY))
+}
+
+/// A [`GatedProbe`] for `key` with the registry probers' policy — a prober is `'static` so one leaks each time it is called.
 pub(crate) fn gated_probe(
-    real: &dyn UsageProbe,
+    key: UsageVendorKey,
     used_pct: f64,
     resets_at: i64,
 ) -> (&'static dyn UsageProbe, ProbeGate) {
     let (entered_tx, entered) = tokio::sync::mpsc::unbounded_channel();
     let (release, release_rx) = mpsc::channel();
     let probe: &'static dyn UsageProbe = Box::leak(Box::new(GatedProbe {
-        key: real.key(),
-        policy: real.policy(),
+        key,
+        policy: crate::harnesses::DEFAULT_USAGE_POLICY,
         five_hour: WindowObs {
             used_pct: Some(used_pct),
             resets_at: Some(resets_at),

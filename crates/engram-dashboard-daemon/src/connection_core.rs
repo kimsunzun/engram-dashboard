@@ -33,7 +33,7 @@ use engram_dashboard_agent::types::{
 #[cfg(test)]
 use engram_dashboard_platform::shell::default_shell;
 
-use engram_dashboard_agent::backend::usage_probe_for;
+use engram_dashboard_agent::backend::usage_vendor_key as vendor_key_of_word;
 use engram_dashboard_agent::commands::{create_mode, store_command_error, store_error_reason};
 use engram_dashboard_agent::failure::AgentFailureKind as CoreFailureKind;
 use engram_dashboard_agent::persistence::PROFILES_FILE;
@@ -1111,14 +1111,14 @@ fn broken_decls_refusal(e: &serde_json::Error) -> CommandError {
     ))
 }
 
-/// wire vendor → the vendor key of the usage entry. `None` = that vendor has no probe.
+/// wire vendor → the vendor key of the usage entry. `None` = that vendor has no usage key.
 ///
-/// The key is the probe's key, not the incoming word: the bus entrance (uppercase word) and this one must converge on the same
-/// probe key, so it goes through the wire word rather than matching the vendor.
+/// The key is the agent table's key, not the incoming word: the bus entrance (uppercase word) and this one must converge on the
+/// same key, so it goes through the wire word rather than matching the vendor.
 // ADR-0004
 fn usage_vendor_key(vendor: WireBackendKind) -> Option<UsageVendorKey> {
     let word = serde_json::to_value(vendor).ok()?;
-    usage_probe_for(word.as_str()?).map(|probe| probe.key())
+    vendor_key_of_word(word.as_str()?)
 }
 
 fn no_usage_text(vendor: WireBackendKind) -> String {
@@ -5714,6 +5714,8 @@ mod tests {
     #[tokio::test]
     async fn create_profile_returns_created() {
         let (core, _rx) = test_core();
+        // The registry lists the built-in ids' terminal mode (the built-in plugin's); the native port alone lists chat only.
+        let core = core.with_harnesses(Arc::new(crate::TestServerHarnesses));
         let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
         let mock = MockOutboundSink::new(tx);
         let session = ConnectionSession::new(1);
@@ -6238,6 +6240,8 @@ mod tests {
     #[tokio::test]
     async fn create_profile_with_codex_terminal_is_not_upgraded_to_app_server() {
         let (core, _rx) = test_core();
+        // The registry lists the built-in ids' terminal mode (the built-in plugin's); the native port alone lists chat only.
+        let core = core.with_harnesses(Arc::new(crate::TestServerHarnesses));
         let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
         let mock = MockOutboundSink::new(tx);
         let session = ConnectionSession::new(1);
@@ -7345,6 +7349,8 @@ mod tests {
     #[tokio::test]
     async fn every_ws_roster_change_the_store_refuses_answers_an_error_and_broadcasts_nothing() {
         let (core, fanout, refusing) = test_core_refusable();
+        // The registry lists the built-in ids' terminal mode (the built-in plugin's); the native port alone lists chat only.
+        let core = core.with_harnesses(Arc::new(crate::TestServerHarnesses));
         let session = ConnectionSession::new(1);
         let alpha = unlaunchable_profile("alpha");
         let lead = unlaunchable_profile("lead");
@@ -8342,6 +8348,8 @@ mod tests {
                     blocked: blocked(),
                     passed_once: StdMutex::default(),
                 }));
+                // The registry lists the built-in ids' terminal mode (the built-in plugin's); the native port alone lists chat only.
+                let core = core.with_harnesses(Arc::new(crate::TestServerHarnesses));
                 let events = dispatch_events(
                     &core,
                     AgentCommand::SpawnByCwd {

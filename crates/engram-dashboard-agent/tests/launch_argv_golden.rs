@@ -5,6 +5,10 @@
 //! ★Measures argv only (calls `build_command_spec` directly)★ — whether the manager's spawn paths (activation · wake-up · on-the-spot
 //! creation) produce the same argv is checked against this golden by the manager-level Noop regression (`src/manager/prelaunch.rs` tests) (TRD S25 §5-2 4).
 //!
+//! ★The terminal cases are fixed answers since S52.3b★ — the native harnesses refuse a terminal launch, and plugin-host
+//! `tests/builtin.rs` replays those cases against the built-in plugin. This file keeps pinning the chat cases (native
+//! chat.legacy until S52.5) and the program launch; regeneration keeps the recorded terminal cases.
+//!
 //! The two things the OS decides are written OS-neutral in the golden — console wrapping (the `console` field · re-wrapped with platform
 //! `console_command` when comparing) and the PATH separator (written as `;`). Fixed paths use only `/`, the same text on both OSes. So
 //! regeneration works only on the OS where wrapping is visible (Windows).
@@ -191,10 +195,19 @@ fn profile_env() -> Vec<(String, String)> {
     ]
 }
 
+/// Whether a golden case is a terminal launch of a built-in id — the built-in plugin's (replayed in plugin-host
+///   `tests/builtin.rs`), no longer recorded natively.
+fn plugin_case(case: &str) -> bool {
+    case.starts_with("claude-terminal/") || case.starts_with("codex-terminal/")
+}
+
 /// The shape the manager passes per case as is (the two session id fields are split by backend-axis dispatch).
 fn actual_cases() -> Vec<(String, CommandSpec)> {
     let mut out = Vec::new();
     for (name, command, endpoints) in commands() {
+        if plugin_case(&format!("{name}/")) {
+            continue;
+        }
         for (mode_name, mode) in [("fresh", SpawnMode::Fresh), ("resume", SpawnMode::Resume)] {
             let controls = std::iter::once(("no-endpoint", None))
                 .chain(endpoints.iter().map(|(n, ep)| (*n, Some(ep.clone()))));
@@ -326,16 +339,39 @@ fn matches(golden: &GoldenCase, spec: &CommandSpec) -> bool {
 }
 
 fn render() -> String {
-    let cases: Vec<GoldenCase> = actual_cases()
+    let golden: Vec<GoldenCase> = serde_json::from_str(GOLDEN).expect("the golden is JSON");
+    let mut actual = actual_cases()
         .iter()
         .map(|(name, spec)| record(name, spec))
+        .collect::<Vec<_>>()
+        .into_iter();
+    // The recorded terminal cases stay where they are; every other case is recorded again, in order.
+    let cases: Vec<GoldenCase> = golden
+        .iter()
+        .map(|g| {
+            if plugin_case(&g.case) {
+                g.clone()
+            } else {
+                actual
+                    .next()
+                    .expect("as many native cases as the golden holds")
+            }
+        })
         .collect();
+    assert!(
+        actual.next().is_none(),
+        "a native case the golden does not hold"
+    );
     serde_json::to_string_pretty(&cases).expect("serialize") + "\n"
 }
 
 #[test]
 fn noop_argv_matches_the_golden() {
     let golden: Vec<GoldenCase> = serde_json::from_str(GOLDEN).expect("the golden is JSON");
+    let golden: Vec<GoldenCase> = golden
+        .into_iter()
+        .filter(|g| !plugin_case(&g.case))
+        .collect();
     let actual = actual_cases();
     assert_eq!(
         golden.iter().map(|g| g.case.as_str()).collect::<Vec<_>>(),

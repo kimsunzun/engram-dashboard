@@ -67,6 +67,12 @@ impl PluginHarness {
         self.shared.last_fuel_used()
     }
 
+    /// Test seam: the plugin's store size after its last guest call that returned ([`crate::StoreUse`]).
+    #[cfg(feature = "test-support")]
+    pub fn last_store_use(&self) -> crate::StoreUse {
+        self.shared.last_store_use()
+    }
+
     pub fn id(&self) -> &str {
         &self.manifest.id
     }

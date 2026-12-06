@@ -23,18 +23,27 @@ src/i18n/en.ts@createCodexJson · legacy-command-id · permanent
 src/i18n/ko.ts@createCodex · legacy-command-id · permanent
 src/i18n/ko.ts@createCodexJson · legacy-command-id · permanent
 
-# ── native registrations and native per-harness code — until S52.3b ─────────────────────────────────
-crates/engram-dashboard-agent/src/backend/claude/ · native-harness · S52.3b
-crates/engram-dashboard-agent/src/backend/codex/ · native-harness · S52.3b
-crates/engram-dashboard-agent/src/backend/native.rs · native-harness · S52.3b
-crates/engram-dashboard-agent/src/backend/mod.rs:13-14 · native-harness · S52.3b
-crates/engram-dashboard-agent/src/backend/mod.rs:21-22 · native-harness · S52.3b
+# ── the native settings views — until S52.3b (chunk 7c) ─────────────────────────────────────────────
+crates/engram-dashboard-agent/src/backend/claude/settings.rs · native-harness · S52.3b
+crates/engram-dashboard-agent/src/backend/codex/settings.rs · native-harness · S52.3b
+crates/engram-dashboard-agent/src/backend/claude/mod.rs@fn settings_view · native-harness · S52.3b
+crates/engram-dashboard-agent/src/backend/codex/mod.rs@fn settings_view · native-harness · S52.3b
 
-# ── native mechanisms named for S52.5 (InputEncoder::ClaudeStreamJson) — until S52.5 ─────────────────
+# ── native per-harness code: the named mechanisms and chat.legacy — until S52.5 ───────────────────────
+crates/engram-dashboard-agent/src/backend/claude/ · native-harness · S52.5
+crates/engram-dashboard-agent/src/backend/codex/ · native-harness · S52.5
+crates/engram-dashboard-agent/src/backend/mod.rs:13-14 · native-harness · S52.5
+crates/engram-dashboard-agent/src/backend/mod.rs:21-22 · native-harness · S52.5
 crates/engram-dashboard-agent/src/backend/mod.rs@enum InputEncoder · native-harness · S52.5
 crates/engram-dashboard-agent/src/backend/mod.rs@fn submit_sequence · native-harness · S52.5
 crates/engram-dashboard-agent/src/backend/mod.rs@fn submits_turn · native-harness · S52.5
-crates/engram-dashboard-agent/src/backend/native.rs:102 · native-harness · S52.5
+crates/engram-dashboard-agent/src/backend/native.rs:17 · native-harness · S52.5
+crates/engram-dashboard-agent/src/backend/native.rs@static CLAUDE · native-harness · S52.5
+crates/engram-dashboard-agent/src/backend/native.rs@static CODEX · native-harness · S52.5
+crates/engram-dashboard-agent/src/backend/native.rs@static REGISTRATIONS · native-harness · S52.5
+crates/engram-dashboard-agent/src/backend/native.rs@fn native_harness · native-harness · S52.5
+crates/engram-dashboard-agent/src/backend/native.rs@fn legacy_chat · native-harness · S52.5
+crates/engram-dashboard-agent/src/backend/native.rs@fn harness_for_encoder · native-harness · S52.5
 
 # ── third-party asset-format tokens (hooks.json's plugin-root variable, ADR-0420) — permanent ────────
 crates/engram-dashboard-agent/src/backend/hooks.rs@BRACED · asset-format · permanent
@@ -50,6 +59,7 @@ crates/engram-dashboard-agent/src/launch.rs@CODEX_HOOKS_UNTRUSTED · launch-noti
 crates/engram-dashboard-agent/src/launch.rs@own_wording · launch-notice · S52.5
 
 # ── the usage chain — until S52.6 ────────────────────────────────────────────────────────────────────
+crates/engram-dashboard-agent/src/backend/native.rs@fn usage_vendor_keys · usage-chain · S52.6
 crates/engram-dashboard-protocol/src/domain.rs@enum AgentBackendKind · usage-chain · S52.6
 crates/engram-dashboard-protocol/src/domain.rs@impl AgentBackendKind · usage-chain · S52.6
 src-tauri/src/daemon_client/usage_interest.rs · usage-chain · S52.6
@@ -82,6 +92,9 @@ src/i18n/en.ts@vendorCodex · usage-chain · S52.6
 src/i18n/ko.ts@vendorClaude · usage-chain · S52.6
 src/i18n/ko.ts@vendorCodex · usage-chain · S52.6
 src/styles/theme.css:46-48 · usage-chain · S52.6
+
+# ── the built-in harness ids no third-party plugin may claim (the daemon's reserved list) — permanent ────
+crates/engram-dashboard-daemon/src/harnesses.rs@RESERVED_IDS · reserved-id · permanent
 
 # ── files that exist only as test modules (each loaded by a test-only `mod` declaration of its name) — permanent ───────────────
 crates/engram-dashboard-agent/src/log_capture.rs · test-module · permanent

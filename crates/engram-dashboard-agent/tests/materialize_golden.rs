@@ -1320,9 +1320,13 @@ const OS_DEPENDENT: &[&str] = &["codex/terminal/budget-exceeded-by-hooks"];
 fn materialize_matches_the_golden() {
     let golden: GoldenFile<Case> = read_fixture(NAME);
     let constants = constants_of(&golden);
+    // The terminal cases are fixed answers since S52.3b: the native harnesses refuse a terminal launch, and the built-in
+    //   plugin's guest replays those cases (`plugins/builtin-agent-harnesses/tests/golden.rs`). The chat cases keep pinning
+    //   native chat.legacy.
     let results = golden
         .cases
         .iter()
+        .filter(|case| matches!(case.input.mode, Mode::Chat))
         .map(|case| {
             let (answer, own) = run(&case.input, &constants);
             Replay {
@@ -1334,7 +1338,17 @@ fn materialize_matches_the_golden() {
             }
         })
         .collect();
-    assert_replay(NAME, "regenerate_materialize_golden", OS_DEPENDENT, results);
+    let os_dependent: Vec<&str> = OS_DEPENDENT
+        .iter()
+        .copied()
+        .filter(|id| !id.contains("/terminal/"))
+        .collect();
+    assert_replay(
+        NAME,
+        "regenerate_materialize_golden",
+        &os_dependent,
+        results,
+    );
 }
 
 /// The golden holds the generator's cases (ids and inputs), constants and header — a stale or cut-down golden fails;
@@ -1498,9 +1512,22 @@ fn regenerate_materialize_golden() {
     }
     assert!(root().is_absolute(), "the fake root is absolute");
     let constants = Constants::generated();
+    // A terminal case keeps its recorded answer — the native harnesses refuse a terminal launch since S52.3b, so only the
+    //   chat cases can be recorded again.
+    let recorded: GoldenFile<Case> = read_fixture(NAME);
     let cases = cases()
         .into_iter()
         .map(|(id, input)| {
+            if matches!(input.mode, Mode::Terminal) {
+                return recorded
+                    .cases
+                    .iter()
+                    .find(|case| case.id == id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        panic!("{id}: a new terminal case has no native recorder any more")
+                    });
+            }
             let (expected, own) = run(&input, &constants);
             Case {
                 guest_rules: guest_rules(&expected, &own, &constants),

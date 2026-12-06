@@ -46,10 +46,6 @@ thiserror = "1.0"
 tracing = "0.1"
 dunce = "1.0"
 ts-rs = "10"   # the declaration macro puts the TS derive on argument/return structs (output = bindings/, TRD §2-4 ①)
-# ISO 8601 reset time of the claude usage query response → epoch seconds (`backend/claude/usage_probe.rs`). All features are off —
-#   RFC 3339 parsing stands without features, and the clock and time zone database (`clock`) are not needed. It is a version already in the lock file
-#   (the daemon already links it through `rmcp`) — no new package is pulled in.
-chrono = { version = "0.4", default-features = false }
 # The codex hook trust hash (`backend/codex/hook_assembly.rs` — codex hashes each hook handler with sha256). A version
 #   already in the lock file (asset-library links it) — no new package (ADR-0420).
 sha2 = "0.10"

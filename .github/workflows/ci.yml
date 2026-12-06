@@ -1524,7 +1524,6 @@ jobs:
           # test branches only
           crates/engram-dashboard-agent/src/backend/claude/leftover.rs
           crates/engram-dashboard-agent/src/backend/claude/mod.rs
-          crates/engram-dashboard-agent/src/backend/claude/usage_probe.rs
           crates/engram-dashboard-agent/src/backend/codex/cmdline.rs
           crates/engram-dashboard-agent/src/backend/codex/launch.rs
           crates/engram-dashboard-agent/src/backend/codex/mod.rs
@@ -1640,7 +1639,6 @@ jobs:
           }
           list=$(cat <<'STD_OS_FILES'
           # test branches only (inside `#[cfg(test)]` modules)
-          crates/engram-dashboard-agent/src/backend/claude/usage_probe.rs
           crates/engram-dashboard-agent/src/backend/codex/launch.rs
           crates/engram-dashboard-agent/src/backend/codex/settings.rs
           crates/engram-dashboard-agent/src/usage/process.rs

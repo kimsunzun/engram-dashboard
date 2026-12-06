@@ -796,8 +796,8 @@ fn a_fresh_spawn_persists_no_session_id_and_moves_the_old_handle_to_history() {
         false,
     );
     let mut claude = AgentProfile::new(
-        "claude-terminal".into(),
-        AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]),
+        "claude-json".into(),
+        AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
         nowhere,
         vec![],
         false,
@@ -856,7 +856,9 @@ fn a_fresh_spawn_persists_no_session_id_and_moves_the_old_handle_to_history() {
 #[test]
 fn fresh_claude_spec_carries_the_minted_session_id() {
     let minted = ProfileRegistry::mint_session_id();
-    for output_format in [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson] {
+    // Chat mode only: the terminal launch is the built-in plugin's since S52.3b (its `--session-id` is pinned by the argv
+    //   golden replay in plugin-host `tests/builtin.rs`).
+    for output_format in [AgentOutputFormat::StreamJson] {
         let command = AgentLaunch::harness("claude", output_format, vec![]);
         let spec = backend::build_command_spec(
             engram_dashboard_agent::backend::native::native_harness(&command)
@@ -1014,7 +1016,7 @@ fn claude_on_fake_path(name: &str, fake_dir: &std::path::Path) -> (AgentProfile,
     .into_owned();
     let profile = AgentProfile::new(
         name.into(),
-        AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]),
+        AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
         cwd.clone(),
         vec![("PATH".into(), path)],
         false,
@@ -1155,19 +1157,11 @@ fn d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission() {
         "the id is on disk before submission"
     );
 
-    // Key input without CR does not open a turn.
+    // The first submission — after this call returns it must have settled in both the registry and the disk. (A chat-mode
+    //   launch since S52.3b: every write is one turn; the terminal mode's 「key input without CR opens no turn」 is the
+    //   session's Raw encoder rule, pinned by the session tests.)
     manager
         .write_stdin(id, b"hello", InputOrigin::User)
-        .expect("key input");
-    assert_eq!(
-        profiles.get(id).and_then(|p| p.backend_session_id),
-        None,
-        "input without CR was counted as a submission"
-    );
-
-    // The first submission — after this call returns it must have settled in both the registry and the disk.
-    manager
-        .write_stdin(id, b"\r", InputOrigin::User)
         .expect("submit");
     assert_eq!(
         profiles.get(id).and_then(|p| p.backend_session_id),

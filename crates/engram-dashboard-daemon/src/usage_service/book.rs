@@ -854,26 +854,26 @@ pub(crate) fn wire_vendor(vendor: UsageVendorKey) -> Option<AgentBackendKind> {
 mod tests {
     use super::*;
     use crate::log_capture::capture_loud;
-    use engram_dashboard_agent::backend::usage_probes;
+    use crate::usage_service::fakes::vendors;
     use engram_dashboard_agent::usage::{UpstreamText, UsageSource};
 
     const H: i64 = 3_600;
     const T0: i64 = 1_900_000_000;
 
-    // Make cells only from prober keys — do not put vendor literals in tests either.
+    // Make cells only from the usage vendor table — do not put vendor literals in tests either.
     fn key(i: usize) -> UsageKey {
         UsageKey {
-            vendor: usage_probes()[i].key(),
+            vendor: vendors()[i].0,
             account: UsageAccountKey::default(),
         }
     }
 
     fn cooldown(i: usize) -> Duration {
-        usage_probes()[i].policy().cooldown
+        vendors()[i].1.cooldown
     }
 
     fn book() -> UsageBook {
-        UsageBook::new(&usage_probes().map(|p| (p.key(), p.policy())))
+        UsageBook::new(&vendors())
     }
 
     fn secs(s: u64) -> Duration {
@@ -901,7 +901,7 @@ mod tests {
         weekly: Option<WindowObs>,
     ) -> UsageObservation {
         UsageObservation {
-            vendor: usage_probes()[i].key(),
+            vendor: vendors()[i].0,
             five_hour,
             weekly,
             model_scoped: None,
@@ -1978,10 +1978,10 @@ mod tests {
         let odd = UsageVendorKey::new("no-such-backend");
         let (mut b, loud) = capture_loud(|| {
             UsageBook::new(&[
-                (odd, usage_probes()[0].policy()),
-                (usage_probes()[0].key(), usage_probes()[0].policy()),
-                (odd, usage_probes()[1].policy()),
-                (usage_probes()[0].key(), usage_probes()[1].policy()),
+                (odd, vendors()[0].1),
+                (vendors()[0].0, vendors()[0].1),
+                (odd, vendors()[1].1),
+                (vendors()[0].0, vendors()[1].1),
             ])
         });
         assert_eq!(loud.len(), 1, "once per vendor: {loud:?}");

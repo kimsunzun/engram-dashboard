@@ -44,6 +44,8 @@ impl RoutedHarness {
 
     /// The harness that serves `command`: chat mode → the native chat path; terminal mode, or a launch that is not a
     ///   harness launch (the plugin refuses it), → the plugin.
+    // ★Terminal never goes to `chat`★ — the native chat path refuses a terminal launch since S52.3b (agent
+    //   `backend::refuse_native_terminal`, ADR-0458), so routing one there fails the launch instead of running it.
     fn by_mode(&self, command: &AgentLaunch) -> &dyn AgentHarness {
         match command.mode() {
             Some(AgentOutputFormat::StreamJson) => self.chat.as_ref(),

@@ -552,8 +552,9 @@ pub trait AgentHarness: Send + Sync {
     }
 
     /// This harness's usage-limit prober. `Ok(None)` = it reports no usage. The daemon takes its usage probers from the
-    ///   harness registry through this method; the usage wire still maps its vendor words through [`super::usage_probes`]
-    ///   until it is rewritten, and a native harness answers the same prober as that table.
+    ///   harness registry through this method; the usage wire still maps its vendor words through
+    ///   [`super::usage_vendor_keys`] until it is rewritten (S52.6). The native harnesses answer none — the built-in ids'
+    ///   probers are the built-in plugin's (S52.3b).
     /// ★Default = none★.
     // ADR-0441
     fn usage_probe(&self, _ctx: &CallCtx) -> Result<Option<Arc<dyn UsageProbe>>, HarnessCallError> {

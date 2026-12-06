@@ -291,7 +291,7 @@ mod tests {
     fn a_real_kit_writes_the_merged_settings_and_skill_links_inside_the_volatile_folder_only() {
         let kit = real_kit();
         let fs = MemLaunchFs::default();
-        let command = command(AgentOutputFormat::Terminal);
+        let command = command(AgentOutputFormat::StreamJson);
         let artifacts = ClaudeBackend
             .materialize(
                 &command,
@@ -520,7 +520,7 @@ mod tests {
         );
 
         let spec = real_spec(
-            AgentOutputFormat::Terminal,
+            AgentOutputFormat::StreamJson,
             SpawnMode::Fresh,
             None,
             &kit,
@@ -528,7 +528,7 @@ mod tests {
         );
         let (_, args) = console_command(
             CLAUDE_PROGRAM,
-            argv("--permission-mode bypassPermissions --session-id {SID} --system-prompt-snapshot off --settings {SETTINGS} stray"),
+            argv("--permission-mode bypassPermissions -p --input-format stream-json --output-format stream-json --replay-user-messages --verbose --include-partial-messages --session-id {SID} --system-prompt-snapshot off --settings {SETTINGS} stray"),
         );
         assert_eq!(spec.args, args);
     }
@@ -735,30 +735,6 @@ mod tests {
         const JSON: &str = "-p --input-format stream-json --output-format stream-json --replay-user-messages --verbose --include-partial-messages";
         let cases: Vec<(AgentOutputFormat, SpawnMode, bool, String)> = vec![
             (
-                AgentOutputFormat::Terminal,
-                SpawnMode::Fresh,
-                true,
-                "--add-dir {ZETA} --add-dir {ALPHA} --permission-mode bypassPermissions --session-id {SID} --mcp-config {MCP} --append-system-prompt-file {INSTRUCTIONS} --system-prompt-snapshot off --plugin-dir {PLUGIN} --settings {SETTINGS} stray --disallowedTools SendMessage --allowedTools mcp__engram__eg_send".to_string(),
-            ),
-            (
-                AgentOutputFormat::Terminal,
-                SpawnMode::Fresh,
-                false,
-                "--add-dir {ZETA} --add-dir {ALPHA} --permission-mode bypassPermissions --session-id {SID} --append-system-prompt-file {INSTRUCTIONS} --system-prompt-snapshot off --plugin-dir {PLUGIN} --settings {SETTINGS} stray".to_string(),
-            ),
-            (
-                AgentOutputFormat::Terminal,
-                SpawnMode::Resume,
-                true,
-                "--add-dir {ZETA} --add-dir {ALPHA} --permission-mode bypassPermissions --resume {SID} --mcp-config {MCP} --append-system-prompt-file {INSTRUCTIONS} --system-prompt-snapshot off --plugin-dir {PLUGIN} --settings {SETTINGS} stray --disallowedTools SendMessage --allowedTools mcp__engram__eg_send".to_string(),
-            ),
-            (
-                AgentOutputFormat::Terminal,
-                SpawnMode::Resume,
-                false,
-                "--add-dir {ZETA} --add-dir {ALPHA} --permission-mode bypassPermissions --resume {SID} --append-system-prompt-file {INSTRUCTIONS} --system-prompt-snapshot off --plugin-dir {PLUGIN} --settings {SETTINGS} stray".to_string(),
-            ),
-            (
                 AgentOutputFormat::StreamJson,
                 SpawnMode::Fresh,
                 true,
@@ -806,7 +782,7 @@ mod tests {
     #[test]
     fn an_empty_real_kit_only_turns_the_snapshot_off() {
         let spec = real_spec(
-            AgentOutputFormat::Terminal,
+            AgentOutputFormat::StreamJson,
             SpawnMode::Fresh,
             Some(endpoint()),
             &empty_real_kit(),
@@ -814,7 +790,7 @@ mod tests {
         );
         let (_, args) = console_command(
             CLAUDE_PROGRAM,
-            argv("--permission-mode bypassPermissions --session-id {SID} --mcp-config {MCP} --system-prompt-snapshot off stray --disallowedTools SendMessage --allowedTools mcp__engram__eg_send"),
+            argv("--permission-mode bypassPermissions -p --input-format stream-json --output-format stream-json --replay-user-messages --verbose --include-partial-messages --session-id {SID} --mcp-config {MCP} --system-prompt-snapshot off stray --disallowedTools SendMessage --allowedTools mcp__engram__eg_send"),
         );
         assert_eq!(spec.args, args);
     }
@@ -831,7 +807,7 @@ mod tests {
                 ("KEEP".to_string(), "k".to_string()),
             ];
             let spec = real_spec(
-                AgentOutputFormat::Terminal,
+                AgentOutputFormat::StreamJson,
                 SpawnMode::Fresh,
                 None,
                 &real_kit(),
@@ -852,7 +828,7 @@ mod tests {
             let mut no_folder = real_kit();
             no_folder.plan.folders.clear();
             let spec = real_spec(
-                AgentOutputFormat::Terminal,
+                AgentOutputFormat::StreamJson,
                 SpawnMode::Fresh,
                 None,
                 &no_folder,

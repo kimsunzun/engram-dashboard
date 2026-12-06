@@ -1,8 +1,12 @@
-//! Real-CLI smoke of the usage querier — queries the installed, logged-in claude · codex through **the production path as is**: registry
-//! (`usage_probe_for`) → [`UsageProbe::query`] → real [`OsProbeSpawner`] (Windows = `cmd.exe /c <cli> …`), deadline = the querier policy's.
+//! Real-CLI smoke of the usage querier — queries the installed, logged-in claude · codex through **the production path as is**: the
+//! built-in plugin's prober (the real `harnesses.wasm` in a registry laid out as the daemon lays it out, `AgentHarness::usage_probe` —
+//! what the daemon's `PortUsageProbe` finds and runs) → [`UsageProbe::query`] (the guest's probe spec run by the host, then the
+//! guest's `usage-parse`) → real [`OsProbeSpawner`] (Windows = `cmd.exe /c <cli> …`), deadline = the prober policy's.
+//! Moved here from the agent crate in S52.3b chunk 7, when the native probers went.
 //!
-//! ★All are `#[ignore]`★ — they need a logged-in CLI and the account's query limit (CI has neither). Locally only:
-//!   `cargo test -p engram-dashboard-agent --test usage_probe_smoke -- --ignored --nocapture --test-threads=1`
+//! ★All are `#[ignore]`★ — they need a logged-in CLI and the account's query limit (CI has neither). Locally only, after
+//!   `node scripts/build-plugins.mjs`:
+//!   `cargo test -p engram-dashboard-plugin-host --test usage_probe_smoke -- --ignored --nocapture --test-threads=1`
 //!   (`--test-threads=1`: no overlapping queries.)
 //! ★Only a masked summary is printed★ — window numbers · reset times · plan · model names · line shapes (keys and types); no env values ·
 //!   tokens · string values. Exception = the logout test's upstream phrase (token shapes · paths masked).
@@ -12,19 +16,23 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use engram_dashboard_agent::backend::{output_decoder, usage_probe_for};
+use engram_dashboard_agent::backend::{output_decoder, AgentHarness, CallCtx};
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat};
 use engram_dashboard_agent::usage::{
     ExitInfo, OsProbeSpawner, ProbeChild, ProbeCommand, ProbeEnv, ProbeError, ProbeFailure,
     ProbeSpawner, ScratchDir, UsageObservation, UsageProbe, UsageSource, WindowObs, KILL_WAIT,
 };
 use engram_dashboard_platform::shell::console_command;
+use engram_dashboard_plugin_host::{
+    HarnessRegistry, HostEngine, LiveBearers, PluginFolders, PluginState, Trust,
+    BUILTIN_PLUGIN_FOLDER,
+};
 
 /// The bound within which one query must return = deadline + the child drop's wait for exit ([`UsageProbe::query`] contract) + leeway.
 const RETURN_SLACK: Duration = Duration::from_secs(3);
@@ -465,8 +473,135 @@ struct ProbeRun {
     log: ChildLog,
 }
 
+/// The ids the daemon reserves for the built-in plugin — daemon `harnesses::RESERVED_IDS`, which this crate cannot reach,
+///   derived the way the daemon's own test pins that list: the built-in harness ids (the native registrations) and the
+///   program word.
+fn reserved_ids() -> Vec<&'static str> {
+    engram_dashboard_agent::backend::native::registrations()
+        .iter()
+        .map(|r| r.id)
+        .chain([engram_dashboard_agent::profile::PROGRAM_WORD])
+        .collect()
+}
+
+struct NoLiveTokens;
+
+impl LiveBearers for NoLiveTokens {
+    fn appears_in(&self, _: &str) -> bool {
+        false
+    }
+}
+
+/// Whether `folder` (a child of the shared install parent) is a smoke install of a run that has ended: its name is the
+///   `<pid>-<start time>-<uuid>` [`builtin`] gives its own, it holds only that install's `install` and `data` folders with
+///   the copied manifest in place, and that pid is confirmed gone as the process born at that start time (`Presence::Gone`
+///   — a process that cannot be queried, `Unknown`, may be a live run and keeps its folder). Anything else is not this
+///   test's to remove.
+fn ended_smoke_install(folder: &Path) -> bool {
+    let Some(name) = folder.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let mut parts = name.splitn(3, '-');
+    let (Some(pid), Some(start), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let (Ok(pid), Ok(start)) = (pid.parse::<u32>(), start.parse::<u64>()) else {
+        return false;
+    };
+    // The name in the very spelling `builtin` writes (no sign, no leading zero, a lowercase simple uuid).
+    let named = Uuid::try_parse(id).is_ok_and(|uuid| uuid.simple().to_string() == id)
+        && name == format!("{pid}-{start}-{id}");
+    if !named {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(folder) else {
+        return false;
+    };
+    let only_install_and_data = entries.flatten().all(|entry| {
+        entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && matches!(entry.file_name().to_str(), Some("install" | "data"))
+    });
+    let manifest = folder
+        .join("install/plugins")
+        .join(BUILTIN_PLUGIN_FOLDER)
+        .join("plugin.toml");
+    only_install_and_data
+        && fs::symlink_metadata(&manifest).is_ok_and(|meta| meta.is_file())
+        && engram_dashboard_platform::process::presence(pid, start)
+            == engram_dashboard_platform::process::Presence::Gone
+}
+
+/// The built-in plugin copied into this process's own install folder and loaded once per test process (kept for the whole
+/// run — the probers it hands out query through its plugin thread). The registry is never dropped, so the folder cannot be
+/// removed by its own run: each run first removes the folders of runs that have ended under the shared parent
+/// ([`ended_smoke_install`]), so nothing accumulates and no run reads another's copy. The compiled module is cached across
+/// runs in the temp folder.
+fn builtin() -> &'static HarnessRegistry {
+    static REGISTRY: OnceLock<HarnessRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let parent = std::env::temp_dir().join("engram-usage-smoke-plugins");
+        if let Ok(entries) = fs::read_dir(&parent) {
+            for entry in entries.flatten() {
+                let folder = entry.path();
+                let real_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                if real_folder && ended_smoke_install(&folder) {
+                    if let Err(e) = fs::remove_dir_all(&folder) {
+                        eprintln!(
+                            "could not remove the ended smoke install {}: {e}",
+                            folder.display()
+                        );
+                    }
+                }
+            }
+        }
+        // An unknown start time (0) leaves only the pid to tell a live run (process `presence`).
+        let start = engram_dashboard_platform::process::current_process_start_time().unwrap_or(0);
+        let root = parent.join(format!(
+            "{}-{start}-{}",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins")
+            .join(BUILTIN_PLUGIN_FOLDER);
+        let to = root.join("install/plugins").join(BUILTIN_PLUGIN_FOLDER);
+        fs::create_dir_all(&to).expect("install folder");
+        let wasm = source.join("harnesses.wasm");
+        assert!(
+            wasm.is_file(),
+            "{} is missing — run: node scripts/build-plugins.mjs",
+            wasm.display()
+        );
+        fs::copy(source.join("plugin.toml"), to.join("plugin.toml")).expect("manifest");
+        fs::copy(&wasm, to.join("harnesses.wasm")).expect("module");
+        let folders = PluginFolders {
+            install: Some(root.join("install/plugins")),
+            data: root.join("data/plugins"),
+            data_root: root.join("data"),
+        };
+        fs::create_dir_all(&folders.data_root).expect("data folder");
+        let registry =
+            HarnessRegistry::scan_reserving(&folders, &reserved_ids(), Trust::BuiltinOnly);
+        assert!(registry.set_live_bearers(Arc::new(NoLiveTokens)));
+        let cache = std::env::temp_dir().join("engram-usage-smoke-wasm-cache");
+        let engine = HostEngine::new(Some(&cache)).expect("engine");
+        registry.load_modules(&engine);
+        registry
+    })
+}
+
+/// The built-in harness's prober for `word` — the one the daemon's registry prober runs.
 fn probe(word: &str) -> &'static dyn UsageProbe {
-    usage_probe_for(word).unwrap_or_else(|| panic!("the {word} prober is not in the registry"))
+    let plugin = builtin()
+        .get(word)
+        .unwrap_or_else(|| panic!("{word} is not a built-in harness"));
+    assert_eq!(plugin.state(), PluginState::Ready, "{word}");
+    let ctx = CallCtx::until(Instant::now() + Duration::from_secs(20));
+    let probe = plugin
+        .usage_probe(&ctx)
+        .unwrap_or_else(|e| panic!("the {word} prober: {e}"))
+        .unwrap_or_else(|| panic!("{word} reports no prober"));
+    &**Box::leak(Box::new(probe))
 }
 
 fn policy_timeout(word: &str) -> Duration {
@@ -1072,8 +1207,11 @@ fn redact(text: &str) -> String {
 // ── Temp folder ───────────────────────────────────────────────────────────────
 
 fn repo_root() -> PathBuf {
-    dunce::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
         .expect("repository root")
+        .to_path_buf()
 }
 
 struct TempTree {

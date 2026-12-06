@@ -11,12 +11,13 @@
 //! ★Why non-ignore items exist = the price of `#[ignore]`★: an `#[ignore]` suite is green even if it evaporates entirely, so at least one
 //!   item guarding the compile and the table's existence must remain.
 //!
-//! ★Inside the `--ignored` lane a missing binary is a failure, not a skip★: the caller said "I will measure". On Windows the CLI launches
-//!   wrapped as `cmd.exe /c <prog>`, so **`cmd.exe` always launches even without the binary** and "did the spawn happen"
-//!   cannot tell presence — [`assert_program_present`] stands before the real spawn.
+//! ★Inside the `--ignored` lane a missing binary is a failure, not a skip★: the caller said "I will measure". A spawn that started
+//!   says little about presence (on Windows a script shim starts behind `cmd.exe`, which always starts), so
+//!   [`assert_program_present`] stands before the real spawn.
 //!
-//! ★**This file does not write the argv of real spawns — it asks the backend**★: every real spawn launches the argv [`production_spec`]
-//!   draws through **the same path as operation** ([`AgentHarness::build_spec`]). The old shape hand-wrote arguments (`-s read-only -a never`),
+//! ★**This file does not write the argv of real spawns**★: every real spawn launches what [`production_spec`] draws from operation —
+//!   a terminal launch the built-in plugin's recorded argv wrapped as every plugin launch is, any other the harness's
+//!   [`AgentHarness::build_spec`]. The old shape hand-wrote arguments (`-s read-only -a never`),
 //!   so the bench measured none of the arguments operation uses (`--cd` · `-s workspace-write` · `-a on-request`). Now a changed operating
 //!   argv is launched **as changed** and this lane goes through it; no constant is matched against its copy inside this file.
 //!
@@ -804,14 +805,91 @@ fn with_extra(sample: &AgentLaunch, extra: &[&str]) -> AgentLaunch {
     c
 }
 
-/// **The spec operation actually launches** — drawn through the same path as operation ([`AgentHarness::build_spec`]).
+/// **The spec operation actually launches** — never arguments written in this file: a terminal launch is the built-in
+///   plugin's ([`plugin_terminal_argv`]) wrapped the way every plugin launch is ([`plugin_launch`]); any other launch is the
+///   harness's own [`AgentHarness::build_spec`].
 ///
 /// ★The only ground on which this file can say it 「measures operation」★: arguments written in this file would diverge from operation with
 ///   the bench green while measuring **something else** and no gate catching it (it happened — that paragraph of the header); receiving
 ///   them here leaves no place to diverge.
-/// ★Bonus★: the console wrapping (platform crate `shell::console_command`) is applied **inside** `build_spec` and returned as
-///   `CommandSpec.program`/`args`, so this file need not know it.
 fn production_spec(
+    row: &BackendRow,
+    cwd: &Path,
+    env: &[(String, String)],
+    extra: &[&str],
+) -> CommandSpec {
+    launch_spec(row, cwd, env, extra, false)
+}
+
+/// A spec where **only the policy values** of the operating spec are overwritten with harmless ones. ★Every key-sending item launches with
+///   this★ — the only place launching operation as is is [`q11_production_argv_is_accepted_and_reaches_a_composer`], which sends no prompt.
+fn harnessed_spec(
+    row: &BackendRow,
+    cwd: &Path,
+    env: &[(String, String)],
+    extra: &[&str],
+) -> CommandSpec {
+    launch_spec(row, cwd, env, extra, true)
+}
+
+/// Whether `row`'s sample is a terminal launch — the built-in plugin's since S52.3b.
+fn launches_terminal(row: &BackendRow) -> bool {
+    matches!(
+        row.sample,
+        AgentLaunch::Harness {
+            mode: AgentOutputFormat::Terminal,
+            ..
+        }
+    )
+}
+
+/// The program and arguments `row` launches, before the launch wrapping — what the policy checks read (a console line
+///   holds its arguments in one text). `safe` = with the policy values swapped ([`safe_args`]).
+fn row_argv(
+    row: &BackendRow,
+    cwd: &Path,
+    env: &[(String, String)],
+    extra: &[&str],
+    safe: bool,
+) -> (String, Vec<String>) {
+    let (program, args) = if launches_terminal(row) {
+        plugin_terminal_argv(row.name, cwd, extra)
+    } else {
+        let spec = native_spec(row, cwd, env, extra);
+        (spec.program, spec.args)
+    };
+    if !safe {
+        return (program, args);
+    }
+    let probe = row.probe.as_ref().expect(
+        "asked a real spec for a row without a real probe — live_rows() should have filtered it",
+    );
+    let args = safe_args(&args, &probe.safety, row.name);
+    (program, args)
+}
+
+/// [`production_spec`] (`safe` = false) or [`harnessed_spec`] (`safe` = true): a terminal launch is wrapped after the swap,
+///   so the swap reads the arguments, not the console line holding them.
+fn launch_spec(
+    row: &BackendRow,
+    cwd: &Path,
+    env: &[(String, String)],
+    extra: &[&str],
+    safe: bool,
+) -> CommandSpec {
+    let (program, args) = row_argv(row, cwd, env, extra, safe);
+    if launches_terminal(row) {
+        return plugin_launch(&program, args, env, cwd);
+    }
+    CommandSpec {
+        program,
+        args,
+        ..native_spec(row, cwd, env, extra)
+    }
+}
+
+/// The harness's own launch of `row`'s sample (the console wrapping applied inside `build_spec`).
+fn native_spec(
     row: &BackendRow,
     cwd: &Path,
     env: &[(String, String)],
@@ -832,20 +910,68 @@ fn production_spec(
         .expect("a native harness builds its spec")
 }
 
-/// A spec where **only the policy values** of the operating spec are overwritten with harmless ones. ★Every key-sending item launches with
-///   this★ — the only place launching operation as is is [`q11_production_argv_is_accepted_and_reaches_a_composer`], which sends no prompt.
-fn harnessed_spec(
-    row: &BackendRow,
-    cwd: &Path,
+/// `program` with `args` launched as every plugin launch is (plugin-host `agent_impl` `build_spec`): the program resolved
+///   with the launch env (`shell::resolve_program`), then `shell::launch_command` — a script shim behind
+///   `cmd.exe /d /v:off /s /c`, a direct executable without `cmd.exe`.
+fn plugin_launch(
+    program: &str,
+    args: Vec<String>,
     env: &[(String, String)],
-    extra: &[&str],
+    cwd: &Path,
 ) -> CommandSpec {
-    let probe = row.probe.as_ref().expect(
-        "asked a real spec for a row without a real probe — live_rows() should have filtered it",
-    );
-    let mut spec = production_spec(row, cwd, env, extra);
-    spec.args = safe_args(&spec.args, &probe.safety, row.name);
-    spec
+    use engram_dashboard_platform::shell::{launch_command, resolve_program};
+    let resolved =
+        resolve_program(program, env, &[], cwd).unwrap_or_else(|e| panic!("{program}: {e}"));
+    let launch = launch_command(&resolved, args).unwrap_or_else(|e| panic!("{program}: {e}"));
+    CommandSpec::from_launch(launch, env.to_vec(), cwd.to_path_buf())
+}
+
+/// The terminal program and arguments of a built-in id as the built-in plugin builds them (S52.3b) — this crate cannot
+///   reach the plugin, so they come from the argv golden's recorded answer for that id's fresh terminal launch without an
+///   endpoint, which plugin-host `tests/builtin.rs` pins the plugin's `terminal-launch` to: the golden's working folder
+///   and pass-through arguments are swapped for `cwd` and `extra` (that launch adds no env).
+// ★Not arguments written in this file★ — a golden case drifting from the plugin fails plugin-host `tests/builtin.rs`.
+fn plugin_terminal_argv(name: &str, cwd: &Path, extra: &[&str]) -> (String, Vec<String>) {
+    #[derive(serde::Deserialize)]
+    struct GoldenCase {
+        case: String,
+        program: String,
+        args: Vec<String>,
+    }
+    // The pass-through arguments the golden's terminal commands carry (agent `tests/launch_argv_golden.rs` `commands`).
+    let golden_extra: &[&str] = match name {
+        "claude" => &["--model", "golden-model"],
+        "codex" => &["-c", "model=golden-model"],
+        other => panic!("{other}: no golden terminal launch"),
+    };
+    let golden: Vec<GoldenCase> =
+        serde_json::from_str(include_str!("fixtures/launch_argv_golden.json"))
+            .expect("the golden is JSON");
+    let case = format!("{name}-terminal/fresh/no-endpoint");
+    let recorded = golden
+        .into_iter()
+        .find(|g| g.case == case)
+        .unwrap_or_else(|| panic!("the golden has no {case}"));
+    let at = recorded
+        .args
+        .windows(golden_extra.len())
+        .position(|w| w == golden_extra)
+        .unwrap_or_else(|| {
+            panic!("{case}: the pass-through arguments are not on the recorded line")
+        });
+    let mut args: Vec<String> = recorded.args[..at]
+        .iter()
+        .map(|a| {
+            if a == "/golden/work" {
+                cwd.to_string_lossy().into_owned()
+            } else {
+                a.clone()
+            }
+        })
+        .collect();
+    args.extend(extra.iter().map(|a| (*a).to_string()));
+    args.extend(recorded.args[at + golden_extra.len()..].iter().cloned());
+    (recorded.program, args)
 }
 
 /// A copy with the policy fields of the operating argv overwritten. If there is no place to overwrite, it **stops with a panic**.
@@ -900,10 +1026,40 @@ fn run_capture(
     cwd: &Path,
     timeout: Duration,
 ) -> Captured {
-    let started = Instant::now();
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .current_dir(cwd)
+    cmd.args(args);
+    run_command(cmd, program, env, cwd, timeout)
+}
+
+/// [`run_capture`] for a launch spec — a console line reaches `cmd.exe` as the spec holds it
+///   (`shell::process_command`), as the PTY transport starts it.
+fn run_spec(spec: &CommandSpec, timeout: Duration) -> Captured {
+    use engram_dashboard_platform::shell::{process_command, LaunchCommand};
+    let launch = match &spec.console_line {
+        Some(line) => LaunchCommand::ConsoleLine {
+            program: spec.program.clone(),
+            line: line.clone(),
+        },
+        None => LaunchCommand::Direct {
+            program: spec.program.clone(),
+            args: spec.args.clone(),
+        },
+    };
+    let cmd = process_command(&launch)
+        .unwrap_or_else(|e| panic!("{}: cannot start the launch: {e}", spec.program));
+    run_command(cmd, &spec.program, &spec.env, &spec.cwd, timeout)
+}
+
+/// The body of [`run_capture`] and [`run_spec`]: `cmd` (program and arguments set) run in `cwd` with `env` added.
+fn run_command(
+    mut cmd: Command,
+    program: &str,
+    env: &[(String, String)],
+    cwd: &Path,
+    timeout: Duration,
+) -> Captured {
+    let started = Instant::now();
+    cmd.current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -994,41 +1150,26 @@ fn kill_tree(pid: u32) {
     }
 }
 
-/// ★A missing binary = a failure of this lane★. With the `cmd.exe /c <prog>` wrapping a successful spawn is no evidence of presence, so it
-///   asks for the PATH resolution itself before spawning and prints the resolved path as evidence — where the shim chain starts is Q10's
-///   premise.
-///
+/// ★A missing binary = a failure of this lane★. A script shim starts behind `cmd.exe`, so a successful spawn is no evidence of presence; it
+///   resolves the program the way the launch does (`shell::resolve_program` — no shell, so no `cmd.exe` AutoRun hook can derail it)
+///   before spawning and prints the resolved path as evidence — whether a shim chain starts is Q10's premise.
 fn assert_program_present(row: &BackendRow) {
     let probe = row
         .probe
         .as_ref()
         .expect("asked presence for a row without a real probe");
     let program = probe.program;
-
-    #[cfg(windows)]
-    let (finder, args) = (
-        "cmd.exe",
-        vec!["/c".to_string(), "where".to_string(), program.to_string()],
-    );
-    #[cfg(not(windows))]
-    let (finder, args) = (
-        "sh",
-        vec!["-c".to_string(), format!("command -v {program}")],
-    );
-
-    let found = run_capture(finder, &args, &[], &std::env::temp_dir(), PROCESS_TIMEOUT);
-    assert_eq!(
-        found.exit_code,
-        Some(0),
-        "`{program}` is not on PATH — this lane was called to measure, so it does not pass quietly: {found:?}"
-    );
-    assert!(
-        !found.stdout.trim().is_empty(),
-        "the resolution result of `{program}` is empty: {found:?}"
-    );
+    let resolved =
+        engram_dashboard_platform::shell::resolve_program(program, &[], &[], &std::env::temp_dir())
+            .unwrap_or_else(|e| {
+                panic!(
+            "this lane was called to measure, so a missing `{program}` does not pass quietly: {e}"
+        )
+            });
     println!(
-        "[presence] {program} -> {}",
-        found.stdout.trim().replace(['\r', '\n'], " | ")
+        "[presence] {program} -> {} (script shim: {})",
+        resolved.path.display(),
+        resolved.shim
     );
 
     record_version_once(row);
@@ -1061,13 +1202,7 @@ fn record_version_once(row: &BackendRow) {
     let cwd = Scratch::new("version");
     let (_home, env) = sandbox_home(probe, "version", HomeUse::PrintAndExit);
     let spec = harnessed_spec(row, cwd.path(), &env, &["--version"]);
-    let ver = run_capture(
-        &spec.program,
-        &spec.args,
-        &spec.env,
-        &spec.cwd,
-        PROCESS_TIMEOUT,
-    );
+    let ver = run_spec(&spec, PROCESS_TIMEOUT);
     let version = ver.stdout.trim().replace(['\r', '\n'], " ");
     assert!(
         ver.exit_code == Some(0) && !version.is_empty(),
@@ -1938,13 +2073,7 @@ fn q3_non_tty_stdin_is_refused() {
         //   answer must be
         //   the answer under the argv we actually launch.
         let spec = harnessed_spec(&row, cwd.path(), &env, &[]);
-        let out = run_capture(
-            &spec.program,
-            &spec.args,
-            &spec.env,
-            &spec.cwd,
-            PROCESS_TIMEOUT,
-        );
+        let out = run_spec(&spec, PROCESS_TIMEOUT);
         let said = format!("{}{}", out.stdout, out.stderr);
 
         println!(
@@ -2354,13 +2483,7 @@ fn q9_caller_cannot_choose_the_session_id() {
         //   the preceding
         // arguments in place (measured 0.153.4). It is the value that keeps this file's way of calling that CLI to one.
         let spec = harnessed_spec(&row, cwd.path(), &env, &["--help"]);
-        let help_run = run_capture(
-            &spec.program,
-            &spec.args,
-            &spec.env,
-            &spec.cwd,
-            PROCESS_TIMEOUT,
-        );
+        let help_run = run_spec(&spec, PROCESS_TIMEOUT);
 
         assert_eq!(
             help_run.exit_code,
@@ -2412,7 +2535,11 @@ fn q10_shutdown_empties_the_process_tree() {
 
         let cwd = Scratch::new("q10").git_init();
         let (_home, env) = sandbox_home(probe, "q10", HomeUse::Session);
-        let mut s = PtySession::open(&harnessed_spec(&row, cwd.path(), &env, &[]), 80, 24);
+        let spec = harnessed_spec(&row, cwd.path(), &env, &[]);
+        // A script shim starts behind `cmd.exe` (a console line), so the CLI is a descendant of the direct child; a direct
+        //   executable is the direct child itself and may have no descendant.
+        let wrapped = spec.console_line.is_some();
+        let mut s = PtySession::open(&spec, 80, 24);
         assert!(s.wait_first_bytes(), "{}: no first byte", row.name);
         s.wait_quiet();
 
@@ -2422,8 +2549,8 @@ fn q10_shutdown_empties_the_process_tree() {
             .expect(
             "the PTY's direct child is readable and pinned (only Windows implements the start-time reader and the pin)",
         );
-        // The Job Object is assigned the direct child (`cmd.exe`); the real CLI is its grandchild·great-grandchild. That depth must be
-        //   checked to exist first so "the tree is empty" is not an empty assertion.
+        // The Job Object is assigned the direct child (`cmd.exe` for a script shim); then the real CLI is its grandchild·great-grandchild,
+        //   and that depth must be checked to exist first so "the tree is empty" is not an empty assertion.
         // ★The seen list is **accumulated as a union**★ — a single snapshot would drop a middle link born and dead in between, and even if
         //   its child remains nobody looks.
         let mut tree_before: Vec<HeldProcess> = Vec::new();
@@ -2461,8 +2588,8 @@ fn q10_shutdown_empties_the_process_tree() {
             alive_after
         );
         assert!(
-            deep || !cfg!(windows),
-            "{}: not a single descendant is visible under the direct child — the shim chain premise wavers",
+            deep || !cfg!(windows) || !wrapped,
+            "{}: not a single descendant is visible under the console wrapper — the shim chain premise wavers",
             row.name
         );
         assert!(
@@ -2515,23 +2642,25 @@ fn q11_production_argv_is_accepted_and_reaches_a_composer() {
         // ★Only this item does not apply the safety swap★ — the other questions launch with the policy fields overwritten with harmless ones, so
         //   this is the only place that asks 「does the real CLI accept those values operation uses」.
         let spec = production_spec(&row, cwd.path(), &env, &[]);
-        assert_no_forbidden(&spec.args, &probe.safety, row.name);
+        // The policy checks read the arguments before the launch wrapping (a console line holds them in one text).
+        let (program, args) = row_argv(&row, cwd.path(), &env, &[], false);
+        assert_no_forbidden(&args, &probe.safety, row.name);
 
         // ★But is that argv really different from the swapped one★: if it is the same, this item measures exactly the same thing as the
         //   questions above,
         //   and its reason to exist, 「the place that measures the operating policy」, quietly disappears. That silence is caught here.
-        let swapped = safe_args(&spec.args, &probe.safety, row.name);
+        let swapped = safe_args(&args, &probe.safety, row.name);
         assert_ne!(
-            spec.args, swapped,
+            args, swapped,
             "{}: the operating argv is already the same as the test-bench policy — then this item measures the same thing as the other items, \
              meaning the place that separately measured the operating policy is gone. Re-read the safety envelope and decide whether to \
              delete this item: {:?}",
-            row.name, spec.args
+            row.name, args
         );
 
         println!(
-            "[Q11 {}] operating argv: {} {:?}",
-            row.name, spec.program, spec.args
+            "[Q11 {}] operating argv: {program} {args:?}\n  launched as: {} {:?} {:?}",
+            row.name, spec.program, spec.args, spec.console_line
         );
 
         // ★No prompt is ever submitted★ — the only keys sent are the probe characters, their erasure and one CR passing the startup screen
@@ -2675,18 +2804,19 @@ fn q12_working_root_comes_from_the_spawn_argument_and_env_reaches_the_process() 
         spec.cwd = away.clone();
 
         let root_str = root.to_string_lossy().into_owned();
+        let (_, args) = row_argv(&row, &root, &env, &[], true);
         assert!(
-            spec.args.iter().any(|a| a == &root_str),
+            args.iter().any(|a| a == &root_str),
             "{}: the work root ({root_str}) was not put in the operating argv — meaning this backend does not pass the work folder by argument, \
              so what this item meant to measure is not in the argv in the first place: {:?}",
             row.name,
-            spec.args
+            args
         );
 
         println!(
             "[Q12 {}] argv={:?}\n  work root (argument)={root_str}\n  process cwd={}",
             row.name,
-            spec.args,
+            args,
             away.display()
         );
 

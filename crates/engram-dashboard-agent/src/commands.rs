@@ -2256,12 +2256,12 @@ pub trait UsageCommandHost: Send + Sync {
     fn refresh(&self, backend: &str) -> Option<UsageVendorRow>;
 }
 
-/// Bus word → the vendor key of the usage field; `None` = no prober for that word.
+/// Bus word → the vendor key of the usage field; `None` = no usage vendor has that word.
 ///
-/// ★Same path as the wire entry★ — both find the prober with [`usage_probe_for`](crate::backend::usage_probe_for) and take its key as the field (wire-side pair: daemon `connection_core`); a key from the incoming spelling would hit different fields.
+/// ★Same path as the wire entry★ — both take the key from [`usage_vendor_key`](crate::backend::usage_vendor_key) (wire-side pair: daemon `connection_core`); a key from the incoming spelling would hit different fields.
 // ADR-0004
 pub fn usage_vendor_of(backend: &str) -> Option<UsageVendorKey> {
-    crate::backend::usage_probe_for(backend).map(|probe| probe.key())
+    crate::backend::usage_vendor_key(backend)
 }
 
 /// The return of `usage.refresh` — its fields are the same as `UsageVendorRow` (the declaration's comment). ★Moved by destructuring (without `..`)★ — if either
@@ -4155,20 +4155,30 @@ mod tests {
         }
     }
 
-    /// Fake harness registry port — answers the planted rows (the native ones by default); an id the doors accept is one
+    /// The built-in rows as the daemon's registry lists them — the native chat paths' rows with the terminal mode the
+    ///   built-in plugin adds (the native rows alone list chat only since S52.3b).
+    fn builtin_rows() -> Vec<HarnessListing> {
+        let mut rows = crate::backend::native::native_listings();
+        for row in &mut rows {
+            row.modes = vec!["terminal".to_owned(), "chat".to_owned()];
+        }
+        rows
+    }
+
+    /// Fake harness registry port — answers the planted rows (the built-in ones by default); an id the doors accept is one
     /// whose row is selectable, any other listed id is an untrusted third-party plugin harness.
     struct FakeHarnesses(Vec<HarnessListing>);
 
     impl Default for FakeHarnesses {
         fn default() -> Self {
-            Self(crate::backend::native::native_listings())
+            Self(builtin_rows())
         }
     }
 
     impl FakeHarnesses {
         /// The native rows plus a third-party plugin harness `gemini` that is listed but not trusted (`Untrusted`).
         fn with_an_untrusted_plugin() -> Self {
-            let mut rows = crate::backend::native::native_listings();
+            let mut rows = builtin_rows();
             rows.push(HarnessListing {
                 id: "gemini".to_owned(),
                 name: "Gemini".to_owned(),
@@ -5616,7 +5626,7 @@ mod tests {
     /// wording, registering nothing (ADR-0441: no profile that could never wake).
     #[test]
     fn new_refuses_an_untrusted_harness_like_an_unknown_id() {
-        let mut rows = crate::backend::native::native_listings();
+        let mut rows = builtin_rows();
         rows.push(HarnessListing {
             id: "gemini".into(),
             name: "Gemini".into(),
@@ -5653,7 +5663,7 @@ mod tests {
     #[test]
     fn the_bus_doors_refuse_a_mode_in_the_callers_words() {
         for verb in ["agent.new", "agent.spawn"] {
-            let mut rows = crate::backend::native::native_listings();
+            let mut rows = builtin_rows();
             rows.iter_mut()
                 .find(|row| row.id == "claude")
                 .unwrap()
@@ -5941,7 +5951,7 @@ mod tests {
     // ADR-0441
     #[test]
     fn the_body_refuses_an_unknown_or_untrusted_id_at_the_door() {
-        let mut rows = crate::backend::native::native_listings();
+        let mut rows = builtin_rows();
         rows.push(HarnessListing {
             id: "gemini".to_owned(),
             name: "Gemini".to_owned(),
@@ -6073,7 +6083,7 @@ mod tests {
     // ADR-0441
     #[test]
     fn the_body_refuses_a_mode_the_harness_does_not_launch_in() {
-        let mut rows = crate::backend::native::native_listings();
+        let mut rows = builtin_rows();
         rows[0].modes = vec!["chat".to_owned()];
         let harnesses = FakeHarnesses(rows);
         let host = FakeHost::new();
@@ -9051,16 +9061,15 @@ mod tests {
     #[test]
     fn every_declared_backend_reaches_the_usage_key_its_wire_word_reaches() {
         for registration in crate::backend::native::registrations() {
-            let wire = crate::backend::usage_probe_for(registration.id)
-                .unwrap_or_else(|| panic!("the prober of {}", registration.id))
-                .key();
+            let wire = crate::backend::usage_vendor_key(registration.id)
+                .unwrap_or_else(|| panic!("the usage key of {}", registration.id));
             for spelling in [
                 registration.id.to_owned(),
                 registration.id.to_ascii_uppercase(),
                 format!(" {} ", registration.id),
             ] {
                 let bus = usage_vendor_of(&spelling)
-                    .unwrap_or_else(|| panic!("the prober of {spelling:?}"));
+                    .unwrap_or_else(|| panic!("the usage key of {spelling:?}"));
                 assert_eq!(bus, wire, "{spelling:?}");
             }
         }

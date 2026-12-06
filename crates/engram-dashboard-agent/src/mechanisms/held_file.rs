@@ -1,7 +1,6 @@
 //! `held-file-thread-id`: recover a child's thread id as the **owner of a lock file** — the lock file held by the child we spawned is
-//!   named by that child's thread id (ADR-0218 decision 1). Vendor-neutral: where the locks live comes in a [`LockLayout`] — the native
-//!   codex harness builds one from its constants (`backend::codex::thread_lock`), a plugin harness from its manifest
-//!   ([`super::HeldFileThreadId`]).
+//!   named by that child's thread id (ADR-0218 decision 1). Vendor-neutral: where the locks live comes in a [`LockLayout`] — a
+//!   plugin harness builds one from its manifest ([`super::HeldFileThreadId`]; the built-in codex terminal mode since S52.3b).
 //!
 //! 「Who holds this file」 and 「what is alive under this PID」 need no domain knowledge, so
 //! [`engram_dashboard_platform::file_holders`] and [`engram_dashboard_platform::process::subtree`] answer them (ADR-0004 · ADR-0218
@@ -27,8 +26,8 @@ use uuid::Uuid;
 use crate::backend::SessionIdSink;
 
 /// Where a held-file observer looks: the variable naming the state folder, its default ([`crate::mechanisms`]'s
-///   `dir_from` rule), the lock folder under it and the lock file extension. The native codex harness builds one from its
-///   constants (`backend::codex::thread_lock`); a plugin harness's comes from its manifest ([`super::HeldFileThreadId`]).
+///   `dir_from` rule), the lock folder under it and the lock file extension. A plugin harness's comes from its manifest
+///   ([`super::HeldFileThreadId`]).
 // ADR-0438
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LockLayout {
@@ -291,9 +290,9 @@ pub(crate) struct CapturePlan {
 ///
 /// Conditions (any missing → `None`):
 /// - **This spawn does not emit resume argv** (`resumes_by_argv == false`). ★The question is not 「is there a stored handle」 but 「did it
-///   actually go out as argv」★ — a handle whose value `resume_argument` refuses makes codex come up as a
+///   actually go out as argv」★ — a handle whose value the guest's codex `resume_argument` refuses makes codex come up as a
 ///   **new conversation** and nobody would write that incarnation's id (the old form deciding on 「there is one」 was that hole). Both
-///   decisions look at the **same predicate** (ADR-0218 decision 5; source of record: codex's `resume_argument`).
+///   decisions look at the **same predicate** (ADR-0218 decision 5; source of record: the built-in plugin's codex `resume_argument`).
 ///   ★Fresh with a handle coming along is blocked by the assembly point★ (`manager::resume_handle_for`), so this entry holds without
 ///   taking the mode.
 /// - There is somewhere to record (`sink`).
@@ -1037,5 +1036,177 @@ mod tests {
             !alive_after,
             "an exited child whose handle is held must read as gone"
         );
+    }
+
+    // ── Conditions to run recovery (ADR-0218 decision 5) — moved here from the native codex layout in S52.3b chunk 7 ──────
+
+    /// A neutral layout — the conditions do not depend on whose layout it is.
+    fn test_layout() -> LockLayout {
+        LockLayout {
+            dir_env: "HELD_TEST_HOME".to_owned(),
+            dir_default: "~/.held-test".to_owned(),
+            subdir: PathBuf::from("writer-locks"),
+            extension: LOCK_EXTENSION.to_owned(),
+        }
+    }
+
+    const OUR_HOME: &str = "C:/Users/x/.held-test";
+
+    fn lock_dir_under(home: &Path) -> PathBuf {
+        home.join("writer-locks")
+    }
+
+    fn ours() -> Option<PathBuf> {
+        Some(lock_dir_under(Path::new(OUR_HOME)))
+    }
+
+    fn plan(
+        env: &[(&str, &str)],
+        resumes_by_argv: bool,
+        pid: Option<u32>,
+        start: Option<u64>,
+    ) -> Option<CapturePlan> {
+        let env: Vec<(String, String)> = env
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        plan_capture_in(
+            &test_layout(),
+            &env,
+            resumes_by_argv,
+            pid,
+            start,
+            Some(recording_sink().0),
+            ours(),
+        )
+    }
+
+    /// ★The plan carries the **handed-over** record verb as is★ — inventing another here would lose the incarnation guard bound at the
+    ///   assembly point (`manager::session_id_sink`).
+    #[test]
+    fn the_plan_carries_the_sink_it_was_handed() {
+        let (sink, seen) = recording_sink();
+        let made = plan_capture_in(
+            &test_layout(),
+            &[],
+            false,
+            Some(WRAPPER_PID),
+            Some(WRAPPER_START),
+            Some(sink),
+            ours(),
+        )
+        .expect("fresh runs");
+        (made.sink)("probe");
+        assert_eq!(
+            *seen.lock().expect("sink poisoned"),
+            vec!["probe".to_string()],
+            "the plan carries a different verb"
+        );
+    }
+
+    #[test]
+    fn a_fresh_incarnation_gets_a_plan() {
+        let made = plan(&[], false, Some(WRAPPER_PID), Some(WRAPPER_START)).expect("fresh runs");
+        assert_eq!(made.child_pid, WRAPPER_PID);
+        assert_eq!(made.child_start_time, WRAPPER_START);
+        assert_eq!(made.lock_dir, lock_dir_under(Path::new(OUR_HOME)));
+        assert_eq!(made.extension, LOCK_EXTENSION);
+    }
+
+    /// ★The gate looks at 「did argv actually resume」, not 「is there a handle」★ — the caller decides that (plugin-host
+    ///   `resume_handle`).
+    #[test]
+    fn a_resume_incarnation_never_starts_the_loop() {
+        assert!(
+            plan(&[], true, Some(WRAPPER_PID), Some(WRAPPER_START)).is_none(),
+            "a resume incarnation already went out carrying the id as argv — there is nothing to recover"
+        );
+    }
+
+    #[test]
+    fn an_unknown_pid_or_start_time_never_starts_the_loop() {
+        assert!(plan(&[], false, None, Some(WRAPPER_START)).is_none());
+        assert!(
+            plan(&[], false, Some(WRAPPER_PID), None).is_none(),
+            "without the start time, only a PID-alone comparison remains"
+        );
+    }
+
+    #[test]
+    fn without_a_sink_or_a_lock_dir_there_is_nothing_to_run() {
+        assert!(
+            plan_capture_in(
+                &test_layout(),
+                &[],
+                false,
+                Some(WRAPPER_PID),
+                Some(WRAPPER_START),
+                None,
+                ours()
+            )
+            .is_none(),
+            "even if received, there is nowhere to keep it"
+        );
+        assert!(plan_capture_in(
+            &test_layout(),
+            &[],
+            false,
+            Some(WRAPPER_PID),
+            Some(WRAPPER_START),
+            Some(recording_sink().0),
+            None,
+        )
+        .is_none());
+    }
+
+    /// ★A spawn-env value of the layout's variable beats ours★ — it applies only to the process that sets it, so scanning our
+    ///   folder never sees the child's lock (empty-handed forever, no error).
+    #[test]
+    fn the_lock_dir_comes_from_the_childs_environment() {
+        let made = plan(
+            &[("HELD_TEST_HOME", "D:/alt-home")],
+            false,
+            Some(WRAPPER_PID),
+            Some(WRAPPER_START),
+        )
+        .expect("fresh runs");
+        assert_eq!(made.lock_dir, lock_dir_under(Path::new("D:/alt-home")));
+    }
+
+    #[test]
+    fn the_childs_env_key_follows_the_os_rule_and_last_one_wins() {
+        let made = plan(
+            &[
+                ("HELD_TEST_HOME", "D:/first"),
+                ("HELD_TEST_HOME", "D:/second"),
+                ("held_test_home", "D:/third"),
+            ],
+            false,
+            Some(WRAPPER_PID),
+            Some(WRAPPER_START),
+        )
+        .expect("fresh runs");
+        let expected = if env_key_eq("held_test_home", "HELD_TEST_HOME") {
+            "D:/third"
+        } else {
+            "D:/second"
+        };
+        assert_eq!(
+            made.lock_dir,
+            lock_dir_under(Path::new(expected)),
+            "the path pushes env in order, so what the child receives is the later of those seen as the same key"
+        );
+    }
+
+    #[test]
+    fn an_empty_dir_variable_falls_back_to_ours() {
+        let made = plan(
+            &[("HELD_TEST_HOME", "")],
+            false,
+            Some(WRAPPER_PID),
+            Some(WRAPPER_START),
+        )
+        .expect("fresh runs");
+        assert_eq!(made.lock_dir, lock_dir_under(Path::new(OUR_HOME)));
     }
 }

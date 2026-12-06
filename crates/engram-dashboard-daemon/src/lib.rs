@@ -1050,8 +1050,45 @@ pub async fn start_test_server_with_store(
     start_test_server_inner(store, KeepaliveConfig::default()).await
 }
 
+/// The test server's harness port: the native harnesses answer every handle (their chat paths; a terminal launch is refused
+///   when it is built — agent `backend::refuse_native_terminal`), and the rows list terminal and chat as the daemon's
+///   registry lists the built-in ids (the built-in plugin serves their terminal mode), so the creation doors accept what
+///   production accepts without loading the plugin module.
+#[cfg(feature = "test-support")]
+pub struct TestServerHarnesses;
+
+#[cfg(feature = "test-support")]
+impl engram_dashboard_agent::harness_lookup::HarnessLookup for TestServerHarnesses {
+    fn get(
+        &self,
+        id: &str,
+        ctx: &engram_dashboard_agent::backend::CallCtx,
+    ) -> Result<
+        engram_dashboard_agent::harness_lookup::HarnessHandle,
+        engram_dashboard_agent::harness_lookup::HarnessUnavailable,
+    > {
+        engram_dashboard_agent::backend::native::NativeHarnesses.get(id, ctx)
+    }
+
+    fn known(
+        &self,
+        id: &str,
+    ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
+        engram_dashboard_agent::backend::native::NativeHarnesses.known(id)
+    }
+
+    fn list(&self) -> Vec<engram_dashboard_agent::harness_lookup::HarnessListing> {
+        let mut rows = engram_dashboard_agent::backend::native::native_listings();
+        for row in &mut rows {
+            row.modes = vec!["terminal".to_owned(), "chat".to_owned()];
+        }
+        rows
+    }
+}
+
 // Same assembly functions as `run()` except, on purpose (ADR-0286): no instance guard, no daemon.json, `NoopControlChannel`, no library
-//   service, zero usage probers. A part added to `run()` goes here too unless it is one of those.
+//   service, zero usage probers, the native harness port (`TestServerHarnesses`). A part added to `run()` goes here too
+//   unless it is one of those.
 #[cfg(feature = "test-support")]
 async fn start_test_server_inner(
     store: Arc<dyn ProfileStore>,
@@ -1089,7 +1126,7 @@ async fn start_test_server_inner(
         },
         // ADR-0311: real kits stay out of the WS tests — tests that need them build `LibraryService` themselves.
         None,
-        Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+        Arc::new(TestServerHarnesses),
         control,
         flush_tx.clone(),
         idle_coalescer.clone(),
@@ -1108,7 +1145,7 @@ async fn start_test_server_inner(
         Arc::new(multiview.clone()),
         wiring.usage.clone(),
         wiring.library_commands(),
-        Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+        Arc::new(TestServerHarnesses),
     )));
     // This server does not wire the MCP control plane (Noop above), so the accept loop is the only consumer of the bus; the assembly uses the same function as production.
     let (command_bus, command_sweeper) = command_delivery::CommandBus::new(
@@ -1208,13 +1245,13 @@ mod tests {
         use engram_dashboard_agent::types::{AgentStatus, StatusSink};
         use engram_dashboard_agent::usage::{UsageObservation, UsageSource, WindowObs};
 
-        let real = engram_dashboard_agent::backend::usage_probes()[0];
-        let (probe, _gate) = usage_service::fakes::gated_probe(real, 10.0, 2_000_000_000);
+        let vendor = usage_service::fakes::vendors()[0].0;
+        let (probe, _gate) = usage_service::fakes::gated_probe(vendor, 10.0, 2_000_000_000);
         let usage = usage_service::fakes::service(vec![probe], Arc::new(OsUsageClock::new()));
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Frame>(8);
         let frames: Arc<dyn FrameSink> = Arc::new(test_doubles::FakeFrameSink::new(tx));
         usage.attach(1, agent_conn::ConnUsageOutlet::new(frames));
-        usage.replace_subscription(1, [real.key()].into());
+        usage.replace_subscription(1, [vendor].into());
         assert!(rx.try_recv().is_ok(), "the first sheet");
 
         let fanout = Arc::new(test_doubles::RecordingFanout::new());
@@ -1227,7 +1264,7 @@ mod tests {
         );
 
         chain.usage_observed(UsageObservation {
-            vendor: real.key(),
+            vendor,
             five_hour: Some(WindowObs {
                 used_pct: Some(40.0),
                 resets_at: None,

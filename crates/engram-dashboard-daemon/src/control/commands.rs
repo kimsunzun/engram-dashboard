@@ -1510,11 +1510,11 @@ mod tests {
     }
 
     /// A waiting bus request answers with a row, not `OUTCOME_UNKNOWN` (TRD §3 #17): the common entrance drives only handlers finishing on the first poll ([`drive_to_completion`]); while blocked there is no
-    /// answer (it waits on the calling thread), once released the value comes as `Fresh`. Also checks the bus word (`Claude`) reaches the prober key's cell.
+    /// answer (it waits on the calling thread), once released the value comes as `Fresh`. Also checks the bus word (`Claude`) reaches the usage key's cell.
     #[test]
     fn a_waiting_bus_request_answers_a_row_through_the_common_entrance() {
-        let real = engram_dashboard_agent::backend::usage_probe_for("claude").expect("prober");
-        let (probe, mut gate) = fakes::gated_probe(real, 37.5, 1_900_000_000);
+        let key = engram_dashboard_agent::backend::usage_vendor_key("claude").expect("a usage key");
+        let (probe, mut gate) = fakes::gated_probe(key, 37.5, 1_900_000_000);
         // The wait cap is long: asserting "no answer yet" would fail falsely if the production cap (5 s) ended first on a slow runner.
         let service = fakes::service_with_wait(
             vec![probe],

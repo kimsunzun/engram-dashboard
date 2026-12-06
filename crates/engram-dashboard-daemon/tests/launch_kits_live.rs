@@ -35,7 +35,6 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use engram_dashboard_agent::backend::native::RESERVED_IDS;
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{LaunchPorts, Notice, StdLaunchFs};
 use engram_dashboard_agent::manager::{AgentManager, NoticeDelivery};
@@ -61,7 +60,7 @@ use engram_dashboard_daemon::control::mcp_server::{
 };
 use engram_dashboard_daemon::control::registry::ControlRegistry;
 use engram_dashboard_daemon::control::DaemonControlChannel;
-use engram_dashboard_daemon::harnesses::{DaemonBearers, DaemonHarnesses};
+use engram_dashboard_daemon::harnesses::{DaemonBearers, DaemonHarnesses, RESERVED_IDS};
 use engram_dashboard_plugin_host::{HarnessRegistry, HostEngine, PluginFolders, PluginState};
 
 /// How long a real model turn may take before the scene gives up.
@@ -700,6 +699,645 @@ async fn claude_l8_terminal_launch_goes_through_the_builtin_plugin() {
         "L8: the volatile folder outlived the reap"
     );
     live.end().await;
+}
+
+/// Codex L8 — codex terminal, one fresh launch with real kits, a library hook component, a raw hooks line and no model
+///   turn (moved here from the agent crate's `codex_launch_live` L4 and H-b in S52.3b, when the native terminal mode went):
+///   the launch goes through the built-in plugin (nothing but the prepared instructions file in the volatile folder — the
+///   terminal translation writes nothing, the hook lines go on the command line), the TUI comes up (the OSC 7501 idle
+///   signal codex sends once the composer is up; a settings asset turns the startup update check off so its modal cannot
+///   hold the composer back), and the command line carries the working folder and, in order, the preset `-c` lines, the
+///   MCP `-c` and the priming — behind `cmd.exe /d /v:off /s /c` when `codex` is a script shim. Then codex trusts the
+///   hook lines as written: the `-c hooks.…` arguments of that launch, given to `codex app-server` under a temporary
+///   `CODEX_HOME` (no model reached), list every handler the `hooks.state` line trusts — the component's
+///   ([`codex_l8_library`] covers every hash rule) and the raw `PermissionRequest` line's — under its key, with that
+///   hash, trusted and enabled. The live launch's arguments are read where this OS lets a test read them
+///   ([`LIVE_ARGV_READABLE`]).
+// ADR-0420
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "real codex — no model turn"]
+async fn codex_l8_terminal_launch_goes_through_the_builtin_plugin() {
+    let root = scene_root("codex-terminal");
+    let lib = codex_l8_library(&root);
+    let live = live(&root, Some(lib)).await;
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut profile = agent(
+        "live-codex-terminal",
+        AgentLaunch::harness("codex", AgentOutputFormat::Terminal, Vec::new()),
+        &work,
+    );
+    profile.presets = vec![AttachedPreset {
+        path: "library/P.yaml".to_string(),
+    }];
+    let id = profile.id;
+    let work_before = listing(&work);
+    let (info, events) = live.start(&profile);
+    let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
+    assert_eq!(
+        listing(&vol),
+        BTreeSet::from(["instructions.md".to_string()]),
+        "codex L8: the terminal translation wrote into the volatile folder"
+    );
+    let ready = wait_until(Duration::from_secs(90), || {
+        events.saw_bytes(b"\x1b]7501;state=idle")
+    });
+    // `--cd` carries the working folder as the launch decided it — canonical (`working_folder`), which can differ from
+    //   `temp_dir()`'s spelling (a junction, an 8.3 short name, another case).
+    let canonical_work = dunce::canonicalize(&work).expect("canonicalize the working folder");
+    let seen = live_codex_command(&canonical_work);
+    live.kill_and_reap(id);
+    assert!(
+        ready,
+        "codex L8: the TUI did not come up (no OSC 7501 idle)"
+    );
+    match seen {
+        None if LIVE_ARGV_READABLE => panic!("codex L8: the codex command line was not found"),
+        None => println!(
+            "codex L8: command-line checks skipped — this OS gives a test no way to read a live process's arguments"
+        ),
+        Some(seen) => {
+            let argv = &seen.argv;
+            println!(
+                "codex L8 command line: {}",
+                seen.line.clone().unwrap_or_else(|| format!("{argv:?}"))
+            );
+            #[cfg(windows)]
+            if let Some(line) = &seen.line {
+                assert_console_wrapping(line, "codex L8");
+            }
+            assert!(argv.iter().any(|a| a == "--cd"), "codex L8: {argv:?}");
+            let at = |needle: &str| {
+                argv.iter()
+                    .position(|a| a.contains(needle))
+                    .unwrap_or_else(|| panic!("codex L8: `{needle}` is not on the line: {argv:?}"))
+            };
+            let effort = at("model_reasoning_effort");
+            let update_check = at("check_for_update_on_startup");
+            let mcp = at("mcp_servers.");
+            let priming = at("developer_instructions=");
+            assert!(
+                effort < update_check && update_check < mcp && mcp < priming,
+                "codex L8: the preset lines, the MCP line and the priming are out of order: {argv:?}"
+            );
+            let hook_args = hook_args_of(argv);
+            let trusted = trusted_entries(&hook_args);
+            assert!(
+                trusted.iter().any(|(key, _)| key.contains(":permission_request:")),
+                "codex L8: the raw PermissionRequest line was not assembled and trusted: {hook_args:?}"
+            );
+            assert!(
+                trusted.iter().any(|(key, _)| key.contains(":pre_tool_use:")),
+                "codex L8: the hook component was not assembled and trusted: {hook_args:?}"
+            );
+            let home = root.join("codex-home");
+            put(&home.join("config.toml"), DEAD_PROVIDER);
+            let mut server = RawAppServer::spawn(&root, &home, &hook_args);
+            let listed = server.hooks(serde_json::json!({ "cwds": [canonical_work] }));
+            drop(server);
+            for (key, hash) in &trusted {
+                let hook = listed
+                    .iter()
+                    .find(|hook| hook["key"] == key.as_str())
+                    .unwrap_or_else(|| panic!("codex L8: {key} is not listed: {listed:#?}"));
+                assert_eq!(hook["currentHash"], hash.as_str(), "codex L8: {hook}");
+                assert_eq!(hook["trustStatus"], "trusted", "codex L8: {hook}");
+                assert_eq!(hook["enabled"], true, "codex L8: {hook}");
+                assert_eq!(hook["source"], "sessionFlags", "codex L8: {hook}");
+            }
+        }
+    }
+    assert_eq!(
+        listing(&work),
+        work_before,
+        "codex L8: a file appeared in the working folder"
+    );
+    live.end().await;
+}
+
+/// A raw codex settings hooks line (a `PermissionRequest` group) — the plugin's terminal assembly folds it beside the
+///   component's lines and trusts it.
+const RAW_HOOKS_LINE: &str =
+    "hooks.PermissionRequest=[{matcher='Bash',hooks=[{type='command',command='echo engram-live-raw'}]}]";
+
+/// A library under `root` whose preset `P.yaml` attaches a codex settings asset (`library/S.yaml`: two `-c` lines, the
+///   second turning the startup update check off, and the raw hooks line [`RAW_HOOKS_LINE`]) and the hook component `library/hooks/rules`, whose handlers cover
+///   every hash rule of ADR-0420: the `command_windows` alias and `commandWindows`, `timeout: 0` → 1, the
+///   `SessionEnd` clamp and the `Interrupt` default, an async `SessionEnd` hashed as configured, the matcher dropped
+///   for `UserPromptSubmit` / `Stop`, `additionalContextLimit` kept per event, dropped on another and at its default,
+///   an unknown field, a `statusMessage`, and the placeholder. Every command only echoes.
+fn codex_l8_library(root: &Path) -> PathBuf {
+    let lib = root.join("lib");
+    let definition = serde_json::json!({ "hooks": {
+        "SessionStart": [{"matcher": "startup", "hooks": [
+            {"type": "command", "command": "echo engram-live-start ${CLAUDE_PLUGIN_ROOT}", "timeout": 0, "statusMessage": "starting"}
+        ]}],
+        "PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "echo engram-live-pre", "commandWindows": "echo engram-live-pre-win", "additionalContextLimit": 100, "unknownField": 1}
+        ]}],
+        "PostToolUse": [{"hooks": [
+            {"type": "command", "command": "echo engram-live-post", "additionalContextLimit": 2500}
+        ]}],
+        "UserPromptSubmit": [{"matcher": "dropped", "hooks": [
+            {"type": "command", "command": "echo engram-live-prompt", "async": true}
+        ]}],
+        "Stop": [{"matcher": "dropped", "hooks": [
+            {"type": "command", "command": "echo engram-live-stop", "additionalContextLimit": 7}
+        ]}],
+        "SessionEnd": [{"hooks": [
+            {"type": "command", "command": "echo engram-live-end", "async": true, "timeout": 9}
+        ]}],
+        "Interrupt": [{"hooks": [{"type": "command", "command": "echo engram-live-interrupt"}]}],
+        "SubagentStart": [{"hooks": [
+            {"type": "command", "command": "echo engram-live-sub", "command_windows": "echo engram-live-sub-win"}
+        ]}],
+    } });
+    put(
+        &lib.join("hooks").join("rules").join("hooks.json"),
+        &definition.to_string(),
+    );
+    put(
+        &lib.join("S.yaml"),
+        &format!(
+            "kind: settings\nversion: 1\ncodex:\n  - model_reasoning_effort=low\n  - check_for_update_on_startup=false\n  - \"{RAW_HOOKS_LINE}\"\n"
+        ),
+    );
+    put(
+        &lib.join("P.yaml"),
+        "kind: preset\nversion: 1\nsettings:\n  - library/S.yaml\nhooks:\n  - library/hooks/rules\n",
+    );
+    lib
+}
+
+/// A temporary `CODEX_HOME`'s `config.toml`: a provider at a closed local port, so no model is reached.
+const DEAD_PROVIDER: &str = "model_provider = \"engram-dead\"\n\n[model_providers.engram-dead]\nname = \"engram-dead\"\nbase_url = \"http://127.0.0.1:9/v1\"\nwire_api = \"responses\"\n";
+
+/// Whether this OS lets a test read a live process's arguments ([`live_codex_command`]).
+const LIVE_ARGV_READABLE: bool = cfg!(any(windows, target_os = "linux"));
+
+/// A live codex launch as [`live_codex_command`] found it: its arguments (on Windows split from the command line, the
+///   console wrapper taken off; the program first) and, on Windows, the command line itself.
+struct LiveCommand {
+    argv: Vec<String>,
+    line: Option<String>,
+}
+
+/// The live process whose arguments hold the full path `work` (`--cd`'s value) — a `cmd.exe` console wrapper first, as
+///   [`command_line_holding`] finds it. `None` = not found.
+#[cfg(windows)]
+fn live_codex_command(work: &Path) -> Option<LiveCommand> {
+    const WRAPPER: &str = "/d /v:off /s /c \"";
+    let line = command_line_holding(work)?;
+    let inner = match line.find(WRAPPER) {
+        Some(at) => line[at + WRAPPER.len()..]
+            .strip_suffix('"')
+            .expect("the console line ends with its closing quote"),
+        None => line.as_str(),
+    };
+    Some(LiveCommand {
+        argv: split_windows_argv(inner),
+        line: Some(line),
+    })
+}
+
+/// The live process one of whose arguments is exactly `work` next to a `--cd` (`/proc/<pid>/cmdline`). `None` = not found.
+#[cfg(target_os = "linux")]
+fn live_codex_command(work: &Path) -> Option<LiveCommand> {
+    let needle = work.to_str()?;
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
+        let Ok(raw) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let argv: Vec<String> = raw
+            .split(|b| *b == 0)
+            .filter(|arg| !arg.is_empty())
+            .map(|arg| String::from_utf8_lossy(arg).into_owned())
+            .collect();
+        if argv
+            .windows(2)
+            .any(|pair| pair[0] == "--cd" && pair[1] == needle)
+        {
+            return Some(LiveCommand { argv, line: None });
+        }
+    }
+    None
+}
+
+/// No way to read another process's arguments here ([`LIVE_ARGV_READABLE`]).
+#[cfg(not(any(windows, target_os = "linux")))]
+fn live_codex_command(_work: &Path) -> Option<LiveCommand> {
+    None
+}
+
+/// The `-c hooks.…` argument pairs of a launch's arguments.
+fn hook_args_of(argv: &[String]) -> Vec<String> {
+    let mut pairs = Vec::new();
+    for pair in argv.windows(2) {
+        if pair[0] == "-c" && pair[1].starts_with("hooks.") {
+            pairs.extend(pair.iter().cloned());
+        }
+    }
+    pairs
+}
+
+/// `line` split as the Microsoft C runtime splits a command line: whitespace separates arguments outside quotes, `"`
+///   toggles quoting, 2n backslashes before a `"` give n backslashes, 2n + 1 give n and a literal `"`, and other
+///   backslashes are literal.
+#[cfg(windows)]
+fn split_windows_argv(line: &str) -> Vec<String> {
+    let mut argv = Vec::new();
+    let mut current = String::new();
+    let mut in_arg = false;
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let mut backslashes = 1;
+                while chars.peek() == Some(&'\\') {
+                    chars.next();
+                    backslashes += 1;
+                }
+                if chars.peek() == Some(&'"') {
+                    current.extend(std::iter::repeat_n('\\', backslashes / 2));
+                    if backslashes % 2 == 1 {
+                        chars.next();
+                        current.push('"');
+                    }
+                } else {
+                    current.extend(std::iter::repeat_n('\\', backslashes));
+                }
+                in_arg = true;
+            }
+            '"' => {
+                quoted = !quoted;
+                in_arg = true;
+            }
+            ' ' | '\t' if !quoted => {
+                if in_arg {
+                    argv.push(std::mem::take(&mut current));
+                    in_arg = false;
+                }
+            }
+            _ => {
+                current.push(c);
+                in_arg = true;
+            }
+        }
+    }
+    if in_arg {
+        argv.push(current);
+    }
+    argv
+}
+
+/// The (key, hash) of every entry the `hooks.state` argument trusts, keys decoded — codex's `hooks/list` reports them
+///   decoded, while the guest writes each key as a TOML basic string with `<`, `>` and the backslash escaped.
+fn trusted_entries(hook_args: &[String]) -> Vec<(String, String)> {
+    let Some(state) = hook_args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("hooks.state="))
+    else {
+        return Vec::new();
+    };
+    let Some(Toml::Table(entries)) = TomlReader::new(state).whole_value() else {
+        panic!("the hooks.state value is not a TOML inline table: {state}");
+    };
+    entries
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let Toml::Table(fields) = value else {
+                return None;
+            };
+            fields.into_iter().find_map(|(field, value)| match value {
+                Toml::Str(hash) if field == "trusted_hash" => Some((key.clone(), hash)),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+/// The `hooks.state` reader decodes keys the way codex does: TOML basic strings with `\u003c` / `\u003e` and with escaped
+///   backslashes in a trusted Windows path (before `u` and `.`, where a lone backslash would read as an escape), beside an
+///   entry without a trust hash (a carried user-layer entry), which it leaves out.
+#[test]
+fn the_hooks_state_reader_decodes_the_guests_keys() {
+    let state = r#"hooks.state={"\u003csession-flags\u003e:pre_tool_use:0:0"={"enabled"=true,"trusted_hash"='sha256:aa'},"C:\\u\\.codex\\hooks.toml:pre_tool_use:0:0"={"enabled"=true,"trusted_hash"="sha256:cc"},"C:\\u\\.codex\\config.toml:stop:0:0"={"enabled"=false},'lit:key'={trusted_hash="sha256:bb"}}"#;
+    assert_eq!(
+        trusted_entries(&["-c".to_string(), state.to_string()]),
+        vec![
+            (
+                "<session-flags>:pre_tool_use:0:0".to_string(),
+                "sha256:aa".to_string()
+            ),
+            (
+                r"C:\u\.codex\hooks.toml:pre_tool_use:0:0".to_string(),
+                "sha256:cc".to_string()
+            ),
+            ("lit:key".to_string(), "sha256:bb".to_string()),
+        ]
+    );
+}
+
+/// One value of a TOML inline table, as far as the guest's `hooks.state` line uses them.
+enum Toml {
+    Str(String),
+    Bool,
+    Table(Vec<(String, Toml)>),
+}
+
+/// A reader of one TOML inline value: basic and literal strings, booleans and inline tables, bare or quoted keys.
+struct TomlReader<'a> {
+    rest: std::iter::Peekable<std::str::Chars<'a>>,
+}
+
+impl<'a> TomlReader<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            rest: text.chars().peekable(),
+        }
+    }
+
+    /// The value the whole text holds — `None` when it holds anything else or more.
+    fn whole_value(mut self) -> Option<Toml> {
+        let value = self.value()?;
+        self.skip_space();
+        self.rest.peek().is_none().then_some(value)
+    }
+
+    fn skip_space(&mut self) {
+        while self.rest.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
+            self.rest.next();
+        }
+    }
+
+    fn value(&mut self) -> Option<Toml> {
+        self.skip_space();
+        match *self.rest.peek()? {
+            '"' => self.basic_string().map(Toml::Str),
+            '\'' => self.literal_string().map(Toml::Str),
+            '{' => self.table(),
+            _ => {
+                let word = self.bare();
+                (word == "true" || word == "false").then_some(Toml::Bool)
+            }
+        }
+    }
+
+    fn key(&mut self) -> Option<String> {
+        self.skip_space();
+        match *self.rest.peek()? {
+            '"' => self.basic_string(),
+            '\'' => self.literal_string(),
+            _ => Some(self.bare()).filter(|word| !word.is_empty()),
+        }
+    }
+
+    fn bare(&mut self) -> String {
+        let mut word = String::new();
+        while let Some(c) = self
+            .rest
+            .next_if(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        {
+            word.push(c);
+        }
+        word
+    }
+
+    fn table(&mut self) -> Option<Toml> {
+        self.rest.next(); // {
+        let mut entries = Vec::new();
+        self.skip_space();
+        if self.rest.next_if_eq(&'}').is_some() {
+            return Some(Toml::Table(entries));
+        }
+        loop {
+            let key = self.key()?;
+            self.skip_space();
+            self.rest.next_if_eq(&'=')?;
+            entries.push((key, self.value()?));
+            self.skip_space();
+            match self.rest.next()? {
+                ',' => continue,
+                '}' => return Some(Toml::Table(entries)),
+                _ => return None,
+            }
+        }
+    }
+
+    fn literal_string(&mut self) -> Option<String> {
+        self.rest.next(); // '
+        let mut text = String::new();
+        loop {
+            match self.rest.next()? {
+                '\'' => return Some(text),
+                c => text.push(c),
+            }
+        }
+    }
+
+    fn basic_string(&mut self) -> Option<String> {
+        self.rest.next(); // "
+        let mut text = String::new();
+        loop {
+            match self.rest.next()? {
+                '"' => return Some(text),
+                '\\' => match self.rest.next()? {
+                    '"' => text.push('"'),
+                    '\\' => text.push('\\'),
+                    'n' => text.push('\n'),
+                    't' => text.push('\t'),
+                    'r' => text.push('\r'),
+                    'b' => text.push('\u{8}'),
+                    'f' => text.push('\u{c}'),
+                    'u' => text.push(self.code_point(4)?),
+                    'U' => text.push(self.code_point(8)?),
+                    _ => return None,
+                },
+                c => text.push(c),
+            }
+        }
+    }
+
+    fn code_point(&mut self, digits: usize) -> Option<char> {
+        let hex: String = (0..digits)
+            .map(|_| self.rest.next())
+            .collect::<Option<_>>()?;
+        char::from_u32(u32::from_str_radix(&hex, 16).ok()?)
+    }
+}
+
+/// A raw JSON-RPC client on `codex app-server --stdio <args>`, started the way the plugin launches codex (`codex` resolved
+///   on this process's PATH, then `shell::launch_command` — a script shim behind `cmd.exe /d /v:off /s /c`, a direct
+///   executable without `cmd.exe`), under `home` as `CODEX_HOME`. Its whole process tree ends on drop, so no codex
+///   descendant outlives it and races the scene root's removal.
+struct RawAppServer {
+    child: std::process::Child,
+    tree: engram_dashboard_platform::spawn::TreeRoot,
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+    next_id: i64,
+}
+
+impl RawAppServer {
+    fn spawn(cwd: &Path, home: &Path, args: &[String]) -> Self {
+        use engram_dashboard_platform::shell::{launch_command, process_command, resolve_program};
+        use engram_dashboard_platform::spawn::{prepare_tree_root, TreeRoot};
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+
+        let mut all = vec!["app-server".to_string(), "--stdio".to_string()];
+        all.extend(args.iter().cloned());
+        let resolved = resolve_program("codex", &[], &[], cwd)
+            .unwrap_or_else(|e| panic!("codex app-server: {e}"));
+        let launch =
+            launch_command(&resolved, all).unwrap_or_else(|e| panic!("codex app-server: {e}"));
+        let mut command =
+            process_command(&launch).unwrap_or_else(|e| panic!("codex app-server: {e}"));
+        command
+            .current_dir(cwd)
+            .env("CODEX_HOME", home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        prepare_tree_root(&mut command);
+        let mut child = command
+            .spawn()
+            .unwrap_or_else(|e| panic!("spawn codex app-server: {e}"));
+        let tree = match TreeRoot::attach(&child) {
+            Ok(tree) => tree,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("tie codex app-server to a process tree: {e}");
+            }
+        };
+        let stdin = child.stdin.take().expect("stdin");
+        let stdout = child.stdout.take().expect("stdout");
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut server = RawAppServer {
+            child,
+            tree,
+            stdin,
+            lines,
+            next_id: 1,
+        };
+        if let Err(e) = server.tree.start(&server.child) {
+            panic!("wake codex app-server: {e}");
+        }
+        server.request(
+            "initialize",
+            serde_json::json!({"clientInfo": {"name": "engram-dashboard", "version": "0"}}),
+        );
+        server.send(&serde_json::json!({ "method": "initialized" }));
+        server
+    }
+
+    fn send(&mut self, message: &serde_json::Value) {
+        use std::io::Write;
+        writeln!(self.stdin, "{message}").expect("write");
+        self.stdin.flush().expect("flush");
+    }
+
+    /// The `result` of one request — panics on an error answer or no answer in 60 s.
+    fn request(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&serde_json::json!({ "id": id, "method": method, "params": params }));
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let text = self
+                .lines
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("{method}: no answer within 60 s"));
+            let Ok(message) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            if message["id"] == id {
+                if let Some(error) = message.get("error") {
+                    panic!("{method}: {error}");
+                }
+                return message["result"].clone();
+            }
+        }
+    }
+
+    /// Every hook `hooks/list` lists for `params`, flattened over its entries.
+    fn hooks(&mut self, params: serde_json::Value) -> Vec<serde_json::Value> {
+        let answer = self.request("hooks/list", params);
+        answer["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|entry| entry["hooks"].as_array().cloned().unwrap_or_default())
+            .collect()
+    }
+}
+
+impl Drop for RawAppServer {
+    /// Cuts the tree and waits until every member has exited (10 s at most). A failed cut or a member still running fails
+    ///   the test (only printed when it is failing already), so the scene root is never removed under a live codex
+    ///   unnoticed.
+    fn drop(&mut self) {
+        let cut = self.tree.kill(&mut self.child);
+        let _ = self.child.wait();
+        let pgid = self.child.id();
+        let gone = wait_until(Duration::from_secs(10), || tree_gone(&self.tree, pgid));
+        let failure = match (cut, gone) {
+            (Err(e), _) => Some(format!("the tree kill failed: {e}")),
+            (Ok(()), false) => Some("its process tree outlived the kill for 10 s".to_string()),
+            (Ok(()), true) => None,
+        };
+        if let Some(failure) = failure {
+            if std::thread::panicking() {
+                eprintln!("codex app-server: {failure}");
+            } else {
+                panic!("codex app-server: {failure}");
+            }
+        }
+    }
+}
+
+/// Whether every member of `tree` has exited. Unix: `TreeRoot::members_gone` cannot count a process group's members there
+///   (always `true`), so the group `pgid` is probed with `kill -0 -- -<pgid>` under the C locale: only its "No such
+///   process" answer (`ESRCH`) reads as gone — a success, any other failure or a probe that cannot run reads as not gone.
+fn tree_gone(tree: &engram_dashboard_platform::spawn::TreeRoot, pgid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        use std::process::Stdio;
+        let _ = tree;
+        let Ok(probe) = std::process::Command::new("kill")
+            .args(["-0", "--", &format!("-{pgid}")])
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .output()
+        else {
+            return false;
+        };
+        !probe.status.success()
+            && String::from_utf8_lossy(&probe.stderr).contains("No such process")
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pgid;
+        tree.members_gone()
+    }
 }
 
 // ── L4 — claude: folder entries and a library skill ───────────────────────────────────────────

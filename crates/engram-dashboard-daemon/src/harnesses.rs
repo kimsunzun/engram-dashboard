@@ -14,13 +14,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use engram_dashboard_agent::backend::native::RESERVED_IDS;
 use engram_dashboard_agent::backend::CallCtx;
 use engram_dashboard_agent::harness_lookup::{
     HarnessHandle, HarnessListState, HarnessListing, HarnessLookup, HarnessSource,
     HarnessUnavailable, LOADING_WAIT,
 };
-use engram_dashboard_agent::profile::fold_harness_id;
+use engram_dashboard_agent::profile::{fold_harness_id, PROGRAM_WORD};
 use engram_dashboard_agent::usage::{
     ProbeEnv, ProbeError, ProbeFailure, UsageObservation, UsagePolicy, UsageProbe, UsageVendorKey,
 };
@@ -59,6 +58,13 @@ fn warn_without_builtin(install: Option<&std::path::Path>) {
         Some(_) => {}
     }
 }
+
+/// The ids no plugin but the built-in one may claim: the built-in harness ids and the word `Program` launches carry. A fixed
+/// list, not read from the built-in manifest — a release without the built-in plugin folder still keeps a third-party plugin
+/// off these ids.
+// ADR-0436
+// ADR-0441
+pub const RESERVED_IDS: [&str; 3] = ["claude", "codex", PROGRAM_WORD];
 
 /// Reads every plugin manifest under `folders` — the built-in harness ids are reserved for the built-in plugin (another
 /// plugin claiming one is that plugin's error), and only the built-in plugin may load.
@@ -239,7 +245,7 @@ impl LiveBearers for DaemonBearers {
 /// built-in probers use and the longer of their timeouts. A cell takes its cooldown when the usage service is built
 /// (before any module loads), so a harness prober's own cooldown applies only once the usage wire is rewritten (S52.6);
 /// its timeout applies from the first query on ([`PortUsageProbe::query`]).
-const DEFAULT_USAGE_POLICY: UsagePolicy = UsagePolicy {
+pub(crate) const DEFAULT_USAGE_POLICY: UsagePolicy = UsagePolicy {
     cooldown: Duration::from_secs(900),
     timeout: Duration::from_secs(30),
 };
@@ -344,6 +350,18 @@ mod tests {
     use super::*;
     use engram_dashboard_agent::harness_lookup::door_ids;
     use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat};
+
+    /// The reserved ids are the built-in harness ids (the native chat paths' registrations) and the program word — what the
+    ///   scan refuses a third-party plugin.
+    #[test]
+    fn the_reserved_ids_are_the_builtin_ids_and_the_program_word() {
+        let mut ids: Vec<&str> = engram_dashboard_agent::backend::native::registrations()
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        ids.push(PROGRAM_WORD);
+        assert_eq!(RESERVED_IDS.to_vec(), ids);
+    }
 
     fn temp(tag: &str) -> std::path::PathBuf {
         let root =
@@ -852,12 +870,26 @@ mod tests {
     }
 
     /// The default policy is the built-in probers' own: the cooldown each uses and the longer of their timeouts — read off
-    /// the native probers the built-in guest reproduces (plugin-host `tests/builtin.rs` ties the guest's to them).
+    /// the probe specs the usage golden pins (agent `tests/fixtures/harness-golden/usage-parse.json`, which the built-in
+    /// guest's tests replay; plugin-host `tests/builtin.rs` ties the loaded guest's probers to the same values).
     #[test]
     fn the_default_usage_policy_is_the_builtin_probers_policy() {
-        let policies: Vec<UsagePolicy> = engram_dashboard_agent::backend::usage_probes()
-            .iter()
-            .map(|probe| probe.policy())
+        let golden: serde_json::Value = serde_json::from_str(include_str!(
+            "../../engram-dashboard-agent/tests/fixtures/harness-golden/usage-parse.json"
+        ))
+        .expect("the usage golden");
+        let specs = golden["constants"]["probe_specs"]
+            .as_object()
+            .expect("probe specs");
+        let ms = |spec: &serde_json::Value, field: &str| {
+            Duration::from_millis(spec[field].as_u64().unwrap_or_else(|| panic!("{field}")))
+        };
+        let policies: Vec<UsagePolicy> = specs
+            .values()
+            .map(|spec| UsagePolicy {
+                cooldown: ms(spec, "cooldown_ms"),
+                timeout: ms(spec, "timeout_ms"),
+            })
             .collect();
         assert!(!policies.is_empty());
         assert!(

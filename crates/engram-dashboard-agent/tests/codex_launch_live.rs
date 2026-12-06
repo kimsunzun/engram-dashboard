@@ -3,8 +3,9 @@
 //!
 //! ★Every item is `#[ignore]`★ — the codex lane runs it (`.claude/skill-bindings/qa.md`). L1 and L2 spend **2 real
 //!   model turns** and create one thread in the user's real `~/.codex` (auth needed); the test prints its id and leaves
-//!   it — deleting the user's codex data is the user's call. L3 and L4 spawn real codex without a model turn; L5 spends
-//!   no tokens and uses a temporary `CODEX_HOME`.
+//!   it — deleting the user's codex data is the user's call. L3 spawns real codex without a model turn; L5 spends no
+//!   tokens and uses a temporary `CODEX_HOME`. The terminal scenes (L4, H-b) left with the native terminal mode in S52.3b:
+//!   the terminal launch is the built-in plugin's (daemon `launch_kits_live` `codex_l8_…`, guest materialize golden).
 //!
 //! ★The manager is driven directly★ — a test [`LaunchKitSource`] writes a scripted kit (skills, roots, raw lines,
 //!   instructions with a marker) into a temporary volatile folder, and the manager is built with a control endpoint so
@@ -14,7 +15,7 @@
 //!
 //! ★The hook scenes★ (ADR-0420) — Engram's own hook output against codex's `hooks/list`: H-a/H-d through the manager,
 //!   Engram's transport and `AppServerOpen` (the post-open check's verdicts, start and resume, `experimentalApi` off);
-//!   H-b Engram's terminal lines on an app-server line; H-c a user-layer state fixture beside Engram's thread config.
+//!   H-c a user-layer state fixture beside Engram's thread config.
 //!   Every hook scene uses its own temporary `CODEX_HOME` with a provider that points at a closed local port, so a turn
 //!   reaches no model.
 //!
@@ -54,10 +55,6 @@ use engram_dashboard_platform::spawn::{prepare_tree_root, TreeRoot};
 
 /// The `-c` line every scene's kit carries (TRD §7-3 — the raw `-c` path is exercised too).
 const EFFORT_LINE: &str = "model_reasoning_effort=\"low\"";
-
-/// The second preset `-c` line of L4's kit — the codex TUI's startup update modal would otherwise hold back the
-/// composer (and the OSC 7501 idle signal) whenever the user's `~/.codex` knows of a newer version.
-const UPDATE_CHECK_OFF_LINE: &str = "check_for_update_on_startup=false";
 
 /// How long a real model turn may take before the scene gives up.
 const TURN_DEADLINE: Duration = Duration::from_secs(240);
@@ -732,121 +729,6 @@ fn l1_l2_l3_codex_json_fresh_then_changed_then_unchanged_resume() {
     manager.shutdown_all();
 }
 
-// ── L4 — codex terminal ─────────────────────────────────────────────────────────────────────
-
-/// L4 — a terminal launch with a real kit (the 「Default」 priming and two raw lines, the second turning the startup
-/// update check off) and a control endpoint, no model turn: the TUI comes up (the OSC 7501 idle signal codex 0.163.0
-/// sends once the composer is up — the readiness signal of `backend_contract`), the real command line carries the
-/// preset `-c` lines in order before the MCP and priming `-c`, and no new file appears in the working folder or the
-/// volatile folder.
-#[test]
-#[ignore = "real codex TUI — no model turn"]
-fn l4_codex_terminal_real_kit_comes_up() {
-    let root = scene_root("terminal");
-    let work = root.join("work");
-    std::fs::create_dir_all(&work).unwrap();
-    let kits = Arc::new(LiveKits {
-        root: root.to_path_buf(),
-        scene: Mutex::new(Scene {
-            instructions: shipped_priming(),
-            hash: "l4".to_string(),
-            skills: Vec::new(),
-            extra_skill_roots: Vec::new(),
-            folders: Vec::new(),
-            raw_lines: vec![EFFORT_LINE, UPDATE_CHECK_OFF_LINE],
-            hooks: Vec::new(),
-        }),
-    });
-    let (manager, profiles) = manager_with(kits.clone());
-    let profile = AgentProfile::new(
-        format!("live-terminal-{}", Uuid::new_v4().simple()),
-        codex(AgentOutputFormat::Terminal),
-        work.clone(),
-        Vec::new(),
-        false,
-    );
-    let id = profile.id;
-    profiles
-        .try_upsert(profile.clone())
-        .expect("save the profile");
-    let work_before = listing(&work);
-
-    let info = manager
-        .activate_profile(&profile, SpawnMode::Fresh)
-        .expect("L4 activation");
-    let vol = kits.volatile_dir(id, info.epoch);
-    let vol_before = listing(&vol);
-    let events = Events::new();
-    manager
-        .subscribe(id, Arc::new(events.clone()))
-        .expect("subscribe");
-    let ready = wait_until(Duration::from_secs(90), || {
-        events
-            .bytes
-            .lock()
-            .unwrap()
-            .windows(b"\x1b]7501;state=idle".len())
-            .any(|w| w == b"\x1b]7501;state=idle")
-    });
-    #[cfg(windows)]
-    let command_line = command_line_of_cmd_holding(&work);
-    kill_and_reap(&manager, id);
-
-    assert!(ready, "L4: the TUI did not come up (no OSC 7501 idle)");
-    #[cfg(windows)]
-    {
-        let line = command_line.expect("L4: the cmd.exe command line was not found");
-        println!("L4 command line: {line}");
-        let at = |needle: &str| {
-            line.find(needle)
-                .unwrap_or_else(|| panic!("L4: `{needle}` is not on the line: {line}"))
-        };
-        let effort = at("model_reasoning_effort");
-        let update_check = at("check_for_update_on_startup");
-        let mcp = at("mcp_servers.");
-        let priming = at("developer_instructions=");
-        assert!(
-            effort < update_check && update_check < mcp && mcp < priming,
-            "L4: the order is wrong: {line}"
-        );
-    }
-    assert_eq!(
-        listing(&work),
-        work_before,
-        "L4: a file appeared in the working folder"
-    );
-    assert_eq!(
-        listing(&vol),
-        vol_before,
-        "L4: a file appeared in the volatile folder"
-    );
-    assert_eq!(
-        vol_before,
-        BTreeSet::from(["instructions.md".to_string()]),
-        "L4: the terminal translation wrote into the volatile folder"
-    );
-
-    manager.shutdown_all();
-}
-
-/// The command line of the live `cmd.exe` whose line holds `work` (the terminal argv's `--cd`).
-#[cfg(windows)]
-fn command_line_of_cmd_holding(work: &Path) -> Option<String> {
-    let leaf = work
-        .parent()
-        .and_then(|p| p.file_name())
-        .map(|n| n.to_string_lossy().into_owned())?;
-    let script = format!(
-        "Get-CimInstance Win32_Process -Filter \"Name='cmd.exe'\" | Where-Object {{ $_.CommandLine -like '*{leaf}*' }} | Select-Object -First 1 -ExpandProperty CommandLine"
-    );
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .ok()?;
-    let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (!line.is_empty()).then_some(line)
-}
-
 // ── L5 — the odd-`"` rule and the cmd.exe line (no tokens) ─────────────────────────────────
 
 /// One argument as portable-pty writes it on a Windows command line.
@@ -1448,34 +1330,6 @@ fn h_a_codex_json_hooks_are_trusted_as_written_on_start_and_resume() {
     );
     kill_and_reap(&manager, id);
     manager.shutdown_all();
-}
-
-/// H-b — Engram's codex terminal lines (the hash-rule component and a raw hooks line) on an app-server line, through
-/// the same wrapper Engram launches codex with: `hooks/list {cwds}` lists every handler under Engram's key with
-/// Engram's hash, trusted and enabled — the terminal route reads as written.
-#[test]
-#[ignore = "real codex — no tokens, temporary CODEX_HOME"]
-fn h_b_codex_terminal_hook_lines_are_trusted_as_written() {
-    let root = scene_root("hooks-terminal");
-    let work = root.join("work");
-    let home = root.join("home");
-    std::fs::create_dir_all(&work).unwrap();
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::write(home.join("config.toml"), DEAD_PROVIDER).unwrap();
-    let hook = hash_rule_hook(&root.join("library").join("rules"));
-    let artifacts = hook_artifacts(
-        AgentOutputFormat::Terminal,
-        &hook_kit(
-            &codex(AgentOutputFormat::Terminal),
-            vec![hook],
-            &[RAW_HOOKS_LINE],
-        ),
-        &work,
-    );
-    assert!(!artifacts.hook_args.is_empty());
-    let mut server = RawAppServer::spawn(&root, &home, &artifacts.hook_args);
-    let hooks = server.hooks(json!({ "cwds": [work] }));
-    assert_trusted_as_written("H-b", &artifacts.hook_trust, &hooks);
 }
 
 /// H-c — a user-layer state fixture beside Engram's thread config (F1, measure-4 M-B): three user hooks trusted in the

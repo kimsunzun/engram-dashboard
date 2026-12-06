@@ -4,8 +4,8 @@
 //! The transport (PtyTransport) does not know claude/codex; only the `backend/<name>/` folder knows which program is which.
 //!
 //! ★This file names no harness's item★: a harness name is written only in `pub mod` · `pub use` and in [`native`] (the native
-//! registrations, the usage-probe table and the encoder exception). Every piece of harness knowledge comes out only through
-//! [`AgentHarness`] methods and the [`UsageProbe`] · [`SettingsView`] implementations. The gate is in the
+//! registrations, the usage vendor keys and the encoder exception). Every piece of harness knowledge comes out only through
+//! [`AgentHarness`] methods and the [`SettingsView`] implementations. The gate is in the
 //! `backend/claude/mod.rs` header.
 //!
 //! tauri import 0.
@@ -39,7 +39,7 @@ use crate::types::{
     AgentId, BackendCaps, CommandSpec, ControlEndpoint, DeliveryAck, MidTurnPolicy, OutputEvent,
     PtyError, CLI_EXE_ENV, CLI_EXE_NAME, TOKEN_ENV,
 };
-use crate::usage::UsageProbe;
+use crate::usage::UsageVendorKey;
 
 // ── CLI entry injection (shared by backends) ────────────────────────────────────────────────
 
@@ -226,32 +226,52 @@ pub fn no_turn_signals(_event: &OutputEvent) -> Option<TurnSignal> {
 //   place this module's dispatch names a harness. Callers reach a harness through the injected port
 //   ([`crate::harness_lookup::HarnessLookup`]) or the handle their activation resolved; the functions below take that harness.
 
-// ── Usage prober registry ───────────────────────────────────────────────────────
+// ── Usage vendor keys ───────────────────────────────────────────────────────────
 
-/// All active usage probers — the table the usage wire maps its vendor words to keys with, and the probers of native-only assemblies.
-///   The daemon takes its probers from the harness registry (ADR-0441) and hardcodes no vendor policy.
+/// Every usage vendor key — the table the usage wire maps its vendor words to keys with. The probers are not here: the daemon
+///   takes them from the harness registry (`AgentHarness::usage_probe`, ADR-0441) and hardcodes no vendor policy.
 /// ★A new key must be an `AgentBackendKind` wire word★ — daemon `usage_service::book::wire_vendor` drops any other with a warning; the shell
 ///   `SlotContent::Usage` `show_*` fields, `usage_interest::interest_from_layout` and TS `SHOW_FIELD` (`usageCommands.ts`) must gain it too.
 ///
-/// ★Kept apart from the harness registry until the usage wire is rewritten★ (it keeps `AgentBackendKind`); a native harness's
-///   [`AgentHarness::usage_probe`] answers the same prober. Keys are distinct (a test measures it).
+/// ★Kept apart from the harness registry until the usage wire is rewritten (S52.6)★ (it keeps `AgentBackendKind`); each key equals
+///   the vendor key the built-in plugin's prober reports (plugin-host `tests/builtin.rs`). Keys are distinct (a test measures it).
 // ADR-0004
 // ADR-0246
 // ADR-0441
-pub fn usage_probes() -> [&'static dyn UsageProbe; 2] {
-    native::usage_probes()
+pub fn usage_vendor_keys() -> [UsageVendorKey; 2] {
+    native::usage_vendor_keys()
 }
 
-/// Word → that vendor's prober; `None` = no prober for that word. ASCII case folded and trimmed — the wire (`"claude"`) and the bus
-///   (any spelling of the id) reach one prober.
-/// ★The entry key comes from the returned prober's [`UsageProbe::key`], not the incoming word★ — a key from the incoming spelling would
+/// Word → that vendor's usage key; `None` = no usage vendor has that word. ASCII case folded and trimmed — the wire (`"claude"`) and the bus
+///   (any spelling of the id) reach one key.
+/// ★The key comes from the table ([`usage_vendor_keys`]), not the incoming word★ — a key from the incoming spelling would
 ///   hit different entries.
 // ADR-0441
-pub fn usage_probe_for(word: &str) -> Option<&'static dyn UsageProbe> {
+pub fn usage_vendor_key(word: &str) -> Option<UsageVendorKey> {
     let word = word.trim();
-    usage_probes()
+    usage_vendor_keys()
         .into_iter()
-        .find(|probe| probe.key().as_str().eq_ignore_ascii_case(word))
+        .find(|key| key.as_str().eq_ignore_ascii_case(word))
+}
+
+// ── Native terminal refusal ─────────────────────────────────────────────────────
+
+/// The answer a native harness gives a terminal launch: refused. Only the chat path (`chat.legacy`) is native since S52.3b.
+// ★The native harnesses never serve terminal mode★ — terminal launches of the built-in ids go to the built-in plugin
+//   (plugin-host `RoutedHarness::by_mode`, ADR-0458); a terminal launch that reaches a native harness anyway (a routing
+//   change, a native-only assembly) fails closed here instead of running the native argv the plugin replaced.
+// ADR-0458
+pub(crate) fn refuse_native_terminal(command: &AgentLaunch) -> Result<(), HarnessCallError> {
+    match command {
+        AgentLaunch::Harness {
+            harness,
+            mode: crate::profile::AgentOutputFormat::Terminal,
+            ..
+        } => Err(HarnessCallError::Refused(format!(
+            "terminal mode of {harness:?} is served by its built-in plugin, not by the native chat path"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 // ── Dispatch over a resolved harness ───────────────────────────────────────────────
@@ -638,6 +658,18 @@ mod tests {
                 other => panic!("no declared row for the native harness {other:?} — add one to every tripwire below"),
             },
         }
+    }
+
+    /// A terminal launch of a built-in id — the built-in plugin's since S52.3b, refused natively
+    ///   ([`super::refuse_native_terminal`]; `native::tests` pins the refusal).
+    fn native_terminal(c: &AgentLaunch) -> bool {
+        matches!(
+            c,
+            AgentLaunch::Harness {
+                mode: AgentOutputFormat::Terminal,
+                ..
+            }
+        )
     }
 
     #[test]
@@ -1255,6 +1287,9 @@ mod tests {
             console_line: None,
         };
         for c in &mail_eligibility_samples() {
+            if native_terminal(c) {
+                continue;
+            }
             let shape = transport_shape(c);
             let expected = match shape {
                 TransportShape::Pty => (true, true),
@@ -1467,10 +1502,10 @@ mod tests {
         );
     }
 
-    // ── Usage prober registry ──────────────────────────────────────────────────────
+    // ── Usage vendor keys ──────────────────────────────────────────────────────────
 
     /// Every id `agent.new` creates — the native registrations. A new registration fails the pairing below, making you decide
-    /// whether to give that harness a usage prober.
+    /// whether to give that harness a usage vendor key.
     fn agent_new_backend_words() -> Vec<String> {
         native::registrations()
             .iter()
@@ -1479,78 +1514,55 @@ mod tests {
     }
 
     #[test]
-    fn usage_probe_keys_are_the_agent_new_backend_words() {
+    fn usage_vendor_keys_are_the_agent_new_backend_words() {
         let words = agent_new_backend_words();
         assert_eq!(
-            usage_probes().len(),
+            usage_vendor_keys().len(),
             words.len(),
-            "probers and `agent.new` words must pair one to one: {words:?}"
+            "keys and `agent.new` words must pair one to one: {words:?}"
         );
         for word in &words {
-            let probe = usage_probe_for(word)
-                .unwrap_or_else(|| panic!("no prober for the `agent.new` word {word}"));
+            let key = usage_vendor_key(word)
+                .unwrap_or_else(|| panic!("no usage key for the `agent.new` word {word}"));
             assert!(
-                probe.key().as_str().eq_ignore_ascii_case(word),
+                key.as_str().eq_ignore_ascii_case(word),
                 "{word} → {}",
-                probe.key().as_str()
+                key.as_str()
             );
         }
     }
 
     #[test]
-    fn usage_probe_keys_are_unique() {
-        let probes = usage_probes();
-        for (i, a) in probes.iter().enumerate() {
-            for b in &probes[i + 1..] {
+    fn usage_vendor_keys_are_unique() {
+        let keys = usage_vendor_keys();
+        for (i, a) in keys.iter().enumerate() {
+            for b in &keys[i + 1..] {
                 assert!(
-                    !a.key().as_str().eq_ignore_ascii_case(b.key().as_str()),
+                    !a.as_str().eq_ignore_ascii_case(b.as_str()),
                     "keys overlap: {}",
-                    a.key().as_str()
+                    a.as_str()
                 );
             }
         }
     }
 
     #[test]
-    fn usage_probe_for_folds_case_and_trims_and_refuses_unknown_words() {
+    fn usage_vendor_key_folds_case_and_trims_and_refuses_unknown_words() {
         for spellings in [
             ["claude", "Claude", "CLAUDE", " claude"],
             ["codex", "Codex", "CODEX", "codex "],
         ] {
-            let canonical = usage_probe_for(spellings[0])
-                .unwrap_or_else(|| panic!("{}", spellings[0]))
-                .key();
+            let canonical =
+                usage_vendor_key(spellings[0]).unwrap_or_else(|| panic!("{}", spellings[0]));
             for word in spellings {
-                let probe = usage_probe_for(word).unwrap_or_else(|| panic!("{word}"));
-                assert_eq!(probe.key(), canonical, "{word}");
+                let key = usage_vendor_key(word).unwrap_or_else(|| panic!("{word}"));
+                assert_eq!(key, canonical, "{word}");
             }
         }
         for unknown in ["", "codx", "gemini", "shell", "cl aude"] {
             assert!(
-                usage_probe_for(unknown).is_none(),
+                usage_vendor_key(unknown).is_none(),
                 "unknown word {unknown:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn usage_probe_policies_are_the_vendor_values() {
-        use crate::usage::UsagePolicy;
-        use std::time::Duration;
-
-        let fifteen_minutes = Duration::from_secs(15 * 60);
-        for (word, timeout) in [
-            ("claude", Duration::from_secs(15)),
-            ("codex", Duration::from_secs(30)),
-        ] {
-            let probe = usage_probe_for(word).unwrap_or_else(|| panic!("{word}"));
-            assert_eq!(
-                probe.policy(),
-                UsagePolicy {
-                    cooldown: fifteen_minutes,
-                    timeout,
-                },
-                "{word}"
             );
         }
     }
@@ -1627,6 +1639,9 @@ mod tests {
     fn a_noop_kit_materializes_to_nothing_on_every_backend() {
         let cwd = std::env::temp_dir();
         for command in mail_eligibility_samples() {
+            if native_terminal(&command) {
+                continue;
+            }
             let fs = RecordingFs::default();
             assert_eq!(
                 materialize(&command, &noop_kit_for(&command, &cwd), &cwd, &fs),
@@ -1658,6 +1673,9 @@ mod tests {
             ..LaunchArtifacts::default()
         };
         for command in mail_eligibility_samples() {
+            if native_terminal(&command) {
+                continue;
+            }
             let fs = RecordingFs::default();
             assert_eq!(
                 materialize(&command, &real_kit(&command), &cwd, &fs),

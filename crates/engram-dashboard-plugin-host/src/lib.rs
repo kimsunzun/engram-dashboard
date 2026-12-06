@@ -52,6 +52,11 @@ pub use registry::{
 };
 pub use routed::RoutedHarness;
 pub use runtime::{CallError, HostEngine, PluginState, CALL_CAP, FUEL_PER_CALL, MAX_WAITING};
+/// Test seam: the store limits and a store's size as its limiter saw it (`PluginHarness::last_store_use`).
+#[cfg(feature = "test-support")]
+pub use runtime::{
+    StoreUse, MAX_INSTANCES, MAX_MEMORIES, MAX_TABLES, MAX_TABLE_ELEMENTS, MEMORY_LIMIT,
+};
 pub use secret::LiveBearers;
 pub use settings_view::{PluginSettingsView, FOLDER_LISTING_CAP_BYTES, FOLDER_LISTING_PARTIAL};
 pub use usage::PluginUsageProbe;

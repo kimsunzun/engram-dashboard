@@ -5,13 +5,13 @@
 //! ★A folder, not a file★ — a bare `claude.rs` cannot say 「claude ends here」, so leaks into dispatch went unread as violations; it did leak (`backend/mod.rs` called this module directly for input encoding · synthetic echo ·
 //! output decoder · transcript seed).
 //!
-//! ★The surface that goes out = one [`crate::backend::AgentHarness`] implementation + the usage probe singleton
-//!   [`CLAUDE_USAGE_PROBE`] ([`crate::usage::UsageProbe`])★; the settings view ([`crate::backend::SettingsView`]) goes out
-//!   through [`crate::backend::AgentHarness::settings_view`]. When the outside needs new knowledge, add a method to one of
-//!   those traits and implement it here — the outside does not call this module's items by name. The usage probe
-//!   singleton stays apart from the harness while the usage wire keeps its vendor registry, and the only place that may
-//!   name it is the native registrations in `backend/native.rs` — outside the crate `pub(crate)` lets the compiler stop
-//!   it, inside the crate the isolation gate below watches.
+//! ★The surface that goes out = one [`crate::backend::AgentHarness`] implementation + the usage vendor key
+//!   [`USAGE_VENDOR`]★; the settings view ([`crate::backend::SettingsView`]) goes out through
+//!   [`crate::backend::AgentHarness::settings_view`]. When the outside needs new knowledge, add a method to that trait and
+//!   implement it here — the outside does not call this module's items by name. The vendor key stays apart from the
+//!   harness while the usage wire keeps its vendor words (until S52.6), and the only place that may name it is the native
+//!   registrations in `backend/native.rs` — outside the crate `pub(crate)` lets the compiler stop it, inside the crate
+//!   the isolation gate below watches. The usage prober itself is the built-in plugin's (S52.3b).
 //! ★Isolation gate (common to the four backend folders — swap the name)★:
 //!   `rg -n --glob '*.rs' --glob '!**/backend/claude/**' "\bclaude::" crates/ src-tauri/`
 //!   ★Do not count hits★ — judge whether each is the **registry** (`pub use claude::ClaudeBackend;` in `backend/mod.rs`, the native registrations in `backend/native.rs`); the registry must write the name, any other hit is a violation.
@@ -25,9 +25,8 @@ mod leftover;
 mod session_file;
 mod settings;
 mod usage;
-mod usage_probe;
 
-pub(crate) use usage_probe::CLAUDE_USAGE_PROBE;
+pub(crate) use usage::USAGE_VENDOR;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -49,7 +48,6 @@ use crate::failure::AgentFailureKind;
 use crate::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
 use crate::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
 use crate::session_tracker::SessionIdSource;
-use crate::transport::pty::PtyTransport;
 use crate::transport::stdio::{InterruptLine, StdioTransport};
 use crate::transport::{AgentTransport, LinkSink, OutputDecoder};
 use crate::turn::{TurnEndKind, TurnSignal};
@@ -143,12 +141,13 @@ impl AgentHarness for ClaudeBackend {
 
     fn materialize(
         &self,
-        _command: &AgentLaunch,
+        command: &AgentLaunch,
         kit: &LaunchKit,
         _cwd: &Path,
         fs: &dyn LaunchFs,
         _ctx: &CallCtx,
     ) -> Result<LaunchArtifacts, HarnessCallError> {
+        crate::backend::refuse_native_terminal(command)?;
         launch::materialize(kit, fs).map_err(HarnessCallError::Refused)
     }
 
@@ -164,6 +163,7 @@ impl AgentHarness for ClaudeBackend {
         artifacts: &LaunchArtifacts,
         _ctx: &CallCtx,
     ) -> Result<CommandSpec, HarnessCallError> {
+        crate::backend::refuse_native_terminal(command)?;
         Ok(match command {
             AgentLaunch::Harness {
                 extra_args,
@@ -199,16 +199,9 @@ impl AgentHarness for ClaudeBackend {
                     env.push((key.to_string(), value.to_string()));
                 }
                 match output_format {
-                    // ── Terminal (PTY interactive) — bytes/arguments frozen (no regression) ──
+                    // Unreachable since S52.3b chunk 7; removed with chat.legacy in S52.5.
                     AgentOutputFormat::Terminal => {
-                        if let Some(sid) = session_id {
-                            let flag = match mode {
-                                SpawnMode::Fresh => "--session-id",
-                                SpawnMode::Resume => "--resume",
-                            };
-                            args.push(flag.to_string());
-                            args.push(sid.to_string());
-                        }
+                        unreachable!("a terminal launch is refused above (refuse_native_terminal)")
                     }
                     // ── JSON (headless stream-json) — ADR-0044 ──
                     // stream-json I/O is for claude `-p` only (measured: --help "only works with --print").
@@ -392,7 +385,8 @@ impl AgentHarness for ClaudeBackend {
         }
     }
 
-    /// stream-json mode builds a structured pipe, terminal mode a PTY.
+    /// stream-json mode builds a structured pipe; a terminal launch is refused (the built-in plugin opens its PTY since
+    ///   S52.3b — [`crate::backend::refuse_native_terminal`]).
     ///
     /// ★The decision is [`is_stream_json`] alone — do not re-read `transport_shape` and match on it (ADR-0191)★ (a second switch on the shape value, the shape this decision removed).
     /// ★This is where `structured: true` is injected (ADR-0044/0030)★: the pipe does not know whether its bytes are line-based JSON, so [`StdioTransport`] receives the value and reports it in caps; this backend, which chose
@@ -441,8 +435,13 @@ impl AgentHarness for ClaudeBackend {
                 gate_slot.get_or_init(|| Arc::clone(&gate));
                 (Box::new(t.with_interrupt(interrupt_line(gate))), pid)
             } else {
-                let (t, pid) = PtyTransport::open(spec, cols, rows)?;
-                (Box::new(t), pid)
+                // Unreachable since S52.3b chunk 7 (`build_spec` refuses a terminal launch — `refuse_native_terminal`);
+                //   removed with chat.legacy in S52.5.
+                let _ = (cols, rows);
+                return Err(PtyError::SpawnFailed(
+                    "terminal mode is served by the built-in plugin, not by the native chat path"
+                        .to_owned(),
+                ));
             };
         Ok(SpawnParts {
             transport,
@@ -522,13 +521,6 @@ impl AgentHarness for ClaudeBackend {
         _ctx: &CallCtx,
     ) -> Result<Option<Arc<dyn SettingsView>>, HarnessCallError> {
         Ok(Some(Arc::new(settings::ClaudeSettingsCheck)))
-    }
-
-    fn usage_probe(
-        &self,
-        _ctx: &CallCtx,
-    ) -> Result<Option<Arc<dyn crate::usage::UsageProbe>>, HarnessCallError> {
-        Ok(Some(Arc::new(usage_probe::ClaudeUsageProbe)))
     }
 }
 
@@ -1947,40 +1939,6 @@ mod tests {
         )
     }
 
-    #[test]
-    fn claude_fresh_uses_session_id_flag() {
-        let sid = Uuid::new_v4();
-        let s = spec(&terminal(vec!["--verbose"]), SpawnMode::Fresh, Some(sid));
-        let (p, a) = console_command(
-            CLAUDE_PROGRAM,
-            vec![
-                "--permission-mode".to_string(),
-                "bypassPermissions".to_string(),
-                "--session-id".to_string(),
-                sid.to_string(),
-                "--verbose".to_string(),
-            ],
-        );
-        assert_eq!(s.program, p);
-        assert_eq!(s.args, a);
-    }
-
-    #[test]
-    fn claude_resume_uses_resume_flag() {
-        let sid = Uuid::new_v4();
-        let s = spec(&terminal(vec![]), SpawnMode::Resume, Some(sid));
-        let (_p, a) = console_command(
-            CLAUDE_PROGRAM,
-            vec![
-                "--permission-mode".to_string(),
-                "bypassPermissions".to_string(),
-                "--resume".to_string(),
-                sid.to_string(),
-            ],
-        );
-        assert_eq!(s.args, a);
-    }
-
     // ── ADR-0086: `--mcp-config` injection (control channel entry) ─────────────────────────────────
     fn ep() -> ControlEndpoint {
         ControlEndpoint {
@@ -2049,30 +2007,10 @@ mod tests {
     }
 
     #[test]
-    fn claude_control_endpoint_injects_mcp_config_flag() {
-        let sid = Uuid::new_v4();
-        let s = spec_with_control(&terminal(vec![]), SpawnMode::Fresh, Some(sid), Some(ep()));
-        let (_p, a) = console_command(
-            CLAUDE_PROGRAM,
-            vec![
-                "--permission-mode".to_string(),
-                "bypassPermissions".to_string(),
-                "--session-id".to_string(),
-                sid.to_string(),
-                "--mcp-config".to_string(),
-                "C:/data/mcp/agent-x.json".to_string(),
-                "--disallowedTools".to_string(),
-                "SendMessage".to_string(),
-            ],
-        );
-        assert_eq!(s.args, a, "--mcp-config injected into terminal-mode claude");
-    }
-
-    #[test]
     fn claude_control_endpoint_token_never_in_args() {
         // ★Security regression guard★: the token is never carried in args (only inside the config_path file). Only the file
         //   path comes into args → no plaintext token exposure in args/process list/logs.
-        let s = spec_with_control(&terminal(vec![]), SpawnMode::Fresh, None, Some(ep()));
+        let s = spec_with_control(&json(vec![]), SpawnMode::Fresh, None, Some(ep()));
         assert!(
             !s.args.iter().any(|a| a.contains("deadbeef")),
             "the token must not leak into args: {:?}",
@@ -2086,7 +2024,7 @@ mod tests {
 
     #[test]
     fn claude_no_control_endpoint_no_mcp_config() {
-        let s = spec(&terminal(vec!["--debug"]), SpawnMode::Fresh, None);
+        let s = spec(&json(vec!["--debug"]), SpawnMode::Fresh, None);
         assert!(
             !s.args.iter().any(|a| a == "--mcp-config"),
             "without control there is no --mcp-config: {:?}",
@@ -2096,12 +2034,7 @@ mod tests {
 
     #[test]
     fn claude_control_endpoint_none_config_path_no_mcp_config_flag() {
-        let s = spec_with_control(
-            &terminal(vec![]),
-            SpawnMode::Fresh,
-            None,
-            Some(ep_cli_only()),
-        );
+        let s = spec_with_control(&json(vec![]), SpawnMode::Fresh, None, Some(ep_cli_only()));
         assert!(
             !s.args.iter().any(|a| a == "--mcp-config"),
             "config_path=None → --mcp-config not injected: {:?}",
@@ -2116,12 +2049,7 @@ mod tests {
     // ── ADR-0086 step 2: CLI credential env injection (ENGRAM_TOKEN / ENGRAM_CONTROL_URL) ──────────────
     #[test]
     fn claude_cli_only_endpoint_injects_cli_env() {
-        let s = spec_with_control(
-            &terminal(vec![]),
-            SpawnMode::Fresh,
-            None,
-            Some(ep_cli_only()),
-        );
+        let s = spec_with_control(&json(vec![]), SpawnMode::Fresh, None, Some(ep_cli_only()));
         let token = s
             .env
             .iter()
@@ -2154,7 +2082,7 @@ mod tests {
     #[test]
     fn claude_cli_only_without_send_exe_omits_send_env() {
         let s = spec_with_control(
-            &terminal(vec![]),
+            &json(vec![]),
             SpawnMode::Fresh,
             None,
             Some(ep_cli_only_no_send()),
@@ -2174,7 +2102,7 @@ mod tests {
 
     #[test]
     fn claude_no_control_endpoint_no_cli_env() {
-        let s = spec(&terminal(vec![]), SpawnMode::Fresh, None);
+        let s = spec(&json(vec![]), SpawnMode::Fresh, None);
         for key in ["ENGRAM_TOKEN", "ENGRAM_CONTROL_URL", CLI_EXE_ENV] {
             assert!(
                 !s.env.iter().any(|(k, _)| k == key),
@@ -2188,12 +2116,7 @@ mod tests {
     #[test]
     fn claude_cli_only_endpoint_injects_path_with_send_exe_dir_prepended() {
         // send_exe of ep_cli_only() = <temp>/app/engram.exe → parent = <temp>/app.
-        let s = spec_with_control(
-            &terminal(vec![]),
-            SpawnMode::Fresh,
-            None,
-            Some(ep_cli_only()),
-        );
+        let s = spec_with_control(&json(vec![]), SpawnMode::Fresh, None, Some(ep_cli_only()));
         let path = s
             .env
             .iter()
@@ -2223,7 +2146,7 @@ mod tests {
     #[test]
     fn claude_cli_only_without_send_exe_omits_path_env() {
         let s = spec_with_control(
-            &terminal(vec![]),
+            &json(vec![]),
             SpawnMode::Fresh,
             None,
             Some(ep_cli_only_no_send()),
@@ -2237,7 +2160,7 @@ mod tests {
 
     #[test]
     fn claude_no_control_endpoint_no_path_env() {
-        let s = spec(&terminal(vec![]), SpawnMode::Fresh, None);
+        let s = spec(&json(vec![]), SpawnMode::Fresh, None);
         assert!(
             !s.env.iter().any(|(k, _)| k == "PATH"),
             "without control there is no PATH env: {:?}",
@@ -2277,7 +2200,7 @@ mod tests {
     #[test]
     fn claude_profile_path_survives_as_tail_uppercase_key() {
         let profile_env = vec![("PATH".to_string(), path_value(&["custom", "other"]))];
-        let s = spec_with_env(&terminal(vec![]), Some(ep_cli_only()), profile_env);
+        let s = spec_with_env(&json(vec![]), Some(ep_cli_only()), profile_env);
         let entries = path_entries(&s);
         assert_eq!(
             entries.len(),
@@ -2304,7 +2227,7 @@ mod tests {
     #[test]
     fn claude_profile_path_survives_with_windows_path_key_casing() {
         let profile_env = vec![("Path".to_string(), "C:\\custom;C:\\other".to_string())];
-        let s = spec_with_env(&terminal(vec![]), Some(ep_cli_only()), profile_env);
+        let s = spec_with_env(&json(vec![]), Some(ep_cli_only()), profile_env);
         let entries = path_entries(&s);
         assert_eq!(
             entries.len(),
@@ -2339,7 +2262,7 @@ mod tests {
             ("PATH".to_string(), "C:\\daemon".to_string()),
             ("Path".to_string(), "C:\\profile".to_string()),
         ];
-        let s = spec_with_env(&terminal(vec![]), Some(ep_cli_only()), profile_env);
+        let s = spec_with_env(&json(vec![]), Some(ep_cli_only()), profile_env);
         let entries = path_entries(&s);
         assert_eq!(
             entries.len(),
@@ -2379,7 +2302,7 @@ mod tests {
             ("PATH".to_string(), path_value(&["first"])),
             ("PATH".to_string(), path_value(&["second"])),
         ];
-        let s = spec_with_env(&terminal(vec![]), Some(ep_cli_only()), profile_env);
+        let s = spec_with_env(&json(vec![]), Some(ep_cli_only()), profile_env);
         let entries = path_entries(&s);
         assert_eq!(
             entries.len(),
@@ -2410,19 +2333,12 @@ mod tests {
     //   and there is no OsString injection path. So this branch has no unit test (observability: the FIX-2/3 comments and a loud warn); on failure the inherited PATH is kept, a safe fallback.
 
     // ── ADR-0133: wiring goes to everyone, only mail is split by the marker (bidirectional assertions on both branches) ──────────────────
-    fn env_value<'a>(s: &'a CommandSpec, key: &str) -> Option<&'a str> {
-        s.env
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
-    }
-
     /// ★The profile PATH must always be carried (with an empty env the PATH assertion becomes vacuous)★: with 0 entries there is nothing
     ///   to compare tail survival against.
     #[test]
     fn claude_mcp_capable_spawn_gets_cli_wiring_with_mail_marked_off() {
         let profile_env = vec![("PATH".to_string(), path_value(&["custom"]))];
-        let s = spec_with_env(&terminal(vec![]), Some(ep()), profile_env);
+        let s = spec_with_env(&json(vec![]), Some(ep()), profile_env);
         for key in ["ENGRAM_TOKEN", "ENGRAM_CONTROL_URL", CLI_EXE_ENV] {
             assert!(
                 s.env.iter().any(|(k, _)| k == key),
@@ -2452,7 +2368,7 @@ mod tests {
     #[test]
     fn claude_non_mcp_spawn_gets_the_same_wiring() {
         let profile_env = vec![("PATH".to_string(), path_value(&["custom"]))];
-        let s = spec_with_env(&terminal(vec![]), Some(ep_cli_only()), profile_env);
+        let s = spec_with_env(&json(vec![]), Some(ep_cli_only()), profile_env);
         for key in ["ENGRAM_TOKEN", "ENGRAM_CONTROL_URL", CLI_EXE_ENV] {
             assert!(
                 s.env.iter().any(|(k, _)| k == key),
@@ -2483,19 +2399,18 @@ mod tests {
     // ADR-0370
     #[test]
     fn claude_noop_spawn_with_a_control_endpoint_has_no_append_flag() {
-        for command in [terminal(vec![]), json(vec![])] {
-            let s = spec_with_control(&command, SpawnMode::Fresh, None, Some(ep()));
-            assert!(
-                !s.args.iter().any(|a| a == "--append-system-prompt-file"),
-                "{command:?}: {:?}",
-                s.args
-            );
-        }
+        let command = json(vec![]);
+        let s = spec_with_control(&command, SpawnMode::Fresh, None, Some(ep()));
+        assert!(
+            !s.args.iter().any(|a| a == "--append-system-prompt-file"),
+            "{command:?}: {:?}",
+            s.args
+        );
     }
 
     #[test]
     fn claude_no_control_endpoint_no_priming_flag() {
-        let s = spec(&terminal(vec![]), SpawnMode::Fresh, None);
+        let s = spec(&json(vec![]), SpawnMode::Fresh, None);
         assert!(
             !s.args.iter().any(|a| a == "--append-system-prompt-file"),
             "without control there is no priming flag: {:?}",
@@ -2506,19 +2421,18 @@ mod tests {
     // ADR-0370
     #[test]
     fn claude_noop_spawn_with_a_control_endpoint_has_no_settings_flag() {
-        for command in [terminal(vec![]), json(vec![])] {
-            let s = spec_with_control(&command, SpawnMode::Fresh, None, Some(ep()));
-            assert!(
-                !s.args.iter().any(|a| a == "--settings"),
-                "{command:?}: {:?}",
-                s.args
-            );
-        }
+        let command = json(vec![]);
+        let s = spec_with_control(&command, SpawnMode::Fresh, None, Some(ep()));
+        assert!(
+            !s.args.iter().any(|a| a == "--settings"),
+            "{command:?}: {:?}",
+            s.args
+        );
     }
 
     #[test]
     fn claude_no_control_endpoint_no_settings_flag() {
-        let s = spec(&terminal(vec![]), SpawnMode::Fresh, None);
+        let s = spec(&json(vec![]), SpawnMode::Fresh, None);
         assert!(
             !s.args.iter().any(|a| a == "--settings"),
             "without control there is no --settings: {:?}",
@@ -2577,39 +2491,6 @@ mod tests {
     }
 
     #[test]
-    fn claude_grants_inject_allowed_tools_flag_terminal() {
-        let s = spec_with_control(
-            &terminal(vec![]),
-            SpawnMode::Fresh,
-            None,
-            Some(ep_with_grants()),
-        );
-        let pos = s
-            .args
-            .iter()
-            .position(|a| a == "--allowedTools")
-            .expect("with grants, --allowedTools is injected");
-        assert_eq!(
-            s.args.get(pos + 1).map(|s| s.as_str()),
-            Some("mcp__engram__eg_send"),
-            "first pattern = MCP send entry (primary certain path): {:?}",
-            s.args
-        );
-        assert_eq!(
-            s.args.get(pos + 2).map(|s| s.as_str()),
-            Some(format!("Bash({CLI_EXE_NAME}:*)").as_str()),
-            "second pattern = CLI send entry, Bash shape (bare name colon-star): {:?}",
-            s.args
-        );
-        assert_eq!(
-            s.args.get(pos + 3).map(|s| s.as_str()),
-            Some(format!("PowerShell({CLI_EXE_NAME}:*)").as_str()),
-            "third pattern = CLI send entry, PowerShell shape (FIX-4 — two shell tools of the same entry): {:?}",
-            s.args
-        );
-    }
-
-    #[test]
     fn claude_grants_inject_allowed_tools_flag_json_mode() {
         let s = spec_with_control(
             &json(vec![]),
@@ -2626,7 +2507,7 @@ mod tests {
 
     #[test]
     fn claude_empty_grants_no_allowed_tools_flag() {
-        let s = spec_with_control(&terminal(vec![]), SpawnMode::Fresh, None, Some(ep()));
+        let s = spec_with_control(&json(vec![]), SpawnMode::Fresh, None, Some(ep()));
         assert!(
             !s.args.iter().any(|a| a == "--allowedTools"),
             "with empty grants there is no --allowedTools: {:?}",
@@ -2636,7 +2517,7 @@ mod tests {
 
     #[test]
     fn claude_no_control_endpoint_no_allowed_tools_flag() {
-        let s = spec(&terminal(vec![]), SpawnMode::Fresh, None);
+        let s = spec(&json(vec![]), SpawnMode::Fresh, None);
         assert!(
             !s.args.iter().any(|a| a == "--allowedTools"),
             "without control there is no --allowedTools: {:?}",
@@ -2648,7 +2529,7 @@ mod tests {
     #[test]
     fn claude_no_control_endpoint_no_disallowed_tools_flag() {
         // ADR-0106
-        let s = spec(&terminal(vec![]), SpawnMode::Fresh, None);
+        let s = spec(&json(vec![]), SpawnMode::Fresh, None);
         assert!(
             !s.args.iter().any(|a| a == "--disallowedTools"),
             "without control, --disallowedTools is not injected (an ordinary spawn keeps the built-in SendMessage): {:?}",
@@ -2659,7 +2540,7 @@ mod tests {
     #[test]
     fn claude_disallowed_tools_precedes_allowed_tools_group() {
         let s = spec_with_control(
-            &terminal(vec![]),
+            &json(vec![]),
             SpawnMode::Fresh,
             None,
             Some(ep_with_grants()),
@@ -2703,20 +2584,6 @@ mod tests {
     }
 
     #[test]
-    fn claude_terminal_injects_auto_permission_mode_pair() {
-        let s = spec(&terminal(vec![]), SpawnMode::Fresh, None);
-        // ★First `--` flag = pair pin★: the absolute index differs per platform (the Windows console_command wrapper `cmd.exe /c claude` puts tokens in front), so it asserts "the first flag of args is this pair" — an extra_args passthrough forming the pair
-        //   cannot mask a base injection regression (base always comes first).
-        let first_flag = s.args.iter().position(|a| a.starts_with("--"));
-        assert!(
-            first_flag.is_some()
-                && permission_mode_pair_index(&s.args) == first_flag,
-            "the first flag of a terminal spawn must be the pair `--permission-mode bypassPermissions` (even without control): {:?}",
-            s.args
-        );
-    }
-
-    #[test]
     fn claude_json_injects_auto_permission_mode_pair() {
         let s = spec(&json(vec![]), SpawnMode::Fresh, None);
         let first_flag = s.args.iter().position(|a| a.starts_with("--"));
@@ -2724,27 +2591,6 @@ mod tests {
             first_flag.is_some()
                 && permission_mode_pair_index(&s.args) == first_flag,
             "the first flag of a json spawn must be the pair `--permission-mode bypassPermissions` (even without control): {:?}",
-            s.args
-        );
-    }
-
-    #[test]
-    fn claude_auto_permission_mode_precedes_allowed_tools_terminal() {
-        let s = spec_with_control(
-            &terminal(vec![]),
-            SpawnMode::Fresh,
-            None,
-            Some(ep_with_grants()),
-        );
-        let pair = permission_mode_pair_index(&s.args).expect("auto permission pair present");
-        let allowed = s
-            .args
-            .iter()
-            .position(|a| a == "--allowedTools")
-            .expect("with grants, --allowedTools exists");
-        assert!(
-            pair + 1 < allowed,
-            "the auto permission pair must come before the --allowedTools group: pair={pair} allowedTools={allowed} args={:?}",
             s.args
         );
     }
@@ -2770,46 +2616,8 @@ mod tests {
         );
     }
 
-    fn terminal_extra(extra: Vec<&str>) -> AgentLaunch {
-        terminal(extra)
-    }
-
     fn expected_grant_patterns() -> Vec<String> {
         grants_to_allowed_tools(&ep_with_grants().grants)
-    }
-
-    #[test]
-    fn claude_allowed_tools_group_is_last_and_exact_terminal() {
-        // ★FIX #1 regression (prevents variadic absorption)★: puts a bare positional ("Bash") in extra_args and asserts that it
-        //   does not sit adjacent after the grant value run.
-        let s = spec_with_control(
-            &terminal_extra(vec!["Bash", "--debug"]),
-            SpawnMode::Fresh,
-            None,
-            Some(ep_with_grants()),
-        );
-        let pos = s
-            .args
-            .iter()
-            .position(|a| a == "--allowedTools")
-            .expect("with grants, --allowedTools is injected");
-        let patterns = expected_grant_patterns();
-        assert_eq!(
-            &s.args[pos + 1..],
-            &patterns[..],
-            "the token run after allowedTools is exactly the grant patterns and nothing after (prevents variadic absorption): {:?}",
-            s.args
-        );
-        let bash_pos = s
-            .args
-            .iter()
-            .position(|a| a == "Bash")
-            .expect("the bare positional 'Bash' of extra_args is present in args");
-        assert!(
-            bash_pos < pos,
-            "the bare 'Bash' must come before --allowedTools (after it, the variadic would absorb it into a blanket Bash grant): bash={bash_pos} allowedTools={pos} args={:?}",
-            s.args
-        );
     }
 
     #[test]
@@ -2848,7 +2656,7 @@ mod tests {
             }],
             ..ep()
         };
-        let s = spec_with_control(&terminal(vec![]), SpawnMode::Fresh, None, Some(ep));
+        let s = spec_with_control(&json(vec![]), SpawnMode::Fresh, None, Some(ep));
         let pos = s.args.iter().position(|a| a == "--allowedTools").unwrap();
         assert_eq!(
             s.args.get(pos + 1).map(|s| s.as_str()),
@@ -2882,21 +2690,6 @@ mod tests {
     }
 
     #[test]
-    fn claude_no_session_id_produces_no_flags() {
-        let s = spec(&terminal(vec!["--debug"]), SpawnMode::Fresh, None);
-        let (p, a) = console_command(
-            CLAUDE_PROGRAM,
-            vec![
-                "--permission-mode".to_string(),
-                "bypassPermissions".to_string(),
-                "--debug".to_string(),
-            ],
-        );
-        assert_eq!(s.program, p);
-        assert_eq!(s.args, a);
-    }
-
-    #[test]
     fn shell_passthrough_via_claude_backend() {
         let s = spec(
             &AgentLaunch::Program {
@@ -2923,31 +2716,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cwd_and_env_are_forwarded() {
-        let cwd = PathBuf::from("C:/workspace");
-        let env = vec![("FOO".to_string(), "bar".to_string())];
-        let s = ClaudeBackend
-            .build_spec(
-                &terminal(vec![]),
-                SpawnMode::Fresh,
-                None,
-                None,
-                cwd.clone(),
-                env.clone(),
-                None,
-                &LaunchArtifacts::default(),
-                &CallCtx::capped(),
-            )
-            .expect("a native harness builds its spec");
-        assert_eq!(s.cwd, cwd);
-        assert_eq!(s.env, [env[0].clone(), owned(NO_AUTOUPDATE_ENV)]);
-    }
-
-    fn owned((k, v): (&str, &str)) -> (String, String) {
-        (k.to_string(), v.to_string())
-    }
-
     fn autoupdate_values(s: &CommandSpec) -> Vec<&str> {
         s.env
             .iter()
@@ -2958,30 +2726,28 @@ mod tests {
 
     #[test]
     fn every_claude_spawn_disables_the_autoupdater() {
-        for command in [terminal(vec![]), json(vec![])] {
-            for control in [None, Some(ep())] {
-                let s = spec_with_env(&command, control.clone(), vec![]);
-                assert_eq!(autoupdate_values(&s), ["1"], "{command:?} / {control:?}");
-            }
+        let command = json(vec![]);
+        for control in [None, Some(ep())] {
+            let s = spec_with_env(&command, control.clone(), vec![]);
+            assert_eq!(autoupdate_values(&s), ["1"], "{command:?} / {control:?}");
         }
     }
 
     #[test]
     fn profile_autoupdater_value_wins_over_the_default() {
-        for command in [terminal(vec![]), json(vec![])] {
-            // The same spelling leaves only the one profile value on any OS — removing the skip guard breaks here.
-            let exact = vec![("DISABLE_AUTOUPDATER".to_string(), "0".to_string())];
-            let s = spec_with_env(&command, None, exact);
-            assert_eq!(autoupdate_values(&s), ["0"], "{command:?}");
-            let profile = vec![("disable_autoupdater".to_string(), "0".to_string())];
-            let s = spec_with_env(&command, None, profile);
-            let expected: &[&str] = if env_key_eq("disable_autoupdater", "DISABLE_AUTOUPDATER") {
-                &["0"]
-            } else {
-                &["0", "1"]
-            };
-            assert_eq!(autoupdate_values(&s), expected, "{command:?}");
-        }
+        let command = json(vec![]);
+        // The same spelling leaves only the one profile value on any OS — removing the skip guard breaks here.
+        let exact = vec![("DISABLE_AUTOUPDATER".to_string(), "0".to_string())];
+        let s = spec_with_env(&command, None, exact);
+        assert_eq!(autoupdate_values(&s), ["0"], "{command:?}");
+        let profile = vec![("disable_autoupdater".to_string(), "0".to_string())];
+        let s = spec_with_env(&command, None, profile);
+        let expected: &[&str] = if env_key_eq("disable_autoupdater", "DISABLE_AUTOUPDATER") {
+            &["0"]
+        } else {
+            &["0", "1"]
+        };
+        assert_eq!(autoupdate_values(&s), expected, "{command:?}");
     }
 
     // ── ADR-0044: json (stream-json) mode build_spec golden ─────────────────────────
@@ -3042,31 +2808,6 @@ mod tests {
             s.args.iter().any(|x| x == &sid.to_string()),
             "the resume sid must be carried in the arguments"
         );
-    }
-
-    #[test]
-    fn terminal_mode_spec_unchanged_regression() {
-        let sid = Uuid::new_v4();
-        let s = spec(&terminal(vec![]), SpawnMode::Fresh, Some(sid));
-        for forbidden in ["-p", "--input-format", "--output-format", "stream-json"] {
-            assert!(
-                !s.args.iter().any(|x| x == forbidden),
-                "json arguments leaked into terminal mode: {forbidden}"
-            );
-        }
-    }
-
-    // ADR-0240
-    #[test]
-    fn terminal_mode_has_no_partial_messages_flag() {
-        for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
-            let s = spec(&terminal(vec![]), mode, Some(Uuid::new_v4()));
-            assert!(
-                !s.args.iter().any(|x| x == "--include-partial-messages"),
-                "terminal mode arguments are frozen: {:?}",
-                s.args
-            );
-        }
     }
 
     // ── ADR-0049: default MAX_THINKING_TOKENS injection in json mode (enables extended thinking) ──────
@@ -3145,16 +2886,6 @@ mod tests {
         assert_eq!(
             vals, expected,
             "on an OS that treats them as the same key (Windows), a lowercase profile key also prevents duplicate injection — the value is the profile's original 1234 alone"
-        );
-    }
-
-    #[test]
-    fn terminal_mode_does_not_inject_max_thinking_tokens() {
-        let sid = Uuid::new_v4();
-        let s = spec(&terminal(vec![]), SpawnMode::Fresh, Some(sid));
-        assert!(
-            !s.env.iter().any(|(k, _)| k == "MAX_THINKING_TOKENS"),
-            "MAX_THINKING_TOKENS must not be injected in terminal mode"
         );
     }
 
@@ -4315,8 +4046,8 @@ mod tests {
 
         let sid = Uuid::new_v4();
         let spec = build_command_spec(
-            crate::backend::native::native_harness(&terminal(vec![])).expect("a native launch"),
-            &terminal(vec![]),
+            crate::backend::native::native_harness(&json(vec![])).expect("a native launch"),
+            &json(vec![]),
             SpawnMode::Resume,
             Some(sid),
             None,

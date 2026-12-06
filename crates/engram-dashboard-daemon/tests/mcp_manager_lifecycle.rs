@@ -149,7 +149,10 @@ fn make_manager_with_injected(
 }
 
 // ── round-2 F3: claude (consumes the control channel) spawn ──
-// ★No claude binary needed★: provision Err returns early via `?` before the real process spawn — is_err() cannot turn green by accident as "claude not installed".
+// ★No claude binary needed★: provision Err returns early via `?` before the real process spawn, and the error must carry the
+//   provision failure — so neither "claude not installed" nor another refusal can turn it green. Chat mode: the manager's
+//   default port is the native one, which serves chat only (a terminal launch would end in its refusal had provisioning
+//   been skipped).
 #[tokio::test]
 async fn claude_spawn_fails_closed_when_provision_errors() {
     use engram_dashboard_agent::types::{AgentId as CoreAgentId, ControlEndpoint, ProvisionError};
@@ -173,7 +176,7 @@ async fn claude_spawn_fails_closed_when_provision_errors() {
         "claude-fail-closed".into(),
         AgentLaunch::harness(
             "claude",
-            engram_dashboard_agent::profile::AgentOutputFormat::Terminal,
+            engram_dashboard_agent::profile::AgentOutputFormat::StreamJson,
             vec![],
         ),
         PathBuf::from("."),
@@ -182,9 +185,15 @@ async fn claude_spawn_fails_closed_when_provision_errors() {
     );
 
     let res = manager.spawn_agent(&profile, SpawnMode::Fresh);
+    let error = format!(
+        "{:?}",
+        res.expect_err(
+            "claude consumes the control channel, so it fails closed on provision Err (spawn aborted)"
+        )
+    );
     assert!(
-        res.is_err(),
-        "claude consumes the control channel, so it fails closed on provision Err (spawn aborted)"
+        error.contains("injected provision failure"),
+        "the spawn failed for another reason than the provision failure: {error}"
     );
     assert!(
         manager.list_agents().is_empty(),

@@ -45,7 +45,10 @@ use crate::imports::{self, CallUse, PluginImports};
 /// the `trap-call` test plugin's `spin` mode (release-built guest) burned 400,000,000 fuel in 31 ms, and this value in
 /// 162 ms. To measure again, time `resume_failure_kind("spin")` in the plugin-host integration test
 /// `three_counted_traps_within_a_minute_disable_the_plugin_until_restart`. Real guest code burns fuel per instruction
-/// at a different rate than a tight loop; the 5 s cap stays the outer bound.
+/// at a different rate than a tight loop; the 5 s cap stays the outer bound. The built-in module's heaviest calls,
+/// measured 2026-12-06 (`tests/builtin.rs`, debug host, release guest): claude `settings-folder-load-set` on 8,002
+/// entries 446,000,000 fuel in 0.6 s (codex 246,000,000), claude `usage-parse` on a 3.5 MB probe output 241,000,000 (codex
+/// 7,700,000), claude `materialize` on a 200-skill kit 96,000,000 — under a fifth of this value.
 pub const FUEL_PER_CALL: u64 = 2_500_000_000;
 /// The wall-clock cap of one guest call — the agent crate's harness call cap, one value for both sides.
 // ADR-0439
@@ -53,16 +56,18 @@ pub const CALL_CAP: Duration = engram_dashboard_agent::backend::CALL_CAP;
 /// Calls that may be queued or running on one plugin at a time.
 pub const MAX_WAITING: usize = 4;
 /// The linear memory all memories of one store may hold together (spike W3: without a limit a guest took 4.1 GiB of
-/// the host).
+/// the host). The built-in module's store peaked at 10.8 MB, measured 2026-12-06 (`tests/builtin.rs`): folder listings
+/// filled to the 8 MiB cap of one call (`settings_view` `FOLDER_LISTING_CAP_BYTES`), lowered whole into guest memory.
 pub const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 /// The store's core instances, memories and tables, and the elements of one table. Measured 2026-12-03 on every test
 /// plugin (`wasm32-wasip2` guests built by `scripts/build-plugins.mjs`, as the built-in plugin is): 3 instances, 1
-/// memory, 2 tables and at most 78 table elements, a call included. The counts leave room for a guest of another
-/// toolchain (memory is bounded by its total, not by the count); the elements allow a much larger guest.
-const MAX_INSTANCES: usize = 8;
-const MAX_MEMORIES: usize = 8;
-const MAX_TABLES: usize = 8;
-const MAX_TABLE_ELEMENTS: usize = 10_000;
+/// memory, 2 tables and at most 78 table elements, a call included; 2026-12-06 on the built-in module and its heaviest
+/// calls (`tests/builtin.rs`): 3 instances, 1 memory, 2 tables and 479 table elements. The counts leave room for a guest
+/// of another toolchain (memory is bounded by its total, not by the count); the elements allow a much larger guest.
+pub const MAX_INSTANCES: usize = 8;
+pub const MAX_MEMORIES: usize = 8;
+pub const MAX_TABLES: usize = 8;
+pub const MAX_TABLE_ELEMENTS: usize = 10_000;
 /// Counted traps within [`TRAP_WINDOW`] that disable a plugin.
 pub const TRAPS_TO_DISABLE: usize = 3;
 pub const TRAP_WINDOW: Duration = Duration::from_secs(60);
@@ -354,6 +359,22 @@ struct Limits {
     memory_total: usize,
     /// The bytes the last allowed memory growth added — taken back when that growth then fails.
     last_growth: usize,
+    /// Test seam: the most elements one table of the store was allowed to hold ([`StoreUse::table_elements`]).
+    #[cfg(feature = "test-support")]
+    table_peak: usize,
+}
+
+/// Test seam: a store's size as its limiter saw it after a guest call — what the plugin-host tests measure the real
+///   built-in module against (`tests/builtin.rs`).
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StoreUse {
+    /// The bytes all linear memories of the store hold — the total [`MEMORY_LIMIT`] bounds. Linear memory never shrinks,
+    ///   so this is the store's high-water mark over every call it served.
+    pub memory_bytes: usize,
+    /// The most elements one table of the store was allowed to hold, at its creation or a growth — what
+    ///   [`MAX_TABLE_ELEMENTS`] bounds.
+    pub table_elements: usize,
 }
 
 impl ResourceLimiter for Limits {
@@ -396,6 +417,10 @@ impl ResourceLimiter for Limits {
     ) -> wasmtime::Result<bool> {
         if desired > MAX_TABLE_ELEMENTS || maximum.is_some_and(|max| desired > max) {
             wasmtime::bail!("forcing trap when growing table to {desired} elements");
+        }
+        #[cfg(feature = "test-support")]
+        {
+            self.table_peak = self.table_peak.max(desired);
         }
         Ok(true)
     }
@@ -580,6 +605,9 @@ pub(crate) struct PluginShared {
     /// Test seam: the fuel the last guest call that returned used ([`PluginShared::last_fuel_used`]).
     #[cfg(feature = "test-support")]
     last_fuel_used: std::sync::atomic::AtomicU64,
+    /// Test seam: the store's size after the last guest call that returned ([`PluginShared::last_store_use`]).
+    #[cfg(feature = "test-support")]
+    last_store_use: Mutex<StoreUse>,
 }
 
 /// The plugin thread's queue. `stopped` = [`PluginShared::stop`] ran, so no thread may start any more.
@@ -625,6 +653,8 @@ impl PluginShared {
             waiting: Arc::new(AtomicUsize::new(0)),
             #[cfg(feature = "test-support")]
             last_fuel_used: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(feature = "test-support")]
+            last_store_use: Mutex::default(),
         })
     }
 
@@ -633,6 +663,13 @@ impl PluginShared {
     #[cfg(feature = "test-support")]
     pub(crate) fn last_fuel_used(&self) -> u64 {
         self.last_fuel_used.load(Ordering::SeqCst)
+    }
+
+    /// Test seam: the store's size after the last guest call that returned (a value or a guest error, not a trap) — a cold
+    ///   call's instantiation included.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn last_store_use(&self) -> StoreUse {
+        *lock(&self.last_store_use)
     }
 
     pub(crate) fn state(&self) -> PluginState {
@@ -842,6 +879,11 @@ impl Runtime {
                     .last_fuel_used
                     .store(FUEL_PER_CALL.saturating_sub(left), Ordering::SeqCst);
             }
+            let limits = &store.data().limits;
+            *lock(&self.shared.last_store_use) = StoreUse {
+                memory_bytes: limits.memory_total,
+                table_elements: limits.table_peak,
+            };
         }
         (outcome, std::mem::take(&mut store.data_mut().used))
     }

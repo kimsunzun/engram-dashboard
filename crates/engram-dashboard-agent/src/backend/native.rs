@@ -1,11 +1,13 @@
-//! The native harness registrations — today's claude and codex code behind [`AgentHarness`] under reserved ids — and the
+//! The native harness registrations — the claude and codex chat paths (`chat.legacy`) behind [`AgentHarness`] — and the
 //! native implementation of `Program` launches. The daemon serves these ids from the built-in plugin and reaches the native
 //! code as the plugin manifest's chat mechanism ([`legacy_chat`]), through `harness_for_encoder` and through the usage
-//! wire's word mapping; no other plugin may take the reserved ids.
-//! [`NativeHarnesses`] is the native-only port for assemblies that scan no plugin folder.
+//! wire's word mapping. Terminal mode of these ids is the built-in plugin's since S52.3b: a native harness refuses a
+//! terminal launch ([`super::refuse_native_terminal`]). The ids no plugin but the built-in one may claim are the daemon's
+//! (`harnesses::RESERVED_IDS`).
+//! [`NativeHarnesses`] is the native-only port for assemblies that scan no plugin folder — chat mode only.
 //!
 //! ★The one place outside the harness folders that names a native harness★ (with `pub mod` · `pub use` in `backend/mod.rs`):
-//!   the registrations, the chat mechanism words, the usage-probe table and the encoder exception below.
+//!   the registrations, the chat mechanism words, the usage vendor keys and the encoder exception below.
 // ADR-0004
 // ADR-0441
 
@@ -19,11 +21,7 @@ use crate::harness_lookup::{
     HarnessUnavailable,
 };
 use crate::profile::{fold_harness_id, AgentLaunch, PROGRAM_WORD};
-use crate::usage::UsageProbe;
-
-/// The ids no plugin harness may claim: the native harnesses' and the word `Program` launches carry.
-// ADR-0441
-pub const RESERVED_IDS: [&str; 3] = ["claude", "codex", PROGRAM_WORD];
+use crate::usage::UsageVendorKey;
 
 /// One native harness as the registry admits it.
 pub struct NativeRegistration {
@@ -105,12 +103,15 @@ pub(crate) fn harness_for_encoder(e: InputEncoder) -> Option<&'static dyn AgentH
     }
 }
 
-/// The usage probers of the native harnesses — the table behind [`super::usage_probes`].
-pub(crate) fn usage_probes() -> [&'static dyn UsageProbe; 2] {
-    [&claude::CLAUDE_USAGE_PROBE, &codex::CODEX_USAGE_PROBE]
+/// The usage vendor keys of the built-in harnesses — the table behind [`super::usage_vendor_keys`]. The probers are the
+///   built-in plugin's (daemon `harnesses::usage_probes`); only the usage wire's vendor words stay here until S52.6.
+// ADR-0441
+pub(crate) fn usage_vendor_keys() -> [UsageVendorKey; 2] {
+    [claude::USAGE_VENDOR, codex::USAGE_VENDOR]
 }
 
-/// The `harness.list` rows of the native harnesses: built-in, ready, selectable, terminal and chat.
+/// The `harness.list` rows of the native harnesses: built-in, ready, selectable, chat only (terminal mode is the built-in
+///   plugin's since S52.3b — a native harness refuses it).
 pub fn native_listings() -> Vec<HarnessListing> {
     REGISTRATIONS
         .iter()
@@ -120,7 +121,7 @@ pub fn native_listings() -> Vec<HarnessListing> {
             source: HarnessSource::Builtin,
             selectable: true,
             selectable_why: None,
-            modes: vec!["terminal".to_owned(), "chat".to_owned()],
+            modes: vec!["chat".to_owned()],
             plugin: None,
             folder: None,
             state: HarnessListState::Ready,
@@ -135,8 +136,8 @@ pub fn native_registration(id: &str) -> Option<&'static NativeRegistration> {
     REGISTRATIONS.iter().find(|r| r.id == id)
 }
 
-/// The native-only port — every native harness is ready, every other id unknown. For assemblies that scan no plugin folder
-///   (smoke bins · tests · the manager's default); production plugs the daemon's registry.
+/// The native-only port — every native harness is ready (chat mode only), every other id unknown. For assemblies that scan
+///   no plugin folder (smoke bins · tests · the manager's default); production plugs the daemon's registry.
 // ADR-0441
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeHarnesses;
@@ -248,15 +249,61 @@ mod tests {
         }
     }
 
-    /// The reserved ids are the native ids and the program word — what the daemon refuses a plugin.
+    /// A native harness refuses a terminal launch — build and materialize alike — and still builds its chat launch: terminal
+    ///   mode of these ids is the built-in plugin's since S52.3b (ADR-0458).
     #[test]
-    fn the_reserved_ids_are_the_native_ids_and_the_program_word() {
-        let mut ids: Vec<&str> = registrations().iter().map(|r| r.id).collect();
-        ids.push(PROGRAM_WORD);
-        assert_eq!(RESERVED_IDS.to_vec(), ids);
+    fn a_native_harness_refuses_a_terminal_launch_and_builds_its_chat_launch() {
+        use crate::launch::{LaunchArtifacts, LaunchKit, LaunchPlan, StdLaunchFs};
+        use crate::profile::SpawnMode;
+        let ctx = CallCtx::capped();
+        let cwd = std::path::PathBuf::from("/native-terminal-refusal");
+        for r in registrations() {
+            let harness = (r.harness)();
+            for (mode, refused) in [
+                (AgentOutputFormat::Terminal, true),
+                (AgentOutputFormat::StreamJson, false),
+            ] {
+                let launch = AgentLaunch::harness(r.id, mode, vec![]);
+                let spec = harness.build_spec(
+                    &launch,
+                    SpawnMode::Fresh,
+                    None,
+                    None,
+                    cwd.clone(),
+                    Vec::new(),
+                    None,
+                    &LaunchArtifacts::default(),
+                    &ctx,
+                );
+                assert_eq!(spec.is_err(), refused, "{} {mode:?}: {spec:?}", r.id);
+                // Not real materials: nothing is written either way.
+                let kit = LaunchKit {
+                    plan: LaunchPlan {
+                        backend: r.id.into(),
+                        instructions: Vec::new(),
+                        skills: Vec::new(),
+                        raw_settings: Vec::new(),
+                        hooks: Vec::new(),
+                        include_priming: false,
+                        notices: Vec::new(),
+                        real: false,
+                        folders: Vec::new(),
+                        extra_skill_roots: Vec::new(),
+                        stamp: None,
+                    },
+                    volatile_dir: None,
+                    instructions_file: None,
+                    skills: Vec::new(),
+                    instructions_hash: None,
+                    last_applied_instructions_hash: None,
+                };
+                let artifacts = harness.materialize(&launch, &kit, &cwd, &StdLaunchFs, &ctx);
+                assert_eq!(artifacts.is_err(), refused, "{} {mode:?}", r.id);
+            }
+        }
     }
 
-    /// Native rows: built-in, ready, selectable, both modes, no plugin or folder.
+    /// Native rows: built-in, ready, selectable, chat only, no plugin or folder.
     #[test]
     fn native_rows_are_builtin_ready_and_selectable() {
         let rows = NativeHarnesses.list();
@@ -268,7 +315,7 @@ mod tests {
             assert_eq!(row.source, HarnessSource::Builtin);
             assert_eq!(row.state, HarnessListState::Ready);
             assert!(row.selectable && row.selectable_why.is_none(), "{row:?}");
-            assert_eq!(row.modes, ["terminal", "chat"]);
+            assert_eq!(row.modes, ["chat"]);
             assert_eq!((row.plugin.as_deref(), row.folder.as_deref()), (None, None));
         }
     }

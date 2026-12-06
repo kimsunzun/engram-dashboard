@@ -642,31 +642,16 @@ mod tests {
         xs.iter().map(|s| s.to_string()).collect()
     }
 
-    /// The golden's five commands — the name is the head of the golden case name.
+    /// The golden's commands a native harness launches — the name is the head of the golden case name. Its terminal cases
+    ///   are the built-in plugin's since S52.3b (plugin-host `tests/builtin.rs` replays them).
     fn golden_commands() -> Vec<(&'static str, AgentLaunch)> {
         vec![
-            (
-                "claude-terminal",
-                AgentLaunch::harness(
-                    "claude",
-                    AgentOutputFormat::Terminal,
-                    strings(&["--model", "golden-model"]),
-                ),
-            ),
             (
                 "claude-json",
                 AgentLaunch::harness(
                     "claude",
                     AgentOutputFormat::StreamJson,
                     strings(&["--model", "golden-model"]),
-                ),
-            ),
-            (
-                "codex-terminal",
-                AgentLaunch::harness(
-                    "codex",
-                    AgentOutputFormat::Terminal,
-                    strings(&["-c", "model=golden-model"]),
                 ),
             ),
             (
@@ -738,7 +723,7 @@ mod tests {
         )
     }
 
-    fn claude_terminal() -> AgentLaunch {
+    fn claude_chat() -> AgentLaunch {
         golden_commands().remove(0).1
     }
 
@@ -788,7 +773,7 @@ mod tests {
 
         /// The roster entry to launch with this arm — only resume gets a handle.
         fn profile(self) -> AgentProfile {
-            let mut p = profile_of(claude_terminal(), golden_env());
+            let mut p = profile_of(claude_chat(), golden_env());
             if matches!(self, Way::Resume) {
                 p.backend_session_id = Some(STORED_SID);
             }
@@ -932,7 +917,7 @@ mod tests {
     #[test]
     fn the_spawned_cwd_is_the_rosters_not_the_callers_copy() {
         let rig = Rig::noop();
-        let mut stored = profile_of(claude_terminal(), golden_env());
+        let mut stored = profile_of(claude_chat(), golden_env());
         stored.cwd = PathBuf::from("/golden/moved");
         rig.manager.profiles.upsert(stored.clone());
         let mut stale = stored.clone();
@@ -956,7 +941,7 @@ mod tests {
     fn the_check_runs_on_the_roster_after_the_reservation_and_before_the_incarnation() {
         let kits = ScriptedKits::new(Vec::new());
         let rig = kits.rig();
-        let mut caller = profile_of(claude_terminal(), golden_env());
+        let mut caller = profile_of(claude_chat(), golden_env());
         caller.backend_session_id = Some(STORED_SID);
         rig.manager.profiles.upsert(caller.clone());
         let attached = attachments(false, &["/team/a.md"]);
@@ -1052,7 +1037,7 @@ mod tests {
     fn a_running_or_starting_agent_is_not_checked() {
         let kits = ScriptedKits::new(Vec::new());
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         {
@@ -1198,7 +1183,7 @@ mod tests {
             assert!(profiles.try_set_attachments(id, change).unwrap());
         }))]);
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         let _ = rig.manager.activate_profile(&p, SpawnMode::Fresh);
@@ -1260,7 +1245,7 @@ mod tests {
             blocked(),
         )]);
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         let _ = rig.manager.activate_profile(&p, SpawnMode::Fresh);
@@ -1283,7 +1268,7 @@ mod tests {
             Turn::MeanwhileBlock(set_presets(&["/team/c.md"]), blocked()),
         ]);
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         let err = rig
@@ -1310,12 +1295,18 @@ mod tests {
             ("env", |c| {
                 c.env.push(("STALE".to_string(), "1".to_string()))
             }),
-            ("command", |c| c.command = golden_commands().remove(4).1),
+            ("command", |c| {
+                c.command = golden_commands()
+                    .into_iter()
+                    .find(|(name, _)| *name == "shell")
+                    .expect("the program command")
+                    .1
+            }),
         ];
         for (what, edit) in edits {
             let kits = ScriptedKits::new(Vec::new());
             let rig = kits.rig();
-            let stored = profile_of(claude_terminal(), golden_env());
+            let stored = profile_of(claude_chat(), golden_env());
             rig.manager.profiles.upsert(stored.clone());
             let mut caller = stored.clone();
             edit(&mut caller);
@@ -1350,7 +1341,7 @@ mod tests {
             profiles.try_remove(id).unwrap();
         }))]);
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         let err = rig
@@ -1567,7 +1558,7 @@ mod tests {
                 line: None,
             }],
             ..NoopLaunchKits
-                .check(&profile_of(claude_terminal(), golden_env()))
+                .check(&profile_of(claude_chat(), golden_env()))
                 .unwrap()
         }
     }
@@ -1610,7 +1601,7 @@ mod tests {
     // TRD S25 §1-5 (na) 6 · 7
     #[test]
     fn the_assembled_artifacts_come_from_the_prepared_kit() {
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
 
         let kits = ScriptedKits::preparing(Vec::new(), vec![Prep::MarkReal]);
         let rig = kits.rig();
@@ -1644,7 +1635,7 @@ mod tests {
             vec![Prep::Volatile(PathBuf::from("relative").join("launch"))],
         );
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         let err = rig
@@ -1733,7 +1724,7 @@ mod tests {
     fn a_failure_between_prepare_and_the_session_releases_the_kit_once() {
         let kits = ScriptedKits::preparing(Vec::new(), Vec::new());
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         let err = rig
@@ -2123,7 +2114,7 @@ mod tests {
     fn a_moot_request_opens_no_scope() {
         let kits = ScopedKits::new(None);
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         {

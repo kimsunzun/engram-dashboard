@@ -669,7 +669,9 @@ mod tests {
         let _g = lock_env();
         assert!(std::env::var(FORCE_CLI_ENV).is_err() && std::env::var(DISALLOW_MCP_ENV).is_err());
 
-        let command = AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec![]);
+        // The chat launch: the native codex harness builds only its app-server line since S52.3b, and the attachment rides
+        //   it the same way (the terminal line is the built-in plugin's).
+        let command = AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![]);
         let needs = ControlChannelNeeds {
             accepts_mcp_config: accepts_mcp_config(
                 engram_dashboard_agent::backend::native::native_harness(&command)

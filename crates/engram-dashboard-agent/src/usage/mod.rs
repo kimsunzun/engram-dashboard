@@ -1,8 +1,8 @@
 //! The vendor-neutral vocabulary of usage-limit observations — made by backends, received by the daemon
 //!   ([`crate::types::StatusSink::usage_observed`]).
 //!
-//! ★No vendor names · policy (cooldown · deadline) here★ — each vendor's backend module carries them (ADR-0004 「backend extension」); a
-//! vendor is one opaque word here. Shared producer-side tools live here too — field normalization ([`used_pct_from_fraction`] etc.) ·
+//! ★No vendor names · policy (cooldown · deadline) here★ — the policy is the built-in plugin's guest (its usage probe spec, since S52.3b)
+//! and the vendor key stays in each native backend module until S52.6 (ADR-0004 「backend extension」); a vendor is one opaque word here. Shared producer-side tools live here too — field normalization ([`used_pct_from_fraction`] etc.) ·
 //! upstream string tools ([`display_text`]·[`has_word`]) · abnormal-result grounds and upstream original text
 //! ([`UsageDetail`]·[`UpstreamText`]) · the decoder wrapper blocking non-default-account pickup ([`UsageGate`]). The active-query seam
 //!   ([`UsageProbe`]·[`ProbeSpawner`]) and its real implementations ([`OsProbeSpawner`]·[`ScratchDir`]) are here too.

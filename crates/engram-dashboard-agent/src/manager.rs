@@ -558,8 +558,8 @@ fn resume_handle_for(mode: SpawnMode, stored: Option<uuid::Uuid>) -> Option<uuid
 
 /// Whether a spawn handed `resume_session_id` continues a conversation. A nil id is no handle: a harness whose id the
 ///   held-file capture discovers launches fresh on it, and one that resumes by the stored id refuses it, so no spawn
-///   that came up resumed a nil id. Same rule as the plugin harness's `resume_handle` (plugin-host `agent_impl.rs`) and
-///   native codex's `resume_argument`.
+///   that came up resumed a nil id. Same rule as the plugin harness's `resume_handle` (plugin-host `agent_impl.rs`) and the
+///   built-in guest's codex `resume_argument` (`plugins/builtin-agent-harnesses/src/codex/mod.rs`).
 // ADR-0218
 fn continues_conversation(resume_session_id: Option<uuid::Uuid>) -> bool {
     resume_session_id.is_some_and(|id| !id.is_nil())
@@ -3853,10 +3853,15 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn terminal_backend_hands_over_pty() {
+        // A `Program` launch: the one terminal-mode launch a native harness still opens (the built-in ids' terminal mode is the
+        //   built-in plugin's since S52.3b — plugin-host `PluginHarness::open_spawn` opens its PTY).
+        let program = crate::profile::AgentLaunch::Program {
+            program: "cmd.exe".to_string(),
+            args: vec![],
+        };
         let parts = backend::open_spawn(
-            crate::backend::native::native_harness(&claude_terminal_command())
-                .expect("a native launch"),
-            &claude_terminal_command(),
+            crate::backend::native::native_harness(&program).expect("a native launch"),
+            &program,
             &probe_spec(),
             DEFAULT_COLS,
             DEFAULT_ROWS,

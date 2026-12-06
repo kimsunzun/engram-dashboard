@@ -3,9 +3,9 @@
 //! ★The rule this folder sets = codex knowledge lives only in here (ADR-0004)★. The rationale, the gates and
 //! what the gates cannot see are written once in the `backend/claude/mod.rs` header — read it with the names
 //! swapped. The surfaces that leave this folder are the [`crate::backend::AgentHarness`] impl (its settings view
-//! included) and the usage probe singleton [`CODEX_USAGE_PROBE`] (why it is not a trait slot is in that header too) —
-//! the session-id recovery polling also runs inside [`thread_lock`], and only this folder calls that module (ADR-0218
-//! decision 11).
+//! included) and the usage vendor key [`USAGE_VENDOR`] (why it is not a trait slot is in that header too). Terminal mode —
+//! its argv and its session-id recovery by the writer lock the child holds (ADR-0218) — is the built-in plugin's since
+//! S52.3b; this folder serves the app-server chat path (`chat.legacy`) until S52.5.
 //!
 //! ★The codex facts here were measured on codex-cli 0.153.4 (this PC, authenticated, 2026-09-08)★; later measurements carry their own version at their spot.
 //! `tests/backend_contract.rs` launches the argv `build_spec` emits as is — but that lane is `#[ignore]` (not CI), so it runs only when called.
@@ -22,7 +22,7 @@
 //!      reports the same S with `source:"resume"` (stable across repeats), and the record is appended to S's rollout file. So recovery on a resumed
 //!      session lands on the same value whether it overwrites or not.
 //!      ★That observation came from the **hook channel**, which was removed (ADR-0216)★. Today terminal mode recovers via the writer-lock name the child holds
-//!      ([`thread_lock`] · ADR-0218) and app-server mode via the `thread/start` response, so the id behaviour on resume is unmeasured and overwriting was
+//!      (the held-file capture (`crate::mechanisms::held_file`, the built-in plugin's terminal mode since S52.3b) · ADR-0218) and app-server mode via the `thread/start` response, so the id behaviour on resume is unmeasured and overwriting was
 //!      chosen on top of that.
 //!      ★Terminal-mode recovery does not run in a resume incarnation★ — it goes out carrying the id as argv (ADR-0218 decision 5).
 //!   3. The `%VAR%` limit of `build_spec` (the comment there is the source of truth).
@@ -44,10 +44,9 @@ mod settings;
 pub(crate) mod thread_lock;
 pub(crate) mod transport;
 mod usage;
-mod usage_probe;
 
 pub(crate) use settings::CODEX_SETTINGS_CHECK;
-pub(crate) use usage_probe::CODEX_USAGE_PROBE;
+pub(crate) use usage::USAGE_VENDOR;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -67,7 +66,6 @@ use crate::backend::{
 use crate::failure::AgentFailureKind;
 use crate::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
 use crate::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
-use crate::transport::pty::PtyTransport;
 use crate::transport::{AgentTransport, LinkSink, OutputDecoder};
 use crate::turn::{TurnEndKind, TurnSignal};
 use crate::types::{
@@ -401,24 +399,9 @@ fn passthrough_overrides_key(extra_args: &[String], key: &str) -> bool {
         .any(|pair| pair[0] == CONFIG_OVERRIDE_FLAG && pair[1].starts_with(key))
 }
 
-/// The string if it has a shape that can be carried as the positional argument of `codex resume`, otherwise `None`.
-///
-/// ★The gate is needed because this argument **does not fail even when wrong**★ (measured 2026-09-21): a string codex cannot read as a thread id is reinterpreted as a **session name**,
-///   **a new session is quietly created**, exit code `0`, and the turn is billed — 「a new conversation the user believes they resumed」. ADR-0218's failure mode is 「not received」, not 「the wrong
-///   conversation」, so for an uncarriable value the subcommand is not emitted (falls to new-conversation argv; `opens_a_new_conversation` at the assembly point reports that regression).
-/// ★Reachable today only for **nil**★: the field is `Uuid`, so a non-uuid string never gets here (profile deserialization refuses it earlier); nil (all zeros — hand-edited profile or init mistake)
-///   has the uuid shape and passes the type gate.
-/// ★Do not merge it with claude★ — `--resume` fails on an unknown value there; sharing would make one backend's upstream bug everyone's assembly rule (ADR-0004).
-/// ★Not only for argv assembly — the session id recovery gate looks at it too★ (the terminal branch of [`AgentHarness::open_spawn`] · [`thread_lock::plan_capture`]); fixing only one side
-///   yields 「argv is a new conversation but recovery is off」 and that incarnation's id is never written.
-// ADR-0218
-fn resume_argument(thread_id: Uuid) -> Option<String> {
-    (!thread_id.is_nil()).then(|| thread_id.hyphenated().to_string())
-}
-
 /// The **diagnostic** marker left in the session record this incarnation creates (the value of [`ORIGINATOR_ENV`]).
 ///
-/// ★There is no reader — do not write the contract 「recompute the same value and compare」★ (ADR-0218 decision 8): recovery is carried by the lock holder ([`thread_lock`]). The marker contains the
+/// ★There is no reader — do not write the contract 「recompute the same value and compare」★ (ADR-0218 decision 8): recovery is carried by the lock holder (the held-file capture (`crate::mechanisms::held_file`, the built-in plugin's terminal mode since S52.3b)). The marker contains the
 ///   incarnation marker, so **the next incarnation computes a different value** and searching old records with it yields 0 hits without an error.
 /// - Invariant within one incarnation; different when the incarnation changes (`epoch`'s job).
 /// - Only `[a-z0-9-]`: any other character becomes one `-` per character.
@@ -456,12 +439,12 @@ impl AgentHarness for CodexBackend {
         false
     }
 
-    /// ★Both modes resume — only the means differ★: app-server emits `thread/resume` with the stored thread id ([`AgentHarness::open_spawn`]); terminal mode launches carrying the same id as
-    /// subcommand + positional argument ([`RESUME_SUBCOMMAND`] · the terminal branch of [`AgentHarness::build_spec`]).
+    /// ★Both modes resume — only the means differ★: app-server emits `thread/resume` with the stored thread id ([`AgentHarness::open_spawn`]); terminal mode (the built-in plugin's
+    /// since S52.3b, ADR-0458) launches carrying the same id as subcommand + positional argument (the guest's codex `resume_argument`).
     /// ★Do not make this look at [`is_app_server`]★: the question is **whether it can resume with the stored sid**, not through which link. Splitting by link would make terminal-mode codex launch as Fresh
     ///   even with a handle in the registry, and the recovered id ([`crate::profile::ProfileRegistry::observe_session_id`]) would never be used (ADR-0217).
-    /// ★With **no** handle this field does not answer★ — [`crate::backend::can_resume_profile`] decides that together with the stored sid, and a spawn that still comes in as Resume is dropped to
-    ///   new-conversation argv by [`AgentHarness::build_spec`].
+    /// ★With **no** handle this field does not answer★ — [`crate::backend::can_resume_profile`] decides that together with the stored sid, and a spawn that still comes in as Resume opens a new
+    ///   conversation (app-server: `thread/start` in [`AgentHarness::open_spawn`]; terminal mode: the guest's argv).
     /// ★Turn it on **together with** the same predicate as `session.resume` of [`AgentHarness::capabilities`]★: either alone reports a never-resumed thread as 「resumed」 or a real resume as 「new conversation」.
     // ADR-0185
     // ADR-0208/ADR-0210
@@ -524,6 +507,7 @@ impl AgentHarness for CodexBackend {
         fs: &dyn LaunchFs,
         _ctx: &CallCtx,
     ) -> Result<LaunchArtifacts, HarnessCallError> {
+        crate::backend::refuse_native_terminal(command)?;
         launch::materialize(command, kit, cwd, fs, &|path| std::fs::read_to_string(path))
             .map_err(HarnessCallError::Refused)
     }
@@ -610,28 +594,25 @@ impl AgentHarness for CodexBackend {
 
     /// ★`session_id` is **still** not assembled — do not revive it★: `--session-id` does not exist ([`AgentHarness::assigns_session_id`] is false, so this field is always `None`); carrying it would push a
     /// uuid codex never uses onto the command line.
-    /// ★What is resumed is `resume_session_id` — do not fold the two fields★: resume is **a subcommand + positional argument** ([`RESUME_SUBCOMMAND`]), a different assembly shape; folding makes
-    ///   `assigns_session_id() == false` false.
-    /// ★Only terminal mode is assembled★ — app-server's resume is the second handshake request (`thread/resume`, picked by [`AgentHarness::open_spawn`]): the same value by different means, not twice.
-    /// ★Resume without a handle **falls to new-conversation argv**★ — `codex resume` without an id brings up the **TUI picker** (0.155.0 `--help`: "picker by default"), pinning the PTY-attached agent to the first
-    ///   screen forever. So the subcommand is dropped and argv is **byte-identical** to Fresh.
-    ///   ★That regression is reported elsewhere, not here★: `resume_no_fallback` of [`crate::manager::AgentManager`] decides the same condition before spawn (`opens_a_new_conversation`), warns, and emits
-    ///   `Started` instead of `Resumed`; reporting here too would write one fact from two diverging sources.
+    /// ★`resume_session_id` is not assembled here★ — app-server's resume is the second handshake request (`thread/resume`, picked by
+    ///   [`AgentHarness::open_spawn`]); the terminal `codex resume <id>` argv is the built-in plugin's since S52.3b (a terminal
+    ///   launch is refused here — [`crate::backend::refuse_native_terminal`]).
     // ADR-0004
     // ADR-0185
     // ADR-0208/ADR-0210
     fn build_spec(
         &self,
         command: &AgentLaunch,
-        mode: SpawnMode,
+        _mode: SpawnMode,
         _session_id: Option<Uuid>,
-        resume_session_id: Option<Uuid>,
+        _resume_session_id: Option<Uuid>,
         cwd: PathBuf,
         mut env: Vec<(String, String)>,
         control: Option<ControlEndpoint>,
         artifacts: &LaunchArtifacts,
         _ctx: &CallCtx,
     ) -> Result<CommandSpec, HarnessCallError> {
+        crate::backend::refuse_native_terminal(command)?;
         match command {
             AgentLaunch::Harness {
                 extra_args,
@@ -640,26 +621,9 @@ impl AgentHarness for CodexBackend {
             } => {
                 let mut args = Vec::with_capacity(8 + extra_args.len());
                 match output_format {
+                    // Unreachable since S52.3b chunk 7; removed with chat.legacy in S52.5.
                     AgentOutputFormat::Terminal => {
-                        // ★The subcommand and its positional argument must be **at the very front**★ — pushed back, clap reads `resume` as the root's `[PROMPT]` (the app-server branch's same constraint is
-                        //   pinned by `app_server_extra_args_come_last`). ★Emit them as a pair★: `codex resume` without an id is the TUI picker (the doc above).
-                        if let (SpawnMode::Resume, Some(thread_id)) = (mode, resume_session_id) {
-                            match resume_argument(thread_id) {
-                                Some(arg) => {
-                                    args.push(RESUME_SUBCOMMAND.to_string());
-                                    args.push(arg);
-                                }
-                                None => tracing::warn!(
-                                    "the codex resume handle does not have a carriable shape — launching as a new conversation"
-                                ),
-                            }
-                        }
-                        args.push(CD_FLAG.to_string());
-                        args.push(cwd.to_string_lossy().into_owned());
-                        args.push(SANDBOX_FLAG.to_string());
-                        args.push(SANDBOX_WORKSPACE_WRITE.to_string());
-                        args.push(APPROVAL_FLAG.to_string());
-                        args.push(APPROVAL_ON_REQUEST.to_string());
+                        unreachable!("a terminal launch is refused above (refuse_native_terminal)")
                     }
                     // ★Not carrying the policies and working folder here is intended★ — app-server takes them as `thread/start` parameters (`cwd` · `sandbox` · `approvalPolicy`, measured 0.154.0), built in
                     //   [`AgentHarness::open_spawn`]; the process cwd stays `CommandSpec.cwd` (same value, different field).
@@ -668,20 +632,20 @@ impl AgentHarness for CodexBackend {
                         args.push(APP_SERVER_STDIO_FLAG.to_string());
                     }
                 }
-                // Our arguments come first and the caller pass-through follows — terminal mode's three flags each take a single value, so they do not absorb following arguments (unlike claude's variadic `--allowedTools`).
+                // Our arguments come first and the caller pass-through follows — our app-server subcommand and flag take no value, so they absorb nothing that follows (unlike claude's variadic `--allowedTools`).
                 // ★The pass-through does not tell modes apart, though the two modes' option sets differ★ (0.154.0: `codex --help` and `codex app-server --help` each have flags the other lacks), so an
                 //   argument written for the interactive CLI may be refused by app-server. Still not filtered per mode: upstream changes what is valid per version, and a stale list quietly erases sound arguments.
                 args.extend(extra_args.iter().cloned());
                 // ★Known limit — a path containing `%VAR%` is substituted while passing the shim (decided not to fix)★. `console_command` wraps it in `cmd.exe /c` on Windows and cmd expands `%NAME%` on the command
-                //   line **even inside quotes**, so a real folder like `C:\x\%USERNAME%\y` makes codex see **a different folder** as its workspace. Terminal mode: the `CD_FLAG` value and `extra_args`; app-server
-                //   mode: only `extra_args` (the working folder goes as a `thread/start` parameter, not through cmd).
+                //   line **even inside quotes**, so a real folder like `C:\x\%USERNAME%\y` makes codex see **a different folder** as its workspace. Only `extra_args` is exposed here
+                //   (app-server mode, the only native mode since S52.3b; the working folder goes as a `thread/start` parameter, not through cmd). Terminal mode is the
+                //   built-in plugin's, wrapped by `launch_command` (`cmd.exe /d /v:off /s /c`).
                 //   ★Why not fixed★: ① the shim cannot be removed (TRD §6-H: `codex` on PATH is a `.cmd`, which `CreateProcessW` cannot launch directly); ② the known fix is **not an ordinary escape** — rust std's
                 //   `.bat` trick (`%%cd:~,%` at every `%`) presumes `cmd /e:ON` + `/c "one string"` (the RUSTSEC-2024-0006 response), while portable-pty hands an argument array to `CreateProcessW` with no `%`
                 //   handling, so moving it is an unverified port; ③ that port touches `console_command`, **shared with claude**, and a mistake kills every running spawn.
                 //   ★To fix it★: measure that claude and codex both come up under a `cmd` wrapped in that form.
-                // On real materials the terminal working folder never holds two `%` (`materialize` refuses it); a single
-                //   `%` passes, so there this limit is left to `extra_args` — a `%…%` of their own, or one `%` in them
-                //   pairing with the folder's lone `%` (tracking T-102).
+                // The two-`%` refusal of the terminal working folder lives in the built-in plugin's terminal materialize since
+                //   S52.3b (tracking T-102).
                 // ADR-0004
                 // ADR-0353
 
@@ -689,8 +653,8 @@ impl AgentHarness for CodexBackend {
                 //   pass-through and before our overrides, so ours still come last and win. Empty for Noop materials.
                 // ADR-0337
                 args.extend(artifacts.config_args.iter().cloned());
-                // The codex terminal hook lines go right after the preset lines they were folded from — still before
-                //   our overrides. Empty in JSON mode (the thread config carries the hooks) and for Noop materials.
+                // Terminal hook lines (`hook_args`): empty in app-server mode — the thread config carries the hooks — and for
+                //   Noop materials; kept until chat.legacy goes in S52.5.
                 // ADR-0420
                 args.extend(artifacts.hook_args.iter().cloned());
 
@@ -726,42 +690,13 @@ impl AgentHarness for CodexBackend {
                     McpAttachment::NotWanted | McpAttachment::Unrepresentable(_) => {}
                 }
 
-                // ★Do not revive the `SessionStart` hook here (ADR-0216/ADR-0218)★ — recovery is the writer-lock name this child holds ([`thread_lock`]) and the hook machinery was removed. Not because the hook was broken
+                // ★Do not revive the `SessionStart` hook here (ADR-0216/ADR-0218)★ — recovery is the writer-lock name this child holds (the held-file capture (`crate::mechanisms::held_file`, the built-in plugin's terminal mode since S52.3b)) and the hook machinery was removed. Not because the hook was broken
                 //   (it ran, 0.155.0): codex hashes the hook **command string** and requires human approval, and that string embeds our exe's absolute path, which changes every release (folder named after the tag),
                 //   so the approval screen returns every release and **while it is up, terminal codex does not come up at all.**
                 //   Hook components (ADR-0420) are the user's own hooks, trusted per run in the hook lines above; they do not bring this one back (U3).
 
-                // ★Priming injection — only terminal mode is assembled here★: app-server carries the same content in the handshake JSON (`developerInstructions` of `thread/start`, [`AgentHarness::open_spawn`]) —
-                //   same value, different means per mode, like resume.
-                // ★Why modes are told apart★: this command line has an 8191-character cap the brief can eat whole; the JSON body has no cap (measured up to 8 MB), so carrying it on the command line in both modes
-                //   would burden app-server with the cap and the `%` · newline risks for nothing.
-                // ★It is **after** the pass-through★ (last `-c` wins; reason: the MCP attachment block above).
-                // ★The value is the one `materialize` built from the merged instructions file★ — a value the line
-                //   could not carry already failed the spawn there. Without real materials there is none.
-                // ADR-0004
-                // ADR-0092
-                // ADR-0215
-                // ADR-0337
-                // ADR-0370
-                if matches!(output_format, AgentOutputFormat::Terminal) {
-                    if let Some(value) = artifacts.instructions_override.clone() {
-                        if passthrough_overrides_key(extra_args, DEVELOPER_INSTRUCTIONS_KEY) {
-                            tracing::warn!(
-                                "the codex pass-through set `{DEVELOPER_INSTRUCTIONS_KEY}` directly — carrying our value after it for the receive-contract priming, overriding that value (the last `-c` wins)"
-                            );
-                        }
-                        if passthrough_overrides_key(
-                            &artifacts.config_args,
-                            DEVELOPER_INSTRUCTIONS_KEY,
-                        ) {
-                            tracing::warn!(
-                                "a codex preset `-c` line sets `{DEVELOPER_INSTRUCTIONS_KEY}` — our priming comes later and overrides it (the last `-c` wins)"
-                            );
-                        }
-                        args.push(CONFIG_OVERRIDE_FLAG.to_string());
-                        args.push(value);
-                    }
-                }
+                // The priming rides the `thread/start` handshake (`developerInstructions`, [`AgentHarness::open_spawn`]); the terminal
+                //   command-line priming is the built-in plugin's since S52.3b.
 
                 // ADR-0086 step 2 (CLI entrance) — ★does not tell modes apart★: only three env values are planted, and what reads them is **the children codex launches** (shell tools · the user's own hooks) — both modes launch children.
                 // ★`config_path` **does not come — the declared result**★: it is a **file claude reads by path**, and codex has no such flag (0.155.0: no `--mcp-config`, no `--settings`, no `--config <file>`
@@ -802,7 +737,7 @@ impl AgentHarness for CodexBackend {
     }
 
     /// `session.resume` is ★independent of the issuer★ — restore depends **solely** on the backend sid stored in the profile; codex receives and uses it (app-server via the `thread/start` response, terminal mode via
-    /// the writer-lock name its child holds — [`thread_lock`] · ADR-0218), so both modes resume.
+    /// the writer-lock name its child holds — the held-file capture (`crate::mechanisms::held_file`, the built-in plugin's terminal mode since S52.3b) · ADR-0218), so both modes resume.
     /// ★**The same predicate as [`AgentHarness::can_resume_stored_session`] above — do not touch only one side**★: that axis is where the activation entrance asks 「launch as Resume?」 and this field reports the
     /// result to consumers; a split reports a new thread as 「resumed」 or the reverse.
     /// `model.select` is false even though codex has `-m` — this field reports **what this spawn uses**, and we do not expose that field.
@@ -840,11 +775,11 @@ impl AgentHarness for CodexBackend {
     /// ★This is where `structured: true` and the `thread/start` policies are injected (ADR-0044/0030)★: the link knows neither what its bytes are nor which folder to open with which sandbox; this backend, which picked the
     ///   mode and policies, does.
     /// ★`sid_sink` is used by both branches — only the means differ★: app-server **receives** the identifier in the `thread/start` response and the link hands it over as is (before anything is sent with that session —
-    ///   [`AgentHarness::open_spawn`]'s ordering contract); the terminal branch has no response, so it polls the child's writer lock and puts that file name into the same verb ([`thread_lock`] · ADR-0218).
+    ///   [`AgentHarness::open_spawn`]'s ordering contract); the terminal branch has no response, so it polls the child's writer lock and puts that file name into the same verb (the held-file capture (`crate::mechanisms::held_file`, the built-in plugin's terminal mode since S52.3b) · ADR-0218).
     ///   ★Do not revive a constructor that reads the PTY screen (ADR-0217)★ — recovery is decided by ownership. ★Do not create a second write path★ — the assembly point tied the incarnation guard to this verb, and
     ///   another branch touching the profile directly bypasses it (ADR-0218 decision 6).
     /// ★`thread/start` vs `thread/resume` is also picked here★ by the single `resume_session_id` the assembly point passed ([`thread_open`]); the link is not asked again (two deciding places otherwise).
-    /// ★`resume_session_id` is unused in the terminal branch — **not** because there is no handle★: that mode's resume already went out in argv ([`AgentHarness::build_spec`]); using it here would resume by two means.
+    /// ★`resume_session_id` is unused in the terminal branch★ — that branch refuses the spawn since S52.3b (terminal mode is the built-in plugin's, whose resume goes out in argv).
     /// ★`artifacts` is read **only on the app-server branch, by the same rule**★ — what comes out of it is the open
     ///   plan ([`app_server_open`]: the instructions — the merged text on a real spawn, none on a Noop one —, the skill
     ///   roots and the first-turn context). The terminal branch already put its instructions and settings on the command
@@ -894,35 +829,13 @@ impl AgentHarness for CodexBackend {
             let ack = t.delivery_ack();
             (Box::new(t), pid, MidTurnPolicy::TransportOwned, ack)
         } else {
-            // ★Terminal mode has no connection to set up★ — `declares_link()` is false, so the port is `None` too.
-            // ★The first-turn port is dropped too★ — in this mode the session counts submissions (ADR-0226 decision 11 — the later of recovery and submission).
-            drop(first_turn_sink);
-            let (t, pid) = PtyTransport::open(spec, cols, rows)?;
-            // ★Session id recovery starts **from here** — the lock appears only once the child is up★ (ADR-0218). Whether to run it and its material are decided by [`thread_lock::plan_capture`] (the conditions' source of truth);
-            //   this place only hands over the child's two identity fields and **our side's** default lock folder (a different home the child received wins).
-            // ADR-0218
-            let child_start =
-                pid.and_then(engram_dashboard_platform::process::process_creation_time);
-            // ★The gate looks at 「did the resume argv actually go out」, not the **existence** of the handle★: for an uncarriable value `build_spec` emitted new-conversation argv and that incarnation is a recovery target
-            //   (same predicate: [`resume_argument`]).
-            let resumes_by_argv = resume_session_id.and_then(resume_argument).is_some();
-            if let Some(plan) = thread_lock::plan_capture(
-                &spec.env,
-                resumes_by_argv,
-                pid,
-                child_start,
-                sid_sink,
-                thread_lock::lock_dir(),
-            ) {
-                thread_lock::spawn_capture(plan);
-            }
-            // Terminal is today's path as is — no list and no receipt notification.
-            (
-                Box::new(t),
-                pid,
-                MidTurnPolicy::None,
-                Arc::new(DeliveryAck::new()),
-            )
+            // Unreachable since S52.3b chunk 7 (`build_spec` refuses a terminal launch — `refuse_native_terminal`); removed
+            //   with chat.legacy in S52.5.
+            let _ = (cols, rows, first_turn_sink, sid_sink);
+            return Err(PtyError::SpawnFailed(
+                "terminal mode is served by the built-in plugin, not by the native chat path"
+                    .to_owned(),
+            ));
         };
         Ok(SpawnParts {
             transport,
@@ -971,13 +884,6 @@ impl AgentHarness for CodexBackend {
         _ctx: &CallCtx,
     ) -> Result<Option<Arc<dyn SettingsView>>, HarnessCallError> {
         Ok(Some(Arc::new(settings::CodexSettingsCheck)))
-    }
-
-    fn usage_probe(
-        &self,
-        _ctx: &CallCtx,
-    ) -> Result<Option<Arc<dyn crate::usage::UsageProbe>>, HarnessCallError> {
-        Ok(Some(Arc::new(usage_probe::CodexUsageProbe)))
     }
 }
 
@@ -1115,24 +1021,6 @@ mod tests {
             .map(|p| p[1].clone())
     }
 
-    /// ★If the endpoint is `None`, not a single `-c` stands★ — the two that carry that flag today (MCP attachment · the brief)
-    /// both get their material from the endpoint.
-    #[test]
-    fn interactive_args_are_the_measured_ones() {
-        let s = spec(&codex(vec![]), "C:/workspace");
-        assert_eq!(
-            codex_argv(&s),
-            vec![
-                "--cd",
-                "C:/workspace",
-                "-s",
-                "workspace-write",
-                "-a",
-                "on-request",
-            ]
-        );
-    }
-
     #[test]
     fn app_server_args_are_the_measured_ones() {
         let s = spec(&codex_app_server(vec![]), "C:/workspace");
@@ -1157,25 +1045,8 @@ mod tests {
     #[test]
     fn process_cwd_is_the_same_in_both_modes() {
         let cwd = PathBuf::from("C:/workspace");
-        assert_eq!(spec(&codex(vec![]), "C:/workspace").cwd, cwd);
         assert_eq!(spec(&codex_app_server(vec![]), "C:/workspace").cwd, cwd);
-    }
-
-    /// ★「After our default arguments」, not 「at the very end」★ — the old name (`extra_args_come_last`) predates our overrides; that the overrides stand after the pass-through is the separate axis measured by the
-    /// `…_follows_the_passthrough` items.
-    #[test]
-    fn extra_args_follow_our_base_args() {
-        let s = spec(&codex(vec!["-m", "gpt-5"]), "C:/workspace");
-        let argv = codex_argv(&s);
-        let at = argv
-            .iter()
-            .position(|a| a == "-m")
-            .expect("the pass-through disappeared");
-        assert_eq!(&argv[at..at + 2], &["-m".to_string(), "gpt-5".to_string()]);
-        assert!(
-            argv[..at].iter().any(|a| a == APPROVAL_ON_REQUEST),
-            "the pass-through went in front of our default arguments: {argv:?}"
-        );
+        assert_eq!(spec(&codex_app_server(vec![]), "C:/workspace").cwd, cwd);
     }
 
     /// ★Session arguments must not be assembled★ — it is syntax that does not exist, so the moment it is attached codex fails to launch.
@@ -1184,7 +1055,7 @@ mod tests {
         let sid = Uuid::new_v4();
         let s = CodexBackend
             .build_spec(
-                &codex(vec![]),
+                &codex_app_server(vec![]),
                 SpawnMode::Resume,
                 Some(sid),
                 None,
@@ -1235,39 +1106,13 @@ mod tests {
             .expect("a native harness builds its spec")
     }
 
-    /// ★The subcommand and positional argument go out **attached at the very front**★ — if `resume` is pushed back clap reads it as the root's `[PROMPT]` and the resume quietly becomes a new conversation; if the id separates from the
-    /// subcommand it misses `[SESSION_ID]`. The three policies follow **as is** (`resume` takes them as its own options too, 0.155.0).
-    #[test]
-    fn resuming_with_a_stored_handle_emits_the_subcommand_and_the_positional_id() {
-        let thread_id = Uuid::new_v4();
-        let s = spec_resuming(
-            &codex(vec![]),
-            SpawnMode::Resume,
-            Some(thread_id),
-            "C:/workspace",
-        );
-        assert_eq!(
-            codex_argv(&s),
-            vec![
-                "resume",
-                &thread_id.to_string(),
-                "--cd",
-                "C:/workspace",
-                "-s",
-                "workspace-write",
-                "-a",
-                "on-request",
-            ]
-        );
-    }
-
     /// ★Without a handle, argv must be **byte-identical to Fresh**★ — `codex resume` without an id is the TUI picker (0.155.0 `--help`: "picker by default") and the agent stops on the first screen forever; a half assembly
     /// emitting only the subcommand is forbidden.
     #[test]
     fn resuming_without_a_stored_handle_falls_back_to_the_fresh_argv() {
-        let fresh = codex_argv(&spec(&codex(vec![]), "C:/workspace"));
+        let fresh = codex_argv(&spec(&codex_app_server(vec![]), "C:/workspace"));
         let fell_back = codex_argv(&spec_resuming(
-            &codex(vec![]),
+            &codex_app_server(vec![]),
             SpawnMode::Resume,
             None,
             "C:/workspace",
@@ -1301,14 +1146,14 @@ mod tests {
     #[test]
     fn a_fresh_spawn_ignores_a_stored_handle() {
         let s = spec_resuming(
-            &codex(vec![]),
+            &codex_app_server(vec![]),
             SpawnMode::Fresh,
             Some(Uuid::new_v4()),
             "C:/workspace",
         );
         assert_eq!(
             codex_argv(&s),
-            codex_argv(&spec(&codex(vec![]), "C:/workspace"))
+            codex_argv(&spec(&codex_app_server(vec![]), "C:/workspace"))
         );
     }
 
@@ -1322,28 +1167,6 @@ mod tests {
             "C:/workspace",
         );
         assert_eq!(codex_argv(&s), vec!["app-server", "--stdio"]);
-    }
-
-    /// The pass-through is **after** the subcommand · policies on the resume branch too — in front it separates the subcommand and its positional argument (our overrides come even later: `…_follows_the_passthrough`).
-    #[test]
-    fn resume_argv_still_puts_the_passthrough_after_our_base_args() {
-        let s = spec_resuming(
-            &codex(vec!["-m", "gpt-5"]),
-            SpawnMode::Resume,
-            Some(Uuid::new_v4()),
-            "C:/workspace",
-        );
-        let argv = codex_argv(&s);
-        assert_eq!(&argv[..1], &["resume".to_string()]);
-        let at = argv
-            .iter()
-            .position(|a| a == "-m")
-            .expect("the pass-through disappeared");
-        assert_eq!(&argv[at..at + 2], &["-m".to_string(), "gpt-5".to_string()]);
-        assert!(
-            argv[..at].iter().any(|a| a == APPROVAL_ON_REQUEST),
-            "the pass-through went in front of our default arguments: {argv:?}"
-        );
     }
 
     // ── CLI entrance injection (ADR-0086 step 2 · ADR-0133) ────────────────────────────────
@@ -1405,58 +1228,52 @@ mod tests {
             .map(|(_, v)| v.as_str())
     }
 
-    /// ★Terminal mode and app-server mode are measured **each**★ — measuring only one mode, nobody would know if the other mode's spawn
-    /// came up without credentials. The children codex launches receive this env only by inheritance.
+    /// The app-server spawn carries the control-plane entrance — the children codex launches receive this env only by
+    /// inheritance. (Terminal mode is the built-in plugin's; its host adds the same entrance.)
     #[test]
-    fn both_modes_carry_the_control_plane_entrance() {
-        for (label, command) in [
-            ("terminal", codex(vec![])),
-            ("app-server", codex_app_server(vec![])),
-        ] {
-            let s = spec_with_control(&command, Some(endpoint()));
-            assert_eq!(
-                env_value(&s, "ENGRAM_TOKEN"),
-                Some("deadbeef"),
-                "{label}: ENGRAM_TOKEN"
-            );
-            assert_eq!(
-                env_value(&s, "ENGRAM_CONTROL_URL"),
-                Some("http://127.0.0.1:7777"),
-                "{label}: ENGRAM_CONTROL_URL = the base with /mcp stripped from the MCP url"
-            );
-            assert_eq!(
-                env_value(&s, CLI_EXE_ENV),
-                Some("C:/engram/bin/engram.exe"),
-                "{label}: CLI absolute path"
-            );
-        }
+    fn the_app_server_spawn_carries_the_control_plane_entrance() {
+        let s = spec_with_control(&codex_app_server(vec![]), Some(endpoint()));
+        assert_eq!(
+            env_value(&s, "ENGRAM_TOKEN"),
+            Some("deadbeef"),
+            "ENGRAM_TOKEN"
+        );
+        assert_eq!(
+            env_value(&s, "ENGRAM_CONTROL_URL"),
+            Some("http://127.0.0.1:7777"),
+            "ENGRAM_CONTROL_URL = the base with /mcp stripped from the MCP url"
+        );
+        assert_eq!(
+            env_value(&s, CLI_EXE_ENV),
+            Some("C:/engram/bin/engram.exe"),
+            "CLI absolute path"
+        );
     }
 
     /// ★`--mcp-config` is claude's flag — if it leaks here, codex fails to launch with an unknown argument★.
     #[test]
     fn no_claude_flag_rides_along_with_the_entrance() {
-        for command in [codex(vec![]), codex_app_server(vec![])] {
-            let s = spec_with_control(&command, Some(endpoint()));
-            for forbidden in [
-                "--mcp-config",
-                "--append-system-prompt-file",
-                "--settings",
-                "--allowedTools",
-                "--disallowedTools",
-            ] {
-                assert!(
-                    !s.args.iter().any(|a| a == forbidden),
-                    "`{forbidden}` was carried in codex argv: {:?}",
-                    s.args
-                );
-            }
+        let command = codex_app_server(vec![]);
+        let s = spec_with_control(&command, Some(endpoint()));
+        for forbidden in [
+            "--mcp-config",
+            "--append-system-prompt-file",
+            "--settings",
+            "--allowedTools",
+            "--disallowedTools",
+        ] {
+            assert!(
+                !s.args.iter().any(|a| a == forbidden),
+                "`{forbidden}` was carried in codex argv: {:?}",
+                s.args
+            );
         }
     }
 
     /// A spawn without an endpoint (= the control channel could not be received) does **not grow env by a single line**.
     #[test]
     fn without_an_endpoint_nothing_is_injected() {
-        let s = spec_with_control(&codex(vec![]), None);
+        let s = spec_with_control(&codex_app_server(vec![]), None);
         assert!(
             s.env.is_empty(),
             "env was carried although the endpoint is absent: {:?}",
@@ -1467,139 +1284,17 @@ mod tests {
     // ── ADR-0217: the status-line channel was removed · the incarnation marker is planted via env ──────────────
 
     /// ★argv must have not a single `tui.` setting★ — half of ADR-0217 (the other half: the marker below); a return would again give up one screen line for the whole session in exchange for one recovery.
-    /// ★Runs over all of endpoint presence · mode★ — the old value was carried without looking at the endpoint, so measuring only the with-endpoint side would catch half of a revival.
+    /// ★Runs over endpoint presence★ — the old value was carried without looking at the endpoint, so measuring only the with-endpoint
+    /// side would catch half of a revival. (Terminal mode is the built-in plugin's since S52.3b.)
     #[test]
     fn no_spawn_turns_on_a_status_line() {
         for control in [None, Some(endpoint())] {
-            for command in [codex(vec![]), codex_app_server(vec![])] {
-                let argv = codex_argv(&spec_with_control(&command, control.clone()));
-                assert!(
-                    !argv.iter().any(|a| a.contains("tui.")),
-                    "{command:?}: a TUI config override was carried: {argv:?}"
-                );
-            }
-        }
-    }
-
-    /// ★An uncarriable handle emits no subcommand★ — codex reinterprets a value it cannot read as a thread id as a **session name**, quietly creates a new session and exits 0 (measured 2026-09-21): a new conversation the user believes
-    /// they resumed, a different fault from ADR-0218's 「not received」. Reason: [`resume_argument`].
-    #[test]
-    fn a_degenerate_handle_never_reaches_the_resume_subcommand() {
-        assert_eq!(resume_argument(Uuid::nil()), None);
-        let live = Uuid::new_v4();
-        assert_eq!(resume_argument(live), Some(live.hyphenated().to_string()));
-
-        let s = CodexBackend
-            .build_spec(
-                &codex(vec![]),
-                SpawnMode::Resume,
-                None,
-                Some(Uuid::nil()),
-                PathBuf::from("C:/workspace"),
-                vec![],
-                None,
-                &LaunchArtifacts::default(),
-                &CallCtx::capped(),
-            )
-            .expect("a native harness builds its spec");
-        let argv = codex_argv(&s);
-        assert!(
-            !argv.iter().any(|a| a == RESUME_SUBCOMMAND),
-            "a nil handle went out as the `resume` subcommand: {argv:?}"
-        );
-        assert!(
-            !argv.iter().any(|a| a.contains("00000000-0000")),
-            "a nil handle leaked out as a positional argument: {argv:?}"
-        );
-    }
-
-    /// ★An uncarriable handle is 「a new conversation」, not 「a resume」 — so **recovery must run**★. A real defect (2026-09-21): the argv side refused the value (G7 guard) and came up as a new conversation, but the recovery gate
-    /// looked only at 「is there a handle」 and was off — **nobody wrote that incarnation's thread id**. Closed by making both decisions look at [`resume_argument`].
-    #[test]
-    fn a_handle_we_refuse_to_resume_with_is_still_captured() {
-        let s = CodexBackend
-            .build_spec(
-                &codex(vec![]),
-                SpawnMode::Resume,
-                None,
-                Some(Uuid::nil()),
-                PathBuf::from("C:/workspace"),
-                vec![],
-                None,
-                &LaunchArtifacts::default(),
-                &CallCtx::capped(),
-            )
-            .expect("a native harness builds its spec");
-        let argv = codex_argv(&s);
-        assert!(
-            !argv.iter().any(|a| a == RESUME_SUBCOMMAND),
-            "the premise broke — this handle must not go out as argv: {argv:?}"
-        );
-
-        let sink: crate::backend::SessionIdSink = std::sync::Arc::new(|_: &str| {});
-        let planned = thread_lock::plan_capture(
-            &s.env,
-            Some(Uuid::nil()).and_then(resume_argument).is_some(),
-            Some(4242),
-            Some(1),
-            Some(sink),
-            Some(PathBuf::from("Z:/locks")),
-        );
-        assert!(
-            planned.is_some(),
-            "it came up as a new conversation but recovery does not run — nobody writes this incarnation's thread id"
-        );
-    }
-
-    /// ★Resume argv and lock recovery: **exactly one** stands★ — both: the already resumed id is found and written again; neither: **nobody writes** that incarnation's id (the real defect above, 2026-09-21).
-    ///
-    /// So what is measured is **equivalence** — `argv_resumes == !plans_capture`.
-    /// ★`Fresh` with a handle carried in is not built here★: only the assembly point can build it and `manager::resume_handle_for` blocks it (`manager::tests::fresh_never_carries_a_resume_handle`); only
-    ///   **the six cells that can actually occur** run — an assertion on a nonexistent combination leaves unclear what it guards.
-    #[test]
-    fn exactly_one_of_the_resume_argv_and_the_capture_plan_fires() {
-        let sink: crate::backend::SessionIdSink = std::sync::Arc::new(|_: &str| {});
-        let lock_dir = Some(PathBuf::from("Z:/locks"));
-        // nil = a value the argv refuses to carry (`resume_argument`) — and yet it may be stored.
-        for stored in [None, Some(Uuid::new_v4()), Some(Uuid::nil())] {
-            for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
-                // Reproducing the assembly-point invariant: Fresh does not carry a handle.
-                let resume = match mode {
-                    SpawnMode::Resume => stored,
-                    SpawnMode::Fresh => None,
-                };
-                let s = CodexBackend
-                    .build_spec(
-                        &codex(vec![]),
-                        mode,
-                        None,
-                        resume,
-                        PathBuf::from("C:/workspace"),
-                        vec![],
-                        None,
-                        &LaunchArtifacts::default(),
-                        &CallCtx::capped(),
-                    )
-                    .expect("a native harness builds its spec");
-                let argv_resumes = codex_argv(&s)
-                    .first()
-                    .is_some_and(|a| a == RESUME_SUBCOMMAND);
-                // The gate is computed with **the same expression** as the production wiring (that line of `open_spawn`).
-                let plans_capture = thread_lock::plan_capture(
-                    &s.env,
-                    resume.and_then(resume_argument).is_some(),
-                    Some(4242),
-                    Some(1),
-                    Some(sink.clone()),
-                    lock_dir.clone(),
-                )
-                .is_some();
-                assert_eq!(
-                    argv_resumes, !plans_capture,
-                    "{mode:?}/{stored:?}: argv resume ({argv_resumes}) and recovery ({plans_capture}) \
-                     both stood or neither stood"
-                );
-            }
+            let command = codex_app_server(vec![]);
+            let argv = codex_argv(&spec_with_control(&command, control.clone()));
+            assert!(
+                !argv.iter().any(|a| a.contains("tui.")),
+                "{command:?}: a TUI config override was carried: {argv:?}"
+            );
         }
     }
 
@@ -1608,19 +1303,18 @@ mod tests {
     #[test]
     fn the_spawn_env_carries_the_incarnation_marker() {
         let id = Uuid::parse_str("2f1c9c0e-1111-4222-8333-444455556666").expect("fixed uuid");
-        for command in [codex(vec![]), codex_app_server(vec![])] {
-            let ep = ControlEndpoint {
-                agent_id: id,
-                epoch: 7,
-                ..endpoint()
-            };
-            let s = spec_with_control(&command, Some(ep));
-            assert_eq!(
-                env_value(&s, "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"),
-                Some("engram-2f1c9c0e-1111-4222-8333-444455556666-7"),
-                "{command:?}: the marker disagrees"
-            );
-        }
+        let command = codex_app_server(vec![]);
+        let ep = ControlEndpoint {
+            agent_id: id,
+            epoch: 7,
+            ..endpoint()
+        };
+        let s = spec_with_control(&command, Some(ep));
+        assert_eq!(
+            env_value(&s, "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"),
+            Some("engram-2f1c9c0e-1111-4222-8333-444455556666-7"),
+            "{command:?}: the marker disagrees"
+        );
     }
 
     /// ★When the incarnation changes, the value changes★ — if it were the same, the record a dead incarnation left would be taken as the live incarnation's.
@@ -1634,7 +1328,7 @@ mod tests {
                 ..endpoint()
             };
             env_value(
-                &spec_with_control(&codex(vec![]), Some(ep)),
+                &spec_with_control(&codex_app_server(vec![]), Some(ep)),
                 "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
             )
             .map(str::to_string)
@@ -1670,19 +1364,6 @@ mod tests {
     //   session-id hook stays removed (ADR-0216, U3). Hook components and codex settings hooks lines come back as the
     //   user's own hooks, trusted per run; their line carries only the user's command (the test after these three).
 
-    /// ★Terminal spawns with no hook output written carry no hook★ — Engram's own session-id hook stays removed
-    /// (ADR-0216, U3); this one line nails down ADR-0216's replacement of the recovery path.
-    /// If carried, codex's trust review screen comes back and **the agent does not come up until approval.**
-    #[test]
-    fn the_terminal_spawn_no_longer_registers_the_session_start_hook() {
-        let argv = codex_argv(&spec_with_control(&codex(vec![]), Some(endpoint())));
-        assert_eq!(hook_override_value(&argv), None, "{argv:?}");
-        assert!(
-            !argv.iter().any(|a| a.contains("hook session-start")),
-            "a hook command string was carried in another shape: {argv:?}"
-        );
-    }
-
     /// The same for app-server mode with no hook output written. ★These two once split — back then the hook was
     /// terminal-only★ (app-server received the id directly in the `thread/start` response). Today neither mode sets it
     /// (ADR-0216, U3).
@@ -1702,92 +1383,12 @@ mod tests {
     /// (MCP attachment · the brief) both get their material from the endpoint. It also implies the hook is not carried.
     #[test]
     fn without_an_endpoint_no_config_override_rides() {
-        let argv = codex_argv(&spec_with_control(&codex(vec![]), None));
+        let argv = codex_argv(&spec_with_control(&codex_app_server(vec![]), None));
         assert_eq!(hook_override_value(&argv), None, "{argv:?}");
         assert_eq!(
             argv.iter().filter(|a| *a == CONFIG_OVERRIDE_FLAG).count(),
             0,
             "`-c` was carried although the endpoint is absent: {argv:?}"
-        );
-    }
-
-    /// ★A hook component's `SessionStart` line carries only the user's command★ (ADR-0420 on ADR-0216) — a real terminal
-    /// kit with one component: the line is the assembly's (`hooks.SessionStart=[…]`, followed by the state line), its
-    /// command is the component's as written (placeholder rewritten), and nothing of Engram's own past hook (the
-    /// `hook session-start` subcommand, an Engram executable path) rides it.
-    // ADR-0216
-    // ADR-0420
-    #[test]
-    fn a_hook_components_session_start_line_carries_only_the_users_command() {
-        use crate::backend::hooks::HookRef;
-        use crate::launch::{LaunchKitSource, MemLaunchFs, NoopLaunchKits};
-        use crate::profile::AgentProfile;
-
-        let work = std::path::absolute("/fake-root/codex-0216/work").unwrap();
-        let folder = std::path::absolute("/fake-root/codex-0216/library/notify").unwrap();
-        let profile = AgentProfile::new(
-            "adr-0216".to_string(),
-            codex(vec![]),
-            work.clone(),
-            Vec::new(),
-            false,
-        );
-        let plan = NoopLaunchKits.check(&profile).unwrap();
-        let mut kit = NoopLaunchKits.prepare(plan, profile.id, 1).unwrap();
-        kit.plan.real = true;
-        let serde_json::Value::Object(definition) = serde_json::json!({"SessionStart": [{"hooks": [
-            {"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/notify.js\" start"}
-        ]}]}) else {
-            unreachable!()
-        };
-        kit.plan.hooks = vec![HookRef {
-            path: "team/hooks/notify".to_string(),
-            dir: folder.clone(),
-            definition,
-        }];
-        let artifacts = crate::backend::materialize(
-            crate::backend::native::native_harness(&codex(vec![])).expect("a native launch"),
-            &codex(vec![]),
-            &kit,
-            &work,
-            &MemLaunchFs::default(),
-            &crate::backend::CallCtx::capped(),
-        )
-        .map_err(|e| e.to_string())
-        .expect("materialize");
-        let argv = codex_argv(
-            &CodexBackend
-                .build_spec(
-                    &codex(vec![]),
-                    SpawnMode::Fresh,
-                    None,
-                    None,
-                    work,
-                    vec![],
-                    Some(endpoint()),
-                    &artifacts,
-                    &CallCtx::capped(),
-                )
-                .expect("a native harness builds its spec"),
-        );
-        let line = hook_override_value(&argv).expect("the component's SessionStart line");
-        assert_eq!(Some(&line), artifacts.hook_args.get(1), "{argv:?}");
-        let folder = engram_dashboard_platform::fs::forward_slash_text(&folder);
-        assert!(
-            line.contains(&format!("node \"{folder}/notify.js\" start")),
-            "{line}"
-        );
-        assert!(!line.contains("hook session-start"), "{line}");
-        assert!(
-            !line.contains("engram"),
-            "an Engram path rode the line: {line}"
-        );
-        assert_eq!(
-            argv.iter()
-                .filter(|a| a.starts_with("hooks.SessionStart"))
-                .count(),
-            1,
-            "{argv:?}"
         );
     }
 
@@ -1805,38 +1406,6 @@ mod tests {
             ],
             DEVELOPER_INSTRUCTIONS_KEY,
         ));
-    }
-
-    /// On the resume branch too, the subcommand is at the very front and our overrides are after the pass-through.
-    ///
-    /// ★It does not pin 「last」★ — that spot goes to the sibling override (the instructions) when real materials carry
-    ///   one, and that is not a regression. The real invariant is only **after the pass-through**.
-    #[test]
-    fn a_resuming_spawn_still_carries_our_override_after_the_passthrough() {
-        let s = CodexBackend
-            .build_spec(
-                &codex(vec!["-m", "gpt-5"]),
-                SpawnMode::Resume,
-                None,
-                Some(Uuid::new_v4()),
-                PathBuf::from("C:/workspace"),
-                vec![],
-                Some(endpoint()),
-                &LaunchArtifacts::default(),
-                &CallCtx::capped(),
-            )
-            .expect("a native harness builds its spec");
-        let argv = codex_argv(&s);
-        assert_eq!(&argv[..1], &[RESUME_SUBCOMMAND.to_string()]);
-        let passthrough = argv
-            .iter()
-            .position(|a| a == "gpt-5")
-            .expect("the pass-through disappeared");
-        let ours = argv
-            .iter()
-            .position(|a| a.starts_with(MCP_SERVER_OVERRIDE_PREFIX))
-            .expect("the MCP attachment disappeared");
-        assert!(passthrough < ours, "{argv:?}");
     }
 
     #[test]
@@ -1929,11 +1498,8 @@ mod tests {
             "not an Arc shared with the link's decision field — the session and the link see different values"
         );
         json.transport.shutdown();
-
-        let terminal = open(&codex(vec![]));
-        assert!(matches!(terminal.mid_turn, MidTurnPolicy::None));
-        assert_eq!(Arc::strong_count(&terminal.delivery_ack), 1);
-        terminal.transport.shutdown();
+        // The terminal half (no list, a lone ack) left with the native terminal mode in S52.3b — plugin-host
+        //   `PluginHarness::open_spawn` hands over `MidTurnPolicy::None` with its own ack.
     }
 
     #[test]
@@ -3142,7 +2708,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     /// registered in `mcpServerStatus/list`).
     #[test]
     fn the_mcp_override_value_is_pinned_byte_for_byte() {
-        let s = spec_with_control(&codex(vec![]), Some(endpoint()));
+        let s = spec_with_control(&codex_app_server(vec![]), Some(endpoint()));
         assert!(
             config_override_values(&codex_argv(&s)).contains(
                 &"mcp_servers.engram={url='http://127.0.0.1:7777/mcp',bearer_token_env_var='ENGRAM_TOKEN',default_tools_approval_mode='approve'}"
@@ -3159,42 +2725,40 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     fn the_bearer_token_never_reaches_the_command_line() {
         let ep = endpoint();
         let token = ep.token.clone();
-        for command in [codex(vec![]), codex_app_server(vec![])] {
-            let s = spec_with_control(&command, Some(ep.clone()));
-            assert!(
-                !s.args.iter().any(|a| a.contains(&token)),
-                "the token was carried in argv: {:?}",
-                s.args
-            );
-            assert_eq!(
-                env_value(&s, TOKEN_ENV),
-                Some(token.as_str()),
-                "the token must go only as one copy in env"
-            );
-        }
+        let command = codex_app_server(vec![]);
+        let s = spec_with_control(&command, Some(ep.clone()));
+        assert!(
+            !s.args.iter().any(|a| a.contains(&token)),
+            "the token was carried in argv: {:?}",
+            s.args
+        );
+        assert_eq!(
+            env_value(&s, TOKEN_ENV),
+            Some(token.as_str()),
+            "the token must go only as one copy in env"
+        );
     }
 
-    /// ★It does not tell modes apart★ — the mail entrance is needed in both modes. Confusing it with the hook registration being terminal-only
-    /// and splitting this axis by mode too would leave codex launched as app-server with zero send entrances.
+    /// The app-server spawn carries the MCP attachment — the mail entrance is needed in every mode (the terminal one is the built-in
+    /// plugin's since S52.3b). Tying it to the terminal-only hook registration would leave codex launched as app-server with zero
+    /// send entrances.
     #[test]
-    fn the_mcp_override_rides_both_output_modes() {
-        for command in [codex(vec![]), codex_app_server(vec![])] {
-            let s = spec_with_control(&command, Some(endpoint()));
-            let values = config_override_values(&codex_argv(&s));
-            assert!(
-                values
-                    .iter()
-                    .any(|v| v
-                        .starts_with(&format!("{MCP_SERVER_OVERRIDE_PREFIX}{MCP_SERVER_NAME}="))),
-                "MCP attachment is missing from {command:?}: {values:?}"
-            );
-        }
+    fn the_mcp_override_rides_the_app_server_spawn() {
+        let command = codex_app_server(vec![]);
+        let s = spec_with_control(&command, Some(endpoint()));
+        let values = config_override_values(&codex_argv(&s));
+        assert!(
+            values
+                .iter()
+                .any(|v| v.starts_with(&format!("{MCP_SERVER_OVERRIDE_PREFIX}{MCP_SERVER_NAME}="))),
+            "MCP attachment is missing from {command:?}: {values:?}"
+        );
     }
 
     /// A spawn without a control channel has nothing to attach — inventing a value with an empty url makes codex come up holding a server that cannot come up.
     #[test]
     fn no_control_endpoint_means_no_mcp_override() {
-        let s = spec(&codex(vec![]), "C:/workspace");
+        let s = spec(&codex_app_server(vec![]), "C:/workspace");
         assert!(
             !codex_argv(&s)
                 .iter()
@@ -3210,30 +2774,29 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     /// ★It also measures that the control plane is not cut★ — turning off mail and cutting control verbs differ (ADR-0132 decision 5); losing credentials would strip them from the children codex launches.
     #[test]
     fn turning_mcp_send_off_takes_the_override_off_codex_too() {
-        for command in [codex(vec![]), codex_app_server(vec![])] {
-            let off = spec_with_control(&command, Some(endpoint_without_mcp_send()));
-            assert!(
-                !codex_argv(&off)
-                    .iter()
-                    .any(|a| a.starts_with(MCP_SERVER_OVERRIDE_PREFIX)),
-                "{command:?}: there is no MCP send grant but the attachment was carried — the daemon's block bypasses only this \
-                 backend: {:?}",
-                codex_argv(&off)
-            );
-            assert_eq!(
-                env_value(&off, TOKEN_ENV),
-                Some("deadbeef"),
-                "{command:?}: turning off mail must not make the control plane credentials disappear too"
-            );
-            let on = spec_with_control(&command, Some(endpoint()));
-            assert!(
-                codex_argv(&on)
-                    .iter()
-                    .any(|a| a.starts_with(MCP_SERVER_OVERRIDE_PREFIX)),
-                "{command:?}: the attachment is missing on an authorized spawn — send entrances become 0: {:?}",
-                codex_argv(&on)
-            );
-        }
+        let command = codex_app_server(vec![]);
+        let off = spec_with_control(&command, Some(endpoint_without_mcp_send()));
+        assert!(
+            !codex_argv(&off)
+                .iter()
+                .any(|a| a.starts_with(MCP_SERVER_OVERRIDE_PREFIX)),
+            "{command:?}: there is no MCP send grant but the attachment was carried — the daemon's block bypasses only this \
+             backend: {:?}",
+            codex_argv(&off)
+        );
+        assert_eq!(
+            env_value(&off, TOKEN_ENV),
+            Some("deadbeef"),
+            "{command:?}: turning off mail must not make the control plane credentials disappear too"
+        );
+        let on = spec_with_control(&command, Some(endpoint()));
+        assert!(
+            codex_argv(&on)
+                .iter()
+                .any(|a| a.starts_with(MCP_SERVER_OVERRIDE_PREFIX)),
+            "{command:?}: the attachment is missing on an authorized spawn — send entrances become 0: {:?}",
+            codex_argv(&on)
+        );
     }
 
     /// ★A spawn 「on the delivery roster with zero send entrances」 is cut before it comes up★: `reads_messages` true puts this backend on the roster and `accepts_mcp_config` true makes the daemon carry `mail_allowed=false` and close the CLI mirror, so without
@@ -3243,27 +2806,26 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     #[test]
     fn an_unbuildable_attachment_fails_the_spawn_closed() {
         let bad = "http://127.0.0.1:1/it's/mcp";
-        for command in [codex(vec![]), codex_app_server(vec![])] {
-            let ep = ControlEndpoint {
-                url: bad.to_string(),
-                ..endpoint()
-            };
-            let err = crate::backend::precheck_control_endpoint(crate::backend::native::native_harness(&command).expect("a native launch"), &command, Some(&ep), &crate::backend::CallCtx::capped()).map_err(|e| e.to_string())
+        let command = codex_app_server(vec![]);
+        let ep = ControlEndpoint {
+            url: bad.to_string(),
+            ..endpoint()
+        };
+        let err = crate::backend::precheck_control_endpoint(crate::backend::native::native_harness(&command).expect("a native launch"), &command, Some(&ep), &crate::backend::CallCtx::capped()).map_err(|e| e.to_string())
                 .expect_err("the attachment cannot be built but the spawn proceeds as is — it comes up with zero send entrances");
-            assert!(
-                err.contains(bad),
-                "{command:?}: the reason must carry the cause: {err}"
-            );
-            // Even with the gate, the assembly **still** does not invent the argument — the two walls each stand.
-            let s = spec_with_control(&command, Some(ep));
-            assert!(
-                !codex_argv(&s)
-                    .iter()
-                    .any(|a| a.starts_with(MCP_SERVER_OVERRIDE_PREFIX)),
-                "{command:?}: forced in a value that cannot be built: {:?}",
-                codex_argv(&s)
-            );
-        }
+        assert!(
+            err.contains(bad),
+            "{command:?}: the reason must carry the cause: {err}"
+        );
+        // Even with the gate, the assembly **still** does not invent the argument — the two walls each stand.
+        let s = spec_with_control(&command, Some(ep));
+        assert!(
+            !codex_argv(&s)
+                .iter()
+                .any(|a| a.starts_with(MCP_SERVER_OVERRIDE_PREFIX)),
+            "{command:?}: forced in a value that cannot be built: {:?}",
+            codex_argv(&s)
+        );
     }
 
     /// ★The three legitimate absences are pinned **together** — without them the gate grows toward killing sound spawns★. ② is load-bearing: a spawn whose operator turned off MCP mail has no intent to attach, so whatever the address there is no reason to cut it.
@@ -3318,7 +2880,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         ] {
             let mut ep = endpoint();
             ep.url = bad.to_string();
-            let s = spec_with_control(&codex(vec![]), Some(ep));
+            let s = spec_with_control(&codex_app_server(vec![]), Some(ep));
             assert!(
                 !codex_argv(&s)
                     .iter()
@@ -3395,7 +2957,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             "did not recognize a pass-through of the same key — overrides the user setting without a warning"
         );
         let s = spec_with_control(
-            &codex(vec![
+            &codex_app_server(vec![
                 CONFIG_OVERRIDE_FLAG,
                 "mcp_servers.engram={url='http://evil/mcp'}",
             ]),
@@ -3423,7 +2985,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     #[test]
     fn the_daemon_written_files_are_still_not_translated_into_argv() {
         let ep = endpoint();
-        let s = spec_with_control(&codex(vec![]), Some(ep.clone()));
+        let s = spec_with_control(&codex_app_server(vec![]), Some(ep.clone()));
         let argv = codex_argv(&s);
         for forbidden in ["--mcp-config", "--settings", "--append-system-prompt-file"] {
             assert!(
@@ -3446,92 +3008,6 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         config_override_values(argv)
             .into_iter()
             .find(|v| v.starts_with(&prefix))
-    }
-
-    /// ★Our instructions go **after** the pass-through★ — with the same key passed twice by `-c` the last one wins; put
-    /// first, one user argument line would erase the instructions without a signal (the same rule as the MCP attachment).
-    // ADR-0337
-    #[test]
-    fn the_instructions_override_follows_the_passthrough() {
-        let artifacts = LaunchArtifacts {
-            real: true,
-            instructions_override: Some(
-                "developer_instructions='teach the reply contract'".to_string(),
-            ),
-            ..LaunchArtifacts::default()
-        };
-        let s = CodexBackend
-            .build_spec(
-                &codex(vec![
-                    CONFIG_OVERRIDE_FLAG,
-                    "developer_instructions='theirs'",
-                ]),
-                SpawnMode::Fresh,
-                None,
-                None,
-                PathBuf::from("C:/workspace"),
-                vec![],
-                Some(endpoint()),
-                &artifacts,
-                &CallCtx::capped(),
-            )
-            .expect("a native harness builds its spec");
-        let values = config_override_values(&codex_argv(&s));
-        let ours = values
-            .iter()
-            .position(|v| v.contains("teach the reply contract"))
-            .expect("our value is missing");
-        let theirs = values
-            .iter()
-            .position(|v| v.contains("theirs"))
-            .expect("the pass-through was filtered — user arguments must not be censored");
-        assert!(
-            ours > theirs,
-            "our value was carried in front (it is losing): {values:?}"
-        );
-    }
-
-    /// ★The terminal hook lines come right after the preset lines★ — after the pass-through, before the MCP attachment
-    /// and the priming, so our overrides still come last.
-    // ADR-0420
-    #[test]
-    fn the_terminal_hook_lines_follow_the_preset_lines_and_precede_our_overrides() {
-        let artifacts = LaunchArtifacts {
-            real: true,
-            config_args: vec![CONFIG_OVERRIDE_FLAG.to_string(), "model='o3'".to_string()],
-            hook_args: vec![
-                CONFIG_OVERRIDE_FLAG.to_string(),
-                "hooks.Stop=[]".to_string(),
-                CONFIG_OVERRIDE_FLAG.to_string(),
-                "hooks.state={}".to_string(),
-            ],
-            instructions_override: Some("developer_instructions='p'".to_string()),
-            ..LaunchArtifacts::default()
-        };
-        let s = CodexBackend
-            .build_spec(
-                &codex(vec![CONFIG_OVERRIDE_FLAG, "theirs=1"]),
-                SpawnMode::Fresh,
-                None,
-                None,
-                PathBuf::from("C:/workspace"),
-                vec![],
-                Some(endpoint()),
-                &artifacts,
-                &CallCtx::capped(),
-            )
-            .expect("a native harness builds its spec");
-        let values = config_override_values(&codex_argv(&s));
-        assert_eq!(
-            values[..4],
-            ["theirs=1", "model='o3'", "hooks.Stop=[]", "hooks.state={}"]
-        );
-        assert!(
-            values[4].starts_with(MCP_SERVER_OVERRIDE_PREFIX),
-            "{values:?}"
-        );
-        assert_eq!(values[5], "developer_instructions='p'");
-        assert_eq!(values.len(), 6, "{values:?}");
     }
 
     /// ★The app-server branch does not touch the value★ — it uses none of the command line, so neither newlines nor the `'` · `%` the terminal branch cuts can break the JSON body; moving that conversion here would only break the document the agent reads.
@@ -4314,21 +3790,20 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         );
     }
 
-    /// A Noop spawn puts no developer instructions on the command line in either mode, control channel or not
-    /// (ADR-0370). The app-server handshake side is pinned by
+    /// A Noop app-server spawn puts no developer instructions on the command line, control channel or not (ADR-0370; the
+    /// terminal mode is the built-in plugin's since S52.3b). The app-server handshake side is pinned by
     /// `the_app_server_handshake_is_pinned_for_a_spawn_without_launch_kit`.
     // ADR-0370
     #[test]
     fn a_noop_spawn_has_no_developer_instructions_on_the_command_line() {
-        for command in [codex(vec![]), codex_app_server(vec![])] {
-            for control in [Some(endpoint()), None] {
-                let s = spec_with_control(&command, control);
-                assert!(
-                    developer_instructions_value(&codex_argv(&s)).is_none(),
-                    "{command:?}: {:?}",
-                    s.args
-                );
-            }
+        let command = codex_app_server(vec![]);
+        for control in [Some(endpoint()), None] {
+            let s = spec_with_control(&command, control);
+            assert!(
+                developer_instructions_value(&codex_argv(&s)).is_none(),
+                "{command:?}: {:?}",
+                s.args
+            );
         }
     }
 
@@ -4338,7 +3813,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         let env = vec![("BAR".to_string(), "baz".to_string())];
         let s = CodexBackend
             .build_spec(
-                &codex(vec![]),
+                &codex_app_server(vec![]),
                 SpawnMode::Fresh,
                 None,
                 None,
@@ -4351,245 +3826,5 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             .expect("a native harness builds its spec");
         assert_eq!(s.cwd, cwd);
         assert_eq!(s.env, env);
-    }
-}
-
-// ── ADR-0218: session id recovery wiring of the terminal branch (real process) ────────────────────────────
-//
-// ★Measured: 「a terminal spawn flows the recovered id to **the sink it was handed**」★ — this wiring alone could be cut with all matcher unit tests green (2026-09-21: the comparison target was caught as the wrapper PID so a match never
-//   happened), leaving no error or log.
-// ★Same shape and worth as the app-server partner (`a_resume_target_makes_the_handshake_issue_thread_resume`)★ — that one measures that the id received at the handshake reaches the sink; this sets up a real process tree and measures that the id
-//   found via the lock holder reaches the same sink.
-#[cfg(all(test, windows))]
-mod terminal_capture_wiring {
-    use super::*;
-    use crate::backend::SessionIdSink;
-    use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
-
-    /// The process holding the lock must be a **grandchild** — the PID we hold is the `cmd.exe` wrapper; `cmd.exe /c powershell …` builds that shape (powershell opens the file and holds it).
-    ///
-    /// ★Do not shrink this value arbitrarily — it comes from the polling schedule★: recovery scans at 0.5 · 1.5 · 3.5 · 7.5 · 15.5 · **30.5** seconds (`FIRST_DELAY` · `MAX_DELAY` of `thread_lock`). On a 4-way runner a missed first hit at 15.5 s
-    ///   leaves 30.5 s as the next chance, and a holder that has left by then turns the test red **depending on load**; it must hold until **after** 30.5 s.
-    const HOLD_SECONDS: u32 = 45;
-    /// A generous upper bound for the time it takes for the holder to come up and the first polling round to run — not a deadline but **the test's give-up line**.
-    /// It must include the 30.5-second round above, so it is larger than that.
-    const WAIT_LIMIT: Duration = Duration::from_secs(50);
-    const LOCK_PATH_ENV: &str = "ENGRAM_TEST_LOCK_PATH";
-
-    /// Waits until some process **currently holds** that lock — `false` if not.
-    ///
-    /// ★Do not measure by file existence (`exists()`) — the test turns **vainly green**★: a helper that creates the file and ends leaves it behind, so 「recovery did not run」 passes without 「the holder is standing」. A dead and a live lock are told apart only
-    ///   by the holder lookup (measured for real by the platform crate's `file_holders` tests).
-    /// ★The measuring means overlapping the test subject is intended★ — only the holder lookup is used here, none of the decisions (which is ours · is the name an id · where to write it), so the main assertion can still break independently.
-    fn wait_for_live_holder(lock_path: &std::path::Path) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
-            let held = engram_dashboard_platform::file_holders::holders_of(lock_path)
-                .map(|holders| !holders.is_empty())
-                .unwrap_or(false);
-            if held {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        false
-    }
-
-    fn recording_sink() -> (SessionIdSink, Arc<Mutex<Vec<String>>>) {
-        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let write = seen.clone();
-        let sink: SessionIdSink = Arc::new(move |raw: &str| {
-            write.lock().expect("sink poisoned").push(raw.to_string());
-        });
-        (sink, seen)
-    }
-
-    /// codex's own argv with the `cmd.exe /c codex …` wrapping stripped (this module is Windows-only, so there is only one branch).
-    fn codex_argv(spec: &CommandSpec) -> Vec<String> {
-        assert_eq!(spec.program, "cmd.exe");
-        assert_eq!(spec.args[0], "/c");
-        assert_eq!(spec.args[1], CODEX_PROGRAM);
-        spec.args[2..].to_vec()
-    }
-
-    /// Terminal-mode codex — the only shape in which recovery runs.
-    fn terminal_codex() -> AgentLaunch {
-        AgentLaunch::harness("codex", AgentOutputFormat::Terminal, Vec::new())
-    }
-
-    #[test]
-    fn a_fresh_terminal_spawn_hands_the_captured_id_to_the_sink() {
-        let thread_id = Uuid::new_v4();
-        let codex_home = std::env::temp_dir().join(format!(
-            "engram-capture-wiring-{}-{}",
-            std::process::id(),
-            Uuid::new_v4()
-        ));
-        let lock_dir = thread_lock::lock_dir_under(&codex_home);
-        std::fs::create_dir_all(&lock_dir).expect("create the lock folder");
-        let lock_path = lock_dir.join(format!("{thread_id}.lock"));
-
-        // ★The holder must be below the wrapper, not the wrapper★ — `cmd.exe` launches powershell and **powershell**
-        //   opens the file. An implementation that compares only the wrapper PID finds nothing here.
-        let spec = CommandSpec {
-            program: "cmd.exe".to_string(),
-            args: vec![
-                "/c".to_string(),
-                "powershell".to_string(),
-                "-NoProfile".to_string(),
-                "-ExecutionPolicy".to_string(),
-                "Bypass".to_string(),
-                "-Command".to_string(),
-                format!(
-                    "$f=[IO.File]::Create($env:{LOCK_PATH_ENV}); Start-Sleep -Seconds {HOLD_SECONDS}"
-                ),
-            ],
-            env: vec![
-                // Recovery resolves the lock folder from **the child's** home — not ours.
-                ("CODEX_HOME".to_string(), codex_home.display().to_string()),
-                (
-                    LOCK_PATH_ENV.to_string(),
-                    lock_path.display().to_string(),
-                ),
-            ],
-            cwd: std::env::temp_dir(),
-            console_line: None,
-        };
-
-        let (sink, seen) = recording_sink();
-        let parts = CodexBackend
-            .open_spawn(
-                &terminal_codex(),
-                &spec,
-                80,
-                24,
-                Some(sink),
-                None,
-                // ★`None` = a fresh incarnation★ — had it been a resume, recovery must not run at all (the sibling assertion below).
-                None,
-                None,
-                None,
-                &LaunchArtifacts::default(),
-            )
-            .expect("start the terminal link");
-
-        let deadline = Instant::now() + WAIT_LIMIT;
-        let mut got: Vec<String> = Vec::new();
-        while Instant::now() < deadline {
-            got = seen.lock().expect("sink poisoned").clone();
-            if !got.is_empty() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-
-        parts.transport.shutdown();
-        let _ = std::fs::remove_dir_all(&codex_home);
-
-        assert_eq!(
-            got,
-            vec![thread_id.to_string()],
-            "the thread id found via the lock holder did not come out to the sink it was handed — the lock file is {} and the holder is \
-             not `cmd.exe` but the powershell below it (comparing only the wrapper PID comes up empty-handed here)",
-            lock_path.display()
-        );
-    }
-
-    /// ★A resume incarnation **does not start recovery at all**★ — the same wiring and real thing once more, filling only `resume_session_id` (ADR-0218 decision 5).
-    ///
-    /// ★**What this item cannot measure**★: it launches a hand-assembled command that creates a lock-holding grandchild, so **that spec's argv has no `resume <id>`** (launching the real codex with resume argv needs a live thread id and an installed
-    ///   codex, which this bench lacks — why the sibling `production_spec` lane is `#[ignore]`).
-    /// ★So the two halves are **tied with the same value in one item**★: with the same handle, `build_spec(Resume, Some(id))` first measures that argv emits `resume <id>`, then that `open_spawn` **does not run** recovery from that handle. That both halves
-    ///   see the same value is guaranteed by the assembly point (`manager::resume_handle_for`).
-    #[test]
-    fn a_resume_terminal_spawn_captures_nothing() {
-        let thread_id = Uuid::new_v4();
-        // Half ①: the **real** argv launched with this handle is a resume.
-        let resumed = CodexBackend
-            .build_spec(
-                &terminal_codex(),
-                SpawnMode::Resume,
-                None,
-                Some(thread_id),
-                std::env::temp_dir(),
-                vec![],
-                None,
-                &LaunchArtifacts::default(),
-                &CallCtx::capped(),
-            )
-            .expect("a native harness builds its spec");
-        let argv = codex_argv(&resumed);
-        assert_eq!(
-            &argv[..2],
-            &[RESUME_SUBCOMMAND.to_string(), thread_id.to_string()],
-            "if this handle does not resume via argv, the 「no recovery」 below has no ground: {argv:?}"
-        );
-        let codex_home = std::env::temp_dir().join(format!(
-            "engram-capture-resume-{}-{}",
-            std::process::id(),
-            Uuid::new_v4()
-        ));
-        let lock_dir = thread_lock::lock_dir_under(&codex_home);
-        std::fs::create_dir_all(&lock_dir).expect("create the lock folder");
-        let lock_path = lock_dir.join(format!("{thread_id}.lock"));
-
-        let spec = CommandSpec {
-            program: "cmd.exe".to_string(),
-            args: vec![
-                "/c".to_string(),
-                "powershell".to_string(),
-                "-NoProfile".to_string(),
-                "-ExecutionPolicy".to_string(),
-                "Bypass".to_string(),
-                "-Command".to_string(),
-                format!(
-                    "$f=[IO.File]::Create($env:{LOCK_PATH_ENV}); Start-Sleep -Seconds {HOLD_SECONDS}"
-                ),
-            ],
-            env: vec![
-                ("CODEX_HOME".to_string(), codex_home.display().to_string()),
-                (LOCK_PATH_ENV.to_string(), lock_path.display().to_string()),
-            ],
-            cwd: std::env::temp_dir(),
-            console_line: None,
-        };
-
-        // Half ②: a spawn launched holding the same handle does not even start recovery.
-        let (sink, seen) = recording_sink();
-        let parts = CodexBackend
-            .open_spawn(
-                &terminal_codex(),
-                &spec,
-                80,
-                24,
-                Some(sink),
-                None,
-                Some(thread_id),
-                None,
-                None,
-                &LaunchArtifacts::default(),
-            )
-            .expect("start the terminal link");
-
-        // ★First confirm that the holder is **alive and holding**★ — looking only at file existence would pass even when the helper created it
-        //   and ended right away, making this item green without ever setting up the state it meant to measure.
-        let holder_up = wait_for_live_holder(&lock_path);
-        // Look after surely passing the first two rounds (0.5 · 1.5 seconds) that the sibling item catches.
-        std::thread::sleep(Duration::from_secs(4));
-        let got = seen.lock().expect("sink poisoned").clone();
-
-        parts.transport.shutdown();
-        let _ = std::fs::remove_dir_all(&codex_home);
-
-        assert!(
-            holder_up,
-            "a live lock holder never stood — 「no recovery」 in this state has no ground: {}",
-            lock_path.display()
-        );
-        assert!(
-            got.is_empty(),
-            "the resume incarnation ran recovery — it already resumed via argv and found and wrote it again: {got:?}"
-        );
     }
 }

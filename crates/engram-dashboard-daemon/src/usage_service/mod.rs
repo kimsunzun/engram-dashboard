@@ -568,9 +568,9 @@ fn account_key(vendor: UsageVendorKey) -> UsageKey {
 mod tests {
     use super::*;
     use crate::usage_service::clock::ManualUsageClock;
+    use crate::usage_service::fakes::vendors;
     use crate::usage_service::watch::tests::{recording, words, Counting, Log};
     use crate::usage_service::watch::UsageFrame;
-    use engram_dashboard_agent::backend::usage_probes;
     use engram_dashboard_agent::usage::{
         ProbeChild, ProbeCommand, UsagePolicy, UsageSource, WindowObs,
     };
@@ -588,9 +588,9 @@ mod tests {
     /// Cap on every test-side wait — a deadlock or lost wake fails instead of hanging.
     const BOUND: Duration = Duration::from_secs(10);
 
-    // Cells only from prober keys — no vendor literals in tests either.
+    // Cells only from the usage vendor table — no vendor literals in tests either.
     fn vendor(i: usize) -> UsageVendorKey {
-        usage_probes()[i].key()
+        vendors()[i].0
     }
 
     pub(super) fn key(i: usize) -> UsageKey {
@@ -705,15 +705,15 @@ mod tests {
         threads: Arc<TestThreads>,
     }
 
-    /// Cells = the first `count` real probers (fakes borrowing only key and policy).
+    /// Cells = the first `count` usage vendors (fakes with the vendor's key and the registry probers' policy).
     fn rig_full(clock: Arc<dyn UsageClock>, count: usize, reply_wait: Duration) -> Rig {
-        let (probes, scripts): (Vec<&'static FakeProbe>, Vec<_>) = usage_probes()[..count]
+        let (probes, scripts): (Vec<&'static FakeProbe>, Vec<_>) = vendors()[..count]
             .iter()
-            .map(|real| {
+            .map(|&(key, policy)| {
                 let (tx, rx) = mpsc::channel();
                 let fake: &'static FakeProbe = Box::leak(Box::new(FakeProbe {
-                    key: real.key(),
-                    policy: real.policy(),
+                    key,
+                    policy,
                     queries: AtomicUsize::new(0),
                     script: Mutex::new(rx),
                 }));
@@ -752,7 +752,7 @@ mod tests {
 
     pub(super) fn rig() -> (Rig, Arc<ManualUsageClock>) {
         let clock = Arc::new(ManualUsageClock::new(Duration::from_secs(100), T0));
-        (rig_with(clock.clone(), usage_probes().len()), clock)
+        (rig_with(clock.clone(), vendors().len()), clock)
     }
 
     impl Rig {

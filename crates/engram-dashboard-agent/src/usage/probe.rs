@@ -127,7 +127,7 @@ pub trait UsageProbe: Send + Sync {
     fn query(&self, env: &ProbeEnv<'_>) -> Result<UsageObservation, ProbeFailure>;
 }
 
-/// A `'static` prober (the native table's, a test's) where an owned one is taken.
+/// A `'static` prober (a test's) where an owned one is taken.
 impl<P: UsageProbe + ?Sized> UsageProbe for &'static P {
     fn key(&self) -> UsageVendorKey {
         (**self).key()

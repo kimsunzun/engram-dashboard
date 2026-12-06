@@ -1,23 +1,20 @@
 //! codex launch-material translation — turns a real [`LaunchKit`] into the [`LaunchArtifacts`] that `build_spec` and
 //! `open_spawn` load. A Noop kit translates to nothing, so the argv stays byte-for-byte today's.
 //!
-//! - Both modes: the preset `-c` lines through the hook assembly ([`cmdline::assembled`] — the same call the check
-//!   makes): the raw settings minus their hooks lines, and the hook output the plan's hook components and the raw
-//!   hooks lines give, with a trust entry per handler written.
-//! - Terminal: the hook lines and the priming value built from the merged instructions file (which holds only the
-//!   built-in priming in this mode). Nothing is written; skills, extra skill roots and folder entries are not loaded
-//!   in this mode.
+//! - The preset `-c` lines through the hook assembly ([`cmdline::assembled`] — the same call the check makes):
+//!   the raw settings minus their hooks lines, and the hook output the plan's hook components and the raw hooks lines
+//!   give, with a trust entry per handler written.
+//! - Terminal: not here since S52.3b — the harness refuses a terminal launch before this translation
+//!   ([`crate::backend::refuse_native_terminal`]); the built-in plugin translates it.
 //! - JSON: the thread config's `hooks` object, the merged instructions text, whether it differs from what the
 //!   conversation last received, and the extra skill roots — `engram/skills/<name>` in the volatile folder is a
 //!   directory link (Windows: a junction) to each skill folder, passed as one root, followed by the plan's extra roots.
 //!
 //! ★Every refusal comes before the first write, and every refusal is `Err` (a failed spawn)★ — real materials have
-//!   no warn-and-launch path: a priming the terminal line cannot carry blocks the launch. Most refusals repeat a rule
-//!   the launch check (step 7) is to block earlier with `Broken`, so reaching one here means an input changed between the
-//!   check and the launch. One has no check-side counterpart: a merged instructions file that cannot be read as
-//!   UTF-8 (`prepare` writes it after the check, so only this read sees it). The terminal working-folder guard
-//!   ([`cmdline::cwd_reaches_codex_unchanged`]) has one — the port's `working_folder_blocks` applies the same
-//!   function — but no launch check calls it yet, so a folder it refuses fails every launch here.
+//!   no warn-and-launch path. Most refusals repeat a rule the launch check (step 7) is to block earlier with `Broken`,
+//!   so reaching one here means an input changed between the check and the launch. One has no check-side counterpart:
+//!   a merged instructions file that cannot be read as UTF-8 (`prepare` writes it after the check, so only this read
+//!   sees it).
 //! Every link path is `kit.volatile_dir` joined with words and is used exactly as passed to `link_dir` — the
 //! confinement refuses a respelled path or a path under a link, failing the placement.
 // ADR-0334
@@ -44,21 +41,16 @@ use crate::profile::{AgentLaunch, AgentOutputFormat};
 /// The codex [`crate::backend::AgentHarness::materialize`]. `read` reads the merged instructions file (a seam for
 /// tests — the [`LaunchFs`] port is write-only).
 ///
-/// A kit that is not real → [`LaunchArtifacts::default`]. A real kit → `real` + from the hook assembly (both modes)
-/// `config_args` (the raw lines minus their hooks lines) and `hook_trust` +, by mode:
-/// - terminal: `hook_args` (the hook lines, empty when nothing is written) and `instructions_override` (only with a
-///   non-blank instructions file);
-/// - JSON: `hook_config` (`None` when nothing is written), `instructions_text` (only when non-blank),
+/// A kit that is not real → [`LaunchArtifacts::default`]. A real kit (JSON mode — a terminal launch never gets here since
+/// S52.3b) → `real` + from the hook assembly `config_args` (the raw lines minus their hooks lines) and `hook_trust` +
+/// `hook_config` (`None` when nothing is written), `instructions_text` (only when non-blank),
 ///   `instructions_changed`, and `skill_roots` = the junction root (only with ≥ 1 skill, then one link per skill)
 ///   followed by the plan's extra skill roots.
 ///
 /// `Err`, nothing written: a raw setting `-c` refusal (the line guard, `codex-hooks-unreadable`); an instructions
 /// file that cannot be read as UTF-8 text; a hook assembly refusal (`codex-passthrough-hooks`,
-/// `codex-hooks-unreadable`, `hook-path-unsafe`, terminal `codex-hook-line-refused`); terminal — a plan with
-/// instruction sources, a working folder [`cmdline::cwd_reaches_codex_unchanged`] refuses (it goes on the line as
-/// `--cd`), a priming the line cannot carry; JSON — a skill root that is not absolute or not UTF-8, skills without a
-/// volatile folder, a skill name codex JSON refuses, two skills on one link; both — a command line over the budget
-/// (with hook lines, the terminal hook budget text).
+/// `codex-hooks-unreadable`, `hook-path-unsafe`); a skill root that is not absolute or not UTF-8, skills without a
+/// volatile folder, a skill name codex JSON refuses, two skills on one link; a command line over the budget.
 /// A raw `hooks.state` entry naming a session-flags hook is dropped by the assembly and logged here at `warn`, once
 /// per launch (the check's calls do not log it).
 /// `Err` after a partial write when a link fails; the caller's release removes the volatile folder.
@@ -83,7 +75,11 @@ pub(super) fn materialize(
     let config = preset_config_args(kit)?;
     let text = instructions_text(kit, read)?;
     match output_format {
-        AgentOutputFormat::Terminal => terminal(kit, cwd, extra_args, config, text),
+        // Unreachable since S52.3b chunk 7 (the harness refuses a terminal launch — `refuse_native_terminal`); removed with
+        //   chat.legacy in S52.5.
+        AgentOutputFormat::Terminal => {
+            unreachable!("a terminal launch is refused before the launch translation")
+        }
         AgentOutputFormat::StreamJson => json(kit, cwd, extra_args, config, text, fs),
     }
 }
@@ -134,54 +130,6 @@ fn instructions_text(
     let text = read(path)
         .map_err(|e| format!("could not read the merged codex instructions {path:?}: {e}"))?;
     Ok(Some(text).filter(|text| !text.trim().is_empty()))
-}
-
-// ADR-0353
-fn terminal(
-    kit: &LaunchKit,
-    cwd: &Path,
-    extra_args: &[String],
-    config: PresetConfig,
-    text: Option<String>,
-) -> Result<LaunchArtifacts, String> {
-    if !kit.plan.instructions.is_empty() {
-        return Err(format!(
-            "a real codex terminal plan carries {} instruction source(s) — this mode loads only the built-in priming",
-            kit.plan.instructions.len()
-        ));
-    }
-    if !cmdline::cwd_reaches_codex_unchanged(cwd) {
-        return Err(format!(
-            "the codex working folder goes on the terminal command line (`--cd`) and cmd.exe could change it (two `%`, a `\"`, a control character, or `& ^ | < >` without a space) or it is not UTF-8: {cwd:?}"
-        ));
-    }
-    let instructions_override = text
-        .as_deref()
-        .map(cmdline::priming_value)
-        .transpose()
-        .map_err(|refusal| {
-            format!(
-                "the codex priming holds a character the terminal command line cannot carry: {:?}",
-                refusal.bad
-            )
-        })?;
-    let assembly = assembled(&CommandLine {
-        mode: AgentOutputFormat::Terminal,
-        cwd,
-        extra_args,
-        config_args: &config.args,
-        config_origins: &config.origins,
-        hooks: &kit.plan.hooks,
-        instructions: text.as_deref(),
-    })?;
-    Ok(LaunchArtifacts {
-        real: true,
-        config_args: assembly.config_args,
-        hook_args: assembly.hook_args,
-        hook_trust: hook_trust(assembly.expected),
-        instructions_override,
-        ..LaunchArtifacts::default()
-    })
 }
 
 fn json(
@@ -318,13 +266,11 @@ mod tests {
     use super::super::{CodexBackend, CODEX_PROGRAM};
     use crate::backend::hooks::HookRef;
     use crate::backend::AgentHarness;
-    use crate::launch::{LaunchKitSource, MemLaunchFs, NoopLaunchKits, RawSetting, SourceRef};
+    use crate::launch::{LaunchKitSource, MemLaunchFs, NoopLaunchKits, RawSetting};
     use crate::profile::{AgentProfile, SpawnMode};
     use crate::types::{CommandSpec, ControlEndpoint, ToolGrant, MCP_SERVER_NAME};
 
     const PRIMING: &str = "You are an Engram agent.\nReply to <mail> with eg_send.";
-    const PRIMING_VALUE: &str =
-        "developer_instructions='You are an Engram agent.\\nReply to <mail> with eg_send.'";
 
     /// A fixed fake root, absolute on every OS and free of cmd metacharacters — the disk is never touched
     /// (`MemLaunchFs` and a fake reader).
@@ -487,8 +433,9 @@ mod tests {
         path
     }
 
-    const MODES: [AgentOutputFormat; 2] =
-        [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson];
+    // Chat mode only: a terminal launch is refused before the translation since S52.3b — terminal materialize is the
+    //   built-in plugin's (its guest replays `harness-golden/materialize.json`).
+    const MODES: [AgentOutputFormat; 1] = [AgentOutputFormat::StreamJson];
 
     // ── materialize ──
 
@@ -504,49 +451,6 @@ mod tests {
             assert!(fs.paths().is_empty(), "{mode:?}");
             assert_eq!(reader.calls.get(), 0, "{mode:?}");
         }
-    }
-
-    /// ★Terminal writes nothing★ — the priming value from the file and the preset lines in plan order (flags included);
-    /// skills, extra roots and folder entries are ignored, and the hash plays no part.
-    // ADR-0337
-    #[test]
-    fn a_real_terminal_kit_writes_nothing_and_carries_the_priming_and_the_preset_lines() {
-        let mut kit = real_kit();
-        kit.last_applied_instructions_hash = Some("h".to_string());
-        let (result, fs) = materialized(AgentOutputFormat::Terminal, &kit);
-        let expected = LaunchArtifacts {
-            real: true,
-            config_args: preset_args(),
-            instructions_override: Some(PRIMING_VALUE.to_string()),
-            ..LaunchArtifacts::default()
-        };
-        assert_eq!(result, Ok(expected.clone()));
-        assert!(fs.paths().is_empty(), "{:?}", fs.paths());
-
-        // The dispatch (confined, and with the std reader) reads the real file — absent here, so it fails closed.
-        let confined = MemLaunchFs::default();
-        let through_dispatch = crate::backend::materialize(
-            crate::backend::native::native_harness(&command(AgentOutputFormat::Terminal))
-                .expect("a native launch"),
-            &command(AgentOutputFormat::Terminal),
-            &kit,
-            &work(),
-            &confined,
-            &crate::backend::CallCtx::capped(),
-        )
-        .map_err(|e| e.to_string());
-        assert!(through_dispatch.is_err(), "{through_dispatch:?}");
-        assert!(confined.paths().is_empty());
-
-        kit.instructions_file = None;
-        let (result, _) = materialized(AgentOutputFormat::Terminal, &kit);
-        assert_eq!(
-            result,
-            Ok(LaunchArtifacts {
-                instructions_override: None,
-                ..expected
-            })
-        );
     }
 
     /// ★JSON links each skill under `<vol>/engram/skills/<name>` and nothing else★; the roots are the junction root then
@@ -647,9 +551,6 @@ mod tests {
     #[test]
     fn a_blank_instructions_file_is_none() {
         let reader = Reader::of(" \r\n\t");
-        let (terminal, _) =
-            materialized_with(AgentOutputFormat::Terminal, &real_kit(), &work(), &reader);
-        assert_eq!(terminal.unwrap().instructions_override, None);
         let (json, _) =
             materialized_with(AgentOutputFormat::StreamJson, &real_kit(), &work(), &reader);
         assert_eq!(json.unwrap().instructions_text, None);
@@ -760,27 +661,6 @@ mod tests {
         kit.plan.raw_settings[1].value =
             json!(["model=\"o3\"", RAW_STOP, "features.web_search=true"]);
 
-        let (terminal, fs) = materialized(AgentOutputFormat::Terminal, &kit);
-        let terminal = terminal.unwrap();
-        assert!(fs.paths().is_empty());
-        assert_eq!(terminal.config_args, preset_args());
-        assert_eq!(terminal.hook_config, None);
-        assert_eq!(terminal.hook_args.len(), 4, "{:?}", terminal.hook_args);
-        assert_eq!(terminal.hook_args[0], "-c");
-        assert!(
-            terminal.hook_args[1].starts_with("hooks.Stop=["),
-            "{:?}",
-            terminal.hook_args
-        );
-        assert!(
-            terminal.hook_args[1].contains("raw.js") && terminal.hook_args[1].contains("notify.js")
-        );
-        assert!(
-            terminal.hook_args[3].starts_with("hooks.state={"),
-            "{:?}",
-            terminal.hook_args
-        );
-
         let (json_mode, _) = materialized(AgentOutputFormat::StreamJson, &kit);
         let json_mode = json_mode.unwrap();
         assert_eq!(json_mode.config_args, preset_args());
@@ -793,7 +673,6 @@ mod tests {
             "{config}"
         );
 
-        assert_eq!(terminal.hook_trust, json_mode.hook_trust);
         let from: Vec<&str> = json_mode
             .hook_trust
             .iter()
@@ -1023,162 +902,6 @@ mod tests {
         }
     }
 
-    /// A real terminal plan with instruction sources is refused — the mode loads only the built-in priming.
-    #[test]
-    fn a_real_terminal_plan_with_instruction_sources_fails() {
-        let mut kit = real_kit();
-        kit.plan.instructions = vec![SourceRef {
-            path: "team/rules.md".to_string(),
-            file: library("rules.md"),
-        }];
-        let (result, fs) = materialized(AgentOutputFormat::Terminal, &kit);
-        assert!(result.is_err());
-        assert!(fs.paths().is_empty());
-    }
-
-    /// ★No warn-and-launch on real materials★ — a priming the rule refuses, and a line over the budget only because of
-    /// the priming, both fail the launch (the Noop path carries no priming at all — ADR-0370).
-    // ADR-0337
-    #[test]
-    fn a_priming_the_terminal_line_cannot_carry_fails_the_launch() {
-        for text in [
-            "don't",
-            "a \"quoted\" word",
-            "100% sure",
-            "C:\\path",
-            "bell\u{7}",
-        ] {
-            let (result, _) = materialized_with(
-                AgentOutputFormat::Terminal,
-                &real_kit(),
-                &work(),
-                &Reader::of(text),
-            );
-            assert!(result.is_err(), "{text:?}");
-        }
-
-        let mut kit = real_kit();
-        kit.plan.raw_settings[1].value = json!([format!("a={}", "x".repeat(6000))]);
-        let long_priming = "word ".repeat(400);
-        assert!(
-            materialized_with(
-                AgentOutputFormat::Terminal,
-                &kit,
-                &work(),
-                &Reader::of("short")
-            )
-            .0
-            .is_ok(),
-            "the line fits without the long priming"
-        );
-        let (result, _) = materialized_with(
-            AgentOutputFormat::Terminal,
-            &kit,
-            &work(),
-            &Reader::of(&long_priming),
-        );
-        let error = result.unwrap_err();
-        assert!(error.contains("command-line-too-long"), "{error}");
-    }
-
-    /// ★A working folder cmd would change fails the real terminal launch★ — two `%`, a `"`, a control character or a
-    /// non-UTF-8 path anywhere, and `& ^ | < >` only without a space (with one the `--cd` value is quoted); a single
-    /// `%` passes. JSON does not put the folder on the line, and the Noop path is unchanged.
-    // ADR-0337
-    #[test]
-    fn a_working_folder_cmd_would_change_fails_the_real_terminal_launch_only() {
-        let reader = Reader::of(PRIMING);
-        let refused = [
-            PathBuf::from(r"C:\Work\R&D"),
-            PathBuf::from(r"C:\Work\a^b"),
-            PathBuf::from(r"C:\Work\a|b"),
-            PathBuf::from(r"C:\Work\a<b>"),
-            PathBuf::from(r"D:\%USERNAME% Projects"),
-            PathBuf::from(r"C:\%A%\b"),
-            PathBuf::from(r#"D:\a b"&calc"#),
-            PathBuf::from("D:\\a b\u{7}"),
-            not_utf8(),
-        ];
-        for cwd in &refused {
-            let (result, fs) =
-                materialized_with(AgentOutputFormat::Terminal, &real_kit(), cwd, &reader);
-            let error = result.unwrap_err();
-            assert!(error.contains("--cd"), "{cwd:?}: {error}");
-            assert!(fs.paths().is_empty(), "{cwd:?}");
-
-            let (result, _) =
-                materialized_with(AgentOutputFormat::StreamJson, &real_kit(), cwd, &reader);
-            assert!(result.is_ok(), "{cwd:?}: {result:?}");
-
-            let mut noop = real_kit();
-            noop.plan.real = false;
-            let (result, _) = materialized_with(AgentOutputFormat::Terminal, &noop, cwd, &reader);
-            assert_eq!(result, Ok(LaunchArtifacts::default()), "{cwd:?}");
-        }
-
-        for cwd in [
-            r"D:\R&D Projects",
-            r"D:\a ^ | < > b",
-            r"C:\Work\100%",
-            r"D:\100% Projects",
-        ] {
-            let (result, _) = materialized_with(
-                AgentOutputFormat::Terminal,
-                &real_kit(),
-                Path::new(cwd),
-                &reader,
-            );
-            assert!(result.is_ok(), "{cwd:?}: {result:?}");
-        }
-    }
-
-    /// ★The port's working-folder check and `materialize` agree★ — fed the same cwd, the port blocks a mode exactly
-    /// when the real launch of that mode fails on the working folder, on every folder of the table.
-    // ADR-0353
-    #[test]
-    fn the_port_working_folder_check_and_materialize_agree() {
-        let reader = Reader::of(PRIMING);
-        let folders = [
-            PathBuf::from(r"C:\Work\R&D"),
-            PathBuf::from(r"C:\Work\a^b"),
-            PathBuf::from(r"C:\Work\a|b"),
-            PathBuf::from(r"C:\Work\a<b>"),
-            PathBuf::from(r"D:\%USERNAME% Projects"),
-            PathBuf::from(r"C:\%A%\b"),
-            PathBuf::from(r#"D:\a b"&calc"#),
-            PathBuf::from("D:\\a b\u{7}"),
-            PathBuf::from("D:\\a\nb"),
-            not_utf8(),
-            PathBuf::from(r"D:\R&D Projects"),
-            PathBuf::from(r"D:\a ^ | < > b"),
-            PathBuf::from(r"C:\Work\100%"),
-            PathBuf::from(r"D:\100% Projects"),
-            PathBuf::from(r"D:\%"),
-            work(),
-        ];
-        let mut blocked = 0;
-        for cwd in &folders {
-            for mode in MODES {
-                let port = CODEX_SETTINGS_CHECK.working_folder_blocks(cwd, mode);
-                let (launch, _) = materialized_with(mode, &real_kit(), cwd, &reader);
-                assert_eq!(
-                    port.is_some(),
-                    launch.is_err(),
-                    "{cwd:?} {mode:?}: {launch:?}"
-                );
-                if let (Some(reason), Err(error)) = (&port, &launch) {
-                    assert_eq!(reason.code, "codex-working-folder-unsafe", "{cwd:?}");
-                    assert!(error.contains("--cd"), "{cwd:?}: {error}");
-                    blocked += 1;
-                }
-            }
-        }
-        assert_eq!(
-            blocked, 10,
-            "every refused folder of the table blocks the terminal mode"
-        );
-    }
-
     // ── argv ──
 
     const SID: Uuid = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
@@ -1234,42 +957,9 @@ mod tests {
     fn real_materials_produce_the_pinned_codex_argv() {
         let control = endpoint();
 
-        let (terminal, _) = materialized(AgentOutputFormat::Terminal, &real_kit());
-        let terminal = terminal.unwrap();
         let (json, _) = materialized(AgentOutputFormat::StreamJson, &real_kit());
         let json = json.unwrap();
-        let work = work().to_string_lossy().into_owned();
-        let base = |resume: bool| {
-            let mut args = Vec::new();
-            if resume {
-                args.extend(strings(&["resume", &SID.to_string()]));
-            }
-            args.extend(strings(&[
-                "--cd",
-                &work,
-                "-s",
-                "workspace-write",
-                "-a",
-                "on-request",
-                "--search",
-            ]));
-            args
-        };
         let cases = [
-            (AgentOutputFormat::Terminal, SpawnMode::Fresh, &terminal, {
-                let mut args = base(false);
-                args.extend(preset_args());
-                args.extend(["-c".to_string(), mcp_value()]);
-                args.extend(["-c".to_string(), PRIMING_VALUE.to_string()]);
-                args
-            }),
-            (AgentOutputFormat::Terminal, SpawnMode::Resume, &terminal, {
-                let mut args = base(true);
-                args.extend(preset_args());
-                args.extend(["-c".to_string(), mcp_value()]);
-                args.extend(["-c".to_string(), PRIMING_VALUE.to_string()]);
-                args
-            }),
             (AgentOutputFormat::StreamJson, SpawnMode::Fresh, &json, {
                 let mut args = strings(&["app-server", "--stdio", "--search"]);
                 args.extend(preset_args());
@@ -1296,63 +986,5 @@ mod tests {
             assert_eq!(spec.args, args, "{case}");
             assert!(!spec.args.iter().any(|a| a == "-m"), "{case}");
         }
-
-        // A real terminal kit without instructions carries no priming at all.
-        let bare = LaunchArtifacts {
-            instructions_override: None,
-            ..terminal
-        };
-        let spec = real_spec(
-            AgentOutputFormat::Terminal,
-            SpawnMode::Fresh,
-            Some(control),
-            &bare,
-        );
-        assert!(
-            !spec
-                .args
-                .iter()
-                .any(|a| a.starts_with("developer_instructions=")),
-            "{:?}",
-            spec.args
-        );
-    }
-
-    /// A preset line that sets `developer_instructions` or the engram MCP server stays on the line, and ours come later
-    /// and win (the last `-c` wins).
-    // ADR-0337
-    #[test]
-    fn our_overrides_follow_a_preset_line_for_the_same_key() {
-        let mut kit = real_kit();
-        kit.plan.raw_settings = vec![RawSetting {
-            preset: "team.yaml".to_string(),
-            source: "team.yaml".to_string(),
-            line: None,
-            value: json!([
-                "developer_instructions='theirs'",
-                "mcp_servers.engram.url='http://example.invalid/mcp'",
-            ]),
-        }];
-        let (artifacts, _) = materialized(AgentOutputFormat::Terminal, &kit);
-        let spec = real_spec(
-            AgentOutputFormat::Terminal,
-            SpawnMode::Fresh,
-            Some(endpoint()),
-            &artifacts.unwrap(),
-        );
-        let theirs = spec
-            .args
-            .iter()
-            .position(|a| a == "developer_instructions='theirs'")
-            .expect("the preset line stays");
-        let their_mcp = spec
-            .args
-            .iter()
-            .position(|a| a.starts_with("mcp_servers.engram.url="))
-            .expect("the preset line stays");
-        let our_mcp = spec.args.iter().position(|a| *a == mcp_value()).unwrap();
-        let ours = spec.args.iter().position(|a| a == PRIMING_VALUE).unwrap();
-        assert!(theirs < ours && their_mcp < our_mcp, "{:?}", spec.args);
-        assert_eq!(spec.args.last().map(String::as_str), Some(PRIMING_VALUE));
     }
 }
