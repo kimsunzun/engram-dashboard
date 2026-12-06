@@ -1,67 +1,56 @@
-# S52.3b chunks 7 and 7c landed (pushed, CI green); only chunk 8 (create-menu UI) is left and it waits on a user decision
+# Cold-load fix landed (pushed, CI green); S52.4 stage plan written but its TRD review is held at the rework cap — needs the user
 
 ## Read first
-- Everything is committed and pushed: branch v0.5.0/feat/agent-harness-plugins = origin at 99d967d6 before this handoff commit. CI run 47646421759 on 99d967d6 is green (backend · gates · frontend).
-- The user is a 12-year game programmer. Short answers, first line = the answer, Korean only. This session I slipped into English in a report after a long run of English worker output — the user had to correct it ("갑자기 영어로 왜 얘기해"). Write every user-facing sentence in Korean.
-- The user asked for an "education mode" (help them hold the whole structure in their head), but explicitly LATER and all at once: 「야 만들지말고 나중에 한꺼번에 하자고 교육을 지금하자는건 아님」. Do not produce explainer pages unprompted; no rule line was added.
-- Worker briefs/memos for this stage: .claude/handoff/attachments/20261204-s523b/ (brief-c7*.md, brief-qa7*.md, c7-handoff.md = chunk 7 module map, c7c-handoff.md = chunk 7c module map), committed right before this handoff.
+- User-facing replies in Korean only, first line = the answer; this session the user was repeatedly frustrated by answers that skipped the concrete situation or used a premise the app does not have (an "app update" — there is no update system). Lead with the scene: what the user does → what happens. Explain jargon (e.g. "terminal mode through the plugin" = only the *launch knowledge* moved into the wasm plugin; PTY stays in core).
+- Away mode: the user went to sleep with 「야야 이거 끝나고 푸쉬를하든 뭘하든 알아서 하고 다음 스탭까지 쭉쭉 진행해」 and 「30프로 정도 남기고 핸드오프 하면 될듯」 — autonomous, push allowed, handoff at ~70 %. Don't stop at stage ends when told to keep going (feedback row filed).
+- The user thought S52 was "right before the UI"; it is not — S52.4 (runtime store), S52.5 (ACP chat, the biggest), S52.6 (packaging) remain, then T-165 (plugin manager: on/off, third-party trust) and T-164 (background popup). JSON/chat mode is still native `chat.legacy` until S52.5.
 
 ## One-line state · next first action
-- State: S52.3b chunks 1–7c done. Chunk 7 removed the native terminal policy and native usage probers (ADR-0459); chunk 7c removed the native settings views (asset-library tests run on a Scripted stand-in; plugin-host replays settings.json through the real wasm; agent chat_golden keeps native chat materialize in step with the guest until S52.5). Harness-word gate: no until=S52.3b entry left.
-- Next first action (proposal only — wait for the user): ask the user for the direction of chunk 8 (create-menu Loading/Error rows, T-161 (1)) — it was set aside by the user (「에이전트 스폰은 바뀔수가 있으니 신경끄고」). If the user keeps it parked, S52.3b is functionally complete; the next candidates are the open decisions below, or T-164 (background-work popup TRD) / T-165 (plugin manager screen).
+- State: the built-in plugin's release cold load (3.4 s > LOADING_WAIT 2 s) is fixed by wasmtime `parallel-compilation` (ADR-0461), committed 31b24457, pushed, CI run 47692103357 green. S52.4 plan `docs/process/S52-agent-harness-plugins/s524-plan.md` (revision 6) is committed (3faebc2c) but its full TRD review ended FIX at the 5-round rework cap → held; no S52.4 code exists.
+- Next first action (proposal — wait for the user): report to the user and ask (1) whether to accept the S52.4 plan with the two open Codex findings fixed in the plan without another review round, or run one more review round; plus the ask-later forks U1–U3 (below). Then start S52.4 chunk 1 via /engram-implement.
 
-## Repo state (measured 20261206-214752)
-- wt3 branch v0.5.0/feat/agent-harness-plugins, HEAD 99d967d6, 0 behind / 0 ahead of origin before the attachment + handoff commits (2 ahead after them, not pushed).
-- Working tree: clean apart from the untracked attachments committed just before this handoff.
-- This session's commits (oldest first): e2db90b4 daemon .cargo-lock dev-build detection (CI fix); e7156c45 chunk 7; e9cdae68 + 7f3e4056 ADR-0459; bae4fb65 tracking (chunk 7 holds, T-102 intended change, TRD gate reason reserved-id); b1c58623 chunk 7c; bd1349a0 + 99d967d6 tracking (7c leftovers, GUI PASS).
-- refs/snapshots: only the 7 old ones (s30-wip-20261103, u3-*) — see the incident under Failed approaches.
-- Worktree I:/Engram/apps/wt3-c5 (branch s523b-c5, merged) still exists — removable with user OK (`git worktree remove I:/Engram/apps/wt3-c5`).
-- Engram repo: ec58cd7 feedback rows (qa feedback.md, global-feedback.md) — local, not pushed.
+## Repo state (measured 20261207-052109)
+- wt3 branch v0.5.0/feat/agent-harness-plugins, HEAD 31b24457, 0 behind / 0 ahead of origin before this handoff commit (1 ahead after it, not pushed). Working tree clean.
+- This session's commits: 6af877f7 + aa1da237 ADR-0461; 3faebc2c S52.4 plan (review held); 31b24457 perf(plugin-host) parallel compile [qa partial: mutation not possible].
+- Engram repo (I:/Engram): feedback commits c1213cf (scene premise, user-facing-rules) and dc7a0bb (away mode continue past stage ends, global-rules) — local; `git log origin/master..master` printed nothing (push state not verified further).
+- Left from earlier: worktree I:/Engram/apps/wt3-c5 (merged branch s523b-c5) — removable with user OK.
+- Temp: C:/Users/kimsunzun/AppData/Local/Temp/clt (5.1 GB bench build) recycled; QA cleaned clt2 and its QA_TMP. Scratch benches remain under the session scratchpad (coldload/, offline/, review-*), disposable.
 
 ## Verification state
-- Chunk 7: full review (Claude lead + Codex) 4 fix rounds → PASS (Codex withdrew the last finding: pre-existing platform TreeRoot::kill status loss, recorded). QA PASS on tree 6af426de: workspace 7334, gates 40/40, vitest 3100/3101 (harnessWordGate timeout passed over provisionally), claude lane 2.1.330 + codex lane 0.172.0 all scenes, GUI smoke (claude/codex terminal + chat launches, usage slot), mutation 1 caught. CI green.
-- Chunk 7c: full review 1 fix round → both PASS. QA PASS on tree b7a8011c (commit b1c58623): workspace 7262, gates 40/40, vitest 3101/3101, both lanes, mutation 2/2 caught, GUI smoke run after the user closed wt2's apps (harness.list Ready; claude chat + codex chat with a settings+skill preset, claude terminal; library refresh no problems — this branch has no library screen, the reference-graph slot stood in). CI green.
-- e2db90b4 (CI fix) covered by both QA runs and CI.
-- NOT verified: the Linux branch of launch_kits_live codex_l8 (never compiled — no Linux test job); clippy; roundtrip_smoke live run (no QA recipe).
-- Re-run: full regression per .claude/skill-bindings/qa.md + qa-verify.md; lanes per qa.md 「로컬 레인」.
-- Live sessions left (user's to delete): ~/.codex threads from both lane runs (ids in this session's QA reports: 01a249bc-…, 01a24aac-…) and ~/.claude/projects session records.
+- Cold-load fix (31b24457): review deep (Claude lead + risk-axis + Codex) PASS after 3 rounds. QA PARTIAL: full regression PASS on tree 6547d522 (workspace 7263, gates 40/40, vitest 3101, tsc, built-in plugin host tests 85), lanes off (paths untouched; claude 2.1.330 / codex 0.172.0 unchanged), mutation check NOT possible (changed lines have no operator mutate.mjs supports), release bench cold 892 ms median / warm 51 ms / RAYON_NUM_THREADS=1 → 4.5 s. After QA only timing comments changed. CI green.
+- NOT verified: debug cold load (~44 s before; QA saw 83–109 s debug under load — not a benchmark); real OS thread-spawn failure path (covered by a unit test with a failing pool, not a real OS failure).
+- S52.4 plan: lead reviewer PASS (rev 5), Codex FIX (rev 6) — see Decisions/Open. 「게이트 미통과」 for the plan as a TRD (no review-pass line; §9 of the plan records the held review).
+- Re-run: full regression per .claude/skill-bindings/qa.md + qa-verify.md.
 
 ## Failed approaches (do not repeat)
-- Deleting snapshot refs with `for r in $(git for-each-ref refs/snapshots)`: it removed 7 refs of other sessions. Restored from unreachable commits (6 certain by message; s30-wip-20261103 → 949647e5, likely, from an old handoff note + WIP chain tip). Delete shared git items one exact name at a time (global-feedback row filed).
-- QA executor stalls (stream watchdog, 600 s no progress) during long detached builds: resume the same worker with SendMessage and tell it to check $QA_TMP logs / __EXIT markers before re-running; keep one bounded wait per Bash call.
-- The binding stops QA at any unlabelled test failure: harnessWordGate.test.ts times out only under full-suite load (T-163) and has no label → main had to pass it over provisionally and re-launch (feedback row filed in engram-qa).
-- Auto mode refuses REPL scripts containing a literal backslash-u escape; edit() needs a string, not a function, as the replacement.
-- Briefing one coder for a whole multi-part chunk: its context passed 600k; hand off to a fresh coder with a memo between parts (worked for 7d and 7c fixes).
+- Guest size profile (opt-level "s", codegen-units 1, strip) for faster compile: +40 % fuel and time on every guest call (claude settings-folder-load-set 446M → 640M fuel) for a one-time 0.25 s; dropped (ADR-0461 rejected alternatives). `lto = true` does nothing on a cdylib+rlib crate.
+- Patching npm-resolution findings one instance per review round (lock entries → package.json → version satisfaction → bundled children): replaced by the class fix D-c — npm runs `--offline` against a cache seeded only from tarballs our Rust fetcher verified (sha512), with allow-git/remote/directory=none, a missing --git path and a loopback tripwire registry. Measured working on npm 11.19.1 for both adapter locks; re-check on 11.21.3 in chunk 3.
+- Env var for the runtime override folder: the release daemon is launched via WMI and inherits no env (discovery/mod.rs:38) — use <data>/daemon/config/runtime.toml.
 
 ## Resume command
-`git log --oneline -6 && git status --short && git rev-list --left-right --count @{u}...HEAD && grep -n "Chunk 7" docs/tracking.md | head`
+`git log --oneline -6 && git status --short && git rev-list --left-right --count @{u}...HEAD && sed -n '/## 9. Review record/,$p' docs/process/S52-agent-harness-plugins/s524-plan.md`
 
 ## Decisions
 User decided (this session):
-- (묻지 않음) push · CI · 현황 펼치기 · 상황: chunk 6 local only, 28 commits unpushed · 선택지 없음 · 고른 것 「결정해야되는거 있음? 푸쉬하고 ci는 돌리고 어디까지 진행했는지 그리고 물어볼건 뭔지 펼쳐봐.」 · —
-- 로드 대기 2초 유지 + 원인 조사 여부 · 상황: release cold load 3.43 s > LOADING_WAIT 2 s · 선택지 2초 유지 + 청크 7에서 원인 조사 ★ / 다른 값 · 고른 것 「일단 진행은 쭉하고」 (no explicit pick; default 2 s kept, cause not investigated) · 미상
-- (묻지 않음) 교육 모드 · 상황: work moving fast, user skims · 선택지 없음 · 고른 것 「교육모드로 어느정도 니가 나한테 구조 전체적인 그림을 이해할 수 있도록 설명해줘야됨」 · — · 조건: 「야 만들지말고 나중에 한꺼번에 하자고 교육을 지금하자는건 아님」
-- 교육 기준을 user-facing-rules §독자 규칙 줄로 · 상황: proposed a permanent rule line · 선택지 넣기 ★ / 안 함 · 고른 것 「야 만들지말고 나중에 한꺼번에 하자고 교육을 지금하자는건 아님」 · 갈림 · 근거: 「지금은 시간이 없어서 그냥 대충대충 넘기긴하는데」
-- (묻지 않음) 계속 진행 · 고른 것 「쭉쭉 진행해.」, then 「이어서 진행해 새로 충전함.」 · —
-- (묻지 않음) 자리 비움 중 핸드오프 · 고른 것 「나 외출함.」 → 「핸드오프는 하지말고 쭉 해」 / 「아니면 지금 핸드오프 하던지. 쭉하던지」 · —
-- 7c GUI 확인 · 상황: wt2 apps held port 1420 and the app slots, QA may not stop them · 선택지 wt2 앱 종료 후 확인 / 확인 없이 push ★ (Claude said skipping was low risk) · 고른 것 「앱 종료했음. 테스트 ㄱㄱ」 · 갈림
-- 핸드오프 시점 · 선택지 지금 핸드오프 ★ / 계속 · 고른 것 「어 핸드오프해.」 · 같음
-Claude decided (under the user's delegation of implementation decisions): chunk 7 split 7a (usage probers) → 7b (terminal) → 7d (gate, store measurements, architecture.md) → 7c (settings views) along file overlap; native terminal launch → Refused, NativeHarnesses chat-only; RESERVED_IDS stays hard-coded in the daemon (manifest-derived rejected: a release without plugins/ would let a third party claim claude) with new gate reason reserved-id; store limits unchanged after measurement (max fuel 445.8M/2.5e9, memory 10.81 MB/64 MiB); terminal arms in codex cmdline/hook_assembly kept until S52.5 (no production caller after 7c — ADR-0459's rejection rationale no longer holds, recorded in tracking); asset-library oracle = Scripted stand-in (plugin-host dev-dep rejected by asset-library/plugin-host gates, golden-backed view rejected — tests feed temp paths); shipped priming check via a checked-in fixture built by the production merge; CI fix .fingerprint → .cargo-lock (cargo 1.100 layout); harnessWordGate timeout passed over provisionally (T-163 precedent); ADR-0459 records the chunk 7 decisions.
-Open (ask the user — defaults in brackets; docs/tracking.md T-163 chunk 6/7/7c lines):
-- Chunk 8 create-menu UI direction [parked].
-- harnessWordGate.test.ts load timeout → add to qa.md known failures? (binding change) [pass over provisionally].
-- Usage slot showed values only after the second manual refresh in the chunk 7 GUI smoke — investigate? [recorded, not traced].
-- Chunk 6 holds still open: untrusted reuses Disabled [reuse]; LOADING_WAIT 2 s [keep]; write-lock and lingering-loading classes [leave]; token placeholder / profile-env credentials / disabled built-in notice / 8 MiB notice wording; on/off granularity.
-- qa.md lane paths (mechanisms/**, plugin-host/**) and qa-verify.md guest-crate test line — binding changes need approval; also roundtrip_smoke has no QA recipe.
-- slash_path wrong "not valid Unicode" reason in plugin-host settings_view.rs [recorded]; asset-library YamlFrontMatter has no production consumer (contract change) [recorded]; triple registry-assembly copy [recorded].
-- Explain template vs rule line (from the previous session) — unanswered.
+- 원인 조사 · 상황: release cold load 3.43 s > LOADING_WAIT 2 s, only the first try after a first start/new module fails · 선택지 원인 조사 ★ / 2초 유지 · 고른 것 「원인 조사해봐. 근데 앱을 업데이트라니? 아직 업데이트 시스템이 없잖아.」 · 같음
+- 미리 굽기(.cwasm) 제외 · 상황: parallel compile alone measured 0.6–0.8 s; precompile 5 ms but per-platform artifacts + unsafe deserialize + 7.3 MB · 선택지 병렬 컴파일(+빌드 최적화)만 ★ / 미리 굽기까지 · 고른 것 「ㅇㅇ 미리굽기는 빼. 쭉쭉 진행해. 지울건 지우고.」 · 같음 · 조건: earlier the user had suggested precompile as the default (「디폴트는 그냥 컴파일로 구워서 나가는게 좋지 않음? 이럴바에는?」) before the measurement
+- (묻지 않음) 다른 프로젝트와 비교 측정 · 선택지 없음 · 고른 것 「그럼 다른곳과 비교해서 확인해보면 되겠네. 어쨋든 쭉쭉 진행해.」 · —
+- (묻지 않음) 자율 진행 · push · 상황: Claude had planned "local commit, no push, ask in the morning" · 선택지 다음 단계까지 자율 진행·push / 커밋 후 대기 ★ · 고른 것 「야야 이거 끝나고 푸쉬를하든 뭘하든 알아서 하고 다음 스탭까지 쭉쭉 진행해.」 · 갈림 · 근거: 「야 커밋푸쉬하고 그냥 멈출거였어? 자율인데?」
+- (묻지 않음) 핸드오프 시점 · 선택지 없음 · 고른 것 「30프로 정도 남기고 핸드오프 하면 될듯」 · —
+Claude decided: guest size profile dropped (measured fuel cost); rayon pool started in HostEngine::new with serial fallback (thread-start failure is a value, matching the plugin-load workers); S52.4 Preparing flow deferred entirely to S52.5 (both reviewers' lifecycle findings; one protocol bump); override input = <data>/daemon/config/runtime.toml (WMI env); D-c offline npm as the security boundary; HTTP client ureq ~3.6 + rustls/ring + platform verifier (no tokio for gate 7; webpki-roots fails the licence gate); review intensity deep for the dependency change.
+Open (ask the user; defaults in brackets):
+- S52.4 plan review held at the cap. Open Codex musts (plan §9): custom-registry tarballs vs --allow-remote=none (built-in npmjs locks unaffected; candidate --replace-registry-host=always); stop_smoke may pick a stale daemon binary (probe must not execute an unknown binary). 권장: redirect port rule. [fix in the plan, then start chunk 1]
+- S52.4 forks U1 override folder = runtime.toml key, copy-only (offline route = copy a connected machine's runtime/ of the same OS/arch); U2 runtime progress in the shared popup once T-164 exists [yes]; U3 corporate proxy = runtime.toml https_proxy/no_proxy for the Rust downloader only, Windows system/PAC proxy off [as stated]; U5 report: new crates ureq, rustls, ring, rustls-platform-verifier, zip, tar, flate2 (+ rayon added in 31b24457).
+- WMI-launched dev daemons will download ~120 MB Node+adapters once per worktree after S52.4 lands — tell the user.
+- qa-verify lacks the CI step "built-in plugin: cargo test --locked (plugins/builtin-agent-harnesses)" — binding change needs approval.
+- Lead reviewer 권장 not done: a CI graph check that wasmtime keeps `parallel-compilation` (comments + ADR are the only guard).
+- Carried from the previous handoff, still open: chunk 8 create-menu UI [parked]; harnessWordGate load timeout → qa.md known failures?; usage slot needing a second manual refresh [not traced]; chunk 6 holds (1)(3)(4) and wording items; qa.md lane paths and guest-crate test line; slash_path reason / YamlFrontMatter consumer / triple registry assembly [recorded]; explain template vs rule line [unanswered].
 
 ## Stop conditions
-- Do not start chunk 8 or any explainer page without the user's go.
-- Before deleting any shared git item (ref, branch, stash, worktree), list exact names and confirm they are this session's.
+- Do not start S52.4 coding before the user answers the held plan review.
+- Before deleting any shared git item (ref, branch, stash, worktree), list exact names and confirm.
 
 ## References
-- docs/decisions/0459-native-backends-keep-only-chatlegacy-and-the-named.md, ADR-0458, ADR-0453.
-- docs/tracking.md T-163 (chunk 6, 7, 7c lines), T-161, T-164, T-165, T-102.
-- docs/process/S52-agent-harness-plugins/s523b-plan.md (row I / chunk 8), trd-harness-id.md §3 (gate reasons incl. reserved-id).
-- .claude/handoff/attachments/20261204-s523b/c7-handoff.md, c7c-handoff.md.
+- docs/decisions/0461-the-built-in-plugins-first-load-compiles-in-parallel-not.md; ADR-0458, ADR-0441, ADR-0439, ADR-0452, ADR-0264.
+- docs/process/S52-agent-harness-plugins/s524-plan.md (§0 departures, §4 chunks, §5 forks, §7 hand-over to S52.5, §8 review map, §9 review record); trd.md §4.2, §5 S52.4.
+- crates/engram-dashboard-plugin-host/src/runtime.rs HostEngine::new / new_with_pool / COMPILE_POOL.
