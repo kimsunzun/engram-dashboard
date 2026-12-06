@@ -18,7 +18,6 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{App, AppHandle, Manager, Wry};
 
 use engram_dashboard_protocol::DaemonInfo;
-use tauri_plugin_autostart::ManagerExt;
 
 use actions::{LivenessState, TrayDaemonClient, TRAY_ID};
 use core::{DaemonItem, DaemonRequest, MenuAction, MenuView};
@@ -63,6 +62,8 @@ pub(crate) struct TrayItems {
     /// The last render — a click on the daemon item acts on its daemon state (ADR-0444 decision 5), and an unreadable sign-in entry
     ///   keeps its mark ([`core::sign_in_mark`]).
     rendered: Mutex<MenuView>,
+    /// The last sign-in read failure logged — the same failure is logged once, not at every render.
+    sign_in_failure: Mutex<Option<String>>,
 }
 
 impl TrayItems {
@@ -111,7 +112,11 @@ fn render_check(check: &CheckMenuItem<Wry>, item: core::ItemView) -> tauri::Resu
 /// The menu's values now — each read when the render runs, never carried from the event that asked for it, so an older event's
 ///   render cannot overwrite a newer value.
 // ADR-0444 decision 6: a check click's render reads the effective value here, not the value its toggle wrote.
-fn current_view(app: &AppHandle, last: MenuView) -> MenuView {
+fn current_view(
+    app: &AppHandle,
+    last: MenuView,
+    sign_in_failure: &Mutex<Option<String>>,
+) -> MenuView {
     let (alive, applied_find) = app
         .try_state::<LivenessState>()
         .map_or((None, 0), |liveness| liveness.alive_and_applied_find());
@@ -121,15 +126,19 @@ fn current_view(app: &AppHandle, last: MenuView) -> MenuView {
                 let state = *client.daemon_op().borrow();
                 (state.op, state.last_found.map(|found| found.seq))
             });
-    let sign_in_read = match app.autolaunch().is_enabled() {
+    let sign_in = actions::autostart_enabled(app);
+    // The lock is a leaf: released before the log line.
+    let first = note_failure(&mut sync::lock(sign_in_failure), &sign_in);
+    let sign_in_read = match sign_in {
         Ok(enabled) => Some(enabled),
-        Err(e) => {
+        Err(e) if first => {
             tracing::warn!(
                 module = "tray",
                 "could not read the autostart entry for the menu: {e}"
             );
             None
         }
+        Err(_) => None,
     };
     let start_on_launch = app
         .try_state::<Arc<SettingsService>>()
@@ -141,12 +150,28 @@ fn current_view(app: &AppHandle, last: MenuView) -> MenuView {
     }
 }
 
+/// Records a read's outcome — true when it is a failure other than the last one recorded (a success clears the record, so the
+///   failure coming back is logged again).
+fn note_failure(last: &mut Option<String>, read: &Result<bool, String>) -> bool {
+    match read {
+        Ok(_) => {
+            *last = None;
+            false
+        }
+        Err(e) if last.as_deref() == Some(e.as_str()) => false,
+        Err(e) => {
+            *last = Some(e.clone());
+            true
+        }
+    }
+}
+
 /// The one writer of every menu item's text, enabled state and check mark (ADR-0444 decision 4). Main thread only. No items =
 ///   `build_tray` failed before it made the menu (tolerated — the app runs without a tray).
 fn render(app: &AppHandle, lang: Lang) {
     if let Some(items) = app.try_state::<TrayItems>() {
         let last = *sync::lock(&items.rendered);
-        items.render(lang, current_view(app, last));
+        items.render(lang, current_view(app, last, &items.sign_in_failure));
     }
 }
 
@@ -192,7 +217,7 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
 
     let handle = app.handle();
     let item = |a: MenuAction| MenuItem::with_id(handle, a.menu_id(), "", true, None::<&str>);
-    // ADR-0027 §55: autostart is a check item; the render reads whether it is registered. The registration argument (`--hidden`, no mode argument — ADR-0029) is embedded in the autostart plugin init.
+    // ADR-0027 §55: autostart is a check item; the render reads whether it is registered. The registration argument (`--hidden`, no mode argument — ADR-0029) is in the entry's data (`sign_in` — ADR-0455).
     let check =
         |a: MenuAction| CheckMenuItem::with_id(handle, a.menu_id(), "", true, false, None::<&str>);
     let open = item(MenuAction::OpenMainWindow)?;
@@ -225,6 +250,7 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
             sign_in: false,
             start_on_launch: true,
         }),
+        sign_in_failure: Mutex::new(None),
     });
     render(handle, crate::ui_language::current(handle));
 
@@ -444,6 +470,18 @@ mod tests {
     use engram_dashboard_protocol::PROTOCOL_VERSION;
 
     use super::*;
+
+    // A sign-in read failure is logged once while it repeats, and again after a success.
+    #[test]
+    fn a_repeated_sign_in_read_failure_is_noted_once() {
+        let mut last = None;
+        let failed: Result<bool, String> = Err("unavailable".into());
+        assert!(note_failure(&mut last, &failed));
+        assert!(!note_failure(&mut last, &failed));
+        assert!(note_failure(&mut last, &Err("another".into())));
+        assert!(!note_failure(&mut last, &Ok(true)));
+        assert!(note_failure(&mut last, &Err("another".into())));
+    }
 
     pub(super) struct FakeClient {
         calls: Arc<Mutex<Vec<String>>>,

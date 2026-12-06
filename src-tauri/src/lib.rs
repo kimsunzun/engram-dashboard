@@ -9,6 +9,8 @@ pub mod layout;
 pub mod output_channel;
 pub mod output_router;
 pub mod settings;
+// Start at sign-in — one per-install `Run` value (ADR-0455).
+mod sign_in;
 pub mod spare;
 pub mod state;
 // The shell's part of tab drop — the one drop command after a drag ends · window facts (ADR-0296).
@@ -173,7 +175,8 @@ pub fn run() {
     // ★Not a plugin only for folder picking★: the command refusal box (`daemon_client/refusal.rs`) uses it through the Rust API, and `dialog()` panics without this registration — do not remove it even if folder picking goes.
     builder = builder.plugin(tauri_plugin_dialog::init());
 
-    // ★Plugin registration ≠ activation★: default OFF, enabled only via the set_autostart command / tray toggle (writes the registry Run entry).
+    // ADR-0455: kept registered only for `sign_in`'s other-OS path (`platform` answers `Unsupported` there); on Windows it is never called.
+    //   Registration ≠ activation: default OFF.
     builder = builder.plugin(tauri_plugin_autostart::init(
         tauri_plugin_autostart::MacosLauncher::LaunchAgent,
         Some(vec![HIDDEN_ARG]),
@@ -264,6 +267,11 @@ pub fn run() {
             // ADR-0444: the windows on screen (the tray Start failure's routing) and the 「Start at sign-in」 write lock.
             app.manage(tray::actions::ShownWindows::default());
             app.manage(tray::actions::AutostartLock::default());
+            // ADR-0455: reconcile steps 1–2 inline, before the tray and any window — no tray click, render or invoke can race them.
+            app.manage(crate::sign_in::start(
+                app.handle(),
+                &crate::discovery::DataLayout::resolve().shell_config_dir(),
+            ));
 
             // ── Output plane (ADR-0046 — stateless pass-through): OutputRouter + window Channel registry ──
             // ★Two shared Arcs★: router and registry, the same instance on both sides.
@@ -364,6 +372,8 @@ pub fn run() {
             if let Err(e) = tray::build_tray(app) {
                 tracing::warn!("failed to create the tray (the app continues): {e}");
             }
+            // ADR-0455: reconcile step 3 (other installs' dead entries) once on a worker, after the tray.
+            crate::sign_in::spawn_cleanup(app.handle());
             // ADR-0028: daemon liveness cycle (external changes reach the tray and emit too); after build_tray settles the initial icon it pushes only changes.
             tray::spawn_daemon_observer(&app.handle().clone());
             // ADR-0444: every stop flight's end reaches the tray icon, whatever the stop's origin.

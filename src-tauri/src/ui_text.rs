@@ -97,6 +97,38 @@ pub(crate) fn setting_failed_body(lang: Lang, item: &str, cause: &str) -> String
     }
 }
 
+/// Why a 「Start at sign-in」 write did not happen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignInFailure {
+    /// Another install held the shared lock — nothing was written.
+    Busy,
+    /// Windows refused a write.
+    NotSaved,
+}
+
+impl SignInFailure {
+    #[cfg(test)]
+    pub(crate) const ALL: [SignInFailure; 2] = [SignInFailure::Busy, SignInFailure::NotSaved];
+}
+
+// Bound to a name so the string and its marker stay on one line under rustfmt.
+const KO_SIGN_IN_BUSY: &str =
+    "로그인 시 시작 설정을 바꾸지 못했습니다. 잠시 뒤 다시 시도해 주세요."; // hangul-ok: the Korean UI table
+
+/// The cause line of a 「Start at sign-in」 write failure — the tray box's cause and the invoke error. No detail (the log has it).
+pub(crate) const fn sign_in_failed(lang: Lang, failure: SignInFailure) -> &'static str {
+    match (lang, failure) {
+        (Lang::En, SignInFailure::Busy) => {
+            "Couldn't change the sign-in start setting. Try again in a moment."
+        }
+        (Lang::En, SignInFailure::NotSaved) => "Windows did not save the sign-in start setting.",
+        (Lang::Ko, SignInFailure::Busy) => KO_SIGN_IN_BUSY,
+        (Lang::Ko, SignInFailure::NotSaved) => {
+            "Windows가 로그인 시 시작 설정을 저장하지 않았습니다." // hangul-ok: the Korean UI table
+        }
+    }
+}
+
 pub(crate) const fn refusal_title(lang: Lang) -> &'static str {
     match lang {
         Lang::En => "Engram — Command registration refused",
@@ -269,6 +301,21 @@ mod tests {
             setting_failed_body(Lang::En, "i", "x"),
             setting_failed_body(Lang::Ko, "i", "x")
         );
+    }
+
+    #[test]
+    fn every_sign_in_failure_exists_in_both_languages() {
+        let mut all = Vec::new();
+        for lang in Lang::ALL {
+            let lines: Vec<&str> = SignInFailure::ALL
+                .iter()
+                .map(|&failure| sign_in_failed(lang, failure))
+                .collect();
+            assert_distinct_and_filled(&lines, &format!("{lang:?} sign-in failures"));
+            all.extend(lines);
+        }
+        assert_distinct_and_filled(&all, "both languages");
+        assert!(all.iter().all(|line| !line.contains('(')), "{all:?}");
     }
 
     #[test]

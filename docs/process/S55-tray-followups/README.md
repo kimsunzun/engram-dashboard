@@ -2,7 +2,7 @@
 
 Follow-ups collected during the user's manual test of S53 (tray-only launch). Tracking: T-168 (open holds) · T-169 (flake that blocks the U1+U2 QA gate). ADRs: 0455 · 0456 · 0457.
 
-Files: `prd.md` (draft 0.3) · `trd.md` (reviewed 0.6 — U1 and U2 coded and code-reviewed, not committed; U3 waits for hold H7; U4 next).
+Files: `prd.md` (draft 0.3) · `trd.md` (reviewed 0.6 — U1 and U2 implemented; U3 §5 being rewritten after the user's H7 decision 2026-12-06; U4 next).
 
 ## Items
 

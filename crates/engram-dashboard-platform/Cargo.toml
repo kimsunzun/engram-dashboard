@@ -71,6 +71,10 @@ raw-window-handle = "0.6"
 #   (`WNetGetConnectionW`) — a mapped drive that is not connected (ADR-0387).
 # `Win32_System_SystemInformation` = `process::precise_now` (`GetSystemTimePreciseAsFileTime`) — the "`Create` returned" instant the
 #   launch identity check compares a creation time against (ADR-0445).
+# `Win32_System_Registry` = `startup`'s sign-in values under HKCU (`RegOpenKeyExW` · `RegCreateKeyExW` · `RegEnumValueW` ·
+#   `RegQueryValueExW` · `RegSetValueExW` · `RegDeleteValueW`). ADR-0455
+# `Win32_Security_Authorization` = `user_mutex`'s SID text for the mutex name (`ConvertSidToStringSidW`); the token query
+#   (`GetTokenInformation`) is under `Win32_Security` and the mutex calls under `Win32_System_Threading`. ADR-0455
 # ★Not split into per-feature cargo features★ — turns on the union of the binding features used by this one dependency (ADR-0275
 #   decision 13). When moving a module over, add the features that module uses here.
 [target.'cfg(windows)'.dependencies]
@@ -100,6 +104,8 @@ windows = { version = "0.58", features = [
     "Win32_Globalization",
     "Win32_NetworkManagement_WNet",
     "Win32_System_SystemInformation",
+    "Win32_System_Registry",
+    "Win32_Security_Authorization",
 ] }
 
 # `fs::rename_no_replace` on Unix — `renameat2(RENAME_NOREPLACE)` through `syscall` (Linux, Android) and `renamex_np(RENAME_EXCL)`

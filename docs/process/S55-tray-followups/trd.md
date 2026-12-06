@@ -133,7 +133,7 @@
 - U4: notice logic over a fake flag store (User vs Command origin, once; the title-bar `runAsHuman` path is `User`, an in-page `run` of `window.close` is `Command`); quit decision over fakes (setting false → no dialog; confirm/cancel/checked; dialog Unsupported → plain box); `SETTINGS` schema test; i18n parity tests; QA: the daemon and platform test exes start (no static `TaskDialogIndirect` import); GUI/manual: Quit dialog confirm/cancel/check, restart (AC9–AC10). The tray menu click itself is checked by the user's manual test.
 
 ## 11. Implementation units
-- U1 sign-in entry (platform + shell `sign_in`). Parallel with U2 (no shared files).
+- U1 sign-in entry (platform + shell `sign_in`). Parallel with U2 (no shared files). — Implemented
 - U2 status-text padding (frontend only).
 - U3 unload + `window.unloadAll` + tray menu (after U1 — shares `tray/*`, `lib.rs`, `ui_text.rs`).
 - U4 notice + Quit confirmation (after U3 — shares `tray/actions.rs`, `ui_text.rs`, `platform`).

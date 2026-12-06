@@ -14,7 +14,6 @@ use engram_dashboard_platform::process::ProcessIdentity;
 
 use tauri::{AppHandle, Emitter, Manager};
 
-use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use super::core::{self, IconState};
@@ -28,6 +27,7 @@ use crate::daemon_client::DaemonClient;
 use crate::layout::window_ctl::{self, Activation, WindowOps};
 use crate::layout::{LayoutState, MAIN_WINDOW_LABEL};
 use crate::settings::{toggle_and_notify, SettingsService, DAEMON_START_ON_LAUNCH};
+use crate::sign_in::SignIn;
 use crate::spare::pool::TrayShow;
 use crate::spare::SpareState;
 use crate::theme::EffectiveThemes;
@@ -644,23 +644,40 @@ fn set_tray_icon_state(app: &AppHandle, state: IconState) {
 #[derive(Default)]
 pub struct AutostartLock(Mutex<()>);
 
-/// The autostart registry entry — a seam so the toggle is tested without the plugin (ADR-0012).
+/// The start-at-sign-in entry — a seam so the toggle is tested without the registry (ADR-0012).
 trait AutostartEntry {
     fn is_enabled(&self) -> Result<bool, String>;
     fn set(&self, enable: bool) -> Result<(), String>;
 }
 
-struct PluginAutostart<'a>(&'a AppHandle);
+/// The entry setup decided ([`SignIn`] — the per-install value, or the plugin's on other systems).
+// ADR-0455: every read and write of the entry — tray render, tray toggle, invoke — goes through here; nothing calls the plugin
+//   directly.
+struct ManagedAutostart<'a>(&'a AppHandle);
 
-impl AutostartEntry for PluginAutostart<'_> {
+impl ManagedAutostart<'_> {
+    fn with<T>(&self, use_entry: impl FnOnce(&SignIn) -> Result<T, String>) -> Result<T, String> {
+        let entry = self
+            .0
+            .try_state::<SignIn>()
+            .ok_or_else(|| "the sign-in entry is not set up".to_owned())?;
+        use_entry(&entry)
+    }
+}
+
+impl AutostartEntry for ManagedAutostart<'_> {
     fn is_enabled(&self) -> Result<bool, String> {
-        self.0.autolaunch().is_enabled().map_err(|e| e.to_string())
+        self.with(SignIn::is_enabled)
     }
 
     fn set(&self, enable: bool) -> Result<(), String> {
-        let mgr = self.0.autolaunch();
-        if enable { mgr.enable() } else { mgr.disable() }.map_err(|e| e.to_string())
+        self.with(|entry| entry.set(enable, crate::ui_language::current(self.0)))
     }
+}
+
+/// Whether start at sign-in is on — the tray render and invoke `get_autostart`.
+pub(crate) fn autostart_enabled(app: &AppHandle) -> Result<bool, String> {
+    ManagedAutostart(app).is_enabled()
 }
 
 /// Reads whether the entry is registered and writes the inverse — the new value.
@@ -694,7 +711,7 @@ pub fn toggle_autostart(app: &AppHandle) {
     let written = {
         let lock = app.try_state::<AutostartLock>();
         let _one_at_a_time = lock.as_ref().map(|lock| sync::lock(&lock.0));
-        invert_autostart(&PluginAutostart(app))
+        invert_autostart(&ManagedAutostart(app))
     };
     let enabled = after_check_write(
         written,
@@ -714,7 +731,7 @@ pub(crate) fn set_autostart(app: &AppHandle, enable: bool) -> Result<(), String>
     let written = {
         let lock = app.try_state::<AutostartLock>();
         let _one_at_a_time = lock.as_ref().map(|lock| sync::lock(&lock.0));
-        PluginAutostart(app).set(enable)
+        ManagedAutostart(app).set(enable)
     };
     super::post_render(app);
     written
