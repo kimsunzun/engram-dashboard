@@ -216,14 +216,16 @@ fn install_plugins_dir_of(exe: &Path) -> Option<PathBuf> {
 }
 
 /// Whether `exe` is cargo output under `target` (`<root>\target`): some folder between it and `target` holds the
-/// `.fingerprint` folder cargo writes in each profile folder — the profile folder itself, or one below it (`deps\`, a
-/// test binary's `build\…\out\`). A folder merely named under `target\` (a copied release) is not a dev build; a copy
-/// placed inside a profile folder still reads as one.
+/// `.cargo-lock` file cargo writes in each profile folder — the profile folder itself, or one below it (`deps\`, or
+/// cargo 1.100's `build\<package>\<hash>\out\` where test binaries land). Not the `.fingerprint` folder: cargo 1.100
+/// keeps fingerprints per unit under `build\` and writes none in the profile folder, so a fresh target has none. A
+/// folder merely named under `target\` (a copied release) is not a dev build; a copy placed inside a profile folder
+/// still reads as one.
 fn in_cargo_output(exe: &Path, target: &Path) -> bool {
     exe.ancestors()
         .skip(1)
         .take_while(|dir| dir.starts_with(target) && *dir != target)
-        .any(|dir| dir.join(".fingerprint").is_dir())
+        .any(|dir| dir.join(".cargo-lock").is_file())
 }
 
 /// Whether `plugins` (an install plugins folder) holds the built-in plugin's folder.
@@ -773,9 +775,9 @@ mod tests {
 
     /// The folder beside the exe wins whenever it holds the built-in plugin — a portable release unpacked even under a
     /// checkout's `target\`; without one only a dev build (an exe in a cargo profile folder under `<repo>\target\` — one
-    /// holding `.fingerprint` — or a folder below it) walks up to the repository's plugins; a copy elsewhere under `target\` does
-    /// not, and a release unpacked elsewhere in a checkout (`launch\release` of `launch\build.bat`)
-    /// keeps the folder beside its exes — never the repository's copy (ADR-0453).
+    /// holding `.cargo-lock` — or a folder below it, as cargo 1.100 lays a target out) walks up to the repository's
+    /// plugins; a copy elsewhere under `target\` does not, and a release unpacked elsewhere in a checkout (`launch\release`
+    /// of `launch\build.bat`) keeps the folder beside its exes — never the repository's copy (ADR-0453).
     // ADR-0436
     #[test]
     fn only_a_dev_build_walks_up_to_the_repository_plugins() {
@@ -785,9 +787,17 @@ mod tests {
         std::fs::create_dir_all(root.join("plugins").join(builtin)).unwrap();
         let release = root.join("launch").join("release");
         std::fs::create_dir_all(release.join("plugins").join(builtin)).unwrap();
-        let deps = root.join("target").join("debug").join("deps");
+        let debug = root.join("target").join("debug");
+        let deps = debug.join("deps");
         std::fs::create_dir_all(&deps).unwrap();
-        std::fs::create_dir_all(root.join("target").join("debug").join(".fingerprint")).unwrap();
+        std::fs::write(debug.join(".cargo-lock"), b"").unwrap();
+        // cargo 1.100: a test binary in `build\<package>\<hash>\out\` and no `.fingerprint` in the profile folder.
+        let unit_out = debug
+            .join("build")
+            .join("engram-dashboard-daemon")
+            .join("0123456789abcdef")
+            .join("out");
+        std::fs::create_dir_all(&unit_out).unwrap();
 
         assert_eq!(
             install_plugins_dir_of(&release.join("engram-dashboard-daemon.exe")),
@@ -799,8 +809,19 @@ mod tests {
             Some(root.join("plugins")),
             "the dev build walks up to the repository"
         );
+        assert_eq!(
+            install_plugins_dir_of(&unit_out.join("engram_dashboard_daemon-0123456789abcdef.exe")),
+            Some(root.join("plugins")),
+            "a test binary in a cargo unit folder walks up"
+        );
+        assert_eq!(
+            install_plugins_dir_of(&debug.join("engram-dashboard-daemon.exe")),
+            Some(root.join("plugins")),
+            "the dev daemon in the profile folder walks up"
+        );
         let profile = root.join("target").join("release");
-        std::fs::create_dir_all(profile.join(".fingerprint")).unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join(".cargo-lock"), b"").unwrap();
         assert_eq!(
             install_plugins_dir_of(&profile.join("engram-dashboard-daemon.exe")),
             Some(root.join("plugins")),
@@ -811,7 +832,7 @@ mod tests {
         assert_eq!(
             install_plugins_dir_of(&copied.join("engram-dashboard-daemon.exe")),
             Some(copied.join("plugins")),
-            "a copy under target without its built-in and no cargo fingerprint does not walk up"
+            "a copy under target without its built-in and no cargo lock does not walk up"
         );
         assert!(
             !holds_builtin_plugin(&copied.join("plugins")),
