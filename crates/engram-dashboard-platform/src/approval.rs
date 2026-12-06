@@ -1,5 +1,5 @@
-//! The native approval dialog — one question, three choices (approve / deny / deny and stop asking), deny the default, approve and the
-//!   third choice enabled only a second after the dialog appears (it shows topmost without the focus, so a click aimed beneath must not
+//! The native approval dialog — one question, three choices (allow / deny / a third the caller names, such as "deny & don't ask
+//!   again"), deny the default, allow and the third choice enabled only a second after the dialog appears (it shows topmost without the focus, so a click aimed beneath must not
 //!   act) — shown with [`ask_approval`], closable from another thread through a [`DialogCloser`]. All text comes from the caller; this module only shows it.
 //!
 //! Windows = a Task Dialog (`TaskDialogIndirect`). ★It is loaded at run time from comctl32 v6 under an activation context★ — the
@@ -631,11 +631,11 @@ mod tests {
     fn question() -> ApprovalQuestion<'static> {
         ApprovalQuestion {
             title: "Engram",
-            heading: "An agent asks to add a PC",
+            heading: "Allow agent \"a1b2\" to add a PC?",
             body: "Agent \"a1b2\" asks to trust PC \"<a href=\"x\">lab</a>\".",
-            approve: "Approve",
+            approve: "Allow",
             deny: "Deny",
-            deny_and_stop: "Deny and stop asking this agent",
+            deny_and_stop: "Deny && don't ask again",
         }
     }
 

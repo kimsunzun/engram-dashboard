@@ -168,7 +168,8 @@ pub(crate) mod tests {
                 asked_at_ms: 1_700_000_000_000,
                 expires_in_s: Some(86_000),
                 title: "Engram".into(),
-                heading: "An agent asks to trust another PC".into(),
+                heading: "Allow agent \u{201C}worker\u{201D} to add PC \u{201C}office\u{201D}?"
+                    .into(),
                 lines: vec![
                     "ID: abcd".into(),
                     String::new(),
@@ -218,7 +219,7 @@ pub(crate) mod tests {
                     "asked_at_ms": 1_700_000_000_000_i64,
                     "expires_in_s": 86000,
                     "title": "Engram",
-                    "heading": "An agent asks to trust another PC",
+                    "heading": "Allow agent \u{201C}worker\u{201D} to add PC \u{201C}office\u{201D}?",
                     "lines": ["ID: abcd", "", "Request 0123456789ab."]
                 }],
                 "actions": []

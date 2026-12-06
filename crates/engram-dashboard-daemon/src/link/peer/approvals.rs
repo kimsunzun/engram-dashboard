@@ -4,13 +4,17 @@
 //! What is held here (memory only — a restart drops every request):
 //! - ★Pending requests★: a gated change ([`Change`]) an agent asked for, with the agent, the time and a best-effort origin ("after mail
 //!   from `<pc>`" — a hint for the human, not a security boundary). At most [`MAX_PENDING`]; a request identical to a pending one is not
-//!   added twice; each expires after [`REQUEST_TTL`]. After a deny the same (agent, kind) is refused for [`DENY_COOLDOWN`]; "deny and stop
-//!   asking" refuses that agent's gated calls until the daemon restarts. A network change holds only the fields asked for and is merged
+//!   added twice; each expires after [`REQUEST_TTL`]. A deny records nothing for that agent — its next request is recorded and asked
+//!   again (ADR-0467); "deny and don't ask again" refuses that agent's gated calls until the daemon restarts. With no per-agent guard
+//!   left, the seam's per-kind rate (`ask_user::DIALOG_RATE`) is what keeps an agent loop from popping a question per request — it
+//!   must hold on every route that shows one question at a time (the OS dialog; the in-app popup of ADR-0468 must share it); the
+//!   app's request list shows every request at once — agent requests capped by [`MAX_PENDING`], plus the system questions below (one
+//!   per kind, not counted in that cap) (ADR-0467 d2). A network change holds only the fields asked for and is merged
 //!   with the settings of the moment it is applied, under the store lock, so approving it later never undoes a change to another field;
 //!   a named field that moved since the request is reported ([`Applied::NetworkMoved`]).
 //! - ★System questions★ derived from the peer state: the trusted-list accept question (changed outside Engram, or damaged) and the
 //!   adopt question (this account's identity under another machine id — one machine id at a time, so planted files cannot open a dialog
-//!   each). They stand while the state needs them. The accept question: "not now" holds it back for [`DENY_COOLDOWN`], "not this run"
+//!   each). They stand while the state needs them. The accept question: "not now" holds it back for [`NOT_NOW_HOLD`], "not this run"
 //!   until the daemon restarts. The adopt question: deny = "not this run" for the question as a whole, its third answer = "start fresh"
 //!   (a new identity instead of the saved one).
 //!
@@ -26,7 +30,7 @@
 //!
 //! The question text is built here in every UI language ([`text`]) from the state at the time it is asked.
 
-// ADR-0394, ADR-0389, ADR-0372
+// ADR-0394, ADR-0467, ADR-0389, ADR-0372
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,12 +56,12 @@ pub(crate) use text::quote;
 
 /// A pending request expires after this.
 pub(crate) const REQUEST_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// At most this many agent requests wait at once.
+/// At most this many agent requests wait at once — the system questions (one per kind) are not counted.
 pub(crate) const MAX_PENDING: usize = 8;
 /// [`Approvals::stop`] waits at most this for an answer being applied.
 const STOP_WAIT: Duration = Duration::from_secs(3);
-/// After a deny, the same (agent, kind) is refused this long without asking; a system question held back by "not now" returns after it.
-pub(crate) const DENY_COOLDOWN: Duration = Duration::from_secs(10 * 60);
+/// A system question held back by "not now" returns after this. Agent requests have no such hold (ADR-0467).
+const NOT_NOW_HOLD: Duration = Duration::from_secs(10 * 60);
 
 /// Who calls a `peer.*` command — the typed caller as the peer module sees it (no agent-crate types here).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +94,7 @@ pub(crate) enum Change {
     },
 }
 
-/// The kind of a request — the cooldown key and the dialog rate key.
+/// The kind of a request — its `peer.list` word, also the dialog rate key (`Question::kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
     Add,
@@ -214,10 +218,8 @@ pub(crate) fn apply(ops: &dyn TrustOps, change: &Change) -> Result<Applied, Peer
 /// Why an agent's request was not recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Refusal {
-    /// The user said "deny and stop asking" for this agent this run.
+    /// The user said "deny and don't ask again" for this agent this run.
     Stopped,
-    /// Denied this long ago (under [`DENY_COOLDOWN`]).
-    CoolingDown(Duration),
     /// [`MAX_PENDING`] requests already wait.
     Full,
     /// The daemon is shutting down.
@@ -338,8 +340,6 @@ struct Inner {
     /// Oldest first.
     pending: Vec<Request>,
     next_question: QuestionId,
-    /// (agent id, kind) → when the user denied it.
-    denied: HashMap<(String, Kind), Instant>,
     /// Agents whose gated calls are refused until the daemon restarts.
     stopped: HashSet<String>,
     /// System questions held back: until when (`None` = this run).
@@ -496,12 +496,6 @@ impl Approvals {
         if inner.stopped.contains(&agent.id) {
             return Err(Refusal::Stopped);
         }
-        if let Some(at) = inner.denied.get(&(agent.id.clone(), kind)) {
-            let ago = now.saturating_duration_since(*at);
-            if ago < DENY_COOLDOWN {
-                return Err(Refusal::CoolingDown(ago));
-            }
-        }
         if let Some(same) = inner
             .pending
             .iter()
@@ -633,10 +627,9 @@ impl Approvals {
     fn consume(&self, inner: &mut Inner, at: usize, decision: Decision, now: Instant) -> Request {
         let request = inner.pending.remove(at);
         match (&request.asked, decision) {
-            (_, Decision::Approve | Decision::StartFresh) => {}
-            (Asked::Change { change, agent, .. }, Decision::Deny) => {
-                inner.denied.insert((agent.id.clone(), change.kind()), now);
-            }
+            // ADR-0467: a plain deny of an agent's request records nothing — no per-agent cooldown.
+            (_, Decision::Approve | Decision::StartFresh)
+            | (Asked::Change { .. }, Decision::Deny) => {}
             (Asked::Change { agent, .. }, Decision::DenyAndStop) => {
                 inner.stopped.insert(agent.id.clone());
                 // The user asked not to hear from this agent again — its other requests go too.
@@ -658,9 +651,7 @@ impl Approvals {
                 inner.held_back.insert(Hold::Adopt, None);
             }
             (Asked::System(key), Decision::Deny) => {
-                inner
-                    .held_back
-                    .insert(key.hold(), Some(now + DENY_COOLDOWN));
+                inner.held_back.insert(key.hold(), Some(now + NOT_NOW_HOLD));
             }
             (Asked::System(key), Decision::DenyAndStop) => {
                 inner.held_back.insert(key.hold(), None);
@@ -784,7 +775,7 @@ impl Approvals {
     /// Asks or withdraws the system questions the peer state needs now: accept the trusted list while it was changed outside Engram or
     ///   is damaged; adopt while this account's identity is found under another machine id — one question, the first machine id
     ///   (sorted), unless the user put the adopt question off for this run. The daemon calls it on every peer-state change and on its timer (a held-back question returns after its
-    ///   cooldown).
+    ///   hold).
     pub(crate) fn sync_state(&self, snapshot: &PeerSnapshot) {
         let now = self.clock.now();
         let mut inner = lock(&self.inner);

@@ -38,7 +38,7 @@ use engram_dashboard_command::{
 
 use super::approvals::{
     apply, quote, Answered, Applied, Approvals, Change, Decision, Kind, NetworkPatch, NoRequest,
-    PendingRow, Refusal, Requested, TrustOps, DENY_COOLDOWN, MAX_PENDING,
+    PendingRow, Refusal, Requested, TrustOps, MAX_PENDING,
 };
 pub(crate) use super::approvals::{PeerCaller, Requester};
 use super::book::{Online, Warning};
@@ -606,11 +606,6 @@ fn refused(e: PeerError) -> CommandError {
 fn request_refused(refusal: Refusal) -> CommandError {
     let message = match refusal {
         Refusal::Stopped => "the user asked not to be asked again for this agent's trust changes until the daemon restarts — nothing was recorded; ask the user directly".to_string(),
-        Refusal::CoolingDown(ago) => format!(
-            "the user denied this kind of request from this agent {} min ago — nothing was recorded; do not ask again before {} min have passed, or ask the user directly",
-            ago.as_secs() / 60,
-            DENY_COOLDOWN.as_secs() / 60
-        ),
         Refusal::Stopping => "the daemon is shutting down — nothing was recorded".to_string(),
         Refusal::NetworkUnknown => "the current network settings are not known — nothing was recorded; peer.list shows the state".to_string(),
         Refusal::Full => format!(

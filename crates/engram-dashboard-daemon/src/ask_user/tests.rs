@@ -16,9 +16,9 @@ fn text(heading: &str, lang: &str) -> QuestionText {
         title: "Engram — test".to_string(),
         heading: heading.to_string(),
         body: format!("body of {heading} ({lang})"),
-        approve: format!("Approve ({lang})"),
+        approve: format!("Allow ({lang})"),
         deny: "Deny".to_string(),
-        deny_and_stop: "Deny and stop asking this agent".to_string(),
+        deny_and_stop: "Deny && don't ask again".to_string(),
     }
 }
 
@@ -103,9 +103,9 @@ fn without_the_app_a_question_goes_to_the_dialog_and_each_choice_comes_back() {
         assert_eq!(
             shown.labels,
             [
-                "Approve (en)".to_string(),
+                "Allow (en)".to_string(),
                 "Deny".to_string(),
-                "Deny and stop asking this agent".to_string()
+                "Deny && don't ask again".to_string()
             ]
         );
         shown.answer(click);
@@ -289,7 +289,7 @@ fn a_dialog_speaks_the_language_the_shell_set() {
     rig.ask.route_changed();
     let shown = next_dialog(&rig.shown);
     assert!(shown.body.starts_with("body of q1 (ko)"), "{}", shown.body);
-    assert_eq!(shown.labels[0], "Approve (ko)");
+    assert_eq!(shown.labels[0], "Allow (ko)");
     assert!(shown.body.ends_with("\u{c694}\u{ccad} 1\u{ac74}\u{c774} \u{b354} \u{ae30}\u{b2e4}\u{b9bd}\u{b2c8}\u{b2e4} \u{2014} \u{c694}\u{ccad}\u{c740} \u{d558}\u{b098}\u{c529} \u{bcf4}\u{c5ec} \u{c90d}\u{b2c8}\u{b2e4}."), "{}", shown.body);
     rig.language.set(Lang::En);
     shown.answer(ApprovalAnswer::Deny);

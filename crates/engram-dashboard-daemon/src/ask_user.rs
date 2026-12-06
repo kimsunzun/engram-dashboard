@@ -38,6 +38,10 @@ use engram_dashboard_platform::approval::{
     ask_approval, ApprovalAnswer, ApprovalQuestion, DialogCloser,
 };
 
+// ADR-0467: with no agent deny cooldown left, this per-kind rate alone bounds how often an agent loop puts a question in front of the
+//   user (`agent.new` evades a per-agent guard, ADR-0394). It gates the OS dialog only today (`Shared::next` is idle while the app
+//   takes questions); a route that shows one question at a time must share it — the in-app popup is required to (ADR-0468). The app's
+//   request list shows every request at once: agent requests capped by `MAX_PENDING`, plus at most one system question per kind.
 /// At most one new dialog per question kind this often.
 pub(crate) const DIALOG_RATE: Duration = Duration::from_secs(60);
 /// [`AskUser::stop`] waits at most this for the dialog thread to end (it may be applying an answer the user gave just before).
@@ -109,7 +113,7 @@ impl Question {
 pub(crate) enum Answer {
     Approve,
     Deny,
-    /// The third choice — its meaning is the asker's (stop asking this agent; for some questions another action).
+    /// The third choice — its meaning is the asker's (deny and don't ask this agent again; for some questions another action).
     DenyAndStop,
 }
 

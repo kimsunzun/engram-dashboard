@@ -4,11 +4,16 @@
 //! ★What a string from outside looks like here★ ([`visible`], [`quote`]): an agent or a file can put any character in a name, an
 //!   address or a URL, so every such string is shown on one line with `"` and `\` escaped and every whitespace other than a plain space,
 //!   every control character and every invisible format character (bidi overrides, zero-width — `trusted::is_invisible`) replaced by a
-//!   visible U+FFFD — the system-written labels around it cannot be imitated or reordered. The system-written agent id comes before the
-//!   agent's own name. A helper URL shows its host and port in full (ASCII by its parse rule) and caps only the path and query, so a long
+//!   visible U+FFFD — the system-written labels around it cannot be imitated or reordered. In an agent request's body the system-written
+//!   agent id comes before the agent's own name. A helper URL shows its host and port in full (ASCII by its parse rule) and caps only the path and query, so a long
 //!   host cannot hide its real domain. The other PC's ID is always the full grouped ID, never a short fingerprint.
+//!
+//! An agent request's heading reads as one sentence — "Allow agent “{agent}” to …?" and its Korean form — with the agent's own name
+//!   (else its id prefix) and a PC name between the language's marks ([`marked`]: “ ” / 「 」); ★[`visible`] escapes
+//!   those marks (“ ” 「 」 among the quote look-alikes)★, so a name cannot close them and write the rest of the sentence. The heading
+//!   names the agent; the body starts with the system-written id, then the agent's own name.
 
-// ADR-0394, ADR-0372
+// ADR-0394, ADR-0467, ADR-0372
 
 use std::net::SocketAddr;
 
@@ -76,7 +81,12 @@ pub(crate) fn visible(text: &str, cap: usize) -> String {
                 '"' | '\u{2018}' | '\u{2019}' | '\u{201C}' | '\u{201D}' | '\u{201E}'
                 | '\u{201F}' | '\u{00AB}' | '\u{00BB}' | '\u{2033}' | '\u{2036}' | '\u{275D}'
                 | '\u{275E}' | '\u{301D}' | '\u{301E}' | '\u{301F}' | '\u{FF02}' | '\u{02BA}'
-                | '\u{3003}' => out.push_str("\\\""),
+                | '\u{3003}' | '\u{300C}' | '\u{300D}' | '\u{300E}' | '\u{300F}' | '\u{FE41}'
+                | '\u{FE42}' | '\u{FE43}' | '\u{FE44}' | '\u{FF62}' | '\u{FF63}' | '\u{02EE}'
+                | '\u{231C}' | '\u{231D}' | '\u{231E}' | '\u{231F}' | '\u{2E22}' | '\u{2E23}'
+                | '\u{2E24}' | '\u{2E25}' | '\u{250C}' | '\u{2510}' | '\u{2514}' | '\u{2518}' => {
+                    out.push_str("\\\"")
+                }
                 '\\' => out.push_str("\\\\"),
                 ' ' => out.push(' '),
                 c if c.is_whitespace() || c.is_control() || is_invisible(c) => out.push('\u{FFFD}'),
@@ -115,6 +125,37 @@ pub(crate) fn url_text(url: &str) -> String {
         head
     } else {
         format!("{head} {}", format!("\"{}\"", visible(tail, PATH_CAP)))
+    }
+}
+
+/// An outside string between the marks of `lang` — “…” / 「…」 — made visible and capped like [`quote`].
+fn marked(lang: Lang, text: &str) -> String {
+    match lang {
+        Lang::En => format!("\u{201C}{}\u{201D}", visible(text, QUOTE_CAP)),
+        Lang::Ko => format!("\u{300C}{}\u{300D}", visible(text, QUOTE_CAP)),
+    }
+}
+
+/// The agent as an agent request's heading names it: its own name in marks, else the system-written id prefix.
+fn agent_mark(lang: Lang, agent_id: &str, agent_name: Option<&str>) -> String {
+    match agent_name {
+        Some(name) => marked(lang, name),
+        None => format!(
+            "{}…",
+            visible(
+                &agent_id.chars().take(AGENT_ID_PREFIX).collect::<String>(),
+                AGENT_ID_PREFIX
+            )
+        ),
+    }
+}
+
+/// An agent request's heading: "Allow agent {who} to {en}?" / "에이전트 {who}에서 {ko}도록 허용하시겠습니까?" — `ko` is the phrase up to the
+///   stem that takes 도록 (추가하 · 만들 · 바꾸).
+fn allow_heading(lang: Lang, who: &str, en: &str, ko: &str) -> String {
+    match lang {
+        Lang::En => format!("Allow agent {who} to {en}?"),
+        Lang::Ko => format!("에이전트 {who}에서 {ko}도록 허용하시겠습니까?"),
     }
 }
 
@@ -301,6 +342,7 @@ fn change_text(
     request: &str,
 ) -> QuestionText {
     let l = labels(lang);
+    let who = agent_mark(lang, agent_id, agent_name);
     let (heading, detail, allows): (String, String, String) = match asked {
         Asked::Add {
             peer,
@@ -332,7 +374,12 @@ fn change_text(
                 });
             }
             (
-                pick(lang, "An agent asks to trust another PC", "에이전트가 다른 PC를 신뢰하자고 요청합니다"), // hangul-ok
+                allow_heading(
+                    lang,
+                    &who,
+                    &format!("add PC {}", marked(lang, &peer.name)),
+                    &format!("PC {}를 추가하", marked(lang, &peer.name)),
+                ),
                 detail,
                 pick(
                     lang,
@@ -362,11 +409,7 @@ fn change_text(
                 lines.push(format!("{}: {} → {}", l.mdns, on_off(lang, from.mdns), on_off(lang, mdns)));
             }
             (
-                pick(
-                    lang,
-                    "An agent asks to change how this PC reaches other PCs",
-                    "에이전트가 이 PC가 다른 PC에 닿는 방법을 바꾸자고 요청합니다", // hangul-ok
-                ),
+                allow_heading(lang, &who, "change the network settings", "네트워크 설정을 변경하"),
                 lines.join("\n"),
                 pick(
                     lang,
@@ -378,7 +421,7 @@ fn change_text(
         Asked::RegenerateKey {
             instead_of_adopting: false,
         } => (
-            pick(lang, "An agent asks to make a new identity key for this PC", "에이전트가 이 PC의 새 신원 키를 만들자고 요청합니다"), // hangul-ok
+            allow_heading(lang, &who, "make a new ID key", "새 ID 키를 만들"),
             String::new(),
             pick(
                 lang,
@@ -389,10 +432,11 @@ fn change_text(
         Asked::RegenerateKey {
             instead_of_adopting: true,
         } => (
-            pick(
+            allow_heading(
                 lang,
-                "An agent asks to give this PC a fresh identity instead of adopting the saved one",
-                "에이전트가 저장된 신원을 넘겨받는 대신 이 PC에 새 신원을 만들자고 요청합니다", // hangul-ok
+                &who,
+                "make a new ID key instead of adopting the saved identity",
+                "저장된 신원을 넘겨받는 대신 새 ID 키를 만들",
             ),
             String::new(),
             pick(
@@ -422,8 +466,15 @@ fn change_text(
                 ));
             }
             let old_bare = from_name.map(|n| visible(n, QUOTE_CAP)).unwrap_or_default();
+            // A PC not on the list has no name to show — the grouped ID (system-written) stands in.
+            let pc = from_name.map_or_else(|| id.grouped(), |n| marked(lang, n));
             (
-                pick(lang, "An agent asks to rename a trusted PC", "에이전트가 신뢰하는 PC의 이름을 바꾸자고 요청합니다"), // hangul-ok
+                allow_heading(
+                    lang,
+                    &who,
+                    &format!("rename PC {pc}"),
+                    &format!("PC {pc}의 이름을 바꾸"),
+                ),
                 detail,
                 match lang {
                     Lang::En => format!(
@@ -445,22 +496,21 @@ fn change_text(
         Lang::En => format!("Request {request}."),
         Lang::Ko => format!("요청 {request}."), // hangul-ok
     };
-    body.push_str(&format!("\n\n{allows}\n\n{footer}"));
+    // ADR-0467 decision 4: the third choice lasts until the daemon restarts and there is no unblock — the question says so.
+    let stop = pick(
+        lang,
+        "\u{201C}Deny & don't ask again\u{201D} lasts until the daemon restarts.",
+        "\u{300C}거부 및 다시 묻지 않음\u{300D}은 데몬을 다시 시작할 때까지 유지됩니다.",
+    );
+    body.push_str(&format!("\n\n{allows}\n\n{stop}\n\n{footer}"));
     QuestionText {
-        title: pick(
-            lang,
-            "Engram — approve a trust change?",
-            "Engram — 신뢰 변경을 승인할까요?",
-        ), // hangul-ok
+        title: pick(lang, "Engram — approval needed", "Engram — 승인 필요"),
         heading,
         body,
-        approve: pick(lang, "Approve", "승인"), // hangul-ok
-        deny: pick(lang, "Deny", "거절"),       // hangul-ok
-        deny_and_stop: pick(
-            lang,
-            "Deny and stop asking this agent",
-            "거절하고 이 에이전트 요청 그만 받기",
-        ), // hangul-ok
+        approve: pick(lang, "Allow", "허용"),
+        deny: pick(lang, "Deny", "거부"),
+        // `&&` = a literal `&` in a dialog button label (`QuestionText`).
+        deny_and_stop: pick(lang, "Deny && don't ask again", "거부 및 다시 묻지 않음"),
     }
 }
 

@@ -9,7 +9,7 @@ use super::*;
 use crate::ask_user::fakes::{
     next_dialog, no_dialog, FakeApp, FakeDialogs, FakeLanguage, Shown, PATIENCE,
 };
-use crate::ask_user::NoAppRoute;
+use crate::ask_user::{NoAppRoute, DIALOG_RATE};
 use crate::link::peer::testing::{pc, source, FakeOps};
 use crate::link::peer::trusted::{Helper, Permission};
 
@@ -92,7 +92,10 @@ fn an_agent_request_is_asked_in_the_dialog_and_its_approval_applies_it() {
     assert_eq!(pending[0].expires_in, Some(REQUEST_TTL));
 
     let shown = next_dialog(&rig.shown);
-    assert_eq!(shown.heading, "An agent asks to trust another PC");
+    assert_eq!(
+        shown.heading,
+        "Allow agent \u{201C}lead\u{201D} to add PC \u{201C}office\u{201D}?"
+    );
     assert!(
         shown
             .body
@@ -111,7 +114,7 @@ fn an_agent_request_is_asked_in_the_dialog_and_its_approval_applies_it() {
         "{}",
         shown.body
     );
-    assert_eq!(shown.labels[2], "Deny and stop asking this agent");
+    assert_eq!(shown.labels[2], "Deny && don't ask again");
 
     shown.answer(ApprovalAnswer::Approve);
     eventually("the approval was applied", || {
@@ -199,41 +202,48 @@ fn at_most_eight_requests_wait_and_an_identical_one_is_not_added_twice() {
     );
 }
 
-/// After a deny the same (agent, kind) is refused for 10 min; another kind or another agent is not.
+/// ADR-0467 d1 · d2: a deny records nothing for that agent — the same request asked again at once is recorded and listed, and the
+///   dialog shows it only once the per-kind rate allows (the denied one's showing charged it).
 #[test]
-fn a_deny_cools_down_the_same_agent_and_kind() {
+fn a_denied_request_asked_again_is_recorded_at_once_and_shown_after_the_kind_rate() {
     let rig = rig();
-    let requested = rig.approvals.request(add(1, "pc1"), agent("a1")).unwrap();
-    assert_eq!(
-        rig.approvals.answer(&requested.id, Decision::Deny),
-        Ok(Answered::Denied)
-    );
+    rig.approvals.request(add(1, "pc1"), agent("a1")).unwrap();
+    next_dialog(&rig.shown).answer(ApprovalAnswer::Deny);
+    eventually("the deny was taken", || rig.approvals.pending().is_empty());
 
-    rig.clock.advance(DENY_COOLDOWN - Duration::from_secs(60));
-    assert!(matches!(
-        rig.approvals.request(add(2, "pc2"), agent("a1")),
-        Err(Refusal::CoolingDown(_))
-    ));
+    let again = rig.approvals.request(add(1, "pc1"), agent("a1")).unwrap();
+    assert!(!again.existing, "a new request, not the denied one");
+    let listed: Vec<String> = rig.approvals.pending().into_iter().map(|r| r.id).collect();
+    assert_eq!(listed, [again.id.clone()], "listed at once");
+    // The checkpoint: a request of another kind, asked after it on the same frozen clock, is the dialog the worker shows — the
+    //   dialog shows the oldest question it may show, so the add being skipped proves its kind's rate held it back.
+    let other = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    let skipped_to = next_dialog(&rig.shown);
     assert!(
-        rig.approvals
-            .request(Change::RegenerateKey, agent("a1"))
-            .is_ok(),
-        "another kind"
+        skipped_to.body.contains(&format!("Request {}", other.id)),
+        "the add waits out its kind's rate: {}",
+        skipped_to.body
     );
-    assert!(
-        rig.approvals.request(add(2, "pc2"), agent("a2")).is_ok(),
-        "another agent"
-    );
+    skipped_to.answer(ApprovalAnswer::Deny);
+    eventually("the other kind's deny was taken", || {
+        rig.approvals.pending().len() == 1
+    });
 
-    rig.clock.advance(Duration::from_secs(60));
+    rig.clock.advance(DIALOG_RATE);
+    rig.approvals.route_changed();
+    let shown = next_dialog(&rig.shown);
     assert!(
-        rig.approvals.request(add(3, "pc3"), agent("a1")).is_ok(),
-        "after 10 min"
+        shown.body.contains(&format!("Request {}", again.id)),
+        "{}",
+        shown.body
     );
-    assert!(rig.ops.calls().is_empty());
+    assert!(rig.ops.calls().is_empty(), "a deny applies nothing");
 }
 
-/// "Deny and stop asking" refuses that agent's gated calls for the rest of the run and drops its other requests.
+/// "Deny & don't ask again" refuses that agent's gated calls for the rest of the run and drops its other requests.
 #[test]
 fn deny_and_stop_refuses_that_agent_for_the_run() {
     let rig = rig();
@@ -383,9 +393,9 @@ fn a_question_the_state_no_longer_needs_is_withdrawn() {
     eventually("its dialog was dismissed", || rig.dialogs.dismissed() == 1);
 }
 
-/// "Not now" holds a system question back for 10 min; "not this run" until the daemon restarts.
+/// ADR-0467 d5: "Not now" holds a system question back for 10 min; "not this run" until the daemon restarts.
 #[test]
-fn a_declined_system_question_returns_after_the_cooldown_unless_stopped() {
+fn not_now_holds_a_system_question_back_until_its_hold_ends_unless_stopped() {
     let rig = rig();
     rig.ops
         .with(|state| state.status = PeerStatus::ListChangedOutside);
@@ -395,10 +405,16 @@ fn a_declined_system_question_returns_after_the_cooldown_unless_stopped() {
     rig.approvals.sync_state(&rig.ops.snapshot());
     assert!(rig.approvals.pending().is_empty(), "held back");
 
-    rig.clock.advance(DENY_COOLDOWN);
+    rig.clock.advance(Duration::from_secs(10 * 60 - 1));
+    rig.approvals.sync_state(&rig.ops.snapshot());
+    assert!(
+        rig.approvals.pending().is_empty(),
+        "still held a second before the hold ends"
+    );
+    rig.clock.advance(Duration::from_secs(1));
     rig.approvals.sync_state(&rig.ops.snapshot());
     let again = rig.approvals.pending();
-    assert_eq!(again.len(), 1, "asked again after the cooldown");
+    assert_eq!(again.len(), 1, "asked again when the hold ends");
     assert!(rig.ops.calls().is_empty(), "a deny leaves the feature off");
 
     rig.approvals
@@ -513,6 +529,154 @@ fn a_forged_agent_name_stays_inside_its_quotes_after_the_real_id() {
         "An agent (id 9d8e7f6a…) asks. Its name: \"lead\\\" (id 01234567…)\u{FFFD}\""
     );
 }
+
+// hangul-ok-begin — the approved Korean copy (ADR-0467 decision 3)
+
+/// ADR-0467 d3 · d4: every agent-request kind reads as one "Allow agent … to …?" sentence in English and Korean, under the
+///   approval-needed title, with the three choices and the line saying "don't ask again" lasts until the daemon restarts.
+#[test]
+fn every_agent_request_reads_as_one_allow_sentence_with_three_choices_in_both_languages() {
+    let peer = TrustedPeer {
+        id: pc(0x11),
+        name: "office".to_string(),
+        address: None,
+        permission: Permission::Mail,
+    };
+    let from = NetworkSettings::default();
+    let patch = NetworkPatch::default();
+    let cases = [
+        (
+            text::Asked::Add {
+                peer: &peer,
+                knocked: false,
+                name_was: None,
+            },
+            "Allow agent \u{201C}lead\u{201D} to add PC \u{201C}office\u{201D}?",
+            "에이전트 「lead」에서 PC 「office」를 추가하도록 허용하시겠습니까?",
+        ),
+        (
+            text::Asked::SetNetwork {
+                from: &from,
+                patch: &patch,
+            },
+            "Allow agent \u{201C}lead\u{201D} to change the network settings?",
+            "에이전트 「lead」에서 네트워크 설정을 변경하도록 허용하시겠습니까?",
+        ),
+        (
+            text::Asked::RegenerateKey {
+                instead_of_adopting: false,
+            },
+            "Allow agent \u{201C}lead\u{201D} to make a new ID key?",
+            "에이전트 「lead」에서 새 ID 키를 만들도록 허용하시겠습니까?",
+        ),
+        (
+            text::Asked::RegenerateKey {
+                instead_of_adopting: true,
+            },
+            "Allow agent \u{201C}lead\u{201D} to make a new ID key instead of adopting the saved identity?",
+            "에이전트 「lead」에서 저장된 신원을 넘겨받는 대신 새 ID 키를 만들도록 허용하시겠습니까?",
+        ),
+        (
+            text::Asked::Rename {
+                id: pc(0x11),
+                from_name: Some("office"),
+                to_name: Some("home"),
+                from_address: None,
+                to_address: None,
+            },
+            "Allow agent \u{201C}lead\u{201D} to rename PC \u{201C}office\u{201D}?",
+            "에이전트 「lead」에서 PC 「office」의 이름을 바꾸도록 허용하시겠습니까?",
+        ),
+    ];
+    for (asked, en, ko) in &cases {
+        let q = text::change_question(asked, "a1", Some("lead"), None, "r1");
+        assert_eq!((q.en.heading.as_str(), q.ko.heading.as_str()), (*en, *ko));
+        assert_eq!(
+            (q.en.title.as_str(), q.ko.title.as_str()),
+            ("Engram — approval needed", "Engram — 승인 필요")
+        );
+        assert_eq!(
+            [&q.en.approve, &q.en.deny, &q.en.deny_and_stop],
+            ["Allow", "Deny", "Deny && don't ask again"],
+            "`&&` is a literal `&` in a dialog button"
+        );
+        assert_eq!(
+            [&q.ko.approve, &q.ko.deny, &q.ko.deny_and_stop],
+            ["허용", "거부", "거부 및 다시 묻지 않음"]
+        );
+        assert!(
+            q.en.body.contains(
+                "\u{201C}Deny & don't ask again\u{201D} lasts until the daemon restarts."
+            ),
+            "{}",
+            q.en.body
+        );
+        assert!(
+            q.ko.body
+                .contains("「거부 및 다시 묻지 않음」은 데몬을 다시 시작할 때까지 유지됩니다."),
+            "{}",
+            q.ko.body
+        );
+    }
+}
+
+/// A renamed PC not on the list has no name to show — the heading names it by its grouped ID.
+#[test]
+fn a_rename_heading_without_a_known_name_names_the_pc_by_its_id() {
+    let asked = text::Asked::Rename {
+        id: pc(0x11),
+        from_name: None,
+        to_name: Some("home"),
+        from_address: None,
+        to_address: None,
+    };
+    let q = text::change_question(&asked, "a1", Some("lead"), None, "r1");
+    assert_eq!(
+        q.en.heading,
+        format!(
+            "Allow agent \u{201C}lead\u{201D} to rename PC {}?",
+            pc(0x11).grouped()
+        )
+    );
+    assert_eq!(
+        q.ko.heading,
+        format!(
+            "에이전트 「lead」에서 PC {}의 이름을 바꾸도록 허용하시겠습니까?",
+            pc(0x11).grouped()
+        )
+    );
+}
+
+/// ADR-0394 d6: an agent name cannot close the heading's marks and write the rest of the sentence; with no name the heading names the
+///   agent by its system-written id prefix.
+#[test]
+fn a_forged_agent_name_cannot_close_the_headings_marks() {
+    let regenerate = text::Asked::RegenerateKey {
+        instead_of_adopting: false,
+    };
+    let forged = "x\u{201D} to add PC \u{201C}y\u{300D}에서 PC 「z";
+    let q = text::change_question(&regenerate, "a1", Some(forged), None, "r1");
+    assert_eq!(
+        q.en.heading,
+        "Allow agent \u{201C}x\\\" to add PC \\\"y\\\"에서 PC \\\"z\u{201D} to make a new ID key?"
+    );
+    assert_eq!(
+        q.ko.heading,
+        "에이전트 「x\\\" to add PC \\\"y\\\"에서 PC \\\"z」에서 새 ID 키를 만들도록 허용하시겠습니까?"
+    );
+
+    let nameless = text::change_question(&regenerate, "0123456789abcdef", None, None, "r1");
+    assert_eq!(
+        nameless.en.heading,
+        "Allow agent 01234567… to make a new ID key?"
+    );
+    assert_eq!(
+        nameless.ko.heading,
+        "에이전트 01234567…에서 새 ID 키를 만들도록 허용하시겠습니까?"
+    );
+}
+
+// hangul-ok-end
 
 /// A long helper host is shown whole; only the path is capped.
 #[test]
@@ -899,7 +1063,23 @@ fn declining_the_adopt_question_holds_it_for_the_run() {
 fn visible_text_caps_combining_marks_and_escapes_quote_lookalikes() {
     let stacked = format!("a{}b", "\u{0301}".repeat(40));
     assert_eq!(text::visible(&stacked, 80), "a\u{0301}\u{0301}\u{FFFD}b");
-    assert_eq!(quote("\u{201C}x\u{201D}\u{FF02}"), "\"\\\"x\\\"\\\"\"");
+    for c in [
+        '"', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{201E}', '\u{201F}', '\u{00AB}',
+        '\u{00BB}', '\u{2033}', '\u{2036}', '\u{275D}', '\u{275E}', '\u{301D}', '\u{301E}',
+        '\u{301F}', '\u{FF02}', '\u{02BA}', '\u{3003}',
+        // The corner brackets mark names in a Korean heading; the rest look like them or like quotes.
+        '\u{300C}', '\u{300D}', '\u{300E}', '\u{300F}', '\u{FE41}', '\u{FE42}', '\u{FE43}',
+        '\u{FE44}', '\u{FF62}', '\u{FF63}', '\u{02EE}', '\u{231C}', '\u{231D}', '\u{231E}',
+        '\u{231F}', '\u{2E22}', '\u{2E23}', '\u{2E24}', '\u{2E25}', '\u{250C}', '\u{2510}',
+        '\u{2514}', '\u{2518}',
+    ] {
+        assert_eq!(
+            quote(&format!("x{c}y")),
+            "\"x\\\"y\"",
+            "U+{:04X} is escaped like a quote",
+            u32::from(c)
+        );
+    }
 }
 
 // ── round 3 ──
