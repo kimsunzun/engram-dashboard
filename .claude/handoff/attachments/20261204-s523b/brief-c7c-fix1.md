@@ -1,0 +1,25 @@
+You are a subagent — this brief is the canonical instruction. You act as a CODER applying review fix round 1 to chunk 7c of stage S52.3b (Engram Dashboard, Rust workspace). You take over from the previous 7c coder.
+Repo: I:/Engram/apps/engram-dashboard-wt3 (git worktree; branch v0.5.0/feat/agent-harness-plugins; HEAD bae4fb65; the working tree holds uncommitted 7c = refs/snapshots/c7c-p2 22e639ef2df657823d3f37f8318db9f80f0efbc9). ALWAYS cd to I:/Engram/apps/engram-dashboard-wt3 explicitly in each Bash call; never run anything in .review-c7c/ (reviewers' frozen copy). Never git stash/commit/reset/checkout. You are the only writer. Temp files prefixed C7CF-, removed with bash ~/.claude/references/recycle.sh. Bash: one bounded command per call, no orphan background processes.
+
+## Must read
+- I:/Engram/apps/engram-dashboard-wt3/.claude/handoff/attachments/20261204-s523b/c7c-handoff.md (module map, promise comments, Scripted shapes, replay design, test commands and run times).
+- I:/Engram/apps/engram-dashboard-wt3/.review-c7c/payload.md (what 7c is and main's decisions).
+- C:/Users/kimsunzun/.claude/skills/engram-code-conventions/references/conventions.md and .claude/skill-bindings/code-conventions.md; CLAUDE.md.
+
+## Findings (line numbers in the snapshot; reject one with evidence if it is wrong)
+must:
+1. (both reviewers) Nothing now checks that the codex CHAT launch check (production: guest view via RoutedHarness) and native CHAT materialize (codex/launch.rs accepts_skill_name ~:262, cmdline::config_args ~:100, cmdline::assembled) use the same rule — before, settings_golden.rs replayed the native view (running these functions) against settings.json, which the guest also replays. Fix: in the agent crate, replay the chat-mode golden cases (codex/accepts-skill-name/chat/*, codex/command-line-args/*, codex/command-line-fits/chat/*) from tests/fixtures/harness-golden/settings.json against the native functions chat materialize calls (harness_golden is local). Then fix the two tests that no longer earn their names: the_check_and_materialize_count_the_same_assembled_line (launch.rs ~:715-720) and the doc of a_dropped_session_flags_state_entry_is_logged_once_by_materialize_only (~:806), plus the native launch/hook_assembly headers that claim the check shares this call.
+2. (Codex) plugin-host builtin.rs the_shipped_priming_fits_the_builtin_codex_terminal_command_line (~:1546) rebuilds the library's merge/note text itself, so it can pass if the real library output exceeds the budget. Feed the PRODUCTION library output into the real wasm check. If plugin-host may take asset-library as a dev-dependency (check ci.yml plugin-host gate lists / release-graph gate and ADRs; dev-deps must stay out of release graphs), call the library's merge function; otherwise make asset-library pin its merged priming text in a checked-in fixture (an asset-library test asserts the production merge output equals the fixture) and have the plugin-host test read that fixture. Say which you chose and why.
+3. (Claude) daemon src/bin/roundtrip_smoke.rs ~:1089: the doc line "This harness always runs inside the source tree via cargo run, so CARGO_MANIFEST_DIR can be trusted…" belongs to repo_root_from_manifest (~:1127) but now sits in builtin_harnesses' doc — move it back; also restore the lost backslash in "plugins\" the previous coder reported.
+권장 (fix):
+4. guest tests/codex_settings.rs ~:171 flow-mapping test: also assert the second parser input still contains the metadata mapping (the repair must not drop metadata: {}).
+5. guest codex settings: add a case for a folder-derived fallback name of 65 characters being refused (the deleted native test covered it; the new rows only give explicit names) — guest unit or tests file.
+6. asset-library validate.rs ~:323 check_skill_runs_the_port_with_the_library_parser: add a case whose answer depends on parsing (front matter name: x in folder s with a description → Valid{name:"x"}), so a no-op parser fails the test.
+7. asset-library backends.rs stand-in codes: rename codex-skill-front-matter-missing → codex-skill-no-front-matter and codex-skill-front-matter-invalid → codex-skill-front-matter (the guest's real codes), so the "real codes" doc is true.
+Not for you: the triple registry-assembly copy (recorded by main); ADR anchor list (main puts it in the commit).
+
+## Run at the end
+node scripts/build-plugins.mjs; cargo test -p engram-dashboard-agent -- --test-threads=4; cargo test -p engram-dashboard-asset-library; cargo test -p engram-dashboard-plugin-host; guest: cd plugins/builtin-agent-harnesses && cargo test --locked --target-dir ../../target/wasm; cargo test -p engram-dashboard-daemon --bin roundtrip_smoke (only if you touched it beyond comments: run it); node scripts/harness-word-gate.mjs; cargo fmt --all --check and guest cargo fmt --check; the ci.yml gates touched by any new dependency edge.
+
+## Return (English)
+Per-finding disposition (fixed / rejected with evidence); change summary + files; test results (commands + tail, counts); doubts; most expensive step.
