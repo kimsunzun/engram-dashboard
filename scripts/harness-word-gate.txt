@@ -23,12 +23,6 @@ src/i18n/en.ts@createCodexJson · legacy-command-id · permanent
 src/i18n/ko.ts@createCodex · legacy-command-id · permanent
 src/i18n/ko.ts@createCodexJson · legacy-command-id · permanent
 
-# ── the native settings views — until S52.3b (chunk 7c) ─────────────────────────────────────────────
-crates/engram-dashboard-agent/src/backend/claude/settings.rs · native-harness · S52.3b
-crates/engram-dashboard-agent/src/backend/codex/settings.rs · native-harness · S52.3b
-crates/engram-dashboard-agent/src/backend/claude/mod.rs@fn settings_view · native-harness · S52.3b
-crates/engram-dashboard-agent/src/backend/codex/mod.rs@fn settings_view · native-harness · S52.3b
-
 # ── native per-harness code: the named mechanisms and chat.legacy — until S52.5 ───────────────────────
 crates/engram-dashboard-agent/src/backend/claude/ · native-harness · S52.5
 crates/engram-dashboard-agent/src/backend/codex/ · native-harness · S52.5
@@ -37,7 +31,7 @@ crates/engram-dashboard-agent/src/backend/mod.rs:21-22 · native-harness · S52.
 crates/engram-dashboard-agent/src/backend/mod.rs@enum InputEncoder · native-harness · S52.5
 crates/engram-dashboard-agent/src/backend/mod.rs@fn submit_sequence · native-harness · S52.5
 crates/engram-dashboard-agent/src/backend/mod.rs@fn submits_turn · native-harness · S52.5
-crates/engram-dashboard-agent/src/backend/native.rs:17 · native-harness · S52.5
+crates/engram-dashboard-agent/src/backend/native.rs:18 · native-harness · S52.5
 crates/engram-dashboard-agent/src/backend/native.rs@static CLAUDE · native-harness · S52.5
 crates/engram-dashboard-agent/src/backend/native.rs@static CODEX · native-harness · S52.5
 crates/engram-dashboard-agent/src/backend/native.rs@static REGISTRATIONS · native-harness · S52.5

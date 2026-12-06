@@ -5408,7 +5408,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::config::{LibraryConfig, MountPlace, MountSetting};
     use crate::edit::{AddEntries, NewItem};
     use crate::folder::{
@@ -5975,7 +5975,7 @@ mod tests {
             let registry = Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles))));
             let values = LibraryValues {
                 registry: Arc::clone(&registry),
-                backends: Arc::new(AgentBackends::native()),
+                backends: Arc::new(Registry::builtin_like()),
                 config,
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),

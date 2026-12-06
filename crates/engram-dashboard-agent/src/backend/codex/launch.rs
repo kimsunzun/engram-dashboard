@@ -1,7 +1,8 @@
 //! codex launch-material translation — turns a real [`LaunchKit`] into the [`LaunchArtifacts`] that `build_spec` and
 //! `open_spawn` load. A Noop kit translates to nothing, so the argv stays byte-for-byte today's.
 //!
-//! - The preset `-c` lines through the hook assembly ([`cmdline::assembled`] — the same call the check makes):
+//! - The preset `-c` lines through the hook assembly ([`cmdline::assembled`] — the launch check's built-in plugin copy
+//!   is held to the same settings golden, `chat_golden.rs`):
 //!   the raw settings minus their hooks lines, and the hook output the plan's hook components and the raw hooks lines
 //!   give, with a trust entry per handler written.
 //! - Terminal: not here since S52.3b — the harness refuses a terminal launch before this translation
@@ -29,8 +30,8 @@ use std::path::{Path, PathBuf};
 
 use engram_dashboard_platform::fs::same_path;
 
+use super::cmdline;
 use super::hook_assembly::{HookAssembly, Subject, TrustEntry};
-use super::{cmdline, CODEX_SETTINGS_CHECK};
 use crate::backend::settings_check::{CommandLine, ConfigOrigin};
 use crate::launch::{
     HookTrust, LaunchArtifacts, LaunchFs, LaunchKit, Reason, SkillRef, SKILL_LINKS_DIR,
@@ -52,7 +53,7 @@ use crate::profile::{AgentLaunch, AgentOutputFormat};
 /// `codex-hooks-unreadable`, `hook-path-unsafe`); a skill root that is not absolute or not UTF-8, skills without a
 /// volatile folder, a skill name codex JSON refuses, two skills on one link; a command line over the budget.
 /// A raw `hooks.state` entry naming a session-flags hook is dropped by the assembly and logged here at `warn`, once
-/// per launch (the check's calls do not log it).
+/// per launch (the assembly itself logs nothing).
 /// `Err` after a partial write when a link fails; the caller's release removes the volatile folder.
 pub(super) fn materialize(
     command: &AgentLaunch,
@@ -198,7 +199,7 @@ fn skill_links(kit: &LaunchKit) -> Result<(Option<PathBuf>, Vec<(PathBuf, &Path)
     let root = volatile.join(SKILL_LINKS_PARENT).join(SKILL_LINKS_DIR);
     let mut links: Vec<(PathBuf, &Path)> = Vec::with_capacity(kit.skills.len());
     for SkillRef { name, dir } in &kit.skills {
-        if !CODEX_SETTINGS_CHECK.accepts_skill_name(name, AgentOutputFormat::StreamJson) {
+        if !accepts_skill_name(name) {
             return Err(format!("{name:?} is not a skill name codex JSON accepts"));
         }
         let link = root.join(name);
@@ -213,7 +214,7 @@ fn skill_links(kit: &LaunchKit) -> Result<(Option<PathBuf>, Vec<(PathBuf, &Path)
 }
 
 /// [`cmdline::assembled`] as a launch error, logging the raw session-flags state entries the assembly dropped — here,
-/// once per launch, rather than in the assembly the check calls up to three times.
+/// once per launch; the assembly is pure.
 // ADR-0337
 // ADR-0420
 fn assembled(line: &CommandLine<'_>) -> Result<HookAssembly, String> {
@@ -250,6 +251,21 @@ fn hook_trust(expected: Vec<TrustEntry>) -> Vec<HookTrust> {
 
 fn described(reason: &Reason) -> String {
     format!("{} {}", reason.code, reason.args)
+}
+
+/// The longest skill name codex accepts, in characters.
+const MAX_SKILL_NAME_CHARS: usize = 64;
+
+/// Engram's rule for a library skill a codex chat agent loads: 1–64 characters of `[a-z0-9-]` — the name becomes a link
+/// folder under the volatile skill root.
+// The launch check asks the built-in plugin's codex view the same rule (guest `codex/settings.rs` `accepts_skill_name`,
+//   chat mode) — the two must agree until this chat path leaves (S52.5); `chat_golden.rs` and the guest's golden replay
+//   the same cases against each.
+pub(super) fn accepts_skill_name(name: &str) -> bool {
+    (1..=MAX_SKILL_NAME_CHARS).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 #[cfg(test)]
@@ -698,12 +714,12 @@ mod tests {
         }
     }
 
-    /// ★What the check counts is what `materialize` puts on the line★ — fed the same inputs, the port answers the same
-    /// budget refusal (`needed` included) as the launch, with hook lines counted in terminal mode, and both pass in JSON
-    /// mode, where the hooks leave the line.
+    /// ★A chat launch keeps its hooks off the counted line★ — 40 handlers whose hook lines put the terminal line over the
+    /// budget (counted there: `hooks_counted`) leave a chat line that fits, and `materialize` writes a trust entry for
+    /// each of them.
     // ADR-0420
     #[test]
-    fn the_check_and_materialize_count_the_same_assembled_line() {
+    fn a_chat_launch_does_not_count_its_hooks_on_the_command_line() {
         let mut kit = real_kit();
         let handlers: Vec<serde_json::Value> = (0..40)
             .map(|n| json!({"type": "command", "command": format!("node \"D:/Library/hooks/notify/notify-{n}.js\"")}))
@@ -716,36 +732,33 @@ mod tests {
             ..notify_hook()
         }];
         let config = preset_config_args(&kit).unwrap();
-        for mode in MODES {
-            let line = CommandLine {
-                mode: mode.clone(),
-                cwd: &work(),
-                extra_args: &["--search".to_string()],
-                config_args: &config.args,
-                config_origins: &config.origins,
-                hooks: &kit.plan.hooks,
-                instructions: match mode {
-                    AgentOutputFormat::Terminal => Some(PRIMING),
-                    AgentOutputFormat::StreamJson => None,
-                },
-            };
-            let port = CODEX_SETTINGS_CHECK.command_line_fits(&line);
-            let (launch, fs) = materialized(mode.clone(), &kit);
-            assert!(fs.paths().is_empty() || mode == AgentOutputFormat::StreamJson);
-            match mode {
-                AgentOutputFormat::Terminal => {
-                    let reason = port.unwrap_err();
-                    assert_eq!(reason.code, "command-line-too-long");
-                    assert_eq!(reason.args["hooks_counted"], true);
-                    let error = launch.unwrap_err();
-                    assert!(error.contains(&described(&reason)), "{error} vs {reason:?}");
-                }
-                AgentOutputFormat::StreamJson => {
-                    assert_eq!(port, Ok(Vec::new()));
-                    assert_eq!(launch.unwrap().hook_trust.len(), 40);
-                }
-            }
-        }
+        let cwd = work();
+        let extra_args = ["--search".to_string()];
+        let counted = cmdline::assembled(&CommandLine {
+            mode: AgentOutputFormat::Terminal,
+            cwd: &cwd,
+            extra_args: &extra_args,
+            config_args: &config.args,
+            config_origins: &config.origins,
+            hooks: &kit.plan.hooks,
+            instructions: Some(PRIMING),
+        })
+        .unwrap_err();
+        assert_eq!(counted.code, "command-line-too-long");
+        assert_eq!(counted.args["hooks_counted"], true);
+        let chat = cmdline::assembled(&CommandLine {
+            mode: AgentOutputFormat::StreamJson,
+            cwd: &cwd,
+            extra_args: &extra_args,
+            config_args: &config.args,
+            config_origins: &config.origins,
+            hooks: &kit.plan.hooks,
+            instructions: None,
+        })
+        .unwrap();
+        assert_eq!(chat.notices, Vec::new());
+        let (launch, _) = materialized(AgentOutputFormat::StreamJson, &kit);
+        assert_eq!(launch.unwrap().hook_trust.len(), 40);
     }
 
     /// ★U5★ — with a hook component attached, a pass-through `-c hooks…` argument fails the launch before any write in
@@ -788,8 +801,8 @@ mod tests {
         }
     }
 
-    /// ★A dropped raw session-flags state entry is logged once per launch★ — by `materialize`, at `warn`; the check's
-    /// assembly (called up to three times by the launch check) logs nothing.
+    /// ★A dropped raw session-flags state entry is logged once per launch★ — by `materialize`, at `warn`; the assembly
+    /// itself is pure, so calling it again logs nothing.
     // ADR-0420
     #[test]
     fn a_dropped_session_flags_state_entry_is_logged_once_by_materialize_only() {
@@ -818,7 +831,7 @@ mod tests {
             };
             for _ in 0..3 {
                 assert_eq!(
-                    CODEX_SETTINGS_CHECK.command_line_fits(&line),
+                    cmdline::assembled(&line).map(|assembly| assembly.notices),
                     Ok(Vec::new())
                 );
             }
@@ -985,6 +998,26 @@ mod tests {
             assert_eq!(spec.program, program, "{case}");
             assert_eq!(spec.args, args, "{case}");
             assert!(!spec.args.iter().any(|a| a == "-m"), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_chat_skill_name_is_lowercase_ascii_digits_and_dashes_up_to_64() {
+        let sixty_four = "a".repeat(64);
+        let sixty_five = "a".repeat(65);
+        for (name, ok) in [
+            ("ok-name-2", true),
+            (sixty_four.as_str(), true),
+            ("-", true),
+            (sixty_five.as_str(), false),
+            ("", false),
+            ("Upper", false),
+            ("under_score", false),
+            ("dot.name", false),
+            ("spa ce", false),
+            ("é", false),
+        ] {
+            assert_eq!(accepts_skill_name(name), ok, "{name:?}");
         }
     }
 }

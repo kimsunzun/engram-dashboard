@@ -9,6 +9,9 @@
 // ADR-0436
 // ADR-0441
 #![allow(dead_code)]
+// Two more compile this file by `#[path]` for the settings golden: plugin-host `tests/builtin.rs` (through the built-in
+//   module) and this crate's `src/backend/codex/chat_golden.rs` (the native chat rules) — use only what plugin-host's
+//   tests also have (agent, platform, serde, serde_json, uuid), and no `engram_dashboard_agent::` path.
 
 use std::path::{Path, PathBuf};
 

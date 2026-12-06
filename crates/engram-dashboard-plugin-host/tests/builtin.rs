@@ -4,8 +4,9 @@
 //! answer → the plugin; `RoutedHarness`'s own unit test covers every routed method with a spy), its guest's budgets —
 //! fuel and the store limits (runtime `FUEL_PER_CALL`, `MEMORY_LIMIT`, `MAX_*`) — on the largest inputs one call can
 //! get (folder listings at the 8 MiB cap, a full probe output whose upstream text the guest masks, a large real kit,
-//! every settings export), the terminal argv golden replayed, codex's session-id capture on a real process tree, and
-//! codex's working-folder check against its materialize.
+//! every settings export), the terminal argv golden and the settings golden replayed, codex's session-id capture on a
+//! real process tree, codex's working-folder check against its materialize, and the built-in views' rules a launch relies
+//! on (the shipped priming on the codex terminal line, a mode without hooks naming them).
 // ADR-0436
 // ADR-0439
 // ADR-0441
@@ -1515,4 +1516,660 @@ fn the_builtin_codex_working_folder_check_and_materialize_agree() {
         blocked, 9,
         "every refused folder of the table blocks the terminal mode, and only that mode"
     );
+}
+
+// ── The built-in views' own rules a launch relies on (S52.3b chunk 7c — were native-view tests) ──────────────────
+
+/// The shipped priming, merged the way a launch merges it, passes the built-in codex terminal command-line check (its
+///   characters and length) — on real launch materials a refusal there blocks every codex terminal launch. The built-in
+///   settings carry no codex field, so the priming is the line's only instructions and nothing else is added for a plain
+///   agent; the count form of the launch note fits after it too, so a codex terminal agent is told how many items were
+///   left out even when no name can go on its line (ADR-0387). The texts are the asset-library's own output, pinned in
+///   its fixture by its test `shipped_priming_launch_texts_match_the_fixture` (this crate cannot depend on it —
+///   ADR-0439 decision 1).
+// ADR-0353
+// ADR-0361
+#[test]
+fn the_shipped_priming_fits_the_builtin_codex_terminal_command_line() {
+    let (builtin, _) = Builtin::load(None);
+    let view = builtin
+        .registry
+        .get("codex")
+        .expect("admitted")
+        .settings_view(&ctx())
+        .expect("answered")
+        .expect("a view");
+    let pinned: Value = serde_json::from_str(include_str!(
+        "../../engram-dashboard-asset-library/tests/fixtures/shipped-priming-launch-texts.json"
+    ))
+    .expect("the asset-library fixture parses");
+    let texts: Vec<(&str, &str)> = pinned["texts"]
+        .as_array()
+        .expect("texts")
+        .iter()
+        .map(|t| {
+            (
+                t["id"].as_str().expect("an id"),
+                t["text"].as_str().expect("a text"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        texts.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        ["merged", "count-note-1", "count-note-10000"]
+    );
+    let cwd = Path::new(r"C:\Users\someone\work\project");
+    for (id, instructions) in texts {
+        assert_eq!(
+            view.command_line_fits(
+                &CommandLine {
+                    mode: AgentOutputFormat::Terminal,
+                    cwd,
+                    extra_args: &[],
+                    config_args: &[],
+                    config_origins: &[],
+                    hooks: &[],
+                    instructions: Some(instructions),
+                },
+                &ctx(),
+            ),
+            Ok(Ok(vec![])),
+            "{id}"
+        );
+    }
+}
+
+/// ★Tripwire — every built-in harness with a settings view is MCP-capable and uses mail★. Real launch materials add the
+///   built-in priming whenever 「Default」 is attached, and that priming teaches the Engram MCP tools and mail — what the
+///   priming teaches must be what the spawn has (the routed harness answers these from its chat path).
+// ADR-0126
+// ADR-0133
+#[test]
+fn every_builtin_harness_with_a_settings_view_takes_mcp_and_mail() {
+    let (builtin, _) = Builtin::load(None);
+    for (id, _) in BUILTIN {
+        let harness = builtin.registry.agent_harness(id).expect("admitted");
+        if harness.settings_view(&ctx()).expect("answered").is_none() {
+            continue;
+        }
+        assert!(
+            harness.accepts_mcp_config() && harness.uses_mail(),
+            "{id} has a settings view, so its agents get the built-in priming, but it lacks MCP or mail"
+        );
+    }
+}
+
+/// ★Tripwire — a mode that does not load hook components names them★: every built-in harness · mode whose
+///   `loads().hooks` is `false` has a non-empty `hooks_omitted` code, so the launch check can name the hooks it leaves
+///   out (a guest answering `None` there would leave them out silently).
+// ADR-0420
+#[test]
+fn every_builtin_mode_that_loads_no_hooks_names_them() {
+    let (builtin, _) = Builtin::load(None);
+    for (id, _) in BUILTIN {
+        let view = builtin
+            .registry
+            .get(id)
+            .expect("admitted")
+            .settings_view(&ctx())
+            .expect("answered")
+            .expect("a view");
+        for mode in [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson] {
+            if view.loads(mode, &ctx()).expect("loads").hooks {
+                continue;
+            }
+            let code = view
+                .notice_codes(mode, &ctx())
+                .expect("notice codes")
+                .hooks_omitted;
+            assert!(
+                code.is_some_and(|code| !code.is_empty()),
+                "{id} {mode:?} loads no hooks but names no hooks_omitted code: {code:?}"
+            );
+        }
+    }
+}
+
+// ── The settings golden through the real module (S52.3b chunk 7c) ──────────────────────────────────────────────────
+
+// The golden helpers the agent crate's goldens use (fixture paths under `<root>`, output normalization, the replay
+//   assertion). Its `FIXTURE_DIR` names the agent crate's folder only when compiled there — read the fixture by
+//   `include_str!` here, never through it.
+#[path = "../../engram-dashboard-agent/tests/harness_golden/mod.rs"]
+mod harness_golden;
+
+mod settings_golden {
+    //! agent `tests/fixtures/harness-golden/settings.json` — the native claude and codex settings views' answers, recorded
+    //! before those views left (S52.3b chunk 7c; a frozen record now) — asked of the built-in plugin's real module through
+    //! `PluginSettingsView`, the WIT and back. The guest crate's `tests/golden.rs` replays every case on its policy code
+    //! with the recorded parser answers; this replay closes the gap between that and the module the daemon loads: the WIT
+    //! records, their conversion both ways and the guest's export glue.
+    //!
+    //! Not replayed here: the few cases whose answer hangs on the stand-in parser the recording used ([`PARSER_DEPENDENT`]
+    //! — the guest parses with its own); the guest crate runs those with the recorded parser answers.
+    // ADR-0436
+    // ADR-0441
+
+    use super::harness_golden::{assert_replay, at, fill, fill_text, GoldenFile, Norm, Replay};
+    use super::*;
+    use engram_dashboard_agent::backend::settings_check::{
+        ConfigOrigin, FolderLoad, FolderLoadKind, FolderLoadSet, InstructionLoad, SkillFormat,
+    };
+    use engram_dashboard_agent::backend::SettingsView;
+    use engram_dashboard_agent::launch::Reason;
+    use serde::Deserialize;
+    use serde_json::Map;
+
+    /// The cases whose recorded answer hangs on the stand-in parser's reading of a front matter, which differs from the
+    ///   guest's own parser (`YamlFrontMatter`, serde-saphyr) — `name: 123` is an error to the stand-in and the text
+    ///   `123` to serde-saphyr, and their error texts differ. The guest crate's `tests/golden.rs` replays them with the
+    ///   recorded answers; every other case, front matter or not, is replayed here.
+    const PARSER_DEPENDENT: &[&str] = &[
+        "claude/folder-load-set/terminal/odd-folder",
+        "claude/folder-load-set/chat/odd-folder",
+        "codex/folder-load-set/chat/odd-folder",
+        "codex/skill-format/chat/repair-no-change-error-line",
+        "codex/skill-format/chat/repair-still-fails",
+        "codex/skill-format/chat/name-not-a-string",
+    ];
+
+    /// The recording's OS-dependent cases (agent `settings_golden.rs` before it went): the terminal line counts the hook
+    ///   trust keys, which name codex's session-flags source, spelled with a different length per OS.
+    const OS_DEPENDENT: &[&str] = &[
+        "codex/command-line-fits/terminal/hooks-over-budget",
+        "codex/command-line-fits/terminal/hook-budget-edge-fits",
+        "codex/command-line-fits/terminal/hook-budget-edge-over",
+    ];
+
+    #[derive(Debug, Clone, Deserialize)]
+    struct Case {
+        id: String,
+        input: Input,
+        expected: Value,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    enum Mode {
+        Terminal,
+        Chat,
+    }
+
+    impl Mode {
+        fn host(self) -> AgentOutputFormat {
+            match self {
+                Mode::Terminal => AgentOutputFormat::Terminal,
+                Mode::Chat => AgentOutputFormat::StreamJson,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Deserialize)]
+    struct Input {
+        harness: String,
+        #[serde(flatten)]
+        call: Call,
+    }
+
+    /// One settings call, named as its WIT export; the fields are the export's arguments.
+    #[derive(Debug, Clone, Deserialize)]
+    #[serde(tag = "call", rename_all = "kebab-case")]
+    enum Call {
+        SettingsLoads {
+            mode: Mode,
+        },
+        SettingsAcceptsSkillName {
+            name: String,
+            mode: Mode,
+        },
+        SettingsFolderEntryBlocks {
+            folder: String,
+        },
+        SettingsWorkingFolderBlocks {
+            cwd: String,
+            mode: Mode,
+        },
+        SettingsNoticeCodes {
+            mode: Mode,
+        },
+        SettingsFolderListingAtLaunch {
+            mode: Mode,
+        },
+        SettingsFolderLoadSet {
+            folder: Listing,
+            mode: Mode,
+        },
+        SettingsSkillFormat {
+            file_name: String,
+            folder_name: String,
+            text: String,
+            mode: Mode,
+            #[serde(default)]
+            front_matter: Vec<Value>,
+        },
+        SettingsCommandLineArgs {
+            raw: Value,
+        },
+        SettingsCommandLineFits {
+            line: Line,
+        },
+        SettingsInstructionsAppend {
+            mode: Mode,
+        },
+        SettingsNativeSkillRoots {
+            places: Places,
+            mode: Mode,
+        },
+        SettingsRootSkills {
+            root: Listing,
+        },
+    }
+
+    impl Call {
+        /// The front-matter answers the recording's view asked for — empty when it parsed nothing.
+        fn front_matter(&self) -> &[Value] {
+            match self {
+                Call::SettingsFolderLoadSet { folder: l, .. }
+                | Call::SettingsRootSkills { root: l } => &l.front_matter,
+                Call::SettingsSkillFormat { front_matter, .. } => front_matter,
+                _ => &[],
+            }
+        }
+    }
+
+    /// A folder as the host read it (WIT `folder-listing`).
+    #[derive(Debug, Clone, Default, Deserialize)]
+    struct Listing {
+        entries: Vec<Entry>,
+        texts: Vec<FileText>,
+        #[serde(default)]
+        front_matter: Vec<Value>,
+    }
+
+    #[derive(Debug, Clone, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Entry {
+        File(String),
+        UnenteredLink(String),
+    }
+
+    #[derive(Debug, Clone, Deserialize)]
+    struct FileText {
+        path: String,
+        text: TextOrError,
+    }
+
+    #[derive(Debug, Clone, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum TextOrError {
+        Ok(String),
+        Err(String),
+    }
+
+    #[derive(Debug, Clone, Deserialize)]
+    struct Line {
+        mode: Mode,
+        cwd: String,
+        #[serde(default)]
+        extra_args: Vec<String>,
+        #[serde(default)]
+        config_args: Vec<String>,
+        #[serde(default)]
+        config_origins: Vec<Origin>,
+        #[serde(default)]
+        hooks: Vec<Hook>,
+        #[serde(default)]
+        instructions: Option<String>,
+    }
+
+    #[derive(Debug, Clone, Deserialize)]
+    struct Origin {
+        source: String,
+        line: Option<u32>,
+    }
+
+    #[derive(Debug, Clone, Deserialize)]
+    struct Hook {
+        path: String,
+        dir: String,
+        definition: Map<String, Value>,
+    }
+
+    #[derive(Debug, Clone, Deserialize)]
+    struct Places {
+        home: String,
+        cwd: String,
+        /// The env the agent's process would see; a name not listed is unset.
+        env: Vec<(String, String)>,
+    }
+
+    fn kind(kind: FolderLoadKind) -> &'static str {
+        match kind {
+            FolderLoadKind::Instructions => "instructions",
+            FolderLoadKind::Rule => "rule",
+            FolderLoadKind::Skill => "skill",
+            FolderLoadKind::Agent => "agent",
+            FolderLoadKind::Command => "command",
+            FolderLoadKind::SkillRoot => "skill-root",
+        }
+    }
+
+    fn why(why: &UnsureWhy) -> Value {
+        match why {
+            UnsureWhy::Unreadable(message) => json!({ "unreadable": message }),
+            UnsureWhy::FrontMatter(e) => {
+                json!({ "front-matter": { "message": e.message, "line": e.line } })
+            }
+            UnsureWhy::Link => json!("link"),
+            UnsureWhy::DashesInFrontMatter => json!("dashes-in-front-matter"),
+            UnsureWhy::UnclearPaths => json!("unclear-paths"),
+            UnsureWhy::EmptyBody => json!("empty-body"),
+            UnsureWhy::HookKeys => json!("hook-keys"),
+            UnsureWhy::SkillFileInCommandFolder => json!("skill-file-in-command-folder"),
+        }
+    }
+
+    fn reason(reason: &Reason, norm: &Norm) -> Value {
+        // A hook-path-unsafe reason names the hook folder as forward-slash text — kept as written.
+        let args = if reason.code == "hook-path-unsafe" {
+            Norm::hooks().json(&reason.args)
+        } else {
+            norm.json(&reason.args)
+        };
+        json!({ "code": reason.code, "args": args, "line": reason.line })
+    }
+
+    fn load_set(set: &FolderLoadSet, norm: &Norm) -> Value {
+        let loads = |rows: &[FolderLoad]| {
+            rows.iter()
+                .map(|r| json!({ "path": norm.path(&r.path), "kind": kind(r.kind) }))
+                .collect::<Vec<_>>()
+        };
+        json!({
+            "loads": loads(&set.loads),
+            "unsure": set.unsure.iter().map(|u| json!({
+                "path": norm.path(&u.path),
+                "kind": u.kind.map(kind),
+                "why": why(&u.why),
+            })).collect::<Vec<_>>(),
+            "malformed": set.malformed.iter().map(|m| json!({ "path": norm.path(&m.path), "reason": reason(&m.reason, norm) })).collect::<Vec<_>>(),
+            "skill_names": set.skill_names.iter().map(|n| json!({ "path": norm.path(&n.path), "name": n.name })).collect::<Vec<_>>(),
+            "omitted": loads(&set.omitted),
+            "carried": loads(&set.carried),
+        })
+    }
+
+    fn entries(listing: &Listing) -> Vec<FolderEntry> {
+        listing
+            .entries
+            .iter()
+            .map(|e| match e {
+                Entry::File(p) => FolderEntry::File(PathBuf::from(p)),
+                Entry::UnenteredLink(p) => FolderEntry::UnenteredLink(PathBuf::from(p)),
+            })
+            .collect()
+    }
+
+    /// The text of one listed file, as the host read it; a path the listing holds no text for is an unreadable file.
+    fn reader(listing: &Listing) -> impl Fn(&Path) -> std::io::Result<String> + '_ {
+        move |path: &Path| {
+            let key = path.to_string_lossy();
+            match listing
+                .texts
+                .iter()
+                .find(|t| t.path == key)
+                .map(|t| &t.text)
+            {
+                Some(TextOrError::Ok(text)) => Ok(text.clone()),
+                Some(TextOrError::Err(message)) => Err(std::io::Error::other(message.clone())),
+                None => Err(std::io::Error::other(format!("no text for {key:?}"))),
+            }
+        }
+    }
+
+    fn hook_refs(hooks: &[Hook]) -> Vec<HookRef> {
+        hooks
+            .iter()
+            .map(|h| HookRef {
+                path: h.path.clone(),
+                dir: at(&h.dir),
+                definition: fill(&Value::Object(h.definition.clone()))
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    /// The built-in view's answer to one case, in the golden's shape.
+    fn run(view: &dyn SettingsView, input: &Input) -> Value {
+        let ctx = ctx();
+        let norm = Norm::default();
+        let ok = "the built-in view answers";
+        match &input.call {
+            Call::SettingsLoads { mode } => {
+                let loads = view.loads(mode.host(), &ctx).expect(ok);
+                json!({
+                    "instructions": match loads.instructions {
+                        InstructionLoad::All => "all",
+                        InstructionLoad::BuiltinPrimingOnly => "builtin-priming-only",
+                    },
+                    "skills": loads.skills,
+                    "hooks": loads.hooks,
+                })
+            }
+            Call::SettingsAcceptsSkillName { name, mode } => {
+                json!(view.accepts_skill_name(name, mode.host(), &ctx).expect(ok))
+            }
+            Call::SettingsFolderEntryBlocks { folder } => {
+                json!(view.folder_entry_blocks(&at(folder), &ctx).expect(ok))
+            }
+            Call::SettingsWorkingFolderBlocks { cwd, mode } => {
+                match view
+                    .working_folder_blocks(&at(cwd), mode.host(), &ctx)
+                    .expect(ok)
+                {
+                    Some(r) => reason(&r, &norm),
+                    None => Value::Null,
+                }
+            }
+            Call::SettingsNoticeCodes { mode } => {
+                let codes = view.notice_codes(mode.host(), &ctx).expect(ok);
+                json!({
+                    "omitted": codes.omitted,
+                    "folder_omitted": codes.folder_omitted,
+                    "same_name": codes.same_name,
+                    "hooks_omitted": codes.hooks_omitted,
+                })
+            }
+            Call::SettingsFolderListingAtLaunch { mode } => {
+                json!(view.folder_listing_at_launch(mode.host(), &ctx).expect(ok))
+            }
+            Call::SettingsFolderLoadSet { folder, mode } => {
+                let set = view
+                    .folder_load_set(
+                        &entries(folder),
+                        &reader(folder),
+                        &NoParser,
+                        mode.host(),
+                        &ctx,
+                    )
+                    .expect(ok);
+                load_set(&set, &norm)
+            }
+            Call::SettingsSkillFormat {
+                file_name,
+                folder_name,
+                text,
+                mode,
+                ..
+            } => match view
+                .skill_format(file_name, folder_name, text, &NoParser, mode.host(), &ctx)
+                .expect(ok)
+            {
+                SkillFormat::NotChecked => json!("not-checked"),
+                SkillFormat::Valid { name, description } => {
+                    json!({ "valid": { "name": name, "description": description } })
+                }
+                SkillFormat::Invalid(r) => json!({ "invalid": reason(&r, &norm) }),
+            },
+            Call::SettingsCommandLineArgs { raw } => {
+                match view.command_line_args(&fill(raw), &ctx).expect(ok) {
+                    Ok(args) => {
+                        json!({ "ok": args.iter().map(|a| norm.text(a)).collect::<Vec<_>>() })
+                    }
+                    Err(r) => json!({ "err": reason(&r, &norm) }),
+                }
+            }
+            Call::SettingsCommandLineFits { line } => {
+                let cwd = at(&line.cwd);
+                let config_args: Vec<String> =
+                    line.config_args.iter().map(|a| fill_text(a)).collect();
+                let config_origins: Vec<ConfigOrigin> = line
+                    .config_origins
+                    .iter()
+                    .map(|o| ConfigOrigin {
+                        source: o.source.clone(),
+                        line: o.line,
+                    })
+                    .collect();
+                let hooks = hook_refs(&line.hooks);
+                let command_line = CommandLine {
+                    mode: line.mode.host(),
+                    cwd: &cwd,
+                    extra_args: &line.extra_args,
+                    config_args: &config_args,
+                    config_origins: &config_origins,
+                    hooks: &hooks,
+                    instructions: line.instructions.as_deref(),
+                };
+                match view.command_line_fits(&command_line, &ctx).expect(ok) {
+                    Ok(notices) => {
+                        json!({ "ok": notices.iter().map(|n| reason(n, &norm)).collect::<Vec<_>>() })
+                    }
+                    Err(r) => json!({ "err": reason(&r, &norm) }),
+                }
+            }
+            Call::SettingsInstructionsAppend { mode } => {
+                json!(view.instructions_append(mode.host(), &ctx).expect(ok))
+            }
+            Call::SettingsNativeSkillRoots { places, mode } => {
+                let home = at(&places.home);
+                let cwd = at(&places.cwd);
+                let env = |name: &str| {
+                    places
+                        .env
+                        .iter()
+                        .find(|(k, _)| k == name)
+                        .map(|(_, v)| at(v).to_string_lossy().into_owned())
+                };
+                // The plugin view reads the agent's env from `profile_env` (the native view read `env`): both get the case's.
+                let profile_env: Vec<(String, String)> = places
+                    .env
+                    .iter()
+                    .map(|(k, v)| (k.clone(), at(v).to_string_lossy().into_owned()))
+                    .collect();
+                let roots = view
+                    .native_skill_roots(
+                        &NativePlaces {
+                            home: &home,
+                            cwd: &cwd,
+                            env: &env,
+                            profile_env: &profile_env,
+                        },
+                        mode.host(),
+                        &ctx,
+                    )
+                    .expect(ok);
+                json!({
+                    "fixed": norm.paths(&roots.fixed),
+                    "per_folder": norm.paths(&roots.per_folder),
+                    "project_markers": roots.project_markers,
+                })
+            }
+            Call::SettingsRootSkills { root } => {
+                let set = view
+                    .root_skills(&entries(root), &reader(root), &NoParser, &ctx)
+                    .expect(ok);
+                load_set(&set, &norm)
+            }
+        }
+    }
+
+    /// A load set's answer without the `unsure` rows the host adds for a listed path with a `..`, `.` or root component,
+    ///   which it does not pass to the guest (`settings_view.rs` `folder_listing`) — the native views skipped such a row
+    ///   unseen. The host's own lister never lists one; only the golden's odd-entry cases hold them.
+    fn without_unpassed_odd_entries(mut answer: Value) -> Value {
+        if let Some(unsure) = answer.get_mut("unsure").and_then(Value::as_array_mut) {
+            unsure.retain(|row| {
+                let path = row["path"].as_str().unwrap_or_default();
+                // `..` / `.` / a root as the listing spells it (Norm writes `/`).
+                let odd =
+                    path.starts_with("../") || path.starts_with("./") || path.starts_with('/');
+                !(odd && row["why"].get("unreadable").is_some())
+            });
+        }
+        answer
+    }
+
+    /// Every case of the settings golden but [`PARSER_DEPENDENT`], answered by the built-in plugin's real module, equals
+    ///   the recording — and every one of the 13 exports is replayed for each built-in harness.
+    #[test]
+    fn the_builtin_settings_answers_reproduce_the_settings_golden() {
+        let golden: GoldenFile<Case> = serde_json::from_str(include_str!(
+            "../../engram-dashboard-agent/tests/fixtures/harness-golden/settings.json"
+        ))
+        .expect("the settings golden");
+        let (builtin, _) = Builtin::load(None);
+        let views: Vec<(&str, std::sync::Arc<dyn SettingsView>)> = BUILTIN
+            .iter()
+            .map(|(id, _)| {
+                let view = builtin
+                    .registry
+                    .get(id)
+                    .expect("admitted")
+                    .settings_view(&ctx())
+                    .expect("answered")
+                    .expect("a view");
+                (*id, view)
+            })
+            .collect();
+        let mut exports = std::collections::BTreeSet::new();
+        let results: Vec<Replay> = golden
+            .cases
+            .iter()
+            .filter(|case| {
+                let dependent = PARSER_DEPENDENT.contains(&case.id.as_str());
+                assert!(
+                    !dependent || !case.input.call.front_matter().is_empty(),
+                    "{}: listed as parser-dependent but asks no parser",
+                    case.id
+                );
+                !dependent
+            })
+            .map(|case| {
+                let (_, view) = views
+                    .iter()
+                    .find(|(id, _)| *id == case.input.harness)
+                    .expect("a built-in harness");
+                let export = case.id.split('/').nth(1).unwrap_or_default().to_owned();
+                exports.insert((case.input.harness.clone(), export));
+                Replay::plain(
+                    case.id.clone(),
+                    case.expected.clone(),
+                    without_unpassed_odd_entries(run(&**view, &case.input)),
+                )
+            })
+            .collect();
+        for (id, _) in BUILTIN {
+            let per = exports.iter().filter(|(h, _)| h == id).count();
+            assert_eq!(per, 13, "{id}: exports replayed: {exports:?}");
+        }
+        assert_replay(
+            "settings.json",
+            "(frozen — no regenerate)",
+            OS_DEPENDENT,
+            results,
+        );
+    }
 }

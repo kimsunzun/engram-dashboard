@@ -1,7 +1,7 @@
 //! The codex hook assembly — the one function ([`hook_assembly`]) that turns a launch's hook inputs into what codex
 //! reads: the plan's hook components, the raw settings hooks lines folded with codex's own last-wins rule, and a trust
-//! entry for every handler Engram writes. The check (`command_line_fits`, through the port) and `materialize` call it
-//! through [`super::cmdline::assembled`], so the check counts exactly what goes on the line.
+//! entry for every handler Engram writes. `materialize` calls it through [`super::cmdline::assembled`]; the launch
+//! check asks the built-in plugin's copy, held to the same settings golden (`chat_golden.rs`).
 //!
 //! - **Only what codex reads is written** — codex's 14 events ([`EVENTS`]), a group's `matcher` and `hooks`, and the
 //!   typed handler fields codex normalizes. A handler Engram cannot trust (another event, a type other than
@@ -144,8 +144,8 @@ pub(super) struct HookAssembly {
     /// [`CODEX_HOOKS_LEFT_OFF`] notices in the order met, then one [`CODEX_RAW_HOOKS_TRUSTED`].
     pub(super) notices: Vec<Notice>,
     /// The trimmed keys of the effective raw `state` entries that name a session-flags hook — dropped, because Engram
-    /// writes every session-flags entry itself. Handed back instead of logged here, so the check's repeated calls do
-    /// not repeat the warning (`materialize` logs it).
+    /// writes every session-flags entry itself. Handed back instead of logged here, so the assembly stays pure and
+    /// `materialize` logs it once per launch.
     pub(super) dropped_state_keys: Vec<String>,
 }
 
@@ -206,7 +206,7 @@ fn session_flags_source() -> &'static str {
     }
 }
 
-/// The assembly for `line` (the same input the check counts): `config_args` with their origins, the pass-through
+/// The assembly for `line`: `config_args` with their origins, the pass-through
 /// `extra_args`, the plan's `hooks` and the mode. `Err`, in this order:
 /// - [`CODEX_PASSTHROUGH_HOOKS`] — a hook component is attached or a raw settings line is a hooks line, and a
 ///   pass-through argument sets `hooks` (decided on the inputs, whatever is written);
@@ -246,6 +246,7 @@ pub(super) fn hook_assembly(line: &CommandLine<'_>) -> Result<HookAssembly, Reas
     let (mut hook_args, mut hook_config) = (Vec::new(), None);
     if !built.events.is_empty() || !carried.is_empty() {
         match line.mode {
+            // no production caller since S52.3b chunk 7c (chat fixes the mode to StreamJson); removed with chat.legacy in S52.5
             AgentOutputFormat::Terminal => {
                 hook_args = terminal_lines(&built, &expected, &carried)?;
             }

@@ -1,5 +1,7 @@
 //! The claude settings checks — what claude loads and refuses at launch, pure over the records the host passes in — and
-//! [`merge`], the merge of the one `--settings` file. A port of the agent crate's `backend/claude/settings.rs`.
+//! [`merge`], the merge of the one `--settings` file. A port of the agent crate's native claude settings view, which left
+//! in S52.3b chunk 7c — its answers stay as the frozen `harness-golden/settings.json` that `tests/golden.rs` replays (the
+//! native chat path keeps its own copy of the merge, agent `backend/claude/launch.rs`).
 // ADR-0328
 // ADR-0334
 // ADR-0341

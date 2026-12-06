@@ -883,7 +883,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::config::{LibraryConfig, MountPlace, MountSetting};
     use crate::folder::{
         BoundedIo, FolderListing, FolderOps, FolderStatus, LaunchWaits, SettledSpawn, Spawn,
@@ -1131,7 +1131,7 @@ mod tests {
             let config = config(&base, &state);
             let values = LibraryValues {
                 registry: Arc::clone(&registry),
-                backends: Arc::new(AgentBackends::native()),
+                backends: Arc::new(Registry::builtin_like()),
                 config,
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),

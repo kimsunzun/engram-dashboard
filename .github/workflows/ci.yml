@@ -1527,7 +1527,6 @@ jobs:
           crates/engram-dashboard-agent/src/backend/codex/cmdline.rs
           crates/engram-dashboard-agent/src/backend/codex/launch.rs
           crates/engram-dashboard-agent/src/backend/codex/mod.rs
-          crates/engram-dashboard-agent/src/backend/codex/settings.rs
           crates/engram-dashboard-agent/src/backend/codex/transport.rs
           crates/engram-dashboard-agent/src/backend/mod.rs
           crates/engram-dashboard-agent/src/manager.rs
@@ -1640,7 +1639,6 @@ jobs:
           list=$(cat <<'STD_OS_FILES'
           # test branches only (inside `#[cfg(test)]` modules)
           crates/engram-dashboard-agent/src/backend/codex/launch.rs
-          crates/engram-dashboard-agent/src/backend/codex/settings.rs
           crates/engram-dashboard-agent/src/usage/process.rs
           crates/engram-dashboard-agent/src/usage/scratch.rs
           crates/engram-dashboard-base/src/logging/mod.rs

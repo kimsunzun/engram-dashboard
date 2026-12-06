@@ -2,8 +2,8 @@
 //!
 //! ★The rule this folder sets = codex knowledge lives only in here (ADR-0004)★. The rationale, the gates and
 //! what the gates cannot see are written once in the `backend/claude/mod.rs` header — read it with the names
-//! swapped. The surfaces that leave this folder are the [`crate::backend::AgentHarness`] impl (its settings view
-//! included) and the usage vendor key [`USAGE_VENDOR`] (why it is not a trait slot is in that header too). Terminal mode —
+//! swapped. The surfaces that leave this folder are the [`crate::backend::AgentHarness`] impl (no settings view — the
+//! codex view is the built-in plugin's since S52.3b chunk 7c) and the usage vendor key [`USAGE_VENDOR`] (why it is not a trait slot is in that header too). Terminal mode —
 //! its argv and its session-id recovery by the writer lock the child holds (ADR-0218) — is the built-in plugin's since
 //! S52.3b; this folder serves the app-server chat path (`chat.legacy`) until S52.5.
 //!
@@ -31,6 +31,8 @@
 //!
 //! tauri import 0.
 
+#[cfg(test)]
+mod chat_golden;
 mod cmdline;
 pub(crate) mod decoder;
 // ADR-0420
@@ -39,13 +41,9 @@ mod hook_assembly;
 mod hook_check;
 mod launch;
 pub(crate) mod protocol;
-mod settings;
-// ADR-0218
-pub(crate) mod thread_lock;
 pub(crate) mod transport;
 mod usage;
 
-pub(crate) use settings::CODEX_SETTINGS_CHECK;
 pub(crate) use usage::USAGE_VENDOR;
 
 use std::path::{Path, PathBuf};
@@ -61,7 +59,7 @@ use self::protocol::{
 use self::transport::{AppServerOpen, CodexAppServerTransport};
 use crate::backend::{
     inject_cli_entrance, AgentHarness, CallCtx, FirstTurnSink, HarnessCallError, InputEncoder,
-    SessionIdSink, SettingsView, SpawnParts, TransportShape, TurnClassifier,
+    SessionIdSink, SpawnParts, TransportShape, TurnClassifier,
 };
 use crate::failure::AgentFailureKind;
 use crate::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
@@ -301,7 +299,7 @@ const NEWLINE_REPLACEMENT: &str = "\\n";
 /// The total command-line length `cmd.exe` accepts (UTF-16 code units).
 ///
 /// ★The budget is not our value's alone★ — the policy flags, the pass-through and the overrides share one line, so
-///   the check counts the whole assembled line ([`cmdline::assembled`]).
+///   the launch counts the whole assembled line ([`cmdline::assembled`]).
 // ADR-0215
 const CMD_LINE_LIMIT_UTF16: usize = engram_dashboard_platform::shell::CONSOLE_LINE_LIMIT_UTF16;
 
@@ -877,13 +875,6 @@ impl AgentHarness for CodexBackend {
         } else {
             None
         }
-    }
-
-    fn settings_view(
-        &self,
-        _ctx: &CallCtx,
-    ) -> Result<Option<Arc<dyn SettingsView>>, HarnessCallError> {
-        Ok(Some(Arc::new(settings::CodexSettingsCheck)))
     }
 }
 

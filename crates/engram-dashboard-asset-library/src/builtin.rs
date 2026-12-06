@@ -331,7 +331,7 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::path::{AssetRef, PresetItem};
 
     pub(crate) const DEFAULT_PRESET: &str = "kind: preset\nversion: 1\ndescription: the default\ninstructions:\n  - engram/priming\nsettings:\n  - engram/settings/default\n";
@@ -361,7 +361,7 @@ pub(crate) mod tests {
 
     /// The real registry behind one that answers `claude` loading, then busy, then as itself (`phase` 0 · 1 · 2).
     struct Phases {
-        inner: AgentBackends,
+        inner: Registry,
         phase: std::sync::atomic::AtomicU8,
     }
 
@@ -390,7 +390,7 @@ pub(crate) mod tests {
     fn a_busy_recheck_of_the_default_settings_is_not_kept() {
         let dir = folder(&[("settings/default.yaml", DEFAULT_SETTINGS)]);
         let backends = Phases {
-            inner: AgentBackends::native(),
+            inner: Registry::builtin_like(),
             phase: std::sync::atomic::AtomicU8::new(0),
         };
         let builtins = Builtins::new(Some(dir.path()), &backends);
@@ -418,7 +418,7 @@ pub(crate) mod tests {
     fn a_resolution_s_real_answer_for_the_default_settings_is_kept() {
         let dir = folder(&[("settings/default.yaml", DEFAULT_SETTINGS)]);
         let backends = Phases {
-            inner: AgentBackends::native(),
+            inner: Registry::builtin_like(),
             phase: std::sync::atomic::AtomicU8::new(0),
         };
         let builtins = Builtins::new(Some(dir.path()), &backends);
@@ -432,7 +432,7 @@ pub(crate) mod tests {
             "a loading answer is not kept"
         );
         let real =
-            crate::validate::check_settings(&doc, &AgentBackends::native(), &CallCtx::capped());
+            crate::validate::check_settings(&doc, &Registry::builtin_like(), &CallCtx::capped());
         assert!(builtins.keep_settings(&doc, &real));
         assert!(!harness_unanswered(
             builtins.view(BuiltinId::DefaultSettings).content
@@ -443,7 +443,7 @@ pub(crate) mod tests {
     #[test]
     fn each_builtin_is_read_from_its_own_file_under_the_folder() {
         let dir = full();
-        let builtins = Builtins::new(Some(dir.path()), &AgentBackends::native());
+        let builtins = Builtins::new(Some(dir.path()), &Registry::builtin_like());
         for id in BuiltinId::ALL {
             assert_eq!(builtins.view(id).stand_in, None, "{id:?}");
         }
@@ -500,7 +500,7 @@ pub(crate) mod tests {
     #[test]
     fn the_repo_builtin_folder_reads_without_a_stand_in() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin");
-        let builtins = Builtins::new(Some(&dir), &AgentBackends::native());
+        let builtins = Builtins::new(Some(&dir), &Registry::builtin_like());
         for id in BuiltinId::ALL {
             assert_eq!(builtins.view(id).stand_in, None, "{id:?}");
         }
@@ -544,54 +544,6 @@ pub(crate) mod tests {
         assert!(verdict.problems.is_empty());
     }
 
-    /// The shipped priming, merged the way a launch merges it, passes the codex terminal command-line check (its
-    /// characters and length) — on real launch materials a refusal there blocks every codex terminal launch, where the
-    /// old priming path only warned. The built-in settings carry no codex field, so the priming is the line's only
-    /// instructions and nothing else is added for a plain agent.
-    // ADR-0353
-    // ADR-0361
-    #[test]
-    fn the_shipped_priming_fits_the_codex_terminal_command_line() {
-        use engram_dashboard_agent::backend::settings_check::CommandLine;
-        use engram_dashboard_agent::profile::AgentOutputFormat;
-
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin");
-        let builtins = Builtins::new(Some(&dir), &AgentBackends::native());
-        assert_eq!(builtins.view(BuiltinId::Priming).stand_in, None);
-        let merged = crate::launch::merge_instructions(Some(builtins.priming_text()), &[]);
-        let check = AgentBackends::native()
-            .for_word("codex", &CallCtx::capped())
-            .ready()
-            .expect("codex has a settings check");
-        let line = CommandLine {
-            mode: AgentOutputFormat::Terminal,
-            cwd: Path::new(r"C:\Users\someone\work\project"),
-            extra_args: &[],
-            config_args: &[],
-            config_origins: &[],
-            hooks: &[],
-            instructions: Some(&merged),
-        };
-        assert_eq!(
-            check.command_line_fits(&line, &CallCtx::capped()),
-            Ok(Ok(vec![]))
-        );
-        // ADR-0387: the count form of the launch note fits after the shipped priming, so a codex terminal agent is
-        //   told how many items were left out even when no name can go on its line.
-        for n in [1, 10_000] {
-            let noted = crate::launch::with_note(&merged, &crate::launch::count_note(n));
-            let line = CommandLine {
-                instructions: Some(&noted),
-                ..line
-            };
-            assert_eq!(
-                check.command_line_fits(&line, &CallCtx::capped()),
-                Ok(Ok(vec![])),
-                "{n}"
-            );
-        }
-    }
-
     /// The release manifest (`$ExpectedBuiltins` in `scripts/build-release.ps1`) lists exactly the files of
     /// [`BuiltinId::ALL`] — the direction no other test sees: the test above reads the repo folder through the same
     /// [`file_of`], so a built-in added to the code and the repo but not to the manifest stays green there, and the
@@ -616,7 +568,7 @@ pub(crate) mod tests {
 
     #[test]
     fn without_a_folder_every_builtin_is_an_empty_stand_in_with_no_file() {
-        let builtins = Builtins::new(None, &AgentBackends::native());
+        let builtins = Builtins::new(None, &Registry::builtin_like());
         for id in BuiltinId::ALL {
             let view = builtins.view(id);
             assert_eq!(view.file, None, "{id:?}");
@@ -647,7 +599,7 @@ pub(crate) mod tests {
             ),
             (file_of(BuiltinId::DefaultSettings), "a: 1\n"),
         ]);
-        let builtins = Builtins::new(Some(dir.path()), &AgentBackends::native());
+        let builtins = Builtins::new(Some(dir.path()), &Registry::builtin_like());
         let preset = builtins.view(BuiltinId::DefaultPreset);
         assert_eq!(*preset.kind, ItemKind::Preset, "not broken");
         let ItemContent::Preset { doc, .. } = preset.content else {
@@ -657,7 +609,7 @@ pub(crate) mod tests {
         assert_eq!(preset.file, None);
         let Some((_, ItemContent::Broken { reason })) = yaml_item(
             b"kind: preset\nversion: [\n",
-            &AgentBackends::native(),
+            &Registry::builtin_like(),
             None,
         ) else {
             panic!("the reader refuses it")

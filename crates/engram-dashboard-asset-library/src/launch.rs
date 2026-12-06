@@ -108,6 +108,8 @@ pub const INSTRUCTIONS_FILE: &str = "instructions.md";
 /// Each part is its text without a leading BOM and without trailing line breaks; a source part starts with the line
 /// `<!-- <source path> -->`; parts are joined by one blank line and the result ends with one line break. No part =
 /// the empty string. The launch check measures this text and `prepare` writes it, so the two cannot differ.
+// The fixture `tests/fixtures/shipped-priming-launch-texts.json` pins this text, `with_note` and `count_note` for a
+//   priming-only launch (plugin-host checks it on the built-in codex terminal line) — regenerate it on a change.
 pub fn merge_instructions(priming: Option<&str>, sources: &[(&str, &str)]) -> String {
     let body = |text: &str| {
         text.trim_start_matches('\u{feff}')
@@ -1764,6 +1766,62 @@ mod tests {
         );
     }
 
+    /// The fixture the texts below are pinned in — read by plugin-host `tests/builtin.rs`, which cannot take this crate
+    /// as a dependency (ADR-0439 decision 1), to run the built-in codex terminal command-line check on them.
+    const SHIPPED_PRIMING_TEXTS: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/shipped-priming-launch-texts.json"
+    );
+
+    /// The instructions texts a priming-only launch hands the command-line check: the shipped priming as
+    /// [`merge_instructions`] gives it, then with the count form of the launch note ([`with_note`] · [`count_note`])
+    /// for 1 and 10 000 items. The priming's line ends are LF whatever the checkout wrote (the codex priming value turns
+    /// CRLF and LF into the same `\n`).
+    fn shipped_priming_launch_texts() -> Value {
+        let priming = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin/instructions/priming.md"),
+        )
+        .expect("the shipped priming")
+        .replace("\r\n", "\n");
+        let merged = merge_instructions(Some(&priming), &[]);
+        json!({
+            "about": "asset-library launch.rs merge_instructions / with_note / count_note on the shipped builtin/instructions/priming.md (LF line ends): what a priming-only launch hands the command-line check. Pinned by asset-library test shipped_priming_launch_texts_match_the_fixture (regenerate: ENGRAM_REGENERATE_GOLDEN=1 cargo test -p engram-dashboard-asset-library regenerate_shipped_priming_launch_texts -- --ignored); read by plugin-host tests/builtin.rs.",
+            "texts": [
+                { "id": "merged", "text": merged },
+                { "id": "count-note-1", "text": with_note(&merged, &count_note(1)) },
+                { "id": "count-note-10000", "text": with_note(&merged, &count_note(10_000)) },
+            ],
+        })
+    }
+
+    #[test]
+    fn shipped_priming_launch_texts_match_the_fixture() {
+        let pinned: Value =
+            serde_json::from_str(&fs::read_to_string(SHIPPED_PRIMING_TEXTS).expect("the fixture"))
+                .expect("the fixture parses");
+        assert!(
+            pinned == shipped_priming_launch_texts(),
+            "{SHIPPED_PRIMING_TEXTS} is stale — regenerate it: ENGRAM_REGENERATE_GOLDEN=1 cargo test -p \
+             engram-dashboard-asset-library regenerate_shipped_priming_launch_texts -- --ignored"
+        );
+    }
+
+    /// Writes the fixture of [`shipped_priming_launch_texts`] — only with `ENGRAM_REGENERATE_GOLDEN=1`, so a run that
+    /// includes ignored tests does not rewrite it.
+    #[test]
+    #[ignore]
+    fn regenerate_shipped_priming_launch_texts() {
+        if std::env::var("ENGRAM_REGENERATE_GOLDEN").as_deref() != Ok("1") {
+            eprintln!(
+                "skipped: set ENGRAM_REGENERATE_GOLDEN=1 to regenerate {SHIPPED_PRIMING_TEXTS}"
+            );
+            return;
+        }
+        let text =
+            serde_json::to_string_pretty(&shipped_priming_launch_texts()).expect("serialize");
+        fs::write(SHIPPED_PRIMING_TEXTS, format!("{text}\n")).expect("write the fixture");
+    }
+
     #[test]
     fn the_hash_is_the_lowercase_hex_sha256_of_the_bytes() {
         assert_eq!(
@@ -1892,7 +1950,7 @@ mod tests {
     use engram_dashboard_base::sync::write;
 
     use crate::backends::fake::{Registry, Scripted};
-    use crate::backends::{AgentBackends, Backends};
+    use crate::backends::Backends;
     use crate::folder::LIST_CAP;
     use crate::folder::{
         BoundedIo, FolderOps, LaunchWaits, SettledSpawn, Spawn, StdFolderOps, IO_LIMIT, TIMEOUT,
@@ -2261,7 +2319,7 @@ mod tests {
     impl Default for Setup {
         fn default() -> Self {
             Setup {
-                backends: Arc::new(AgentBackends::native()),
+                backends: Arc::new(Registry::builtin_like()),
                 waits: waits(10_000, 2_000),
                 list_cap: LIST_CAP,
                 merges: Merges::Run,
@@ -3050,8 +3108,9 @@ mod tests {
         }
     }
 
+    /// A skill the harness's format check refuses (the codex stand-in's: an empty description) blocks the check.
     #[test]
-    fn a_codex_json_skill_with_an_empty_description_blocks_the_check() {
+    fn a_skill_the_harness_format_check_refuses_blocks_the_check() {
         let w = World::new();
         w.put(
             "lib/skills/e/SKILL.md",
@@ -3182,10 +3241,11 @@ mod tests {
             .map(|file| fs::read_to_string(file).unwrap())
     }
 
-    /// claude appends: with no instruction text of Engram's own, the note alone is written (and carried) — the named
-    /// form, one line per skipped item, the folder as a folder, an attached preset as attached.
+    /// A harness whose instructions append (the claude stand-in): with no instruction text of Engram's own, the note
+    /// alone is written (and carried) — the named form, one line per skipped item, the folder as a folder, an attached
+    /// preset as attached.
     #[test]
-    fn a_claude_note_names_every_skipped_item_and_a_note_alone_is_written() {
+    fn an_appending_harness_note_names_every_skipped_item_and_a_note_alone_is_written() {
         let w = World::new();
         let gone = w.at("gone");
         w.put(
@@ -3232,10 +3292,10 @@ mod tests {
         );
     }
 
-    /// codex terminal: the names go on its line when they can (named form); a name its line cannot carry gives the
-    /// count form — singular and plural.
+    /// A terminal command line (the codex stand-in's): the names go on its line when they can (named form); a name its
+    /// line cannot carry gives the count form — singular and plural.
     #[test]
-    fn a_codex_terminal_note_is_named_when_the_line_carries_the_names_else_counted() {
+    fn a_terminal_note_is_named_when_the_line_carries_the_names_else_counted() {
         let w = World::new();
         w.put(
             "lib/P.yaml",
@@ -3281,10 +3341,10 @@ mod tests {
         );
     }
 
-    /// codex replaces the user's own instructions, so a codex agent with no instruction text of Engram's own gets no
-    /// note — none at all, or a whitespace-only priming (blank as codex reads it); the notice still names the skip.
+    /// A harness whose instructions replace the user's own (the codex stand-in), with no instruction text of Engram's
+    /// own, gets no note — none at all, or a whitespace-only priming (blank); the notice still names the skip.
     #[test]
-    fn codex_with_no_instruction_text_of_its_own_gets_no_note() {
+    fn a_replacing_harness_with_no_instruction_text_of_its_own_gets_no_note() {
         let w = World::new();
         w.put(
             "lib/P.yaml",
@@ -3387,7 +3447,7 @@ mod tests {
     #[test]
     fn settings_answered_while_loading_are_re_read_once_the_load_is_over() {
         let backends = Arc::new(LoadingUntil {
-            inner: Registry::real_and(Vec::new()),
+            inner: Registry::builtin_like_and(Vec::new()),
             loaded: AtomicBool::new(false),
             asked: AtomicUsize::new(0),
         });
@@ -3440,7 +3500,7 @@ mod tests {
     #[test]
     fn a_loading_verdict_stored_after_the_recheck_never_shows_once_the_harness_answers() {
         let backends = Arc::new(LoadingUntil {
-            inner: Registry::real_and(Vec::new()),
+            inner: Registry::builtin_like_and(Vec::new()),
             loaded: AtomicBool::new(false),
             asked: AtomicUsize::new(0),
         });
@@ -3485,7 +3545,7 @@ mod tests {
     #[test]
     fn a_real_answer_for_a_late_loading_verdict_is_written_back() {
         let backends = Arc::new(LoadingUntil {
-            inner: Registry::real_and(Vec::new()),
+            inner: Registry::builtin_like_and(Vec::new()),
             loaded: AtomicBool::new(false),
             asked: AtomicUsize::new(0),
         });
@@ -3547,7 +3607,7 @@ mod tests {
     #[test]
     fn a_write_back_never_overwrites_a_newer_read() {
         let backends = Arc::new(LoadingUntil {
-            inner: Registry::real_and(Vec::new()),
+            inner: Registry::builtin_like_and(Vec::new()),
             loaded: AtomicBool::new(false),
             asked: AtomicUsize::new(0),
         });
@@ -3637,7 +3697,7 @@ mod tests {
     #[test]
     fn a_launch_check_asks_the_registry_within_the_budget_it_is_handed() {
         let backends = Arc::new(DeadlineSeen {
-            inner: Registry::real_and(Vec::new()),
+            inner: Registry::builtin_like_and(Vec::new()),
             seen: Mutex::new(Vec::new()),
         });
         let w = World::with(Setup {
@@ -3812,11 +3872,10 @@ mod tests {
         (w, codex)
     }
 
-    /// A preset's `hooks:` written by hand, as a launch with the real backends meets it: claude and codex load hook
-    /// components in both modes, so each plan carries the hook with no notice (a plain command handler on a codex
-    /// event — the codex assembly leaves nothing off).
+    /// A preset's `hooks:` written by hand reaches every mode that loads hooks (both stand-ins, both modes): each plan
+    /// carries the hook with no notice.
     #[test]
-    fn a_hand_written_hooks_section_reaches_claude_and_codex_in_every_mode() {
+    fn a_hand_written_hooks_section_reaches_every_mode_that_loads_hooks() {
         let w = World::new();
         w.put("lib/hooks/notify/hooks.json", &hook_json("node x.js"));
         w.put(
@@ -3932,11 +3991,11 @@ mod tests {
         );
     }
 
-    /// A real claude launch whose hook uses the placeholder in a folder whose path holds a `$` that does not end a
-    /// component is blocked on that entry — the check refuses what the claude rewrite would refuse.
+    /// A real launch whose hook uses the placeholder in a folder whose path holds a `$` that does not end a component is
+    /// blocked on that entry — the check refuses what the placeholder rewrite would refuse.
     // ADR-0420
     #[test]
-    fn a_real_claude_launch_blocks_on_a_hook_whose_folder_the_rewrite_would_refuse() {
+    fn a_real_launch_blocks_on_a_hook_whose_folder_the_placeholder_rewrite_would_refuse() {
         let w = World::new();
         w.put(
             "lib/hooks/no$tify/hooks.json",
@@ -4231,7 +4290,7 @@ mod tests {
     #[test]
     fn a_program_takes_the_noop_plan_without_asking_the_registry() {
         let w = World::with(Setup {
-            backends: Arc::new(Registry::real_and(vec![Scripted::new("shell")])),
+            backends: Arc::new(Registry::builtin_like_and(vec![Scripted::new("shell")])),
             ..Setup::default()
         });
         w.put("lib/rules/a.md", "A");
@@ -4331,7 +4390,7 @@ mod tests {
     #[test]
     fn notice_codes_come_from_the_port_of_a_backend_no_code_here_names() {
         let w = World::with(Setup {
-            backends: Arc::new(Registry::real_and(vec![Scripted::new("gemini")])),
+            backends: Arc::new(Registry::builtin_like_and(vec![Scripted::new("gemini")])),
             ..Setup::default()
         });
         let folder = w.folder("rules", &[("RULES.md", "r")]);
@@ -4366,8 +4425,10 @@ mod tests {
         assert!(plan.instructions.is_empty());
     }
 
+    /// A harness that reads its folder entries itself (the claude stand-in) gets the folder, carries no source from it
+    /// and lists nothing.
     #[test]
-    fn a_claude_plan_with_a_claude_md_folder_carries_no_folder_source_and_lists_nothing() {
+    fn a_harness_that_reads_its_folders_itself_carries_no_folder_source_and_lists_nothing() {
         let w = World::new();
         let folder = w.folder("rules", &[("CLAUDE.md", "c")]);
         w.put("lib/P.yaml", &preset(&[], &[], &[], &[&folder]));

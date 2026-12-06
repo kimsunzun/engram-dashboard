@@ -706,8 +706,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::backends::fake::WordBackends;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::{Registry, WordBackends};
     use crate::path::{BuiltinId, LibPath};
 
     /// An absolute folder path: the Windows spelling where it is absolute, else a Unix one (no OS `cfg` in this crate).
@@ -1055,7 +1054,7 @@ mod tests {
             &preset(
                 "skills:\n- {path: a, harness: CODEX}\n- {path: b, harness: claude}\n- {path: c, harness: fakebe}\n",
             ),
-            &AgentBackends::native(),
+            &Registry::builtin_like(),
         )
         .unwrap();
         assert_eq!(doc.skills.len(), 2);

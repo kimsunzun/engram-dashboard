@@ -31,7 +31,8 @@
 //! ## Exit labels (stdout and stderr — no silent skip)
 //! - `SKIPPED` exit 0 — `claude --version` could not start or exited unsuccessfully (the claude CLI is absent) — asked
 //!   once before any spawn (after the config gates), and again when an agent does not start.
-//! - `SETUP-SKIP` exit 1 — infrastructure the case requires is missing (a CLI path but the control plane CLI is not built).
+//! - `SETUP-SKIP` exit 1 — infrastructure the case requires is missing (a CLI path but the control plane CLI is not built;
+//!   the built-in plugin module is not built — `node scripts/build-plugins.mjs`; it answers the built-in ids' settings).
 //! - `SETUP-FAIL` exit 1 — an argument error (before any spawn) · a launch that would not carry the built-in priming:
 //!   a blocked launch check, any `builtin-unavailable` notice (a missing or unreadable priming file, or a partial
 //!   `--builtin-dir` that would launch unprimed or without its settings — ADR-0361 stand-ins), or a plan without the
@@ -558,13 +559,21 @@ async fn run() -> i32 {
     let profiles = Arc::new(ProfileRegistry::new(Arc::new(FileProfileStore::new(
         profile_dir.clone(),
     ))));
+    let registry = Arc::new(ControlRegistry::new());
+    let harnesses = match builtin_harnesses(&data_dir, registry.clone()) {
+        Ok(harnesses) => harnesses,
+        Err(why) => {
+            remove_dirs(&dirs);
+            return setup_skip(&format!("{why} (case={case_label})"));
+        }
+    };
     let library = Arc::new(build_library_service(
         profiles.clone(),
         Some(builtin_dir.clone()),
         data_dir.join("launch"),
         LibraryHost::process(),
         library_start(&data_dir),
-        Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+        harnesses.clone(),
     ));
     let profile_a = agent_profile(NAME_A, &args.model, &ws_a);
     let profile_b = agent_profile(NAME_B, &args.model, &ws_b);
@@ -623,7 +632,6 @@ async fn run() -> i32 {
         std::env::set_var("ENGRAM_DISALLOW_MCP_SEND", "1");
         eprintln!("[roundtrip] --disallow-mcp → MCP send grant removed (CLI-only measurement, ENGRAM_DISALLOW_MCP_SEND=1)");
     }
-    let registry = Arc::new(ControlRegistry::new());
     let observer = Arc::new(CapturingObserver::new());
     registry.set_delivery_observer(observer.clone());
 
@@ -697,7 +705,7 @@ async fn run() -> i32 {
             Arc::new(engram_dashboard_daemon::control::commands::NoInputLeases),
             Arc::new(engram_dashboard_daemon::control::commands::NoUsageLimits),
             library,
-            std::sync::Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            harnesses.clone(),
         ),
     ));
     // MessagingService assembly (3-way send branch · flush), wrapping the manager as a DeliveryPort. No flush sink is wired (NoopStatus), so parking scenarios take only the direct path; the seed goes to a live recipient (delivered).
@@ -1076,6 +1084,43 @@ fn print_delivery_census(observer: &CapturingObserver) {
             obs.error.as_deref().unwrap_or("-")
         );
     }
+}
+
+/// The daemon's harness registry over the repo's `plugins\` (the built-in plugin, built by `node scripts/build-plugins.mjs`),
+/// its modules loaded — the port the library asks for the built-in ids' settings views, as the daemon builds it (the native
+/// harnesses have none since S52.3b chunk 7c, so without it a launch plan is never real). `control` = the secret check's
+/// live bearers. `Err` = a built-in harness did not load (the module is not built). The wasm cache lives under the temp
+/// folder across runs.
+fn builtin_harnesses(
+    data_dir: &Path,
+    control: Arc<ControlRegistry>,
+) -> Result<Arc<dyn engram_dashboard_agent::harness_lookup::HarnessLookup>, String> {
+    use engram_dashboard_daemon::harnesses::{DaemonBearers, DaemonHarnesses, RESERVED_IDS};
+    use engram_dashboard_plugin_host::{
+        HarnessRegistry, HostEngine, PluginFolders, PluginState, Trust,
+    };
+    let registry = Arc::new(HarnessRegistry::scan_reserving(
+        &PluginFolders {
+            install: Some(repo_root_from_manifest().join("plugins")),
+            data: data_dir.join("plugins"),
+            data_root: data_dir.to_path_buf(),
+        },
+        &RESERVED_IDS,
+        Trust::BuiltinOnly,
+    ));
+    registry.set_live_bearers(Arc::new(DaemonBearers::new(control, String::new())));
+    let cache = std::env::temp_dir().join("engram-roundtrip-wasm-cache");
+    let engine = HostEngine::new(Some(&cache)).map_err(|e| format!("the wasm engine: {e}"))?;
+    registry.load_modules(&engine);
+    for id in ["claude", "codex"] {
+        let state = registry.get(id).map(|h| h.state());
+        if state != Some(PluginState::Ready) {
+            return Err(format!(
+                "the built-in {id} harness did not load ({state:?}) — run: node scripts/build-plugins.mjs"
+            ));
+        }
+    }
+    Ok(Arc::new(DaemonHarnesses(registry)))
 }
 
 /// This harness always runs inside the source tree via `cargo run`, so `CARGO_MANIFEST_DIR` can be trusted (unlike the production daemon's exe walk-up).
@@ -1518,8 +1563,25 @@ mod tests {
                 env: Arc::new(|_| None),
             },
             library_start(root),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            test_harnesses(),
         )
+    }
+
+    /// [`builtin_harnesses`], loaded once for the test run (the module compiles once).
+    fn test_harnesses() -> Arc<dyn engram_dashboard_agent::harness_lookup::HarnessLookup> {
+        static HARNESSES: std::sync::OnceLock<
+            Arc<dyn engram_dashboard_agent::harness_lookup::HarnessLookup>,
+        > = std::sync::OnceLock::new();
+        HARNESSES
+            .get_or_init(|| {
+                let data = std::env::temp_dir().join(format!(
+                    "engram-roundtrip-test-plugins-{}",
+                    std::process::id()
+                ));
+                builtin_harnesses(&data, Arc::new(ControlRegistry::new()))
+                    .expect("the built-in harnesses")
+            })
+            .clone()
     }
 
     /// `check_builtin` over `kits` for the run's two agents, as `run` calls it.

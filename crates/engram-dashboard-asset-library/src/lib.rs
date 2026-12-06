@@ -3101,7 +3101,7 @@ mod tests {
     use engram_dashboard_base::sync::wait_timeout;
 
     use super::*;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::excerpt::excerpt;
     use crate::folder::{
         FolderListing, FolderOps, LaunchWaits, SettledSpawn, Spawn, ThreadSpawn, IO_LIMIT, LIST_CAP,
@@ -3612,7 +3612,7 @@ mod tests {
         };
         let values = LibraryValues {
             registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
-            backends: Arc::new(AgentBackends::native()),
+            backends: Arc::new(Registry::builtin_like()),
             config,
             default_root: PathBuf::from("/default-library"),
             daemon_id: "test-daemon".to_owned(),
@@ -3690,7 +3690,7 @@ mod tests {
             LibraryConfig::mounted(Path::new("/state"), mounts.iter().map(mount).collect());
         let values = LibraryValues {
             registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
-            backends: Arc::new(AgentBackends::native()),
+            backends: Arc::new(Registry::builtin_like()),
             config,
             default_root: PathBuf::from("/default-library"),
             daemon_id: "test-daemon".to_owned(),
@@ -6279,8 +6279,9 @@ claude: {changed: true}
         assert!(resolution.blocked().is_some());
     }
 
+    /// The agent's mode decides whether its skills are judged (the codex stand-in checks them in chat only).
     #[test]
-    fn a_codex_agents_mode_decides_whether_its_skills_are_judged() {
+    fn an_agents_mode_decides_whether_its_skills_are_judged() {
         let store = TestStore::new(&["/lib"]);
         store.mem("/lib").file(
             "P.yaml",
@@ -6460,7 +6461,7 @@ claude: {changed: true}
             );
             let values = LibraryValues {
                 registry,
-                backends: Arc::new(AgentBackends::native()),
+                backends: Arc::new(Registry::builtin_like()),
                 config: config::load(&self.state()),
                 default_root: self.default_root.clone(),
                 daemon_id: "daemon-1".to_owned(),
@@ -11381,7 +11382,7 @@ claude: {changed: true}
         let mounts = vec![mount("library", "/lib"), mount("team", "/team")];
         let values = LibraryValues {
             registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
-            backends: Arc::new(AgentBackends::native()),
+            backends: Arc::new(Registry::builtin_like()),
             config: LibraryConfig::mounted(Path::new("/state"), mounts),
             default_root: PathBuf::from("/default-library"),
             daemon_id: "test-daemon".to_owned(),

@@ -1,7 +1,8 @@
 //! The codex command-line guard and budget — what a codex launch command line can carry and whether it fits in
-//! cmd's 8191 UTF-16 units. Shared by the settings-check port (`settings.rs`) and the launch translation, so the
-//! check and the launch count the same line the same way: both call [`assembled`], which counts the line the hook
+//! cmd's 8191 UTF-16 units. The launch translation (`launch.rs`) calls [`assembled`], which counts the line the hook
 //! assembly gives (`hook_assembly.rs`) — the raw settings without their hooks lines, then the terminal hook lines.
+//! The launch check asks the built-in plugin's codex view instead; `chat_golden.rs` replays the settings golden the
+//! guest also replays against these functions, so the check and the chat launch count the same line the same way.
 //!
 //! ★The count is an upper bound, never the real length★ — it does not copy either quoting rule (std `append_arg` in
 //!   JSON mode, portable-pty `append_quoted` in terminal mode) but bounds both: per argument its UTF-16 length, plus
@@ -11,8 +12,6 @@
 //!   fixed bound.
 // ADR-0337
 
-use std::path::Path;
-
 use engram_dashboard_platform::shell::text_is_cli_safe;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -20,7 +19,6 @@ use uuid::Uuid;
 use super::hook_assembly::{
     hook_assembly, hooks_line_readable, is_hooks_line, HookAssembly, TERMINAL_HOOK_BUDGET_ADVICE,
 };
-use super::settings::{config_lines, reason, split_config_line};
 use super::{
     mcp_override_value, APPROVAL_FLAG, APPROVAL_ON_REQUEST, APP_SERVER_STDIO_FLAG,
     APP_SERVER_SUBCOMMAND, CD_FLAG, CMD_LINE_LIMIT_UTF16, CODEX_PROGRAM, CONFIG_OVERRIDE_FLAG,
@@ -122,28 +120,6 @@ pub(super) fn priming_value(text: &str) -> Result<String, PrimingRefusal> {
     Ok(format!("{DEVELOPER_INSTRUCTIONS_KEY}='{single_line}'"))
 }
 
-/// Whether the terminal `--cd` value reaches codex as the folder it names — `false` when it is not UTF-8 (the line is
-/// text), holds two or more `%` (cmd expands `%NAME%` even inside quotes), holds a `"` (it would end portable-pty's
-/// quotes early; Win32 forbids it in a name, so no real folder is lost), holds a control character (an LF cuts the
-/// line), or holds one of `& ^ | < >` with no space (U+0020). The one rule of both the launch translation and the
-/// port's `working_folder_blocks`.
-///
-/// ★A single `%` passes★ — cmd keeps a lone `%`, the shim's `%*` is not expanded again, and nothing else on the line
-///   holds a `%` to pair with it (the preset lines and the priming refuse it); only `extra_args` could.
-/// ★`& ^ | < >` pass with a space★ — portable-pty then wraps the whole value in quotes, and cmd takes them literally
-///   inside quotes; the same reasoning as [`priming_value`]. Every other cmd-related refusal is left out on
-///   purpose: block only what breaks the launch.
-// ADR-0353
-pub(super) fn cwd_reaches_codex_unchanged(cwd: &Path) -> bool {
-    let Some(text) = cwd.to_str() else {
-        return false;
-    };
-    let quoted_on_the_line = text.contains(' ');
-    text.matches('%').count() < 2
-        && !text.chars().any(|c| c == '"' || c.is_control())
-        && (quoted_on_the_line || !text.contains(['&', '^', '|', '<', '>']))
-}
-
 /// [`fits_with`] of `line` as it is — every raw line counted, no hook line: the line before the hook assembly.
 #[cfg(test)]
 pub(super) fn fits(line: &CommandLine<'_>) -> Result<(), Reason> {
@@ -152,8 +128,8 @@ pub(super) fn fits(line: &CommandLine<'_>) -> Result<(), Reason> {
 
 /// The hook assembly of `line` ([`hook_assembly`]) when the command line it gives fits ([`fits_with`] over the
 /// assembly's non-hook `config_args` and, in terminal mode, its `hook_args` right after them — JSON mode counts no
-/// hook line, the thread config carries the hooks). The one entry point of the check (its notices) and
-/// `materialize` (its lines), so both count the same line.
+/// hook line, the thread config carries the hooks). What `materialize` puts on the line; its notices are the
+/// answer the built-in plugin's check gives for the same line (`chat_golden.rs`).
 ///
 /// `Err` = the assembly's refusal, or [`fits_with`]'s.
 // ADR-0337
@@ -226,6 +202,7 @@ fn needed_with(
     hook_args: &[String],
 ) -> Result<usize, Reason> {
     let on_the_line = match line.mode {
+        // no production caller since S52.3b chunk 7c (chat fixes the mode to StreamJson); removed with chat.legacy in S52.5
         AgentOutputFormat::Terminal => line.instructions,
         AgentOutputFormat::StreamJson => None,
     };
@@ -268,6 +245,7 @@ fn counted_args_with(
     hook_args: &[String],
 ) -> Vec<String> {
     let mut args: Vec<String> = match line.mode {
+        // no production caller since S52.3b chunk 7c (chat fixes the mode to StreamJson); removed with chat.legacy in S52.5
         AgentOutputFormat::Terminal => vec![
             RESUME_SUBCOMMAND.to_owned(),
             Uuid::nil().hyphenated().to_string(),
@@ -290,6 +268,52 @@ fn counted_args_with(
     // A URL of `MCP_URL_BUDGET` plain characters costs exactly the bound a real URL is held to.
     args.push(mcp_override_value(&"u".repeat(MCP_URL_BUDGET)));
     args
+}
+
+/// A launch refusal reason.
+pub(super) fn reason(code: &str, args: Value, line: Option<u32>) -> Reason {
+    Reason {
+        code: code.to_owned(),
+        args,
+        line,
+    }
+}
+
+/// The `key=value` strings of one raw codex value. `Err` = not an array of strings.
+fn config_lines(raw: &Value) -> Result<Vec<&str>, Reason> {
+    let Value::Array(items) = raw else {
+        return Err(reason("codex-config-not-a-list", json!({}), None));
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            item.as_str()
+                .ok_or_else(|| reason("codex-config-not-a-list", json!({ "index": index }), None))
+        })
+        .collect()
+}
+
+/// Whether codex can split one `-c` line (at the first `=`, the key trimmed). `Err` = no `=`, an empty key, or a line
+/// that starts with `-` after trimming. codex exits at startup on the first two. A bare line starting
+/// with `-` is likely read by clap as an option (inferred: codex's `-c` does not set `allow_hyphen_values`); one with leading
+/// whitespace would reach codex, but no codex key starts with `-`, so it is refused too.
+fn split_config_line(index: usize, line: &str) -> Result<(), Reason> {
+    let invalid = || {
+        reason(
+            "codex-config-line-invalid",
+            json!({ "index": index, "line": line }),
+            None,
+        )
+    };
+    if line.trim_start().starts_with('-') {
+        return Err(invalid());
+    }
+    let (key, _) = line.split_once('=').ok_or_else(invalid)?;
+    if key.trim().is_empty() {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -166,8 +166,8 @@ pub trait AgentHarness: Send + Sync {
     ///   (`prompts/agent-priming-cli.md`) was deleted in commit `2ef6902`. A non-MCP spawn gets no instructions, and the
     ///   consistency invariant above holds by **teaching nothing** (a document that describes a missing tool is a lie;
     ///   silence is not — ADR-0209 decision 3). The priming comes only from the launch materials, and the tripwire
-    ///   `tests::every_backend_with_a_settings_check_has_what_the_priming_teaches` keeps every backend that can take it
-    ///   MCP- and mail-capable (ADR-0370).
+    ///   `every_builtin_harness_with_a_settings_view_takes_mcp_and_mail` (plugin-host `tests/builtin.rs`) keeps every
+    ///   built-in harness that can take it MCP- and mail-capable (ADR-0370).
     ///
     /// ★Relation to `supports_control_channel`★: that is "does it **call** provision"; this is "among the channels provision attaches,
     ///   **can it plug in MCP**" — orthogonal. Claude and codex are both true here (codex's attachment is not a file — table above), shell

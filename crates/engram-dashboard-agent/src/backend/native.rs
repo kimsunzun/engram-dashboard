@@ -2,9 +2,10 @@
 //! native implementation of `Program` launches. The daemon serves these ids from the built-in plugin and reaches the native
 //! code as the plugin manifest's chat mechanism ([`legacy_chat`]), through `harness_for_encoder` and through the usage
 //! wire's word mapping. Terminal mode of these ids is the built-in plugin's since S52.3b: a native harness refuses a
-//! terminal launch ([`super::refuse_native_terminal`]). The ids no plugin but the built-in one may claim are the daemon's
-//! (`harnesses::RESERVED_IDS`).
-//! [`NativeHarnesses`] is the native-only port for assemblies that scan no plugin folder — chat mode only.
+//! terminal launch ([`super::refuse_native_terminal`]). A native harness has no settings view either: the built-in ids'
+//! views are the built-in plugin's since S52.3b chunk 7c. The ids no plugin but the built-in one may claim are the
+//! daemon's (`harnesses::RESERVED_IDS`).
+//! [`NativeHarnesses`] is the native-only port for assemblies that scan no plugin folder — chat mode only, no settings view.
 //!
 //! ★The one place outside the harness folders that names a native harness★ (with `pub mod` · `pub use` in `backend/mod.rs`):
 //!   the registrations, the chat mechanism words, the usage vendor keys and the encoder exception below.
@@ -136,7 +137,8 @@ pub fn native_registration(id: &str) -> Option<&'static NativeRegistration> {
     REGISTRATIONS.iter().find(|r| r.id == id)
 }
 
-/// The native-only port — every native harness is ready (chat mode only), every other id unknown. For assemblies that scan
+/// The native-only port — every native harness is ready (chat mode only, no settings view: the asset library sees its
+///   ids as unknown words), every other id unknown. For assemblies that scan
 ///   no plugin folder (smoke bins · tests · the manager's default); production plugs the daemon's registry.
 // ADR-0441
 #[derive(Debug, Clone, Copy, Default)]

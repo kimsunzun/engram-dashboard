@@ -1,8 +1,9 @@
 //! Backend settings-check port — the settings knowledge that differs per backend (what a mode loads · folder-entry
 //! path guard · working-folder guard · launch notice codes · folder load set · skill format · command-line guard and
 //! budget, with the notices of the line and the subject of a refusal · whether its instructions append or replace ·
-//! the backend's own skill folders), in one trait. The
-//! registry is [`super::settings_checks`] / [`super::settings_check_for`].
+//! the backend's own skill folders), in one trait. A harness hands its view out through
+//! [`super::AgentHarness::settings_view`]; the built-in harnesses' views are the built-in plugin's (plugin-host
+//! `PluginSettingsView`) — the agent crate implements none since S52.3b chunk 7c.
 //!
 //! ★No schema check★: a settings value is handed to the CLI as it is and the CLI judges it by its own rules — the
 //!   port answers only what Engram's own assembly of the launch materials needs.
@@ -18,10 +19,8 @@
 // ADR-0334
 // ADR-0004
 
-use std::ffi::OsStr;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use engram_dashboard_platform::fs::same_path;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -33,8 +32,8 @@ use crate::profile::AgentOutputFormat;
 /// One backend's settings knowledge. Implementations are stateless singletons.
 ///
 /// ★Every method but [`SettingsView::backend`] takes the caller's [`CallCtx`] and answers [`HarnessCallError`] when the
-///   harness cannot answer★ — the shape a guest-backed view (S52.3b) needs, settled once (ADR-0441 decision 4). A native
-///   view always answers `Ok` ([`crate::infallible_settings_view!`]); a caller maps an `Err` to its failure answer (the launch
+///   harness cannot answer★ — the shape a guest-backed view (S52.3b) needs, settled once (ADR-0441 decision 4). A test
+///   view may always answer `Ok` ([`crate::infallible_settings_view!`]); a caller maps an `Err` to its failure answer (the launch
 ///   check fails closed with "agent harness unavailable: <reason>", preset editing shows the notice — never an
 ///   unknown-word problem).
 // ADR-0441
@@ -177,8 +176,8 @@ pub trait SettingsView: Send + Sync {
 }
 
 /// The [`SettingsView`] of a view `$ty` that cannot fail — its answers are its own inherent methods of the same names and
-///   arguments (without the context), and every call answers `Ok` with that value. The native harnesses use it (a native
-///   view has no deadline to miss and does not trap), and so can test views. A `$ty` without its own `backend` does not
+///   arguments (without the context), and every call answers `Ok` with that value — for test views (the asset library's
+///   fakes); no harness of this crate has a settings view since S52.3b chunk 7c. A `$ty` without its own `backend` does not
 ///   compile: the call would resolve to this trait method and recurse.
 // ADR-0441
 #[macro_export]
@@ -605,21 +604,6 @@ pub enum UnsureWhy {
     HookKeys,
     /// A command folder that holds a `skill.md` — the backend keeps only that file of the folder.
     SkillFileInCommandFolder,
-}
-
-/// The components of a listed path — `None` = it has a component other than a normal one.
-pub(super) fn normal_parts(path: &Path) -> Option<Vec<&OsStr>> {
-    path.components()
-        .map(|component| match component {
-            Component::Normal(part) => Some(part),
-            _ => None,
-        })
-        .collect()
-}
-
-/// A name the backend opens by a joined path — the OS decides whether case matters.
-pub(super) fn is(part: &OsStr, name: &str) -> bool {
-    same_path(Path::new(part), Path::new(name))
 }
 
 #[cfg(test)]

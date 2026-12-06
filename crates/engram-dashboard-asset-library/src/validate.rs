@@ -83,7 +83,6 @@ mod tests {
 
     use super::*;
     use crate::backends::fake::{Registry, Scripted, WordBackends};
-    use crate::backends::AgentBackends;
     use crate::format::parse_settings;
 
     /// A settings file whose first raw field is on line 3.
@@ -101,14 +100,14 @@ mod tests {
     }
 
     fn codex() -> std::sync::Arc<dyn SettingsView> {
-        AgentBackends::native()
+        Registry::builtin_like()
             .for_word("codex", &CallCtx::capped())
             .ready()
             .expect("codex is registered")
     }
 
     fn claude() -> std::sync::Arc<dyn SettingsView> {
-        AgentBackends::native()
+        Registry::builtin_like()
             .for_word("claude", &CallCtx::capped())
             .ready()
             .expect("claude is registered")
@@ -148,9 +147,9 @@ mod tests {
         );
     }
 
-    /// The codex port's three refusals reach the verdict with the field's line and the port's own reason.
+    /// The port's refusals (the codex stand-in's three) reach the verdict with the field's line and the port's own reason.
     #[test]
-    fn a_codex_field_the_command_line_cannot_carry_is_a_problem_at_its_line() {
+    fn a_field_the_command_line_guard_refuses_is_a_problem_at_its_line() {
         for (body, code, args) in [
             (
                 "codex:\n  model: o3\n",
@@ -175,7 +174,7 @@ mod tests {
         ] {
             let verdict = check_settings(
                 &settings(body),
-                &AgentBackends::native(),
+                &Registry::builtin_like(),
                 &CallCtx::capped(),
             );
             assert_eq!(
@@ -194,12 +193,12 @@ mod tests {
     }
 
     #[test]
-    fn a_codex_field_the_command_line_can_carry_is_no_problem() {
+    fn a_field_the_command_line_guard_passes_is_no_problem() {
         for body in ["codex: []\n", "codex: [model=o3, \"p0.q='a b'\"]\n"] {
             assert_eq!(
                 check_settings(
                     &settings(body),
-                    &AgentBackends::native(),
+                    &Registry::builtin_like(),
                     &CallCtx::capped()
                 ),
                 SettingsVerdict::default(),
@@ -208,9 +207,10 @@ mod tests {
         }
     }
 
-    /// claude puts no settings on its command line — its raw field is never refused, whatever it holds.
+    /// A harness that puts no settings on its command line (the claude stand-in) never refuses its raw field, whatever it
+    /// holds.
     #[test]
-    fn a_claude_field_of_any_value_is_no_problem() {
+    fn a_field_of_a_harness_without_a_command_line_guard_is_no_problem() {
         for body in [
             "claude:\n  model: opus\n",
             "claude: 5\n",
@@ -221,7 +221,7 @@ mod tests {
             assert_eq!(
                 check_settings(
                     &settings(body),
-                    &AgentBackends::native(),
+                    &Registry::builtin_like(),
                     &CallCtx::capped()
                 ),
                 SettingsVerdict::default(),
@@ -246,7 +246,7 @@ mod tests {
         ));
         assert_eq!(doc.raw.len(), 2);
         assert_eq!(
-            check_settings(&doc, &AgentBackends::native(), &CallCtx::capped()),
+            check_settings(&doc, &Registry::builtin_like(), &CallCtx::capped()),
             SettingsVerdict { problems: vec![] }
         );
     }
@@ -269,7 +269,7 @@ mod tests {
             SettingsVerdict::default()
         );
         assert_eq!(
-            check_settings(&doc, &AgentBackends::native(), &CallCtx::capped()),
+            check_settings(&doc, &Registry::builtin_like(), &CallCtx::capped()),
             SettingsVerdict::default()
         );
     }
@@ -279,7 +279,7 @@ mod tests {
     /// checked as before, in file order.
     #[test]
     fn a_raw_field_named_by_a_fake_third_backend_goes_through_its_port() {
-        let backends = Registry::real_and(vec![Scripted::new("fakebe")]);
+        let backends = Registry::builtin_like_and(vec![Scripted::new("fakebe")]);
 
         let doc = settings("codex: [foo]\nFakeBE:\n  unsafe: true\nclaude: {permissions: 5}\n");
         assert_eq!(
@@ -296,7 +296,7 @@ mod tests {
             SettingsVerdict::default()
         );
         assert!(
-            check_settings(&doc, &AgentBackends::native(), &CallCtx::capped())
+            check_settings(&doc, &Registry::builtin_like(), &CallCtx::capped())
                 .problems
                 .iter()
                 .all(|(field, _)| field == "codex"),
@@ -307,7 +307,7 @@ mod tests {
     /// A line the port names is replaced by the field's line — the port cannot know the file.
     #[test]
     fn a_line_the_port_gives_is_replaced_by_the_field_line() {
-        let backends = Registry::real_and(vec![Scripted::new("fakebe")]);
+        let backends = Registry::builtin_like_and(vec![Scripted::new("fakebe")]);
         let doc = settings("fakebe: {unsafe: 9}\n");
         assert_eq!(
             problems(&check_settings(&doc, &backends, &CallCtx::capped())),
@@ -317,11 +317,27 @@ mod tests {
 
     // ── skill format ────────────────────────────────────────────────────────────
 
-    /// The port, backend and mode are passed through. The codex row's answer (an empty description) is the same under
-    /// any front-matter parser; that `check_skill` passes the library parser is pinned by the P3 codex golden
-    /// (`format/frontmatter.rs` `codex_format`), whose every row goes through `check_skill`.
+    /// The port, backend, mode and the library parser are passed through: the codex stand-in reads the front matter with
+    /// the parser it is handed (its `name` over the folder's; an empty description is its refusal), and answers
+    /// `NotChecked` in the terminal mode.
     #[test]
     fn check_skill_runs_the_port_with_the_library_parser() {
+        assert_eq!(
+            check_skill(
+                &*codex(),
+                AgentOutputFormat::StreamJson,
+                "SKILL.md",
+                "s",
+                "---\nname: x\ndescription: does x\n---\nbody\n",
+                &CallCtx::capped(),
+            )
+            .expect("answers"),
+            SkillFormat::Valid {
+                name: "x".to_owned(),
+                description: "does x".to_owned(),
+            },
+            "the name comes from the parsed front matter"
+        );
         let empty = "---\nname: s\ndescription: \"\"\n---\nbody\n";
         let invalid = check_skill(
             &*codex(),

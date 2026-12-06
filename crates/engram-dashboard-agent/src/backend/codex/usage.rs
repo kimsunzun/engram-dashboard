@@ -16,7 +16,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::Value;
 
 use super::protocol::{AccountRateLimitsUpdatedNotification, RateLimitSnapshot, RateLimitWindow};
-use super::thread_lock::CODEX_HOME_ENV;
 use crate::transport::OutputDecoder;
 use crate::usage::{
     env_overrides_daemon, resets_at_from_epoch_secs, used_pct_from_percent, UsageGate,
@@ -179,6 +178,10 @@ fn note_other_bucket() {
         "dropping a non-default bucket of codex account/rateLimits/updated (logged only once per process)"
     );
 }
+
+/// The env variable that moves the whole codex state directory — confirmed by measurement; it applies **only to the process
+/// that sets it** (`docs/research/codex-session-id-recovery-survey-2026-09-19.md`, `CODEX_HOME` section).
+const CODEX_HOME_ENV: &str = "CODEX_HOME";
 
 /// If the spec sets any one of these differently from the daemon's own value, pickup is skipped for that agent — these envs can bring it
 /// up on an account · credential · endpoint other than the daemon's default login.

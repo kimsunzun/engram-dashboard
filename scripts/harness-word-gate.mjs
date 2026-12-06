@@ -46,8 +46,8 @@ export const ROOTS = [
 ]
 const ROOT_EXCLUDES = ['crates/engram-dashboard-daemon/src/bin/', 'crates/engram-dashboard-daemon/src/experiment/']
 
-// ADR-0441: the reasons an entry may give → the stages that may end each (native-harness: the native settings views at S52.3b
-//   (chunk 7c), the named mechanisms and `chat.legacy` at S52.5).
+// ADR-0441: the reasons an entry may give → the stages that may end each (native-harness: the named mechanisms and
+//   `chat.legacy` at S52.5 — the native settings views, the last S52.3b entries, left in chunk 7c, ADR-0459).
 export const REASONS = new Map([
   ['display-table', ['permanent']],
   ['legacy-command-id', ['permanent']],
@@ -56,7 +56,7 @@ export const REASONS = new Map([
   // The built-in harness ids no third-party plugin may claim, even when the built-in plugin folder is missing (ADR-0436 ·
   //   ADR-0441) — the daemon's fixed reserved list.
   ['reserved-id', ['permanent']],
-  ['native-harness', ['S52.3b', 'S52.5']],
+  ['native-harness', ['S52.5']],
   ['launch-notice', ['S52.5']],
   ['usage-chain', ['S52.6']],
 ])

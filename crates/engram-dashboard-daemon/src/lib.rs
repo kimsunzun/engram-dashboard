@@ -1625,7 +1625,7 @@ mod tests {
         let work = temp.join("work");
         std::fs::create_dir_all(&work).unwrap();
 
-        let wiring = production_wiring(&layout);
+        let wiring = production_wiring_with_builtin(&layout);
         let leftover_gone = !leftover.exists();
         let library = wiring
             .library
@@ -1827,11 +1827,56 @@ mod tests {
     /// The production assembly over `layout`. ★Built inside a log capture★ — a boot log callsite is then hit only inside
     /// one ([`log_capture`] "Observation conditions" ①).
     fn production_wiring(layout: &DataLayout) -> DaemonWiring {
+        production_wiring_over(
+            layout,
+            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+        )
+    }
+
+    /// [`production_wiring`] over the harness port `run()` builds: the daemon's registry of the repo's built-in plugin
+    ///   (`plugins\`), its module loaded — the built-in ids' settings views, which a real launch plan needs, are the
+    ///   plugin's since S52.3b chunk 7c. Needs `node scripts/build-plugins.mjs`; the wasm cache lives under the temp
+    ///   folder across runs, so a debug build compiles the module cold once.
+    fn production_wiring_with_builtin(layout: &DataLayout) -> DaemonWiring {
+        use engram_dashboard_plugin_host::{
+            HarnessRegistry, HostEngine, PluginFolders, PluginState, Trust,
+        };
+        let registry = Arc::new(HarnessRegistry::scan_reserving(
+            &PluginFolders {
+                install: Some(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"),
+                ),
+                data: layout.plugins_dir(),
+                data_root: layout.root().to_path_buf(),
+            },
+            &harnesses::RESERVED_IDS,
+            Trust::BuiltinOnly,
+        ));
+        registry.set_live_bearers(Arc::new(harnesses::DaemonBearers::new(
+            Arc::new(control::registry::ControlRegistry::new()),
+            String::new(),
+        )));
+        let cache = std::env::temp_dir().join("engram-daemon-wiring-wasm-cache");
+        registry.load_modules(&HostEngine::new(Some(&cache)).expect("the wasm engine"));
+        for id in ["claude", "codex"] {
+            assert_eq!(
+                registry.get(id).map(|h| h.state()),
+                Some(PluginState::Ready),
+                "the built-in {id} harness — run: node scripts/build-plugins.mjs"
+            );
+        }
+        production_wiring_over(layout, Arc::new(harnesses::DaemonHarnesses(registry)))
+    }
+
+    fn production_wiring_over(
+        layout: &DataLayout,
+        harnesses: Arc<dyn engram_dashboard_agent::harness_lookup::HarnessLookup>,
+    ) -> DaemonWiring {
         let (flush_tx, _flush_rx) = tokio::sync::mpsc::unbounded_channel();
         let (wiring, _logged) = log_capture::capture_loud(|| {
             build_daemon_wiring(
                 layout,
-                Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+                harnesses,
                 Arc::new(engram_dashboard_agent::types::NoopControlChannel),
                 flush_tx,
                 Arc::new(messaging_host::IdleCoalescer::new()),
@@ -1869,7 +1914,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(team_root.join("bad.yaml"), "kind: preset\nversion: [\n").unwrap();
-        let wiring = production_wiring(&layout);
+        let wiring = production_wiring_with_builtin(&layout);
         let profile = || {
             let mut profile = AgentProfile::new(
                 "wired-preset".into(),

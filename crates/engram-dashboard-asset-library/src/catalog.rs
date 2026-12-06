@@ -1183,7 +1183,7 @@ pub(crate) mod harness {
                 mount: MountName::library(),
                 catalog: Catalog::default(),
                 next: Cell::new(0),
-                backends: Registry::real_and(vec![Scripted::new("gamma")]),
+                backends: Registry::builtin_like_and(vec![Scripted::new("gamma")]),
             }
         }
 
@@ -2495,7 +2495,7 @@ mod measure {
     use std::time::Instant;
 
     use super::*;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::store::{FsStore, LibraryStore};
 
     #[test]
@@ -2556,7 +2556,7 @@ mod measure {
             None,
             &catalog.tags(None),
             &read,
-            &AgentBackends::native(),
+            &Registry::builtin_like(),
             None,
             scan_time,
         );
@@ -2580,7 +2580,7 @@ mod measure {
             None,
             &catalog.tags(None),
             &read,
-            &AgentBackends::native(),
+            &Registry::builtin_like(),
             None,
             later,
         );
@@ -2603,7 +2603,7 @@ mod measure {
             None,
             &catalog.tags(None),
             &read,
-            &AgentBackends::native(),
+            &Registry::builtin_like(),
             None,
             later,
         );

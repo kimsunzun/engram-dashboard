@@ -703,9 +703,6 @@ mod tests {
     fn writes_mcp_config_file(c: &AgentLaunch) -> bool {
         harness(c).writes_mcp_config_file()
     }
-    fn uses_mail(c: &AgentLaunch) -> bool {
-        harness(c).uses_mail()
-    }
     fn transport_shape(c: &AgentLaunch) -> TransportShape {
         harness(c).transport_shape(c)
     }
@@ -732,17 +729,6 @@ mod tests {
     ) -> Result<LaunchArtifacts, String> {
         super::materialize(harness(c), c, kit, cwd, fs, &CallCtx::capped())
             .map_err(|e| e.to_string())
-    }
-    /// Every native harness's settings view, in registration order.
-    fn settings_views() -> Vec<Arc<dyn SettingsView>> {
-        native::registrations()
-            .iter()
-            .filter_map(|r| {
-                (r.harness)()
-                    .settings_view(&CallCtx::capped())
-                    .expect("native")
-            })
-            .collect()
     }
 
     // ── ADR-0099 tripwire: forces a conscious capability declaration when wiring a new AgentLaunch variant ──────
@@ -814,70 +800,6 @@ mod tests {
                 "variant {:?}: writes_mcp_config_file mismatch — if this field is true, a plaintext token JSON is written to disk on every spawn and a failure of that write cuts the spawn. Declare it consciously following checklist ⑤ above (ADR-0209)",
                 c
             );
-        }
-    }
-
-    /// ★Tripwire — every backend with a settings check is MCP-capable and uses mail★. Real launch materials add the
-    /// built-in priming whenever 「Default」 is attached, and that priming teaches the Engram MCP tools and mail — what
-    /// priming teaches must be what the spawn has. A backend that gains a settings check without both must decide how
-    /// its agents get (or skip) the priming first.
-    // ADR-0126
-    // ADR-0133
-    #[test]
-    fn every_backend_with_a_settings_check_has_what_the_priming_teaches() {
-        let variants = [
-            AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]),
-            AgentLaunch::Program {
-                program: "cmd.exe".into(),
-                args: vec![],
-            },
-            AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec![]),
-        ];
-        for check in settings_views() {
-            let command = variants
-                .iter()
-                .find(|c| crate::launch::backend_word(c).eq_ignore_ascii_case(check.backend()))
-                .unwrap_or_else(|| {
-                    panic!(
-                        "settings check `{}` has no command variant here — add it to this list",
-                        check.backend()
-                    )
-                });
-            assert!(
-                accepts_mcp_config(command) && uses_mail(command),
-                "`{}` has a settings check, so its agents get the built-in priming, but it lacks MCP or mail",
-                check.backend()
-            );
-        }
-    }
-
-    /// ★Tripwire — a mode that does not load hook components names them★: every backend · mode whose
-    /// `loads().hooks` is `false` has a non-empty `hooks_omitted` code, so the launch check can name the hooks it
-    /// leaves out. `NoticeCodes` derives `Default`, so a backend built with `..NoticeCodes::default()` would
-    /// otherwise get `None` without anyone choosing it.
-    // ADR-0420
-    #[test]
-    fn every_mode_that_loads_no_hooks_names_them() {
-        for check in settings_views() {
-            for mode in [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson] {
-                let ctx = CallCtx::capped();
-                if check
-                    .loads(mode, &ctx)
-                    .expect("a native view answers")
-                    .hooks
-                {
-                    continue;
-                }
-                let code = check
-                    .notice_codes(mode, &ctx)
-                    .expect("a native view answers")
-                    .hooks_omitted;
-                assert!(
-                    code.is_some_and(|code| !code.is_empty()),
-                    "`{}` {mode:?} loads no hooks but names no hooks_omitted code: {code:?}",
-                    check.backend()
-                );
-            }
         }
     }
 
@@ -1568,26 +1490,6 @@ mod tests {
     }
 
     // ── settings-check registry (ADR-0334) ──
-
-    /// Each native harness's settings view answers its own id (`SettingsView::backend` is the id the asset library matches) —
-    ///   the views are distinct per harness.
-    #[test]
-    fn each_native_settings_view_is_keyed_by_its_harness_id() {
-        let ids: Vec<&str> = native::registrations().iter().map(|r| r.id).collect();
-        let keys: Vec<String> = settings_views()
-            .iter()
-            .map(|v| v.backend().to_owned())
-            .collect();
-        assert_eq!(keys, ids);
-        for (r, launch) in native::registrations().iter().map(|r| {
-            (
-                r,
-                AgentLaunch::harness(r.id, AgentOutputFormat::Terminal, vec![]),
-            )
-        }) {
-            assert_eq!(crate::launch::backend_word(&launch), r.id);
-        }
-    }
 
     // ── launch-material placement (ADR-0334) ──
 

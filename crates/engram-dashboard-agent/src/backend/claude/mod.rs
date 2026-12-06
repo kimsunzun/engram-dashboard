@@ -6,8 +6,8 @@
 //! output decoder · transcript seed).
 //!
 //! ★The surface that goes out = one [`crate::backend::AgentHarness`] implementation + the usage vendor key
-//!   [`USAGE_VENDOR`]★; the settings view ([`crate::backend::SettingsView`]) goes out through
-//!   [`crate::backend::AgentHarness::settings_view`]. When the outside needs new knowledge, add a method to that trait and
+//!   [`USAGE_VENDOR`]★ (the claude settings view is the built-in plugin's since S52.3b chunk 7c — this harness answers
+//!   none). When the outside needs new knowledge, add a method to that trait and
 //!   implement it here — the outside does not call this module's items by name. The vendor key stays apart from the
 //!   harness while the usage wire keeps its vendor words (until S52.6), and the only place that may name it is the native
 //!   registrations in `backend/native.rs` — outside the crate `pub(crate)` lets the compiler stop it, inside the crate
@@ -23,7 +23,6 @@
 mod launch;
 mod leftover;
 mod session_file;
-mod settings;
 mod usage;
 
 pub(crate) use usage::USAGE_VENDOR;
@@ -42,7 +41,7 @@ use leftover::{Cleaner, GateCell, LogTag};
 
 use crate::backend::{
     inject_cli_entrance, AgentHarness, CallCtx, FirstTurnSink, HarnessCallError, InputEncoder,
-    SessionIdSink, SettingsView, SpawnParts, TransportShape, TurnClassifier,
+    SessionIdSink, SpawnParts, TransportShape, TurnClassifier,
 };
 use crate::failure::AgentFailureKind;
 use crate::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
@@ -111,8 +110,8 @@ impl AgentHarness for ClaudeBackend {
         // ★What this value decides — education and enforcement, not wiring (ADR-0133)★:
         //   - **Wiring goes to everyone.** The `engram` executable, credentials and PATH are laid down for MCP-capable spawns too (control verbs open to all — ADR-0132 decision 5; one executable cannot be split by family).
         //   - **Teaching follows this value, but this value does not load it.** The priming comes only from the launch materials
-        //     (ADR-0370), and the tripwire `every_backend_with_a_settings_check_has_what_the_priming_teaches` (backend `mod.rs`) keeps
-        //     every backend that gets it MCP- and mail-capable; a non-MCP spawn gets no instructions (ADR-0209 decision 3). The CLI-only
+        //     (ADR-0370), and the tripwire `every_builtin_harness_with_a_settings_view_takes_mcp_and_mail` (plugin-host
+        //     `tests/builtin.rs`) keeps every built-in harness that gets it MCP- and mail-capable; a non-MCP spawn gets no instructions (ADR-0209 decision 3). The CLI-only
         //     copy was deleted in commit `2ef6902`.
         //   - **Enforcement is only the daemon's refusal** of mail requests carrying an MCP-capable spawn's credentials. ★The mail screen of `engram help` opens regardless★ — the spawn-env marker that chose the screen was removed;
         //     bringing it back would let a value the agent can erase decide the screen.
@@ -514,13 +513,6 @@ impl AgentHarness for ClaudeBackend {
     ) -> Option<Box<dyn SessionIdSource>> {
         session_file::ClaudeSessionIdSource::new(agent_id, child_pid, expected_sid)
             .map(|s| Box::new(s) as Box<dyn SessionIdSource>)
-    }
-
-    fn settings_view(
-        &self,
-        _ctx: &CallCtx,
-    ) -> Result<Option<Arc<dyn SettingsView>>, HarnessCallError> {
-        Ok(Some(Arc::new(settings::ClaudeSettingsCheck)))
     }
 }
 

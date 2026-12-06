@@ -2879,10 +2879,10 @@ mod tests {
         );
     }
 
-    /// codex loads hooks in both modes, so it carries them with no notice; a mode that loads no hooks (the fake's
-    /// terminal mode) carries none and names each in its backend's `hooks_omitted` notice.
+    /// A harness that loads hooks in both modes (the codex stand-in) carries them with no notice; a mode that loads no
+    /// hooks (the fake's terminal mode) carries none and names each in its backend's `hooks_omitted` notice.
     #[test]
-    fn codex_carries_hooks_in_both_modes_and_a_mode_without_hooks_names_them_in_its_notice() {
+    fn hooks_in_a_mode_that_loads_them_are_carried_and_a_mode_without_hooks_names_them() {
         let lib = library(&[
             (
                 "P.yaml",
@@ -2974,7 +2974,7 @@ mod tests {
         ]);
         let mut gamma = Scripted::new("gamma");
         gamma.hooks_omitted = None;
-        lib.backends = Registry::real_and(vec![gamma]);
+        lib.backends = Registry::builtin_like_and(vec![gamma]);
         let resolution = run(&lib, &agent("gamma", T, &["library/P.yaml"]));
         assert!(resolution.hooks.is_empty());
         assert_eq!(

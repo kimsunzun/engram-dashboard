@@ -351,8 +351,8 @@ describe('harness-word gate — entries and their resolution', () => {
       'src/n/c.rs': 'const D: &str = "codex";',
     }
     const list = [
-      'src/n/ · native-harness · S52.3b',
-      'src/n/a.rs · native-harness · S52.3b',
+      'src/n/ · native-harness · S52.5',
+      'src/n/a.rs · native-harness · S52.5',
       'src/n/a.rs:2 · native-harness · S52.5',
       'src/n/b.rs · display-table · permanent',
     ].join('\n')
@@ -373,7 +373,7 @@ describe('harness-word gate — entries and their resolution', () => {
     expect(symbolRange('x.ts', ts, 't')).toEqual([3, 4])
   })
 
-  it('asset-format is a permanent reason; native-harness may end at S52.3b or S52.5', () => {
+  it('asset-format is a permanent reason; native-harness ends only at S52.5', () => {
     const { entries, errors } = parseExceptions(
       [
         'src/a.rs · asset-format · permanent',
@@ -382,8 +382,8 @@ describe('harness-word gate — entries and their resolution', () => {
         'src/d.rs · asset-format · S52.5',
       ].join('\n'),
     )
-    expect(entries.map((e) => e.target)).toEqual(['src/a.rs', 'src/b.rs', 'src/c.rs'])
-    expect(errors).toHaveLength(1)
+    expect(entries.map((e) => e.target)).toEqual(['src/a.rs', 'src/c.rs'])
+    expect(errors).toHaveLength(2)
   })
 
   it('a symbol resolves only on a declaration in code — not on declaration text inside a string or a comment', () => {

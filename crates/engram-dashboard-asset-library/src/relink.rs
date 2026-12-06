@@ -554,7 +554,7 @@ mod tests {
 
     use super::*;
     use crate::agent_edit::PROFILE_EDIT_UNAVAILABLE;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::config::{LibraryConfig, MountPlace};
     use crate::edit::LIBRARY_WRITE_FAILED;
     use crate::folder::{BoundedIo, LaunchWaits, StdFolderOps, ThreadSpawn, IO_LIMIT, LIST_CAP};
@@ -763,7 +763,7 @@ mod tests {
             };
             let values = LibraryValues {
                 registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
-                backends: Arc::new(AgentBackends::native()),
+                backends: Arc::new(Registry::builtin_like()),
                 config,
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),

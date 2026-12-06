@@ -13,7 +13,6 @@
 
 use std::sync::Arc;
 
-use engram_dashboard_agent::backend::native::NativeHarnesses;
 use engram_dashboard_agent::backend::{CallCtx, SettingsView};
 use engram_dashboard_agent::harness_lookup::{HarnessLookup, HarnessUnavailable};
 use engram_dashboard_agent::launch::{escape_controls, Reason, AGENT_HARNESS_UNAVAILABLE};
@@ -103,11 +102,6 @@ impl AgentBackends {
         Self(harnesses)
     }
 
-    /// The native harnesses only — for assemblies that scan no plugin folder (and tests).
-    pub fn native() -> Self {
-        Self(Arc::new(NativeHarnesses))
-    }
-
     /// The settings answer for `word`: the harness looked up within `lookup` (how long a loading harness is waited for),
     /// then asked for its view within `ctx`.
     fn answer(&self, word: &str, lookup: &CallCtx, ctx: &CallCtx) -> SettingsAnswer {
@@ -164,21 +158,33 @@ impl Backends for AgentBackends {
 
 /// Test registries. [`fake::WordBackends`] — backends that only know their word, for tests whose subject asks the
 /// registry nothing but whether a word is known (every other port method panics, except `instructions_append`,
-/// which answers the trait default `false`). [`fake::Registry`] — the native harnesses' real views plus
-/// [`fake::Scripted`] backends. A fake backend stands for a harness the registry admits later.
+/// which answers the trait default `false`). [`fake::Registry`] — [`fake::Scripted`] views, under the built-in ids
+/// ([`fake::Registry::builtin_like`]) or under an id no code here names (a harness the registry admits later). The
+/// built-in ids' real settings answers are the built-in plugin's, tested in plugin-host `tests/builtin.rs`.
 #[cfg(test)]
 pub(crate) mod fake {
     use std::path::Path;
 
+    use engram_dashboard_agent::backend::native::{native_listings, native_registration};
     use engram_dashboard_agent::backend::settings_check::{
         CommandLine, ConfigOrigin, FolderEntry, FolderLoad, FolderLoadKind, FolderLoadSet,
-        FolderUnsure, FrontMatterParser, InstructionLoad, ModeLoads, NativePlaces,
-        NativeSkillRoots, NoticeCodes, SkillFormat, UnsureWhy,
+        FolderMalformed, FolderSkillName, FolderUnsure, FrontMatterParser, InstructionLoad,
+        ModeLoads, NativePlaces, NativeSkillRoots, NoticeCodes, SkillFormat, UnsureWhy,
     };
-    use engram_dashboard_agent::backend::{CallCtx, HarnessCallError, SettingsView};
-    use engram_dashboard_agent::launch::{Notice, Reason};
-    use engram_dashboard_agent::profile::AgentOutputFormat;
+    use engram_dashboard_agent::backend::{
+        AgentHarness, CallCtx, HarnessCallError, SettingsView, ShellBackend,
+    };
+    use engram_dashboard_agent::harness_lookup::{
+        HarnessHandle, HarnessListing, HarnessLookup, HarnessUnavailable,
+    };
+    use engram_dashboard_agent::launch::{
+        LaunchArtifacts, Notice, Reason, CODEX_SAME_NAME_SKILLS, CODEX_TERMINAL_FOLDER_OMITTED,
+        CODEX_TERMINAL_OMITTED,
+    };
+    use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
+    use engram_dashboard_agent::types::{AgentId, BackendCaps, CommandSpec, ControlEndpoint};
     use serde_json::Value;
+    use std::path::PathBuf;
     use std::sync::Arc;
 
     use super::{Backends, SettingsAnswer};
@@ -294,19 +300,24 @@ pub(crate) mod fake {
 
     engram_dashboard_agent::infallible_settings_view!(WordOnly);
 
-    /// A registry of any views — the native harnesses' real ones beside [`Scripted`] fakes that stand for a harness the
+    /// A registry of any views — [`Scripted`] fakes under the built-in ids or under an id that stands for a harness the
     /// registry admits later. A test that reads a fake's records after the run leaks it and passes the `'static`
     /// reference ([`Registry::of`]).
     pub(crate) struct Registry(pub Vec<Arc<dyn SettingsView>>);
 
     impl Registry {
-        /// The native harnesses' real views, then `extra` in order.
-        pub(crate) fn real_and(extra: Vec<Scripted>) -> Self {
-            let mut views: Vec<Arc<dyn SettingsView>> = super::AgentBackends::native()
-                .all(&CallCtx::capped())
-                .into_iter()
-                .filter_map(|(_, lookup)| lookup.ready())
-                .collect();
+        /// The built-in ids' stand-ins ([`Scripted::claude_like`], [`Scripted::codex_like`]), in registry order — the
+        ///   registry a test runs on when its subject is the library, not a harness's own rules.
+        pub(crate) fn builtin_like() -> Self {
+            Self::builtin_like_and(Vec::new())
+        }
+
+        /// [`Registry::builtin_like`], then `extra` in order.
+        pub(crate) fn builtin_like_and(extra: Vec<Scripted>) -> Self {
+            let mut views: Vec<Arc<dyn SettingsView>> = vec![
+                Arc::new(Scripted::claude_like()),
+                Arc::new(Scripted::codex_like()),
+            ];
             views.extend(
                 extra
                     .into_iter()
@@ -572,6 +583,71 @@ pub(crate) mod fake {
         }
     }
 
+    /// A harness port that admits the built-in ids ([`native_registration`] folds and trims them) and lists their rows,
+    ///   each handle's harness answering a [`Scripted`] view of its id — the port [`super::AgentBackends`] reads in its
+    ///   tests. No other harness call is answered.
+    pub(crate) struct ViewPort;
+
+    impl HarnessLookup for ViewPort {
+        fn get(&self, id: &str, _: &CallCtx) -> Result<HarnessHandle, HarnessUnavailable> {
+            native_registration(id)
+                .map(|r| HarnessHandle::new(r.id, Arc::new(ViewHarness(r.id))))
+                .ok_or(HarnessUnavailable::Unknown)
+        }
+        fn known(&self, id: &str) -> Result<(), HarnessUnavailable> {
+            native_registration(id)
+                .map(|_| ())
+                .ok_or(HarnessUnavailable::Unknown)
+        }
+        fn list(&self) -> Vec<HarnessListing> {
+            native_listings()
+        }
+    }
+
+    /// The harness of a [`ViewPort`] handle: its settings view is a [`Scripted`] of its id; it launches nothing.
+    struct ViewHarness(&'static str);
+
+    impl AgentHarness for ViewHarness {
+        fn assigns_session_id(&self, _: &AgentLaunch) -> bool {
+            false
+        }
+        fn can_resume_stored_session(&self, _: &AgentLaunch) -> bool {
+            false
+        }
+        fn supports_control_channel(&self) -> bool {
+            false
+        }
+        fn accepts_mcp_config(&self) -> bool {
+            false
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn build_spec(
+            &self,
+            _: &AgentLaunch,
+            _: SpawnMode,
+            _: Option<AgentId>,
+            _: Option<AgentId>,
+            _: PathBuf,
+            _: Vec<(String, String)>,
+            _: Option<ControlEndpoint>,
+            _: &LaunchArtifacts,
+            _: &CallCtx,
+        ) -> Result<CommandSpec, HarnessCallError> {
+            Err(HarnessCallError::Refused(
+                "a settings-only test harness".into(),
+            ))
+        }
+        fn capabilities(&self, command: &AgentLaunch) -> BackendCaps {
+            ShellBackend.capabilities(command)
+        }
+        fn settings_view(
+            &self,
+            _: &CallCtx,
+        ) -> Result<Option<Arc<dyn SettingsView>>, HarnessCallError> {
+            Ok(Some(Arc::new(Scripted::new(self.0))))
+        }
+    }
+
     /// A fake backend with simple, fixed answers — what a test needs from a backend no code here knows by name:
     ///
     /// - `command_line_args`: an object holding the key `unsafe` is refused (`<word>-line-unsafe`), carrying the line
@@ -616,11 +692,56 @@ pub(crate) mod fake {
         pub fit_notice: Option<&'static str>,
         pub append: bool,
         /// Whether `folder_load_set` reads every listed file first, as a plugin harness's host does (ADR-0438), naming a
-        ///   failed read of the file it loads as `unsure`, as the native views do.
+        ///   failed read of the file it loads as `unsure`.
         pub reads_every_file: bool,
+        /// The rules it answers by — [`Shape::Plain`] unless built by [`Scripted::claude_like`] / [`Scripted::codex_like`].
+        pub shape: Shape,
+    }
+
+    /// The rules a [`Scripted`] answers by. `Plain` = the simple fixed answers above. `ClaudeLike` / `CodexLike` = a
+    ///   stand-in shaped like that built-in harness, for tests whose subject is the library: a few of its rules in
+    ///   simplified form under its real codes, not its real answers — those are the built-in plugin's (plugin-host
+    ///   `tests/builtin.rs`, the guest crate's golden replay of `harness-golden/settings.json`).
+    ///
+    /// - `ClaudeLike`: loads everything in both modes and names no notice; reads its folder entries itself (no listing at
+    ///   launch, nothing carried; a top-level `CLAUDE.md` is the preview's row); a folder path holding `%` or a character cmd
+    ///   would act on blocks it;
+    ///   no skill check, no command-line refusal; its instructions append.
+    /// - `CodexLike`: the terminal mode loads only the built-in priming and the hooks (the omission codes are codex's);
+    ///   chat checks skill names (`[a-z0-9-]`, 1–64) and formats (a `---` front matter the caller's parser reads, a
+    ///   description that is not blank); a folder entry's chat set is a top-level `AGENTS.md` and the root
+    ///   `.agents/skills` with every `SKILL.md` under it; its own skill roots are `<CODEX_HOME>/skills`,
+    ///   `<home>/.agents/skills` and `.agents/skills` · `.codex/skills` per folder up to a `.git` root; the terminal
+    ///   working folder and priming follow a simplified cmd rule; raw settings are `-c` lines.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Shape {
+        Plain,
+        ClaudeLike,
+        CodexLike,
     }
 
     impl Scripted {
+        /// The stand-in for the built-in `claude` harness ([`Shape::ClaudeLike`]).
+        pub(crate) fn claude_like() -> Self {
+            Self {
+                shape: Shape::ClaudeLike,
+                append: true,
+                ..Self::new("claude")
+            }
+        }
+
+        /// The stand-in for the built-in `codex` harness ([`Shape::CodexLike`]).
+        pub(crate) fn codex_like() -> Self {
+            Self {
+                shape: Shape::CodexLike,
+                omitted: CODEX_TERMINAL_OMITTED,
+                folder_omitted: CODEX_TERMINAL_FOLDER_OMITTED,
+                same_name: CODEX_SAME_NAME_SKILLS,
+                hooks_omitted: None,
+                ..Self::new("codex")
+            }
+        }
+
         pub(crate) fn new(word: &'static str) -> Self {
             let code = |what: &str| -> &'static str {
                 Box::leak(format!("{word}-{what}").into_boxed_str())
@@ -639,6 +760,7 @@ pub(crate) mod fake {
                 fit_notice: None,
                 append: false,
                 reads_every_file: false,
+                shape: Shape::Plain,
             }
         }
 
@@ -656,50 +778,123 @@ pub(crate) mod fake {
             self.word
         }
         fn loads(&self, mode: AgentOutputFormat) -> ModeLoads {
-            match mode {
-                AgentOutputFormat::StreamJson => ModeLoads {
-                    instructions: InstructionLoad::All,
-                    skills: true,
-                    hooks: true,
-                },
-                AgentOutputFormat::Terminal => ModeLoads {
+            let everything = ModeLoads {
+                instructions: InstructionLoad::All,
+                skills: true,
+                hooks: true,
+            };
+            match (self.shape, mode) {
+                (_, AgentOutputFormat::StreamJson) | (Shape::ClaudeLike, _) => everything,
+                (Shape::Plain | Shape::CodexLike, AgentOutputFormat::Terminal) => ModeLoads {
                     instructions: InstructionLoad::BuiltinPrimingOnly,
                     skills: false,
-                    hooks: false,
+                    hooks: self.shape == Shape::CodexLike,
                 },
             }
         }
-        fn accepts_skill_name(&self, name: &str, _: AgentOutputFormat) -> bool {
-            !name.contains("bad")
+        fn accepts_skill_name(&self, name: &str, mode: AgentOutputFormat) -> bool {
+            match (self.shape, mode) {
+                (Shape::Plain, _) => !name.contains("bad"),
+                (Shape::CodexLike, AgentOutputFormat::StreamJson) => {
+                    (1..=64).contains(&name.len())
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                }
+                (Shape::ClaudeLike, _) | (Shape::CodexLike, AgentOutputFormat::Terminal) => true,
+            }
         }
         fn folder_entry_blocks(&self, folder: &Path) -> bool {
-            folder.to_string_lossy().contains("blocked")
+            let text = folder.to_string_lossy();
+            match self.shape {
+                Shape::Plain => text.contains("blocked"),
+                Shape::ClaudeLike => {
+                    text.contains("blocked") || text.contains('%') || !cmd_safe(&text)
+                }
+                Shape::CodexLike => false,
+            }
         }
-        fn working_folder_blocks(&self, _: &Path, _: AgentOutputFormat) -> Option<Reason> {
-            None
+        fn working_folder_blocks(&self, cwd: &Path, mode: AgentOutputFormat) -> Option<Reason> {
+            let text = cwd.to_string_lossy();
+            (self.shape == Shape::CodexLike
+                && mode == AgentOutputFormat::Terminal
+                && !cmd_safe(&text))
+            .then(|| {
+                coded(
+                    "codex-working-folder-unsafe",
+                    serde_json::json!({ "cwd": text }),
+                    None,
+                )
+            })
         }
         fn notice_codes(&self, mode: AgentOutputFormat) -> NoticeCodes {
-            match mode {
-                AgentOutputFormat::Terminal => NoticeCodes {
+            match (self.shape, mode) {
+                (Shape::ClaudeLike, _) => NoticeCodes::default(),
+                (_, AgentOutputFormat::Terminal) => NoticeCodes {
                     omitted: Some(self.omitted),
                     folder_omitted: Some(self.folder_omitted),
                     same_name: None,
                     hooks_omitted: self.hooks_omitted,
                 },
-                AgentOutputFormat::StreamJson => NoticeCodes {
+                (_, AgentOutputFormat::StreamJson) => NoticeCodes {
                     same_name: Some(self.same_name),
                     ..NoticeCodes::default()
                 },
             }
         }
         fn folder_listing_at_launch(&self, _: AgentOutputFormat) -> bool {
-            true
+            self.shape != Shape::ClaudeLike
         }
         fn folder_load_set(
             &self,
             entries: &[FolderEntry],
             read: &dyn Fn(&Path) -> std::io::Result<String>,
-            _: &dyn FrontMatterParser,
+            parser: &dyn FrontMatterParser,
+            mode: AgentOutputFormat,
+        ) -> FolderLoadSet {
+            match self.shape {
+                Shape::Plain => self.plain_folder_load_set(entries, read, mode),
+                // claude reads the folder itself: the rows are the preview's, nothing is carried.
+                Shape::ClaudeLike => {
+                    let mut set = FolderLoadSet::default();
+                    for entry in entries {
+                        if let FolderEntry::File(path) = entry {
+                            if path == Path::new("CLAUDE.md") {
+                                instruction_row(&mut set, path, read);
+                            }
+                        }
+                    }
+                    set
+                }
+                Shape::CodexLike => {
+                    let json = codex_like_json_set(entries, read, parser);
+                    match mode {
+                        AgentOutputFormat::StreamJson => {
+                            let carried = json
+                                .loads
+                                .iter()
+                                .filter(|row| {
+                                    matches!(
+                                        row.kind,
+                                        FolderLoadKind::Instructions | FolderLoadKind::SkillRoot
+                                    )
+                                })
+                                .cloned()
+                                .collect();
+                            FolderLoadSet { carried, ..json }
+                        }
+                        AgentOutputFormat::Terminal => FolderLoadSet {
+                            omitted: json.loads,
+                            ..FolderLoadSet::default()
+                        },
+                    }
+                }
+            }
+        }
+        fn plain_folder_load_set(
+            &self,
+            entries: &[FolderEntry],
+            read: &dyn Fn(&Path) -> std::io::Result<String>,
             mode: AgentOutputFormat,
         ) -> FolderLoadSet {
             let mut unsure = Vec::new();
@@ -747,37 +942,48 @@ pub(crate) mod fake {
         }
         fn skill_format(
             &self,
-            _: &str,
+            file_name: &str,
             folder_name: &str,
             text: &str,
-            _: &dyn FrontMatterParser,
-            _: AgentOutputFormat,
+            parser: &dyn FrontMatterParser,
+            mode: AgentOutputFormat,
         ) -> SkillFormat {
-            if text.contains("refuse") {
-                SkillFormat::Invalid(self.reason("skill-refused", None))
-            } else {
-                SkillFormat::Valid {
+            match (self.shape, mode) {
+                (Shape::Plain, _) if text.contains("refuse") => {
+                    SkillFormat::Invalid(self.reason("skill-refused", None))
+                }
+                (Shape::Plain, _) => SkillFormat::Valid {
                     name: folder_name.to_owned(),
                     description: String::new(),
+                },
+                (Shape::CodexLike, AgentOutputFormat::StreamJson) => {
+                    codex_like_skill(file_name, folder_name, text, parser)
+                }
+                (Shape::ClaudeLike, _) | (Shape::CodexLike, AgentOutputFormat::Terminal) => {
+                    SkillFormat::NotChecked
                 }
             }
         }
         fn command_line_args(&self, raw: &Value) -> Result<Vec<String>, Reason> {
-            match raw.get("unsafe") {
-                Some(at) => {
-                    let line = at.as_u64().and_then(|n| u32::try_from(n).ok());
-                    Err(self.reason("line-unsafe", line))
-                }
-                None => Ok(raw
-                    .get("args")
-                    .and_then(Value::as_array)
-                    .map(|args| {
-                        args.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default()),
+            match self.shape {
+                Shape::Plain => match raw.get("unsafe") {
+                    Some(at) => {
+                        let line = at.as_u64().and_then(|n| u32::try_from(n).ok());
+                        Err(self.reason("line-unsafe", line))
+                    }
+                    None => Ok(raw
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .map(|args| {
+                            args.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default()),
+                },
+                Shape::ClaudeLike => Ok(Vec::new()),
+                Shape::CodexLike => codex_like_config_args(raw),
             }
         }
         fn command_line_fits(&self, line: &CommandLine<'_>) -> Result<Vec<Notice>, Reason> {
@@ -787,6 +993,18 @@ pub(crate) mod fake {
                 .push((line.config_args.to_vec(), line.config_origins.to_vec()));
             engram_dashboard_base::sync::lock(&self.hook_paths)
                 .push(line.hooks.iter().map(|hook| hook.path.clone()).collect());
+            if self.shape == Shape::CodexLike && line.mode == AgentOutputFormat::Terminal {
+                let bad = line
+                    .instructions
+                    .and_then(|text| text.chars().find(|c| matches!(c, '\'' | '"' | '%' | '\\')));
+                if let Some(bad) = bad {
+                    return Err(coded(
+                        "codex-priming-unsafe-char",
+                        serde_json::json!({ "char": bad.to_string() }),
+                        None,
+                    ));
+                }
+            }
             match (line.instructions, self.refuse_holding) {
                 (Some(text), Some(refused)) if text.contains(refused) => Err(Reason {
                     args: self.refusal_args.clone(),
@@ -808,19 +1026,266 @@ pub(crate) mod fake {
         }
         fn native_skill_roots(
             &self,
-            _: &NativePlaces<'_>,
-            _: AgentOutputFormat,
+            places: &NativePlaces<'_>,
+            mode: AgentOutputFormat,
         ) -> NativeSkillRoots {
-            NativeSkillRoots::default()
+            if self.shape != Shape::CodexLike || mode != AgentOutputFormat::StreamJson {
+                return NativeSkillRoots::default();
+            }
+            let codex_home = (places.env)("CODEX_HOME")
+                .filter(|home| !home.is_empty())
+                .map_or_else(|| places.home.join(".codex"), PathBuf::from);
+            NativeSkillRoots {
+                fixed: vec![
+                    codex_home.join("skills"),
+                    places.home.join(".agents").join("skills"),
+                ],
+                per_folder: vec![
+                    Path::new(".agents").join("skills"),
+                    Path::new(".codex").join("skills"),
+                ],
+                project_markers: vec![".git".to_owned()],
+            }
         }
         fn root_skills(
             &self,
-            _: &[FolderEntry],
-            _: &dyn Fn(&Path) -> std::io::Result<String>,
-            _: &dyn FrontMatterParser,
+            entries: &[FolderEntry],
+            read: &dyn Fn(&Path) -> std::io::Result<String>,
+            parser: &dyn FrontMatterParser,
         ) -> FolderLoadSet {
-            FolderLoadSet::default()
+            let mut set = FolderLoadSet::default();
+            if self.shape == Shape::CodexLike {
+                for entry in entries {
+                    let (path, is_link) = entry_path(entry);
+                    codex_like_walk(
+                        &mut set,
+                        path,
+                        &parts(path),
+                        is_link,
+                        "skills",
+                        read,
+                        parser,
+                    );
+                }
+            }
+            set
         }
+    }
+
+    /// A reason with `code` and `args`.
+    fn coded(code: &str, args: Value, line: Option<u32>) -> Reason {
+        Reason {
+            code: code.to_owned(),
+            args,
+            line,
+        }
+    }
+
+    /// Whether a path survives cmd as one argument — fewer than two `%`, no `"` or control character, and none of
+    ///   `& ^ | < >` unless it holds a space (then it is quoted). The stand-ins' path rule, in simplified form.
+    fn cmd_safe(text: &str) -> bool {
+        text.matches('%').count() < 2
+            && !text.chars().any(|c| c == '"' || c.is_control())
+            && (text.contains(' ') || !text.contains(['&', '^', '|', '<', '>']))
+    }
+
+    fn entry_path(entry: &FolderEntry) -> (&Path, bool) {
+        match entry {
+            FolderEntry::File(path) => (path, false),
+            FolderEntry::UnenteredLink(path) => (path, true),
+        }
+    }
+
+    /// A listed path's components as text.
+    fn parts(path: &Path) -> Vec<&str> {
+        path.iter().filter_map(|part| part.to_str()).collect()
+    }
+
+    /// An instruction file that reads and is not blank is a row; one that does not read is `unsure`.
+    fn instruction_row(
+        set: &mut FolderLoadSet,
+        path: &Path,
+        read: &dyn Fn(&Path) -> std::io::Result<String>,
+    ) {
+        match read(path) {
+            Ok(text) if text.trim().is_empty() => {}
+            Ok(_) => set.loads.push(FolderLoad {
+                path: path.to_owned(),
+                kind: FolderLoadKind::Instructions,
+            }),
+            Err(error) => set.unsure.push(FolderUnsure {
+                path: path.to_owned(),
+                kind: Some(FolderLoadKind::Instructions),
+                why: UnsureWhy::Unreadable(error.to_string()),
+            }),
+        }
+    }
+
+    /// The codex-like chat set of a folder: a top-level `AGENTS.md`, and the root `.agents/skills` with the skills its
+    ///   walk finds ([`codex_like_walk`]).
+    fn codex_like_json_set(
+        entries: &[FolderEntry],
+        read: &dyn Fn(&Path) -> std::io::Result<String>,
+        parser: &dyn FrontMatterParser,
+    ) -> FolderLoadSet {
+        let mut set = FolderLoadSet::default();
+        let mut root_reported = false;
+        for entry in entries {
+            let (path, is_link) = entry_path(entry);
+            match parts(path).as_slice() {
+                ["AGENTS.md"] if is_link => set.unsure.push(FolderUnsure {
+                    path: path.to_owned(),
+                    kind: Some(FolderLoadKind::Instructions),
+                    why: UnsureWhy::Link,
+                }),
+                ["AGENTS.md"] => instruction_row(&mut set, path, read),
+                [".agents", "skills", below @ ..] if !below.is_empty() => {
+                    if !root_reported {
+                        root_reported = true;
+                        set.loads.push(FolderLoad {
+                            path: Path::new(".agents").join("skills"),
+                            kind: FolderLoadKind::SkillRoot,
+                        });
+                    }
+                    codex_like_walk(&mut set, path, below, is_link, "skills", read, parser);
+                }
+                _ => {}
+            }
+        }
+        set
+    }
+
+    /// One listed entry under a skill root (`below` = its components below the root): a `SKILL.md` at any depth under
+    ///   no hidden folder is a skill named by [`codex_like_skill`] (`malformed` when it fails), a link is `unsure`.
+    fn codex_like_walk(
+        set: &mut FolderLoadSet,
+        path: &Path,
+        below: &[&str],
+        is_link: bool,
+        root_name: &str,
+        read: &dyn Fn(&Path) -> std::io::Result<String>,
+        parser: &dyn FrontMatterParser,
+    ) {
+        let Some((name, folders)) = below.split_last() else {
+            return;
+        };
+        if folders.iter().any(|folder| folder.starts_with('.')) {
+            return;
+        }
+        if is_link {
+            set.unsure.push(FolderUnsure {
+                path: path.to_owned(),
+                kind: Some(FolderLoadKind::Skill),
+                why: UnsureWhy::Link,
+            });
+            return;
+        }
+        if *name != "SKILL.md" {
+            return;
+        }
+        let text = match read(path) {
+            Ok(text) => text,
+            Err(error) => {
+                set.unsure.push(FolderUnsure {
+                    path: path.to_owned(),
+                    kind: Some(FolderLoadKind::Skill),
+                    why: UnsureWhy::Unreadable(error.to_string()),
+                });
+                return;
+            }
+        };
+        let folder = folders.last().copied().unwrap_or(root_name);
+        match codex_like_skill("SKILL.md", folder, &text, parser) {
+            SkillFormat::Valid { name, .. } => {
+                set.loads.push(FolderLoad {
+                    path: path.to_owned(),
+                    kind: FolderLoadKind::Skill,
+                });
+                set.skill_names.push(FolderSkillName {
+                    path: path.to_owned(),
+                    name,
+                });
+            }
+            SkillFormat::Invalid(reason) => set.malformed.push(FolderMalformed {
+                path: path.to_owned(),
+                reason,
+            }),
+            SkillFormat::NotChecked => {}
+        }
+    }
+
+    /// The codex-like skill check: the file is `SKILL.md`; a `---` front matter that `parser` reads; the name (inner
+    ///   whitespace folded) or else the folder's; a description that is not blank.
+    fn codex_like_skill(
+        file_name: &str,
+        folder_name: &str,
+        text: &str,
+        parser: &dyn FrontMatterParser,
+    ) -> SkillFormat {
+        let invalid = |code: &str, args: Value, line| SkillFormat::Invalid(coded(code, args, line));
+        if file_name != "SKILL.md" {
+            return invalid("codex-skill-file-name", serde_json::json!({}), None);
+        }
+        let mut lines = text.lines();
+        if lines.next().map(str::trim) != Some("---") {
+            return invalid("codex-skill-no-front-matter", serde_json::json!({}), None);
+        }
+        let body: Vec<&str> = lines.take_while(|line| line.trim() != "---").collect();
+        let front = parser.skill(&body.join("\n"));
+        let front = match front {
+            Ok(front) => front,
+            Err(error) => {
+                return invalid(
+                    "codex-skill-front-matter",
+                    serde_json::json!({ "message": error.message }),
+                    error.line.map(|line| line + 1),
+                )
+            }
+        };
+        let name = front
+            .name
+            .map(|name| name.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| folder_name.to_owned());
+        match front.description.filter(|text| !text.trim().is_empty()) {
+            Some(description) => SkillFormat::Valid { name, description },
+            None => invalid("codex-skill-description-empty", serde_json::json!({}), None),
+        }
+    }
+
+    /// The codex-like `-c` lines of one raw value: a list of strings, each `key=value` with a key, no leading `-`, none
+    ///   of `& ^ | < > %` and an even number of `"`.
+    fn codex_like_config_args(raw: &Value) -> Result<Vec<String>, Reason> {
+        let Value::Array(items) = raw else {
+            return Err(coded(
+                "codex-config-not-a-list",
+                serde_json::json!({}),
+                None,
+            ));
+        };
+        let mut args = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let Some(line) = item.as_str() else {
+                return Err(coded(
+                    "codex-config-not-a-list",
+                    serde_json::json!({ "index": index }),
+                    None,
+                ));
+            };
+            let at = serde_json::json!({ "index": index, "line": line });
+            let key_ok = line
+                .split_once('=')
+                .is_some_and(|(key, _)| !key.trim().is_empty());
+            if !key_ok || line.trim_start().starts_with('-') {
+                return Err(coded("codex-config-line-invalid", at, None));
+            }
+            if line.contains(['&', '^', '|', '<', '>', '%']) || line.matches('"').count() % 2 == 1 {
+                return Err(coded("codex-config-unsafe-char", at, None));
+            }
+            args.push("-c".to_owned());
+            args.push(line.to_owned());
+        }
+        Ok(args)
     }
 
     engram_dashboard_agent::infallible_settings_view!(Scripted);
@@ -829,21 +1294,25 @@ pub(crate) mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backends::fake::ViewPort;
     use engram_dashboard_agent::backend::native::registrations;
     use engram_dashboard_agent::harness_lookup::{HarnessHandle, HarnessListing};
 
+    /// The registry over a port admitting the built-in ids.
+    fn builtin_port() -> AgentBackends {
+        AgentBackends::new(Arc::new(ViewPort))
+    }
+
     #[test]
     fn all_is_the_agent_registry_in_its_order() {
-        let ours = AgentBackends::native().all(&CallCtx::capped());
+        let ours = builtin_port().all(&CallCtx::capped());
         let ids: Vec<&str> = registrations().iter().map(|r| r.id).collect();
         assert_eq!(
             ours.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
             ids
         );
         for (id, lookup) in ours {
-            let view = lookup
-                .ready()
-                .unwrap_or_else(|| panic!("{id}: a native view"));
+            let view = lookup.ready().unwrap_or_else(|| panic!("{id}: a view"));
             assert_eq!(view.backend(), id, "a view answers its own id");
         }
     }
@@ -851,7 +1320,7 @@ mod tests {
     /// The settings entry folds case and trims like every id entry (ADR-0441).
     #[test]
     fn for_word_answers_like_the_agent_registry_in_any_case() {
-        let backends = AgentBackends::native();
+        let backends = builtin_port();
         for r in registrations() {
             for spelled in [
                 r.id.to_owned(),
@@ -872,7 +1341,7 @@ mod tests {
 
     #[test]
     fn an_unknown_word_has_no_check() {
-        let backends = AgentBackends::native();
+        let backends = builtin_port();
         for word in ["", "nope", " ", "engram", "shell"] {
             assert!(!backends.knows(word), "{word:?}");
             assert!(
@@ -968,27 +1437,27 @@ mod tests {
             }
         }
         assert!(matches!(
-            AgentBackends::native().for_word("codex", &ctx),
+            builtin_port().for_word("codex", &ctx),
             SettingsAnswer::Ready(_)
         ));
     }
 
-    /// A port that records the deadline each lookup was given and answers `Loading`, or the native harness once loaded.
+    /// A port that records the deadline each lookup was given and answers `Loading`, or [`ViewPort`]'s harness once loaded.
     struct Records(std::sync::Mutex<Vec<std::time::Instant>>, bool);
 
     impl HarnessLookup for Records {
         fn get(&self, id: &str, ctx: &CallCtx) -> Result<HarnessHandle, HarnessUnavailable> {
             self.0.lock().unwrap().push(ctx.deadline());
             match self.1 {
-                true => NativeHarnesses.get(id, ctx),
+                true => ViewPort.get(id, ctx),
                 false => Err(HarnessUnavailable::Loading),
             }
         }
         fn known(&self, id: &str) -> Result<(), HarnessUnavailable> {
-            NativeHarnesses.known(id)
+            ViewPort.known(id)
         }
         fn list(&self) -> Vec<HarnessListing> {
-            NativeHarnesses.list()
+            ViewPort.list()
         }
     }
 

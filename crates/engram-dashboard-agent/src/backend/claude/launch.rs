@@ -21,9 +21,8 @@ use std::path::{Path, PathBuf};
 
 use engram_dashboard_platform::fs::same_path;
 use engram_dashboard_platform::shell::path_is_cli_safe;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
-use super::settings::merge;
 use crate::backend::hooks;
 use crate::launch::{
     LaunchArtifacts, LaunchFs, LaunchKit, SkillRef, SKILL_LINKS_DIR, SKILL_LINKS_PARENT,
@@ -171,6 +170,69 @@ fn skill_links<'a>(
         links.push((link, &skill.dir));
     }
     Ok(links)
+}
+
+/// The claude settings merge, in attach order: objects merge key by key recursively · two lists in the same place (at
+/// the same key, or two whole layers) are concatenated · any other pair, a type mismatch included, takes the later
+/// value. Every list in the result (reached through objects) holds each value once — the first occurrence stays,
+/// repeats inside one layer included. No key is treated specially, so a later list cannot remove an item a former
+/// layer put into a list; a later value of another type (`null`, an object, a string …) does replace the list. No
+/// layer = an empty object.
+// ADR-0328
+fn merge(layers: &[&Value]) -> Value {
+    layers
+        .iter()
+        .fold(Value::Object(Map::new()), |merged, layer| {
+            merge_two(merged, layer)
+        })
+}
+
+fn merge_two(former: Value, later: &Value) -> Value {
+    match (former, later) {
+        (Value::Object(mut former), Value::Object(later)) => {
+            for (key, value) in later {
+                match former.get_mut(key) {
+                    Some(slot) => *slot = merge_two(std::mem::take(slot), value),
+                    None => {
+                        former.insert(key.clone(), without_repeats(value));
+                    }
+                }
+            }
+            Value::Object(former)
+        }
+        (Value::Array(former), Value::Array(later)) => {
+            let mut merged: Vec<Value> = Vec::with_capacity(former.len() + later.len());
+            for item in former.into_iter().chain(later.iter().cloned()) {
+                if !merged.contains(&item) {
+                    merged.push(item);
+                }
+            }
+            Value::Array(merged)
+        }
+        (_, later) => without_repeats(later),
+    }
+}
+
+/// `value` with every list reached through objects holding each value once (first occurrence kept). List items are
+/// compared as whole values and not entered.
+fn without_repeats(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| (key.clone(), without_repeats(value)))
+                .collect(),
+        ),
+        Value::Array(items) => {
+            let mut kept: Vec<Value> = Vec::with_capacity(items.len());
+            for item in items {
+                if !kept.contains(item) {
+                    kept.push(item.clone());
+                }
+            }
+            Value::Array(kept)
+        }
+        other => other.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -840,5 +902,149 @@ mod tests {
                 .contains(&(FOLDER_ENV.to_string(), "1".to_string())));
             assert!(!spec.args.iter().any(|a| a == "--add-dir"));
         }
+    }
+
+    // ── the settings merge ─────────────────────────────────────────────────────────────────
+
+    fn merged(layers: &[Value]) -> Value {
+        let refs: Vec<&Value> = layers.iter().collect();
+        merge(&refs)
+    }
+
+    /// The merge tables — `(name, layers, merged value)`.
+    fn merge_cases() -> Vec<(&'static str, Vec<Value>, Value)> {
+        vec![
+            ("no layer", vec![], json!({})),
+            (
+                "one layer keeps its non-list values as they are",
+                vec![json!({"model": "opus", "env": {"A": "1"}, "n": null})],
+                json!({"model": "opus", "env": {"A": "1"}, "n": null}),
+            ),
+            (
+                "a repeat inside one layer's list is dropped — first occurrence kept",
+                vec![json!({"l": [1, 2, 1], "env": {"deep": ["x", "x"]}})],
+                json!({"l": [1, 2], "env": {"deep": ["x"]}}),
+            ),
+            (
+                "a list in a later layer that meets nothing is deduplicated too",
+                vec![json!({"a": 1}), json!({"l": ["b", "b"]})],
+                json!({"a": 1, "l": ["b"]}),
+            ),
+            (
+                "a list that replaces a mismatched type is deduplicated too",
+                vec![json!({"k": "flat"}), json!({"k": ["b", "b"]})],
+                json!({"k": ["b"]}),
+            ),
+            (
+                "list items are compared whole, not entered",
+                vec![json!({"l": [{"x": [1, 1]}, {"x": [1, 1]}]})],
+                json!({"l": [{"x": [1, 1]}]}),
+            ),
+            (
+                "a later scalar wins",
+                vec![json!({"model": "opus"}), json!({"model": "sonnet"})],
+                json!({"model": "sonnet"}),
+            ),
+            (
+                "a later null wins",
+                vec![json!({"model": "opus"}), json!({"model": null})],
+                json!({"model": null}),
+            ),
+            (
+                "a later null at a list key replaces the list",
+                vec![json!({"l": ["a"]}), json!({"l": null})],
+                json!({"l": null}),
+            ),
+            (
+                "objects merge recursively",
+                vec![
+                    json!({"env": {"A": "1", "B": "1"}, "permissions": {"deny": ["x"], "mode": "a"}}),
+                    json!({"env": {"B": "2", "C": "3"}, "permissions": {"mode": "b"}}),
+                ],
+                json!({"env": {"A": "1", "B": "2", "C": "3"}, "permissions": {"deny": ["x"], "mode": "b"}}),
+            ),
+            (
+                "lists concatenate in attach order",
+                vec![
+                    json!({"l": ["a", "b"]}),
+                    json!({"l": ["c"]}),
+                    json!({"l": ["d"]}),
+                ],
+                json!({"l": ["a", "b", "c", "d"]}),
+            ),
+            (
+                "a repeated value stays once — first occurrence, over the whole list",
+                vec![json!({"l": ["a", "b", "a"]}), json!({"l": ["c", "b", "c"]})],
+                json!({"l": ["a", "b", "c"]}),
+            ),
+            (
+                "repeated objects in a list compare by value",
+                vec![
+                    json!({"l": [{"x": 1, "y": 2}]}),
+                    json!({"l": [{"y": 2, "x": 1}, {"x": 2}]}),
+                ],
+                json!({"l": [{"x": 1, "y": 2}, {"x": 2}]}),
+            ),
+            (
+                "a type mismatch takes the later value — list then object",
+                vec![json!({"k": ["a"]}), json!({"k": {"a": 1}})],
+                json!({"k": {"a": 1}}),
+            ),
+            (
+                "a type mismatch takes the later value — object then scalar",
+                vec![json!({"k": {"a": 1}}), json!({"k": "flat"})],
+                json!({"k": "flat"}),
+            ),
+            (
+                "a non-object layer replaces everything before it",
+                vec![json!({"a": 1}), json!(["x"])],
+                json!(["x"]),
+            ),
+            (
+                "two whole list layers concatenate",
+                vec![json!(["x", "y"]), json!(["y", "z"])],
+                json!(["x", "y", "z"]),
+            ),
+            (
+                "an object layer after a non-object one replaces it",
+                vec![json!("x"), json!({"a": 1})],
+                json!({"a": 1}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn merge_follows_the_claude_rule() {
+        for (name, layers, expected) in merge_cases() {
+            assert_eq!(merged(&layers), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_later_empty_allowed_mcp_servers_does_not_remove_engram_from_the_default_preset() {
+        let default_preset = json!({
+            "env": {"DISABLE_AUTOUPDATER": "1"},
+            "allowedMcpServers": [{"serverName": "engram"}],
+        });
+        let later = json!({"allowedMcpServers": [], "model": "opus"});
+        assert_eq!(
+            merged(&[default_preset, later]),
+            json!({
+                "env": {"DISABLE_AUTOUPDATER": "1"},
+                "allowedMcpServers": [{"serverName": "engram"}],
+                "model": "opus",
+            })
+        );
+    }
+
+    #[test]
+    fn a_later_list_adds_to_the_default_preset_list() {
+        let default_preset = json!({"allowedMcpServers": [{"serverName": "engram"}]});
+        let later =
+            json!({"allowedMcpServers": [{"serverName": "other"}, {"serverName": "engram"}]});
+        assert_eq!(
+            merged(&[default_preset, later]),
+            json!({"allowedMcpServers": [{"serverName": "engram"}, {"serverName": "other"}]})
+        );
     }
 }
