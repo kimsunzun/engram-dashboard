@@ -54,8 +54,8 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-11 | Per-child permission scope (R7) | Main | Deferred — remote stage |
 | T-9 | claude process pooling | Main | Deferred |
 | T-6 | cwd workspace validation | Main | Deferred — operations stage |
-| T-169 | Flaky shell test `daemon_client::connection::tests::the_first_band_after_a_failed_launch_start_carries_its_cause` under workspace load (S55 QA) | Bug | Fixed in the harness (review pending) — the clock advance raced the retry gap's sleep |
-| T-168 | S55 tray follow-ups — open holds (unload design, sign-in edge cases, roaming profiles, notice form) | Main | Holds open — user decisions pending (H7 blocks U3) |
+| T-169 | Flaky shell test `daemon_client::connection::tests::the_first_band_after_a_failed_launch_start_carries_its_cause` under workspace load (S55 QA) | Bug | Fixed in the harness (2026-12-06, reviewed, QA PASS) — the clock advance raced the retry gap's sleep |
+| T-168 | S55 tray follow-ups — open holds (unload design, sign-in edge cases, roaming profiles, notice form) | Main | Holds open — H7 decided 2026-12-06 (U3 §5 rewritten, re-review); H1–H6, H8–H10 pending |
 | T-167 | S54 flaky tests — four flakes fixed · open holds and leftovers | Bug | Holds open — two user decisions (late-birth residual, member-list rule) |
 | T-157 | Flaky Windows test `usage::scratch::tests::drop_retries_a_delete_that_fails_only_briefly` (master CI 2026-12-02) | Bug | Not started · seen once on master CI (attempt 2 green) |
 | T-151 | Replay · subscription leftovers — silent head truncation · `resume=false` · mobile sleep mode | Bug | Waiting for trigger — first observed truncation / mobile client |
@@ -133,8 +133,8 @@ Full text before the simplification (investigation records · reverted attempts 
 ## Main
 
 ### T-168. S55 tray follow-ups — open holds
-- **Status:** In progress · recorded 2026-12-06. Topic folder `docs/process/S55-tray-followups/` (TRD §12 holds H1–H8). U1 (ADR-0455 / 0457) and U2 implemented; U4 (ADR-0456) next; U3 waits for H7.
-- **H7 (blocks U3) — how "Close windows" unloads the UI.** Default = in-process unload (TRD §5); review rounds 1–3 kept finding liveness cases (async `destroy()`, never-created windows, stale creations, restore race, late joiners). Alternative (recommended by main) = end the app process without stopping the daemon and start a fresh `--hidden` instance after the old one exits (tray icon disappears for a moment).
+- **Status:** In progress · recorded 2026-12-06. Topic folder `docs/process/S55-tray-followups/` (TRD §12 holds H1–H8). U1 (ADR-0455 / 0457) and U2 implemented; U4 (ADR-0456) next; U3 §5 rewritten after H7 (re-review).
+- **H7 — decided 2026-12-06 by the user:** in-process unload kept (process and tray stay, UI destroyed and rebuilt), simplified after mature-app practice (TRD §5 0.7; research `docs/research/ui-teardown-close-windows-2026-12-06.md`). The process-restart alternative was rejected.
 - **H8 — sign-in edge cases (default = accept).** Raised across TRD review rounds 2–5 and U1 code review rounds 1–2: a local path linked to a network target can wait inside a probe; two sessions of one user are not serialized (session-local mutex); a different user in the same session can reserve the mutex name; a hard-linked exe in another folder can be adopted; a failing `Run` delete after the record delete turns a Task-Manager-disabled value on; adoption stores the id before duplicate deletes; a missing `StartupApproved\Run` key during migration writes an enabled value. Alternative = drop the cross-install cleanup and adoption.
 - **H9 — roaming profiles (default = current).** HKCU `Run` roams; on another machine a value whose exe exists only on the first machine looks dead (local disk present, exe missing) and cleanup deletes it. Options: drop step 3, or skip cleanup when the profile roams.
 - **H10 — a moved install not yet started (default = current).** Another install's cleanup can delete its value before it starts and repairs it; the moved install then reads as off (ADR-0455 decisions 3 and 4 meet).
