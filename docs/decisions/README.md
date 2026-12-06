@@ -495,3 +495,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0463](0463-the-peer-link-runs-only-behind-a-master-switch-and-per.md) | The peer link runs only behind a master switch and per-method toggles, all off by default | Accepted |
 | [0464](0464-address-lookup-runs-only-by-its-toggle-minimal-preset-always.md) | Address lookup runs only by its toggle; Minimal preset always; a PC is dialed by ID through the relay map plus its last direct addresses | Accepted |
 | [0465](0465-this-pcs-lan-name-travels-on-mdns-only-through-an-adapter.md) | This PC's LAN name travels on mDNS only, through an adapter wrapper under Engram's own mDNS service name; names are unauthenticated | Accepted |
+| [0466](0466-new-pcs-are-accepted-only-inside-a-5-minute-accept-window.md) | New PCs are accepted only inside a 5-minute accept window; outside it unknown PCs are refused at once and recorded | Accepted |
