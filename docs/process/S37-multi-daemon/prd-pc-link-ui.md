@@ -1,6 +1,6 @@
 # S37 PRD — PC-link UI redo, the settings slot and how PCs find each other
 
-- Status: draft 3.4 · 2026-12-07 · before PRD+TRD review. Draft 3 takes the user's decisions made after draft 2 (approval route, agent card copy, an address-lookup toggle, the screen and the add-PC dialog after the convention audit, the redial cap confirmed) and re-reads the code after the master merge (`868140c3` · `f220a803`, master `f58937fa`). Spec source: `.claude/explain/2026-11-27-pc-link-ui.html` (the user's approved screen) — where it and this PRD differ, this PRD wins. TRD: `trd-pc-link-ui.md`.
+- Status: draft 3.5 · 2026-12-07 · before PRD+TRD review. Draft 3 takes the user's decisions made after draft 2 (approval route, agent card copy, an address-lookup toggle, the screen and the add-PC dialog after the convention audit, the redial cap confirmed) and re-reads the code after the master merge (`868140c3` · `f220a803`, master `f58937fa`). Spec source: `.claude/explain/2026-11-27-pc-link-ui.html` (the user's approved screen) — where it and this PRD differ, this PRD wins. TRD: `trd-pc-link-ui.md`.
 - Parent: `prd.md` / `trd.md` (S37 — daemon↔daemon peer link, built on this branch). This step changes the user-facing side of S37 and the daemon's network behaviour (when the endpoint runs, how PCs are found and dialed, who may connect, deny cooldown, where questions are asked).
 
 ## 1. What · why
