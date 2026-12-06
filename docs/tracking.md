@@ -10,6 +10,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
+| T-168 | Slot menus will crowd as slot kinds grow — tune the empty-slot 「New content」 menu and other slot menus (e.g. 「Library ▸ 1–4」 adds two levels) | Minor feature · cleanup | Later — user 2026-12-06 「슬롯 메뉴들도 튜닝 해야겠네 요소들이 너무 많아질것같은데. 이건 그냥 트레킹에 저장만 해둬.」 (seen in the S25 spec-brief figure 3) |
 | T-145 | `usage::process::tests::drop_kills_the_whole_tree` failed once on the CI Windows runner (a descendant alive after drop) | Bug | Watch — flaky on CI; same code green on master |
 | T-144 | Agent list row glyph `aria-label` reads the raw status (`Running` / `Reserved`) in Korean mode — intended? | Minor feature · cleanup | Question (user) · found 2026-11-30 by the S44 coder |
 | T-143 | The live codex/claude test lanes write their sessions into the user's real `~/.codex` / `~/.claude` | Minor feature · cleanup | Idea — run them with an isolated `CODEX_HOME` / config dir |
