@@ -363,6 +363,7 @@ fn open_runtime_window_at(
 
 // `focused = false` = build without taking focus (the `FocusPolicy::Keep` of a docking new window · a spare window). If `true`, focus goes to this window even while hidden (wry puts it into the webview as soon as it is made — see the main-build comment in `state::placement`), the same moment as before showing.
 // Always built hidden — do not give the builder `visible(true)` (head of `crate::first_paint` — first-frame bleed-through).
+// ADR-0460 decision 2: the one builder of every runtime window (fresh pop-outs, spares, restore `open_hidden`, restored pop-outs) — a new builder that bypasses it escapes the re-check ([`keep_if_ui`]) and can keep Close windows from reaching `Absent`.
 fn build_window(
     app: &AppHandle,
     label: &str,
@@ -377,18 +378,49 @@ fn build_window(
     let env = app.try_state::<Arc<WebviewEnv>>().ok_or_else(|| {
         "runtime window creation failed: webview environment is not registered".to_owned()
     })?;
-    env.finish(
-        WebviewWindowBuilder::new(app, label, WebviewUrl::App(window_url(label).into()))
-            // The title of an unnumbered window outside the model (including a hidden prewarmed window) — once it enters the model, the tab notification overwrites it (TRD S26-window-chrome §4-4).
-            .title(window_title(None, None))
-            .inner_size(w, h)
-            .position(x, y)
-            .visible(false)
-            .focused(focused),
-        Backdrop::for_window(app, label),
-    )
-    .build()
-    .map_err(|e| format!("runtime window creation failed: {e}"))
+    let window = env
+        .finish(
+            WebviewWindowBuilder::new(app, label, WebviewUrl::App(window_url(label).into()))
+                // The title of an unnumbered window outside the model (including a hidden prewarmed window) — once it enters the model, the tab notification overwrites it (TRD S26-window-chrome §4-4).
+                .title(window_title(None, None))
+                .inner_size(w, h)
+                .position(x, y)
+                .visible(false)
+                .focused(focused),
+            Backdrop::for_window(app, label),
+        )
+        .build()
+        .map_err(|e| format!("runtime window creation failed: {e}"))?;
+    keep_if_ui(label, window, crate::ui_host::require_ui(app), |window| {
+        window.destroy().map_err(|e| e.to_string())
+    })
+}
+
+/// The phase re-checked after `build()` returned (the label is in Tauri's list then): with no UI any more — Close windows began while the window was built — it is destroyed and the build answers `Err`, so the caller takes its failure path (`withdraw_new_window` · `SpareBuild::Failed` · the restore's `destroy_all`).
+// ADR-0460 decision 2: a creation that passed the gate before the unload began cannot outlive it.
+// A window the unload already destroyed does not fail here: `destroy()` only posts a message and fails only when the event loop is gone (tauri-runtime-wry 2.11.3 `destroy` → `FailedToSendMessage`), so the warn is a real failure.
+fn keep_if_ui<W>(
+    label: &str,
+    window: W,
+    ui: Result<(), String>,
+    destroy: impl FnOnce(&W) -> Result<(), String>,
+) -> Result<W, String> {
+    match ui {
+        Ok(()) => Ok(window),
+        Err(refusal) => {
+            if let Err(e) = destroy(&window) {
+                tracing::warn!(
+                    module = "popout",
+                    label,
+                    error = %e,
+                    "keep_if_ui: destroy failed"
+                );
+            }
+            Err(format!(
+                "runtime window built after the UI began to unload — not kept: {refusal}"
+            ))
+        }
+    }
 }
 
 // The Destroyed event → the lib.rs Destroyed arm → `cleanup_popup_window` cleans the remainder. Window closed = backend single source (§5-2/G2): no separate `view:closed` goes to the frontend (double firing · reentry). The registry is not touched here (Destroyed→cleanup cleans it), so it is not an argument (F5).
@@ -445,24 +477,29 @@ pub async fn move_slot_to_window(
     )
 }
 
-// Window Destroyed cleanup (lifetime/leak critical — multi-tab, G1). When a popup/runtime window closes (titlebar close · forced destroy · destroy via close_tab/close_window), the lib.rs Destroyed arm calls this. For a titlebar close the close request ([`close_requested_popup_window`]) already cleared the model, so only the recompute · releasing the closing window's number · detaching the Channel remain here; the number is released by this — the caller does not release it separately (TRD S26-window-chrome §4-1).
-// Not a command: called directly from the Rust event handler (on_window_event); instead of State it takes Arc references lib.rs already took with app.state. `_app` is unused (signature kept uniform for a later immediate emit).
+// Window Destroyed cleanup (lifetime/leak critical — multi-tab, G1). When a popup/runtime window closes (titlebar close · forced destroy · destroy via close_tab/close_window · Close windows), the lib.rs Destroyed arm calls this. For a titlebar close the close request ([`close_requested_popup_window`]) already cleared the model, so only the recompute · releasing the closing window's number · detaching the Channel remain here; the number is released by this — the caller does not release it separately (TRD S26-window-chrome §4-1).
+// Not a command: called directly from the Rust event handler (on_window_event); instead of State it takes Arc references lib.rs already took with app.state. `unloading` = the UI phase is `Unloading` (`ui_host::is_unloading`), read by [`drop_window_in_model`] under its lock.
 pub fn cleanup_popup_window(
-    _app: &tauri::AppHandle,
     label: &str,
     state: &LayoutState,
     router: &OutputRouter,
     registry: &crate::output_channel::WindowChannelRegistry,
     client: &DaemonClient,
+    unloading: impl FnOnce() -> bool,
 ) {
-    // main is never a cleanup target (invariant 4 — hide only, no Destroyed). Skipped defensively.
+    // main has no model part to drop (the model refuses to remove it); since Close windows it can be destroyed, and its per-window caches are the lib.rs arm's.
     if label == MAIN_WINDOW_LABEL {
         return;
     }
 
-    let Some(dropped_views) =
-        drop_window_in_model(label, DropCause::Destroyed, state, router, client)
-    else {
+    let Some(dropped_views) = drop_window_in_model(
+        label,
+        DropCause::Destroyed,
+        state,
+        router,
+        client,
+        unloading,
+    ) else {
         return;
     };
 
@@ -484,9 +521,15 @@ pub(crate) fn close_requested_popup_window(
     router: &OutputRouter,
     client: &DaemonClient,
 ) {
-    if let Some(dropped_views) =
-        drop_window_in_model(label, DropCause::CloseRequested, state, router, client)
-    {
+    // A close request is never an unload (`destroy()` raises none), so the keep rule is never asked.
+    if let Some(dropped_views) = drop_window_in_model(
+        label,
+        DropCause::CloseRequested,
+        state,
+        router,
+        client,
+        || false,
+    ) {
         tracing::info!(
             label,
             dropped_views,
@@ -498,12 +541,14 @@ pub(crate) fn close_requested_popup_window(
 // The model's part of cleaning up a popout window — drop every tab View, remove its windows entry, recompute the routing table, send the subscription cleanup, recompute the usage interest and set the label tombstone, all under one lock. The close request and `Destroyed` both call it; the second changes nothing but freeing the closing window's number (a gone window gets only the recomputes; tombstones are a set). Answer = tabs removed from the model (0 if already gone) · `None` = not cleaned up (main · a poisoned lock). Stands without windows (`AppHandle`), so shell unit tests call it directly.
 // F1 — a real concurrency bug: computing the delta under the lock and sending `to_unsubscribe` after dropping it let another command (assign_agent/spawn/move) re-add the agent in between, and the stale 1→0 unsubscribe killed the live subscription just formed (breaks `output_router::rebuild`'s call contract — that comment is canonical; ADR-0006 has no "delta queued under the lock" clause). So the send is under the lock as in the apply service (`SubscriptionSync::resync`) and move_slot_to_window — unsubscribe only sends to the connection driver's actor (no await, no network, no other lock), so no deadlock.
 // Window number (TRD S26-window-chrome §4-1): a window the close request removed holds its number until its `Destroyed`, which releases it inside the same lock (immediately if still in the model). Do not move `Destroyed`'s number release out of this lock — removing the model window first under another lock would let a no-tombstone drop be seen in that gap and the removed tab count always be 0. Only the extreme case where this cannot be called (`lib.rs` has no state) releases the number via `layout::release_window_number`.
+// Close windows (`unloading` true at a `Destroyed`): a pop-out still in the model — a closing one has already left it — is kept whole (entry, number, no tombstone, routes) and `Some(0)` is answered, so the rebuild reopens it from the in-memory model. `unloading` reads the UiHost lock (a leaf) under this lock — order layout → UiHost.
 pub(crate) fn drop_window_in_model(
     label: &str,
     cause: DropCause,
     state: &LayoutState,
     router: &OutputRouter,
     client: &DaemonClient,
+    unloading: impl FnOnce() -> bool,
 ) -> Option<usize> {
     // ADR-0057
     if label == MAIN_WINDOW_LABEL {
@@ -516,6 +561,15 @@ pub(crate) fn drop_window_in_model(
         );
         return None;
     };
+    // ADR-0460 decision 3: decided inside this lock — a new-window commit lands before it (kept, reopened) or after it (a label taking the normal path below is tombstoned and refuses the commit). A tombstone left on a kept pop-out would make docks into the reopened window answer "missing".
+    if cause == DropCause::Destroyed && mgr.windows.contains_key(label) && unloading() {
+        drop(mgr);
+        tracing::info!(
+            label,
+            "close windows: pop-out kept in the model for the rebuild"
+        );
+        return Some(0);
+    }
     let dropped_views = mgr.windows.get(label).map_or(0, |w| w.tabs.len());
     let delta = crate::output_router::cleanup_window_core(&mut mgr, router, label, cause);
     if cause == DropCause::Destroyed {
@@ -549,6 +603,7 @@ mod tests {
             (UiPhase::Absent, false),
             (UiPhase::Building, true),
             (UiPhase::Built, true),
+            (UiPhase::Unloading, false),
             (UiPhase::Failed, false),
         ] {
             let mut asked = false;
@@ -559,6 +614,33 @@ mod tests {
             assert_eq!(asked, asks, "{phase:?}");
             assert_eq!(got, asks.then(|| claim.clone()), "{phase:?}");
         }
+    }
+
+    // ADR-0460 decision 2: a window whose build finished after Close windows began is destroyed and the build fails; during and after a build it is kept.
+    #[test]
+    fn a_window_built_while_the_ui_unloads_is_destroyed_and_the_build_fails() {
+        for (phase, kept) in [
+            (UiPhase::Absent, false),
+            (UiPhase::Building, true),
+            (UiPhase::Built, true),
+            (UiPhase::Unloading, false),
+            (UiPhase::Failed, false),
+        ] {
+            let mut destroyed = 0;
+            let built = keep_if_ui("p-1", "w", ui_gate(phase).map_err(str::to_owned), |_| {
+                destroyed += 1;
+                Ok(())
+            });
+            assert_eq!(built.is_ok(), kept, "{phase:?}");
+            assert_eq!(destroyed, usize::from(!kept), "{phase:?}");
+        }
+        let failed_destroy = keep_if_ui("p-1", "w", Err("no ui".to_owned()), |_| {
+            Err("gone".to_owned())
+        });
+        assert!(
+            failed_destroy.is_err(),
+            "a failed destroy still fails the build"
+        );
     }
 
     #[test]
@@ -746,7 +828,40 @@ mod close_request_tests {
                 &self.state,
                 &self.router,
                 &self.client,
+                || false,
             )
+        }
+
+        // The same `Destroyed` while the UI phase is `Unloading` (Close windows) — `asked` counts the phase reads.
+        fn destroyed_unloading(&self, label: &str, asked: &mut u32) -> Option<usize> {
+            drop_window_in_model(
+                label,
+                DropCause::Destroyed,
+                &self.state,
+                &self.router,
+                &self.client,
+                || {
+                    *asked += 1;
+                    true
+                },
+            )
+        }
+
+        fn number(&self, label: &str) -> Option<u32> {
+            self.state
+                .0
+                .lock()
+                .unwrap()
+                .windows
+                .get(label)
+                .map(|w| w.number)
+        }
+
+        // Whether `label` carries a tombstone — a new window with that label is refused only then.
+        fn tombstoned(&self, label: &str) -> bool {
+            let mut mgr = self.state.0.lock().unwrap();
+            let _ = mgr.drop_window_gone(label);
+            matches!(mgr.create_window(label), Err(LayoutError::WindowClosed(_)))
         }
 
         // The model part of runtime crash copy acceptance (`state::restore` — a copy without pop-outs) — now the pop-out drops out entry and all.
@@ -1406,5 +1521,98 @@ mod close_request_tests {
             !mgr.windows.contains_key(POPUP),
             "the close request deleted it"
         );
+    }
+
+    // ── Close windows (ADR-0460 decision 3) — the `Destroyed` keep rule ──
+
+    #[tokio::test]
+    async fn a_live_model_popout_destroyed_while_unloading_keeps_its_entry_number_routes_and_no_tombstone(
+    ) {
+        let rig = Rig::new();
+        let popup = rig.add_tab(POPUP);
+        let agent = Uuid::new_v4();
+        rig.seat(popup, agent);
+        let number = rig.number(POPUP);
+        let before = rig.fingerprint();
+        let mut asked = 0;
+
+        assert_eq!(rig.destroyed_unloading(POPUP, &mut asked), Some(0));
+
+        assert_eq!(asked, 1, "the phase is asked exactly once");
+        assert_eq!(rig.fingerprint(), before, "the model is untouched");
+        assert_eq!(rig.number(POPUP), number);
+        assert!(rig.routed(agent).contains(&POPUP.to_owned()), "routes stay");
+        assert!(
+            !rig.tombstoned(POPUP),
+            "no tombstone — the rebuild reopens it"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_closing_popout_destroyed_while_unloading_takes_the_normal_path() {
+        let rig = Rig::new();
+        rig.add_tab(POPUP);
+        rig.close_requested(POPUP);
+        let mut asked = 0;
+
+        assert_eq!(rig.destroyed_unloading(POPUP, &mut asked), Some(0));
+
+        assert_eq!(asked, 0, "not in the model — the phase is not asked");
+        assert!(rig.number(POPUP).is_none());
+        rig.state.0.lock().unwrap().assert_number_invariants();
+        assert!(
+            !rig.state.0.lock().unwrap().release_closing(POPUP),
+            "the closing number was released by the Destroyed"
+        );
+        assert!(rig.tombstoned(POPUP));
+    }
+
+    #[tokio::test]
+    async fn a_never_inserted_label_destroyed_while_unloading_is_tombstoned() {
+        let rig = Rig::new();
+        let before = rig.fingerprint();
+        let mut asked = 0;
+
+        assert_eq!(rig.destroyed_unloading(POPUP, &mut asked), Some(0));
+
+        assert_eq!(asked, 0);
+        assert_eq!(rig.fingerprint(), before);
+        assert!(
+            rig.tombstoned(POPUP),
+            "a late commit of that label is refused"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_channel_is_unregistered_whether_the_popout_is_kept_or_dropped() {
+        for unloading in [true, false] {
+            let rig = Rig::new();
+            rig.add_tab(POPUP);
+            let registry: crate::output_channel::WindowChannelRegistry = Arc::default();
+            crate::output_channel::register_window(
+                &registry,
+                POPUP.to_owned(),
+                tauri::ipc::Channel::new(|_| Ok(())),
+            );
+
+            cleanup_popup_window(
+                POPUP,
+                &rig.state,
+                &rig.router,
+                &registry,
+                &rig.client,
+                || unloading,
+            );
+
+            assert!(
+                !registry.lock().unwrap().contains_key(POPUP),
+                "unloading={unloading}"
+            );
+            assert_eq!(
+                rig.number(POPUP).is_some(),
+                unloading,
+                "unloading={unloading}"
+            );
+        }
     }
 }

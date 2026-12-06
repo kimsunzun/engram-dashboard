@@ -21,7 +21,7 @@ pub enum WindowAction {
 /// Branches of show-all-windows (TRD §6-2) — both skip the prewarmed window.
 /// - `TrayClick` = only a person's hand (tray icon click · the single instance's second launch): also withdraws the wait of a window waiting for first paint, shows it and focuses per window (main last — the click grants foreground permission).
 /// - `NoSteal` = everything else (bus `window.showAll` · `window.raise` of a hidden window · invoke `show_main_ui`): skips windows waiting for first paint and runs [`show_one_no_steal`] per window — focus goes only to main, and only when our process already holds the foreground.
-/// - Exception for both: with no UI yet (a tray-only launch), the show starts the one UI build instead, and its windows are shown and activated at first paint like a launch (`ui_host::gate`).
+/// - Exception for both: with no UI (a tray-only launch, or after Close windows), the show starts the UI build instead, and its windows are shown and activated at first paint like a launch (`ui_host::gate`).
 // ADR-0302 · ADR-0443
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Activation {
@@ -75,6 +75,26 @@ pub enum ShowAll {
 
 /// The text of [`ShowAll::Quitting`].
 pub const QUITTING: &str = "Engram is quitting; nothing was shown";
+
+/// What Close windows answers an LLM caller (bus `window.unloadAll`) — decided on the main thread when the call came; it never waits for the windows to go.
+// ADR-0460 decision 6
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnloadAll {
+    /// The windows are being destroyed — this call started the unload or retried it.
+    Unloading,
+    /// No UI is open; nothing to close.
+    Absent,
+    /// The crash-copy question is unanswered; nothing was closed.
+    CrashCopyOpen,
+    /// The UI is still being built; nothing was closed.
+    Building,
+    /// The UI could not be built in this app session; nothing to close.
+    Failed,
+    /// The app is quitting.
+    Quitting,
+    /// The close job on the main thread gave no answer — it may not have run.
+    NoAnswer(NoAnswer),
+}
 
 /// A main-thread job of the real port that gave no answer: `timed_out` = none within the deadline (the job may still run later); otherwise it never ran. `text` says which job and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,6 +212,9 @@ pub trait WindowControl: Send + Sync {
     fn show_all(&self, how: Activation) -> ShowAll;
     /// `origin` = who started it (the first-hide notice reads it). ADR-0229
     fn hide_all(&self, origin: HideOrigin);
+    /// Close windows — destroys every window and keeps the layout model, so the next show rebuilds them. The real one decides and posts the destroys in one main-thread job and answers without waiting for the windows to go (`ui_host::unload_ui`).
+    // ADR-0460
+    fn unload_all(&self) -> UnloadAll;
     fn state(&self, label: &str) -> Option<OsWindowState>;
     /// Is it a window outside the model — a `label` not in the model whose popout OS window is open and not a prewarm pool window (TRD S26-window-chrome §6-2 「window outside the model」 — e.g. an old popout on the boot failure screen). The service checks the model first. Default false.
     fn is_unmodeled(&self, _label: &str) -> bool {
@@ -1420,6 +1443,11 @@ mod tests {
 
         fn hide_all(&self, origin: HideOrigin) {
             self.outside(format!("hide_all:{origin:?}"));
+        }
+
+        fn unload_all(&self) -> UnloadAll {
+            self.outside("unload_all".to_owned());
+            UnloadAll::Unloading
         }
 
         fn state(&self, label: &str) -> Option<OsWindowState> {

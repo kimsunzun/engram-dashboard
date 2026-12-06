@@ -6,7 +6,7 @@
 
 use crate::daemon_client::refusal::RefusalSite;
 use crate::settings::{SettingsService, UI_LANGUAGE};
-use crate::tray::core::{DaemonItem, MenuAction};
+use crate::tray::core::{DaemonItem, MenuAction, MenuView, UiView};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
@@ -38,19 +38,31 @@ impl Lang {
     }
 }
 
-/// The tray menu label of `action` — `daemon` is read only for the daemon item, whose label follows its state ([`daemon_label`]).
-// ADR-0444 decision 1
-pub(crate) const fn tray_label(lang: Lang, action: MenuAction, daemon: DaemonItem) -> &'static str {
+/// The tray menu label of `action` — `view` is read only for the two items whose label follows a state: the daemon item
+///   ([`daemon_label`]) and the window item ([`window_label`]).
+// ADR-0444 decision 1 · ADR-0460 decision 6
+pub(crate) const fn tray_label(lang: Lang, action: MenuAction, view: MenuView) -> &'static str {
     match (lang, action) {
-        (_, MenuAction::ToggleDaemon) => daemon_label(lang, daemon),
-        (Lang::En, MenuAction::OpenMainWindow) => "Open main window",
+        (_, MenuAction::ToggleDaemon) => daemon_label(lang, view.daemon),
+        (_, MenuAction::ToggleMainWindow) => window_label(lang, matches!(view.ui, UiView::Shown)),
+        (Lang::En, MenuAction::CloseWindows) => "Close windows",
         (Lang::En, MenuAction::ToggleAutostart) => "Start at sign-in",
         (Lang::En, MenuAction::ToggleStartOnLaunch) => "Start daemon on launch",
         (Lang::En, MenuAction::QuitApp) => "Quit",
-        (Lang::Ko, MenuAction::OpenMainWindow) => "메인 창 열기",
+        (Lang::Ko, MenuAction::CloseWindows) => "창 닫기",
         (Lang::Ko, MenuAction::ToggleAutostart) => "로그인 시 시작",
         (Lang::Ko, MenuAction::ToggleStartOnLaunch) => "시작 시 데몬 켜기",
         (Lang::Ko, MenuAction::QuitApp) => "종료",
+    }
+}
+
+/// The window item's label — `hides` = main is shown, so a click hides it.
+pub(crate) const fn window_label(lang: Lang, hides: bool) -> &'static str {
+    match (lang, hides) {
+        (Lang::En, true) => "Hide main window",
+        (Lang::En, false) => "Open main window",
+        (Lang::Ko, true) => "메인 창 숨기기",
+        (Lang::Ko, false) => "메인 창 열기",
     }
 }
 
@@ -300,34 +312,75 @@ mod tests {
         assert_eq!(Lang::default(), Lang::En);
     }
 
-    // ADR-0444 decision 1: every item and every daemon state has its own label in each language, and the languages share none.
+    fn menu_view(daemon: DaemonItem, ui: UiView) -> MenuView {
+        MenuView {
+            ui,
+            copy_open: false,
+            daemon,
+            sign_in: false,
+            start_on_launch: false,
+        }
+    }
+
+    // ADR-0444 decision 1 · ADR-0460 decision 6: every item, every daemon state and both window labels have their own label in each
+    //   language, and the languages share none.
     #[test]
     fn every_tray_label_exists_in_both_languages() {
         let mut all = Vec::new();
         for lang in Lang::ALL {
             let mut labels: Vec<&str> = MenuAction::ALL
                 .iter()
-                .filter(|&&a| a != MenuAction::ToggleDaemon)
-                .map(|&a| tray_label(lang, a, DaemonItem::Start))
+                .filter(|&&a| a != MenuAction::ToggleDaemon && a != MenuAction::ToggleMainWindow)
+                .map(|&a| tray_label(lang, a, menu_view(DaemonItem::Start, UiView::Shown)))
                 .collect();
             labels.extend(DaemonItem::ALL.iter().map(|&item| daemon_label(lang, item)));
+            labels.extend([window_label(lang, true), window_label(lang, false)]);
             for item in DaemonItem::ALL {
                 assert_eq!(
-                    tray_label(lang, MenuAction::ToggleDaemon, item),
+                    tray_label(
+                        lang,
+                        MenuAction::ToggleDaemon,
+                        menu_view(item, UiView::Shown)
+                    ),
                     daemon_label(lang, item)
+                );
+            }
+            for ui in UiView::ALL {
+                assert_eq!(
+                    tray_label(
+                        lang,
+                        MenuAction::ToggleMainWindow,
+                        menu_view(DaemonItem::Start, ui)
+                    ),
+                    window_label(lang, ui == UiView::Shown),
+                    "{lang:?} {ui:?}"
                 );
             }
             assert_distinct_and_filled(&labels, &format!("{lang:?} tray"));
             all.extend(labels);
         }
         assert_distinct_and_filled(&all, "both languages");
+        let any = menu_view(DaemonItem::Start, UiView::Shown);
+        assert_eq!(tray_label(Lang::En, MenuAction::QuitApp, any), "Quit");
         assert_eq!(
-            tray_label(Lang::En, MenuAction::QuitApp, DaemonItem::Start),
-            "Quit"
+            tray_label(Lang::Ko, MenuAction::QuitApp, any),
+            "종료" // hangul-ok: the Korean UI table
         );
         assert_eq!(
-            tray_label(Lang::Ko, MenuAction::QuitApp, DaemonItem::Start),
-            "종료" // hangul-ok: the Korean UI table
+            (
+                window_label(Lang::En, true),
+                window_label(Lang::En, false),
+                tray_label(Lang::En, MenuAction::CloseWindows, any)
+            ),
+            ("Hide main window", "Open main window", "Close windows")
+        );
+        assert_eq!(
+            (
+                window_label(Lang::Ko, true),
+                window_label(Lang::Ko, false),
+                tray_label(Lang::Ko, MenuAction::CloseWindows, any)
+            ),
+            ("메인 창 숨기기", "메인 창 열기", "창 닫기") // hangul-ok: the Korean UI table
         );
     }
 

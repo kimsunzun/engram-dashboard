@@ -23,15 +23,17 @@ use tauri::{App, AppHandle, Manager, Wry};
 use engram_dashboard_protocol::DaemonInfo;
 
 use actions::{LivenessState, TrayDaemonClient, TRAY_ID};
-use core::{DaemonItem, DaemonRequest, MenuAction, MenuView};
+use core::{DaemonItem, DaemonRequest, MenuAction, MenuView, UiView, WindowRequest};
 
 use crate::daemon_client::op::DaemonOp;
 use crate::daemon_client::shutdown::{StopOrigin, StopOutcome, StopPlan};
 use crate::daemon_client::start::{StartOrigin, StartToken};
 use crate::daemon_client::DaemonClient;
 use crate::discovery::DiscoveryError;
-use crate::layout::window_ctl::Activation;
+use crate::layout::window_ctl::{Activation, HideOrigin};
 use crate::settings::SettingsService;
+use crate::state::restore::RestoreCoordinator;
+use crate::ui_host::UiPhase;
 use crate::ui_language::TrayMenuText;
 use crate::ui_text::Lang;
 
@@ -57,13 +59,14 @@ fn build_icons() -> tauri::Result<TrayIcons> {
 ///   `TrayIconBuilder::build` — so they stay managed even if that last call fails.
 // ADR-0373 · ADR-0444
 pub(crate) struct TrayItems {
-    open: MenuItem<Wry>,
+    window: MenuItem<Wry>,
+    close: MenuItem<Wry>,
     daemon: MenuItem<Wry>,
     autostart: CheckMenuItem<Wry>,
     start_on_launch: CheckMenuItem<Wry>,
     quit: MenuItem<Wry>,
-    /// The last render — a click on the daemon item acts on its daemon state (ADR-0444 decision 5), and an unreadable sign-in entry
-    ///   keeps its mark ([`core::sign_in_mark`]).
+    /// The last render — a click on the daemon item acts on its daemon state and a click on the window item on its UI view (ADR-0444
+    ///   decision 5), and an unreadable sign-in entry keeps its mark ([`core::sign_in_mark`]).
     rendered: Mutex<MenuView>,
     /// The last sign-in read failure logged — the same failure is logged once, not at every render.
     sign_in_failure: Mutex<Option<String>>,
@@ -75,7 +78,11 @@ impl TrayItems {
         *sync::lock(&self.rendered) = view;
         for item in core::item_views(lang, view) {
             let result = match item.action {
-                MenuAction::OpenMainWindow => self.open.set_text(item.text),
+                MenuAction::ToggleMainWindow => self.window.set_text(item.text),
+                MenuAction::CloseWindows => self
+                    .close
+                    .set_text(item.text)
+                    .and_then(|()| self.close.set_enabled(item.enabled)),
                 MenuAction::ToggleDaemon => self
                     .daemon
                     .set_text(item.text)
@@ -94,6 +101,8 @@ impl TrayItems {
         }
         tracing::info!(
             module = "tray",
+            ui = ?view.ui,
+            copy_open = view.copy_open,
             daemon = ?view.daemon,
             enabled = view.daemon.enabled(),
             sign_in = view.sign_in,
@@ -146,7 +155,14 @@ fn current_view(
     let start_on_launch = app
         .try_state::<Arc<SettingsService>>()
         .is_none_or(|settings| settings.starts_daemon_on_launch());
+    // ADR-0460 decision 6: each read under its own leaf lock, none held together.
+    let phase = crate::ui_host::phase(app).unwrap_or(UiPhase::Absent);
+    let copy_open = app
+        .try_state::<Arc<RestoreCoordinator>>()
+        .is_some_and(|restore| restore.question_open());
     MenuView {
+        ui: core::ui_view(phase, actions::main_shown(app)),
+        copy_open,
         daemon: core::daemon_item(core::shown_alive(alive, op, found, applied_find), op),
         sign_in: core::sign_in_mark(sign_in_read, last.sign_in),
         start_on_launch,
@@ -212,7 +228,7 @@ impl TrayMenuText for TauriTrayText<'_> {
     }
 }
 
-// Create and wire the tray (once in setup): manage the two icon sets and attach the menu · handler. Menu (ADR-0444): Open main window / the daemon item / ──separator── / Start at sign-in / Start daemon on launch / ──separator── / Quit — ids and order from `core::MenuAction` (pure); the items are made blank and [`render`] writes their text, enabled state and marks. Click → `action_for_menu_id` → dispatch. The left click shows the UI too (`on_tray_icon_event`); hide is main's X.
+// Create and wire the tray (once in setup): manage the two icon sets and attach the menu · handler. Menu (ADR-0444 · ADR-0460): Hide / Open main window / Close windows / ──separator── / the daemon item / ──separator── / Start at sign-in / Start daemon on launch / ──separator── / Quit — ids and order from `core::MenuAction` (pure); the items are made blank and [`render`] writes their text, enabled state and marks. Click → `action_for_menu_id` → dispatch. The left click shows the UI too (`on_tray_icon_event`); hide is main's X or the window item.
 pub fn build_tray(app: &App) -> tauri::Result<()> {
     let icons = build_icons()?;
     let initial = icons.inactive.clone();
@@ -223,7 +239,8 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
     // ADR-0027 §55: autostart is a check item; the render reads whether it is registered. The registration argument (`--hidden`, no mode argument — ADR-0029) is in the entry's data (`sign_in` — ADR-0455).
     let check =
         |a: MenuAction| CheckMenuItem::with_id(handle, a.menu_id(), "", true, false, None::<&str>);
-    let open = item(MenuAction::OpenMainWindow)?;
+    let window = item(MenuAction::ToggleMainWindow)?;
+    let close = item(MenuAction::CloseWindows)?;
     let daemon = item(MenuAction::ToggleDaemon)?;
     let autostart = check(MenuAction::ToggleAutostart)?;
     let start_on_launch = check(MenuAction::ToggleStartOnLaunch)?;
@@ -231,7 +248,9 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
     let menu = Menu::with_items(
         handle,
         &[
-            &open,
+            &window,
+            &close,
+            &PredefinedMenuItem::separator(handle)?,
             &daemon,
             &PredefinedMenuItem::separator(handle)?,
             &autostart,
@@ -242,13 +261,16 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
     )?;
 
     app.manage(TrayItems {
-        open,
+        window,
+        close,
         daemon,
         autostart,
         start_on_launch,
         quit,
         // Before the first render: an unreadable sign-in entry shows unchecked.
         rendered: Mutex::new(MenuView {
+            ui: UiView::Absent,
+            copy_open: false,
             daemon: DaemonItem::Start,
             sign_in: false,
             start_on_launch: true,
@@ -345,13 +367,29 @@ fn dispatch_menu(app: &AppHandle, menu_id: &str) {
         return;
     };
     match action {
-        MenuAction::OpenMainWindow => {
-            actions::show_main_ui(app, Activation::TrayClick);
+        MenuAction::ToggleMainWindow => click_window_item(app),
+        // ADR-0460 decision 6: no box — a destroy failure is a log line, and the item stays enabled while unloading so a second press retries.
+        MenuAction::CloseWindows => {
+            crate::ui_host::unload_ui(app);
         }
         MenuAction::ToggleDaemon => click_daemon_item(app),
         MenuAction::ToggleAutostart => actions::toggle_autostart(app),
         MenuAction::ToggleStartOnLaunch => actions::toggle_start_on_launch(app),
         MenuAction::QuitApp => quit::quit_clicked(app),
+    }
+}
+
+/// A click on the window item — acts on the label last rendered ([`core::window_click`]): a person's hide (the first-hide notice may show) or a person's show.
+// ADR-0444 decision 5 · ADR-0456
+fn click_window_item(app: &AppHandle) {
+    let rendered = app
+        .try_state::<TrayItems>()
+        .map_or(UiView::Absent, |items| sync::lock(&items.rendered).ui);
+    match core::window_click(rendered) {
+        WindowRequest::Hide => actions::hide_main_ui(app, HideOrigin::User),
+        WindowRequest::Show => {
+            actions::show_main_ui(app, Activation::TrayClick);
+        }
     }
 }
 

@@ -3717,7 +3717,14 @@ async fn a_destroyed_popup_leaves_the_interest_after_the_delay() {
     );
 
     assert_eq!(
-        drop_window_in_model(POPUP, DropCause::Destroyed, &state, &client.router, &client),
+        drop_window_in_model(
+            POPUP,
+            DropCause::Destroyed,
+            &state,
+            &client.router,
+            &client,
+            || false
+        ),
         Some(1)
     );
     settle().await;
@@ -3745,7 +3752,14 @@ async fn a_destroyed_popup_forgets_its_hidden_mark_even_when_the_model_never_hel
     }
     .set_visible(POPUP, false);
     assert_eq!(
-        drop_window_in_model(POPUP, DropCause::Destroyed, &state, &client.router, &client),
+        drop_window_in_model(
+            POPUP,
+            DropCause::Destroyed,
+            &state,
+            &client.router,
+            &client,
+            || false
+        ),
         Some(0)
     );
     assert_eq!(nudges(&mut rx), 0);
@@ -3803,7 +3817,14 @@ async fn a_popout_close_request_unsubscribes_once_and_the_later_destroyed_sends_
     );
 
     assert_eq!(
-        drop_window_in_model(POPUP, DropCause::Destroyed, &state, &client.router, &client),
+        drop_window_in_model(
+            POPUP,
+            DropCause::Destroyed,
+            &state,
+            &client.router,
+            &client,
+            || false
+        ),
         Some(0)
     );
     assert!(
@@ -3849,7 +3870,14 @@ async fn a_destroyed_popout_still_in_the_model_is_cleaned_up_in_one_pass_and_fre
     );
 
     assert_eq!(
-        drop_window_in_model(POPUP, DropCause::Destroyed, &state, &client.router, &client),
+        drop_window_in_model(
+            POPUP,
+            DropCause::Destroyed,
+            &state,
+            &client.router,
+            &client,
+            || false
+        ),
         Some(2)
     );
     let mut sent = Vec::new();

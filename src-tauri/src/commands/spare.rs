@@ -265,6 +265,7 @@ mod tests {
             (UiPhase::Absent, false),
             (UiPhase::Building, true),
             (UiPhase::Built, true),
+            (UiPhase::Unloading, false),
             (UiPhase::Failed, false),
         ] {
             let mut built = false;

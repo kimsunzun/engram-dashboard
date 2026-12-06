@@ -84,7 +84,7 @@ The 「리뷰」 column = what a reviewer checks in a change that touches that a
 
 ## Windows
 
-- The static window is main only — declared in `src-tauri/tauri.conf.json` but `"create": false`, so the shell creates it at the saved position in its one UI build (`ui_host`): at boot, or at the first show after a tray-only launch (`--hidden` builds no window). (ADR-0443)
+- The static window is main only — declared in `src-tauri/tauri.conf.json` but `"create": false`, so the shell creates it at the saved position whenever it builds the UI (`ui_host` — built on demand, unloaded by Close windows): at boot, at the first show after a tray-only launch (`--hidden` builds no window), and at the first show after Close windows destroyed every window while the process and the tray stayed. (ADR-0443 · ADR-0460)
 - Pop-outs are created at run time (`/popup` route · `PopoutPage` — it owns the tabs, ADR-0057). label = `slot-popup-<실행 표식>-<n>`, so it changes with every run — what points to the same window across restarts is the persistent id. (ADR-0302)
 - All code that creates a window passes through `WebviewEnv::finish` (`src-tauri/src/webview_env.rs` — webview data folder · browser arguments · background · OS frame). On an OS where the app draws the window buttons (currently Windows) the OS frame is withdrawn (`decorations(false)` · `shadow(true)`) and a web title bar stands in its place. (ADR-0054 · ADR-0283)
 - The window buttons call registry commands (invoke `window_control`) — the same service as the bus window state commands. OS window title · minimum window size = the shell `chrome` module. (ADR-0300 · ADR-0301 · ADR-0302 · ADR-0303)

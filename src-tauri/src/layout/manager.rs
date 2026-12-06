@@ -4389,10 +4389,10 @@ mod tests {
             mgr.close_window("p-1").unwrap();
         }
 
-        crate::layout::release_window_number(&state, "p-1");
-        crate::layout::release_window_number(&state, "p-2");
-        crate::layout::release_window_number(&state, "p-9");
-        crate::layout::release_window_number(&state, MAIN_WINDOW_LABEL);
+        crate::layout::release_window_number(&state, "p-1", || false);
+        crate::layout::release_window_number(&state, "p-2", || false);
+        crate::layout::release_window_number(&state, "p-9", || false);
+        crate::layout::release_window_number(&state, MAIN_WINDOW_LABEL, || false);
 
         let mut mgr = state.0.lock().unwrap();
         assert!(mgr.closing_numbers().is_empty());
@@ -4405,6 +4405,45 @@ mod tests {
         mgr.create_window("p-3").unwrap();
         mgr.create_window("p-4").unwrap();
         assert_eq!(["p-3", "p-4"].map(|l| number_of(&mgr, l)), [2, 3]);
+    }
+
+    // ADR-0460 decision 3: the same branch while Close windows unloads — a pop-out still in the model is kept whole for the rebuild; a closing window's number is still released.
+    #[test]
+    fn release_window_number_keeps_a_live_model_popout_while_unloading() {
+        let state = crate::layout::LayoutState::new();
+        let kept_number = {
+            let mut mgr = state.0.lock().unwrap();
+            mgr.create_window("p-1").unwrap();
+            mgr.create_window("p-2").unwrap();
+            mgr.close_window("p-1").unwrap();
+            number_of(&mgr, "p-2")
+        };
+        let mut asked = 0;
+
+        crate::layout::release_window_number(&state, "p-1", || {
+            asked += 1;
+            true
+        });
+        assert_eq!(asked, 0, "a closing window is not in the model — not asked");
+        crate::layout::release_window_number(&state, "p-2", || {
+            asked += 1;
+            true
+        });
+        assert_eq!(asked, 1);
+
+        let mut mgr = state.0.lock().unwrap();
+        assert!(
+            mgr.closing_numbers().is_empty(),
+            "the closing number is released"
+        );
+        assert!(
+            mgr.windows.contains_key("p-2"),
+            "the live model pop-out stays"
+        );
+        assert_eq!(number_of(&mgr, "p-2"), kept_number);
+        assert_invariants(&mgr);
+        mgr.create_window("p-3").unwrap();
+        assert_eq!(number_of(&mgr, "p-3"), 2, "p-1's freed number is reused");
     }
 
     #[test]
