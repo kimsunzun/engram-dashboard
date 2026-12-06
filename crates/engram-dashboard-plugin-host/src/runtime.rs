@@ -119,16 +119,50 @@ pub struct HostEngine {
     ticker: Arc<EpochTicker>,
 }
 
+/// Whether rayon's global pool started — decided once per process by the first [`HostEngine::new`].
+// ADR-0461
+static COMPILE_POOL: OnceLock<bool> = OnceLock::new();
+
 impl HostEngine {
     /// `cache_dir` = where compiled modules are cached (`<data>/cache/wasm/`); `None` = no cache.
     pub fn new(cache_dir: Option<&Path>) -> Result<Self, String> {
+        Self::new_with_pool(cache_dir, &COMPILE_POOL, || {
+            rayon::ThreadPoolBuilder::new()
+                .thread_name(|i| format!("wasm-compile-{i}"))
+                .build_global()
+        })
+    }
+
+    /// `start_pool` starts rayon's global pool, where wasmtime's `parallel-compilation` compiles; it runs only while `pool`
+    /// is empty, and `pool` keeps whether it started. Left to wasmtime's first compile, rayon panics when the OS cannot
+    /// start its threads — on the plugin-load thread, outside any panic containment, so the daemon's panic hook ends the
+    /// process; started here the failure is a value and compile runs serially (rayon then refuses every later use of the
+    /// global pool, so serial is the only way on). Every engine is built through [`HostEngine::new`], so this is the pool's
+    /// first start; if something else started it first, `build_global` fails here too and engines compile serially —
+    /// slower, never a panic. The outcome is kept because every later `build_global` fails with "already initialized",
+    /// which must not turn parallel compile off.
+    // ADR-0461
+    fn new_with_pool(
+        cache_dir: Option<&Path>,
+        pool: &OnceLock<bool>,
+        start_pool: impl FnOnce() -> Result<(), rayon::ThreadPoolBuildError>,
+    ) -> Result<Self, String> {
+        let parallel = *pool.get_or_init(|| {
+            start_pool()
+                .inspect_err(|e| {
+                    tracing::warn!("rayon build_global failed; wasm parallel_compilation off: {e}")
+                })
+                .is_ok()
+        });
         let mut config = Config::new();
         config
             .wasm_component_model(true)
             // Spike W1: 85–143 ns per call with it off, 0.7–1.8 µs with it on; the host never runs guests concurrently.
             .concurrency_support(false)
             .consume_fuel(true)
-            .epoch_interruption(true);
+            .epoch_interruption(true)
+            // ADR-0461
+            .parallel_compilation(parallel);
         if let Some(dir) = cache_dir {
             let mut cache = wasmtime::CacheConfig::new();
             cache.with_directory(dir);
@@ -1084,6 +1118,25 @@ mod tests {
         );
         assert!(error.contains("the store's memories would hold"), "{error}");
         assert_a_plugin_still_answers(&engine);
+    }
+
+    #[test]
+    fn a_compile_pool_that_fails_to_start_leaves_compile_serial_and_the_engine_working() {
+        // A cell and a pool of the test's own, not the process-wide ones: the global pool starts once per process.
+        let pool = OnceLock::new();
+        let engine = HostEngine::new_with_pool(None, &pool, || {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .spawn_handler(|_| Err(std::io::Error::other("no threads")))
+                .build()
+                .map(drop)
+        })
+        .unwrap();
+        assert!(!engine.engine.get_parallel_compilation());
+        assert_eq!(call_text(&engine, &two_memories_growing_by(10)).unwrap(), 7);
+        // The outcome is kept: a later start that would succeed is not tried.
+        let later = HostEngine::new_with_pool(None, &pool, || Ok(())).unwrap();
+        assert!(!later.engine.get_parallel_compilation());
     }
 
     #[test]

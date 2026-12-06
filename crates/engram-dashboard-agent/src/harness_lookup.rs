@@ -16,8 +16,12 @@ use std::time::Duration;
 use crate::backend::{AgentHarness, CallCtx};
 use crate::profile::AgentLaunch;
 
-/// The longest [`HarnessLookup::get`] waits for a `Loading` harness (or less: the caller's deadline).
+/// The longest [`HarnessLookup::get`] waits for a `Loading` harness (or less: the caller's deadline). The built-in
+/// module's first uncached release load measured ~3.4 s with serial compile and ~0.6–0.9 s with wasmtime's
+/// `parallel-compilation` (`engram-dashboard-plugin-host/Cargo.toml`); without that feature, or when the compile pool
+/// cannot start (serial fallback), a load longer than this wait fails "still loading".
 // ADR-0441
+// ADR-0461
 pub const LOADING_WAIT: Duration = Duration::from_secs(2);
 
 /// Why a harness id gives no handle.
