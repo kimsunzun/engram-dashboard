@@ -10,8 +10,10 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
+| T-170 | Unified settings system — today UI prefs live in the shell `settings.json` (ADR-0265) and PC-link network settings in the daemon's signed `peers.<account>.<machine>.json`; no shared base. Also make hard-coded tunables settings, first the peer redial cap (60 s const in `link/peer/runtime.rs`; Syncthing exposes its reconnect interval as an advanced option). The settings slot's per-tab data binding is the seam | Main | Not started — its own topic (user 2026-12-07 「일단 하드코딩으로 하고 트레킹 추가해」) |
+| T-131 | Command palette — search and run every command of the `__engramCmd` registry (the same commands LLMs use); right-click menus keep only items about that slot | Main | Not started — when right-click menus grow (user 2026-11-27, with the settings ⚙ in the tab row) |
 | T-130 | Decision pending: a row cap on another PC's agent directory copy (deltas can grow it without bound from a broken trusted PC) | Main | Waiting for the user (S37 U3b review hold, 2026-11-23) |
-| T-127 | Client → daemon over iroh for remote / mobile access (local stays WS) | Main | Not started — opens with the remote / mobile client stage (user 2026-11-23) |
+| T-127 | Client → remote daemon directly with its own per-device identity (shape B: no empty daemon on a viewer PC; also daemon-less PCs, mobile, web); local stays WS. Precedents: herdr thin client, Docker CLI, VS Code Remote, orca per-device token registry with scopes. The settings 「PC connection」 tab reserves two places for it (apps that may attach to this daemon · where this app attaches) | Main | Not started — its own topic (user 2026-11-26 「클라 연결은 별도 주제」; research 2026-11-26 chose B over routing through a local daemon) |
 | T-126 | Tray launcher process — controls daemon and client separately; taskbar flash for approvals (merges T-81 · T-15) | Main | Not started — its own topic after S37 (user 2026-11-23) |
 | T-125 | Opt-in to run on a drive without file permissions (FAT / exFAT) | Main | Trigger wait — a user who needs it (user 2026-11-21) |
 | T-124 | CI: a Linux compile-check job for the core crates | Main | Not started — separate topic (user 2026-11-20) |
@@ -20,7 +22,7 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-121 | Agent mail loop detection (two agents replying to each other without end), local and remote | Main | Not started — after S37 (user 2026-11-20) |
 | T-120 | Remote outbox — keep undelivered remote mail and resend on reconnect (also turns over-limit refusals into delays) | Main | Must do, next unit after S37 (user 2026-11-20) |
 | T-119 | macOS support | Main | Not started — tracking only, to be opened in its own session (user 2026-11-20) |
-| T-118 | Linux support (needed for local LLM) — desktop: app + daemon; server: daemon only | Main | Not started — tracking only (user 2026-11-20) |
+| T-118 | Linux support (needed for local LLM) — desktop: app + daemon; server: daemon only. Headless approval: leading candidate = a one-time pairing code printed by the headless daemon and entered on a GUI PC (orca `orca serve` precedent) | Main | Not started — tracking only (user 2026-11-20) |
 | T-117 | Cross-PC fan-out address `name@*` (send to every trusted PC's agent of that name) | Main | Deferred after S37 (Claude, user left the timing to Claude 2026-11-20) |
 | T-116 | Slots as plugins — the daemon does all behaviour, client slots only refine and present | Main | Not started — revisit with the UI structure work (user 2026-11-19) |
 | T-115 | Agent input layer — urgent vs deferred system inputs (deferred ones ride the next input, no extra turn) | Main | Not started — separate topic (user 2026-11-19) |
