@@ -1,20 +1,33 @@
 # ADR-0461: The built-in plugin's first load compiles in parallel, not from a precompiled module
 
-- Status: Accepted (2026-12-07, basis: TODO)
-- Related: TODO
+- Status: Accepted (2026-12-07, basis: user decision 「ㅇㅇ 미리굽기는 빼」 on the measured options; cold-load benchmark)
+- Related: ADR-0439, ADR-0441, ADR-0458
 
 ## Context
-TODO — what problem had to be solved.
+ADR-0458 measured the built-in harness module's release cold load at 3.43 s (warm 36 ms) and left open that this is longer than the 2 s `LOADING_WAIT` (ADR-0441): an agent spawn or settings query in the first seconds after the module's first load on a machine fails "still loading". The load runs on the daemon's own plugin-load thread, so nothing freezes; only that lookup fails.
+
+A cold load happens on a machine's first run, and again only when the `harnesses.wasm` bytes, the wasmtime version or the engine config change. wasmtime's cache key does not include the daemon exe (measured: an entry written by one binary was hit by two others).
+
+A benchmark on an i7-10700 (8 cores / 16 threads, medians of 5, the real `engram-dashboard-plugin-host` host) split the cold time: Cranelift compile ≈ 98 %, everything else (cache read, linker, instantiate, first guest call, icons) tens of ms. wasmtime 51 was built with `default-features = false` and without its `parallel-compilation` feature, so the module's 2087 functions compiled one at a time. Fuel and epoch instrumentation (ADR-0439) add about 1.6× to compile time. Per MB of code the module compiles like other hosts' modules (0.27 s/MB against 0.16–0.30 s/MB for a Zed extension, a Spin component and an Extism plugin under wasmtime's default config).
 
 ## Decision
-TODO — what was decided.
+1. plugin-host enables wasmtime's `parallel-compilation` feature. Measured full load: 594 ms uncached, 811 ms on the first run (cache write included), warm unchanged.
+2. The built-in guest workspace gets a release profile: opt-level "s", lto, codegen-units 1, strip. The module shrinks from 2.19 MB to 1.41 MB; compile ≈ 0.58 s → 0.33 s (parallel).
+3. `LOADING_WAIT` stays 2 s. Fuel and epoch stay.
+4. No precompiled module is shipped; the daemon keeps compiling `harnesses.wasm` at load with the cache under `<data>/cache/wasm/`.
 
 ## Rejected alternatives
-- TODO alternative A — why it was dropped.
-- TODO alternative B — why it was dropped.
+- Precompile at build time (`Engine::precompile_component` → `.cwasm`, `Component::deserialize` at load, fall back to compiling on a mismatch) — measured 5 ms load, but needs one artifact per OS and CPU baseline, an `unsafe` deserialize that trusts the bytes, a 7.3 MB file in the release and a fallback path; decision 1 already brings the load under the wait. Of the projects surveyed (Zed, Spin, Extism, Lapce) none ships precompiled bundled modules by default; Spin has it behind an opt-in `unsafe-aot-compilation` feature. (measured; rejected directly by the user)
+- Raise `LOADING_WAIT` above the cold load — hides the cause and makes every early spawn wait longer. (measured: the cause is serial compile)
+- Winch baseline compiler — 94 ms compile with parallel, but guest speed under `CALL_CAP`, trap behaviour with fuel and epoch, and non-x64 support were not verified (only compile was measured). (measured, partly)
+- Drop fuel or epoch — they are ADR-0439's runaway caps. (code)
+- `cranelift_opt_level(None)` — −9 % once compile is parallel, slower guest code. (measured)
 
 ## Rationale
-TODO — measurements, reviews and other support for the decision.
+The benchmark above (worker report 2026-12-07; raw timings kept outside the repo). Builds: `cargo build -p engram-dashboard-daemon` and `node scripts/build-plugins.mjs` pass with the change.
 
 ## Consequences / invariants
-TODO — the code and gates this decision binds; what breaks if it is violated.
+- `parallel-compilation` must stay on while `LOADING_WAIT` is 2 s — written at both places (plugin-host `Cargo.toml`, `LOADING_WAIT` in agent `harness_lookup.rs`). Dropping it brings back the 3.4 s cold load.
+- wasmtime compiles through rayon's global pool in every process that compiles a module (the daemon at start; tests). New lockfile entries: rayon, rayon-core, crossbeam-deque, crossbeam-epoch.
+- Third-party plugins (not loaded today, `Trust::BuiltinOnly`) get the same parallel compile when they are.
+- The debug cold load (~44 s, ADR-0458) was not re-measured.
