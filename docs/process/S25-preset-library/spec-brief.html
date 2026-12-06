@@ -369,7 +369,7 @@ details.ref[open] summary{margin-bottom:10px}
 </figure>
   <figure id="f13">
   <figcaption><span class="fno">그림 3</span>메뉴 — 누른 자리에서 뜨고, 순서는 파일 트리 관례(VS Code · JetBrains)를 따른다.</figcaption>
-  <div class="mscn" role="img" aria-label="메뉴 아홉 개를 연 자리와 함께 그렸다: 빈 슬롯 우클릭, 라이브러리 머리의 … 버튼, 마운트 줄 우클릭, 폴더 줄 우클릭, engram 줄 우클릭, 경고 마운트 줄 우클릭, 휴지통 보기 줄 우클릭, 에이전트 트리 줄 우클릭, 참조 그래프 노드 우클릭.">
+  <div class="mscn" role="img" aria-label="메뉴 아홉 개를 연 자리와 함께 그렸다: 빈 슬롯 우클릭, 라이브러리 머리의 … 버튼, 마운트 줄 우클릭과 Remove 확인 창, 폴더 줄 우클릭, engram 줄 우클릭, 경고 마운트 줄 우클릭, 휴지통 보기 줄 우클릭, 에이전트 트리 줄 우클릭, 참조 그래프 노드 우클릭.">
     <div class="scn" style="min-height:236px"><span class="where">빈 슬롯</span>
       <div class="mini" style="width:150px;padding:0"><div class="tabs"><span class="tab">＋</span></div>
         <div class="emp"><svg class="cur" style="left:30px;top:22px" aria-hidden="true"><use href="#i-rclick"/></svg>
@@ -387,14 +387,15 @@ details.ref[open] summary{margin-bottom:10px}
         <div class="tr dim"><span class="tw">▸</span><span class="icw"><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><svg class="lk" aria-hidden="true"><use href="#i-lock"/></svg></span><b>engram</b></div>
       </div>
     </div>
-    <div class="scn" style="min-height:236px"><span class="where">라이브러리 트리 — 마운트 줄</span>
+    <div class="scn" style="min-height:330px"><span class="where">라이브러리 트리 — 마운트 줄</span>
       <div class="mini">
         <div class="tr rc"><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><b>default_library</b><svg class="cur" style="left:148px;top:2px" aria-hidden="true"><use href="#i-rclick"/></svg>
-          <div class="pop ctx" style="left:158px;top:15px"><div class="mi">New <span class="sub">▸</span></div><div class="sep"></div><div class="mi">Change folder…</div><div class="mi">Remove</div><div class="sep"></div><div class="mi">Rename…</div><div class="sep"></div><div class="mi">Refresh</div></div></div>
+          <div class="pop ctx" style="left:158px;top:15px"><div class="mi">New <span class="sub">▸</span></div><div class="sep"></div><div class="mi">Change folder…</div><div class="mi hov">Remove <i class="n">2</i></div><div class="sep"></div><div class="mi">Rename…</div><div class="sep"></div><div class="mi">Refresh</div></div></div>
         <div class="tr l1 dim"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>지침</div>
         <div class="tr l1 dim"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>스킬</div>
         <div class="tr dim"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><b>team-rules</b></div>
       </div>
+      <div class="dlg" style="position:absolute;left:10px;right:10px;bottom:10px;max-width:none"><div class="tt">Remove 'default_library' from the library?</div><span>No files will be deleted.</span><div class="bts"><span class="btn">Cancel</span><span class="btn pri">Remove</span></div></div>
     </div>
     <div class="scn w2 h2"><span class="where">라이브러리 트리 — 폴더 · 항목 줄 (목록 줄도 같다)</span>
       <div class="mini">
@@ -402,7 +403,7 @@ details.ref[open] summary{margin-bottom:10px}
         <div class="tr l1 dim"><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>스킬</div>
         <div class="tr l2 rc"><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>리뷰<svg class="cur" style="left:104px;top:2px" aria-hidden="true"><use href="#i-rclick"/></svg>
           <div class="pop ctx" style="left:114px;top:15px"><div class="mi hov">New <span class="sub">▸</span></div>
-            <div class="pop ctx" style="left:calc(100% - 4px);top:-1px"><div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>New folder</div><div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>New markdown.md</div><div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-set"/></svg>New settings.yaml</div><div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>New preset.yaml</div></div>
+            <div class="pop ctx" style="left:calc(100% - 4px);top:-1px"><div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>New folder</div><div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>New markdown.md</div><div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-set"/></svg>New settings.yaml</div><div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>New preset.yaml</div><div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-hook"/></svg>New hooks.json <i class="n">3</i></div></div>
             <div class="sep"></div><div class="mi">Cut</div><div class="mi">Copy</div><div class="mi">Paste</div><div class="sep"></div><div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-graph"/></svg>Show in reference graph</div><div class="sep"></div><div class="mi">Rename…</div><div class="mi">Delete</div><div class="sep"></div><div class="mi">Refresh</div></div></div>
         <div class="tr l3 dim"><svg class="ic" aria-hidden="true"><use href="#i-skill"/></svg>review</div>
         <div class="tr l3 dim"><svg class="ic" aria-hidden="true"><use href="#i-skill"/></svg>code-review</div>
@@ -455,6 +456,8 @@ details.ref[open] summary{margin-bottom:10px}
     <span><svg class="ic" aria-hidden="true" style="color:var(--accent);vertical-align:-2px"><use href="#i-rclick"/></svg> 우클릭 · <svg class="ic" aria-hidden="true" style="color:var(--accent);vertical-align:-2px"><use href="#i-lclick"/></svg> 누름</span>
     <span><i class="n">1</i>프리셋을 받는 에이전트에만 나온다</span>
     <span>새 항목 이름은 늘 영어</span>
+    <span><i class="n">2</i>마운트 Remove = 짧은 확인만 (파일은 안 지움). LLM · CLI는 묻지 않는다</span>
+    <span><i class="n">3</i>hooks.json이 든 폴더 = 훅 (SKILL.md → 스킬과 같다)</span>
   </div>
 </figure>
   <figure id="fB">
