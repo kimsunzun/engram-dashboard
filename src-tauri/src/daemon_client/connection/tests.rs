@@ -4506,10 +4506,12 @@ impl Harness {
     }
 
     /// Moves the clock through the launch start's retry gaps, one gap once its sleep is armed.
+    /// ★Waits for the gap's own sleep, not any sleeper★ — the boot hold's timer sleeps on the same clock, and `searches` counts up
+    /// before the gap is armed; advancing then would be lost.
     async fn advance_through_retries(&self, search: &Search) {
         for (n, gap) in LAUNCH_RETRY_GAPS.iter().enumerate() {
             wait_for("the next attempt's gap", || {
-                search.searches() == n + 1 && self.clock.sleepers() > 0
+                search.searches() == n + 1 && self.clock.sleeper_due_in(*gap)
             })
             .await;
             self.clock.advance(*gap);
@@ -4744,7 +4746,7 @@ async fn the_launch_start_retries_four_times_150_300_600_ms_apart() {
     let launch = h.launch_start();
     for (n, gap) in LAUNCH_RETRY_GAPS.iter().enumerate() {
         wait_for("an attempt", || {
-            search.searches() == n + 1 && h.clock.sleepers() > 0
+            search.searches() == n + 1 && h.clock.sleeper_due_in(*gap)
         })
         .await;
         h.clock.advance(*gap - Duration::from_millis(1));
@@ -4773,7 +4775,7 @@ async fn the_launch_start_makes_no_attempt_after_the_admission_closed_in_a_gap()
     search.fail("no daemon exe");
     let launch = h.launch_start();
     wait_for("the first attempt's gap", || {
-        search.searches() == 1 && h.clock.sleepers() > 0
+        search.searches() == 1 && h.clock.sleeper_due_in(LAUNCH_RETRY_GAPS[0])
     })
     .await;
     h.client.launch_admission().close();

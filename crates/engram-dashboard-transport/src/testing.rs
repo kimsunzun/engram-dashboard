@@ -85,11 +85,21 @@ impl ManualClock {
         }
     }
 
-    /// The number currently asleep **and alive**. Dropped timers are not counted.
+    /// The number currently asleep **and alive**. Dropped timers are not counted. ★Not a sign that a given timer is armed★ — any other
+    /// sleeper on this clock counts too; wait on [`ManualClock::sleeper_due_in`] before advancing past a specific timer.
     pub fn sleepers(&self) -> usize {
         let mut st = self.inner.lock().unwrap();
         st.prune();
         st.waiters.len()
+    }
+
+    /// Whether a live sleeper is due exactly `d` from now. ★Wait on this before `advance`★ when the test means one timer — an advance
+    /// made before that timer is armed is lost (the timer counts from the new time and never fires), and the test hangs.
+    pub fn sleeper_due_in(&self, d: Duration) -> bool {
+        let mut st = self.inner.lock().unwrap();
+        st.prune();
+        let due = st.now + d;
+        st.waiters.iter().any(|(deadline, _)| *deadline == due)
     }
 }
 
