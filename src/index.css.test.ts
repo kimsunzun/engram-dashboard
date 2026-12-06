@@ -217,3 +217,18 @@ describe('index.css — area frame position rules', () => {
     ])
   })
 })
+
+// The shared status-text look (empty list, connecting, loading, load failure). jsdom applies no stylesheet, so the component tests
+//   only see the class; the declarations themselves are pinned here.
+describe('index.css — shared status-text rule', () => {
+  it('.engram-status-text is one unlayered rule: side padding 8px, centered, wrapping anywhere', () => {
+    const code = unlayeredPart(cssSource).replace(/\/\*[\s\S]*?\*\//g, '')
+    const rules = [...code.matchAll(/\.engram-status-text\s*\{([^{}]*)\}/g)].map(m =>
+      m[1]
+        .split(';')
+        .map(d => d.replace(/\s+/g, ' ').trim())
+        .filter(d => d !== ''),
+    )
+    expect(rules).toEqual([['padding-inline: 8px', 'text-align: center', 'overflow-wrap: anywhere']])
+  })
+})

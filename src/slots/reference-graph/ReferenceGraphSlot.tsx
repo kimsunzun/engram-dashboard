@@ -629,7 +629,7 @@ function GraphView({ slotId }: { slotId: string }) {
             {t('referenceGraph.focusChip', { name: focusRow.name })} ×
           </button>
         )}
-        {status !== null && <div className="rg-status">{status}</div>}
+        {status !== null && <div className="rg-status engram-status-text">{status}</div>}
       </div>
       {hover !== null && graph !== null && graph.nodes.has(hover.id) && (
         <Popup x={hover.x} y={hover.y} role="tooltip">

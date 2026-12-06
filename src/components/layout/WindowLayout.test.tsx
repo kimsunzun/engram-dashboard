@@ -268,6 +268,13 @@ describe('WindowLayout — boot pull retry/surfacing (ADR-0102)', () => {
     })
     expect(screen.queryByTestId('tab-bar')).toBeNull()
   })
+
+  it('the boot-error text carries the shared status-text class', async () => {
+    listenShouldReject = true
+    render(<WindowLayout label="main" />)
+    await waitFor(() => expect(screen.getByTestId('window-boot-error')).toBeTruthy(), { timeout: 3000 })
+    expect(screen.getByTestId('window-boot-error').classList.contains('engram-status-text')).toBe(true)
+  })
 })
 
 // ── First screen and first screen notice — a window the shell built hidden is shown on the notice (`theme/firstPaint.ts`) ──
@@ -419,6 +426,28 @@ describe('WindowLayout — get_view keep-alive retry self-heal (FIX-3)', () => {
       { timeout: 3000 },
     )
     expect(v1Calls).toBeGreaterThanOrEqual(3)
+  })
+})
+
+describe('WindowLayout — tab canvas waiting for its view', () => {
+  it('the view-loading text carries the shared status-text class', async () => {
+    invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'list_tabs') {
+        return {
+          label: (args as { window: string }).window,
+          tabs: [{ id: 'v1', name: 'Tab 1', named: true }],
+          active: 'v1',
+          version: 1,
+        }
+      }
+      // The view never arrives, so the tab canvas stays on its loading text.
+      if (cmd === 'get_view') return new Promise(() => {})
+      return undefined
+    })
+
+    render(<WindowLayout label="main" />)
+    const text = await screen.findByText('Loading view…')
+    expect(text.parentElement!.classList.contains('engram-status-text')).toBe(true)
   })
 })
 

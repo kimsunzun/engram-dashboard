@@ -245,7 +245,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   let content: ReactNode
   if (!tabs) {
     content = bootFailed ? (
-      <div style={{ ...centerStyle, ...FILL }} data-testid="window-boot-error">
+      <div className="engram-status-text" style={{ ...centerStyle, ...FILL }} data-testid="window-boot-error">
         <span>{t('window.loadFailed', { label })}</span>
       </div>
     ) : (
@@ -408,7 +408,7 @@ function TabCanvas({ viewId }: { viewId: string }) {
   const cached = useViewStore(s => selectView(s, viewId))
   if (!cached) {
     return (
-      <div style={centerStyle}>
+      <div className="engram-status-text" style={centerStyle}>
         <span>{t('common.viewLoading')}</span>
       </div>
     )

@@ -134,7 +134,7 @@
 
 ## 11. Implementation units
 - U1 sign-in entry (platform + shell `sign_in`). Parallel with U2 (no shared files). — Implemented
-- U2 status-text padding (frontend only).
+- U2 status-text padding (frontend only). — Implemented
 - U3 unload + `window.unloadAll` + tray menu (after U1 — shares `tray/*`, `lib.rs`, `ui_text.rs`).
 - U4 notice + Quit confirmation (after U3 — shares `tray/actions.rs`, `ui_text.rs`, `platform`).
 - Each unit ends with build and tests green.
