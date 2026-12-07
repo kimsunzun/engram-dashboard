@@ -60,6 +60,7 @@ pub fn slot_label<'n>(
         } => tab_word(lang, TabWord::Usage).to_owned(),
         SlotContent::ReferenceGraph => tab_word(lang, TabWord::ReferenceGraph).to_owned(),
         SlotContent::Peers => tab_word(lang, TabWord::Peers).to_owned(),
+        SlotContent::Settings { tab: _ } => tab_word(lang, TabWord::Settings).to_owned(),
     }
 }
 
@@ -214,6 +215,18 @@ mod tests {
         }
     }
 
+    // ADR-0462: a settings slot is one word whatever tab it shows, an id this version does not know included.
+    #[test]
+    fn settings_slot_is_one_word_whatever_tab_it_shows() {
+        for tab in ["pc_connection", "from_the_future"] {
+            let settings = SlotContent::Settings {
+                tab: tab.to_owned(),
+            };
+            assert_eq!(slot_label(Lang::Ko, &settings, no_names), "설정"); // hangul-ok: the Korean UI table
+            assert_eq!(slot_label(Lang::En, &settings, no_names), "Settings");
+        }
+    }
+
     #[test]
     fn agent_slot_uses_the_ledger_name() {
         let names = HashMap::from([("a1".to_owned(), "myproj".to_owned())]);
@@ -277,6 +290,9 @@ mod tests {
                 show_codex: true,
             },
             SlotContent::ReferenceGraph,
+            SlotContent::Settings {
+                tab: "pc_connection".to_owned(),
+            },
         ] {
             slot_label(Lang::En, &content, lookup);
         }

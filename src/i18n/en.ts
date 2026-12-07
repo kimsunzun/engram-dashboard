@@ -375,6 +375,15 @@ export const en = {
     contentPrivate: 'Content hidden',
     noPath: '(no path)', // Name of a path-derived label when the path is blank (`basename` in `src/util/basename.ts`).
   },
+  // ADR-0462: the settings slot and its tab list.
+  settings: {
+    open: 'Open settings',
+    title: 'Settings',
+    tabPcConnection: 'PC connection',
+    tabShortcuts: 'Shortcuts',
+    tabContextMenu: 'Right-click menu',
+    comingSoon: 'Coming soon',
+  },
   // ADR-0394: the PC list slot. Names, IDs and other text that come from the daemon or an agent are placed into these as values only.
   peers: {
     refresh: 'Refresh',

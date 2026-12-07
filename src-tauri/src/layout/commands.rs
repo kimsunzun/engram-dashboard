@@ -2,16 +2,16 @@
 //!
 //! Human clicks (`#[tauri::command]` in `commands/layout.rs`) and relayed LLM calls (the inbound receiver) land on **the same apply service** (`super::apply`); this file is the second thin wrapper onto it, not a second control surface (ADR-0081 decision 3).
 //!
-//! ★Shell commands outside the layout also live here★ — `window.setTheme` · `window.getTheme` · `settings.*` · `restore.*` skip the apply service but are shell-owned names. A second declaration block would split the registration packet, generation number and duplicate check per table (the macro also allows one block per module), so the ports carry their own services ([`LayoutPorts::themes`] · [`LayoutPorts::settings`] · [`LayoutPorts::settings_events`] · [`LayoutPorts::restore`]).
+//! ★Shell commands outside the layout also live here★ — `window.setTheme` · `window.getTheme` · `settings.*` · `restore.*` skip the apply service but are shell-owned names (except `settings.open`, which opens the settings slot through the apply service — ADR-0462). A second declaration block would split the registration packet, generation number and duplicate check per table (the macro also allows one block per module), so the ports carry their own services ([`LayoutPorts::themes`] · [`LayoutPorts::settings`] · [`LayoutPorts::settings_events`] · [`LayoutPorts::restore`]).
 //!
 //! ## ★Where the declaration diverges from the service★
 //! The declaration macro's type alphabet has no `Uuid`, nested enums or recursive types:
 //! - **All ids are `String`**; the handler parses them (malformed = `INVALID_ARGUMENT`).
-//! - **`SlotContent` arrives as a tag + side fields `agent_id` · `assign` · `show_claude` · `show_codex`** (macro enums are fieldless); [`slot_content`] checks the combination.
+//! - **`SlotContent` arrives as a tag + side fields `agent_id` · `assign` · `show_claude` · `show_codex` · `settings_tab`** (macro enums are fieldless); [`slot_content`] checks the combination.
 //! - **`get_view` is not declared** (it returns the recursive `ViewSnapshot`), so the queries are `tab.list` · `window.list` · `slot.resolveSpatial`.
 //!
 //! ## ★Codes of apply failures★ — layout commands only
-//! `window.*Theme` · `settings.*` · `restore.answer` get typed errors from their services and map by kind ([`theme_error`] · [`settings_error`] · [`restore_error`]). For the apply service:
+//! `window.*Theme` · `settings.*` · `restore.answer` get typed errors from their services and map by kind ([`theme_error`] · [`settings_error`] · [`restore_error`]; `settings.open` = an unknown tab `INVALID_ARGUMENT`, shown but not brought forward `INTERNAL`, the rest `CONFLICT`). For the apply service:
 //! - **Verbs taking ids** (id version of the apply service — `tab.create` · `split.setRatio` …) get failures only as `String`. A code must not be synthesized from the text (no machine branching on `message`), so they use **the one code true for every failure**: `CONFLICT` = "cannot be applied in the current state" (`NOT_FOUND` is false for the main window refusal, `INTERNAL` for a mistyped id). The text carries the reason.
 //! - **Docking verbs taking a target** (`tab.move` · `tab.dock` · `tab.detach`) map by kind from the typed target-version errors ([`dock_target_error`] · [`locate_error`]). `layout.get` has no apply failure and emits only window argument errors ([`window_arg_error`]).
 //! - **Widened area · tab verbs** (`slot.*` · `layout.setSlotContent` · `tab.switch` · `tab.close` · `tab.rename`) map target-version refusals with [`target_error`]. ★A tab or area given by id that is missing stays exactly what the id version emitted (`CONFLICT` + the manager text — [`id_miss`])★; what was picked by agent or word is [`locate_error`].
@@ -31,8 +31,8 @@ use engram_dashboard_command::{
 };
 
 use super::apply::{
-    self, DockOutcome, SpawnAtError, SpawnRefusal, TabBarSpot, TargetDest, TargetDockError,
-    TargetDockRequest, TargetError, WindowPlace,
+    self, DockOutcome, OpenSettingsError, SpawnAtError, SpawnRefusal, TabBarSpot, TargetDest,
+    TargetDockError, TargetDockRequest, TargetError, WindowPlace,
 };
 use super::dock;
 use super::manager::{DockError, DockMove, FocusPolicy, LayoutError};
@@ -46,8 +46,8 @@ use super::window_ctl::{
     QUITTING,
 };
 use super::{
-    AgentSpawner, LabelSource, LayoutEvents, LayoutState, SlotContent, SplitDir, SubscriptionSync,
-    WindowHost, MAIN_WINDOW_LABEL,
+    AgentSpawner, LabelSource, LayoutEvents, LayoutState, SettingsTabId, SlotContent, SplitDir,
+    SubscriptionSync, WindowHost, MAIN_WINDOW_LABEL,
 };
 use crate::settings::{
     reset_and_notify, set_and_notify, SettingsError, SettingsEvents, SettingsService,
@@ -69,13 +69,16 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 // Generation 24: the `window.showAll` answer gains `ui` and the command declares `CONFLICT` (a UI that cannot open in this session · quitting) and `TIMEOUT` (the show job did not answer) (ADR-0443).
 // Generation 25: `daemon.stop` joins the shell table (ADR-0442 decision 9).
 // Generation 26: `daemon.stop` leaves the shell table (ADR-0451).
+// Generation 27: the slot kind `Peers` joins `SlotContentKind` and the row `SlotKind` (ADR-0394).
+// Generation 28: the slot kind `Settings` joins `SlotContentKind` and the row `SlotKind`, `layout.setSlotContent` gains
+//   `settings_tab`, and `settings.open` joins the table (ADR-0462).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 27;
+    catalog_version: 28;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -94,8 +97,8 @@ declare_commands! {
         TopBottom,
     }
 
-    /// What the slot holds — only `Agent` also takes `agent_id`, and only `Usage` takes `show_claude` · `show_codex`. `ReferenceGraph` = the asset library's reference graph (no fields).
-    /// `Peers` = the PC list (this user's other PCs; it shows the daemon's `peer.list` and is where the user answers trust requests).
+    /// What the slot holds — only `Agent` also takes `agent_id`, only `Usage` takes `show_claude` · `show_codex`, and only `Settings` takes `settings_tab`. `ReferenceGraph` = the asset library's reference graph (no fields).
+    /// `Peers` = the PC list (this user's other PCs; it shows the daemon's `peer.list` and is where the user answers trust requests). `Settings` = the settings screen.
     enum SlotContentKind {
         Empty,
         Agent,
@@ -103,6 +106,7 @@ declare_commands! {
         Usage,
         ReferenceGraph,
         Peers,
+        Settings,
     }
 
     /// The outcome of a ratio write — `Applied` = changed · `Unchanged` = the clamped value equals the current value (no change) ·
@@ -179,6 +183,7 @@ declare_commands! {
         Usage,
         ReferenceGraph,
         Peers,
+        Settings,
         Unknown,
     }
 
@@ -608,9 +613,10 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     // ADR-0307
-    /// Changes what an area shows (content = Empty · Agent · AgentList · Usage · ReferenceGraph). Only with content=Agent give one of assign (name or id) | agent_id (id) — if not in the daemon roster,
+    /// Changes what an area shows (content = Empty · Agent · AgentList · Usage · ReferenceGraph · Peers · Settings). Only with content=Agent give one of assign (name or id) | agent_id (id) — if not in the daemon roster,
     /// NOT_FOUND and nothing changes. Only with content=Usage can show_claude · show_codex (whether to show that company) be given
-    /// — an omitted field keeps the current value if that area is already Usage, otherwise true.
+    /// — an omitted field keeps the current value if that area is already Usage, otherwise true. Only with content=Settings can
+    /// settings_tab (pc_connection) be given — omitted = pc_connection. To open settings, settings.open (reuses the first settings area, main window first).
     /// Area = one of slot_id (if view_id is given too, it must be an area of that tab) | slot_of (the area holding that agent — name or id) | at (a spatial
     /// word — in window's visible tab · main if window is omitted). at = top-left · top-right · bottom-left ·
     /// bottom-right (that corner area) · left · right · up · down (that neighbor of the focused area). window is used only with at and is a window_id or
@@ -630,6 +636,7 @@ declare_commands! {
         agent_id: Option<String>,
         show_claude: Option<bool>,
         show_codex: Option<bool>,
+        settings_tab: Option<String>,
         #[agent_ref]
         slot_of: Option<String>,
         at: Option<String>,
@@ -747,6 +754,29 @@ declare_commands! {
     } -> ok SettingsSchemaOk {
         items: Vec<SettingSchemaRow>,
     } errors [NOT_FOUND];
+
+    // ADR-0462 · ADR-0447
+    /// Opens the settings screen on tab (pc_connection). It reuses the first settings area (main window first) if there is one: sets its
+    /// tab, shows its layout tab and brings its window forward — omitting tab keeps the tab it shows. Otherwise it opens a new
+    /// window with one tab holding one settings area (omitted tab = pc_connection).
+    /// Answer = window · window_id · number (the window it is in — same meaning as window.create) · view_id · slot_id ·
+    /// reused (true = an existing area) · layout (that tab's area rows — layout.get rows shape · no ids).
+    /// Errors: INVALID_ARGUMENT for an unknown tab (the text lists the tabs) · CONFLICT while the UI is not open (started to the tray,
+    /// or its build failed) — nothing changed; open it with window.showAll, then retry · CONFLICT if the new window could not be built · INTERNAL
+    /// if the settings tab is shown but its window could not be brought forward (the text names the window; the tab stays shown).
+    #[effect(Write)]
+    #[since(28)]
+    "settings.open" => args SettingsOpenArgs {
+        tab: Option<String>,
+    } -> ok SettingsOpenOk {
+        window: String,
+        window_id: String,
+        number: u32,
+        view_id: String,
+        slot_id: String,
+        reused: bool,
+        layout: Vec<LayoutRow>,
+    } errors [CONFLICT];
 
     /// Reads the 「restore the previous screen?」 state after an abnormal exit — look at this before calling a window command for the first time (and when the held label · view_id
     /// do not match). crash_copy = none (no copy to ask about) · awaiting (waiting for an answer — before other window commands,
@@ -904,7 +934,7 @@ declare_commands! {
     /// Reads the layout as one row per area — window number order → tab bar order → area order within the tab. With window (a window_id or a label within the same run ·
     /// numbers are not accepted) only that window, with agent (name or id) only the areas holding that agent (an empty list if in no area).
     /// Row = window · window_number · tab_index (position in that window's tab bar · from 0 — (window, tab_index) is the key grouping rows of the same
-    /// tab) · tab_name · tab_active (the tab visible in that window) · content (Empty · Agent · AgentList · Usage · ReferenceGraph · Peers · Unknown) ·
+    /// tab) · tab_name · tab_active (the tab visible in that window) · content (Empty · Agent · AgentList · Usage · ReferenceGraph · Peers · Settings · Unknown) ·
     /// agent (display name — omitted if unknown) · focused (the focused area within that tab — not the window · OS focus) · x · y · w ·
     /// h (normalized coordinates within the tab 0~1 — top-left is 0,0).
     /// ids = true also includes window_id · tab (the tab id other commands call view_id) · slot_id · agent_id (omitted by default —
@@ -1143,6 +1173,12 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         &mut table,
         "settings.schema",
         blocking_handler(move |args: SettingsSchemaArgs| verb_settings_schema(&p, args)),
+    );
+    // Blocking pool: a new settings window is built on this path (as `tab.detach` · new-window `slot.popout`).
+    plug(
+        &mut table,
+        "settings.open",
+        targeted_handler(&ports, verb_settings_open),
     );
     let p = Arc::clone(&ports);
     plug(
@@ -1614,6 +1650,38 @@ fn verb_settings_schema(
                 description: item.description,
             })
             .collect(),
+    })
+}
+
+// ADR-0462: the same apply function as the ⚙ button (Tauri `open_settings`).
+fn verb_settings_open(
+    ports: &LayoutPorts,
+    args: SettingsOpenArgs,
+) -> Result<SettingsOpenOk, CommandError> {
+    let tab = optional_text("tab", args.tab.as_deref())?;
+    let opened = apply::open_settings(
+        &ports.state,
+        ports.subs.as_ref(),
+        ports.events.as_ref(),
+        ports.windows.as_ref(),
+        ports.labels.as_ref(),
+        ports.control.as_ref(),
+        tab,
+    )
+    .map_err(|error| match error {
+        OpenSettingsError::UnknownTab(text) => CommandError::invalid_argument(text),
+        OpenSettingsError::NotApplied(text) => not_applied(text),
+        // The tab is already written and shown — `CONFLICT` would say nothing was applied (the `theme_error` precedent).
+        OpenSettingsError::NotRaised(text) => CommandError::internal(text),
+    })?;
+    Ok(SettingsOpenOk {
+        window: opened.window.window,
+        window_id: opened.window.window_id,
+        number: opened.window.number,
+        view_id: opened.view.to_string(),
+        slot_id: opened.slot.to_string(),
+        reused: opened.reused,
+        layout: layout_of(opened.rows),
     })
 }
 
@@ -2192,7 +2260,13 @@ fn verb_set_slot_content(
         args.window.as_deref(),
     )?;
     let agent = Assignee::read(args.agent_id.as_deref(), args.assign.as_deref())?;
-    let write = slot_content(args.content, agent, args.show_claude, args.show_codex)?;
+    let write = slot_content(
+        args.content,
+        agent,
+        args.show_claude,
+        args.show_codex,
+        args.settings_tab.as_deref(),
+    )?;
     let target = pick.target(ports)?;
     let (state, subs, events) = (&ports.state, ports.subs.as_ref(), ports.events.as_ref());
     let written = match write {
@@ -2828,6 +2902,7 @@ fn row_of(row: rows::LayoutRow, ids: bool) -> LayoutRow {
             rows::SlotKind::Usage => SlotKind::Usage,
             rows::SlotKind::ReferenceGraph => SlotKind::ReferenceGraph,
             rows::SlotKind::Peers => SlotKind::Peers,
+            rows::SlotKind::Settings => SlotKind::Settings,
             rows::SlotKind::Unknown => SlotKind::Unknown,
         },
         agent: row.agent,
@@ -2974,14 +3049,21 @@ enum SlotContentWrite {
     },
 }
 
-/// Tag + side fields → what to write into the slot. ★A mismatched combination is bounced, not silently fixed★: `Agent` without an agent would become an empty slot, `Empty` with an agent would make the caller think it is attached, and non-`Usage` with `show_*` would make the caller think a company was turned on.
+/// Tag + side fields → what to write into the slot. ★A mismatched combination is bounced, not silently fixed★: `Agent` without an agent would become an empty slot, `Empty` with an agent would make the caller think it is attached, non-`Usage` with `show_*` would make the caller think a company was turned on, and non-`Settings` with `settings_tab` would make the caller think a settings tab opened.
 fn slot_content(
     kind: SlotContentKind,
     agent: Option<Assignee>,
     show_claude: Option<bool>,
     show_codex: Option<bool>,
+    settings_tab: Option<&str>,
 ) -> Result<SlotContentWrite, CommandError> {
     let shows = show_claude.is_some() || show_codex.is_some();
+    let settings_tab = optional_text("settings_tab", settings_tab)?;
+    if settings_tab.is_some() && !matches!(kind, SlotContentKind::Settings) {
+        return Err(CommandError::invalid_argument(
+            "settings_tab only applies to content=Settings, so drop this field",
+        ));
+    }
     let write = match (kind, agent) {
         (SlotContentKind::Agent, Some(agent)) => SlotContentWrite::Replace(SlotContent::Agent {
             agent_id: agent.id.to_string(),
@@ -3009,6 +3091,15 @@ fn slot_content(
             SlotContentWrite::Replace(SlotContent::ReferenceGraph)
         }
         (SlotContentKind::Peers, None) => SlotContentWrite::Replace(SlotContent::Peers),
+        // ADR-0462: only an openable tab is written (the refusal lists them).
+        (SlotContentKind::Settings, None) => {
+            let tab = settings_tab
+                .map_or(Ok(SettingsTabId::DEFAULT), SettingsTabId::parse)
+                .map_err(CommandError::invalid_argument)?;
+            SlotContentWrite::Replace(SlotContent::Settings {
+                tab: tab.id().to_string(),
+            })
+        }
     };
     if shows {
         return Err(CommandError::invalid_argument(

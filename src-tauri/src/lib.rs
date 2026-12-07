@@ -488,6 +488,8 @@ pub fn run() {
             commands::assign_agent,
             commands::set_slot_content,
             commands::set_usage_slot,
+            // The ⚙ button — the same apply function as the bus `settings.open` (ADR-0462).
+            commands::open_settings,
             commands::spawn_into,
             commands::get_view,
             commands::list_tabs,

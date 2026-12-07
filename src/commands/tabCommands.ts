@@ -224,7 +224,7 @@ function optionalUuidArg(v: unknown, name: string): string | null {
 }
 
 // SlotContent union tag whitelist (set_slot_content validation — ADR-0060/0063). ★Order = declared spelling★: whatever letter case the caller uses, the tag sent to the backend folds to an element of this array (CLI and this surface must agree).
-const SLOT_CONTENT_TYPES = ['empty', 'agent', 'agent_list', 'usage', 'reference_graph', 'peers'] as const
+const SLOT_CONTENT_TYPES = ['empty', 'agent', 'agent_list', 'usage', 'reference_graph', 'peers', 'settings'] as const
 
 const USAGE_SHOW_FIELDS = ['show_claude', 'show_codex'] as const
 
@@ -263,6 +263,14 @@ function validateSlotContent(content: { type: string } & Record<string, unknown>
     case 'reference_graph':
     case 'peers':
       // Unit variant with no extra fields — passes when the tag matches (extra fields are ignored by the backend).
+      break
+    case 'settings':
+      // Only the shape is checked here — the shell refuses a tab it does not open and lists the ones it does (ADR-0462).
+      if (typeof content.tab !== 'string' || content.tab.length === 0) {
+        throw new Error(
+          `[layout.setSlotContent] settings variant requires a string tab (got: ${JSON.stringify(content)})`,
+        )
+      }
       break
     case 'usage':
       // Missing fields are not filled here — the caller fills them with that slot's current value (`mergeUsageShows`).

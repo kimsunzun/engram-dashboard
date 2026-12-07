@@ -85,6 +85,10 @@ Checks that a change needs but that could not be run when the change landed — 
 | Approving a card after the window closed adds nothing | home — 2 PCs, same router | Needs the peer link on and a second PC | The answer says the window has closed; `peer.list` unchanged | S37 PC-link UI U2b-2 QA |
 | An agent's `peer.acceptNew --open true` asks the user; Deny leaves the window closed | any PC — one agent turn (cost), answer Deny | Needs an agent turn | A question appears; after Deny `peer.list` shows no `accept_new` and the daemon has no UDP socket | S37 PC-link UI U2b-2 QA |
 | After the app showed a question and the app is closed, the OS dialog for that kind opens no sooner than 60 s after the app showing | any PC — one agent turn (cost), answer Deny | Needs an agent question and a real desktop | Dialog time minus app-showing time ≥ 60 s; Deny closes it | S37 PC-link UI U2b-3 QA |
+| ⚙ brings the settings window forward with its Settings tab shown, without taking the foreground from another app | any PC — unlocked desktop | QA ran with the session locked (DOM/bus checks passed) | The popout comes in front of Engram's other windows; another app in front stays in front | S37 PC-link UI U3 QA |
+| The settings slot reads well in the dark theme: vertical tab list, stub panel, dimmed coming-soon entries | any PC — unlocked desktop | Session locked during QA | Text readable, coming-soon entries visibly dimmed | S37 PC-link UI U3 QA |
+| Dragging the Settings tab from its popout into main's tab row docks it; a later ⚙ shows main's tab | any PC — unlocked desktop | QA moved it by bus command, not by mouse | The tab lands in main; ⚙ activates it there | S37 PC-link UI U3 QA |
+| Tab to ⚙ and to "PC connection" shows a visible focus ring | any PC — unlocked desktop | Focus order checked in the DOM; ring not seen | Each focused element shows a ring | S37 PC-link UI U3 QA |
 
 ## Done
 

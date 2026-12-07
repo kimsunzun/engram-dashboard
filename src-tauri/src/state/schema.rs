@@ -205,6 +205,7 @@ mod tests {
                     } => "usage",
                     SlotContent::ReferenceGraph => "reference_graph",
                     SlotContent::Peers => "peers",
+                    SlotContent::Settings { tab: _ } => "settings",
                 });
             }
             LayoutNode::Split {
@@ -259,7 +260,13 @@ mod tests {
                     split(
                         SplitDir::TopBottom,
                         slot(SlotContent::ReferenceGraph),
-                        slot(SlotContent::Peers),
+                        split(
+                            SplitDir::LeftRight,
+                            slot(SlotContent::Peers),
+                            slot(SlotContent::Settings {
+                                tab: "pc_connection".to_string(),
+                            }),
+                        ),
                     ),
                 ),
                 focused_slot_id: None,
@@ -293,6 +300,7 @@ mod tests {
                 "usage",
                 "reference_graph",
                 "peers",
+                "settings",
                 "left_right",
                 "top_bottom",
             ])

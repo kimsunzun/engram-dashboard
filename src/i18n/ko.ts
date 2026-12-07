@@ -337,6 +337,15 @@ export const ko = {
     contentPrivate: '내용 비공개',
     noPath: '(경로 없음)',
   },
+  // ADR-0462: the settings slot and its tab list.
+  settings: {
+    open: '설정 열기',
+    title: '설정',
+    tabPcConnection: 'PC 연결',
+    tabShortcuts: '단축키',
+    tabContextMenu: '우클릭 메뉴',
+    comingSoon: '준비 중',
+  },
   peers: {
     refresh: '새로 고침',
     loading: 'PC 목록을 읽는 중…',

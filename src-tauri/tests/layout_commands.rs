@@ -39,8 +39,8 @@ use engram_dashboard_lib::daemon_client::protocol_state::{
 use engram_dashboard_lib::layout::apply;
 use engram_dashboard_lib::layout::commands::{
     make_table, LayoutGetArgs, LayoutPorts, RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs,
-    SettingsResetArgs, SettingsSchemaArgs, SettingsSetArgs, SlotPopoutArgs, SplitListArgs,
-    SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs, WindowCloseArgs,
+    SettingsOpenArgs, SettingsResetArgs, SettingsSchemaArgs, SettingsSetArgs, SlotPopoutArgs,
+    SplitListArgs, SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs, WindowCloseArgs,
     WindowGetThemeArgs, WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs, WindowMinimizeArgs,
     WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs, WindowUnmaximizeArgs, CATALOG_VERSION,
     COMMAND_SPECS,
@@ -763,6 +763,7 @@ fn the_table_holds_exactly_the_declared_commands() {
             "restore.answer",
             "restore.status",
             "settings.get",
+            "settings.open",
             "settings.reset",
             "settings.schema",
             "settings.set",
@@ -810,8 +811,10 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // ADR-0219 · ADR-0227 · ADR-0276 · ADR-0225 · ADR-0291 · ADR-0308 · ADR-0314
     // TRD S21 usage-limit-slot §1-7 · TRD S21-storage §5-4 · §5-6 · §5-7 · §6-5 · §6-7 · TRD S26-window-chrome §3-2 · §4-5 · §5-3 · §6-1 · §6-6 · TRD S28 §4 · §7 · TRD S25-preset-library §5-2 1
     // 27: the `Peers` content kind (ADR-0394 — the PC list slot) in `layout.setSlotContent` and the `layout.get` rows.
-    assert_eq!(CATALOG_VERSION, 27);
-    assert_eq!(COMMAND_SPECS.len(), 36);
+    // 28: the `Settings` content kind and `settings_tab` of `layout.setSlotContent` · the `layout.get` rows · `settings.open` (ADR-0462).
+    assert_eq!(CATALOG_VERSION, 28);
+    assert_eq!(COMMAND_SPECS.len(), 37);
+    assert_eq!(SettingsOpenArgs::SPEC.since, 28);
     for since in [
         TabMoveArgs::SPEC.since,
         TabDockArgs::SPEC.since,
@@ -1941,6 +1944,365 @@ async fn slot_content_places_a_reference_graph() {
         .filter(|row| row["content"] == "ReferenceGraph")
         .count();
     assert_eq!(placed, 1, "the answer rows name the placed kind");
+}
+
+// ── settings slot (ADR-0462) ──
+
+fn settings(tab: &str) -> SlotContent {
+    SlotContent::Settings {
+        tab: tab.to_string(),
+    }
+}
+
+impl World {
+    /// Writes straight into the model, past the write check — a slot as a saved file can hold it (an unknown tab included).
+    fn put(&self, view: uuid::Uuid, slot: uuid::Uuid, content: SlotContent) {
+        self.state
+            .0
+            .lock()
+            .unwrap()
+            .set_slot_content(view, slot, content)
+            .expect("slot in the model");
+    }
+
+    /// A second tab in main, made the visible one — the first tab is then inactive. Returns (first tab, second tab).
+    fn second_main_tab(&self) -> (uuid::Uuid, uuid::Uuid) {
+        let first = self.main_tabs().active;
+        let second =
+            apply::create_tab(&self.state, &Subs, &Events, MAIN_WINDOW_LABEL, None).unwrap();
+        assert_eq!(self.main_tabs().active, second);
+        (first, second)
+    }
+}
+
+/// No settings slot anywhere: a new pop-out opens with one tab holding one settings slot on the asked tab, and nothing is raised.
+#[tokio::test]
+async fn settings_open_opens_a_new_popout_holding_one_settings_slot() {
+    let (world, queue, receiver) = queued();
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "settings.open",
+        json!({ "tab": "pc_connection" }),
+    )
+    .await;
+
+    let window = answer["window"].as_str().expect("window label").to_string();
+    assert_eq!(
+        world.windows.opened.lock().unwrap().as_slice(),
+        &[window.clone()]
+    );
+    assert_eq!(answer["reused"], false);
+    let tabs = apply::list_tabs(&world.state, &window).expect("the new window is in the model");
+    assert_eq!(tabs.tabs.len(), 1);
+    assert_eq!(
+        answer["view_id"].as_str(),
+        Some(tabs.active.to_string().as_str())
+    );
+    assert_eq!(answer["window_id"].as_str(), Some(tabs.window_id.as_str()));
+    let slots = world.slots(tabs.active);
+    assert_eq!(slots.len(), 1);
+    assert_eq!(
+        answer["slot_id"].as_str(),
+        Some(slots[0].to_string().as_str())
+    );
+    assert_eq!(
+        world.content(tabs.active, slots[0]),
+        Some(settings("pc_connection"))
+    );
+    let layout = rows(&answer, "layout");
+    assert_eq!(layout.len(), 1);
+    assert_eq!(layout[0]["content"], "Settings");
+    assert_no_ids(&layout);
+    assert!(
+        world.control.calls().is_empty(),
+        "a new window is not raised: {:?}",
+        world.control.calls()
+    );
+}
+
+/// Omitting the tab opens a new settings slot on the default tab.
+#[tokio::test]
+async fn settings_open_without_a_tab_opens_the_default_tab() {
+    let (world, queue, receiver) = queued();
+    let answer = ok_of(&receiver, &queue, "settings.open", json!({})).await;
+    let view: uuid::Uuid = answer["view_id"].as_str().unwrap().parse().unwrap();
+    let slot: uuid::Uuid = answer["slot_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(world.content(view, slot), Some(settings("pc_connection")));
+}
+
+/// One settings slot: the first one found — main before a pop-out — is reused: its tab is set, its layout tab becomes the visible
+/// one and its window is brought forward; no window opens and the pop-out's settings slot is untouched.
+#[tokio::test]
+async fn settings_open_reuses_the_first_settings_slot_main_first_and_raises_its_window() {
+    let (world, queue, receiver) = queued();
+    let (first, _second) = world.second_main_tab();
+    let main_slot = world.empty_slot(first);
+    world.put(first, main_slot, settings("from_the_future"));
+    let popout = apply::create_window(
+        &world.state,
+        &Subs,
+        &Events,
+        world.windows.as_ref(),
+        world.labels.as_ref(),
+    )
+    .unwrap();
+    let popout_tab = apply::list_tabs(&world.state, &popout.window)
+        .unwrap()
+        .active;
+    let popout_slot = world.empty_slot(popout_tab);
+    world.put(popout_tab, popout_slot, settings("from_the_future"));
+    let opened_before = world.windows.opened.lock().unwrap().len();
+
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "settings.open",
+        json!({ "tab": "pc_connection" }),
+    )
+    .await;
+
+    assert_eq!(answer["reused"], true);
+    assert_eq!(answer["window"], MAIN_WINDOW_LABEL);
+    assert_eq!(answer["number"], 1);
+    assert_eq!(answer["view_id"].as_str(), Some(first.to_string().as_str()));
+    assert_eq!(
+        answer["slot_id"].as_str(),
+        Some(main_slot.to_string().as_str())
+    );
+    assert_eq!(
+        world.content(first, main_slot),
+        Some(settings("pc_connection")),
+        "its tab is set"
+    );
+    assert_eq!(
+        world.main_tabs().active,
+        first,
+        "its layout tab is the visible one"
+    );
+    assert_eq!(
+        world.control.calls(),
+        vec![format!("apply:{MAIN_WINDOW_LABEL}:Raise")]
+    );
+    assert_eq!(
+        world.windows.opened.lock().unwrap().len(),
+        opened_before,
+        "no window opens"
+    );
+    assert_eq!(
+        world.content(popout_tab, popout_slot),
+        Some(settings("from_the_future"))
+    );
+}
+
+/// Without a tab the reused slot keeps the tab it shows — an id this version does not know included.
+#[tokio::test]
+async fn settings_open_without_a_tab_keeps_the_reused_slots_tab() {
+    let (world, queue, receiver) = queued();
+    let view = world.main_tabs().active;
+    let slot = world.empty_slot(view);
+    world.put(view, slot, settings("from_the_future"));
+
+    let answer = ok_of(&receiver, &queue, "settings.open", json!({})).await;
+
+    assert_eq!(answer["reused"], true);
+    assert_eq!(world.content(view, slot), Some(settings("from_the_future")));
+}
+
+/// An unknown tab is refused before anything — the text lists the tabs, and no slot, tab or window changes.
+#[tokio::test]
+async fn settings_open_with_an_unknown_tab_lists_the_tabs_and_changes_nothing() {
+    let (world, queue, receiver) = queued();
+    let (first, second) = world.second_main_tab();
+    let slot = world.empty_slot(first);
+    world.put(first, slot, settings("from_the_future"));
+
+    let error = refused(
+        &receiver,
+        &queue,
+        "settings.open",
+        json!({ "tab": "shortcuts" }),
+    )
+    .await;
+
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("pc_connection"),
+        "{}",
+        error.message()
+    );
+    assert_eq!(
+        world.content(first, slot),
+        Some(settings("from_the_future"))
+    );
+    assert_eq!(world.main_tabs().active, second);
+    assert!(world.windows.opened.lock().unwrap().is_empty());
+    assert!(world.control.calls().is_empty());
+}
+
+/// ADR-0447: with no UI the call is refused with nothing changed — a saved settings slot in an inactive tab is not activated and
+/// its tab not written, no window opens — and the answer names `window.showAll`.
+#[tokio::test]
+async fn settings_open_with_no_ui_is_refused_with_nothing_changed() {
+    let (world, queue, receiver) = queued();
+    let (first, second) = world.second_main_tab();
+    let slot = world.empty_slot(first);
+    world.put(first, slot, settings("from_the_future"));
+    world.windows.no_ui.store(true, Ordering::SeqCst);
+    let version = world.main_tabs().version;
+
+    let error = refused(
+        &receiver,
+        &queue,
+        "settings.open",
+        json!({ "tab": "pc_connection" }),
+    )
+    .await;
+
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert!(
+        error.message().contains("window.showAll"),
+        "{}",
+        error.message()
+    );
+    assert_eq!(
+        world.main_tabs().active,
+        second,
+        "the saved settings tab is not activated"
+    );
+    assert_eq!(
+        world.content(first, slot),
+        Some(settings("from_the_future"))
+    );
+    assert_eq!(
+        world.main_tabs().version,
+        version,
+        "the model did not change"
+    );
+    assert!(world.windows.opened.lock().unwrap().is_empty());
+    assert!(world.control.calls().is_empty());
+
+    // With no settings slot at all, the new-window path is refused the same way.
+    world.put(first, slot, SlotContent::Empty);
+    let error = refused(&receiver, &queue, "settings.open", json!({})).await;
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert!(world.windows.opened.lock().unwrap().is_empty());
+}
+
+/// A window that could not be brought forward is `INTERNAL`, not `CONFLICT`: the tab is already written and its layout tab
+/// shown, and the text says so.
+#[tokio::test]
+async fn settings_open_says_what_was_shown_when_the_window_cannot_be_raised() {
+    let (world, queue, receiver) = queued();
+    let (first, _second) = world.second_main_tab();
+    let slot = world.empty_slot(first);
+    world.put(first, slot, settings("from_the_future"));
+    world
+        .control
+        .answer_with(Err("no OS window (test)".to_string()));
+
+    let error = refused(
+        &receiver,
+        &queue,
+        "settings.open",
+        json!({ "tab": "pc_connection" }),
+    )
+    .await;
+
+    assert_eq!(error.code(), ErrorCode::Internal);
+    assert_eq!(
+        world.content(first, slot),
+        Some(settings("pc_connection")),
+        "the tab stays written"
+    );
+    assert_eq!(
+        world.main_tabs().active,
+        first,
+        "its layout tab stays shown"
+    );
+    assert!(
+        error.message().contains("is shown in window 1"),
+        "{}",
+        error.message()
+    );
+    assert!(
+        error.message().contains("no OS window (test)"),
+        "{}",
+        error.message()
+    );
+}
+
+/// ADR-0462: `layout.setSlotContent` places a settings slot on an openable tab (omitted = pc_connection), refuses another id with the
+/// list, and every other kind refuses `settings_tab`.
+#[tokio::test]
+async fn slot_content_places_a_settings_slot_and_only_settings_takes_settings_tab() {
+    let (world, queue, receiver) = queued();
+    let view = world.main_tabs().active;
+    let slot = world.empty_slot(view);
+    let at = |extra: serde_json::Value| {
+        let mut args = json!({ "view_id": view.to_string(), "slot_id": slot.to_string() });
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        args
+    };
+
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "layout.setSlotContent",
+        at(json!({ "content": "Settings" })),
+    )
+    .await;
+    assert_eq!(world.content(view, slot), Some(settings("pc_connection")));
+    assert_eq!(
+        rows(&answer, "layout")
+            .iter()
+            .filter(|row| row["content"] == "Settings")
+            .count(),
+        1,
+        "the answer rows name the placed kind"
+    );
+
+    world.put(view, slot, settings("from_the_future"));
+    ok_of(
+        &receiver,
+        &queue,
+        "layout.setSlotContent",
+        at(json!({ "content": "Settings", "settings_tab": "pc_connection" })),
+    )
+    .await;
+    assert_eq!(world.content(view, slot), Some(settings("pc_connection")));
+
+    world.put(view, slot, SlotContent::Empty);
+    let unknown = refused(
+        &receiver,
+        &queue,
+        "layout.setSlotContent",
+        at(json!({ "content": "Settings", "settings_tab": "shortcuts" })),
+    )
+    .await;
+    assert_eq!(unknown.code(), ErrorCode::InvalidArgument);
+    assert!(
+        unknown.message().contains("pc_connection"),
+        "{}",
+        unknown.message()
+    );
+    for content in ["Empty", "AgentList", "Usage", "ReferenceGraph", "Peers"] {
+        let other = refused(
+            &receiver,
+            &queue,
+            "layout.setSlotContent",
+            at(json!({ "content": content, "settings_tab": "pc_connection" })),
+        )
+        .await;
+        assert_eq!(other.code(), ErrorCode::InvalidArgument, "{content}");
+    }
+    assert_eq!(
+        world.content(view, slot),
+        Some(SlotContent::Empty),
+        "a refusal changes nothing"
+    );
 }
 
 /// Usage slot via the bus: a removed field is `true` at first, then the current value (a one-field toggle leaves the other alone).

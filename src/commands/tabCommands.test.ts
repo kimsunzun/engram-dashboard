@@ -365,6 +365,22 @@ describe('layout.setSlotContent variant shape validation', () => {
     expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's2', { type: 'reference_graph' })
   })
 
+  // ADR-0462
+  it('the settings variant passes the whitelist with its tab · its tag folds to the declared spelling', () => {
+    run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'settings', tab: 'pc_connection' } })
+    run('layout.setSlotContent', { viewId: 'v1', slotId: 's2', content: { type: 'Settings', tab: 'pc_connection' } })
+    expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's1', { type: 'settings', tab: 'pc_connection' })
+    expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's2', { type: 'settings', tab: 'pc_connection' })
+  })
+
+  it('a settings variant without a string tab → throw', () => {
+    expect(() => run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'settings' } })).toThrow(/tab/)
+    expect(() =>
+      run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'settings', tab: '' } }),
+    ).toThrow(/tab/)
+    expect(setSlotContentSpy).not.toHaveBeenCalled()
+  })
+
   it('the removed kind preset_palette is refused by the whitelist', () => {
     expect(() =>
       run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'preset_palette' } }),

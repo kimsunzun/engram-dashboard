@@ -18,7 +18,7 @@ Editing rules — break any one and the screen breaks:
   {tool} help mail      Mail. Send to and receive from teammates
   {tool} help agent     Agents. Create, start and rearrange them
   {tool} help window    Windows · tabs · splits, placing agents in them · moving tabs · reading the layout (layout.get), usage limits (usage.*), restoring the screen after a crash (restore.*)
-  {tool} help settings  Settings. Theme · chat screen style (settings.*) · per-window theme (window.setTheme)
+  {tool} help settings  Settings. Theme · chat screen style (settings.*) · per-window theme (window.setTheme) · the settings screen (settings.open)
   {tool} help library   Library. Mounts · instruction · skill · hook · settings · preset files (move · copy · delete · restore) and attaching presets to agents
   {tool} help peer      Other PCs of this user: pair them, their link state, requests waiting for the user (peer.*)
 
@@ -149,7 +149,7 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
 
   {tool} layout.get [--window <window>] [--agent <agent>] [--ids true]
       One line per area, ordered by window number → tab row → area within the tab. --window gives only that window, --agent only the areas holding that agent (an empty list if it is in no area)
-      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Peers|Unknown) · agent(display name) · focused(the focused area of that tab) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0)
+      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Peers|Settings|Unknown) · agent(display name) · focused(the focused area of that tab) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0)
       --ids true also carries window_id · tab(= view_id) · slot_id · agent_id — use it only to point at an area with no agent by id
 
   {tool} tab.move <tab> (--to_window <window> [--index <n>] | --after_tab <id> | --after_tab_of <agent> | --index <n>)
@@ -181,8 +181,8 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
       Moves one area into a new tab of another window (the original area closes). Without to_window it opens a new window. The reply has window · window_id · number of the window it moved to and the new tab's new_view_id. For the whole tab, tab.detach
   {tool} slot.assignAgent <area> --assign <agent>
       Attaches an agent that is already live to that area. Does not start a new one
-  {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph|Peers> [--assign <agent>] [--show_claude <true|false>] [--show_codex <true|false>]
-      Changes what the area shows. Give assign only for Agent, and the two show flags (whether to show that backend's usage limits) only for Usage. An omitted show field keeps its current value if the area is already Usage; otherwise it is true
+  {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph|Peers|Settings> [--assign <agent>] [--show_claude <true|false>] [--show_codex <true|false>] [--settings_tab <pc_connection>]
+      Changes what the area shows. Give assign only for Agent, the two show flags (whether to show that backend's usage limits) only for Usage, and settings_tab only for Settings (omitted = pc_connection). An omitted show field keeps its current value if the area is already Usage; otherwise it is true. To open the settings screen use settings.open ({tool} help settings) — it reuses the first settings area (main window first)
   {tool} agent.spawnInto --cwd <folder> --backend <claude|codex> [--window <window>] [--at <word> | --view_id <id> [--slot_id <id>]]
       Starts a new agent and places it there. With at, it is the empty area the word points to in the visible tab of window (main if omitted) (CONFLICT if not empty). With no position at all, it creates a new tab in window (main if omitted). Reply = agent_id · notices (same as agent.spawn's notices — the same bundle comes only once per agent). If the launch is blocked it is CONFLICT, args.reasons carries the reasons, and nothing is created. If INTERNAL carries args.agent_id (and args.reasons if blocked), it was created but could not start — it is asleep and not placed in an area. Do not spawnInto again. If args.reasons is present, first fix the listed items. Then wake it with agent.spawn --target <agent_id> and place it with layout.setSlotContent <area> --content Agent --assign <agent_id>. <area> is the position given in the request (--view_id <id> --slot_id <id>, or the same --at <word> --window <window> · if only view_id was given, show that tab with tab.switch --view_id <id> and then use that tab's --at <word> --window <window>); if it was the new-tab form, first make an empty tab with tab.create --window <window>, then use --at top-left --window <window> (setSlotContent also replaces an occupied area). If only the placing fails after the start, it is CONFLICT, args.agent_id is that live agent, and notices, if any, are in args.notices — do not start it again; place it the same way
       Split an agent's area and start a new agent in the new half = slot.split --slot_of alpha --dir LeftRight (reply slot_id = new area) → layout.get --agent alpha --ids true (the tab of that line) → agent.spawnInto … --view_id <tab> --slot_id <new area>
@@ -229,6 +229,8 @@ The limits that the usage area (content Usage) draws can be read directly with t
       Reverts to the default. key cannot be omitted — there is no full reset
   {tool} settings.schema [--key <key|prefix>]
       Per key kind · default · choices · min · max · description. See here which keys exist and what they accept
+  {tool} settings.open [--tab <pc_connection>]
+      Shows the settings screen on that tab. It reuses the first settings area (main window first) if there is one: sets its tab (omitted = keeps the tab it shows), shows its tab and brings its window forward. Otherwise it opens a new window with one settings area (omitted tab = pc_connection). Reply = window · window_id · number · view_id · slot_id · reused · layout. An unknown tab is INVALID_ARGUMENT (the message lists the tabs). While the UI is not open (started to the tray, or its build failed) it is CONFLICT and nothing changes — open the UI with window.showAll, then retry (after a failed build a person must restart Engram, as window.showAll says). If the tab is shown but its window could not be brought forward it is INTERNAL (the message names the window; the tab stays shown). The settings keys above have no tab on that screen
 
 key is an exact key (theme.default) or a prefix ending in a dot (chat.style.). Keys come in three groups.
 

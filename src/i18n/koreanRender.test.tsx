@@ -108,6 +108,7 @@ import ViewLayoutRenderer from '../components/layout/ViewLayoutRenderer'
 import { OVERLAY_SELECTOR } from '../components/slot/interruptKey'
 import UsageSlot from '../components/slot/UsageSlot'
 import ReferenceGraphSlot from '../slots/reference-graph/ReferenceGraphSlot'
+import SettingsSlot from '../slots/settings/SettingsSlot'
 import { node, sampleReply } from '../slots/reference-graph/testing/graphFixtures'
 import { view } from '../api/testing/fakeRestoreIpc'
 import type { StateFileStatus } from '../api/restoreClient'
@@ -361,6 +362,13 @@ describe('Korean render shows no English table text', () => {
     const tip = document.querySelector('[role="tooltip"]')!
     expect(tip.querySelectorAll('.rg-popup-problem')).toHaveLength(8)
     expect(tip.textContent).toContain(t('referenceGraph.tipMore', { count: '2' }))
+    expectNoEnglish()
+  })
+
+  // ADR-0462: the tab list with the coming-soon entries and the PC connection tab.
+  it('SettingsSlot — the tab list and the PC connection tab', () => {
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
+    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(3)
     expectNoEnglish()
   })
 

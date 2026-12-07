@@ -16,6 +16,7 @@ import './usageCommands'
 import './peerCommands'
 import './connectionCommands'
 import './referenceGraphCommands'
+import './settingsCommands'
 
 import { validateSlotMenuContributions } from './slotMenu'
 

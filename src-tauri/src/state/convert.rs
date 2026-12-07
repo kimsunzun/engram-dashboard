@@ -173,6 +173,7 @@ fn persisted_content(
         },
         SlotContent::ReferenceGraph => SlotContent::ReferenceGraph,
         SlotContent::Peers => SlotContent::Peers,
+        SlotContent::Settings { tab } => SlotContent::Settings { tab: tab.clone() },
     })
 }
 
@@ -703,6 +704,8 @@ fn known_content(content: SlotContent) -> SlotContent {
         },
         SlotContent::ReferenceGraph => SlotContent::ReferenceGraph,
         SlotContent::Peers => SlotContent::Peers,
+        // ADR-0462: a tab id this version does not know loads as written — the frontend shows its first openable tab.
+        SlotContent::Settings { tab } => SlotContent::Settings { tab },
     }
 }
 
@@ -1268,6 +1271,49 @@ mod tests {
             Some(&SlotContent::ReferenceGraph)
         );
         assert_eq!(back.layout.unknown_content(v, s), None);
+    }
+
+    // ADR-0462: a settings slot is a known kind and keeps its tab through the file — an id this version does not know included
+    //   (it loads as written; the frontend shows its first openable tab).
+    #[test]
+    fn a_settings_slot_round_trips_through_the_state_file_with_its_tab_as_written() {
+        let mut mgr = ViewManager::new();
+        let v = main_active(&mgr);
+        let s = first_slot(&mgr, v);
+        let other = mgr.split_slot(v, s, SplitDir::LeftRight).unwrap();
+        let openable = SlotContent::Settings {
+            tab: "pc_connection".to_string(),
+        };
+        let unknown_tab = SlotContent::Settings {
+            tab: "from_the_future".to_string(),
+        };
+        mgr.set_slot_content(v, s, openable.clone()).unwrap();
+        mgr.set_slot_content(v, other, unknown_tab.clone()).unwrap();
+        let written = to_persisted(&mgr);
+        assert_eq!(
+            content_of(&main_strip(&written).tabs[0].layout, other),
+            Some(&PersistedContent::Known(unknown_tab.clone()))
+        );
+
+        let text = codec::encode(&StateFile {
+            version: STATE_VERSION,
+            saved_at_ms: 1,
+            clean_exit: true,
+            resolved_crash_copy: None,
+            windows: written,
+        })
+        .unwrap();
+        let (decoded, decode_warnings) = codec::decode(&text).unwrap();
+        assert_eq!(decode_warnings, vec![]);
+        let back = ViewManager::from_persisted(decoded.windows, &Labels::default());
+        assert_eq!(back.warnings, vec![]);
+        for (slot, content) in [(s, &openable), (other, &unknown_tab)] {
+            assert_eq!(
+                tree::find_slot(&back.layout.views[&v].layout, slot),
+                Some(content)
+            );
+            assert_eq!(back.layout.unknown_content(v, slot), None);
+        }
     }
 
     // ── persisted → memory: fixes ──
