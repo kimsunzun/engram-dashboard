@@ -5,6 +5,7 @@ Checks that a change needs but that could not be run when the change landed — 
 - One row per check. When a check has been run, record the result in the commit that removes the row (or in the topic's TRD item if it belongs to a two-PC check), and delete the row.
 - Add a row whenever QA reports something as "not verified" that is not covered by an automated test. A unit whose test plan has a manual or two-PC check adds its row when the unit lands, even before the check can run.
 - Rows are run only when the user asks for them (QA does not run them); `home …` rows only when the user says the home setup is ready.
+- Keep rows short: **How to check** = the pass condition in one line (what you should see); the steps are worked out from **From** when the check is run.
 - **Where** = what the check needs. `any PC …` = runs on one PC, with the named extra if any. `home …` = turns the peer link on (external relay/lookup servers or LAN announcements) — run these only on a home network, never on a managed (workplace) network.
 
 | Check | Where | Why not run yet | How to check | From |
