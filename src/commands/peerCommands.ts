@@ -1,5 +1,5 @@
-// Commands of the PC list slot — each one runs one daemon `peer.*` on this app's own daemon connection, which the
-//   daemon types as the human.
+// Commands of the PC connection tab (`slots/settings/pcLink/`) and the PC list slot — each one runs one daemon `peer.*` on this
+//   app's own daemon connection, which the daemon types as the human.
 //
 // ★Every action that changes trust is `humanOnly` and has no `help`★: `run` (the LLM surface — `window.__engramCmd.run`, the bus
 //   bridge) refuses them, the bus never lists them, and the shell command table declares none of them — so an agent cannot relay one and
@@ -105,17 +105,33 @@ registerHumanOnly('peers.deny', () => t('peers.deny'), 'peer.deny', args => {
   return { request: str(args, 'request', cmd), ...(stopAsking ? { stop_asking: true } : {}) }
 })
 
-// Absent fields keep their value (the daemon merges); `port` takes a number or `default`.
+// Absent fields keep their value (the daemon merges); `port` takes a number or `default`, `relay` / `address_lookup` `default` or a
+//   URL, `lan_name` a name or `default` (the computer name). ADR-0463: `enabled` is the switch "Connect with other PCs", the other flags
+//   the four connection methods.
 registerHumanOnly('peers.setNetwork', () => t('peers.network'), 'peer.setNetwork', args => {
   const cmd = 'peers.setNetwork'
   const out: Record<string, unknown> = {}
-  for (const key of ['port', 'relay', 'address_lookup'] as const) {
+  for (const key of ['port', 'relay', 'address_lookup', 'lan_name'] as const) {
     const v = optStr(args, key, cmd)
     if (v !== undefined) out[key] = v
   }
-  const lan = optBool(args, 'lan', cmd)
-  if (lan !== undefined) out.lan = lan
+  for (const key of ['enabled', 'lan', 'relay_on', 'direct', 'lookup_on'] as const) {
+    const v = optBool(args, key, cmd)
+    if (v !== undefined) out[key] = v
+  }
   return out
 })
+
+// ADR-0466: opens or closes the accept-new window. The daemon refuses an open while the peer link is not running (CONFLICT).
+registerHumanOnly('peers.acceptNew', () => t('pcLink.allowNew'), 'peer.acceptNew', args => {
+  const open = optBool(args, 'open', 'peers.acceptNew')
+  if (open === undefined) throw new Error('[peers.acceptNew] open required')
+  return { open }
+})
+
+// Asks a listed PC's dialing to try now; no trust change — human-only here like every slot write (see the head).
+registerHumanOnly('peers.redial', () => t('pcLink.tryAgain'), 'peer.redial', args => ({
+  id: str(args, 'id', 'peers.redial'),
+}))
 
 registerHumanOnly('peers.regenerateKey', () => t('peers.regenerate'), 'peer.regenerateKey', () => ({}))

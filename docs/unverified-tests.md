@@ -89,6 +89,9 @@ Checks that a change needs but that could not be run when the change landed — 
 | The settings slot reads well in the dark theme: vertical tab list, stub panel, dimmed coming-soon entries | any PC — unlocked desktop | Session locked during QA | Text readable, coming-soon entries visibly dimmed | S37 PC-link UI U3 QA |
 | Dragging the Settings tab from its popout into main's tab row docks it; a later ⚙ shows main's tab | any PC — unlocked desktop | QA moved it by bus command, not by mouse | The tab lands in main; ⚙ activates it there | S37 PC-link UI U3 QA |
 | Tab to ⚙ and to "PC connection" shows a visible focus ring | any PC — unlocked desktop | Focus order checked in the DOM; ring not seen | Each focused element shows a ring | S37 PC-link UI U3 QA |
+| The new-ID-key confirm: a left click outside closes it with the focus ring back on "Make a new ID key…"; a right click outside does nothing | any PC — unlocked desktop | Checked over CDP with the session locked; ring not seen | Left: dialog gone, ring on the opener; right: dialog stays, no menu | S37 PC-link UI U4a QA |
+| While the restore question is up (two or more tabs), Ctrl+Tab does not switch tabs underneath; after answering it does | any PC — unlocked desktop | Only one tab during QA; the pause is covered by unit tests | No tab switch while the question shows; switching works after | S37 PC-link UI U4a QA (pause owners) |
+| PC connection tab: typing a value in ② or ⑤ disables every turn-on control with "Apply or undo the typed value first." until Apply or Undo | any PC — unlocked desktop | QA ran (DOM over CDP) | Hint beside the edited row and under the switch; switches dim; Undo restores | S37 PC-link UI U4a — QA ran |
 
 ## Done
 

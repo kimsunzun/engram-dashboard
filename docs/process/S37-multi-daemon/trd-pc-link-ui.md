@@ -191,7 +191,7 @@ Order by file overlap; each ends green. U1 → U2a → U2b → U3 → U4 sequent
 
 ### Main decided — confirm at closing report
 - M1 — Screen order follows the approved mock: switch · ① · 현재 PC · 다른 PC · 근처 PC (+ PCs that tried to connect) · 연결 방법 · 앱 연결 · 새 ID 키 만들기; draft 2's collapsed "Network" section is gone — relay URL, port and lookup URL sit in their method rows.
-- M2 — A method row's value is edited in place and applied by one Apply shown while it differs (convention to check before coding).
+- M2 — A method row's value is edited in place and applied by one Apply shown while it differs (convention to check before coding). As built in U4a: a method switch acts at once, the URL/port value through Apply, and switching a method on sends its row's unapplied value with it (U4a review) — the toggles-act-at-once pattern is from memory of OS settings screens (Windows Settings, macOS System Settings), 미검.
 - M3 — The in-app popup lives in the main window only, modal over main like the restore question (`RestoreModal`), one question at a time; ✕ / Esc = Deny (as the OS dialog — the user's "X = deny", so no dismiss-to-① without answering); 1 s button hold; per-kind pacing from the daemon seam (§4-6).
 - M4 — Incoming cards stay app-only (PRD O17a); the accept window no longer closes on tab close (PRD O16).
 - M5 — The add dialog's [취소] removes the PC it just added; [닫기] after no response keeps it listed.

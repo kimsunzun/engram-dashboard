@@ -1,0 +1,56 @@
+// The modals open in this window, bottom to top — each one an overlay rendered as a child of the document body (a portal,
+//   ADR-0429). ★Only the topmost modal applies `inert`★: every other child of the body is inert while it is open — the app, and the
+//   overlays of the modals beneath it; when it closes, the next one down applies it again. A child added to the body while a modal is
+//   open is made inert too (`MutationObserver`), never one that belongs to a registered modal. Only what the stack marked is
+//   unmarked — a node made inert by someone else stays as it was.
+// A modal mounted while another is open may be marked by the observer before it registers; its registration re-applies the stack,
+//   which undoes every mark taken before, so it ends on top and interactive.
+
+import { useLayoutEffect, type RefObject } from 'react'
+
+const stack: HTMLElement[] = []
+let applied: { marked: Element[]; observer: MutationObserver } | null = null
+
+function isModal(node: Node): boolean {
+  return stack.some(overlay => overlay === node || overlay.contains(node))
+}
+
+function apply(): void {
+  if (applied) {
+    applied.observer.disconnect()
+    for (const node of applied.marked) node.removeAttribute('inert')
+    applied = null
+  }
+  const top = stack[stack.length - 1]
+  if (!top) return
+  const marked: Element[] = []
+  const mark = (node: Node) => {
+    if (!(node instanceof Element) || node === top || node.hasAttribute('inert')) return
+    // A lower modal's overlay is made inert; a node of a modal not yet on top (being mounted) is left to its own registration.
+    if (isModal(node) && !stack.slice(0, -1).includes(node as HTMLElement)) return
+    node.setAttribute('inert', '')
+    marked.push(node)
+  }
+  for (const child of Array.from(document.body.children)) mark(child)
+  const observer = new MutationObserver(records => {
+    for (const record of records) record.addedNodes.forEach(mark)
+  })
+  observer.observe(document.body, { childList: true })
+  applied = { marked, observer }
+}
+
+/** Puts the overlay `ref` on top of this window's modal stack while the component is mounted (see the head). The overlay must be a direct
+ *  child of `<body>` (a portal into `document.body`): the stack marks body children, so an overlay inside a wrapper would be marked
+ *  inert with its wrapper. RestoreModal is not on the stack yet (it uses `AppLayout`'s `inert`); register it when U4c adds the popup. */
+export function useModalLayer(ref: RefObject<HTMLElement | null>): void {
+  useLayoutEffect(() => {
+    const overlay = ref.current
+    if (!overlay) return
+    stack.push(overlay)
+    apply()
+    return () => {
+      stack.splice(stack.indexOf(overlay), 1)
+      apply()
+    }
+  }, [ref])
+}

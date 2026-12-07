@@ -8,7 +8,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
 
 import type { RestoreView } from '../../api/restoreClient'
-import { setKeybindingsPaused } from '../../commands/keybindings'
+import { pauseKeybindings } from '../../commands/keybindings'
 import { t } from '../../i18n'
 import { perLanguage } from '../../i18n/intlLocale'
 
@@ -53,10 +53,7 @@ export default function RestoreModal({ status, onAnswer }: Props) {
   const descId = useId()
 
   // Stops right after commit · before paint — so keys in between do not change the screen beneath.
-  useLayoutEffect(() => {
-    setKeybindingsPaused(true)
-    return () => setKeybindingsPaused(false)
-  }, [])
+  useLayoutEffect(() => pauseKeybindings(), [])
 
   // On first appearance, and when the answer ends and the buttons come alive, bring focus in if it is outside (body · where a disabled button dropped it). Prefer the less destructive "restore previous screen" so a single Enter is not an irreversible refusal.
   useEffect(() => {
