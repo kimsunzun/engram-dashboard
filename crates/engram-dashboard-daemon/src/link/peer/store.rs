@@ -456,9 +456,9 @@ impl PeerStore {
         self.patch_network_as_asked(patch, None)
     }
 
-    /// [`PeerStore::patch_network`] for an approved request whose question was written from `asked`: a turn-on is refused with
-    ///   `Conflict` — nothing written — when what it would start differs from what the question listed ([`check_as_asked`], checked in
-    ///   the same step as the write).
+    /// [`PeerStore::patch_network`] for an approved request whose question was written from `asked`: refused with `Conflict` — nothing
+    ///   written — when what it would start differs from what the question showed ([`check_as_asked`], checked in the same step as the
+    ///   write).
     pub(crate) fn patch_network_as_asked(
         &mut self,
         patch: &NetworkPatch,

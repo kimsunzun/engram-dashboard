@@ -254,6 +254,8 @@ pub(crate) struct PeerSnapshot {
     pub(crate) network: Option<NetworkSettings>,
     /// This PC's name on the same network ([`lan_name`]) — `None` while there is no ID or no known settings.
     pub(crate) name: Option<String>,
+    /// The OS computer name read at start — the LAN name's default ([`LinkSettings::computer_name`]).
+    pub(crate) computer_name: Option<String>,
     pub(crate) endpoint: EndpointView,
     pub(crate) peers: Vec<PeerRow>,
     /// PCs refused at the accept gate this run, most recent first.
@@ -371,6 +373,9 @@ enum Msg {
     /// Tests: the actor waits on this before anything else (a stuck runtime).
     #[cfg(test)]
     Stall(oneshot::Receiver<()>),
+    /// Tests: the actor says so on the first, then waits on the second — what it handled before is done, what comes after waits.
+    #[cfg(test)]
+    Hold(oneshot::Sender<()>, oneshot::Receiver<()>),
     /// Tests: the state of a PC's dialing handle.
     #[cfg(test)]
     DialState(PeerId, oneshot::Sender<Option<PeerState>>),
@@ -478,6 +483,10 @@ struct Core {
     /// Tests: the next teardown, once it took the endpoint, tells `reached` and waits for `release` before it closes anything.
     #[cfg(test)]
     teardown_hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    /// Tests: the next address check, once it read the addresses and found the link still up, sends them on the first and waits on the
+    ///   second before it notes them.
+    #[cfg(test)]
+    addr_note_hold: Mutex<Option<(oneshot::Sender<Vec<SocketAddr>>, oneshot::Receiver<()>)>>,
     /// Tests: a mail request that got its answer says so on the first and waits on the second before the answer is judged.
     #[cfg(test)]
     verdict_hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -892,6 +901,8 @@ impl PeerLink {
             #[cfg(test)]
             teardown_hold: Mutex::new(None),
             #[cfg(test)]
+            addr_note_hold: Mutex::new(None),
+            #[cfg(test)]
             verdict_hold: Mutex::new(None),
             #[cfg(test)]
             commit_hold: Mutex::new(None),
@@ -981,6 +992,7 @@ impl PeerLink {
             lock_note: published.lock_note.clone(),
             network: published.network.clone(),
             name,
+            computer_name: self.core.settings.computer_name.clone(),
             endpoint,
             peers: rows,
             knocks: lock(&self.core.knocks).list(),
@@ -1589,6 +1601,11 @@ impl Actor {
                     let _ = release.await;
                 }
                 #[cfg(test)]
+                Msg::Hold(reached, release) => {
+                    let _ = reached.send(());
+                    let _ = release.await;
+                }
+                #[cfg(test)]
                 Msg::DialState(node, answer) => {
                     let dial = lock(&self.core.book).dial_of(&node);
                     let state = dial
@@ -1755,6 +1772,14 @@ impl Actor {
             // The link may have ended or the PC been removed while the endpoint answered.
             if lock(&self.core.book).online(&node) != Online::Online {
                 continue;
+            }
+            #[cfg(test)]
+            {
+                let hold = lock(&self.core.addr_note_hold).take();
+                if let Some((reached, release)) = hold {
+                    let _ = reached.send(addrs.clone());
+                    let _ = release.await;
+                }
             }
             changed |= self.core.note_addrs_if_listed(node, &addrs);
         }

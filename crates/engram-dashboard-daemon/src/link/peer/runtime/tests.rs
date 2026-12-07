@@ -1214,26 +1214,81 @@ async fn a_switch_off_during_a_restart_flush_binds_nothing() {
     a.stop().await;
 }
 
-/// A late address check of a PC removed meanwhile writes nothing back; the removal took its entry.
+/// An address check of a linked PC that is removed after the check read its addresses writes nothing back — not even until the
+///   actor syncs the list (that sync drops it again); the removal took its entry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_addresses_of_a_removed_pc_are_not_written_back() {
-    let dir = TempDir::new();
-    let (a, _, _) = pc(&dir).await;
-    let gone = PeerId::from_bytes([66; 32]);
-    let addr: SocketAddr = "192.168.0.7:5000".parse().unwrap();
-    a.add(entry(gone, "gone", None)).unwrap();
-    assert!(a.core.note_addrs_if_listed(gone, &[addr]));
-    assert_eq!(lock(&a.core.addrs).addrs(&gone), [addr]);
-    a.remove(&gone).unwrap();
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let (a, a_id, a_addr) = pc(&da).await;
+    let (b, b_id, _) = pc(&db).await;
+    let (reached_tx, reached) = oneshot::channel();
+    let (release, release_rx) = oneshot::channel();
+    *lock(&a.core.addr_note_hold) = Some((reached_tx, release_rx));
+    a.add(entry(b_id, "bee", None)).unwrap();
+    b.add(entry(a_id, "ay", Some(a_addr))).unwrap();
+    // A's first check after the link came up has read B's addresses and is held before it notes them …
+    let read = tokio::time::timeout(PATIENCE, reached)
+        .await
+        .expect("the address check ran")
+        .unwrap();
+    assert!(!read.is_empty(), "the check has addresses to note");
+    // … while B is removed; the actor is held once the check is done, before it handles the removal's sync.
+    let (held_tx, held) = oneshot::channel();
+    let (go_on, go_on_rx) = oneshot::channel();
+    a.core.tx.send(Msg::Hold(held_tx, go_on_rx)).unwrap();
+    a.remove(&b_id).unwrap();
     assert!(
-        lock(&a.core.addrs).addrs(&gone).is_empty(),
+        lock(&a.core.addrs).addrs(&b_id).is_empty(),
         "the removal took the entry"
     );
+    release.send(()).unwrap();
+    held.await.unwrap();
     assert!(
-        !a.core.note_addrs_if_listed(gone, &[addr]),
-        "a check finishing late"
+        lock(&a.core.addrs).addrs(&b_id).is_empty(),
+        "the check finishing late wrote nothing back"
     );
-    assert!(lock(&a.core.addrs).addrs(&gone).is_empty());
+    go_on.send(()).unwrap();
+    settled(&a).await;
+    assert!(lock(&a.core.addrs).addrs(&b_id).is_empty());
+    a.stop().await;
+    b.stop().await;
+}
+
+/// Whatever the addresses book holds for a PC not listed when the endpoint goes down is dropped — an entry written while the
+///   teardown runs stands in for one that got past the listed check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_endpoint_going_down_drops_the_addresses_of_pcs_not_listed() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    let listed = bystander(92);
+    let stray = PeerId::from_bytes([67; 32]);
+    let addr: SocketAddr = "192.168.0.7:5000".parse().unwrap();
+    a.add(listed.clone()).unwrap();
+    let (reached_tx, reached) = oneshot::channel();
+    let (release, release_rx) = oneshot::channel();
+    *lock(&a.core.teardown_hold) = Some((reached_tx, release_rx));
+    // The switch going off tears the endpoint down — no restart, so no later sync of the listed PCs.
+    a.patch_network(&NetworkPatch {
+        enabled: Some(false),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    reached.await.unwrap();
+    {
+        let mut book = lock(&a.core.addrs);
+        assert!(book.note_addrs(stray, &[addr]));
+        assert!(book.note_addrs(listed.id, &[addr]));
+    }
+    release.send(()).unwrap();
+    settled(&a).await;
+    assert_eq!(a.snapshot().endpoint, EndpointView::Off);
+    assert!(lock(&a.core.addrs).addrs(&stray).is_empty());
+    assert_eq!(
+        lock(&a.core.addrs).addrs(&listed.id),
+        [addr],
+        "a listed PC keeps its own"
+    );
     a.stop().await;
 }
 
@@ -1270,23 +1325,34 @@ fn the_lan_inbox_is_bounded_wakes_once_per_batch_and_keeps_to_one_endpoint() {
 }
 
 /// A redial the actor did not take in time answers busy and is never carried out afterwards; one taken in time gets its answer.
-#[test]
-fn a_redial_the_actor_did_not_take_in_time_is_busy_and_never_runs() {
-    let ask = RedialAsk::default();
-    // Nobody answers: the patience is only a hang guard here.
-    assert_eq!(
-        ask.wait(Duration::from_millis(10)),
-        Err(PeerError::Blocked(LINK_BUSY.to_string()))
-    );
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_redial_the_actor_did_not_take_in_time_is_busy_and_never_runs() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    let listed = bystander(91);
+    a.add(listed.clone()).unwrap();
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    // The actor is stuck, so the redial waits past its patience …
+    let (release, stall) = oneshot::channel();
+    a.core.tx.send(Msg::Stall(stall)).unwrap();
+    let ask = Arc::new(RedialAsk::default());
+    a.core
+        .tx
+        .send(Msg::Redial {
+            node: listed.id,
+            ask: ask.clone(),
+        })
+        .unwrap();
+    let waited = tokio::task::block_in_place(|| ask.wait(Duration::from_millis(10)));
+    assert_eq!(waited, Err(PeerError::Blocked(LINK_BUSY.to_string())));
+    // … and the actor, free again, takes it after the caller gave up.
+    release.send(()).unwrap();
+    settled(&a).await;
     assert!(
         matches!(*lock(&ask.slot), RedialSlot::Abandoned),
-        "the actor sees it abandoned and does not act"
+        "the actor did not act for a caller that gave up"
     );
-    let ask = Arc::new(RedialAsk::default());
-    {
-        let mut slot = lock(&ask.slot);
-        *slot = RedialSlot::Answered(Ok(Redialed::NotNeeded));
-        ask.ready.notify_all();
-    }
-    assert_eq!(ask.wait(Duration::from_secs(5)), Ok(Redialed::NotNeeded));
+    let answered = tokio::task::block_in_place(|| a.redial(&listed.id));
+    assert!(answered.is_ok(), "{answered:?}");
+    a.stop().await;
 }

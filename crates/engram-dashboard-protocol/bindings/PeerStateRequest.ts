@@ -9,7 +9,7 @@ export type PeerStateRequest = {
  */
 request: string, 
 /**
- * add | setNetwork | regenerateKey | rename | acceptList | adopt.
+ * add | setNetwork | enable | regenerateKey | rename | acceptList | adopt.
  */
 kind: string, 
 /**

@@ -45,7 +45,7 @@ use super::id::PeerId;
 use super::runtime::{PeerLink, PeerSnapshot, Redialed};
 use super::store::{PeerEdit, PeerError, PeerStatus, Regenerated, Removal};
 pub(crate) use super::trusted::NetworkPatch;
-use super::trusted::{NetworkSettings, TrustedPeer};
+use super::trusted::{lan_name, NetworkSettings, TrustedPeer};
 use crate::ask_user::{
     Answer, AppRoute, AskUser, Dialogs, LanguageSource, Question, QuestionId, QuestionText,
 };
@@ -142,8 +142,8 @@ pub(crate) trait TrustOps: Send + Sync {
     fn remove(&self, id: &PeerId) -> Result<Removal, PeerError>;
     /// Merges, checks and saves under the store lock; returns the settings it found.
     fn patch_network(&self, patch: &NetworkPatch) -> Result<NetworkSettings, PeerError>;
-    /// [`TrustOps::patch_network`] for an approved request asked from `asked` — a turn-on that would start something its question
-    ///   did not show is refused (`Conflict`), nothing written (`trusted::check_as_asked`).
+    /// [`TrustOps::patch_network`] for an approved request asked from `asked` — one that would start something its question did not
+    ///   show is refused (`Conflict`), nothing written (`trusted::check_as_asked`).
     fn patch_network_as_asked(
         &self,
         patch: &NetworkPatch,
@@ -960,6 +960,15 @@ fn change_question(
     request: &str,
 ) -> Question {
     let current_network = snapshot.and_then(|s| s.network.clone()).unwrap_or_default();
+    // The name Same network would announce after approving — shown wherever the question shows that method starting.
+    let announced = match change {
+        Change::SetNetwork(patch) => lan_name(
+            &patch.applied_to(&current_network),
+            snapshot.and_then(|s| s.computer_name.as_deref()),
+            snapshot.and_then(|s| s.id),
+        ),
+        _ => None,
+    };
     let asked = match change {
         Change::Add(peer) => text::Asked::Add {
             peer,
@@ -971,10 +980,12 @@ fn change_question(
         },
         Change::SetNetwork(patch) if patch.is_enable_only() => text::Asked::Enable {
             from: &current_network,
+            lan_name: announced.as_deref(),
         },
         Change::SetNetwork(patch) => text::Asked::SetNetwork {
             from: &current_network,
             patch,
+            lan_name: announced.as_deref(),
         },
         Change::RegenerateKey => text::Asked::RegenerateKey {
             instead_of_adopting: snapshot

@@ -48,6 +48,8 @@ pub(crate) struct FakeState {
     pub(crate) last_connected: HashMap<PeerId, i64>,
     /// This PC's LAN name as the snapshot shows it.
     pub(crate) name: Option<String>,
+    /// The computer name the snapshot carries.
+    pub(crate) computer_name: Option<String>,
     pub(crate) nearby: Vec<NearbyPc>,
     /// What `redial` answers for a listed PC.
     pub(crate) redial: Result<Redialed, PeerError>,
@@ -68,6 +70,7 @@ impl Default for FakeState {
             agents: HashMap::new(),
             last_connected: HashMap::new(),
             name: None,
+            computer_name: None,
             nearby: Vec::new(),
             redial: Ok(Redialed::Requested),
         }
@@ -115,6 +118,7 @@ impl TrustOps for Arc<FakeOps> {
             lock_note: None,
             network: (!state.network_unknown).then(|| state.network.clone()),
             name: state.name.clone(),
+            computer_name: state.computer_name.clone(),
             endpoint: state.endpoint.clone(),
             peers: state
                 .peers

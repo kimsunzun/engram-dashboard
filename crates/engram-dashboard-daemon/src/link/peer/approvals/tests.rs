@@ -558,12 +558,16 @@ fn every_agent_request_reads_as_one_allow_sentence_with_three_choices_in_both_la
             text::Asked::SetNetwork {
                 from: &from,
                 patch: &patch,
+                lan_name: None,
             },
             "Allow agent \u{201C}lead\u{201D} to change the network settings?",
             "에이전트 「lead」에서 네트워크 설정을 변경하도록 허용하시겠습니까?",
         ),
         (
-            text::Asked::Enable { from: &from },
+            text::Asked::Enable {
+                from: &from,
+                lan_name: None,
+            },
             "Allow agent \u{201C}lead\u{201D} to turn on connecting with other PCs?",
             "에이전트 「lead」에서 다른 PC와 연결을 켜도록 허용하시겠습니까?",
         ),
@@ -1270,9 +1274,13 @@ fn a_pending_rows_question_is_in_the_language_the_shell_set() {
 
 // hangul-ok-begin — the Korean copy of the network question lines (daemon en/ko table, ADR-0406)
 
-/// The question for `patch` over `from`, in English and Korean.
+/// The question for `patch` over `from`, in English and Korean — Same network announcing "DESKTOP-1".
 fn network_question(from: &NetworkSettings, patch: &NetworkPatch) -> (String, String) {
-    let asked = text::Asked::SetNetwork { from, patch };
+    let asked = text::Asked::SetNetwork {
+        from,
+        patch,
+        lan_name: Some("DESKTOP-1"),
+    };
     let q = text::change_question(&asked, "a1", Some("lead"), None, "r1");
     (q.en.body, q.ko.body)
 }
@@ -1310,8 +1318,8 @@ fn a_network_question_shows_same_network_from_and_to() {
             lan: Some(true),
             ..NetworkPatch::default()
         },
-        "Same network: off → on",
-        "같은 네트워크: 끔 → 켬",
+        "Same network: off → on — announced as \"DESKTOP-1\"",
+        "같은 네트워크: 끔 → 켬 — \"DESKTOP-1\"(으)로 알림",
     );
 }
 
@@ -1428,10 +1436,19 @@ fn the_enable_question_lists_the_methods_that_start_with_it() {
         lookup_on: true,
         ..NetworkSettings::default()
     };
-    let q = text::change_question(&text::Asked::Enable { from: &from }, "a1", None, None, "r1");
+    let q = text::change_question(
+        &text::Asked::Enable {
+            from: &from,
+            lan_name: Some("DESKTOP-1"),
+        },
+        "a1",
+        None,
+        None,
+        "r1",
+    );
     assert_eq!(q.kind, "enable");
     for line in [
-        "Same network",
+        "Same network — announced as \"DESKTOP-1\"",
         "Relay server — https://relay.example.net",
         "External direct connection — port 5000",
         "Address lookup server — n0's public servers (default)",
@@ -1442,14 +1459,39 @@ fn the_enable_question_lists_the_methods_that_start_with_it() {
             q.en.body
         );
     }
+    for line in [
+        "주소 조회 서버 — n0 공용 서버(기본값)",
+        "같은 네트워크 — \"DESKTOP-1\"(으)로 알림",
+    ] {
+        assert!(
+            q.ko.body.contains(line),
+            "{line:?} missing from:\n{}",
+            q.ko.body
+        );
+    }
+    // No name, no computer name and no ID yet: the name comes from the ID approving creates.
+    let unnamed = text::change_question(
+        &text::Asked::Enable {
+            from: &from,
+            lan_name: None,
+        },
+        "a1",
+        None,
+        None,
+        "r1",
+    );
     assert!(
-        q.ko.body.contains("주소 조회 서버 — n0 공용 서버(기본값)"),
+        unnamed
+            .en
+            .body
+            .contains("Same network — announced as \"PC-\" and the end of the ID this PC gets"),
         "{}",
-        q.ko.body
+        unnamed.en.body
     );
     let none = text::change_question(
         &text::Asked::Enable {
             from: &NetworkSettings::default(),
+            lan_name: None,
         },
         "a1",
         None,
@@ -1623,7 +1665,8 @@ fn an_approved_turn_on_is_refused_when_what_it_starts_moved_since_it_was_asked()
     }
 }
 
-/// ADR-0394 d6: a request asked while the switch was on, approved after it went off, would turn it on unseen — refused.
+/// ADR-0394 d6: a request asked while the switch was on, approved after it went off, would turn it on unseen — refused, though nothing
+///   else moved (what it starts moving is the test above).
 #[test]
 fn an_approved_request_asked_while_on_does_not_turn_the_switch_back_on() {
     for patch in [
@@ -1643,10 +1686,7 @@ fn an_approved_request_asked_while_on_does_not_turn_the_switch_back_on() {
             .approvals
             .request(Change::SetNetwork(patch.clone()), agent("a1"))
             .unwrap();
-        rig.ops.with(|state| {
-            state.network.enabled = false;
-            state.network.lookup_on = true;
-        });
+        rig.ops.with(|state| state.network.enabled = false);
         let answered = rig.approvals.answer(&requested.id, Decision::Approve);
         assert!(
             matches!(answered, Ok(Answered::Failed(PeerError::Conflict(_)))),
@@ -1657,5 +1697,123 @@ fn an_approved_request_asked_while_on_does_not_turn_the_switch_back_on() {
             "nothing written"
         );
     }
+}
+
+/// ADR-0394 d6: with the switch on, an approved request that switches a method on starts it only with the server, port or LAN name
+///   its question showed — one that moved since is refused, nothing written; one that still matches applies.
+#[test]
+fn an_approved_method_turn_on_is_refused_when_its_server_port_or_name_moved_since_it_was_asked() {
+    type Moved = fn(&mut NetworkSettings);
+    let cases: [(NetworkPatch, Moved, fn(&NetworkSettings) -> bool); 4] = [
+        (
+            NetworkPatch {
+                lookup_on: Some(true),
+                ..NetworkPatch::default()
+            },
+            |n| n.address_lookup = Helper::Url("https://dns.example.net".to_string()),
+            |n| n.lookup_on,
+        ),
+        (
+            NetworkPatch {
+                relay_on: Some(true),
+                ..NetworkPatch::default()
+            },
+            |n| n.relay = Helper::Url("https://relay.example.net".to_string()),
+            |n| n.relay_on,
+        ),
+        (
+            NetworkPatch {
+                direct: Some(true),
+                ..NetworkPatch::default()
+            },
+            |n| n.port = Some(5000),
+            |n| n.direct,
+        ),
+        (
+            NetworkPatch {
+                lan: Some(true),
+                ..NetworkPatch::default()
+            },
+            |n| n.lan_name = Some("office".to_string()),
+            |n| n.lan,
+        ),
+    ];
+    for (patch, moved, is_on) in cases {
+        let rig = rig();
+        rig.ops.with(|state| state.network.enabled = true);
+        let requested = rig
+            .approvals
+            .request(Change::SetNetwork(patch.clone()), agent("a1"))
+            .unwrap();
+        rig.ops.with(|state| moved(&mut state.network));
+        let answered = rig.approvals.answer(&requested.id, Decision::Approve);
+        assert!(
+            matches!(answered, Ok(Answered::Failed(PeerError::Conflict(_)))),
+            "{patch:?}: {answered:?}"
+        );
+        assert!(
+            !is_on(&rig.ops.state.lock().unwrap().network),
+            "{patch:?}: nothing written"
+        );
+
+        let requested = rig
+            .approvals
+            .request(Change::SetNetwork(patch.clone()), agent("a1"))
+            .unwrap();
+        assert_eq!(
+            rig.approvals.answer(&requested.id, Decision::Approve),
+            Ok(Answered::Applied(Applied::Done)),
+            "{patch:?}"
+        );
+        assert!(is_on(&rig.ops.state.lock().unwrap().network), "{patch:?}");
+    }
+}
+
+/// ADR-0394 d6: the turn-on question names what Same network will announce — the computer name here, the requested name when the
+///   request sets one — and a rename before the approval refuses the turn-on.
+#[test]
+fn the_turn_on_question_names_what_same_network_announces_and_a_rename_since_refuses_it() {
+    let rig = rig();
+    rig.ops.with(|state| {
+        state.computer_name = Some("TEST-PC".to_string());
+        state.network.lan = true;
+    });
+    let enable = NetworkPatch {
+        enabled: Some(true),
+        ..NetworkPatch::default()
+    };
+    let requested = rig
+        .approvals
+        .request(Change::SetNetwork(enable.clone()), agent("a1"))
+        .unwrap();
+    let body = rig.approvals.pending()[0].text.body.clone();
+    assert!(
+        body.contains("Same network — announced as \"TEST-PC\""),
+        "{body}"
+    );
+    let named = NetworkPatch {
+        lan_name: Some(Some("office".to_string())),
+        ..enable.clone()
+    };
+    rig.approvals
+        .request(Change::SetNetwork(named), agent("a2"))
+        .unwrap();
+    let body = rig.approvals.pending()[1].text.body.clone();
+    assert!(
+        body.contains("Same network — announced as \"office\""),
+        "{body}"
+    );
+
+    rig.ops
+        .with(|state| state.network.lan_name = Some("renamed".to_string()));
+    let answered = rig.approvals.answer(&requested.id, Decision::Approve);
+    assert!(
+        matches!(answered, Ok(Answered::Failed(PeerError::Conflict(_)))),
+        "{answered:?}"
+    );
+    assert!(
+        !rig.ops.state.lock().unwrap().network.enabled,
+        "nothing written"
+    );
 }
 // hangul-ok-end

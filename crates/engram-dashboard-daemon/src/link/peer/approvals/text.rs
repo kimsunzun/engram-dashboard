@@ -192,6 +192,17 @@ fn lan_name_text(lang: Lang, name: Option<&str>) -> String {
     }
 }
 
+/// The name Same network announces, as that method's value — `name` = [`super::super::trusted::lan_name`] of the settings approving
+///   makes; `None` only while neither a name nor the computer name is known and there is no ID yet (the ID approving creates names it).
+fn announced_text(lang: Lang, name: Option<&str>) -> String {
+    match (lang, name) {
+        (Lang::En, Some(name)) => format!("announced as {}", quote(name)),
+        (Lang::Ko, Some(name)) => format!("{}(으)로 알림", quote(name)),
+        (Lang::En, None) => "announced as \"PC-\" and the end of the ID this PC gets".to_string(),
+        (Lang::Ko, None) => "\"PC-\"와 이 PC가 받을 ID의 끝자리로 알림".to_string(),
+    }
+}
+
 /// A method's switch with the value it uses: "on — {value}" while on, "off (kept: {value})" while off — a kept value never reads as
 ///   in use.
 fn method_text(lang: Lang, on: bool, value: &str) -> String {
@@ -324,12 +335,13 @@ fn direct_port_text(lang: Lang, network: &NetworkSettings) -> String {
     }
 }
 
-/// The methods that start when the switch goes on, one line each — or a line saying none is on.
-fn methods_starting(lang: Lang, network: &NetworkSettings) -> String {
+/// The methods that start when the switch goes on, one line each with what it announces, contacts or opens — or a line saying none
+///   is on. `lan_name` = the name Same network announces ([`announced_text`]).
+fn methods_starting(lang: Lang, network: &NetworkSettings, lan_name: Option<&str>) -> String {
     let l = labels(lang);
     let mut lines = Vec::new();
     if network.lan {
-        lines.push(l.lan.to_string());
+        lines.push(format!("{} — {}", l.lan, announced_text(lang, lan_name)));
     }
     if network.relay_on {
         lines.push(format!(
@@ -379,9 +391,15 @@ pub(crate) enum Asked<'a> {
     SetNetwork {
         from: &'a NetworkSettings,
         patch: &'a NetworkPatch,
+        /// The name Same network announces with the settings approving makes ([`announced_text`]).
+        lan_name: Option<&'a str>,
     },
     /// A network change naming only `enabled: true` — the switch, asked as its own question.
-    Enable { from: &'a NetworkSettings },
+    Enable {
+        from: &'a NetworkSettings,
+        /// The name Same network announces ([`announced_text`]).
+        lan_name: Option<&'a str>,
+    },
     RegenerateKey {
         /// The adopt question is open — this abandons the saved identity instead.
         instead_of_adopting: bool,
@@ -492,10 +510,15 @@ fn change_text(
                 ),
             )
         }
-        Asked::SetNetwork { from, patch } => {
+        Asked::SetNetwork {
+            from,
+            patch,
+            lan_name: announced,
+        } => {
             // ADR-0394 decision 6: every field the request names, from → to — also one equal now: the human sees each value approving
             //   will write. One explicit line per `NetworkPatch` field (all-`Option`, so a field left out here would compile silently).
-            //   A method switched on shows what it contacts or opens ("on — {server|port}"), from the settings approving makes.
+            //   A method switched on shows what it announces, contacts or opens ("on — {name|server|port}"), from the settings approving
+            //   makes.
             let next = patch.applied_to(from);
             let mut lines = Vec::new();
             let line = |label: &str, from: String, to: String| format!("{label}: {from} → {to}");
@@ -503,7 +526,11 @@ fn change_text(
                 lines.push(line(l.enabled, on_off(lang, from.enabled), on_off(lang, enabled)));
             }
             if let Some(lan) = patch.lan {
-                lines.push(line(l.lan, on_off(lang, from.lan), on_off(lang, lan)));
+                let to = match lan {
+                    true => method_text(lang, true, &announced_text(lang, *announced)),
+                    false => on_off(lang, false),
+                };
+                lines.push(line(l.lan, on_off(lang, from.lan), to));
             }
             if let Some(relay_on) = patch.relay_on {
                 lines.push(line(
@@ -550,7 +577,7 @@ fn change_text(
             // A change that turns the switch on starts every method on in the result — also ones it does not name (kept on).
             if patch.turns_on(from) {
                 detail.push_str("\n\n");
-                detail.push_str(&methods_starting(lang, &next));
+                detail.push_str(&methods_starting(lang, &next, *announced));
             }
             (
                 allow_heading(lang, &who, "change the network settings", "네트워크 설정을 변경하"),
@@ -562,14 +589,14 @@ fn change_text(
                 ),
             )
         }
-        Asked::Enable { from } => (
+        Asked::Enable { from, lan_name } => (
             allow_heading(
                 lang,
                 &who,
                 "turn on connecting with other PCs",
                 "다른 PC와 연결을 켜",
             ),
-            methods_starting(lang, from),
+            methods_starting(lang, from, *lan_name),
             pick(
                 lang,
                 "Approving turns on connecting with other PCs: this PC links with the PCs on its trusted list through these methods, and relay and address-lookup servers among them see this PC's ID and public address.",

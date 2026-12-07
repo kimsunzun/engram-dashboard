@@ -21,4 +21,8 @@ directory: string,
  * Its agents, sorted by name — names and ids are that PC's, render as text only. Absent from a daemon built before them. The
  * daemon's broadcast leaves them empty (`peer.list --agents false`) until the app shows them.
  */
-agents: Array<PeerStateAgent>, };
+agents: Array<PeerStateAgent>, 
+/**
+ * The last time a link with it came up (milliseconds since the Unix epoch, kept across restarts); absent = never.
+ */
+last_connected_ms: number | null, };

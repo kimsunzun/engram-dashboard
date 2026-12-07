@@ -3,4 +3,8 @@
 /**
  * A PC refused at the accept gate this run (not on the trusted list).
  */
-export type PeerStateKnock = { id: string, count: number, last_at_ms: number, };
+export type PeerStateKnock = { id: string, 
+/**
+ * The name that ID announces on the same network, when it does — unauthenticated, render as text only beside the ID.
+ */
+name: string | null, count: number, last_at_ms: number, };
