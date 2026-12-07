@@ -54,6 +54,7 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-11 | Per-child permission scope (R7) | Main | Deferred — remote stage |
 | T-9 | claude process pooling | Main | Deferred |
 | T-6 | cwd workspace validation | Main | Deferred — operations stage |
+| T-188 | Three tests time out or misread under local load (S55 QA 2026-12-07, other worktrees running `cargo test --workspace`) | Bug | Not started — CI green; fix at the next session (user 「집가면 고치자」) |
 | T-169 | Flaky shell test `daemon_client::connection::tests::the_first_band_after_a_failed_launch_start_carries_its_cause` under workspace load (S55 QA) | Bug | Fixed in the harness (2026-12-06, reviewed, QA PASS) — the clock advance raced the retry gap's sleep |
 | T-168 | S55 tray follow-ups — open holds (unload design, sign-in edge cases, roaming profiles, notice form) | Main | U1–U4 implemented; U3/U4 tray-click checks deferred to the user checklist (`docs/unverified-tests.md`, user 2026-12-07); holds H1–H6, H8–H10 open (defaults applied); H11 closed (ADR-0470) |
 | T-167 | S54 flaky tests — four flakes fixed · open holds and leftovers | Bug | Holds open — two user decisions (late-birth residual, member-list rule) |
@@ -131,6 +132,14 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-16 | Frontend exit decision · generation filter | Minor feature · cleanup | Decision pending (user) — circular prerequisite with T-32 |
 
 ## Main
+
+### T-188. Three tests fail under local load (S55 QA 2026-12-07)
+- **Status:** Not started · recorded 2026-12-07. Seen in the S55 full regression on `e213386f` while two other worktrees ran `cargo test --workspace`; CI on the same SHA was green; all three pass at `95d5a00a`. The user: 「일단 나 퇴근하니깐 진행 계속하고 집가면 고치자」.
+- `engram-dashboard-agent --test activation` `d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission` — panic at `tests/activation.rs:1110`: "resuming an id without a conversation was reported as success: Ok(AgentInfo { … status: Running … })". Failed once in the workspace run, passed in the agent module run of the same tree. Temp paths already use a Uuid; cause not diagnosed.
+- `src/util/checkHangul.test.ts` "checks only the tracked files of the repository by default (git ls-files)" — `Test timed out in 5000ms` (9.6 s in an earlier stopped run; 1.6 s at baseline).
+- `src/components/layout/tabStrip/layout.test.ts` "invariant — width = the width of min(measured width, cap) …" — `Test timed out in 5000ms`; 4.5 s alone at baseline (close to the limit).
+- Repro: `cargo test -p engram-dashboard-agent --test activation -- --test-threads=4 --exact d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission` · `npx vitest run src/util/checkHangul.test.ts` · `npx vitest run src/components/layout/tabStrip/layout.test.ts`.
+- Also seen: the local workspace command stops at the first failing test binary (no `--no-fail-fast`), so crates after it do not run — QA filled in with the daemon module run (suggestion from the QA executor; binding change needs the user).
 
 ### T-168. S55 tray follow-ups — open holds
 - **Status:** In progress · recorded 2026-12-06. Topic folder `docs/process/S55-tray-followups/` (TRD §12 holds H1–H8). U1 (ADR-0455 / 0457), U2, U3 (ADR-0460) and U4 (ADR-0456) implemented. U3/U4: code review deep PASS; QA passed everything automated, the tray-click checks were not measurable (locked session) and the user deferred them to the user checklist on 2026-12-07 (「바빠서 테스트를 못해서 항목을 만들었어」).
