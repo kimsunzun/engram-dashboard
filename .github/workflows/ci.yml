@@ -1579,6 +1579,7 @@ jobs:
           crates/engram-dashboard-agent/src/backend/mod.rs
           crates/engram-dashboard-agent/src/manager.rs
           crates/engram-dashboard-agent/src/mechanisms/held_file.rs
+          crates/engram-dashboard-agent/src/runtime/npm.rs
           crates/engram-dashboard-agent/src/session.rs
           crates/engram-dashboard-agent/src/transport/process_group.rs
           crates/engram-dashboard-agent/src/transport/pty.rs
@@ -1600,6 +1601,7 @@ jobs:
           crates/engram-dashboard-agent/tests/common/mod.rs
           crates/engram-dashboard-agent/tests/pump_panic_cli_cleanup.rs
           crates/engram-dashboard-agent/tests/reaper.rs
+          crates/engram-dashboard-agent/tests/runtime_npm.rs
           crates/engram-dashboard-agent/tests/stdio_smoke.rs
           crates/engram-dashboard-daemon/tests/launch_kits_live.rs
           crates/engram-dashboard-daemon/tests/ws_e2e.rs

@@ -125,7 +125,7 @@ Confidence: certain for names, versions, engines, bin and deps (registry JSON). 
   - `[node.artifacts."<platform key>"] file, sha256, node, npm_cli` — `node`/`npm_cli` are paths inside the archive's top folder.
 - **Plugin lock** `<plugin>/runtime.lock.toml`: `registry` (default `https://registry.npmjs.org/`; `http` only under `test-support`), then `[adapters.<key>] dir, bin, omit_optional` (default true; **honoured**: `--omit=optional` is passed only when it is true). Both files are `deny_unknown_fields`, and paths that leave their folder are refused.
 - **Offline install (D-c) — the boundary.** For each adapter install:
-  1. Collect the lock entries npm will need: every non-root entry with `resolved`. With `omit_optional`, skip optional entries; without it, take the optional entries whose `os`/`cpu` match the host. `libc` is ignored, so this is a superset of what npm installs (safe: extra verified tarballs in the cache are unused). `inBundle` entries need no fetch, because they ship inside their parent's tarball. A sha1-only `integrity` fails the validation (fail closed).
+  1. Collect the lock entries npm will need: every non-root entry with `resolved`. With `omit_optional`, skip optional entries; without it, take the optional entries whose `os`/`cpu` match the host. `libc` is ignored, so this is a superset of what npm installs (safe: extra verified tarballs in the cache are unused). Every entry needs a fetch: `inBundle` is refused (§3 lock entries). A sha1-only `integrity` fails the validation (fail closed).
   2. Each URL must be https, on the lock's registry origin (scheme, host and effective port) and end in `.tgz`, with a well-formed sha512 integrity.
   3. The Rust downloader (chunk 2, sha512 mode) fetches each tarball into `.tmp/<install>/tarballs/` and checks it against its integrity. It retries per file. **Every redirect hop** must stay https and on the lock's registry origin — the same host **and the same effective port** (443 when the URL names none); a hop elsewhere, including another port on the same host, fails that file with no request to it. Redirects are followed by our code (ureq auto-redirect off, at most 5 hops), so each `Location` is checked before it is requested.
   4. Seed a fresh `.tmp/<install>/cache/` with `npm cache add <files…> --cache <that> --offline --allow-file=root --allow-git=none --allow-remote=none --allow-directory=none`, batched by argv length.
@@ -145,7 +145,7 @@ Confidence: certain for names, versions, engines, bin and deps (registry JSON). 
 - **Lock entries:**
   - `lockfileVersion` 3 only.
   - Every `packages` entry except the root needs a `resolved` URL under the lock's `registry`, ending in `.tgz`, plus a well-formed `integrity`: `sha512-` followed by base64 that decodes to exactly 64 bytes.
-  - Exception: entries with `inBundle: true`, which the parent tarball's integrity covers.
+  - `inBundle` is refused anywhere (chunk 1 review: npm unpacks a missing bundled child from `resolved`); every entry needs its own URL and sha512. Lock entries are allow-listed.
   - Refused: `git+…`, `file:`, `link: true`, directory or workspace entries, any other host, missing integrity.
   - A refused pair makes that key `Failed{reason}`; npm never starts and no request leaves the machine.
   - The plugin-host side reads lockfiles with its own size cap (4 MiB; the measured locks are 55 KB and 15 KB), not `MAX_MANIFEST_BYTES` (256 KiB, `manifest.rs:19`).
@@ -364,7 +364,7 @@ To S52.6: `scripts/build-release.ps1` must copy the root `runtime.lock.toml`, th
 | Finding | Change |
 |---|---|
 | must 1 (shutdown bound) | worker = detached std thread; `cancel()` + `wait_exit(5 s)` from a plain std thread reporting through a oneshot, no `spawn_blocking` (`main.rs:11` `#[tokio::main]`); M17 corrected; chunk 6 test measures stop → OS process exit with a 60 s stall |
-| must 2 (what npm consumes) | §3: stage first; validate staged `package.json` + lock together (field allowlist, root deps equal); well-formed sha512 (64 bytes); `inBundle` allowed; folder name and receipt from the staged lock bytes; chunk 3 tests incl. zero outbound requests |
+| must 2 (what npm consumes) | §3: stage first; validate staged `package.json` + lock together (field allowlist, root deps equal); well-formed sha512 (64 bytes); `inBundle` allowed (later refused, chunk 1 review); folder name and receipt from the staged lock bytes; chunk 3 tests incl. zero outbound requests |
 | must 3 (fixture gating) | daemon feature `runtime-fixtures` → agent `test-support`, on from the self-dev-dependency; env switch and `demands_override` only under it; stop_smoke build line `--features runtime-fixtures` (test message + qa row); release-graph gate covers it |
 | must 4 (copied Node) | Node receipt binds artifact key + pinned SHA-256, required for reuse and override; U1 states same OS/arch; chunk 4 test |
 | must 5 (proxy creds) | effective proxy only via the allow-listed child env; chunk 3 test: no credentials in argv, log, reason, snapshot |

@@ -1,5 +1,6 @@
-//! Local servers for the runtime downloader's tests (`tests/runtime_fetch.rs`): a file server whose reply a test picks per
-//! request path, over plain HTTP or TLS with the committed test certificate (`tests/fixtures/tls/`), and a CONNECT proxy.
+//! Local servers for the runtime store's tests (`tests/runtime_fetch.rs`, `tests/runtime_npm.rs`): a file server whose
+//! reply a test picks per request path, over plain HTTP or TLS with the committed test certificate (`tests/fixtures/tls/`),
+//! and a CONNECT proxy.
 //! Each counts the connections it accepts and runs on std threads; dropping it stops it and wakes the replies that wait.
 
 use std::io::{self, BufRead, BufReader, Read, Write};

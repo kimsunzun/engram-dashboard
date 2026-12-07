@@ -13,7 +13,9 @@ description = "Engram Dashboard agent core — AgentManager·OutputCore·AgentTr
 # ★test-support (ADR-0469)★: the runtime store's lock parsers accept an `http` URL on a loopback IP (the tests' local file and
 #   registry servers); without it `base_url` and `registry` must be `https`. It also opens the downloader's test client
 #   `runtime::fetch::HttpFetcher::for_tests` — a trust anchor of the test's choosing instead of the OS store, ureq's
-#   https-only off, `http` hops on a loopback IP when the target is `http` — and `Cancel::waiters`. Default OFF — only this crate's self-dev-dependency
+#   https-only off, `http` hops on a loopback IP when the target is `http` —, `Cancel::waiters`, and the npm install's
+#   seams (`runtime::npm::npm_install_with` and `NpmSeams`: a recording git, a pair npm reads past the validation, a
+#   tarball left out of the cache, a process-tree fault, a kept staging folder, the record of each npm spawn). Default OFF — only this crate's self-dev-dependency
 #   below turns it on, so `cargo test -p engram-dashboard-agent` has it without a --features flag and the production graphs do
 #   not; a CI gate measures the daemon, shell and CLI graphs (`.github/workflows/ci.yml`). The daemon reaches it only through
 #   its own test feature (S52.4 chunk 6), never from `[dependencies]`.

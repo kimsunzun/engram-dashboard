@@ -159,6 +159,23 @@ impl TreeRoot {
         tree
     }
 
+    /// Ends what is left of the tree after its root exited and was reaped (`wait` / `try_wait` answered). Windows = terminates the
+    ///   group, so a descendant that outlived the root ends too. POSIX = nothing: once the root is reaped its pid — the group id —
+    ///   may already name someone else's new group, so no group signal is sent. ★Known limit on POSIX★: a descendant that outlives
+    ///   a reaped root is not ended here; ending the tree while the root is still unreaped is [`Self::kill`]'s job. Check with
+    ///   [`Self::members_gone`].
+    // ADR-0266
+    pub fn end_after_exit(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.group.terminate(1)
+        }
+        #[cfg(unix)]
+        {
+            Ok(())
+        }
+    }
+
     /// Have all descendants of the tree ended. Windows = is the group empty (true if the query fails — trusts only the child's exit) ·
     ///   POSIX = always true (std cannot count group members — trusts only the child's exit).
     pub fn members_gone(&self) -> bool {
@@ -821,6 +838,37 @@ mod tests {
             .expect("read");
         assert_eq!(out.lines().collect::<Vec<_>>(), ["got:hello"]);
         let _ = child.wait();
+    }
+
+    /// A descendant that outlives its exited and reaped root is still a member, and ending the rest of the tree ends it.
+    #[cfg(windows)]
+    #[test]
+    fn ending_the_rest_after_the_root_exited_ends_a_surviving_descendant() {
+        use crate::testing::wait_until;
+
+        let mut cmd = Command::new("cmd.exe");
+        // `start /b` leaves `ping` running in the background (in the group) and lets cmd exit at once.
+        cmd.args(["/c", "start", "/b", "ping", "-n", "120", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        prepare_tree_root(&mut cmd);
+        let mut child = cmd.spawn().expect("launch");
+        let tree = match TreeRoot::attach(&child) {
+            Ok(tree) => tree,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("put into the group: {e}");
+            }
+        };
+        tree.start(&child).expect("wake");
+        wait_until("the root exits on its own", || {
+            child.try_wait().expect("exit status")
+        });
+        assert!(!tree.members_gone(), "ping outlived its root");
+        tree.end_after_exit().expect("end the rest");
+        wait_until("the group empties", || tree.members_gone().then_some(()));
     }
 
     /// ★The whole tree is inside the group★ — cmd and its child `ping` are members; launched suspended, put in, then woken, so a
