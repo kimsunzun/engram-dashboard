@@ -10,6 +10,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
+| T-170 | Agent tree improvement — next topic after the S25 preset system: folders in the agent tree, dropping agents into folders, ordering rules (where a new or duplicated agent lands, manual reorder), drag-move; also how preset links and external-network agents show in the tree | Main | Later — user 2026-12-08 「그냥 이건 프리셋 시스템 다 끝나고 그 다음주제로 하자고. 에이전트 트리 개선으로.」 |
 | T-169 | Rust clock traits are split (base `time::Clock`, transport `clock::Clock`, usage `UsageClock`) — unify as one base `now()` trait with waiting subtraits per ADR-0269 decision 3 / ADR-0275, keep injection (no swappable global: cargo runs tests as threads of one process; `tokio::time::pause` does not stop `std::time::Instant`) | Refactor | Later — another agent; user 2026-12-06 「일단 트레킹에 남겨 다른 에이전트 시켜야지」 (frontend vitest fake timers stay as they are — per-file isolation) |
 | T-168 | Slot menus will crowd as slot kinds grow — tune the empty-slot 「New content」 menu and other slot menus (e.g. 「Library ▸ 1–4」 adds two levels) | Minor feature · cleanup | Later — user 2026-12-06 「슬롯 메뉴들도 튜닝 해야겠네 요소들이 너무 많아질것같은데. 이건 그냥 트레킹에 저장만 해둬.」 (seen in the S25 spec-brief figure 3) |
 | T-145 | `usage::process::tests::drop_kills_the_whole_tree` failed once on the CI Windows runner (a descendant alive after drop) | Bug | Watch — flaky on CI; same code green on master |
