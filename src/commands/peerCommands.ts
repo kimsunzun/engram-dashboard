@@ -113,8 +113,8 @@ registerHumanOnly('peers.setNetwork', () => t('peers.network'), 'peer.setNetwork
     const v = optStr(args, key, cmd)
     if (v !== undefined) out[key] = v
   }
-  const mdns = optBool(args, 'mdns', cmd)
-  if (mdns !== undefined) out.mdns = mdns
+  const lan = optBool(args, 'lan', cmd)
+  if (lan !== undefined) out.lan = lan
   return out
 })
 

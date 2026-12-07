@@ -24,8 +24,8 @@
 //! comparison) · [`window`] (identity, placement and z-order, restoring placement, topmost window under the cursor, diagnostics,
 //!   foreground checks, title bar chrome, snap overlay behind feature `snap-overlay`) ·
 //! [`input`] (cursor position, primary button, Esc state) · [`os`] (whether the host uses Windows path rules) · [`pty`] (whether closing a
-//!   pseudo-terminal waits for its output to be read) · [`account`] (current account id, machine id, the account owning one end of a local
-//!   TCP connection) · [`secret`] (sealing a secret for the current account — DPAPI) · [`owner_only`] (creating and checking files only the
+//!   pseudo-terminal waits for its output to be read) · [`account`] (current account id, machine id, computer name, the account owning one end of a
+//!   local TCP connection) · [`secret`] (sealing a secret for the current account — DPAPI) · [`owner_only`] (creating and checking files only the
 //!   current account can open, whether a folder's volume stores file ACLs) · [`approval`] (the native approve / deny / deny-and-stop dialog) ·
 //!   [`account_lock`] (a lock only the current account can take, shared by its sessions — a private namespace bounded by its SID).
 //!   Module headers and public docs are the source of truth.

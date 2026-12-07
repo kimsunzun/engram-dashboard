@@ -35,10 +35,12 @@ impl PeerStateSource for FakeSource {
             id: Some(format!("build-{n}")),
             addresses: vec![],
             network: None,
+            name: None,
             endpoint: "off".into(),
             endpoint_error: None,
             pcs: vec![],
             knocks: vec![],
+            nearby: vec![],
             requests: vec![],
             actions: vec![],
         }

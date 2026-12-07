@@ -23,7 +23,8 @@
 //! - ★The duplicate evidence lives for the daemon run★ — replaced and refused runs, the flap history and the warnings survive an
 //!   endpoint restart ([`LinkBook::restart`] resets only links and dialing).
 //! - A terminal refusal from the other side stops the dialing handle until a re-arm: a link of that PC ending, a trusted-list add
-//!   ([`LinkBook::rearm_all`]), daemon start, and for "not paired" a slow retry every [`NOT_PAIRED_RETRY`].
+//!   ([`LinkBook::rearm_all`]), an explicit redial of that PC ([`LinkBook::rearm`]), daemon start, and for "not paired" a retry on the
+//!   redial schedule ([`NOT_PAIRED_RETRY_BASE`] doubling to [`NOT_PAIRED_RETRY_CAP`], restarting after a link of that PC came up).
 
 // ADR-0388, ADR-0389, ADR-0390
 
@@ -42,8 +43,19 @@ pub(crate) const DUPLICATE_MEMORY: Duration = Duration::from_secs(5 * 60);
 /// The flap rule's window and count.
 pub(crate) const FLAP_WINDOW: Duration = Duration::from_secs(10 * 60);
 pub(crate) const FLAP_COUNT: usize = 3;
-/// A "not paired" refusal is retried this often — the other PC may add this one later.
-pub(crate) const NOT_PAIRED_RETRY: Duration = Duration::from_secs(10 * 60);
+/// A "not paired" refusal is retried after this, doubling per refusal up to [`NOT_PAIRED_RETRY_CAP`] — the other PC may add this one, or
+///   open its window for new PCs (5 minutes), at any time, so the next attempt must come within a minute. The same schedule as the
+///   dialing backoff (runtime `BACKOFF_BASE` / `BACKOFF_CAP`), without its jitter (the book draws no randomness).
+// ADR-0466 · PRD O21 default
+pub(crate) const NOT_PAIRED_RETRY_BASE: Duration = Duration::from_secs(2);
+pub(crate) const NOT_PAIRED_RETRY_CAP: Duration = Duration::from_secs(60);
+
+/// The wait before the `n`-th "not paired" retry in a row (from 0).
+fn not_paired_retry(n: u32) -> Duration {
+    NOT_PAIRED_RETRY_BASE
+        .saturating_mul(1u32.checked_shl(n.min(31)).unwrap_or(u32::MAX))
+        .min(NOT_PAIRED_RETRY_CAP)
+}
 
 /// One transport handle — a dialing handle (its links come and go) or one accepted link.
 pub(crate) type LinkKey = u64;
@@ -157,6 +169,8 @@ struct Node {
     flaps: Vec<Instant>,
     probe: Option<Probe>,
     warning: Option<Warning>,
+    /// "Not paired" retries in a row since a link of this PC was last up — sets the next retry's wait ([`not_paired_retry`]).
+    not_paired_retries: u32,
 }
 
 impl Node {
@@ -170,6 +184,19 @@ impl Node {
             flaps: Vec::new(),
             probe: None,
             warning: None,
+            not_paired_retries: 0,
+        }
+    }
+
+    /// When a "not paired" refusal of this PC is retried — `None` while it is not waiting on one (or a link of it is up).
+    fn not_paired_due(&self) -> Option<Instant> {
+        match self.dial {
+            Dial::GaveUp {
+                why: Refusal::NotPaired,
+                at,
+                ..
+            } if self.links.is_empty() => Some(at + not_paired_retry(self.not_paired_retries)),
+            _ => None,
         }
     }
 
@@ -391,6 +418,7 @@ impl LinkBook {
             return out;
         };
         n.prune(now);
+        n.not_paired_retries = 0;
         if n.dial_key() == Some(key) {
             // A dialing handle that connects is dialing again (a re-arm already set it active).
             n.dial = Dial::Active(key);
@@ -626,7 +654,35 @@ impl LinkBook {
         out
     }
 
-    /// Timers: open probes past their window, "not paired" refusals due for the slow retry.
+    /// Re-arms `node`'s dialing handle if it gave up (an explicit redial of that PC).
+    pub(crate) fn rearm(&mut self, node: &PeerId) -> Vec<Action> {
+        match self.nodes.get_mut(node) {
+            Some(n) => match n.dial {
+                Dial::GaveUp { key, .. } => {
+                    n.dial = Dial::Active(key);
+                    vec![Action::Redial { key }]
+                }
+                Dial::Active(_) | Dial::Removed => Vec::new(),
+            },
+            None => Vec::new(),
+        }
+    }
+
+    /// The dialing handles that may be waiting out a backoff: of PCs with no live link, active (not given up, not closed for an accepted
+    ///   link) and not `busy` — the runtime's read of the handle being mid-attempt. ★Only narrows who is asked★: the handle's state can
+    ///   move between this read and the nudge, so the transport checks again (`Peer::reconnect_if_waiting` acts only in `Backoff`).
+    pub(crate) fn waiting_dials(&self, busy: impl Fn(LinkKey) -> bool) -> Vec<LinkKey> {
+        self.nodes
+            .values()
+            .filter(|n| n.links.is_empty())
+            .filter_map(|n| match n.dial {
+                Dial::Active(key) if !busy(key) => Some(key),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Timers: open probes past their window, "not paired" refusals due for their retry.
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Action> {
         let mut out = Vec::new();
         for n in self.nodes.values_mut() {
@@ -644,13 +700,9 @@ impl LinkBook {
                 }
                 n.settle_dial(None, &mut out);
             }
-            if let Dial::GaveUp {
-                key,
-                why: Refusal::NotPaired,
-                at,
-            } = n.dial
-            {
-                if n.links.is_empty() && now.saturating_duration_since(at) >= NOT_PAIRED_RETRY {
+            if n.not_paired_due().is_some_and(|due| now >= due) {
+                if let Dial::GaveUp { key, .. } = n.dial {
+                    n.not_paired_retries = n.not_paired_retries.saturating_add(1);
                     n.dial = Dial::Active(key);
                     out.push(Action::Redial { key });
                 }
@@ -659,21 +711,26 @@ impl LinkBook {
         out
     }
 
+    /// Tests: puts `node`'s next "not paired" retry at its cap ([`NOT_PAIRED_RETRY_CAP`] after the refusal), so nothing but an explicit
+    ///   redial dials it before then — `true` when it is waiting on such a refusal now.
+    #[cfg(test)]
+    pub(crate) fn hold_not_paired_retry(&mut self, node: &PeerId) -> bool {
+        match self.nodes.get_mut(node) {
+            Some(n) if n.not_paired_due().is_some() => {
+                n.not_paired_retries = 31;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// When [`LinkBook::tick`] next has something to do.
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
         self.nodes
             .values()
             .flat_map(|n| {
                 let probe = n.probe.map(|p| p.deadline + Duration::from_millis(1));
-                let retry = match n.dial {
-                    Dial::GaveUp {
-                        why: Refusal::NotPaired,
-                        at,
-                        ..
-                    } if n.links.is_empty() => Some(at + NOT_PAIRED_RETRY),
-                    _ => None,
-                };
-                [probe, retry]
+                [probe, n.not_paired_due()]
             })
             .flatten()
             .min()

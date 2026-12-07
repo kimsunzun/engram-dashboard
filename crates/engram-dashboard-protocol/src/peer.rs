@@ -23,30 +23,57 @@ pub struct PeerState {
     /// This PC's direct `ip:port` addresses another PC can type in.
     pub addresses: Vec<String>,
     pub network: Option<PeerStateNetwork>,
+    /// This PC's name on the same network — the network setting `lan_name`, else the computer name, else `PC-` + the ID end; absent
+    /// while the network settings are not known, or while there is neither an ID nor a readable computer name. At most 63 bytes.
+    #[serde(default)]
+    pub name: Option<String>,
     /// off | up | error.
     pub endpoint: String,
     pub endpoint_error: Option<String>,
     pub pcs: Vec<PeerStatePc>,
     pub knocks: Vec<PeerStateKnock>,
+    /// Engram PCs on the same network (this PC and the listed PCs left out), most recently heard first — at most 32; empty unless the
+    /// peer link runs with Same network on.
+    #[serde(default)]
+    pub nearby: Vec<PeerStateNearby>,
     pub requests: Vec<PeerStateRequest>,
     /// What a human must do — sentences for an LLM reader; the app shows its own text per state.
     pub actions: Vec<String>,
 }
 
-/// This PC's network settings.
+/// This PC's network settings: the switch "Connect with other PCs" and the four connection methods, each with the value it keeps
+/// while off (ADR-0463).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
 pub struct PeerStateNetwork {
+    /// Connect with other PCs — nothing runs while off.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Same network.
+    #[serde(default)]
+    pub lan: bool,
+    #[serde(default)]
+    pub relay_on: bool,
+    /// default | a URL — kept while `relay_on` is off.
+    pub relay: String,
+    /// External direct connection.
+    #[serde(default)]
+    pub direct: bool,
     /// The fixed listen port; absent = the build's default (`listen_port` says which).
     #[ts(type = "number | null")]
     pub port: Option<u16>,
+    /// The port External direct listens on (`port` or the build's default) — while `direct` is off the peer link binds a port the OS
+    /// picks.
     #[ts(type = "number")]
     pub listen_port: u16,
-    /// default | none | a URL.
-    pub relay: String,
-    /// default | none | a URL.
+    #[serde(default)]
+    pub lookup_on: bool,
+    /// default | a URL — kept while `lookup_on` is off.
     pub address_lookup: String,
-    pub mdns: bool,
+    /// This PC's name on the same network as set; absent = the computer name, also when a stored one breaks the name rules (the
+    /// effective name is [`PeerState::name`]).
+    #[serde(default)]
+    pub lan_name: Option<String>,
 }
 
 /// One trusted PC.
@@ -67,6 +94,10 @@ pub struct PeerStatePc {
     /// daemon's broadcast leaves them empty (`peer.list --agents false`) until the app shows them.
     #[serde(default)]
     pub agents: Vec<PeerStateAgent>,
+    /// The last time a link with it came up (milliseconds since the Unix epoch, kept across restarts); absent = never.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub last_connected_ms: Option<i64>,
 }
 
 /// An agent on a trusted PC, as that PC's directory lists it.
@@ -84,10 +115,27 @@ pub struct PeerStateAgent {
 #[ts(export)]
 pub struct PeerStateKnock {
     pub id: String,
+    /// The name that ID announces on the same network, when it does — unauthenticated, render as text only beside the ID.
+    #[serde(default)]
+    pub name: Option<String>,
     #[ts(type = "number")]
     pub count: u64,
     #[ts(type = "number")]
     pub last_at_ms: i64,
+}
+
+/// An Engram PC on the same network, as its mDNS announcement says — ★unauthenticated★: any host on the LAN can announce any ID and
+/// name. Render as text only, the ID beside the name.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct PeerStateNearby {
+    pub id: String,
+    /// The name it announces (daemon-made visible, at most 63 bytes); absent = none.
+    pub name: Option<String>,
+    /// Its LAN `ip:port` addresses (at most 8).
+    pub addresses: Vec<String>,
+    #[ts(type = "number")]
+    pub last_seen_ms: i64,
 }
 
 /// One request waiting for a human's answer — an agent's trust change or a question the peer state raised.
@@ -96,7 +144,7 @@ pub struct PeerStateKnock {
 pub struct PeerStateRequest {
     /// The id `peer.approve` / `peer.deny` take.
     pub request: String,
-    /// add | setNetwork | regenerateKey | rename | acceptList | adopt.
+    /// add | setNetwork | enable | regenerateKey | rename | acceptList | adopt.
     pub kind: String,
     /// One line saying what is asked (outside strings quoted by the daemon) — render as text only.
     pub summary: String,
@@ -132,12 +180,18 @@ pub(crate) mod tests {
             id: Some("abc".into()),
             addresses: vec!["192.168.0.2:47120".into()],
             network: Some(PeerStateNetwork {
+                enabled: true,
+                lan: true,
+                relay_on: false,
+                relay: "default".into(),
+                direct: true,
                 port: None,
                 listen_port: 47120,
-                relay: "default".into(),
-                address_lookup: "none".into(),
-                mdns: true,
+                lookup_on: false,
+                address_lookup: "https://dns.example".into(),
+                lan_name: None,
             }),
+            name: Some("DESKTOP-1".into()),
             endpoint: "up".into(),
             endpoint_error: None,
             pcs: vec![PeerStatePc {
@@ -152,11 +206,19 @@ pub(crate) mod tests {
                     id: "a1".into(),
                     state: "live".into(),
                 }],
+                last_connected_ms: Some(1_700_000_000_000),
             }],
             knocks: vec![PeerStateKnock {
                 id: "ghi".into(),
+                name: Some("laptop".into()),
                 count: 2,
                 last_at_ms: 1_700_000_000_000,
+            }],
+            nearby: vec![PeerStateNearby {
+                id: "jkl".into(),
+                name: None,
+                addresses: vec!["192.168.0.9:5000".into()],
+                last_seen_ms: 1_700_000_000_000,
             }],
             requests: vec![PeerStateRequest {
                 request: "0123456789ab".into(),
@@ -191,12 +253,18 @@ pub(crate) mod tests {
                 "id": "abc",
                 "addresses": ["192.168.0.2:47120"],
                 "network": {
+                    "enabled": true,
+                    "lan": true,
+                    "relay_on": false,
+                    "relay": "default",
+                    "direct": true,
                     "port": null,
                     "listen_port": 47120,
-                    "relay": "default",
-                    "address_lookup": "none",
-                    "mdns": true
+                    "lookup_on": false,
+                    "address_lookup": "https://dns.example",
+                    "lan_name": null
                 },
+                "name": "DESKTOP-1",
                 "endpoint": "up",
                 "endpoint_error": null,
                 "pcs": [{
@@ -206,9 +274,16 @@ pub(crate) mod tests {
                     "online": "online",
                     "warning": null,
                     "directory": "connected",
-                    "agents": [{ "name": "worker", "id": "a1", "state": "live" }]
+                    "agents": [{ "name": "worker", "id": "a1", "state": "live" }],
+                    "last_connected_ms": 1_700_000_000_000_i64
                 }],
-                "knocks": [{ "id": "ghi", "count": 2, "last_at_ms": 1_700_000_000_000_i64 }],
+                "knocks": [{ "id": "ghi", "name": "laptop", "count": 2, "last_at_ms": 1_700_000_000_000_i64 }],
+                "nearby": [{
+                    "id": "jkl",
+                    "name": null,
+                    "addresses": ["192.168.0.9:5000"],
+                    "last_seen_ms": 1_700_000_000_000_i64
+                }],
                 "requests": [{
                     "request": "0123456789ab",
                     "kind": "add",

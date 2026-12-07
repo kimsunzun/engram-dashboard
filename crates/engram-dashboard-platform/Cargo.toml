@@ -77,7 +77,7 @@ raw-window-handle = "0.6"
 # `Win32_NetworkManagement_WNet` = `fs::share_root`'s remembered network connection of a drive letter with no volume
 #   (`WNetGetConnectionW`) — a mapped drive that is not connected (ADR-0387).
 # `Win32_System_SystemInformation` = `process::precise_now` (`GetSystemTimePreciseAsFileTime`) — the "`Create` returned" instant the
-#   launch identity check compares a creation time against (ADR-0445).
+#   launch identity check compares a creation time against (ADR-0445) — and `account::computer_name` (`GetComputerNameExW`).
 # `Win32_System_Registry` = `account::machine_id` (`RegGetValueW` on `MachineGuid`).
 # `Win32_NetworkManagement_IpHelper` = the TCP table behind `account::tcp_client_account` / `tcp_server_account` (`GetExtendedTcpTable`,
 #   owner-module rows: owner PID and endpoint creation time).

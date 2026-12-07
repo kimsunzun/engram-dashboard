@@ -63,9 +63,9 @@ describe('the daemon command each runs', () => {
     ['peers.deny', { request: 'r1', stopAsking: true }, 'peer.deny', { request: 'r1', stop_asking: true }],
     [
       'peers.setNetwork',
-      { port: 'default', relay: 'none', address_lookup: 'https://lookup.example', mdns: false },
+      { port: 'default', relay: 'default', address_lookup: 'https://lookup.example', lan: false },
       'peer.setNetwork',
-      { port: 'default', relay: 'none', address_lookup: 'https://lookup.example', mdns: false },
+      { port: 'default', relay: 'default', address_lookup: 'https://lookup.example', lan: false },
     ],
     ['peers.regenerateKey', {}, 'peer.regenerateKey', {}],
   ]

@@ -16,6 +16,8 @@ use engram_dashboard_base::text::hex_lower;
 pub(crate) const ID_TEXT_LEN: usize = 64;
 /// Digits per group in [`PeerId::grouped`].
 const GROUP: usize = 4;
+/// Digits in [`PeerId::end`].
+const END_LEN: usize = 8;
 
 /// A PC's ID. Ordered by its bytes (the tie-break between two PCs compares IDs).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -42,6 +44,12 @@ impl PeerId {
             .map(|i| &text[i * GROUP..(i + 1) * GROUP])
             .collect();
         groups.join(" ")
+    }
+
+    /// The last digits of the canonical text — a short label shown beside a name and in a default name. ★Never an identity check★: a
+    ///   short form can be ground; the full ID is compared.
+    pub(crate) fn end(&self) -> String {
+        self.to_text()[ID_TEXT_LEN - END_LEN..].to_string()
     }
 
     /// Reads the canonical text, the grouped form or either in uppercase. Spaces are dropped first; then exactly 64 hex digits must remain.

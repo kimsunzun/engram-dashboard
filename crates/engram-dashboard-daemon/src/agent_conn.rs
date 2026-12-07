@@ -937,10 +937,12 @@ mod tests {
                 id: Some("me".into()),
                 addresses: vec![],
                 network: None,
+                name: None,
                 endpoint: "off".into(),
                 endpoint_error: None,
                 pcs: vec![],
                 knocks: vec![],
+                nearby: vec![],
                 requests: vec![],
                 actions: vec![],
             }

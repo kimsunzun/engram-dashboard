@@ -106,27 +106,425 @@ async fn linked_pair(
     (a, a_id, a_addr, b, b_id)
 }
 
+/// Every message the actor got before this one has been handled (it handles them in order) — a checkpoint for "it did not happen".
+async fn settled(link: &PeerLink) {
+    let (answer, wait) = oneshot::channel();
+    link.core
+        .tx
+        .send(Msg::DialState(PeerId::from_bytes([0xEE; 32]), answer))
+        .unwrap();
+    wait.await.unwrap();
+}
+
+/// ADR-0463: the endpoint runs while the switch and a method are on — no PC needs to be listed — and only then; the switch going off
+///   keeps the list and the key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_endpoint_runs_only_while_a_pc_is_listed() {
+async fn the_endpoint_runs_only_while_the_switch_and_a_method_are_on() {
     let dir = TempDir::new();
-    let (a, _, _) = pc(&dir).await;
-    assert_eq!(a.snapshot().status, PeerStatus::Ready);
+    let a = start(dir.path()).await;
+    let id = a.ensure_identity().unwrap();
+    settled(&a).await;
     assert_eq!(
         a.snapshot().endpoint,
         EndpointView::Off,
-        "no PC listed — no endpoint"
+        "everything is off by default"
     );
+    assert_eq!(bring_ups(&a), 0);
+
+    let port = free_port();
+    a.set_network(NetworkSettings {
+        enabled: true,
+        port: Some(port),
+        ..NetworkSettings::default()
+    })
+    .unwrap();
+    settled(&a).await;
+    assert_eq!(
+        a.snapshot().endpoint,
+        EndpointView::Off,
+        "the switch on with every method off"
+    );
+    assert_eq!(bring_ups(&a), 0);
+
+    a.patch_network(&NetworkPatch {
+        direct: Some(true),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    wait_until(&a, "endpoint up with no PC listed", PATIENCE, is_up).await;
+    assert!(a.snapshot().peers.is_empty());
 
     a.add(bystander(7)).unwrap();
-    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
-
-    let removal = a.remove(&PeerId::from_bytes([7; 32])).unwrap();
-    assert!(removal.saved.is_ok());
+    a.patch_network(&NetworkPatch {
+        enabled: Some(false),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
     wait_until(&a, "endpoint down", PATIENCE, |s| {
         s.endpoint == EndpointView::Off
     })
     .await;
+    let off = a.snapshot();
+    assert_eq!(off.id, Some(id), "the key stays");
+    assert_eq!(off.peers.len(), 1, "the list stays");
     a.stop().await;
+}
+
+/// The listen port is the fixed one only while External direct is on; otherwise the OS picks one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_endpoint_binds_the_fixed_port_only_while_external_direct_is_on() {
+    let dir = TempDir::new();
+    let a = start(dir.path()).await;
+    let port = free_port();
+    let bound_ports = |s: &PeerSnapshot| match &s.endpoint {
+        EndpointView::Up { addrs } => addrs.iter().map(SocketAddr::port).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    // A relay on this machine that is not there — a method on that contacts nothing outside.
+    a.set_network(NetworkSettings {
+        enabled: true,
+        relay_on: true,
+        relay: Helper::Url(LOCAL_RELAY.to_string()),
+        port: Some(port),
+        ..NetworkSettings::default()
+    })
+    .unwrap();
+    let up = wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    assert!(!bound_ports(&up).is_empty());
+    assert!(!bound_ports(&up).contains(&port), "{:?}", bound_ports(&up));
+    let before = bring_ups(&a);
+    a.patch_network(&NetworkPatch {
+        direct: Some(true),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    wait_restarted(&a, before).await;
+    let up = wait_until(&a, "endpoint up on the fixed port", PATIENCE, |s| {
+        bound_ports(s).contains(&port)
+    })
+    .await;
+    assert!(
+        bound_ports(&up).iter().all(|p| *p == port),
+        "{:?}",
+        bound_ports(&up)
+    );
+    a.stop().await;
+}
+
+/// A rename on the same network, or a value kept while its method is off, restarts nothing, and the snapshot shows the new name. Same
+///   network is off here (`quiet`), so the live rename on the LAN (`set_lan_name`) is not exercised — that path runs only with mDNS,
+///   measured between two PCs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_name_change_or_a_kept_value_change_does_not_restart_the_endpoint() {
+    let dir = TempDir::new();
+    let (a, id, _) = pc(&dir).await;
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    assert_eq!(
+        a.snapshot().name.as_deref(),
+        Some("TEST-PC"),
+        "the computer name by default"
+    );
+    let before = bring_ups(&a);
+    a.patch_network(&NetworkPatch {
+        lan_name: Some(Some("office".to_string())),
+        relay: Some(Helper::Url(LOCAL_RELAY.to_string())),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    settled(&a).await;
+    assert_eq!(bring_ups(&a), before, "no restart");
+    assert_eq!(a.snapshot().name.as_deref(), Some("office"));
+    assert!(is_up(&a.snapshot()));
+    assert_eq!(a.snapshot().id, Some(id));
+    a.stop().await;
+}
+
+/// Turning the switch off closes a live link at once (the other PC sees it gone, well inside QUIC's idle-out); turning it on links
+///   again with no other action.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_switch_off_closes_the_links_and_on_reconnects() {
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let (a, a_id, _, b, b_id) = linked_pair(&da, &db).await;
+    a.patch_network(&NetworkPatch {
+        enabled: Some(false),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    wait_until(&b, "B sees A gone", Duration::from_secs(10), |s| {
+        online_of(s, &a_id) != Some(Online::Online)
+    })
+    .await;
+    assert!(
+        a.snapshot().peers.iter().any(|p| p.peer.id == b_id),
+        "the list stays"
+    );
+    a.patch_network(&NetworkPatch {
+        enabled: Some(true),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    wait_online(&a, &b_id).await;
+    wait_online(&b, &a_id).await;
+    a.stop().await;
+    b.stop().await;
+}
+
+/// ADR-0464: with a method switched off, a kept `Default` must reach the adapter as `Disabled` — the adapter treats `Default` as on.
+#[test]
+fn a_method_switched_off_reaches_the_adapter_as_disabled_whatever_it_keeps() {
+    let network = NetworkSettings {
+        enabled: true,
+        direct: true,
+        relay: Helper::Default,
+        address_lookup: Helper::Default,
+        ..NetworkSettings::default()
+    };
+    let published = Published {
+        status: PeerStatus::Ready,
+        id: Some(PeerId::from_bytes([1; 32])),
+        peers: Vec::new(),
+        network: Some(network.clone()),
+        key: Some(Arc::new(Secret::from_bytes([2; 32]))),
+        lock_note: None,
+    };
+    let want = published.want(false).unwrap();
+    let config = iroh_config(&want, &Secret::from_bytes([2; 32]), true, "home");
+    assert_eq!(config.relay, adapter::Helper::Disabled);
+    assert_eq!(config.address_lookup, adapter::Helper::Disabled);
+    assert_eq!(config.lan, None, "same network off");
+    assert_eq!(
+        config.listen_port,
+        crate::link::peer::trusted::RELEASE_DEFAULT_PORT
+    );
+
+    let on = Published {
+        network: Some(NetworkSettings {
+            relay_on: true,
+            lookup_on: true,
+            lan: true,
+            direct: false,
+            ..network
+        }),
+        ..published
+    };
+    let want = on.want(false).unwrap();
+    let config = iroh_config(&want, &Secret::from_bytes([2; 32]), true, "home");
+    assert_eq!(config.relay, adapter::Helper::Default);
+    assert_eq!(config.address_lookup, adapter::Helper::Default);
+    assert_eq!(config.listen_port, 0);
+    assert_eq!(
+        config.lan,
+        Some(LanConfig {
+            service_name: LAN_SERVICE.to_string(),
+            name: "home".to_string()
+        })
+    );
+}
+
+/// ADR-0464 decision 3: the typed address only with External direct on; the last addresses with Same network or External direct on.
+#[test]
+fn a_dial_gives_the_typed_address_and_the_last_ones_by_the_methods_on() {
+    let typed: SocketAddr = "203.0.113.5:47120".parse().unwrap();
+    let last: [SocketAddr; 2] = ["192.168.0.7:5000".parse().unwrap(), typed];
+    let peer = entry(PeerId::from_bytes([1; 32]), "home", Some(typed));
+    let mut network = NetworkSettings::default();
+    assert!(
+        dial_addrs(&network, &peer, &last).is_empty(),
+        "relay or lookup only"
+    );
+    network.lan = true;
+    assert_eq!(
+        dial_addrs(&network, &peer, &last),
+        last,
+        "the last ones only"
+    );
+    network.lan = false;
+    network.direct = true;
+    assert_eq!(
+        dial_addrs(&network, &peer, &last),
+        [typed, last[0]],
+        "the typed one first, each once"
+    );
+}
+
+#[test]
+fn a_local_address_change_redials_after_a_settle_and_at_most_once_per_gap() {
+    let t = Instant::now();
+    let mut gate = RedialGate::default();
+    assert_eq!(gate.due(), None);
+    gate.changed(t);
+    gate.changed(t + Duration::from_millis(300));
+    assert_eq!(gate.due(), Some(t + REDIAL_SETTLE), "later changes fold in");
+    assert!(!gate.take(t + REDIAL_SETTLE - Duration::from_millis(1)));
+    assert!(gate.take(t + REDIAL_SETTLE));
+    assert!(!gate.take(t + REDIAL_SETTLE), "once");
+    let after = t + REDIAL_SETTLE + Duration::from_secs(1);
+    gate.changed(after);
+    assert_eq!(
+        gate.due(),
+        Some(t + REDIAL_SETTLE + REDIAL_GAP),
+        "the gap holds it back"
+    );
+}
+
+/// AC13: an address change makes the handles waiting out a backoff dial now; a PC with a live link is not asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_local_address_change_makes_only_the_waiting_pcs_dial_now() {
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let (a, _, _, _b, b_id) = linked_pair(&da, &db).await;
+    // A listed PC with no address: every dial fails at once and it backs off 2 s, 4 s, 8 s …
+    let waiting = PeerId::from_bytes([77; 32]);
+    a.add(entry(waiting, "far", None)).unwrap();
+    let dials = |link: &PeerLink| lock(&link.core.dials).get(&waiting).copied().unwrap_or(0);
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while dials(&a) < 3 || dial_state(&a, waiting).await != Some(PeerState::Backoff) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never backed off three times"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Its next attempt is ≥ 6.4 s away (8 s ± 20 %); the change brings it within the settle time.
+    let before = dials(&a);
+    a.core.tx.send(Msg::FakeAddrsChanged).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while dials(&a) == before {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the waiting PC did not dial now"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The other PC with no live link (the bystander `linked_pair` lists) waits too; the linked one is never asked.
+    let mut nudged = lock(&a.core.nudged).clone();
+    nudged.sort_unstable();
+    assert_eq!(
+        nudged,
+        [waiting, PeerId::from_bytes([90; 32])],
+        "only the waiting PCs were asked"
+    );
+    assert_eq!(live_links(&a, &b_id), 1, "the live link is untouched");
+    assert_eq!(online_of(&a.snapshot(), &b_id), Some(Online::Online));
+    a.stop().await;
+}
+
+async fn dial_state(link: &PeerLink, node: PeerId) -> Option<PeerState> {
+    let (answer, wait) = oneshot::channel();
+    link.core.tx.send(Msg::DialState(node, answer)).unwrap();
+    wait.await.unwrap()
+}
+
+/// `peer.redial`: a live PC needs nothing; a refused one dials again at once; with the endpoint down it is refused. The book's own
+///   not-paired retry is pushed to its 60 s cap first, so the dial seen after the redial can only be the redial's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn redial_leaves_a_live_link_alone_and_re_arms_a_refused_one() {
+    let (da, db, dc) = (TempDir::new(), TempDir::new(), TempDir::new());
+    let (a, a_id, a_addr, b, b_id) = linked_pair(&da, &db).await;
+    let blocking = |link: &PeerLink, id: PeerId| {
+        let link = link.clone();
+        tokio::task::spawn_blocking(move || link.redial(&id))
+    };
+    assert_eq!(blocking(&a, b_id).await.unwrap(), Ok(Redialed::NotNeeded));
+    assert_eq!(live_links(&a, &b_id), 1);
+    // C lists A, but A does not list C: refused as not paired.
+    let (c, _, _) = pc(&dc).await;
+    c.add(entry(a_id, "ay", Some(a_addr))).unwrap();
+    wait_until(&c, "refused", PATIENCE, |s| {
+        online_of(s, &a_id) == Some(Online::Refused)
+    })
+    .await;
+    // The 2 s retry may re-arm it before the hold lands — then wait for the next refusal and hold that one.
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !lock(&c.core.book).hold_not_paired_retry(&a_id) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never held a refusal"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let dials = |link: &PeerLink| lock(&link.core.dials).get(&a_id).copied().unwrap_or(0);
+    let before = dials(&c);
+    assert_eq!(blocking(&c, a_id).await.unwrap(), Ok(Redialed::Requested));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while dials(&c) == before {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the refused PC did not dial again"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(matches!(
+        blocking(&c, PeerId::from_bytes([5; 32])).await.unwrap(),
+        Err(PeerError::NotFound(_))
+    ));
+    c.patch_network(&NetworkPatch {
+        enabled: Some(false),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    wait_until(&c, "endpoint down", PATIENCE, |s| {
+        s.endpoint == EndpointView::Off
+    })
+    .await;
+    assert_eq!(
+        blocking(&c, a_id).await.unwrap(),
+        Err(PeerError::Blocked(LINK_NOT_RUNNING.to_string()))
+    );
+    a.stop().await;
+    b.stop().await;
+    c.stop().await;
+}
+
+/// ADR-0464 decision 4: a link-up notes its time and the other PC's direct addresses in the addresses file, kept across a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_up_notes_the_time_and_the_direct_addresses_in_the_addresses_file() {
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let (a, _, _, b, b_id) = linked_pair(&da, &db).await;
+    let row = wait_until(&a, "last connected", PATIENCE, |s| {
+        s.peers
+            .iter()
+            .any(|p| p.peer.id == b_id && p.last_connected_ms.is_some())
+    })
+    .await;
+    let at = row
+        .peers
+        .iter()
+        .find(|p| p.peer.id == b_id)
+        .unwrap()
+        .last_connected_ms;
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while lock(&a.core.addrs).addrs(&b_id).is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no direct address noted"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let noted = lock(&a.core.addrs).addrs(&b_id).to_vec();
+    assert!(
+        noted.iter().all(|addr| addr.ip().is_loopback()),
+        "{noted:?}"
+    );
+    let path = da
+        .path()
+        .join(format!("peer-addrs.{ACCOUNT}.{MACHINE}.json"));
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !std::fs::read_to_string(&path).is_ok_and(|text| text.contains(&noted[0].to_string())) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the file was not written"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    a.stop().await;
+    b.stop().await;
+    drop(a);
+    let again = start(da.path()).await;
+    let row = again.snapshot();
+    let kept = row.peers.iter().find(|p| p.peer.id == b_id).unwrap();
+    assert_eq!(kept.last_connected_ms, at, "kept across a restart");
+    assert_eq!(lock(&again.core.addrs).addrs(&b_id), noted);
+    again.stop().await;
 }
 
 /// A fresh folder starts without an identity; the first need makes one (the `peer.*` commands call it on their first use).
@@ -370,6 +768,7 @@ async fn a_second_running_copy_of_one_identity_is_refused_and_both_sides_warn() 
     let before = bring_ups(&a);
     let network = a.snapshot().network.unwrap();
     a.set_network(NetworkSettings {
+        relay_on: true,
         relay: Helper::Url(LOCAL_RELAY.to_string()),
         ..network
     })
@@ -626,6 +1025,7 @@ async fn a_stored_helper_url_the_adapter_refuses_is_an_endpoint_error_never_a_fa
         serde_json::from_str(&std::fs::read_to_string(dir.list_file()).unwrap()).unwrap();
     let mut body: serde_json::Value = serde_json::from_str(doc["body"].as_str().unwrap()).unwrap();
     body["network"]["relay"] = serde_json::Value::from(ADAPTER_REFUSES);
+    body["network"]["relay_on"] = serde_json::Value::from(true);
     let body = serde_json::to_string(&body).unwrap();
     let tag = mac::sign(&secret, &body).unwrap();
     doc["body"] = serde_json::Value::from(body);
@@ -658,7 +1058,8 @@ async fn a_stored_helper_url_the_adapter_refuses_is_an_endpoint_error_never_a_fa
     assert_eq!(a.snapshot().network, Some(network.clone()));
     // Settings that pass bring it up.
     a.set_network(NetworkSettings {
-        relay: Helper::None,
+        relay_on: false,
+        relay: Helper::Default,
         ..network
     })
     .unwrap();
@@ -777,4 +1178,115 @@ async fn every_frame_is_checked_against_the_list_and_stray_answers_are_dropped()
     core.revoke(&listed);
     assert_eq!(route(core, &listed, 1000, probe()), Routed::NotTrusted);
     a.stop().await;
+}
+
+/// A switch-off that lands while a restart's teardown flushes is honoured: nothing is bound from the settings read before the flush.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_switch_off_during_a_restart_flush_binds_nothing() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    let before = bring_ups(&a);
+    let (reached_tx, reached) = oneshot::channel();
+    let (release, release_rx) = oneshot::channel();
+    *lock(&a.core.teardown_hold) = Some((reached_tx, release_rx));
+    // A port change restarts the endpoint; its teardown is held …
+    a.patch_network(&NetworkPatch {
+        port: Some(Some(free_port())),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    reached.await.unwrap();
+    // … while the switch goes off.
+    a.patch_network(&NetworkPatch {
+        enabled: Some(false),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    release.send(()).unwrap();
+    settled(&a).await;
+    assert_eq!(
+        bring_ups(&a),
+        before,
+        "no endpoint was bound after the switch went off"
+    );
+    assert_eq!(a.snapshot().endpoint, EndpointView::Off);
+    a.stop().await;
+}
+
+/// A late address check of a PC removed meanwhile writes nothing back; the removal took its entry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_addresses_of_a_removed_pc_are_not_written_back() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    let gone = PeerId::from_bytes([66; 32]);
+    let addr: SocketAddr = "192.168.0.7:5000".parse().unwrap();
+    a.add(entry(gone, "gone", None)).unwrap();
+    assert!(a.core.note_addrs_if_listed(gone, &[addr]));
+    assert_eq!(lock(&a.core.addrs).addrs(&gone), [addr]);
+    a.remove(&gone).unwrap();
+    assert!(
+        lock(&a.core.addrs).addrs(&gone).is_empty(),
+        "the removal took the entry"
+    );
+    assert!(
+        !a.core.note_addrs_if_listed(gone, &[addr]),
+        "a check finishing late"
+    );
+    assert!(lock(&a.core.addrs).addrs(&gone).is_empty());
+    a.stop().await;
+}
+
+#[test]
+fn the_lan_inbox_is_bounded_wakes_once_per_batch_and_keeps_to_one_endpoint() {
+    let seen = |n: u8| LanEvent::Seen {
+        key: [n; 32],
+        name: None,
+        addrs: Vec::new(),
+    };
+    let mut inbox = LanInbox::default();
+    assert!(inbox.push(1, seen(0)), "the first event wakes the actor");
+    assert!(!inbox.push(1, seen(1)), "one wake-up per batch");
+    for n in 2..100u8 {
+        inbox.push(1, seen(n));
+    }
+    let batch = inbox.take(1);
+    assert_eq!(batch.len(), LAN_INBOX_CAP);
+    assert_eq!(batch[0], seen(100 - LAN_INBOX_CAP as u8), "the oldest went");
+    assert!(inbox.push(1, seen(1)), "empty again — the next one wakes");
+    assert!(
+        inbox.push(2, seen(3)),
+        "a new endpoint starts over (the old one's events go)"
+    );
+    assert!(
+        inbox.take(1).is_empty(),
+        "a late wake-up of the old endpoint takes nothing"
+    );
+    assert_eq!(
+        inbox.take(2),
+        [seen(3)],
+        "… and leaves the new endpoint's events"
+    );
+}
+
+/// A redial the actor did not take in time answers busy and is never carried out afterwards; one taken in time gets its answer.
+#[test]
+fn a_redial_the_actor_did_not_take_in_time_is_busy_and_never_runs() {
+    let ask = RedialAsk::default();
+    // Nobody answers: the patience is only a hang guard here.
+    assert_eq!(
+        ask.wait(Duration::from_millis(10)),
+        Err(PeerError::Blocked(LINK_BUSY.to_string()))
+    );
+    assert!(
+        matches!(*lock(&ask.slot), RedialSlot::Abandoned),
+        "the actor sees it abandoned and does not act"
+    );
+    let ask = Arc::new(RedialAsk::default());
+    {
+        let mut slot = lock(&ask.slot);
+        *slot = RedialSlot::Answered(Ok(Redialed::NotNeeded));
+        ask.ready.notify_all();
+    }
+    assert_eq!(ask.wait(Duration::from_secs(5)), Ok(Redialed::NotNeeded));
 }

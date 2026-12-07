@@ -1,13 +1,20 @@
 //! The running peer link — [`PeerLink`]: the trust operations over the peer state ([`PeerStore`]), the link endpoint's lifecycle, the
 //!   accept gate, one transport registry of PeerWire links (dialing handles and accepted links) and the state `peer.list` and the app read.
 //!
-//! Lifecycle (ADR-0389, TRD D7 · R13): the endpoint runs only while the peer status is ready (a loaded key, the identity not held by another copy, a
-//!   verified list) and at least one PC is listed. Every trust operation re-publishes the state and the runtime brings the endpoint up,
-//!   tears it down, or restarts it when the identity or the network settings changed. Building it runs the link adapter's check of the
-//!   stored helper URLs first — ★a refused URL is an endpoint error, never a fallback to n0's servers★ — and a bind failure (e.g. the port
-//!   in use) is retried every [`BIND_RETRY`] (right after a restart, first quickly for about 3 s). The link book's duplicate evidence
-//!   survives a restart. While the identity is only transiently unreadable, held by another copy, or the list file
-//!   could not be read, the store is retried with a backoff.
+//! Lifecycle (ADR-0389, ADR-0463): the endpoint runs only while the peer status is ready (a loaded key, the identity not held by another
+//!   copy, a verified list), the switch is on and at least one connection method is on — whether or not a PC is listed. Every trust
+//!   operation re-publishes the state and the runtime brings the endpoint up, tears it down (the switch going off closes the links with
+//!   the short [`FLUSH`]; the list and the key stay), or restarts it when the identity or what the endpoint is built from changed
+//!   ([`Want`]: the methods, the bound port, the active helper servers) — ★a rename on the same network is applied live, never a
+//!   restart★. Building it runs the link adapter's check of the active helper URLs first — ★a refused URL is an endpoint error, never a
+//!   fallback to n0's servers★ — and a bind failure (e.g. the port in use) is retried every [`BIND_RETRY`] (right after a restart, first
+//!   quickly for about 3 s). The link book's duplicate evidence survives a restart. While the identity is only transiently unreadable,
+//!   held by another copy, or the list file could not be read, the store is retried with a backoff.
+//!
+//! Around a running endpoint: its same-network events fill the nearby list ([`super::nearby`]; subscribed right after the bind, cleared
+//!   with the endpoint); a change of this PC's own addresses makes the dialing handles waiting out a backoff dial now ([`RedialGate`],
+//!   [`LinkBook::waiting_dials`]); each link-up notes the time and, a few times after it, the other PC's direct addresses in the
+//!   addresses file ([`super::addrs`], written on the blocking pool), which the next dials try ([`dial_addrs`]).
 //!
 //! Who does what:
 //! - ★Trust operations are blocking★ (disk, DPAPI) — call them on the blocking pool; they finish without waiting for any link (endpoint and
@@ -33,8 +40,8 @@
 //!   leaves the trusted list.
 //! - Lock order: the store lock before the verdict gate's write side, then the published state and the copies (a removal; a verdict holds
 //!   the gate's read side over the trust check, the link book and the mail kernel's lock); the publisher before the routes; the link book
-//!   before the copies (the rows); the refused-knock list, the endpoint view, the in-flight counts, the receive and overdue queues and
-//!   the resync state are each taken alone and briefly (the handshake and the accept gate take theirs on transport tasks). The host's
+//!   before the copies (the rows); the refused-knock list, the nearby list, the addresses book, the endpoint view, the in-flight counts,
+//!   the receive and overdue queues and the resync state are each taken alone and briefly (the handshake and the accept gate take theirs on transport tasks). The host's
 //!   checks of directory rows run before the copies' lock is taken — again under it when this PC's agent ids changed in between.
 //!
 //! Not here: who may call which operation and asking a human (approvals), `peer.*` commands, and what mail means to the agents (the
@@ -51,7 +58,7 @@ use std::time::{Duration, Instant, SystemTime};
 use engram_dashboard_base::sync::{lock, read, write};
 use engram_dashboard_transport::iroh::{
     self as adapter, IrohAcceptPolicy, IrohConfig, IrohDialer, IrohEndpoint, IrohListener,
-    LanConfig,
+    LanConfig, LanEvent,
 };
 use engram_dashboard_transport::{
     with_deadline, Accepted, Address, Clock, CloseCode, DialFailure, Dialer, GaveUpReason,
@@ -62,6 +69,7 @@ use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use super::addrs::{self, AddrBook};
 use super::book::{Action, CloseAs, Dir, LinkBook, LinkKey, Online, Warning};
 use super::directory::{sort, Applied, Copies, DirectoryBell, Publish, Publisher, Report};
 use super::gate::{Knock, Knocks, LogLine};
@@ -72,8 +80,12 @@ use super::mail::{
     mail_bytes, refuse_all, Inbound, Job, MailEnd, MailInbox, Refusal, IN_FLIGHT_CAP,
     MAIL_DEADLINE, MAX_MAIL_BYTES, MAX_MAIL_ROWS, MAX_OVERDUE_RUNNING, MAX_OVERDUE_WAITING,
 };
+use super::nearby::{Nearby, NearbyPc};
 use super::store::{PeerEdit, PeerError, PeerStatus, PeerStore, Regenerated, Removal};
-use super::trusted::{Helper, ListRefusal, NetworkPatch, NetworkSettings, Permission, TrustedPeer};
+use super::trusted::{
+    check_helpers, lan_name, Helper, ListRefusal, NetworkPatch, NetworkSettings, Permission,
+    TrustedPeer,
+};
 use super::wire::{
     encoded_len, DirAgent, DirDelta, DirSnapshot, Instance, Mail, MailVerdict, PeerMsg, PeerWire,
     ALPN, MAX_FRAME_BYTES, PEER_WIRE_VERSION,
@@ -96,10 +108,34 @@ const FLUSH: Duration = Duration::from_secs(2);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const STREAM_ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
 const ACCEPT_PERMITS: usize = 16;
-/// Dialing (Reason Network `net.rs`: 20 s connect, backoff 2 → 60 s), without end (the shell link's rule, ADR-0346).
+/// Dialing (Reason Network `net.rs`: 20 s connect, backoff 2 → 60 s), without end (the shell link's rule, ADR-0346). A "not paired"
+///   refusal is retried on the same schedule by the link book (`book::NOT_PAIRED_RETRY_BASE` / `_CAP` — change both together).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const BACKOFF_BASE: Duration = Duration::from_secs(2);
 const BACKOFF_CAP: Duration = Duration::from_secs(60);
+/// After a change of this PC's own addresses, the redial of the waiting PCs comes this much later (one change often arrives as several
+///   address updates), and two such redials are at least [`REDIAL_GAP`] apart ([`RedialGate`]).
+const REDIAL_SETTLE: Duration = Duration::from_secs(1);
+const REDIAL_GAP: Duration = Duration::from_secs(10);
+/// After a link comes up, the other PC's direct addresses are read at these delays — at once the link may still run over a relay
+///   (iroh moves to a direct path once hole punching succeeds).
+const ADDR_CHECKS: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(10),
+    Duration::from_secs(60),
+];
+/// [`PeerLink::redial`] waits at most this for the actor's answer (then it answers [`LINK_BUSY`] and the redial does not run).
+const REDIAL_WAIT: Duration = Duration::from_secs(5);
+/// Same-network events waiting for the actor at most ([`LanInbox`]).
+const LAN_INBOX_CAP: usize = 64;
+
+/// The answer when the actor did not take a `peer.redial` within [`REDIAL_WAIT`] (it may be tearing an endpoint down) — nothing was done.
+pub(crate) const LINK_BUSY: &str = "the peer link is busy (it may be restarting after a network change) — nothing was done; retry in a few seconds";
+
+/// The refusal of an action that needs a running endpoint (`peer.redial`): the switch or every method is off, the endpoint failed, or it
+///   is restarting after a network change.
+pub(crate) const LINK_NOT_RUNNING: &str = "the peer link is not running — turn on \"Connect with other PCs\" and a connection method (peer.setNetwork --enabled true and a method); if you just changed a network setting, retry in a few seconds";
+
 /// The publisher waits this long after a ring before it recomputes, so a burst of changes is one delta.
 const COALESCE: Duration = Duration::from_millis(250);
 /// A link's `DirResync` requests are answered at most this often (a snapshot can be large): requests arriving while an answer is due fold
@@ -116,29 +152,44 @@ const DIAL_PREFIX: &str = "peer:";
 // ADR-0465
 const LAN_SERVICE: &str = "engram-peer";
 
-/// How the endpoint binds.
+/// How the endpoint binds, and what this machine is called.
 #[derive(Debug, Clone)]
 pub(crate) struct LinkSettings {
     /// The dev build's default port (data root `.engram-dev`) instead of release's.
     pub(crate) dev: bool,
     /// Bind 127.0.0.1 only — in-process tests (nothing leaves the machine, no firewall prompt).
     pub(crate) loopback_only: bool,
+    /// The OS computer name, read once at start — the LAN name's default ([`lan_name`]); `None` = unknown.
+    pub(crate) computer_name: Option<String>,
 }
 
 impl LinkSettings {
     /// A daemon's settings — the dev port in debug builds, which are the ones that run on `.engram-dev`.
     pub(crate) fn daemon() -> Self {
+        let computer_name = match engram_dashboard_platform::account::computer_name() {
+            Ok(name) => Some(name),
+            Err(e) => {
+                tracing::debug!("the computer name could not be read — the LAN name falls back to the ID end: {e}");
+                None
+            }
+        };
         Self {
-            dev: cfg!(debug_assertions),
+            dev: Self::dev_build(),
             loopback_only: false,
+            computer_name,
         }
+    }
+
+    /// Whether this is a dev build (data root `.engram-dev`, the dev default port).
+    pub(crate) fn dev_build() -> bool {
+        cfg!(debug_assertions)
     }
 }
 
 /// The endpoint as `peer.list` shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EndpointView {
-    /// Not running — no PC is listed, or the peer status keeps the feature off (the status says which).
+    /// Not running — the switch or every connection method is off, or the peer status keeps the feature off (the status says which).
     Off,
     /// Running on these sockets.
     Up {
@@ -164,6 +215,8 @@ pub(crate) struct PeerRow {
     pub(crate) warning: Option<Warning>,
     /// The copy of its agent directory, sorted by name — `None` = unknown this run (no copy since this daemon started).
     pub(crate) agents: Option<Vec<DirAgent>>,
+    /// The last link-up with it, in milliseconds since the Unix epoch (the addresses file) — `None` = never linked.
+    pub(crate) last_connected_ms: Option<i64>,
 }
 
 /// The daemon's side of mail and the directory, handed to [`PeerLink::start`].
@@ -199,10 +252,15 @@ pub(crate) struct PeerSnapshot {
     /// Why the local identity lock is not held although the key is loaded (an OS failure).
     pub(crate) lock_note: Option<String>,
     pub(crate) network: Option<NetworkSettings>,
+    /// This PC's name on the same network ([`lan_name`]) — `None` while there is no ID or no known settings.
+    pub(crate) name: Option<String>,
     pub(crate) endpoint: EndpointView,
     pub(crate) peers: Vec<PeerRow>,
     /// PCs refused at the accept gate this run, most recent first.
     pub(crate) knocks: Vec<Knock>,
+    /// Engram PCs on the same network, this PC and the listed PCs left out, most recently heard first — empty unless the endpoint
+    ///   runs with Same network on.
+    pub(crate) nearby: Vec<NearbyPc>,
 }
 
 /// The state the gate, the dialer and the runtime read — re-published after every trust operation.
@@ -241,22 +299,33 @@ impl Published {
             .find(|p| p.id == *id && p.permission == Permission::Mail)
     }
 
-    /// What the endpoint should be built from — `None` = no endpoint.
-    fn want(&self) -> Option<Want> {
-        if self.status != PeerStatus::Ready || self.peers.is_empty() || self.key.is_none() {
+    /// What the endpoint should be built from — `None` = no endpoint (`dev` = the dev build's default port).
+    // ADR-0463 decision 1: the switch and a method, whether or not a PC is listed.
+    fn want(&self, dev: bool) -> Option<Want> {
+        let network = self.network.as_ref()?;
+        if self.status != PeerStatus::Ready || self.key.is_none() || !network.runs() {
             return None;
         }
         Some(Want {
             id: self.id?,
-            network: self.network.clone()?,
+            listen_port: network.listen_port(dev),
+            relay: network.active_relay().cloned(),
+            address_lookup: network.active_lookup().cloned(),
+            lan: network.lan,
         })
     }
 }
 
+/// What the running endpoint is built from — a change restarts it. ★Only what the endpoint uses★: a value kept while its method is off
+///   and the LAN name (renamed live) are not here, so changing them restarts nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Want {
     id: PeerId,
-    network: NetworkSettings,
+    listen_port: u16,
+    /// `None` = the role is off.
+    relay: Option<Helper>,
+    address_lookup: Option<Helper>,
+    lan: bool,
 }
 
 enum Msg {
@@ -283,6 +352,22 @@ enum Msg {
     Stop(oneshot::Sender<()>),
     /// The refusal-log window started folding — wake to schedule its trailing change tick.
     Wake,
+    /// Same-network events of that endpoint wait in [`Core::lan_inbox`] (one message per batch).
+    Lan {
+        epoch: u64,
+    },
+    /// This PC's own direct addresses changed.
+    AddrsChanged {
+        epoch: u64,
+    },
+    /// Dial `node` now ([`PeerLink::redial`]).
+    Redial {
+        node: PeerId,
+        ask: Arc<RedialAsk>,
+    },
+    /// Tests: an address change of the running endpoint, whatever its epoch.
+    #[cfg(test)]
+    FakeAddrsChanged,
     /// Tests: the actor waits on this before anything else (a stuck runtime).
     #[cfg(test)]
     Stall(oneshot::Receiver<()>),
@@ -331,6 +416,16 @@ struct Core {
     published: RwLock<Arc<Published>>,
     book: Arc<Mutex<LinkBook>>,
     knocks: Mutex<Knocks>,
+    /// Engram PCs the running endpoint saw on the same network.
+    nearby: Mutex<Nearby>,
+    /// Same-network events waiting for the actor — bounded ([`LanInbox`]).
+    lan_inbox: Mutex<LanInbox>,
+    /// The last direct addresses and link-up times, as in the addresses file.
+    addrs: Mutex<AddrBook>,
+    /// That file — `None` where no peer files can exist (nothing is written).
+    addrs_path: Option<PathBuf>,
+    /// Held across one write of the addresses file, so writes land in the order their text was taken.
+    addrs_write: Mutex<()>,
     endpoint: Mutex<EndpointView>,
     /// This daemon run — the `Hello` instance.
     instance: Instance,
@@ -375,6 +470,14 @@ struct Core {
     /// Tests: endpoints brought up so far.
     #[cfg(test)]
     bring_ups: std::sync::atomic::AtomicU64,
+    /// Tests: dial attempts per PC, and the PCs nudged to dial now by an address change.
+    #[cfg(test)]
+    dials: Mutex<HashMap<PeerId, u64>>,
+    #[cfg(test)]
+    nudged: Mutex<Vec<PeerId>>,
+    /// Tests: the next teardown, once it took the endpoint, tells `reached` and waits for `release` before it closes anything.
+    #[cfg(test)]
+    teardown_hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     /// Tests: a mail request that got its answer says so on the first and waits on the second before the answer is judged.
     #[cfg(test)]
     verdict_hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -532,14 +635,23 @@ impl Core {
         self.is_trusted(node) && lock(&self.book).last_run(node) == Some(run)
     }
 
-    /// The rows of the listed PCs: link state, warning, directory copy.
+    /// The rows of the listed PCs: link state, warning, directory copy, last link-up.
     fn rows(&self, published: &Published, endpoint: &EndpointView) -> Vec<PeerRow> {
+        let last_connected: Vec<Option<i64>> = {
+            let addrs = lock(&self.addrs);
+            published
+                .peers
+                .iter()
+                .map(|peer| addrs.last_connected_ms(&peer.id))
+                .collect()
+        };
         let book = lock(&self.book);
         let copies = lock(&self.copies);
         published
             .peers
             .iter()
-            .map(|peer| PeerRow {
+            .zip(last_connected)
+            .map(|(peer, last_connected_ms)| PeerRow {
                 peer: peer.clone(),
                 online: match endpoint {
                     EndpointView::Error(_) => Online::EndpointError,
@@ -548,8 +660,63 @@ impl Core {
                 },
                 warning: book.warning(&peer.id),
                 agents: copies.get(&peer.id).map(|copy| copy.agents.clone()),
+                last_connected_ms,
             })
             .collect()
+    }
+
+    /// A link with `node` came up now — its time goes to the addresses file (while it is listed).
+    fn note_link_up(self: &Arc<Self>, node: PeerId) {
+        let at_ms = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let noted = {
+            let mut addrs = lock(&self.addrs);
+            let listed = self.is_listed(&node);
+            if listed {
+                addrs.note_link_up(node, at_ms);
+            }
+            listed
+        };
+        if noted {
+            self.save_addrs_later();
+        }
+    }
+
+    /// Notes `addrs` as `node`'s last direct addresses — only while it is listed. ★Read under the addresses lock★: a removal publishes
+    ///   the narrowed list before its own cleanup takes that lock (`PeerLink::remove`), so a removed PC's entry never comes back.
+    fn note_addrs_if_listed(&self, node: PeerId, addrs: &[SocketAddr]) -> bool {
+        let mut book = lock(&self.addrs);
+        self.is_listed(&node) && book.note_addrs(node, addrs)
+    }
+
+    fn is_listed(&self, node: &PeerId) -> bool {
+        self.published().peers.iter().any(|p| p.id == *node)
+    }
+
+    /// Writes the addresses file on the blocking pool (disk).
+    fn save_addrs_later(self: &Arc<Self>) {
+        let core = self.clone();
+        tokio::task::spawn_blocking(move || core.save_addrs());
+    }
+
+    /// Writes the addresses file as the book is now — blocking. A refused or failed write is logged; the book in memory stays.
+    fn save_addrs(&self) {
+        let Some(path) = &self.addrs_path else {
+            return;
+        };
+        let _order = lock(&self.addrs_write);
+        let (text, claim) = {
+            let book = lock(&self.addrs);
+            (book.text(), book.claim())
+        };
+        let written = text.and_then(|text| addrs::write(path, &text, claim));
+        match written {
+            Ok(()) => lock(&self.addrs).wrote(),
+            Err(e) => {
+                tracing::warn!(path = %path.display(), "the peer addresses file was not written: {e}")
+            }
+        }
     }
 
     /// Sends this PC's directory snapshot on `peer`'s connection `generation` (`None` = its current one) — under the publisher's lock,
@@ -668,11 +835,32 @@ impl PeerLink {
         let (tx, rx) = mpsc::unbounded_channel();
         let (changes, _) = watch::channel(0);
         let own = store.id().unwrap_or(PeerId::from_bytes([0; 32]));
+        let addrs_path = store.addrs_path();
+        let addrs = match &addrs_path {
+            Some(path) => {
+                let path = path.clone();
+                let (book, why) = tokio::task::spawn_blocking(move || AddrBook::load(&path))
+                    .await
+                    .map_err(|e| format!("the peer addresses could not be loaded: {e}"))?;
+                if let Some(why) = why {
+                    tracing::warn!(
+                        "the peer addresses file {why} — starting without last addresses"
+                    );
+                }
+                book
+            }
+            None => AddrBook::default(),
+        };
         let core = Arc::new(Core {
             published: RwLock::new(Arc::new(Published::of(&store))),
             store: Mutex::new(store),
             book: Arc::new(Mutex::new(LinkBook::new(own, nonce_seed()))),
             knocks: Mutex::new(Knocks::default()),
+            nearby: Mutex::new(Nearby::default()),
+            lan_inbox: Mutex::new(LanInbox::default()),
+            addrs: Mutex::new(addrs),
+            addrs_path,
+            addrs_write: Mutex::new(()),
             endpoint: Mutex::new(EndpointView::Off),
             instance,
             clock,
@@ -698,6 +886,12 @@ impl PeerLink {
             #[cfg(test)]
             bring_ups: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
+            dials: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            nudged: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            teardown_hold: Mutex::new(None),
+            #[cfg(test)]
             verdict_hold: Mutex::new(None),
             #[cfg(test)]
             commit_hold: Mutex::new(None),
@@ -720,8 +914,9 @@ impl PeerLink {
             failed: None,
             quick_binds: 0,
             retry: None,
+            redial: RedialGate::default(),
         };
-        log_start(&core.published());
+        log_start(&core.published(), core.settings.dev);
         *lock(&core.actor) = Some(tokio::spawn(actor.run()));
         if let Some(host) = host {
             // The first directory is computed at once.
@@ -770,15 +965,60 @@ impl PeerLink {
         let published = self.core.published();
         let endpoint = lock(&self.core.endpoint).clone();
         let rows = self.core.rows(&published, &endpoint);
+        let name = published.network.as_ref().and_then(|network| {
+            lan_name(
+                network,
+                self.core.settings.computer_name.as_deref(),
+                published.id,
+            )
+        });
+        let nearby = lock(&self.core.nearby).list(|id| {
+            published.id == Some(*id) || published.peers.iter().any(|peer| peer.id == *id)
+        });
         PeerSnapshot {
             status: published.status.clone(),
             id: published.id,
             lock_note: published.lock_note.clone(),
             network: published.network.clone(),
+            name,
             endpoint,
             peers: rows,
             knocks: lock(&self.core.knocks).list(),
+            nearby,
         }
+    }
+
+    /// Asks a listed PC's dialing to try now: a handle that gave up (a refusal) is re-armed; one waiting out a backoff dials at once (the
+    ///   transport checks the state again — `Peer::reconnect_if_waiting`); a live link or an attempt in progress is left alone
+    ///   ([`Redialed::NotNeeded`]). `NotFound` for a PC not listed; `Blocked` ([`LINK_NOT_RUNNING`]) while the endpoint is not up.
+    ///   Blocking: waits for the actor at most [`REDIAL_WAIT`] — then `Blocked` ([`LINK_BUSY`]) and the redial does not run.
+    pub(crate) fn redial(&self, node: &PeerId) -> Result<Redialed, PeerError> {
+        self.refuse_if_stopped()?;
+        if !self
+            .core
+            .published()
+            .peers
+            .iter()
+            .any(|peer| peer.id == *node)
+        {
+            return Err(PeerError::NotFound(*node));
+        }
+        if !matches!(*lock(&self.core.endpoint), EndpointView::Up { .. }) {
+            return Err(PeerError::Blocked(LINK_NOT_RUNNING.to_string()));
+        }
+        let ask = Arc::new(RedialAsk::default());
+        if self
+            .core
+            .tx
+            .send(Msg::Redial {
+                node: *node,
+                ask: ask.clone(),
+            })
+            .is_err()
+        {
+            return Err(PeerError::Blocked(LINK_NOT_RUNNING.to_string()));
+        }
+        ask.wait(REDIAL_WAIT)
     }
 
     /// The listed PCs with their link state and directory copy — what mail addressing reads (lighter than [`PeerLink::snapshot`]).
@@ -940,22 +1180,38 @@ impl PeerLink {
     ///   revocation stays for this run.
     pub(crate) fn remove(&self, id: &PeerId) -> Result<Removal, PeerError> {
         self.refuse_if_stopped()?;
-        let mut store = lock(&self.core.store);
-        self.core.revoke(id);
-        let removed = store.remove(id);
-        self.core.publish(&store);
+        let removed = {
+            let mut store = lock(&self.core.store);
+            self.core.revoke(id);
+            let removed = store.remove(id);
+            self.core.publish(&store);
+            removed
+        };
+        // Its last addresses go with it (after the store lock — the addresses book is taken alone).
+        if removed.is_ok() && lock(&self.core.addrs).retain(|pc| pc != id) {
+            self.core.save_addrs();
+        }
         removed
     }
 
-    /// Replaces the network settings; a running endpoint restarts with them.
+    /// Replaces the network settings; the endpoint follows them (a restart only when what it is built from changed — [`Want`]).
     pub(crate) fn set_network(&self, network: NetworkSettings) -> Result<(), PeerError> {
         self.change(|store| store.set_network(network))
     }
 
-    /// Applies a network patch to the settings of this moment under the store lock; a running endpoint restarts with the result.
-    ///   Returns the settings it found.
+    /// Applies a network patch to the settings of this moment under the store lock; the endpoint follows the result (a restart only
+    ///   when what it is built from changed — [`Want`]). Returns the settings it found.
     pub(crate) fn patch_network(&self, patch: &NetworkPatch) -> Result<NetworkSettings, PeerError> {
         self.change(|store| store.patch_network(patch))
+    }
+
+    /// [`PeerLink::patch_network`] for an approved request asked from `asked` (`PeerStore::patch_network_as_asked`).
+    pub(crate) fn patch_network_as_asked(
+        &self,
+        patch: &NetworkPatch,
+        asked: &NetworkSettings,
+    ) -> Result<NetworkSettings, PeerError> {
+        self.change(|store| store.patch_network_as_asked(patch, Some(asked)))
     }
 
     pub(crate) fn regenerate(&self) -> Result<Regenerated, PeerError> {
@@ -997,18 +1253,20 @@ impl PeerLink {
 }
 
 /// One line at start: whether the endpoint comes up, and if not, why — an endpoint that stays off logs nothing else.
-fn log_start(published: &Published) {
+fn log_start(published: &Published, dev: bool) {
     let pcs = published.peers.len();
-    if published.want().is_some() {
+    if published.want(dev).is_some() {
         tracing::info!(pcs, "peer link started — endpoint starting");
         return;
     }
     let why = if published.status != PeerStatus::Ready {
         published.status.to_string()
-    } else if pcs == 0 {
-        "no trusted PCs".to_string()
-    } else {
+    } else if published.key.is_none() {
         "no identity key".to_string()
+    } else if !published.network.as_ref().is_some_and(|n| n.enabled) {
+        "\"Connect with other PCs\" is off".to_string()
+    } else {
+        "every connection method is off".to_string()
     };
     tracing::info!(pcs, "peer link started — endpoint off: {why}");
 }
@@ -1052,11 +1310,93 @@ fn policy() -> Policy {
     }
 }
 
-fn adapter_helper(helper: &Helper) -> adapter::Helper {
+/// A role's helper as the link adapter takes it — `None` (the role is off) is `Disabled`, whatever value is kept.
+// ADR-0464: the adapter treats `Default` as on, so a role switched off must never reach it as its kept `Default`.
+fn adapter_helper(helper: Option<&Helper>) -> adapter::Helper {
     match helper {
-        Helper::Default => adapter::Helper::Default,
-        Helper::None => adapter::Helper::Disabled,
-        Helper::Url(url) => adapter::Helper::Url(url.clone()),
+        None => adapter::Helper::Disabled,
+        Some(Helper::Default) => adapter::Helper::Default,
+        Some(Helper::Url(url)) => adapter::Helper::Url(url.clone()),
+    }
+}
+
+/// The endpoint config for `want`, announcing `name` on the same network when that method is on.
+fn iroh_config(want: &Want, secret: &Secret, loopback_only: bool, name: &str) -> IrohConfig {
+    IrohConfig {
+        secret_key: *secret.expose(),
+        alpn: ALPN.to_vec(),
+        listen_port: want.listen_port,
+        loopback_only,
+        relay: adapter_helper(want.relay.as_ref()),
+        address_lookup: adapter_helper(want.address_lookup.as_ref()),
+        // ADR-0465: Engram's own mDNS service; the name rides mDNS only.
+        lan: want.lan.then(|| LanConfig {
+            service_name: LAN_SERVICE.to_string(),
+            name: name.to_string(),
+        }),
+        max_payload: MAX_FRAME_BYTES,
+    }
+}
+
+/// The direct addresses a dial of `peer` gives the adapter: its typed address while External direct is on, then the addresses it was
+///   last reached at (`last`, newest first) while Same network or External direct is on — each once.
+// ADR-0464 decision 3
+fn dial_addrs(
+    network: &NetworkSettings,
+    peer: &TrustedPeer,
+    last: &[SocketAddr],
+) -> Vec<SocketAddr> {
+    let mut out: Vec<SocketAddr> = Vec::new();
+    if network.direct {
+        out.extend(peer.address);
+    }
+    if network.lan || network.direct {
+        for addr in last {
+            if !out.contains(addr) {
+                out.push(*addr);
+            }
+        }
+    }
+    out
+}
+
+/// What [`PeerLink::redial`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Redialed {
+    /// The PC's dialing was asked to try now.
+    Requested,
+    /// It has a live link or an attempt in progress (by this read — the transport checks again).
+    NotNeeded,
+}
+
+/// The redial after a change of this PC's own addresses: the first change schedules it [`REDIAL_SETTLE`] later, later changes until then
+///   fold into it, and two redials are at least [`REDIAL_GAP`] apart — a flapping interface cannot make the waiting PCs dial in a loop.
+#[derive(Debug, Default)]
+struct RedialGate {
+    due: Option<Instant>,
+    last: Option<Instant>,
+}
+
+impl RedialGate {
+    fn changed(&mut self, now: Instant) {
+        if self.due.is_none() {
+            let earliest = self.last.map_or(now, |last| last + REDIAL_GAP);
+            self.due = Some((now + REDIAL_SETTLE).max(earliest));
+        }
+    }
+
+    fn due(&self) -> Option<Instant> {
+        self.due
+    }
+
+    /// Whether the redial is due at `now` — then it is taken.
+    fn take(&mut self, now: Instant) -> bool {
+        if self.due.is_some_and(|due| due <= now) {
+            self.due = None;
+            self.last = Some(now);
+            return true;
+        }
+        false
     }
 }
 
@@ -1067,7 +1407,8 @@ fn close_code(how: CloseAs) -> CloseCode {
     }
 }
 
-/// Dials a listed PC by its logical address: its key and the direct address listed now, so an edited address is used from the next dial.
+/// Dials a listed PC by its logical address: its key and the direct addresses [`dial_addrs`] gives now, so an edited address (or a
+///   method switched on) is used from the next dial; the adapter adds the relay map.
 struct PeerDialer {
     iroh: IrohDialer,
     core: Arc<Core>,
@@ -1088,16 +1429,20 @@ impl Dialer for PeerDialer {
                     "not a peer address",
                 )));
             };
-            let direct = match self.core.published().trusted(&id) {
-                Some(peer) => peer.address,
-                None => {
-                    return Err(DialFailure::Refused {
-                        code: CloseCode::HANDSHAKE_REJECTED,
-                        reason: "that PC is no longer trusted".to_string(),
-                    })
-                }
+            let published = self.core.published();
+            let (Some(peer), Some(network)) = (published.trusted(&id), published.network.as_ref())
+            else {
+                return Err(DialFailure::Refused {
+                    code: CloseCode::HANDSHAKE_REJECTED,
+                    reason: "that PC is no longer trusted".to_string(),
+                });
             };
-            let target = adapter::dial_address(id.as_bytes(), direct.as_slice());
+            let direct = dial_addrs(network, peer, lock(&self.core.addrs).addrs(&id));
+            #[cfg(test)]
+            {
+                *lock(&self.core.dials).entry(id).or_insert(0) += 1;
+            }
+            let target = adapter::dial_address(id.as_bytes(), &direct);
             self.iroh.dial(&target).await
         })
     }
@@ -1123,6 +1468,12 @@ struct Running {
     handles: HashMap<LinkKey, Handle>,
     /// The direct address each PC was last dialed with in mind — an edit nudges a waiting handle.
     addresses: HashMap<PeerId, Option<SocketAddr>>,
+    /// The name announced on the same network now (renamed live).
+    lan_name: String,
+    /// When to read a linked PC's direct addresses ([`ADDR_CHECKS`]).
+    addr_checks: Vec<(Instant, PeerId)>,
+    /// The tasks handing the endpoint's same-network and address-change events to the actor.
+    watchers: Vec<JoinHandle<()>>,
     /// [`Actor::teardown`] closed the endpoint — the drop then holds no endpoint clone past it (a same-port restart binds at once).
     closed: bool,
 }
@@ -1133,6 +1484,9 @@ struct Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.accept_task.abort();
+        for watcher in &self.watchers {
+            watcher.abort();
+        }
         for handle in self.handles.values() {
             handle.peer.abort(CloseCode::GOING_AWAY, "going away");
             handle.drain.abort();
@@ -1163,6 +1517,8 @@ struct Actor {
     /// Quick bind retries left after an endpoint restart.
     quick_binds: u32,
     retry: Option<Retry>,
+    /// The redial after a change of this PC's own addresses.
+    redial: RedialGate,
 }
 
 impl Actor {
@@ -1208,6 +1564,26 @@ impl Actor {
                     return;
                 }
                 Msg::Wake => {}
+                Msg::Lan { epoch } => self.on_lan(epoch),
+                Msg::AddrsChanged { epoch } => {
+                    if self.running.as_ref().is_some_and(|r| r.epoch == epoch) {
+                        self.redial.changed(self.core.clock.now());
+                    }
+                }
+                Msg::Redial { node, ask } => {
+                    // Under the slot's lock: a caller that gave up is never acted for.
+                    let mut slot = lock(&ask.slot);
+                    if matches!(*slot, RedialSlot::Waiting) {
+                        *slot = RedialSlot::Answered(self.redial_one(node));
+                        ask.ready.notify_all();
+                    }
+                }
+                #[cfg(test)]
+                Msg::FakeAddrsChanged => {
+                    if self.running.is_some() {
+                        self.redial.changed(self.core.clock.now());
+                    }
+                }
                 #[cfg(test)]
                 Msg::Stall(release) => {
                     let _ = release.await;
@@ -1291,7 +1667,15 @@ impl Actor {
         };
         let retry = self.retry.as_ref().map(|r| r.at);
         let knocks = lock(&self.core.knocks).trailing_due();
-        [book, bind, retry, knocks].into_iter().flatten().min()
+        let addr_check = self
+            .running
+            .as_ref()
+            .and_then(|r| r.addr_checks.iter().map(|(at, _)| *at).min());
+        let redial = self.running.as_ref().and_then(|_| self.redial.due());
+        [book, bind, retry, knocks, addr_check, redial]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     async fn on_timer(&mut self) {
@@ -1317,10 +1701,142 @@ impl Actor {
             self.execute(actions);
             self.core.bump();
         }
+        if self.running.is_some() && self.redial.take(now) {
+            self.redial_waiting();
+        }
+        self.check_addrs(now).await;
     }
 
-    /// Brings the endpoint to what the published state wants.
+    /// The dialing handles waiting out a backoff dial now (this PC's addresses changed) — ★not `reconnect_now`★, which on a live link
+    ///   fails its pending requests and redials, and not [`LinkBook::rearm_all`], which only touches handles that gave up.
+    fn redial_waiting(&self) {
+        let Some(running) = &self.running else {
+            return;
+        };
+        let busy = |key: LinkKey| {
+            running.handles.get(&key).is_some_and(|h| {
+                matches!(
+                    h.peer.peer_state(),
+                    PeerState::Dialing | PeerState::Handshaking | PeerState::Live
+                )
+            })
+        };
+        let waiting = lock(&self.core.book).waiting_dials(busy);
+        for key in waiting {
+            if let Some(handle) = running.handles.get(&key) {
+                tracing::debug!(pc = %handle.node, "this PC's addresses changed — dialing that PC now");
+                handle.peer.reconnect_if_waiting();
+                #[cfg(test)]
+                lock(&self.core.nudged).push(handle.node);
+            }
+        }
+    }
+
+    /// Reads the direct addresses of each linked PC whose check is due and notes them in the addresses file.
+    async fn check_addrs(&mut self, now: Instant) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let (due, later): (Vec<_>, Vec<_>) = running
+            .addr_checks
+            .drain(..)
+            .partition(|(at, _)| *at <= now);
+        running.addr_checks = later;
+        if due.is_empty() {
+            return;
+        }
+        let endpoint = running.endpoint.clone();
+        let mut changed = false;
+        for (_, node) in due {
+            if lock(&self.core.book).online(&node) != Online::Online {
+                continue;
+            }
+            let addrs = endpoint.remote_direct_addrs(node.as_bytes()).await;
+            // The link may have ended or the PC been removed while the endpoint answered.
+            if lock(&self.core.book).online(&node) != Online::Online {
+                continue;
+            }
+            changed |= self.core.note_addrs_if_listed(node, &addrs);
+        }
+        drop(endpoint);
+        if changed {
+            self.core.save_addrs_later();
+        }
+    }
+
+    /// One PC's dialing, asked to try now ([`PeerLink::redial`]).
+    fn redial_one(&mut self, node: PeerId) -> Result<Redialed, PeerError> {
+        if self.running.is_none() {
+            return Err(PeerError::Blocked(LINK_NOT_RUNNING.to_string()));
+        }
+        if !self.core.is_trusted(&node) {
+            return Err(PeerError::NotFound(node));
+        }
+        let (online, dial) = {
+            let book = lock(&self.core.book);
+            (book.online(&node), book.dial_of(&node))
+        };
+        if online == Online::Online {
+            return Ok(Redialed::NotNeeded);
+        }
+        let rearmed = lock(&self.core.book).rearm(&node);
+        if !rearmed.is_empty() {
+            self.execute(rearmed);
+            self.core.bump();
+            return Ok(Redialed::Requested);
+        }
+        let handle = dial.and_then(|key| self.running.as_ref()?.handles.get(&key));
+        match handle {
+            Some(handle) if handle.peer.peer_state() == PeerState::Backoff => {
+                handle.peer.reconnect_if_waiting();
+                Ok(Redialed::Requested)
+            }
+            _ => Ok(Redialed::NotNeeded),
+        }
+    }
+
+    /// The waiting same-network events of the running endpoint into the nearby list.
+    fn on_lan(&mut self, epoch: u64) {
+        let events = lock(&self.core.lan_inbox).take(epoch);
+        if !self.running.as_ref().is_some_and(|r| r.epoch == epoch) {
+            return;
+        }
+        let mut changed = false;
+        {
+            let mut nearby = lock(&self.core.nearby);
+            for event in events {
+                match event {
+                    LanEvent::Seen { key, name, addrs } => {
+                        nearby.seen(
+                            PeerId::from_bytes(key),
+                            name.as_deref(),
+                            &addrs,
+                            self.core.clock.now(),
+                            SystemTime::now(),
+                        );
+                        changed = true;
+                    }
+                    LanEvent::Gone { key } => changed |= nearby.gone(&PeerId::from_bytes(key)),
+                }
+            }
+        }
+        if changed {
+            self.core.bump();
+        }
+    }
+
+    /// Brings the endpoint to what the published state wants. ★Decided again after every await that can take long★ (a teardown
+    ///   flushes up to [`FLUSH`]): the settings may have moved meanwhile — the switch turned off — and nothing is bound from a stale read.
     async fn reconcile(&mut self) {
+        loop {
+            if self.reconcile_once().await {
+                return;
+            }
+        }
+    }
+
+    /// One pass of [`Actor::reconcile`] — `false` = a teardown ran for a restart; decide again from what is published now.
+    async fn reconcile_once(&mut self) -> bool {
         let published = self.core.published();
         let retryable = matches!(
             published.status,
@@ -1338,33 +1854,36 @@ impl Actor {
             (false, Some(_)) => self.retry = None,
             _ => {}
         }
-        let Some(want) = published.want() else {
+        let Some(want) = published.want(self.core.settings.dev) else {
             self.failed = None;
             self.quick_binds = 0;
             if self.running.is_some() {
                 self.teardown().await;
             }
             self.core.set_endpoint(EndpointView::Off);
-            return;
+            return true;
         };
         if self.running.as_ref().is_some_and(|r| r.want == want) {
+            self.rename(&published);
             self.sync_nodes(&published);
-            return;
+            return true;
         }
         if self.running.is_some() {
             // The identity or the network settings changed.
             self.teardown().await;
             self.quick_binds = QUICK_BIND_TRIES;
+            return false;
         }
         if self
             .failed
             .as_ref()
             .is_some_and(|(failed, _, _)| *failed == want)
         {
-            return;
+            return true;
         }
         self.failed = None;
         self.bring_up(want, &published).await;
+        true
     }
 
     async fn bring_up(&mut self, want: Want, published: &Published) {
@@ -1372,28 +1891,15 @@ impl Actor {
             return;
         };
         // ADR-0389: a stored helper URL the adapter refuses is an endpoint error — never replaced by n0's defaults.
-        if let Err(why) = want.network.check_for_endpoint() {
+        if let Err(why) = check_helpers(want.relay.as_ref(), want.address_lookup.as_ref()) {
             tracing::error!("the peer link endpoint cannot start — a stored helper server URL is refused: {why}");
             let error = EndpointError::HelperRefused(why);
             self.failed = Some((want, error.clone(), self.core.clock.now()));
             self.core.set_endpoint(EndpointView::Error(error));
             return;
         }
-        let settings = &self.core.settings;
-        let config = IrohConfig {
-            secret_key: *secret.expose(),
-            alpn: ALPN.to_vec(),
-            listen_port: want.network.listen_port(settings.dev),
-            loopback_only: settings.loopback_only,
-            relay: adapter_helper(&want.network.relay),
-            address_lookup: adapter_helper(&want.network.address_lookup),
-            // No name is announced: the network settings have no LAN name yet.
-            lan: want.network.mdns.then(|| LanConfig {
-                service_name: LAN_SERVICE.to_string(),
-                name: String::new(),
-            }),
-            max_payload: MAX_FRAME_BYTES,
-        };
+        let name = self.lan_name_of(published);
+        let config = iroh_config(&want, &secret, self.core.settings.loopback_only, &name);
         let gate = self.core.clone();
         let accept = IrohAcceptPolicy {
             accept_if: Arc::new(move |key: &[u8; 32]| gate.gate(key)),
@@ -1426,6 +1932,23 @@ impl Actor {
             };
         self.quick_binds = 0;
         self.epoch += 1;
+        let mut watchers = Vec::new();
+        // Right after the bind: the mDNS service does not replay what it saw before a subscription (`LanEvents`).
+        if want.lan {
+            match endpoint.lan_events().await {
+                Some(events) => watchers.push(tokio::spawn(forward_lan(
+                    events,
+                    self.core.clone(),
+                    self.epoch,
+                ))),
+                None => tracing::warn!("the same-network events could not be subscribed — PCs nearby stay unlisted until the endpoint restarts"),
+            }
+        }
+        watchers.push(tokio::spawn(forward_addr_changes(
+            endpoint.local_addr_changes(),
+            self.core.tx.clone(),
+            self.epoch,
+        )));
         // ADR-0389 d8: the duplicate evidence lives for the daemon run — only links and dialing start over.
         let restarted = lock(&self.core.book).restart(want.id);
         let registry = Registry::new(
@@ -1449,6 +1972,9 @@ impl Actor {
             accept_task,
             handles: HashMap::new(),
             addresses: HashMap::new(),
+            lan_name: name,
+            addr_checks: Vec::new(),
+            watchers,
             closed: false,
         });
         self.execute(restarted);
@@ -1466,8 +1992,21 @@ impl Actor {
         let Some(mut running) = self.running.take() else {
             return;
         };
+        #[cfg(test)]
+        {
+            let hold = lock(&self.core.teardown_hold).take();
+            if let Some((reached, release)) = hold {
+                let _ = reached.send(());
+                let _ = release.await;
+            }
+        }
         running.accept_task.abort();
         let _ = (&mut running.accept_task).await;
+        for watcher in &running.watchers {
+            watcher.abort();
+        }
+        lock(&self.core.nearby).clear();
+        lock(&self.core.lan_inbox).events.clear();
         // The drain tasks keep reading these inboxes to the end; this task drains none of them.
         if running.registry.close_all(FLUSH).await.is_err() {
             tracing::debug!("not every peer link finished closing within the flush deadline");
@@ -1483,8 +2022,40 @@ impl Actor {
         }
         // Its drop cuts whatever did not finish within the flush (`Running`'s `Drop`).
         drop(running);
+        // No PC removed while this endpoint ran keeps last addresses (`sync_nodes` does this while it runs).
+        let published = self.core.published();
+        if lock(&self.core.addrs).retain(|id| published.peers.iter().any(|p| p.id == *id)) {
+            self.core.save_addrs_later();
+        }
         tracing::info!("peer link endpoint down");
         self.core.set_endpoint(EndpointView::Off);
+    }
+
+    /// The name this PC announces on the same network — the computer name or the ID end when none is set.
+    fn lan_name_of(&self, published: &Published) -> String {
+        published
+            .network
+            .as_ref()
+            .and_then(|network| {
+                lan_name(
+                    network,
+                    self.core.settings.computer_name.as_deref(),
+                    published.id,
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    /// Announces a changed LAN name at once — no restart, the links stay.
+    fn rename(&mut self, published: &Published) {
+        let name = self.lan_name_of(published);
+        let Some(running) = self.running.as_mut().filter(|r| r.want.lan) else {
+            return;
+        };
+        if running.lan_name != name {
+            running.endpoint.set_lan_name(&name);
+            running.lan_name = name;
+        }
     }
 
     /// Lines the book and the handles up with the listed PCs.
@@ -1513,6 +2084,9 @@ impl Actor {
             running.addresses.remove(&id);
             lock(&self.core.copies).drop_node(&id);
             lock(&self.core.inbound).remove(&id);
+        }
+        if lock(&self.core.addrs).retain(|id| published.peers.iter().any(|p| p.id == *id)) {
+            self.core.save_addrs_later();
         }
         for peer in &published.peers {
             let before = running.addresses.insert(peer.id, peer.address);
@@ -1644,6 +2218,11 @@ impl Actor {
             LinkEvent::Up => match handle.notes.take_run() {
                 Some(run) => {
                     tracing::info!(pc = %node, ?dir, %run, "peer link up");
+                    // ADR-0464 decision 4: the time once per link-up; the addresses now and again later (it may be relay-only yet).
+                    self.core.note_link_up(node);
+                    running
+                        .addr_checks
+                        .extend(ADDR_CHECKS.iter().map(|delay| (now + *delay, node)));
                     let mut book = lock(&self.core.book);
                     // ADR-0388 d7: a dialing handle between attempts is closed at once; only one mid-attempt is left to the tie-break.
                     let dial_idle = book
@@ -1772,6 +2351,98 @@ async fn accept_loop(mut listener: IrohListener, tx: mpsc::UnboundedSender<Msg>,
                 tracing::debug!("the peer link listener ended: {e}");
                 return;
             }
+        }
+    }
+}
+
+/// Hands the endpoint's same-network events to the actor until the endpoint closes — through the bounded [`LanInbox`], one wake-up
+///   per batch, so a busy LAN cannot pile messages up ahead of the switch, redials and link events in the actor's mailbox.
+async fn forward_lan(mut events: adapter::LanEvents, core: Arc<Core>, epoch: u64) {
+    while let Some(event) = events.next().await {
+        let wake = lock(&core.lan_inbox).push(epoch, event);
+        if wake && core.tx.send(Msg::Lan { epoch }).is_err() {
+            return;
+        }
+    }
+}
+
+/// Same-network events between the forwarding task and the actor. At most [`LAN_INBOX_CAP`] wait; past it the oldest goes — a dropped
+///   `Gone` leaves that row until it is replaced or evicted (the nearby list is bounded too), a dropped `Seen` comes back with that
+///   PC's next record change.
+#[derive(Debug, Default)]
+struct LanInbox {
+    epoch: u64,
+    events: std::collections::VecDeque<LanEvent>,
+}
+
+impl LanInbox {
+    /// Queues `event` of endpoint `epoch` (another epoch's leftovers go). Returns whether the actor must be woken — the inbox was
+    ///   empty, so no wake-up is pending for it.
+    fn push(&mut self, epoch: u64, event: LanEvent) -> bool {
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            self.events.clear();
+        }
+        let wake = self.events.is_empty();
+        self.events.push_back(event);
+        if self.events.len() > LAN_INBOX_CAP {
+            self.events.pop_front();
+        }
+        wake
+    }
+
+    /// Everything waiting for endpoint `epoch`. A late wake-up of an older endpoint takes nothing and leaves the queue to its own.
+    fn take(&mut self, epoch: u64) -> Vec<LanEvent> {
+        if self.epoch != epoch {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.events).into()
+    }
+}
+
+/// One [`PeerLink::redial`] waiting for the actor. ★Acted on only while the caller still waits★: the caller marks it abandoned when
+///   it gives up, the actor acts only on one still waiting — both under the slot's lock — so a caller told "busy" never has its redial
+///   run afterwards.
+#[derive(Default)]
+pub(crate) struct RedialAsk {
+    slot: Mutex<RedialSlot>,
+    ready: std::sync::Condvar,
+}
+
+#[derive(Default)]
+enum RedialSlot {
+    #[default]
+    Waiting,
+    Answered(Result<Redialed, PeerError>),
+    Abandoned,
+}
+
+impl RedialAsk {
+    /// The actor's answer, or [`LINK_BUSY`] after `patience` (then nothing is done).
+    fn wait(&self, patience: Duration) -> Result<Redialed, PeerError> {
+        let slot = lock(&self.slot);
+        let (mut slot, _) = self
+            .ready
+            .wait_timeout_while(slot, patience, |slot| matches!(slot, RedialSlot::Waiting))
+            .unwrap_or_else(|e| e.into_inner());
+        match std::mem::replace(&mut *slot, RedialSlot::Abandoned) {
+            RedialSlot::Answered(answer) => answer,
+            RedialSlot::Waiting | RedialSlot::Abandoned => {
+                Err(PeerError::Blocked(LINK_BUSY.to_string()))
+            }
+        }
+    }
+}
+
+/// Tells the actor each change of this endpoint's own direct addresses until the endpoint closes.
+async fn forward_addr_changes(
+    mut changes: adapter::LocalAddrChanges,
+    tx: mpsc::UnboundedSender<Msg>,
+    epoch: u64,
+) {
+    while changes.next().await.is_some() {
+        if tx.send(Msg::AddrsChanged { epoch }).is_err() {
+            return;
         }
     }
 }

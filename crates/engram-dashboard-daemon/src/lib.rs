@@ -13,7 +13,7 @@
 //!
 //! The peer link to this user's daemons on other PCs (`link::peer`, ADR-0389) starts on its own task after `daemon.json` is published —
 //! loading this account's identity and trusted list (disk, DPAPI, the identity lock) never holds up the accept loop — and stops first at
-//! shutdown, within its own deadline. It runs its endpoint only while a PC is listed; a failure to start it leaves the daemon running
+//! shutdown, within its own deadline. It runs its endpoint only while "Connect with other PCs" and a connection method are on (ADR-0463); a failure to start it leaves the daemon running
 //! without it. Mail between agents on different PCs and the agent directory ride on it: the messaging kernel is assembled with the
 //! remote side (`messaging_host::messaging_with_peers` — addresses resolve across the listed PCs, read from `peer_slot` at send time)
 //! and the same adapter is the link's mail host; the profile store and the status chain ring the directory bell the link's publisher
@@ -985,7 +985,7 @@ pub async fn run() -> Result<(), i32> {
     //   silently rewriting a file the user just deleted is reported as a bug in every precedent.
 
     // 8.5) The peer link (daemon ↔ daemon): this account's identity and trusted list, loaded on the blocking pool; the endpoint comes up only
-    //   while a PC is listed and the identity allows it. Started on its own task so a slow load (disk, DPAPI) never holds up the accept loop;
+    //   while "Connect with other PCs" and a connection method are on and the identity allows it. Started on its own task so a slow load (disk, DPAPI) never holds up the accept loop;
     //   the started link lands in `peer_slot`. Its failure does not stop the daemon — this PC then has no links to other PCs. The same task
     //   then keeps the approvals in step with the peer state (the questions it raises, request expiry) until shutdown aborts it.
     // ADR-0389

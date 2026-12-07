@@ -41,8 +41,8 @@ use super::identity::{
 use super::mac;
 use super::os::{LockAttempt, OsPeer, PeerOs};
 use super::trusted::{
-    body_of, check_entries, file_text, read_list, write_list, ListFile, ListRefusal, NetworkPatch,
-    NetworkSettings, TrustedList, TrustedPeer, WriteError, SPEC,
+    body_of, check_as_asked, check_entries, file_text, read_list, write_list, ListFile,
+    ListRefusal, NetworkPatch, NetworkSettings, TrustedList, TrustedPeer, WriteError, SPEC,
 };
 use crate::file_hooks::OS_HOOKS;
 
@@ -297,8 +297,13 @@ impl PeerStore {
         }
     }
 
-    /// Removes the temp files a crashed write of this account's key or list left (`identity::sweep_temps`) — for the daemon to call at
-    ///   start, before any write. Nothing when the files cannot be named.
+    /// The last-direct-addresses file of this account and machine ([`super::addrs`]) — `None` where no peer files can exist.
+    pub(crate) fn addrs_path(&self) -> Option<PathBuf> {
+        self.files.as_ref().map(PeerFiles::addrs_path)
+    }
+
+    /// Removes the temp files a crashed write of this account's key, list or last-addresses file left (`identity::sweep_temps`) — for the
+    ///   daemon to call at start, before any write. Nothing when the files cannot be named.
     // ADR-0291 R12
     pub(crate) fn sweep_temps(&self) -> io::Result<Vec<(PathBuf, io::Result<()>)>> {
         match &self.files {
@@ -448,10 +453,24 @@ impl PeerStore {
         &mut self,
         patch: &NetworkPatch,
     ) -> Result<NetworkSettings, PeerError> {
+        self.patch_network_as_asked(patch, None)
+    }
+
+    /// [`PeerStore::patch_network`] for an approved request whose question was written from `asked`: a turn-on is refused with
+    ///   `Conflict` — nothing written — when what it would start differs from what the question listed ([`check_as_asked`], checked in
+    ///   the same step as the write).
+    pub(crate) fn patch_network_as_asked(
+        &mut self,
+        patch: &NetworkPatch,
+        asked: Option<&NetworkSettings>,
+    ) -> Result<NetworkSettings, PeerError> {
         self.ensure_identity()?;
         self.require_ready()?;
         let mut before = NetworkSettings::default();
         self.change(|list| {
+            if let Some(asked) = asked {
+                check_as_asked(patch, asked, &list.network).map_err(PeerError::Conflict)?;
+            }
             before = list.network.clone();
             list.network = patch.applied_to(&list.network);
             Ok(())

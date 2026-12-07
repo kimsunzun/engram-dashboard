@@ -15,10 +15,11 @@ use super::approvals::{TrustOps, TrustSource};
 use super::book::Online;
 use super::gate::Knock;
 use super::id::PeerId;
+use super::nearby::NearbyPc;
 use super::os::{LockAttempt, PeerOs};
-use super::runtime::{EndpointView, Host, LinkSettings, PeerLink, PeerRow, PeerSnapshot};
+use super::runtime::{EndpointView, Host, LinkSettings, PeerLink, PeerRow, PeerSnapshot, Redialed};
 use super::store::{PeerEdit, PeerError, PeerStatus, PeerStore, Regenerated, Removal};
-use super::trusted::{Helper, NetworkPatch, NetworkSettings, Permission, TrustedPeer};
+use super::trusted::{check_as_asked, NetworkPatch, NetworkSettings, Permission, TrustedPeer};
 use super::wire::DirAgent;
 
 /// A PC ID from one repeated byte.
@@ -43,6 +44,13 @@ pub(crate) struct FakeState {
     pub(crate) online: HashMap<PeerId, Online>,
     /// Directory copies, per PC (none = unknown).
     pub(crate) agents: HashMap<PeerId, Vec<DirAgent>>,
+    /// Last link-ups, per PC (none = never).
+    pub(crate) last_connected: HashMap<PeerId, i64>,
+    /// This PC's LAN name as the snapshot shows it.
+    pub(crate) name: Option<String>,
+    pub(crate) nearby: Vec<NearbyPc>,
+    /// What `redial` answers for a listed PC.
+    pub(crate) redial: Result<Redialed, PeerError>,
 }
 
 impl Default for FakeState {
@@ -58,6 +66,10 @@ impl Default for FakeState {
             network_unknown: false,
             online: HashMap::new(),
             agents: HashMap::new(),
+            last_connected: HashMap::new(),
+            name: None,
+            nearby: Vec::new(),
+            redial: Ok(Redialed::Requested),
         }
     }
 }
@@ -102,6 +114,7 @@ impl TrustOps for Arc<FakeOps> {
             id: state.id,
             lock_note: None,
             network: (!state.network_unknown).then(|| state.network.clone()),
+            name: state.name.clone(),
             endpoint: state.endpoint.clone(),
             peers: state
                 .peers
@@ -115,9 +128,11 @@ impl TrustOps for Arc<FakeOps> {
                         .unwrap_or(Online::Offline),
                     warning: None,
                     agents: state.agents.get(&peer.id).cloned(),
+                    last_connected_ms: state.last_connected.get(&peer.id).copied(),
                 })
                 .collect(),
             knocks: state.knocks.clone(),
+            nearby: state.nearby.clone(),
         }
     }
 
@@ -189,6 +204,18 @@ impl TrustOps for Arc<FakeOps> {
         Ok(before)
     }
 
+    fn patch_network_as_asked(
+        &self,
+        patch: &NetworkPatch,
+        asked: &NetworkSettings,
+    ) -> Result<NetworkSettings, PeerError> {
+        {
+            let state = self.state.lock().unwrap();
+            check_as_asked(patch, asked, &state.network).map_err(PeerError::Conflict)?;
+        }
+        self.patch_network(patch)
+    }
+
     fn regenerate(&self) -> Result<Regenerated, PeerError> {
         self.record("regenerate".to_string());
         let mut state = self.state.lock().unwrap();
@@ -222,6 +249,15 @@ impl TrustOps for Arc<FakeOps> {
         state.status = PeerStatus::Ready;
         state.id = Some(pc(0xDD));
         Ok(pc(0xDD))
+    }
+
+    fn redial(&self, id: &PeerId) -> Result<Redialed, PeerError> {
+        self.record(format!("redial {id}"));
+        let state = self.state.lock().unwrap();
+        if !state.peers.iter().any(|p| p.id == *id) {
+            return Err(PeerError::NotFound(*id));
+        }
+        state.redial.clone()
     }
 }
 
@@ -347,6 +383,7 @@ pub(crate) async fn start_test_link(
         LinkSettings {
             dev: true,
             loopback_only: true,
+            computer_name: Some("TEST-PC".to_string()),
         },
         Arc::new(SystemClock),
         host,
@@ -363,13 +400,14 @@ pub(crate) fn free_port() -> u16 {
         .port()
 }
 
-/// Network settings that contact nothing but the typed addresses.
+/// Network settings that contact nothing but the typed addresses: the switch and External direct on (on `port`), every other method
+///   off.
 pub(crate) fn quiet(port: u16) -> NetworkSettings {
     NetworkSettings {
+        enabled: true,
+        direct: true,
         port: Some(port),
-        relay: Helper::None,
-        address_lookup: Helper::None,
-        mdns: false,
+        ..NetworkSettings::default()
     }
 }
 

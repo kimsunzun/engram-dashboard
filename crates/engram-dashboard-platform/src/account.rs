@@ -1,5 +1,5 @@
-//! Which OS account and machine this process runs on, and which account owns one end of a local TCP connection —
-//!   [`current_account_id`], [`machine_id`], [`tcp_client_account`] / [`tcp_server_account`]. Account ids are one text form everywhere in this module, so a caller
+//! Which OS account and machine this process runs on, what the machine is called, and which account owns one end of a local TCP
+//!   connection — [`current_account_id`], [`machine_id`], [`computer_name`], [`tcp_client_account`] / [`tcp_server_account`]. Account ids are one text form everywhere in this module, so a caller
 //!   compares them with `==`.
 //!
 //! Windows only for now: outside Windows every function is `Unsupported` without trying (no OS code); the behaviour defined for other OSes
@@ -111,6 +111,50 @@ pub fn machine_id() -> io::Result<String> {
 }
 #[cfg(not(windows))]
 pub fn machine_id() -> io::Result<String> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// This computer's name as the OS settings show it ("Device name") — Windows = the physical DNS host name
+///   (`GetComputerNameExW` `ComputerNamePhysicalDnsHostname`), its case kept. Returned as the OS has it and not validated — a caller that
+///   shows it to others makes it fit its own rules. An empty name is an error. Outside Windows = `Unsupported` (defined: `gethostname` —
+///   T-174 / T-175).
+#[cfg(windows)]
+pub fn computer_name() -> io::Result<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::System::SystemInformation::{
+        ComputerNamePhysicalDnsHostname, GetComputerNameExW,
+    };
+    let mut size: u32 = 0;
+    // SAFETY: a null buffer of size 0 only asks the size — the call fails with ERROR_MORE_DATA and sets `size` (characters, with the
+    //   terminating null).
+    let _ =
+        unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, PWSTR::null(), &mut size) };
+    if size == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buf = vec![0u16; size as usize];
+    let mut len = size;
+    // SAFETY: `buf` holds `len` characters; on success `len` = the characters copied, without the terminating null.
+    unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+    }
+    .map_err(io_error)?;
+    let name = String::from_utf16(&buf[..(len as usize).min(buf.len())])
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if name.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the computer name is empty",
+        ));
+    }
+    Ok(name)
+}
+#[cfg(not(windows))]
+pub fn computer_name() -> io::Result<String> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -516,6 +560,25 @@ mod tests {
             cfg!(windows),
             "a PID that names no process"
         );
+    }
+
+    #[test]
+    fn the_computer_name_is_the_os_host_name_on_windows() {
+        let name = computer_name();
+        if cfg!(windows) {
+            let name = name.expect("the computer name is readable");
+            assert!(!name.is_empty() && !name.contains('\0'), "{name:?}");
+            // The NetBIOS name Windows puts in COMPUTERNAME is the host name's first 15 characters, upper-cased.
+            if let Ok(netbios) = std::env::var("COMPUTERNAME") {
+                assert!(
+                    name.to_uppercase().starts_with(&netbios.to_uppercase()),
+                    "{name:?} vs {netbios:?}"
+                );
+            }
+            assert_eq!(computer_name().unwrap(), name, "stable");
+        } else {
+            assert_eq!(name.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        }
     }
 
     #[test]

@@ -90,6 +90,7 @@ fn the_table_declares_every_peer_command_and_each_declaration_lints() {
             "peer.deny",
             "peer.edit",
             "peer.list",
+            "peer.redial",
             "peer.regenerateKey",
             "peer.remove",
             "peer.setNetwork"
@@ -124,7 +125,7 @@ fn an_agents_gated_calls_only_request_and_return_at_once() {
     office(&rig);
     for (name, args) in [
         (ADD, json!({ "id": id_text(0x22), "name": "laptop" })),
-        (SET_NETWORK, json!({ "relay": "none" })),
+        (SET_NETWORK, json!({ "relay_on": true })),
         (REGENERATE_KEY, json!({})),
         (EDIT, json!({ "name": "office", "new_name": "work" })),
     ] {
@@ -244,7 +245,7 @@ fn a_human_deny_with_stop_asking_refuses_that_agents_later_requests() {
     )
     .unwrap();
     assert_eq!(denied["outcome"], "denied");
-    let refused = run(&rig, SET_NETWORK, json!({ "mdns": false }), &agent()).unwrap_err();
+    let refused = run(&rig, SET_NETWORK, json!({ "lan": false }), &agent()).unwrap_err();
     assert_eq!(refused.code(), ErrorCode::Conflict);
     assert!(
         refused.message().contains("until the daemon restarts"),
@@ -388,13 +389,13 @@ fn set_network_replaces_only_the_given_fields() {
     run(
         &rig,
         SET_NETWORK,
-        json!({ "port": "5000", "mdns": false }),
+        json!({ "port": "5000", "lan": true }),
         &human(),
     )
     .unwrap();
     let network = rig.ops.state.lock().unwrap().network.clone();
     assert_eq!(network.port, Some(5000));
-    assert!(!network.mdns);
+    assert!(network.lan);
     assert_eq!(network.relay, Helper::Default, "kept");
     run(
         &rig,
@@ -409,11 +410,15 @@ fn set_network_replaces_only_the_given_fields() {
         network.relay,
         Helper::Url("https://relay.example.com".to_string())
     );
-    assert!(!network.mdns, "kept");
+    assert!(network.lan, "kept");
     for args in [
         json!({}),
         json!({ "port": "0" }),
         json!({ "relay": "ftp://x" }),
+        json!({ "relay": "none" }),
+        json!({ "address_lookup": "none" }),
+        json!({ "lan_name": "two words" }),
+        json!({ "lan_name": "" }),
     ] {
         let refused = run(&rig, SET_NETWORK, args.clone(), &human()).unwrap_err();
         assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{args}");
@@ -447,7 +452,7 @@ fn peer_list_answers_the_whole_area_and_narrows_to_one_pc() {
     )
     .unwrap();
     rig.ops.with(|state| state.knocks.push(knock(pc(0x55))));
-    run(&rig, SET_NETWORK, json!({ "relay": "none" }), &agent()).unwrap();
+    run(&rig, SET_NETWORK, json!({ "relay_on": true }), &agent()).unwrap();
 
     let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
     let keys: Vec<&str> = listed
@@ -467,6 +472,8 @@ fn peer_list_answers_the_whole_area_and_narrows_to_one_pc() {
             "endpoint_error",
             "id",
             "knocks",
+            "name",
+            "nearby",
             "network",
             "pcs",
             "reason",
@@ -768,7 +775,7 @@ fn a_network_request_is_refused_while_the_settings_are_unknown() {
         state.network_unknown = true;
     });
     for caller in [agent(), human()] {
-        let refused = run(&rig, SET_NETWORK, json!({ "relay": "none" }), &caller).unwrap_err();
+        let refused = run(&rig, SET_NETWORK, json!({ "relay_on": true }), &caller).unwrap_err();
         assert_eq!(refused.code(), ErrorCode::Conflict, "{caller:?}");
         assert!(
             refused
@@ -863,12 +870,18 @@ fn the_app_state_serializes_like_the_peer_list_answer() {
         id: Some("id".to_string()),
         addresses: vec!["10.0.0.2:47120".to_string()],
         network: Some(PeerNetworkRow {
+            enabled: true,
+            lan: true,
+            relay_on: false,
+            relay: "default".to_string(),
+            direct: true,
             port: Some(1),
             listen_port: 2,
-            relay: "default".to_string(),
-            address_lookup: "none".to_string(),
-            mdns: false,
+            lookup_on: true,
+            address_lookup: "https://dns.example.net".to_string(),
+            lan_name: Some("office".to_string()),
         }),
+        name: Some("office".to_string()),
         endpoint: "up".to_string(),
         endpoint_error: Some("e".to_string()),
         pcs: vec![PeerPcRow {
@@ -883,11 +896,19 @@ fn the_app_state_serializes_like_the_peer_list_answer() {
                 id: "id-a".to_string(),
                 state: "live".to_string(),
             }],
+            last_connected_ms: Some(7),
         }],
         knocks: vec![PeerKnockRow {
             id: "k".to_string(),
+            name: Some("laptop".to_string()),
             count: 3,
             last_at_ms: 4,
+        }],
+        nearby: vec![PeerNearbyRow {
+            id: "n".to_string(),
+            name: None,
+            addresses: vec!["10.0.0.4:5000".to_string()],
+            last_seen_ms: 8,
         }],
         requests: vec![PeerRequestRow {
             request: "q".to_string(),
@@ -960,8 +981,8 @@ fn the_app_copy_carries_no_agent_rows() {
 #[test]
 fn an_approve_answer_names_the_network_fields_that_moved() {
     assert_eq!(
-        moved_fields(&Applied::NetworkMoved(vec!["relay", "mdns"])),
-        vec!["relay".to_string(), "mdns".to_string()]
+        moved_fields(&Applied::NetworkMoved(vec!["relay", "lan"])),
+        vec!["relay".to_string(), "lan".to_string()]
     );
     assert!(moved_fields(&Applied::Done).is_empty());
 }
@@ -990,7 +1011,7 @@ fn a_request_row_carries_the_question_the_dialog_shows() {
     run(&rig, REMOVE, json!({ "name": "office" }), &human()).unwrap();
     for (name, args) in [
         (ADD, json!({ "id": id_text(0x33), "name": "office" })),
-        (SET_NETWORK, json!({ "relay": "none" })),
+        (SET_NETWORK, json!({ "relay_on": true })),
         (REGENERATE_KEY, json!({})),
         (EDIT, json!({ "name": "home", "new_name": "house" })),
     ] {
@@ -1024,7 +1045,7 @@ fn a_request_row_carries_the_question_the_dialog_shows() {
     );
     assert!(add.contains("Approving adds it"), "{add}");
     let network = text_of("setNetwork", "Relay server");
-    assert!(network.contains("→ none"), "{network}");
+    assert!(network.contains("Relay server: off → on"), "{network}");
     let regenerate = text_of("regenerateKey", "new ID");
     assert!(
         regenerate.contains("every other PC must remove the old ID"),
@@ -1057,4 +1078,138 @@ fn a_request_rows_agent_name_is_made_visible_and_capped() {
     assert!(!name.contains('\u{202E}'), "{name:?}");
     assert!(name.contains('\u{FFFD}'), "{name:?}");
     assert!(name.starts_with('"') && name.ends_with("…\""), "{name:?}");
+}
+
+// ── S37 PC connection settings: the switch, the methods, the LAN name, redial ──
+
+#[test]
+fn set_network_takes_the_switch_the_method_flags_and_the_lan_name() {
+    let rig = rig();
+    run(
+        &rig,
+        SET_NETWORK,
+        json!({
+            "enabled": true, "lan": true, "relay_on": true, "direct": true, "lookup_on": true,
+            "address_lookup": "https://dns.example.net", "lan_name": "office"
+        }),
+        &human(),
+    )
+    .unwrap();
+    let network = rig.ops.state.lock().unwrap().network.clone();
+    assert!(
+        network.enabled && network.lan && network.relay_on && network.direct && network.lookup_on
+    );
+    assert_eq!(
+        network.address_lookup,
+        Helper::Url("https://dns.example.net".to_string())
+    );
+    assert_eq!(network.lan_name.as_deref(), Some("office"));
+    run(
+        &rig,
+        SET_NETWORK,
+        json!({ "lan_name": "default", "relay_on": false }),
+        &human(),
+    )
+    .unwrap();
+    let network = rig.ops.state.lock().unwrap().network.clone();
+    assert_eq!(
+        network.lan_name, None,
+        "default = back to the computer name"
+    );
+    assert!(
+        !network.relay_on && network.lan,
+        "only the named fields change"
+    );
+}
+
+/// An agent's `--enabled true` is a request of its own kind; nothing is applied.
+#[test]
+fn an_agents_turn_on_is_an_enable_request() {
+    let rig = rig();
+    let answer = run(&rig, SET_NETWORK, json!({ "enabled": true }), &agent()).unwrap();
+    assert_eq!(answer["outcome"], "requested");
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    assert_eq!(listed["requests"][0]["kind"], "enable");
+    assert!(!rig.ops.state.lock().unwrap().network.enabled);
+    let answer = run(&rig, SET_NETWORK, json!({ "lan_name": "office" }), &agent()).unwrap();
+    assert_eq!(
+        answer["outcome"], "requested",
+        "the LAN name is gated like any network change"
+    );
+    assert!(
+        rig.ops.calls().iter().all(|call| call != "setNetwork"),
+        "{:?}",
+        rig.ops.calls()
+    );
+}
+
+#[test]
+fn peer_list_shows_the_name_the_last_link_up_the_nearby_pcs_and_a_knocks_announced_name() {
+    use crate::link::peer::nearby::NearbyPc;
+    let rig = rig();
+    office(&rig);
+    let now = std::time::SystemTime::now();
+    rig.ops.with(|state| {
+        state.name = Some("DESKTOP-1".to_string());
+        state.last_connected.insert(pc(0x11), 1_700_000_000_000);
+        state.knocks = vec![knock(pc(0x33))];
+        state.nearby = vec![NearbyPc {
+            id: pc(0x33),
+            name: Some("laptop".to_string()),
+            addrs: vec!["192.168.0.9:5000".parse().unwrap()],
+            last_seen: now,
+        }];
+    });
+    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
+    assert_eq!(listed["name"], "DESKTOP-1");
+    assert_eq!(listed["pcs"][0]["last_connected_ms"], 1_700_000_000_000_i64);
+    assert_eq!(listed["knocks"][0]["name"], "laptop");
+    assert_eq!(listed["nearby"][0]["id"], id_text(0x33));
+    assert_eq!(
+        listed["nearby"][0]["addresses"],
+        json!(["192.168.0.9:5000"])
+    );
+    let network = &listed["network"];
+    for flag in ["enabled", "lan", "relay_on", "direct", "lookup_on"] {
+        assert_eq!(network[flag], false, "{flag} is off by default");
+    }
+}
+
+#[test]
+fn redial_is_open_to_agents_and_says_whether_it_was_needed() {
+    let rig = rig();
+    office(&rig);
+    let answer = run(&rig, REDIAL, json!({ "name": "office" }), &agent()).unwrap();
+    assert_eq!(answer["redial"], "requested");
+    rig.ops.with(|state| state.redial = Ok(Redialed::NotNeeded));
+    let answer = run(&rig, REDIAL, json!({ "id": id_text(0x11) }), &human()).unwrap();
+    assert_eq!(answer["redial"], "not_needed");
+    let unknown = run(&rig, REDIAL, json!({ "name": "nobody" }), &agent()).unwrap_err();
+    assert_eq!(unknown.code(), ErrorCode::NotFound);
+    assert_eq!(
+        rig.ops
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("redial"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn redial_with_the_peer_link_not_running_is_a_conflict_that_says_how_to_start_it() {
+    let rig = rig();
+    office(&rig);
+    rig.ops.with(|state| {
+        state.redial = Err(PeerError::Blocked(
+            super::super::runtime::LINK_NOT_RUNNING.to_string(),
+        ))
+    });
+    let refused = run(&rig, REDIAL, json!({ "name": "office" }), &agent()).unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert!(
+        refused.message().contains("Connect with other PCs"),
+        "{}",
+        refused.message()
+    );
 }

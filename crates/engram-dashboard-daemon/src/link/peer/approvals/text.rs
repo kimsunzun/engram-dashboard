@@ -18,6 +18,7 @@
 use std::net::SocketAddr;
 
 use super::super::id::PeerId;
+use super::super::runtime::LinkSettings;
 use super::super::trusted::{is_invisible, Helper, NetworkSettings, TrustedPeer};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -173,7 +174,6 @@ fn helper_text(lang: Lang, helper: &Helper) -> String {
             "n0's public servers (default)",
             "n0 공용 서버(기본값)",
         ),
-        Helper::None => pick(lang, "none", "없음"),
         Helper::Url(url) => url_text(url),
     }
 }
@@ -182,6 +182,24 @@ fn port_text(lang: Lang, port: Option<u16>) -> String {
     match port {
         Some(port) => port.to_string(),
         None => pick(lang, "default", "기본값"), // hangul-ok
+    }
+}
+
+fn lan_name_text(lang: Lang, name: Option<&str>) -> String {
+    match name {
+        Some(name) => quote(name),
+        None => pick(lang, "the computer name (default)", "컴퓨터 이름(기본값)"),
+    }
+}
+
+/// A method's switch with the value it uses: "on — {value}" while on, "off (kept: {value})" while off — a kept value never reads as
+///   in use.
+fn method_text(lang: Lang, on: bool, value: &str) -> String {
+    match (lang, on) {
+        (Lang::En, true) => format!("on — {value}"),
+        (Lang::En, false) => format!("off (kept: {value})"),
+        (Lang::Ko, true) => format!("켬 — {value}"),
+        (Lang::Ko, false) => format!("끔 (보관된 값: {value})"),
     }
 }
 
@@ -205,30 +223,45 @@ struct Labels {
     name: &'static str,
     id: &'static str,
     address: &'static str,
-    port: &'static str,
+    enabled: &'static str,
+    lan: &'static str,
+    relay_on: &'static str,
     relay: &'static str,
+    direct: &'static str,
+    port: &'static str,
+    lookup_on: &'static str,
     lookup: &'static str,
-    mdns: &'static str,
+    lan_name: &'static str,
 }
 
 const LABELS_EN: Labels = Labels {
     name: "PC name",
     id: "PC ID",
     address: "Direct address",
+    enabled: "Connect with other PCs",
+    lan: "Same network",
+    relay_on: "Relay server",
+    relay: "Relay server address",
+    direct: "External direct connection",
     port: "Listen port",
-    relay: "Relay server",
-    lookup: "Address lookup",
-    mdns: "Local network discovery (mDNS)",
+    lookup_on: "Address lookup server",
+    lookup: "Address lookup server address",
+    lan_name: "This PC's name on the same network",
 };
 
 const LABELS_KO: Labels = Labels {
     name: "PC 이름",
     id: "PC ID",
     address: "직접 주소",
+    enabled: "다른 PC와 연결",
+    lan: "같은 네트워크",
+    relay_on: "릴레이 서버",
+    relay: "릴레이 서버 주소",
+    direct: "외부 직접 연결",
     port: "수신 포트",
-    relay: "릴레이 서버",
-    lookup: "주소 조회",
-    mdns: "로컬 네트워크 탐색(mDNS)",
+    lookup_on: "주소 조회 서버",
+    lookup: "주소 조회 서버 주소",
+    lan_name: "같은 네트워크에 알리는 이 PC 이름",
 };
 
 fn labels(lang: Lang) -> &'static Labels {
@@ -251,19 +284,87 @@ fn peer_lines(lang: Lang, peer: &TrustedPeer) -> String {
     )
 }
 
+/// The settings as the accept-list question shows them: the switch, each method with the value it uses or keeps, the LAN name.
 fn network_lines(lang: Lang, network: &NetworkSettings) -> String {
     let l = labels(lang);
-    format!(
-        "{}: {}\n{}: {}\n{}: {}\n{}: {}",
-        l.port,
-        port_text(lang, network.port),
-        l.relay,
-        helper_text(lang, &network.relay),
-        l.lookup,
-        helper_text(lang, &network.address_lookup),
-        l.mdns,
-        on_off(lang, network.mdns)
-    )
+    let port = direct_port_text(lang, network);
+    [
+        format!("{}: {}", l.enabled, on_off(lang, network.enabled)),
+        format!("{}: {}", l.lan, on_off(lang, network.lan)),
+        format!(
+            "{}: {}",
+            l.relay_on,
+            method_text(lang, network.relay_on, &helper_text(lang, &network.relay))
+        ),
+        format!("{}: {}", l.direct, method_text(lang, network.direct, &port)),
+        format!(
+            "{}: {}",
+            l.lookup_on,
+            method_text(
+                lang,
+                network.lookup_on,
+                &helper_text(lang, &network.address_lookup)
+            )
+        ),
+        format!(
+            "{}: {}",
+            l.lan_name,
+            lan_name_text(lang, network.lan_name.as_deref())
+        ),
+    ]
+    .join("\n")
+}
+
+/// The port External direct opens with these settings — the number, also when it is the build's default.
+fn direct_port_text(lang: Lang, network: &NetworkSettings) -> String {
+    let port = network.fixed_port(LinkSettings::dev_build());
+    match lang {
+        Lang::En => format!("port {port}"),
+        Lang::Ko => format!("포트 {port}"), // hangul-ok
+    }
+}
+
+/// The methods that start when the switch goes on, one line each — or a line saying none is on.
+fn methods_starting(lang: Lang, network: &NetworkSettings) -> String {
+    let l = labels(lang);
+    let mut lines = Vec::new();
+    if network.lan {
+        lines.push(l.lan.to_string());
+    }
+    if network.relay_on {
+        lines.push(format!(
+            "{} — {}",
+            l.relay_on,
+            helper_text(lang, &network.relay)
+        ));
+    }
+    if network.direct {
+        lines.push(format!(
+            "{} — {}",
+            l.direct,
+            direct_port_text(lang, network)
+        ));
+    }
+    if network.lookup_on {
+        lines.push(format!(
+            "{} — {}",
+            l.lookup_on,
+            helper_text(lang, &network.address_lookup)
+        ));
+    }
+    if lines.is_empty() {
+        return pick(
+            lang,
+            "No connection method is on — nothing starts until one is turned on.",
+            "켜진 연결 방법이 없습니다 — 연결 방법을 하나 켜기 전에는 아무것도 시작되지 않습니다.", // hangul-ok
+        );
+    }
+    let head = pick(
+        lang,
+        "Connection methods that start:",
+        "시작되는 연결 방법:",
+    ); // hangul-ok
+    format!("{head}\n{}", lines.join("\n"))
 }
 
 /// What the agent's change does, as the question shows it (approvals fills it from the state at request time).
@@ -279,6 +380,8 @@ pub(crate) enum Asked<'a> {
         from: &'a NetworkSettings,
         patch: &'a NetworkPatch,
     },
+    /// A network change naming only `enabled: true` — the switch, asked as its own question.
+    Enable { from: &'a NetworkSettings },
     RegenerateKey {
         /// The adopt question is open — this abandons the saved identity instead.
         instead_of_adopting: bool,
@@ -297,6 +400,7 @@ impl Asked<'_> {
         match self {
             Asked::Add { .. } => "add",
             Asked::SetNetwork { .. } => "setNetwork",
+            Asked::Enable { .. } => "enable",
             Asked::RegenerateKey { .. } => "regenerateKey",
             Asked::Rename { .. } => "rename",
         }
@@ -389,35 +493,89 @@ fn change_text(
             )
         }
         Asked::SetNetwork { from, patch } => {
-            // Every field the request names, from → to — also one equal now: the human sees each value approving will write.
+            // ADR-0394 decision 6: every field the request names, from → to — also one equal now: the human sees each value approving
+            //   will write. One explicit line per `NetworkPatch` field (all-`Option`, so a field left out here would compile silently).
+            //   A method switched on shows what it contacts or opens ("on — {server|port}"), from the settings approving makes.
+            let next = patch.applied_to(from);
             let mut lines = Vec::new();
-            if let Some(port) = patch.port {
-                lines.push(format!("{}: {} → {}", l.port, port_text(lang, from.port), port_text(lang, port)));
+            let line = |label: &str, from: String, to: String| format!("{label}: {from} → {to}");
+            if let Some(enabled) = patch.enabled {
+                lines.push(line(l.enabled, on_off(lang, from.enabled), on_off(lang, enabled)));
             }
-            if let Some(relay) = &patch.relay {
-                lines.push(format!("{}: {} → {}", l.relay, helper_text(lang, &from.relay), helper_text(lang, relay)));
+            if let Some(lan) = patch.lan {
+                lines.push(line(l.lan, on_off(lang, from.lan), on_off(lang, lan)));
             }
-            if let Some(lookup) = &patch.address_lookup {
-                lines.push(format!(
-                    "{}: {} → {}",
-                    l.lookup,
-                    helper_text(lang, &from.address_lookup),
-                    helper_text(lang, lookup)
+            if let Some(relay_on) = patch.relay_on {
+                lines.push(line(
+                    l.relay_on,
+                    on_off(lang, from.relay_on),
+                    method_text(lang, relay_on, &helper_text(lang, &next.relay)),
                 ));
             }
-            if let Some(mdns) = patch.mdns {
-                lines.push(format!("{}: {} → {}", l.mdns, on_off(lang, from.mdns), on_off(lang, mdns)));
+            if let Some(relay) = &patch.relay {
+                lines.push(line(l.relay, helper_text(lang, &from.relay), helper_text(lang, relay)));
+            }
+            if let Some(direct) = patch.direct {
+                lines.push(line(
+                    l.direct,
+                    on_off(lang, from.direct),
+                    method_text(lang, direct, &direct_port_text(lang, &next)),
+                ));
+            }
+            if let Some(port) = patch.port {
+                lines.push(line(l.port, port_text(lang, from.port), port_text(lang, port)));
+            }
+            if let Some(lookup_on) = patch.lookup_on {
+                lines.push(line(
+                    l.lookup_on,
+                    on_off(lang, from.lookup_on),
+                    method_text(lang, lookup_on, &helper_text(lang, &next.address_lookup)),
+                ));
+            }
+            if let Some(lookup) = &patch.address_lookup {
+                lines.push(line(
+                    l.lookup,
+                    helper_text(lang, &from.address_lookup),
+                    helper_text(lang, lookup),
+                ));
+            }
+            if let Some(lan_name) = &patch.lan_name {
+                lines.push(line(
+                    l.lan_name,
+                    lan_name_text(lang, from.lan_name.as_deref()),
+                    lan_name_text(lang, lan_name.as_deref()),
+                ));
+            }
+            let mut detail = lines.join("\n");
+            // A change that turns the switch on starts every method on in the result — also ones it does not name (kept on).
+            if patch.turns_on(from) {
+                detail.push_str("\n\n");
+                detail.push_str(&methods_starting(lang, &next));
             }
             (
                 allow_heading(lang, &who, "change the network settings", "네트워크 설정을 변경하"),
-                lines.join("\n"),
+                detail,
                 pick(
                     lang,
-                    "Approving restarts the peer link with these settings. Relay and address-lookup servers see this PC's ID and public address.",
-                    "승인하면 이 설정으로 피어 링크가 다시 시작됩니다. 릴레이 서버와 주소 조회 서버는 이 PC의 ID와 공인 주소를 봅니다.", // hangul-ok
+                    "Approving applies these settings; a change of a connection method, the port or a server restarts the peer link. Relay and address-lookup servers see this PC's ID and public address.",
+                    "승인하면 이 설정이 적용됩니다. 연결 방법·포트·서버를 바꾸면 피어 링크가 다시 시작됩니다. 릴레이 서버와 주소 조회 서버는 이 PC의 ID와 공인 주소를 봅니다.", // hangul-ok
                 ),
             )
         }
+        Asked::Enable { from } => (
+            allow_heading(
+                lang,
+                &who,
+                "turn on connecting with other PCs",
+                "다른 PC와 연결을 켜",
+            ),
+            methods_starting(lang, from),
+            pick(
+                lang,
+                "Approving turns on connecting with other PCs: this PC links with the PCs on its trusted list through these methods, and relay and address-lookup servers among them see this PC's ID and public address.",
+                "승인하면 다른 PC와 연결이 켜집니다: 이 PC가 이 연결 방법으로 신뢰 목록의 PC와 연결하고, 그중 릴레이 서버와 주소 조회 서버는 이 PC의 ID와 공인 주소를 봅니다.", // hangul-ok
+            ),
+        ),
         Asked::RegenerateKey {
             instead_of_adopting: false,
         } => (
@@ -563,16 +721,24 @@ pub(crate) fn accept_list_question(
             body.push_str("\n\n");
             body.push_str(&network_lines(lang, network));
         }
-        let allows = match corrupt {
-            false => pick(
+        // "Turns peer links on" only where accepting does: the settings shown have the switch and a method on (a damaged file restarts
+        //   from the defaults, whose switch is off).
+        let enabled = !corrupt && network.is_some_and(NetworkSettings::runs);
+        let allows = match (corrupt, enabled) {
+            (false, true) => pick(
                 lang,
                 "Accepting turns peer links on with this list as it is now. Peer links stay off until it is accepted.",
                 "받아들이면 지금 이 목록 그대로 피어 링크가 켜집니다. 받아들이기 전에는 피어 링크가 꺼져 있습니다.", // hangul-ok
             ),
-            true => pick(
+            (false, false) => pick(
                 lang,
-                "Accepting starts an empty list with default network settings (the damaged file is set aside). Peer links stay off until then.",
-                "받아들이면 빈 목록과 기본 네트워크 설정으로 시작합니다(손상된 파일은 따로 보관). 그 전에는 피어 링크가 꺼져 있습니다.", // hangul-ok
+                "Accepting keeps this list as it is now. Peer links stay off until \u{201C}Connect with other PCs\u{201D} and a connection method are turned on.",
+                "받아들이면 지금 이 목록 그대로 유지됩니다. \u{300C}다른 PC와 연결\u{300D}과 연결 방법을 켜기 전에는 피어 링크가 꺼져 있습니다.", // hangul-ok
+            ),
+            (true, _) => pick(
+                lang,
+                "Accepting starts an empty list with default network settings (the damaged file is set aside). Peer links stay off until \u{201C}Connect with other PCs\u{201D} and a connection method are turned on.",
+                "받아들이면 빈 목록과 기본 네트워크 설정으로 시작합니다(손상된 파일은 따로 보관). \u{300C}다른 PC와 연결\u{300D}과 연결 방법을 켜기 전에는 피어 링크가 꺼져 있습니다.", // hangul-ok
             ),
         };
         let footer = match lang {

@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::id::{decode_hex32, PeerId};
+use super::runtime::LinkSettings;
 use crate::file_hooks::OS_HOOKS;
 
 /// Default UDP listen port while `network.port` is absent — release builds.
@@ -78,38 +79,52 @@ pub(crate) enum Permission {
     Mail,
 }
 
-/// How this PC reaches others.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// How this PC reaches others. ★Every switch is off by default★ — the master switch `enabled` and the four connection methods; the
+///   endpoint runs only while `enabled` and at least one method are on ([`NetworkSettings::runs`]). A method switched off keeps its
+///   value (relay URL, port, lookup URL), used again when it is switched back on.
+// ADR-0463
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct NetworkSettings {
-    /// UDP listen port; absent = [`NetworkSettings::listen_port`]'s default.
+    /// Connect with other PCs — nothing runs while off.
+    #[serde(default)]
+    pub(crate) enabled: bool,
+    /// Same network: announce this PC (and its LAN name) and find nearby PCs by mDNS.
+    #[serde(default)]
+    pub(crate) lan: bool,
+    #[serde(default)]
+    pub(crate) relay_on: bool,
+    #[serde(default)]
+    pub(crate) relay: Helper,
+    /// External direct connection: listen on the fixed port ([`NetworkSettings::listen_port`]) and dial each PC's typed address.
+    #[serde(default)]
+    pub(crate) direct: bool,
+    /// The fixed UDP listen port; absent = the build's default ([`NetworkSettings::fixed_port`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) port: Option<u16>,
     #[serde(default)]
-    pub(crate) relay: Helper,
+    pub(crate) lookup_on: bool,
     #[serde(default)]
     pub(crate) address_lookup: Helper,
-    #[serde(default = "mdns_default")]
-    pub(crate) mdns: bool,
-}
-
-fn mdns_default() -> bool {
-    true
-}
-
-impl Default for NetworkSettings {
-    fn default() -> Self {
-        Self {
-            port: None,
-            relay: Helper::Default,
-            address_lookup: Helper::Default,
-            mdns: true,
-        }
-    }
+    /// This PC's name on the same network; absent = the computer name ([`lan_name`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lan_name: Option<String>,
 }
 
 impl NetworkSettings {
-    /// The port to listen on — `port` if set, else the build's default (`dev` = the `.engram-dev` data root).
-    pub(crate) fn listen_port(&self, dev: bool) -> u16 {
+    /// At least one connection method is on.
+    pub(crate) fn any_method(&self) -> bool {
+        self.lan || self.relay_on || self.direct || self.lookup_on
+    }
+
+    /// The endpoint runs with these settings (the peer state must also be ready). With every method off nothing could reach it, so
+    ///   nothing runs.
+    // ADR-0463 decision 1
+    pub(crate) fn runs(&self) -> bool {
+        self.enabled && self.any_method()
+    }
+
+    /// The port External direct listens on — `port` if set, else the build's default (`dev` = the `.engram-dev` data root).
+    pub(crate) fn fixed_port(&self, dev: bool) -> u16 {
         self.port.unwrap_or(if dev {
             DEV_DEFAULT_PORT
         } else {
@@ -117,7 +132,42 @@ impl NetworkSettings {
         })
     }
 
-    /// The form rules a stored file is read by (the URLs' own form is [`Helper::parse`]'s, at deserialization).
+    /// The port the endpoint binds: the fixed one only while External direct is on, else 0 (the OS picks one).
+    // ADR-0463 decision 3
+    pub(crate) fn listen_port(&self, dev: bool) -> u16 {
+        if self.direct {
+            self.fixed_port(dev)
+        } else {
+            0
+        }
+    }
+
+    /// The relay the endpoint uses — `None` while its method is off (the kept value is not used).
+    pub(crate) fn active_relay(&self) -> Option<&Helper> {
+        self.relay_on.then_some(&self.relay)
+    }
+
+    /// The lookup server the endpoint uses — `None` while its method is off.
+    pub(crate) fn active_lookup(&self) -> Option<&Helper> {
+        self.lookup_on.then_some(&self.address_lookup)
+    }
+
+    /// What the endpoint reaches out with when the switch is on: each method, and of a method on, the server it contacts or the port it
+    ///   opens. The LAN name is not part of it (it is shown on its own line, and changes live).
+    pub(crate) fn exposure(&self) -> Exposure {
+        Exposure {
+            lan: self.lan,
+            relay: self.active_relay().cloned(),
+            direct: self
+                .direct
+                .then(|| self.fixed_port(LinkSettings::dev_build())),
+            lookup: self.active_lookup().cloned(),
+        }
+    }
+
+    /// The form rules a stored file is read by (the URLs' own form is [`Helper::parse`]'s, at deserialization). The LAN name is not
+    ///   checked here — a stored name that breaks [`check_name`] is ignored where it is used ([`lan_name`]), so it cannot turn the
+    ///   list corrupt.
     fn check(&self) -> Result<(), String> {
         if self.port == Some(0) {
             return Err("the listen port must not be 0".to_string());
@@ -125,31 +175,107 @@ impl NetworkSettings {
         Ok(())
     }
 
-    /// Each helper URL through the link adapter's own parse for its role (transport `iroh::check_relay_url` / `check_lookup_url`).
+    /// Each helper URL — also one kept while its method is off — through the link adapter's own parse for its role (transport
+    ///   `iroh::check_relay_url` / `check_lookup_url`).
     ///   ★Run on writes, not on load★: a later adapter or `url` upgrade that parses more strictly must not turn a stored list corrupt
     ///   (peers dropped, settings reset) — the store calls it when the settings change, and the endpoint build is where a stored setting
     ///   the adapter refuses shows up (an endpoint error).
     pub(crate) fn check_for_endpoint(&self) -> Result<(), String> {
-        if let Helper::Url(url) = &self.relay {
-            engram_dashboard_transport::iroh::check_relay_url(url)?;
-        }
-        if let Helper::Url(url) = &self.address_lookup {
-            engram_dashboard_transport::iroh::check_lookup_url(url)?;
-        }
-        Ok(())
+        check_helpers(Some(&self.relay), Some(&self.address_lookup))
     }
+}
+
+/// The relay and lookup URLs given through the link adapter's own parse for each role.
+pub(crate) fn check_helpers(relay: Option<&Helper>, lookup: Option<&Helper>) -> Result<(), String> {
+    if let Some(Helper::Url(url)) = relay {
+        engram_dashboard_transport::iroh::check_relay_url(url)?;
+    }
+    if let Some(Helper::Url(url)) = lookup {
+        engram_dashboard_transport::iroh::check_lookup_url(url)?;
+    }
+    Ok(())
+}
+
+/// [`NetworkSettings::exposure`] — the methods that run and what each contacts or opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Exposure {
+    pub(crate) lan: bool,
+    /// The relay server, while relay is on.
+    pub(crate) relay: Option<Helper>,
+    /// The port it listens on — the effective one (`port`, else the build's default) — while External direct is on.
+    pub(crate) direct: Option<u16>,
+    /// The lookup server, while lookup is on.
+    pub(crate) lookup: Option<Helper>,
+}
+
+/// An approved network request may turn the switch on only as its question showed: `asked` = the settings the question was written
+///   from, `now` = the settings the approval is applied to. A request that turns it on now must have turned it on when asked (else the
+///   question listed nothing as starting — the switch was on then and went off since), and must start the same methods and servers.
+///   Checked under the store lock in the same step as the write, so nothing moves in between.
+// ADR-0394 decision 6: approving never starts a method or contacts a server the question did not show.
+pub(crate) fn check_as_asked(
+    patch: &NetworkPatch,
+    asked: &NetworkSettings,
+    now: &NetworkSettings,
+) -> Result<(), String> {
+    if !patch.turns_on(now) {
+        return Ok(());
+    }
+    if !patch.turns_on(asked) {
+        return Err("connecting with other PCs was on when this request was asked and is off now, so approving would turn it on without the question having shown what starts — nothing was applied; ask again".to_string());
+    }
+    if patch.applied_to(asked).exposure() != patch.applied_to(now).exposure() {
+        return Err("the connection methods or their servers changed after this request was asked, so turning on would start something the question did not show — nothing was applied; ask again".to_string());
+    }
+    Ok(())
+}
+
+/// The longest LAN name this PC announces and shows, in bytes — a display choice (iroh's own cap is 245).
+pub(crate) const MAX_LAN_NAME_BYTES: usize = 63;
+
+/// This PC's name on the same network: `lan_name` if it is a valid PC name, else the computer name with the characters a PC name may
+///   not have dropped, else `PC-` + the ID end; cut to [`MAX_LAN_NAME_BYTES`] at a complete character. `None` only while there is no
+///   ID yet.
+// ADR-0465 decision 5: never empty.
+pub(crate) fn lan_name(
+    network: &NetworkSettings,
+    computer: Option<&str>,
+    id: Option<PeerId>,
+) -> Option<String> {
+    let chosen = network
+        .lan_name
+        .as_deref()
+        .filter(|name| check_name(name).is_ok())
+        .map(str::to_string)
+        .or_else(|| {
+            let cleaned: String = computer?
+                .chars()
+                .filter(|c| *c != '@' && !c.is_whitespace() && !c.is_control() && !is_invisible(*c))
+                .collect();
+            (!cleaned.is_empty()).then_some(cleaned)
+        })
+        .or_else(|| id.map(|id| format!("PC-{}", id.end())))?;
+    Some(chosen[..chosen.floor_char_boundary(MAX_LAN_NAME_BYTES)].to_string())
 }
 
 /// The network fields a change names — `None` leaves that field as the settings have it when the change is applied. The store merges
 ///   it with the settings of that moment under its lock ([`super::store::PeerStore::patch_network`]), so two changes to different
 ///   fields never undo each other.
+// ADR-0394 decision 6: a new field needs its own line in `approvals/text.rs` `change_text` — this struct is all-`Option`, so a field
+//   missing there compiles and the question silently leaves out a value it would write.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct NetworkPatch {
+    pub(crate) enabled: Option<bool>,
+    pub(crate) lan: Option<bool>,
+    pub(crate) relay_on: Option<bool>,
+    pub(crate) relay: Option<Helper>,
+    pub(crate) direct: Option<bool>,
     /// `Some(None)` = back to the build's default port.
     pub(crate) port: Option<Option<u16>>,
-    pub(crate) relay: Option<Helper>,
+    pub(crate) lookup_on: Option<bool>,
     pub(crate) address_lookup: Option<Helper>,
-    pub(crate) mdns: Option<bool>,
+    /// `Some(None)` = back to the computer name.
+    pub(crate) lan_name: Option<Option<String>>,
 }
 
 impl NetworkPatch {
@@ -157,82 +283,130 @@ impl NetworkPatch {
         *self == Self::default()
     }
 
+    /// Names only `enabled: true` — the turn-on request, asked with its own question (approvals `Kind::Enable`).
+    pub(crate) fn is_enable_only(&self) -> bool {
+        *self
+            == Self {
+                enabled: Some(true),
+                ..Self::default()
+            }
+    }
+
+    /// Turns the switch on over `from` (it was off there).
+    pub(crate) fn turns_on(&self, from: &NetworkSettings) -> bool {
+        !from.enabled && self.enabled == Some(true)
+    }
+
     /// `base` with the named fields replaced.
     pub(crate) fn applied_to(&self, base: &NetworkSettings) -> NetworkSettings {
         let mut network = base.clone();
-        if let Some(port) = self.port {
-            network.port = port;
+        if let Some(enabled) = self.enabled {
+            network.enabled = enabled;
+        }
+        if let Some(lan) = self.lan {
+            network.lan = lan;
+        }
+        if let Some(relay_on) = self.relay_on {
+            network.relay_on = relay_on;
         }
         if let Some(relay) = &self.relay {
             network.relay = relay.clone();
         }
+        if let Some(direct) = self.direct {
+            network.direct = direct;
+        }
+        if let Some(port) = self.port {
+            network.port = port;
+        }
+        if let Some(lookup_on) = self.lookup_on {
+            network.lookup_on = lookup_on;
+        }
         if let Some(lookup) = &self.address_lookup {
             network.address_lookup = lookup.clone();
         }
-        if let Some(mdns) = self.mdns {
-            network.mdns = mdns;
+        if let Some(lan_name) = &self.lan_name {
+            network.lan_name = lan_name.clone();
         }
         network
     }
 
     /// The fields this patch names.
     pub(crate) fn named(&self) -> Vec<&'static str> {
-        let mut named = Vec::new();
-        if self.port.is_some() {
-            named.push("port");
-        }
-        if self.relay.is_some() {
-            named.push("relay");
-        }
-        if self.address_lookup.is_some() {
-            named.push("address_lookup");
-        }
-        if self.mdns.is_some() {
-            named.push("mdns");
-        }
-        named
+        let base = NetworkSettings::default();
+        self.fields(&base, &base)
+            .into_iter()
+            .filter(|(_, named, _)| *named)
+            .map(|(field, _, _)| field)
+            .collect()
     }
 
     /// The named fields whose value in `now` differs from `then` — what changed under a patch between two moments.
     pub(crate) fn moved(&self, then: &NetworkSettings, now: &NetworkSettings) -> Vec<&'static str> {
-        let mut moved = Vec::new();
-        if self.port.is_some() && then.port != now.port {
-            moved.push("port");
-        }
-        if self.relay.is_some() && then.relay != now.relay {
-            moved.push("relay");
-        }
-        if self.address_lookup.is_some() && then.address_lookup != now.address_lookup {
-            moved.push("address_lookup");
-        }
-        if self.mdns.is_some() && then.mdns != now.mdns {
-            moved.push("mdns");
-        }
-        moved
+        self.fields(then, now)
+            .into_iter()
+            .filter(|(_, named, moved)| *named && *moved)
+            .map(|(field, _, _)| field)
+            .collect()
+    }
+
+    /// Every field: its name, whether this patch names it, and whether it differs between `then` and `now`.
+    fn fields(
+        &self,
+        then: &NetworkSettings,
+        now: &NetworkSettings,
+    ) -> [(&'static str, bool, bool); 9] {
+        [
+            (
+                "enabled",
+                self.enabled.is_some(),
+                then.enabled != now.enabled,
+            ),
+            ("lan", self.lan.is_some(), then.lan != now.lan),
+            (
+                "relay_on",
+                self.relay_on.is_some(),
+                then.relay_on != now.relay_on,
+            ),
+            ("relay", self.relay.is_some(), then.relay != now.relay),
+            ("direct", self.direct.is_some(), then.direct != now.direct),
+            ("port", self.port.is_some(), then.port != now.port),
+            (
+                "lookup_on",
+                self.lookup_on.is_some(),
+                then.lookup_on != now.lookup_on,
+            ),
+            (
+                "address_lookup",
+                self.address_lookup.is_some(),
+                then.address_lookup != now.address_lookup,
+            ),
+            (
+                "lan_name",
+                self.lan_name.is_some(),
+                then.lan_name != now.lan_name,
+            ),
+        ]
     }
 }
 
-/// A helper server choice (relay or address lookup), stored as `"default"` | `"none"` | a URL.
+/// A helper server choice (relay or address lookup), stored as `"default"` | a URL. Whether the role is on is its flag in
+///   [`NetworkSettings`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub(crate) enum Helper {
     /// n0's public servers.
     #[default]
     Default,
-    /// Nothing is contacted for this role.
-    None,
     /// The user's own server.
     Url(String),
 }
 
 impl Helper {
-    /// `"default"`, `"none"`, or an `http://` / `https://` URL with a real host ([`authority_ok`]), no whitespace or control
-    ///   characters, at most 2048 bytes.
+    /// `"default"`, or an `http://` / `https://` URL with a real host ([`authority_ok`]), no whitespace or control characters, at most
+    ///   2048 bytes.
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
-        match text {
-            "default" => return Ok(Self::Default),
-            "none" => return Ok(Self::None),
-            _ => {}
+        if text == "default" {
+            return Ok(Self::Default);
         }
         let rest = text
             .strip_prefix("https://")
@@ -242,7 +416,7 @@ impl Helper {
             || !authority.is_some_and(authority_ok)
             || text.chars().any(|c| c.is_whitespace() || c.is_control())
         {
-            return Err("a helper server is \"default\", \"none\" or an http(s) URL".to_string());
+            return Err("a helper server is \"default\" or an http(s) URL (its method's own switch turns it off)".to_string());
         }
         Ok(Self::Url(text.to_string()))
     }
@@ -300,10 +474,16 @@ fn authority_ok(authority: &str) -> bool {
     host_ok && port_ok
 }
 
+/// The stored form. A stored `"none"` (a development file of the shape before the method flags) reads as `Default` — the flag of its
+///   method, absent in such a file, is off.
+// ADR-0463 decision 2 · ADR-0398: no migration for an unshipped format — this one arm only.
 impl TryFrom<String> for Helper {
     type Error = String;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
+        if text == "none" {
+            return Ok(Helper::Default);
+        }
         Helper::parse(&text)
     }
 }
@@ -312,7 +492,6 @@ impl From<Helper> for String {
     fn from(helper: Helper) -> Self {
         match helper {
             Helper::Default => "default".to_string(),
-            Helper::None => "none".to_string(),
             Helper::Url(url) => url,
         }
     }
@@ -608,9 +787,20 @@ mod tests {
     }
 
     #[test]
-    fn helpers_are_default_none_or_an_http_url() {
+    fn helpers_are_default_or_an_http_url_and_a_stored_none_reads_as_default() {
         assert_eq!(Helper::parse("default"), Ok(Helper::Default));
-        assert_eq!(Helper::parse("none"), Ok(Helper::None));
+        assert!(
+            Helper::parse("none").is_err(),
+            "a method is switched off by its flag"
+        );
+        assert_eq!(
+            serde_json::from_str::<Helper>("\"none\"").unwrap(),
+            Helper::Default
+        );
+        assert_eq!(
+            serde_json::to_string(&Helper::Default).unwrap(),
+            "\"default\""
+        );
         assert_eq!(
             Helper::parse("https://relay.example.net"),
             Ok(Helper::Url("https://relay.example.net".to_string()))
@@ -662,13 +852,13 @@ mod tests {
     }
 
     #[test]
-    fn the_listen_port_defaults_differ_between_dev_and_release() {
+    fn the_fixed_port_defaults_differ_between_dev_and_release() {
         let mut network = NetworkSettings::default();
-        assert_eq!(network.listen_port(false), RELEASE_DEFAULT_PORT);
-        assert_eq!(network.listen_port(true), DEV_DEFAULT_PORT);
+        assert_eq!(network.fixed_port(false), RELEASE_DEFAULT_PORT);
+        assert_eq!(network.fixed_port(true), DEV_DEFAULT_PORT);
         assert_ne!(RELEASE_DEFAULT_PORT, DEV_DEFAULT_PORT);
         network.port = Some(5000);
-        assert_eq!(network.listen_port(true), 5000);
+        assert_eq!(network.fixed_port(true), 5000);
         network.port = Some(0);
         assert!(network.check().is_err());
         network.port = None;
@@ -683,6 +873,57 @@ mod tests {
     }
 
     #[test]
+    fn the_listen_port_is_fixed_only_while_external_direct_is_on() {
+        let mut network = NetworkSettings {
+            port: Some(5000),
+            ..NetworkSettings::default()
+        };
+        assert_eq!(network.listen_port(false), 0, "the OS picks one");
+        network.direct = true;
+        assert_eq!(network.listen_port(false), 5000);
+        network.port = None;
+        assert_eq!(network.listen_port(true), DEV_DEFAULT_PORT);
+    }
+
+    #[test]
+    fn the_endpoint_runs_only_with_the_switch_and_a_method_on() {
+        let mut network = NetworkSettings::default();
+        assert!(!network.runs(), "all off by default");
+        network.enabled = true;
+        assert!(!network.runs(), "no method on");
+        for method in 0..4 {
+            let mut one = network.clone();
+            match method {
+                0 => one.lan = true,
+                1 => one.relay_on = true,
+                2 => one.direct = true,
+                _ => one.lookup_on = true,
+            }
+            assert!(one.runs(), "method {method}");
+            one.enabled = false;
+            assert!(!one.runs(), "switch off, method {method} on");
+        }
+    }
+
+    #[test]
+    fn a_helper_kept_while_its_method_is_off_is_not_used() {
+        let mut network = NetworkSettings {
+            relay: Helper::Url("https://relay.example.net".to_string()),
+            address_lookup: Helper::Default,
+            ..NetworkSettings::default()
+        };
+        assert_eq!(network.active_relay(), None);
+        assert_eq!(network.active_lookup(), None);
+        network.relay_on = true;
+        network.lookup_on = true;
+        assert_eq!(
+            network.active_relay(),
+            Some(&Helper::Url("https://relay.example.net".to_string()))
+        );
+        assert_eq!(network.active_lookup(), Some(&Helper::Default));
+    }
+
+    #[test]
     fn the_body_round_trips_with_defaults_filled_in() {
         let list = TrustedList {
             peers: vec![TrustedPeer {
@@ -690,17 +931,200 @@ mod tests {
                 ..peer(1, "home")
             }],
             network: NetworkSettings {
+                enabled: true,
+                lan: true,
+                relay_on: false,
+                relay: Helper::Url("https://relay.example.net".to_string()),
+                direct: true,
                 port: Some(5000),
-                relay: Helper::None,
+                lookup_on: true,
                 address_lookup: Helper::Url("https://dns.example.net".to_string()),
-                mdns: false,
+                lan_name: Some("office".to_string()),
             },
         };
         let body = body_of(&list).unwrap();
         assert_eq!(serde_json::from_str::<TrustedList>(&body).unwrap(), list);
         let bare: TrustedList = serde_json::from_str("{}").unwrap();
         assert_eq!(bare, TrustedList::default());
-        assert!(bare.network.mdns);
+        assert!(!bare.network.enabled && !bare.network.any_method());
+    }
+
+    #[test]
+    fn a_body_of_the_shape_before_the_flags_reads_with_every_switch_off() {
+        let body = r#"{"peers":[],"network":{"port":5000,"relay":"none","address_lookup":"https://dns.example.net","mdns":true}}"#;
+        let list: TrustedList = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            list.network,
+            NetworkSettings {
+                port: Some(5000),
+                relay: Helper::Default,
+                address_lookup: Helper::Url("https://dns.example.net".to_string()),
+                ..NetworkSettings::default()
+            },
+            "mdns is ignored, none reads as default, every flag is off"
+        );
+        assert!(
+            !body_of(&list).unwrap().contains("mdns"),
+            "gone at the next save"
+        );
+    }
+
+    #[test]
+    fn the_lan_name_falls_back_to_the_computer_name_then_the_id_end() {
+        let mut network = NetworkSettings::default();
+        assert_eq!(lan_name(&network, None, None), None, "no ID yet");
+        assert_eq!(
+            lan_name(&network, None, Some(id(0xAB))).as_deref(),
+            Some("PC-abababab")
+        );
+        assert_eq!(
+            lan_name(&network, Some("DESKTOP 1@x\u{200B}"), Some(id(1))).as_deref(),
+            Some("DESKTOP1x"),
+            "the computer name with what a PC name may not have dropped"
+        );
+        assert_eq!(
+            lan_name(&network, Some(" @ "), Some(id(1))).as_deref(),
+            Some("PC-01010101"),
+            "nothing left of the computer name"
+        );
+        network.lan_name = Some("office".to_string());
+        assert_eq!(
+            lan_name(&network, Some("DESKTOP"), Some(id(1))).as_deref(),
+            Some("office")
+        );
+        network.lan_name = Some("bad name".to_string());
+        assert_eq!(
+            lan_name(&network, Some("DESKTOP"), Some(id(1))).as_deref(),
+            Some("DESKTOP"),
+            "a stored name that breaks the rules is ignored"
+        );
+        // 62 ASCII bytes, then a 3-byte character that would end past the cap.
+        network.lan_name = Some(format!("{}\u{C0AC}x", "n".repeat(62)));
+        let cut = lan_name(&network, None, Some(id(1))).unwrap();
+        assert_eq!(cut, "n".repeat(62), "cut at a complete character");
+    }
+
+    #[test]
+    fn a_turn_on_must_start_what_its_question_listed() {
+        let asked = NetworkSettings {
+            relay_on: true,
+            ..NetworkSettings::default()
+        };
+        let enable = NetworkPatch {
+            enabled: Some(true),
+            ..NetworkPatch::default()
+        };
+        assert!(check_as_asked(&enable, &asked, &asked).is_ok());
+        // A kept value changing does not matter while its method is off; the LAN name is not part of what starts.
+        let renamed = NetworkSettings {
+            lan_name: Some("office".to_string()),
+            address_lookup: Helper::Url("https://dns.example.net".to_string()),
+            ..asked.clone()
+        };
+        assert!(check_as_asked(&enable, &asked, &renamed).is_ok());
+        for moved in [
+            NetworkSettings {
+                lookup_on: true,
+                ..asked.clone()
+            },
+            NetworkSettings {
+                lan: true,
+                ..asked.clone()
+            },
+            NetworkSettings {
+                direct: true,
+                ..asked.clone()
+            },
+            NetworkSettings {
+                relay: Helper::Url("https://relay.example.net".to_string()),
+                ..asked.clone()
+            },
+        ] {
+            assert!(
+                check_as_asked(&enable, &asked, &moved).is_err(),
+                "{moved:?}"
+            );
+        }
+        // A field the request names itself is what the question showed, whatever it is now.
+        let mixed = NetworkPatch {
+            lookup_on: Some(false),
+            ..enable.clone()
+        };
+        let lookup_now = NetworkSettings {
+            lookup_on: true,
+            ..asked.clone()
+        };
+        assert!(check_as_asked(&mixed, &asked, &lookup_now).is_ok());
+        // On when asked and off by the approval: the question showed nothing as starting — refused.
+        let on = NetworkSettings {
+            enabled: true,
+            ..asked.clone()
+        };
+        assert!(check_as_asked(&enable, &on, &asked).is_err());
+        assert!(check_as_asked(&mixed, &on, &lookup_now).is_err());
+        // On then and on now: not a turn-on, not checked here (the moved fields are reported instead).
+        let on_now = NetworkSettings {
+            enabled: true,
+            ..lookup_now.clone()
+        };
+        assert!(check_as_asked(&enable, &on, &on_now).is_ok());
+        // The port compared is the one listened on: the default spelled out is the same port.
+        let direct = NetworkSettings {
+            direct: true,
+            ..asked.clone()
+        };
+        let spelled = NetworkSettings {
+            port: Some(direct.fixed_port(LinkSettings::dev_build())),
+            ..direct.clone()
+        };
+        assert!(check_as_asked(&enable, &direct, &spelled).is_ok());
+        let other_port = NetworkSettings {
+            port: Some(1),
+            ..direct.clone()
+        };
+        assert!(check_as_asked(&enable, &direct, &other_port).is_err());
+    }
+
+    #[test]
+    fn a_patch_names_and_moves_each_of_its_fields() {
+        let full = NetworkPatch {
+            enabled: Some(true),
+            lan: Some(true),
+            relay_on: Some(true),
+            relay: Some(Helper::Url("https://relay.example.net".to_string())),
+            direct: Some(true),
+            port: Some(Some(5000)),
+            lookup_on: Some(true),
+            address_lookup: Some(Helper::Url("https://dns.example.net".to_string())),
+            lan_name: Some(Some("office".to_string())),
+        };
+        let fields = [
+            "enabled",
+            "lan",
+            "relay_on",
+            "relay",
+            "direct",
+            "port",
+            "lookup_on",
+            "address_lookup",
+            "lan_name",
+        ];
+        assert_eq!(full.named(), fields);
+        let base = NetworkSettings::default();
+        let applied = full.applied_to(&base);
+        assert_eq!(full.moved(&base, &applied), fields, "every field moved");
+        assert_eq!(full.moved(&applied, &applied), Vec::<&str>::new());
+        assert!(!full.is_enable_only());
+        assert!(NetworkPatch {
+            enabled: Some(true),
+            ..NetworkPatch::default()
+        }
+        .is_enable_only());
+        assert!(!NetworkPatch {
+            enabled: Some(false),
+            ..NetworkPatch::default()
+        }
+        .is_enable_only());
     }
 
     #[test]

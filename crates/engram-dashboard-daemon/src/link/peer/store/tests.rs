@@ -208,7 +208,7 @@ fn a_set_network_also_makes_the_key_on_first_need() {
     let mut store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
     let network = NetworkSettings {
         port: Some(5000),
-        relay: Helper::None,
+        relay: Helper::Url("https://relay.example.net".to_string()),
         ..NetworkSettings::default()
     };
     store.set_network(network.clone()).unwrap();
@@ -1111,6 +1111,87 @@ fn adopt_keeps_a_local_list_when_the_other_machine_has_none() {
         .path()
         .join(format!("peers.{ACCOUNT_X}.{MACHINE_2}.json.corrupt"))
         .exists());
+}
+
+// ── the switch and the method flags ──
+
+/// Re-signs the list file with `network` as its body's settings, as a file written by an earlier development build would be.
+fn resign_network(dir: &Path, store: &PeerStore, network: serde_json::Value) {
+    let path = list_path(dir, ACCOUNT_X, MACHINE_1);
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut body: serde_json::Value = serde_json::from_str(doc["body"].as_str().unwrap()).unwrap();
+    body["network"] = network;
+    let body = serde_json::to_string(&body).unwrap();
+    let mac = mac::sign(store.secret().unwrap(), &body).unwrap();
+    doc["body"] = serde_json::Value::from(body);
+    doc["mac"] = serde_json::Value::from(engram_dashboard_base::text::hex_lower(&mac));
+    std::fs::write(&path, serde_json::to_string(&doc).unwrap()).unwrap();
+}
+
+#[test]
+fn a_new_list_has_the_switch_and_every_method_off() {
+    let dir = TempDir::new();
+    let os = FakeOs::alone(1);
+    let store = paired(dir.path(), &os);
+    let network = store.network().unwrap();
+    assert!(!network.enabled);
+    assert!(!network.lan && !network.relay_on && !network.direct && !network.lookup_on);
+    assert!(!network.runs());
+}
+
+#[test]
+fn a_stored_mdns_is_ignored_and_a_stored_none_reads_as_default_with_its_method_off() {
+    let dir = TempDir::new();
+    let os = FakeOs::alone(1);
+    let store = paired(dir.path(), &os);
+    resign_network(
+        dir.path(),
+        &store,
+        serde_json::json!({ "port": 5000, "relay": "none", "address_lookup": "none", "mdns": true }),
+    );
+    drop(store);
+
+    let mut store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
+    assert_eq!(store.status(), PeerStatus::Ready, "not read as corrupt");
+    assert_eq!(
+        store.network(),
+        Some(&NetworkSettings {
+            port: Some(5000),
+            ..NetworkSettings::default()
+        })
+    );
+    // The next save writes the current shape: no `mdns`, no `none`.
+    store.add(peer(2, "office")).unwrap();
+    let text = std::fs::read_to_string(list_path(dir.path(), ACCOUNT_X, MACHINE_1)).unwrap();
+    assert!(!text.contains("mdns") && !text.contains("none"), "{text}");
+}
+
+/// An approved turn-on whose methods moved since it was asked writes nothing; one that still matches applies.
+#[test]
+fn an_approved_turn_on_is_refused_when_what_it_starts_moved_since_it_was_asked() {
+    let dir = TempDir::new();
+    let os = FakeOs::alone(1);
+    let mut store = paired(dir.path(), &os);
+    let asked = store.network().unwrap().clone();
+    let enable = NetworkPatch {
+        enabled: Some(true),
+        ..NetworkPatch::default()
+    };
+    store
+        .patch_network(&NetworkPatch {
+            lookup_on: Some(true),
+            ..NetworkPatch::default()
+        })
+        .unwrap();
+    assert!(matches!(
+        store.patch_network_as_asked(&enable, Some(&asked)),
+        Err(PeerError::Conflict(_))
+    ));
+    assert!(!store.network().unwrap().enabled, "nothing written");
+    let asked = store.network().unwrap().clone();
+    store.patch_network_as_asked(&enable, Some(&asked)).unwrap();
+    assert!(store.network().unwrap().enabled);
 }
 
 // ── the link adapter's URL check runs on writes only ──

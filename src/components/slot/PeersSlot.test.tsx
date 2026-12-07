@@ -33,11 +33,24 @@ function state(over: Partial<PeerState> = {}): PeerState {
     reason: null,
     id: MY_ID,
     addresses: ['192.168.0.2:47120'],
-    network: { port: null, listen_port: 47120, relay: 'default', address_lookup: 'default', mdns: true },
+    network: {
+      enabled: true,
+      lan: true,
+      relay_on: false,
+      relay: 'default',
+      direct: false,
+      port: null,
+      listen_port: 47120,
+      lookup_on: false,
+      address_lookup: 'default',
+      lan_name: null,
+    },
+    name: 'DESKTOP-1',
     endpoint: 'up',
     endpoint_error: null,
     pcs: [],
     knocks: [],
+    nearby: [],
     requests: [],
     actions: [],
     ...over,
@@ -45,7 +58,7 @@ function state(over: Partial<PeerState> = {}): PeerState {
 }
 
 function pc(online: string, name = 'office') {
-  return { id: PC_ID, name, address: null, online, warning: null, directory: 'unknown', agents: [] }
+  return { id: PC_ID, name, address: null, online, warning: null, directory: 'unknown', agents: [], last_connected_ms: null }
 }
 
 function request(kind: string, over: Partial<PeerState['requests'][number]> = {}): PeerState['requests'][number] {
@@ -693,7 +706,7 @@ describe('what it does', () => {
   })
 
   it('a knock opens the add form with the ID and asks to check it out of band', async () => {
-    await mount(state({ knocks: [{ id: PC_ID, count: 3, last_at_ms: 0 }] }))
+    await mount(state({ knocks: [{ id: PC_ID, name: null, count: 3, last_at_ms: 0 }] }))
     await click(screen.getByText(t('peers.knockAdd')))
     const form = screen.getByTestId('peers-add-form')
     expect(within(form).getByRole('note').textContent).toBe(t('peers.knockConfirm'))

@@ -42,7 +42,7 @@ use engram_dashboard_base::time::Clock;
 use tokio::sync::watch;
 
 use super::id::PeerId;
-use super::runtime::{PeerLink, PeerSnapshot};
+use super::runtime::{PeerLink, PeerSnapshot, Redialed};
 use super::store::{PeerEdit, PeerError, PeerStatus, Regenerated, Removal};
 pub(crate) use super::trusted::NetworkPatch;
 use super::trusted::{NetworkSettings, TrustedPeer};
@@ -99,6 +99,8 @@ pub(crate) enum Change {
 pub(crate) enum Kind {
     Add,
     SetNetwork,
+    /// A network change naming only `enabled: true` — turning on connecting with other PCs.
+    Enable,
     RegenerateKey,
     Rename,
     AcceptList,
@@ -110,6 +112,7 @@ impl Kind {
         match self {
             Self::Add => "add",
             Self::SetNetwork => "setNetwork",
+            Self::Enable => "enable",
             Self::RegenerateKey => "regenerateKey",
             Self::Rename => "rename",
             Self::AcceptList => "acceptList",
@@ -122,6 +125,7 @@ impl Change {
     pub(crate) fn kind(&self) -> Kind {
         match self {
             Self::Add(_) => Kind::Add,
+            Self::SetNetwork(patch) if patch.is_enable_only() => Kind::Enable,
             Self::SetNetwork(_) => Kind::SetNetwork,
             Self::RegenerateKey => Kind::RegenerateKey,
             Self::Edit { .. } => Kind::Rename,
@@ -138,10 +142,19 @@ pub(crate) trait TrustOps: Send + Sync {
     fn remove(&self, id: &PeerId) -> Result<Removal, PeerError>;
     /// Merges, checks and saves under the store lock; returns the settings it found.
     fn patch_network(&self, patch: &NetworkPatch) -> Result<NetworkSettings, PeerError>;
+    /// [`TrustOps::patch_network`] for an approved request asked from `asked` — a turn-on that would start something its question
+    ///   did not show is refused (`Conflict`), nothing written (`trusted::check_as_asked`).
+    fn patch_network_as_asked(
+        &self,
+        patch: &NetworkPatch,
+        asked: &NetworkSettings,
+    ) -> Result<NetworkSettings, PeerError>;
     fn regenerate(&self) -> Result<Regenerated, PeerError>;
     fn accept_list(&self) -> Result<(), PeerError>;
     fn adopt(&self, machine: &str) -> Result<(), PeerError>;
     fn start_fresh(&self) -> Result<PeerId, PeerError>;
+    /// Asks a listed PC's dialing to try now — not a trust change ([`PeerLink::redial`]).
+    fn redial(&self, id: &PeerId) -> Result<Redialed, PeerError>;
 }
 
 impl TrustOps for PeerLink {
@@ -163,6 +176,13 @@ impl TrustOps for PeerLink {
     fn patch_network(&self, patch: &NetworkPatch) -> Result<NetworkSettings, PeerError> {
         PeerLink::patch_network(self, patch)
     }
+    fn patch_network_as_asked(
+        &self,
+        patch: &NetworkPatch,
+        asked: &NetworkSettings,
+    ) -> Result<NetworkSettings, PeerError> {
+        PeerLink::patch_network_as_asked(self, patch, asked)
+    }
     fn regenerate(&self) -> Result<Regenerated, PeerError> {
         PeerLink::regenerate(self)
     }
@@ -174,6 +194,9 @@ impl TrustOps for PeerLink {
     }
     fn start_fresh(&self) -> Result<PeerId, PeerError> {
         PeerLink::start_fresh(self)
+    }
+    fn redial(&self, id: &PeerId) -> Result<Redialed, PeerError> {
+        PeerLink::redial(self, id)
     }
 }
 
@@ -682,7 +705,11 @@ impl Approvals {
                     ..
                 },
                 _,
-            ) => ops.patch_network(patch).map(|found| {
+            ) => match network_then {
+                Some(asked) => ops.patch_network_as_asked(patch, asked),
+                None => ops.patch_network(patch),
+            }
+            .map(|found| {
                 // Without the settings the question showed, every named field counts as moved — never a silent `Done`.
                 let moved = match network_then {
                     Some(then) => patch.moved(then, &found),
@@ -911,6 +938,9 @@ fn change_summary(change: &Change) -> String {
     match change {
         // The ID grouped as the dialog shows it — an unbroken 64-digit run would also overflow a narrow card.
         Change::Add(peer) => format!("add PC {} ({})", quote(&peer.name), peer.id.grouped()),
+        Change::SetNetwork(patch) if patch.is_enable_only() => {
+            "turn on connecting with other PCs".to_string()
+        }
         Change::SetNetwork(_) => "change the network settings".to_string(),
         Change::RegenerateKey => "make a new identity key for this PC".to_string(),
         Change::Edit { id, edit } => match &edit.name {
@@ -938,6 +968,9 @@ fn change_question(
                 .get(&peer.name.to_lowercase())
                 .copied()
                 .filter(|held| *held != peer.id),
+        },
+        Change::SetNetwork(patch) if patch.is_enable_only() => text::Asked::Enable {
+            from: &current_network,
         },
         Change::SetNetwork(patch) => text::Asked::SetNetwork {
             from: &current_network,

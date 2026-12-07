@@ -402,7 +402,7 @@ export const ko = {
     portDefault: '기본값 ({port})',
     relay: '중계 서버',
     addressLookup: '주소 조회',
-    helperHint: 'default, none 또는 URL',
+    helperHint: 'default 또는 URL',
     mdns: '이 네트워크의 PC 찾기 (mDNS)',
     apply: '적용',
     regenerate: '새 ID 키 만들기',

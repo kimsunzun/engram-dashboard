@@ -441,7 +441,7 @@ export const en = {
     portDefault: 'Default ({port})',
     relay: 'Relay server',
     addressLookup: 'Address lookup',
-    helperHint: 'default, none, or a URL',
+    helperHint: 'default or a URL',
     mdns: 'Find PCs on this network (mDNS)',
     apply: 'Apply',
     regenerate: 'Make a new identity key',

@@ -378,22 +378,72 @@ fn a_plain_restart_raises_nothing_but_the_old_run_coming_back_is_a_duplicate() {
 }
 
 #[test]
-fn a_not_paired_refusal_is_retried_after_ten_minutes_and_on_a_re_arm() {
+fn a_not_paired_refusal_is_retried_on_the_redial_schedule_and_on_a_re_arm() {
     let t = Instant::now();
     let (mut book, dial) = book(A, B);
     assert!(book.dial_gave_up(dial, Refusal::NotPaired, t).is_empty());
     assert_eq!(book.online(&B), Online::Refused);
-    assert_eq!(book.next_deadline(), Some(t + NOT_PAIRED_RETRY));
-    assert!(book.tick(secs(t, 9 * 60)).is_empty());
-    assert_eq!(
-        book.tick(t + NOT_PAIRED_RETRY),
-        [Action::Redial { key: dial }]
-    );
-    assert_eq!(book.online(&B), Online::Offline);
+    // 2 s, then doubling per refusal in a row, capped at 60 s — so an attempt comes within a minute.
+    let mut at = t;
+    for wait in [2, 4, 8, 16, 32, 60, 60] {
+        assert_eq!(book.next_deadline(), Some(secs(at, wait)), "wait {wait}");
+        assert!(book
+            .tick(secs(at, wait) - Duration::from_millis(1))
+            .is_empty());
+        assert_eq!(book.tick(secs(at, wait)), [Action::Redial { key: dial }]);
+        assert_eq!(book.online(&B), Online::Offline);
+        at = secs(at, wait);
+        book.dial_gave_up(dial, Refusal::NotPaired, at);
+    }
+    // A link of that PC coming up starts the schedule over.
+    book.link_up(B, dial, Dir::Dialed, run(1), false, at);
+    book.link_down(dial, secs(at, 1));
+    book.dial_gave_up(dial, Refusal::NotPaired, secs(at, 1));
+    assert_eq!(book.next_deadline(), Some(secs(at, 3)));
 
-    book.dial_gave_up(dial, Refusal::NotPaired, t);
     assert_eq!(book.rearm_all(), [Action::Redial { key: dial }]);
     assert!(book.rearm_all().is_empty(), "only a handle that gave up");
+}
+
+#[test]
+fn an_explicit_redial_re_arms_only_that_pc_and_only_when_it_gave_up() {
+    let t = Instant::now();
+    let mut book = LinkBook::new(A, 100);
+    let b = added(&book.ensure(B)).unwrap();
+    let c_id = PeerId::from_bytes([3; 32]);
+    let c = added(&book.ensure(c_id)).unwrap();
+    assert!(book.rearm(&B).is_empty(), "dialing — nothing to re-arm");
+    book.dial_gave_up(b, Refusal::VersionMismatch, t);
+    book.dial_gave_up(c, Refusal::NotPaired, t);
+    assert_eq!(book.rearm(&B), [Action::Redial { key: b }]);
+    assert_eq!(book.online(&c_id), Online::Refused, "the other PC stays");
+    assert!(
+        book.rearm(&PeerId::from_bytes([9; 32])).is_empty(),
+        "not tracked"
+    );
+}
+
+#[test]
+fn the_waiting_handles_query_leaves_out_live_links_attempts_in_progress_and_given_up_handles() {
+    let t = Instant::now();
+    let mut book = LinkBook::new(A, 100);
+    let live = added(&book.ensure(B)).unwrap();
+    let busy_id = PeerId::from_bytes([3; 32]);
+    let busy = added(&book.ensure(busy_id)).unwrap();
+    let waiting = added(&book.ensure(PeerId::from_bytes([4; 32]))).unwrap();
+    let refused = added(&book.ensure(PeerId::from_bytes([5; 32]))).unwrap();
+    book.link_up(B, live, Dir::Dialed, run(1), false, t);
+    book.dial_gave_up(refused, Refusal::NotPaired, t);
+    let mut found = book.waiting_dials(|key| key == busy);
+    found.sort_unstable();
+    assert_eq!(found, [waiting]);
+    let mut all = book.waiting_dials(|_| false);
+    all.sort_unstable();
+    assert_eq!(all, [busy, waiting]);
+    // A PC linked only by an accepted link has its dialing handle closed — nothing to nudge.
+    let acc = book.accepted_key();
+    book.link_up(busy_id, acc, Dir::Accepted, run(2), true, t);
+    assert_eq!(book.waiting_dials(|_| false), [waiting]);
 }
 
 #[test]

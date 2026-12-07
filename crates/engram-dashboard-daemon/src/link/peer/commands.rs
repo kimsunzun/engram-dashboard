@@ -4,7 +4,7 @@
 //!
 //! Who may call what (ADR-0394 decision 1), decided from the typed caller — never an argument, never the entrance label — by one rule per
 //!   name ([`agent_policy`]; a name without a rule is refused for agents):
-//! - open to agents: `peer.list`, `peer.remove` (it narrows trust), `peer.edit` of an address;
+//! - open to agents: `peer.list`, `peer.remove` (it narrows trust), `peer.edit` of an address, `peer.redial` (no trust change);
 //! - gated: `peer.add`, `peer.setNetwork`, `peer.regenerateKey`, `peer.edit` with a new name — an agent's call records a pending request
 //!   and is answered at once ("requested"); a human's call applies at once;
 //! - human-only: `peer.approve` / `peer.deny` — the answers to requests, including the system questions (accept the trusted list, adopt —
@@ -28,7 +28,8 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use engram_dashboard_protocol::{
-    PeerState, PeerStateAgent, PeerStateKnock, PeerStateNetwork, PeerStatePc, PeerStateRequest,
+    PeerState, PeerStateAgent, PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc,
+    PeerStateRequest,
 };
 
 use engram_dashboard_command::{
@@ -44,7 +45,7 @@ pub(crate) use super::approvals::{PeerCaller, Requester};
 use super::book::{Online, Warning};
 use super::id::PeerId;
 use super::interfaces::{cached_interface_ips, my_addresses};
-use super::runtime::{EndpointError, EndpointView, LinkSettings, PeerRow, PeerSnapshot};
+use super::runtime::{EndpointError, EndpointView, LinkSettings, PeerRow, PeerSnapshot, Redialed};
 use super::store::{PeerEdit, PeerError, PeerStatus};
 use super::trusted::{check_name, Helper, Permission, TrustedPeer};
 use super::wire::{AgentState, DuplicateKind};
@@ -52,19 +53,40 @@ use super::wire::{AgentState, DuplicateKind};
 declare_commands! {
     // v1: the first daemon-declared table (ADR-0394). v2: `peer.list` rows carry each trusted PC's agent directory (`directory`,
     //   `agents`, `--agents` — ADR-0391); and for the app's PC list slot `peer.approve` answers `moved`, a request row carries the
-    //   question as the dialog shows it (`title` · `heading` · `lines`), and its agent name and origin are made visible.
-    catalog_version: 2;
+    //   question as the dialog shows it (`title` · `heading` · `lines`), and its agent name and origin are made visible. v3: the switch
+    //   and the method flags (`network`, `peer.setNetwork` — ADR-0463), this PC's LAN `name`, `nearby`, `pcs[].last_connected_ms`,
+    //   `knocks[].name`, the `enable` request kind, `peer.redial`.
+    catalog_version: 3;
 
-    /// This PC's network settings.
+    /// This PC's network settings — the switch and the four connection methods; a method switched off keeps its value.
     struct PeerNetworkRow {
+        /// Connect with other PCs — nothing runs while off.
+        enabled: bool,
+        /// Same network.
+        lan: bool,
+        relay_on: bool,
+        /// default | a URL.
+        relay: String,
+        /// External direct connection.
+        direct: bool,
         /// The fixed listen port; absent = the build's default (`listen_port` says which).
         port: Option<u16>,
+        /// The port External direct listens on — while it is off the peer link binds a port the OS picks.
         listen_port: u16,
-        /// default | none | a URL.
-        relay: String,
-        /// default | none | a URL.
+        lookup_on: bool,
+        /// default | a URL.
         address_lookup: String,
-        mdns: bool,
+        /// This PC's name on the same network as set; absent = the computer name (also when a stored one breaks the name rules).
+        lan_name: Option<String>,
+    }
+
+    /// An Engram PC on the same network — what it announces, unauthenticated.
+    struct PeerNearbyRow {
+        id: String,
+        /// The name it announces (made visible, at most 63 bytes); absent = none.
+        name: Option<String>,
+        addresses: Vec<String>,
+        last_seen_ms: i64,
     }
 
     /// An agent on a trusted PC, as that PC's directory lists it.
@@ -88,11 +110,15 @@ declare_commands! {
         directory: String,
         /// Its agents, sorted by name — reach one as `name@pc` (or by bare name when no other PC has it). Empty with `--agents false`.
         agents: Vec<PeerAgentRow>,
+        /// The last link-up with it (milliseconds since the Unix epoch, kept across restarts); absent = never linked.
+        last_connected_ms: Option<i64>,
     }
 
     /// A PC refused at the accept gate this run (not on the trusted list).
     struct PeerKnockRow {
         id: String,
+        /// The name that ID announces on the same network, if it does (unauthenticated).
+        name: Option<String>,
         count: u64,
         last_at_ms: i64,
     }
@@ -100,7 +126,7 @@ declare_commands! {
     /// One request waiting for a human's answer.
     struct PeerRequestRow {
         request: String,
-        /// add | setNetwork | regenerateKey | rename | acceptList | adopt.
+        /// add | setNetwork | enable | regenerateKey | rename | acceptList | adopt.
         kind: String,
         summary: String,
         /// The requesting agent — absent for a question the peer state raised.
@@ -118,9 +144,9 @@ declare_commands! {
         lines: Vec<String>,
     }
 
-    /// The peer area in one query — this PC's ID and direct addresses, the network settings, the endpoint, every trusted PC with its
-    /// link state, warnings and agents, refused PCs, requests waiting for a human, and the actions a human must take. `--name` / `--id`
-    /// narrow it to one PC; `--agents false` leaves the agent rows out.
+    /// The peer area in one query — this PC's ID, name and direct addresses, the network settings, the endpoint, every trusted PC with
+    /// its link state, warnings, agents and last link-up, PCs nearby on the same network, refused PCs, requests waiting for a human, and
+    /// the actions a human must take. `--name` / `--id` narrow it to one PC; `--agents false` leaves the agent rows out.
     #[effect(Read)]
     #[since(1)]
     "peer.list" => args PeerListArgs {
@@ -135,11 +161,16 @@ declare_commands! {
         id: Option<String>,
         addresses: Vec<String>,
         network: Option<PeerNetworkRow>,
+        /// This PC's name on the same network — `lan_name`, else the computer name, else `PC-` + the ID end; absent while the network
+        /// settings are not known, or while there is neither an ID nor a readable computer name.
+        name: Option<String>,
         /// off | up | error.
         endpoint: String,
         endpoint_error: Option<String>,
         pcs: Vec<PeerPcRow>,
         knocks: Vec<PeerKnockRow>,
+        /// Engram PCs on the same network, not listed here — empty unless the endpoint runs with Same network on.
+        nearby: Vec<PeerNearbyRow>,
         requests: Vec<PeerRequestRow>,
         actions: Vec<String>,
     } errors [NOT_FOUND];
@@ -186,23 +217,46 @@ declare_commands! {
         message: String,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// Changes how this PC reaches others; absent fields keep their value. An agent's call only requests it.
+    /// Changes how this PC reaches others; absent fields keep their value. A method switched off keeps its value. An agent's call only
+    /// requests it.
     #[effect(Write)]
     #[since(1)]
     "peer.setNetwork" => args PeerSetNetworkArgs {
+        /// Connect with other PCs.
+        enabled: Option<bool>,
+        /// Same network.
+        lan: Option<bool>,
+        relay_on: Option<bool>,
+        /// default | an http(s) URL.
+        relay: Option<String>,
+        /// External direct connection.
+        direct: Option<bool>,
         /// A UDP port or `default`.
         port: Option<String>,
-        /// default | none | an http(s) URL.
-        relay: Option<String>,
-        /// default | none | an http(s) URL.
+        lookup_on: Option<bool>,
+        /// default | an http(s) URL.
         address_lookup: Option<String>,
-        mdns: Option<bool>,
+        /// This PC's name on the same network, or `default` (the computer name).
+        lan_name: Option<String>,
     } -> ok PeerSetNetworkOk {
         /// applied | requested.
         outcome: String,
         request: Option<String>,
         message: String,
     } errors [CONFLICT];
+
+    /// Asks a listed PC's dialing to try now — a refused one is tried again, one waiting out its backoff dials at once; a PC with a live
+    /// link or an attempt in progress is left alone (`not_needed`). No trust change.
+    #[effect(Write)]
+    #[since(3)]
+    "peer.redial" => args PeerRedialArgs {
+        name: Option<String>,
+        id: Option<String>,
+    } -> ok PeerRedialOk {
+        /// requested | not_needed.
+        redial: String,
+        message: String,
+    } errors [NOT_FOUND, CONFLICT];
 
     /// Makes a new identity key for this PC (every other PC must pair again) — or, while the adopt question is open, a fresh identity
     /// instead of adopting. An agent's call only requests it.
@@ -252,6 +306,7 @@ const ADD: &str = "peer.add";
 const EDIT: &str = "peer.edit";
 const REMOVE: &str = "peer.remove";
 const SET_NETWORK: &str = "peer.setNetwork";
+const REDIAL: &str = "peer.redial";
 const REGENERATE_KEY: &str = "peer.regenerateKey";
 const APPROVE: &str = "peer.approve";
 const DENY: &str = "peer.deny";
@@ -276,7 +331,7 @@ enum AgentPolicy {
 
 fn agent_policy(name: &str) -> Option<AgentPolicy> {
     match name {
-        LIST | REMOVE => Some(AgentPolicy::Open),
+        LIST | REMOVE | REDIAL => Some(AgentPolicy::Open),
         EDIT => Some(AgentPolicy::OpenUnlessRename),
         ADD | SET_NETWORK | REGENERATE_KEY => Some(AgentPolicy::Gated),
         APPROVE | DENY => Some(AgentPolicy::HumanOnly),
@@ -393,6 +448,31 @@ impl PeerCommands {
                 }),
             )
             .expect("could not plug peer.setNetwork into the table");
+        let a = approvals.clone();
+        table
+            .insert(
+                REDIAL,
+                blocking_handler(move |args: PeerRedialArgs| {
+                    let ops = running(&a)?;
+                    let snapshot = ops.snapshot();
+                    let id = pick(&snapshot, args.name.as_deref(), args.id.as_deref())?;
+                    let (word, message) = match ops.redial(&id).map_err(refused)? {
+                        Redialed::Requested => (
+                            "requested",
+                            "asked — that PC is dialed now; peer.list shows the result",
+                        ),
+                        Redialed::NotNeeded => (
+                            "not_needed",
+                            "nothing to do — that PC has a live link or an attempt in progress (peer.list shows its state)",
+                        ),
+                    };
+                    Ok(PeerRedialOk {
+                        redial: word.to_string(),
+                        message: message.to_string(),
+                    })
+                }),
+            )
+            .expect("could not plug peer.redial into the table");
         let a = approvals.clone();
         table
             .insert(
@@ -843,7 +923,14 @@ fn patch_of(
     args: PeerSetNetworkArgs,
     snapshot: &PeerSnapshot,
 ) -> Result<NetworkPatch, CommandError> {
-    let mut patch = NetworkPatch::default();
+    let mut patch = NetworkPatch {
+        enabled: args.enabled,
+        lan: args.lan,
+        relay_on: args.relay_on,
+        direct: args.direct,
+        lookup_on: args.lookup_on,
+        ..NetworkPatch::default()
+    };
     if let Some(port) = args.port.as_deref().map(str::trim) {
         patch.port = Some(match port {
             "default" => None,
@@ -869,10 +956,19 @@ fn patch_of(
                 .map_err(|why| CommandError::invalid_argument(format!("address_lookup: {why}")))?,
         );
     }
-    patch.mdns = args.mdns;
+    if let Some(name) = args.lan_name.as_deref().map(str::trim) {
+        patch.lan_name = Some(match name {
+            "default" => None,
+            name => {
+                check_name(name)
+                    .map_err(|why| CommandError::invalid_argument(format!("lan_name: {why}")))?;
+                Some(name.to_string())
+            }
+        });
+    }
     if patch.is_empty() {
         return Err(CommandError::invalid_argument(
-            "nothing to change — give --port, --relay, --address_lookup and / or --mdns",
+            "nothing to change — give one or more of --enabled, --lan, --relay_on, --relay, --direct, --port, --lookup_on, --address_lookup, --lan_name",
         ));
     }
     // Without the settings of this moment (the list file could not be read) the question could show no true "from" — refused.
@@ -904,10 +1000,12 @@ fn list(approvals: &Approvals, args: PeerListArgs) -> Result<PeerListOk, Command
             id: None,
             addresses: Vec::new(),
             network: None,
+            name: None,
             endpoint: "off".to_string(),
             endpoint_error: None,
             pcs: Vec::new(),
             knocks: Vec::new(),
+            nearby: Vec::new(),
             requests,
             actions: Vec::new(),
         });
@@ -952,6 +1050,7 @@ fn list(approvals: &Approvals, args: PeerListArgs) -> Result<PeerListOk, Command
             } else {
                 Vec::new()
             },
+            last_connected_ms: row.last_connected_ms,
         })
         .collect();
     let knocks = snapshot
@@ -960,8 +1059,23 @@ fn list(approvals: &Approvals, args: PeerListArgs) -> Result<PeerListOk, Command
         .filter(|knock| only.map_or(true, |id| knock.id == id))
         .map(|knock| PeerKnockRow {
             id: knock.id.to_text(),
+            name: snapshot
+                .nearby
+                .iter()
+                .find(|pc| pc.id == knock.id)
+                .and_then(|pc| pc.name.clone()),
             count: knock.count,
             last_at_ms: epoch_ms(knock.last_at),
+        })
+        .collect();
+    let nearby = snapshot
+        .nearby
+        .iter()
+        .map(|pc| PeerNearbyRow {
+            id: pc.id.to_text(),
+            name: pc.name.clone(),
+            addresses: pc.addrs.iter().map(SocketAddr::to_string).collect(),
+            last_seen_ms: epoch_ms(pc.last_seen),
         })
         .collect();
     let (endpoint, endpoint_error) = match &snapshot.endpoint {
@@ -979,16 +1093,27 @@ fn list(approvals: &Approvals, args: PeerListArgs) -> Result<PeerListOk, Command
         id: snapshot.id.map(|id| id.to_text()),
         addresses,
         network: snapshot.network.as_ref().map(|network| PeerNetworkRow {
-            port: network.port,
-            listen_port: network.listen_port(LinkSettings::daemon().dev),
+            enabled: network.enabled,
+            lan: network.lan,
+            relay_on: network.relay_on,
             relay: helper_word(&network.relay),
+            direct: network.direct,
+            port: network.port,
+            listen_port: network.fixed_port(LinkSettings::dev_build()),
+            lookup_on: network.lookup_on,
             address_lookup: helper_word(&network.address_lookup),
-            mdns: network.mdns,
+            // A stored name that breaks the name rules (a hand-edited file) is not shown — it is not the one in use either.
+            lan_name: network
+                .lan_name
+                .clone()
+                .filter(|name| check_name(name).is_ok()),
         }),
+        name: snapshot.name.clone(),
         endpoint: endpoint.to_string(),
         endpoint_error,
         pcs,
         knocks,
+        nearby,
         requests,
         actions,
     })
@@ -1053,10 +1178,12 @@ impl crate::peer_state::PeerStateSource for AppPeerState {
                 id: None,
                 addresses: Vec::new(),
                 network: None,
+                name: None,
                 endpoint: "off".to_string(),
                 endpoint_error: None,
                 pcs: Vec::new(),
                 knocks: Vec::new(),
+                nearby: Vec::new(),
                 requests: Vec::new(),
                 actions: Vec::new(),
             },
@@ -1076,12 +1203,18 @@ fn app_state(ok: PeerListOk) -> PeerState {
         id: ok.id,
         addresses: ok.addresses,
         network: ok.network.map(|n| PeerStateNetwork {
+            enabled: n.enabled,
+            lan: n.lan,
+            relay_on: n.relay_on,
+            relay: n.relay,
+            direct: n.direct,
             port: n.port,
             listen_port: n.listen_port,
-            relay: n.relay,
+            lookup_on: n.lookup_on,
             address_lookup: n.address_lookup,
-            mdns: n.mdns,
+            lan_name: n.lan_name,
         }),
+        name: ok.name,
         endpoint: ok.endpoint,
         endpoint_error: ok.endpoint_error,
         pcs: ok
@@ -1103,6 +1236,7 @@ fn app_state(ok: PeerListOk) -> PeerState {
                         state: agent.state,
                     })
                     .collect(),
+                last_connected_ms: pc.last_connected_ms,
             })
             .collect(),
         knocks: ok
@@ -1110,8 +1244,19 @@ fn app_state(ok: PeerListOk) -> PeerState {
             .into_iter()
             .map(|k| PeerStateKnock {
                 id: k.id,
+                name: k.name,
                 count: k.count,
                 last_at_ms: k.last_at_ms,
+            })
+            .collect(),
+        nearby: ok
+            .nearby
+            .into_iter()
+            .map(|pc| PeerStateNearby {
+                id: pc.id,
+                name: pc.name,
+                addresses: pc.addresses,
+                last_seen_ms: pc.last_seen_ms,
             })
             .collect(),
         requests: ok
@@ -1257,7 +1402,6 @@ fn endpoint_error_text(error: &EndpointError) -> String {
 fn helper_word(helper: &Helper) -> String {
     match helper {
         Helper::Default => "default".to_string(),
-        Helper::None => "none".to_string(),
         Helper::Url(url) => url.clone(),
     }
 }

@@ -34,6 +34,7 @@ const MAX_BACKUP_TRIES: u32 = 100;
 const KEY_PREFIX: &str = "peer-key.";
 const LIST_PREFIX: &str = "peers.";
 const LIST_SUFFIX: &str = ".json";
+const ADDRS_PREFIX: &str = "peer-addrs.";
 const BACKUP_MARK: &str = ".bak-";
 
 /// The identity secret. Zeroed on drop; never printed.
@@ -114,6 +115,14 @@ impl PeerFiles {
 
     pub(crate) fn list_path(&self) -> PathBuf {
         self.list_path_for(&self.machine)
+    }
+
+    /// The last-direct-addresses file ([`super::addrs`]) — this machine only (never adopted with the identity).
+    pub(crate) fn addrs_path(&self) -> PathBuf {
+        self.dir.join(format!(
+            "{ADDRS_PREFIX}{}.{}{LIST_SUFFIX}",
+            self.account, self.machine
+        ))
     }
 
     pub(crate) fn key_path_for(&self, machine: &str) -> PathBuf {
@@ -260,12 +269,12 @@ pub(crate) fn create_key(path: &Path, blob: &[u8]) -> io::Result<()> {
     file::write_atomic_new(path, blob, OS_HOOKS, rename_no_replace)
 }
 
-/// Removes the temp files a crashed write of this account's key or list left in the state folder (base `file::sweep_temps`: this process's
-///   and dead processes' only). For the daemon to call at start, before the first key or list write. Regenerate backups' temp files are
+/// Removes the temp files a crashed write of this account's key, list or last-addresses file left in the state folder (base
+///   `file::sweep_temps`: this process's and dead processes' only). For the daemon to call at start, before the first write of any of them. Regenerate backups' temp files are
 ///   not covered (their names carry a time).
 // ADR-0291 R12
 pub(crate) fn sweep_temps(files: &PeerFiles) -> io::Result<Vec<(PathBuf, io::Result<()>)>> {
-    let names: Vec<String> = [files.key_path(), files.list_path()]
+    let names: Vec<String> = [files.key_path(), files.list_path(), files.addrs_path()]
         .iter()
         .filter_map(|p| p.file_name()?.to_str().map(str::to_string))
         .collect();

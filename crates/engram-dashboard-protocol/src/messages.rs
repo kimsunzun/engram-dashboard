@@ -1705,7 +1705,7 @@ mod tests {
         assert_eq!(launch_blocked, None);
     }
 
-    /// ★The old preset wire does not decode — that is why v8 bumped the version★ (`PROTOCOL_VERSION`'s v8 entry; the current version is 10). A daemon of this
+    /// ★The old preset wire does not decode — that is why v8 bumped the version★ (`PROTOCOL_VERSION`'s v8 entry; the current version is 11). A daemon of this
     ///   version fails to parse an old shell's preset command; the version check cuts that pair before the handshake.
     #[test]
     fn the_retired_preset_wire_does_not_decode() {
@@ -1737,7 +1737,7 @@ mod tests {
         let back: AgentEvent = serde_json::from_str(&json).unwrap();
         assert!(matches!(back, AgentEvent::LibraryChanged {}));
         assert_eq!(serde_json::to_string(&back).unwrap(), json);
-        assert_eq!(crate::PROTOCOL_VERSION, 10);
+        assert_eq!(crate::PROTOCOL_VERSION, 11);
     }
 
     #[test]

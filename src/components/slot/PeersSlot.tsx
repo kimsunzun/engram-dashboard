@@ -1017,7 +1017,7 @@ function NetworkSection({ state, busy, act, notice }: { state: PeerState; busy: 
   const [port, setPort] = useState(network.port === null ? '' : String(network.port))
   const [relay, setRelay] = useState(network.relay)
   const [lookup, setLookup] = useState(network.address_lookup)
-  const [mdns, setMdns] = useState(network.mdns)
+  const [lan, setLan] = useState(network.lan)
   return (
     <div style={section} data-testid="peers-network">
       <div style={heading}>{t('peers.network')}</div>
@@ -1045,7 +1045,7 @@ function NetworkSection({ state, busy, act, notice }: { state: PeerState; busy: 
       </div>
       <div style={row}>
         <label>
-          <input type="checkbox" checked={mdns} onChange={e => setMdns(e.target.checked)} /> {t('peers.mdns')}
+          <input type="checkbox" checked={lan} onChange={e => setLan(e.target.checked)} /> {t('peers.mdns')}
         </label>
       </div>
       <div style={row}>
@@ -1056,7 +1056,7 @@ function NetworkSection({ state, busy, act, notice }: { state: PeerState; busy: 
               port: port.trim() === '' ? 'default' : port,
               relay,
               address_lookup: lookup,
-              mdns,
+              lan,
             })
           }
         >

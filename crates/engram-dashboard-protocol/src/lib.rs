@@ -54,7 +54,8 @@ pub use messages::{
     ToolCategory, ToolOutcome, TurnOutcome,
 };
 pub use peer::{
-    PeerState, PeerStateAgent, PeerStateKnock, PeerStateNetwork, PeerStatePc, PeerStateRequest,
+    PeerState, PeerStateAgent, PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc,
+    PeerStateRequest,
 };
 pub use placeholder::{placeholder_error_frame, PLACEHOLDER_ERROR_MESSAGE};
 pub use secret::Secret;
@@ -110,8 +111,13 @@ pub use secret::Secret;
 ///   Pulled in: the pre-S38 Korean placeholder marker the frontend still accepted (`LEGACY_PLACEHOLDER_ERROR_MESSAGE`) is gone — a
 ///   daemon old enough to send it is refused by this version (ADR-0383 consequence).
 ///
+/// - v11: the PC connection settings (ADR-0463) — [`PeerStateNetwork`] drops `mdns` (required, so an older shell cannot read a new
+///   daemon's peer state at all) and gains the switch and the method flags (`enabled` · `lan` · `relay_on` · `direct` · `lookup_on`),
+///   whose `#[serde(default)]` false would show an older daemon's running endpoint as switched off — silent malfunction both ways.
+///   Not a reason: the additive fields `PeerState::name` · `nearby`, `PeerStatePc::last_connected_ms`, `PeerStateKnock::name`.
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
 /// [`AgentCommand::SetUiLanguage`] — fire-and-forget, so nothing waits on it: an old daemon cannot decode it and answers an uncorrelated
 /// `Error` the shell only logs, and an old daemon has no dialogs for the language to reach; a new daemon behind an old shell is never told
 /// and shows its dialogs in English, the documented default.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;

@@ -364,7 +364,7 @@ fn a_changed_list_raises_the_accept_question_and_accepting_applies_it() {
     assert!(
         shown
             .body
-            .contains("Relay server: n0's public servers (default)"),
+            .contains("Relay server: off (kept: n0's public servers (default))"),
         "{}",
         shown.body
     );
@@ -561,6 +561,11 @@ fn every_agent_request_reads_as_one_allow_sentence_with_three_choices_in_both_la
             },
             "Allow agent \u{201C}lead\u{201D} to change the network settings?",
             "에이전트 「lead」에서 네트워크 설정을 변경하도록 허용하시겠습니까?",
+        ),
+        (
+            text::Asked::Enable { from: &from },
+            "Allow agent \u{201C}lead\u{201D} to turn on connecting with other PCs?",
+            "에이전트 「lead」에서 다른 PC와 연결을 켜도록 허용하시겠습니까?",
         ),
         (
             text::Asked::RegenerateKey {
@@ -771,7 +776,7 @@ fn the_add_question_marks_a_knocker_and_a_reused_name() {
 fn a_network_request_merges_with_the_settings_of_the_moment_it_is_approved() {
     let rig = rig();
     let patch = NetworkPatch {
-        mdns: Some(false),
+        lan: Some(true),
         ..NetworkPatch::default()
     };
     let requested = rig
@@ -780,9 +785,7 @@ fn a_network_request_merges_with_the_settings_of_the_moment_it_is_approved() {
         .unwrap();
     let shown = next_dialog(&rig.shown);
     assert!(
-        shown
-            .body
-            .contains("Local network discovery (mDNS): on → off"),
+        shown.body.contains("Same network: off → on"),
         "{}",
         shown.body
     );
@@ -792,13 +795,14 @@ fn a_network_request_merges_with_the_settings_of_the_moment_it_is_approved() {
         shown.body
     );
     // The human changes the relay meanwhile.
-    rig.ops.with(|state| state.network.relay = Helper::None);
+    let relay = Helper::Url("https://relay.example.com".to_string());
+    rig.ops.with(|state| state.network.relay = relay.clone());
     rig.approvals
         .answer(&requested.id, Decision::Approve)
         .unwrap();
     let network = rig.ops.state.lock().unwrap().network.clone();
-    assert!(!network.mdns);
-    assert_eq!(network.relay, Helper::None, "the later relay change stays");
+    assert!(network.lan);
+    assert_eq!(network.relay, relay, "the later relay change stays");
 }
 
 /// The accept-list question lists a bounded number of PCs and counts the rest.
@@ -948,7 +952,7 @@ fn a_network_request_lists_every_named_field_even_an_equal_one() {
     let rig = rig();
     let patch = NetworkPatch {
         relay: Some(Helper::Default),
-        mdns: Some(false),
+        lan: Some(false),
         ..NetworkPatch::default()
     };
     rig.approvals
@@ -957,12 +961,16 @@ fn a_network_request_lists_every_named_field_even_an_equal_one() {
     let shown = next_dialog(&rig.shown);
     assert!(
         shown.body.contains(
-            "Relay server: n0's public servers (default) → n0's public servers (default)"
+            "Relay server address: n0's public servers (default) → n0's public servers (default)"
         ),
         "{}",
         shown.body
     );
-    assert!(shown.body.contains("(mDNS): on → off"), "{}", shown.body);
+    assert!(
+        shown.body.contains("Same network: off → off"),
+        "{}",
+        shown.body
+    );
     assert!(
         !shown.body.contains("Listen port"),
         "an unnamed field is not listed: {}",
@@ -983,7 +991,8 @@ fn an_approved_network_request_reports_a_named_field_that_moved_since() {
         .approvals
         .request(Change::SetNetwork(patch), agent("a1"))
         .unwrap();
-    rig.ops.with(|state| state.network.relay = Helper::None);
+    rig.ops
+        .with(|state| state.network.relay = Helper::Url("https://relay.example.com".to_string()));
     assert_eq!(
         rig.approvals.answer(&requested.id, Decision::Approve),
         Ok(Answered::Applied(Applied::NetworkMoved(vec!["relay"])))
@@ -1171,7 +1180,7 @@ fn every_cluster_is_bounded_and_whole_letters_fit() {
 fn a_network_request_is_written_from_the_state_the_caller_checked() {
     let rig = rig();
     let patch = NetworkPatch {
-        relay: Some(Helper::None),
+        relay: Some(Helper::Url("https://relay.example.net".to_string())),
         ..NetworkPatch::default()
     };
     let seen = rig.ops.snapshot();
@@ -1256,3 +1265,397 @@ fn a_pending_rows_question_is_in_the_language_the_shell_set() {
     assert_eq!(approvals.pending()[0].text, ko);
     approvals.stop();
 }
+
+// ── the network fields of S37's PC connection settings (ADR-0463 · ADR-0394 decision 6) ──
+
+// hangul-ok-begin — the Korean copy of the network question lines (daemon en/ko table, ADR-0406)
+
+/// The question for `patch` over `from`, in English and Korean.
+fn network_question(from: &NetworkSettings, patch: &NetworkPatch) -> (String, String) {
+    let asked = text::Asked::SetNetwork { from, patch };
+    let q = text::change_question(&asked, "a1", Some("lead"), None, "r1");
+    (q.en.body, q.ko.body)
+}
+
+/// The port External direct opens by default in this build.
+fn fixed_port() -> u16 {
+    NetworkSettings::default().fixed_port(crate::link::peer::runtime::LinkSettings::dev_build())
+}
+
+/// Asserts the question for a patch naming one field shows that field's from → to line in both languages.
+fn assert_network_line(from: &NetworkSettings, patch: NetworkPatch, en: &str, ko: &str) {
+    let (en_body, ko_body) = network_question(from, &patch);
+    assert!(en_body.contains(en), "{en:?} missing from:\n{en_body}");
+    assert!(ko_body.contains(ko), "{ko:?} missing from:\n{ko_body}");
+}
+
+#[test]
+fn a_network_question_shows_the_switch_from_and_to() {
+    assert_network_line(
+        &NetworkSettings::default(),
+        NetworkPatch {
+            enabled: Some(false),
+            ..NetworkPatch::default()
+        },
+        "Connect with other PCs: off → off",
+        "다른 PC와 연결: 끔 → 끔",
+    );
+}
+
+#[test]
+fn a_network_question_shows_same_network_from_and_to() {
+    assert_network_line(
+        &NetworkSettings::default(),
+        NetworkPatch {
+            lan: Some(true),
+            ..NetworkPatch::default()
+        },
+        "Same network: off → on",
+        "같은 네트워크: 끔 → 켬",
+    );
+}
+
+#[test]
+fn a_network_question_shows_the_relay_switch_from_and_to() {
+    assert_network_line(
+        &NetworkSettings::default(),
+        NetworkPatch {
+            relay_on: Some(true),
+            ..NetworkPatch::default()
+        },
+        "Relay server: off → on — n0's public servers (default)",
+        "릴레이 서버: 끔 → 켬 — n0 공용 서버(기본값)",
+    );
+}
+
+#[test]
+fn a_network_question_shows_the_relay_server_from_and_to() {
+    assert_network_line(
+        &NetworkSettings::default(),
+        NetworkPatch {
+            relay: Some(Helper::Url("https://relay.example.net".to_string())),
+            ..NetworkPatch::default()
+        },
+        "Relay server address: n0's public servers (default) → https://relay.example.net",
+        "릴레이 서버 주소: n0 공용 서버(기본값) → https://relay.example.net",
+    );
+}
+
+#[test]
+fn a_network_question_shows_external_direct_from_and_to() {
+    assert_network_line(
+        &NetworkSettings::default(),
+        NetworkPatch {
+            direct: Some(true),
+            ..NetworkPatch::default()
+        },
+        &format!(
+            "External direct connection: off → on — port {}",
+            fixed_port()
+        ),
+        &format!("외부 직접 연결: 끔 → 켬 — 포트 {}", fixed_port()),
+    );
+}
+
+#[test]
+fn a_network_question_shows_the_port_from_and_to() {
+    assert_network_line(
+        &NetworkSettings::default(),
+        NetworkPatch {
+            port: Some(Some(5000)),
+            ..NetworkPatch::default()
+        },
+        "Listen port: default → 5000",
+        "수신 포트: 기본값 → 5000",
+    );
+}
+
+#[test]
+fn a_network_question_shows_the_lookup_switch_from_and_to() {
+    assert_network_line(
+        &NetworkSettings::default(),
+        NetworkPatch {
+            lookup_on: Some(true),
+            ..NetworkPatch::default()
+        },
+        "Address lookup server: off → on — n0's public servers (default)",
+        "주소 조회 서버: 끔 → 켬 — n0 공용 서버(기본값)",
+    );
+}
+
+#[test]
+fn a_network_question_shows_the_lookup_server_from_and_to() {
+    assert_network_line(
+        &NetworkSettings::default(),
+        NetworkPatch {
+            address_lookup: Some(Helper::Url("https://dns.example.net/pkarr".to_string())),
+            ..NetworkPatch::default()
+        },
+        "Address lookup server address: n0's public servers (default) → https://dns.example.net \"/pkarr\"",
+        "주소 조회 서버 주소: n0 공용 서버(기본값) → https://dns.example.net \"/pkarr\"",
+    );
+}
+
+#[test]
+fn a_network_question_shows_the_lan_name_from_and_to() {
+    assert_network_line(
+        &NetworkSettings::default(),
+        NetworkPatch {
+            lan_name: Some(Some("office".to_string())),
+            ..NetworkPatch::default()
+        },
+        "This PC's name on the same network: the computer name (default) → \"office\"",
+        "같은 네트워크에 알리는 이 PC 이름: 컴퓨터 이름(기본값) → \"office\"",
+    );
+}
+
+/// An agent's `--enabled true` alone is the turn-on request: its own kind, and its body lists every method that starts — lookup
+///   with its server included — or says that none would.
+#[test]
+fn the_enable_question_lists_the_methods_that_start_with_it() {
+    let patch = NetworkPatch {
+        enabled: Some(true),
+        ..NetworkPatch::default()
+    };
+    assert_eq!(Change::SetNetwork(patch.clone()).kind(), Kind::Enable);
+    assert_eq!(Kind::Enable.word(), "enable");
+    let from = NetworkSettings {
+        lan: true,
+        relay_on: true,
+        relay: Helper::Url("https://relay.example.net".to_string()),
+        direct: true,
+        port: Some(5000),
+        lookup_on: true,
+        ..NetworkSettings::default()
+    };
+    let q = text::change_question(&text::Asked::Enable { from: &from }, "a1", None, None, "r1");
+    assert_eq!(q.kind, "enable");
+    for line in [
+        "Same network",
+        "Relay server — https://relay.example.net",
+        "External direct connection — port 5000",
+        "Address lookup server — n0's public servers (default)",
+    ] {
+        assert!(
+            q.en.body.contains(line),
+            "{line:?} missing from:\n{}",
+            q.en.body
+        );
+    }
+    assert!(
+        q.ko.body.contains("주소 조회 서버 — n0 공용 서버(기본값)"),
+        "{}",
+        q.ko.body
+    );
+    let none = text::change_question(
+        &text::Asked::Enable {
+            from: &NetworkSettings::default(),
+        },
+        "a1",
+        None,
+        None,
+        "r1",
+    );
+    assert!(
+        none.en.body.contains("No connection method is on"),
+        "{}",
+        none.en.body
+    );
+    // Naming anything besides `enabled: true` is an ordinary network change.
+    let more = NetworkPatch {
+        lan: Some(true),
+        ..patch
+    };
+    assert_eq!(Change::SetNetwork(more).kind(), Kind::SetNetwork);
+}
+
+/// The accept-list question shows the switch and each method with its value; a value kept while its method is off reads as kept, and
+///   "turns peer links on" is said only when the switch is on.
+#[test]
+fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_the_switch_is_on() {
+    let off = NetworkSettings {
+        relay: Helper::Url("https://relay.example.net".to_string()),
+        ..NetworkSettings::default()
+    };
+    let q = text::accept_list_question(false, &[], Some(&off), "r1");
+    let direct = format!(
+        "External direct connection: off (kept: port {})",
+        fixed_port()
+    );
+    for line in [
+        "Connect with other PCs: off",
+        "Same network: off",
+        "Relay server: off (kept: https://relay.example.net)",
+        direct.as_str(),
+        "Address lookup server: off (kept: n0's public servers (default))",
+        "This PC's name on the same network: the computer name (default)",
+    ] {
+        assert!(
+            q.en.body.contains(line),
+            "{line:?} missing from:\n{}",
+            q.en.body
+        );
+    }
+    assert!(!q.en.body.contains("turns peer links on"), "{}", q.en.body);
+    assert!(q.en.body.contains("stay off until"), "{}", q.en.body);
+    assert!(
+        q.ko.body
+            .contains("릴레이 서버: 끔 (보관된 값: https://relay.example.net)"),
+        "{}",
+        q.ko.body
+    );
+
+    // The switch on with every method off turns nothing on either.
+    let switch_only = NetworkSettings {
+        enabled: true,
+        ..off.clone()
+    };
+    let q = text::accept_list_question(false, &[], Some(&switch_only), "r1");
+    assert!(!q.en.body.contains("turns peer links on"), "{}", q.en.body);
+
+    let on = NetworkSettings {
+        enabled: true,
+        lookup_on: true,
+        ..off
+    };
+    let q = text::accept_list_question(false, &[], Some(&on), "r1");
+    assert!(
+        q.en.body.contains("Connect with other PCs: on"),
+        "{}",
+        q.en.body
+    );
+    assert!(
+        q.en.body
+            .contains("Address lookup server: on — n0's public servers (default)"),
+        "{}",
+        q.en.body
+    );
+    assert!(
+        q.en.body.contains("Accepting turns peer links on"),
+        "{}",
+        q.en.body
+    );
+    let damaged = text::accept_list_question(true, &[], Some(&on), "r1");
+    assert!(
+        !damaged.en.body.contains("turns peer links on"),
+        "{}",
+        damaged.en.body
+    );
+}
+
+/// A change that turns the switch on and names other fields lists every method that starts — also ones kept on that it does not name.
+#[test]
+fn a_mixed_turn_on_lists_the_kept_methods_that_start() {
+    let from = NetworkSettings {
+        relay_on: true,
+        relay: Helper::Url("https://relay.example.net".to_string()),
+        lookup_on: true,
+        ..NetworkSettings::default()
+    };
+    let patch = NetworkPatch {
+        enabled: Some(true),
+        lan: Some(false),
+        ..NetworkPatch::default()
+    };
+    assert_eq!(Change::SetNetwork(patch.clone()).kind(), Kind::SetNetwork);
+    let (en, ko) = network_question(&from, &patch);
+    for line in [
+        "Connect with other PCs: off → on",
+        "Connection methods that start:",
+        "Relay server — https://relay.example.net",
+        "Address lookup server — n0's public servers (default)",
+    ] {
+        assert!(en.contains(line), "{line:?} missing from:\n{en}");
+    }
+    assert!(ko.contains("주소 조회 서버 — n0 공용 서버(기본값)"), "{ko}");
+    // Not a turn-on: no starting list.
+    let (en, _) = network_question(
+        &from,
+        &NetworkPatch {
+            lan: Some(true),
+            ..NetworkPatch::default()
+        },
+    );
+    assert!(!en.contains("Connection methods that start"), "{en}");
+}
+
+/// ADR-0394 d6: a turn-on approved after its methods or servers moved starts nothing the question did not list — refused, nothing
+///   written; one that still matches applies.
+#[test]
+fn an_approved_turn_on_is_refused_when_what_it_starts_moved_since_it_was_asked() {
+    for patch in [
+        NetworkPatch {
+            enabled: Some(true),
+            ..NetworkPatch::default()
+        },
+        NetworkPatch {
+            enabled: Some(true),
+            lan: Some(false),
+            ..NetworkPatch::default()
+        },
+    ] {
+        let rig = rig();
+        let requested = rig
+            .approvals
+            .request(Change::SetNetwork(patch.clone()), agent("a1"))
+            .unwrap();
+        rig.ops.with(|state| state.network.lookup_on = true);
+        let answered = rig.approvals.answer(&requested.id, Decision::Approve);
+        assert!(
+            matches!(answered, Ok(Answered::Failed(PeerError::Conflict(_)))),
+            "{patch:?}: {answered:?}"
+        );
+        assert!(
+            !rig.ops.state.lock().unwrap().network.enabled,
+            "nothing written"
+        );
+
+        let requested = rig
+            .approvals
+            .request(Change::SetNetwork(patch.clone()), agent("a1"))
+            .unwrap();
+        assert_eq!(
+            rig.approvals.answer(&requested.id, Decision::Approve),
+            Ok(Answered::Applied(Applied::Done)),
+            "{patch:?}"
+        );
+        assert!(rig.ops.state.lock().unwrap().network.enabled);
+    }
+}
+
+/// ADR-0394 d6: a request asked while the switch was on, approved after it went off, would turn it on unseen — refused.
+#[test]
+fn an_approved_request_asked_while_on_does_not_turn_the_switch_back_on() {
+    for patch in [
+        NetworkPatch {
+            enabled: Some(true),
+            ..NetworkPatch::default()
+        },
+        NetworkPatch {
+            enabled: Some(true),
+            lan: Some(false),
+            ..NetworkPatch::default()
+        },
+    ] {
+        let rig = rig();
+        rig.ops.with(|state| state.network.enabled = true);
+        let requested = rig
+            .approvals
+            .request(Change::SetNetwork(patch.clone()), agent("a1"))
+            .unwrap();
+        rig.ops.with(|state| {
+            state.network.enabled = false;
+            state.network.lookup_on = true;
+        });
+        let answered = rig.approvals.answer(&requested.id, Decision::Approve);
+        assert!(
+            matches!(answered, Ok(Answered::Failed(PeerError::Conflict(_)))),
+            "{patch:?}: {answered:?}"
+        );
+        assert!(
+            !rig.ops.state.lock().unwrap().network.enabled,
+            "nothing written"
+        );
+    }
+}
+// hangul-ok-end
