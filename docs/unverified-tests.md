@@ -1,6 +1,6 @@
 # Unverified tests
 
-Checks that a change needs but that could not be run when the change landed — a human must click something, or the environment (a second Windows account, a FAT/exFAT drive, elevation) was not available. Collected here so they can be run together later.
+The user's checklist — checks a person does by hand: those a change needed but QA could not run when it landed (a human must click something, or the environment — a second PC, a second Windows account, elevation — was not there), and, when a feature closes, the flows to walk through in the build (a row QA did run says `QA ran` in Why not run yet). Collected here so they can be run together later.
 
 - Three sections: **To test** (the table below), **Done** and **Not testing**. When a check passes, move it to Done as one line (check · date · result). When the user decides not to test it, move it to Not testing as one line (check · reason · date). When it fails, the bug goes to `docs/tracking.md` as a T- item and the row stays in To test with that T- number in Why not run yet.
 - When choosing checks to run, read only To test.
