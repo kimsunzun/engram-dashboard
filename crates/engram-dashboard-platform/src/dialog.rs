@@ -26,8 +26,8 @@ pub struct ConfirmAnswer {
 }
 
 /// Shows the confirmation and waits for the answer on the calling thread (the dialog runs its own message loop there — call it on a
-///   thread that may block). The confirm button is the default. `Unsupported` = this process has no task dialog (no comctl32 v6
-///   loaded) or another system; any other `Err` = the dialog did not open.
+///   thread that may block). The cancel button is the default — Enter does not confirm (ADR-0470). `Unsupported` = this
+///   process has no task dialog (no comctl32 v6 loaded) or another system; any other `Err` = the dialog did not open.
 #[cfg(windows)]
 pub fn confirm_with_opt_out(texts: &ConfirmTexts) -> io::Result<ConfirmAnswer> {
     use windows::core::PCWSTR;
@@ -60,7 +60,8 @@ pub fn confirm_with_opt_out(texts: &ConfirmTexts) -> io::Result<ConfirmAnswer> {
         pszContent: PCWSTR(body.as_ptr()),
         cButtons: buttons.len() as u32,
         pButtons: buttons.as_ptr(),
-        nDefaultButton: IDOK.0,
+        // ADR-0470: cancel is the default — confirming here stops the daemon and its agents, with no undo.
+        nDefaultButton: IDCANCEL.0,
         pszVerificationText: PCWSTR(check.as_ptr()),
         pfCallback: Some(bring_to_front),
         ..Default::default()
