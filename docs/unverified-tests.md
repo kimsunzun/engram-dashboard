@@ -2,11 +2,14 @@
 
 Checks that a change needs but that could not be run when the change landed — a human must click something, or the environment (a second Windows account, a FAT/exFAT drive, elevation) was not available. Collected here so they can be run together later.
 
-- One row per check. When a check has been run, record the result in the commit that removes the row (or in the topic's TRD item if it belongs to a two-PC check), and delete the row.
+- Three sections: **To test** (the table below), **Done** and **Not testing**. When a check passes, move it to Done as one line (check · date · result). When the user decides not to test it, move it to Not testing as one line (check · reason · date). When it fails, the bug goes to `docs/tracking.md` as a T- item and the row stays in To test with that T- number in Why not run yet.
+- When choosing checks to run, read only To test.
 - Add a row whenever QA reports something as "not verified" that is not covered by an automated test. A unit whose test plan has a manual or two-PC check adds its row when the unit lands, even before the check can run.
 - Rows are run only when the user asks for them (QA does not run them); `home …` rows only when the user says the home setup is ready.
 - Keep rows short: **How to check** = the pass condition in one line (what you should see); the steps are worked out from **From** when the check is run.
 - **Where** = what the check needs. `any PC …` = runs on one PC, with the named extra if any. `home …` = turns the peer link on (external relay/lookup servers or LAN announcements) — run these only on a home network, never on a managed (workplace) network.
+
+## To test
 
 | Check | Where | Why not run yet | How to check | From |
 |---|---|---|---|---|
@@ -71,3 +74,11 @@ Checks that a change needs but that could not be run when the change landed — 
 | A remembered but disconnected mapped drive in a folder entry does not stall launches and is reported as unreachable | any PC — mapped network drive | A disconnected mapping could not be created on the QA PC | Map a share as Z: (reconnect at sign-in), make the server unreachable, point a library entry at Z:, start an agent: it answers fast with "share not reachable"; the app stays responsive | S25 T-112, T-120 |
 | The dev launcher's kill path works and its 4 refusal branches refuse | any PC | Never executed (only the release side was checked) | With a dev daemon up, run `scripts/rebuild-run-debug.bat` → the old daemon is killed. Repeat with no `daemon.json`, a bad pid, a dead pid, a pid of another exe → each refused with a message | T-26 |
 | The app runs on a real Linux desktop (WSL2 + WSLg) and on macOS: windows, tray, an agent turn | Linux PC or WSL2 / a Mac | No such machine; the daemon currently refuses to start off Windows (T-174/T-175) | After the off-Windows start is fixed: build and run, open main, spawn a PTY and a JSON agent, pop out a tab, use the tray, Quit; no leftover child processes | S42 (T-140) |
+
+## Done
+
+(none yet)
+
+## Not testing
+
+(none yet)
