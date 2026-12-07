@@ -191,7 +191,7 @@ Confidence: certain for names, versions, engines, bin and deps (registry JSON). 
   - Inputs: `scan_complete` and the keep set: the pinned Node version plus, for **every admitted manifest** (disabled, trap-disabled and not-trusted included), each named adapter's current lock-hash folder.
   - **Fails closed.** GC deletes nothing in that run unless all hold:
     - the scan was complete;
-    - **no plugin is in `Error`** (a manifest that fails to parse has no id to keep, `registry.rs:214-220`);
+    - **no plugin was refused at the scan** (a refused manifest has no id to keep; a plugin whose module fails to load later stays admitted and keeps its adapters) and the built-in plugin was admitted (registry `gc_blocker()`, chunk 5);
     - every admitted plugin **that names a chat `adapter`** had its `runtime.lock.toml` and named lockfiles read and parsed. A plugin with only `command` chats, or no chat, needs no lock;
     - the host lock is present and valid.
     Missing locks in a pre-S52.6 release therefore mean no GC — intended. Each start logs one info line naming why GC skipped (the first failed condition), or what it removed.

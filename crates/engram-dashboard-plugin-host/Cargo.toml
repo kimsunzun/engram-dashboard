@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2021"
 description = "Engram Dashboard agent harness plugin host — manifest parser, folder scan, the wasmtime host, PluginHarness and HarnessRegistry. Tauri-free. The lib.rs header is canonical for the invariants (ADR-0439)."
 
-# ★test-support★: the test seams of this crate's own tests (the load hold, the file-import delay). Default OFF — turned on only
+# ★test-support★: the test seams of this crate's own tests (the load hold, the file-import delay, the scan-fault hooks
+#   `fail_scan_steps` that fail a listing, `plugin.toml` check or plugin file read the OS cannot fail on demand). Default OFF — turned on only
 #   by the self-dev-dependency below, so `cargo test -p engram-dashboard-plugin-host` has it without a --features flag and the
 #   daemon's production graph never does (CI step `Gate: plugin-host test-support stays out of release graphs`). As with the
 #   daemon's self-dev-dependency, one cargo call that builds lib and test targets together (`--all-targets`) unifies it into

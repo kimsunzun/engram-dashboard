@@ -4,13 +4,15 @@
 // ADR-0438
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::fmt;
+use std::io::{self, Read};
 use std::path::{Component, Path};
 
-use engram_dashboard_platform::fs as pfs;
+use engram_dashboard_platform::fs::{self as pfs, is_reserved_device_name};
 use serde::Deserialize;
 
 use crate::runtime::one_line;
+use crate::scan_fault::{self, ScanStep};
 
 /// The manifest file name inside a plugin folder.
 pub const MANIFEST_FILE: &str = "plugin.toml";
@@ -161,33 +163,108 @@ impl HarnessManifest {
     }
 }
 
-/// Reads and checks `<folder>/plugin.toml` ([`read_plugin_file`]'s rule). An error is the text shown as the plugin's
-/// load error.
-pub fn read_manifest(folder: &Path) -> Result<Manifest, String> {
+/// Why a plugin file was not read or not taken; its text is shown for the plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileError {
+    message: String,
+    io: Option<io::ErrorKind>,
+    /// The plugin folder itself could not be opened.
+    at_folder: bool,
+}
+
+impl FileError {
+    fn refused(message: String) -> FileError {
+        FileError {
+            message,
+            io: None,
+            at_folder: false,
+        }
+    }
+
+    fn failed(message: String, error: &io::Error) -> FileError {
+        FileError {
+            message,
+            io: Some(error.kind()),
+            at_folder: false,
+        }
+    }
+
+    /// The kind of the OS error that failed a step (open, metadata, read): what the file holds is unknown. `None` = the
+    /// file was refused for what it is or holds — outside the plugin folder, not a regular file, over its limit, not
+    /// UTF-8, not a valid manifest.
+    pub fn io_kind(&self) -> Option<io::ErrorKind> {
+        self.io
+    }
+
+    /// The plugin folder opened but the file is not in it. A folder that cannot be found is not this: the plugin is gone.
+    pub fn file_missing(&self) -> bool {
+        self.io == Some(io::ErrorKind::NotFound) && !self.at_folder
+    }
+}
+
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<FileError> for String {
+    fn from(error: FileError) -> String {
+        error.message
+    }
+}
+
+/// Whether a follow-up probe finds nothing at `path` — a link counts as something, whatever it leads to. Only `NotFound`
+/// is absence; any other error is returned, and the caller counts it as a failed scan step, never as "absent".
+// ADR-0469: one rule for every probe that decides "missing" over "unreadable".
+pub(crate) fn probe_absent(path: &Path) -> io::Result<bool> {
+    match scan_fault::check(ScanStep::Probe, path).and_then(|()| std::fs::symlink_metadata(path)) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// Reads and checks `<folder>/plugin.toml` ([`read_plugin_file`]'s rule). The error's text is shown as the plugin's load
+/// error.
+pub fn read_manifest(folder: &Path) -> Result<Manifest, FileError> {
     let bytes = read_plugin_file(folder, MANIFEST_FILE, MAX_MANIFEST_BYTES)?;
-    let text = String::from_utf8(bytes).map_err(|_| format!("{MANIFEST_FILE} is not UTF-8"))?;
-    parse_manifest(&text)
+    let text = String::from_utf8(bytes)
+        .map_err(|_| FileError::refused(format!("{MANIFEST_FILE} is not UTF-8")))?;
+    parse_manifest(&text).map_err(FileError::refused)
 }
 
 /// Reads a file of the plugin folder — the manifest or a file it names — through the handle the platform opened: its
 /// final path must lie inside the plugin folder's final path (links resolved), it must be a regular file, and it may hold
 /// at most `max` bytes. Opening never waits on a FIFO and no more than `max + 1` bytes are read, so a read cannot block
-/// or run unbounded. An error is the text shown for the plugin.
-pub(crate) fn read_plugin_file(folder: &Path, relative: &str, max: u64) -> Result<Vec<u8>, String> {
-    let (_, folder_final) =
-        pfs::open_final(folder).map_err(|e| format!("cannot open the plugin folder: {e}"))?;
-    let (file, final_path) = pfs::open_final(&folder.join(relative))
-        .map_err(|e| format!("cannot read {relative:?}: {e}"))?;
+/// or run unbounded.
+pub(crate) fn read_plugin_file(
+    folder: &Path,
+    relative: &str,
+    max: u64,
+) -> Result<Vec<u8>, FileError> {
+    let (_, folder_final) = pfs::open_final(folder).map_err(|e| FileError {
+        at_folder: true,
+        ..FileError::failed(format!("cannot open the plugin folder: {e}"), &e)
+    })?;
+    let path = folder.join(relative);
+    let (file, final_path) = scan_fault::check(ScanStep::ReadFile, &path)
+        .and_then(|()| pfs::open_final(&path))
+        .map_err(|e| FileError::failed(format!("cannot read {relative:?}: {e}"), &e))?;
     if !pfs::is_within(&final_path, &folder_final) {
-        return Err(format!("{relative:?} resolves outside the plugin folder"));
+        return Err(FileError::refused(format!(
+            "{relative:?} resolves outside the plugin folder"
+        )));
     }
     let metadata = file
         .metadata()
-        .map_err(|e| format!("cannot read {relative:?}: {e}"))?;
+        .map_err(|e| FileError::failed(format!("cannot read {relative:?}: {e}"), &e))?;
     if !metadata.is_file() {
-        return Err(format!("{relative:?} is not a regular file"));
+        return Err(FileError::refused(format!(
+            "{relative:?} is not a regular file"
+        )));
     }
-    let too_big = || format!("{relative:?} is over the {max}-byte limit");
+    let too_big = || FileError::refused(format!("{relative:?} is over the {max}-byte limit"));
     if metadata.len() > max {
         return Err(too_big());
     }
@@ -195,7 +272,7 @@ pub(crate) fn read_plugin_file(folder: &Path, relative: &str, max: u64) -> Resul
     (&file)
         .take(max + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("cannot read {relative:?}: {e}"))?;
+        .map_err(|e| FileError::failed(format!("cannot read {relative:?}: {e}"), &e))?;
     if bytes.len() as u64 > max {
         return Err(too_big());
     }
@@ -253,13 +330,16 @@ fn check(manifest: &Manifest) -> Result<(), String> {
                     harness.id
                 ));
             }
+            if let Some(adapter) = &chat.adapter {
+                check_id(&format!("harness {:?} chat adapter", harness.id), adapter)?;
+            }
         }
     }
     Ok(())
 }
 
 /// Ids are words other code keys on (asset sections, preset tags, the bus): lowercase ASCII letters, digits, `-` and
-/// `_`, starting with a letter or digit.
+/// `_`, starting with a letter or digit, and not a Windows device name.
 fn check_id(what: &str, id: &str) -> Result<(), String> {
     let mut chars = id.chars();
     let first_ok = chars
@@ -267,11 +347,12 @@ fn check_id(what: &str, id: &str) -> Result<(), String> {
         .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
     let rest_ok =
         chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
-    if first_ok && rest_ok && id.len() <= 64 {
+    // ADR-0469: a plugin id and an adapter key are folder names in the runtime store (the agent's `RuntimeKey::new`).
+    if first_ok && rest_ok && id.len() <= 64 && !is_reserved_device_name(id) {
         Ok(())
     } else {
         Err(format!(
-            "{what} {id:?} is not 1-64 characters of a-z, 0-9, '-' and '_' starting with a letter or digit"
+            "{what} {id:?} is not 1-64 characters of a-z, 0-9, '-' and '_' starting with a letter or digit, or names a Windows device"
         ))
     }
 }
@@ -388,6 +469,45 @@ legacy = "claude-stream-json"
             (format!("id = \"p\"\n{base}[[agent_harnesses]]\nid = \"a\"\nname = \" \"\n"), "blank name"),
         ] {
             assert!(parse_manifest(&text).is_err(), "{why}");
+        }
+    }
+
+    /// A plugin id and a chat adapter key name folders in the runtime store, so a Windows device name is refused for
+    /// them (and for harness ids, which share the rule) on every OS — the agent's `RuntimeKey::new` refuses the same.
+    #[test]
+    fn ids_and_adapter_keys_that_name_a_windows_device_are_refused() {
+        let with = |plugin: &str, harness: &str, adapter: &str| {
+            format!(
+                "id = \"{plugin}\"\nversion = \"1\"\napi = \"0.1.0\"\n[[agent_harnesses]]\nid = \"{harness}\"\nname = \"A\"\n[agent_harnesses.chat]\nadapter = \"{adapter}\"\n"
+            )
+        };
+        let manifest = parse_manifest(&with("console", "nulx", "com10")).expect("not devices");
+        engram_dashboard_agent::runtime::snapshot::RuntimeKey::new(
+            &manifest.id,
+            manifest.agent_harnesses[0]
+                .chat
+                .as_ref()
+                .and_then(|c| c.adapter.as_deref())
+                .unwrap(),
+        )
+        .expect("an admitted manifest yields a runtime key");
+        for device in ["con", "nul", "aux", "prn", "com1", "lpt9"] {
+            for (text, what) in [
+                (with(device, "a", "x"), "plugin id"),
+                (with("p", device, "x"), "harness id"),
+                (with("p", "a", device), "chat adapter"),
+            ] {
+                let error = parse_manifest(&text).unwrap_err();
+                assert!(
+                    error.contains(what) && error.contains("Windows device"),
+                    "{device}: {error}"
+                );
+                assert!(
+                    engram_dashboard_agent::runtime::snapshot::RuntimeKey::new(device, "x")
+                        .is_err(),
+                    "premise: the store refuses {device}"
+                );
+            }
         }
     }
 

@@ -16,9 +16,17 @@
 //!
 //! Trust ([`Trust`], ADR-0453): a scan that trusts only the built-in plugin admits every other plugin `Disabled`
 //! ([`NOT_TRUSTED`]) — its module is never compiled, started or asked anything, `overrides()` included.
+//!
+//! Runtime needs (ADR-0469, [`crate::demand`]): the first call of [`HarnessRegistry::runtime_demands`],
+//! [`HarnessRegistry::runtime_keep_set`], [`HarnessRegistry::lock_errors`], [`HarnessRegistry::scan_complete`] or
+//! [`HarnessRegistry::gc_blocker`] reads the admitted plugins' runtime locks; later calls answer from that read. The scan is
+//! complete only when the install folder is known and the OS failed none of its steps — opening a plugins folder (a missing
+//! one has no plugins, a link to a missing target is a failure), reading an entry, the metadata call on a `plugin.toml`,
+//! reading a manifest, a runtime lock or an adapter's npm files — so a GC never deletes on a partial view.
 // ADR-0436
 // ADR-0439
 // ADR-0453
+// ADR-0469
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
@@ -28,12 +36,19 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use engram_dashboard_agent::backend::{native, AgentHarness};
+use engram_dashboard_agent::runtime::demand::RuntimeDemand;
+use engram_dashboard_agent::runtime::layout::LockHash;
+use engram_dashboard_agent::runtime::snapshot::RuntimeKey;
 
+use crate::demand::{self, LockIssue, LockProblem, RuntimeScan};
 use crate::harness::PluginHarness;
 use crate::imports::PluginImports;
 use crate::manifest::{self, Manifest};
 use crate::routed::RoutedHarness;
-use crate::runtime::{self, CallError, HostEngine, PluginShared, PluginState, StateSignal};
+use crate::runtime::{
+    self, one_line, CallError, HostEngine, PluginShared, PluginState, StateSignal,
+};
+use crate::scan_fault::{self, ScanStep};
 use crate::secret::{BearerSlot, LiveBearers};
 
 const SHUT_DOWN_BEFORE_LOAD: &str = "the plugin host shut down before the module loaded";
@@ -112,6 +127,8 @@ struct Plugin {
     admitted: bool,
     /// Whether this is the install folder's built-in plugin ([`BUILTIN_PLUGIN_FOLDER`]).
     builtin: bool,
+    /// Whether the scan's [`Trust`] lets this plugin run code.
+    trusted: bool,
     /// Harness id → icon data URI; set by [`HarnessRegistry::load_icons`].
     icons: OnceLock<BTreeMap<String, Arc<str>>>,
 }
@@ -135,6 +152,10 @@ pub struct HarnessRegistry {
     /// The daemon's live-bearer source, shared by every harness and every plugin's imports
     ///   ([`HarnessRegistry::set_live_bearers`]).
     bearers: Arc<BearerSlot>,
+    /// The install folder was known and no listing, metadata or manifest read of the scan failed in the OS.
+    listing_complete: bool,
+    /// The admitted plugins' runtime locks, read on first use ([`HarnessRegistry::runtime_demands`]).
+    runtime: OnceLock<RuntimeScan>,
     /// Test seams, set before the load ([`HarnessRegistry::hold_loads`] · [`HarnessRegistry::delay_file_imports`]).
     #[cfg(feature = "test-support")]
     load_hold: OnceLock<LoadHold>,
@@ -169,39 +190,53 @@ impl HarnessRegistry {
             .install
             .as_ref()
             .is_some_and(|install| same_folder(install, &folders.data));
-        let found = folders
-            .install
-            .iter()
-            .flat_map(|dir| {
-                let mut found = plugin_folders(dir);
+        let mut found = Vec::new();
+        let mut listing_errors = Vec::new();
+        match &folders.install {
+            Some(install) => {
+                let (mut listed, errors) = plugin_folders(install);
                 // ADR-0436: the built-in manifest is admitted first, so its ids win the registry order.
-                found.sort_by_key(|f| !is_builtin_folder(f));
-                found.into_iter().map(|f| (f, Origin::Install))
-            })
-            .chain(
-                (!data_is_install)
-                    .then(|| plugin_folders(&folders.data))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|f| (f, Origin::Data)),
-            )
-            .collect::<Vec<_>>();
+                listed.sort_by_key(|f| !is_builtin_folder(f));
+                found.extend(listed.into_iter().map(|f| (f, Origin::Install)));
+                listing_errors.extend(errors);
+            }
+            // ADR-0469: the built-in plugin was not seen, so its adapters are missing from the keep set.
+            None => tracing::warn!("plugin scan incomplete: install folder unknown"),
+        }
+        if !data_is_install {
+            let (listed, errors) = plugin_folders(&folders.data);
+            found.extend(listed.into_iter().map(|f| (f, Origin::Data)));
+            listing_errors.extend(errors);
+        }
+        for e in &listing_errors {
+            tracing::warn!(
+                path = %one_line(&e.path.display().to_string()),
+                "plugin scan incomplete: {}: {}",
+                e.step,
+                one_line(&e.error.to_string())
+            );
+        }
+        let mut listing_complete = folders.install.is_some() && listing_errors.is_empty();
         for (folder, origin) in found {
             let folder_name = folder
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let builtin = origin == Origin::Install && is_builtin_folder(&folder);
+            let trusted = builtin || trust == Trust::All;
             let (manifest, state) = match manifest::read_manifest(&folder) {
-                Err(why) => (None, PluginState::Error(why)),
+                Err(why) => {
+                    if why.io_kind().is_some() {
+                        listing_complete = false;
+                    }
+                    (None, PluginState::Error(why.into()))
+                }
                 Ok(manifest) => {
                     // ADR-0441: the reserved ids are the built-in plugin's.
                     let reserved = if builtin { &[][..] } else { reserved };
                     let state = match admit(&manifest, &plugin_ids, &harnesses, origin, reserved) {
                         // ADR-0453: never `Loading`, so `load_modules` never picks it up — no code of it runs.
-                        PluginState::Loading | PluginState::Ready
-                            if !builtin && trust == Trust::BuiltinOnly =>
-                        {
+                        PluginState::Loading | PluginState::Ready if !trusted => {
                             PluginState::Disabled(NOT_TRUSTED.to_owned())
                         }
                         state => state,
@@ -245,6 +280,7 @@ impl HarnessRegistry {
                 manifest,
                 admitted,
                 builtin,
+                trusted,
                 icons: OnceLock::new(),
             });
         }
@@ -267,6 +303,8 @@ impl HarnessRegistry {
             shut_down: AtomicBool::new(false),
             reserved: reserved.iter().map(|id| (*id).to_owned()).collect(),
             bearers,
+            listing_complete,
+            runtime: OnceLock::new(),
             #[cfg(feature = "test-support")]
             load_hold: OnceLock::new(),
             #[cfg(feature = "test-support")]
@@ -579,6 +617,98 @@ impl HarnessRegistry {
         rows
     }
 
+    /// The adapters the trusted admitted plugins' manifests name — plugins in scan order, each plugin's adapters in key
+    /// order — each with what its plugin's lock says (ADR-0453: no install for a plugin whose code may not run).
+    // ADR-0469
+    pub fn runtime_demands(&self) -> &[RuntimeDemand] {
+        &self.runtime().demands
+    }
+
+    /// The install folder to keep for each adapter any admitted plugin names — trusted or not, enabled or not: the
+    /// SHA-256 of its current lockfile. An adapter whose lock or lockfile was not read has no entry; then
+    /// [`HarnessRegistry::scan_complete`] or [`HarnessRegistry::lock_errors`] says so.
+    // ADR-0469
+    pub fn runtime_keep_set(&self) -> &BTreeMap<RuntimeKey, LockHash> {
+        &self.runtime().keep
+    }
+
+    /// The admitted plugins whose runtime lock GC cannot rely on — missing while the manifest names an adapter, refused,
+    /// not valid, or without an adapter the manifest names — and the npm pairs the validator refused
+    /// ([`LockProblem::NpmRefused`], kept and not blocking GC).
+    // ADR-0469
+    pub fn lock_errors(&self) -> &[LockIssue] {
+        &self.runtime().issues
+    }
+
+    /// Whether the install folder was known and the OS failed no step of the scan (module header) — one of the conditions
+    /// [`HarnessRegistry::gc_blocker`] checks.
+    // ADR-0469
+    pub fn scan_complete(&self) -> bool {
+        let runtime = self.runtime();
+        self.listing_complete && runtime.complete
+    }
+
+    /// Why a GC of the runtime store must delete nothing now, or `None` when the plugin side allows it: the scan was
+    /// incomplete ([`HarnessRegistry::scan_complete`]), a plugin was in error at the scan (an unreadable manifest or a
+    /// refused plugin has no adapters to keep — a module load error later does not count: that plugin stays admitted and
+    /// keeps its adapters), a lock GC cannot rely on ([`HarnessRegistry::lock_errors`] other than
+    /// [`LockProblem::NpmRefused`], whose folder is kept), or no built-in plugin was admitted. The first that holds is
+    /// named. The host lock is the store's own condition.
+    // ADR-0469
+    pub fn gc_blocker(&self) -> Option<String> {
+        if !self.scan_complete() {
+            return Some("the plugin scan was incomplete".to_owned());
+        }
+        if let Some(plugin) = self.plugins.iter().find(|plugin| !plugin.admitted) {
+            return Some(format!(
+                "plugin folder {} was in error at the scan",
+                one_line(&plugin.folder_name)
+            ));
+        }
+        let blocking = self
+            .lock_errors()
+            .iter()
+            .find_map(|issue| match &issue.problem {
+                LockProblem::Missing => {
+                    Some(format!("plugin {} has no runtime lock", issue.plugin))
+                }
+                LockProblem::Invalid(why) => {
+                    Some(format!("plugin {} runtime lock: {why}", issue.plugin))
+                }
+                LockProblem::NpmRefused(_) => None,
+            });
+        if blocking.is_some() {
+            return blocking;
+        }
+        // ADR-0469: without the built-in plugin (install folder empty, partial or moved) its adapters would drop out of the
+        //   keep set and their installs would be deleted.
+        if !self
+            .plugins
+            .iter()
+            .any(|plugin| plugin.builtin && plugin.admitted)
+        {
+            return Some("the scan admitted no built-in plugin".to_owned());
+        }
+        None
+    }
+
+    fn runtime(&self) -> &RuntimeScan {
+        self.runtime.get_or_init(|| {
+            demand::read_runtime(
+                self.plugins
+                    .iter()
+                    .filter(|plugin| plugin.admitted)
+                    .filter_map(|plugin| {
+                        Some((
+                            plugin.manifest.as_ref()?,
+                            plugin.folder.as_path(),
+                            plugin.trusted,
+                        ))
+                    }),
+            )
+        })
+    }
+
     /// Shuts every plugin's queue: calls still queued are answered [`CallError::Stopped`] at once and never run, a call already
     /// running runs to its end within its budget, and a module load still running starts no thread. Joins nothing — each
     /// plugin thread ends by itself.
@@ -675,24 +805,89 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The plugin folders directly under `dir` — subfolders holding a `plugin.toml`, in name order. A missing `dir` has
-/// none.
-fn plugin_folders(dir: &Path) -> Vec<PathBuf> {
+/// A step of a plugins-folder listing the OS failed.
+struct ListingError {
+    path: PathBuf,
+    step: &'static str,
+    error: std::io::Error,
+}
+
+/// The plugin folders directly under `dir` — subfolders holding a `plugin.toml`, in name order — and the errors that kept
+/// the listing from being whole: `dir` could not be opened, an entry could not be read, or a candidate's `plugin.toml`
+/// could not be checked. A missing `dir` has no plugins and no error; a link (as `dir` or as an entry) whose target cannot
+/// be reached is an error, not "missing".
+fn plugin_folders(dir: &Path) -> (Vec<PathBuf>, Vec<ListingError>) {
+    use std::io::ErrorKind;
+    let mut errors = Vec::new();
+    let failed = |path: &Path, step, error| ListingError {
+        path: path.to_owned(),
+        step,
+        error,
+    };
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e)
+            if e.kind() == ErrorKind::NotFound
+                && matches!(manifest::probe_absent(dir), Ok(true)) =>
+        {
+            return (Vec::new(), errors)
+        }
         Err(e) => {
-            tracing::warn!(folder = %dir.display(), "plugin folder unreadable: {e}");
-            return Vec::new();
+            errors.push(failed(dir, "cannot open the plugins folder", e));
+            return (Vec::new(), errors);
         }
     };
-    let mut folders: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.join(manifest::MANIFEST_FILE).is_file())
-        .collect();
+    let mut folders = Vec::new();
+    for entry in entries {
+        let path = match entry.and_then(|entry| {
+            scan_fault::check(ScanStep::ListEntry, dir)?;
+            Ok(entry.path())
+        }) {
+            Ok(path) => path,
+            Err(e) => {
+                errors.push(failed(dir, "cannot read an entry", e));
+                continue;
+            }
+        };
+        let manifest = path.join(manifest::MANIFEST_FILE);
+        match scan_fault::check(ScanStep::StatManifest, &manifest)
+            .and_then(|()| std::fs::metadata(&manifest))
+        {
+            Ok(metadata) if metadata.is_file() => folders.push(path),
+            Ok(_) => {}
+            // Not a plugin only when the entry is still there and reachable and is a file (Unix answers `NotADirectory`
+            //   for `<file>/plugin.toml`), or a folder with nothing named `plugin.toml` — every probe by
+            //   `manifest::probe_absent`'s rule.
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                match manifest::probe_absent(&path) {
+                    Ok(true) => {
+                        errors.push(failed(&path, "the entry is gone since the listing", e))
+                    }
+                    Err(probe) => errors.push(failed(&path, "cannot check the entry", probe)),
+                    Ok(false) => match std::fs::metadata(&path) {
+                        Err(unreachable) => {
+                            errors.push(failed(&path, "cannot reach the entry", unreachable))
+                        }
+                        Ok(entry) if !entry.is_dir() => {}
+                        Ok(_) => match manifest::probe_absent(&manifest) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                errors.push(failed(&manifest, "cannot reach the plugin.toml", e))
+                            }
+                            Err(probe) => errors.push(failed(
+                                &manifest,
+                                "cannot check the plugin.toml",
+                                probe,
+                            )),
+                        },
+                    },
+                }
+            }
+            Err(e) => errors.push(failed(&manifest, "cannot check the plugin.toml", e)),
+        }
+    }
     folders.sort();
-    folders
+    (folders, errors)
 }
 
 fn read_icon(folder: &Path, icon: &str) -> Result<String, String> {
@@ -1060,6 +1255,7 @@ mod tests {
         assert!(
             manifest::read_plugin_file(&folder, "lnk/i.svg", MAX_ICON_BYTES)
                 .unwrap_err()
+                .to_string()
                 .contains("outside the plugin folder")
         );
         let registry = HarnessRegistry::scan(&f, Trust::All);
@@ -1085,6 +1281,7 @@ mod tests {
         assert!(
             manifest::read_plugin_file(&folder, "big.png", MAX_ICON_BYTES)
                 .unwrap_err()
+                .to_string()
                 .contains("limit")
         );
         let registry = HarnessRegistry::scan(&f, Trust::All);
@@ -1104,6 +1301,7 @@ mod tests {
         assert!(
             manifest::read_plugin_file(&folder, "dir.svg", MAX_ICON_BYTES)
                 .unwrap_err()
+                .to_string()
                 .contains("not a regular file")
         );
         std::fs::remove_dir_all(&root).unwrap();

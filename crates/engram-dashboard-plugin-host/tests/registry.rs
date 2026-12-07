@@ -1,17 +1,23 @@
 //! Registry-level AC7 against the test plugins under `tests/plugins/` (built by `node scripts/build-plugins.mjs`): good
 //! plugins listed and answering, broken ones in error while the rest keep answering, a trapped call replaced by a new
-//! instance, three counted traps disabling a plugin, the file-import cap exception, and the data-folder refusal.
+//! instance, three counted traps disabling a plugin, the file-import cap exception, and the data-folder refusal; and the
+//! runtime needs the scan reports — demands, keep set, lock errors and scan completeness.
 // ADR-0438
 // ADR-0439
+// ADR-0469
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use engram_dashboard_agent::runtime::demand::{DemandLock, RuntimeDemand};
+use engram_dashboard_agent::runtime::layout::LockHash;
+use engram_dashboard_agent::runtime::snapshot::RuntimeKey;
 use engram_dashboard_plugin_host::{
-    CallError, HarnessRegistry, HarnessRow, HostEngine, LiveBearers, PluginFolders, PluginHarness,
-    PluginState, Trust, BUILTIN_PLUGIN_FOLDER, CALL_CAP, NOT_TRUSTED,
+    fail_scan_steps, CallError, HarnessRegistry, HarnessRow, HostEngine, LiveBearers, LockIssue,
+    LockProblem, PluginFolders, PluginHarness, PluginState, ScanStep, Trust, BUILTIN_PLUGIN_FOLDER,
+    CALL_CAP, NOT_TRUSTED, PLUGIN_LOCK_FILE,
 };
 
 const ALL_INSTALL: &[&str] = &[
@@ -761,4 +767,731 @@ fn empty_resume_evidence_is_answered_without_a_guest_call() {
         AgentHarness::resume_failure_kind(&harness, "", &ctx),
         Ok(None)
     );
+}
+
+// ── Runtime needs: demands, keep set, lock errors, scan completeness, GC blocker (ADR-0469) ──
+
+/// A valid npm lockfile with no dependencies, its bytes told apart by `name` (a package name).
+fn lockfile(name: &str) -> Vec<u8> {
+    format!(
+        "{{\"name\":\"{name}\",\"lockfileVersion\":3,\"packages\":{{\"\":{{\"name\":\"{name}\",\"version\":\"1.0.0\"}}}}}}"
+    )
+    .into_bytes()
+}
+
+/// Writes plugin `id` into `dir/folder`: one harness `<id>-h` whose chat names adapter `<id>-acp`, a runtime lock naming
+/// that adapter in `npm/`, and there a `package.json` and the [`lockfile`] named `name`. Returns the plugin folder.
+fn adapter_plugin(dir: &Path, folder: &str, id: &str, name: &str) -> PathBuf {
+    let folder = dir.join(folder);
+    write_manifest(
+        &folder,
+        &format!(
+            "id = \"{id}\"\nversion = \"1\"\napi = \"0.1.0\"\n[[agent_harnesses]]\nid = \"{id}-h\"\nname = \"H\"\n\
+             [agent_harnesses.chat]\nadapter = \"{id}-acp\"\n"
+        ),
+    );
+    std::fs::write(
+        folder.join(PLUGIN_LOCK_FILE),
+        format!("[adapters.{id}-acp]\ndir = \"npm\"\nbin = \"node_modules/x/index.js\"\n"),
+    )
+    .unwrap();
+    let npm = folder.join("npm");
+    std::fs::create_dir_all(&npm).unwrap();
+    std::fs::write(
+        npm.join("package.json"),
+        format!("{{\"name\":\"{name}\",\"version\":\"1.0.0\"}}"),
+    )
+    .unwrap();
+    std::fs::write(npm.join("package-lock.json"), lockfile(name)).unwrap();
+    folder
+}
+
+fn key(plugin: &str, adapter: &str) -> RuntimeKey {
+    RuntimeKey::new(plugin, adapter).unwrap()
+}
+
+/// A layout with plugin `inst` as the install folder's built-in plugin and plugins `a` and `b` in the data folder.
+fn three_adapter_plugins() -> Layout {
+    let layout = Layout::new(&[], &[]);
+    adapter_plugin(
+        layout.folders.install.as_ref().unwrap(),
+        BUILTIN_PLUGIN_FOLDER,
+        "inst",
+        "i",
+    );
+    adapter_plugin(&layout.folders.data, "a", "a", "a");
+    adapter_plugin(&layout.folders.data, "b", "b", "b");
+    layout
+}
+
+fn scan(layout: &Layout) -> HarnessRegistry {
+    HarnessRegistry::scan(&layout.folders, Trust::All)
+}
+
+fn demand_of<'a>(registry: &'a HarnessRegistry, plugin: &str) -> &'a RuntimeDemand {
+    let wanted = key(plugin, &format!("{plugin}-acp"));
+    registry
+        .runtime_demands()
+        .iter()
+        .find(|d| d.key == wanted)
+        .unwrap_or_else(|| panic!("{plugin}: {:?}", registry.runtime_demands()))
+}
+
+#[test]
+fn a_missing_data_plugins_folder_is_a_complete_scan() {
+    let layout = Layout::new(&[], &[]);
+    adapter_plugin(
+        layout.folders.install.as_ref().unwrap(),
+        BUILTIN_PLUGIN_FOLDER,
+        "inst",
+        "i",
+    );
+    assert!(!layout.folders.data.exists(), "premise");
+    let registry = scan(&layout);
+    assert!(registry.scan_complete());
+    assert_eq!(registry.gc_blocker(), None);
+    assert_eq!(
+        registry.runtime_keep_set().get(&key("inst", "inst-acp")),
+        Some(&LockHash::of(&lockfile("i")))
+    );
+}
+
+/// Without the install folder the built-in plugin is never seen, so its adapters cannot be in the keep set.
+#[test]
+fn an_unknown_install_folder_makes_the_scan_incomplete() {
+    let layout = Layout::new(&[], &[]);
+    adapter_plugin(&layout.folders.data, "a", "a", "a");
+    let folders = PluginFolders {
+        install: None,
+        ..layout.folders.clone()
+    };
+    let registry = HarnessRegistry::scan(&folders, Trust::All);
+    assert!(registry.get("a-h").is_some());
+    assert!(!registry.scan_complete());
+    assert!(registry
+        .gc_blocker()
+        .is_some_and(|why| why.contains("incomplete")));
+}
+
+#[test]
+fn a_plugins_folder_that_cannot_be_opened_makes_the_scan_incomplete() {
+    let layout = Layout::new(&[], &[]);
+    adapter_plugin(
+        layout.folders.install.as_ref().unwrap(),
+        "inst",
+        "inst",
+        "i",
+    );
+    // A file where the data plugins folder should be: opening it as a folder fails, and not with NotFound.
+    std::fs::write(&layout.folders.data, "").unwrap();
+    let registry = scan(&layout);
+    assert!(!registry.scan_complete());
+    assert!(
+        registry.get("inst-h").is_some(),
+        "the readable folder is still scanned"
+    );
+}
+
+/// A regular file beside the plugin folders is not a plugin and no error, on this OS too.
+#[test]
+fn a_stray_file_in_a_plugins_folder_keeps_the_scan_complete() {
+    let layout = three_adapter_plugins();
+    let stray = layout.folders.data.join("notes.txt");
+    std::fs::write(&stray, "x").unwrap();
+    let kind = std::fs::metadata(stray.join("plugin.toml"))
+        .unwrap_err()
+        .kind();
+    println!("metadata(<file>/plugin.toml) error kind on this OS: {kind:?}");
+    assert!(
+        matches!(
+            kind,
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
+        "{kind:?}"
+    );
+    let registry = scan(&layout);
+    assert!(registry.scan_complete());
+    assert!(registry.get("a-h").is_some());
+}
+
+/// A link whose target is gone — as a plugin folder entry, as a plugin's `plugin.toml`, or as the plugins folder itself —
+/// is an unreadable entry, not "no plugin" or "no folder".
+#[test]
+fn a_link_to_a_missing_target_makes_the_scan_incomplete() {
+    use engram_dashboard_platform::fs::{link_dir, unlink_dir};
+    let layout = three_adapter_plugins();
+    let gone = layout.root.join("gone");
+    // A folder link to `gone`, which is then removed; `false` = links cannot be made here.
+    let dangling = |link: &Path| {
+        std::fs::create_dir_all(&gone).unwrap();
+        if let Err(e) = link_dir(&gone, link) {
+            println!("SKIPPED: cannot make a folder link here: {e}");
+            return false;
+        }
+        std::fs::remove_dir(&gone).unwrap();
+        true
+    };
+
+    let entry = layout.folders.data.join("lnk");
+    if !dangling(&entry) {
+        return;
+    }
+    assert!(!scan(&layout).scan_complete(), "a dangling entry link");
+    unlink_dir(&entry).unwrap();
+    assert!(
+        scan(&layout).scan_complete(),
+        "premise: complete once the link is gone"
+    );
+
+    let candidate = layout.folders.data.join("c");
+    std::fs::create_dir_all(&candidate).unwrap();
+    let manifest_link = candidate.join("plugin.toml");
+    if !dangling(&manifest_link) {
+        return;
+    }
+    assert!(
+        !scan(&layout).scan_complete(),
+        "a dangling plugin.toml link"
+    );
+    unlink_dir(&manifest_link).unwrap();
+    assert!(
+        scan(&layout).scan_complete(),
+        "premise: a folder without plugin.toml"
+    );
+
+    let plugins = layout.root.join("linked-plugins");
+    if !dangling(&plugins) {
+        return;
+    }
+    let folders = PluginFolders {
+        data: plugins.clone(),
+        ..layout.folders.clone()
+    };
+    assert!(
+        !HarnessRegistry::scan(&folders, Trust::All).scan_complete(),
+        "a dangling plugins-folder link"
+    );
+    unlink_dir(&plugins).unwrap();
+}
+
+/// An entry the listing returned but that is gone at its `plugin.toml` check: the listing is stale, not "no plugin".
+#[test]
+fn an_entry_gone_after_the_listing_makes_the_scan_incomplete() {
+    let layout = three_adapter_plugins();
+    let entry = layout.folders.data.join("a");
+    let manifest = entry.join("plugin.toml");
+    let _race = fail_scan_steps(move |step, path| {
+        if step == ScanStep::StatManifest && path == manifest {
+            std::fs::remove_dir_all(&entry).unwrap();
+        }
+        false
+    });
+    let registry = scan(&layout);
+    assert!(
+        registry.get("a-h").is_none(),
+        "premise: the entry was removed"
+    );
+    assert!(!registry.scan_complete());
+}
+
+#[test]
+fn a_folder_entry_that_cannot_be_read_makes_the_scan_incomplete() {
+    let layout = three_adapter_plugins();
+    assert!(scan(&layout).scan_complete(), "premise: complete unfaulted");
+    let data = layout.folders.data.clone();
+    let _fault = fail_scan_steps(move |step, path| step == ScanStep::ListEntry && path == data);
+    let registry = scan(&layout);
+    assert!(!registry.scan_complete());
+    assert!(registry.get("a-h").is_none() && registry.get("inst-h").is_some());
+}
+
+#[test]
+fn a_plugin_toml_that_cannot_be_checked_makes_the_scan_incomplete() {
+    let layout = three_adapter_plugins();
+    let manifest = layout.folders.data.join("a").join("plugin.toml");
+    let _fault =
+        fail_scan_steps(move |step, path| step == ScanStep::StatManifest && path == manifest);
+    let registry = scan(&layout);
+    assert!(!registry.scan_complete());
+    assert!(registry.get("a-h").is_none() && registry.get("b-h").is_some());
+}
+
+/// A manifest the OS failed to read makes the scan incomplete; a manifest read whole but not valid does not, yet its
+/// plugin is in error at the scan, which blocks GC.
+#[test]
+fn a_manifest_read_error_makes_the_scan_incomplete_but_a_bad_manifest_does_not() {
+    let layout = three_adapter_plugins();
+    let manifest = layout.folders.data.join("a").join("plugin.toml");
+    {
+        let _fault =
+            fail_scan_steps(move |step, path| step == ScanStep::ReadFile && path == manifest);
+        let registry = scan(&layout);
+        assert!(!registry.scan_complete());
+        let row = registry
+            .list()
+            .into_iter()
+            .find(|r| r.id == "a")
+            .expect("a diagnostic row");
+        assert!(matches!(row.state, PluginState::Error(_)), "{row:?}");
+    }
+    write_manifest(&layout.folders.data.join("a"), "id = 3");
+    let registry = scan(&layout);
+    assert!(registry.scan_complete());
+    assert!(registry.get("a-h").is_none());
+    assert!(
+        registry
+            .gc_blocker()
+            .is_some_and(|why| why.contains("a was in error at the scan")),
+        "{:?}",
+        registry.gc_blocker()
+    );
+}
+
+#[test]
+fn a_runtime_lock_that_cannot_be_read_makes_the_scan_incomplete() {
+    let layout = three_adapter_plugins();
+    let lock = layout.folders.data.join("a").join(PLUGIN_LOCK_FILE);
+    let _fault = fail_scan_steps(move |step, path| step == ScanStep::ReadFile && path == lock);
+    let registry = scan(&layout);
+    assert!(!registry.scan_complete());
+    assert_eq!(
+        registry.lock_errors(),
+        [],
+        "an I/O failure is not a lock error"
+    );
+    assert!(!registry.runtime_keep_set().contains_key(&key("a", "a-acp")));
+    assert!(registry.runtime_keep_set().contains_key(&key("b", "b-acp")));
+    assert!(
+        matches!(&demand_of(&registry, "a").lock, DemandLock::Failed(why) if why.contains(PLUGIN_LOCK_FILE)),
+        "{:?}",
+        demand_of(&registry, "a")
+    );
+}
+
+/// A plugin folder removed after the scan but before the locks are read: its lock is not "missing" — the scan's view is
+/// stale, so it is incomplete.
+#[test]
+fn a_plugin_folder_gone_before_the_lock_read_makes_the_scan_incomplete() {
+    let layout = three_adapter_plugins();
+    let registry = scan(&layout);
+    std::fs::remove_dir_all(layout.folders.data.join("a")).unwrap();
+    assert!(!registry.scan_complete());
+    assert_eq!(registry.lock_errors(), []);
+    assert!(matches!(
+        demand_of(&registry, "a").lock,
+        DemandLock::Failed(_)
+    ));
+}
+
+/// An npm file the OS failed to read — the lockfile injected, or missing, or the package.json missing — makes the scan
+/// incomplete; the adapter is demanded as failed and the keep set has no folder for it.
+#[test]
+fn an_npm_file_that_cannot_be_read_makes_the_scan_incomplete() {
+    let layout = three_adapter_plugins();
+    let npm = layout.folders.data.join("a").join("npm");
+    let check = |registry: &HarnessRegistry| {
+        assert!(!registry.scan_complete());
+        assert_eq!(registry.lock_errors(), []);
+        assert!(!registry.runtime_keep_set().contains_key(&key("a", "a-acp")));
+        assert!(registry.runtime_keep_set().contains_key(&key("b", "b-acp")));
+        assert!(
+            matches!(&demand_of(registry, "a").lock, DemandLock::Failed(_)),
+            "{:?}",
+            demand_of(registry, "a")
+        );
+    };
+    {
+        let target = npm.join("package-lock.json");
+        let _fault =
+            fail_scan_steps(move |step, path| step == ScanStep::ReadFile && path == target);
+        check(&scan(&layout));
+    }
+    let lock = std::fs::read(npm.join("package-lock.json")).unwrap();
+    std::fs::remove_file(npm.join("package-lock.json")).unwrap();
+    check(&scan(&layout));
+    std::fs::write(npm.join("package-lock.json"), lock).unwrap();
+    std::fs::remove_file(npm.join("package.json")).unwrap();
+    check(&scan(&layout));
+}
+
+/// An npm pair read whole but refused by the agent's validator: the adapter is demanded as failed and reported, but its
+/// folder is known from the bytes, so it stays in the keep set and GC is not blocked.
+#[test]
+fn an_npm_pair_that_fails_validation_is_kept_and_reported_without_blocking_gc() {
+    for (lock, why) in [
+        (b"not json".to_vec(), "JSON"),
+        (
+            String::from_utf8(lockfile("a"))
+                .unwrap()
+                .replace("\"lockfileVersion\":3", "\"lockfileVersion\":2")
+                .into_bytes(),
+            "lockfileVersion",
+        ),
+    ] {
+        let layout = three_adapter_plugins();
+        std::fs::write(
+            layout
+                .folders
+                .data
+                .join("a")
+                .join("npm")
+                .join("package-lock.json"),
+            &lock,
+        )
+        .unwrap();
+        let registry = scan(&layout);
+        assert!(registry.scan_complete(), "{why}");
+        assert!(
+            matches!(
+                registry.lock_errors(),
+                [LockIssue { plugin, problem: LockProblem::NpmRefused(text) }] if plugin == "a" && text.contains(why)
+            ),
+            "{why}: {:?}",
+            registry.lock_errors()
+        );
+        assert_eq!(
+            registry.runtime_keep_set().get(&key("a", "a-acp")),
+            Some(&LockHash::of(&lock)),
+            "{why}"
+        );
+        assert!(
+            matches!(&demand_of(&registry, "a").lock, DemandLock::Failed(text) if text.contains(why)),
+            "{why}"
+        );
+        assert_eq!(registry.gc_blocker(), None, "{why}");
+    }
+}
+
+/// A lock read whole but refused or not valid is a lock error, not an incomplete scan: unknown key, the named adapter
+/// missing, over the read cap, a folder in the lock's place.
+#[test]
+fn a_lock_that_is_not_valid_is_a_lock_error_and_the_scan_stays_complete() {
+    let valid = "[adapters.a-acp]\ndir = \"npm\"\nbin = \"node_modules/x/index.js\"\n";
+    for (case, why) in [
+        (format!("{valid}extra = 1\n"), "unknown key"),
+        (valid.replace("a-acp", "other"), "names no adapter"),
+        (format!("{valid}#{}\n", "x".repeat(64 * 1024)), "limit"),
+        (String::new(), "not a regular file"),
+    ] {
+        let layout = three_adapter_plugins();
+        let lock = layout.folders.data.join("a").join(PLUGIN_LOCK_FILE);
+        if case.is_empty() {
+            std::fs::remove_file(&lock).unwrap();
+            std::fs::create_dir_all(&lock).unwrap();
+        } else {
+            std::fs::write(&lock, &case).unwrap();
+        }
+        let registry = scan(&layout);
+        assert!(registry.scan_complete(), "{why}");
+        assert!(
+            matches!(
+                registry.lock_errors(),
+                [LockIssue { plugin, problem: LockProblem::Invalid(text) }] if plugin == "a" && text.contains(why)
+            ),
+            "{why}: {:?}",
+            registry.lock_errors()
+        );
+        assert!(
+            !registry.runtime_keep_set().contains_key(&key("a", "a-acp")),
+            "{why}"
+        );
+        assert!(
+            matches!(demand_of(&registry, "a").lock, DemandLock::Failed(_)),
+            "{why}"
+        );
+    }
+}
+
+/// A plugin that names an adapter but ships no lock is reported missing (which blocks GC), and its adapter demanded as
+/// missing; a plugin whose chat is a command needs no lock.
+#[test]
+fn a_plugin_without_a_runtime_lock_is_missing_and_a_command_only_plugin_needs_none() {
+    let layout = Layout::new(&[], &[]);
+    let folder = adapter_plugin(&layout.folders.data, "a", "a", "a");
+    std::fs::remove_file(folder.join(PLUGIN_LOCK_FILE)).unwrap();
+    write_manifest(
+        &layout.folders.data.join("c"),
+        "id = \"c\"\nversion = \"1\"\napi = \"0.1.0\"\n[[agent_harnesses]]\nid = \"c-h\"\nname = \"C\"\n\
+         [agent_harnesses.chat]\ncommand = \"c-acp\"\n",
+    );
+    let registry = scan(&layout);
+    assert!(registry.scan_complete());
+    assert_eq!(
+        registry.lock_errors(),
+        [LockIssue {
+            plugin: "a".to_owned(),
+            problem: LockProblem::Missing
+        }]
+    );
+    assert_eq!(
+        registry.gc_blocker().as_deref(),
+        Some("plugin a has no runtime lock")
+    );
+    assert!(registry.runtime_keep_set().is_empty());
+    let demands = registry.runtime_demands();
+    assert_eq!(demands.len(), 1, "{demands:?}");
+    assert_eq!(demands[0].key, key("a", "a-acp"));
+    assert_eq!(demands[0].lock, DemandLock::Missing);
+}
+
+/// A runtime lock that is a link to nothing, or a plugin folder removed between opening it and opening its lock, is a
+/// broken or stale view (incomplete), not a plugin without a lock.
+#[test]
+fn a_lock_not_plainly_absent_makes_the_scan_incomplete_not_missing() {
+    use engram_dashboard_platform::fs::link_dir;
+    let layout = three_adapter_plugins();
+    let folder = layout.folders.data.join("a");
+    let lock = folder.join(PLUGIN_LOCK_FILE);
+    {
+        let target = lock.clone();
+        let gone = folder.clone();
+        let _race = fail_scan_steps(move |step, path| {
+            if step == ScanStep::ReadFile && path == target {
+                std::fs::remove_dir_all(&gone).unwrap();
+            }
+            false
+        });
+        let registry = scan(&layout);
+        assert!(!registry.scan_complete(), "a folder gone at the lock read");
+        assert_eq!(registry.lock_errors(), []);
+    }
+
+    let layout = three_adapter_plugins();
+    let lock = layout.folders.data.join("a").join(PLUGIN_LOCK_FILE);
+    let gone = layout.root.join("gone");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir_all(&gone).unwrap();
+    if let Err(e) = link_dir(&gone, &lock) {
+        println!("SKIPPED: cannot make a folder link here: {e}");
+        return;
+    }
+    std::fs::remove_dir(&gone).unwrap();
+    let registry = scan(&layout);
+    assert!(!registry.scan_complete(), "a lock link to nothing");
+    assert_eq!(registry.lock_errors(), []);
+    engram_dashboard_platform::fs::unlink_dir(&lock).unwrap();
+}
+
+/// A complete scan that admitted no built-in plugin (an empty install folder) blocks GC: the built-in adapters would
+/// otherwise be missing from the keep set.
+#[test]
+fn no_admitted_builtin_plugin_blocks_gc() {
+    let layout = Layout::new(&[], &[]);
+    std::fs::create_dir_all(layout.folders.install.as_ref().unwrap()).unwrap();
+    adapter_plugin(&layout.folders.data, "a", "a", "a");
+    let registry = scan(&layout);
+    assert!(registry.scan_complete());
+    assert_eq!(registry.lock_errors(), []);
+    assert_eq!(
+        registry.gc_blocker().as_deref(),
+        Some("the scan admitted no built-in plugin")
+    );
+}
+
+/// A follow-up probe that fails with anything but NotFound is a failed scan step, never "absent": the plugins folder, a
+/// folder's `plugin.toml`, and a plugin's runtime lock.
+#[test]
+fn a_probe_that_fails_makes_the_scan_incomplete_not_absent() {
+    let probe_fails = |target: PathBuf| {
+        fail_scan_steps(move |step, path| step == ScanStep::Probe && path == target)
+    };
+
+    let layout = three_adapter_plugins();
+    let missing = layout.root.join("no-plugins");
+    let folders = PluginFolders {
+        data: missing.clone(),
+        ..layout.folders.clone()
+    };
+    assert!(
+        HarnessRegistry::scan(&folders, Trust::All).scan_complete(),
+        "premise"
+    );
+    {
+        let _fault = probe_fails(missing);
+        assert!(
+            !HarnessRegistry::scan(&folders, Trust::All).scan_complete(),
+            "plugins folder"
+        );
+    }
+
+    std::fs::create_dir_all(layout.folders.data.join("c")).unwrap();
+    assert!(scan(&layout).scan_complete(), "premise");
+    {
+        let _fault = probe_fails(layout.folders.data.join("c").join("plugin.toml"));
+        assert!(!scan(&layout).scan_complete(), "plugin.toml");
+    }
+
+    let lock = layout.folders.data.join("a").join(PLUGIN_LOCK_FILE);
+    std::fs::remove_file(&lock).unwrap();
+    assert!(
+        matches!(
+            scan(&layout).lock_errors(),
+            [LockIssue {
+                problem: LockProblem::Missing,
+                ..
+            }]
+        ),
+        "premise"
+    );
+    let _fault = probe_fails(lock);
+    let registry = scan(&layout);
+    assert!(!registry.scan_complete(), "runtime lock");
+    assert_eq!(registry.lock_errors(), []);
+}
+
+/// An npm file the read refuses (a folder in its place, or over the 4 MiB cap) is a blocking lock error: no keep entry,
+/// so GC must not run.
+#[test]
+fn an_npm_file_refused_at_the_read_blocks_gc() {
+    for why in ["not a regular file", "limit"] {
+        let layout = three_adapter_plugins();
+        let lockfile = layout
+            .folders
+            .data
+            .join("a")
+            .join("npm")
+            .join("package-lock.json");
+        if why == "limit" {
+            std::fs::write(&lockfile, vec![b' '; 4 * 1024 * 1024 + 1]).unwrap();
+        } else {
+            std::fs::remove_file(&lockfile).unwrap();
+            std::fs::create_dir_all(&lockfile).unwrap();
+        }
+        let registry = scan(&layout);
+        assert!(registry.scan_complete(), "{why}");
+        assert!(
+            matches!(
+                registry.lock_errors(),
+                [LockIssue { plugin, problem: LockProblem::Invalid(text) }] if plugin == "a" && text.contains(why)
+            ),
+            "{why}: {:?}",
+            registry.lock_errors()
+        );
+        assert!(
+            !registry.runtime_keep_set().contains_key(&key("a", "a-acp")),
+            "{why}"
+        );
+        assert!(
+            registry
+                .gc_blocker()
+                .is_some_and(|w| w.contains("plugin a runtime lock")),
+            "{why}: {:?}",
+            registry.gc_blocker()
+        );
+    }
+}
+
+/// GC is blocked only by what the scan saw: a module load error after the scan leaves an admitted plugin's adapters in
+/// the keep set and does not block it.
+#[test]
+fn a_module_load_error_after_the_scan_does_not_block_gc() {
+    let layout = three_adapter_plugins();
+    let folder = layout.folders.data.join("w");
+    write_manifest(
+        &folder,
+        "id = \"w\"\nversion = \"1\"\napi = \"0.1.0\"\nwasm = \"plugin.wasm\"\n[[agent_harnesses]]\nid = \"w-h\"\nname = \"W\"\n",
+    );
+    let registry = scan(&layout);
+    registry.fail_loading("test: the module did not load");
+    assert!(matches!(
+        registry.get("w-h").unwrap().state(),
+        PluginState::Error(_)
+    ));
+    assert_eq!(registry.gc_blocker(), None);
+}
+
+/// The keep set holds every admitted plugin's current lockfile hash — a not-trusted plugin's too — while demands come
+/// from trusted plugins only (ADR-0453), each carrying the same hash; a plugin refused for a taken id adds nothing.
+#[test]
+fn the_keep_set_covers_every_admitted_plugin_and_demands_come_only_from_trusted_ones() {
+    let layout = Layout::new(&[], &[]);
+    let builtin = adapter_plugin(
+        layout.folders.install.as_ref().unwrap(),
+        BUILTIN_PLUGIN_FOLDER,
+        "bi",
+        "builtin",
+    );
+    adapter_plugin(&layout.folders.data, "third", "third", "third");
+    adapter_plugin(&layout.folders.data, "z-copy", "third", "copy");
+    let registry = HarnessRegistry::scan(&layout.folders, Trust::BuiltinOnly);
+    assert_eq!(
+        registry.get("third-h").unwrap().state(),
+        PluginState::Disabled(NOT_TRUSTED.to_owned())
+    );
+    assert!(registry.scan_complete());
+    assert_eq!(registry.lock_errors(), []);
+    assert_eq!(
+        registry
+            .runtime_keep_set()
+            .clone()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [
+            (key("bi", "bi-acp"), LockHash::of(&lockfile("builtin"))),
+            (key("third", "third-acp"), LockHash::of(&lockfile("third"))),
+        ]
+    );
+    let demands = registry.runtime_demands();
+    assert_eq!(demands.len(), 1, "{demands:?}");
+    assert_eq!(demands[0].key, key("bi", "bi-acp"));
+    assert_eq!(demands[0].plugin_dir, builtin);
+    assert!(
+        matches!(&demands[0].lock, DemandLock::Locked { adapter, lock_hash, .. }
+            if adapter.dir == "npm" && adapter.omit_optional && *lock_hash == LockHash::of(&lockfile("builtin"))),
+        "{demands:?}"
+    );
+
+    let all = HarnessRegistry::scan(&layout.folders, Trust::All);
+    let keys: Vec<&RuntimeKey> = all.runtime_demands().iter().map(|d| &d.key).collect();
+    assert_eq!(keys, [&key("bi", "bi-acp"), &key("third", "third-acp")]);
+}
+
+/// The built-in plugin as committed: every chat adapter its manifest names has a lock entry and an npm pair that passes
+/// validation, so the daemon's scan demands and keeps each of them and GC is not blocked.
+#[test]
+fn every_chat_adapter_of_the_builtin_manifest_has_a_lock_entry_and_a_lockfile() {
+    let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let builtin = plugins.join(BUILTIN_PLUGIN_FOLDER);
+    let manifest = engram_dashboard_plugin_host::manifest::parse_manifest(
+        &std::fs::read_to_string(builtin.join("plugin.toml")).unwrap(),
+    )
+    .unwrap();
+    let named: std::collections::BTreeSet<&str> = manifest
+        .agent_harnesses
+        .iter()
+        .filter_map(|h| h.chat.as_ref()?.adapter.as_deref())
+        .collect();
+    assert_eq!(named.len(), 2, "{named:?}");
+    let scratch = Layout::new(&[], &[]);
+    let folders = PluginFolders {
+        install: Some(plugins),
+        data: scratch.folders.data.clone(),
+        data_root: scratch.folders.data_root.clone(),
+    };
+    let registry = HarnessRegistry::scan(&folders, Trust::BuiltinOnly);
+    assert_eq!(registry.gc_blocker(), None);
+    let demands = registry.runtime_demands();
+    assert_eq!(
+        demands
+            .iter()
+            .map(|d| d.key.adapter())
+            .collect::<std::collections::BTreeSet<_>>(),
+        named
+    );
+    for demand in demands {
+        assert_eq!(demand.key.plugin(), manifest.id);
+        let DemandLock::Locked {
+            adapter, lock_hash, ..
+        } = &demand.lock
+        else {
+            panic!("{demand:?}");
+        };
+        let lockfile = std::fs::read(builtin.join(&adapter.dir).join("package-lock.json")).unwrap();
+        assert_eq!(*lock_hash, LockHash::of(&lockfile), "{demand:?}");
+        assert_eq!(
+            registry.runtime_keep_set().get(&demand.key),
+            Some(lock_hash),
+            "{demand:?}"
+        );
+    }
 }
