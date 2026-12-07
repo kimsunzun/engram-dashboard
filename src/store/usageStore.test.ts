@@ -473,6 +473,9 @@ describe('eventBus — broadcast hookup first, pull later', () => {
     requestReplay(): Promise<bigint> {
       return Promise.resolve(1n)
     }
+    getCachedPeerState(): Promise<null> {
+      return Promise.resolve(null)
+    }
     getUsageSnapshot(): Promise<UsageSnapshotPull> {
       return Promise.resolve(this.usagePull)
     }

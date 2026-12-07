@@ -6,8 +6,8 @@
 //   top layer through a portal, never inside the slot (ADR-0429), capped at the window with its own scroll (ADR-0431); while one is
 //   open the rest of the window is inert (also a portal mounted while it is open), through this window's modal stack
 //   (`components/ui/modalStack.ts` `useModalLayer`): only the topmost modal applies inert — to the app and to the overlays of the
-//   modals beneath it — and when it closes the next one down applies it again; U4c's in-app popup registers on the same stack and,
-//   being the newest, is on top. The shortcut dispatcher is paused with a hold of its
+//   modals beneath it — and when it closes the next one down applies it again; main's approval popup (`ApprovalPopup.tsx`) registers
+//   on the same stack and, being the newest, is on top. The shortcut dispatcher is paused with a hold of its
 //   own (`pauseKeybindings` — released on close) and Tab stays inside. A portal's events still bubble up the React tree to the slot's
 //   `LayoutLeaf` (click focus, the right-click slot menu), so the overlay stops click, context menu, mouse, pointer and key events.
 //   A press on the backdrop cancels with its mousedown default prevented — otherwise the browser moves the focus to the body after

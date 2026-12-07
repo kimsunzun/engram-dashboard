@@ -143,7 +143,7 @@ async fn subscribing_and_each_change_send_the_current_state() {
     task.abort();
 }
 
-/// ADR-0410: the questions go to the app while any connection has a PC list slot open — on screen or not.
+/// ADR-0468: the questions go to the app while any connection is subscribed (its UI built) — on screen or not.
 #[test]
 fn the_app_route_holds_while_any_connection_is_subscribed() {
     let hub = PeerStateHub::new();

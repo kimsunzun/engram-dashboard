@@ -470,6 +470,7 @@ pub fn run() {
             commands::daemon_connection_state,
             commands::forward_daemon_command,
             commands::get_usage_snapshot,
+            commands::peer_state_cached,
             commands::show_main_ui,
             commands::hide_main_ui,
             commands::set_autostart,

@@ -23,9 +23,9 @@
 //! (`control::commands::call_daemon_command`), which takes a typed caller — a live shell connection is a human, an agent token an agent —
 //! and an agent's trust change becomes a pending request (`link::peer::approvals`). A human answers in the app or in the native dialog
 //! of the shared "ask the user" seam (`ask_user`), whose thread the approvals own; questions the peer state raises (accept a changed
-//! trusted list, adopt an identity) go the same way. The app's side of that seam is `peer_state`: the shell says per connection whether it
-//! has a PC list slot open; the subscribed connections get the peer state on every change, and the questions go to the app while any
-//! connection has one open, on screen or not (ADR-0410).
+//! trusted list, adopt an identity) go the same way. The app's side of that seam is `peer_state`: the shell says per connection whether its
+//! UI is built; the subscribed connections get the peer state on every change, and the questions go to the app while any connection is
+//! subscribed, its windows on screen or not (ADR-0468).
 
 mod account_gate;
 pub mod agent_conn;

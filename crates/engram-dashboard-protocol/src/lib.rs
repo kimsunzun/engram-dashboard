@@ -28,7 +28,7 @@ mod domain;
 pub mod handshake;
 mod ids;
 mod messages;
-// ADR-0394: the peer state the app's PC list slot shows.
+// ADR-0394: the peer state the app shows (the PC connection tab, the approval popup).
 mod peer;
 // ADR-0231: placeholder for the seq of an output event that could not be carried — the daemon sink and the shell relay share one set.
 mod placeholder;
@@ -104,7 +104,7 @@ pub use secret::Secret;
 ///   the version-mismatch path instead (the old record still parses: the new type ignores its `token`). The other direction is not
 ///   covered by the bump: an old shell's `DaemonInfo` requires `token` (no `#[serde(default)]`), so a new record does not parse for it
 ///   and it takes its "not ready yet" path until its discovery times out.
-///   (b) The app's PC list slot (ADR-0394) — `AgentCommand::PeerSubscribe` + `AgentEvent::PeerStateUpdated`. Development axis:
+///   (b) The app's peer state (ADR-0394 — the PC list slot when this was bumped) — `AgentCommand::PeerSubscribe` + `AgentEvent::PeerStateUpdated`. Development axis:
 ///   a daemon built before them meets a rebuilt shell routinely, answers the subscribe with an uncorrelated `Error` the shell only
 ///   logs, and never broadcasts — the slot would stay silently stale after its one `peer.list` read on mount. The bump sends that pair
 ///   down the version-mismatch path instead. Not a reason: the additive question fields of `PeerStateRequest` and the directory fields of `PeerStatePc` (`#[serde(default)]`).

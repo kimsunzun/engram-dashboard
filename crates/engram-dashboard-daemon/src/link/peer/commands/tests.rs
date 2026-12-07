@@ -23,7 +23,7 @@ struct Rig {
 fn rig() -> Rig {
     let ops = Arc::new(FakeOps::default());
     let (dialogs, shown) = FakeDialogs::new();
-    // The app has a PC list slot open, so no dialog opens — these tests answer by command.
+    // The app's UI is built, so no dialog opens — these tests answer by command.
     let app = Arc::new(FakeApp::default());
     app.set_present(true);
     let approvals = Approvals::start(

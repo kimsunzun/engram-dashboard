@@ -57,6 +57,7 @@ use super::link::route::{
 };
 use super::link::wire::{ShellIn, ShellWire};
 use super::link::{DaemonKey, HandleToken};
+use super::peer_cache::PeerStateCache;
 use super::peer_watch::PeerWant;
 use super::protocol_state::{self, CommandFailure, SubState};
 use super::refusal::{RefusalAlerts, RefusalSite};
@@ -204,6 +205,8 @@ pub(crate) struct Ports {
     pub refusals: Arc<RefusalAlerts>,
     /// The usage interest — the `DaemonClient`'s own, which the layout recomputes and the webview pull reads.
     pub usage: SharedUsageInterest,
+    /// The last relayed peer state — the `DaemonClient`'s own, which a page reads when it starts listening.
+    pub peer_cache: Arc<PeerStateCache>,
     /// Gets the daemon each connection of the current handle reached ([`AttachedSink`]).
     pub attached: Arc<dyn AttachedSink>,
 }
@@ -312,7 +315,7 @@ impl UsageNudger {
 enum DriverCmd {
     /// The user's `ui.language` — kept and written on the open connection and every later one.
     UiLanguage(String),
-    /// What the daemon is told about the PC list slot — kept and written on the open connection and every later one.
+    /// What the daemon is told about the app (`peer_watch`) — kept and written on the open connection and every later one.
     PeerWant(PeerWant),
     IsLive {
         reply: oneshot::Sender<bool>,
@@ -418,6 +421,7 @@ impl LinkClient {
             inbound,
             refusals,
             usage,
+            peer_cache,
             attached,
         } = ports;
         let client = Self {
@@ -467,6 +471,7 @@ impl LinkClient {
             opened_tx,
             ui_language: None,
             peer_want: PeerWant::default(),
+            peer_cache,
             attached,
         };
         (client, driver, cmd_rx, routable_rx)
@@ -709,8 +714,8 @@ impl LinkClient {
         let _ = self.cmd_tx.send(DriverCmd::UiLanguage(code.to_owned()));
     }
 
-    /// What the daemon is told about the PC list slot (ADR-0394): the actor keeps the last want, writes it on the open connection now and
-    ///   on every connection it opens. Never blocks.
+    /// What the daemon is told about the app (`peer_watch`, ADR-0468): the actor keeps the last want, writes it on the open connection
+    ///   now and on every connection it opens. Never blocks.
     pub(crate) fn set_peer_want(&self, want: PeerWant) {
         let _ = self.cmd_tx.send(DriverCmd::PeerWant(want));
     }
@@ -855,8 +860,10 @@ struct Driver {
     opened_tx: watch::Sender<()>,
     /// The user's `ui.language` as last set — sent on every connection opened, so the daemon's own dialogs follow it (ADR-0372).
     ui_language: Option<String>,
-    /// What the daemon was last told about the PC list slot — sent again on every connection opened (ADR-0394).
+    /// What the daemon was last told about the app — sent again on every connection opened (ADR-0468).
     peer_want: PeerWant,
+    /// [`Ports::peer_cache`] — written on the relay, cleared by the connection's `LinkDown`.
+    peer_cache: Arc<PeerStateCache>,
     /// [`Ports::attached`]
     attached: Arc<dyn AttachedSink>,
 }
@@ -1552,7 +1559,7 @@ impl Driver {
         if let Some(code) = &self.ui_language {
             write_ui_language(&peer, generation, code, "open");
         }
-        // A new daemon connection starts unsubscribed; nothing to say while the app has no PC list slot.
+        // A new daemon connection starts unsubscribed; nothing to say while the app's UI is not built.
         if self.peer_want != PeerWant::default() {
             write_peer_want(&peer, generation, self.peer_want, "open");
         }
@@ -1690,9 +1697,14 @@ impl Driver {
                     self.status_tx.send_replace(status.clone());
                     self.events.connection_status(&status);
                 }
-                Routed::Broadcast(event) => {
-                    emit_broadcast(self.events.as_ref(), self.names.as_ref(), &event)
-                }
+                Routed::Broadcast { generation, event } => relay_broadcast(
+                    &self.peer_cache,
+                    self.open,
+                    self.events.as_ref(),
+                    self.names.as_ref(),
+                    generation,
+                    &event,
+                ),
                 // Notices stay log-only — bands come from `Routed::Status`; routing already logged the refusal.
                 Routed::Notice(notice) => {
                     tracing::debug!(peer = %self.key.peer_id(), ?notice, "daemon link notice")
@@ -1710,6 +1722,7 @@ impl Driver {
                         self.dropping = None;
                     }
                     self.usage.lock().on_socket_lost(generation.0);
+                    self.peer_cache.link_down(generation);
                     self.close_gate();
                 }
                 // ★A daemon command request on a connection being dropped is skipped too — not run, not answered★. The
@@ -1793,6 +1806,30 @@ fn write_ui_language(
             "the UI language was not queued"
         );
     }
+}
+
+/// Relays one frontend broadcast of connection `generation`. A peer state is relayed only from the `open` connection and is cached
+///   before it is emitted, so a page's read of the cache is never older than a peer state it already saw (`super::peer_cache`,
+///   ADR-0468); one from any other connection is dropped — its connection is ending, and the page drops the requests then anyway.
+pub(crate) fn relay_broadcast(
+    cache: &PeerStateCache,
+    open: Option<Generation>,
+    events: &dyn DaemonEvents,
+    names: &dyn super::AgentNamesSink,
+    generation: Generation,
+    event: &AgentEvent,
+) {
+    if let AgentEvent::PeerStateUpdated { state } = event {
+        if open != Some(generation) {
+            tracing::debug!(
+                generation = generation.0,
+                "peer state from a connection that is not the open one — not relayed"
+            );
+            return;
+        }
+        cache.relayed(open, generation, state);
+    }
+    emit_broadcast(events, names, event);
 }
 
 /// Queues the peer want on connection `generation` — no answer is awaited; a failure is only logged (the next connection sends it again).

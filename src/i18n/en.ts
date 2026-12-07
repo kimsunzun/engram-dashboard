@@ -436,6 +436,9 @@ export const en = {
     tryAgain: 'Try again',
     dirtyHint: 'Apply or undo the typed value first.',
     undo: 'Undo',
+    // ADR-0468: main's approval popup — its title, heading and lines are the daemon's.
+    moreWaiting: '{count} more waiting',
+    popupClose: 'Close (deny)',
   },
   // ADR-0394: the PC list slot. Names, IDs and other text that come from the daemon or an agent are placed into these as values only.
   peers: {

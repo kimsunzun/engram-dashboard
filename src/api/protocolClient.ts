@@ -1018,6 +1018,9 @@ export class ProtocolClient implements AgentClient {
   getUsageSnapshot(): Promise<UsageSnapshotPull> {
     return this.transport.getUsageSnapshot()
   }
+  getCachedPeerState(): Promise<PeerState | null> {
+    return this.transport.getCachedPeerState()
+  }
 
   // ── peer (ADR-0394) ─────────────────────────────────────────────────────────────
   // The envelope's `owner` is the destination token; the daemon answers its own table by name, so any token reaches it (`command_delivery`).

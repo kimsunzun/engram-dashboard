@@ -1,22 +1,24 @@
 //! The peer-state broadcast to the app and the app's route for questions.
 //!
-//! Each shell connection says with [`AgentCommand::PeerSubscribe`](engram_dashboard_protocol::AgentCommand::PeerSubscribe) whether it
-//!   has a PC list slot open (`subscribed` — the shell's reading of its layout, any tab of any window). This module keeps that flag per
-//!   connection and:
+//! Each shell connection says with [`AgentCommand::PeerSubscribe`](engram_dashboard_protocol::AgentCommand::PeerSubscribe) whether its
+//!   UI is built (`subscribed` — the shell's UI phase, its windows shown, minimized or hidden to the tray alike — ADR-0468). This module
+//!   keeps that flag per connection and:
 //! - ★broadcasts★ the peer state — the same shape as `peer.list` — to the subscribed connections when one subscribes and whenever the
 //!   peer link or the waiting requests change ([`PeerStateHub::nudge`]; the daemon assembly forwards `PeerLink::changes` and
 //!   `Approvals::changes` here). One task builds and sends ([`PeerStateHub::run`]), so a connection's copies go out in order and the
 //!   last one it got is the current state; nudges that come while a build runs fold into one more build;
-//! - ★is the app route★ of the "ask the user" seam ([`AppRoute`]): questions go to the app while any connection is subscribed, else
-//!   to the OS dialog — whether the slot is on screen does not matter (ADR-0410). Every change of that answer calls the source's
-//!   `route_changed` (outside this module's lock), so the seam reroutes at once — the last connection that drops or closes its slot
-//!   sends the open questions to the dialog.
+//! - ★is the app route★ of the "ask the user" seam ([`AppRoute`]): questions go to the app (its in-app popup and any open PC connection
+//!   tab) while any connection is subscribed, else to the OS dialog (ADR-0468). Every change of that answer calls the source's
+//!   `route_changed` (outside this module's lock), so the seam reroutes at once — the last subscribed connection that drops sends the
+//!   open questions to the dialog. ★No debounce on a drop★ (the default kept): a short shell reconnect sends a due question to the dialog
+//!   at once, and back in the app it waits out its kind's clock (ADR-0468 decision 5 accepts that wait for an app quit). A debounce would
+//!   sit in [`PeerStateHub::detach`], delaying the drop's reroute.
 //!
 //! Locks: one short mutex over the per-connection entries. Nothing is built, sent or called back under it; [`AppRoute::takes_questions`]
 //!   reads an atomic only (the seam calls it under its own lock).
 //! The state is built on the blocking pool ([`PeerStateSource::state`] reads the peer store and the interface addresses).
 
-// ADR-0394, ADR-0410
+// ADR-0394, ADR-0410, ADR-0468
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -170,11 +172,9 @@ impl PeerStateHub {
         };
         if changed {
             if now {
-                tracing::info!("approval questions now go to the app — a PC list slot is open");
+                tracing::info!("approval questions now go to the app — an app UI is built");
             } else {
-                tracing::info!(
-                    "approval questions now go to the OS dialog — no PC list slot is open"
-                );
+                tracing::info!("approval questions now go to the OS dialog — no app UI is built");
             }
             if let Some(source) = self.source.get() {
                 source.route_changed();

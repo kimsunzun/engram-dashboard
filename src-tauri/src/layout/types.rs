@@ -54,8 +54,7 @@ pub enum SlotContent {
     /// Reference graph of the asset library — a unit with no fields; the viewer fetches its own data. Kept as a variant until all slot kinds move to a registry together (ADR-0428).
     ReferenceGraph,
     /// The PC list (this user's daemons on other PCs — ADR-0394). A unit with no fields: the peer state is the daemon's, relayed
-    /// to the webview; the shell only reads whether this slot is open somewhere to tell the daemon, which then routes the approval
-    /// questions to the app (`daemon_client::peer_watch`). Older `state.json` files never hold it, so they load unchanged.
+    /// to the webview. Older `state.json` files never hold it, so they load unchanged.
     Peers,
     /// The settings screen; `tab` = the id of the tab it shows. The tabs are frontend registrations (`src/slots/settings`).
     /// A write takes only an openable id ([`SlotContent::check_write`]); a saved id this version does not know loads as written,

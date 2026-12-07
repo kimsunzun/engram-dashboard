@@ -1906,7 +1906,7 @@ mod tests {
 
     // ── the `peer.*` table and its approval gate (ADR-0394) ──────────────────────────────────────────────
 
-    /// A daemon table with the `peer.*` table over fake trust operations; the app has a PC list slot open, so no dialog opens.
+    /// A daemon table with the `peer.*` table over fake trust operations; the app's UI is built (subscribed), so no dialog opens.
     fn peer_table(
         manager: Arc<AgentManager>,
     ) -> (

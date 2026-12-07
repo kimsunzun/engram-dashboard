@@ -985,13 +985,13 @@ mod tests {
         }
         assert!(
             hub.takes_questions(),
-            "a PC list slot is open — questions go to the app"
+            "the app's UI is built — questions go to the app"
         );
 
         conn.on_disconnect(1);
         assert!(
             !hub.takes_questions(),
-            "a dropped connection takes its slot with it"
+            "a dropped connection takes its subscription with it"
         );
         task.abort();
     }

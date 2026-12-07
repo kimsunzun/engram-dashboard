@@ -390,12 +390,12 @@ pub enum AgentCommand {
     // ── Peer state (ADR-0394) ───────────────────────────────────────────────────────
     /// This connection's peer-state subscription, replaced whole — the last one wins; when the connection drops it is
     /// `{subscribed: false}`. No answer (no `request_id`).
-    /// `subscribed` = the app has a PC list slot open in some tab of some window (active or not, the window focused, behind others
-    ///   or minimized): the daemon sends [`AgentEvent::PeerStateUpdated`] to this connection now and whenever the peer state or the
-    ///   waiting requests change, and its "ask the user" seam routes questions to the app instead of the OS dialog while any
-    ///   connection holds it (ADR-0410 — a question buried behind other windows is the user's to find).
-    /// ★The shell sends it, never the webview★ — it is computed from the layout (the shell's `forward_daemon_command` drops a
-    ///   webview copy), so one page cannot keep the OS dialog away.
+    /// `subscribed` = the app's UI is built (its windows shown, minimized or hidden to the tray alike): the daemon sends
+    ///   [`AgentEvent::PeerStateUpdated`] to this connection now and whenever the peer state or the waiting requests change, and its
+    ///   "ask the user" seam routes questions to the app (its in-app popup) instead of the OS dialog while any connection holds it
+    ///   (ADR-0468).
+    /// ★The shell sends it, never the webview★ — it is the shell's UI phase (the shell's `forward_daemon_command` drops a webview
+    ///   copy), so one page cannot keep the OS dialog away.
     PeerSubscribe { subscribed: bool },
 }
 

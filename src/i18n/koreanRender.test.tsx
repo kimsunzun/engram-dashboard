@@ -112,6 +112,7 @@ import { OVERLAY_SELECTOR } from '../components/slot/interruptKey'
 import UsageSlot from '../components/slot/UsageSlot'
 import ReferenceGraphSlot from '../slots/reference-graph/ReferenceGraphSlot'
 import PcConnectionTab from '../slots/settings/pcLink/PcConnectionTab'
+import ApprovalPopup from '../slots/settings/pcLink/ApprovalPopup'
 import SettingsSlot from '../slots/settings/SettingsSlot'
 import { node, sampleReply } from '../slots/reference-graph/testing/graphFixtures'
 import { view } from '../api/testing/fakeRestoreIpc'
@@ -454,6 +455,16 @@ describe('Korean render shows no English table text', () => {
     fireEvent.click(document.querySelector('[data-testid="pc-new-key"]') as HTMLElement)
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
     expectNoEnglish()
+  })
+
+  // ADR-0468: main's approval popup — an agent request shown, with two more waiting.
+  it('ApprovalPopup — an agent request with more waiting', () => {
+    const s = peerFixture({ filled: true })
+    usePeerStore.setState({ state: { ...s, requests: s.requests.map((r, i) => ({ ...r, popup: i === 0 })) }, broadcasts: 1, readFailed: false })
+    render(<ApprovalPopup />)
+    expect(document.querySelector('[data-testid="approval-popup-more"]')).not.toBeNull()
+    expectNoEnglish()
+    usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
   })
 
   it.each<[string, Band]>([

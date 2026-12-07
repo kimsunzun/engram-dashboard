@@ -56,8 +56,11 @@ pub enum Routed {
     Status(ConnectionStatus),
     /// A connection-failure notice — log-only: the driver debug-logs it; the UI band comes from [`Routed::Status`].
     Notice(LinkNotice),
-    /// An event for the frontend — the driver hands it to [`emit_broadcast`].
-    Broadcast(AgentEvent),
+    /// An event for the frontend from connection `generation` — the driver hands it to [`emit_broadcast`].
+    Broadcast {
+        generation: Generation,
+        event: AgentEvent,
+    },
     /// An event the driver handles itself (replay · daemon requests · broken replies · usage).
     ToDriver {
         generation: Generation,
@@ -693,7 +696,7 @@ impl KeyRoute {
         vec![match arrival.msg {
             ShellIn::Output(bytes) => Routed::Output { generation, bytes },
             ShellIn::Event(event) if for_driver(&event) => Routed::ToDriver { generation, event },
-            ShellIn::Event(event) => Routed::Broadcast(event),
+            ShellIn::Event(event) => Routed::Broadcast { generation, event },
         }]
     }
 
@@ -942,7 +945,7 @@ pub(crate) fn emit_broadcast(
         AgentEvent::LibraryChanged {} => {
             events.library_changed();
         }
-        // ADR-0394: the PC list slot's peer state — a 1:1 relay; the slot keeps the last one (copies of one connection come in order).
+        // ADR-0394 · ADR-0468: the peer state — a 1:1 relay; the pages keep the last one (copies of one connection come in order).
         AgentEvent::PeerStateUpdated { state } => {
             events.peer_state_updated(state);
         }
@@ -1211,7 +1214,7 @@ mod tests {
             ],
         );
         assert!(
-            matches!(out.first(), Some(Routed::Broadcast(_))),
+            matches!(out.first(), Some(Routed::Broadcast { .. })),
             "in-order messages pass: {out:?}"
         );
         run(&mut st, token, [connected(3)]);
@@ -2256,7 +2259,10 @@ mod tests {
             },
         ] {
             let out = route(&mut st, &key(), token, event(4, ev));
-            assert!(matches!(out.as_slice(), [Routed::Broadcast(_)]), "{out:?}");
+            assert!(
+                matches!(out.as_slice(), [Routed::Broadcast { .. }]),
+                "{out:?}"
+            );
         }
         let out = route(
             &mut st,
@@ -2367,7 +2373,7 @@ mod tests {
         for routed in out {
             match routed {
                 Routed::LinkDown { .. } => flight.on_disconnect(),
-                Routed::Broadcast(ev) => emit_broadcast(rec, rec, &ev),
+                Routed::Broadcast { event, .. } => emit_broadcast(rec, rec, &event),
                 _ => {}
             }
         }

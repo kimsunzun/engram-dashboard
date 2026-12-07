@@ -2217,8 +2217,8 @@ impl ConnectionCore {
                 self.peer_state.nudge();
             }
 
-            // ADR-0394, ADR-0410: the PC list slot's subscription, which also routes the questions to the app. No answer — the state
-            //   goes out by broadcast.
+            // ADR-0394, ADR-0468: the shell's subscription (its UI is built), which also routes the questions to the app. No answer —
+            //   the state goes out by broadcast.
             AgentCommand::PeerSubscribe { subscribed } => {
                 self.peer_state.replace(conn_id, subscribed);
             }

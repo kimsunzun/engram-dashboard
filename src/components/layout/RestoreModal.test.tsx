@@ -3,7 +3,8 @@
 // Run the whole wiring (AppLayout + restoreClient + the shortcut dispatcher) over a fake IPC — the modal alone cannot measure 「blocks main」
 // (the lock is one set: AppLayout's `inert` plus the modal's focus · stop).
 
-import { StrictMode, type ReactNode } from 'react'
+import { StrictMode, useRef, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
@@ -25,6 +26,7 @@ import { deferred, fakeRestoreIpc, flush, view } from '../../api/testing/fakeRes
 import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest, register } from '../../commands/registry'
 import { setLanguage, t } from '../../i18n'
+import { useModalLayer } from '../ui/modalStack'
 import type { AnswerReply } from '../../../src-tauri/bindings/AnswerReply'
 
 async function settle(): Promise<void> {
@@ -83,16 +85,39 @@ describe('RestoreModal — covers and blocks', () => {
   })
 
   it('the notice layer is also inside the locked layer, and the modal is outside it · above it (z-50 > 40)', async () => {
-    const { layer, container } = mount(view('awaiting', { saves: false }))
+    const { layer } = mount(view('awaiting', { saves: false }))
     await settle()
     const notices = screen.getByTestId('notice-overlay')
     expect(layer().hasAttribute('inert')).toBe(true)
     expect(layer().contains(notices)).toBe(true)
     expect(notices.contains(screen.getByRole('status'))).toBe(true)
     expect(getComputedStyle(notices).zIndex).toBe('40')
-    const overlay = container.querySelector('[data-restore-overlay]') as HTMLElement
+    const overlay = document.querySelector('[data-restore-overlay]') as HTMLElement
     expect(layer().contains(overlay)).toBe(false)
     expect(overlay.className).toMatch(/\bz-50\b/)
+  })
+
+  // ADR-0468: the approval popup and this modal share main's modal stack — one already open (a stand-in here) goes inert beneath the
+  //   restore question when it appears, and the restore question stays usable.
+  it('is on the window\'s modal stack — a modal open before it goes beneath it, and gets its turn back after the answer', async () => {
+    function Earlier() {
+      const ref = useRef<HTMLDivElement>(null)
+      useModalLayer(ref)
+      return createPortal(<div ref={ref} data-earlier-modal="" />, document.body)
+    }
+    render(<Earlier />)
+    const earlier = document.querySelector('[data-earlier-modal]') as HTMLElement
+    mount(view('awaiting'))
+    await settle()
+    const overlay = document.querySelector('[data-restore-overlay]') as HTMLElement
+    expect(overlay.parentElement).toBe(document.body)
+    expect(overlay.hasAttribute('inert')).toBe(false)
+    expect(earlier.hasAttribute('inert')).toBe(true)
+
+    fireEvent.click(acceptBtn())
+    await settle()
+    expect(dialog()).toBeNull()
+    expect(earlier.hasAttribute('inert')).toBe(false)
   })
 
   it('even with a load without a saves field (version mismatch with the shell) the modal shows — there is no guard ⅱ notice', async () => {
@@ -121,10 +146,10 @@ describe('RestoreModal — covers and blocks', () => {
   })
 
   it('if not awaiting there is neither a covering layer nor inert', async () => {
-    const { layer, container } = mount(view('none'))
+    const { layer } = mount(view('none'))
     await settle()
     expect(dialog()).toBeNull()
-    expect(container.querySelector('[data-restore-overlay]')).toBeNull()
+    expect(document.querySelector('[data-restore-overlay]')).toBeNull()
     expect(layer().hasAttribute('inert')).toBe(false)
   })
 
@@ -167,9 +192,9 @@ describe('RestoreModal — covers and blocks', () => {
   })
 
   it('even pressing outside the buttons does not drop focus (mousedown default is prevented) — the button is still pressed as is', async () => {
-    const { container } = mount(view('awaiting'))
+    mount(view('awaiting'))
     await settle()
-    const overlay = container.querySelector('[data-restore-overlay]') as HTMLElement
+    const overlay = document.querySelector('[data-restore-overlay]') as HTMLElement
     expect(fireEvent.mouseDown(overlay)).toBe(false)
     expect(fireEvent.mouseDown(screen.getByRole('heading'))).toBe(false)
     expect(fireEvent.mouseDown(acceptBtn())).toBe(true)

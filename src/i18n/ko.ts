@@ -396,6 +396,8 @@ export const ko = {
     tryAgain: '다시 시도',
     dirtyHint: '입력한 값을 먼저 적용하거나 되돌리세요.',
     undo: '되돌리기',
+    moreWaiting: '{count}건 더 대기 중',
+    popupClose: '닫기(거부)',
   },
   peers: {
     refresh: '새로 고침',

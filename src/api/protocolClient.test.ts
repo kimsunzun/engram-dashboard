@@ -86,6 +86,9 @@ class MockTransport implements Transport {
     return Promise.resolve(gen)
   }
   usagePull: UsageSnapshotPull = { socketEpoch: 0, snapshots: [] }
+  getCachedPeerState(): Promise<null> {
+    return Promise.resolve(null)
+  }
   getUsageSnapshot(): Promise<UsageSnapshotPull> {
     return Promise.resolve(this.usagePull)
   }

@@ -39,7 +39,7 @@ pub(crate) trait DaemonEvents: Send + Sync {
         socket_epoch: u64,
     );
 
-    /// The peer state for the PC list slot — once per daemon broadcast, to every webview (a window without the slot ignores it).
+    /// The peer state — once per daemon broadcast, to every webview (main's approval popup and any PC connection tab read it).
     fn peer_state_updated(&self, state: &PeerState);
 }
 

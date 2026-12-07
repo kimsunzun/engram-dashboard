@@ -25,7 +25,9 @@ pub mod replay_events;
 pub mod replay_flight;
 // ADR-0343: the one stop path (single flight · identity-checked kill) — TRD S21 trd-3-2-u5 §3-3.
 pub mod shutdown;
-// ADR-0394, ADR-0410: what the daemon is told about the PC list slot — whether one is open (pure).
+// ADR-0468: the last peer state relayed to the webviews — what a page reads when it starts listening.
+pub(crate) mod peer_cache;
+// ADR-0468: what the daemon is told about the app — whether its UI is built (pure).
 pub mod peer_watch;
 // ADR-0442 · ADR-0445: the one start (token · serialization · launch admission · spawned identities).
 pub mod start;
@@ -53,6 +55,7 @@ use inbound::InboundSlot;
 use link::endpoint::LocalEndpointSource;
 use link::DaemonKey;
 use op::DaemonOps;
+use peer_cache::PeerStateCache;
 use peer_watch::PeerWatch;
 use refusal::{RefusalAlerts, TauriRefusalBox};
 use shutdown::{StopPorts, Stopper};
@@ -209,9 +212,11 @@ pub struct DaemonClient {
     inbound: Arc<InboundSlot>,
     /// The usage interest — outlives every connection (it comes from the layout, not the socket). Shared with the driver.
     usage: SharedUsageInterest,
-    /// The peer watch — what the daemon is told about the PC list slot; the layout changes it. Lock order `ViewManager → this`; the
-    ///   want is queued to the driver inside this lock, so the queue order is the order of the wants.
+    /// The peer watch — what the daemon is told about the app; the UI phase changes it. A leaf lock; the want is queued to the driver
+    ///   inside it, so the queue order is the order of the wants.
     peer: Arc<Mutex<PeerWatch>>,
+    /// The last relayed peer state — the driver writes it, a page's read takes a copy ([`peer_cache`]).
+    peer_cache: Arc<PeerStateCache>,
     /// The driver on the transport crate (`connection`): connect, ensure, close, command round trips, fire-and-forget sends, unsubscribe, replay requests and usage nudges go there; `status_rx` is its watch.
     link: connection::LinkClient,
     stopper: Arc<Stopper>,
@@ -362,6 +367,7 @@ impl DaemonClient {
     ) -> Self {
         let inbound = Arc::new(InboundSlot::new());
         let usage = SharedUsageInterest::default();
+        let peer_cache = Arc::new(PeerStateCache::default());
         let admission = Arc::new(LaunchAdmission::new(rt.clone(), clock));
         let link = start(
             &rt,
@@ -373,6 +379,7 @@ impl DaemonClient {
                 inbound: inbound.clone(),
                 refusals: refusals.clone(),
                 usage: usage.clone(),
+                peer_cache: peer_cache.clone(),
                 attached: admission.clone(),
             },
         );
@@ -391,6 +398,7 @@ impl DaemonClient {
             refusals,
             usage,
             peer: Arc::new(Mutex::new(PeerWatch::new())),
+            peer_cache,
             link,
             stopper,
             starter,
@@ -573,12 +581,16 @@ impl DaemonClient {
         self.run_usage_action(action);
     }
 
-    /// The layout changed — what the daemon is told about the PC list slot may change too (ADR-0394, ADR-0410). Called inside the
-    ///   ViewManager lock next to [`Self::usage_layout_changed`]; never blocks. The want is queued under the peer-watch lock, so two wants
-    ///   reach the driver in the order they were decided.
-    pub fn peer_layout_changed(&self, mgr: &ViewManager) {
+    /// The last peer state relayed on the open connection, if any ([`peer_cache`]) — no daemon round trip.
+    pub(crate) fn peer_state_cached(&self) -> Option<engram_dashboard_protocol::PeerState> {
+        self.peer_cache.current()
+    }
+
+    /// The UI phase changed (ADR-0468) — what the daemon is told may change too ([`peer_watch`]). Never blocks. The want is queued under
+    ///   the peer-watch lock, so two wants reach the driver in the order they were decided.
+    pub(crate) fn peer_ui_phase_changed(&self, phase: crate::ui_host::UiPhase) {
         let mut watch = sync::lock(&self.peer);
-        if let Some(want) = watch.layout_changed(mgr) {
+        if let Some(want) = watch.phase_changed(phase) {
             self.link.set_peer_want(want);
         }
     }

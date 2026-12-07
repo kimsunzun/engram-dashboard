@@ -3,6 +3,8 @@ pub mod autostart;
 pub mod discovery;
 pub mod first_paint;
 pub mod layout;
+// ADR-0468: the webview's read of the last relayed peer state.
+pub mod peer_state;
 pub mod popout;
 // `referenceGraph.show`'s shell side — viewer registration, touches, pending requests, opening a viewer (ADR-0427).
 pub mod reference_graph;
@@ -28,6 +30,7 @@ pub use autostart::*;
 pub use discovery::*;
 pub use first_paint::*;
 pub use layout::*;
+pub use peer_state::*;
 pub use popout::*;
 pub use reference_graph::*;
 pub use settings::*;

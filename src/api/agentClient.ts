@@ -225,10 +225,17 @@ export interface AgentClient {
    */
   onLibraryChanged(cb: () => void): () => void
   /**
-   * Peer-state broadcast for the PC list slot (ADR-0394) — the daemon sends it while the shell reports a PC list slot in some window, on every
-   * change; the copies of one connection come in order, so the last one is the current state. Same shape as the `peer.list` answer.
+   * Peer-state broadcast (ADR-0394) — the daemon sends it while the app's UI is built (ADR-0468), on every change; the copies of one
+   * connection come in order, so the last one is the current state. Same shape as the `peer.list` answer.
    */
   onPeerStateUpdated(cb: (state: PeerState) => void): () => void
+  /**
+   * The shell's copy of the last peer-state broadcast on the open connection, or `null` (none open, no push yet) — no daemon round
+   * trip and no `peer.*` call, so it never makes this PC's ID (ADR-0389 d3 · ADR-0468). Call it **after** [`onPeerStateUpdated`] is set
+   * up: the shell writes the copy before it emits the same event, so the answer is never older than an event already received.
+   * On a carrier without a shell, always `null`.
+   */
+  getCachedPeerState(): Promise<PeerState | null>
 
   // ── peer (ADR-0394) ─────────────────────────────────────────────────────────
   /**

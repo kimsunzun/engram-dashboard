@@ -5,10 +5,13 @@
 //   unmarked — a node made inert by someone else stays as it was.
 // A modal mounted while another is open may be marked by the observer before it registers; its registration re-applies the stack,
 //   which undoes every mark taken before, so it ends on top and interactive.
+// A modal that is on top again because the one above it closed is told so (`onTopAgain`) — it was inert meanwhile, so what it does
+//   when it appears (a hold, where the focus goes) may need doing again.
 
-import { useLayoutEffect, type RefObject } from 'react'
+import { useLayoutEffect, useRef, type RefObject } from 'react'
 
 const stack: HTMLElement[] = []
+const topAgain = new Map<HTMLElement, () => void>()
 let applied: { marked: Element[]; observer: MutationObserver } | null = null
 
 function isModal(node: Node): boolean {
@@ -41,16 +44,23 @@ function apply(): void {
 
 /** Puts the overlay `ref` on top of this window's modal stack while the component is mounted (see the head). The overlay must be a direct
  *  child of `<body>` (a portal into `document.body`): the stack marks body children, so an overlay inside a wrapper would be marked
- *  inert with its wrapper. RestoreModal is not on the stack yet (it uses `AppLayout`'s `inert`); register it when U4c adds the popup. */
-export function useModalLayer(ref: RefObject<HTMLElement | null>): void {
+ *  inert with its wrapper. */
+export function useModalLayer(ref: RefObject<HTMLElement | null>, onTopAgain?: () => void): void {
+  const latest = useRef(onTopAgain)
+  latest.current = onTopAgain
   useLayoutEffect(() => {
     const overlay = ref.current
     if (!overlay) return
     stack.push(overlay)
+    topAgain.set(overlay, () => latest.current?.())
     apply()
     return () => {
+      const wasTop = stack[stack.length - 1] === overlay
       stack.splice(stack.indexOf(overlay), 1)
+      topAgain.delete(overlay)
       apply()
+      const top = stack[stack.length - 1]
+      if (wasTop && top) topAgain.get(top)?.()
     }
   }, [ref])
 }

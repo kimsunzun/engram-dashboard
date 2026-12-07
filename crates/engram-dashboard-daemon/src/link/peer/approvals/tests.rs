@@ -295,7 +295,7 @@ fn a_dialog_answer_applies_only_to_the_request_shown() {
     assert_eq!(left, [second.id]);
 }
 
-/// The question stays in the app while it has a PC list slot open; there the human answers by id.
+/// The question stays in the app while its UI is built; there the human answers by id.
 #[test]
 fn with_the_app_showing_the_slot_the_request_waits_there() {
     let app = Arc::new(FakeApp::default());
@@ -1282,7 +1282,7 @@ fn a_pending_rows_question_is_in_the_language_the_shell_set() {
     let ops = Arc::new(FakeOps::default());
     let (dialogs, _shown) = FakeDialogs::new();
     let language = Arc::new(FakeLanguage::default());
-    // The app has a PC list slot open, so no dialog takes the question.
+    // The app's UI is built, so no dialog takes the question.
     let app = Arc::new(FakeApp::default());
     app.set_present(true);
     let approvals = Approvals::start(

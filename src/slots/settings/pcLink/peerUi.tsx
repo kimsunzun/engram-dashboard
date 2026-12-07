@@ -1,5 +1,5 @@
-// The PC link's answer and safety pieces, shared by the PC connection tab (`PcConnectionTab.tsx`) and the PC list slot
-//   (`components/slot/PeersSlot.tsx`): request cards with their answer buttons, the hold that keeps a yes-button from acting under a
+// The PC link's answer and safety pieces, shared by the PC connection tab (`PcConnectionTab.tsx`), the PC list slot
+//   (`components/slot/PeersSlot.tsx`) and main's approval popup (`ApprovalPopup.tsx`): request cards with their answer buttons, the hold that keeps a yes-button from acting under a
 //   pointer something else moved there, the answered placeholders, notices and the words for the daemon's states.
 // ★Actions run only on the human path★: a card answers through a `humanOnly` command of `commands/peerCommands.ts` run by the caller
 //   through `runAsHuman` (never `run`, never the bus).
@@ -11,7 +11,10 @@
 //     The look follows React's render; ★the press itself is checked against [`MoveClock`] at click time★, which those changes stamp
 //     synchronously, so a click that lands before React has re-rendered the hold is refused too. The answer buttons have one width in
 //     every language;
-//   - Start fresh needs a second click ([`ConfirmBtn`]), not taken within [`HOLD_MS`] of the first.
+//   - Start fresh needs a second click ([`ConfirmBtn`]), not taken within [`HOLD_MS`] of the first;
+//   - in the dialog form (`asDialog`, the approval popup) the buttons follow the OS dialog: every answer but the plain no — the third one
+//     too, a no that stops asking included — waits out the hold, and the plain no is marked as the default answer
+//     (`data-default-answer`, first in the dialog's Tab order) and is off while the dialog says so (`noOff`).
 //   What is held: every answer that says yes (Allow, Add, Accept, Adopt, Start fresh), a confirm's acting button, and every control
 //     that turns exposure on — the switch "Connect with other PCs", a connection method switched on, "Allow new PCs" (an agent may
 //     only request these — ADR-0463 d4, ADR-0466 d5). What is not: the answers that say no and every control that turns something
@@ -225,12 +228,15 @@ export function Btn({
   testId,
   ariaLabel,
   describedBy,
+  defaultAnswer,
 }: {
   onClick: () => void
   children: ReactNode
   off?: boolean
   fixed?: boolean
   guarded?: boolean
+  /** The answer a dialog gives the focus to (`data-default-answer`). */
+  defaultAnswer?: boolean
   testId?: string
   /** A name for a button whose text alone is ambiguous among its kind (one per row). */
   ariaLabel?: string
@@ -243,6 +249,7 @@ export function Btn({
       aria-disabled={off || undefined}
       aria-label={ariaLabel}
       aria-describedby={describedBy}
+      data-default-answer={defaultAnswer ? '' : undefined}
       data-testid={testId}
       onClick={() => {
         if (off) return
@@ -585,11 +592,32 @@ export function GhostCard({ ghost }: { ghost: Ghost }) {
 
 type Answer = (card: HTMLElement | null, verdict: Ghost['verdict'], command: string, args: Record<string, unknown>) => void
 
-export function RequestCard({ request: r, held, busy, answer }: { request: PeerStateRequest; held: boolean; busy: boolean; answer: Answer }) {
+export function RequestCard({
+  request: r,
+  held,
+  busy,
+  answer,
+  asDialog,
+  noOff,
+  headingId,
+}: {
+  request: PeerStateRequest
+  held: boolean
+  busy: boolean
+  answer: Answer
+  /** The buttons in their dialog form ([`RequestButtons`]). */
+  asDialog?: boolean
+  /** [`RequestButtons`]' `noOff`. */
+  noOff?: boolean
+  /** An id for the heading, for a dialog's `aria-describedby`. */
+  headingId?: string
+}) {
   const card = useRef<HTMLDivElement>(null)
   return (
     <div ref={card} data-request={r.request} data-peers-geom="" style={{ padding: '6px 0', borderTop: '1px dashed var(--border)' }}>
-      <div style={{ fontWeight: 600 }}>{r.heading !== '' ? <Outside>{r.heading}</Outside> : <KindWord word={r.kind} />}</div>
+      <div id={headingId} style={{ fontWeight: 600 }}>
+        {r.heading !== '' ? <Outside>{r.heading}</Outside> : <KindWord word={r.kind} />}
+      </div>
       {/* The one-line summary is the daemon's English; the translated heading and lines say it all — it shows only for an older daemon. */}
       {r.heading === '' && (
         <div style={muted}>
@@ -629,7 +657,7 @@ export function RequestCard({ request: r, held, busy, answer }: { request: PeerS
         </div>
       )}
       <div style={row}>
-        <RequestButtons request={r} held={held} busy={busy} answer={(...a) => answer(card.current, ...a)} />
+        <RequestButtons request={r} held={held} busy={busy} asDialog={asDialog} noOff={noOff} answer={(...a) => answer(card.current, ...a)} />
       </div>
     </div>
   )
@@ -640,15 +668,23 @@ export function RequestButtons({
   held,
   busy,
   answer,
+  asDialog,
+  noOff,
 }: {
   request: PeerStateRequest
   held: boolean
   busy: boolean
   answer: (verdict: Ghost['verdict'], command: string, args: Record<string, unknown>) => void
+  /** The plain no is off too (the dialog's own hold on it). */
+  noOff?: boolean
+  /** The OS dialog's form (module head): the plain no is the default answer, and the third answer waits out the hold too. */
+  asDialog?: boolean
 }) {
   const id = request.request
-  // The buttons that say yes wait out the hold; the ones that say no never do.
+  // The buttons that say yes wait out the hold; the ones that say no never do — except the third answer in the dialog form.
   const yesOff = busy || held
+  const thirdOff = asDialog ? yesOff : busy
+  const plainNoOff = busy || Boolean(noOff)
   const approve = (extra: Record<string, unknown> = {}) => answer('approved', 'peers.approve', { request: id, ...extra })
   const deny = (extra: Record<string, unknown> = {}) => answer('denied', 'peers.deny', { request: id, ...extra })
   if (request.kind === 'adopt') {
@@ -658,7 +694,7 @@ export function RequestButtons({
         <Btn fixed guarded off={yesOff} testId="peers-adopt" onClick={() => approve()}>
           {t('peers.adopt')}
         </Btn>
-        <Btn fixed off={busy} onClick={() => deny()}>
+        <Btn fixed off={plainNoOff} defaultAnswer={asDialog} onClick={() => deny()}>
           {t('peers.notThisRun')}
         </Btn>
         <ConfirmBtn
@@ -681,7 +717,7 @@ export function RequestButtons({
         <Btn fixed guarded off={yesOff} testId="peers-incoming-add" onClick={() => approve()}>
           {t('pcLink.add')}
         </Btn>
-        <Btn fixed off={busy} testId="peers-incoming-ignore" onClick={() => deny()}>
+        <Btn fixed off={plainNoOff} defaultAnswer={asDialog} testId="peers-incoming-ignore" onClick={() => deny()}>
           {t('pcLink.ignore')}
         </Btn>
       </>
@@ -693,10 +729,10 @@ export function RequestButtons({
         <Btn fixed guarded off={yesOff} testId="peers-accept" onClick={() => approve()}>
           {t('peers.acceptList')}
         </Btn>
-        <Btn fixed off={busy} onClick={() => deny()}>
+        <Btn fixed off={plainNoOff} defaultAnswer={asDialog} onClick={() => deny()}>
           {t('peers.notNow')}
         </Btn>
-        <Btn fixed off={busy} onClick={() => deny({ stopAsking: true })}>
+        <Btn fixed guarded={asDialog} off={thirdOff} onClick={() => deny({ stopAsking: true })}>
           {t('peers.notThisRun')}
         </Btn>
       </>
@@ -707,10 +743,10 @@ export function RequestButtons({
       <Btn fixed guarded off={yesOff} testId="peers-approve" onClick={() => approve()}>
         {t('peers.approve')}
       </Btn>
-      <Btn fixed off={busy} testId="peers-deny" onClick={() => deny()}>
+      <Btn fixed off={plainNoOff} defaultAnswer={asDialog} testId="peers-deny" onClick={() => deny()}>
         {t('peers.deny')}
       </Btn>
-      <Btn fixed off={busy} testId="peers-deny-stop" onClick={() => deny({ stopAsking: true })}>
+      <Btn fixed guarded={asDialog} off={thirdOff} testId="peers-deny-stop" onClick={() => deny({ stopAsking: true })}>
         {t('peers.denyAndStop')}
       </Btn>
     </>
