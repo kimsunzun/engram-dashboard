@@ -494,18 +494,47 @@ details.ref[open] summary{margin-bottom:10px}
       </div>
     </div></div>
     <div class="col">
-      <div class="win" role="img" aria-label="설정 줄: Preset attached to new agents. 펼친 목록 맨 위 None, Built-in 묶음에 Default (built-in), Library 묶음에 사용자 프리셋 이름.">
-        <div class="wbar">Settings · Agents</div>
-        <div class="setrow"><span>Preset attached to new agents</span> <i class="n">4</i><span class="drop lbl">Default (built-in) ▾</span></div>
-        <div class="pop" style="margin:0 10px 10px auto;width:210px"><div class="mi">None</div><div class="sep"></div><div class="grp">Built-in</div><div class="mi">✓ Default (built-in)</div><div class="sep"></div><div class="grp">Library</div><div class="mi">리뷰어</div><div class="mi">야간 점검</div></div>
-      </div>
       <div class="caps" style="grid-template-columns:1fr">
         <span><i class="n">1</i>앱이 깔아 두는 기본 제공 폴더. 자물쇠 없음 — 다른 폴더처럼 고칠 수 있다. 트리에선 구분선 아래 · 전용 아이콘</span>
         <span><i class="n">2</i><code>built-in/default</code> = priming + 설정</span>
         <span><i class="n">3</i>priming = 파일 하나. 목차 + 요청 · 답 규칙만, 나머지는 <code>engram help</code></span>
-        <span><i class="n">4</i>목록은 경로 대신 이름 — 맨 위 None, Built-in · Library 묶음, 검색 칸 없음. 붙은 뒤엔 에이전트 슬롯에서 ×</span>
       </div>
     </div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:14px;align-items:start;margin-top:14px">
+    <div class="win" role="img" aria-label="닫힌 상태: 설정 줄 Preset attached to new agents, 아래 회색 설명 한 줄, 오른쪽 드롭다운 Default (built-in).">
+      <div class="wbar">Settings · Agents</div>
+      <div class="setrow" style="flex-wrap:nowrap;align-items:flex-start;padding:10px 12px">
+          <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1">
+            <span>Preset attached to new agents</span>
+            <span style="font-size:11.5px;color:var(--app-muted);line-height:1.45">Attached automatically to every new Claude or Codex agent. Existing agents keep their presets. <i class="n" style="margin-left:4px">6</i></span>
+          </div>
+          <span class="drop lbl" style="flex:none;white-space:nowrap">Default (built-in) ▾</span>
+        </div>
+    </div>
+    <div class="win" role="img" aria-label="펼친 상태: 목록에 None, 체크된 Default (built-in), 구분선, 검색 칸에 rev 입력, 그 아래 일치하는 사용자 프리셋 리뷰어와 review-strict.">
+      <div class="wbar">Settings · Agents</div>
+      <div class="setrow" style="flex-wrap:nowrap;align-items:flex-start;padding:10px 12px">
+          <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1">
+            <span>Preset attached to new agents</span>
+            <span style="font-size:11.5px;color:var(--app-muted);line-height:1.45">Attached automatically to every new Claude or Codex agent. Existing agents keep their presets.</span>
+          </div>
+          <span class="drop lbl" style="flex:none;white-space:nowrap">Default (built-in) ▴</span>
+        </div>
+      <div class="pop" style="margin:-4px 12px 12px auto;width:230px">
+        <div class="mi">None</div>
+        <div class="mi">✓ Default (built-in)<i class="n" style="margin-left:auto">4</i></div>
+        <div class="sep"></div>
+        <div style="display:flex;align-items:center;gap:6px;margin:2px 4px 3px;padding:2px 7px;border:1px solid var(--accent);border-radius:3px;background:var(--app-bg)"><span style="color:var(--app-muted)">⌕</span><span>rev<span style="display:inline-block;width:1px;height:13px;background:var(--app-text);vertical-align:-2px;margin-left:1px"></span></span><i class="n" style="margin-left:auto">5</i></div>
+        <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>리뷰어</div>
+        <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span><b>rev</b>iew-strict</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="caps" style="margin-top:10px">
+    <span><i class="n">4</i>평소엔 None · Default만 보인다</span>
+    <span><i class="n">5</i>내 프리셋은 이름을 쳐서 고른다 — 전부 나열하지 않음 (Obsidian Templater 방식)</span>
+    <span><i class="n">6</i>고른 값은 새 에이전트에만, 이미 있는 에이전트는 그대로</span>
   </div>
 </figure>
   <figure id="f14">
