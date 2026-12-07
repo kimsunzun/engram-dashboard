@@ -507,12 +507,12 @@ details.ref[open] summary{margin-bottom:10px}
       <div class="setrow" style="flex-wrap:nowrap;align-items:flex-start;padding:10px 12px">
           <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1">
             <span>Preset attached to new agents</span>
-            <span style="font-size:11.5px;color:var(--app-muted);line-height:1.45">Attached automatically to every new Claude or Codex agent. Existing agents keep their presets. <i class="n" style="margin-left:4px">6</i></span>
+            <span style="font-size:11.5px;color:var(--app-muted);line-height:1.45">Attached automatically to every new Claude or Codex agent. Existing agents keep their presets. <i class="n" style="margin-left:4px">7</i></span>
           </div>
           <span class="drop lbl" style="flex:none;white-space:nowrap">Default (built-in) ▾</span>
         </div>
     </div>
-    <div class="win" role="img" aria-label="펼친 상태: 목록에 None, 체크된 Default (built-in), 구분선, 검색 칸에 rev 입력, 그 아래 일치하는 사용자 프리셋 리뷰어와 review-strict.">
+    <div class="win" role="img" aria-label="펼친 상태: 목록에 None, 체크된 Default (built-in), 구분선, 검색 칸에 re 입력. 그 아래 일치하는 사용자 프리셋이 8줄 높이까지 보이고 세로 스크롤바가 있으며 목록이 아래로 이어진다.">
       <div class="wbar">Settings · Agents</div>
       <div class="setrow" style="flex-wrap:nowrap;align-items:flex-start;padding:10px 12px">
           <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1">
@@ -521,20 +521,47 @@ details.ref[open] summary{margin-bottom:10px}
           </div>
           <span class="drop lbl" style="flex:none;white-space:nowrap">Default (built-in) ▴</span>
         </div>
-      <div class="pop" style="margin:-4px 12px 12px auto;width:230px">
+      <div class="pop" style="margin:-4px 12px 12px auto;width:250px">
         <div class="mi">None</div>
         <div class="mi">✓ Default (built-in)<i class="n" style="margin-left:auto">4</i></div>
         <div class="sep"></div>
-        <div style="display:flex;align-items:center;gap:6px;margin:2px 4px 3px;padding:2px 7px;border:1px solid var(--accent);border-radius:3px;background:var(--app-bg)"><span style="color:var(--app-muted)">⌕</span><span>rev<span style="display:inline-block;width:1px;height:13px;background:var(--app-text);vertical-align:-2px;margin-left:1px"></span></span><i class="n" style="margin-left:auto">5</i></div>
-        <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>리뷰어</div>
-        <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span><b>rev</b>iew-strict</span></div>
+        <div style="display:flex;align-items:center;gap:6px;margin:2px 4px 3px;padding:2px 7px;border:1px solid var(--accent);border-radius:3px;background:var(--app-bg)"><span style="color:var(--app-muted)">⌕</span><span>re<span style="display:inline-block;width:1px;height:13px;background:var(--app-text);vertical-align:-2px;margin-left:1px"></span></span><i class="n" style="margin-left:auto">5</i></div>
+        <div style="position:relative">
+          <div style="max-height:195px;overflow:hidden;display:flex;flex-direction:column;gap:1px;padding-right:10px">
+          <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>리뷰어<span style="margin-left:auto;padding-left:10px;color:var(--app-muted);font-size:11px">team-rules/<b>re</b>view</span></div>
+          <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span><b>re</b>view-strict</span></div>
+          <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span><b>re</b>factor-helper</span></div>
+          <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span><b>re</b>lease 담당</span></div>
+          <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span><b>re</b>search 정리</span></div>
+          <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span>버그 <b>re</b>pro</span></div>
+          <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span>api-<b>re</b>ference</span></div>
+          <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span>회고 (<b>re</b>tro)</span></div>
+          <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span><b>re</b>quirements 검토</span></div>
+          <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span>문서 <b>re</b>write</span></div>
+          <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span><b>re</b>gression-qa</span></div>
+          </div>
+          <div aria-hidden="true" style="position:absolute;top:1px;right:1px;bottom:1px;width:6px;border-radius:3px;background:var(--app-line);opacity:.55"></div>
+          <div aria-hidden="true" style="position:absolute;top:1px;right:1px;width:6px;height:48px;border-radius:3px;background:var(--app-muted)"></div>
+          <i class="n" style="position:absolute;right:12px;bottom:4px">6</i>
+        </div>
       </div>
+    </div>
+    <div class="win" role="img" aria-label="고른 뒤 닫힌 상태: 드롭다운에 고른 사용자 프리셋 이름 리뷰어가 None · Default와 같은 방식으로 보인다.">
+      <div class="wbar">Settings · Agents</div>
+      <div class="setrow" style="flex-wrap:nowrap;align-items:flex-start;padding:10px 12px">
+          <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1">
+            <span>Preset attached to new agents</span>
+            <span style="font-size:11.5px;color:var(--app-muted);line-height:1.45">Attached automatically to every new Claude or Codex agent. Existing agents keep their presets.</span>
+          </div>
+          <span class="drop lbl" style="flex:none;white-space:nowrap">리뷰어 ▾</span><i class="n" style="margin-top:2px">5</i>
+        </div>
     </div>
   </div>
   <div class="caps" style="margin-top:10px">
-    <span><i class="n">4</i>평소엔 None · Default만 보인다</span>
-    <span><i class="n">5</i>내 프리셋은 이름을 쳐서 고른다 — 전부 나열하지 않음 (Obsidian Templater 방식)</span>
-    <span><i class="n">6</i>고른 값은 새 에이전트에만, 이미 있는 에이전트는 그대로</span>
+    <span><i class="n">4</i>평소엔 None · Default만</span>
+    <span><i class="n">5</i>내 프리셋은 이름을 쳐서 고르고, 누르면 선택되고 닫힘</span>
+    <span><i class="n">6</i>결과가 많으면 목록 높이는 8줄 정도에서 멈추고 스크롤 (VS Code · react-select 방식), 한 번에 최대 100개까지 그림 (Obsidian 방식)</span>
+    <span><i class="n">7</i>고른 값은 새 에이전트에만</span>
   </div>
 </figure>
   <figure id="f14">
