@@ -276,7 +276,7 @@ fn parse_plugin_lock(text: &str, loopback_http: bool) -> Result<PluginLock, Lock
 /// A TOML error as its position and a fixed phrase for its kind. The error's own text quotes the offending source line,
 /// and serde's messages quote keys and values — any of them may hold a credential, so none of it is kept. The kind is
 /// read from serde's message wording only to pick the phrase.
-fn toml_error(text: &str, e: &toml::de::Error) -> LockError {
+pub(crate) fn toml_error(text: &str, e: &toml::de::Error) -> LockError {
     let message = e.message();
     let kind = [
         ("unknown field", "unknown key"),
@@ -545,6 +545,11 @@ impl NpmHost {
             os: os.to_owned(),
             cpu: cpu.to_owned(),
         })
+    }
+
+    /// `<os>-<cpu>` — what an adapter's ready marker records as the host it was installed for.
+    pub fn id(&self) -> String {
+        format!("{}-{}", self.os, self.cpu)
     }
 }
 

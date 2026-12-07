@@ -39,13 +39,12 @@ use std::time::{Duration, Instant};
 use engram_dashboard_base::file::read_capped_bytes;
 use engram_dashboard_base::time::{now_epoch_ms, Clock};
 use engram_dashboard_platform::env::env_key_eq;
-use engram_dashboard_platform::fs::{
-    self as pfs, is_busy, make_removable, rename_no_replace, retry_busy, Retry,
-};
+use engram_dashboard_platform::fs::{self as pfs, rename_no_replace, Retry};
 use engram_dashboard_platform::spawn::{prepare_tree_root, TreeRoot};
 
 use super::cancel::Cancel;
 use super::fetch::{FetchError, FetchFailure, FetchTarget, HttpFetcher};
+use super::gc::{remove_tree, retry_busy_or_cancel, unique_dir, Halt, RENAME_RETRY};
 use super::layout::{LockHash, ReadyMarker, StoreLayout};
 use super::lock::{
     shown, validate_npm_pair, AdapterLock, NpmHost, NpmRefusal, Registry, MAX_NPM_FILE_BYTES,
@@ -87,18 +86,6 @@ const MAX_STREAM_BYTES: usize = 256 * 1024;
 /// The most error codes and entry labels one phase reports.
 const MAX_FINDINGS: usize = 8;
 
-/// The final rename's budget: right after npm wrote them, a virus scanner can hold files in the folder (about 5 s).
-const RENAME_RETRY: Retry = Retry {
-    retries: 20,
-    pause: Duration::from_millis(250),
-};
-
-/// Removing the staging folder: a scanner can still hold a file npm just wrote (about 200 ms).
-const REMOVE_RETRY: Retry = Retry {
-    retries: 19,
-    pause: Duration::from_millis(10),
-};
-
 /// The Node.js and npm one install runs: the Node executable, the npm CLI script inside its folder, and the versions the
 /// ready marker records.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +106,10 @@ pub struct NpmJob<'a> {
     pub host: &'a NpmHost,
     pub tool: &'a NpmTool,
     pub layout: &'a StoreLayout,
-    /// `<data>/logs/runtime-<plugin>-<adapter>.log`, rewritten by each install with one line per npm phase: its exit, npm's
+    /// The lockfile hash the plugin host read (`demand::DemandLock::Locked`): the install is refused when the staged lockfile
+    /// hashes otherwise, so it never lands in a folder GC was not told to keep.
+    pub expected_lock: &'a LockHash,
+    /// `<data>/logs/runtime-<plugin>+<adapter>.log`, rewritten by each install with one line per npm phase: its exit, npm's
     /// error codes and the lock entries npm named. Its folder is created when missing.
     pub log_path: &'a Path,
     /// The environment [`CHILD_ENV`] picks from — the process's own in production.
@@ -137,6 +127,8 @@ pub enum NpmError {
     Source { what: String, why: String },
     #[error("{0}")]
     Refused(#[from] NpmRefusal),
+    #[error("package-lock.json changed after the plugin host read it")]
+    LockChanged,
     #[error("{0}")]
     Fetch(FetchError),
     #[error("npm tried the network")]
@@ -273,8 +265,8 @@ impl NpmSeams {
 
 /// Installs one adapter and returns its final folder: `<store>/adapters/<plugin>/<adapter>/<12 hex of the staged lock>/`,
 /// holding the install and its ready marker. `progress` gets `Downloading` while the tarballs come in and `Installing`
-/// once npm runs. The staging folder is removed on every path, best effort: one that cannot be removed is left for a
-/// sweep of `.tmp/` (the store's job, chunk 4 — none exists yet).
+/// once npm runs. The staging folder is removed on every path, best effort: one that cannot be removed is left for the
+/// store's start sweep of `.tmp/` (`gc::sweep_tmp`).
 pub fn npm_install(
     job: &NpmJob<'_>,
     fetcher: &HttpFetcher,
@@ -296,7 +288,7 @@ pub fn npm_install_with(
     install(job, fetcher, cancel, progress, seams)
 }
 
-fn install(
+pub(crate) fn install(
     job: &NpmJob<'_>,
     fetcher: &HttpFetcher,
     cancel: &Cancel,
@@ -304,7 +296,7 @@ fn install(
     seams: &NpmSeams,
 ) -> Result<PathBuf, NpmError> {
     go_on(cancel)?;
-    let mut staging = Staging::create(&job.layout.tmp_dir())?;
+    let mut staging = Staging::create(&job.layout.tmp_dir(), cancel)?;
     staging.keep = seams.keep_staging();
     let (package_json, package_lock) = read_adapter_pair(job.plugin_dir, &job.adapter.dir)?;
     // ADR-0469: only these two files are staged — never a .npmrc or npm-shrinkwrap.json beside them — and from here on
@@ -313,6 +305,10 @@ fn install(
     write_new(&staging.pkg().join("package.json"), npm_json)?;
     write_new(&staging.pkg().join("package-lock.json"), npm_lock)?;
     let lock_hash = LockHash::of(&package_lock);
+    // ADR-0469: GC keeps the folder the plugin host hashed; a lockfile that changed since then would install elsewhere.
+    if lock_hash != *job.expected_lock {
+        return Err(NpmError::LockChanged);
+    }
     let tarballs = validate_npm_pair(&package_json, &package_lock, job.registry)?
         .fetch_set(job.adapter.omit_optional, job.host);
 
@@ -388,6 +384,7 @@ fn install(
         npm_version: job.tool.npm_version.clone(),
         lock_hash: lock_hash.hex(),
         omit_optional: job.adapter.omit_optional,
+        platform: job.host.id(),
         written_at_ms: u64::try_from(now_epoch_ms()).unwrap_or(0),
     };
     let marker = serde_json::to_vec_pretty(&marker).map_err(|_| NpmError::Io {
@@ -406,27 +403,16 @@ fn install(
     Ok(target)
 }
 
-/// [`retry_busy`]'s rule — a busy failure is tried again after `retry.pause`, at most `retry.retries` times — with the cancel
-/// checked before each attempt and waking each pause. The cancel check right before the attempt that succeeds is the
-/// last one: after it the install is published.
+/// [`retry_busy_or_cancel`] with npm's errors: after the attempt that succeeds the install is published.
 fn rename_with_retry(
     retry: Retry,
     cancel: &Cancel,
-    mut attempt: impl FnMut() -> io::Result<()>,
+    attempt: impl FnMut() -> io::Result<()>,
 ) -> Result<(), NpmError> {
-    let mut retries = 0;
-    loop {
-        go_on(cancel)?;
-        match attempt() {
-            Err(e) if is_busy(&e) && retries < retry.retries => {
-                retries += 1;
-                if cancel.wait(retry.pause) {
-                    return Err(NpmError::Cancelled);
-                }
-            }
-            outcome => return outcome.map_err(io_error("move the install into the store")),
-        }
-    }
+    retry_busy_or_cancel(retry, cancel, attempt).map_err(|halt| match halt {
+        Halt::Cancelled => NpmError::Cancelled,
+        Halt::Failed(e) => io_error("move the install into the store")(e),
+    })
 }
 
 fn go_on(cancel: &Cancel) -> Result<(), NpmError> {
@@ -498,29 +484,23 @@ fn read_adapter_pair(plugin_dir: &Path, dir: &str) -> Result<(Vec<u8>, Vec<u8>),
 }
 
 /// `<store>/.tmp/npm-<12 hex>/` with `pkg/` (where npm installs), `tarballs/` and, once npm runs, the cache, the empty
-/// npmrc files and npm's output while a phase runs. Removed on drop, whatever is left in it — best effort: a folder that
-/// cannot be removed is left for the store's `.tmp/` sweep at start.
+/// npmrc files and npm's output while a phase runs. Removed on drop, whatever is left in it — best effort, stopping at the
+/// cancel: what is not removed is left for the store's `.tmp/` sweep at start.
 struct Staging {
     root: PathBuf,
+    cancel: Cancel,
     /// The test seam that leaves the folder in place.
     keep: bool,
 }
 
 impl Staging {
-    fn create(tmp: &Path) -> Result<Staging, NpmError> {
-        fs::create_dir_all(tmp).map_err(io_error("create the staging folder"))?;
-        let mut attempts = 0;
-        let root = loop {
-            let mut name = uuid::Uuid::new_v4().simple().to_string();
-            name.truncate(12);
-            let root = tmp.join(format!("npm-{name}"));
-            match fs::create_dir(&root) {
-                Ok(()) => break root,
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempts < 3 => attempts += 1,
-                Err(e) => return Err(io_error("create the staging folder")(e)),
-            }
+    fn create(tmp: &Path, cancel: &Cancel) -> Result<Staging, NpmError> {
+        let root = unique_dir(tmp, "npm").map_err(io_error("create the staging folder"))?;
+        let staging = Staging {
+            root,
+            cancel: cancel.clone(),
+            keep: false,
         };
-        let staging = Staging { root, keep: false };
         for dir in [staging.pkg(), staging.tarballs()] {
             fs::create_dir(&dir).map_err(io_error("create the staging folder"))?;
         }
@@ -545,17 +525,14 @@ impl Drop for Staging {
         if self.keep {
             return;
         }
-        let remove = || match fs::remove_dir_all(&self.root) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        };
-        let mut outcome = retry_busy(REMOVE_RETRY, remove);
-        // A read-only file (an npm cache entry, say) refuses the removal on Windows until its attribute is cleared.
-        if outcome.is_err() && make_removable(&self.root).is_ok() {
-            outcome = retry_busy(REMOVE_RETRY, remove);
-        }
-        if let Err(e) = outcome {
-            tracing::warn!(path = %self.root.display(), "runtime npm staging folder not removed: {e}");
+        match remove_tree(&self.root, &self.cancel) {
+            Ok(()) => {}
+            Err(Halt::Cancelled) => {
+                tracing::debug!(path = %self.root.display(), "runtime npm staging removal cancelled; left for the sweep")
+            }
+            Err(e) => {
+                tracing::warn!(path = %self.root.display(), "runtime npm staging folder not removed: {e}")
+            }
         }
     }
 }

@@ -101,6 +101,9 @@ pub enum ReadyMarker {
         /// [`LockHash::hex`] of the lock it was installed from.
         lock_hash: String,
         omit_optional: bool,
+        /// [`super::lock::NpmHost::id`] of the host it was installed on: npm writes OS-specific files (the optional platform
+        /// packages, the `.bin` shims), so an install copied from another OS or arch does not match.
+        platform: String,
         written_at_ms: u64,
     },
 }
@@ -166,6 +169,7 @@ mod tests {
             npm_version: "11.21.3".into(),
             lock_hash: LockHash::of(b"abc").hex(),
             omit_optional: true,
+            platform: "win32-x64".into(),
             written_at_ms: 1,
         };
         let text = serde_json::to_string(&marker).unwrap();

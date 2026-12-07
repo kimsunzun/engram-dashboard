@@ -277,6 +277,12 @@ impl FetchError {
         }
     }
 
+    /// A failure of `target` as a fake downloader reports it.
+    #[cfg(feature = "test-support")]
+    pub fn for_tests(target: &FetchTarget, failure: FetchFailure) -> FetchError {
+        FetchError::new(target, failure)
+    }
+
     fn unowned(failure: FetchFailure) -> FetchError {
         FetchError {
             origin: None,

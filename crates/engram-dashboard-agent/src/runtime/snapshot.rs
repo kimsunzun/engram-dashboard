@@ -60,6 +60,7 @@ pub enum EntryState {
     },
     Failed {
         reason: String,
+        /// The origin (`scheme://host[:port]`) of the download that failed — never a path; the reason names the file.
         url: Option<String>,
     },
 }
@@ -106,6 +107,18 @@ impl SnapshotCell {
             return false;
         }
         self.current.node = state;
+        self.current.revision += 1;
+        true
+    }
+
+    /// Drops every adapter `keep` refuses — a plugin no longer demands it. False (and no new revision) when none was
+    /// dropped.
+    pub fn retain_adapters(&mut self, keep: impl Fn(&RuntimeKey) -> bool) -> bool {
+        let before = self.current.adapters.len();
+        self.current.adapters.retain(|(key, _)| keep(key));
+        if self.current.adapters.len() == before {
+            return false;
+        }
         self.current.revision += 1;
         true
     }
@@ -219,6 +232,25 @@ mod tests {
         let changed = cell.set_adapter(key("b"), EntryState::Queued);
         step(changed, &cell);
         assert_eq!(cell.snapshot().revision, 5);
+    }
+
+    #[test]
+    fn retain_drops_the_refused_adapters_under_a_new_revision_and_a_no_op_keeps_it() {
+        let mut cell = SnapshotCell::new(EntryState::Queued);
+        cell.set_adapter(key("a"), EntryState::Queued);
+        cell.set_adapter(key("b"), EntryState::Queued);
+        let revision = cell.snapshot().revision;
+        assert!(!cell.retain_adapters(|_| true));
+        assert_eq!(cell.snapshot().revision, revision);
+        assert!(cell.retain_adapters(|k| k.adapter() == "b"));
+        assert_eq!(cell.snapshot().revision, revision + 1);
+        let keys: Vec<&str> = cell
+            .snapshot()
+            .adapters
+            .iter()
+            .map(|(k, _)| k.adapter())
+            .collect();
+        assert_eq!(keys, ["b"]);
     }
 
     #[test]

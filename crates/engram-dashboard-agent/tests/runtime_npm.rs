@@ -267,6 +267,8 @@ struct Fixture {
     env: Vec<(OsString, OsString)>,
     /// The bytes written as the adapter's `package-lock.json`.
     lock_bytes: Vec<u8>,
+    /// The hash the install is told the plugin host read — the written lock's unless a test says otherwise.
+    expected_lock: LockHash,
 }
 
 impl Fixture {
@@ -315,6 +317,7 @@ impl Fixture {
             key: RuntimeKey::new("p", "a").expect("key"),
             tool: node_tool(),
             env: std::env::vars_os().collect(),
+            expected_lock: LockHash::of(&lock_bytes),
             lock_bytes,
         }
     }
@@ -375,6 +378,7 @@ impl Fixture {
             host: &host,
             tool: &self.tool,
             layout: &layout,
+            expected_lock: &self.expected_lock,
             log_path: &log_path,
             parent_env: &self.env,
             clock,
@@ -496,6 +500,23 @@ fn a_lock_on_a_non_npmjs_registry_installs_from_the_seeded_cache_with_no_tripwir
     }
     // Two tarballs, each fetched once by the store; npm asked the server for nothing.
     assert_eq!(fixture.server.connections(), 2);
+}
+
+/// ADR-0469: GC keeps the folder of the lock the plugin host hashed; a lockfile changed since then would install into a
+/// folder GC was not told to keep.
+#[test]
+fn a_lockfile_changed_since_the_plugin_host_read_it_is_refused_before_any_download() {
+    let mut fixture = Fixture::standard("lock-changed");
+    fixture.expected_lock = LockHash::of(b"the lock the plugin host read");
+    let seams = NpmSeams::default();
+    let e = fixture
+        .install_with(&seams, &Cancel::new(), &SystemClock)
+        .expect_err("changed lock");
+    assert!(matches!(e, NpmError::LockChanged), "{e:?}");
+    assert_eq!(fixture.server.connections(), 0, "nothing fetched");
+    assert!(spawned(&seams).is_empty());
+    assert!(!fixture.final_dir().exists());
+    assert!(fixture.staging_left().is_empty());
 }
 
 #[test]
@@ -874,7 +895,12 @@ fn a_cancel_kills_and_reaps_the_whole_tree() {
     for pid in read_pids(&pids_file).expect("pids") {
         assert!(wait_until(HANG_GUARD, || !pid_alive(pid)), "{pid} ended");
     }
-    assert!(fixture.staging_left().is_empty());
+    // A cancel stops the staging removal too: what is left is that one staging folder, for the store's start sweep.
+    let left = fixture.staging_left();
+    assert!(
+        left.len() <= 1 && left.iter().all(|n| n.starts_with("npm-")),
+        "{left:?}"
+    );
 }
 
 /// Reads the start time once (the deadline), then a time past the deadline on every later read.
