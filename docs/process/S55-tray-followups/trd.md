@@ -146,8 +146,8 @@ Status: rewritten 0.7 (2026-12-06) after the user's decision on H7 — keep the 
 ## 11. Implementation units
 - U1 sign-in entry (platform + shell `sign_in`). Parallel with U2 (no shared files). — Implemented
 - U2 status-text padding (frontend only). — Implemented
-- U3 unload + `window.unloadAll` + tray menu (after U1 — shares `tray/*`, `lib.rs`, `ui_text.rs`).
-- U4 notice + Quit confirmation (after U3 — shares `tray/actions.rs`, `ui_text.rs`, `platform`).
+- U3 unload + `window.unloadAll` + tray menu (after U1 — shares `tray/*`, `lib.rs`, `ui_text.rs`). — Implemented (tray-click checks in the user checklist)
+- U4 notice + Quit confirmation (after U3 — shares `tray/actions.rs`, `ui_text.rs`, `platform`). — Implemented (Quit dialog checks in the user checklist)
 - Each unit ends with build and tests green.
 
 ## 12. Decisions
