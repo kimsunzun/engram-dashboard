@@ -203,7 +203,8 @@ describe('check-hangul', () => {
     } finally {
       rmSync(repo, { recursive: true, force: true })
     }
-  })
+    // Spawns git three times plus the checker; the default 5 s budget ran out under machine load (T-188).
+  }, 30_000)
 
   it('reports file:line: text and exits 1 when anything is flagged', () => {
     expect(result.code).toBe(1)
