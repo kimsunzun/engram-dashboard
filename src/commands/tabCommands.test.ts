@@ -7,7 +7,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
 import { invoke } from '@tauri-apps/api/core'
 
 import './tabCommands' // side-effect register
-import { run } from './registry'
+import { run, runAsHuman } from './registry'
 import { useViewStore } from '../store/viewStore'
 import type { WindowTabsPayload } from '../store/viewStore'
 import type { LayoutNode, WindowControlAction, WindowControlOutcome } from '../api/layoutTypes'
@@ -186,17 +186,33 @@ describe('tabCommands routing (window resolution)', () => {
 
   it('window.close (window omitted) → window_control close(this window=main) · answer = bus-spelled outcome', async () => {
     await expect(run('window.close')).resolves.toEqual({ outcome: 'HiddenAll' })
-    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false)
+    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false, 'command')
   })
 
   it('window.close (popout window_id) → answer outcome = Closed', async () => {
     await expect(run('window.close', { window: POPUP_ID })).resolves.toEqual({ outcome: 'Closed' })
-    expect(controlWindowSpy).toHaveBeenCalledWith(POPUP_ID, 'close', false)
+    expect(controlWindowSpy).toHaveBeenCalledWith(POPUP_ID, 'close', false, 'command')
   })
 
   it('window.close (if_empty = true · window_id) → sends ifEmpty along · answer outcome = Kept', async () => {
     await expect(run('window.close', { window: POPUP_ID, if_empty: true })).resolves.toEqual({ outcome: 'Kept' })
-    expect(controlWindowSpy).toHaveBeenCalledWith(POPUP_ID, 'close', true)
+    expect(controlWindowSpy).toHaveBeenCalledWith(POPUP_ID, 'close', true, 'command')
+  })
+
+  // ADR-0456 decision 5: only a person's hide may show the first-hide notice — the human entry point (the title-bar button's path)
+  //   hides as `user`, the LLM entry point (`__engramCmd` · the bus bridge) as `command` even when it names a request.
+  it('window.close: the human entry point hides as user, the LLM entry point as command', async () => {
+    await runAsHuman('window.close', {})
+    expect(controlWindowSpy).toHaveBeenLastCalledWith('main', 'close', false, 'user')
+    await run('window.close', {})
+    expect(controlWindowSpy).toHaveBeenLastCalledWith('main', 'close', false, 'command')
+    await run('window.close', {}, { requestId: 'r1' })
+    expect(controlWindowSpy).toHaveBeenLastCalledWith('main', 'close', false, 'command')
+  })
+
+  it('window.close: a human mark forged through the LLM entry point still hides as command', async () => {
+    await run('window.close', {}, { human: true })
+    expect(controlWindowSpy).toHaveBeenLastCalledWith('main', 'close', false, 'command')
   })
 
   it('window.close (if_empty = true · window omitted) → throw — falling back to this window label, the shell finds nothing', () => {
@@ -272,12 +288,12 @@ describe('tabCommands routing (window resolution)', () => {
   // ── An empty window argument is not folded into this window ──
   it('window: undefined → falls back to this window (main)', () => {
     run('window.close', { window: undefined })
-    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false)
+    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false, 'command')
   })
 
   it('window: null → falls back to this window (main) like undefined', () => {
     run('window.close', { window: null })
-    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false)
+    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false, 'command')
   })
 
   it('throws an error with the command prefix even when window is a BigInt or a cyclic object', () => {

@@ -639,6 +639,32 @@ describe('ViewLayoutRenderer — slot branch', () => {
       expect(screen.queryByTestId('rich-slot')).toBeNull()
       expect(leafVeil('s1')).toBeNull()
     })
+
+    // The class sits on the placeholder text itself, not on the border element: the slot menu renders inside the border element
+    //   (no portal), so a class there would center the menu items by inheritance.
+    it('connecting · no target: the placeholder text carries the shared status-text class, the border element does not', () => {
+      agentStoreState.profiles = [profile(GONE)]
+      const { rerender } = render(<ViewLayoutRenderer node={slotNode('s1', GONE)} focusedSlotId={null} />)
+      expect(screen.getByText('Connecting to agent…').classList.contains('engram-status-text')).toBe(true)
+      expect(borderOf('s1').classList.contains('engram-status-text')).toBe(false)
+
+      agentStoreState.agentsLoaded = true
+      agentStoreState.profilesLoaded = true
+      agentStoreState.profiles = []
+      rerender(<ViewLayoutRenderer node={slotNode('s1', GONE)} focusedSlotId={null} />)
+      expect(screen.getByText('No target').classList.contains('engram-status-text')).toBe(true)
+      expect(borderOf('s1').classList.contains('engram-status-text')).toBe(false)
+    })
+
+    it('the slot menu opened on a placeholder slot has no status-text ancestor (its items do not inherit centering)', () => {
+      agentStoreState.profiles = [profile(GONE)]
+      render(<ViewLayoutRenderer node={slotNode('s1', GONE)} focusedSlotId={null} />)
+      expect(screen.getByText('Connecting to agent…')).toBeTruthy()
+      fireEvent.contextMenu(frameOf('s1'))
+      const menu = screen.getByRole('menu')
+      expect(borderOf('s1').contains(menu)).toBe(true)
+      expect(menu.closest('.engram-status-text')).toBeNull()
+    })
   })
 
   it('agent in the store and structured caps → RichSlot (no TerminalSlot)', () => {

@@ -3,14 +3,16 @@
 //! Purity invariant: zero tauri/discovery imports — only slices/enums (CLAUDE.md 「코어 격리」).
 // hangul-ok-end
 //! Seams of the Launcher/DaemonProbe kind are deliberately absent — in the integrated app the tray handler calls the daemon client directly (ADR-0026). There is no QuitTray in the menu because tray = app integration makes it meaningless (ADR-0026).
-//! The menu (ADR-0444): 「Open main window」 (the same show as the left click), one daemon item whose label and enabled state follow
-//!   [`daemon_item`], two check items, 「Quit」 — every item's text, enabled state and mark come from [`item_views`].
+//! The menu (ADR-0444 · ADR-0460): one window item — 「Hide main window」 while main is shown, else 「Open main window」 (the same show as
+//!   the left click) — and 「Close windows」 (unload the UI), one daemon item whose label and enabled state follow [`daemon_item`], two
+//!   check items, 「Quit」 — every item's text, enabled state and mark come from [`item_views`].
 // hangul-ok-begin
 //! LLM/cdp control (CLAUDE.md 「LLM-우선 제어」) reaches the same actions through commands, not through the menu.
 // hangul-ok-end
 
 use crate::daemon_client::op::DaemonOp;
 use crate::layout::MAIN_WINDOW_LABEL;
+use crate::ui_host::UiPhase;
 use crate::ui_text::{tray_label, Lang};
 
 // ── Menu intent ──────────────────────────────────────────────────────────────────
@@ -19,7 +21,10 @@ use crate::ui_text::{tray_label, Lang};
 // on this intent (CLAUDE.md 「LLM-우선 제어」). // hangul-ok
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
-    OpenMainWindow,
+    /// Hide or open main — what a click does depends on the label last rendered ([`window_click`]).
+    ToggleMainWindow,
+    /// Unload the UI, keeping the process and the tray (`ui_host::unload_ui` — ADR-0460).
+    CloseWindows,
     /// The one daemon item — what a click does depends on the item last rendered ([`daemon_click`]).
     ToggleDaemon,
     ToggleAutostart,
@@ -31,7 +36,8 @@ impl MenuAction {
     // Stable id — unchanged even if the label changes or follows the UI language (click mapping stays stable); the label is `ui_text::tray_label`.
     pub const fn menu_id(self) -> &'static str {
         match self {
-            MenuAction::OpenMainWindow => "open_main_window",
+            MenuAction::ToggleMainWindow => "toggle_main_window",
+            MenuAction::CloseWindows => "close_windows",
             MenuAction::ToggleDaemon => "daemon_toggle",
             MenuAction::ToggleAutostart => "toggle_autostart",
             MenuAction::ToggleStartOnLaunch => "toggle_start_on_launch",
@@ -39,10 +45,12 @@ impl MenuAction {
         }
     }
 
-    /// Menu order — the separators sit after [`MenuAction::ToggleDaemon`] and after [`MenuAction::ToggleStartOnLaunch`].
-    // ADR-0444 decision 1
-    pub const ALL: [MenuAction; 5] = [
-        MenuAction::OpenMainWindow,
+    /// Menu order — the separators sit after [`MenuAction::CloseWindows`], after [`MenuAction::ToggleDaemon`] and after
+    ///   [`MenuAction::ToggleStartOnLaunch`].
+    // ADR-0444 decision 1 · ADR-0460 decision 6
+    pub const ALL: [MenuAction; 6] = [
+        MenuAction::ToggleMainWindow,
+        MenuAction::CloseWindows,
         MenuAction::ToggleDaemon,
         MenuAction::ToggleAutostart,
         MenuAction::ToggleStartOnLaunch,
@@ -127,9 +135,75 @@ pub fn daemon_click(rendered: DaemonItem, op: DaemonOp) -> Option<DaemonRequest>
     }
 }
 
+/// What the window items show of the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiView {
+    Absent,
+    Building,
+    /// Built and main is on screen.
+    Shown,
+    /// Built and main is hidden.
+    Hidden,
+    Unloading,
+    Failed,
+}
+
+impl UiView {
+    #[cfg(test)]
+    pub const ALL: [UiView; 6] = [
+        UiView::Absent,
+        UiView::Building,
+        UiView::Shown,
+        UiView::Hidden,
+        UiView::Unloading,
+        UiView::Failed,
+    ];
+
+    /// Whether 「Close windows」 can act — a UI exists, or an unload runs (pressing again retries).
+    pub const fn closable(self) -> bool {
+        matches!(self, UiView::Shown | UiView::Hidden | UiView::Unloading)
+    }
+}
+
+/// The UI view for the `UiHost` phase — `main_shown` = main is in the record of completed shows (`actions::ShownWindows`), never an
+///   OS read.
+// ADR-0450 decision 4 · ADR-0460 decision 6
+pub fn ui_view(phase: UiPhase, main_shown: bool) -> UiView {
+    match phase {
+        UiPhase::Absent => UiView::Absent,
+        UiPhase::Building => UiView::Building,
+        UiPhase::Built if main_shown => UiView::Shown,
+        UiPhase::Built => UiView::Hidden,
+        UiPhase::Unloading => UiView::Unloading,
+        UiPhase::Failed => UiView::Failed,
+    }
+}
+
+/// What a click on the window item asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowRequest {
+    Hide,
+    Show,
+}
+
+/// A click on the window item — `rendered` = the UI view last rendered: 「Hide main window」 hides, 「Open main window」 shows (or builds).
+// ADR-0444 decision 5: it acts on what the person read, never on a fresh read of the state.
+pub fn window_click(rendered: UiView) -> WindowRequest {
+    match rendered {
+        UiView::Shown => WindowRequest::Hide,
+        UiView::Absent | UiView::Building | UiView::Hidden | UiView::Unloading | UiView::Failed => {
+            WindowRequest::Show
+        }
+    }
+}
+
 /// The values one render shows, each read when the render runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuView {
+    /// The window items' view of the UI ([`ui_view`]).
+    pub ui: UiView,
+    /// The crash-copy question is unresolved — 「Close windows」 is greyed out (ADR-0460 decision 5).
+    pub copy_open: bool,
     pub daemon: DaemonItem,
     /// The 「Start at sign-in」 mark ([`sign_in_mark`]).
     pub sign_in: bool,
@@ -157,15 +231,25 @@ pub struct ItemView {
 /// Every item's text, enabled state and mark in `lang`, in [`MenuAction::ALL`] order.
 // ADR-0444 decision 4: one render writes all of it from the current language and the current values, so a language change cannot
 //   reset a state label and a state change cannot reset the language.
-pub fn item_views(lang: Lang, view: MenuView) -> [ItemView; 5] {
+pub fn item_views(lang: Lang, view: MenuView) -> [ItemView; 6] {
     MenuAction::ALL.map(|action| ItemView {
         action,
-        text: tray_label(lang, action, view.daemon),
-        enabled: action != MenuAction::ToggleDaemon || view.daemon.enabled(),
+        text: tray_label(lang, action, view),
+        enabled: match action {
+            MenuAction::ToggleDaemon => view.daemon.enabled(),
+            MenuAction::CloseWindows => view.ui.closable() && !view.copy_open,
+            MenuAction::ToggleMainWindow
+            | MenuAction::ToggleAutostart
+            | MenuAction::ToggleStartOnLaunch
+            | MenuAction::QuitApp => true,
+        },
         checked: match action {
             MenuAction::ToggleAutostart => Some(view.sign_in),
             MenuAction::ToggleStartOnLaunch => Some(view.start_on_launch),
-            MenuAction::OpenMainWindow | MenuAction::ToggleDaemon | MenuAction::QuitApp => None,
+            MenuAction::ToggleMainWindow
+            | MenuAction::CloseWindows
+            | MenuAction::ToggleDaemon
+            | MenuAction::QuitApp => None,
         },
     })
 }
@@ -259,11 +343,19 @@ mod tests {
     fn toggle_autostart_id_label_roundtrip() {
         assert_eq!(MenuAction::ToggleAutostart.menu_id(), "toggle_autostart");
         assert_eq!(
-            tray_label(Lang::Ko, MenuAction::ToggleAutostart, DaemonItem::Start),
+            tray_label(
+                Lang::Ko,
+                MenuAction::ToggleAutostart,
+                view(DaemonItem::Start)
+            ),
             "로그인 시 시작" // hangul-ok: the Korean UI table
         );
         assert_eq!(
-            tray_label(Lang::En, MenuAction::ToggleAutostart, DaemonItem::Start),
+            tray_label(
+                Lang::En,
+                MenuAction::ToggleAutostart,
+                view(DaemonItem::Start)
+            ),
             "Start at sign-in"
         );
         assert_eq!(
@@ -272,13 +364,14 @@ mod tests {
         );
     }
 
-    // ADR-0444 decision 1: the ids and the order of the menu.
+    // ADR-0444 decision 1 · ADR-0460 decision 6: the ids and the order of the menu.
     #[test]
     fn the_menu_ids_and_order() {
         assert_eq!(
             MenuAction::ALL.map(MenuAction::menu_id),
             [
-                "open_main_window",
+                "toggle_main_window",
+                "close_windows",
                 "daemon_toggle",
                 "toggle_autostart",
                 "toggle_start_on_launch",
@@ -350,6 +443,8 @@ mod tests {
 
     fn view(daemon: DaemonItem) -> MenuView {
         MenuView {
+            ui: UiView::Shown,
+            copy_open: false,
             daemon,
             sign_in: true,
             start_on_launch: false,
@@ -357,7 +452,92 @@ mod tests {
     }
 
     fn daemon_view(lang: Lang, daemon: DaemonItem) -> ItemView {
-        item_views(lang, view(daemon))[1]
+        item_views(lang, view(daemon))[2]
+    }
+
+    fn ui_items(lang: Lang, ui: UiView, copy_open: bool) -> (ItemView, ItemView) {
+        let views = item_views(
+            lang,
+            MenuView {
+                ui,
+                copy_open,
+                ..view(DaemonItem::Stop)
+            },
+        );
+        (views[0], views[1])
+    }
+
+    // ADR-0460 decision 6: 「Hide main window」 only while main is shown; every other state offers 「Open main window」.
+    #[test]
+    fn the_window_item_reads_hide_only_while_main_is_shown() {
+        for ui in UiView::ALL {
+            let (window, _) = ui_items(Lang::En, ui, false);
+            let want = match ui {
+                UiView::Shown => "Hide main window",
+                _ => "Open main window",
+            };
+            assert_eq!(
+                (window.action, window.text, window.enabled),
+                (MenuAction::ToggleMainWindow, want, true),
+                "{ui:?}"
+            );
+        }
+        assert_eq!(
+            ui_items(Lang::Ko, UiView::Shown, false).0.text,
+            "메인 창 숨기기" // hangul-ok: the Korean UI table
+        );
+        assert_eq!(
+            ui_items(Lang::Ko, UiView::Hidden, false).0.text,
+            "메인 창 열기" // hangul-ok: the Korean UI table
+        );
+    }
+
+    // ADR-0460 decisions 5, 6: enabled with a UI or while unloading (a retry); greyed out with no UI, during a build, after a failure and
+    //   while the crash-copy question is open.
+    #[test]
+    fn close_windows_is_enabled_with_a_ui_or_while_unloading_and_never_while_the_copy_question_is_open(
+    ) {
+        for ui in UiView::ALL {
+            let enabled = matches!(ui, UiView::Shown | UiView::Hidden | UiView::Unloading);
+            let (_, close) = ui_items(Lang::En, ui, false);
+            assert_eq!(
+                (close.action, close.text, close.enabled),
+                (MenuAction::CloseWindows, "Close windows", enabled),
+                "{ui:?}"
+            );
+            assert!(!ui_items(Lang::En, ui, true).1.enabled, "{ui:?} copy open");
+        }
+        assert_eq!(
+            ui_items(Lang::Ko, UiView::Hidden, false).1.text,
+            "창 닫기" // hangul-ok: the Korean UI table
+        );
+    }
+
+    // ADR-0444 decision 5: the window item acts on the label the person read.
+    #[test]
+    fn a_window_item_click_acts_on_the_rendered_label() {
+        for ui in UiView::ALL {
+            let want = match ui {
+                UiView::Shown => WindowRequest::Hide,
+                _ => WindowRequest::Show,
+            };
+            assert_eq!(window_click(ui), want, "{ui:?}");
+        }
+    }
+
+    // ADR-0450 decision 4: shown or hidden comes from the record of completed shows, only for a built UI.
+    #[test]
+    fn the_ui_view_follows_the_phase_and_main_s_completed_shows() {
+        for (phase, shown, want) in [
+            (UiPhase::Absent, true, UiView::Absent),
+            (UiPhase::Building, true, UiView::Building),
+            (UiPhase::Built, true, UiView::Shown),
+            (UiPhase::Built, false, UiView::Hidden),
+            (UiPhase::Unloading, true, UiView::Unloading),
+            (UiPhase::Failed, true, UiView::Failed),
+        ] {
+            assert_eq!(ui_view(phase, shown), want, "{phase:?} shown={shown}");
+        }
     }
 
     #[test]
@@ -387,7 +567,7 @@ mod tests {
         assert_eq!(views.map(|v| v.action), MenuAction::ALL);
         assert_eq!(
             views.map(|v| v.checked),
-            [None, None, Some(true), Some(false), None]
+            [None, None, None, Some(true), Some(false), None]
         );
         assert!(views.iter().all(|v| v.enabled));
     }
@@ -424,8 +604,9 @@ mod tests {
                 "{a:?} is missing from MenuAction::ALL — silently dropped from routing"
             );
         }
-        match MenuAction::OpenMainWindow {
-            MenuAction::OpenMainWindow => assert_in_all(MenuAction::OpenMainWindow),
+        match MenuAction::ToggleMainWindow {
+            MenuAction::ToggleMainWindow => assert_in_all(MenuAction::ToggleMainWindow),
+            MenuAction::CloseWindows => assert_in_all(MenuAction::CloseWindows),
             MenuAction::ToggleDaemon => assert_in_all(MenuAction::ToggleDaemon),
             MenuAction::ToggleAutostart => assert_in_all(MenuAction::ToggleAutostart),
             MenuAction::ToggleStartOnLaunch => assert_in_all(MenuAction::ToggleStartOnLaunch),
@@ -433,7 +614,7 @@ mod tests {
         }
         assert_eq!(
             MenuAction::ALL.len(),
-            5,
+            6,
             "variant count and ALL length do not match"
         );
     }
@@ -453,7 +634,7 @@ mod tests {
         for lang in Lang::ALL {
             let labels: Vec<&str> = MenuAction::ALL
                 .iter()
-                .map(|&a| tray_label(lang, a, DaemonItem::Start))
+                .map(|&a| tray_label(lang, a, view(DaemonItem::Start)))
                 .collect();
             assert!(
                 labels.iter().all(|l| !l.is_empty()),

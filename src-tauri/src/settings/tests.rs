@@ -363,7 +363,7 @@ fn get_returns_items_in_table_order_with_default_flags() {
     let svc = service(&files);
     let all = svc.get(None).unwrap();
     assert_eq!(all.rev, 0);
-    assert_eq!(all.items.len(), 14);
+    assert_eq!(all.items.len(), 15);
     assert_eq!(all.items[0].key, "theme.default");
     let line = all
         .items
@@ -388,7 +388,7 @@ fn get_returns_items_in_table_order_with_default_flags() {
 #[test]
 fn schema_describes_each_key() {
     let svc = service(&MemFiles::default());
-    assert_eq!(svc.schema(None).unwrap().len(), 14);
+    assert_eq!(svc.schema(None).unwrap().len(), 15);
     let theme = svc.schema(Some("theme.default")).unwrap();
     assert_eq!(
         theme,
@@ -591,6 +591,19 @@ fn the_launch_reads_the_effective_start_on_launch_value() {
     assert!(!off.starts_daemon_on_launch());
     let on = service(&MemFiles::with_text(r#"{"daemon.startOnLaunch":"true"}"#));
     assert!(on.starts_daemon_on_launch());
+}
+
+// ADR-0456: each Quit click reads the effective value — the stored one, else the default.
+#[test]
+fn a_quit_click_reads_the_effective_confirm_quit_value() {
+    assert!(service(&MemFiles::default()).confirms_quit(), "default on");
+    let off = service(&MemFiles::with_text(r#"{"app.confirmQuit":"false"}"#));
+    assert!(!off.confirms_quit());
+    let on = service(&MemFiles::with_text(r#"{"app.confirmQuit":"true"}"#));
+    assert!(on.confirms_quit());
+    let svc = service(&MemFiles::default());
+    svc.set(APP_CONFIRM_QUIT, "false").unwrap();
+    assert!(!svc.confirms_quit(), "a write is read by the next click");
 }
 
 #[test]

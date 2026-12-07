@@ -14,7 +14,6 @@ use engram_dashboard_platform::process::ProcessIdentity;
 
 use tauri::{AppHandle, Emitter, Manager};
 
-use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use super::core::{self, IconState};
@@ -25,13 +24,14 @@ use crate::commands::window_ctl::TauriOps;
 use crate::daemon_client::op::{OpState, StartFound, StopEnd};
 use crate::daemon_client::shutdown::{StopOrigin, StopOutcome, StopPlan};
 use crate::daemon_client::DaemonClient;
-use crate::layout::window_ctl::{self, Activation, WindowOps};
+use crate::layout::window_ctl::{self, Activation, HideOrigin, WindowOps};
 use crate::layout::{LayoutState, MAIN_WINDOW_LABEL};
 use crate::settings::{toggle_and_notify, SettingsService, DAEMON_START_ON_LAUNCH};
+use crate::sign_in::SignIn;
 use crate::spare::pool::TrayShow;
 use crate::spare::SpareState;
 use crate::theme::EffectiveThemes;
-use crate::ui_host::{self, UiHost, UiRequest};
+use crate::ui_host::{self, RequestFound, UiHost, UiRequest};
 use crate::ui_text;
 
 pub const TRAY_ID: &str = "engram-main-tray";
@@ -152,20 +152,26 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// The UI windows a completed show left on screen — a label enters when its OS show returned `Ok` and leaves when its hide did, or
 ///   when the window is destroyed. Fed by every show path (the first-paint reveal, the tray click show, the no-steal show) and every
-///   hide path; read by the tray Start failure's routing ([`report_start_failure`]). One leaf lock.
+///   hide path; read by the tray Start failure's routing ([`report_start_failure`]) and the tray's window item ([`main_shown`]). One
+///   leaf lock.
 // ADR-0444 decision 7: from completed shows and hides, not the usage-interest marks — a UI build marks its windows visible before
 //   their first paint, so a failure then would go to a band nobody can see.
 #[derive(Default)]
 pub struct ShownWindows(Mutex<HashSet<String>>);
 
 impl ShownWindows {
-    fn note(&self, label: &str, shown: bool) {
+    /// Records a completed show or hide — `true` when it changed the record.
+    fn note(&self, label: &str, shown: bool) -> bool {
         let mut labels = sync::lock(&self.0);
         if shown {
-            labels.insert(label.to_owned());
+            labels.insert(label.to_owned())
         } else {
-            labels.remove(label);
+            labels.remove(label)
         }
+    }
+
+    fn contains(&self, label: &str) -> bool {
+        sync::lock(&self.0).contains(label)
     }
 
     fn any(&self) -> bool {
@@ -173,21 +179,32 @@ impl ShownWindows {
     }
 }
 
-/// A completed show (`true`) or hide (`false`) of `label` — call it after the OS call returned `Ok`.
+/// A completed show (`true`) or hide (`false`) of `label` — call it after the OS call returned `Ok`. A change of main re-renders the
+///   tray menu (posted; inline on the main thread), whose window item follows it.
+// ADR-0460 decision 6
 pub(crate) fn note_shown(app: &AppHandle, label: &str, shown: bool) {
     if let Some(windows) = app.try_state::<ShownWindows>() {
-        windows.note(label, shown);
+        if windows.note(label, shown) && label == MAIN_WINDOW_LABEL {
+            super::post_render(app);
+        }
     }
+}
+
+/// Whether main is on screen by the record of completed shows ([`ShownWindows`]) — the tray window item's Shown / Hidden.
+// ADR-0450 decision 4: not an OS read.
+pub(crate) fn main_shown(app: &AppHandle) -> bool {
+    app.try_state::<ShownWindows>()
+        .is_some_and(|windows| windows.contains(MAIN_WINDOW_LABEL))
 }
 
 // Bring back all of main and the popout windows — hidden windows shown, minimized ones unminimized. `main` stays in the name because the same-named command is the LLM control surface; renaming changes the surface. Two branches (TRD S26-window-chrome §6-2; see the `Activation` docs):
 // - Click (`TrayClick`): windows already up are also raised above other apps, focus goes last to main so main is on top and the popouts right below. A window waiting for first paint has that wait withdrawn and is shown (a person pressed it — §2-4 invariant 5).
 // - Not stealing focus (`NoSteal`): [`show_main_ui_no_steal`]. Call it only from the main thread — it makes a raw Win32 raise (`SetWindowPos` in `raise_without_activation`); bus · invoke come in as main-thread work of `commands::window_ctl::TauriWindowControl`.
 // A failure on one window (e.g. a popout closed after the list was taken) must not stop the rest and main — no `?`. Prewarm pool windows are shown in neither branch; only one that left the pool by adoption in the meantime is shown like a normal window ([`show_ui_windows`]).
-// Both branches and [`hide_main_ui`] ask `ui_host::gate` first: with no UI a show starts the one UI build (its windows show at first paint, like a launch); during the build show and hide act on the windows that exist; in `Failed` only a person's show answers, with the restart box.
-// Returns whether the show ran — false when `ui_host::gate` skipped it (no UI yet · Failed · exiting).
+// Both branches and [`hide_main_ui`] ask `ui_host::gate` first: with no UI a show starts the UI build (its windows show at first paint, like a launch); during the build show and hide act on the windows that exist; while Close windows unloads a show is remembered for the rebuild and a hide does nothing; in `Failed` only a person's show answers, with the restart box.
+// Returns what `ui_host::gate_seen` found — the show ran only when that was `Building` or `Built`.
 // ADR-0229 · ADR-0299 · ADR-0302 · ADR-0443
-pub(crate) fn show_main_ui(app: &AppHandle, how: Activation) -> bool {
+pub(crate) fn show_main_ui(app: &AppHandle, how: Activation) -> RequestFound {
     match how {
         Activation::TrayClick => show_main_ui_on_click(app),
         Activation::NoSteal => show_main_ui_no_steal(app, &TauriOps::new(app)),
@@ -199,9 +216,10 @@ pub(crate) fn show_main_ui(app: &AppHandle, how: Activation) -> bool {
 // - Applying the desire comes after unminimize — before it, a minimized window loses its original-size desire (`apply_deferred_maximize` header · TRD S26-window-chrome §6-2).
 // The between-window order (main last) is load-bearing too: all four activate the window (tao 0.35 Windows = `SW_SHOW` · `SW_RESTORE` · `SW_MAXIMIZE`/`SW_RESTORE` of applying the desire · `SetForegroundWindow`), so anything done after main takes the focus from it. Order: [`core::ui_windows`].
 // ADR-0229 · ADR-0299
-fn show_main_ui_on_click(app: &AppHandle) -> bool {
-    if !ui_host::gate(app, UiRequest::Show(Activation::TrayClick)) {
-        return false;
+fn show_main_ui_on_click(app: &AppHandle) -> RequestFound {
+    let (found, run) = ui_host::gate_seen(app, UiRequest::Show(Activation::TrayClick));
+    if !run {
+        return found;
     }
     let windows = app.webview_windows();
     let show = |label: &str| {
@@ -227,16 +245,17 @@ fn show_main_ui_on_click(app: &AppHandle) -> bool {
             show,
         );
     });
-    true
+    found
 }
 
 /// Show all windows without stealing focus (`Activation::NoSteal` — TRD S26-window-chrome §6-2): the click branch's window order (skip prewarmed windows · pool-leavers first · main last), `window_ctl::show_one_no_steal` per window — windows waiting for first paint are skipped (§2-4 invariant 5; their first-paint gate shows them), others are raised without activation, shown, unminimized, with the recorded maximize desire applied. Focus goes only to main, and only when our process already holds the foreground.
 /// Call from the main thread: `ops` makes a raw Win32 raise, and the per-window wait decision · show must not interleave with the first-paint show (§5-2). Bus · invoke call it as main-thread work of `commands::window_ctl::TauriWindowControl`.
 /// The `ui_host::gate` is asked here, not in the callers, so `window.raise`'s `ShowAllThenRaise` follows it too (in `Failed` it skips the dead main).
 // ADR-0299 · ADR-0443
-pub(crate) fn show_main_ui_no_steal(app: &AppHandle, ops: &dyn WindowOps) -> bool {
-    if !ui_host::gate(app, UiRequest::Show(Activation::NoSteal)) {
-        return false;
+pub(crate) fn show_main_ui_no_steal(app: &AppHandle, ops: &dyn WindowOps) -> RequestFound {
+    let (found, run) = ui_host::gate_seen(app, UiRequest::Show(Activation::NoSteal));
+    if !run {
+        return found;
     }
     let windows = app.webview_windows();
     with_usage_visibility(app, |usage| {
@@ -248,7 +267,7 @@ pub(crate) fn show_main_ui_no_steal(app: &AppHandle, ops: &dyn WindowOps) -> boo
             ops,
         );
     });
-    true
+    found
 }
 
 fn show_ui_windows_no_steal<'a>(
@@ -297,13 +316,15 @@ fn show_ui_windows<'a>(
 }
 
 // Hide all of main and the popout windows (not destruction — the WebView stays resident and [`show_main_ui`] brings it back). Main's X comes here too. Targets equal [`show_main_ui`]'s — a hidden window show cannot bring back could never be recovered. With no UI or a failed one it does nothing (`ui_host::gate`); during the build it hides the windows that exist then, but a popout built later and a window created but not yet held for first paint (its hold is armed after the hide) are revealed at first paint, and that reveal marks the window visible in usage interest again (`first_paint`), overtaking the hide (known limit, ADR-0443 decision 5).
-// ADR-0229 · ADR-0299 · ADR-0443
-pub fn hide_main_ui(app: &AppHandle) {
+// `origin` = who started it: a person's hide that hid at least one window may show the first-hide notice once (`super::notices`).
+// ADR-0229 · ADR-0299 · ADR-0443 · ADR-0456
+pub fn hide_main_ui(app: &AppHandle, origin: HideOrigin) {
     if !ui_host::gate(app, UiRequest::Hide) {
         return;
     }
     let windows = app.webview_windows();
     let labels: Vec<&str> = windows.keys().map(String::as_str).collect();
+    let mut hid_any = false;
     with_usage_visibility(app, |usage| {
         hide_ui_windows(
             &labels,
@@ -315,9 +336,15 @@ pub fn hide_main_ui(app: &AppHandle) {
                 };
                 // If the window was waiting for first paint, withdraw that raise — a notification · time limit after hiding would show it again (`crate::first_paint`). Withdrawn even if hiding fails: it was asked to hide.
                 crate::first_paint::cancel_hold(app, label);
-                match w.hide() {
-                    Ok(()) => {
+                match hide_window(
+                    label,
+                    origin == HideOrigin::User,
+                    || w.is_visible(),
+                    || w.hide(),
+                ) {
+                    Ok(was_shown) => {
                         note_shown(app, label, false);
+                        hid_any |= was_shown;
                         true
                     }
                     Err(e) => {
@@ -332,6 +359,34 @@ pub fn hide_main_ui(app: &AppHandle) {
             |label| crate::first_paint::cancel_hold(app, label),
         );
     });
+    if let Some(notices) = app.try_state::<super::notices::Notices>() {
+        if super::notices::take_first_hide_notice(origin, hid_any, notices.inner()) {
+            super::notices::show_tray_hide_notice(app);
+        }
+    }
+}
+
+/// One window's OS hide for [`hide_main_ui`] — `Ok(was_shown)` = hidden, and whether it was on screen before (read first: after
+///   the hide it is always hidden). The OS hide also answers `Ok` for a window already hidden or waiting for first paint, so only
+///   `was_shown` tells a hide that changed the screen. `read_visibility` = false (a command's hide, whose `was_shown` nobody reads)
+///   skips the query and answers `false`; an unreadable visibility is logged and counts as not shown.
+// ADR-0456: a person's hide that changed nothing must not use up the first-hide notice.
+fn hide_window<E: std::fmt::Display>(
+    label: &str,
+    read_visibility: bool,
+    is_visible: impl FnOnce() -> Result<bool, E>,
+    hide: impl FnOnce() -> Result<(), E>,
+) -> Result<bool, E> {
+    let was_shown = read_visibility
+        && is_visible().unwrap_or_else(|e| {
+            tracing::debug!(
+                label,
+                "[tray] is_visible failed; hide counted as not shown: {e}"
+            );
+            false
+        });
+    hide()?;
+    Ok(was_shown)
 }
 
 // The order of the tray hide — after running [`for_each_ui_window`] as a hide, withdraw the raise of all popout labels regardless of the prewarm predicate (`cancel_hold` — no-op for a label with no raise): that order never calls `hide` on predicate-skipped windows (a handed-over prewarmed window included), so a raise set at hand-over would make adoption ③ show that window over the hidden UI.
@@ -644,23 +699,40 @@ fn set_tray_icon_state(app: &AppHandle, state: IconState) {
 #[derive(Default)]
 pub struct AutostartLock(Mutex<()>);
 
-/// The autostart registry entry — a seam so the toggle is tested without the plugin (ADR-0012).
+/// The start-at-sign-in entry — a seam so the toggle is tested without the registry (ADR-0012).
 trait AutostartEntry {
     fn is_enabled(&self) -> Result<bool, String>;
     fn set(&self, enable: bool) -> Result<(), String>;
 }
 
-struct PluginAutostart<'a>(&'a AppHandle);
+/// The entry setup decided ([`SignIn`] — the per-install value, or the plugin's on other systems).
+// ADR-0455: every read and write of the entry — tray render, tray toggle, invoke — goes through here; nothing calls the plugin
+//   directly.
+struct ManagedAutostart<'a>(&'a AppHandle);
 
-impl AutostartEntry for PluginAutostart<'_> {
+impl ManagedAutostart<'_> {
+    fn with<T>(&self, use_entry: impl FnOnce(&SignIn) -> Result<T, String>) -> Result<T, String> {
+        let entry = self
+            .0
+            .try_state::<SignIn>()
+            .ok_or_else(|| "the sign-in entry is not set up".to_owned())?;
+        use_entry(&entry)
+    }
+}
+
+impl AutostartEntry for ManagedAutostart<'_> {
     fn is_enabled(&self) -> Result<bool, String> {
-        self.0.autolaunch().is_enabled().map_err(|e| e.to_string())
+        self.with(SignIn::is_enabled)
     }
 
     fn set(&self, enable: bool) -> Result<(), String> {
-        let mgr = self.0.autolaunch();
-        if enable { mgr.enable() } else { mgr.disable() }.map_err(|e| e.to_string())
+        self.with(|entry| entry.set(enable, crate::ui_language::current(self.0)))
     }
+}
+
+/// Whether start at sign-in is on — the tray render and invoke `get_autostart`.
+pub(crate) fn autostart_enabled(app: &AppHandle) -> Result<bool, String> {
+    ManagedAutostart(app).is_enabled()
 }
 
 /// Reads whether the entry is registered and writes the inverse — the new value.
@@ -694,7 +766,7 @@ pub fn toggle_autostart(app: &AppHandle) {
     let written = {
         let lock = app.try_state::<AutostartLock>();
         let _one_at_a_time = lock.as_ref().map(|lock| sync::lock(&lock.0));
-        invert_autostart(&PluginAutostart(app))
+        invert_autostart(&ManagedAutostart(app))
     };
     let enabled = after_check_write(
         written,
@@ -714,7 +786,7 @@ pub(crate) fn set_autostart(app: &AppHandle, enable: bool) -> Result<(), String>
     let written = {
         let lock = app.try_state::<AutostartLock>();
         let _one_at_a_time = lock.as_ref().map(|lock| sync::lock(&lock.0));
-        PluginAutostart(app).set(enable)
+        ManagedAutostart(app).set(enable)
     };
     super::post_render(app);
     written
@@ -787,7 +859,15 @@ pub(crate) fn report_start_failure(app: &AppHandle, cause: &str) {
 
 fn show_setting_failure(app: &AppHandle, item: core::MenuAction, cause: &str) {
     let lang = crate::ui_language::current(app);
-    let label = ui_text::tray_label(lang, item, core::DaemonItem::Start);
+    // Only the check items get here; their label follows no state, so any view names them.
+    let any = core::MenuView {
+        ui: core::UiView::Absent,
+        copy_open: false,
+        daemon: core::DaemonItem::Start,
+        sign_in: false,
+        start_on_launch: false,
+    };
+    let label = ui_text::tray_label(lang, item, any);
     show_tray_box(
         app,
         ui_text::setting_failed_title(lang),
@@ -1693,6 +1773,83 @@ mod tests {
                 out.push((rel, std::fs::read_to_string(&path).unwrap()));
             }
         }
+    }
+
+    // ADR-0456: the first-hide notice counts only a window that was on screen — its visibility is read before the hide (which makes
+    //   every window hidden), and an already-hidden window's `Ok` hide does not count.
+    #[test]
+    fn only_a_window_on_screen_that_was_hidden_counts_for_the_first_hide_notice() {
+        let hide_from = |shown: bool| {
+            let visible = Cell::new(shown);
+            hide_window(
+                MAIN_WINDOW_LABEL,
+                true,
+                || Ok::<_, String>(visible.get()),
+                || {
+                    visible.set(false);
+                    Ok(())
+                },
+            )
+        };
+        assert_eq!(
+            hide_from(true),
+            Ok(true),
+            "visibility is read before the hide"
+        );
+        assert_eq!(
+            hide_from(false),
+            Ok(false),
+            "already hidden: the hide changed nothing"
+        );
+        assert_eq!(
+            hide_window(
+                MAIN_WINDOW_LABEL,
+                true,
+                || Ok::<_, String>(true),
+                || Err("refused".to_owned())
+            ),
+            Err("refused".to_owned()),
+            "a failed hide is the hide's error"
+        );
+        assert_eq!(
+            hide_window(
+                MAIN_WINDOW_LABEL,
+                true,
+                || Err("gone".to_owned()),
+                || Ok(())
+            ),
+            Ok(false),
+            "an unreadable visibility counts as not shown"
+        );
+    }
+
+    // A command's hide never reads the window's visibility — its answer would be unused.
+    #[test]
+    fn a_command_hide_skips_the_visibility_query() {
+        let hidden = Cell::new(false);
+        let answer = hide_window(
+            MAIN_WINDOW_LABEL,
+            false,
+            || -> Result<bool, String> { panic!("visibility queried for a command's hide") },
+            || {
+                hidden.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(answer, Ok(false));
+        assert!(hidden.get(), "the window is still hidden");
+    }
+
+    #[test]
+    fn a_shown_windows_note_reports_whether_it_changed_the_record() {
+        // ADR-0460 decision 6: only a change of main re-renders the tray.
+        let record = ShownWindows::default();
+        assert!(record.note(MAIN_WINDOW_LABEL, true));
+        assert!(!record.note(MAIN_WINDOW_LABEL, true), "already shown");
+        assert!(record.contains(MAIN_WINDOW_LABEL));
+        assert!(record.note(MAIN_WINDOW_LABEL, false));
+        assert!(!record.note(MAIN_WINDOW_LABEL, false), "already hidden");
+        assert!(!record.contains(MAIN_WINDOW_LABEL));
     }
 
     // ADR-0444 decision 7: only an OS show or hide that returned `Ok` (and a window's destruction) feeds `ShownWindows` — never the

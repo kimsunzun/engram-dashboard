@@ -1030,10 +1030,10 @@ fn a_closed_popouts_number_waits_for_its_destroyed() {
         "skips the numbers of the two closing windows"
     );
 
-    engram_dashboard_lib::layout::release_window_number(&w.state, &b);
+    engram_dashboard_lib::layout::release_window_number(&w.state, &b, || false);
     let d = w.popup();
     assert_eq!(number_of(&w, &d), 3);
-    engram_dashboard_lib::layout::release_window_number(&w.state, &a);
+    engram_dashboard_lib::layout::release_window_number(&w.state, &a, || false);
     let e = w.popup();
     assert_eq!(number_of(&w, &e), 2);
 }
@@ -1289,7 +1289,7 @@ fn close_if_empty_keeps_a_window_with_tabs_and_never_reaches_a_new_window() {
     w.host.close_does_nothing.store(true, Ordering::Relaxed);
     apply::close_window(&w.state, &w.subs, &w.host, &left).unwrap();
     w.host.close_does_nothing.store(false, Ordering::Relaxed);
-    engram_dashboard_lib::layout::release_window_number(&w.state, &left);
+    engram_dashboard_lib::layout::release_window_number(&w.state, &left, || false);
     let newcomer = w.popup();
     assert_eq!(
         number_of(&w, &newcomer),

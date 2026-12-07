@@ -109,6 +109,16 @@ const nodeEl = (id: string) =>
   [...document.querySelectorAll<HTMLElement>('[data-graph-node]')].find(el => el.dataset.graphNode === id) ?? null
 
 describe('ReferenceGraphSlot (render smoke, fake client)', () => {
+  it('the loading and empty-graph status lines carry the shared status-text class', async () => {
+    graphOnce({ ...sampleReply(), nodes: [], edges: [] })
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    const loading = document.querySelector<HTMLElement>('.rg-status')
+    expect(loading?.textContent).toBe('Loading…')
+    expect(loading!.classList.contains('engram-status-text')).toBe(true)
+    await waitFor(() => expect(document.querySelector('.rg-status')?.textContent).toBe('The graph is empty.'))
+    expect(document.querySelector('.rg-status')!.classList.contains('engram-status-text')).toBe(true)
+  })
+
   it('fetches the graph and draws every node with the toolbar', async () => {
     graphOnce(sampleReply())
     render(<ReferenceGraphSlot slotId="slot-1" />)

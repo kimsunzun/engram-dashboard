@@ -15,16 +15,18 @@
 //!   (processes holding a file open — Restart Manager) · [`fs`] (opening while denying
 //! others' writes, classifying that failure, verdict and retry for a brief-holder failure, folder sync, creating and walking directory
 //!   links — Windows junction, path keys and path comparison, folder-path normalization, the Win32 reserved-device-name test, file
-//!   identity, the network share a path is on, a rename that never replaces, clearing read-only below a folder without following
-//!   links, a folder's modified time, opening a file for reading without following its last name, a path as
-//!   forward-slash text) · [`spawn`] (windowless spawn,
+//!   identity, the network share a path is on, the kind of a path's root (local, absent, network), a rename that never
+//!   replaces, clearing read-only below a folder without following links, a folder's modified time, opening a file for
+//!   reading without following its last name, a path as forward-slash text) · [`spawn`] (windowless spawn,
 //!   tree-root spawn with a kill handle — Windows = suspended, put in the group, resume; preparing a child a group owner adopts;
 //! "program not found" verdict; spawning outside this process's Job — Windows WMI, unix `setsid`) · [`shell`] (interactive default
 //!   shell, wrapping a CLI in a console shell) · [`env`] (home dir, executable name/sibling path, env var name
 //! comparison) · [`window`] (identity, placement and z-order, restoring placement, topmost window under the cursor, diagnostics,
 //!   foreground checks, title bar chrome, snap overlay behind feature `snap-overlay`) ·
 //! [`input`] (cursor position, primary button, Esc state) · [`os`] (whether the host uses Windows path rules) · [`pty`]
-//!   (whether closing a pseudo-terminal waits for its output to be read).
+//!   (whether closing a pseudo-terminal waits for its output to be read) · [`startup`] (sign-in start values of the current
+//!   user — Windows `Run` and its Task Manager record) · [`user_mutex`] (a mutex shared by the signed-in user's processes in one session) ·
+//!   [`dialog`] (a confirmation with a "don't ask again" check — Windows task dialog, looked up at run time).
 //!   Module headers and public docs are the source of truth.
 //!
 //! Functions that take a window accept `raw-window-handle`'s `HasWindowHandle`; variant matching happens here too (TRD S21-slot-docking
@@ -225,6 +227,7 @@
 
 // ADR-0266, ADR-0275, ADR-0278
 // ADR-0278
+pub mod dialog;
 pub mod env;
 pub mod file_holders;
 pub mod fs;
@@ -235,8 +238,10 @@ pub mod process;
 pub mod pty;
 pub mod shell;
 pub mod spawn;
+pub mod startup;
 #[cfg(all(test, windows))]
 mod test_window;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod user_mutex;
 pub mod window;

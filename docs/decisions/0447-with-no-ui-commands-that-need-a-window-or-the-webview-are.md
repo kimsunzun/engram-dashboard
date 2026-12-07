@@ -1,7 +1,7 @@
 # ADR-0447: With no UI, commands that need a window or the webview are refused and point to window.showAll
 
-- Status: Accepted (2026-12-04, basis: user decision · research)
-- Related: Amends ADR-0443 (decision 7) · ADR-0443 (decision 5, requests during a build) · ADR-0446 (failure reporting) · research `docs/research/ui-absent-command-handling-2026-12-04.md` · inventory `.claude/handoff/attachments/s53-trd-review-2026-12-03/pre-ui-command-inventory.md` · TRD `docs/process/S53-tray-only-launch/trd.md` §5-5 · §15 U5
+- Status: Accepted (2026-12-04, basis: user decision · research) · partly replaced by ADR-0460 (decision 3)
+- Related: Amends ADR-0443 (decision 7) · ADR-0443 (decision 5, requests during a build) · ADR-0446 (failure reporting) · research `docs/research/ui-absent-command-handling-2026-12-04.md` · inventory `.claude/handoff/attachments/s53-trd-review-2026-12-03/pre-ui-command-inventory.md` · TRD `docs/process/S53-tray-only-launch/trd.md` §5-5 · §15 U5 · Amended by ADR-0460 (decision 3)
 
 ## Context
 In tray-only mode (ADR-0443) the shell runs with no OS window and no webview until the person opens the UI. ADR-0443 decision 7 had window-creating bus commands and a restore accept build the UI hidden first (`Materialize` = `build_ui(Reveal::Hidden)`) and then proceed. The pre-UI command inventory showed that rule did not cover the other paths that need a UI: per-label window actions (minimize, maximize, unmaximize, raise) answered "no OS window", `slot.popout` into an existing pop-out failed, and webview-handled commands are unknown to the daemon until a webview reports them. Covering those by materializing would need a static webview command list and a bounded wait in the view hop.

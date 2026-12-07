@@ -1,4 +1,4 @@
-//! Shell-made UI text in both UI languages — tray menu labels and the tray's failure boxes, the command-refusal box, the UI restart box, and the words of automatic tab names. Pure: every function takes the [`Lang`] explicitly; nothing here knows Tauri.
+//! Shell-made UI text in both UI languages — tray menu labels and the tray's failure boxes, the first-hide notice and the Quit confirmation, the command-refusal box, the UI restart box, and the words of automatic tab names. Pure: every function takes the [`Lang`] explicitly; nothing here knows Tauri.
 //! There is no process-global language: the layout's language is a `ViewManager` field (changed under the layout lock, bumping the version when an automatic tab name changes), and the tray and the refusal box read the effective `ui.language` setting when needed. A global would make parallel tests share one language and let a late settings hook apply an older value last.
 //! The frontend has its own tables (`src/i18n/en.ts` · `ko.ts`) — the shell does not read them; the one word pinned equal on both sides is the `Foreign` tab-name word, by `layout::tab_name`'s test against `slot.foreignContent`.
 // ADR-0372 — the shell keeps its own small en/ko table
@@ -6,7 +6,7 @@
 
 use crate::daemon_client::refusal::RefusalSite;
 use crate::settings::{SettingsService, UI_LANGUAGE};
-use crate::tray::core::{DaemonItem, MenuAction};
+use crate::tray::core::{DaemonItem, MenuAction, MenuView, UiView};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
@@ -38,19 +38,31 @@ impl Lang {
     }
 }
 
-/// The tray menu label of `action` — `daemon` is read only for the daemon item, whose label follows its state ([`daemon_label`]).
-// ADR-0444 decision 1
-pub(crate) const fn tray_label(lang: Lang, action: MenuAction, daemon: DaemonItem) -> &'static str {
+/// The tray menu label of `action` — `view` is read only for the two items whose label follows a state: the daemon item
+///   ([`daemon_label`]) and the window item ([`window_label`]).
+// ADR-0444 decision 1 · ADR-0460 decision 6
+pub(crate) const fn tray_label(lang: Lang, action: MenuAction, view: MenuView) -> &'static str {
     match (lang, action) {
-        (_, MenuAction::ToggleDaemon) => daemon_label(lang, daemon),
-        (Lang::En, MenuAction::OpenMainWindow) => "Open main window",
+        (_, MenuAction::ToggleDaemon) => daemon_label(lang, view.daemon),
+        (_, MenuAction::ToggleMainWindow) => window_label(lang, matches!(view.ui, UiView::Shown)),
+        (Lang::En, MenuAction::CloseWindows) => "Close windows",
         (Lang::En, MenuAction::ToggleAutostart) => "Start at sign-in",
         (Lang::En, MenuAction::ToggleStartOnLaunch) => "Start daemon on launch",
         (Lang::En, MenuAction::QuitApp) => "Quit",
-        (Lang::Ko, MenuAction::OpenMainWindow) => "메인 창 열기",
+        (Lang::Ko, MenuAction::CloseWindows) => "창 닫기",
         (Lang::Ko, MenuAction::ToggleAutostart) => "로그인 시 시작",
         (Lang::Ko, MenuAction::ToggleStartOnLaunch) => "시작 시 데몬 켜기",
         (Lang::Ko, MenuAction::QuitApp) => "종료",
+    }
+}
+
+/// The window item's label — `hides` = main is shown, so a click hides it.
+pub(crate) const fn window_label(lang: Lang, hides: bool) -> &'static str {
+    match (lang, hides) {
+        (Lang::En, true) => "Hide main window",
+        (Lang::En, false) => "Open main window",
+        (Lang::Ko, true) => "메인 창 숨기기",
+        (Lang::Ko, false) => "메인 창 열기",
     }
 }
 
@@ -94,6 +106,38 @@ pub(crate) fn setting_failed_body(lang: Lang, item: &str, cause: &str) -> String
     match lang {
         Lang::En => format!("\"{item}\" could not be changed.\n\nCause:\n{cause}"),
         Lang::Ko => format!("「{item}」 설정을 바꾸지 못했습니다.\n\n원인:\n{cause}"), // hangul-ok: the Korean UI table
+    }
+}
+
+/// Why a 「Start at sign-in」 write did not happen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignInFailure {
+    /// Another install held the shared lock — nothing was written.
+    Busy,
+    /// Windows refused a write.
+    NotSaved,
+}
+
+impl SignInFailure {
+    #[cfg(test)]
+    pub(crate) const ALL: [SignInFailure; 2] = [SignInFailure::Busy, SignInFailure::NotSaved];
+}
+
+// Bound to a name so the string and its marker stay on one line under rustfmt.
+const KO_SIGN_IN_BUSY: &str =
+    "로그인 시 시작 설정을 바꾸지 못했습니다. 잠시 뒤 다시 시도해 주세요."; // hangul-ok: the Korean UI table
+
+/// The cause line of a 「Start at sign-in」 write failure — the tray box's cause and the invoke error. No detail (the log has it).
+pub(crate) const fn sign_in_failed(lang: Lang, failure: SignInFailure) -> &'static str {
+    match (lang, failure) {
+        (Lang::En, SignInFailure::Busy) => {
+            "Couldn't change the sign-in start setting. Try again in a moment."
+        }
+        (Lang::En, SignInFailure::NotSaved) => "Windows did not save the sign-in start setting.",
+        (Lang::Ko, SignInFailure::Busy) => KO_SIGN_IN_BUSY,
+        (Lang::Ko, SignInFailure::NotSaved) => {
+            "Windows가 로그인 시 시작 설정을 저장하지 않았습니다." // hangul-ok: the Korean UI table
+        }
     }
 }
 
@@ -147,6 +191,56 @@ pub(crate) const fn ui_failed_body(lang: Lang) -> &'static str {
     match lang {
         Lang::En => "The Engram window could not be opened in this session. Restart Engram.",
         Lang::Ko => "이번 세션에서는 Engram 창을 열 수 없습니다. Engram을 다시 시작하세요.", // hangul-ok: the Korean UI table
+    }
+}
+
+/// The title of the first-hide notice — the product name, the same in both languages.
+// ADR-0456 decision 7
+pub(crate) const TRAY_HIDE_NOTICE_TITLE: &str = "Engram";
+
+/// The body of the first-hide notice (shown once per data folder, after the first hide a person started).
+// ADR-0456 decision 7
+pub(crate) const fn tray_hide_notice_body(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => {
+            "Engram keeps running in the tray. Open it again from the tray icon; quit from the tray menu."
+        }
+        Lang::Ko => {
+            "Engram은 트레이에서 계속 실행됩니다. 트레이 아이콘으로 다시 열고, 종료는 트레이 메뉴에서 합니다." // hangul-ok: the Korean UI table
+        }
+    }
+}
+
+/// The Quit confirmation's texts — `heading` is the dialog's large first line, `check` the opt-out check's label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct QuitConfirmText {
+    pub title: &'static str,
+    pub heading: &'static str,
+    pub body: &'static str,
+    pub confirm: &'static str,
+    pub cancel: &'static str,
+    pub check: &'static str,
+}
+
+// ADR-0456 decision 2
+pub(crate) const fn quit_confirm_text(lang: Lang) -> QuitConfirmText {
+    match lang {
+        Lang::En => QuitConfirmText {
+            title: "Quit Engram",
+            heading: "Quit Engram?",
+            body: "The daemon and every agent it runs will stop too.",
+            confirm: "Quit",
+            cancel: "Cancel",
+            check: "Don't ask again",
+        },
+        Lang::Ko => QuitConfirmText {
+            title: "Engram 종료",            // hangul-ok: the Korean UI table
+            heading: "Engram을 종료할까요?", // hangul-ok: the Korean UI table
+            body: "데몬과 데몬이 실행 중인 모든 에이전트도 함께 종료됩니다.", // hangul-ok: the Korean UI table
+            confirm: "종료",         // hangul-ok: the Korean UI table
+            cancel: "취소",          // hangul-ok: the Korean UI table
+            check: "다시 묻지 않기", // hangul-ok: the Korean UI table
+        },
     }
 }
 
@@ -218,34 +312,75 @@ mod tests {
         assert_eq!(Lang::default(), Lang::En);
     }
 
-    // ADR-0444 decision 1: every item and every daemon state has its own label in each language, and the languages share none.
+    fn menu_view(daemon: DaemonItem, ui: UiView) -> MenuView {
+        MenuView {
+            ui,
+            copy_open: false,
+            daemon,
+            sign_in: false,
+            start_on_launch: false,
+        }
+    }
+
+    // ADR-0444 decision 1 · ADR-0460 decision 6: every item, every daemon state and both window labels have their own label in each
+    //   language, and the languages share none.
     #[test]
     fn every_tray_label_exists_in_both_languages() {
         let mut all = Vec::new();
         for lang in Lang::ALL {
             let mut labels: Vec<&str> = MenuAction::ALL
                 .iter()
-                .filter(|&&a| a != MenuAction::ToggleDaemon)
-                .map(|&a| tray_label(lang, a, DaemonItem::Start))
+                .filter(|&&a| a != MenuAction::ToggleDaemon && a != MenuAction::ToggleMainWindow)
+                .map(|&a| tray_label(lang, a, menu_view(DaemonItem::Start, UiView::Shown)))
                 .collect();
             labels.extend(DaemonItem::ALL.iter().map(|&item| daemon_label(lang, item)));
+            labels.extend([window_label(lang, true), window_label(lang, false)]);
             for item in DaemonItem::ALL {
                 assert_eq!(
-                    tray_label(lang, MenuAction::ToggleDaemon, item),
+                    tray_label(
+                        lang,
+                        MenuAction::ToggleDaemon,
+                        menu_view(item, UiView::Shown)
+                    ),
                     daemon_label(lang, item)
+                );
+            }
+            for ui in UiView::ALL {
+                assert_eq!(
+                    tray_label(
+                        lang,
+                        MenuAction::ToggleMainWindow,
+                        menu_view(DaemonItem::Start, ui)
+                    ),
+                    window_label(lang, ui == UiView::Shown),
+                    "{lang:?} {ui:?}"
                 );
             }
             assert_distinct_and_filled(&labels, &format!("{lang:?} tray"));
             all.extend(labels);
         }
         assert_distinct_and_filled(&all, "both languages");
+        let any = menu_view(DaemonItem::Start, UiView::Shown);
+        assert_eq!(tray_label(Lang::En, MenuAction::QuitApp, any), "Quit");
         assert_eq!(
-            tray_label(Lang::En, MenuAction::QuitApp, DaemonItem::Start),
-            "Quit"
+            tray_label(Lang::Ko, MenuAction::QuitApp, any),
+            "종료" // hangul-ok: the Korean UI table
         );
         assert_eq!(
-            tray_label(Lang::Ko, MenuAction::QuitApp, DaemonItem::Start),
-            "종료" // hangul-ok: the Korean UI table
+            (
+                window_label(Lang::En, true),
+                window_label(Lang::En, false),
+                tray_label(Lang::En, MenuAction::CloseWindows, any)
+            ),
+            ("Hide main window", "Open main window", "Close windows")
+        );
+        assert_eq!(
+            (
+                window_label(Lang::Ko, true),
+                window_label(Lang::Ko, false),
+                tray_label(Lang::Ko, MenuAction::CloseWindows, any)
+            ),
+            ("메인 창 숨기기", "메인 창 열기", "창 닫기") // hangul-ok: the Korean UI table
         );
     }
 
@@ -269,6 +404,21 @@ mod tests {
             setting_failed_body(Lang::En, "i", "x"),
             setting_failed_body(Lang::Ko, "i", "x")
         );
+    }
+
+    #[test]
+    fn every_sign_in_failure_exists_in_both_languages() {
+        let mut all = Vec::new();
+        for lang in Lang::ALL {
+            let lines: Vec<&str> = SignInFailure::ALL
+                .iter()
+                .map(|&failure| sign_in_failed(lang, failure))
+                .collect();
+            assert_distinct_and_filled(&lines, &format!("{lang:?} sign-in failures"));
+            all.extend(lines);
+        }
+        assert_distinct_and_filled(&all, "both languages");
+        assert!(all.iter().all(|line| !line.contains('(')), "{all:?}");
     }
 
     #[test]
@@ -300,6 +450,39 @@ mod tests {
         assert_eq!(
             ui_failed_body(Lang::En),
             "The Engram window could not be opened in this session. Restart Engram."
+        );
+    }
+
+    #[test]
+    fn the_first_hide_notice_exists_in_both_languages() {
+        let bodies = Lang::ALL.map(tray_hide_notice_body);
+        assert_distinct_and_filled(&bodies, "first-hide notice bodies");
+        assert_eq!(
+            tray_hide_notice_body(Lang::En),
+            "Engram keeps running in the tray. Open it again from the tray icon; quit from the tray menu."
+        );
+        assert_eq!(TRAY_HIDE_NOTICE_TITLE, "Engram");
+    }
+
+    #[test]
+    fn the_quit_confirmation_exists_in_both_languages() {
+        let fields =
+            |t: QuitConfirmText| [t.title, t.heading, t.body, t.confirm, t.cancel, t.check];
+        let mut all = Vec::new();
+        for lang in Lang::ALL {
+            let texts = fields(quit_confirm_text(lang));
+            assert_distinct_and_filled(&texts, &format!("{lang:?} quit confirmation"));
+            all.extend(texts);
+        }
+        assert_distinct_and_filled(&all, "both languages");
+        let en = quit_confirm_text(Lang::En);
+        assert_eq!(
+            (en.heading, en.body, en.check),
+            (
+                "Quit Engram?",
+                "The daemon and every agent it runs will stop too.",
+                "Don't ask again"
+            )
         );
     }
 
