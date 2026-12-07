@@ -1659,6 +1659,28 @@ describe('event routing (eventBus common surface)', () => {
     expect([first, second]).toEqual([2, 3])
   })
 
+  // ADR-0469: accepted and ignored — no callback runs and no warning is logged.
+  it('RuntimeChanged → accepted, no callback and no warning', () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    let calls = 0
+    c.onLibraryChanged(() => (calls += 1))
+    c.onHarnessesChanged(() => (calls += 1))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    t.control({
+      RuntimeChanged: {
+        snapshot: {
+          revision: 1,
+          node: { state: 'Queued', reason: null, url: null, path: null, bytes: null, total: null },
+          adapters: [],
+        },
+      },
+    })
+    expect(calls).toBe(0)
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
   it('does not piggyback on a broadcast AgentListUpdated while getAgents is in progress', async () => {
     const t = new MockTransport()
     const c = new ProtocolClient(t)

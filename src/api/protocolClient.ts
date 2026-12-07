@@ -701,6 +701,10 @@ export class ProtocolClient implements AgentClient {
       for (const cb of this.harnessCbs) cb(revision)
       return
     }
+    // ADR-0469: the runtime store's push — accepted and ignored; no view shows the runtime yet (S52.4 ships it as data).
+    if ('RuntimeChanged' in msg) {
+      return
+    }
     // ADR-0272: the reply of `busCommand`, the pair of the `Command` envelope it sends — without this branch that promise never resolves
     //   (`AgentEvent::CommandReply` doc in messages.rs). The correlation key is inside `reply`: the envelope's `request_id`.
     if ('CommandReply' in msg) {

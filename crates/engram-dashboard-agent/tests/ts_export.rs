@@ -27,8 +27,8 @@ use engram_dashboard_agent::commands::{
     LibraryStatusOk, PresetAddArgs, PresetAddOk, PresetCheckArgs, PresetCheckOk, PresetGetArgs,
     PresetGetOk, PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk,
     PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk, PresetSetHarnessArgs,
-    PresetSetHarnessOk, UsageGetArgs, UsageRefreshArgs, UsageRefreshOk, UsageVendorRow,
-    CATALOG_VERSION,
+    PresetSetHarnessOk, RuntimeStatusArgs, RuntimeStatusOk, UsageGetArgs, UsageRefreshArgs,
+    UsageRefreshOk, UsageVendorRow, CATALOG_VERSION,
 };
 use engram_dashboard_command::{catalog_json, command_specs, CommandSpec};
 use ts_rs::TS;
@@ -88,6 +88,8 @@ fn export_typescript_bindings() {
     UsageRefreshOk::export_all_to(out).expect("failed to export the UsageRefreshOk bindings");
     HarnessListArgs::export_all_to(out).expect("failed to export the HarnessListArgs bindings");
     HarnessListOk::export_all_to(out).expect("failed to export the HarnessListOk bindings");
+    RuntimeStatusArgs::export_all_to(out).expect("failed to export the RuntimeStatusArgs bindings");
+    RuntimeStatusOk::export_all_to(out).expect("failed to export the RuntimeStatusOk bindings");
     LibraryStatusArgs::export_all_to(out).expect("failed to export the LibraryStatusArgs bindings");
     LibraryStatusOk::export_all_to(out).expect("failed to export the LibraryStatusOk bindings");
     LibraryAddMountArgs::export_all_to(out)

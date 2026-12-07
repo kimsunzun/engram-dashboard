@@ -97,6 +97,11 @@ The agent harnesses (agent program kinds such as Claude Code or Codex) the daemo
 
   {tool} harness.list
       One row per harness: id (the word other commands take; a plugin that admitted no harness is one Error row under its folder name) · name · plugin · modes (terminal · chat) · folder · state (Loading · Ready · Error · Disabled) · error (why it is Error or Disabled)
+
+The plugin runtime — the Node.js and the chat adapters the plugins name — which the daemon installs by itself in the background after it starts. No command starts an install; ask only to see where it stands.
+
+  {tool} runtime.status
+      revision (grows with every change; starts again at 0 when the daemon restarts) · node, and one row per adapter (plugin · adapter), each with state: Ready · Override (installed — path) · Failed (reason; url = the server of a failed download) · Unavailable (reason: no lock in this build, no Node build for this host, prefetch off) · Queued · Downloading (bytes of total) · Verifying · Unpacking · Installing (in progress — ask again in a few seconds)
 ## window
 {tool} window — windows · tabs · areas (splits), placing and moving agents in them, reading the layout.
 

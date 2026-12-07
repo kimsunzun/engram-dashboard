@@ -18,7 +18,8 @@
 //!   and the control route's list omits it (ADR-0419).
 //!
 //! Entry points: [`make_table`](fn.make_table.html) (assembly) · [`AgentCommandHost`](trait.AgentCommandHost.html) (injection seam) ·
-//!   [`UsageCommandHost`](trait.UsageCommandHost.html) (usage port) · [`LibraryCommandHost`] (library port).
+//!   [`UsageCommandHost`](trait.UsageCommandHost.html) (usage port) · [`LibraryCommandHost`] (library port) ·
+//!   [`RuntimeStatusHost`] (the runtime store's port of `runtime.status`, ADR-0469).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -41,6 +42,8 @@ use crate::manager::{
 };
 use crate::persistence::PROFILES_FILE;
 use crate::queued_input::{ListedState, QueuedListing};
+use crate::runtime::snapshot::{EntryState, RuntimeSnapshot};
+use crate::runtime::store::RuntimeStore;
 // An alias telling the core enum apart from the declaration vocabulary of the same name below.
 use crate::profile::AgentOutputFormat as CoreAgentOutputFormat;
 use crate::profile::{
@@ -84,6 +87,7 @@ declare_commands! {
     //   `preset.check` take an optional `hooks` and `preset.reorder` the section word `hooks`. The read
     //   `library.referenceGraph` is added in it too (ADR-0427), its answer naming the narrowed-to node in `focus`. So is
     //   `harness.list` (ADR-0439).
+    //   `runtime.status` (ADR-0469) joins v10 in the same unreleased generation as `agent.newProgram`.
     // v8: `agent.resolve` added (ADR-0307 · TRD S28 §6).
     // v7: the answer of `agent.list` gained `store` — the state of the two registry stores (agents · presets) (ADR-0291 R17 · D6).
     // v6: `agent.interrupt` (ADR-0237) · `usage.get`·`usage.refresh` (TRD S21 usage-limit-slot §1-6) added; two branches each raised it to
@@ -222,6 +226,47 @@ declare_commands! {
         error: Option<String>,
         /// The icon as a `data:` URI — only when the request asked for `icons`.
         icon: Option<String>,
+    }
+
+    // ── Plugin runtime (`runtime.status` — ADR-0469) ──────────────────────────────────────────────────
+    // A macro enum is only a string enumeration, so the store's state (a tag enum carrying fields) is spread into a word +
+    //   optional fields, as `usage.*` does — the same shape as the wire's `RuntimeEntry`, which the daemon pushes.
+
+    /// Where a runtime entry stands. Terminal: `Ready` · `Override` (usable), `Failed` · `Unavailable` (not).
+    enum RuntimeStateWord {
+        Unavailable,
+        Queued,
+        Downloading,
+        Verifying,
+        Unpacking,
+        Installing,
+        Ready,
+        Override,
+        Failed,
+    }
+
+    /// One runtime entry — the fields its `state` does not name are `null`.
+    struct RuntimeEntryRow {
+        state: RuntimeStateWord,
+        /// `Unavailable` · `Failed`: why.
+        reason: Option<String>,
+        /// `Failed`: the origin (`scheme://host[:port]`) of the download that failed.
+        url: Option<String>,
+        /// `Ready` · `Override`: the installed folder.
+        path: Option<String>,
+        /// `Downloading`: the bytes so far.
+        bytes: Option<u64>,
+        /// `Downloading`: the announced length, when the server gave one.
+        total: Option<u64>,
+    }
+
+    /// One adapter a plugin demands.
+    struct RuntimeAdapterRow {
+        /// The plugin id.
+        plugin: String,
+        /// Its key in that plugin's runtime lock.
+        adapter: String,
+        entry: RuntimeEntryRow,
     }
 
     // ── Usage limits (`usage.*` — TRD S21 usage-limit-slot §1-6) ──────────────────────────────────────
@@ -1237,6 +1282,21 @@ declare_commands! {
         icons: Option<bool>,
     } -> ok HarnessListOk {
         harnesses: Vec<HarnessRow>,
+    } errors [];
+
+    /// The plugin runtime the daemon installs in the background — the pinned Node.js (`node`) and each adapter a plugin
+    /// demands (`adapters`) — each with its `state`: `Ready` | `Override` (installed — `path`) | `Failed` (`reason`, and
+    /// `url` = the origin of a failed download) | `Unavailable` (`reason`: no lock in this build, no Node build for this
+    /// host, prefetch off) | `Queued` · `Downloading` (`bytes` of `total`) · `Verifying` · `Unpacking` · `Installing`
+    /// (in progress — ask again in a few seconds). Nothing starts an install; the daemon does it on its own. `revision`
+    /// grows with every change and starts again at 0 when the daemon restarts.
+    // ADR-0469
+    #[effect(Read)]
+    #[since(10)]
+    "runtime.status" => args RuntimeStatusArgs {} -> ok RuntimeStatusOk {
+        revision: u64,
+        node: RuntimeEntryRow,
+        adapters: Vec<RuntimeAdapterRow>,
     } errors [];
 
     // ADR-0386
@@ -2256,6 +2316,115 @@ pub trait UsageCommandHost: Send + Sync {
     fn refresh(&self, backend: &str) -> Option<UsageVendorRow>;
 }
 
+/// What `runtime.status` answers from — the daemon's runtime store ([`RuntimeStore`]) in production; assemblies that run no
+/// store pass [`NoRuntime`]. Called on a blocking pool thread; it only copies the store's current snapshot.
+// ADR-0469
+pub trait RuntimeStatusHost: Send + Sync {
+    fn runtime_snapshot(&self) -> RuntimeSnapshot;
+}
+
+impl RuntimeStatusHost for RuntimeStore {
+    fn runtime_snapshot(&self) -> RuntimeSnapshot {
+        self.snapshot()
+    }
+}
+
+/// The port of an assembly without a runtime store: one fixed Node entry, no adapter, revision 0, with no folder made and
+/// no request sent.
+// ADR-0469
+pub struct NoRuntime {
+    node: EntryState,
+}
+
+impl NoRuntime {
+    /// Node `Unavailable` with `reason` — what a store that installs nothing would answer.
+    pub fn new(reason: impl Into<String>) -> NoRuntime {
+        NoRuntime {
+            node: EntryState::Unavailable {
+                reason: reason.into(),
+            },
+        }
+    }
+
+    /// Node `Failed` with `reason` and no URL — a store that should have run but could not start.
+    pub fn failed(reason: impl Into<String>) -> NoRuntime {
+        NoRuntime {
+            node: EntryState::Failed {
+                reason: reason.into(),
+                url: None,
+            },
+        }
+    }
+}
+
+impl RuntimeStatusHost for NoRuntime {
+    fn runtime_snapshot(&self) -> RuntimeSnapshot {
+        RuntimeSnapshot {
+            revision: 0,
+            node: self.node.clone(),
+            adapters: Vec::new(),
+        }
+    }
+}
+
+/// The `runtime.status` answer for `snapshot`.
+// ADR-0469
+pub fn runtime_status_ok(snapshot: &RuntimeSnapshot) -> RuntimeStatusOk {
+    RuntimeStatusOk {
+        revision: snapshot.revision,
+        node: runtime_entry_row(&snapshot.node),
+        adapters: snapshot
+            .adapters
+            .iter()
+            .map(|(key, state)| RuntimeAdapterRow {
+                plugin: key.plugin().to_owned(),
+                adapter: key.adapter().to_owned(),
+                entry: runtime_entry_row(state),
+            })
+            .collect(),
+    }
+}
+
+/// One entry as its word and the fields that word names; every other field is `None`.
+fn runtime_entry_row(state: &EntryState) -> RuntimeEntryRow {
+    let row = |state| RuntimeEntryRow {
+        state,
+        reason: None,
+        url: None,
+        path: None,
+        bytes: None,
+        total: None,
+    };
+    match state {
+        EntryState::Unavailable { reason } => RuntimeEntryRow {
+            reason: Some(reason.clone()),
+            ..row(RuntimeStateWord::Unavailable)
+        },
+        EntryState::Queued => row(RuntimeStateWord::Queued),
+        EntryState::Downloading { bytes, total } => RuntimeEntryRow {
+            bytes: Some(*bytes),
+            total: *total,
+            ..row(RuntimeStateWord::Downloading)
+        },
+        EntryState::Verifying => row(RuntimeStateWord::Verifying),
+        EntryState::Unpacking => row(RuntimeStateWord::Unpacking),
+        EntryState::Installing => row(RuntimeStateWord::Installing),
+        EntryState::Ready { path } => RuntimeEntryRow {
+            path: Some(path.to_string_lossy().into_owned()),
+            ..row(RuntimeStateWord::Ready)
+        },
+        EntryState::Override { path } => RuntimeEntryRow {
+            path: Some(path.to_string_lossy().into_owned()),
+            ..row(RuntimeStateWord::Override)
+        },
+        EntryState::Failed { reason, url } => RuntimeEntryRow {
+            reason: Some(reason.clone()),
+            url: url.clone(),
+            ..row(RuntimeStateWord::Failed)
+        },
+    }
+}
+
 /// Bus word → the vendor key of the usage field; `None` = no usage vendor has that word.
 ///
 /// ★Same path as the wire entry★ — both take the key from [`usage_vendor_key`](crate::backend::usage_vendor_key) (wire-side pair: daemon `connection_core`); a key from the incoming spelling would hit different fields.
@@ -2509,16 +2678,19 @@ fn output_format(given: Option<AgentOutputFormat>) -> Option<CoreAgentOutputForm
 ///   `library-unavailable` (daemon `NoLibrary`).
 /// ★`harnesses` likewise★: production passes the daemon's harness registry; other assemblies pass the native-only port
 ///   ([`crate::backend::native::NativeHarnesses`]). The creation doors check ids through it.
+/// ★`runtime` likewise★: production passes the daemon's runtime store; other assemblies pass [`NoRuntime`].
 /// Command growth changes the declaration block and one line here, not the assembly (the executable).
 // ADR-0155
 // ADR-0386
 // ADR-0439
+// ADR-0469
 pub fn make_table(
     host: Arc<dyn AgentCommandHost>,
     notify: Arc<dyn RosterChanged>,
     usage: Arc<dyn UsageCommandHost>,
     library: Arc<dyn LibraryCommandHost>,
     harnesses: Arc<dyn HarnessLookup>,
+    runtime: Arc<dyn RuntimeStatusHost>,
 ) -> CommandTable {
     let mut table = CommandTable::new(COMMAND_SPECS);
 
@@ -2684,6 +2856,14 @@ pub fn make_table(
             }),
         )
         .expect("could not plug harness.list into the table");
+    table
+        .insert(
+            "runtime.status",
+            blocking_handler(move |_: RuntimeStatusArgs| {
+                Ok::<_, CommandError>(runtime_status_ok(&runtime.runtime_snapshot()))
+            }),
+        )
+        .expect("could not plug runtime.status into the table");
     crate::library_commands::insert(&mut table, &host, library);
 
     table
@@ -4245,6 +4425,7 @@ mod tests {
                 listing("c", HarnessListState::Error("bad manifest".to_owned())),
                 listing("d", HarnessListState::Disabled("3 traps".to_owned())),
             ])) as Arc<dyn HarnessLookup>,
+            Arc::new(NoRuntime::new("no store in this test")) as Arc<dyn RuntimeStatusHost>,
         );
         let out = call(&table, "harness.list", json!({})).expect("query succeeds");
         let rows = out["harnesses"].as_array().expect("rows");
@@ -4331,6 +4512,7 @@ mod tests {
             Arc::new(FakeUsage::default()) as Arc<dyn UsageCommandHost>,
             crate::library_commands::fake::FakeLibrary::unplugged(),
             Arc::new(harnesses) as Arc<dyn HarnessLookup>,
+            Arc::new(NoRuntime::new("no store in this test")) as Arc<dyn RuntimeStatusHost>,
         );
         (table, notify)
     }
@@ -4346,6 +4528,7 @@ mod tests {
             Arc::new(FakeUsage::default()) as Arc<dyn UsageCommandHost>,
             library,
             Arc::new(FakeHarnesses::default()) as Arc<dyn HarnessLookup>,
+            Arc::new(NoRuntime::new("no store in this test")) as Arc<dyn RuntimeStatusHost>,
         );
         (table, notify)
     }
@@ -4780,6 +4963,7 @@ mod tests {
                 "preset.reorder",
                 "preset.save",
                 "preset.setHarness",
+                "runtime.status",
                 "usage.get",
                 "usage.refresh"
             ]
@@ -4921,6 +5105,7 @@ mod tests {
             Arc::new(FakeUsage::default()) as Arc<dyn UsageCommandHost>,
             crate::library_commands::fake::FakeLibrary::unplugged(),
             Arc::new(FakeHarnesses::default()) as Arc<dyn HarnessLookup>,
+            Arc::new(NoRuntime::new("no store in this test")) as Arc<dyn RuntimeStatusHost>,
         );
 
         let out = call(&table, "agent.list", json!({})).expect("query succeeds");
@@ -7227,6 +7412,7 @@ mod tests {
                 Arc::new(FakeUsage::default()) as Arc<dyn UsageCommandHost>,
                 crate::library_commands::fake::FakeLibrary::unplugged(),
                 Arc::new(FakeHarnesses::default()) as Arc<dyn HarnessLookup>,
+                Arc::new(NoRuntime::new("no store in this test")) as Arc<dyn RuntimeStatusHost>,
             );
 
             let err = call(
@@ -7340,6 +7526,7 @@ mod tests {
                 Arc::new(FakeUsage::default()) as Arc<dyn UsageCommandHost>,
                 crate::library_commands::fake::FakeLibrary::unplugged(),
                 Arc::new(FakeHarnesses::default()) as Arc<dyn HarnessLookup>,
+                Arc::new(NoRuntime::new("no store in this test")) as Arc<dyn RuntimeStatusHost>,
             );
 
             for (name, args) in [
@@ -8952,6 +9139,78 @@ mod tests {
         assert_eq!(required, vec!["inputs", "epoch", "stopped_after_error"]);
     }
 
+    /// `runtime.status` answers the port's snapshot, each state spread into its word and the fields that word names.
+    // ADR-0469
+    #[test]
+    fn runtime_status_answers_the_ports_snapshot_as_words_and_fields() {
+        struct Fixed(RuntimeSnapshot);
+        impl RuntimeStatusHost for Fixed {
+            fn runtime_snapshot(&self) -> RuntimeSnapshot {
+                self.0.clone()
+            }
+        }
+        let key = |adapter| crate::runtime::snapshot::RuntimeKey::new("p", adapter).unwrap();
+        let snapshot = RuntimeSnapshot {
+            revision: 4,
+            node: EntryState::Ready {
+                path: PathBuf::from("node-dir"),
+            },
+            adapters: vec![
+                (
+                    key("a"),
+                    EntryState::Downloading {
+                        bytes: 5,
+                        total: None,
+                    },
+                ),
+                (
+                    key("b"),
+                    EntryState::Failed {
+                        reason: "HTTP status 404".to_owned(),
+                        url: Some("https://r.example".to_owned()),
+                    },
+                ),
+                (
+                    key("c"),
+                    EntryState::Unavailable {
+                        reason: "prefetch off".to_owned(),
+                    },
+                ),
+            ],
+        };
+        let table = make_table(
+            FakeHost::new() as Arc<dyn AgentCommandHost>,
+            Arc::new(FakeNotify::default()) as Arc<dyn RosterChanged>,
+            Arc::new(FakeUsage::default()) as Arc<dyn UsageCommandHost>,
+            crate::library_commands::fake::FakeLibrary::unplugged(),
+            Arc::new(FakeHarnesses::default()) as Arc<dyn HarnessLookup>,
+            Arc::new(Fixed(snapshot)) as Arc<dyn RuntimeStatusHost>,
+        );
+        let out = call(&table, "runtime.status", json!({})).expect("query succeeds");
+        let entry = |state: &str| json!({ "state": state, "reason": null, "url": null, "path": null, "bytes": null, "total": null });
+        let mut node = entry("Ready");
+        node["path"] = json!("node-dir");
+        let mut a = entry("Downloading");
+        a["bytes"] = json!(5);
+        let mut b = entry("Failed");
+        b["reason"] = json!("HTTP status 404");
+        b["url"] = json!("https://r.example");
+        let mut c = entry("Unavailable");
+        c["reason"] = json!("prefetch off");
+        assert_eq!(
+            out,
+            json!({
+                "revision": 4,
+                "node": node,
+                "adapters": [
+                    { "plugin": "p", "adapter": "a", "entry": a },
+                    { "plugin": "p", "adapter": "b", "entry": b },
+                    { "plugin": "p", "adapter": "c", "entry": c },
+                ],
+            })
+        );
+    }
+
     // ── Usage (`usage.*` — TRD S21 usage-limit-slot §1-6) ───────────────────────────────────────────
 
     fn usage_table(usage: &Arc<FakeUsage>) -> CommandTable {
@@ -8961,6 +9220,7 @@ mod tests {
             Arc::clone(usage) as Arc<dyn UsageCommandHost>,
             crate::library_commands::fake::FakeLibrary::unplugged(),
             Arc::new(FakeHarnesses::default()) as Arc<dyn HarnessLookup>,
+            Arc::new(NoRuntime::new("no store in this test")) as Arc<dyn RuntimeStatusHost>,
         )
     }
 

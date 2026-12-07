@@ -9,6 +9,7 @@ import type { OutputChunk } from "./OutputChunk";
 import type { QueuedInputRow } from "./QueuedInputRow";
 import type { RequestId } from "./RequestId";
 import type { RestoreReport } from "./RestoreReport";
+import type { RuntimeSnapshot } from "./RuntimeSnapshot";
 import type { SnapshotChunk } from "./SnapshotChunk";
 import type { SubscribeAction } from "./SubscribeAction";
 import type { UsageLimitSnapshot } from "./UsageLimitSnapshot";
@@ -40,7 +41,7 @@ truncated: boolean,
  *   No combination runs something different; the feature is just absent. The shell↔webview marker bit has no version axis because the shell and the webview
  *   ship in one build. (ADR-0226)
  */
-continues_conversation: boolean, } } | { "SubscribeFailed": { agent_id: string, reason: string, } } | { "Output": { agent_id: string, epoch: number, seq: number, chunk: OutputChunk, } } | { "ReplayComplete": { agent_id: string, epoch: number, } } | { "StatusChanged": { agent_id: string, status: AgentStatus, epoch: number, } } | { "AgentListUpdated": { agents: Array<AgentInfo>, } } | { "AgentList": { request_id: RequestId, agents: Array<AgentInfo>, } } | { "RestoreResult": { report: RestoreReport, } } | { "InputLeaseChanged": { agent_id: string, held: boolean, } } | { "ProfileListUpdated": { profiles: Array<AgentProfile>, } } | { "ProfileList": { request_id: RequestId, profiles: Array<AgentProfile>, } } | { "LibraryChanged": Record<string, never> } | { "HarnessesChanged": { revision: number, } } | { "Snapshot": { request_id: RequestId, agent_id: string, chunks: Array<SnapshotChunk>, } } | { "Created": { request_id: RequestId, profile: AgentProfile, } } | { "Spawned": { request_id: RequestId, agent: AgentInfo, 
+continues_conversation: boolean, } } | { "SubscribeFailed": { agent_id: string, reason: string, } } | { "Output": { agent_id: string, epoch: number, seq: number, chunk: OutputChunk, } } | { "ReplayComplete": { agent_id: string, epoch: number, } } | { "StatusChanged": { agent_id: string, status: AgentStatus, epoch: number, } } | { "AgentListUpdated": { agents: Array<AgentInfo>, } } | { "AgentList": { request_id: RequestId, agents: Array<AgentInfo>, } } | { "RestoreResult": { report: RestoreReport, } } | { "InputLeaseChanged": { agent_id: string, held: boolean, } } | { "ProfileListUpdated": { profiles: Array<AgentProfile>, } } | { "ProfileList": { request_id: RequestId, profiles: Array<AgentProfile>, } } | { "LibraryChanged": Record<string, never> } | { "HarnessesChanged": { revision: number, } } | { "RuntimeChanged": { snapshot: RuntimeSnapshot, } } | { "Snapshot": { request_id: RequestId, agent_id: string, chunks: Array<SnapshotChunk>, } } | { "Created": { request_id: RequestId, profile: AgentProfile, } } | { "Spawned": { request_id: RequestId, agent: AgentInfo, 
 /**
  * The launch notices of this activation, one row each: `{"code", "args", "line"?, "text"}` — `args` = the
  * code's free JSON, `line` = the 1-based line in the asset file (only when the notice names one), `text` =

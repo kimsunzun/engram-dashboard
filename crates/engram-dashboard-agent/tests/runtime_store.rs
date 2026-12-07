@@ -506,7 +506,7 @@ impl Rig {
         RuntimeStore::new_with_seams(
             StoreConfig {
                 root: self.root(),
-                host_lock: self.lock_path(),
+                host_lock: Some(self.lock_path()),
                 log_dir: self.scratch.0.join("data").join("logs"),
                 override_dir: self.override_dir.clone(),
                 prefetch: self.prefetch,
@@ -2085,7 +2085,7 @@ fn real_store(rig: &Rig) -> RuntimeStore {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     RuntimeStore::new(StoreConfig {
         root: rig.root(),
-        host_lock: rig.lock_path(),
+        host_lock: Some(rig.lock_path()),
         log_dir: rig.scratch.0.join("data").join("logs"),
         override_dir: None,
         prefetch: true,

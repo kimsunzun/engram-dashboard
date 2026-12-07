@@ -755,6 +755,11 @@ mod tests {
         for flag in CLI_AGENT_FLAGS {
             assert!(agent.contains(flag), "{flag} in help: {agent}");
         }
+        // ADR-0469: the runtime's state is read on the agent screen, next to the harnesses it runs.
+        assert!(
+            agent.contains("runtime.status"),
+            "runtime.status in help: {agent}"
+        );
         for absent in ["kill", " rm ", "delete"] {
             assert!(
                 !agent.contains(absent),

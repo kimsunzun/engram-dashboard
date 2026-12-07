@@ -38,7 +38,7 @@ use super::demand::{DemandLock, RuntimeDemand};
 use super::fetch::{FetchError, FetchFailure, FetchTarget, HttpFetcher};
 use super::gc::{self, GcOutcome, Halt, Keep, RENAME_RETRY};
 use super::layout::{LockHash, ReadyMarker, StoreLayout};
-use super::lock::{shown, AdapterLock, HostLock, NodeArtifact, NpmHost};
+use super::lock::{check_base_url, shown, AdapterLock, HostLock, NodeArtifact, NpmHost};
 use super::notify::{Coalescer, Entry};
 use super::npm::{NpmError, NpmJob, NpmSeams, NpmTool};
 use super::snapshot::{EntryState, RuntimeKey, RuntimeSnapshot, SnapshotCell};
@@ -124,8 +124,9 @@ pub struct StoreConfig {
     /// `<data>/runtime`; created when missing, then resolved to its final path once (`gc.rs` header) — the paths the
     /// snapshot shows are under that.
     pub root: PathBuf,
-    /// `<install>/runtime.lock.toml`, read once when the store starts; a missing file is a build without one.
-    pub host_lock: PathBuf,
+    /// `<install>/runtime.lock.toml`, read once when the store starts; a missing file, or `None` (the install folder is
+    /// unknown), is a build without one.
+    pub host_lock: Option<PathBuf>,
     /// `<data>/logs` — each adapter install rewrites `runtime-<plugin>+<adapter>.log` there.
     pub log_dir: PathBuf,
     /// `runtime.toml`'s `override_dir` (`settings::read_runtime_settings`).
@@ -158,6 +159,10 @@ pub struct StoreSeams {
     /// published it. A test parks the thread there.
     #[cfg(feature = "test-support")]
     pub pause: Option<Arc<PauseFn>>,
+    /// Replaces the host lock's `base_url` — the daemon's `runtime-fixtures` seam that points a lock at a local server. Checked
+    /// as the lock's own `base_url` is (a loopback `http` passes under `test-support`); a refused one makes the lock invalid.
+    #[cfg(feature = "test-support")]
+    pub base_url: Option<url::Url>,
 }
 
 #[cfg(feature = "test-support")]
@@ -170,6 +175,13 @@ pub type UnpackFn = dyn Fn(&Path, &Path, &Cancel) -> Result<(), UnpackError> + S
 pub type Journal = Arc<Mutex<Vec<(Option<RuntimeKey>, EntryState)>>>;
 
 impl StoreSeams {
+    fn base_url(&self) -> Option<&url::Url> {
+        #[cfg(feature = "test-support")]
+        return self.base_url.as_ref();
+        #[cfg(not(feature = "test-support"))]
+        None
+    }
+
     fn unpack(
         &self,
         format: ArchiveFormat,
@@ -242,7 +254,11 @@ enum HostState {
 }
 
 impl HostState {
-    fn read(path: &Path) -> HostState {
+    /// `base_url` = [`StoreSeams::base_url`].
+    fn read(path: Option<&Path>, base_url: Option<&url::Url>) -> HostState {
+        let Some(path) = path else {
+            return HostState::Missing;
+        };
         let text = match fs::File::open(path)
             .and_then(|file| engram_dashboard_base::file::read_capped(file, MAX_SMALL_FILE_BYTES))
         {
@@ -250,10 +266,16 @@ impl HostState {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return HostState::Missing,
             Err(e) => return HostState::Invalid(format!("runtime.lock.toml: {}", e.kind())),
         };
-        let lock = match HostLock::parse(&text) {
+        let mut lock = match HostLock::parse(&text) {
             Ok(lock) => lock,
             Err(e) => return HostState::Invalid(format!("runtime.lock.toml: {e}")),
         };
+        if let Some(url) = base_url {
+            match check_base_url("the base_url override", url.as_str(), true) {
+                Ok(url) => lock.base_url = url,
+                Err(e) => return HostState::Invalid(format!("runtime.lock.toml: {e}")),
+            }
+        }
         let pinned = lock
             .artifact_for_host(
                 runtime_platform_key(),
@@ -489,13 +511,13 @@ impl RuntimeStore {
         // ADR-0469: resolved once, so a root that is a link (a store moved to another drive) is used at its target and
         //   the link checks of GC and the sweep start below it.
         let layout = StoreLayout::new(dunce::canonicalize(&config.root)?);
-        let host = HostState::read(&config.host_lock);
+        let host = HostState::read(config.host_lock.as_deref(), seams.base_url());
         match &host {
             HostState::Missing => {
-                tracing::info!(path = %config.host_lock.display(), "runtime lock missing; nothing to install")
+                tracing::info!(path = ?config.host_lock, "runtime lock missing; nothing to install")
             }
             HostState::Invalid(reason) => {
-                tracing::warn!(path = %config.host_lock.display(), "runtime lock not valid: {reason}")
+                tracing::warn!(path = ?config.host_lock, "runtime lock not valid: {reason}")
             }
             HostState::NoBuild { reason, .. } => {
                 tracing::info!("runtime has no Node build for this host: {reason}")
@@ -1560,7 +1582,7 @@ mod tests {
     fn lockless_store(dir: &Path) -> RuntimeStore {
         RuntimeStore::new(StoreConfig {
             root: dir.join("runtime"),
-            host_lock: dir.join("runtime.lock.toml"),
+            host_lock: Some(dir.join("runtime.lock.toml")),
             log_dir: dir.join("logs"),
             override_dir: None,
             prefetch: true,

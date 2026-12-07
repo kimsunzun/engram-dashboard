@@ -30,6 +30,14 @@ test-harness = [
 #   production are blocked by other gates · the dependency cycle, and the paths left unblocked are `default` and a new package that depends on the daemon in production.
 # ADR-0286
 test-support = []
+# ADR-0469 (S52.4 chunk 6): the runtime store's test seam — `runtime_wiring::RuntimeBoot`'s `base_url_override` and
+#   `demands_override`, the test environment variables `ENGRAM_RUNTIME_PREFETCH=off` and `ENGRAM_RUNTIME_TEST_LOCK`, the downloader
+#   that takes a loopback `http` server, and the marker `runtime_wiring::FIXTURE_MARKER` a test finds in the built exe. It forwards
+#   the agent crate's `test-support` (the lock parsers' loopback `http`, the store's seams). Turned on only by the self-dev-dependency
+#   below, so the daemon exe that `cargo test` builds for this crate's tests carries it — harmless: loopback `http` and test
+#   environment variables the WMI launch never passes. ★It must never grow into anything that matters in production★, and it stays
+#   out of `default`; the CI gate "agent test-support stays out of release graphs" catches a production path that turns it on.
+runtime-fixtures = ["engram-dashboard-agent/test-support", "dep:url"]
 
 # Daemon entry point. The daemon process owns the AgentManager and shares the same agent/protocol
 # as src-tauri (Embedded). A thin entry that only calls the lib's run().
@@ -100,6 +108,8 @@ engram-dashboard-asset-library = { path = "../engram-dashboard-asset-library" }
 # ADR-0439: the agent harness plugin host (manifest scan, wasmtime host, registry). The daemon adapts its registry to the
 #   agent crate's port (`harnesses.rs`); the agent crate never depends on it (it carries tokio through wasmtime-wasi — gate 7).
 engram-dashboard-plugin-host = { path = "../engram-dashboard-plugin-host" }
+# ADR-0469: `RuntimeBoot::base_url_override`'s type — only under `runtime-fixtures`. A version already in the lock file.
+url = { version = "2.5", optional = true }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
 # ★ADR-0129 slice 1 — `tokio-tungstenite` was moved down to [dev-dependencies]★: its use in this crate's production code
@@ -175,6 +185,8 @@ tokio-tungstenite = "0.26"
 #   The daemon test-harness is forwarded to agent's test-harness, so the `insert_test_session` seam opens too
 #   (the agent redeclaration below is an explicit backup — so the seam turns on even on paths that do not go through the daemon feature).
 #   `test-support` opens the in-process test server that the integration tests (`tests/ws_e2e.rs`) call (ADR-0286).
+#   `runtime-fixtures` opens the runtime store's test seam (ADR-0469) — so the daemon exe `cargo test` builds for this crate's
+#   tests carries it too, and reads the test environment variables `tests/ws_e2e.rs` and `tests/runtime_status.rs` set.
 # ★Production build caution (feature unification)★: within a single invocation, cargo takes the **union** of
 #   a crate's features. So if you build the lib and test/bench targets (which pull in dev-dependencies) in **one invocation**, as in
 #   `cargo build --release --all-targets`, this self-dev-dependency's `test-harness` · `test-support` are unified into the shared
@@ -182,7 +194,7 @@ tokio-tungstenite = "0.26"
 #   carrying the test server too**. The usual production paths (`cargo build [--release]`, tauri bundling) do not pull dev-dependencies, so they are harmless.
 #   ▶ Rule: do not build release binaries for distribution with `--all-targets` (agent's test-harness dev-dep is in the same
 #     risk group — only documented here, not a redesign).
-engram-dashboard-daemon = { path = ".", features = ["test-harness", "test-support"] }
+engram-dashboard-daemon = { path = ".", features = ["test-harness", "test-support", "runtime-fixtures"] }
 # ★ADR-0088 delivery observation seam★: for integration tests to use `AgentManager::insert_test_session` (the harness-only session
 #   injection seam) cross-crate, agent's `test-harness` feature must be on. Since it is turned on only as a dev-dependency, it is not unified into
 #   the production daemon binary's dependency graph (agent with no features under [dependencies] above) —
@@ -198,6 +210,13 @@ engram-dashboard-messaging = { path = "../engram-dashboard-messaging", features 
 engram-dashboard-command = { path = "../engram-dashboard-command", features = ["test-support"] }
 # Same family (feature-only redeclaration) — conditional waiting in tests (`engram_dashboard_base::testing::wait_until`) · test clock `time::ManualClock` (command_delivery · connection_core tests).
 engram-dashboard-base = { path = "../engram-dashboard-base", features = ["test-support"] }
+# ADR-0469: `tests/runtime_status.rs` builds the pinned files its local server serves — a Node.js archive (a zip on Windows, a
+#   tar.gz elsewhere), an npm tarball, their SHA-256 / sha512 pins. The same versions the agent crate links: no new package.
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
+tar = "0.4"
+flate2 = "1"
+sha2 = "0.10"
+base64 = "0.22"
 # Raw HTTP for the 401 checks (no/wrong/stale token) — rustls keeps it light without the platform-verifier burden (local plain-text http).
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 # The happy-path handshake (initialize + tools/list + tools/call) is verified honestly with the rmcp client role.

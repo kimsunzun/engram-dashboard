@@ -706,6 +706,9 @@ async fn run() -> i32 {
             Arc::new(engram_dashboard_daemon::control::commands::NoUsageLimits),
             library,
             harnesses.clone(),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         ),
     ));
     // MessagingService assembly (3-way send branch · flush), wrapping the manager as a DeliveryPort. No flush sink is wired (NoopStatus), so parking scenarios take only the direct path; the seed goes to a live recipient (delivered).

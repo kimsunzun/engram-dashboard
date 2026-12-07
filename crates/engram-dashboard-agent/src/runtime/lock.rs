@@ -302,7 +302,11 @@ pub(crate) fn toml_error(text: &str, e: &toml::de::Error) -> LockError {
 
 /// A download base: `https` (or `http` on a loopback IP when `loopback_http`), no credentials, query or fragment,
 /// and a path ending in `/` so relative names join under it.
-fn check_base_url(field: &str, raw: &str, loopback_http: bool) -> Result<Url, LockError> {
+pub(crate) fn check_base_url(
+    field: &str,
+    raw: &str,
+    loopback_http: bool,
+) -> Result<Url, LockError> {
     let bad = |why| LockError::Url {
         field: field.to_owned(),
         why,

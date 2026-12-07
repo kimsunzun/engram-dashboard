@@ -200,6 +200,23 @@ foreach ($exe in $ExpectedExes) {
     $p = Join-Path $TargetRel $exe
     if (-not (Test-Path $p)) { Fail "built exe missing: $p (the build did not produce this binary)" }
 }
+# ── ADR-0469: the shipped daemon is not a runtime-fixtures build ─────────────────────────────────────────────
+#   That test-only feature reads test environment variables and takes a loopback http server. Its exe holds the bytes of
+#   runtime_wiring::FIXTURE_MARKER and a plain build does not; the value is read from the code, so the two cannot drift.
+#   Checked on the build output here (before the long assembly) and again on the copy in the release folder (what ships).
+$WiringSrc = Join-Path $ProjectRoot 'crates/engram-dashboard-daemon/src/runtime_wiring.rs'
+$markerMatch = [regex]::Match((Get-Content -LiteralPath $WiringSrc -Raw), 'pub const FIXTURE_MARKER: &str =\s*"([^"]+)";')
+if (-not $markerMatch.Success) { Fail "FIXTURE_MARKER not found in $WiringSrc" }
+$FixtureMarker = $markerMatch.Groups[1].Value
+function Assert-NoFixtureMarker([string]$exe) {
+    # Latin-1 maps each byte to one char, so an ordinal search of the text is a byte search.
+    $text = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($exe))
+    if ($text.Contains($FixtureMarker, [System.StringComparison]::Ordinal)) {
+        Fail "$exe holds FIXTURE_MARKER — a runtime-fixtures build must not ship (build it without that feature)"
+    }
+}
+Assert-NoFixtureMarker (Join-Path $TargetRel 'engram-dashboard-daemon.exe')
+
 foreach ($md in $ExpectedPrompts) {
     $p = Join-Path $PromptsSrc $md
     if (-not (Test-Path $p)) { Fail "prompt source missing: $p" }
@@ -276,6 +293,8 @@ foreach ($rel in $ExpectedBuiltins) {
 }
 foreach ($doc in $ExpectedDocs)    { Copy-Item (Join-Path $DocsSrc $doc) $ReleaseDir }
 foreach ($f in $ExpectedPluginFiles) { Copy-Item -LiteralPath (Join-Path $BuiltinPluginSrc $f) -Destination $ReleaseBuiltinPlugin }
+# ADR-0469: the bytes that ship — the copied daemon, not only the build output above.
+Assert-NoFixtureMarker (Join-Path $ReleaseDir 'engram-dashboard-daemon.exe')
 
 # ── (d) Verify the manifest (tripwire): whether release/ is exactly the expected set — both missing and extra fail ───────
 $errors = @()

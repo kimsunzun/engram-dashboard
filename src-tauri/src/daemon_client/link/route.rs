@@ -745,6 +745,8 @@ pub(crate) fn emit_broadcast(
         AgentEvent::HarnessesChanged { revision } => {
             events.harnesses_changed(*revision);
         }
+        // ADR-0469: accepted and not relayed — S52.4 ships the runtime snapshot as data only, and no view shows it yet.
+        AgentEvent::RuntimeChanged { .. } => {}
         // A failure outside every round trip — a reply-tagged `Error` never gets here (the reply path takes it first),
         //   so `request_id` is always `None`. Not emitted: no field says which view it belongs to.
         AgentEvent::Error {
@@ -1990,6 +1992,32 @@ mod tests {
         // ADR-0441: the harness broadcast rides the same path, with its revision.
         emit_broadcast(&rec, &rec, &AgentEvent::HarnessesChanged { revision: 3 });
         assert_eq!(rec.lines(), ["library", "profiles", "harnesses:3"]);
+    }
+
+    // ADR-0469: the runtime push is accepted and reaches no frontend port (no view shows it in S52.4).
+    #[test]
+    fn the_runtime_broadcast_is_accepted_and_reaches_no_port() {
+        let rec = Recorder::default();
+        let entry = engram_dashboard_protocol::RuntimeEntry {
+            state: engram_dashboard_protocol::RuntimeState::Ready,
+            reason: None,
+            url: None,
+            path: Some("node".into()),
+            bytes: None,
+            total: None,
+        };
+        emit_broadcast(
+            &rec,
+            &rec,
+            &AgentEvent::RuntimeChanged {
+                snapshot: engram_dashboard_protocol::RuntimeSnapshot {
+                    revision: 2,
+                    node: entry,
+                    adapters: vec![],
+                },
+            },
+        );
+        assert!(rec.lines().is_empty(), "{:?}", rec.lines());
     }
 
     #[test]

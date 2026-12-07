@@ -43,6 +43,9 @@ use engram_dashboard_agent::profile::{
     AgentProfile as CoreProfile, RestartPolicy as CoreRestartPolicy,
     RestoreOutcome as CoreRestoreOutcome,
 };
+use engram_dashboard_agent::runtime::snapshot::{
+    EntryState, RuntimeSnapshot as CoreRuntimeSnapshot,
+};
 use engram_dashboard_agent::types::{
     Capabilities as CoreCaps, DeliveredCopy as CoreDeliveredCopy, DropCause as CoreDropCause,
     OutputChunk as CoreOutputChunk, OutputEvent as CoreOutputEvent,
@@ -61,7 +64,8 @@ use engram_dashboard_protocol::{
     OutputCaps as WireOutputCaps, OwnerToken as WireOwnerToken,
     QueuedInputCancel as WireQueuedInputCancel, QueuedInputEvent as WireQueuedInputEvent,
     QueuedInputRow as WireQueuedInputRow, RestartPolicy as WireRestartPolicy,
-    RestoreOutcome as WireRestoreOutcome, RestoreReport, SessionCaps as WireSessionCaps,
+    RestoreOutcome as WireRestoreOutcome, RestoreReport, RuntimeAdapterEntry, RuntimeEntry,
+    RuntimeSnapshot as WireRuntimeSnapshot, RuntimeState, SessionCaps as WireSessionCaps,
     SnapshotChunk as WireSnapshotChunk, StructuredEvent as WireStructuredEvent, SubscribeAction,
     ToolCategory as WireToolCategory, ToolOutcome as WireToolOutcome,
     TurnOutcome as WireTurnOutcome, PROTOCOL_VERSION,
@@ -2507,6 +2511,78 @@ pub fn harnesses_changed_port(
     }
 }
 
+/// The runtime store's listener over the all-connection fanout (ADR-0469): each push sends one
+/// [`AgentEvent::RuntimeChanged`] with the snapshot to every connection. Called on the store's `runtime-notify` thread — the
+/// fanout never blocks.
+pub fn runtime_changed_port(
+    fanout: Arc<dyn FrameFanout>,
+) -> impl Fn(&CoreRuntimeSnapshot) + Send + Sync + 'static {
+    move |snapshot| {
+        if let Some(text) = event_json(&AgentEvent::RuntimeChanged {
+            snapshot: runtime_snapshot_to_wire(snapshot),
+        }) {
+            fanout.broadcast_text(text);
+        }
+    }
+}
+
+/// The store's snapshot as the wire carries it — the same shape `runtime.status` answers (agent `commands::runtime_status_ok`).
+// ADR-0469
+pub fn runtime_snapshot_to_wire(snapshot: &CoreRuntimeSnapshot) -> WireRuntimeSnapshot {
+    WireRuntimeSnapshot {
+        revision: snapshot.revision,
+        node: runtime_entry_to_wire(&snapshot.node),
+        adapters: snapshot
+            .adapters
+            .iter()
+            .map(|(key, state)| RuntimeAdapterEntry {
+                plugin: key.plugin().to_owned(),
+                adapter: key.adapter().to_owned(),
+                entry: runtime_entry_to_wire(state),
+            })
+            .collect(),
+    }
+}
+
+fn runtime_entry_to_wire(state: &EntryState) -> RuntimeEntry {
+    let entry = |state| RuntimeEntry {
+        state,
+        reason: None,
+        url: None,
+        path: None,
+        bytes: None,
+        total: None,
+    };
+    match state {
+        EntryState::Unavailable { reason } => RuntimeEntry {
+            reason: Some(reason.clone()),
+            ..entry(RuntimeState::Unavailable)
+        },
+        EntryState::Queued => entry(RuntimeState::Queued),
+        EntryState::Downloading { bytes, total } => RuntimeEntry {
+            bytes: Some(*bytes),
+            total: *total,
+            ..entry(RuntimeState::Downloading)
+        },
+        EntryState::Verifying => entry(RuntimeState::Verifying),
+        EntryState::Unpacking => entry(RuntimeState::Unpacking),
+        EntryState::Installing => entry(RuntimeState::Installing),
+        EntryState::Ready { path } => RuntimeEntry {
+            path: Some(path.to_string_lossy().into_owned()),
+            ..entry(RuntimeState::Ready)
+        },
+        EntryState::Override { path } => RuntimeEntry {
+            path: Some(path.to_string_lossy().into_owned()),
+            ..entry(RuntimeState::Override)
+        },
+        EntryState::Failed { reason, url } => RuntimeEntry {
+            reason: Some(reason.clone()),
+            url: url.clone(),
+            ..entry(RuntimeState::Failed)
+        },
+    }
+}
+
 fn broadcast_profile_list(fanout: &dyn FrameFanout, manager: &Arc<AgentManager>) {
     let ev = AgentEvent::ProfileListUpdated {
         profiles: core_profiles_to_wire(manager.agent_snapshots()),
@@ -2932,6 +3008,9 @@ mod tests {
                     Arc::new(crate::control::commands::NoUsageLimits),
                     Arc::new(crate::control::commands::NoLibrary),
                     Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+                    Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                        "no runtime store in this assembly",
+                    )),
                 )));
                 Arc::new(crate::control::commands::DaemonLocalCommands::new(slot))
             });
@@ -4861,6 +4940,9 @@ mod tests {
             Arc::new(crate::control::commands::NoUsageLimits),
             Arc::new(crate::control::commands::NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         )));
 
         let req = rid();
@@ -4926,6 +5008,7 @@ mod tests {
                         "preset.reorder",
                         "preset.save",
                         "preset.setHarness",
+                        "runtime.status",
                         "tab.create",
                         "usage.get",
                         "usage.refresh"
@@ -7785,6 +7868,63 @@ mod tests {
             2,
             "one event per call — the receiver coalesces"
         );
+    }
+
+    // ADR-0469: `runtime.status` (agent `runtime_status_ok`) and the `RuntimeChanged` push (`runtime_snapshot_to_wire`)
+    //   spread every entry state into the same JSON, so a receiver reads the answer and the push alike.
+    #[test]
+    fn the_runtime_status_answer_and_the_push_carry_every_state_in_one_shape() {
+        use engram_dashboard_agent::runtime::snapshot::RuntimeKey;
+        use std::path::PathBuf;
+        let states = vec![
+            EntryState::Unavailable {
+                reason: "prefetch off".to_owned(),
+            },
+            EntryState::Queued,
+            EntryState::Downloading {
+                bytes: 5,
+                total: Some(9),
+            },
+            EntryState::Downloading {
+                bytes: 7,
+                total: None,
+            },
+            EntryState::Verifying,
+            EntryState::Unpacking,
+            EntryState::Installing,
+            EntryState::Ready {
+                path: PathBuf::from("store-dir"),
+            },
+            EntryState::Override {
+                path: PathBuf::from("copy-dir"),
+            },
+            EntryState::Failed {
+                reason: "HTTP status 404".to_owned(),
+                url: Some("https://r.example".to_owned()),
+            },
+            EntryState::Failed {
+                reason: "needs Node".to_owned(),
+                url: None,
+            },
+        ];
+        let snapshot = CoreRuntimeSnapshot {
+            revision: 12,
+            node: EntryState::Ready {
+                path: PathBuf::from("node-dir"),
+            },
+            adapters: states
+                .into_iter()
+                .enumerate()
+                .map(|(n, state)| (RuntimeKey::new("p", &format!("a{n}")).unwrap(), state))
+                .collect(),
+        };
+        let answer = serde_json::to_value(engram_dashboard_agent::commands::runtime_status_ok(
+            &snapshot,
+        ))
+        .unwrap();
+        let push = serde_json::to_value(runtime_snapshot_to_wire(&snapshot)).unwrap();
+        assert_eq!(answer, push);
+        assert_eq!(push["adapters"].as_array().unwrap().len(), 11);
     }
 
     // ADR-0441: the harness registry's change listener sends one `HarnessesChanged` with the revision per change, through

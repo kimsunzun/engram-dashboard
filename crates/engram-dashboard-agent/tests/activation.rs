@@ -15,8 +15,9 @@ use engram_dashboard_agent::commands::{
     LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind, LibraryListOk,
     LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk,
     LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk, ListedBundleArg,
-    PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection, PresetSetHarnessOk,
-    PresetView, RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow,
+    NoRuntime, PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection,
+    PresetSetHarnessOk, PresetView, RosterChanged, TrashAddressRow, UsageCommandHost,
+    UsageVendorRow,
 };
 use engram_dashboard_agent::failure::AgentFailureKind;
 use engram_dashboard_agent::launch::{
@@ -1815,6 +1816,7 @@ fn the_bus_spawn_delivers_the_notices_and_answers_a_block_with_its_reasons() {
         Arc::new(NoUsage),
         Arc::new(NoLibrary),
         Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+        Arc::new(NoRuntime::new("no store in this test")),
     );
     let spawn = || {
         let mut args = json!({ "target": id.to_string() });

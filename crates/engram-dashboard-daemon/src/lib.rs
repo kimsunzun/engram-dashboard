@@ -27,6 +27,7 @@ pub mod messaging_host;
 #[cfg(test)]
 mod panic_hook_tests;
 pub mod portfile;
+pub mod runtime_wiring;
 pub mod status_fanout;
 #[cfg(test)]
 mod test_doubles;
@@ -612,6 +613,7 @@ pub async fn run() -> Result<(), i32> {
     //    (docs/reference/logging-conventions.md).
     // ADR-0292
     let log_file = init_logging_and_panic_hook(&layout);
+    runtime_wiring::keep_fixture_marker();
 
     // 1) data_dir creation + writability check.
     //    No fallback (ADR-0134 decision 4): an unwritable folder stops here; flowing elsewhere would give "I deleted the folder but the roster is alive".
@@ -817,6 +819,14 @@ pub async fn run() -> Result<(), i32> {
     harness_registry.on_change(connection_core::harnesses_changed_port(Arc::new(
         wiring.registry.clone(),
     )));
+    // 6.1) The plugin runtime store (ADR-0469): started now — after the logging of 0.1), which its threads log through,
+    //   and with its pushes plugged into every connection before anything is installed — and given its work after the
+    //   publish (8.6). Starting it is cheap (one small file, two threads); the override folder is checked on its worker.
+    let runtime = runtime_wiring::start_runtime(
+        runtime_wiring::RuntimePaths::of(&layout),
+        runtime_wiring::RuntimeBoot::production(&layout),
+        Arc::new(wiring.registry.clone()),
+    );
     // `wiring` keeps holding the registry and hands it to the accept loop together — untying it would allow a mismatched pair (ADR-0129 `DaemonWiring`).
     let manager = wiring.manager.clone();
     manager_slot.set(manager.clone());
@@ -834,6 +844,7 @@ pub async fn run() -> Result<(), i32> {
         wiring.usage.clone(),
         wiring.library_commands(),
         harness_port.clone(),
+        runtime.status_port(),
     )));
 
     // 6.4) idle gate assembly — turn observation is loaded directly by the core from the output pump, so nothing to wire here.
@@ -926,6 +937,12 @@ pub async fn run() -> Result<(), i32> {
         Box::new(move || after_plugin_load(loaded_library.as_deref(), &library_changed)),
     );
 
+    // 8.6) The runtime store's work, after the publish (the rule of 8): one GC over the scan's keep set — it removes
+    //   nothing unless the scan was complete and every lock was read (`HarnessRegistry::gc_blocker`) —, then install
+    //   what the plugins demand. Both run on the store's worker; reading the plugins' locks is the only work here.
+    // ADR-0469
+    runtime.prefetch(runtime_wiring::RuntimeNeeds::of(&harness_registry));
+
     // Do not revive a periodic job that republishes a vanished file (ADR-0135 decision 4): the file cannot be deleted while we hold it, and an app
     //   silently rewriting a file the user just deleted is reported as a bug in every precedent.
 
@@ -957,6 +974,9 @@ pub async fn run() -> Result<(), i32> {
     .await;
 
     // 12) graceful shutdown.
+    // ADR-0469: the runtime store is told to stop first, without waiting, so a stalled download winds down while the agents
+    //   are cleaned up; its bounded wait comes after the plugin host's shutdown below.
+    runtime.cancel();
     restore_handle.abort();
     let _ = restore_handle.await;
 
@@ -975,6 +995,9 @@ pub async fn run() -> Result<(), i32> {
     flush_worker.shutdown().await;
     // Queued plugin calls answer Stopped; a running call finishes; plugin threads end by themselves (nobody joins them).
     harness_registry.shutdown();
+    // ADR-0469: a download or an npm install in progress stops at its next cancel check (asked at the start of 12); at
+    //   most `STOP_WAIT` is waited for it here, and the store's threads never hold the process exit.
+    runtime.stop().await;
 
     // ADR-0086: graceful shutdown of the control channel MCP server (after agent cleanup — remaining sessions are cleaned up with it).
     if let Some(handle) = mcp_server_handle.take() {
@@ -1087,7 +1110,7 @@ impl engram_dashboard_agent::harness_lookup::HarnessLookup for TestServerHarness
 }
 
 // Same assembly functions as `run()` except, on purpose (ADR-0286): no instance guard, no daemon.json, `NoopControlChannel`, no library
-//   service, zero usage probers, the native harness port (`TestServerHarnesses`). A part added to `run()` goes here too
+//   service, zero usage probers, the native harness port (`TestServerHarnesses`), no runtime store (prefetch off — ADR-0469). A part added to `run()` goes here too
 //   unless it is one of those.
 #[cfg(feature = "test-support")]
 async fn start_test_server_inner(
@@ -1146,6 +1169,8 @@ async fn start_test_server_inner(
         wiring.usage.clone(),
         wiring.library_commands(),
         Arc::new(TestServerHarnesses),
+        // ADR-0469: no runtime store — `runtime.status` answers `Unavailable("prefetch off")`, and no folder or request is made.
+        runtime_wiring::RuntimeHandle::prefetch_off().status_port(),
     )));
     // This server does not wire the MCP control plane (Noop above), so the accept loop is the only consumer of the bus; the assembly uses the same function as production.
     let (command_bus, command_sweeper) = command_delivery::CommandBus::new(
@@ -1454,6 +1479,56 @@ mod tests {
                 "`{signature}` passes another library port: {call}"
             );
         }
+    }
+
+    /// ★The runtime store's pushes go out through the wiring's own registry★ (ADR-0469): `run` starts the store over the
+    /// registry the connections register in, and `start_runtime` plugs the store's `on_change` into that fanout. Started
+    /// over another fanout no viewer would hear a runtime change, and nothing at runtime would say so; only the source shows
+    /// which fanout `run` passes (the port itself is measured in `tests/runtime_status.rs`).
+    #[test]
+    fn run_plugs_the_runtime_stores_pushes_into_the_wirings_registry() {
+        let run = body_of("pub async fn run(");
+        let start = run
+            .find("runtime_wiring::start_runtime(")
+            .expect("`run` starts the runtime store");
+        let call = &run[start..start + run[start..].find(");").expect("the call ends")];
+        let call: String = call.split_whitespace().collect();
+        assert!(
+            call.trim_end_matches(',')
+                .ends_with(",Arc::new(wiring.registry.clone())"),
+            "the store is started over another fanout: {call}"
+        );
+        // A CRLF checkout (core.autocrlf) ends the lines with \r\n.
+        let wiring_source = include_str!("runtime_wiring.rs").replace("\r\n", "\n");
+        let start_runtime = &wiring_source[wiring_source
+            .find("pub fn start_runtime(")
+            .expect("start_runtime")..];
+        let start_runtime = &start_runtime[..start_runtime.find("\n}\n").expect("its end")];
+        assert!(
+            start_runtime
+                .contains("store.on_change(crate::connection_core::runtime_changed_port(fanout));"),
+            "start_runtime plugs the store's pushes into the fanout it is given"
+        );
+    }
+
+    /// ★The runtime store is told to stop before the agents are cleaned up and awaited after★ (ADR-0469): a stalled
+    /// download then winds down during agent cleanup instead of adding its wait after it. Only the source shows the order.
+    #[test]
+    fn run_cancels_the_runtime_store_before_agent_cleanup_and_awaits_it_after() {
+        let run = body_of("pub async fn run(");
+        let at = |needle: &str| {
+            run.find(needle)
+                .unwrap_or_else(|| panic!("`run` has `{needle}`"))
+        };
+        let cancel = at("runtime.cancel();");
+        let cleanup = at("mgr.shutdown_all()");
+        let stop = at("runtime.stop().await;");
+        assert!(
+            at("// 12) graceful shutdown.") < cancel,
+            "cancelled in the shutdown step"
+        );
+        assert!(cancel < cleanup, "cancelled before agent cleanup");
+        assert!(cleanup < stop, "awaited after agent cleanup");
     }
 
     /// ★The library port of the production wiring is the kept service★: a mount added through the port is a mount the

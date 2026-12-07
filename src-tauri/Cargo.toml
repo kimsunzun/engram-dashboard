@@ -123,8 +123,9 @@ arc-swap = "1"
 
 [dev-dependencies]
 # The daemon crate for tests only (ADR-0286 — the release graph has no daemon): the data-folder same-path test and the
-#   write-check race test (`discovery`) call the daemon's canonical `data_dir` through this edge, and `layout_commands`
-#   reads the daemon's command delivery deadline. The day this edge goes or narrows, those tests move (ADR-0271
+#   write-check race test (`discovery`) call the daemon's canonical `data_dir` through this edge, `layout_commands`
+#   reads the daemon's command delivery deadline, and `tests/stop_smoke.rs` reads the runtime store's fixture marker and
+#   prefetch variable (`runtime_wiring`, ADR-0469). The day this edge goes or narrows, those tests move (ADR-0271
 #   decision 4). No daemon feature: nothing here uses its in-process test server (`test-support`).
 engram-dashboard-daemon = { path = "../crates/engram-dashboard-daemon" }
 # The daemon side of the production-transport test (a real ws accept — `daemon_client::connection::tests`) and the

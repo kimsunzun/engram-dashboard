@@ -37,6 +37,8 @@ const DAEMON_DIR: &str = "daemon";
 const STATE_DIR: &str = "state";
 /// What may be thrown away (lock + connection file · spawn attachment files holding tokens · temp folders).
 const RUN_DIR: &str = "run";
+/// ADR-0264 decision 2: the daemon's tuning values (preference files — deleting one returns to its defaults).
+const CONFIG_DIR: &str = "config";
 const LOGS_DIR: &str = "logs";
 const MCP_CONFIG_DIR: &str = "mcp-config";
 const USAGE_PROBE_DIR: &str = "usage-probe";
@@ -332,6 +334,14 @@ impl DataLayout {
         self.root.join(DAEMON_DIR).join(RUN_DIR)
     }
 
+    /// The daemon's preference files (`daemon\config\`), such as the runtime store's `runtime.toml`. Not created here: a
+    /// missing folder means every default.
+    // ADR-0264
+    // ADR-0469
+    pub fn daemon_config_dir(&self) -> PathBuf {
+        self.root.join(DAEMON_DIR).join(CONFIG_DIR)
+    }
+
     /// The daemon's lock and connection file (ADR-0135) — the record clients read is published only here. The shell and `scripts/engram.mjs` know the same place separately.
     ///   Batch scripts hardcode the `daemon\run\daemon.json` layout too: `scripts/rebuild-run-debug.bat` (`.engram-dev\…`) and
     ///   `scripts/rebuild-run-release.bat` (`target\release\data\…`).
@@ -392,6 +402,10 @@ mod tests {
         let layout = DataLayout::new("/data");
         assert_eq!(layout.plugins_dir(), Path::new("/data").join("plugins"));
         assert_eq!(layout.runtime_dir(), Path::new("/data").join("runtime"));
+        assert_eq!(
+            layout.daemon_config_dir(),
+            Path::new("/data").join("daemon").join("config")
+        );
         assert_eq!(
             layout.wasm_cache_dir(),
             Path::new("/data").join("cache").join("wasm")

@@ -388,6 +388,9 @@ async fn fixture_assembled(
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             harnesses,
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         )));
     }
 
@@ -1338,6 +1341,7 @@ async fn the_listing_carries_both_sources_with_the_help_bytes_intact() {
             "preset.reorder",
             "preset.save",
             "preset.setHarness",
+            "runtime.status",
             "tab.create",
             "usage.get",
             "usage.refresh"

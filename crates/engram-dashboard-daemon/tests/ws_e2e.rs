@@ -2590,6 +2590,9 @@ mod real_process {
         Command::new(DAEMON_EXE)
             .env("ENGRAM_DATA_DIR", data_dir)
             .env("RUST_LOG", "info")
+            // ADR-0469: this exe is the `runtime-fixtures` build (`tests/runtime_status.rs` checks its marker), so it reads
+            //   this: the runtime store installs nothing and no request leaves the machine.
+            .env(engram_dashboard_daemon::runtime_wiring::PREFETCH_ENV, "off")
             .stdin(std::process::Stdio::null())
             // stdout capture (diagnostics): the agent's tracing fmt::layer() writes to stdout by default; stdout is piped to quote it when the daemon fails to write daemon.json (lock refused? data_dir? panic?). The daemon never logs sensitive values like the token — only port/pid.
             .stdout(std::process::Stdio::piped())

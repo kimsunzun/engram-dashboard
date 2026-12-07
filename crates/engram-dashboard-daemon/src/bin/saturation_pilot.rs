@@ -722,6 +722,9 @@ async fn wire(tag: &str) -> Result<Wiring, String> {
             Arc::new(engram_dashboard_daemon::control::commands::NoUsageLimits),
             Arc::new(engram_dashboard_daemon::control::commands::NoLibrary),
             std::sync::Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         ),
     ));
     let messaging = Arc::new(

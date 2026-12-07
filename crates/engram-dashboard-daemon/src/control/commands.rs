@@ -19,8 +19,8 @@ use engram_dashboard_agent::commands::{
     LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk,
     LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk,
     ListedBundleArg, PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection,
-    PresetSetHarnessOk, PresetView, RefreshErrorRow, RosterChanged, TrashAddressRow,
-    UsageCommandHost, UsageVendorRow, INPUT_AFFECTING, SHELL_ONLY,
+    PresetSetHarnessOk, PresetView, RefreshErrorRow, RosterChanged, RuntimeStatusHost,
+    TrashAddressRow, UsageCommandHost, UsageVendorRow, INPUT_AFFECTING, SHELL_ONLY,
 };
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{escape_controls, Reason};
@@ -75,6 +75,7 @@ pub fn make_daemon_table(
     usage: Arc<dyn UsageCommandHost>,
     library: Arc<dyn LibraryCommandHost>,
     harnesses: Arc<dyn HarnessLookup>,
+    runtime: Arc<dyn RuntimeStatusHost>,
 ) -> DaemonTable {
     DaemonTable {
         table: make_table(
@@ -83,6 +84,7 @@ pub fn make_daemon_table(
             usage,
             library,
             harnesses,
+            runtime,
         ),
         roster: manager,
         lease,
@@ -758,7 +760,7 @@ mod tests {
     // ADR-0231
     #[test]
     fn the_daemon_table_holds_every_cli_agent_verb() {
-        const BUS_ONLY: [&str; 42] = [
+        const BUS_ONLY: [&str; 43] = [
             "agent.attachPreset",
             "agent.cancelQueuedInput",
             "agent.detachPreset",
@@ -799,6 +801,7 @@ mod tests {
             "preset.reorder",
             "preset.save",
             "preset.setHarness",
+            "runtime.status",
             "usage.get",
             "usage.refresh",
         ];
@@ -809,6 +812,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
 
         let mut held: Vec<&str> = table.specs().map(|spec| spec.name).collect();
@@ -837,6 +843,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
         call(
             &table,
@@ -880,6 +889,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
 
         register_one(&table);
@@ -903,6 +915,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         )));
         slot
     }
@@ -1078,6 +1093,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
 
         let broadcast = Arc::new(CountingBroadcast::default());
@@ -1146,6 +1164,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
         let ids = names
             .iter()
@@ -1344,6 +1365,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
 
         for target in [json!("   "), json!(5)] {
@@ -1381,6 +1405,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
 
         let listed = call_daemon_command(
@@ -1419,6 +1446,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         )));
         let bus = DaemonLocalCommands::new(slot);
 
@@ -1459,6 +1489,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
         for name in INPUT_AFFECTING {
             let spec = table
@@ -1490,6 +1523,9 @@ mod tests {
             usage,
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         )
     }
 
@@ -1569,6 +1605,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
         let refusing = [
             ("library.status", json!({})),
@@ -1653,6 +1692,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
         let created = call(
             &table,
@@ -1701,6 +1743,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
 
         let err = call(
@@ -1747,6 +1792,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
         for folder in ["../x", "/abs", "a:b", "rules/"] {
             let err = call(&table, "library.refresh", json!({ "folder": folder }))
@@ -2162,6 +2210,9 @@ mod tests {
             Arc::new(NoUsageLimits),
             Arc::clone(&library) as Arc<dyn LibraryCommandHost>,
             Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         )));
         (slot, library)
     }

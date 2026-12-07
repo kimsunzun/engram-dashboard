@@ -1,0 +1,390 @@
+//! The plugin runtime store in the daemon (ADR-0469): what the store is told at start ([`RuntimeBoot`] — the install's host
+//! lock and `<data>/daemon/config/runtime.toml` in production), starting it with its pushes to every connection
+//! ([`start_runtime`]), the background install after `daemon.json` is published ([`RuntimeHandle::prefetch`] — one GC, then
+//! `ensure`), and the bounded stop ([`RuntimeHandle::stop`]).
+//!
+//! The test seam lives here too, behind the `runtime-fixtures` feature only (`Cargo.toml`): `base_url_override` and
+//! `demands_override`, the environment variables [`PREFETCH_ENV`] and [`TEST_LOCK_ENV`] — read only by a daemon built with that
+//! feature, and reaching only a daemon spawned with an inherited environment, never the WMI launch — and [`FIXTURE_MARKER`],
+//! the bytes a test finds in such an exe before it runs one.
+// ADR-0469
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use engram_dashboard_agent::commands::{NoRuntime, RuntimeStatusHost};
+use engram_dashboard_agent::runtime::demand::RuntimeDemand;
+use engram_dashboard_agent::runtime::fetch::{HttpFetcher, ProxySettings};
+use engram_dashboard_agent::runtime::layout::LockHash;
+use engram_dashboard_agent::runtime::settings::read_runtime_settings;
+use engram_dashboard_agent::runtime::snapshot::RuntimeKey;
+use engram_dashboard_agent::runtime::store::{
+    NpmInstaller, RuntimeStore, StoreConfig, StoreSeams, PREFETCH_OFF,
+};
+use engram_dashboard_base::time::SystemClock;
+use engram_dashboard_plugin_host::HarnessRegistry;
+
+use crate::conn_port::FrameFanout;
+use crate::data_dir::{find_install_root, DataLayout};
+
+/// The host lock's name in the install folder.
+pub const HOST_LOCK_FILE: &str = "runtime.lock.toml";
+
+/// The daemon's runtime preference file in [`DataLayout::daemon_config_dir`].
+pub const RUNTIME_TOML: &str = "runtime.toml";
+
+/// How long the daemon's stop waits for the store's threads before it exits without them.
+pub const STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// The start of Node's `Failed` reason when the store could not start; the error's kind follows, never a path or a setting's
+/// value (a proxy URL may hold a password).
+pub const NOT_STARTED: &str = "the runtime store did not start";
+
+/// `off` = install nothing (every entry `Unavailable("prefetch off")`) — read only under `runtime-fixtures`.
+pub const PREFETCH_ENV: &str = "ENGRAM_RUNTIME_PREFETCH";
+
+/// A host lock path that replaces the install's — read only under `runtime-fixtures`; its lock may name a loopback `http`
+/// server.
+pub const TEST_LOCK_ENV: &str = "ENGRAM_RUNTIME_TEST_LOCK";
+
+/// The bytes a `runtime-fixtures` daemon exe holds and a plain one does not: a test that launches a separately built daemon
+/// finds them in the file before it runs it (`src-tauri/tests/stop_smoke.rs`). A `const`: a build that never reads it
+/// (every build without the feature) emits no copy.
+pub const FIXTURE_MARKER: &str =
+    "engram-runtime-fixtures-marker:5d0e7a1c-93b2-4f6e-b8aa-2c41d7f09e63";
+
+/// [`FIXTURE_MARKER`] as a static, read through `black_box` at start ([`keep_fixture_marker`]) so the linker keeps it.
+#[cfg(feature = "runtime-fixtures")]
+static KEPT_MARKER: &str = FIXTURE_MARKER;
+
+/// Keeps [`FIXTURE_MARKER`] in a `runtime-fixtures` exe; nothing in a plain one. Called once at start.
+pub fn keep_fixture_marker() {
+    #[cfg(feature = "runtime-fixtures")]
+    std::hint::black_box(KEPT_MARKER.as_bytes());
+}
+
+/// What the runtime store is told at start.
+#[derive(Debug, Clone)]
+pub struct RuntimeBoot {
+    /// The host lock (`<install>/runtime.lock.toml`); `None` = the install folder is unknown — a build without one.
+    pub host_lock: Option<PathBuf>,
+    /// False = install nothing: every entry is `Unavailable("prefetch off")` and no GC runs.
+    pub prefetch: bool,
+    /// `runtime.toml`'s `override_dir` — a copy of a store, checked by the store.
+    pub override_dir: Option<PathBuf>,
+    /// `runtime.toml`'s proxy values; the store's downloader puts them over the environment's.
+    pub proxy: ProxySettings,
+    /// Replaces the host lock's `base_url` (a loopback `http` server passes).
+    #[cfg(feature = "runtime-fixtures")]
+    pub base_url_override: Option<url::Url>,
+    /// Replaces the plugins' demands; their lock-hash folders join the GC keep set.
+    #[cfg(feature = "runtime-fixtures")]
+    pub demands_override: Option<Vec<RuntimeDemand>>,
+    /// True = the proxy environment variables are ignored (read, then dropped; `proxy` still applies): the lock names a test's loopback
+    /// server, which a proxy the test runner's environment names would not reach, or prefetch is off and nothing is
+    /// downloaded.
+    #[cfg(feature = "runtime-fixtures")]
+    pub ignore_env_proxy: bool,
+}
+
+impl RuntimeBoot {
+    /// Production: the install's host lock and `layout`'s `runtime.toml` (a broken one = one warning and the defaults);
+    /// under `runtime-fixtures` the test environment variables too ([`RuntimeBoot::with_test_env`]).
+    pub fn production(layout: &DataLayout) -> RuntimeBoot {
+        let settings = read_runtime_settings(&layout.daemon_config_dir().join(RUNTIME_TOML));
+        let mut boot = RuntimeBoot::off();
+        boot.host_lock = find_install_root().map(|root| root.join(HOST_LOCK_FILE));
+        boot.prefetch = true;
+        boot.override_dir = settings.override_dir;
+        boot.proxy = settings.proxy;
+        #[cfg(feature = "runtime-fixtures")]
+        let boot = boot.with_test_env();
+        boot
+    }
+
+    /// Installs nothing, from no lock.
+    pub fn off() -> RuntimeBoot {
+        RuntimeBoot {
+            host_lock: None,
+            prefetch: false,
+            override_dir: None,
+            proxy: ProxySettings::default(),
+            #[cfg(feature = "runtime-fixtures")]
+            base_url_override: None,
+            #[cfg(feature = "runtime-fixtures")]
+            demands_override: None,
+            #[cfg(feature = "runtime-fixtures")]
+            ignore_env_proxy: false,
+        }
+    }
+
+    /// [`PREFETCH_ENV`] = `off` turns prefetch off; [`TEST_LOCK_ENV`] replaces the host lock. Either turns
+    /// [`RuntimeBoot::ignore_env_proxy`] on: with prefetch off nothing is downloaded, so a proxy variable the test runner
+    /// holds must not be able to fail the store's start.
+    #[cfg(feature = "runtime-fixtures")]
+    pub fn with_test_env(mut self) -> RuntimeBoot {
+        if std::env::var_os(PREFETCH_ENV).is_some_and(|value| value == "off") {
+            self.prefetch = false;
+            self.ignore_env_proxy = true;
+        }
+        if let Some(lock) = std::env::var_os(TEST_LOCK_ENV) {
+            self.host_lock = Some(PathBuf::from(lock));
+            self.ignore_env_proxy = true;
+        }
+        self
+    }
+}
+
+/// The folders the store uses.
+#[derive(Debug, Clone)]
+pub struct RuntimePaths {
+    /// `<data>/runtime`.
+    pub root: PathBuf,
+    /// `<data>/logs` — the npm install logs.
+    pub logs: PathBuf,
+}
+
+impl RuntimePaths {
+    pub fn of(layout: &DataLayout) -> RuntimePaths {
+        RuntimePaths {
+            root: layout.runtime_dir(),
+            logs: layout.logs_dir(),
+        }
+    }
+}
+
+/// What the plugins need from the store: the adapters to install, the lock-hash folders GC keeps, and why GC must not run
+/// (`None` = it may) — all from the harness registry ([`RuntimeNeeds::of`]).
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeNeeds {
+    pub demands: Vec<RuntimeDemand>,
+    pub keep: BTreeMap<RuntimeKey, LockHash>,
+    pub gc_blocker: Option<String>,
+}
+
+impl RuntimeNeeds {
+    /// Reads the admitted plugins' runtime locks (the registry reads them on the first ask).
+    pub fn of(registry: &HarnessRegistry) -> RuntimeNeeds {
+        RuntimeNeeds {
+            demands: registry.runtime_demands().to_vec(),
+            keep: registry.runtime_keep_set().clone(),
+            gc_blocker: registry.gc_blocker(),
+        }
+    }
+}
+
+/// The store as the daemon holds it — or, when it could not start, the port that says why.
+pub struct RuntimeHandle {
+    store: Option<Arc<RuntimeStore>>,
+    status: Arc<dyn RuntimeStatusHost>,
+    prefetch: bool,
+    #[cfg(feature = "runtime-fixtures")]
+    demands_override: Option<Vec<RuntimeDemand>>,
+}
+
+/// Starts the store and plugs its pushes into `fanout` (`connection_core::runtime_changed_port`) — before any install, so
+/// no push is missed; nothing is installed until [`RuntimeHandle::prefetch`]. Cheap enough to run before the publish:
+/// creating `paths.root`, reading the host lock and starting two threads (the override folder is checked on the worker).
+/// Call after the global tracing subscriber is set — the store's threads log through the subscriber current here. A store
+/// that cannot start (a bad proxy setting, an unusable `paths.root`) is one warning and a handle whose `runtime.status`
+/// answers Node `Failed` with [`NOT_STARTED`] and the error's kind; nothing is pushed.
+pub fn start_runtime(
+    paths: RuntimePaths,
+    boot: RuntimeBoot,
+    fanout: Arc<dyn FrameFanout>,
+) -> RuntimeHandle {
+    let prefetch = boot.prefetch;
+    #[cfg(feature = "runtime-fixtures")]
+    let demands_override = boot.demands_override.clone();
+    let root = paths.root.clone();
+    match build_store(paths, boot) {
+        Ok(store) => {
+            let store = Arc::new(store);
+            // Plugged before any `ensure` (`RuntimeHandle::prefetch`), so no push is missed (`RuntimeStore::on_change`).
+            store.on_change(crate::connection_core::runtime_changed_port(fanout));
+            RuntimeHandle {
+                status: store.clone(),
+                store: Some(store),
+                prefetch,
+                #[cfg(feature = "runtime-fixtures")]
+                demands_override,
+            }
+        }
+        Err(why) => {
+            tracing::warn!(root = %root.display(), "runtime store not started: {why}");
+            RuntimeHandle::not_started(&why)
+        }
+    }
+}
+
+/// The error is its kind only: a [`FetchError`](engram_dashboard_agent::runtime::fetch::FetchError) names no value, and
+/// an I/O error is cut to its kind.
+fn build_store(paths: RuntimePaths, boot: RuntimeBoot) -> Result<RuntimeStore, String> {
+    let env_proxy = ProxySettings::from_env();
+    #[cfg(feature = "runtime-fixtures")]
+    let env_proxy = if boot.ignore_env_proxy {
+        ProxySettings::default()
+    } else {
+        env_proxy
+    };
+    let proxy = ProxySettings::effective(&boot.proxy, &env_proxy);
+    let fetcher = fetcher(&proxy).map_err(|e| e.to_string())?;
+    let config = StoreConfig {
+        root: paths.root,
+        host_lock: boot.host_lock,
+        log_dir: paths.logs,
+        override_dir: boot.override_dir,
+        prefetch: boot.prefetch,
+        fetcher: Arc::new(fetcher.clone()),
+        installer: Arc::new(NpmInstaller::new(fetcher)),
+        clock: Arc::new(SystemClock),
+        parent_env: std::env::vars_os().collect::<Vec<(OsString, OsString)>>(),
+    };
+    #[allow(unused_mut)]
+    let mut seams = StoreSeams::default();
+    #[cfg(feature = "runtime-fixtures")]
+    {
+        seams.base_url = boot.base_url_override;
+    }
+    start_store(config, seams).map_err(|e| e.kind().to_string())
+}
+
+/// The production downloader: `https` only, the OS trust store.
+#[cfg(not(feature = "runtime-fixtures"))]
+fn fetcher(
+    proxy: &ProxySettings,
+) -> Result<HttpFetcher, engram_dashboard_agent::runtime::fetch::FetchError> {
+    HttpFetcher::new(proxy)
+}
+
+/// Under `runtime-fixtures`: the production limits and trust store, plus `http` on a loopback IP when the lock names one
+/// (the lock parser takes that only from a loopback IP — the agent crate's `test-support`).
+#[cfg(feature = "runtime-fixtures")]
+fn fetcher(
+    proxy: &ProxySettings,
+) -> Result<HttpFetcher, engram_dashboard_agent::runtime::fetch::FetchError> {
+    HttpFetcher::for_tests(
+        proxy,
+        engram_dashboard_agent::runtime::fetch::FetchLimits::default(),
+        None,
+    )
+}
+
+#[cfg(not(feature = "runtime-fixtures"))]
+fn start_store(config: StoreConfig, _seams: StoreSeams) -> std::io::Result<RuntimeStore> {
+    RuntimeStore::new(config)
+}
+
+#[cfg(feature = "runtime-fixtures")]
+fn start_store(config: StoreConfig, seams: StoreSeams) -> std::io::Result<RuntimeStore> {
+    RuntimeStore::new_with_seams(config, seams)
+}
+
+impl RuntimeHandle {
+    /// A handle without a store: `runtime.status` answers Node `Unavailable(reason)`; [`RuntimeHandle::prefetch`] and
+    /// [`RuntimeHandle::stop`] do nothing. The in-process test server uses it with [`PREFETCH_OFF`].
+    pub fn without_store(reason: impl Into<String>) -> RuntimeHandle {
+        RuntimeHandle::storeless(NoRuntime::new(reason))
+    }
+
+    /// The in-process test server's handle: no store, `runtime.status` = `Unavailable("prefetch off")`.
+    pub fn prefetch_off() -> RuntimeHandle {
+        RuntimeHandle::without_store(PREFETCH_OFF)
+    }
+
+    /// A store that could not start: `runtime.status` answers Node `Failed` with [`NOT_STARTED`] and `why`.
+    fn not_started(why: &str) -> RuntimeHandle {
+        RuntimeHandle::storeless(NoRuntime::failed(format!("{NOT_STARTED}: {why}")))
+    }
+
+    fn storeless(status: NoRuntime) -> RuntimeHandle {
+        RuntimeHandle {
+            store: None,
+            status: Arc::new(status),
+            prefetch: false,
+            #[cfg(feature = "runtime-fixtures")]
+            demands_override: None,
+        }
+    }
+
+    /// `runtime.status`'s port.
+    pub fn status_port(&self) -> Arc<dyn RuntimeStatusHost> {
+        self.status.clone()
+    }
+
+    /// The store, when it started.
+    pub fn store(&self) -> Option<&Arc<RuntimeStore>> {
+        self.store.as_ref()
+    }
+
+    /// Queues one GC — removing nothing unless `needs.gc_blocker` is `None` (a complete scan, every lock read) — then
+    /// `ensure(needs.demands)`; both run on the store's worker, so this returns at once. With prefetch off only the
+    /// `ensure` (every entry `Unavailable("prefetch off")`): the test seam removes nothing either. Call after `daemon.json` is
+    /// published (`lib.rs` 8.6) and once per start.
+    pub fn prefetch(&self, needs: RuntimeNeeds) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        #[allow(unused_mut)]
+        let mut needs = needs;
+        #[cfg(feature = "runtime-fixtures")]
+        if let Some(demands) = &self.demands_override {
+            use engram_dashboard_agent::runtime::demand::DemandLock;
+            for demand in demands {
+                if let DemandLock::Locked { lock_hash, .. } = &demand.lock {
+                    needs.keep.insert(demand.key.clone(), *lock_hash);
+                }
+            }
+            needs.demands = demands.clone();
+        }
+        if self.prefetch {
+            // The worker answers on this channel and logs the outcome; nobody waits for it.
+            drop(store.gc(needs.gc_blocker, needs.keep));
+        } else {
+            tracing::info!("runtime gc skipped: prefetch off");
+        }
+        store.ensure(&needs.demands);
+    }
+
+    /// Tells the store's threads to stop and returns at once ([`RuntimeStore::cancel`]); a download or an npm install in
+    /// progress winds down while the caller does other work. Calling it again, or [`RuntimeHandle::stop`] after it, is
+    /// harmless.
+    pub fn cancel(&self) {
+        if let Some(store) = &self.store {
+            store.cancel();
+        }
+    }
+
+    /// Stops the store's threads, waiting at most [`STOP_WAIT`]: `cancel()`, then `wait_exit` on a plain std thread
+    /// the caller awaits — not `spawn_blocking`, whose task the tokio runtime would wait for when it drops at the end of
+    /// `main`. On a timeout one warning, and the daemon exits anyway: neither that thread nor the store's own (detached)
+    /// threads hold the process.
+    pub async fn stop(&self) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        store.cancel();
+        let (done, waited) = tokio::sync::oneshot::channel();
+        let waiter = store.clone();
+        let spawned = std::thread::Builder::new()
+            .name("runtime-stop".into())
+            .spawn(move || {
+                // The receiver may be gone (the daemon's stop moved on); nothing to tell then.
+                let _ = done.send(waiter.wait_exit(STOP_WAIT));
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("runtime store stop not awaited: {e}");
+            return;
+        }
+        match waited.await {
+            Ok(true) => tracing::debug!("runtime store stopped"),
+            Ok(false) | Err(_) => tracing::warn!(
+                "runtime store still busy after {}s; exiting without it",
+                STOP_WAIT.as_secs()
+            ),
+        }
+    }
+}

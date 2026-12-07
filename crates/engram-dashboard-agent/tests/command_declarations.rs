@@ -11,8 +11,8 @@ use engram_dashboard_agent::commands::{
     LibraryRelocateMountArgs, LibraryRemoveMountArgs, LibraryRenameArgs, LibraryRenameMountArgs,
     LibraryRestoreArgs, LibraryStatusArgs, PresetAddArgs, PresetCheckArgs, PresetGetArgs,
     PresetPreviewFolderArgs, PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs,
-    PresetSetHarnessArgs, UsageGetArgs, UsageRefreshArgs, COMMAND_SPECS, INPUT_AFFECTING,
-    SHELL_ONLY,
+    PresetSetHarnessArgs, RuntimeStatusArgs, UsageGetArgs, UsageRefreshArgs, COMMAND_SPECS,
+    INPUT_AFFECTING, SHELL_ONLY,
 };
 use engram_dashboard_command::DeadlineClass;
 use engram_dashboard_command::{
@@ -73,6 +73,7 @@ fn declared_names_are_the_cli_verbs() {
             "preset.reorder",
             "preset.save",
             "preset.setHarness",
+            "runtime.status",
             "usage.get",
             "usage.refresh"
         ]
@@ -118,6 +119,19 @@ fn the_usage_verbs_are_declared_with_their_effect_and_generation() {
     let refresh = spec_of("usage.refresh").expect("declaration");
     assert_eq!(refresh.effect, Effect::Write);
     assert_eq!(refresh.since, 6);
+}
+
+/// The runtime store's state (ADR-0469) — a `Read` that came into catalog 10, ordinary (no launch deadline), and allowed on
+/// every control route.
+// ADR-0469
+#[test]
+fn the_runtime_status_verb_is_a_read_declared_in_generation_10() {
+    let status = spec_of("runtime.status").expect("declaration");
+    assert_eq!(status.effect, Effect::Read);
+    assert_eq!(status.since, 10);
+    assert_eq!(status.deadline, DeadlineClass::Ordinary);
+    assert!(!SHELL_ONLY.contains(&"runtime.status"));
+    assert!(!INPUT_AFFECTING.contains(&"runtime.status"));
 }
 
 /// The query resolving several words at once (TRD S28 §6) — it is `Read` and came into catalog 8.
@@ -287,7 +301,8 @@ fn the_library_list_advertises_the_seven_kinds() {
 }
 
 /// The generation is 10 now — the `harness` fields carry harness ids, `agent.spawn` gained `harness` · `mode`,
-/// `agent.newProgram` was added and the `harness.list` row grew (ADR-0441). It is bumped by hand when a declaration
+/// `agent.newProgram` was added and the `harness.list` row grew (ADR-0441), and `runtime.status` joined the same
+/// unreleased generation (ADR-0469). It is bumped by hand when a declaration
 /// changes, so the value is pinned here.
 #[test]
 fn the_catalog_generation_is_10() {
@@ -373,6 +388,8 @@ fn error_sets_are_golden() {
     assert_eq!(declared("usage.refresh"), vec![ErrorCode::NotFound]);
     // ADR-0439: a listing has no target to miss and nothing to conflict with.
     assert_eq!(declared("harness.list"), Vec::<ErrorCode>::new());
+    // ADR-0469: the runtime's state has no target to miss and nothing to conflict with.
+    assert_eq!(declared("runtime.status"), Vec::<ErrorCode>::new());
     // ADR-0379: `Unavailable` and `Conflict` refusals are CONFLICT; `library.status` refuses only from a daemon with
     //   no library; a refresh never refuses (a bad spelling is INVALID_ARGUMENT, from the table's set).
     for name in [
@@ -575,6 +592,7 @@ fn required_matches_what_deserialization_actually_demands() {
             parses::<HarnessListArgs>,
             json!({ "icons": true }),
         ),
+        ("runtime.status", parses::<RuntimeStatusArgs>, json!({})),
         ("library.status", parses::<LibraryStatusArgs>, json!({})),
         (
             "library.addMount",

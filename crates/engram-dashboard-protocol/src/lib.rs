@@ -41,9 +41,9 @@ pub use discovery::DaemonInfo;
 pub use domain::{
     AgentBackendKind, AgentFailureKind, AgentInfo, AgentOutputFormat, AgentProfile,
     AgentSpawnCommand, AgentStatus, Capabilities, ControlCaps, EnvelopeFormat, InputCaps,
-    ModelCaps, OutputCaps, RestartPolicy, RestoreOutcome, RestoreReport, SessionCaps,
-    SnapshotChunk, UsageLimitSnapshot, UsageScopedWindow, UsageStateDetail, UsageVendorState,
-    UsageWindow,
+    ModelCaps, OutputCaps, RestartPolicy, RestoreOutcome, RestoreReport, RuntimeAdapterEntry,
+    RuntimeEntry, RuntimeSnapshot, RuntimeState, SessionCaps, SnapshotChunk, UsageLimitSnapshot,
+    UsageScopedWindow, UsageStateDetail, UsageVendorState, UsageWindow,
 };
 pub use ids::{AgentId, OwnerToken, ProfileId, RequestId};
 pub use messages::{
@@ -97,5 +97,8 @@ pub use secret::Secret;
 ///   `launch` by `SpawnByCwd` · `CreateProfile` and as the profile wire's `command`; `AgentEvent::HarnessesChanged` was added.
 ///   Old peers cannot decode the new launch shape (the whole profile list) nor send the old one.
 ///
+/// - v11: `AgentEvent::RuntimeChanged` (ADR-0469) — a new broadcast carrying the plugin runtime store's snapshot. Same axis as
+///   v9: old daemon + new shell never hears it, and a view waiting for the runtime stays stale with nothing loud.
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;

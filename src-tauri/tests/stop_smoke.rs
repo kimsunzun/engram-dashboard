@@ -1,6 +1,9 @@
 //! Isolation harness — the stop path against a real daemon process, end to end. Subject: does one stop flight (`daemon_client::shutdown::stop_flight` on production's ports — `daemon.json`, the ws dialer, the OS) make a live daemon exit gracefully: the stop handshake with the daemon's own version → `StopDaemon{force}` → the daemon's `shutdown_all` → self-exit. The single flight and the link around it are unit-tested in memory (`daemon_client::shutdown` tests); this measures the wire and the process.
 //! ENGRAM_DATA_DIR isolation (unlike the WMI path): this test spawns directly with `std::process::Command`, so the env is inherited and it is fully isolated to a temp folder — it does not touch the production `.engram-dev` (a direct spawn suffices for the stop round trip; WMI's detached nature is unrelated).
-//! Run: `cargo test -p engram-dashboard --test stop_smoke -- --ignored --test-threads=1` (skipped by `#[ignore]` in the default `cargo test` — needs the daemon exe + a real process; kept as a verification asset).
+//! Run: `cargo build -p engram-dashboard-daemon --features runtime-fixtures`, then `cargo test -p engram-dashboard --test stop_smoke -- --ignored --test-threads=1` (skipped by `#[ignore]` in the default `cargo test` — needs the daemon exe + a real process; kept as a verification asset).
+//! The daemon it runs must be a `runtime-fixtures` build (ADR-0469): only that build reads `ENGRAM_RUNTIME_PREFETCH=off`, which keeps
+//! its runtime store from downloading anything. The exe is checked for the feature's marker before it is run — a plain or stale
+//! build is refused unrun, so it never initialises a data folder or starts a download.
 
 use std::path::Path;
 use std::process::{Child, Command};
@@ -9,6 +12,7 @@ use std::time::{Duration, Instant};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use engram_dashboard_daemon::runtime_wiring::{FIXTURE_MARKER, PREFETCH_ENV};
 use engram_dashboard_lib::daemon_client::shutdown::{
     stop_flight, StopOutcome, StopPlan, StopPorts,
 };
@@ -44,6 +48,81 @@ fn cargo_profile_dir(exe: &Path) -> Option<&Path> {
     exe.ancestors()
         .skip(1)
         .find(|dir| dir.parent() == Some(root))
+}
+
+/// How to build the daemon this test runs — a `runtime-fixtures` build ([`fixture_daemon`]).
+const BUILD_LINE: &str = "cargo build -p engram-dashboard-daemon --features runtime-fixtures";
+
+/// `exe` when it is a `runtime-fixtures` daemon build — the file holds the daemon's `FIXTURE_MARKER` bytes; otherwise why
+/// not, with [`BUILD_LINE`]. The file is only read, never run: a plain or stale build would initialise a data folder and, not
+/// reading `ENGRAM_RUNTIME_PREFETCH`, start downloading the runtime.
+// ADR-0469
+fn fixture_daemon(exe: &Path) -> Result<&Path, String> {
+    let bytes = std::fs::read(exe).map_err(|e| {
+        format!(
+            "daemon exe not read ({}: {e}) — first run `{BUILD_LINE}`",
+            exe.display()
+        )
+    })?;
+    let marker = FIXTURE_MARKER.as_bytes();
+    if bytes.windows(marker.len()).any(|window| window == marker) {
+        Ok(exe)
+    } else {
+        Err(format!(
+            "{} is not a runtime-fixtures build (a plain or stale daemon) — not run; first run `{BUILD_LINE}`",
+            exe.display()
+        ))
+    }
+}
+
+/// The fixture daemon of this build, or a panic naming [`BUILD_LINE`] — before anything runs it.
+fn checked_daemon_exe() -> PathBuf {
+    let exe = daemon_exe_path();
+    if let Err(why) = fixture_daemon(&exe) {
+        panic!("{why}");
+    }
+    exe
+}
+
+/// Asks the daemon on `data_dir` for `runtime.status` on the command bus and returns its answer.
+// ADR-0469
+fn runtime_status(data_dir: &Path) -> serde_json::Value {
+    use std::net::TcpStream;
+    use tokio_tungstenite::tungstenite::{self, Message};
+
+    let info = engram_dashboard_protocol::DaemonInfo::parse(
+        &std::fs::read(engram_dashboard_lib::discovery::DataLayout::new(data_dir).daemon_file())
+            .expect("daemon.json"),
+    )
+    .expect("a daemon record");
+    let stream = TcpStream::connect((info.host.as_str(), info.port)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .expect("a read timeout");
+    let (mut ws, _) =
+        tungstenite::client(format!("ws://{}:{}", info.host, info.port), stream).expect("ws");
+    let auth = serde_json::to_string(&engram_dashboard_protocol::handshake::AuthFrame::Auth {
+        token: info.token.clone(),
+        protocol_version: engram_dashboard_protocol::PROTOCOL_VERSION,
+    })
+    .unwrap();
+    let request_id = serde_json::to_value(engram_dashboard_protocol::RequestId::new()).unwrap();
+    let command = serde_json::json!({ "Command": { "envelope": {
+        "name": "runtime.status", "request_id": request_id, "owner": "daemon", "proto_ver": 1, "args": {}
+    } } });
+    ws.send(Message::Text(auth.into())).unwrap();
+    ws.send(Message::Text(command.to_string().into())).unwrap();
+    loop {
+        let Message::Text(text) = ws.read().expect("a frame") else {
+            continue;
+        };
+        let event: serde_json::Value = serde_json::from_str(&text).expect("an event");
+        if let Some(reply) = event.get("CommandReply") {
+            assert_eq!(reply["reply"]["request_id"], request_id);
+            let _ = ws.close(None);
+            return reply["reply"]["outcome"]["Ok"].clone();
+        }
+    }
 }
 
 /// Waits until `daemon.json` names a pid that is in the OS — whatever its protocol version (`daemon_status` reports an incompatible record's pid too, only `alive` is false). The data folder is a fresh temp folder, so the record can only be the daemon this test started.
@@ -162,8 +241,10 @@ fn stop_a_real_daemon(exe: &Path, record_at: RecordAt) -> Stopped {
     let data_dir = tmp.path().to_path_buf();
 
     // The debug-build daemon is a console app — it inherits stdout/stderr so with RUST_LOG=debug an Auth rejection/parse failure is visible on the console.
+    // ADR-0469: prefetch off — this build's runtime store installs nothing (an older daemon has no store and ignores it).
     let child = Command::new(exe)
         .env("ENGRAM_DATA_DIR", &data_dir)
+        .env(PREFETCH_ENV, "off")
         .spawn()
         .expect("spawn the daemon");
     let spawned = child.id();
@@ -178,6 +259,12 @@ fn stop_a_real_daemon(exe: &Path, record_at: RecordAt) -> Stopped {
             daemon_status(&data_dir)
         )
     });
+    // ADR-0469: this app's daemon installs nothing under the test's environment.
+    if record_at == RecordAt::Current {
+        let status = runtime_status(&data_dir);
+        assert_eq!(status["node"]["state"], "Unavailable", "{status}");
+        assert_eq!(status["node"]["reason"], "prefetch off", "{status}");
+    }
 
     let rt = tokio::runtime::Runtime::new().expect("a runtime for the stop flight");
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -211,12 +298,7 @@ fn stop_a_real_daemon(exe: &Path, record_at: RecordAt) -> Stopped {
 #[test]
 #[ignore = "real-process stop path round trip — needs the daemon exe (manual integration)"]
 fn stop_flight_makes_a_real_daemon_exit_gracefully() {
-    let exe = daemon_exe_path();
-    assert!(
-        exe.is_file(),
-        "daemon exe not found ({}) — first run `cargo build -p engram-dashboard-daemon`",
-        exe.display()
-    );
+    let exe = checked_daemon_exe();
     let stopped = stop_a_real_daemon(&exe, RecordAt::Current);
     let exit = stopped.exit;
     assert_eq!(
@@ -270,15 +352,12 @@ fn diag_send_with_close_mode(mode: &str) -> bool {
     use std::net::TcpStream;
     use tokio_tungstenite::tungstenite::{self, Message};
 
-    let exe = daemon_exe_path();
-    assert!(
-        exe.is_file(),
-        "daemon exe not found — cargo build -p ...-daemon"
-    );
+    let exe = checked_daemon_exe();
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = tmp.path().to_path_buf();
     let child = Command::new(&exe)
         .env("ENGRAM_DATA_DIR", &data_dir)
+        .env(PREFETCH_ENV, "off")
         .spawn()
         .unwrap();
     // Under the guard from spawn on — every panic below (publication timeout, a failed handshake) still reclaims the daemon.
@@ -339,4 +418,33 @@ fn diag_delayclose_lets_daemon_exit() {
         diag_send_with_close_mode("delayclose"),
         "does the daemon self-exit if given time to read before close"
     );
+}
+
+/// ADR-0469: a file without the marker — a plain build, a stale one, anything else — is refused with the build line, and
+/// the check only reads it.
+#[test]
+fn the_marker_scan_refuses_a_file_without_the_marker_unrun() {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let exe = tmp.path().join(format!(
+        "not-a-fixture-daemon{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    // Everything but the marker's last byte: a near miss is still a miss.
+    let marker = FIXTURE_MARKER.as_bytes();
+    let mut bytes = b"MZ plain daemon ".to_vec();
+    bytes.extend_from_slice(&marker[..marker.len() - 1]);
+    std::fs::write(&exe, &bytes).unwrap();
+    let why = fixture_daemon(&exe).expect_err("no marker");
+    assert!(why.contains(BUILD_LINE), "{why}");
+    assert_eq!(std::fs::read(&exe).unwrap(), bytes, "read, not changed");
+    let missing = fixture_daemon(&tmp.path().join("absent.exe")).expect_err("no file");
+    assert!(missing.contains(BUILD_LINE), "{missing}");
+}
+
+/// ADR-0469: the daemon this test file runs is the fixture build the build line makes.
+#[test]
+#[ignore = "needs the daemon exe built with `cargo build -p engram-dashboard-daemon --features runtime-fixtures`"]
+fn the_marker_scan_finds_the_marker_in_the_fixture_build() {
+    let exe = daemon_exe_path();
+    assert_eq!(fixture_daemon(&exe), Ok(exe.as_path()));
 }

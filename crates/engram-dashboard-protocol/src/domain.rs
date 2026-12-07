@@ -519,6 +519,73 @@ impl std::fmt::Debug for UsageStateDetail {
     }
 }
 
+// ── Plugin runtime store (ADR-0469) ──────────────────────────────────────────────────────────────
+
+/// Where one runtime entry (the pinned Node.js or an adapter) stands — the word of [`RuntimeEntry`]. Terminal: `Ready`,
+/// `Override`, `Failed` and `Unavailable`; a receiver showing a non-terminal one asks `runtime.status` again every 5 s.
+// ADR-0469
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub enum RuntimeState {
+    /// Not installed in this run — `reason` says why (no lock in this build, no Node build for this host, prefetch off).
+    Unavailable,
+    Queued,
+    Downloading,
+    Verifying,
+    Unpacking,
+    Installing,
+    /// Installed in the store — `path` is its folder.
+    Ready,
+    /// Found ready in the user's override copy — `path` is its folder.
+    Override,
+    /// `reason` says why, `url` names the origin of a failed download.
+    Failed,
+}
+
+/// One runtime entry — the same shape as a `runtime.status` row, so a receiver reads the answer and the push alike. The
+/// fields its `state` does not name are `null`.
+// ADR-0469
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct RuntimeEntry {
+    pub state: RuntimeState,
+    /// `Unavailable` · `Failed`: why, redacted — otherwise `null`.
+    pub reason: Option<String>,
+    /// `Failed`: the origin (`scheme://host[:port]`) of the download that failed — never a path; otherwise `null`.
+    pub url: Option<String>,
+    /// `Ready` · `Override`: the folder — otherwise `null`.
+    pub path: Option<String>,
+    /// `Downloading`: the bytes so far — otherwise `null`.
+    #[ts(type = "number | null")]
+    pub bytes: Option<u64>,
+    /// `Downloading`: the announced length, when the server gave one — otherwise `null`.
+    #[ts(type = "number | null")]
+    pub total: Option<u64>,
+}
+
+/// One adapter a plugin demands: the plugin id, its key in that plugin's runtime lock, and where it stands.
+// ADR-0469
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct RuntimeAdapterEntry {
+    pub plugin: String,
+    pub adapter: String,
+    pub entry: RuntimeEntry,
+}
+
+/// The runtime store's progress ([`AgentEvent::RuntimeChanged`](crate::AgentEvent::RuntimeChanged), the same value as
+/// `runtime.status`). `revision` only grows within one daemon run and starts again at 0 when the daemon restarts: a
+/// receiver keeps the largest it saw on one connection and forgets it when it reconnects.
+// ADR-0469
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct RuntimeSnapshot {
+    #[ts(type = "number")]
+    pub revision: u64,
+    pub node: RuntimeEntry,
+    pub adapters: Vec<RuntimeAdapterEntry>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -878,5 +945,42 @@ mod tests {
                 r#"{ "kind": "Rejected", retry_in_secs: number, detail: UsageStateDetail | null, }"#,
             )
         );
+    }
+
+    /// The runtime snapshot's TS shape uses `number` for its counts, as the usage sheet does.
+    // ADR-0469
+    #[test]
+    fn runtime_ts_shapes_use_number_for_every_count() {
+        for decl in [
+            RuntimeSnapshot::decl(),
+            RuntimeEntry::decl(),
+            RuntimeAdapterEntry::decl(),
+        ] {
+            assert!(!decl.contains("bigint"), "{decl}");
+        }
+        assert!(RuntimeSnapshot::decl().contains("revision: number,"));
+        let entry = RuntimeEntry::decl();
+        assert!(entry.contains("bytes: number | null"), "{entry}");
+        assert!(entry.contains("total: number | null"), "{entry}");
+    }
+
+    /// The state travels as a bare word and the fields it does not name as `null`.
+    // ADR-0469
+    #[test]
+    fn a_runtime_entry_is_a_word_and_nullable_fields() {
+        let entry = RuntimeEntry {
+            state: RuntimeState::Failed,
+            reason: Some("HTTP status 404".to_owned()),
+            url: Some("https://nodejs.org".to_owned()),
+            path: None,
+            bytes: None,
+            total: None,
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        assert_eq!(
+            json,
+            r#"{"state":"Failed","reason":"HTTP status 404","url":"https://nodejs.org","path":null,"bytes":null,"total":null}"#
+        );
+        assert_eq!(serde_json::from_str::<RuntimeEntry>(&json).unwrap(), entry);
     }
 }

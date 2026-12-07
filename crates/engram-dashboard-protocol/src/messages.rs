@@ -9,7 +9,7 @@ use ts_rs::TS;
 
 use crate::domain::{
     AgentBackendKind, AgentInfo, AgentProfile, AgentSpawnCommand, AgentStatus, Capabilities,
-    EnvelopeFormat, RestoreReport, SnapshotChunk, UsageLimitSnapshot,
+    EnvelopeFormat, RestoreReport, RuntimeSnapshot, SnapshotChunk, UsageLimitSnapshot,
 };
 use crate::ids::{AgentId, OwnerToken, ProfileId, RequestId};
 
@@ -558,6 +558,16 @@ pub enum AgentEvent {
     HarnessesChanged {
         #[ts(type = "number")]
         revision: u64,
+    },
+
+    /// The plugin runtime store changed — a broadcast to every connection carrying the whole snapshot, the same value
+    /// `runtime.status` answers. Pushes are coalesced: a download count at most every 250 ms per entry, every state change at
+    /// once, and the snapshot once more 1 s after an entry reaches a terminal state (the settle push). A receiver keeps the
+    /// largest `revision` and asks `runtime.status` again on every (re)connect — a connection the daemon skipped while its
+    /// queue was full gets none, and the revision starts again at 0 when the daemon restarts.
+    // ADR-0469
+    RuntimeChanged {
+        snapshot: RuntimeSnapshot,
     },
 
     /// GetSnapshot response (dedicated reply) — the replay buffer snapshot at that moment.
@@ -1663,12 +1673,55 @@ mod tests {
     /// `HarnessesChanged` is a broadcast carrying only its revision; it and the launch union bumped the version to 10.
     // ADR-0441
     #[test]
-    fn harnesses_changed_carries_its_revision_and_the_version_is_10() {
+    fn harnesses_changed_carries_its_revision() {
         let json = serde_json::to_string(&AgentEvent::HarnessesChanged { revision: 7 }).unwrap();
         assert_eq!(json, r#"{"HarnessesChanged":{"revision":7}}"#);
         let back: AgentEvent = serde_json::from_str(&json).unwrap();
         assert!(matches!(back, AgentEvent::HarnessesChanged { revision: 7 }));
-        assert_eq!(crate::PROTOCOL_VERSION, 10);
+    }
+
+    /// `RuntimeChanged` is a broadcast carrying the whole runtime snapshot; it bumped the version to 11.
+    // ADR-0469
+    #[test]
+    fn runtime_changed_carries_the_snapshot_and_the_version_is_11() {
+        use crate::{RuntimeAdapterEntry, RuntimeEntry, RuntimeState};
+        let entry = |state, path: Option<&str>| RuntimeEntry {
+            state,
+            reason: None,
+            url: None,
+            path: path.map(str::to_owned),
+            bytes: None,
+            total: None,
+        };
+        let snapshot = RuntimeSnapshot {
+            revision: 3,
+            node: entry(RuntimeState::Ready, Some("/rt/node")),
+            adapters: vec![RuntimeAdapterEntry {
+                plugin: "p".to_owned(),
+                adapter: "a".to_owned(),
+                entry: RuntimeEntry {
+                    bytes: Some(5),
+                    total: Some(9),
+                    ..entry(RuntimeState::Downloading, None)
+                },
+            }],
+        };
+        let json = serde_json::to_string(&AgentEvent::RuntimeChanged {
+            snapshot: snapshot.clone(),
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            concat!(
+                r#"{"RuntimeChanged":{"snapshot":{"revision":3,"#,
+                r#""node":{"state":"Ready","reason":null,"url":null,"path":"/rt/node","bytes":null,"total":null},"#,
+                r#""adapters":[{"plugin":"p","adapter":"a","entry":{"state":"Downloading","reason":null,"url":null,"#,
+                r#""path":null,"bytes":5,"total":9}}]}}}"#,
+            )
+        );
+        let back: AgentEvent = serde_json::from_str(&json).unwrap();
+        assert!(matches!(back, AgentEvent::RuntimeChanged { snapshot: s } if s == snapshot));
+        assert_eq!(crate::PROTOCOL_VERSION, 11);
     }
 
     /// An old daemon's failure has no `created_agent_id` and reads as "nothing created"; `None` keeps the old bytes.
