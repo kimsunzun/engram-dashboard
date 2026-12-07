@@ -11,7 +11,9 @@ description = "Engram Dashboard agent core — AgentManager·OutputCore·AgentTr
 #   Cargo.toml [dev-dependencies] below) → the feature request is only in the dev graph and is not unified into the production daemon binary.
 #   The agent's own in-crate tests do not use this seam, so plain `cargo test -p ...-agent` is unaffected too.
 # ★test-support (ADR-0469)★: the runtime store's lock parsers accept an `http` URL on a loopback IP (the tests' local file and
-#   registry servers); without it `base_url` and `registry` must be `https`. Default OFF — only this crate's self-dev-dependency
+#   registry servers); without it `base_url` and `registry` must be `https`. It also opens the downloader's test client
+#   `runtime::fetch::HttpFetcher::for_tests` — a trust anchor of the test's choosing instead of the OS store, ureq's
+#   https-only off, `http` hops on a loopback IP when the target is `http` — and `Cancel::waiters`. Default OFF — only this crate's self-dev-dependency
 #   below turns it on, so `cargo test -p engram-dashboard-agent` has it without a --features flag and the production graphs do
 #   not; a CI gate measures the daemon, shell and CLI graphs (`.github/workflows/ci.yml`). The daemon reaches it only through
 #   its own test feature (S52.4 chunk 6), never from `[dependencies]`.
@@ -64,6 +66,16 @@ toml = { version = "1.1", default-features = false, features = ["std", "serde", 
 #   already in the lock file (wasmtime-wasi and rmcp pull them in) — no new package.
 url = "2.5"
 base64 = "0.22"
+# ADR-0469: the runtime store's downloader (`runtime/fetch.rs`). ureq's default features take the aws-lc-rs provider (a
+#   C/cmake build) and webpki-roots (a licence outside the licence gate's list), so they are off: rustls without a
+#   provider plus the OS trust store, and rustls with only ring, which fetch.rs hands to ureq. The minor is pinned because
+#   3.6.0 changed the default provider; a bump re-runs the async-runtime gate (gate 7) and the licence gate.
+ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# ADR-0469: unpacking the pinned Node.js archive (`runtime/unpack.rs`) — a zip on Windows, a tar.gz elsewhere.
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
+tar = "0.4"
+flate2 = "1"
 
 # Turns on the harness-only executor (`engram_dashboard_command::testing::block_on`) only in test builds —
 #   the feature request is only in the dev graph, so it is not unified into production binaries.

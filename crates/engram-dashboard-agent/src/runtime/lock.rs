@@ -57,8 +57,8 @@ pub enum LockError {
     Version,
 }
 
-/// The host lock, checked.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The host lock, checked. `Debug` shows the base URL's origin only — its path may hold a mirror's token.
+#[derive(Clone, PartialEq, Eq)]
 pub struct HostLock {
     /// `<major>.<minor>.<patch>` — also a folder name in the store.
     pub version: String,
@@ -133,11 +133,16 @@ fn parse_host_lock(text: &str, loopback_http: bool) -> Result<HostLock, LockErro
         check_key("platform key", &key)?;
         let field = |name: &str| format!("node.artifacts.{key}.{name}");
         // The name the Node.js dist gives this key's archive, so a row cannot pin another platform's or version's file.
-        let stem = format!("node-v{}-{key}", node.version);
-        if a.file != format!("{stem}.zip") && a.file != format!("{stem}.tar.gz") {
+        //   ADR-0469: a zip on Windows, a tar.gz elsewhere — a zip carries no unix mode, so its `bin/node` would not run.
+        let ending = if key.starts_with("win-") {
+            "zip"
+        } else {
+            "tar.gz"
+        };
+        if a.file != format!("node-v{}-{key}.{ending}", node.version) {
             return Err(LockError::Path {
                 field: field("file"),
-                why: "is not node-v<version>-<key>.zip or .tar.gz",
+                why: "is not node-v<version>-<key>.zip (win-* keys) or .tar.gz (other keys)",
             });
         }
         check_relative_path(&field("node"), &a.node)?;
@@ -173,13 +178,32 @@ pub struct PluginLock {
 /// A plugin lock's checked registry: ends in `/`, `https` (or `http` on a loopback IP under the `test-support` allowance).
 /// Only [`PluginLock::parse`] makes one, so [`validate_npm_pair`] never sees a URL that skipped that check. Every
 /// tarball in the adapters' npm locks must be on its origin.
+/// `Debug` shows the origin only.
 // ADR-0469
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Registry(Url);
 
 impl Registry {
     pub fn url(&self) -> &Url {
         &self.0
+    }
+}
+
+impl std::fmt::Debug for Registry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Registry")
+            .field(&self.0.origin().ascii_serialization())
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for HostLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostLock")
+            .field("version", &self.version)
+            .field("base_origin", &self.base_url.origin().ascii_serialization())
+            .field("artifacts", &self.artifacts)
+            .finish()
     }
 }
 
@@ -303,7 +327,7 @@ fn check_base_url(field: &str, raw: &str, loopback_http: bool) -> Result<Url, Lo
 }
 
 /// A literal loopback IP only — a name such as `localhost` resolves through the hosts file.
-fn is_loopback_ip(url: &Url) -> bool {
+pub(crate) fn is_loopback_ip(url: &Url) -> bool {
     match url.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
@@ -371,7 +395,7 @@ fn check_relative_path(field: &str, path: &str) -> Result<(), LockError> {
 /// Windows device name (`nul`, `com1.txt` — the platform crate's rule), not ending in `.` or ` ` (which Windows strips),
 /// and free of control characters and `< > : " | ? *`. Applied on every OS, because a lock and the store layout it names
 /// travel between hosts.
-fn is_portable_segment(segment: &str) -> bool {
+pub(crate) fn is_portable_segment(segment: &str) -> bool {
     segment.encode_utf16().count() <= 255
         && !is_reserved_device_name(segment)
         && !segment.ends_with(['.', ' '])
@@ -455,15 +479,29 @@ pub enum NpmRefusal {
     BadField { entry: String, field: &'static str },
 }
 
-/// An adapter's lock, validated: every entry npm can install, with what the store needs to fetch it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An adapter's lock, validated: every entry npm can install, with what the store needs to fetch it. `Debug` shows the
+/// entries as `<path>@<version>`, never their URLs.
+#[derive(Clone, PartialEq, Eq)]
 pub struct NpmLock {
     entries: Vec<LockEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl std::fmt::Debug for NpmLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(
+                self.entries
+                    .iter()
+                    .map(|e| format!("{}@{}", e.path, e.version)),
+            )
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct LockEntry {
     path: String,
+    version: String,
     url: Url,
     sha512: [u8; 64],
     optional: bool,
@@ -471,12 +509,24 @@ struct LockEntry {
     cpu: Vec<String>,
 }
 
-/// One tarball the store fetches before npm runs: the lock entry, its URL and the sha512 the bytes must match.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One tarball the store fetches before npm runs: the lock entry, its version, its URL and the sha512 the bytes must match.
+/// `Debug` shows `<entry>@<version>` and the URL's origin, never its path.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Tarball {
     pub entry: String,
+    /// A plain SemVer version, as the lock pins it.
+    pub version: String,
     pub url: Url,
     pub sha512: [u8; 64],
+}
+
+impl std::fmt::Debug for Tarball {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tarball")
+            .field("entry", &format!("{}@{}", self.entry, self.version))
+            .field("origin", &self.url.origin().ascii_serialization())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The host as npm's `os` / `cpu` lock fields name it (`process.platform` / `process.arch`).
@@ -513,6 +563,7 @@ impl NpmLock {
             })
             .map(|e| Tarball {
                 entry: e.path.clone(),
+                version: e.version.clone(),
                 url: e.url.clone(),
                 sha512: e.sha512,
             })
@@ -665,13 +716,10 @@ fn check_entry(path: &str, entry: &Value, registry: &Url) -> Result<LockEntry, N
         flag(name)?;
     }
     let optional = flag("optional")?;
-    if !entry
-        .get("version")
-        .and_then(Value::as_str)
-        .is_some_and(is_plain_version)
-    {
-        return Err(bad_field("version"));
-    }
+    let version = match entry.get("version").and_then(Value::as_str) {
+        Some(version) if is_plain_version(version) => version.to_owned(),
+        _ => return Err(bad_field("version")),
+    };
     // npm writes `name` for an aliased package (the entry folder is the alias, `name` the real package).
     if entry
         .get("name")
@@ -718,6 +766,7 @@ fn check_entry(path: &str, entry: &Value, registry: &Url) -> Result<LockEntry, N
     };
     Ok(LockEntry {
         path: path.to_owned(),
+        version,
         url,
         sha512: parse_sha512_integrity(path, integrity)?,
         optional,
@@ -902,9 +951,10 @@ fn is_package_name(name: &str) -> bool {
     }
 }
 
-/// A lock's key, entry path or dependency name as an error may show it: a fixed placeholder unless every character is
-/// one of `A-Z a-z 0-9 - _ . @ / ~` (so never a URL — no `:`); then the first 64 characters, with `…` when cut.
-fn shown(raw: &str) -> String {
+/// A lock's key, entry path or dependency name, or an archive entry's path, as an error may show it: a fixed placeholder
+/// unless every character is one of `A-Z a-z 0-9 - _ . @ / ~` (so never a URL — no `:`); then the first 64 characters,
+/// with `…` when cut.
+pub(crate) fn shown(raw: &str) -> String {
     let plain = raw
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | '/' | '~'));
@@ -1159,11 +1209,61 @@ bin = "node_modules/one/dist/index.js"
                 matches!(
                     host_with("\"node-v24.23.0-win-x64.zip\"", &format!("{bad:?}")),
                     Err(LockError::Path {
-                        why: "is not node-v<version>-<key>.zip or .tar.gz",
+                        why:
+                            "is not node-v<version>-<key>.zip (win-* keys) or .tar.gz (other keys)",
                         ..
                     })
                 ),
                 "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn debug_shows_origins_never_url_paths() {
+        let mut lock = HostLock::parse(HOST).expect("host lock");
+        lock.base_url = Url::parse("https://mirror.example/SECRET-TOKEN/dist/").unwrap();
+        let text = format!("{lock:?}");
+        assert!(
+            !text.contains("SECRET-TOKEN") && text.contains("https://mirror.example"),
+            "{text}"
+        );
+        let tarball = Tarball {
+            entry: "node_modules/pkg".into(),
+            version: "1.0.0".into(),
+            url: Url::parse("https://mirror.example/SECRET-TOKEN/pkg/-/pkg-1.0.0.tgz").unwrap(),
+            sha512: [0; 64],
+        };
+        let text = format!("{tarball:?}");
+        assert!(
+            !text.contains("SECRET-TOKEN") && text.contains("node_modules/pkg@1.0.0"),
+            "{text}"
+        );
+        let registry = Registry(Url::parse("https://mirror.example/SECRET-TOKEN/").unwrap());
+        assert!(!format!("{registry:?}").contains("SECRET-TOKEN"));
+    }
+
+    #[test]
+    fn host_lock_takes_a_zip_only_for_windows_keys_and_a_tar_gz_only_for_the_others() {
+        let row = |key: &str, file: &str| {
+            format!(
+                "[node]\nversion = \"24.23.0\"\nbase_url = \"https://nodejs.org/dist/\"\n[node.artifacts.{key}]\nfile = \"{file}\"\nsha256 = \"{}\"\nnode = \"node\"\nnpm_cli = \"npm-cli.js\"\n",
+                "0".repeat(64)
+            )
+        };
+        assert!(HostLock::parse(&row("win-x64", "node-v24.23.0-win-x64.zip")).is_ok());
+        assert!(HostLock::parse(&row("linux-x64", "node-v24.23.0-linux-x64.tar.gz")).is_ok());
+        for (key, file) in [
+            ("win-x64", "node-v24.23.0-win-x64.tar.gz"),
+            ("linux-x64", "node-v24.23.0-linux-x64.zip"),
+            ("darwin-arm64", "node-v24.23.0-darwin-arm64.zip"),
+        ] {
+            assert!(
+                matches!(
+                    HostLock::parse(&row(key, file)),
+                    Err(LockError::Path { .. })
+                ),
+                "{key}: {file}"
             );
         }
     }

@@ -1024,8 +1024,9 @@ jobs:
           echo "PASS"
 
       # ADR-0469 · the same axis as the base · platform · plugin-host test-support steps above: the agent's test feature
-      #   `test-support` (the runtime lock parsers accept `http` on a loopback IP — the tests' local servers) is turned on only by
-      #   that crate's self-dev-dependency. The workspace uses `resolver = "2"`, so the dev graph's feature does not reach a
+      #   `test-support` (the runtime lock parsers accept `http` on a loopback IP — the tests' local servers; the downloader's
+      #   test client `HttpFetcher::for_tests` takes a custom trust anchor, turns ureq's https-only off and follows `http` hops
+      #   on a loopback IP) is turned on only by that crate's self-dev-dependency. The workspace uses `resolver = "2"`, so the dev graph's feature does not reach a
       #   production build — this step catches someone turning it on in a `[dependencies]` line or a default feature. It reads
       #   the normal · build graphs (resolved, not a manifest grep) of the three that produce production binaries: the daemon and
       #   the CLI link the agent, and the shell must not hold it at all ("nothing to print" — shell gate 1 keeps it out). No

@@ -179,7 +179,7 @@ Confidence: certain for names, versions, engines, bin and deps (registry JSON). 
     - Extraction checks the flag per entry.
     - npm: the npm step owns the `Child` and its `TreeRoot`. It polls `try_wait` every 100 ms against the cancel flag and its deadline; on either it calls `TreeRoot::kill(&mut child)` (`spawn.rs:142`, needs `&mut Child`) and then `wait()` to reap.
   - The worker is a **detached std thread**. It never holds process exit: Rust ends the process when `main` returns, whatever other threads are doing. It signals its own exit on a channel.
-  - `shutdown()` is split in two. `cancel()` sets the flag, stops listener calls (the `runtime-notify` thread delivers nothing after it) and returns at once. `wait_exit(timeout)` blocks with `recv_timeout` until **both** the worker and `runtime-notify` have signalled their exit. The worst case left running is one blocking read or resolve (≤ 30 s), inside the detached thread.
+  - `shutdown()` is split in two. `cancel()` sets the flag, stops listener calls (the `runtime-notify` thread delivers nothing after it) and returns at once. `wait_exit(timeout)` blocks with `recv_timeout` until **both** the worker and `runtime-notify` have signalled their exit. The worst case left running is one blocking request step inside the detached thread (bounds as M17).
 - **Ports.** A `Fetcher` (ureq / fake) and an `Installer` (npm / fake); `on_change(listener)` as in `HarnessRegistry::on_change`.
 - **Push coalescing.** At most one `Downloading` update per entry per 250 ms. Every state change (and the final byte count) is sent at once.
 - **Notify thread.** A second named std thread, `runtime-notify`, owned by the store, delivers `on_change` and runs the coalescing and the 1 s settle timer on a condvar wait with a timeout (the agent crate has no async runtime). Listeners therefore never run on the worker, and the timer fires while the worker is blocked in a download.
@@ -279,7 +279,7 @@ About 40–55 files in total. Chunk 6 is the widest (protocol + daemon + agent c
 - **M14** connect 30 s, per-read 30 s, total download 15 min, npm 10 min.
 - **M15** pins: Node 24.23.0 (spike major; maintenance to 2028-04-30) or Active LTS 26.14.0; claude-agent-acp 0.115.0 (or spike 0.114.0); codex-acp 2.13.0.
 - **M16** the test seam (chunk 6): `RuntimeBoot`. `base_url_override`, `demands_override` and the test envs `ENGRAM_RUNTIME_PREFETCH=off` / `ENGRAM_RUNTIME_TEST_LOCK` exist only under the daemon's `runtime-fixtures` feature. Test keys do not go into the user-facing `runtime.toml`.
-- **M17** shutdown bound: `cancel()`, then `wait_exit(5 s)` from a plain std thread; the worker is a detached std thread. Process exit never waits on it; the worst case is one blocking read or resolve (≤ 30 s), dropped at process exit.
+- **M17** shutdown bound: `cancel()`, then `wait_exit(5 s)` from a plain std thread; the worker is a detached std thread. Process exit never waits on it; the worst case before the next cancel check is one request (resolve 10 s + connect 30 s + send 30 s + headers 30 s = 100 s) or one body read; 30 s bounds each I/O, but a body read that keeps making transport progress (framing) is bounded only by the remaining 15 min total deadline (chunk 2 review). Dropped at process exit.
 
 ## 6. Risks and what QA must cover
 
