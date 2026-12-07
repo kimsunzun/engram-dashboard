@@ -1,13 +1,17 @@
-//! The seam's routing with a fake dialog and a fake app route: what goes to the dialog and when, what comes back, and what is withdrawn.
+//! The seam's routing with a fake dialog and a fake app route: what goes to the dialog or the app and when, what comes back, and what
+//!   is withdrawn.
 
+use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
-use engram_dashboard_base::time::{ManualClock, SystemClock};
 use engram_dashboard_platform::approval::ApprovalAnswer;
+use engram_dashboard_transport::testing::ManualClock;
+use engram_dashboard_transport::SystemClock;
 
 use super::fakes::{
-    next_dialog, no_dialog, FakeApp, FakeDialogs, FakeLanguage, Shown, PATIENCE, QUIET,
+    eventually, next_dialog, no_dialog, runtime, FakeApp, FakeDialogs, FakeLanguage, Shown,
+    PATIENCE, QUIET,
 };
 use super::*;
 
@@ -45,6 +49,14 @@ struct Rig {
     answers: Receiver<(QuestionId, Answer)>,
     app: Arc<FakeApp>,
     language: Arc<FakeLanguage>,
+    /// Calls of the shown-set callback so far.
+    shown_set: Arc<AtomicUsize>,
+}
+
+impl Rig {
+    fn shown_set(&self) -> usize {
+        self.shown_set.load(Ordering::SeqCst)
+    }
 }
 
 fn rig_with(clock: Arc<dyn Clock>) -> Rig {
@@ -53,13 +65,19 @@ fn rig_with(clock: Arc<dyn Clock>) -> Rig {
     let language = Arc::new(FakeLanguage::default());
     let (tx, answers) = mpsc::channel();
     let tx = Mutex::new(tx);
+    let shown_set = Arc::new(AtomicUsize::new(0));
+    let rings = shown_set.clone();
     let ask = AskUser::start(
         dialogs.clone(),
         app.clone(),
         language.clone(),
         clock,
+        &runtime(),
         Box::new(move |id, answer| {
             let _ = tx.lock().unwrap().send((id, answer));
+        }),
+        Box::new(move || {
+            rings.fetch_add(1, Ordering::SeqCst);
         }),
     );
     Rig {
@@ -69,6 +87,7 @@ fn rig_with(clock: Arc<dyn Clock>) -> Rig {
         answers,
         app,
         language,
+        shown_set,
     }
 }
 
@@ -92,6 +111,33 @@ fn no_answer(rig: &Rig) {
     if let Ok(answer) = rig.answers.recv_timeout(QUIET) {
         panic!("no answer should come back, but {answer:?} did");
     }
+}
+
+/// The checkpoint for the app route: the app picker has passed over every change so far (its timer armed, its callback called).
+fn app_settled(rig: &Rig) {
+    eventually("the app picker passed over every change", || {
+        rig.ask.app_settled()
+    });
+}
+
+/// The checkpoint for both routes: the app picker as above, and the dialog thread waiting with no dialog shown.
+fn settled(rig: &Rig) {
+    app_settled(rig);
+    eventually("the dialog thread passed over every change", || {
+        rig.ask.dialog_settled()
+    });
+}
+
+/// The app starts taking the questions, and says so.
+fn attach(rig: &Rig) {
+    rig.app.set_present(true);
+    rig.ask.route_changed();
+}
+
+/// The app stops taking the questions, and says so.
+fn detach(rig: &Rig) {
+    rig.app.set_present(false);
+    rig.ask.route_changed();
 }
 
 #[test]
@@ -130,12 +176,16 @@ fn closing_the_dialog_without_a_choice_is_a_deny() {
     assert_eq!(next_answer(&rig), (1, Answer::Deny));
 }
 
+/// ADR-0468 d5: the app showed the question, which charged its kind's clock — the dialog takes it a minute after that showing.
 #[test]
 fn while_the_app_shows_the_slot_no_dialog_opens_and_hiding_it_reroutes_to_the_dialog() {
-    let rig = rig();
+    let clock = Arc::new(ManualClock::new());
+    let rig = rig_with(clock.clone());
     rig.app.set_present(true);
     rig.ask.ask(1, question("a", "q1"));
     no_dialog(&rig.shown);
+    app_settled(&rig);
+    clock.advance(DIALOG_RATE);
 
     rig.app.set_present(false);
     rig.ask.route_changed();
@@ -224,11 +274,15 @@ fn an_app_only_question_is_never_shown_in_the_dialog() {
 
 #[test]
 fn the_waiting_count_reads_in_the_plural() {
-    let rig = rig();
+    let clock = Arc::new(ManualClock::new());
+    let rig = rig_with(clock.clone());
     rig.app.set_present(true);
     for id in 1..=3 {
         rig.ask.ask(id, question("a", &format!("q{id}")));
     }
+    // The app showed the first, which charged the kind's clock (ADR-0468 d5).
+    app_settled(&rig);
+    clock.advance(DIALOG_RATE);
     rig.app.set_present(false);
     rig.ask.route_changed();
     let shown = next_dialog(&rig.shown);
@@ -312,11 +366,15 @@ fn stopping_dismisses_the_open_dialog() {
 ///   waiting count follows it too.
 #[test]
 fn a_dialog_speaks_the_language_the_shell_set() {
-    let rig = rig();
+    let clock = Arc::new(ManualClock::new());
+    let rig = rig_with(clock.clone());
     rig.language.set(Lang::Ko);
     rig.app.set_present(true);
     rig.ask.ask(1, question("a", "q1"));
     rig.ask.ask(2, question("b", "q2"));
+    // The app showed the first, which charged its kind's clock (ADR-0468 d5).
+    app_settled(&rig);
+    clock.advance(DIALOG_RATE);
     rig.app.set_present(false);
     rig.ask.route_changed();
     let shown = next_dialog(&rig.shown);
@@ -338,12 +396,13 @@ fn hiding_the_slot_always_reaches_the_dialog() {
     let clock = Arc::new(ManualClock::new());
     let rig = rig_with(clock.clone());
     for round in 0..50u64 {
-        // Each round's dialog is a new one of the same kind — let the rate limit pass.
-        clock.advance(DIALOG_RATE);
         rig.app.set_present(true);
         rig.ask.ask(round, question("a", &format!("q{round}")));
         rig.ask.route_changed();
         rig.app.set_present(false);
+        // Each round's question is a new one of the same kind, shown by the last dialog and maybe by the app while it took the
+        //   questions (never after: the route is off) — let the rate limit pass.
+        clock.advance(DIALOG_RATE);
         rig.ask.route_changed();
         let shown = next_dialog(&rig.shown);
         assert_eq!(shown.heading, format!("q{round}"));
@@ -416,6 +475,8 @@ fn a_question_left_unanswered_in_the_app_waits_there() {
     rig.app.set_present(true);
     rig.ask.ask(1, question("a", "q1"));
     no_dialog(&rig.shown);
+    // The app showed it before the clock moves (its showing charged the kind's clock).
+    app_settled(&rig);
 
     clock.advance(DIALOG_RATE * 10);
     rig.ask.route_changed();
@@ -424,4 +485,291 @@ fn a_question_left_unanswered_in_the_app_waits_there() {
     rig.app.set_present(false);
     rig.ask.route_changed();
     assert_eq!(next_dialog(&rig.shown).heading, "q1");
+}
+
+// ── the app route's own pick (ADR-0468 d3) ──
+
+/// No desktop ends the dialog for the run, not the app: with the route on the app a question is still shown there.
+#[test]
+fn without_a_desktop_the_app_still_shows_a_question() {
+    let clock = Arc::new(ManualClock::new());
+    let rig = rig_with(clock.clone());
+    rig.dialogs.without_desktop();
+    rig.ask.ask(1, question("a", "q1"));
+    eventually("the dialog found no desktop", || {
+        rig.dialogs.asked() == 1 && rig.ask.dialog_settled()
+    });
+    attach(&rig);
+    rig.ask.ask(2, question("b", "q2"));
+    app_settled(&rig);
+    // q1's kind was charged by the dialog's try a moment ago; q2's kind was never shown.
+    assert_eq!(rig.ask.app_showing(), Some(2));
+    assert_eq!(rig.dialogs.asked(), 1, "no dialog is tried again");
+}
+
+/// The app picker does not wait for the dialog thread: while a dialog blocks on one question, a question asked on the app route is
+///   shown there — and never the one the dialog shows, even once its kind's clock allows it.
+#[test]
+fn while_a_dialog_blocks_the_app_shows_other_questions_never_the_dialogs() {
+    let clock = Arc::new(ManualClock::new());
+    let rig = rig_with(clock.clone());
+    rig.ask.ask(1, question("a", "q1"));
+    let _dialog = next_dialog(&rig.shown);
+    attach(&rig);
+    rig.ask.ask(2, question("b", "q2"));
+    app_settled(&rig);
+    assert_eq!(rig.ask.app_showing(), Some(2));
+    assert_eq!(rig.ask.showing(), Some(1), "the dialog still blocks");
+
+    rig.ask.withdraw(2);
+    clock.advance(DIALOG_RATE);
+    rig.ask.ask(3, question("c", "q3"));
+    app_settled(&rig);
+    assert_eq!(
+        rig.ask.app_showing(),
+        Some(3),
+        "q1 is older and its kind's clock allows it, but its dialog shows it"
+    );
+}
+
+/// The app picker's own rate timer shows the next question when its kind's minute is up — with no other wake-up, while the dialog
+///   thread blocks in a dialog.
+#[test]
+fn the_app_pickers_timer_shows_the_next_question_while_a_dialog_blocks() {
+    let clock = Arc::new(ManualClock::new());
+    let rig = rig_with(clock.clone());
+    rig.ask.ask(1, question("a", "q1"));
+    let _dialog = next_dialog(&rig.shown);
+    attach(&rig);
+    rig.ask.ask(2, question("b", "q2"));
+    app_settled(&rig);
+    assert_eq!(rig.ask.app_showing(), Some(2));
+    rig.ask.withdraw(2);
+    rig.ask.ask(3, question("b", "q3"));
+    app_settled(&rig);
+    assert_eq!(
+        rig.ask.app_showing(),
+        None,
+        "its kind was shown under a minute ago"
+    );
+    assert_eq!(clock.sleepers(), 1, "the picker's rate timer is armed");
+
+    clock.advance(DIALOG_RATE);
+    eventually("the timer showed the next question", || {
+        rig.ask.app_showing() == Some(3)
+    });
+    assert_eq!(rig.ask.showing(), Some(1), "the dialog thread still blocks");
+}
+
+/// Handoff: the app arrives while a dialog shows a question, and that dialog ends without an answer (no desktop, or an error) — the
+///   question becomes the app's once its kind's clock allows (the dialog's showing charged it).
+#[test]
+fn a_question_whose_dialog_ends_unanswered_goes_to_the_app_at_its_kinds_pace() {
+    for ending in ["no desktop", "an error"] {
+        let clock = Arc::new(ManualClock::new());
+        let rig = rig_with(clock.clone());
+        rig.ask.ask(1, question("a", "q1"));
+        let dialog = next_dialog(&rig.shown);
+        attach(&rig);
+        app_settled(&rig);
+        assert_eq!(
+            rig.ask.app_showing(),
+            None,
+            "{ending}: the dialog's question is not the app's"
+        );
+
+        match ending {
+            "no desktop" => dialog.answer(ApprovalAnswer::NoDesktop),
+            _ => dialog.fail(),
+        }
+        eventually("the dialog ended", || rig.ask.showing().is_none());
+        app_settled(&rig);
+        assert_eq!(
+            rig.ask.app_showing(),
+            None,
+            "{ending}: its kind was shown under a minute ago"
+        );
+        clock.advance(DIALOG_RATE);
+        eventually("the app shows it", || rig.ask.app_showing() == Some(1));
+        no_answer(&rig);
+    }
+}
+
+/// ADR-0468 d4: an app-only question is shown on the app route; when the route drops it stays open and never reaches the dialog, and
+///   the app shows it again when it returns.
+#[test]
+fn an_app_only_question_stays_open_for_the_app_when_the_route_drops() {
+    let clock = Arc::new(ManualClock::new());
+    let rig = rig_with(clock.clone());
+    attach(&rig);
+    rig.ask.ask(1, app_only("incoming", "card"));
+    app_settled(&rig);
+    assert_eq!(rig.ask.app_showing(), Some(1));
+
+    detach(&rig);
+    clock.advance(DIALOG_RATE);
+    rig.ask.route_changed();
+    settled(&rig);
+    assert_eq!(rig.ask.app_showing(), None, "the slot goes with the route");
+    assert_eq!(rig.dialogs.asked(), 0, "never the dialog's");
+    assert!(
+        lock(&rig.ask.shared.state).open.contains_key(&1),
+        "still open"
+    );
+
+    attach(&rig);
+    app_settled(&rig);
+    assert_eq!(rig.ask.app_showing(), Some(1), "shown again in the app");
+}
+
+/// ADR-0468 d3: the shown-set callback rings on every change of the app-shown question — shown, shown by the rate timer, withdrawn
+///   (answered in the app), released with the route — and not on a pass that changes nothing shown.
+#[test]
+fn the_shown_set_callback_rings_when_the_app_shown_question_changes() {
+    let clock = Arc::new(ManualClock::new());
+    let rig = rig_with(clock.clone());
+    attach(&rig);
+    rig.ask.ask(1, question("a", "q1"));
+    app_settled(&rig);
+    assert_eq!(
+        (rig.ask.app_showing(), rig.shown_set()),
+        (Some(1), 1),
+        "shown"
+    );
+
+    rig.ask.ask(2, question("a", "q2"));
+    app_settled(&rig);
+    assert_eq!(
+        rig.shown_set(),
+        1,
+        "a question held back changes nothing shown"
+    );
+
+    rig.ask.withdraw(1);
+    app_settled(&rig);
+    assert_eq!(
+        (rig.ask.app_showing(), rig.shown_set()),
+        (None, 2),
+        "withdrawn; q2's kind was shown under a minute ago"
+    );
+
+    clock.advance(DIALOG_RATE);
+    eventually("the timer showed q2", || rig.ask.app_showing() == Some(2));
+    app_settled(&rig);
+    assert_eq!(rig.shown_set(), 3, "shown by the rate timer");
+
+    detach(&rig);
+    app_settled(&rig);
+    assert_eq!(
+        (rig.ask.app_showing(), rig.shown_set()),
+        (None, 4),
+        "released with the route"
+    );
+}
+
+/// One app slot: a second question waits while the first is shown, though its kind's clock allows it; it is shown once the first is
+///   withdrawn.
+#[test]
+fn the_app_shows_one_question_at_a_time() {
+    let clock = Arc::new(ManualClock::new());
+    let rig = rig_with(clock.clone());
+    attach(&rig);
+    rig.ask.ask(1, question("a", "q1"));
+    rig.ask.ask(2, question("b", "q2"));
+    app_settled(&rig);
+    assert_eq!(rig.ask.app_showing(), Some(1), "oldest first");
+    // Another pass over the same state keeps the shown one.
+    rig.ask.route_changed();
+    app_settled(&rig);
+    assert_eq!(rig.ask.app_showing(), Some(1), "the slot stays occupied");
+
+    rig.ask.withdraw(1);
+    app_settled(&rig);
+    assert_eq!(rig.ask.app_showing(), Some(2));
+}
+
+/// ADR-0468 d5: the question the app showed reaches the OS dialog after the route drops only when its kind's clock allows — a minute
+///   after the app showed it.
+#[test]
+fn a_question_the_app_showed_reaches_the_dialog_a_minute_after_that_showing() {
+    let clock = Arc::new(ManualClock::new());
+    let rig = rig_with(clock.clone());
+    attach(&rig);
+    rig.ask.ask(1, question("a", "q1"));
+    app_settled(&rig);
+    assert_eq!(rig.ask.app_showing(), Some(1));
+
+    detach(&rig);
+    settled(&rig);
+    assert_eq!(rig.dialogs.asked(), 0, "its kind was shown a moment ago");
+    clock.advance(DIALOG_RATE - Duration::from_secs(1));
+    rig.ask.route_changed();
+    settled(&rig);
+    assert_eq!(rig.dialogs.asked(), 0, "a second before its minute is up");
+
+    clock.advance(Duration::from_secs(1));
+    rig.ask.route_changed();
+    assert_eq!(next_dialog(&rig.shown).heading, "q1");
+}
+
+/// A route flap: off long enough for the dialog thread to take the question the app shows, back on before the app picker's next pass —
+///   the app gives it up (no popup while its dialog is open) instead of keeping it.
+#[test]
+fn the_app_gives_up_its_question_when_a_dialog_takes_it_on_a_route_flap() {
+    let clock = Arc::new(ManualClock::new());
+    let rig = rig_with(clock.clone());
+    attach(&rig);
+    rig.ask.ask(1, question("a", "q1"));
+    app_settled(&rig);
+    assert_eq!(rig.ask.app_showing(), Some(1));
+
+    clock.advance(DIALOG_RATE);
+    rig.app.gone_for_the_dialog(true);
+    rig.ask.route_changed();
+    let dialog = next_dialog(&rig.shown);
+    assert_eq!(dialog.heading, "q1", "the dialog took the app's question");
+    // A pass that reads the route on, with the dialog showing it.
+    rig.ask.route_changed();
+    app_settled(&rig);
+    assert_eq!(rig.ask.showing(), Some(1));
+    assert_eq!(
+        rig.ask.app_showing(),
+        None,
+        "the app does not show what a dialog shows"
+    );
+}
+
+/// The shown-set callback runs outside the seam's lock: a callback that reads the seam (`app_showing` takes the lock) gets its answer
+///   instead of blocking the picker. A regression fails the bounded wait; the seam is then left as it is, never stopped (a stop would
+///   wait on the stuck lock).
+#[test]
+fn the_shown_set_callback_may_read_the_seam() {
+    let (dialogs, _shown) = FakeDialogs::new();
+    let app = Arc::new(FakeApp::default());
+    app.set_present(true);
+    let seam: Arc<std::sync::OnceLock<AskUser>> = Arc::new(std::sync::OnceLock::new());
+    let (tx, seen) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    let reader = seam.clone();
+    let ask = AskUser::start(
+        dialogs,
+        app,
+        Arc::new(FakeLanguage::default()),
+        Arc::new(ManualClock::new()),
+        &runtime(),
+        Box::new(|_, _| {}),
+        Box::new(move || {
+            if let Some(ask) = reader.get() {
+                let _ = tx.lock().unwrap().send(ask.app_showing());
+            }
+        }),
+    );
+    let _ = seam.set(ask.clone());
+    ask.ask(1, question("a", "q1"));
+    assert_eq!(
+        seen.recv_timeout(PATIENCE),
+        Ok(Some(1)),
+        "the callback read the seam"
+    );
+    ask.stop();
 }

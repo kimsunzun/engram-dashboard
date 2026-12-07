@@ -34,4 +34,9 @@ origin: string | null, asked_at_ms: number, expires_in_s: number | null,
  * the body's lines (an empty line separates paragraphs). Daemon-written; outside strings in it are already quoted and made
  * visible — render as text only. Absent from a daemon built before them (read as empty).
  */
-title: string, heading: string, lines: Array<string>, };
+title: string, heading: string, lines: Array<string>, 
+/**
+ * This request is the one the daemon shows as the in-app popup now — at most one row; the daemon paces it (one new showing per
+ * kind per minute, shared with its OS dialog). Absent from a daemon built before it (read as false).
+ */
+popup: boolean, };

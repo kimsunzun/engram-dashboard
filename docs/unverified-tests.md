@@ -84,6 +84,7 @@ Checks that a change needs but that could not be run when the change landed — 
 | Ignoring or denying a card keeps that PC from a new card for the rest of that window; a new window asks again | home — 2 PCs, same router | Needs the peer link on and a second PC | No new card for B until the window is reopened; then B's card returns | S37 PC-link UI U2b-2 QA |
 | Approving a card after the window closed adds nothing | home — 2 PCs, same router | Needs the peer link on and a second PC | The answer says the window has closed; `peer.list` unchanged | S37 PC-link UI U2b-2 QA |
 | An agent's `peer.acceptNew --open true` asks the user; Deny leaves the window closed | any PC — one agent turn (cost), answer Deny | Needs an agent turn | A question appears; after Deny `peer.list` shows no `accept_new` and the daemon has no UDP socket | S37 PC-link UI U2b-2 QA |
+| After the app showed a question and the app is closed, the OS dialog for that kind opens no sooner than 60 s after the app showing | any PC — one agent turn (cost), answer Deny | Needs an agent question and a real desktop | Dialog time minus app-showing time ≥ 60 s; Deny closes it | S37 PC-link UI U2b-3 QA |
 
 ## Done
 

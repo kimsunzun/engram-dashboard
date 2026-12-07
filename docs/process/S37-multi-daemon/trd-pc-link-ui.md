@@ -220,6 +220,7 @@ Order by file overlap; each ends green. U1 → U2a → U2b → U3 → U4 sequent
 
 ### Open — ask at closing report
 - PRD O20 — unblock UI for "Deny & don't ask again" (noted, not decided).
+- Reconnect vs the popup (U2b piece 3 review, for U4): a short drop of the shell's subscription releases the app slot — a question whose kind is due goes to the OS dialog at once, and on reconnect the same question waits up to `DIALOG_RATE` before it pops again (the pick charges the shared clock; ADR-0468 d5 accepts this for app quit only). Default today: no debounce. Decide in U4 with the shell's reconnect (debounce the route drop, or do not charge a question going back to the app slot).
 - PRD O21 — collision: `NOT_PAIRED_RETRY` (10 min) vs the 5-minute accept window; default = the decided 2 → 60 s redial for "not paired" too.
 - PRD O22 — collision: tray-only launch (app running, no UI) vs 「앱이 켜져있으면 앱안에 팝업」; default = OS dialog.
 - PRD O1 — the add-PC bounded wait (default now 25 s), convention still to check.

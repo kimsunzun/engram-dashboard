@@ -1,10 +1,10 @@
 //! Test doubles for the "ask the user" seam: a dialog the test answers (or that finds no desktop) and an app route the test turns on
-//!   or off. Waits are "a message or a cap"; nothing passes by sleeping.
+//!   or off, and the runtime the app picker runs on. Waits are "a message or a cap"; nothing passes by sleeping.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use engram_dashboard_platform::approval::{ApprovalAnswer, ApprovalQuestion};
@@ -16,19 +16,36 @@ pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 /// How long a negative check watches for something that must not happen.
 pub(crate) const QUIET: Duration = Duration::from_millis(300);
 
+/// Waits until `check` holds — work on another thread or task (the seam's pickers, an answer being applied) — or fails the test after
+///   [`PATIENCE`].
+pub(crate) fn eventually(what: &str, check: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while !check() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        std::thread::yield_now();
+    }
+}
+
 /// One dialog on the fake screen.
 pub(crate) struct Shown {
     pub(crate) title: String,
     pub(crate) heading: String,
     pub(crate) body: String,
     pub(crate) labels: [String; 3],
-    answer: Sender<ApprovalAnswer>,
+    answer: Sender<io::Result<ApprovalAnswer>>,
 }
 
 impl Shown {
     /// Clicks / closes it. A dialog already dismissed has returned; the click is then lost, as on screen.
     pub(crate) fn answer(&self, answer: ApprovalAnswer) {
-        let _ = self.answer.send(answer);
+        let _ = self.answer.send(Ok(answer));
+    }
+
+    /// Ends it with a platform error instead of an answer.
+    pub(crate) fn fail(&self) {
+        let _ = self
+            .answer
+            .send(Err(io::Error::other("the dialog ended with an error")));
     }
 }
 
@@ -118,7 +135,7 @@ impl Dialogs for FakeDialogs {
                 return Ok(ApprovalAnswer::Dismissed);
             }
             match rx.recv_timeout(Duration::from_millis(5)) {
-                Ok(answer) => return Ok(answer),
+                Ok(answer) => return answer,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
                     // The test dropped the dialog without answering: wait for a dismissal (or the end).
@@ -133,22 +150,50 @@ impl Dialogs for FakeDialogs {
     }
 }
 
-/// The app's route — a PC list slot open or not, as the test sets it.
+/// The app's route — taking questions or not, as the test sets it.
 #[derive(Default)]
 pub(crate) struct FakeApp {
     present: AtomicBool,
+    /// The dialog thread reads the app as gone though it is present — a route flap as the two pickers can see it: the dialog thread
+    ///   read the route while it was off, the app picker's next pass reads it back on.
+    gone_for_the_dialog: AtomicBool,
 }
 
 impl FakeApp {
     pub(crate) fn set_present(&self, present: bool) {
         self.present.store(present, Ordering::SeqCst);
     }
+
+    pub(crate) fn gone_for_the_dialog(&self, gone: bool) {
+        self.gone_for_the_dialog.store(gone, Ordering::SeqCst);
+    }
 }
 
 impl AppRoute for FakeApp {
     fn takes_questions(&self) -> bool {
+        // The seam names its dialog thread "ask-user" (`AskUser::start`).
+        if self.gone_for_the_dialog.load(Ordering::SeqCst)
+            && std::thread::current().name() == Some("ask-user")
+        {
+            return false;
+        }
         self.present.load(Ordering::SeqCst)
     }
+}
+
+/// The runtime the seam's app picker runs on in tests that have none of their own — one for the test process.
+pub(crate) fn runtime() -> tokio::runtime::Handle {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("the test runtime starts")
+        })
+        .handle()
+        .clone()
 }
 
 /// The next dialog, or the test fails.

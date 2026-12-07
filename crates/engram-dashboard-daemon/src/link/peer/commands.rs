@@ -60,7 +60,8 @@ declare_commands! {
     //   question as the dialog shows it (`title` · `heading` · `lines`), and its agent name and origin are made visible. v3: the switch
     //   and the method flags (`network`, `peer.setNetwork` — ADR-0463), this PC's LAN `name`, `nearby`, `pcs[].last_connected_ms`,
     //   `knocks[].name`, the `enable` request kind, `peer.redial`, the accept-new window (`peer.acceptNew`, `accept_new`, the
-    //   `acceptNew` and `incoming` request kinds — ADR-0466), `peer.add`'s `entry` and `peer.remove --entry`.
+    //   `acceptNew` and `incoming` request kinds — ADR-0466), `peer.add`'s `entry` and `peer.remove --entry`, a request row's `popup`
+    //   (ADR-0468).
     catalog_version: 3;
 
     /// This PC's network settings — the switch and the four connection methods; a method switched off keeps its value.
@@ -155,6 +156,9 @@ declare_commands! {
         title: String,
         heading: String,
         lines: Vec<String>,
+        /// The one request the app shows as its popup now — at most one; the others wait for it, or for their kind's pace (one new
+        /// showing per kind per minute, shared with the OS dialog).
+        popup: bool,
     }
 
     /// The peer area in one query — this PC's ID, name and direct addresses, the network settings, the endpoint, every trusted PC with
@@ -1393,6 +1397,7 @@ fn app_state(ok: PeerListOk) -> PeerState {
                 title: r.title,
                 heading: r.heading,
                 lines: r.lines,
+                popup: r.popup,
             })
             .collect(),
         actions: ok.actions,
@@ -1418,6 +1423,7 @@ fn request_row(row: &PendingRow) -> PeerRequestRow {
         title: row.text.title.clone(),
         heading: row.text.heading.clone(),
         lines: row.text.body.split('\n').map(str::to_string).collect(),
+        popup: row.popup,
     }
 }
 

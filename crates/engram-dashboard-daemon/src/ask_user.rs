@@ -1,32 +1,46 @@
 //! The one "ask the user" seam — every question a human must answer goes through here: trust requests, the trusted-list accept question,
-//!   later kinds. ★It knows nothing of what is asked★: the asker writes every word of the question, in each UI language, and applies the
-//!   answer; this module only routes and shows.
+//!   the incoming-PC cards, later kinds. ★It knows nothing of what is asked★: the asker writes every word of the question, in each UI
+//!   language, and applies the answer; this module only routes, paces and shows.
 //!
-//! Route, in order: the app while it is attached with a PC list slot open, on screen or not ([`AppRoute`], production = the connection
-//!   layer's `peer_state::PeerStateHub`; ADR-0410) → the OS's native approval dialog (platform `approval`, behind [`Dialogs`]) → otherwise the
-//!   question waits until the app answers it or the asker withdraws it (expiry). The app does not answer through this module: it answers
-//!   through the asker's commands, and the asker then [`AskUser::withdraw`]s the question.
+//! Route (ADR-0468, amending ADR-0410): the app while it takes questions ([`AppRoute`] — production = the connection layer's
+//!   `peer_state::PeerStateHub`, which says yes while any connection is subscribed) → else the OS's native approval dialog (platform
+//!   `approval`, behind [`Dialogs`]) → else the question waits until the app answers it or the asker withdraws it (expiry). On the app
+//!   route every open question is the app's to list, and one at a time is the app's to show as its popup ([`AskUser::app_showing`]).
+//!   The app does not answer through this module: it answers through the asker's commands, and the asker then [`AskUser::withdraw`]s the
+//!   question.
 //!
 //! Rules (who guarantees what):
-//! - One dialog at a time, on this module's own thread — never on the daemon's async tasks (the platform call blocks until the user ends
-//!   it). The asker's answer callback runs on that thread, outside this module's lock — never after [`AskUser::stop`] began.
-//! - While the app takes the questions no new dialog opens, however long a question waits there (ADR-0410 — one buried behind other
+//! - ★Two pickers, one pacing★ (ADR-0468 d3): the dialog thread picks for the OS dialog, the app picker for the app's one slot. At most
+//!   one question per kind is picked to show per [`DIALOG_RATE`] across both routes — the kind's clock is charged when either picks
+//!   one (a dialog that then fails to show, no desktop or an error, included; its retry waits on that charge); the rest queue, oldest
+//!   first.
+//! - The dialog thread: one dialog at a time, on this module's own thread — never on the daemon's async tasks (the platform call blocks
+//!   until the user ends it). The asker's answer callback runs on that thread, outside this module's lock — never after
+//!   [`AskUser::stop`] began.
+//! - The app picker: its own tokio task and rate timer, so it picks while the dialog thread blocks, and whatever the dialog's state (no
+//!   desktop, failing). Its question stays shown until it is answered, withdrawn or the route drops, or a dialog shows it. It never
+//!   picks the question a dialog shows; that one becomes eligible for the app when its dialog ends without consuming it (no desktop,
+//!   an error). Every change of the app-shown question calls the asker's shown-set callback, on that
+//!   task, outside this module's lock.
+//! - While the app takes the questions no new dialog opens, however long a question waits there (ADR-0410 d2 — one buried behind other
 //!   windows is the user's to find); a dialog already open stays — whichever answer comes first wins, because the asker consumes its
 //!   question atomically. When the app stops taking them (the app calls [`AskUser::route_changed`], which goes through this module's
-//!   lock so the wake-up cannot fall between the dialog thread's check and its wait), open questions go to the dialog.
-//! - At most one new dialog per question kind per [`DIALOG_RATE`]; the rest queue. A dialog shows the oldest question it may show and says
-//!   how many others it could show wait; its answer applies to the question shown only.
-//! - ★An [`QuestionClass::AppOnly`] question never goes to the OS dialog★ (ADR-0468 decision 4): it stays open for the app until the
-//!   asker withdraws it.
+//!   lock so neither picker can read the old route and then miss the wake-up), the app slot is released and open questions go to the
+//!   dialog — the one the app showed when its kind's clock allows, up to [`DIALOG_RATE`] later (accepted, ADR-0468 d5).
+//! - A dialog shows the oldest question it may show and says how many others it could show wait; its answer applies to the question
+//!   shown only.
+//! - ★An [`QuestionClass::AppOnly`] question never goes to the OS dialog★ (ADR-0468 d4): it is paced and shown on the app route like
+//!   the others and stays open, also while the route is down, until the asker withdraws it.
 //! - A dialog whose question is withdrawn (answered in the app, expired, no longer asked) is dismissed; where the platform cannot close
 //!   it, it is left stale and its answer is ignored.
-//! - No desktop (session 0, a non-interactive window station): no dialog is tried again this run; questions wait. A dialog that cannot
-//!   be shown is retried after [`DIALOG_RATE`]; the first failure of a run is a warning, the ones after it until a dialog shows are not.
+//! - No desktop (session 0, a non-interactive window station): no dialog is tried again this run; questions wait for the app. A dialog
+//!   that cannot be shown is retried after [`DIALOG_RATE`]; the first failure of a run is a warning, the ones after it until a dialog
+//!   shows are not.
 //! - Closing the dialog without choosing counts as its default choice, deny.
 //! - The language is read when a dialog is about to show ([`LanguageSource`] — the user's `ui.language` as the shell last told the
 //!   daemon; English until it does), so a change applies to the next dialog.
 
-// ADR-0394, ADR-0372, ADR-0410
+// ADR-0394, ADR-0372, ADR-0410, ADR-0468
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -35,16 +49,16 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use engram_dashboard_base::sync::lock;
-use engram_dashboard_base::time::Clock;
 use engram_dashboard_platform::approval::{
     ask_approval, ApprovalAnswer, ApprovalQuestion, DialogCloser,
 };
+use engram_dashboard_transport::Clock;
+use tokio::sync::Notify;
 
 // ADR-0467: with no agent deny cooldown left, this per-kind rate alone bounds how often an agent loop puts a question in front of the
-//   user (`agent.new` evades a per-agent guard, ADR-0394). It gates the OS dialog only today (`Shared::next` is idle while the app
-//   takes questions); a route that shows one question at a time must share it — the in-app popup is required to (ADR-0468). The app's
-//   request list shows every request at once: agent requests capped by `MAX_PENDING`, plus at most one system question per kind.
-/// At most one new dialog per question kind this often.
+//   user (`agent.new` evades a per-agent guard, ADR-0394) — so both pickers charge and read the one clock per kind (ADR-0468 d3). The
+//   app's request list shows every request at once: agent requests capped by `MAX_PENDING`, plus the system questions and cards.
+/// At most one question per kind is picked to show — OS dialog or app popup — this often.
 pub(crate) const DIALOG_RATE: Duration = Duration::from_secs(60);
 /// [`AskUser::stop`] waits at most this for the dialog thread to end (it may be applying an answer the user gave just before).
 const STOP_WAIT: Duration = Duration::from_secs(3);
@@ -98,16 +112,16 @@ pub(crate) enum QuestionClass {
     /// The app, or the OS dialog when the app does not take questions.
     #[default]
     Any,
-    /// The app only — never the OS dialog ([`Shared::next`] skips it); open until the asker withdraws it.
-    // ADR-0468 decision 4: the app route's pick (the in-app popup of decision 3, not built yet) must show `AppOnly` questions like the
-    //   others, paced by the same per-kind rate — only the OS-dialog pick leaves them out.
+    /// The app only — never the OS dialog ([`Shared::next`] skips it; the app picker shows it like the others); open until the asker
+    ///   withdraws it.
+    // ADR-0468 decision 4
     AppOnly,
 }
 
 /// One question, every word written by the asker in each UI language.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Question {
-    /// The rate-limit key — one new dialog per kind per [`DIALOG_RATE`].
+    /// The rate-limit key — one pick to show per kind per [`DIALOG_RATE`], on either route.
     pub(crate) kind: &'static str,
     pub(crate) class: QuestionClass,
     pub(crate) en: QuestionText,
@@ -132,8 +146,8 @@ pub(crate) enum Answer {
     DenyAndStop,
 }
 
-/// The app's route: whether the app takes these questions right now (attached with a PC list slot open — ADR-0410). ★Called under this
-///   module's lock — answer from a value at hand, never block or call back into the asker★.
+/// The app's route: whether the app takes these questions right now (ADR-0468 d1). ★Called under this module's lock — answer from a
+///   value at hand, never block or call back into the asker★.
 pub(crate) trait AppRoute: Send + Sync {
     fn takes_questions(&self) -> bool;
 }
@@ -189,6 +203,11 @@ impl Closer {
 /// The asker's callback for a human's answer from the dialog — runs on this module's thread, outside its lock.
 pub(crate) type OnAnswer = Box<dyn Fn(QuestionId, Answer) + Send + Sync>;
 
+/// The asker's callback for a change of the question the app shows ([`AskUser::app_showing`]) — runs on the app picker's task, outside
+///   this module's lock. ★Signal only★: it must not block or take the asker's lock (ADR-0468 d3). It can run once after a stop began
+///   (the pass under way when the stop came).
+pub(crate) type OnShown = Box<dyn Fn() + Send + Sync>;
+
 /// The seam (module head). Cheap to clone.
 #[derive(Clone)]
 pub(crate) struct AskUser {
@@ -197,7 +216,10 @@ pub(crate) struct AskUser {
 
 struct Shared {
     state: Mutex<State>,
+    /// Wakes the dialog thread.
     wake: Condvar,
+    /// Wakes the app picker — a permit is kept when it is not waiting, so a wake-up between its pass and its wait is not lost.
+    app_wake: Notify,
     /// Signalled when the dialog thread has ended.
     ended: Condvar,
     dialogs: Arc<dyn Dialogs>,
@@ -205,22 +227,33 @@ struct Shared {
     language: Arc<dyn LanguageSource>,
     clock: Arc<dyn Clock>,
     on_answer: OnAnswer,
+    on_shown: OnShown,
 }
 
 #[derive(Default)]
 struct State {
     /// Open questions, oldest first (ids grow).
     open: BTreeMap<QuestionId, Question>,
-    /// The question on screen and its closer.
+    /// The question an OS dialog shows and its closer.
     shown: Option<(QuestionId, Arc<Closer>)>,
-    /// When a new dialog of each kind was last shown.
-    last_dialog: HashMap<&'static str, Instant>,
+    /// The question the app shows — its one slot, apart from the dialog's.
+    app_shown: Option<QuestionId>,
+    /// When a question of each kind was last picked to show, on either route — whether its dialog then showed or not.
+    last_shown: HashMap<&'static str, Instant>,
     no_desktop: bool,
     /// A dialog failed to show and no dialog has shown since — later failures are not warned again.
     failing: bool,
     stopped: bool,
     /// The dialog thread is not running (ended, or never started).
     ended: bool,
+    /// Wake-ups signalled so far ([`Shared::signal`]).
+    wakes: u64,
+    /// The `wakes` count the app picker's last finished pass covered — tests read it as "the app picker has seen every change".
+    #[cfg_attr(not(test), allow(dead_code))]
+    app_seen: u64,
+    /// The `wakes` count the dialog thread covered when it last began to wait — the same, for the dialog thread.
+    #[cfg_attr(not(test), allow(dead_code))]
+    dialog_seen: u64,
 }
 
 enum Next {
@@ -235,24 +268,30 @@ enum Next {
 }
 
 impl AskUser {
-    /// Starts the dialog thread. If the thread cannot start, questions wait for the app (logged).
+    /// Starts the dialog thread, and the app picker on `runtime`. If the thread cannot start, questions wait for the app (logged).
     pub(crate) fn start(
         dialogs: Arc<dyn Dialogs>,
         app: Arc<dyn AppRoute>,
         language: Arc<dyn LanguageSource>,
         clock: Arc<dyn Clock>,
+        runtime: &tokio::runtime::Handle,
         on_answer: OnAnswer,
+        on_shown: OnShown,
     ) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
+            app_wake: Notify::new(),
             ended: Condvar::new(),
             dialogs,
             app,
             language,
             clock,
             on_answer,
+            on_shown,
         });
+        // Ends when a stop begins.
+        runtime.spawn(shared.clone().pick_for_app());
         let worker = shared.clone();
         if let Err(e) = std::thread::Builder::new()
             .name("ask-user".to_string())
@@ -270,8 +309,7 @@ impl AskUser {
     pub(crate) fn ask(&self, id: QuestionId, question: Question) {
         let mut state = lock(&self.shared.state);
         state.open.insert(id, question);
-        drop(state);
-        self.shared.wake.notify_all();
+        self.shared.signal(&mut state);
     }
 
     /// Closes a question that needs no answer any more — answered in the app, expired, or no longer asked. Its dialog, if open, is
@@ -289,16 +327,20 @@ impl AskUser {
                 }
             }
         }
-        drop(state);
-        self.shared.wake.notify_all();
+        self.shared.signal(&mut state);
     }
 
-    /// The app started or stopped taking the questions — routes the open questions again (to the dialog when it stopped). Recorded
-    ///   under the lock, so the dialog thread cannot read the old route and then miss this wake-up.
+    /// The app started or stopped taking the questions — routes the open questions again (the app slot is released and they go to the
+    ///   dialog when it stopped). Recorded under the lock, so neither picker can read the old route and then miss this wake-up.
     pub(crate) fn route_changed(&self) {
-        let state = lock(&self.shared.state);
-        self.shared.wake.notify_all();
-        drop(state);
+        let mut state = lock(&self.shared.state);
+        self.shared.signal(&mut state);
+    }
+
+    /// The question the app shows now — the popup (module head). Takes this module's lock; the asker may call it under its own (the
+    ///   asker's lock first, then this module's).
+    pub(crate) fn app_showing(&self) -> Option<QuestionId> {
+        lock(&self.shared.state).app_shown
     }
 
     /// Ends the dialog thread: an open dialog is dismissed, no answer is handed on from now, and this waits up to [`STOP_WAIT`] for the
@@ -326,8 +368,7 @@ impl AskUser {
         if let Some((_, closer)) = &state.shown {
             let _ = closer.dismiss();
         }
-        drop(state);
-        self.shared.wake.notify_all();
+        self.shared.signal(&mut state);
     }
 
     /// Whether a dialog failed to show and none has shown since (tests).
@@ -346,6 +387,22 @@ impl AskUser {
     #[cfg(test)]
     pub(crate) fn showing(&self) -> Option<QuestionId> {
         lock(&self.shared.state).shown.as_ref().map(|(id, _)| *id)
+    }
+
+    /// The app picker has finished a pass after every change so far — its question, its callback and its timer are as that pass left
+    ///   them (tests).
+    #[cfg(test)]
+    pub(crate) fn app_settled(&self) -> bool {
+        let state = lock(&self.shared.state);
+        state.app_seen == state.wakes
+    }
+
+    /// The dialog thread is waiting, having looked at every change so far — no dialog shows, and none will until the next change or its
+    ///   rate wait (tests).
+    #[cfg(test)]
+    pub(crate) fn dialog_settled(&self) -> bool {
+        let state = lock(&self.shared.state);
+        state.dialog_seen == state.wakes && state.shown.is_none()
     }
 }
 
@@ -384,6 +441,9 @@ impl Shared {
                     let result = self.dialogs.ask(&shown, &closer);
                     state = lock(&self.state);
                     state.shown = None;
+                    // ADR-0468 d3: every release of the dialog slot wakes the app picker — answered, withdrawn, no desktop or an error;
+                    //   a question the dialog left open (it skipped it while the dialog showed it) is eligible for it again.
+                    self.signal(&mut state);
                     if state.stopped {
                         // A click that landed just before the stop is not handed on — the daemon is shutting down.
                         return;
@@ -427,8 +487,14 @@ impl Shared {
                         state = lock(&self.state);
                     }
                 }
-                Next::WaitFor(wait) => state = wait_timeout(&self.wake, state, wait),
-                Next::Idle => state = wait(&self.wake, state),
+                Next::WaitFor(wait) => {
+                    state.dialog_seen = state.wakes;
+                    state = wait_timeout(&self.wake, state, wait);
+                }
+                Next::Idle => {
+                    state.dialog_seen = state.wakes;
+                    state = wait(&self.wake, state);
+                }
             }
         }
     }
@@ -443,31 +509,24 @@ impl Shared {
             return Next::Idle;
         }
         let now = self.clock.now();
-        let mut earliest: Option<Instant> = None;
-        let mut later = |at: Instant| earliest = Some(earliest.map_or(at, |e: Instant| e.min(at)));
         // ADR-0468 decision 4: an app-only question is never the dialog's.
         let dialog_may_show = |question: &Question| question.class == QuestionClass::Any;
-        let pick = state
-            .open
-            .iter()
-            .filter(|(_, question)| dialog_may_show(question))
-            .find(|(_, question)| match state.last_dialog.get(question.kind) {
-                Some(last) if *last + DIALOG_RATE > now => {
-                    later(*last + DIALOG_RATE);
-                    false
-                }
-                _ => true,
-            });
-        let Some((&id, question)) = pick else {
-            return match earliest {
-                Some(at) => Next::WaitFor(at.saturating_duration_since(now)),
-                None => Next::Idle,
-            };
+        let pick = oldest_due(
+            state
+                .open
+                .iter()
+                .filter(|(_, question)| dialog_may_show(question)),
+            &state.last_shown,
+            now,
+        );
+        let (id, question) = match pick {
+            Ok((id, question)) => (id, question.clone()),
+            Err(Some(at)) => return Next::WaitFor(at.saturating_duration_since(now)),
+            Err(None) => return Next::Idle,
         };
-        let question = question.clone();
         let waiting = state.open.values().filter(|q| dialog_may_show(q)).count() - 1;
         let closer = Arc::new(Closer::default());
-        state.last_dialog.insert(question.kind, now);
+        state.last_shown.insert(question.kind, now);
         state.shown = Some((id, closer.clone()));
         Next::Show {
             id,
@@ -476,6 +535,106 @@ impl Shared {
             closer,
         }
     }
+
+    /// Wakes both pickers — under the lock, so a picker that read the state before this change is still to wait (the dialog thread's
+    ///   condvar) or finds a permit (the app picker's `Notify`).
+    fn signal(&self, state: &mut State) {
+        state.wakes += 1;
+        self.wake.notify_all();
+        self.app_wake.notify_one();
+    }
+
+    /// The app picker (module head): a pass after every wake-up — a question asked or withdrawn, an answer, a route change, a release of
+    ///   the dialog slot — and at the next rate deadline of a question it holds back; until a stop begins.
+    // ADR-0468 d3: its own task and timer — not behind the dialog thread, which blocks in `Dialogs::ask` and stops trying after no desktop.
+    async fn pick_for_app(self: Arc<Self>) {
+        loop {
+            let (changed, due, seen) = {
+                let mut state = lock(&self.state);
+                if state.stopped {
+                    return;
+                }
+                let seen = state.wakes;
+                let now = self.clock.now();
+                let (changed, due) = self.app_pick(&mut state, now);
+                (
+                    changed,
+                    due.map(|at| at.saturating_duration_since(now)),
+                    seen,
+                )
+            };
+            if changed {
+                (self.on_shown)();
+            }
+            // Armed before the pass counts as done, so a test that saw it done may move the clock past the deadline.
+            let timer = due.map(|wait| self.clock.sleep(wait));
+            lock(&self.state).app_seen = seen;
+            match timer {
+                Some(timer) => {
+                    tokio::select! {
+                        _ = self.app_wake.notified() => {}
+                        _ = timer => {}
+                    }
+                }
+                None => self.app_wake.notified().await,
+            }
+        }
+    }
+
+    /// The app slot for now — under the lock (the app route is read here too). Returns whether the app-shown question changed, and when
+    ///   the first question held back by its kind's rate is due while the slot is free.
+    fn app_pick(&self, state: &mut State, now: Instant) -> (bool, Option<Instant>) {
+        let before = state.app_shown;
+        // `route_changed` wakes this picker on every change of the app's answer.
+        if !self.app.takes_questions() {
+            state.app_shown = None;
+            return (before.is_some(), None);
+        }
+        // ADR-0468 d3: never the question a dialog shows — the dialog keeps it open while it blocks; the release wakes this picker.
+        let dialog = state.shown.as_ref().map(|(id, _)| *id);
+        if let Some(id) = before {
+            // Not kept once a dialog shows it: the route went off long enough for the dialog to pick it and came back before this pass.
+            if state.open.contains_key(&id) && Some(id) != dialog {
+                return (false, None);
+            }
+            state.app_shown = None;
+        }
+        let pick = oldest_due(
+            state.open.iter().filter(|(id, _)| Some(**id) != dialog),
+            &state.last_shown,
+            now,
+        );
+        let due = match pick {
+            Ok((id, question)) => {
+                let kind = question.kind;
+                state.last_shown.insert(kind, now);
+                state.app_shown = Some(id);
+                None
+            }
+            Err(due) => due,
+        };
+        (state.app_shown != before, due)
+    }
+}
+
+/// The oldest of `candidates` whose kind was last picked to show at least [`DIALOG_RATE`] ago — else when the first one held
+///   back is due (none held back: `None`). The one pacing both pickers share (ADR-0468 d3).
+fn oldest_due<'a>(
+    candidates: impl Iterator<Item = (&'a QuestionId, &'a Question)>,
+    last_shown: &HashMap<&'static str, Instant>,
+    now: Instant,
+) -> Result<(QuestionId, &'a Question), Option<Instant>> {
+    let mut earliest: Option<Instant> = None;
+    for (&id, question) in candidates {
+        match last_shown.get(question.kind) {
+            Some(last) if *last + DIALOG_RATE > now => {
+                let at = *last + DIALOG_RATE;
+                earliest = Some(earliest.map_or(at, |e| e.min(at)));
+            }
+            _ => return Ok((id, question)),
+        }
+    }
+    Err(earliest)
 }
 
 /// The body with the count of other open questions — they are shown one at a time.

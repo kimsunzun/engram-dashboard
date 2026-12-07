@@ -1362,7 +1362,6 @@ async fn a_redial_the_actor_did_not_take_in_time_is_busy_and_never_runs() {
 mod accept_window {
     use std::sync::OnceLock;
 
-    use engram_dashboard_base::time::ManualClock as ApprovalClock;
     use engram_dashboard_transport::testing::ManualClock;
 
     use super::*;
@@ -1383,7 +1382,8 @@ mod accept_window {
             dialogs,
             app,
             Arc::new(FakeLanguage::default()),
-            Arc::new(ApprovalClock::new()),
+            Arc::new(ManualClock::new()),
+            &crate::ask_user::fakes::runtime(),
         )
     }
 

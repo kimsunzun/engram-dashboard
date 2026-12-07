@@ -6,8 +6,8 @@
 //!   from `<pc>`" — a hint for the human, not a security boundary). At most [`MAX_PENDING`]; a request identical to a pending one is not
 //!   added twice; each expires after [`REQUEST_TTL`]. A deny records nothing for that agent — its next request is recorded and asked
 //!   again (ADR-0467); "deny and don't ask again" refuses that agent's gated calls until the daemon restarts. With no per-agent guard
-//!   left, the seam's per-kind rate (`ask_user::DIALOG_RATE`) is what keeps an agent loop from popping a question per request — it
-//!   must hold on every route that shows one question at a time (the OS dialog; the in-app popup of ADR-0468 must share it); the
+//!   left, the seam's per-kind rate (`ask_user::DIALOG_RATE`) is what keeps an agent loop from popping a question per request — the
+//!   seam holds it on both routes that show one question at a time, the OS dialog and the in-app popup (ADR-0468); the
 //!   app's request list shows every request at once — agent requests capped by [`MAX_PENDING`], plus the system questions below (one
 //!   per kind, not counted in that cap) (ADR-0467 d2). A network change holds only the fields asked for and is merged
 //!   with the settings of the moment it is applied, under the store lock, so approving it later never undoes a change to another field;
@@ -49,7 +49,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, TryLockError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use engram_dashboard_base::sync::{lock, read};
-use engram_dashboard_base::time::Clock;
+use engram_dashboard_transport::Clock;
 use tokio::sync::watch;
 
 use super::accept::{incoming_name, AcceptOpen, ACCEPT_WINDOW};
@@ -357,6 +357,8 @@ pub(crate) struct PendingRow {
     pub(crate) expires_in: Option<Duration>,
     /// The question exactly as the dialog shows it, in the user's UI language now (ADR-0406) — the app shows the same content.
     pub(crate) text: QuestionText,
+    /// The one request the seam shows in the app now (its popup — ADR-0468 d2).
+    pub(crate) popup: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -465,24 +467,34 @@ pub(crate) struct Approvals {
 }
 
 impl Approvals {
-    /// Starts the seam's dialog thread with answers routed back here; `language` = the user's UI language for the dialogs.
+    /// Starts the seam — its dialog thread, and its app picker on `runtime` — with answers routed back here and every change of the
+    ///   question the app shows ringing [`Approvals::changes`]; `language` = the user's UI language for the dialogs.
     pub(crate) fn start(
         ops: Arc<dyn TrustSource>,
         dialogs: Arc<dyn Dialogs>,
         app: Arc<dyn AppRoute>,
         language: Arc<dyn LanguageSource>,
         clock: Arc<dyn Clock>,
+        runtime: &tokio::runtime::Handle,
     ) -> Arc<Self> {
         Arc::new_cyclic(|me: &Weak<Self>| {
-            let me = me.clone();
+            let answers = me.clone();
+            let shown = me.clone();
             let ask = AskUser::start(
                 dialogs,
                 app,
                 language.clone(),
                 clock.clone(),
+                runtime,
                 Box::new(move |question, answer| {
-                    if let Some(approvals) = me.upgrade() {
+                    if let Some(approvals) = answers.upgrade() {
                         approvals.answer_question(question, answer);
+                    }
+                }),
+                // ADR-0468 d3: signal only — this module's lock is not taken; the hub builds the rows (`popup`) and pushes them.
+                Box::new(move || {
+                    if let Some(approvals) = shown.upgrade() {
+                        approvals.bump();
                     }
                 }),
             );
@@ -509,7 +521,7 @@ impl Approvals {
         self.changes.subscribe()
     }
 
-    /// The app started or stopped showing the PC list slot.
+    /// The app started or stopped taking the questions.
     pub(crate) fn route_changed(&self) {
         self.ask.route_changed();
     }
@@ -828,6 +840,8 @@ impl Approvals {
         let lang = self.language.language();
         let mut inner = lock(&self.inner);
         self.expire_locked(&mut inner, now);
+        // Under this module's lock (then the seam's — the lock order), so the flag and the rows are of one moment.
+        let popup = self.ask.app_showing();
         inner
             .pending
             .iter()
@@ -857,6 +871,7 @@ impl Approvals {
                     asked_at: r.at_wall,
                     expires_in,
                     text: r.text.text(lang).clone(),
+                    popup: popup == Some(r.question),
                 }
             })
             .collect()

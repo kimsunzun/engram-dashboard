@@ -4,13 +4,13 @@
 
 use std::sync::mpsc::Receiver;
 
-use engram_dashboard_base::time::ManualClock;
 use engram_dashboard_command::lint_spec;
+use engram_dashboard_transport::testing::ManualClock;
 use futures_util::FutureExt as _;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::ask_user::fakes::{FakeApp, FakeDialogs, FakeLanguage, Shown};
+use crate::ask_user::fakes::{eventually, FakeApp, FakeDialogs, FakeLanguage, Shown};
 use crate::link::peer::identity::Unreadable;
 use crate::link::peer::testing::{knock, not_started, pc, source, FakeOps};
 
@@ -32,6 +32,7 @@ fn rig() -> Rig {
         app,
         Arc::new(FakeLanguage::default()),
         Arc::new(ManualClock::new()),
+        &crate::ask_user::fakes::runtime(),
     );
     Rig {
         commands: PeerCommands::new(approvals),
@@ -155,6 +156,45 @@ fn an_agents_gated_calls_only_request_and_return_at_once() {
     assert_eq!(kinds, ["add", "setNetwork", "regenerateKey", "rename"]);
     // Quoted as the dialog quotes it (ADR-0394 d6).
     assert_eq!(listed["requests"][0]["agent_name"], "\"lead\"");
+}
+
+/// ADR-0468 d2: `peer.list` marks the one request the app shows as its popup — the oldest of two kinds never shown before; the other
+///   waits for the slot.
+#[test]
+fn peer_list_marks_the_request_the_app_shows() {
+    let rig = rig();
+    office(&rig);
+    run(&rig, REGENERATE_KEY, json!({}), &agent()).unwrap();
+    run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x22), "name": "laptop" }),
+        &agent(),
+    )
+    .unwrap();
+    let popups = || -> Vec<(String, bool)> {
+        run(&rig, LIST, json!({}), &agent()).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["kind"].as_str().unwrap().to_string(),
+                    row["popup"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    };
+    eventually("a row became the popup", || {
+        popups().iter().any(|(_, popup)| *popup)
+    });
+    assert_eq!(
+        popups(),
+        [
+            ("regenerateKey".to_string(), true),
+            ("add".to_string(), false)
+        ]
+    );
 }
 
 /// ADR-0394 d1: an address edit and a removal are open to agents.
@@ -603,6 +643,7 @@ fn before_the_peer_link_starts_list_says_so_and_changes_are_refused() {
         Arc::new(FakeApp::default()),
         Arc::new(FakeLanguage::default()),
         Arc::new(ManualClock::new()),
+        &crate::ask_user::fakes::runtime(),
     );
     let rig = Rig {
         commands: PeerCommands::new(approvals),
@@ -928,6 +969,7 @@ fn the_app_state_serializes_like_the_peer_list_answer() {
             title: "t".to_string(),
             heading: "h".to_string(),
             lines: vec!["l1".to_string(), String::new(), "l2".to_string()],
+            popup: true,
         }],
         actions: vec!["x".to_string()],
     };
@@ -941,6 +983,10 @@ fn the_app_state_serializes_like_the_peer_list_answer() {
     office(&rig);
     with_agents(&rig, 0x11, 2);
     run(&rig, REGENERATE_KEY, json!({}), &agent()).unwrap();
+    // The app shows the request on the seam's own task — both reads after it, so they see one popup.
+    eventually("the request became the popup", || {
+        rig.commands.approvals.pending().iter().any(|row| row.popup)
+    });
     let app = AppPeerState::new(rig.commands.approvals.clone()).state();
     assert_eq!(
         serde_json::to_value(app).unwrap(),

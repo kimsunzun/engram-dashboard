@@ -2,12 +2,12 @@
 
 use std::sync::mpsc::Receiver;
 
-use engram_dashboard_base::time::ManualClock;
 use engram_dashboard_platform::approval::ApprovalAnswer;
+use engram_dashboard_transport::testing::ManualClock;
 
 use super::*;
 use crate::ask_user::fakes::{
-    next_dialog, no_dialog, FakeApp, FakeDialogs, FakeLanguage, Shown, PATIENCE,
+    eventually, next_dialog, no_dialog, FakeApp, FakeDialogs, FakeLanguage, Shown,
 };
 use crate::ask_user::{NoAppRoute, DIALOG_RATE};
 use crate::link::peer::testing::{pc, source, FakeOps};
@@ -31,6 +31,7 @@ fn rig_with_app(app: Arc<dyn AppRoute>) -> Rig {
         app,
         Arc::new(FakeLanguage::default()),
         clock.clone(),
+        &crate::ask_user::fakes::runtime(),
     );
     Rig {
         approvals,
@@ -59,15 +60,6 @@ fn add(byte: u8, name: &str) -> Change {
         address: None,
         permission: Permission::Mail,
     })
-}
-
-/// Waits until `check` holds (the dialog thread applies answers).
-fn eventually(what: &str, check: impl Fn() -> bool) {
-    let deadline = std::time::Instant::now() + PATIENCE;
-    while !check() {
-        assert!(std::time::Instant::now() < deadline, "{what}");
-        std::thread::yield_now();
-    }
 }
 
 /// ADR-0394 d4 · d6: an agent's request waits, the dialog says who asks and what it allows — the agent quoted with its id prefix, the
@@ -320,6 +312,48 @@ fn with_the_app_showing_the_slot_the_request_waits_there() {
     no_dialog(&rig.shown);
 }
 
+/// The request the seam shows in the app now, by request id.
+fn popup_of(rig: &Rig) -> Option<String> {
+    rig.approvals
+        .pending()
+        .into_iter()
+        .find(|row| row.popup)
+        .map(|row| row.id)
+}
+
+/// ADR-0468 d3 (AC14): on the app route the per-kind rate paces the popup as it paces the dialog — a second request of one kind
+///   within a minute is listed but is not the popup; when the minute is up it becomes the popup and the change signal rings, so the
+///   app hears of it without any request or answer.
+#[test]
+fn a_second_request_of_one_kind_within_a_minute_is_listed_but_not_popped() {
+    let app = Arc::new(FakeApp::default());
+    app.set_present(true);
+    let rig = rig_with_app(app);
+    let first = rig.approvals.request(add(1, "pc1"), agent("a1")).unwrap();
+    eventually("the first is the popup", || {
+        popup_of(&rig) == Some(first.id.clone())
+    });
+    let second = rig.approvals.request(add(2, "pc2"), agent("a1")).unwrap();
+    rig.approvals.answer(&first.id, Decision::Deny).unwrap();
+    eventually("the seam passed over the answer", || {
+        rig.approvals.ask.app_settled()
+    });
+    let rows: Vec<(String, bool)> = rig
+        .approvals
+        .pending()
+        .into_iter()
+        .map(|row| (row.id, row.popup))
+        .collect();
+    assert_eq!(rows, [(second.id.clone(), false)], "listed, not popped");
+
+    let mut changes = rig.approvals.changes();
+    changes.borrow_and_update();
+    rig.clock.advance(DIALOG_RATE);
+    eventually("the change signal rang", || changes.has_changed().unwrap());
+    assert_eq!(popup_of(&rig), Some(second.id));
+    assert!(rig.dialogs.asked() == 0, "no dialog on the app route");
+}
+
 /// No desktop: the request waits until the app answers it or it expires.
 #[test]
 fn without_a_desktop_a_request_waits_until_it_expires() {
@@ -487,6 +521,7 @@ fn an_approval_without_a_running_peer_link_leaves_the_request() {
         Arc::new(FakeApp::default()),
         Arc::new(FakeLanguage::default()),
         Arc::new(ManualClock::new()),
+        &crate::ask_user::fakes::runtime(),
     );
     let requested = approvals.request(add(1, "pc1"), agent("a1")).unwrap();
     assert_eq!(
@@ -1256,6 +1291,7 @@ fn a_pending_rows_question_is_in_the_language_the_shell_set() {
         app,
         language.clone(),
         Arc::new(ManualClock::new()),
+        &crate::ask_user::fakes::runtime(),
     );
     approvals.request(add(0x22, "laptop"), agent("a1")).unwrap();
     let (en, ko) = {

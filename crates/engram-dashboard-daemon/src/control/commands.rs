@@ -1926,7 +1926,8 @@ mod tests {
             dialogs,
             app,
             Arc::new(crate::ask_user::fakes::FakeLanguage::default()),
-            Arc::new(engram_dashboard_base::time::ManualClock::new()),
+            Arc::new(engram_dashboard_transport::testing::ManualClock::new()),
+            &crate::ask_user::fakes::runtime(),
         );
         let slot = Arc::new(CommandTableSlot::new());
         slot.set(Arc::new(

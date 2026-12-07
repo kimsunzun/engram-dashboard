@@ -862,8 +862,9 @@ pub async fn run() -> Result<(), i32> {
     // The lease port is that `multiview` passed to the accept loop below (ADR-0231): `clone()` is a handle on the same shared state. A new
     //   `MultiViewState::new()` is wrong — an empty table would make bus · CLI cancels silently ignore the viewer's input lease.
     // The peer link (8.5) starts after this table, so the `peer.*` table reads it from `peer_slot` at call time; until it lands those
-    //   commands answer that it is not running. Approvals own the "ask the user" seam's dialog thread; its app route is the connection
-    //   layer's peer-state hub (a PC list slot open in the app — ADR-0410), which then gets the approvals as its state source.
+    //   commands answer that it is not running. Approvals own the "ask the user" seam (its dialog thread, and its app picker on this
+    //   runtime); its app route is the connection layer's peer-state hub (any connection subscribed — ADR-0468), which then gets the
+    //   approvals as its state source.
     // ADR-0394
     let peer_slot: Arc<std::sync::OnceLock<link::peer::runtime::PeerLink>> =
         Arc::new(std::sync::OnceLock::new());
@@ -874,7 +875,8 @@ pub async fn run() -> Result<(), i32> {
         peer_hub.clone(),
         // ADR-0372: the dialogs speak the `ui.language` the shell last sent (`AgentCommand::SetUiLanguage`).
         control_registry.clone(),
-        Arc::new(engram_dashboard_base::time::SystemClock),
+        Arc::new(engram_dashboard_transport::SystemClock),
+        &tokio::runtime::Handle::current(),
     );
     command_table_slot.set(Arc::new(
         control::commands::make_daemon_table(

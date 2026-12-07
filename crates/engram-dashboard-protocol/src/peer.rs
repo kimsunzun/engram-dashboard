@@ -182,6 +182,10 @@ pub struct PeerStateRequest {
     pub heading: String,
     #[serde(default)]
     pub lines: Vec<String>,
+    /// This request is the one the daemon shows as the in-app popup now — at most one row; the daemon paces it (one new showing per
+    /// kind per minute, shared with its OS dialog). Absent from a daemon built before it (read as false).
+    #[serde(default)]
+    pub popup: bool,
 }
 
 #[cfg(test)]
@@ -256,6 +260,7 @@ pub(crate) mod tests {
                     String::new(),
                     "Request 0123456789ab.".into(),
                 ],
+                popup: true,
             }],
             actions: vec![],
         }
@@ -315,7 +320,8 @@ pub(crate) mod tests {
                     "expires_in_s": 86000,
                     "title": "Engram",
                     "heading": "Allow agent \u{201C}worker\u{201D} to add PC \u{201C}office\u{201D}?",
-                    "lines": ["ID: abcd", "", "Request 0123456789ab."]
+                    "lines": ["ID: abcd", "", "Request 0123456789ab."],
+                    "popup": true
                 }],
                 "actions": []
             })
@@ -332,5 +338,14 @@ pub(crate) mod tests {
         let back: PeerState = serde_json::from_value(json).unwrap();
         assert_eq!(back.accept_new, PeerStateAcceptNew::default());
         assert!(!back.accept_new.open);
+    }
+
+    /// ADR-0468: a daemon built before the in-app popup sends no `popup` — no row is the popup.
+    #[test]
+    fn a_request_without_the_popup_flag_reads_not_shown() {
+        let mut json = serde_json::to_value(sample()).unwrap();
+        json["requests"][0].as_object_mut().unwrap().remove("popup");
+        let back: PeerState = serde_json::from_value(json).unwrap();
+        assert!(!back.requests[0].popup);
     }
 }

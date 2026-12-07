@@ -75,6 +75,7 @@ function request(kind: string, over: Partial<PeerState['requests'][number]> = {}
     title: 'Engram — approve a trust change?',
     heading: 'An agent asks to trust another PC',
     lines: ['An agent (id 6f1c2a90…) asks.', '', `PC ID: ${groupId(PC_ID)}`, '', 'Approving adds it.'],
+    popup: false,
     ...over,
   }
 }
