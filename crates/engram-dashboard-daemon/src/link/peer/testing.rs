@@ -6,20 +6,25 @@ use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use engram_dashboard_platform::secret::UnsealError;
 use engram_dashboard_transport::SystemClock;
 
+use super::accept::{incoming_name, Accept, AcceptOpen};
 use super::approvals::{TrustOps, TrustSource};
 use super::book::Online;
 use super::gate::Knock;
 use super::id::PeerId;
 use super::nearby::NearbyPc;
 use super::os::{LockAttempt, PeerOs};
-use super::runtime::{EndpointView, Host, LinkSettings, PeerLink, PeerRow, PeerSnapshot, Redialed};
+use super::runtime::{
+    EndpointView, Host, LinkSettings, PeerLink, PeerRow, PeerSnapshot, Redialed, LINK_NOT_RUNNING,
+};
 use super::store::{PeerEdit, PeerError, PeerStatus, PeerStore, Regenerated, Removal};
-use super::trusted::{check_as_asked, NetworkPatch, NetworkSettings, Permission, TrustedPeer};
+use super::trusted::{
+    check_as_asked, NameBasis, NetworkPatch, NetworkSettings, Permission, TrustedPeer,
+};
 use super::wire::DirAgent;
 
 /// A PC ID from one repeated byte.
@@ -53,6 +58,11 @@ pub(crate) struct FakeState {
     pub(crate) nearby: Vec<NearbyPc>,
     /// What `redial` answers for a listed PC.
     pub(crate) redial: Result<Redialed, PeerError>,
+    /// The time the accept-new window is read and checked at — moved by hand.
+    pub(crate) now: Instant,
+    /// Each listed PC's entry token (`PeerLink::add`'s), and the next one to draw.
+    pub(crate) entries: HashMap<PeerId, String>,
+    pub(crate) next_entry: u64,
 }
 
 impl Default for FakeState {
@@ -73,6 +83,9 @@ impl Default for FakeState {
             computer_name: None,
             nearby: Vec::new(),
             redial: Ok(Redialed::Requested),
+            now: Instant::now(),
+            entries: HashMap::new(),
+            next_entry: 0,
         }
     }
 }
@@ -86,6 +99,8 @@ pub(crate) struct FakeOps {
     pub(crate) hold_add: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// An `add` is waiting on `hold_add`.
     pub(crate) add_entered: std::sync::atomic::AtomicBool,
+    /// The accept-new window, as the peer link holds it (the endpoint counts as up while `FakeState::endpoint` is `Up`).
+    pub(crate) accept: Accept,
 }
 
 impl FakeOps {
@@ -99,6 +114,24 @@ impl FakeOps {
 
     pub(crate) fn with(&self, change: impl FnOnce(&mut FakeState)) {
         change(&mut self.state.lock().unwrap());
+    }
+
+    /// A test can hold an add on this thread (an answer being applied) — `hold_add`.
+    fn hold(&self) {
+        if let Some(release) = self.hold_add.lock().unwrap().as_ref() {
+            self.add_entered
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = release.recv();
+        }
+    }
+
+    /// Lists `peer` and draws its entry token.
+    fn insert(state: &mut FakeState, peer: TrustedPeer) -> String {
+        state.next_entry += 1;
+        let token = format!("entry{}", state.next_entry);
+        state.entries.insert(peer.id, token.clone());
+        state.peers.push(peer);
+        token
     }
 }
 
@@ -137,6 +170,7 @@ impl TrustOps for Arc<FakeOps> {
                 .collect(),
             knocks: state.knocks.clone(),
             nearby: state.nearby.clone(),
+            accept_new: self.accept.with(|w| w.view(state.now)),
         }
     }
 
@@ -152,16 +186,10 @@ impl TrustOps for Arc<FakeOps> {
             .ok_or_else(|| PeerError::Blocked("no identity".to_string()))
     }
 
-    fn add(&self, peer: TrustedPeer) -> Result<(), PeerError> {
-        // A test can hold the add on this thread (an answer being applied).
-        if let Some(release) = self.hold_add.lock().unwrap().as_ref() {
-            self.add_entered
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            let _ = release.recv();
-        }
+    fn add(&self, peer: TrustedPeer) -> Result<String, PeerError> {
+        self.hold();
         self.record(format!("add {}", peer.name));
-        self.state.lock().unwrap().peers.push(peer);
-        Ok(())
+        Ok(FakeOps::insert(&mut self.state.lock().unwrap(), peer))
     }
 
     fn edit(&self, id: &PeerId, edit: PeerEdit) -> Result<(), PeerError> {
@@ -190,12 +218,28 @@ impl TrustOps for Arc<FakeOps> {
             .position(|p| p.id == *id)
             .ok_or(PeerError::NotFound(*id))?;
         let removed = state.peers.remove(at);
+        state.entries.remove(id);
         let saved = if state.save_fails {
             Err(PeerError::Io("the disk is full".to_string()))
         } else {
             Ok(())
         };
         Ok(Removal { removed, saved })
+    }
+
+    fn remove_entry(&self, id: &PeerId, entry: &str) -> Result<Removal, PeerError> {
+        {
+            let state = self.state.lock().unwrap();
+            if !state.peers.iter().any(|p| p.id == *id) {
+                return Err(PeerError::NotFound(*id));
+            }
+            if state.entries.get(id).map(String::as_str) != Some(entry) {
+                return Err(PeerError::Conflict(format!(
+                    "PC {id} is listed by another add"
+                )));
+            }
+        }
+        self.remove(id)
     }
 
     fn patch_network(&self, patch: &NetworkPatch) -> Result<NetworkSettings, PeerError> {
@@ -212,12 +256,65 @@ impl TrustOps for Arc<FakeOps> {
         &self,
         patch: &NetworkPatch,
         asked: &NetworkSettings,
+        asked_id: Option<PeerId>,
     ) -> Result<NetworkSettings, PeerError> {
         {
             let state = self.state.lock().unwrap();
-            check_as_asked(patch, asked, &state.network).map_err(PeerError::Conflict)?;
+            let names = NameBasis {
+                computer: state.computer_name.as_deref(),
+                asked_id,
+                now_id: state.id,
+            };
+            check_as_asked(patch, asked, &state.network, names).map_err(PeerError::Conflict)?;
         }
         self.patch_network(patch)
+    }
+
+    fn accept_new(&self, open: bool) -> Result<Option<AcceptOpen>, PeerError> {
+        self.record(format!("acceptNew {open}"));
+        let (up, now, listed) = {
+            let state = self.state.lock().unwrap();
+            let up = matches!(state.endpoint, EndpointView::Up { .. });
+            let listed: HashSet<PeerId> = state.peers.iter().map(|p| p.id).collect();
+            (up, state.now, listed)
+        };
+        self.accept.with(|w| {
+            w.set_endpoint_up(up);
+            if open {
+                w.open(now, || listed)
+                    .map(Some)
+                    .map_err(|_| PeerError::Blocked(LINK_NOT_RUNNING.to_string()))
+            } else {
+                w.close();
+                Ok(None)
+            }
+        })
+    }
+
+    fn accept_incoming(
+        &self,
+        generation: u64,
+        id: &PeerId,
+        shown: &str,
+    ) -> Result<String, PeerError> {
+        let now = self.state.lock().unwrap().now;
+        self.accept.admit(generation, now, || {
+            self.hold();
+            let mut state = self.state.lock().unwrap();
+            let taken: Vec<&str> = state.peers.iter().map(|p| p.name.as_str()).collect();
+            let name = incoming_name(&taken, shown, id);
+            self.record(format!("acceptIncoming {name}"));
+            FakeOps::insert(
+                &mut state,
+                TrustedPeer {
+                    id: *id,
+                    name: name.clone(),
+                    address: None,
+                    permission: Permission::Mail,
+                },
+            );
+            Ok(name)
+        })
     }
 
     fn regenerate(&self) -> Result<Regenerated, PeerError> {
@@ -267,11 +364,19 @@ impl TrustOps for Arc<FakeOps> {
 
 /// A refused knock now.
 pub(crate) fn knock(id: PeerId) -> Knock {
+    let now = Instant::now();
+    knock_at(id, now, now)
+}
+
+/// A refused knock first heard at `first` and last at `last` (on the runtime's clock).
+pub(crate) fn knock_at(id: PeerId, first: Instant, last: Instant) -> Knock {
     Knock {
         id,
         count: 2,
         first_at: SystemTime::now(),
         last_at: SystemTime::now(),
+        first,
+        last,
     }
 }
 
@@ -377,6 +482,17 @@ pub(crate) async fn start_test_link(
     transient: &Arc<AtomicBool>,
     host: Option<Host>,
 ) -> PeerLink {
+    start_test_link_on(dir, locks, transient, host, Arc::new(SystemClock)).await
+}
+
+/// [`start_test_link`] on `clock`.
+pub(crate) async fn start_test_link_on(
+    dir: &Path,
+    locks: &Locks,
+    transient: &Arc<AtomicBool>,
+    host: Option<Host>,
+    clock: Arc<dyn engram_dashboard_transport::Clock>,
+) -> PeerLink {
     let dir = dir.to_path_buf();
     let os = Arc::new(FakeOs {
         locks: locks.clone(),
@@ -389,7 +505,7 @@ pub(crate) async fn start_test_link(
             loopback_only: true,
             computer_name: Some("TEST-PC".to_string()),
         },
-        Arc::new(SystemClock),
+        clock,
         host,
     )
     .await

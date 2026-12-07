@@ -42,7 +42,8 @@ use super::mac;
 use super::os::{LockAttempt, OsPeer, PeerOs};
 use super::trusted::{
     body_of, check_as_asked, check_entries, file_text, read_list, write_list, ListFile,
-    ListRefusal, NetworkPatch, NetworkSettings, TrustedList, TrustedPeer, WriteError, SPEC,
+    ListRefusal, NameBasis, NetworkPatch, NetworkSettings, TrustedList, TrustedPeer, WriteError,
+    SPEC,
 };
 use crate::file_hooks::OS_HOOKS;
 
@@ -453,23 +454,30 @@ impl PeerStore {
         &mut self,
         patch: &NetworkPatch,
     ) -> Result<NetworkSettings, PeerError> {
-        self.patch_network_as_asked(patch, None)
+        self.patch_network_as_asked(patch, None, None)
     }
 
-    /// [`PeerStore::patch_network`] for an approved request whose question was written from `asked`: refused with `Conflict` — nothing
-    ///   written — when what it would start differs from what the question showed ([`check_as_asked`], checked in the same step as the
-    ///   write).
+    /// [`PeerStore::patch_network`] for an approved request whose question was written from `asked` (the settings, and this PC's ID
+    ///   then): refused with `Conflict` — nothing written — when what it would start differs from what the question showed
+    ///   ([`check_as_asked`], checked in the same step as the write). `computer` = the computer name the LAN name falls back to.
     pub(crate) fn patch_network_as_asked(
         &mut self,
         patch: &NetworkPatch,
-        asked: Option<&NetworkSettings>,
+        asked: Option<(&NetworkSettings, Option<PeerId>)>,
+        computer: Option<&str>,
     ) -> Result<NetworkSettings, PeerError> {
         self.ensure_identity()?;
         self.require_ready()?;
+        let now_id = self.id();
         let mut before = NetworkSettings::default();
         self.change(|list| {
-            if let Some(asked) = asked {
-                check_as_asked(patch, asked, &list.network).map_err(PeerError::Conflict)?;
+            if let Some((asked, asked_id)) = asked {
+                let names = NameBasis {
+                    computer,
+                    asked_id,
+                    now_id,
+                };
+                check_as_asked(patch, asked, &list.network, names).map_err(PeerError::Conflict)?;
             }
             before = list.network.clone();
             list.network = patch.applied_to(&list.network);

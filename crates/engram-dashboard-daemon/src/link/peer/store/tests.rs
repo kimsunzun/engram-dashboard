@@ -1185,12 +1185,15 @@ fn an_approved_turn_on_is_refused_when_what_it_starts_moved_since_it_was_asked()
         })
         .unwrap();
     assert!(matches!(
-        store.patch_network_as_asked(&enable, Some(&asked)),
+        store.patch_network_as_asked(&enable, Some((&asked, store.id())), None),
         Err(PeerError::Conflict(_))
     ));
     assert!(!store.network().unwrap().enabled, "nothing written");
     let asked = store.network().unwrap().clone();
-    store.patch_network_as_asked(&enable, Some(&asked)).unwrap();
+    let id = store.id();
+    store
+        .patch_network_as_asked(&enable, Some((&asked, id)), None)
+        .unwrap();
     assert!(store.network().unwrap().enabled);
 }
 

@@ -15,7 +15,9 @@
 //!   question atomically. When the app stops taking them (the app calls [`AskUser::route_changed`], which goes through this module's
 //!   lock so the wake-up cannot fall between the dialog thread's check and its wait), open questions go to the dialog.
 //! - At most one new dialog per question kind per [`DIALOG_RATE`]; the rest queue. A dialog shows the oldest question it may show and says
-//!   how many others wait; its answer applies to the question shown only.
+//!   how many others it could show wait; its answer applies to the question shown only.
+//! - ★An [`QuestionClass::AppOnly`] question never goes to the OS dialog★ (ADR-0468 decision 4): it stays open for the app until the
+//!   asker withdraws it.
 //! - A dialog whose question is withdrawn (answered in the app, expired, no longer asked) is dismissed; where the platform cannot close
 //!   it, it is left stale and its answer is ignored.
 //! - No desktop (session 0, a non-interactive window station): no dialog is tried again this run; questions wait. A dialog that cannot
@@ -90,11 +92,24 @@ pub(crate) struct QuestionText {
     pub(crate) deny_and_stop: String,
 }
 
+/// Where a question may be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum QuestionClass {
+    /// The app, or the OS dialog when the app does not take questions.
+    #[default]
+    Any,
+    /// The app only — never the OS dialog ([`Shared::next`] skips it); open until the asker withdraws it.
+    // ADR-0468 decision 4: the app route's pick (the in-app popup of decision 3, not built yet) must show `AppOnly` questions like the
+    //   others, paced by the same per-kind rate — only the OS-dialog pick leaves them out.
+    AppOnly,
+}
+
 /// One question, every word written by the asker in each UI language.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Question {
     /// The rate-limit key — one new dialog per kind per [`DIALOG_RATE`].
     pub(crate) kind: &'static str,
+    pub(crate) class: QuestionClass,
     pub(crate) en: QuestionText,
     pub(crate) ko: QuestionText,
 }
@@ -430,17 +445,19 @@ impl Shared {
         let now = self.clock.now();
         let mut earliest: Option<Instant> = None;
         let mut later = |at: Instant| earliest = Some(earliest.map_or(at, |e: Instant| e.min(at)));
-        let pick =
-            state
-                .open
-                .iter()
-                .find(|(_, question)| match state.last_dialog.get(question.kind) {
-                    Some(last) if *last + DIALOG_RATE > now => {
-                        later(*last + DIALOG_RATE);
-                        false
-                    }
-                    _ => true,
-                });
+        // ADR-0468 decision 4: an app-only question is never the dialog's.
+        let dialog_may_show = |question: &Question| question.class == QuestionClass::Any;
+        let pick = state
+            .open
+            .iter()
+            .filter(|(_, question)| dialog_may_show(question))
+            .find(|(_, question)| match state.last_dialog.get(question.kind) {
+                Some(last) if *last + DIALOG_RATE > now => {
+                    later(*last + DIALOG_RATE);
+                    false
+                }
+                _ => true,
+            });
         let Some((&id, question)) = pick else {
             return match earliest {
                 Some(at) => Next::WaitFor(at.saturating_duration_since(now)),
@@ -448,7 +465,7 @@ impl Shared {
             };
         };
         let question = question.clone();
-        let waiting = state.open.len() - 1;
+        let waiting = state.open.values().filter(|q| dialog_may_show(q)).count() - 1;
         let closer = Arc::new(Closer::default());
         state.last_dialog.insert(question.kind, now);
         state.shown = Some((id, closer.clone()));

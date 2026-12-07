@@ -85,6 +85,7 @@ fn the_table_declares_every_peer_command_and_each_declaration_lints() {
     assert_eq!(
         names,
         [
+            "peer.acceptNew",
             "peer.add",
             "peer.approve",
             "peer.deny",
@@ -466,6 +467,7 @@ fn peer_list_answers_the_whole_area_and_narrows_to_one_pc() {
     assert_eq!(
         keys,
         [
+            "accept_new",
             "actions",
             "addresses",
             "endpoint",
@@ -910,6 +912,10 @@ fn the_app_state_serializes_like_the_peer_list_answer() {
             addresses: vec!["10.0.0.4:5000".to_string()],
             last_seen_ms: 8,
         }],
+        accept_new: PeerAcceptNewRow {
+            open: true,
+            closes_in_s: Some(9),
+        },
         requests: vec![PeerRequestRow {
             request: "q".to_string(),
             kind: "add".to_string(),
@@ -1212,4 +1218,238 @@ fn redial_with_the_peer_link_not_running_is_a_conflict_that_says_how_to_start_it
         "{}",
         refused.message()
     );
+}
+
+// ── the accept-new window and the add dialog's entry token ──
+
+fn endpoint_up(rig: &Rig) {
+    rig.ops.with(|state| {
+        state.endpoint = EndpointView::Up {
+            addrs: vec!["127.0.0.1:47121".parse().unwrap()],
+        }
+    });
+}
+
+/// ADR-0466 d5: opening needs the endpoint up — otherwise CONFLICT with the turn-on hint and no countdown runs.
+#[test]
+fn accept_new_open_with_the_endpoint_not_up_is_a_conflict_and_starts_no_countdown() {
+    let rig = rig();
+    let refused = run(&rig, ACCEPT_NEW, json!({ "open": true }), &human()).unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert!(
+        refused.message().contains("Connect with other PCs"),
+        "{}",
+        refused.message()
+    );
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    assert_eq!(
+        listed["accept_new"],
+        json!({ "open": false, "closes_in_s": null })
+    );
+    // An agent's open is not even recorded as a request then — an approval would fail the same way.
+    let refused = run(&rig, ACCEPT_NEW, json!({ "open": true }), &agent()).unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert!(run(&rig, LIST, json!({}), &human()).unwrap()["requests"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+/// A human opens and closes the window; `peer.list` shows it with its countdown.
+#[test]
+fn a_human_opens_and_closes_the_accept_window() {
+    let rig = rig();
+    endpoint_up(&rig);
+    let opened = run(&rig, ACCEPT_NEW, json!({ "open": true }), &human()).unwrap();
+    assert_eq!(opened["outcome"], "applied");
+    assert_eq!(
+        opened["accept_new"],
+        json!({ "open": true, "closes_in_s": 300 })
+    );
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    assert_eq!(
+        listed["accept_new"],
+        json!({ "open": true, "closes_in_s": 300 })
+    );
+    let closed = run(&rig, ACCEPT_NEW, json!({ "open": false }), &human()).unwrap();
+    assert_eq!(closed["accept_new"]["open"], false);
+    assert_eq!(
+        run(&rig, LIST, json!({}), &human()).unwrap()["accept_new"]["open"],
+        false
+    );
+}
+
+/// ADR-0466 d5: an agent's open is a request (kind acceptNew); its close applies — it narrows.
+#[test]
+fn an_agents_open_is_a_request_and_its_close_applies() {
+    let rig = rig();
+    endpoint_up(&rig);
+    let answer = run(&rig, ACCEPT_NEW, json!({ "open": true }), &agent()).unwrap();
+    assert_eq!(answer["outcome"], "requested");
+    assert_eq!(answer["accept_new"]["open"], false, "nothing opened");
+    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
+    assert_eq!(listed["requests"][0]["kind"], "acceptNew");
+    assert_eq!(listed["accept_new"]["open"], false);
+    assert!(rig.ops.calls().iter().all(|call| call != "acceptNew true"));
+
+    run(&rig, ACCEPT_NEW, json!({ "open": true }), &human()).unwrap();
+    let closed = run(&rig, ACCEPT_NEW, json!({ "open": false }), &agent()).unwrap();
+    assert_eq!(closed["outcome"], "applied");
+    assert_eq!(closed["accept_new"]["open"], false);
+}
+
+/// An incoming card is listed as kind incoming (no agent) with an action line; only a human answers it.
+#[test]
+fn an_incoming_card_is_listed_and_only_a_human_answers_it() {
+    let rig = rig();
+    endpoint_up(&rig);
+    run(&rig, ACCEPT_NEW, json!({ "open": true }), &human()).unwrap();
+    rig.ops.with(|state| state.knocks.push(knock(pc(0x33))));
+    rig.commands.approvals.sync_state(&rig.ops.snapshot());
+    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
+    let card = &listed["requests"][0];
+    assert_eq!(card["kind"], "incoming");
+    assert_eq!(card["agent_id"], Value::Null);
+    assert!(
+        card["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str().unwrap().contains(&pc(0x33).grouped())),
+        "{card}"
+    );
+    assert!(listed["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a.as_str().unwrap().contains("asked to connect")));
+    let request = card["request"].as_str().unwrap().to_string();
+    let refused = run(&rig, APPROVE, json!({ "request": request }), &agent()).unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    let approved = run(&rig, APPROVE, json!({ "request": request }), &human()).unwrap();
+    assert_eq!(approved["outcome"], "applied");
+    assert_eq!(rig.ops.state.lock().unwrap().peers[0].id, pc(0x33));
+}
+
+fn add_entry(rig: &Rig, byte: u8, name: &str) -> String {
+    let added = run(
+        rig,
+        ADD,
+        json!({ "id": id_text(byte), "name": name }),
+        &human(),
+    )
+    .unwrap();
+    added["entry"].as_str().expect("an entry token").to_string()
+}
+
+fn removals(rig: &Rig) -> usize {
+    rig.ops
+        .calls()
+        .iter()
+        .filter(|call| call.starts_with("remove"))
+        .count()
+}
+
+/// The add dialog's cancel: a matching token removes the PC it added; saved false is reported.
+#[test]
+fn remove_with_the_entry_peer_add_answered_removes_that_pc() {
+    let rig = rig();
+    let entry = add_entry(&rig, 0x11, "office");
+    let removed = run(
+        &rig,
+        REMOVE,
+        json!({ "id": id_text(0x11), "entry": entry }),
+        &human(),
+    )
+    .unwrap();
+    assert_eq!(removed["saved"], true);
+    assert!(rig.ops.state.lock().unwrap().peers.is_empty());
+
+    let entry = add_entry(&rig, 0x22, "laptop");
+    rig.ops.with(|state| state.save_fails = true);
+    let removed = run(
+        &rig,
+        REMOVE,
+        json!({ "id": id_text(0x22), "entry": entry }),
+        &human(),
+    )
+    .unwrap();
+    assert_eq!(removed["saved"], false);
+}
+
+/// After a remove and a re-add of the same ID the old token names nothing listed → CONFLICT, and nothing is revoked or removed.
+#[test]
+fn an_old_entry_after_a_re_add_is_a_conflict_and_removes_nothing() {
+    let rig = rig();
+    let old = add_entry(&rig, 0x11, "office");
+    run(&rig, REMOVE, json!({ "id": id_text(0x11) }), &human()).unwrap();
+    let new = add_entry(&rig, 0x11, "office");
+    assert_ne!(old, new);
+    let before = removals(&rig);
+    let refused = run(
+        &rig,
+        REMOVE,
+        json!({ "id": id_text(0x11), "entry": old }),
+        &human(),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert_eq!(removals(&rig), before, "nothing revoked or removed");
+    assert_eq!(rig.ops.state.lock().unwrap().peers.len(), 1);
+}
+
+/// After a daemon restart the tokens are gone: a PC still listed answers CONFLICT, one removed after the restart NOT_FOUND — no
+///   collision; an entry removed elsewhere answers NOT_FOUND. Neither refusal removes anything.
+#[test]
+fn entry_refusals_after_a_restart_and_after_a_removal_elsewhere() {
+    let rig = rig();
+    let entry = add_entry(&rig, 0x11, "office");
+    // A restart: the list stays, the tokens are memory only.
+    rig.ops.with(|state| state.entries.clear());
+    let before = removals(&rig);
+    let listed = run(
+        &rig,
+        REMOVE,
+        json!({ "id": id_text(0x11), "entry": entry }),
+        &human(),
+    )
+    .unwrap_err();
+    assert_eq!(listed.code(), ErrorCode::Conflict);
+    assert_eq!(removals(&rig), before);
+
+    run(&rig, REMOVE, json!({ "id": id_text(0x11) }), &human()).unwrap();
+    let gone = run(
+        &rig,
+        REMOVE,
+        json!({ "id": id_text(0x11), "entry": entry }),
+        &human(),
+    )
+    .unwrap_err();
+    assert_eq!(gone.code(), ErrorCode::NotFound);
+
+    let entry = add_entry(&rig, 0x22, "laptop");
+    run(&rig, REMOVE, json!({ "name": "laptop" }), &agent()).unwrap();
+    let elsewhere = run(
+        &rig,
+        REMOVE,
+        json!({ "id": id_text(0x22), "entry": entry }),
+        &human(),
+    )
+    .unwrap_err();
+    assert_eq!(elsewhere.code(), ErrorCode::NotFound);
+}
+
+#[test]
+fn an_entry_goes_with_the_id_not_the_name() {
+    let rig = rig();
+    let entry = add_entry(&rig, 0x11, "office");
+    let refused = run(
+        &rig,
+        REMOVE,
+        json!({ "name": "office", "entry": entry }),
+        &human(),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::InvalidArgument);
+    assert_eq!(rig.ops.state.lock().unwrap().peers.len(), 1);
 }

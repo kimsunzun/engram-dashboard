@@ -196,6 +196,9 @@ tokio-tungstenite = "0.26"
 #   ▶ Rule: do not build release binaries for distribution with `--all-targets` (agent's test-harness dev-dep is in the same
 #     risk group — only documented here, not a redesign).
 engram-dashboard-daemon = { path = ".", features = ["test-harness", "test-support"] }
+# The transport's in-memory test parts (`testing::ManualClock`) for the peer link's timer tests — only in the dev graph, so the
+#   production daemon (no dev-dependencies) builds the transport without them.
+engram-dashboard-transport = { path = "../engram-dashboard-transport", features = ["ws", "iroh", "test-support"] }
 # ★ADR-0088 delivery observation seam★: for integration tests to use `AgentManager::insert_test_session` (the harness-only session
 #   injection seam) cross-crate, agent's `test-harness` feature must be on. Since it is turned on only as a dev-dependency, it is not unified into
 #   the production daemon binary's dependency graph (agent with no features under [dependencies] above) —

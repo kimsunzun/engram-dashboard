@@ -943,6 +943,7 @@ mod tests {
                 pcs: vec![],
                 knocks: vec![],
                 nearby: vec![],
+                accept_new: Default::default(),
                 requests: vec![],
                 actions: vec![],
             }

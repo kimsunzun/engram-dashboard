@@ -9,7 +9,8 @@ export type PeerStateRequest = {
  */
 request: string, 
 /**
- * add | setNetwork | enable | regenerateKey | rename | acceptList | adopt.
+ * add | setNetwork | enable | regenerateKey | rename | acceptList | adopt | acceptNew | incoming (a PC that tried to connect while
+ * the accept-new window was open — no `agent_id`; approving adds it).
  */
 kind: string, 
 /**

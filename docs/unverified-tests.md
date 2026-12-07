@@ -79,6 +79,11 @@ Checks that a change needs but that could not be run when the change landed — 
 | An approval whose server, port or LAN name changed while it waited is refused, and nothing starts | home — network on | QA keeps the switch off | Approve after changing the lookup server: the answer is a conflict, `peer.list` unchanged, no new socket | S37 PC-link UI U2b-1 review fix |
 | A PC that is not paired on the other side is retried at most every 60 s | home — 2 PCs, same router | Needs two PCs | Daemon log knock/dial timestamps about 60 s apart, not 2 s | S37 PC-link UI U2b-1 (PRD O21) |
 | `engram help` peer section matches `prompts/engram-help.md` | any PC — one agent turn (cost) | The CLI answers NO_TOKEN outside an agent | In an agent, `engram help` peer lines equal the file's `## peer` section | S37 PC-link UI U2b-1 QA |
+| With the accept-new window open, a knock from a new PC shows a card with its LAN name; Approve adds it under that name | home — 2 PCs, same router | Needs the peer link on and a second PC | The card appears on A; after Approve, `peer.list` lists B under the name the card showed | S37 PC-link UI U2b-2 QA |
+| The accept-new window closes at its deadline and at the first pairing with a new PC; a later knock gets no card | home — 2 PCs, same router | Needs the peer link on and a second PC | `peer.list` drops `accept_new` at 5 min or on pairing; B knocking again shows only under knocks | S37 PC-link UI U2b-2 QA |
+| Ignoring or denying a card keeps that PC from a new card for the rest of that window; a new window asks again | home — 2 PCs, same router | Needs the peer link on and a second PC | No new card for B until the window is reopened; then B's card returns | S37 PC-link UI U2b-2 QA |
+| Approving a card after the window closed adds nothing | home — 2 PCs, same router | Needs the peer link on and a second PC | The answer says the window has closed; `peer.list` unchanged | S37 PC-link UI U2b-2 QA |
+| An agent's `peer.acceptNew --open true` asks the user; Deny leaves the window closed | any PC — one agent turn (cost), answer Deny | Needs an agent turn | A question appears; after Deny `peer.list` shows no `accept_new` and the daemon has no UDP socket | S37 PC-link UI U2b-2 QA |
 
 ## Done
 

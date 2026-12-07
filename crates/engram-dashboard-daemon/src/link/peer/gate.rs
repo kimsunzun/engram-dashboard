@@ -5,8 +5,9 @@
 //!   the first refusal in a [`LOG_WINDOW`] is logged, the rest of that window are counted and folded into the next line with how many
 //!   PCs they came from. A stranger rotating keys, or many strangers, therefore gives at most one line per window — the network cannot
 //!   drive the log. The runtime ticks its change signal on the same budget: on each line, and once at the end of a window that folded
-//!   anything ([`Knocks::trailing_due`]), so the list a watcher reads is never more than one window behind. Memory is bounded too: at most [`MAX_KNOCKS`] PCs are kept
-//!   in the list (the one heard from least recently goes first) and at most [`MAX_FOLDED_PCS`] distinct PCs are counted per window.
+//!   anything ([`Knocks::trailing_due`]), so the list a watcher reads is never more than one window behind; ★while the accept-new
+//!   window is open every refusal ticks it★, folded ones too ([`super::accept`], ADR-0466), so an incoming card shows at once. Memory
+//!   is bounded too: at most [`MAX_KNOCKS`] PCs are kept in the list (the one heard from least recently goes first) and at most [`MAX_FOLDED_PCS`] distinct PCs are counted per window.
 
 // ADR-0390
 
@@ -30,12 +31,9 @@ pub(crate) struct Knock {
     pub(crate) count: u64,
     pub(crate) first_at: SystemTime,
     pub(crate) last_at: SystemTime,
-}
-
-#[derive(Debug)]
-struct Entry {
-    knock: Knock,
-    last: Instant,
+    /// The first and the last refusal on the runtime's clock — the accept window compares these (`approvals` incoming cards).
+    pub(crate) first: Instant,
+    pub(crate) last: Instant,
 }
 
 /// What to do for one refusal.
@@ -58,7 +56,7 @@ struct Window {
 
 #[derive(Debug, Default)]
 pub(crate) struct Knocks {
-    by_id: HashMap<PeerId, Entry>,
+    by_id: HashMap<PeerId, Knock>,
     window: Option<Window>,
 }
 
@@ -93,17 +91,17 @@ impl Knocks {
     }
 
     fn remember(&mut self, id: PeerId, now: Instant, wall: SystemTime) {
-        if let Some(entry) = self.by_id.get_mut(&id) {
-            entry.knock.count += 1;
-            entry.knock.last_at = wall;
-            entry.last = now;
+        if let Some(knock) = self.by_id.get_mut(&id) {
+            knock.count += 1;
+            knock.last_at = wall;
+            knock.last = now;
             return;
         }
         if self.by_id.len() >= MAX_KNOCKS {
             let oldest = self
                 .by_id
                 .iter()
-                .min_by_key(|(_, e)| e.last)
+                .min_by_key(|(_, k)| k.last)
                 .map(|(id, _)| *id);
             if let Some(oldest) = oldest {
                 self.by_id.remove(&oldest);
@@ -111,13 +109,12 @@ impl Knocks {
         }
         self.by_id.insert(
             id,
-            Entry {
-                knock: Knock {
-                    id,
-                    count: 1,
-                    first_at: wall,
-                    last_at: wall,
-                },
+            Knock {
+                id,
+                count: 1,
+                first_at: wall,
+                last_at: wall,
+                first: now,
                 last: now,
             },
         );
@@ -144,9 +141,9 @@ impl Knocks {
 
     /// The remembered PCs, most recent first.
     pub(crate) fn list(&self) -> Vec<Knock> {
-        let mut entries: Vec<&Entry> = self.by_id.values().collect();
-        entries.sort_by(|a, b| b.last.cmp(&a.last));
-        entries.into_iter().map(|e| e.knock.clone()).collect()
+        let mut knocks: Vec<Knock> = self.by_id.values().cloned().collect();
+        knocks.sort_by(|a, b| b.last.cmp(&a.last));
+        knocks
     }
 
     /// Forgets a PC — it was added to the list.

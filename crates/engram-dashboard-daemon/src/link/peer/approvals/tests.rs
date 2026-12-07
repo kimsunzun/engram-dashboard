@@ -1817,3 +1817,562 @@ fn the_turn_on_question_names_what_same_network_announces_and_a_rename_since_ref
     );
 }
 // hangul-ok-end
+
+// ── incoming cards (ADR-0466 d6) ──
+
+use crate::link::peer::accept::{AcceptWindow, ACCEPT_WINDOW, WINDOW_CLOSED};
+use crate::link::peer::nearby::NearbyPc;
+use crate::link::peer::runtime::EndpointView;
+use crate::link::peer::testing::knock_at;
+
+/// Opens the accept-new window on the fake (its endpoint up) at the fake's time; returns its generation.
+fn open_window(rig: &Rig) -> u64 {
+    rig.ops
+        .with(|s| s.endpoint = EndpointView::Up { addrs: Vec::new() });
+    rig.ops.accept_new(true).unwrap().unwrap().generation
+}
+
+fn close_window(rig: &Rig) {
+    rig.ops.accept.with(AcceptWindow::close);
+}
+
+/// The fake's time moved on by `secs`.
+fn later(rig: &Rig, secs: u64) -> Instant {
+    let mut at = Instant::now();
+    rig.ops.with(|s| {
+        s.now += Duration::from_secs(secs);
+        at = s.now;
+    });
+    at
+}
+
+/// PC `byte` knocked first at `first` and last at `last`.
+fn knocked(rig: &Rig, byte: u8, first: Instant, last: Instant) {
+    rig.ops.with(|s| {
+        s.knocks.retain(|k| k.id != pc(byte));
+        s.knocks.push(knock_at(pc(byte), first, last));
+    });
+}
+
+fn sync(rig: &Rig) {
+    rig.approvals.sync_state(&rig.ops.snapshot());
+}
+
+/// The incoming cards waiting: (PC, the name shown, the window's generation, request id), oldest first.
+fn cards(rig: &Rig) -> Vec<(PeerId, String, u64, String)> {
+    lock(&rig.approvals.inner)
+        .pending
+        .iter()
+        .filter_map(|r| match &r.asked {
+            Asked::Incoming {
+                generation,
+                id,
+                name,
+            } => Some((*id, name.clone(), *generation, r.id.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn card_pcs(rig: &Rig) -> Vec<PeerId> {
+    cards(rig).into_iter().map(|(id, ..)| id).collect()
+}
+
+fn request_of(rig: &Rig, byte: u8) -> String {
+    cards(rig)
+        .into_iter()
+        .find(|(id, ..)| *id == pc(byte))
+        .map(|(.., request)| request)
+        .expect("a card for that PC")
+}
+
+/// Only a knock at or after the window opened makes a card, at most `MAX_INCOMING` of them, the oldest knocks first; the cards are
+///   listed as `incoming` and never shown in the OS dialog (app only).
+#[test]
+fn cards_come_only_from_knocks_inside_an_open_window_at_most_three_oldest_first() {
+    let rig = rig();
+    let before = rig.ops.state.lock().unwrap().now;
+    knocked(&rig, 1, before, before);
+    sync(&rig);
+    assert!(cards(&rig).is_empty(), "the window is closed");
+
+    later(&rig, 1);
+    open_window(&rig);
+    sync(&rig);
+    assert!(cards(&rig).is_empty(), "PC 1 last knocked before it opened");
+
+    let t = later(&rig, 1);
+    // First heard: PC 5 earliest, then 3, 4, 2 — the order cards are admitted in.
+    knocked(
+        &rig,
+        2,
+        t + Duration::from_secs(4),
+        t + Duration::from_secs(9),
+    );
+    knocked(
+        &rig,
+        3,
+        t + Duration::from_secs(2),
+        t + Duration::from_secs(9),
+    );
+    knocked(
+        &rig,
+        4,
+        t + Duration::from_secs(3),
+        t + Duration::from_secs(9),
+    );
+    knocked(&rig, 5, before, t + Duration::from_secs(9));
+    sync(&rig);
+    assert_eq!(card_pcs(&rig), [pc(5), pc(3), pc(4)]);
+    let rows = rig.approvals.pending();
+    assert!(rows
+        .iter()
+        .all(|r| r.kind == Kind::Incoming && r.agent.is_none()));
+    assert!(
+        rows.iter().all(|r| r.expires_in.is_none()),
+        "the window bounds them"
+    );
+    no_dialog(&rig.shown);
+}
+
+/// ★Admission is stable★: an admitted card stays while later (even older) knocks wait and while its own knock leaves the 32-row list.
+#[test]
+fn an_admitted_card_survives_other_knocks_at_the_cap_and_its_knock_leaving_the_list() {
+    let rig = rig();
+    open_window(&rig);
+    let t = later(&rig, 1);
+    for byte in 1..=3 {
+        knocked(&rig, byte, t, t);
+    }
+    sync(&rig);
+    assert_eq!(card_pcs(&rig), [pc(1), pc(2), pc(3)]);
+
+    let earlier = t - Duration::from_secs(60);
+    rig.ops.with(|s| s.knocks.clear());
+    knocked(&rig, 8, earlier, t + Duration::from_secs(1));
+    knocked(&rig, 9, earlier, t + Duration::from_secs(1));
+    sync(&rig);
+    assert_eq!(
+        card_pcs(&rig),
+        [pc(1), pc(2), pc(3)],
+        "no card was replaced"
+    );
+}
+
+/// A rotating-key flood stays at the cap.
+#[test]
+fn a_rotating_key_flood_stays_at_the_cap() {
+    let rig = rig();
+    open_window(&rig);
+    let t = later(&rig, 1);
+    for byte in 1..=30 {
+        knocked(&rig, byte, t, t);
+        sync(&rig);
+    }
+    assert_eq!(cards(&rig).len(), MAX_INCOMING);
+    assert_eq!(rig.approvals.pending().len(), MAX_INCOMING);
+}
+
+/// Every card is withdrawn when its window closes (whatever closed it — the state shows no window, or another opening), and a new
+///   opening asks again with its own generation.
+#[test]
+fn every_card_is_withdrawn_when_its_window_closes_and_a_new_opening_asks_again() {
+    let rig = rig();
+    let first = open_window(&rig);
+    let t = later(&rig, 1);
+    knocked(&rig, 1, t, t);
+    sync(&rig);
+    let old_request = request_of(&rig, 1);
+
+    close_window(&rig);
+    sync(&rig);
+    assert!(cards(&rig).is_empty(), "closed: withdrawn");
+
+    // Closed and opened again between two reads: the card of the earlier opening goes, the new opening asks for itself.
+    open_window(&rig);
+    sync(&rig);
+    let t = later(&rig, 1);
+    knocked(&rig, 1, t, t);
+    sync(&rig);
+    let (_, _, generation, _) = cards(&rig)[0].clone();
+    close_window(&rig);
+    let third = open_window(&rig);
+    let t = later(&rig, 1);
+    knocked(&rig, 1, t, t);
+    sync(&rig);
+    let now = cards(&rig);
+    assert_eq!(now.len(), 1);
+    assert_eq!(now[0].2, third);
+    assert!(first < generation && generation < third);
+    assert_ne!(now[0].3, old_request);
+}
+
+/// The name is frozen when the card is admitted — the nearby name, else the ID end — and approving adds the PC under it.
+#[test]
+fn approving_a_card_adds_the_pc_under_the_name_it_showed() {
+    let rig = rig();
+    rig.ops.with(|s| {
+        s.nearby = vec![NearbyPc {
+            id: pc(1),
+            name: Some("laptop".to_string()),
+            addrs: Vec::new(),
+            last_seen: SystemTime::now(),
+        }]
+    });
+    open_window(&rig);
+    let t = later(&rig, 1);
+    knocked(&rig, 1, t, t);
+    knocked(&rig, 2, t, t);
+    sync(&rig);
+    let names: Vec<String> = cards(&rig).into_iter().map(|(_, name, ..)| name).collect();
+    assert_eq!(names, ["laptop".to_string(), pc(2).end()]);
+    let card = rig
+        .approvals
+        .pending()
+        .into_iter()
+        .find(|r| r.id == request_of(&rig, 1))
+        .unwrap();
+    assert_eq!(
+        card.text.heading,
+        "\u{201C}laptop\u{201D} asked to connect. Add this PC?"
+    );
+    assert!(
+        card.text.body.contains(&pc(1).grouped()),
+        "{}",
+        card.text.body
+    );
+
+    // The name nearby changes after admission — the card keeps the one it showed.
+    rig.ops
+        .with(|s| s.nearby[0].name = Some("other".to_string()));
+    sync(&rig);
+    let answered = rig
+        .approvals
+        .answer(&request_of(&rig, 1), Decision::Approve)
+        .unwrap();
+    assert_eq!(answered, Answered::Applied(Applied::Done));
+    assert_eq!(rig.ops.calls(), ["acceptNew true", "acceptIncoming laptop"]);
+}
+
+/// A card's name that is taken by a listed PC (any case) or breaks the name rule falls back to the ID end, then `-2` — the card shows
+///   the name its add stores.
+#[test]
+fn a_clashing_or_invalid_card_name_falls_back_to_the_id_end() {
+    let rig = rig();
+    let end = pc(1).end();
+    rig.ops.with(|s| {
+        s.peers = vec![
+            TrustedPeer {
+                id: pc(7),
+                name: "LAPTOP".to_string(),
+                address: None,
+                permission: Permission::Mail,
+            },
+            TrustedPeer {
+                id: pc(8),
+                name: end.clone(),
+                address: None,
+                permission: Permission::Mail,
+            },
+        ];
+        s.nearby = vec![
+            NearbyPc {
+                id: pc(1),
+                name: Some("laptop".to_string()),
+                addrs: Vec::new(),
+                last_seen: SystemTime::now(),
+            },
+            NearbyPc {
+                id: pc(2),
+                name: Some("my pc".to_string()),
+                addrs: Vec::new(),
+                last_seen: SystemTime::now(),
+            },
+        ];
+    });
+    open_window(&rig);
+    let t = later(&rig, 1);
+    knocked(&rig, 1, t, t);
+    knocked(&rig, 2, t, t);
+    sync(&rig);
+    let shown: Vec<String> = cards(&rig).into_iter().map(|(_, name, ..)| name).collect();
+    assert_eq!(
+        shown,
+        [format!("{end}-2"), pc(2).end()],
+        "the card shows what is stored"
+    );
+    let card = rig
+        .approvals
+        .pending()
+        .into_iter()
+        .find(|r| r.id == request_of(&rig, 1))
+        .unwrap();
+    assert_eq!(
+        card.text.heading,
+        format!("\u{201C}{end}-2\u{201D} asked to connect. Add this PC?")
+    );
+    for byte in [1, 2] {
+        rig.approvals
+            .answer(&request_of(&rig, byte), Decision::Approve)
+            .unwrap();
+    }
+    assert_eq!(
+        rig.ops.calls()[1..],
+        [
+            format!("acceptIncoming {end}-2"),
+            format!("acceptIncoming {}", pc(2).end())
+        ]
+    );
+}
+
+/// A close that comes first refuses the answer — nothing added; an answer that passed the window's check first is added once, though
+///   the window closes while it is being added.
+#[test]
+fn an_approve_racing_a_close_adds_only_when_it_passed_the_window_first() {
+    let rig = rig();
+    open_window(&rig);
+    let t = later(&rig, 1);
+    knocked(&rig, 1, t, t);
+    knocked(&rig, 2, t, t);
+    sync(&rig);
+    let (first, second) = (request_of(&rig, 1), request_of(&rig, 2));
+
+    // Answer first: held inside the add, after the window's check.
+    let (release, held) = std::sync::mpsc::channel();
+    *rig.ops.hold_add.lock().unwrap() = Some(held);
+    let approvals = rig.approvals.clone();
+    let answering = std::thread::spawn(move || approvals.answer(&first, Decision::Approve));
+    eventually("the add is held", || {
+        rig.ops
+            .add_entered
+            .load(std::sync::atomic::Ordering::SeqCst)
+    });
+    close_window(&rig);
+    release.send(()).unwrap();
+    assert_eq!(
+        answering.join().unwrap(),
+        Ok(Answered::Applied(Applied::Done))
+    );
+    *rig.ops.hold_add.lock().unwrap() = None;
+
+    // Close first: the second card's answer finds its window closed.
+    assert_eq!(
+        rig.approvals.answer(&second, Decision::Approve),
+        Ok(Answered::Failed(PeerError::Conflict(
+            WINDOW_CLOSED.to_string()
+        )))
+    );
+    let added: Vec<PeerId> = rig
+        .ops
+        .state
+        .lock()
+        .unwrap()
+        .peers
+        .iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(
+        added,
+        [pc(1)],
+        "added once, and only the one that passed first"
+    );
+}
+
+/// The deadline itself is checked when an approved card is added — the actor may not have closed the window yet.
+#[test]
+fn an_approve_after_the_deadline_adds_nothing_though_the_window_is_not_closed_yet() {
+    let rig = rig();
+    open_window(&rig);
+    let t = later(&rig, 1);
+    knocked(&rig, 1, t, t);
+    sync(&rig);
+    later(&rig, ACCEPT_WINDOW.as_secs());
+    assert!(rig.ops.snapshot().accept_new.is_some(), "still open");
+    assert_eq!(
+        rig.approvals
+            .answer(&request_of(&rig, 1), Decision::Approve),
+        Ok(Answered::Failed(PeerError::Conflict(
+            WINDOW_CLOSED.to_string()
+        )))
+    );
+    assert!(rig.ops.state.lock().unwrap().peers.is_empty());
+}
+
+/// A card withdrawn when its window closed is gone — a late answer finds nothing and adds no PC.
+#[test]
+fn an_answer_after_withdrawal_adds_no_pc() {
+    let rig = rig();
+    open_window(&rig);
+    let t = later(&rig, 1);
+    knocked(&rig, 1, t, t);
+    sync(&rig);
+    let request = request_of(&rig, 1);
+    close_window(&rig);
+    sync(&rig);
+    assert_eq!(
+        rig.approvals.answer(&request, Decision::Approve),
+        Err(NoRequest::Unknown)
+    );
+    assert!(rig.ops.state.lock().unwrap().peers.is_empty());
+}
+
+/// Ignore — and "don't ask again" on a card — holds that PC off for the rest of that window only: no new card while its knocks go on,
+///   no run-wide hold written, and the next window asks again.
+#[test]
+fn ignoring_a_card_holds_that_pc_off_for_the_rest_of_the_window_only() {
+    let rig = rig();
+    open_window(&rig);
+    let t = later(&rig, 1);
+    knocked(&rig, 1, t, t);
+    knocked(&rig, 2, t, t);
+    sync(&rig);
+    assert_eq!(
+        rig.approvals.answer(&request_of(&rig, 1), Decision::Deny),
+        Ok(Answered::Denied)
+    );
+    assert_eq!(
+        rig.approvals
+            .answer(&request_of(&rig, 2), Decision::DenyAndStop),
+        Ok(Answered::Denied)
+    );
+    let t = later(&rig, 1);
+    knocked(&rig, 1, t, t);
+    knocked(&rig, 2, t, t);
+    sync(&rig);
+    assert!(cards(&rig).is_empty(), "ignored for this window");
+    {
+        let inner = lock(&rig.approvals.inner);
+        assert!(inner.held_back.is_empty(), "no shared hold");
+        assert!(inner.stopped.is_empty());
+    }
+
+    close_window(&rig);
+    sync(&rig);
+    open_window(&rig);
+    let t = later(&rig, 1);
+    knocked(&rig, 1, t, t);
+    knocked(&rig, 2, t, t);
+    sync(&rig);
+    assert_eq!(
+        card_pcs(&rig),
+        [pc(1), pc(2)],
+        "asked again in the next window"
+    );
+    assert!(rig.ops.state.lock().unwrap().peers.is_empty());
+}
+
+/// A card whose PC got listed another way (the add dialog) is no longer wanted.
+#[test]
+fn a_card_whose_pc_is_listed_now_is_withdrawn() {
+    let rig = rig();
+    open_window(&rig);
+    let t = later(&rig, 1);
+    knocked(&rig, 1, t, t);
+    sync(&rig);
+    rig.ops
+        .add(TrustedPeer {
+            id: pc(1),
+            name: "office".to_string(),
+            address: None,
+            permission: Permission::Mail,
+        })
+        .unwrap();
+    sync(&rig);
+    assert!(cards(&rig).is_empty());
+}
+
+/// An agent's request to allow new PCs reads as one sentence and, approved, opens the window.
+#[test]
+fn an_agents_request_to_allow_new_pcs_opens_the_window_when_approved() {
+    let rig = rig();
+    rig.ops
+        .with(|s| s.endpoint = EndpointView::Up { addrs: Vec::new() });
+    let requested = rig
+        .approvals
+        .request(Change::AcceptNew, agent("a1"))
+        .unwrap();
+    let shown = next_dialog(&rig.shown);
+    assert_eq!(
+        shown.heading,
+        "Allow agent \u{201C}lead\u{201D} to allow new PCs?"
+    );
+    assert_eq!(rig.approvals.pending()[0].kind, Kind::AcceptNew);
+    assert!(
+        rig.ops.snapshot().accept_new.is_none(),
+        "not before the answer"
+    );
+    rig.approvals
+        .answer(&requested.id, Decision::Approve)
+        .unwrap();
+    assert!(rig.ops.snapshot().accept_new.is_some());
+}
+
+/// The announced name compared when an enable is approved is the effective one: with no computer name it is `PC-` + the ID end, so a
+///   new key between the question and the approval refuses it.
+#[test]
+fn a_new_key_between_ask_and_approve_refuses_an_enable_whose_announced_name_moved() {
+    let rig = rig();
+    rig.ops.with(|s| {
+        s.computer_name = None;
+        s.network.lan = true;
+    });
+    let enable = Change::SetNetwork(NetworkPatch {
+        enabled: Some(true),
+        ..NetworkPatch::default()
+    });
+    let requested = rig.approvals.request(enable, agent("a1")).unwrap();
+    rig.ops.with(|s| s.id = Some(pc(0xBB)));
+    let answered = rig
+        .approvals
+        .answer(&requested.id, Decision::Approve)
+        .unwrap();
+    assert!(
+        matches!(answered, Answered::Failed(PeerError::Conflict(_))),
+        "{answered:?}"
+    );
+    assert!(
+        !rig.ops.state.lock().unwrap().network.enabled,
+        "nothing written"
+    );
+}
+
+/// An approved card's PC is not admitted again in that window — also from a snapshot read before its add finished (the knock still in
+///   it, the PC not yet listed).
+#[test]
+fn an_approved_card_is_not_admitted_again_from_a_snapshot_read_before_its_add() {
+    let rig = rig();
+    open_window(&rig);
+    let t = later(&rig, 1);
+    knocked(&rig, 1, t, t);
+    sync(&rig);
+    let stale = rig.ops.snapshot();
+    rig.approvals
+        .answer(&request_of(&rig, 1), Decision::Approve)
+        .unwrap();
+    rig.approvals.sync_state(&stale);
+    assert!(
+        cards(&rig).is_empty(),
+        "no second card for the PC just added"
+    );
+}
+
+/// TRD §3-1: an approved agent request to allow new PCs that meets the endpoint not up fails as `peer.acceptNew --open true` does —
+///   no window opens.
+#[test]
+fn an_approved_request_to_allow_new_pcs_fails_while_the_endpoint_is_not_up() {
+    let rig = rig();
+    rig.ops
+        .with(|s| s.endpoint = EndpointView::Up { addrs: Vec::new() });
+    let requested = rig
+        .approvals
+        .request(Change::AcceptNew, agent("a1"))
+        .unwrap();
+    rig.ops.with(|s| s.endpoint = EndpointView::Off);
+    assert_eq!(
+        rig.approvals.answer(&requested.id, Decision::Approve),
+        Ok(Answered::Failed(PeerError::Blocked(
+            crate::link::peer::runtime::LINK_NOT_RUNNING.to_string()
+        )))
+    );
+    assert!(rig.ops.snapshot().accept_new.is_none(), "no window opened");
+}

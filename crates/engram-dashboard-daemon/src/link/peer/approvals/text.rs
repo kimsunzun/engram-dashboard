@@ -22,8 +22,9 @@ use super::super::runtime::LinkSettings;
 use super::super::trusted::{is_invisible, Helper, NetworkSettings, TrustedPeer};
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::super::accept::ACCEPT_WINDOW;
 use super::super::trusted::NetworkPatch;
-use crate::ask_user::{Lang, Question, QuestionText};
+use crate::ask_user::{Lang, Question, QuestionClass, QuestionText};
 
 /// Characters of an outside string shown (more is cut with `…`).
 pub(crate) const QUOTE_CAP: usize = 80;
@@ -411,6 +412,8 @@ pub(crate) enum Asked<'a> {
         from_address: Option<SocketAddr>,
         to_address: Option<Option<SocketAddr>>,
     },
+    /// Opening the accept-new window.
+    AcceptNew,
 }
 
 impl Asked<'_> {
@@ -421,6 +424,7 @@ impl Asked<'_> {
             Asked::Enable { .. } => "enable",
             Asked::RegenerateKey { .. } => "regenerateKey",
             Asked::Rename { .. } => "rename",
+            Asked::AcceptNew => "acceptNew",
         }
     }
 }
@@ -630,6 +634,21 @@ fn change_text(
                 "승인하면 이 계정이 다른 기기 ID로 저장해 둔 신원과 그 짝지음을 모두 버립니다: 다른 PC들이 새 ID와 다시 짝지어야 합니다.", // hangul-ok
             ),
         ),
+        Asked::AcceptNew => {
+            let minutes = ACCEPT_WINDOW.as_secs() / 60;
+            (
+                allow_heading(lang, &who, "allow new PCs", "새 PC 연결을 허용하"),
+                String::new(),
+                match lang {
+                    Lang::En => format!(
+                        "Approving lets PCs that are not on the trusted list ask to connect for the next {minutes} minutes: each one that tries shows in the app as a card with its full ID, and none is added unless the user adds it. Outside that time they are only recorded."
+                    ),
+                    Lang::Ko => format!(
+                        "승인하면 앞으로 {minutes}분 동안 신뢰 목록에 없는 PC가 연결을 요청할 수 있습니다: 연결을 시도한 PC마다 전체 ID와 함께 앱에 카드로 표시되고, 사용자가 추가하지 않으면 아무 PC도 추가되지 않습니다. 그 밖의 시간에는 기록만 됩니다."
+                    ),
+                },
+            )
+        }
         Asked::Rename {
             id,
             from_name,
@@ -711,6 +730,7 @@ pub(crate) fn change_question(
         LANGS.map(|lang| change_text(lang, asked, agent_id, agent_name, origin, request));
     Question {
         kind: asked.kind(),
+        class: QuestionClass::Any,
         en,
         ko,
     }
@@ -783,6 +803,7 @@ pub(crate) fn accept_list_question(
     });
     Question {
         kind: "acceptList",
+        class: QuestionClass::Any,
         en,
         ko,
     }
@@ -827,6 +848,47 @@ pub(crate) fn adopt_question(machine: &str, others: usize, request: &str) -> Que
     });
     Question {
         kind: "adopt",
+        class: QuestionClass::Any,
+        en,
+        ko,
+    }
+}
+
+/// An incoming card: the PC `id` tried to connect while new PCs were allowed; `name` = the name the card shows (the one it announces
+///   on the same network — unauthenticated — or its ID end). The full grouped ID is what the user checks.
+// ADR-0468 decision 4: app only — the OS dialog's three answers do not fit a card's two (ADR-0466 rejected alternatives).
+pub(crate) fn incoming_question(name: &str, id: &PeerId, request: &str) -> Question {
+    let [en, ko] = LANGS.map(|lang| {
+        let l = labels(lang);
+        let heading = match lang {
+            Lang::En => format!("{} asked to connect. Add this PC?", marked(lang, name)),
+            Lang::Ko => format!(
+                "{}에서 연결을 요청했습니다. 이 PC를 추가하시겠습니까?",
+                marked(lang, name)
+            ),
+        };
+        let check = pick(
+            lang,
+            "Check that it matches the ID under \u{201C}This PC\u{201D} in the other PC's settings. Add it only if it is your PC.",
+            "상대 PC 설정의 \u{300C}현재 PC\u{300D} ID와 같은지 확인하세요. 내 PC가 맞는 경우에만 추가하세요.",
+        );
+        let footer = match lang {
+            Lang::En => format!("Request {request}."),
+            Lang::Ko => format!("요청 {request}."),
+        };
+        QuestionText {
+            title: pick(lang, "Engram — approval needed", "Engram — 승인 필요"),
+            heading,
+            body: format!("{}: {}\n\n{check}\n\n{footer}", l.id, id.grouped()),
+            approve: pick(lang, "Add", "추가"),
+            deny: pick(lang, "Ignore", "무시"),
+            // `peer.deny --stop_asking` on a card is the same per-window ignore.
+            deny_and_stop: pick(lang, "Ignore", "무시"),
+        }
+    });
+    Question {
+        kind: "incoming",
+        class: QuestionClass::AppOnly,
         en,
         ko,
     }

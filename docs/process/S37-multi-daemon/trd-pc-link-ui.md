@@ -229,6 +229,7 @@ Order by file overlap; each ends green. U1 → U2a → U2b → U3 → U4 sequent
   - The last method goes off (endpoint down) while the window is open: the window and its generation stay open and approvable (`runtime.rs` endpoint teardown does not touch the window — read). Proposed: endpoint teardown closes the window.
   - A knock while the app is absent: PRD O17a and §4-6 (`AppOnly`) say the card waits for the app, while §4-3's last bullet says that attempt is a knock only — two outcomes on reopen. Proposed: pick one (default reading today: the card waits).
   - The same ID refilling a freed slot while its approval is in flight (the consume frees the card before `accept_incoming` finishes — `approvals.rs` answer, `runtime.rs` add — read). Proposed: exclude IDs with an in-flight approval from admission.
+  - U2b piece 2 (2026-12-07) built the proposed fixes as the provisional default, still the user's to confirm: endpoint teardown closes the window; a card waits for the app (`AppOnly`); an approved card's ID is not admitted again in its window (also covers a snapshot read before the add — a failed add then needs `peer.add` or a new window). The approve is checked under the window lock against the generation and `now < closes_at` — no reserved-ID set (ADR-0466 d6 says "reserved").
   - Class option (PRD O25): (A) cards + in-app popup (current) or (B) incoming attempts during the window only as rows under "PCs that tried to connect" with [추가] / [무시], no popup, no `AskUser` route.
 
 ## 8. Risks

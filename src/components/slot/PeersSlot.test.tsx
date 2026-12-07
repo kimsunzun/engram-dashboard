@@ -51,6 +51,7 @@ function state(over: Partial<PeerState> = {}): PeerState {
     pcs: [],
     knocks: [],
     nearby: [],
+    accept_new: { open: false, closes_in_s: null },
     requests: [],
     actions: [],
     ...over,

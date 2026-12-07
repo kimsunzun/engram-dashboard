@@ -12,8 +12,9 @@
 //!   held by another copy, or the list file could not be read, the store is retried with a backoff.
 //!
 //! Around a running endpoint: its same-network events fill the nearby list ([`super::nearby`]; subscribed right after the bind, cleared
-//!   with the endpoint); a change of this PC's own addresses makes the dialing handles waiting out a backoff dial now ([`RedialGate`],
-//!   [`LinkBook::waiting_dials`]); each link-up notes the time and, a few times after it, the other PC's direct addresses in the
+//!   with the endpoint); the accept-new window ([`super::accept`]) opens only while it is up, and its teardown, its deadline (an actor
+//!   timer) and the first link-up with a PC paired while it was open close it; a change of this PC's own addresses makes the dialing
+//!   handles waiting out a backoff dial now ([`RedialGate`], [`LinkBook::waiting_dials`]); each link-up notes the time and, a few times after it, the other PC's direct addresses in the
 //!   addresses file ([`super::addrs`], written on the blocking pool), which the next dials try ([`dial_addrs`]).
 //!
 //! Who does what:
@@ -40,16 +41,18 @@
 //!   leaves the trusted list.
 //! - Lock order: the store lock before the verdict gate's write side, then the published state and the copies (a removal; a verdict holds
 //!   the gate's read side over the trust check, the link book and the mail kernel's lock); the publisher before the routes; the link book
-//!   before the copies (the rows); the refused-knock list, the nearby list, the addresses book, the endpoint view, the in-flight counts,
-//!   the receive and overdue queues and the resync state are each taken alone and briefly (the handshake and the accept gate take theirs on transport tasks). The host's
-//!   checks of directory rows run before the copies' lock is taken — again under it when this PC's agent ids changed in between.
+//!   before the copies (the rows); the store lock before the entry tokens; the refused-knock list, the nearby list, the addresses book,
+//!   the endpoint view, the accept-new window, the in-flight counts, the receive and overdue queues and the resync state are each taken
+//!   alone and briefly (the handshake and the accept gate take theirs on transport tasks; the gate reads the window from an atomic, never
+//!   its lock — ADR-0466). The host's checks of directory rows run before the copies' lock is taken — again under it when this PC's
+//!   agent ids changed in between.
 //!
 //! Not here: who may call which operation and asking a human (approvals), `peer.*` commands, and what mail means to the agents (the
 //!   daemon's host behind [`MailInbox`]).
 
 // ADR-0388, ADR-0389, ADR-0390, ADR-0391, ADR-0401, ADR-0411
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
@@ -69,6 +72,7 @@ use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use super::accept::{incoming_name, Accept, AcceptOpen, AcceptWindow};
 use super::addrs::{self, AddrBook};
 use super::book::{Action, CloseAs, Dir, LinkBook, LinkKey, Online, Warning};
 use super::directory::{sort, Applied, Copies, DirectoryBell, Publish, Publisher, Report};
@@ -263,6 +267,8 @@ pub(crate) struct PeerSnapshot {
     /// Engram PCs on the same network, this PC and the listed PCs left out, most recently heard first — empty unless the endpoint
     ///   runs with Same network on.
     pub(crate) nearby: Vec<NearbyPc>,
+    /// The accept-new window while it is open ([`super::accept`]).
+    pub(crate) accept_new: Option<AcceptOpen>,
 }
 
 /// The state the gate, the dialer and the runtime read — re-published after every trust operation.
@@ -352,7 +358,7 @@ enum Msg {
         key: LinkKey,
     },
     Stop(oneshot::Sender<()>),
-    /// The refusal-log window started folding — wake to schedule its trailing change tick.
+    /// A new deadline to schedule: the refusal-log window started folding (its trailing change tick), or the accept-new window opened.
     Wake,
     /// Same-network events of that endpoint wait in [`Core::lan_inbox`] (one message per batch).
     Lan {
@@ -421,6 +427,14 @@ struct Core {
     published: RwLock<Arc<Published>>,
     book: Arc<Mutex<LinkBook>>,
     knocks: Mutex<Knocks>,
+    /// The accept-new window (its own lock, and the atomic the gate reads).
+    accept: Accept,
+    /// Each listed PC's entry token — the insertion that listed it this run ([`PeerLink::add`]). ★Taken only under the store lock★, and
+    ///   cleared by every operation that takes the list as a whole ([`PeerLink::replace_list`], [`Core::retry_store`]), so a token
+    ///   always names the row the list has.
+    entries: Mutex<HashMap<PeerId, String>>,
+    /// Draws the entry tokens' fallback counter ([`entry_token`]).
+    entry_seq: std::sync::atomic::AtomicU64,
     /// Engram PCs the running endpoint saw on the same network.
     nearby: Mutex<Nearby>,
     /// Same-network events waiting for the actor — bounded ([`LanInbox`]).
@@ -480,6 +494,15 @@ struct Core {
     dials: Mutex<HashMap<PeerId, u64>>,
     #[cfg(test)]
     nudged: Mutex<Vec<PeerId>>,
+    /// Tests: the next approved card's add, once it chose the name under the store lock, sends it on the first and waits on the second
+    ///   before it inserts.
+    #[cfg(test)]
+    incoming_hold: Mutex<
+        Option<(
+            std::sync::mpsc::Sender<String>,
+            std::sync::mpsc::Receiver<()>,
+        )>,
+    >,
     /// Tests: the next teardown, once it took the endpoint, tells `reached` and waits for `release` before it closes anything.
     #[cfg(test)]
     teardown_hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -775,18 +798,26 @@ impl Core {
         if self.is_trusted(&id) {
             return true;
         }
-        // One budget for every refusal (gate.rs head): the log line and the change tick both follow it.
+        // One budget for every refusal (gate.rs head): the log line follows it, and so does the change tick except while the
+        // accept-new window is open, when every refusal ticks it (ADR-0466).
         let line = lock(&self.knocks).knock(id, self.clock.now(), SystemTime::now());
+        // ADR-0466: while the accept-new window is open every knock ticks, folded ones too — an incoming card shows at once. Read from
+        //   the window's atomic, never its lock.
+        let window_open = self.accept.open_generation().is_some();
         match line {
             LogLine::Now { folded, pcs } => {
                 tracing::warn!(pc = %id, folded, folded_pcs = pcs, "a PC that is not on the trusted list tried to link — refused (not paired)");
                 self.bump();
             }
-            // Once per window: the actor schedules the trailing tick that shows the folded knocks.
-            LogLine::Fold { first: true } => {
-                let _ = self.tx.send(Msg::Wake);
+            LogLine::Fold { first } => {
+                // Once per window: the actor schedules the trailing tick that shows the folded knocks.
+                if first {
+                    let _ = self.tx.send(Msg::Wake);
+                }
+                if window_open {
+                    self.bump();
+                }
             }
-            LogLine::Fold { first: false } => {}
         }
         false
     }
@@ -795,6 +826,8 @@ impl Core {
     fn retry_store(&self) {
         let mut store = lock(&self.store);
         if store.retry() {
+            // The list may have been read again from the file — no entry token names its rows (`PeerLink::replace_list`).
+            lock(&self.entries).clear();
             self.publish(&store);
         }
     }
@@ -865,6 +898,9 @@ impl PeerLink {
             store: Mutex::new(store),
             book: Arc::new(Mutex::new(LinkBook::new(own, nonce_seed()))),
             knocks: Mutex::new(Knocks::default()),
+            accept: Accept::default(),
+            entries: Mutex::new(HashMap::new()),
+            entry_seq: std::sync::atomic::AtomicU64::new(0),
             nearby: Mutex::new(Nearby::default()),
             lan_inbox: Mutex::new(LanInbox::default()),
             addrs: Mutex::new(addrs),
@@ -898,6 +934,8 @@ impl PeerLink {
             dials: Mutex::new(HashMap::new()),
             #[cfg(test)]
             nudged: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            incoming_hold: Mutex::new(None),
             #[cfg(test)]
             teardown_hold: Mutex::new(None),
             #[cfg(test)]
@@ -983,6 +1021,9 @@ impl PeerLink {
                 published.id,
             )
         });
+        // Each lock alone (module head): read into locals, so no guard of one lives while the next is taken.
+        let knocks = lock(&self.core.knocks).list();
+        let accept_new = self.core.accept.with(|w| w.view(self.core.clock.now()));
         let nearby = lock(&self.core.nearby).list(|id| {
             published.id == Some(*id) || published.peers.iter().any(|peer| peer.id == *id)
         });
@@ -995,8 +1036,9 @@ impl PeerLink {
             computer_name: self.core.settings.computer_name.clone(),
             endpoint,
             peers: rows,
-            knocks: lock(&self.core.knocks).list(),
+            knocks,
             nearby,
+            accept_new,
         }
     }
 
@@ -1160,7 +1202,7 @@ impl PeerLink {
     }
 
     /// Ticks on every change of what [`PeerLink::snapshot`] shows — refused knocks fold into one tick per refusal-log window, so a new knock
-    /// shows at most one window late.
+    /// shows at most one window late; while the accept-new window is open every knock ticks, and its close ticks.
     pub(crate) fn changes(&self) -> watch::Receiver<u64> {
         self.core.changes.subscribe()
     }
@@ -1172,13 +1214,107 @@ impl PeerLink {
         self.change(PeerStore::ensure_identity)
     }
 
-    /// Adds a PC; an applied add also re-arms every dialing handle the other side refused.
-    pub(crate) fn add(&self, peer: TrustedPeer) -> Result<(), PeerError> {
+    /// Adds a PC; an applied add also re-arms every dialing handle the other side refused. Returns the entry token naming this insertion
+    ///   ([`PeerLink::remove_entry`]).
+    pub(crate) fn add(&self, peer: TrustedPeer) -> Result<String, PeerError> {
         let id = peer.id;
-        let added = self.change(|store| store.add(peer));
+        let added = self.change(|store| self.insert(store, peer));
         if added.is_ok() {
-            lock(&self.core.knocks).forget(&id);
-            let _ = self.core.tx.send(Msg::Rearm);
+            self.added(&id);
+        }
+        added
+    }
+
+    /// Inserts `peer` (the store lock is held by the caller) and draws its entry token — every insertion gets a new one.
+    fn insert(&self, store: &mut PeerStore, peer: TrustedPeer) -> Result<String, PeerError> {
+        let id = peer.id;
+        store.add(peer)?;
+        let token = entry_token(&self.core.entry_seq);
+        lock(&self.core.entries).insert(id, token.clone());
+        Ok(token)
+    }
+
+    /// After an applied add: the PC leaves the knock list and the refused dialing handles are re-armed.
+    fn added(&self, id: &PeerId) {
+        lock(&self.core.knocks).forget(id);
+        let _ = self.core.tx.send(Msg::Rearm);
+    }
+
+    /// Opens (`open`) or closes the accept-new window ([`super::accept`]); returns it as it is after. Opening is refused with `Blocked`
+    ///   ([`LINK_NOT_RUNNING`]) while the endpoint is not up — decided under the window's lock, which the endpoint's teardown also takes,
+    ///   so no window opens on an endpoint going down.
+    // ADR-0466 decisions 1 · 5
+    pub(crate) fn accept_new(&self, open: bool) -> Result<Option<AcceptOpen>, PeerError> {
+        self.refuse_if_stopped()?;
+        let now = self.core.clock.now();
+        let window = if open {
+            // Read before the window's lock (taken alone — module head); a PC added in between counts as paired while it was open.
+            let listed: HashSet<PeerId> = self
+                .core
+                .published()
+                .peers
+                .iter()
+                .map(|peer| peer.id)
+                .collect();
+            let opened = self.core.accept.with(|w| w.open(now, || listed));
+            let opened = opened.map_err(|_| PeerError::Blocked(LINK_NOT_RUNNING.to_string()))?;
+            tracing::info!(
+                generation = opened.generation,
+                "the window for new PCs is open"
+            );
+            // The actor schedules its deadline.
+            let _ = self.core.tx.send(Msg::Wake);
+            Some(opened)
+        } else {
+            if self.core.accept.with(AcceptWindow::close) {
+                tracing::info!("the window for new PCs was closed");
+            }
+            None
+        };
+        self.core.bump();
+        Ok(window)
+    }
+
+    /// Adds the PC of an approved incoming card ([`super::approvals`]) — only while the window of `generation` still admits it
+    ///   ([`Accept::admit`]: `Conflict` otherwise, nothing added). The name is `shown` (the name the card showed), or its fallback
+    ///   chosen under the store lock in the same step as the insertion ([`incoming_name`]). Returns the name it was added under.
+    // ADR-0466 decision 6
+    pub(crate) fn accept_incoming(
+        &self,
+        generation: u64,
+        id: &PeerId,
+        shown: &str,
+    ) -> Result<String, PeerError> {
+        self.refuse_if_stopped()?;
+        let added = self
+            .core
+            .accept
+            .admit(generation, self.core.clock.now(), || {
+                self.change(|store| {
+                    let taken: Vec<&str> = store.peers().iter().map(|p| p.name.as_str()).collect();
+                    let name = incoming_name(&taken, shown, id);
+                    #[cfg(test)]
+                    {
+                        let hold = lock(&self.core.incoming_hold).take();
+                        if let Some((reached, release)) = hold {
+                            let _ = reached.send(name.clone());
+                            let _ = release.recv();
+                        }
+                    }
+                    self.insert(
+                        store,
+                        TrustedPeer {
+                            id: *id,
+                            name: name.clone(),
+                            address: None,
+                            permission: Permission::Mail,
+                        },
+                    )
+                    .map(|_| name)
+                })
+            });
+        if added.is_ok() {
+            self.added(id);
         }
         added
     }
@@ -1191,11 +1327,42 @@ impl PeerLink {
     /// Removes a PC: revoked and its links closed first, then the list is saved — a refused save is in [`Removal::saved`] and the
     ///   revocation stays for this run.
     pub(crate) fn remove(&self, id: &PeerId) -> Result<Removal, PeerError> {
+        self.remove_checked(id, |_| Ok(()))
+    }
+
+    /// [`PeerLink::remove`] of the insertion `entry` names ([`PeerLink::add`]'s token) only — checked under the store lock before
+    ///   anything is revoked: `NotFound` when no row has that ID, `Conflict` when its row is another insertion (re-added since, or listed
+    ///   before this daemon run — tokens are memory only); nothing is revoked or removed then. So the add dialog's cancel removes the PC
+    ///   it added and nothing else.
+    pub(crate) fn remove_entry(&self, id: &PeerId, entry: &str) -> Result<Removal, PeerError> {
+        self.remove_checked(id, |store| {
+            if !store.peers().iter().any(|peer| peer.id == *id) {
+                return Err(PeerError::NotFound(*id));
+            }
+            if lock(&self.core.entries).get(id).map(String::as_str) != Some(entry) {
+                return Err(PeerError::Conflict(format!(
+                    "PC {id} is listed, but not by the add that entry names — it was added again since, or before this daemon started; nothing was removed (peer.remove without --entry removes it)"
+                )));
+            }
+            Ok(())
+        })
+    }
+
+    /// Removes `id` once `check` passes, under the store lock: revoked first, then removed and saved (module head).
+    fn remove_checked(
+        &self,
+        id: &PeerId,
+        check: impl FnOnce(&PeerStore) -> Result<(), PeerError>,
+    ) -> Result<Removal, PeerError> {
         self.refuse_if_stopped()?;
         let removed = {
             let mut store = lock(&self.core.store);
+            check(&store)?;
             self.core.revoke(id);
             let removed = store.remove(id);
+            if removed.is_ok() {
+                lock(&self.core.entries).remove(id);
+            }
             self.core.publish(&store);
             removed
         };
@@ -1217,13 +1384,16 @@ impl PeerLink {
         self.change(|store| store.patch_network(patch))
     }
 
-    /// [`PeerLink::patch_network`] for an approved request asked from `asked` (`PeerStore::patch_network_as_asked`).
+    /// [`PeerLink::patch_network`] for an approved request asked from `asked` while this PC's ID was `asked_id`
+    ///   (`PeerStore::patch_network_as_asked`).
     pub(crate) fn patch_network_as_asked(
         &self,
         patch: &NetworkPatch,
         asked: &NetworkSettings,
+        asked_id: Option<PeerId>,
     ) -> Result<NetworkSettings, PeerError> {
-        self.change(|store| store.patch_network_as_asked(patch, Some(asked)))
+        let computer = self.core.settings.computer_name.as_deref();
+        self.change(|store| store.patch_network_as_asked(patch, Some((asked, asked_id)), computer))
     }
 
     pub(crate) fn regenerate(&self) -> Result<Regenerated, PeerError> {
@@ -1231,15 +1401,28 @@ impl PeerLink {
     }
 
     pub(crate) fn accept_list(&self) -> Result<(), PeerError> {
-        self.change(PeerStore::accept_list)
+        self.replace_list(PeerStore::accept_list)
     }
 
     pub(crate) fn adopt(&self, machine: &str) -> Result<(), PeerError> {
-        self.change(|store| store.adopt(machine))
+        self.replace_list(|store| store.adopt(machine))
     }
 
     pub(crate) fn start_fresh(&self) -> Result<PeerId, PeerError> {
-        self.change(PeerStore::start_fresh)
+        self.replace_list(PeerStore::start_fresh)
+    }
+
+    /// [`PeerLink::change`] for an operation that takes the list as a whole from elsewhere (the file as it is, another identity's, a new
+    ///   one): every entry token goes with the rows it named, so `remove_entry` answers `Conflict` for a row listed that way.
+    fn replace_list<T>(
+        &self,
+        op: impl FnOnce(&mut PeerStore) -> Result<T, PeerError>,
+    ) -> Result<T, PeerError> {
+        self.change(|store| {
+            let out = op(store)?;
+            lock(&self.core.entries).clear();
+            Ok(out)
+        })
     }
 
     fn change<T>(
@@ -1689,7 +1872,8 @@ impl Actor {
             .as_ref()
             .and_then(|r| r.addr_checks.iter().map(|(at, _)| *at).min());
         let redial = self.running.as_ref().and_then(|_| self.redial.due());
-        [book, bind, retry, knocks, addr_check, redial]
+        let accept = self.core.accept.with(|w| w.due());
+        [book, bind, retry, knocks, addr_check, redial, accept]
             .into_iter()
             .flatten()
             .min()
@@ -1699,6 +1883,11 @@ impl Actor {
         let now = self.core.clock.now();
         if lock(&self.core.knocks).take_trailing(now) {
             self.core.bump();
+        }
+        // ADR-0466: the deadline closes the window; the tick's change ring below (an open window means a running endpoint) has its
+        //   incoming cards withdrawn at once.
+        if self.core.accept.with(|w| w.close_if_due(now)) {
+            tracing::info!("the window for new PCs closed at its deadline");
         }
         if self.retry.as_ref().is_some_and(|r| r.at <= now) {
             if let Some(retry) = self.retry.as_mut() {
@@ -2004,6 +2193,9 @@ impl Actor {
         });
         self.execute(restarted);
         self.sync_nodes(published);
+        // The window may open only after `running` is set: its deadline close rings through `on_timer`'s tick bump, which runs only
+        // while `running` is `Some` (`teardown` takes `running` before `set_endpoint_up(false)` for the same reason).
+        self.core.accept.with(|w| w.set_endpoint_up(true));
         // Up only once the listed PCs are tracked — a link that comes up is then never taken for an unlisted PC's.
         self.core.set_endpoint(EndpointView::Up { addrs });
         #[cfg(test)]
@@ -2017,6 +2209,12 @@ impl Actor {
         let Some(mut running) = self.running.take() else {
             return;
         };
+        // ADR-0466: no window stays open on an endpoint going down (the switch off, every method off, a restart, shutdown) — and none
+        //   opens until it is up again (`PeerLink::accept_new` decides under the same lock).
+        if self.core.accept.with(|w| w.set_endpoint_up(false)) {
+            tracing::info!("the window for new PCs closed — the peer link endpoint is going down");
+            self.core.bump();
+        }
         #[cfg(test)]
         {
             let hold = lock(&self.core.teardown_hold).take();
@@ -2260,7 +2458,13 @@ impl Actor {
                                 PeerState::Idle | PeerState::Backoff | PeerState::GaveUp(_)
                             )
                         });
-                    book.link_up(node, key, dir, run, dial_idle, now)
+                    let actions = book.link_up(node, key, dir, run, dial_idle, now);
+                    drop(book);
+                    // ADR-0466: the first pairing made while the window is open closes it (taken alone, after the link book).
+                    if self.core.accept.with(|w| w.linked(&node)) {
+                        tracing::info!(pc = %node, "the window for new PCs closed — a PC added while it was open linked");
+                    }
+                    actions
                 }
                 None => {
                     tracing::warn!(pc = %node, "a peer link came up without a recorded Hello — closed");
@@ -2351,6 +2555,24 @@ fn close_node(running: &Running, node: &PeerId) {
         handle
             .peer
             .abort(CloseCode::HANDSHAKE_REJECTED, "not paired");
+    }
+}
+
+/// A `peer.add` entry token — 16 random hex digits, so a token an app kept from an earlier daemon run never names an insertion of this
+///   one (the tokens are memory only).
+fn entry_token(seq: &std::sync::atomic::AtomicU64) -> String {
+    let mut bytes = [0u8; 8];
+    match getrandom::getrandom(&mut bytes) {
+        Ok(()) => engram_dashboard_base::text::hex_lower(&bytes),
+        // No OS randomness: unique within this run (`seq`, the link's counter) and unlikely to repeat an earlier run's (the time).
+        Err(e) => {
+            tracing::debug!("no random entry token, using the time and a counter: {e}");
+            let nanos = SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let n = seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            format!("{nanos:x}{n:04x}")
+        }
     }
 }
 

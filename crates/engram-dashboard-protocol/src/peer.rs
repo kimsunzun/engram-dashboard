@@ -36,6 +36,9 @@ pub struct PeerState {
     /// peer link runs with Same network on.
     #[serde(default)]
     pub nearby: Vec<PeerStateNearby>,
+    /// The accept-new window (ADR-0466) — closed in a state from a daemon built before it.
+    #[serde(default)]
+    pub accept_new: PeerStateAcceptNew,
     pub requests: Vec<PeerStateRequest>,
     /// What a human must do — sentences for an LLM reader; the app shows its own text per state.
     pub actions: Vec<String>,
@@ -138,13 +141,25 @@ pub struct PeerStateNearby {
     pub last_seen_ms: i64,
 }
 
+/// The window in which a PC not on the trusted list that tries to connect becomes an incoming request (kind `incoming`) the user adds
+/// or ignores; outside it such PCs are only recorded under `knocks`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct PeerStateAcceptNew {
+    pub open: bool,
+    /// Seconds until it closes, as of this state; absent while closed.
+    #[ts(type = "number | null")]
+    pub closes_in_s: Option<u64>,
+}
+
 /// One request waiting for a human's answer — an agent's trust change or a question the peer state raised.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
 pub struct PeerStateRequest {
     /// The id `peer.approve` / `peer.deny` take.
     pub request: String,
-    /// add | setNetwork | enable | regenerateKey | rename | acceptList | adopt.
+    /// add | setNetwork | enable | regenerateKey | rename | acceptList | adopt | acceptNew | incoming (a PC that tried to connect while
+    /// the accept-new window was open — no `agent_id`; approving adds it).
     pub kind: String,
     /// One line saying what is asked (outside strings quoted by the daemon) — render as text only.
     pub summary: String,
@@ -220,6 +235,10 @@ pub(crate) mod tests {
                 addresses: vec!["192.168.0.9:5000".into()],
                 last_seen_ms: 1_700_000_000_000,
             }],
+            accept_new: PeerStateAcceptNew {
+                open: true,
+                closes_in_s: Some(299),
+            },
             requests: vec![PeerStateRequest {
                 request: "0123456789ab".into(),
                 kind: "add".into(),
@@ -284,6 +303,7 @@ pub(crate) mod tests {
                     "addresses": ["192.168.0.9:5000"],
                     "last_seen_ms": 1_700_000_000_000_i64
                 }],
+                "accept_new": { "open": true, "closes_in_s": 299 },
                 "requests": [{
                     "request": "0123456789ab",
                     "kind": "add",
@@ -302,5 +322,15 @@ pub(crate) mod tests {
         );
         let back: PeerState = serde_json::from_value(json).unwrap();
         assert_eq!(back, sample());
+    }
+
+    /// ADR-0466: a daemon built before the accept-new window sends no `accept_new` — read as closed.
+    #[test]
+    fn a_state_without_the_accept_window_reads_it_closed() {
+        let mut json = serde_json::to_value(sample()).unwrap();
+        json.as_object_mut().unwrap().remove("accept_new");
+        let back: PeerState = serde_json::from_value(json).unwrap();
+        assert_eq!(back.accept_new, PeerStateAcceptNew::default());
+        assert!(!back.accept_new.open);
     }
 }

@@ -4,11 +4,12 @@
 //!
 //! Who may call what (ADR-0394 decision 1), decided from the typed caller — never an argument, never the entrance label — by one rule per
 //!   name ([`agent_policy`]; a name without a rule is refused for agents):
-//! - open to agents: `peer.list`, `peer.remove` (it narrows trust), `peer.edit` of an address, `peer.redial` (no trust change);
-//! - gated: `peer.add`, `peer.setNetwork`, `peer.regenerateKey`, `peer.edit` with a new name — an agent's call records a pending request
-//!   and is answered at once ("requested"); a human's call applies at once;
+//! - open to agents: `peer.list`, `peer.remove` (it narrows trust), `peer.edit` of an address, `peer.redial` (no trust change),
+//!   `peer.acceptNew --open false` (it narrows);
+//! - gated: `peer.add`, `peer.setNetwork`, `peer.regenerateKey`, `peer.edit` with a new name, `peer.acceptNew --open true` — an agent's
+//!   call records a pending request and is answered at once ("requested"); a human's call applies at once;
 //! - human-only: `peer.approve` / `peer.deny` — the answers to requests, including the system questions (accept the trusted list, adopt —
-//!   whose third answer is `peer.approve --start_fresh true`).
+//!   whose third answer is `peer.approve --start_fresh true`) and the incoming cards.
 //!
 //! The first `peer.*` call of a PC without an identity makes it (ADR-0389 d3: once, on first need), whoever calls — this PC's own key
 //!   widens no trust — so `peer.list` shows an ID to pair with.
@@ -28,8 +29,8 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use engram_dashboard_protocol::{
-    PeerState, PeerStateAgent, PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc,
-    PeerStateRequest,
+    PeerState, PeerStateAcceptNew, PeerStateAgent, PeerStateKnock, PeerStateNearby,
+    PeerStateNetwork, PeerStatePc, PeerStateRequest,
 };
 
 use engram_dashboard_command::{
@@ -37,6 +38,7 @@ use engram_dashboard_command::{
     CommandTable, ErrorCode,
 };
 
+use super::accept::AcceptOpen;
 use super::approvals::{
     apply, quote, Answered, Applied, Approvals, Change, Decision, Kind, NetworkPatch, NoRequest,
     PendingRow, Refusal, Requested, TrustOps, MAX_PENDING,
@@ -45,7 +47,9 @@ pub(crate) use super::approvals::{PeerCaller, Requester};
 use super::book::{Online, Warning};
 use super::id::PeerId;
 use super::interfaces::{cached_interface_ips, my_addresses};
-use super::runtime::{EndpointError, EndpointView, LinkSettings, PeerRow, PeerSnapshot, Redialed};
+use super::runtime::{
+    EndpointError, EndpointView, LinkSettings, PeerRow, PeerSnapshot, Redialed, LINK_NOT_RUNNING,
+};
 use super::store::{PeerEdit, PeerError, PeerStatus};
 use super::trusted::{check_name, Helper, Permission, TrustedPeer};
 use super::wire::{AgentState, DuplicateKind};
@@ -55,7 +59,8 @@ declare_commands! {
     //   `agents`, `--agents` — ADR-0391); and for the app's PC list slot `peer.approve` answers `moved`, a request row carries the
     //   question as the dialog shows it (`title` · `heading` · `lines`), and its agent name and origin are made visible. v3: the switch
     //   and the method flags (`network`, `peer.setNetwork` — ADR-0463), this PC's LAN `name`, `nearby`, `pcs[].last_connected_ms`,
-    //   `knocks[].name`, the `enable` request kind, `peer.redial`.
+    //   `knocks[].name`, the `enable` request kind, `peer.redial`, the accept-new window (`peer.acceptNew`, `accept_new`, the
+    //   `acceptNew` and `incoming` request kinds — ADR-0466), `peer.add`'s `entry` and `peer.remove --entry`.
     catalog_version: 3;
 
     /// This PC's network settings — the switch and the four connection methods; a method switched off keeps its value.
@@ -78,6 +83,13 @@ declare_commands! {
         address_lookup: String,
         /// This PC's name on the same network as set; absent = the computer name (also when a stored one breaks the name rules).
         lan_name: Option<String>,
+    }
+
+    /// The window in which PCs not on the trusted list that try to connect become incoming requests.
+    struct PeerAcceptNewRow {
+        open: bool,
+        /// Seconds until it closes; absent while closed.
+        closes_in_s: Option<u64>,
     }
 
     /// An Engram PC on the same network — what it announces, unauthenticated.
@@ -126,7 +138,8 @@ declare_commands! {
     /// One request waiting for a human's answer.
     struct PeerRequestRow {
         request: String,
-        /// add | setNetwork | enable | regenerateKey | rename | acceptList | adopt.
+        /// add | setNetwork | enable | regenerateKey | rename | acceptList | adopt | acceptNew | incoming (a PC that tried to connect while
+        /// the accept-new window was open — approve adds it).
         kind: String,
         summary: String,
         /// The requesting agent — absent for a question the peer state raised.
@@ -171,6 +184,8 @@ declare_commands! {
         knocks: Vec<PeerKnockRow>,
         /// Engram PCs on the same network, not listed here — empty unless the endpoint runs with Same network on.
         nearby: Vec<PeerNearbyRow>,
+        /// The accept-new window (`peer.acceptNew`).
+        accept_new: PeerAcceptNewRow,
         requests: Vec<PeerRequestRow>,
         actions: Vec<String>,
     } errors [NOT_FOUND];
@@ -187,6 +202,9 @@ declare_commands! {
         outcome: String,
         request: Option<String>,
         message: String,
+        /// Names the entry this add inserted (this daemon run only) — `peer.remove --id <ID> --entry <entry>` removes exactly it. Absent
+        /// for a request.
+        entry: Option<String>,
     } errors [CONFLICT];
 
     /// Changes a PC's direct address (`--address ip:port` or `none`) and / or its name (`--new_name` — an agent's rename only requests it).
@@ -205,11 +223,14 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     /// Removes a PC from the trusted list at once (its links close); a refused save is reported and the removal holds for this run.
+    /// `--entry` (with `--id`) removes it only while it is still the entry `peer.add` answered: NOT_FOUND when that ID is not listed,
+    /// CONFLICT when it is listed by another add (or since before this daemon started) — nothing is removed then.
     #[effect(Write)]
     #[since(1)]
     "peer.remove" => args PeerRemoveArgs {
         name: Option<String>,
         id: Option<String>,
+        entry: Option<String>,
     } -> ok PeerRemoveOk {
         id: String,
         name: String,
@@ -257,6 +278,22 @@ declare_commands! {
         redial: String,
         message: String,
     } errors [NOT_FOUND, CONFLICT];
+
+    /// Opens (`--open true`) or closes the 5-minute window in which a PC not on the trusted list that tries to connect becomes an
+    /// incoming request (kind incoming) the user adds or ignores; outside it such PCs are only recorded (knocks). Opening needs the peer
+    /// link running (CONFLICT otherwise); an agent's open only requests it, closing is open to agents. Opening an open window keeps it.
+    #[effect(Write)]
+    #[since(3)]
+    "peer.acceptNew" => args PeerAcceptNewArgs {
+        open: bool,
+    } -> ok PeerAcceptNewOk {
+        /// applied | requested.
+        outcome: String,
+        request: Option<String>,
+        /// The window as it is now.
+        accept_new: PeerAcceptNewRow,
+        message: String,
+    } errors [CONFLICT];
 
     /// Makes a new identity key for this PC (every other PC must pair again) — or, while the adopt question is open, a fresh identity
     /// instead of adopting. An agent's call only requests it.
@@ -307,6 +344,7 @@ const EDIT: &str = "peer.edit";
 const REMOVE: &str = "peer.remove";
 const SET_NETWORK: &str = "peer.setNetwork";
 const REDIAL: &str = "peer.redial";
+const ACCEPT_NEW: &str = "peer.acceptNew";
 const REGENERATE_KEY: &str = "peer.regenerateKey";
 const APPROVE: &str = "peer.approve";
 const DENY: &str = "peer.deny";
@@ -323,6 +361,8 @@ enum AgentPolicy {
     Open,
     /// Runs for agents unless it renames (`--new_name`), which is gated.
     OpenUnlessRename,
+    /// Runs for agents when it closes the accept-new window; opening it (`--open true`) is gated.
+    OpenUnlessOpening,
     /// An agent's call records a pending request.
     Gated,
     /// Agents are refused.
@@ -333,6 +373,7 @@ fn agent_policy(name: &str) -> Option<AgentPolicy> {
     match name {
         LIST | REMOVE | REDIAL => Some(AgentPolicy::Open),
         EDIT => Some(AgentPolicy::OpenUnlessRename),
+        ACCEPT_NEW => Some(AgentPolicy::OpenUnlessOpening),
         ADD | SET_NETWORK | REGENERATE_KEY => Some(AgentPolicy::Gated),
         APPROVE | DENY => Some(AgentPolicy::HumanOnly),
         _ => None,
@@ -371,12 +412,13 @@ impl PeerCommands {
                 ADD,
                 blocking_handler(move |args: PeerAddArgs| {
                     let ops = running(&a)?;
-                    let change = Change::Add(add_of(args, Some(&ops.snapshot()))?);
-                    let message = applied_message(&apply(ops, &change).map_err(refused)?);
+                    let peer = add_of(args, Some(&ops.snapshot()))?;
+                    let entry = ops.add(peer).map_err(refused)?;
                     Ok(PeerAddOk {
                         outcome: "applied".to_string(),
                         request: None,
-                        message,
+                        message: applied_message(&Applied::Done),
+                        entry: Some(entry),
                     })
                 }),
             )
@@ -403,8 +445,23 @@ impl PeerCommands {
                 REMOVE,
                 blocking_handler(move |args: PeerRemoveArgs| {
                     let ops = running(&a)?;
-                    let id = pick(&ops.snapshot(), args.name.as_deref(), args.id.as_deref())?;
-                    let removal = ops.remove(&id).map_err(refused)?;
+                    let removal = match args.entry.as_deref() {
+                        // The row and its entry are checked under the store lock, not against this read (`PeerLink::remove_entry`).
+                        Some(entry) => {
+                            let (None, Some(id)) = (&args.name, &args.id) else {
+                                return Err(CommandError::invalid_argument(
+                                    "--entry goes with --id (the ID peer.add was given), not --name",
+                                ));
+                            };
+                            ops.remove_entry(&parse_id(id)?, entry.trim())
+                        }
+                        None => {
+                            let id =
+                                pick(&ops.snapshot(), args.name.as_deref(), args.id.as_deref())?;
+                            ops.remove(&id)
+                        }
+                    }
+                    .map_err(refused)?;
                     let (saved, message) = match removal.saved {
                         Ok(()) => (
                             true,
@@ -473,6 +530,29 @@ impl PeerCommands {
                 }),
             )
             .expect("could not plug peer.redial into the table");
+        let a = approvals.clone();
+        table
+            .insert(
+                ACCEPT_NEW,
+                blocking_handler(move |args: PeerAcceptNewArgs| {
+                    let ops = running(&a)?;
+                    let window = ops.accept_new(args.open).map_err(refused)?;
+                    let message = match window {
+                        Some(open) => format!(
+                            "new PCs may ask to connect for {} more seconds — a PC not on the trusted list that tries now shows as an incoming request (peer.list requests); the user adds or ignores it",
+                            open.closes_in.as_secs()
+                        ),
+                        None => "closed — PCs not on the trusted list are refused and only recorded (knocks)".to_string(),
+                    };
+                    Ok(PeerAcceptNewOk {
+                        outcome: "applied".to_string(),
+                        request: None,
+                        accept_new: accept_new_row(window),
+                        message,
+                    })
+                }),
+            )
+            .expect("could not plug peer.acceptNew into the table");
         let a = approvals.clone();
         table
             .insert(
@@ -624,6 +704,18 @@ impl PeerCommands {
                 let (id, edit) = edit_of(args, &snapshot)?;
                 (Change::Edit { id, edit }, snapshot)
             }
+            Some(AgentPolicy::OpenUnlessOpening) => {
+                let args: PeerAcceptNewArgs = parse(args)?;
+                if !args.open {
+                    return Ok(None);
+                }
+                let snapshot = running(&self.approvals)?.snapshot();
+                // ADR-0466 d5: nothing to ask while the endpoint is not up — an approval would only fail the same way.
+                if !matches!(snapshot.endpoint, EndpointView::Up { .. }) {
+                    return Err(CommandError::of(ErrorCode::Conflict, LINK_NOT_RUNNING));
+                }
+                (Change::AcceptNew, snapshot)
+            }
             // One read of the state: the change is checked against it and the request is written from it.
             Some(AgentPolicy::Gated) => {
                 let snapshot = running(&self.approvals)?.snapshot();
@@ -641,11 +733,12 @@ impl PeerCommands {
             }
             None => return Err(unclassified(name, agent)),
         };
+        let window = snapshot.accept_new;
         let requested = self
             .approvals
             .request_seen(change, agent.clone(), Some(snapshot))
             .map_err(request_refused)?;
-        requested_answer(name, &requested).map(Some)
+        requested_answer(name, &requested, window).map(Some)
     }
 }
 
@@ -708,8 +801,13 @@ fn no_request(request: &str, missing: NoRequest) -> CommandError {
     }
 }
 
-/// The answer to an agent's gated call (ADR-0394 decision 4), in the command's declared answer shape.
-fn requested_answer(name: &str, requested: &Requested) -> Result<serde_json::Value, CommandError> {
+/// The answer to an agent's gated call (ADR-0394 decision 4), in the command's declared answer shape; `window` = the accept-new window
+///   in the state the request was written from.
+fn requested_answer(
+    name: &str,
+    requested: &Requested,
+    window: Option<AcceptOpen>,
+) -> Result<serde_json::Value, CommandError> {
     let message = if requested.existing {
         format!(
             "already requested — waiting for the user's approval (request {}); do not call again, peer.list shows it until the user answers",
@@ -726,6 +824,13 @@ fn requested_answer(name: &str, requested: &Requested) -> Result<serde_json::Val
         ADD => serde_json::to_value(PeerAddOk {
             outcome,
             request,
+            message,
+            entry: None,
+        }),
+        ACCEPT_NEW => serde_json::to_value(PeerAcceptNewOk {
+            outcome,
+            request,
+            accept_new: accept_new_row(window),
             message,
         }),
         EDIT => serde_json::to_value(PeerEditOk {
@@ -751,6 +856,13 @@ fn requested_answer(name: &str, requested: &Requested) -> Result<serde_json::Val
         }
     };
     value.map_err(|e| CommandError::internal(e.to_string()))
+}
+
+fn accept_new_row(window: Option<AcceptOpen>) -> PeerAcceptNewRow {
+    PeerAcceptNewRow {
+        open: window.is_some(),
+        closes_in_s: window.map(|open| open.closes_in.as_secs()),
+    }
 }
 
 fn applied_message(applied: &Applied) -> String {
@@ -1006,6 +1118,7 @@ fn list(approvals: &Approvals, args: PeerListArgs) -> Result<PeerListOk, Command
             pcs: Vec::new(),
             knocks: Vec::new(),
             nearby: Vec::new(),
+            accept_new: accept_new_row(None),
             requests,
             actions: Vec::new(),
         });
@@ -1114,6 +1227,7 @@ fn list(approvals: &Approvals, args: PeerListArgs) -> Result<PeerListOk, Command
         pcs,
         knocks,
         nearby,
+        accept_new: accept_new_row(snapshot.accept_new),
         requests,
         actions,
     })
@@ -1184,6 +1298,7 @@ impl crate::peer_state::PeerStateSource for AppPeerState {
                 pcs: Vec::new(),
                 knocks: Vec::new(),
                 nearby: Vec::new(),
+                accept_new: PeerStateAcceptNew::default(),
                 requests: Vec::new(),
                 actions: Vec::new(),
             },
@@ -1259,6 +1374,10 @@ fn app_state(ok: PeerListOk) -> PeerState {
                 last_seen_ms: pc.last_seen_ms,
             })
             .collect(),
+        accept_new: PeerStateAcceptNew {
+            open: ok.accept_new.open,
+            closes_in_s: ok.accept_new.closes_in_s,
+        },
         requests: ok
             .requests
             .into_iter()
@@ -1340,6 +1459,15 @@ fn actions(snapshot: &PeerSnapshot, pending: &[PendingRow]) -> Vec<String> {
     }
     if !snapshot.knocks.is_empty() {
         out.push("PCs not on the trusted list tried to link (knocks) — a human pairs one only after its owner confirms its ID another way; an unknown ID is not a reason to add it".to_string());
+    }
+    let incoming = pending
+        .iter()
+        .filter(|row| row.kind == Kind::Incoming)
+        .count();
+    if incoming > 0 {
+        out.push(format!(
+            "{incoming} PC(s) not on the trusted list asked to connect while new PCs were allowed (requests of kind incoming) — a human adds one only after checking its full ID against the one that PC shows; agents cannot answer them"
+        ));
     }
     let agent_waiting = pending.iter().filter(|row| row.agent.is_some()).count();
     if agent_waiting > 0 {
