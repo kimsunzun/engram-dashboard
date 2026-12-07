@@ -159,6 +159,8 @@ Rows of `.claude/skill-bindings/qa.md` "돌릴 것 표": U1 · U2a · U2b = Rust
 | AC20 | shell `peer_watch` unit tests (`Absent` / `Built` / `Failed` → flag); daemon `ask_user` route tests unchanged; `ApprovalPopup.test` (one at a time, only `popup` rows, 1 s hold, ✕ / Esc deny, buttons per kind incl. Start fresh behind its confirm); GUI scene: main hidden to the tray → question → shown in the popup after show; quit → OS dialog (manual) |
 | AC21 | `EditPcDialog.test` (rename, remove confirm, cancel keeps) |
 
+**QA scope on a managed network (user, 2026-12-07).** QA for U2b–U4 runs with the peer switch off and every method toggle off, and answers peer approval questions with Deny. Any check that needs the switch on — the manual items of AC5 · AC8 · AC9 · AC13, the same-PC two-daemon stand-in for AC10, and GUI scenes that need a real knock or link (incoming cards, live state) — is not run by QA; it is reported as "home check pending" and listed in `docs/unverified-tests.md` with a `home …` Where value. The user runs those on two home PCs (same router, and one on tethering).
+
 GUI scenes follow qa-verify "GUI 조리법". A same-PC two-daemon setup (separate `ENGRAM_DATA_DIR` and ports) may stand in for AC10 over loopback **(unverified — mDNS on one host, the identity lock per ID)**; two real PCs stay the measure for AC8 · AC9 · AC13.
 
 ## 6. Implementation units
