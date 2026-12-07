@@ -10,6 +10,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
+| T-189 | Dev apps from several worktrees cannot run at the same time — one dev identifier and one vite port | Minor feature · cleanup | Idea — user 2026-12-08 「여러개 트는 방법 한번 강구해야겠다」; not designed |
 | T-144 | Agent list row glyph `aria-label` reads the raw status (`Running` / `Reserved`) in Korean mode — intended? | Minor feature · cleanup | Question (user) · found 2026-11-30 by the S44 coder |
 | T-143 | The live codex/claude test lanes write their sessions into the user's real `~/.codex` / `~/.claude` | Minor feature · cleanup | Idea — run them with an isolated `CODEX_HOME` / config dir |
 | T-142 | Open branches that add or edit ADRs: convert them to the English ADR format after merging master (S43) | Minor feature · cleanup | Waiting for trigger — each such branch's master merge |
@@ -132,6 +133,11 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-16 | Frontend exit decision · generation filter | Minor feature · cleanup | Decision pending (user) — circular prerequisite with T-32 |
 
 ## Main
+
+### T-189. Dev apps from several worktrees cannot run at the same time
+- **Status:** Idea · recorded 2026-12-08. The user tests apps from several worktrees and had to close one to test another: 「여러개 트는 방법 한번 강구해야겠다」.
+- Read from config, not measured: every worktree's debug shell carries the same identifier `com.engram.dashboard.dev` (`src-tauri/tauri.dev.conf.json`, ADR-0137), and tauri-plugin-single-instance takes a global mutex named from it, so a second worktree's dev app should exit at once. `vite.config.ts` pins port 1420 with `strictPort` and `scripts/rebuild-run-debug.bat` reuses any server already on 1420, so a second worktree's app would load the first worktree's frontend.
+- Direction (not decided): a per-worktree identifier suffix and vite port in the dev launcher. The data folder (`.engram-dev`) is already per worktree.
 
 ### T-188. Three tests fail under local load (S55 QA 2026-12-07)
 - **Status:** Not started · recorded 2026-12-07. Seen in the S55 full regression on `e213386f` while two other worktrees ran `cargo test --workspace`; CI on the same SHA was green; all three pass at `95d5a00a`. The user: 「일단 나 퇴근하니깐 진행 계속하고 집가면 고치자」.
