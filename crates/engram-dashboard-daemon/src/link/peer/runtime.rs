@@ -51,6 +51,7 @@ use std::time::{Duration, Instant, SystemTime};
 use engram_dashboard_base::sync::{lock, read, write};
 use engram_dashboard_transport::iroh::{
     self as adapter, IrohAcceptPolicy, IrohConfig, IrohDialer, IrohEndpoint, IrohListener,
+    LanConfig,
 };
 use engram_dashboard_transport::{
     with_deadline, Accepted, Address, Clock, CloseCode, DialFailure, Dialer, GaveUpReason,
@@ -110,6 +111,10 @@ const DIR_WARN_WINDOW: Duration = Duration::from_secs(60);
 
 /// The logical dial address of a listed PC — resolved to its key and current direct address at each dial ([`PeerDialer`]).
 const DIAL_PREFIX: &str = "peer:";
+
+/// Engram's own mDNS service — only Engram PCs see each other on the same network.
+// ADR-0465
+const LAN_SERVICE: &str = "engram-peer";
 
 /// How the endpoint binds.
 #[derive(Debug, Clone)]
@@ -1382,7 +1387,11 @@ impl Actor {
             loopback_only: settings.loopback_only,
             relay: adapter_helper(&want.network.relay),
             address_lookup: adapter_helper(&want.network.address_lookup),
-            mdns: want.network.mdns,
+            // No name is announced: the network settings have no LAN name yet.
+            lan: want.network.mdns.then(|| LanConfig {
+                service_name: LAN_SERVICE.to_string(),
+                name: String::new(),
+            }),
             max_payload: MAX_FRAME_BYTES,
         };
         let gate = self.core.clone();

@@ -130,6 +130,11 @@ pub enum Input {
     BackoffElapsed,
     /// ★「do it again now」★ — resets the budget and tries at once (ADR-0180 decision 7).
     ReconnectNow,
+    /// ★「redial now if waiting out a backoff」★ — from [`PeerState::Backoff`] it resets the 「cannot connect」 budget (so the backoff starts over from the
+    /// base) and dials at once; the 「connects but does not last」 count stays — unlike [`Input::ReconnectNow`], this is no user's retry. From every other
+    /// state nothing — a live link, an attempt in progress and a given-up peer stay as they are, no waiter is failed. For a consumer that learns its
+    /// network changed and cannot see whether a backoff ended in the meantime: the check happens here, where the state is.
+    ReconnectIfWaiting,
     /// Explicit exit.
     Close,
 }
@@ -183,7 +188,8 @@ pub enum Action {
 pub struct Machine {
     state: PeerState,
     generation: u64,
-    /// ★Budget spent on failing to connect★ — backoff waits reserved since the last success (or [`Input::ReconnectNow`]); 0 on a successful connection.
+    /// ★Budget spent on failing to connect★ — backoff waits reserved since the last success (or [`Input::ReconnectNow`], or [`Input::ReconnectIfWaiting`] in
+    /// a backoff); 0 on a successful connection.
     retries: u32,
     /// ★Consecutive count of connecting and soon disconnecting★ — connections in a row not filling `live_dwell`; one long-lived connection resets it to 0.
     /// ★Two axes because one merged axis must break★: refilling fully on every connect lets a peer that drops right after connecting loop forever without reaching
@@ -291,6 +297,14 @@ impl Machine {
                 PeerState::Backoff => self.dial(now),
                 _ => Vec::new(),
             },
+            Input::ReconnectIfWaiting => match self.state {
+                // `Backoff` holds no link and no waiter (both went at the loss or failure that led here), so there is nothing to fail or drop.
+                PeerState::Backoff => {
+                    self.retries = 0;
+                    self.dial(now)
+                }
+                _ => Vec::new(),
+            },
             Input::Dialed => match self.state {
                 PeerState::Dialing => {
                     self.state = PeerState::Handshaking;
@@ -387,7 +401,8 @@ impl Machine {
 
     fn schedule_retry(&mut self, now: Instant, cause: Option<ConnectFailure>) -> Vec<Action> {
         let of = self.policy.reconnect.max_attempts;
-        // ★Either axis running out gives up★ — `retries` = 「cannot connect」, `flaps` = 「connects but does not last」; neither clears without the user.
+        // ★Either axis running out gives up★ — `retries` = 「cannot connect」, `flaps` = 「connects but does not last」. `flaps` clears only on the user's
+        //   retry (or a long-lived link); `retries` also on a success and on `ReconnectIfWaiting` in a backoff (the consumer's network changed).
         if self.retries >= of || self.flaps >= of {
             self.state = PeerState::GaveUp(GaveUpReason::BudgetExhausted);
             let mut acts = Vec::new();
@@ -941,6 +956,94 @@ mod tests {
             }
         )));
         assert_eq!(m.state(), PeerState::Dialing);
+    }
+
+    /// Live, then lost at once (a flap), then a failed redial: `Backoff` with both budget axes in use.
+    fn bruised(m: &mut Machine, t0: Instant) {
+        go_live(m, t0);
+        m.on(t0, Input::LinkLost(DisconnectCause::ReadFailed));
+        m.on(t0, Input::BackoffElapsed);
+        m.on(t0, Input::ConnectFailed(unreachable()));
+        assert_eq!(m.state(), PeerState::Backoff);
+        assert_eq!((m.attempt(), m.flaps()), (2, 1));
+    }
+
+    #[test]
+    fn reconnect_if_waiting_dials_at_once_from_a_backoff_and_resets_only_the_retry_budget() {
+        let (mut m, t0) = machine();
+        bruised(&mut m, t0);
+        let acts = m.on(t0, Input::ReconnectIfWaiting);
+        assert_eq!(
+            acts,
+            vec![Action::Dial {
+                deadline: t0 + Duration::from_secs(10)
+            }],
+            "no waiter to fail and no link to drop in a backoff"
+        );
+        assert_eq!(m.state(), PeerState::Dialing);
+        assert_eq!(m.attempt(), 0);
+        assert_eq!(m.flaps(), 1, "a network change is no user's retry");
+        let next = m.on(t0, Input::ConnectFailed(unreachable()));
+        assert_eq!(
+            waits(&next, t0),
+            vec![Duration::from_millis(500)],
+            "the next backoff starts over from the base"
+        );
+    }
+
+    #[test]
+    fn reconnect_if_waiting_changes_nothing_outside_a_backoff() {
+        let t0 = Instant::now();
+        let dialing = |m: &mut Machine| {
+            bruised(m, t0);
+            m.on(t0, Input::BackoffElapsed);
+        };
+        let handshaking = |m: &mut Machine| {
+            dialing(m);
+            m.on(t0, Input::Dialed);
+        };
+        let live = |m: &mut Machine| {
+            handshaking(m);
+            connect(m, t0);
+        };
+        let gave_up = |m: &mut Machine| {
+            handshaking(m);
+            m.on(
+                t0,
+                Input::ConnectFailed(ConnectFailure::Rejected {
+                    kind: RejectKind::Terminal,
+                    code: CloseCode::HANDSHAKE_REJECTED,
+                    reason: "not paired".into(),
+                }),
+            );
+        };
+        let cases: [(&str, PeerState, &dyn Fn(&mut Machine)); 5] = [
+            ("idle", PeerState::Idle, &|_| {}),
+            ("dialing", PeerState::Dialing, &dialing),
+            ("handshaking", PeerState::Handshaking, &handshaking),
+            ("live", PeerState::Live, &live),
+            (
+                "gave up",
+                PeerState::GaveUp(GaveUpReason::Rejected),
+                &gave_up,
+            ),
+        ];
+        for (name, state, setup) in cases {
+            let mut m = Machine::new(policy(), 0, t0, 0);
+            setup(&mut m);
+            assert_eq!(m.state(), state, "{name}");
+            if name != "idle" {
+                assert_eq!(m.flaps(), 1, "{name}: a budget in use");
+            }
+            let before = (m.state(), m.attempt(), m.flaps(), m.generation());
+            let acts = m.on(t0 + Duration::from_secs(1), Input::ReconnectIfWaiting);
+            assert!(acts.is_empty(), "{name}: {acts:?}");
+            assert_eq!(
+                (m.state(), m.attempt(), m.flaps(), m.generation()),
+                before,
+                "{name}"
+            );
+        }
     }
 
     // ── D1: the generation is not built by the machine but assigned to it ──

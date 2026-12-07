@@ -48,10 +48,23 @@
 //!
 //! ## Dialing
 //!
-//! [`IrohDialer`] reads the target from [`dial_address`]: the remote key and optional direct socket addresses; iroh verifies the key during the TLS handshake,
-//! so a different node at that address fails the dial. ★No 0-RTT★ (ADR-0388 decision 3): `Connecting::into_0rtt` is never called — 0-RTT data is replayable.
+//! [`IrohDialer`] reads the target from [`dial_address`]: the remote key and optional direct socket addresses, and adds every relay of this endpoint's relay
+//! map (ADR-0464); iroh verifies the key during the TLS handshake, so a different node at that address fails the dial. ★No 0-RTT★ (ADR-0388 decision 3):
+//! `Connecting::into_0rtt` is never called — 0-RTT data is replayable.
 //! A peer that closes with [`CloseCode::HANDSHAKE_REJECTED`] while the dial is still connecting gives [`DialFailure::Refused`] with that code, the same terminal
 //! outcome the handshake would read.
+//!
+//! ## Helpers and the same network (ADR-0464, ADR-0465)
+//!
+//! - The endpoint is always iroh's `Minimal` preset plus what [`IrohConfig`] names — relay map, address lookup, mDNS; ★no role is on unless set★. With
+//!   the lookup server off nothing is published to or queried from a pkarr or DNS server, so beyond the LAN a peer is reached only through the relay
+//!   map and the direct addresses a dial gives: two endpoints on different relay maps meet only by a direct address or with the lookup on. mDNS
+//!   ([`IrohConfig::lan`]) is separate — when on, it still announces on the LAN and resolves LAN addresses for dials.
+//! - ★The endpoint's user data stays empty★ (iroh would hand it to every lookup service, a lookup server included). The LAN name rides mDNS only: a
+//!   wrapper around iroh's mDNS lookup puts [`LanConfig::name`] into what mDNS publishes, under the consumer's own service name, and republishes on
+//!   [`IrohEndpoint::set_lan_name`].
+//! - What the consumer can watch, all plain values: other endpoints on the LAN ([`IrohEndpoint::lan_events`]), this endpoint's own direct addresses
+//!   changing ([`IrohEndpoint::local_addr_changes`]), and the direct addresses a live peer is reached on ([`IrohEndpoint::remote_direct_addrs`]).
 //!
 //! ## Guarantees / left to the consumer
 //!
@@ -71,8 +84,10 @@
 //!   wait out their own connect deadline.
 //! - ★[`IrohEndpoint::close`] frees the UDP port only when every clone is gone★ — the dialers held by registries and the listener's accept task each keep one;
 //!   a restart on the same fixed port must drop them first. ★A dropped endpoint without `close` also stalls our own held links★ (nothing drives them).
-//! - ★mDNS ([`IrohConfig::mdns`]) and the n0 / custom helper servers ([`Helper`]) are wired but not exercised by this crate's tests★ — they contact the LAN or
-//!   the internet, and the suites make no network contact.
+//! - ★mDNS ([`IrohConfig::lan`]) and the n0 helper servers ([`Helper::Default`]) are wired but not exercised by this crate's tests★ — they contact the LAN
+//!   or the internet, and the suites make no network contact. The unit tests check what the endpoint is built from on loopback (a custom lookup server,
+//!   and for the dialer's relay map a custom relay, each at a closed loopback port) and the mDNS side through the bind path with a recording stand-in in place of iroh's mDNS service; real LAN
+//!   events and the live name on the wire are measured only between two PCs.
 //! - ★The accepting side does not refuse 0-RTT data from a foreign dialer★ — only our dialer's behaviour is fixed.
 //!
 //! ## Link properties (facts of the outside world)
@@ -89,20 +104,29 @@
 
 // ADR-0388
 use std::fmt;
+use std::future::Future;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ::iroh::address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver};
+use ::iroh::address_lookup::{
+    AddressLookup, DnsAddressLookup, EndpointData, Error as LookupError, Item as LookupItem,
+    PkarrPublisher, PkarrResolver, UserData,
+};
 use ::iroh::endpoint::{
     presets, BindOpts, Builder, ConnectError, ConnectingError, Connection, ConnectionError,
     IdleTimeout, Incoming, IncomingAddr, QuicTransportConfig, ReadError, ReadExactError,
-    RecvStream, SendStream, VarInt, WriteError,
+    RecvStream, SendStream, TransportAddrUsage, VarInt, WriteError,
 };
-use ::iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey};
+use ::iroh::{
+    Endpoint, EndpointAddr, EndpointId, PublicKey, RelayMode, RelayUrl, SecretKey, TransportAddr,
+    Watcher as _,
+};
 use futures_util::future::BoxFuture;
-use iroh_mdns_address_lookup::MdnsAddressLookup;
+use futures_util::{Stream, StreamExt};
+use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -139,16 +163,31 @@ pub const QUIC_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// byte reaches it ([`LinkTx::close`]), so the gap is about one round trip; past this the stream end without a close is a protocol error.
 pub const FIN_CLOSE_GRACE: Duration = Duration::from_secs(5);
 
-/// A helper server choice — relay or address lookup ([`IrohConfig`]).
+/// A helper server choice — relay or address lookup ([`IrohConfig`]). Each role is off unless set — no preset turns one on (ADR-0464).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Helper {
-    /// n0's public servers (iroh's defaults).
+    /// n0's public servers (iroh's defaults; for relays, n0's staging ones when `IROH_FORCE_STAGING_RELAYS` is set).
     Default,
-    /// None — nothing is contacted for this role.
+    /// Off — nothing is contacted for this role.
     Disabled,
     /// The consumer's own server at this URL.
     Url(String),
 }
+
+/// The same network (mDNS) — how this endpoint finds and is found by others on the LAN ([`IrohConfig::lan`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanConfig {
+    /// The mDNS service announced and listened for — only endpoints using the same one see each other. ★Not iroh's default (`irohv1`)★: every iroh
+    /// application on the LAN shares that one (ADR-0465).
+    pub service_name: String,
+    /// The name announced with this node on mDNS only ([`IrohEndpoint::set_lan_name`] changes it live). Cut to [`LAN_NAME_MAX_BYTES`] on a character
+    /// boundary; empty = no name announced — a name announced before goes with the next publish (`iroh-mdns-address-lookup` 0.6.1 rebuilds the record on
+    /// every update and writes the name only when there is one).
+    pub name: String,
+}
+
+/// The most bytes of [`LanConfig::name`] that go out — iroh's cap on the data it carries beside a record (`UserData::MAX_LENGTH`).
+pub const LAN_NAME_MAX_BYTES: usize = UserData::MAX_LENGTH;
 
 /// Everything the endpoint is built from — plain values only.
 #[derive(Clone, PartialEq, Eq)]
@@ -163,10 +202,13 @@ pub struct IrohConfig {
     pub loopback_only: bool,
     /// Relay servers. With [`Helper::Disabled`] only direct paths are tried.
     pub relay: Helper,
-    /// Where this node publishes its addresses and looks peers up by id (n0 = pkarr + DNS; a URL = a pkarr relay).
+    /// The lookup server this node publishes its id and addresses to and looks peers up by id through (n0 = pkarr + DNS; a URL = a pkarr relay).
+    /// ★[`Helper::Disabled`] = no lookup server★ — nothing goes to a pkarr or DNS server, so beyond the LAN a peer is reached only through the relay map
+    /// and the direct addresses a dial gives. mDNS ([`IrohConfig::lan`]) is not part of this setting.
     pub address_lookup: Helper,
-    /// Announce and discover nodes on the LAN by mDNS (`iroh-mdns-address-lookup`). ★It announces this node's id to the whole LAN★.
-    pub mdns: bool,
+    /// Announce and discover nodes on the LAN by mDNS (`iroh-mdns-address-lookup`); `None` = off. ★It announces this node's id, LAN addresses and
+    /// [`LanConfig::name`] to the whole LAN★.
+    pub lan: Option<LanConfig>,
     /// Byte cap of one frame payload, both directions — the receive cap and the point where an outgoing frame becomes an error. Both sides must use the same
     /// value. At most `u32::MAX`.
     pub max_payload: usize,
@@ -181,7 +223,7 @@ impl fmt::Debug for IrohConfig {
             .field("loopback_only", &self.loopback_only)
             .field("relay", &self.relay)
             .field("address_lookup", &self.address_lookup)
-            .field("mdns", &self.mdns)
+            .field("lan", &self.lan)
             .field("max_payload", &self.max_payload)
             .finish_non_exhaustive()
     }
@@ -280,6 +322,11 @@ struct Shared {
     endpoint: Endpoint,
     alpn: Vec<u8>,
     max_payload: usize,
+    /// Every relay of the relay map this endpoint was built with — added to each dial (`dial_target`).
+    relays: Vec<RelayUrl>,
+    /// The mDNS lookup when [`IrohConfig::lan`] is on — kept for the live name and the LAN events. ★Taken out at [`IrohEndpoint::close`]★: iroh drops its
+    /// own handle on close, and a clone kept here (every dialer shares `Shared`) would keep the mDNS service announcing after it.
+    lan: Mutex<Option<Arc<LanNamed>>>,
 }
 
 impl IrohEndpoint {
@@ -290,6 +337,23 @@ impl IrohEndpoint {
         accept: IrohAcceptPolicy,
         clock: Arc<dyn Clock>,
     ) -> Result<(Self, IrohListener), LinkError> {
+        Self::bind_with(config, accept, clock, |lan, id| {
+            let mdns = MdnsAddressLookup::builder()
+                .service_name(lan.service_name.clone())
+                .build(id)
+                .map_err(|e| LinkError::new(format!("iroh mDNS: {}", chain(&e))))?;
+            Ok(Box::new(mdns))
+        })
+        .await
+    }
+
+    /// [`IrohEndpoint::bind`] with the mDNS service made by `lan_service` (only called when [`IrohConfig::lan`] is on).
+    async fn bind_with(
+        config: IrohConfig,
+        accept: IrohAcceptPolicy,
+        clock: Arc<dyn Clock>,
+        lan_service: impl FnOnce(&LanConfig, PublicKey) -> Result<Box<dyn LanService>, LinkError>,
+    ) -> Result<(Self, IrohListener), LinkError> {
         if config.alpn.is_empty() {
             return Err(LinkError::new("iroh config: the ALPN is empty"));
         }
@@ -299,7 +363,20 @@ impl IrohEndpoint {
                 config.max_payload
             )));
         }
-        let endpoint = builder(&config)?
+        let relay = relay_mode(&config.relay)?;
+        let relays = relay.relay_map().urls();
+        let lan = match &config.lan {
+            Some(lan) => {
+                let service = lan_service(lan, SecretKey::from_bytes(&config.secret_key).public())?;
+                Some(Arc::new(LanNamed::new(service, &lan.name)))
+            }
+            None => None,
+        };
+        let mut builder = builder(&config, relay)?;
+        if let Some(lan) = &lan {
+            builder = builder.address_lookup(lan.clone());
+        }
+        let endpoint = builder
             .bind()
             .await
             .map_err(|e| LinkError::new(format!("iroh bind: {}", chain(&e))))?;
@@ -307,6 +384,8 @@ impl IrohEndpoint {
             endpoint: endpoint.clone(),
             alpn: config.alpn,
             max_payload: config.max_payload,
+            relays,
+            lan: Mutex::new(lan),
         });
         let permits = PermitPool::new(accept.max_pending);
         // ★The ready queue never fills★ — queued length ≤ permits held ≤ this capacity.
@@ -344,9 +423,69 @@ impl IrohEndpoint {
         }
     }
 
-    /// Closes every connection (code 0) and the endpoint; the listener then returns `Err`. Waits briefly for the closes to be acknowledged.
+    /// Closes every connection (code 0) and the endpoint; the listener then returns `Err`. Waits briefly for the closes to be acknowledged. ★The same-network
+    /// announcement stops here★ — even while a dialer clone lives on; [`IrohEndpoint::set_lan_name`] does nothing afterwards.
     pub async fn close(&self) {
+        drop(self.lan().take());
         self.inner.endpoint.close().await;
+    }
+
+    fn lan(&self) -> std::sync::MutexGuard<'_, Option<Arc<LanNamed>>> {
+        self.inner.lan.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Changes the name announced on the same network ([`LanConfig::name`]) at once — no restart, no effect on links. Nothing to change when the endpoint was
+    /// built with [`IrohConfig::lan`] off or is closed.
+    pub fn set_lan_name(&self, name: &str) {
+        // Under the guard, so a rename racing `close` either lands before it or not at all.
+        if let Some(lan) = self.lan().as_ref() {
+            lan.set_name(name);
+        }
+    }
+
+    /// Other endpoints on the same network, as mDNS reports them — `None` when the endpoint was built with [`IrohConfig::lan`] off or is closed. Each call is
+    /// its own subscription; what it does not see is listed at [`LanEvents`] — subscribe right after [`IrohEndpoint::bind`].
+    pub async fn lan_events(&self) -> Option<LanEvents> {
+        let mut closed = Closed::of(&self.inner.endpoint);
+        let lan = self.lan().clone()?;
+        // ★A close wins over a subscription still waiting★ (the mDNS service's mailbox is bounded): `lan`, held across that wait, would otherwise keep the
+        //   service announcing after `close`.
+        let events = tokio::select! {
+            biased;
+            () = closed.wait() => return None,
+            events = lan.inner.events() => events,
+        };
+        Some(LanEvents { events, closed })
+    }
+
+    /// Changes of this endpoint's own direct (IP) addresses — the signal that its network changed. The set at this call is the baseline (the watcher
+    /// stream reads it here); ends when the endpoint is closed. ★That an interface change (Wi-Fi off / on) moves this set is unverified★ — iroh updates it from its own address discovery
+    /// (`Endpoint::watch_addr`); if it does not, a network change goes unnoticed here and peers redial on their backoff only.
+    pub fn local_addr_changes(&self) -> LocalAddrChanges {
+        LocalAddrChanges {
+            addrs: Box::pin(self.inner.endpoint.watch_addr().stream()),
+            closed: Closed::of(&self.inner.endpoint),
+            seen: DirectSet::default(),
+        }
+    }
+
+    /// The direct (IP) addresses iroh is using now to reach `peer_key` — a snapshot of the addresses in active use (`Endpoint::remote_info`). Empty when
+    /// that peer is reached only through a relay, or not at all. ★Right after a link comes up it may still be relay-only★ — iroh moves to a direct path
+    /// once hole punching succeeds, so ask again later for a fuller answer.
+    pub async fn remote_direct_addrs(&self, peer_key: &[u8; 32]) -> Vec<SocketAddr> {
+        let Ok(id) = PublicKey::from_bytes(peer_key) else {
+            return Vec::new();
+        };
+        let Some(info) = self.inner.endpoint.remote_info(id).await else {
+            return Vec::new();
+        };
+        info.addrs()
+            .filter(|addr| matches!(addr.usage(), TransportAddrUsage::Active))
+            .filter_map(|addr| match addr.addr() {
+                TransportAddr::Ip(ip) => Some(*ip),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -378,35 +517,33 @@ fn parse_lookup_url(url: &str) -> Result<url::Url, LinkError> {
     url::Url::parse(url).map_err(|e| LinkError::new(format!("iroh lookup URL {url:?}: {e}")))
 }
 
-/// The endpoint builder for `config` — presets per ADR-0388: `N0` only when relay and lookup are both n0's; otherwise `Minimal` plus the chosen pieces.
-fn builder(config: &IrohConfig) -> Result<Builder, LinkError> {
-    let mut builder = if config.relay == Helper::Default && config.address_lookup == Helper::Default
-    {
-        Endpoint::builder(presets::N0)
-    } else {
-        let mut builder = Endpoint::builder(presets::Minimal);
-        builder = match &config.relay {
-            Helper::Default => builder.relay_mode(RelayMode::Default),
-            Helper::Disabled => builder.relay_mode(RelayMode::Disabled),
-            Helper::Url(url) => builder.relay_mode(RelayMode::custom([parse_relay_url(url)?])),
-        };
-        match &config.address_lookup {
-            Helper::Default => builder
-                .address_lookup(PkarrPublisher::n0_dns())
-                .address_lookup(PkarrResolver::n0_dns())
-                .address_lookup(DnsAddressLookup::n0_dns()),
-            Helper::Disabled => builder,
-            Helper::Url(url) => {
-                let url = parse_lookup_url(url)?;
-                builder
-                    .address_lookup(PkarrPublisher::builder(url.clone()))
-                    .address_lookup(PkarrResolver::builder(url))
-            }
+fn relay_mode(relay: &Helper) -> Result<RelayMode, LinkError> {
+    Ok(match relay {
+        // As `presets::N0` did: n0's staging relays when `IROH_FORCE_STAGING_RELAYS` is set.
+        Helper::Default => ::iroh::endpoint::default_relay_mode(),
+        Helper::Disabled => RelayMode::Disabled,
+        Helper::Url(url) => RelayMode::custom([parse_relay_url(url)?]),
+    })
+}
+
+/// The endpoint builder for `config` with its relay mode, the mDNS lookup aside ([`IrohEndpoint::bind`] adds it).
+// ADR-0464: always `Minimal` plus our own pieces — `presets::N0` would add n0's pkarr publisher and resolver whatever the lookup setting says.
+// ADR-0465: never `user_data_for_address_lookup` — iroh hands the endpoint's user data to every lookup service, a lookup server included.
+fn builder(config: &IrohConfig, relay: RelayMode) -> Result<Builder, LinkError> {
+    let builder = Endpoint::builder(presets::Minimal).relay_mode(relay);
+    let mut builder = match &config.address_lookup {
+        Helper::Default => builder
+            .address_lookup(PkarrPublisher::n0_dns())
+            .address_lookup(PkarrResolver::n0_dns())
+            .address_lookup(DnsAddressLookup::n0_dns()),
+        Helper::Disabled => builder,
+        Helper::Url(url) => {
+            let url = parse_lookup_url(url)?;
+            builder
+                .address_lookup(PkarrPublisher::builder(url.clone()))
+                .address_lookup(PkarrResolver::builder(url))
         }
     };
-    if config.mdns {
-        builder = builder.address_lookup(MdnsAddressLookup::builder());
-    }
     let ipv4 = if config.loopback_only {
         Ipv4Addr::LOCALHOST
     } else {
@@ -478,6 +615,224 @@ fn peer_close(code: u64, reason: &[u8]) -> Result<LinkRead, LinkError> {
     }
 }
 
+// ── The same network (mDNS) and this endpoint's addresses ────────────────────
+
+/// What the same network needs from its mDNS service besides publishing and resolving — the seam the unit tests fill with a stand-in, since real mDNS
+/// reaches the LAN.
+trait LanService: AddressLookup {
+    fn events(&self) -> BoxFuture<'_, Pin<Box<dyn Stream<Item = DiscoveryEvent> + Send>>>;
+}
+
+impl LanService for MdnsAddressLookup {
+    fn events(&self) -> BoxFuture<'_, Pin<Box<dyn Stream<Item = DiscoveryEvent> + Send>>> {
+        Box::pin(async move {
+            let events: Pin<Box<dyn Stream<Item = DiscoveryEvent> + Send>> =
+                Box::pin(self.subscribe().await);
+            events
+        })
+    }
+}
+
+/// The mDNS lookup with this node's LAN name put into what it publishes, and nowhere else (ADR-0465). iroh calls [`AddressLookup::publish`] only when
+/// its own data changes, so a rename republishes the last data here.
+#[derive(Debug)]
+struct LanNamed {
+    inner: Box<dyn LanService>,
+    state: Mutex<LanState>,
+}
+
+#[derive(Debug)]
+struct LanState {
+    name: Option<UserData>,
+    /// What iroh published last, without the name.
+    last: Option<EndpointData>,
+}
+
+impl LanNamed {
+    fn new(inner: Box<dyn LanService>, name: &str) -> Self {
+        Self {
+            inner,
+            state: Mutex::new(LanState {
+                name: lan_user_data(name),
+                last: None,
+            }),
+        }
+    }
+
+    fn set_name(&self, name: &str) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.name = lan_user_data(name);
+        // Before iroh's first publish there is nothing to republish; that publish carries the new name.
+        if let Some(last) = &state.last {
+            self.inner.publish(&with_name(last, &state.name));
+        }
+    }
+}
+
+impl AddressLookup for LanNamed {
+    /// ★Under the lock★ so a rename and a publish reach the inner service in the order they were made; its `publish` only hands the data on.
+    fn publish(&self, data: &EndpointData) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.inner.publish(&with_name(data, &state.name));
+        state.last = Some(data.clone());
+    }
+
+    fn resolve(
+        &self,
+        id: EndpointId,
+    ) -> Option<Pin<Box<dyn Stream<Item = Result<LookupItem, LookupError>> + Send>>> {
+        self.inner.resolve(id)
+    }
+}
+
+fn with_name(data: &EndpointData, name: &Option<UserData>) -> EndpointData {
+    let mut named = data.clone();
+    named.set_user_data(name.clone());
+    named
+}
+
+/// [`LanConfig::name`] as it goes out: empty = none, else cut to [`LAN_NAME_MAX_BYTES`] on a character boundary.
+fn lan_user_data(name: &str) -> Option<UserData> {
+    if name.is_empty() {
+        return None;
+    }
+    let cut = &name[..name.floor_char_boundary(LAN_NAME_MAX_BYTES)];
+    Some(UserData::try_from(cut.to_string()).expect("cut to UserData::MAX_LENGTH"))
+}
+
+/// Another endpoint on the same network ([`IrohEndpoint::lan_events`]). ★Nothing in it is authenticated★ — any host on the LAN can announce any key, name
+/// and addresses; the name is raw text from the network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LanEvent {
+    /// Announced, or its record changed: its 32-byte key, the name it announces (`None` = none), its LAN socket addresses.
+    Seen {
+        key: [u8; 32],
+        name: Option<String>,
+        addrs: Vec<SocketAddr>,
+    },
+    /// Its record expired — it left the LAN or stopped announcing.
+    Gone { key: [u8; 32] },
+}
+
+/// A subscription to [`LanEvent`]s ([`IrohEndpoint::lan_events`]); ends when the endpoint is closed.
+///
+/// ★Not every change arrives★ (`iroh-mdns-address-lookup` 0.6.1):
+/// - records the service cached before this subscription are not replayed;
+/// - a refresh that changes nothing is not reported;
+/// - an endpoint this one is resolving at that moment (one it dials) is not reported;
+/// - when a reader falls behind, the service drops what does not fit its 20-event queue, and a dropped `Seen` is not reported again until that record
+///   changes or expires.
+pub struct LanEvents {
+    events: Pin<Box<dyn Stream<Item = DiscoveryEvent> + Send>>,
+    closed: Closed,
+}
+
+impl LanEvents {
+    pub async fn next(&mut self) -> Option<LanEvent> {
+        loop {
+            // Close first: an event already buffered when the endpoint closed is not handed out.
+            let event = tokio::select! {
+                biased;
+                () = self.closed.wait() => return None,
+                event = self.events.next() => event?,
+            };
+            if let Some(event) = lan_event(event) {
+                return Some(event);
+            }
+        }
+    }
+}
+
+impl fmt::Debug for LanEvents {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LanEvents").finish_non_exhaustive()
+    }
+}
+
+/// `None` for a kind this version does not know (`DiscoveryEvent` is non-exhaustive).
+fn lan_event(event: DiscoveryEvent) -> Option<LanEvent> {
+    match event {
+        DiscoveryEvent::Discovered { endpoint_info, .. } => Some(LanEvent::Seen {
+            key: *endpoint_info.endpoint_id.as_bytes(),
+            name: endpoint_info
+                .data
+                .user_data()
+                .map(|name| name.as_ref().to_string()),
+            addrs: endpoint_info.data.ip_addrs().copied().collect(),
+        }),
+        DiscoveryEvent::Expired { endpoint_id } => Some(LanEvent::Gone {
+            key: *endpoint_id.as_bytes(),
+        }),
+        _ => None,
+    }
+}
+
+/// Changes of this endpoint's direct addresses ([`IrohEndpoint::local_addr_changes`]).
+pub struct LocalAddrChanges {
+    addrs: Pin<Box<dyn Stream<Item = EndpointAddr> + Send>>,
+    closed: Closed,
+    seen: DirectSet,
+}
+
+impl LocalAddrChanges {
+    /// The new set of direct addresses, each time it differs from the last one seen (a home-relay change alone is not one); `None` once the endpoint is
+    /// closed.
+    pub async fn next(&mut self) -> Option<Vec<SocketAddr>> {
+        loop {
+            // Close first, as in `LanEvents::next`.
+            let addr = tokio::select! {
+                biased;
+                () = self.closed.wait() => return None,
+                addr = self.addrs.next() => addr?,
+            };
+            if let Some(changed) = self.seen.note(&addr) {
+                return Some(changed);
+            }
+        }
+    }
+}
+
+impl fmt::Debug for LocalAddrChanges {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocalAddrChanges")
+            .field("seen", &self.seen)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The endpoint's close as a future that may be awaited again after it fired.
+struct Closed(Option<Pin<Box<dyn Future<Output = ()> + Send>>>);
+
+impl Closed {
+    fn of(endpoint: &Endpoint) -> Self {
+        Self(Some(Box::pin(endpoint.closed())))
+    }
+
+    /// Ready once the endpoint is closed, and at once every time after. Cancel-safe.
+    async fn wait(&mut self) {
+        if let Some(closing) = &mut self.0 {
+            closing.await;
+            self.0 = None;
+        }
+    }
+}
+
+/// The last direct-address set seen; the first one is the baseline, not a change.
+#[derive(Debug, Default)]
+struct DirectSet {
+    last: Option<Vec<SocketAddr>>,
+}
+
+impl DirectSet {
+    fn note(&mut self, addr: &EndpointAddr) -> Option<Vec<SocketAddr>> {
+        let now: Vec<SocketAddr> = addr.ip_addrs().copied().collect();
+        match self.last.replace(now.clone()) {
+            Some(before) if before != now => Some(now),
+            _ => None,
+        }
+    }
+}
+
 // ── Dialing side ──────────────────────────────────────────────────────────────
 
 /// A [`Dialer`] over the endpoint's QUIC connections; [`Address`] = [`dial_address`]. ★Failures are [`DialFailure::Unreachable`]★, except a peer close with
@@ -505,10 +860,7 @@ impl Dialer for IrohDialer {
             let id = PublicKey::from_bytes(&key).map_err(|e| {
                 LinkError::new(format!("iroh dial: invalid peer key: {}", chain(&e)))
             })?;
-            let mut remote = EndpointAddr::new(id);
-            for one in direct {
-                remote = remote.with_ip_addr(one);
-            }
+            let remote = dial_target(id, &direct, &self.inner.relays);
             // `connect` awaits the full handshake — `Connecting::into_0rtt` is never reached (ADR-0388 decision 3).
             let conn = match self.inner.endpoint.connect(remote, &self.inner.alpn).await {
                 Ok(conn) => conn,
@@ -530,6 +882,20 @@ impl Dialer for IrohDialer {
             Ok(split_link(conn, send, recv, self.inner.max_payload))
         })
     }
+}
+
+/// What a dial gives iroh: the key, the given direct addresses, and every relay of this endpoint's relay map.
+// ADR-0464: with no lookup service iroh dials only the relays and addresses given (`Endpoint::connect` docs) — so a peer on the same relay map is
+// reachable by key alone; one on another map needs a direct address or the lookup.
+fn dial_target(id: PublicKey, direct: &[SocketAddr], relays: &[RelayUrl]) -> EndpointAddr {
+    EndpointAddr::from_parts(
+        id,
+        relays
+            .iter()
+            .cloned()
+            .map(TransportAddr::Relay)
+            .chain(direct.iter().copied().map(TransportAddr::Ip)),
+    )
 }
 
 fn dial_failure(err: &ConnectError) -> DialFailure {
@@ -1160,6 +1526,487 @@ mod tests {
         }
     }
 
+    // ── Helpers and the same network (ADR-0464, ADR-0465) ──
+
+    /// An address-lookup service that only records what it is handed.
+    #[derive(Debug, Default)]
+    struct Recorder {
+        published: Mutex<Vec<EndpointData>>,
+        resolved: std::sync::atomic::AtomicUsize,
+        /// Subscriptions started ([`LanService::events`]).
+        subscribes: std::sync::atomic::AtomicUsize,
+        /// A subscription never completes, as when the mDNS service's mailbox stays full.
+        stall_subscribe: std::sync::atomic::AtomicBool,
+        /// Events every subscription has ready at once.
+        ready: Mutex<Vec<DiscoveryEvent>>,
+    }
+
+    impl Recorder {
+        fn published(&self) -> Vec<EndpointData> {
+            self.published.lock().unwrap().clone()
+        }
+    }
+
+    impl AddressLookup for Recorder {
+        fn publish(&self, data: &EndpointData) {
+            self.published.lock().unwrap().push(data.clone());
+        }
+
+        fn resolve(
+            &self,
+            _id: EndpointId,
+        ) -> Option<Pin<Box<dyn Stream<Item = Result<LookupItem, LookupError>> + Send>>> {
+            self.resolved
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            None
+        }
+    }
+
+    /// The stand-in for iroh's mDNS service: records what it is handed; a subscription yields `ready` and then never ends by itself.
+    impl LanService for Arc<Recorder> {
+        fn events(&self) -> BoxFuture<'_, Pin<Box<dyn Stream<Item = DiscoveryEvent> + Send>>> {
+            Box::pin(async move {
+                self.subscribes
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if self
+                    .stall_subscribe
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    futures_util::future::pending::<()>().await;
+                }
+                let ready = self.ready.lock().unwrap().clone();
+                let events: Pin<Box<dyn Stream<Item = DiscoveryEvent> + Send>> = Box::pin(
+                    futures_util::stream::iter(ready).chain(futures_util::stream::pending()),
+                );
+                events
+            })
+        }
+    }
+
+    fn named(name: &str) -> (LanNamed, Arc<Recorder>) {
+        let recorder = Arc::new(Recorder::default());
+        (LanNamed::new(Box::new(recorder.clone()), name), recorder)
+    }
+
+    fn ip_data(port: u16) -> EndpointData {
+        EndpointData::from_iter([TransportAddr::Ip(SocketAddr::from((
+            [192, 168, 1, 8],
+            port,
+        )))])
+    }
+
+    fn name_of(data: &EndpointData) -> Option<String> {
+        data.user_data().map(|name| name.as_ref().to_string())
+    }
+
+    fn some_id() -> EndpointId {
+        SecretKey::from_bytes(&[3; 32]).public()
+    }
+
+    #[test]
+    fn the_lan_name_is_put_into_what_mdns_publishes() {
+        let (lan, recorder) = named("office");
+        let mut data = ip_data(4433);
+        data.set_user_data(Some(UserData::try_from("from iroh".to_string()).unwrap()));
+        lan.publish(&data);
+        let published = recorder.published();
+        assert_eq!(published.len(), 1);
+        assert_eq!(name_of(&published[0]).as_deref(), Some("office"));
+        assert_eq!(
+            published[0].ip_addrs().collect::<Vec<_>>(),
+            data.ip_addrs().collect::<Vec<_>>(),
+            "the addresses pass through"
+        );
+    }
+
+    #[test]
+    fn a_rename_republishes_the_last_data_with_the_new_name() {
+        let (lan, recorder) = named("office");
+        lan.publish(&ip_data(1));
+        lan.publish(&ip_data(2));
+        lan.set_name("home");
+        let published = recorder.published();
+        assert_eq!(published.len(), 3);
+        assert_eq!(name_of(&published[2]).as_deref(), Some("home"));
+        assert_eq!(
+            published[2].ip_addrs().collect::<Vec<_>>(),
+            ip_data(2).ip_addrs().collect::<Vec<_>>(),
+            "the last data iroh published, not an older one"
+        );
+    }
+
+    #[test]
+    fn a_rename_before_iroh_publishes_waits_for_that_publish() {
+        let (lan, recorder) = named("office");
+        lan.set_name("home");
+        assert!(recorder.published().is_empty());
+        lan.publish(&ip_data(1));
+        assert_eq!(name_of(&recorder.published()[0]).as_deref(), Some("home"));
+    }
+
+    #[test]
+    fn an_empty_name_announces_none_and_a_long_one_is_cut_on_a_character_boundary() {
+        assert_eq!(lan_user_data(""), None);
+        let long = format!("{}€", "x".repeat(LAN_NAME_MAX_BYTES - 1));
+        let cut = lan_user_data(&long).expect("a name");
+        assert_eq!(cut.as_ref(), "x".repeat(LAN_NAME_MAX_BYTES - 1));
+        let exact = "y".repeat(LAN_NAME_MAX_BYTES);
+        assert_eq!(lan_user_data(&exact).expect("a name").as_ref(), exact);
+    }
+
+    #[test]
+    fn the_lan_wrapper_passes_lookups_through() {
+        let (lan, recorder) = named("office");
+        assert!(lan.resolve(some_id()).is_none());
+        assert_eq!(
+            recorder.resolved.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    #[test]
+    fn mdns_events_become_lan_events() {
+        let id = some_id();
+        let mut data = ip_data(4433);
+        data.set_user_data(Some(UserData::try_from("office".to_string()).unwrap()));
+        let seen = lan_event(DiscoveryEvent::Discovered {
+            endpoint_info: ::iroh::address_lookup::EndpointInfo::from_parts(id, data),
+            last_updated: None,
+        });
+        assert_eq!(
+            seen,
+            Some(LanEvent::Seen {
+                key: *id.as_bytes(),
+                name: Some("office".to_string()),
+                addrs: vec![SocketAddr::from(([192, 168, 1, 8], 4433))],
+            })
+        );
+        let unnamed = lan_event(DiscoveryEvent::Discovered {
+            endpoint_info: ::iroh::address_lookup::EndpointInfo::from_parts(id, ip_data(1)),
+            last_updated: None,
+        });
+        assert!(matches!(unnamed, Some(LanEvent::Seen { name: None, .. })));
+        assert_eq!(
+            lan_event(DiscoveryEvent::Expired { endpoint_id: id }),
+            Some(LanEvent::Gone {
+                key: *id.as_bytes()
+            })
+        );
+    }
+
+    #[test]
+    fn only_a_changed_direct_address_set_is_a_local_address_change() {
+        let id = some_id();
+        let relay: RelayUrl = "https://relay.example.net".parse().unwrap();
+        let other_relay: RelayUrl = "https://other.example.net".parse().unwrap();
+        let a = SocketAddr::from(([192, 168, 1, 8], 1));
+        let b = SocketAddr::from(([10, 0, 0, 2], 1));
+        let addr = |relay: &RelayUrl, ips: &[SocketAddr]| {
+            EndpointAddr::from_parts(
+                id,
+                std::iter::once(TransportAddr::Relay(relay.clone()))
+                    .chain(ips.iter().copied().map(TransportAddr::Ip)),
+            )
+        };
+        let mut seen = DirectSet::default();
+        assert_eq!(seen.note(&addr(&relay, &[a])), None, "the baseline");
+        assert_eq!(seen.note(&addr(&relay, &[a])), None, "unchanged");
+        assert_eq!(
+            seen.note(&addr(&other_relay, &[a])),
+            None,
+            "a home relay change alone"
+        );
+        assert_eq!(seen.note(&addr(&relay, &[a, b])), Some(vec![b, a]));
+        assert_eq!(seen.note(&addr(&relay, &[])), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_dial_carries_every_relay_of_the_map_beside_the_direct_addresses() {
+        let id = some_id();
+        let direct = [SocketAddr::from(([192, 168, 1, 8], 4433))];
+        let n0: Vec<RelayUrl> = relay_mode(&Helper::Default).unwrap().relay_map().urls();
+        assert!(n0.len() > 1, "n0's map has several relays: {n0:?}");
+        let target = dial_target(id, &direct, &n0);
+        assert_eq!(target.id, id);
+        let mut dialed: Vec<RelayUrl> = target.relay_urls().cloned().collect();
+        let mut expected = n0.clone();
+        dialed.sort();
+        expected.sort();
+        assert_eq!(dialed, expected);
+        assert_eq!(target.ip_addrs().copied().collect::<Vec<_>>(), direct);
+
+        let off: Vec<RelayUrl> = relay_mode(&Helper::Disabled).unwrap().relay_map().urls();
+        assert!(off.is_empty());
+        assert_eq!(dial_target(id, &direct, &off).relay_urls().count(), 0);
+        let own: Vec<RelayUrl> = relay_mode(&Helper::Url("https://relay.example.net".into()))
+            .unwrap()
+            .relay_map()
+            .urls();
+        assert_eq!(
+            own,
+            vec!["https://relay.example.net".parse::<RelayUrl>().unwrap()]
+        );
+    }
+
+    fn loopback(seed: u8) -> IrohConfig {
+        IrohConfig {
+            secret_key: [seed; 32],
+            alpn: b"engram/peer/1".to_vec(),
+            listen_port: 0,
+            loopback_only: true,
+            relay: Helper::Disabled,
+            address_lookup: Helper::Disabled,
+            lan: None,
+            max_payload: 8,
+        }
+    }
+
+    // Loopback binds with every helper off or pointed at a closed loopback port — no contact beyond this machine.
+    #[tokio::test]
+    async fn lookup_off_builds_no_lookup_service() {
+        let endpoint = builder(&loopback(1), RelayMode::Disabled)
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        assert_eq!(endpoint.address_lookup().unwrap().len(), 0);
+        endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_lookup_url_builds_its_publisher_and_resolver() {
+        let config = IrohConfig {
+            address_lookup: Helper::Url("http://127.0.0.1:1/".into()),
+            ..loopback(2)
+        };
+        let endpoint = builder(&config, RelayMode::Disabled)
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        assert_eq!(endpoint.address_lookup().unwrap().len(), 2);
+        endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn the_endpoint_publishes_no_user_data_to_its_lookup_services() {
+        let recorder = Arc::new(Recorder::default());
+        let endpoint = builder(&loopback(3), RelayMode::Disabled)
+            .unwrap()
+            .address_lookup(recorder.clone())
+            .bind()
+            .await
+            .unwrap();
+        // Real time only as a hang guard: iroh publishes once it knows its addresses.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while recorder.published().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("iroh published its addresses");
+        let published = recorder.published();
+        assert!(
+            published.iter().all(|data| data.user_data().is_none()),
+            "{published:?}"
+        );
+        assert!(published
+            .iter()
+            .any(|data| data.ip_addrs().next().is_some()));
+        endpoint.close().await;
+    }
+
+    /// [`IrohEndpoint::bind`]'s own path with `recorder` standing in for iroh's mDNS service.
+    async fn bind_with_lan(config: IrohConfig, recorder: &Arc<Recorder>) -> IrohEndpoint {
+        let accept = IrohAcceptPolicy {
+            accept_if: Arc::new(|_: &[u8; 32]| true),
+            handshake_timeout: Duration::from_secs(10),
+            stream_accept_timeout: Duration::from_secs(10),
+            max_pending: 4,
+        };
+        let recorder = recorder.clone();
+        let (endpoint, _listener) = IrohEndpoint::bind_with(
+            config,
+            accept,
+            Arc::new(crate::clock::SystemClock),
+            move |_, _| Ok(Box::new(recorder)),
+        )
+        .await
+        .expect("bind");
+        endpoint
+    }
+
+    fn lan_on(seed: u8, name: &str) -> IrohConfig {
+        IrohConfig {
+            lan: Some(LanConfig {
+                service_name: "engram-test".into(),
+                name: name.into(),
+            }),
+            ..loopback(seed)
+        }
+    }
+
+    /// Real time only as a hang guard: iroh publishes once it knows its addresses.
+    async fn first_publish(recorder: &Recorder) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while recorder.published().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("iroh published its addresses");
+    }
+
+    #[tokio::test]
+    async fn through_bind_the_lan_name_reaches_only_the_mdns_service() {
+        let recorder = Arc::new(Recorder::default());
+        let config = IrohConfig {
+            address_lookup: Helper::Url("http://127.0.0.1:1/".into()),
+            ..lan_on(5, "office")
+        };
+        let endpoint = bind_with_lan(config, &recorder).await;
+        assert_eq!(
+            endpoint.inner.endpoint.address_lookup().unwrap().len(),
+            3,
+            "the lookup server's publisher and resolver, and the mDNS wrapper"
+        );
+        first_publish(&recorder).await;
+        assert!(recorder
+            .published()
+            .iter()
+            .all(|data| name_of(data).as_deref() == Some("office")));
+        // iroh hands one and the same data to every lookup service (`AddressLookupServices::publish`) — what the wrapper got, before it adds the
+        // name, is what the lookup server's publisher got.
+        let lan = endpoint.lan().clone().expect("lan on");
+        let handed = lan.state.lock().unwrap().last.clone().expect("published");
+        assert_eq!(handed.user_data(), None);
+        assert!(handed.ip_addrs().next().is_some());
+        endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn closing_stops_the_lan_announcement_even_while_a_dialer_lives_on() {
+        let recorder = Arc::new(Recorder::default());
+        let endpoint = bind_with_lan(lan_on(6, "office"), &recorder).await;
+        first_publish(&recorder).await;
+        let mut events = endpoint.lan_events().await.expect("lan on");
+        let dialer = endpoint.dialer();
+
+        endpoint.close().await;
+        assert_eq!(
+            Arc::strong_count(&recorder),
+            1,
+            "neither iroh nor the kept dialer holds the mDNS service"
+        );
+        let published = recorder.published().len();
+        endpoint.set_lan_name("home");
+        assert_eq!(
+            recorder.published().len(),
+            published,
+            "no rename after close"
+        );
+        assert!(endpoint.lan_events().await.is_none());
+        let ended = tokio::time::timeout(Duration::from_secs(10), events.next()).await;
+        assert_eq!(ended, Ok(None), "the subscription ends with the endpoint");
+        drop(dialer);
+    }
+
+    #[tokio::test]
+    async fn a_close_wins_over_a_lan_subscription_still_waiting() {
+        let recorder = Arc::new(Recorder::default());
+        recorder
+            .stall_subscribe
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let endpoint = bind_with_lan(lan_on(9, "office"), &recorder).await;
+        let subscribing = tokio::spawn({
+            let endpoint = endpoint.clone();
+            async move { endpoint.lan_events().await.is_none() }
+        });
+        // Real time only as a hang guard.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while recorder
+                .subscribes
+                .load(std::sync::atomic::Ordering::SeqCst)
+                == 0
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the subscription started");
+
+        endpoint.close().await;
+        let ended = tokio::time::timeout(Duration::from_secs(10), subscribing)
+            .await
+            .expect("the waiting subscription gave up at the close")
+            .unwrap();
+        assert!(ended, "no subscription after close");
+        assert_eq!(
+            Arc::strong_count(&recorder),
+            1,
+            "nothing holds the mDNS service any more"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_event_buffered_when_the_endpoint_closes_is_not_handed_out() {
+        let recorder = Arc::new(Recorder::default());
+        *recorder.ready.lock().unwrap() = vec![DiscoveryEvent::Expired {
+            endpoint_id: some_id(),
+        }];
+        let endpoint = bind_with_lan(lan_on(10, "office"), &recorder).await;
+        // Several subscriptions, each with an event ready: an unordered choice between the event and the close would hand one out.
+        let mut subscriptions = Vec::new();
+        for _ in 0..16 {
+            subscriptions.push(endpoint.lan_events().await.expect("lan on"));
+        }
+        endpoint.close().await;
+        for events in &mut subscriptions {
+            assert_eq!(events.next().await, None);
+            assert_eq!(events.next().await, None, "and stays ended");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_dialer_hands_iroh_the_relay_map_it_was_built_with() {
+        // A relay at a closed loopback port: nothing leaves the machine, and the dial cannot succeed — only what it was handed is looked at.
+        let relay = "http://127.0.0.1:1/";
+        let config = IrohConfig {
+            relay: Helper::Url(relay.into()),
+            ..loopback(7)
+        };
+        let accept = IrohAcceptPolicy {
+            accept_if: Arc::new(|_: &[u8; 32]| true),
+            handshake_timeout: Duration::from_secs(10),
+            stream_accept_timeout: Duration::from_secs(10),
+            max_pending: 4,
+        };
+        let (endpoint, _listener) =
+            IrohEndpoint::bind(config, accept, Arc::new(crate::clock::SystemClock))
+                .await
+                .expect("bind");
+        let peer = public_key(&[8; 32]);
+        let id = PublicKey::from_bytes(&peer).unwrap();
+        let dialer = endpoint.dialer();
+        let target = dial_address(&peer, &[]);
+        let dialing = tokio::spawn(async move { dialer.dial(&target).await.is_ok() });
+        let expected = TransportAddr::Relay(relay.parse().unwrap());
+        let handed = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(info) = endpoint.inner.endpoint.remote_info(id).await {
+                    if info.addrs().any(|addr| addr.addr() == &expected) {
+                        return;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        dialing.abort();
+        assert!(handed.is_ok(), "the dial did not carry the relay");
+        endpoint.close().await;
+    }
+
     #[test]
     fn the_config_debug_never_shows_the_secret_key() {
         let config = IrohConfig {
@@ -1169,7 +2016,7 @@ mod tests {
             loopback_only: true,
             relay: Helper::Disabled,
             address_lookup: Helper::Disabled,
-            mdns: false,
+            lan: None,
             max_payload: 8,
         };
         let shown = format!("{config:?}");

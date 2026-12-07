@@ -2,7 +2,8 @@
 //!
 //! ★Only what memory cannot measure lives here★ — the header, dial-address and close-code tables are unit tests in `src/iroh.rs`. Here: does a close code
 //! survive a real QUIC `CONNECTION_CLOSE`, does iroh's TLS really bind the dialed key, is the accept gate called before any stream, does a silent or broken peer
-//! end where the file header says, and does a peer that stops answering end as a read error once QUIC gives up on it. ★Every endpoint binds 127.0.0.1 with
+//! end where the file header says, does a peer that stops answering end as a read error once QUIC gives up on it, and does a live link name the direct
+//! address it runs on (`IrohEndpoint::remote_direct_addrs`). ★Every endpoint binds 127.0.0.1 with
 //! relay, address lookup and mDNS off★ — nothing leaves the machine. Raw-protocol stimuli (a silent dialer, broken frames) are built with `iroh` directly,
 //! because our dialer cannot produce them.
 #![cfg(all(feature = "iroh", feature = "test-support"))]
@@ -48,7 +49,7 @@ fn config(seed: u8) -> IrohConfig {
         loopback_only: true,
         relay: Helper::Disabled,
         address_lookup: Helper::Disabled,
-        mdns: false,
+        lan: None,
         max_payload: MAX_PAYLOAD,
     }
 }
@@ -1460,4 +1461,67 @@ async fn accept_is_cancel_safe() {
         "no accept was ever cancelled — the test measured nothing"
     );
     let _held = dials.await.expect("dials");
+}
+
+/// Polls `remote_direct_addrs` until it names one of `expected` — iroh fills it in as the path comes up.
+async fn reports_one_of(
+    from: &IrohEndpoint,
+    peer: &IrohEndpoint,
+    expected: &[std::net::SocketAddr],
+) {
+    let found = tokio::time::timeout(common::PATIENCE, async {
+        loop {
+            let seen = from.remote_direct_addrs(&peer.id()).await;
+            if seen.iter().any(|addr| expected.contains(addr)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(
+        found.is_ok(),
+        "no direct address among {expected:?} within {:?}",
+        common::PATIENCE
+    );
+}
+
+#[tokio::test]
+async fn a_live_link_names_the_direct_address_it_runs_on_from_both_sides() {
+    let (a, _a_listener) = node(67, open_gate()).await;
+    let (b, mut b_listener) = node(68, open_gate()).await;
+    let _ends = dial(&a, &address_of(&b)).await.expect("dial");
+    let _accepted = accept(&mut b_listener).await;
+    reports_one_of(&a, &b, &b.bound_addrs()).await;
+    reports_one_of(&b, &a, &a.bound_addrs()).await;
+    assert!(
+        a.remote_direct_addrs(&public_key(&[69; 32]))
+            .await
+            .is_empty(),
+        "a key never reached has none"
+    );
+}
+
+#[tokio::test]
+async fn local_address_changes_end_when_the_endpoint_closes() {
+    let (a, _a_listener) = node(70, open_gate()).await;
+    let mut changes = a.local_addr_changes();
+    a.close().await;
+    let ended = tokio::time::timeout(common::PATIENCE, async {
+        // A change may still be reported before the close is seen; the stream must end after it.
+        while changes.next().await.is_some() {}
+    })
+    .await;
+    assert!(
+        ended.is_ok(),
+        "the change stream outlived the closed endpoint"
+    );
+}
+
+#[tokio::test]
+async fn an_endpoint_without_the_same_network_has_no_lan_events() {
+    let (a, _a_listener) = node(71, open_gate()).await;
+    assert!(a.lan_events().await.is_none());
+    a.set_lan_name("office");
+    a.close().await;
 }

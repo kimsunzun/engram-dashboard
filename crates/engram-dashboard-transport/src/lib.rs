@@ -149,7 +149,9 @@
 //! whether the write deadline cuts in front of the kernel buffer); `ws_reject` re-measures that the close code and message cross the kernel (reason in its header);
 //! `ws_accept` measures the accept policy on a real HTTP upgrade (TRD 3 §6-0 U7; header of `tests/ws_accept.rs`). Moving them in-memory removes what they measure.
 //! `ws_dial` · `ws_write_deadline` are the two ADR-0177 decision 8 lists as needing a real socket; `ws_reject` has no decision record yet. `iroh_link` measures the
-//! iroh adapter's close codes, key binding, accept gate and QUIC idle-out (ADR-0388; header of `tests/iroh_link.rs`) — one test waits out QUIC's 30 s idle timeout.
+//! iroh adapter's close codes, key binding, accept gate, QUIC idle-out and a live link's direct address (ADR-0388; header of `tests/iroh_link.rs`) — one test waits out QUIC's 30 s idle timeout.
+//! `src/iroh.rs`'s unit tests also bind loopback endpoints (helpers off, or a lookup server or relay at a closed loopback port) to check what an endpoint
+//! is built from and what its dialer hands iroh (ADR-0464, ADR-0465); real time there is only a hang guard.
 //! ★Do not add `-- --test-threads=4`★ — this crate spawns no child process.
 // hangul-ok-begin
 //! It is exactly the decision rule of `.claude/skill-bindings/qa.md` 「모듈별 명령」, the same situation as `command` · `protocol` · `messaging` · `net`.

@@ -200,6 +200,8 @@ enum PeerOp<W: Wire> {
 
 enum Ctl {
     ReconnectNow,
+    /// [`Peer::reconnect_if_waiting`] — acted on only while waiting out a backoff; every other control reader keeps waiting through it.
+    ReconnectIfWaiting,
     Close,
 }
 
@@ -449,6 +451,17 @@ impl<W: Wire> Peer<W> {
             return;
         }
         let _ = self.inner.ctl_tx.send(Ctl::ReconnectNow);
+    }
+
+    /// ★「redial now if waiting」★ ([`Input::ReconnectIfWaiting`]) — dials at once only if the supervisor is waiting out a backoff when it reads this, with the
+    /// retry budget reset (the flap count stays — unlike [`Peer::reconnect_now`]). ★A live link, an attempt in progress and a given-up peer are left untouched★ — nothing is cut and no pending
+    /// request fails — so a consumer may send it to every handle it thinks is waiting (a network change) without checking first; the state it read may be
+    /// stale by the time this lands. Ignored after [`Peer::close_after_flush`] and by an accepted peer, as `reconnect_now`.
+    pub fn reconnect_if_waiting(&self) {
+        if self.flushing() || self.inner.accepted {
+            return;
+        }
+        let _ = self.inner.ctl_tx.send(Ctl::ReconnectIfWaiting);
     }
 
     /// Ends connection `generation` as a lost link with `cause` — the read-failure path (`Disconnected`, flap accounting, backoff before the next dial; an accepted peer
@@ -853,8 +866,8 @@ enum Connecting<T> {
 
 enum Guarded {
     Done(Result<(), Input>),
-    /// The pre-close flush started (or a 「retry now」 that came during the drain was dropped) — put a deadline and keep
-    /// waiting on the same write.
+    /// The pre-close flush started (or a 「retry now」 that came during the drain was dropped, or a 「redial if waiting」 came — never
+    /// acted on while live) — put a deadline if draining and keep waiting on the same write.
     Flush,
 }
 
@@ -1089,16 +1102,21 @@ impl<W: Wire> Supervisor<W> {
         follow
     }
 
-    /// Collects piled-up control signals; `Close` beats `ReconnectNow`. ★Folding consecutive `ReconnectNow` into one is the point★ — otherwise each press cancels the dial
-    /// before it is polled and 「cut → stop mid-dial」 repeats forever. ★During a pre-close flush `ReconnectNow` is dropped★ (also entries from before the drain): listening
-    /// would drop the channel and lose the drain's close; every control reader follows this.
+    /// Collects piled-up control signals; `Close` beats `ReconnectNow`, which beats `ReconnectIfWaiting`. ★Folding consecutive `ReconnectNow` into one is the point★ —
+    /// otherwise each press cancels the dial before it is polled and 「cut → stop mid-dial」 repeats forever. ★During a pre-close flush both reconnects are dropped★
+    /// (also entries from before the drain): listening would drop the channel and lose the drain's close; every control reader follows this.
     fn drain_ctl(&mut self) -> Option<Ctl> {
         let mut seen = None;
         while let Ok(signal) = self.ctl_rx.try_recv() {
             match signal {
                 Ctl::Close => return Some(Ctl::Close),
-                Ctl::ReconnectNow if self.flushing() => {}
+                Ctl::ReconnectNow | Ctl::ReconnectIfWaiting if self.flushing() => {}
                 Ctl::ReconnectNow => seen = Some(Ctl::ReconnectNow),
+                Ctl::ReconnectIfWaiting => {
+                    if seen.is_none() {
+                        seen = Some(Ctl::ReconnectIfWaiting);
+                    }
+                }
             }
         }
         seen
@@ -1127,6 +1145,11 @@ impl<W: Wire> Supervisor<W> {
             }
             Connecting::Done(Err(failure)) => Input::ConnectFailed(failure),
             Connecting::Ctl(Some(Ctl::ReconnectNow)) => Input::ReconnectNow,
+            Connecting::Ctl(Some(Ctl::ReconnectIfWaiting)) => {
+                // `connecting` keeps waiting through it; reaching this is our bug, and redialling loses nothing an attempt in progress had.
+                debug_assert!(false, "connecting returned ReconnectIfWaiting");
+                Input::ReconnectNow
+            }
             Connecting::Ctl(Some(Ctl::Close))
             | Connecting::Ctl(None)
             | Connecting::Room(_)
@@ -1174,6 +1197,11 @@ impl<W: Wire> Supervisor<W> {
                 Input::ConnectFailed(failed.failure)
             }
             Connecting::Ctl(Some(Ctl::ReconnectNow)) => Input::ReconnectNow,
+            Connecting::Ctl(Some(Ctl::ReconnectIfWaiting)) => {
+                // `connecting` keeps waiting through it; reaching this is our bug, and redialling loses nothing an attempt in progress had.
+                debug_assert!(false, "connecting returned ReconnectIfWaiting");
+                Input::ReconnectNow
+            }
             Connecting::Ctl(Some(Ctl::Close))
             | Connecting::Ctl(None)
             | Connecting::Room(_)
@@ -1218,6 +1246,8 @@ impl<W: Wire> Supervisor<W> {
                 Connecting::Ctl(Some(Ctl::ReconnectNow)) if self.flushing() => {
                     return Connecting::Flush;
                 }
+                // An attempt is in progress — 「redial if waiting」 leaves it running.
+                Connecting::Ctl(Some(Ctl::ReconnectIfWaiting)) => {}
                 other => return other,
             }
         }
@@ -1247,6 +1277,7 @@ impl<W: Wire> Supervisor<W> {
             if let Some(signal) = self.drain_ctl() {
                 return match signal {
                     Ctl::ReconnectNow => Input::ReconnectNow,
+                    Ctl::ReconnectIfWaiting => Input::ReconnectIfWaiting,
                     Ctl::Close => Input::Close,
                 };
             }
@@ -1272,7 +1303,9 @@ impl<W: Wire> Supervisor<W> {
             };
             match woken {
                 Down::Ctl(Some(Ctl::ReconnectNow)) if self.flushing() => {}
+                Down::Ctl(Some(Ctl::ReconnectIfWaiting)) if self.flushing() => {}
                 Down::Ctl(Some(Ctl::ReconnectNow)) => return Input::ReconnectNow,
+                Down::Ctl(Some(Ctl::ReconnectIfWaiting)) => return Input::ReconnectIfWaiting,
                 Down::Ctl(Some(Ctl::Close)) | Down::Ctl(None) => return Input::Close,
                 Down::Cmd(None) => return Input::Close,
                 Down::Cmd(Some(cmd)) => self.reject_command(cmd),
@@ -1290,11 +1323,11 @@ impl<W: Wire> Supervisor<W> {
             if self.receiver_gone() || self.flushing() {
                 return Input::Close;
             }
-            if let Some(signal) = self.drain_ctl() {
-                return match signal {
-                    Ctl::ReconnectNow => Input::ReconnectNow,
-                    Ctl::Close => Input::Close,
-                };
+            // Given up (or not started) is not waiting out a backoff — 「redial if waiting」 leaves it parked.
+            match self.drain_ctl() {
+                Some(Ctl::ReconnectNow) => return Input::ReconnectNow,
+                Some(Ctl::Close) => return Input::Close,
+                Some(Ctl::ReconnectIfWaiting) | None => {}
             }
             let backlog = !self.order.is_empty();
             let woken = {
@@ -1312,6 +1345,7 @@ impl<W: Wire> Supervisor<W> {
             };
             match woken {
                 Down::Ctl(Some(Ctl::ReconnectNow)) if self.flushing() => {}
+                Down::Ctl(Some(Ctl::ReconnectIfWaiting)) => {}
                 Down::Ctl(Some(Ctl::ReconnectNow)) => return Input::ReconnectNow,
                 Down::Ctl(Some(Ctl::Close)) | Down::Ctl(None) => return Input::Close,
                 Down::Cmd(None) => return Input::Close,
@@ -1378,11 +1412,11 @@ impl<W: Wire> Supervisor<W> {
             if self.frames_rx.is_none() {
                 return Input::LinkLost(DisconnectCause::ReadFailed);
             }
-            if let Some(signal) = self.drain_ctl() {
-                return match signal {
-                    Ctl::ReconnectNow => Input::ReconnectNow,
-                    Ctl::Close => Input::Close,
-                };
+            // A live link is not waiting — 「redial if waiting」 leaves it alone.
+            match self.drain_ctl() {
+                Some(Ctl::ReconnectNow) => return Input::ReconnectNow,
+                Some(Ctl::Close) => return Input::Close,
+                Some(Ctl::ReconnectIfWaiting) | None => {}
             }
 
             let wake = self.wake_at();
@@ -1453,6 +1487,7 @@ impl<W: Wire> Supervisor<W> {
 
             let outcome = match woken {
                 Wake::Ctl(Some(Ctl::ReconnectNow)) if self.flushing() => None,
+                Wake::Ctl(Some(Ctl::ReconnectIfWaiting)) => None,
                 Wake::Ctl(Some(Ctl::ReconnectNow)) => Some(Input::ReconnectNow),
                 Wake::Ctl(Some(Ctl::Close)) | Wake::Ctl(None) => Some(Input::Close),
                 Wake::Link(None) | Wake::Link(Some(LinkMsg::Failed)) => {
@@ -1925,6 +1960,7 @@ impl<W: Wire> Supervisor<W> {
                         // Drop it and keep waiting on the same write — we are draining, so set the deadline together (`Guarded::Flush`).
                         Some(Ctl::ReconnectNow) if goodbye.get().is_some() => Guarded::Flush,
                         Some(Ctl::ReconnectNow) => Guarded::Done(Err(Input::ReconnectNow)),
+                        Some(Ctl::ReconnectIfWaiting) => Guarded::Flush,
                         Some(Ctl::Close) | None => Guarded::Done(Err(Input::Close)),
                     },
                     () = lane.closed() => Guarded::Done(Err(Input::Close)),
@@ -4400,6 +4436,93 @@ mod tests {
         )
         .await;
         settle_until("reconnect", || h.peer.peer_state() == PeerState::Live).await;
+    }
+
+    // ── reconnect_if_waiting ──
+    #[tokio::test]
+    async fn reconnect_if_waiting_dials_a_backing_off_peer_before_its_backoff_ends() {
+        let mut h = build(Policy::default(), Arc::new(ImmediateHandshake));
+        h.net.fail_next(1);
+        settle_until("backoff", || h.peer.peer_state() == PeerState::Backoff).await;
+        assert_eq!(h.net.dials(), 1);
+        h.drain();
+
+        h.peer.reconnect_if_waiting();
+        settle_until("redialled without the clock moving", || {
+            h.peer.peer_state() == PeerState::Live
+        })
+        .await;
+        assert_eq!(h.net.dials(), 2);
+        assert!(h.kinds().contains(&"Connected"));
+    }
+
+    #[tokio::test]
+    async fn reconnect_if_waiting_leaves_a_live_link_and_its_pending_request_alone() {
+        let (mut h, endpoint) = live().await;
+        let pending = spawn_request(&h.peer, 21);
+        settle().await;
+
+        h.peer.reconnect_if_waiting();
+        settle().await;
+        assert_eq!(h.peer.peer_state(), PeerState::Live);
+        assert_eq!(h.net.dials(), 1, "no redial");
+        assert!(h.kinds().is_empty(), "no disconnect was raised");
+        assert!(!endpoint.client_gone(), "the link was not dropped");
+
+        endpoint.push(TestWire::reply(21));
+        assert!(
+            joined(pending).await.is_ok(),
+            "the request sent before the signal is still answered"
+        );
+    }
+
+    #[tokio::test]
+    async fn reconnect_if_waiting_leaves_a_handshake_in_progress_running() {
+        let h = build(Policy::default(), Arc::new(HelloHandshake));
+        settle_until("handshaking", || {
+            h.peer.peer_state() == PeerState::Handshaking
+        })
+        .await;
+        let endpoint = h.net.accept().expect("a link was opened");
+
+        h.peer.reconnect_if_waiting();
+        settle().await;
+        assert_eq!(h.peer.peer_state(), PeerState::Handshaking);
+        assert_eq!(h.net.dials(), 1, "the attempt was not restarted");
+
+        endpoint.push(Frame::Text(HelloHandshake::WELCOME.into()));
+        settle_until("the same attempt finishes", || {
+            h.peer.peer_state() == PeerState::Live
+        })
+        .await;
+        assert_eq!(h.net.dials(), 1);
+    }
+
+    #[tokio::test]
+    async fn reconnect_if_waiting_leaves_a_given_up_peer_parked() {
+        let mut h = build(Policy::default(), Arc::new(ImmediateHandshake));
+        h.net.fail_forever();
+        settle().await;
+        for delay in [500u64, 1000, 2000] {
+            h.clock.advance(Duration::from_millis(delay));
+            settle().await;
+        }
+        assert!(h.peer.peer_state().is_terminal());
+        let dials = h.net.dials();
+        h.drain();
+
+        h.net.allow();
+        h.peer.reconnect_if_waiting();
+        settle().await;
+        assert!(h.peer.peer_state().is_terminal());
+        assert_eq!(h.net.dials(), dials);
+        assert!(h.kinds().is_empty());
+
+        h.peer.reconnect_now();
+        settle_until("still listening to control", || {
+            h.peer.peer_state() == PeerState::Live
+        })
+        .await;
     }
 
     #[tokio::test]
