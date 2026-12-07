@@ -35,6 +35,8 @@ Where the TRD and the code differ, the code is described.
     4. a loopback tripwire registry.
     `--offline` alone is not enough: npm allows git by default, and its resolver can run `git ls-remote` for hosted-git shorthand outside the cache (round 5).
 
+- **D-d — adapters live under `<data>/runtime/adapters/` (main, chunk 1).** TRD §4.2 and ADR-0469 decision 5 put them at `<data>/runtime/<plugin id>/…`; a plugin id may be `node` (plugin-host `check_id` allows it), which would share the Node folder and confuse GC. Chunk 7 amends ADR-0469. The plugin lock also drops the undefined `node` field (no consumer).
+
 **Where the TRD and the code differ:**
 1. **No daemon settings store.** §4.2 says "`runtime_dir` setting". Settings live in the shell (`src-tauri/src/settings/`), and the daemon outlives the shell. Hence D-b.
 2. **`npm ci --ignore-scripts` alone downloads the bundled CLIs.** On Windows: the SDK's `-win32-x64` CLI package (416 MB unpacked) and `@openai/codex`'s `win32-x64` binary package (549 MB). PRD D1 says the adapters run the user's CLI, so the install adds `--omit=optional` (measured: 70 MB + 18 MB, §2.3). `@openai/codex` itself stays: it is a regular dependency of codex-acp (a 13 KB launcher). Only its platform binaries are optional.
@@ -121,7 +123,7 @@ Confidence: certain for names, versions, engines, bin and deps (registry JSON). 
 - **Host lock** `<install>/runtime.lock.toml`:
   - `[node] version, base_url` — must be `https://`. An `http://` loopback URL is accepted only when the agent crate is built with its `test-support` feature (the base/platform pattern: turned on from dev-dependencies only — the daemon's and the agent's own — never a production switch; the CI "test-support stays out of release graphs" gate learns the agent crate). The daemon reaches it only through a new daemon feature `runtime-fixtures` that forwards `engram-dashboard-agent/test-support`. It is turned on from the daemon's self-dev-dependency (the `test-harness` forwarding pattern, `daemon/Cargo.toml:16-24`). The daemon's `test-support` feature stays empty, as its comment demands.
   - `[node.artifacts."<platform key>"] file, sha256, node, npm_cli` — `node`/`npm_cli` are paths inside the archive's top folder.
-- **Plugin lock** `<plugin>/runtime.lock.toml`: `registry` (default `https://registry.npmjs.org/`; `http` only under `test-support`), then `[adapters.<key>] dir, bin, node, omit_optional` (default true; **honoured**: `--omit=optional` is passed only when it is true). Both files are `deny_unknown_fields`, and paths that leave their folder are refused.
+- **Plugin lock** `<plugin>/runtime.lock.toml`: `registry` (default `https://registry.npmjs.org/`; `http` only under `test-support`), then `[adapters.<key>] dir, bin, omit_optional` (default true; **honoured**: `--omit=optional` is passed only when it is true). Both files are `deny_unknown_fields`, and paths that leave their folder are refused.
 - **Offline install (D-c) — the boundary.** For each adapter install:
   1. Collect the lock entries npm will need: every non-root entry with `resolved`. With `omit_optional`, skip optional entries; without it, take the optional entries whose `os`/`cpu` match the host. `libc` is ignored, so this is a superset of what npm installs (safe: extra verified tarballs in the cache are unused). `inBundle` entries need no fetch, because they ship inside their parent's tarball. A sha1-only `integrity` fails the validation (fail closed).
   2. Each URL must be https, on the lock's registry origin (scheme, host and effective port) and end in `.tgz`, with a well-formed sha512 integrity.
@@ -149,7 +151,7 @@ Confidence: certain for names, versions, engines, bin and deps (registry JSON). 
   - The plugin-host side reads lockfiles with its own size cap (4 MiB; the measured locks are 55 KB and 15 KB), not `MAX_MANIFEST_BYTES` (256 KiB, `manifest.rs:19`).
 - **Store layout** `<data>/runtime/`:
   - `node/<version>/`
-  - `<plugin id>/<adapter key>/<12 hex of the lockfile SHA-256>/`
+  - `adapters/<plugin id>/<adapter key>/<12 hex of the lockfile SHA-256>/` (D-d)
   - `.tmp/` — staging, and the landing place of deletes.
   - `.engram-ready.json` inside each final folder: Node version, npm version, lock hash, omit flags, time. For Node it also records the artifact key and the pinned archive SHA-256; reusing a managed or override Node requires both to match. A folder without a matching marker is not ready.
   - Reinstall after a marker mismatch: move the old final folder into `.tmp/` first, then rename the new one in. `rename_no_replace` refuses an existing target.

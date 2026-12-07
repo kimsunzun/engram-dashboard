@@ -10,8 +10,14 @@ description = "Engram Dashboard agent core — AgentManager·OutputCore·AgentTr
 #   integration tests must see the seam cross-crate, so this feature is turned on only in a dev-dependency (the daemon
 #   Cargo.toml [dev-dependencies] below) → the feature request is only in the dev graph and is not unified into the production daemon binary.
 #   The agent's own in-crate tests do not use this seam, so plain `cargo test -p ...-agent` is unaffected too.
+# ★test-support (ADR-0469)★: the runtime store's lock parsers accept an `http` URL on a loopback IP (the tests' local file and
+#   registry servers); without it `base_url` and `registry` must be `https`. Default OFF — only this crate's self-dev-dependency
+#   below turns it on, so `cargo test -p engram-dashboard-agent` has it without a --features flag and the production graphs do
+#   not; a CI gate measures the daemon, shell and CLI graphs (`.github/workflows/ci.yml`). The daemon reaches it only through
+#   its own test feature (S52.4 chunk 6), never from `[dependencies]`.
 [features]
 test-harness = []
+test-support = []
 
 [dependencies]
 # ★The workspace dependencies are only the three below (command · base · platform) — **do not add protocol here**★ —
@@ -53,10 +59,17 @@ sha2 = "0.10"
 #   backend only). No writer, no schema check: the line writer is Engram's own (ADR-0359, amended by ADR-0420). A
 #   version already in the lock file — no new package.
 toml = { version = "1.1", default-features = false, features = ["std", "serde", "parse"] }
+# The runtime store's npm lock validation (`runtime/lock.rs`, ADR-0469): `url` compares a tarball URL's origin with the
+#   registry's by the WHATWG rules npm itself parses with, and `base64` decodes the sha512 `integrity`. Both versions are
+#   already in the lock file (wasmtime-wasi and rmcp pull them in) — no new package.
+url = "2.5"
+base64 = "0.22"
 
 # Turns on the harness-only executor (`engram_dashboard_command::testing::block_on`) only in test builds —
 #   the feature request is only in the dev graph, so it is not unified into production binaries.
 [dev-dependencies]
+# ADR-0469: the self-dev-dependency that turns this crate's `test-support` on for its own tests (the plugin-host pattern).
+engram-dashboard-agent = { path = ".", features = ["test-support"] }
 engram-dashboard-command = { path = "../engram-dashboard-command", features = ["test-support"] }
 # Same family (feature-only redeclaration) — condition waiting for integration tests (`engram_dashboard_base::testing::wait_until`).
 engram-dashboard-base = { path = "../engram-dashboard-base", features = ["test-support"] }

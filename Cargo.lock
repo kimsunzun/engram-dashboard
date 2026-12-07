@@ -1309,7 +1309,9 @@ dependencies = [
 name = "engram-dashboard-agent"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "dunce",
+ "engram-dashboard-agent",
  "engram-dashboard-base",
  "engram-dashboard-command",
  "engram-dashboard-platform",
@@ -1321,6 +1323,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "ts-rs",
+ "url",
  "uuid",
  "windows 0.58.0",
 ]

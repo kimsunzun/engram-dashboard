@@ -24,7 +24,8 @@
 //!   shell, wrapping a CLI in a console shell, resolving a program as its child would and the refusal rule of that wrapping) · [`env`] (home dir, executable name/sibling path, env var name
 //! comparison) · [`window`] (identity, placement and z-order, restoring placement, topmost window under the cursor, diagnostics,
 //!   foreground checks, title bar chrome, snap overlay behind feature `snap-overlay`) ·
-//! [`input`] (cursor position, primary button, Esc state) · [`os`] (whether the host uses Windows path rules, the host OS family) · [`pty`]
+//! [`input`] (cursor position, primary button, Esc state) · [`os`] (whether the host uses Windows path rules, the host OS family, the
+//!   key of the Node.js build for the host — ADR-0469) · [`pty`]
 //!   (whether closing a pseudo-terminal waits for its output to be read, a pseudo console whose one child starts from a command
 //!   line given as is — Windows ConPTY).
 //!   Module headers and public docs are the source of truth.

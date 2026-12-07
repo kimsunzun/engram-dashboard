@@ -10,6 +10,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
+| T-166 | S52.4 chunk 1 — held: lock names the OS cannot create (ext4 255-byte component, Windows 8.3 short-name aliases); one unfixed 권장 (error text shows the first 64 chars of a long opaque key) | Minor feature · cleanup | Decision pending (user) — fail closed today (install fails); found 2026-12-07 in review round 5 |
 | T-144 | Agent list row glyph `aria-label` reads the raw status (`Running` / `Reserved`) in Korean mode — intended? | Minor feature · cleanup | Question (user) · found 2026-11-30 by the S44 coder |
 | T-143 | The live codex/claude test lanes write their sessions into the user's real `~/.codex` / `~/.claude` | Minor feature · cleanup | Idea — run them with an isolated `CODEX_HOME` / config dir |
 | T-142 | Open branches that add or edit ADRs: convert them to the English ADR format after merging master (S43) | Minor feature · cleanup | Waiting for trigger — each such branch's master merge |
@@ -608,6 +609,7 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Seen:** 2026-11-09 (S21 3-2 U5b-1 coder run, before any daemon change), 2026-11-10 (3-3 U5b coder run), 2026-11-10 (QA of the stop-order change — a shell-only change; the base copy passed it alone). Likely a timing bound under load; not investigated.
 - **Next:** find whether the test's wait bound or the daemon's slow-consumer close is load-sensitive.
 
+- 2026-12-07: failed once in the S52.4 chunk 1 full regression (`cargo test --workspace`, panic at ws_e2e.rs:1109 "stopped confirming at block 30"); passed alone at the baseline 7dc9589e and in a separate daemon `--no-fail-fast` run. The change did not touch daemon ws code.
 ### T-80. A spewing agent shown in a slot triggers a reconnect/replay storm
 - **Status:** not started · pre-existing — reproduced on master's daemon with the old shell driver (S34 QA base run: 67 reconnects in 4 s, no kill involved). Found 2026-11-07 by the S34 GUI QA.
 - **Symptom:** while an agent that writes ~1.5 MB per call is shown in a slot, the connection drops and reconnects every ~20–35 ms; commands sent meanwhile fail fast ("connection lost" / handshake ended) and output stalls until the slot is emptied. No wedge — it stops once the agent is no longer shown.

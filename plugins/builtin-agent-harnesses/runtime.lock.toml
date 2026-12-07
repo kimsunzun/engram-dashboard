@@ -1,0 +1,17 @@
+# The built-in plugin's runtime lock (ADR-0469): the ACP adapters its manifest's `chat.adapter` keys name, each an npm
+#   package installed offline from the `package.json` + `package-lock.json` in `dir`. The agent crate's `runtime::lock`
+#   parser is canonical; an unknown key is a load error.
+# `bin` = the entry script inside the install folder; `omit_optional` defaults to true, so the bundled CLI binaries
+#   (optional platform packages) are not installed — the adapters run the user's own CLI.
+# The lockfiles are generated with `npm install --package-lock-only --ignore-scripts` against this registry and committed
+#   byte for byte (`.gitattributes` -text): the install folder is named after the lockfile's SHA-256.
+
+registry = "https://registry.npmjs.org/"
+
+[adapters.claude-agent-acp]
+dir = "runtime/claude-agent-acp"
+bin = "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
+
+[adapters.codex-acp]
+dir = "runtime/codex-acp"
+bin = "node_modules/@agentclientprotocol/codex-acp/dist/index.js"

@@ -1023,6 +1023,53 @@ jobs:
           if [ "$n" -lt 1 ]; then echo "FAIL — expected >= 1 — was the feature renamed? (then the 0 checks above pass blind)"; printf '%s\n' "$tree"; exit 1; fi
           echo "PASS"
 
+      # ADR-0469 · the same axis as the base · platform · plugin-host test-support steps above: the agent's test feature
+      #   `test-support` (the runtime lock parsers accept `http` on a loopback IP — the tests' local servers) is turned on only by
+      #   that crate's self-dev-dependency. The workspace uses `resolver = "2"`, so the dev graph's feature does not reach a
+      #   production build — this step catches someone turning it on in a `[dependencies]` line or a default feature. It reads
+      #   the normal · build graphs (resolved, not a manifest grep) of the three that produce production binaries: the daemon and
+      #   the CLI link the agent, and the shell must not hold it at all ("nothing to print" — shell gate 1 keeps it out). No
+      #   `--all-features`, as in the base · platform steps: the daemon's test-only feature that forwards this one (S52.4 chunk 6)
+      #   is a dev switch too, and a default-feature leak is what this step is for. The 0 check is crate-qualified because the
+      #   daemon's own `test-support` feature shows up in that inverted tree.
+      # ★Do not drop the pair (agent dev graph → at least 1)★ — if the feature is renamed, the 0 checks lose their word and pass
+      #   blind.
+      # ★Limit★ — same as the steps above: one cargo call that builds lib and test targets together (`--all-targets`, or the
+      #   workspace test run) unifies the feature into that call's agent build; the resolved graph does not show it.
+      - name: 'Gate: agent test-support stays out of release graphs (daemon · shell · cli = 0, agent dev >= 1)'
+        shell: bash
+        run: |
+          for pkg in engram-dashboard-daemon engram-dashboard engram-dashboard-cli; do
+            set +e
+            tree=$(cargo tree --locked -p "$pkg" -e normal,build,features -i engram-dashboard-agent --target all)
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then echo "FAIL — cargo tree -p $pkg exited $rc"; printf '%s\n' "$tree"; exit 1; fi
+            set +e
+            hits=$(printf '%s\n' "$tree" | rg 'engram-dashboard-agent feature "test-support"')
+            rgrc=$?
+            set -e
+            case "$rgrc" in
+              1) echo "PASS — $pkg normal graph: 0 matches" ;;
+              0) echo "FAIL — agent test-support is on in the $pkg production graph:"; printf '%s\n' "$tree"; exit 1 ;;
+              *) echo "FAIL — rg errored (exit $rgrc)"; exit 1 ;;
+            esac
+          done
+          set +e
+          tree=$(cargo tree --locked -p engram-dashboard-agent -e normal,dev,features -i engram-dashboard-agent --target all)
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then echo "FAIL — cargo tree -p engram-dashboard-agent exited $rc"; printf '%s\n' "$tree"; exit 1; fi
+          set +e
+          hits=$(printf '%s\n' "$tree" | rg 'engram-dashboard-agent feature "test-support"')
+          rgrc=$?
+          set -e
+          if [ "$rgrc" -gt 1 ]; then echo "FAIL — rg errored (exit $rgrc)"; exit 1; fi
+          if [ -z "$hits" ]; then n=0; else n=$(printf '%s\n' "$hits" | wc -l | tr -d '[:space:]'); fi
+          echo "agent dev graph: $n match(es)"
+          if [ "$n" -lt 1 ]; then echo "FAIL — expected >= 1 — was the feature renamed? (then the 0 checks above pass blind)"; printf '%s\n' "$tree"; exit 1; fi
+          echo "PASS"
+
       # TRD S26-window-chrome §8-4 (user decision Q1 2026-10-24): the snap layout overlay feature `snap-overlay` is off by default and no production
       #   build turns it on. PASS only if the shell's (`engram-dashboard`) normal · build graph has 0 lines of platform's feature — if someone puts it in the shell's
       #   `[features] default` or writes the feature on the platform dependency line, it turns red. It reads the resolved graph (not a manifest grep).

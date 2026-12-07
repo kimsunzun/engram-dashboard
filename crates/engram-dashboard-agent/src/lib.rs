@@ -38,6 +38,8 @@ pub mod profile_edit;
 // ADR-0231
 pub mod queued_input;
 pub mod reaper;
+// ADR-0469
+pub mod runtime;
 pub mod session;
 // ADR-0226
 pub(crate) mod session_id_latch;
