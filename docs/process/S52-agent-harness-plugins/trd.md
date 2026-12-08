@@ -157,6 +157,7 @@ Plugin load errors, traps, disabled plugins, download failures and retries at wa
 - Done when: a clean data folder gets Node + adapters without user action; progress visible through `runtime.status` and its push; a failure shows its reason; an integration test runs against a local file server. The slot's progress view is checked in S52.5, the first stage where chat uses the store.
 
 ### S52.5 — the ACP bridge and chat mode (stage TRD `trd-acp-bridge.md`)
+- Stage TRD `trd-acp-bridge.md` v6 (2026-12-08) carries this item's decisions and the hand-overs below; review at the cap, user decision pending.
 - Handed over from S52.1: `chat-launch` cannot know the adapter install path — add a runtime ref to `launch-req` or let the host fill the program.
 - Open: a busy or late `permission-answer` override answers fail-closed (§3.2) — map that to the ACP wire here; ACP `cancelled` means a cancelled prompt turn, so a live turn needs a reject outcome instead.
 - Bounded by gate 7: the bridge is in the agent crate, so the ACP types crate must be tokio- and `futures-util`-free (a schema-only crate or our own serde types) and guest calls go through the plugin-host thread (§3.2) behind the agent crate's port; platform gate 4's exact file list changes in the same change that removes the codex app-server transport.

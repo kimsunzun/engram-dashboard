@@ -20,3 +20,4 @@ ADR for the settled direction (done: ADR-0436, ADR-0437) → Windows spike + Cla
 
 - `trd.md` — parent TRD (stages S52.1–S52.6), v9 2026-12-03, review passed (deep; v9 delta full); S52.1, S52.2 and S52.4 implemented; S52.6 re-review needed (ADR-0472)
 - `trd-harness-id.md` — stage TRD for S52.3 (S52.3a ids and the port, S52.3b the built-in plugin), v4 2026-12-03, review passed (deep)
+- `trd-acp-bridge.md` — stage TRD for S52.5 (the ACP bridge and chat mode), v6 2026-12-08, review deep at the 5-round cap (Codex FIX held), user decision pending
