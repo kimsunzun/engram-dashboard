@@ -222,7 +222,8 @@ pub(crate) struct QuitConfirmText {
     pub check: &'static str,
 }
 
-// ADR-0456 decision 2 · ADR-0471 (the title bar is the program name, not the heading again)
+// ADR-0456 decision 2
+// ADR-0471: the title bar is the program name, not the heading again
 pub(crate) const fn quit_confirm_text(lang: Lang) -> QuitConfirmText {
     match lang {
         Lang::En => QuitConfirmText {
@@ -472,7 +473,9 @@ mod tests {
         for lang in Lang::ALL {
             let texts = fields(quit_confirm_text(lang));
             assert_distinct_and_filled(&texts, &format!("{lang:?} quit confirmation"));
-            all.extend(texts);
+            // ADR-0471: the title is the untranslated program name, so it stays out of the cross-language set.
+            assert_eq!(texts[0], "Engram", "{lang:?} quit confirmation title");
+            all.extend(&texts[1..]);
         }
         assert_distinct_and_filled(&all, "both languages");
         let en = quit_confirm_text(Lang::En);
