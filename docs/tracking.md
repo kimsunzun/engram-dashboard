@@ -10,6 +10,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
+| T-190 | Heavy local test runs from several sessions on one PC collide — a machine-wide wait for full regressions | Minor feature · cleanup | Idea — user 2026-12-08 「그런 시스템은 나중에 생각할거긴함」; not designed |
 | T-189 | Dev apps from several worktrees cannot run at the same time — one dev identifier and one vite port | Minor feature · cleanup | Idea — user 2026-12-08 「여러개 트는 방법 한번 강구해야겠다」; not designed |
 | T-144 | Agent list row glyph `aria-label` reads the raw status (`Running` / `Reserved`) in Korean mode — intended? | Minor feature · cleanup | Question (user) · found 2026-11-30 by the S44 coder |
 | T-143 | The live codex/claude test lanes write their sessions into the user's real `~/.codex` / `~/.claude` | Minor feature · cleanup | Idea — run them with an isolated `CODEX_HOME` / config dir |
@@ -55,7 +56,8 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-11 | Per-child permission scope (R7) | Main | Deferred — remote stage |
 | T-9 | claude process pooling | Main | Deferred |
 | T-6 | cwd workspace validation | Main | Deferred — operations stage |
-| T-188 | Three tests time out or misread under local load (S55 QA 2026-12-07, other worktrees running `cargo test --workspace`) | Bug | Not started — CI green; fix at the next session (user 「집가면 고치자」) |
+| T-191 | A refused resume of terminal-mode claude may be reported as success when claude takes over 3 s to exit (suspected, not measured) | Bug | Open — measure real claude first (found by the S57 T-188 diagnosis) |
+| T-188 | Tests that time out or misread under local load (S55 QA 2026-12-07; S57 QA 2026-12-08) | Bug | The first three fixed in S57; four load-sensitive tests left, seen only while other sessions' builds held the CPU at 100% |
 | T-169 | Flaky shell test `daemon_client::connection::tests::the_first_band_after_a_failed_launch_start_carries_its_cause` under workspace load (S55 QA) | Bug | Fixed in the harness (2026-12-06, reviewed, QA PASS) — the clock advance raced the retry gap's sleep |
 | T-168 | S55 tray follow-ups — open holds (unload design, sign-in edge cases, roaming profiles, notice form) | Main | U1–U4 implemented; U3/U4 tray-click checks deferred to the user checklist (`docs/unverified-tests.md`, user 2026-12-07); holds H1–H6, H8–H10 open (defaults applied); H11 closed (ADR-0470) |
 | T-167 | S54 flaky tests — four flakes fixed · open holds and leftovers | Bug | Holds open — two user decisions (late-birth residual, member-list rule) |
@@ -139,8 +141,16 @@ Full text before the simplification (investigation records · reverted attempts 
 - Read from config, not measured: every worktree's debug shell carries the same identifier `com.engram.dashboard.dev` (`src-tauri/tauri.dev.conf.json`, ADR-0137), and tauri-plugin-single-instance takes a global mutex named from it, so a second worktree's dev app should exit at once. `vite.config.ts` pins port 1420 with `strictPort` and `scripts/rebuild-run-debug.bat` reuses any server already on 1420, so a second worktree's app would load the first worktree's frontend.
 - Direction (not decided): a per-worktree identifier suffix and vite port in the dev launcher. The data folder (`.engram-dev`) is already per worktree.
 
-### T-188. Three tests fail under local load (S55 QA 2026-12-07)
-- **Status:** Not started · recorded 2026-12-07. Seen in the S55 full regression on `e213386f` while two other worktrees ran `cargo test --workspace`; CI on the same SHA was green; all three pass at `95d5a00a`. The user: 「일단 나 퇴근하니깐 진행 계속하고 집가면 고치자」.
+### T-191. A refused resume of terminal-mode claude may be reported as success
+- **Status:** Open · recorded 2026-12-08 from the S57 diagnosis of T-188 (code reading only, nothing measured).
+- The resume verdict (`AgentManager::early_activation_verdict`, ADR-0172) ends in Err only when the child is seen dead or a diagnostic matches within `EARLY_EXIT_WINDOW` (3 s). In terminal (PTY) mode no diagnostic reaches the verdict (only the pipe stderr reader calls `push_diagnostic`), so "No conversation found" cannot fire; only death counts. The +2.2 s / +6.4 s figures behind ADR-0172 were measured on claude JSON mode.
+- If real interactive claude takes over 3 s to exit on a bad `--resume`, every terminal-mode refused resume returns Ok and clears the last-failure record, on any machine. The unit test `a_diagnosed_failure_settles_the_verdict_without_waiting_for_the_process_to_die` fills the diagnostic buffer by hand, which a real PTY session never does.
+- Next: measure when real terminal claude prints the refusal and exits. If after 3 s, a positive "resume held" signal (e.g. the SessionStart hook) or a PTY-side check before the redraw — ADR-level (amends ADR-0172).
+
+### T-188. Tests that fail under local load (S55 QA 2026-12-07 · S57 QA 2026-12-08)
+- **S57 (2026-12-08):** the first three below are fixed — the two vitest cases got a 30 s per-test budget; the activation refusal tests (d1_a and three more that rely on a fake dying inside the 3 s window) opt into a 30 s window through `AgentManager::with_early_exit_window` (test seam; production stays at 3 s, ADR-0172). The product question that diagnosis raised is T-191.
+- **Left (S57 QA, two full runs with a 10 s load sampler):** `engram-dashboard-daemon --test ws_e2e` `case07_truncated_replay` ("timeout waiting for ring eviction (oldest>0)") and `case11_high_throughput_no_deadlock` ("timeout/close before marker 'HT11_DONE' arrived"); `engram-dashboard-agent --test submit_delivery_boundary` `submit_byte_lands_in_its_own_read_even_when_the_body_takes_many_write_cycles` (write confirmation 5 s); vitest `checkHangul.test.ts` "exits 0 on clean text" (5000 ms). Each failed only while other sessions' builds ran (15–16 rustc, CPU 100%); case11 failed alone under that load and passed alone when quieter; with under 10 rustc both the change tree and the baseline passed in the same times. `case09_slow_consumer_closed_others_unaffected` also failed (pre-existing, T-83).
+- **Original record (2026-12-07):** Not started · recorded 2026-12-07. Seen in the S55 full regression on `e213386f` while two other worktrees ran `cargo test --workspace`; CI on the same SHA was green; all three pass at `95d5a00a`. The user: 「일단 나 퇴근하니깐 진행 계속하고 집가면 고치자」.
 - `engram-dashboard-agent --test activation` `d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission` — panic at `tests/activation.rs:1110`: "resuming an id without a conversation was reported as success: Ok(AgentInfo { … status: Running … })". Failed once in the workspace run, passed in the agent module run of the same tree. Temp paths already use a Uuid; cause not diagnosed.
 - `src/util/checkHangul.test.ts` "checks only the tracked files of the repository by default (git ls-files)" — `Test timed out in 5000ms` (9.6 s in an earlier stopped run; 1.6 s at baseline).
 - `src/components/layout/tabStrip/layout.test.ts` "invariant — width = the width of min(measured width, cap) …" — `Test timed out in 5000ms`; 4.5 s alone at baseline (close to the limit).
