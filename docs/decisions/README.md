@@ -479,4 +479,5 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0458](0458-built-in-harnesses-run-terminal-mode-through-the-plugin-and.md) | Built-in harnesses run terminal mode through the plugin and chat natively; third-party plugins stay unloaded until trusted | Accepted |
 | [0459](0459-native-backends-keep-only-chatlegacy-and-the-named.md) | Native backends keep only chat.legacy and the named mechanisms after the terminal switch-over | Accepted |
 | [0461](0461-the-built-in-plugins-first-load-compiles-in-parallel-not.md) | The built-in plugin's first load compiles in parallel, not from a precompiled module | Accepted |
-| [0469](0469-the-runtime-store-installs-pinned-node-and-adapters-offline.md) | The runtime store installs pinned Node and adapters offline from tarballs it verified | Accepted |
+| [0469](0469-the-runtime-store-installs-pinned-node-and-adapters-offline.md) | The runtime store installs pinned Node and adapters offline from tarballs it verified | Accepted (partly replaced by ADR-0472: the daemon downloads Node and the pinned adapters) |
+| [0472](0472-built-in-node-and-adapters-ship-in-the-installer-and-are.md) | Built-in Node and adapters ship in the installer and are copied into the runtime store | Accepted |
