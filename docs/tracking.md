@@ -56,7 +56,8 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-11 | Per-child permission scope (R7) | Main | Deferred — remote stage |
 | T-9 | claude process pooling | Main | Deferred |
 | T-6 | cwd workspace validation | Main | Deferred — operations stage |
-| T-191 | A refused resume of terminal-mode claude may be reported as success when claude takes over 3 s to exit (suspected, not measured) | Bug | Open — measure real claude first (found by the S57 T-188 diagnosis) |
+| T-192 | A first large delivery to a freshly started pipe agent on a loaded machine can pass the 5 s input flush budget — error while the bytes still go out (retry may deliver twice) | Bug | Suspected, not measured — product decision if it matters (found by the S57 T-188 diagnosis) |
+| T-191 | A refused resume of terminal-mode claude is reported as success if claude takes over 3 s to exit | Bug | Measured idle: exits in 1.6–2.2 s (inside 3 s); under heavy load not measured — margin 0.8–1.4 s |
 | T-188 | Tests that time out or misread under local load (S55 QA 2026-12-07; S57 QA 2026-12-08) | Bug | The first three fixed in S57; four load-sensitive tests left, seen only while other sessions' builds held the CPU at 100% |
 | T-169 | Flaky shell test `daemon_client::connection::tests::the_first_band_after_a_failed_launch_start_carries_its_cause` under workspace load (S55 QA) | Bug | Fixed in the harness (2026-12-06, reviewed, QA PASS) — the clock advance raced the retry gap's sleep |
 | T-168 | S55 tray follow-ups — open holds (unload design, sign-in edge cases, roaming profiles, notice form) | Main | U1–U4 implemented; U3/U4 tray-click checks deferred to the user checklist (`docs/unverified-tests.md`, user 2026-12-07); holds H1–H6, H8–H10 open (defaults applied); H11 closed (ADR-0470) |
@@ -141,11 +142,17 @@ Full text before the simplification (investigation records · reverted attempts 
 - Read from config, not measured: every worktree's debug shell carries the same identifier `com.engram.dashboard.dev` (`src-tauri/tauri.dev.conf.json`, ADR-0137), and tauri-plugin-single-instance takes a global mutex named from it, so a second worktree's dev app should exit at once. `vite.config.ts` pins port 1420 with `strictPort` and `scripts/rebuild-run-debug.bat` reuses any server already on 1420, so a second worktree's app would load the first worktree's frontend.
 - Direction (not decided): a per-worktree identifier suffix and vite port in the dev launcher. The data folder (`.engram-dev`) is already per worktree.
 
+### T-192. A first large delivery to a fresh pipe agent can pass the input flush budget
+- **Status:** Suspected · recorded 2026-12-08 from the S57 diagnosis of T-188 (code reading only).
+- `INPUT_FLUSH_BUDGET` (5 s, `crates/engram-dashboard-agent/src/session.rs`) starts at submit. A message larger than the pipe buffer, sent right after a pipe-mode agent starts on a loaded machine, may not drain in 5 s: the caller gets an error while the bytes still go out later, so a retry could deliver twice (known residual noted at `session.rs` near the budget). Terminal-mode agents are less exposed (the console host reads input eagerly).
+- Options when it matters: measure from when the receiver is ready, or change the budget — a product decision; the trade-off comments sit next to the constant.
+
 ### T-191. A refused resume of terminal-mode claude may be reported as success
 - **Status:** Open · recorded 2026-12-08 from the S57 diagnosis of T-188 (code reading only, nothing measured).
 - The resume verdict (`AgentManager::early_activation_verdict`, ADR-0172) ends in Err only when the child is seen dead or a diagnostic matches within `EARLY_EXIT_WINDOW` (3 s). In terminal (PTY) mode no diagnostic reaches the verdict (only the pipe stderr reader calls `push_diagnostic`), so "No conversation found" cannot fire; only death counts. The +2.2 s / +6.4 s figures behind ADR-0172 were measured on claude JSON mode.
 - If real interactive claude takes over 3 s to exit on a bad `--resume`, every terminal-mode refused resume returns Ok and clears the last-failure record, on any machine. The unit test `a_diagnosed_failure_settles_the_verdict_without_waiting_for_the_process_to_die` fills the diagnostic buffer by hand, which a real PTY session never does.
-- Next: measure when real terminal claude prints the refusal and exits. If after 3 s, a positive "resume held" signal (e.g. the SessionStart hook) or a PTY-side check before the redraw — ADR-level (amends ADR-0172).
+- **Measured 2026-12-08** (claude 2.1.330, ConPTY 120x30 via portable-pty, the app's terminal argv minus the flags that need app-generated files, CPU 5–29%): refusal "No conversation found with session ID: <id>" at 1.1–1.7 s, exit (code 1) at 1.6–2.2 s, 6 of 6 runs; exit always 0.53–0.56 s after the text. So the verdict is right on an idle machine; under heavy load (CPU 100%) the margin may not hold — not measured. The full app launch also loads a hook settings file and could be a little slower.
+- Next (if load matters): measure under load. If after 3 s, a positive "resume held" signal (e.g. the SessionStart hook) or a PTY-side check before the redraw — ADR-level (amends ADR-0172).
 
 ### T-188. Tests that fail under local load (S55 QA 2026-12-07 · S57 QA 2026-12-08)
 - **S57 (2026-12-08):** the first three below are fixed — the two vitest cases got a 30 s per-test budget; the activation refusal tests (d1_a and three more that rely on a fake dying inside the 3 s window) opt into a 30 s window through `AgentManager::with_early_exit_window` (test seam; production stays at 3 s, ADR-0172). The product question that diagnosis raised is T-191.
