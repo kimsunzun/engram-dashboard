@@ -1,0 +1,3 @@
+{"dir":"out","msg":{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"019ae1c2-7b3d-7c41-9a0e-3f1e2d4c5b6a","prompt":[{"type":"text","text":"Again, shorter."}]}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"019ae1c2-7b3d-7c41-9a0e-3f1e2d4c5b6a","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","usage":{"inputTokens":310,"outputTokens":12,"thoughtTokens":0,"cachedReadTokens":23552,"cachedWriteTokens":128,"totalTokens":24002}}}}

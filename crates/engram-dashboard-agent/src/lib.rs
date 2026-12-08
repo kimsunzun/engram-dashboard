@@ -11,6 +11,9 @@
 
 // ADR-0175: the old `agent/` submodules were folded up into the crate root — removes the double `agent` reading of the crate name and
 //   the module name in paths. The first group below is what moved.
+// ADR-0475: no caller until the ACP link (S52.5 U2) wires it; the allow leaves with that caller.
+#[allow(dead_code)]
+mod acp;
 pub mod backend;
 // ADR-0155
 pub mod commands;

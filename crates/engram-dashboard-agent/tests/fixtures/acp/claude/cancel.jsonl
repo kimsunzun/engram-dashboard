@@ -1,0 +1,7 @@
+{"dir":"out","msg":{"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"0b6f3f0e-6c1a-4d4e-9a57-2f7f0c1d5e11","prompt":[{"type":"text","text":"Count to 100 slowly"}]}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"0b6f3f0e-6c1a-4d4e-9a57-2f7f0c1d5e11","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"1, 2, 3"}}}}}
+{"dir":"out","msg":{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"0b6f3f0e-6c1a-4d4e-9a57-2f7f0c1d5e11"}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"0b6f3f0e-6c1a-4d4e-9a57-2f7f0c1d5e11","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Stopping."}}}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"0b6f3f0e-6c1a-4d4e-9a57-2f7f0c1d5e11","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":", 4"}}}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"0b6f3f0e-6c1a-4d4e-9a57-2f7f0c1d5e11","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Still stopping."}}}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":5,"result":{"stopReason":"cancelled","usage":{"inputTokens":8,"outputTokens":9,"cachedReadTokens":27000,"cachedWriteTokens":0,"totalTokens":27017}}}}

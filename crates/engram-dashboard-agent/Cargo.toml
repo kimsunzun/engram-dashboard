@@ -57,8 +57,9 @@ thiserror = "1.0"
 tracing = "0.1"
 dunce = "1.0"
 ts-rs = "10"   # the declaration macro puts the TS derive on argument/return structs (output = bindings/, TRD §2-4 ①)
-# The codex hook trust hash (`backend/codex/hook_assembly.rs` — codex hashes each hook handler with sha256). A version
-#   already in the lock file (asset-library links it) — no new package (ADR-0420).
+# The codex hook trust hash (`backend/codex/hook_assembly.rs` — codex hashes each hook handler with sha256, ADR-0420)
+#   and the ACP mapper's stable surrogate for over-long peer ids (`acp/map.rs`, ADR-0475 — keep it when the codex path
+#   goes). A version already in the lock file (asset-library links it) — no new package.
 sha2 = "0.10"
 # Parse-only reading of a codex settings asset's raw `-c hooks…` values (`backend/codex/hook_assembly.rs`, the codex
 #   backend only). No writer, no schema check: the line writer is Engram's own (ADR-0359, amended by ADR-0420). A

@@ -230,8 +230,9 @@ pub enum ToolOutcome {
     /// Not run — a refusal not attributed to our refusal (the vendor's own refusal · vendor preparation failure · our refusal whose
     ///   attribution memory was lost). The reason is unknown.
     Declined,
-    /// Not run because we (the host) refused the approval request. ★The translator does not emit it★ — attribution is the job of the codex link,
-    ///   which remembers the refused item (ADR-0241 decision 8 — after translation it rewrites `Failed`·`Declined` as this).
+    /// Not run because we (the host) refused the approval request. The codex decoder does not emit it — the codex link,
+    ///   which remembers the refused item, rewrites `Failed`·`Declined` as this after translation (ADR-0241 decision 8).
+    ///   The ACP mapper emits it itself, asking the link's refused set by the bounded tool-call id (ADR-0475).
     Refused,
 }
 
