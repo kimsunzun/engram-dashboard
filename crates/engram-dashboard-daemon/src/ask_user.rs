@@ -18,10 +18,10 @@
 //!   until the user ends it). The asker's answer callback runs on that thread, outside this module's lock — never after
 //!   [`AskUser::stop`] began.
 //! - The app picker: its own tokio task and rate timer, so it picks while the dialog thread blocks, and whatever the dialog's state (no
-//!   desktop, failing). Its question stays shown until it is answered, withdrawn or the route drops, or a dialog shows it. It never
-//!   picks the question a dialog shows; that one becomes eligible for the app when its dialog ends without consuming it (no desktop,
-//!   an error). Every change of the app-shown question calls the asker's shown-set callback, on that
-//!   task, outside this module's lock.
+//!   desktop, failing). Its question stays shown until it is answered, withdrawn or the route drops, or a dialog shows it (the dialog
+//!   thread takes it from the app slot when it picks it). It never picks the question a dialog shows; that one becomes eligible for the
+//!   app when its dialog ends without consuming it (no desktop, an error). Every change of the app-shown question calls the asker's
+//!   shown-set callback, outside this module's lock — on that task, or on the dialog thread when a dialog takes the app's question.
 //! - While the app takes the questions no new dialog opens, however long a question waits there (ADR-0410 d2 — one buried behind other
 //!   windows is the user's to find); a dialog already open stays — whichever answer comes first wins, because the asker consumes its
 //!   question atomically. When the app stops taking them (the app calls [`AskUser::route_changed`], which goes through this module's
@@ -203,9 +203,10 @@ impl Closer {
 /// The asker's callback for a human's answer from the dialog — runs on this module's thread, outside its lock.
 pub(crate) type OnAnswer = Box<dyn Fn(QuestionId, Answer) + Send + Sync>;
 
-/// The asker's callback for a change of the question the app shows ([`AskUser::app_showing`]) — runs on the app picker's task, outside
-///   this module's lock. ★Signal only★: it must not block or take the asker's lock (ADR-0468 d3). It can run once after a stop began
-///   (the pass under way when the stop came).
+/// The asker's callback for a change of the question the app shows ([`AskUser::app_showing`]) — runs on the app picker's task, or on the
+///   dialog thread when a dialog takes the app's question, outside this module's lock. ★Signal only★: it must not block or take the
+///   asker's lock (ADR-0468 d3). After a stop began it can still run at most once per picker — the app picker's pass or the dialog
+///   thread's pick under way when the stop came; as a signal, that late ring changes nothing.
 pub(crate) type OnShown = Box<dyn Fn() + Send + Sync>;
 
 /// The seam (module head). Cheap to clone.
@@ -262,6 +263,8 @@ enum Next {
         question: Question,
         waiting: usize,
         closer: Arc<Closer>,
+        /// The app showed it until this pick — the shown-set callback is due.
+        app_released: bool,
     },
     WaitFor(Duration),
     Idle,
@@ -425,8 +428,12 @@ impl Shared {
                     question,
                     waiting,
                     closer,
+                    app_released,
                 } => {
                     drop(state);
+                    if app_released {
+                        (self.on_shown)();
+                    }
                     let lang = self.language.language();
                     let text = question.text(lang);
                     let body = with_waiting(&text.body, waiting, lang);
@@ -528,11 +535,18 @@ impl Shared {
         let closer = Arc::new(Closer::default());
         state.last_shown.insert(question.kind, now);
         state.shown = Some((id, closer.clone()));
+        // ADR-0468 d3: a question is never in both slots — the route went off before the app picker's next pass, and a reconnect's
+        //   snapshot must not read it as the popup while its dialog shows.
+        let app_released = state.app_shown == Some(id);
+        if app_released {
+            state.app_shown = None;
+        }
         Next::Show {
             id,
             question,
             waiting,
             closer,
+            app_released,
         }
     }
 
@@ -592,9 +606,9 @@ impl Shared {
         }
         // ADR-0468 d3: never the question a dialog shows — the dialog keeps it open while it blocks; the release wakes this picker.
         let dialog = state.shown.as_ref().map(|(id, _)| *id);
+        // A question a dialog took is out of the app slot already (`Shared::next`).
         if let Some(id) = before {
-            // Not kept once a dialog shows it: the route went off long enough for the dialog to pick it and came back before this pass.
-            if state.open.contains_key(&id) && Some(id) != dialog {
+            if state.open.contains_key(&id) {
                 return (false, None);
             }
             state.app_shown = None;

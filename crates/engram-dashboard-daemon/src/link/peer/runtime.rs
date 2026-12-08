@@ -506,6 +506,9 @@ struct Core {
     /// Tests: the next teardown, once it took the endpoint, tells `reached` and waits for `release` before it closes anything.
     #[cfg(test)]
     teardown_hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    /// Tests: the next endpoint start, once its bind succeeded, tells `reached` and waits for `release` before it goes on.
+    #[cfg(test)]
+    bind_hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     /// Tests: the next address check, once it read the addresses and found the link still up, sends them on the first and waits on the
     ///   second before it notes them.
     #[cfg(test)]
@@ -939,6 +942,8 @@ impl PeerLink {
             #[cfg(test)]
             teardown_hold: Mutex::new(None),
             #[cfg(test)]
+            bind_hold: Mutex::new(None),
+            #[cfg(test)]
             addr_note_hold: Mutex::new(None),
             #[cfg(test)]
             verdict_hold: Mutex::new(None),
@@ -1286,10 +1291,10 @@ impl PeerLink {
         shown: &str,
     ) -> Result<String, PeerError> {
         self.refuse_if_stopped()?;
-        let added = self
-            .core
-            .accept
-            .admit(generation, self.core.clock.now(), || {
+        let added = self.core.accept.admit(
+            generation,
+            || self.core.clock.now(),
+            || {
                 self.change(|store| {
                     let taken: Vec<&str> = store.peers().iter().map(|p| p.name.as_str()).collect();
                     let name = incoming_name(&taken, shown, id);
@@ -1312,7 +1317,8 @@ impl PeerLink {
                     )
                     .map(|_| name)
                 })
-            });
+            },
+        );
         if added.is_ok() {
             self.added(id);
         }
@@ -2040,7 +2046,8 @@ impl Actor {
     }
 
     /// Brings the endpoint to what the published state wants. ★Decided again after every await that can take long★ (a teardown
-    ///   flushes up to [`FLUSH`]): the settings may have moved meanwhile — the switch turned off — and nothing is bound from a stale read.
+    ///   flushes up to [`FLUSH`]; a start binds and subscribes): the settings may have moved meanwhile — the switch turned off — and
+    ///   nothing is bound or started from a stale read.
     async fn reconcile(&mut self) {
         loop {
             if self.reconcile_once().await {
@@ -2049,7 +2056,8 @@ impl Actor {
         }
     }
 
-    /// One pass of [`Actor::reconcile`] — `false` = a teardown ran for a restart; decide again from what is published now.
+    /// One pass of [`Actor::reconcile`] — `false` = a teardown ran for a restart, or a start found the settings moved; decide again
+    ///   from what is published now.
     async fn reconcile_once(&mut self) -> bool {
         let published = self.core.published();
         let retryable = matches!(
@@ -2096,13 +2104,14 @@ impl Actor {
             return true;
         }
         self.failed = None;
-        self.bring_up(want, &published).await;
-        true
+        self.bring_up(want, &published).await
     }
 
-    async fn bring_up(&mut self, want: Want, published: &Published) {
+    /// Starts the endpoint for `want` — `false` = what is published wants something else once the bind and the subscription are done
+    ///   (nothing was started; decide again).
+    async fn bring_up(&mut self, want: Want, published: &Published) -> bool {
         let Some(secret) = published.key.clone() else {
-            return;
+            return true;
         };
         // ADR-0389: a stored helper URL the adapter refuses is an endpoint error — never replaced by n0's defaults.
         if let Err(why) = check_helpers(want.relay.as_ref(), want.address_lookup.as_ref()) {
@@ -2110,7 +2119,7 @@ impl Actor {
             let error = EndpointError::HelperRefused(why);
             self.failed = Some((want, error.clone(), self.core.clock.now()));
             self.core.set_endpoint(EndpointView::Error(error));
-            return;
+            return true;
         }
         let name = self.lan_name_of(published);
         let config = iroh_config(&want, &secret, self.core.settings.loopback_only, &name);
@@ -2133,7 +2142,7 @@ impl Actor {
                             "the peer link endpoint could not bind yet, retrying shortly: {e}"
                         );
                         self.failed = Some((want, error, self.core.clock.now() + QUICK_BIND_RETRY));
-                        return;
+                        return true;
                     }
                     tracing::warn!(
                         retry_in_secs = BIND_RETRY.as_secs(),
@@ -2141,15 +2150,41 @@ impl Actor {
                     );
                     self.failed = Some((want, error.clone(), self.core.clock.now() + BIND_RETRY));
                     self.core.set_endpoint(EndpointView::Error(error));
-                    return;
+                    return true;
                 }
             };
+        #[cfg(test)]
+        {
+            let hold = lock(&self.core.bind_hold).take();
+            if let Some((reached, release)) = hold {
+                let _ = reached.send(());
+                let _ = release.await;
+            }
+        }
+        // Right after the bind: the mDNS service does not replay what it saw before a subscription (`LanEvents`).
+        let lan_events = if want.lan {
+            endpoint.lan_events().await
+        } else {
+            None
+        };
+        // A change saved during the bind or the subscription (the switch off) wins: no accept, dial or `Up` from the settings read
+        //   before them.
+        if self.core.published().want(self.core.settings.dev).as_ref() != Some(&want) {
+            tracing::debug!(
+                "the peer link settings changed while the endpoint started — closing it unused"
+            );
+            drop(lan_events);
+            drop(listener);
+            endpoint.close().await;
+            // As after a restart's teardown: the port just closed may be held a moment longer.
+            self.quick_binds = self.quick_binds.max(QUICK_BIND_TRIES);
+            return false;
+        }
         self.quick_binds = 0;
         self.epoch += 1;
         let mut watchers = Vec::new();
-        // Right after the bind: the mDNS service does not replay what it saw before a subscription (`LanEvents`).
         if want.lan {
-            match endpoint.lan_events().await {
+            match lan_events {
                 Some(events) => watchers.push(tokio::spawn(forward_lan(
                     events,
                     self.core.clone(),
@@ -2202,6 +2237,7 @@ impl Actor {
         self.core
             .bring_ups
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        true
     }
 
     /// Closes every link and the endpoint.

@@ -17,6 +17,7 @@ use crate::link::peer::testing::{knock, not_started, pc, source, FakeOps};
 struct Rig {
     commands: PeerCommands,
     ops: Arc<FakeOps>,
+    app: Arc<FakeApp>,
     _shown: Receiver<Shown>,
 }
 
@@ -29,7 +30,7 @@ fn rig() -> Rig {
     let approvals = Approvals::start(
         source(ops.clone()),
         dialogs,
-        app,
+        app.clone(),
         Arc::new(FakeLanguage::default()),
         Arc::new(ManualClock::new()),
         &crate::ask_user::fakes::runtime(),
@@ -37,6 +38,7 @@ fn rig() -> Rig {
     Rig {
         commands: PeerCommands::new(approvals),
         ops,
+        app,
         _shown: shown,
     }
 }
@@ -164,6 +166,8 @@ fn an_agents_gated_calls_only_request_and_return_at_once() {
 fn peer_list_marks_the_request_the_app_shows() {
     let rig = rig();
     office(&rig);
+    // Both are open before the app picker's first pick: it reads the route as off until then.
+    rig.app.gone_for_the_app_picker(true);
     run(&rig, REGENERATE_KEY, json!({}), &agent()).unwrap();
     run(
         &rig,
@@ -172,6 +176,8 @@ fn peer_list_marks_the_request_the_app_shows() {
         &agent(),
     )
     .unwrap();
+    rig.app.gone_for_the_app_picker(false);
+    rig.commands.approvals.route_changed();
     let popups = || -> Vec<(String, bool)> {
         run(&rig, LIST, json!({}), &agent()).unwrap()["requests"]
             .as_array()
@@ -637,10 +643,11 @@ fn my_addresses_show_a_bound_address_as_is() {
 #[test]
 fn before_the_peer_link_starts_list_says_so_and_changes_are_refused() {
     let (dialogs, _shown) = FakeDialogs::new();
+    let app = Arc::new(FakeApp::default());
     let approvals = Approvals::start(
         not_started(),
         dialogs,
-        Arc::new(FakeApp::default()),
+        app.clone(),
         Arc::new(FakeLanguage::default()),
         Arc::new(ManualClock::new()),
         &crate::ask_user::fakes::runtime(),
@@ -648,6 +655,7 @@ fn before_the_peer_link_starts_list_says_so_and_changes_are_refused() {
     let rig = Rig {
         commands: PeerCommands::new(approvals),
         ops: Arc::new(FakeOps::default()),
+        app,
         _shown,
     };
     let listed = run(&rig, LIST, json!({}), &human()).unwrap();
@@ -804,6 +812,52 @@ fn a_network_request_the_link_would_refuse_is_refused_at_once() {
     );
     let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
     assert!(listed["requests"].as_array().unwrap().is_empty());
+}
+
+/// A stored relay URL the link refuses, kept while relay is off, refuses no change that leaves relay off — switching off included;
+///   turning relay on with it while the switch is on is refused.
+#[test]
+fn a_refused_url_kept_while_its_method_is_off_refuses_no_change_that_leaves_it_off() {
+    let rig = rig();
+    rig.ops.with(|state| {
+        state.network.enabled = true;
+        state.network.direct = true;
+        state.network.relay = Helper::Url("https://xn--a.example".to_string());
+    });
+    let refused = run(&rig, SET_NETWORK, json!({ "relay_on": true }), &human()).unwrap_err();
+    assert_eq!(
+        refused.code(),
+        ErrorCode::InvalidArgument,
+        "{}",
+        refused.message()
+    );
+    assert!(!rig.ops.state.lock().unwrap().network.relay_on);
+    run(&rig, SET_NETWORK, json!({ "enabled": false }), &human())
+        .expect("switching off is not refused for a URL that stays off");
+    assert!(!rig.ops.state.lock().unwrap().network.enabled);
+}
+
+/// A stored relay URL the link refuses, with relay on, refuses no switch-off (relay stays on); turning the switch back on with it is
+///   refused.
+#[test]
+fn a_refused_url_whose_method_stays_on_does_not_refuse_the_switch_going_off() {
+    let rig = rig();
+    rig.ops.with(|state| {
+        state.network.enabled = true;
+        state.network.relay_on = true;
+        state.network.relay = Helper::Url("https://xn--a.example".to_string());
+    });
+    run(&rig, SET_NETWORK, json!({ "enabled": false }), &human())
+        .expect("switching off is not refused for a URL the endpoint stops using");
+    let refused = run(&rig, SET_NETWORK, json!({ "enabled": true }), &human()).unwrap_err();
+    assert_eq!(
+        refused.code(),
+        ErrorCode::InvalidArgument,
+        "{}",
+        refused.message()
+    );
+    let network = rig.ops.state.lock().unwrap().network.clone();
+    assert!(!network.enabled && network.relay_on);
 }
 
 /// E1: while the current settings are not known (the list file could not be read), a network request is refused — the question could

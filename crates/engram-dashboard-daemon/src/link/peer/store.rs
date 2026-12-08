@@ -742,10 +742,10 @@ impl PeerStore {
         let mut next = list.clone();
         edit(&mut next)?;
         check_entries(&next).map_err(PeerError::Invalid)?;
-        // The adapter's parse runs only when the network settings change, and then re-checks every helper URL: a stored setting it refuses does not block other list changes, but a network change must leave settings that pass.
+        // The adapter's parse runs only when the network settings change, and then on the helper URLs that run or change (`check_for_endpoint`): a stored URL it refuses blocks no change that leaves its method off.
         if next.network != list.network {
             next.network
-                .check_for_endpoint()
+                .check_for_endpoint(&list.network)
                 .map_err(PeerError::Invalid)?;
         }
         self.save(next)

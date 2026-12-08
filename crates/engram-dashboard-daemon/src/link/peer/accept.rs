@@ -9,12 +9,12 @@
 //!   teardown). Opening while it is open changes nothing.
 //!
 //! ★Who takes what★ ([`Accept`]): the window's lock is taken alone and briefly — no other lock is held while it is taken and none is
-//!   taken under it (an approved card goes `Approvals` (released after the consume) → window (released before the add) → store →
+//!   taken under it but the clock's read (an approved card goes `Approvals` (released after the consume) → window (released before the add) → store →
 //!   knocks; `PeerLink::accept_new` reads the listed PCs before it takes the window). The accept gate never takes it: it reads
 //!   [`Accept::open_generation`], an atomic the window publishes under its lock.
 //!
 //! ★An approved card is checked here, then added outside★ ([`Accept::admit`]): the window must still be open with the card's generation
-//!   and the deadline itself not passed (the actor may handle the deadline late). That check under the lock is the order point: a close
+//!   and the deadline itself not passed at the time read under the lock (the actor may handle the deadline late). That check under the lock is the order point: a close
 //!   that took the lock first refuses the answer (nothing added); a close after it lets that one add finish.
 
 // ADR-0466
@@ -171,16 +171,21 @@ impl Accept {
         Some(self.open.load(Ordering::Acquire)).filter(|generation| *generation != 0)
     }
 
-    /// Adds an approved card's PC with `add` — only while the window of `generation` admits it at `now` ([`AcceptWindow::admits`],
-    ///   checked under the lock); `add` runs after the lock is released (it saves the list). `Conflict` ([`WINDOW_CLOSED`]) otherwise,
-    ///   nothing added.
+    /// Adds an approved card's PC with `add` — only while the window of `generation` admits it at the time `now` reads
+    ///   ([`AcceptWindow::admits`]); `add` runs after the lock is released (it saves the list). `Conflict` ([`WINDOW_CLOSED`])
+    ///   otherwise, nothing added.
+    // ADR-0466 decision 6: `now` is read under the lock — a time read before it could predate a deadline passed while it waited.
     pub(crate) fn admit<T>(
         &self,
         generation: u64,
-        now: Instant,
+        now: impl FnOnce() -> Instant,
         add: impl FnOnce() -> Result<T, PeerError>,
     ) -> Result<T, PeerError> {
-        if !lock(&self.window).admits(generation, now) {
+        let admitted = {
+            let window = lock(&self.window);
+            window.admits(generation, now())
+        };
+        if !admitted {
             return Err(PeerError::Conflict(WINDOW_CLOSED.to_string()));
         }
         add()
@@ -320,37 +325,95 @@ mod tests {
         assert!(window.admits(second, t));
     }
 
+    /// A lock regression would hang, not fail — each such step runs on its own thread and is waited for this long at most.
+    const PATIENCE: Duration = Duration::from_secs(10);
+
+    /// Runs `step` on its own thread; `None` if it did not finish within [`PATIENCE`] (the thread is then left behind).
+    fn bounded<T: Send + 'static>(step: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(step());
+        });
+        rx.recv_timeout(PATIENCE).ok()
+    }
+
     #[test]
     fn the_gate_reads_the_open_generation_without_the_lock() {
-        let accept = Accept::default();
+        let accept = std::sync::Arc::new(Accept::default());
         let t = Instant::now();
         assert_eq!(accept.open_generation(), None);
         accept.with(|w| w.set_endpoint_up(true));
         let generation = accept.with(|w| w.open(t, HashSet::new)).unwrap().generation;
-        assert_eq!(accept.open_generation(), Some(generation));
+        // The read completes while a writer holds the window's lock.
+        let held = lock(&accept.window);
+        let reader = accept.clone();
+        assert_eq!(
+            bounded(move || reader.open_generation()),
+            Some(Some(generation)),
+            "the read did not wait for the lock"
+        );
+        drop(held);
         accept.with(AcceptWindow::close);
         assert_eq!(accept.open_generation(), None);
     }
 
     #[test]
     fn admit_adds_only_while_the_window_admits_and_runs_the_add_outside_the_lock() {
-        let accept = Accept::default();
+        let accept = std::sync::Arc::new(Accept::default());
         let t = Instant::now();
         accept.with(|w| w.set_endpoint_up(true));
         let generation = accept.with(|w| w.open(t, HashSet::new)).unwrap().generation;
         // The add takes the window's lock itself — it would deadlock if `admit` still held it.
-        let added = accept.admit(generation, t, || Ok(accept.with(|w| w.view(t)).is_some()));
-        assert_eq!(added, Ok(true));
-        let late = accept.admit(generation, t + ACCEPT_WINDOW, || Ok(()));
+        let adder = accept.clone();
+        let added = bounded(move || {
+            adder.admit(generation, || t, || Ok(adder.with(|w| w.view(t)).is_some()))
+        });
+        assert_eq!(added, Some(Ok(true)), "the add ran outside the lock");
+        let late = accept.admit(generation, || t + ACCEPT_WINDOW, || Ok(()));
         assert_eq!(late, Err(PeerError::Conflict(WINDOW_CLOSED.to_string())));
         accept.with(AcceptWindow::close);
         let mut ran = false;
-        let closed = accept.admit(generation, t, || {
-            ran = true;
-            Ok(())
-        });
+        let closed = accept.admit(
+            generation,
+            || t,
+            || {
+                ran = true;
+                Ok(())
+            },
+        );
         assert!(closed.is_err());
         assert!(!ran, "nothing added once it closed");
+    }
+
+    /// The time an approved card is judged by is read under the window's lock — so a deadline that passed while the answer waited for
+    ///   the lock counts, though the actor has not closed the window yet.
+    #[test]
+    fn admit_reads_the_time_under_the_window_lock_and_refuses_past_the_deadline() {
+        let accept = Accept::default();
+        let t = Instant::now();
+        accept.with(|w| w.set_endpoint_up(true));
+        let generation = accept.with(|w| w.open(t, HashSet::new)).unwrap().generation;
+        let mut ran = false;
+        let late = accept.admit(
+            generation,
+            || {
+                assert!(
+                    accept.window.try_lock().is_err(),
+                    "the time is read while the window's lock is held"
+                );
+                t + ACCEPT_WINDOW
+            },
+            || {
+                ran = true;
+                Ok(())
+            },
+        );
+        assert_eq!(late, Err(PeerError::Conflict(WINDOW_CLOSED.to_string())));
+        assert!(!ran, "nothing added");
+        assert!(
+            accept.with(|w| w.view(t)).is_some(),
+            "the window is still open"
+        );
     }
 
     #[test]

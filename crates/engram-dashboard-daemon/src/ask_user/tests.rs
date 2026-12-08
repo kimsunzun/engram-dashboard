@@ -51,7 +51,11 @@ struct Rig {
     language: Arc<FakeLanguage>,
     /// Calls of the shown-set callback so far.
     shown_set: Arc<AtomicUsize>,
+    /// Set: the next shown-set callback, once counted, tells the first and waits on the second — the picker that rang it is held.
+    shown_hold: ShownHold,
 }
+
+type ShownHold = Arc<Mutex<Option<(mpsc::Sender<()>, Receiver<()>)>>>;
 
 impl Rig {
     fn shown_set(&self) -> usize {
@@ -67,6 +71,8 @@ fn rig_with(clock: Arc<dyn Clock>) -> Rig {
     let tx = Mutex::new(tx);
     let shown_set = Arc::new(AtomicUsize::new(0));
     let rings = shown_set.clone();
+    let shown_hold = ShownHold::default();
+    let held = shown_hold.clone();
     let ask = AskUser::start(
         dialogs.clone(),
         app.clone(),
@@ -78,6 +84,11 @@ fn rig_with(clock: Arc<dyn Clock>) -> Rig {
         }),
         Box::new(move || {
             rings.fetch_add(1, Ordering::SeqCst);
+            let hold = held.lock().unwrap().take();
+            if let Some((reached, release)) = hold {
+                let _ = reached.send(());
+                let _ = release.recv();
+            }
         }),
     );
     Rig {
@@ -88,6 +99,7 @@ fn rig_with(clock: Arc<dyn Clock>) -> Rig {
         app,
         language,
         shown_set,
+        shown_hold,
     }
 }
 
@@ -654,9 +666,11 @@ fn the_shown_set_callback_rings_when_the_app_shown_question_changes() {
     );
 
     clock.advance(DIALOG_RATE);
-    eventually("the timer showed q2", || rig.ask.app_showing() == Some(2));
-    app_settled(&rig);
-    assert_eq!(rig.shown_set(), 3, "shown by the rate timer");
+    // The timer's pass counts no wake-up, so `app_settled` cannot mark it done — the callback itself is waited for.
+    eventually("the callback rang for the timer's pick", || {
+        rig.shown_set() == 3
+    });
+    assert_eq!(rig.ask.app_showing(), Some(2), "shown by the rate timer");
 
     detach(&rig);
     app_settled(&rig);
@@ -673,9 +687,15 @@ fn the_shown_set_callback_rings_when_the_app_shown_question_changes() {
 fn the_app_shows_one_question_at_a_time() {
     let clock = Arc::new(ManualClock::new());
     let rig = rig_with(clock.clone());
+    // Both are open before the app picker's first pick: it reads the route as off until then (the dialog thread reads it on).
+    rig.app.gone_for_the_app_picker(true);
     attach(&rig);
     rig.ask.ask(1, question("a", "q1"));
     rig.ask.ask(2, question("b", "q2"));
+    app_settled(&rig);
+    assert_eq!(rig.ask.app_showing(), None);
+    rig.app.gone_for_the_app_picker(false);
+    rig.ask.route_changed();
     app_settled(&rig);
     assert_eq!(rig.ask.app_showing(), Some(1), "oldest first");
     // Another pass over the same state keeps the shown one.
@@ -713,7 +733,7 @@ fn a_question_the_app_showed_reaches_the_dialog_a_minute_after_that_showing() {
 }
 
 /// A route flap: off long enough for the dialog thread to take the question the app shows, back on before the app picker's next pass —
-///   the app gives it up (no popup while its dialog is open) instead of keeping it.
+///   the dialog thread's pick takes it out of the app slot (no popup while its dialog is open), and the app picker's pass keeps it out.
 #[test]
 fn the_app_gives_up_its_question_when_a_dialog_takes_it_on_a_route_flap() {
     let clock = Arc::new(ManualClock::new());
@@ -739,6 +759,40 @@ fn the_app_gives_up_its_question_when_a_dialog_takes_it_on_a_route_flap() {
     );
 }
 
+/// ADR-0468 d3: a dialog that takes the question the app shows takes it out of the app slot in the same step and rings the shown-set
+///   callback itself — the app picker is held across the handoff, so no pass of it clears the slot.
+#[test]
+fn a_dialog_taking_the_apps_question_clears_the_app_slot_while_the_app_picker_is_held() {
+    let clock = Arc::new(ManualClock::new());
+    let rig = rig_with(clock.clone());
+    let (reached_tx, reached) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    *rig.shown_hold.lock().unwrap() = Some((reached_tx, release_rx));
+    attach(&rig);
+    rig.ask.ask(1, question("a", "q1"));
+    reached
+        .recv_timeout(PATIENCE)
+        .expect("the app picker showed q1 and is held in its callback");
+    assert_eq!(rig.ask.app_showing(), Some(1));
+
+    clock.advance(DIALOG_RATE);
+    rig.app.gone_for_the_dialog(true);
+    rig.ask.route_changed();
+    let dialog = next_dialog(&rig.shown);
+    assert_eq!(dialog.heading, "q1", "the dialog took the app's question");
+    assert_eq!(
+        rig.ask.app_showing(),
+        None,
+        "not the popup while its dialog shows"
+    );
+    assert_eq!(
+        rig.shown_set(),
+        2,
+        "the dialog thread rang the callback before it showed the dialog"
+    );
+    release.send(()).unwrap();
+}
+
 /// The shown-set callback runs outside the seam's lock: a callback that reads the seam (`app_showing` takes the lock) gets its answer
 ///   instead of blocking the picker. A regression fails the bounded wait; the seam is then left as it is, never stopped (a stop would
 ///   wait on the stuck lock).
@@ -750,7 +804,8 @@ fn the_shown_set_callback_may_read_the_seam() {
     let seam: Arc<std::sync::OnceLock<AskUser>> = Arc::new(std::sync::OnceLock::new());
     let (tx, seen) = mpsc::channel();
     let tx = Mutex::new(tx);
-    let reader = seam.clone();
+    // Weak: the seam owns this callback, so a strong reference would keep both alive after the stop.
+    let reader = Arc::downgrade(&seam);
     let ask = AskUser::start(
         dialogs,
         app,
@@ -759,7 +814,11 @@ fn the_shown_set_callback_may_read_the_seam() {
         &runtime(),
         Box::new(|_, _| {}),
         Box::new(move || {
-            if let Some(ask) = reader.get() {
+            if let Some(ask) = reader
+                .upgrade()
+                .as_deref()
+                .and_then(std::sync::OnceLock::get)
+            {
                 let _ = tx.lock().unwrap().send(ask.app_showing());
             }
         }),

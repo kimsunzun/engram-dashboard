@@ -157,6 +157,9 @@ pub(crate) struct FakeApp {
     /// The dialog thread reads the app as gone though it is present — a route flap as the two pickers can see it: the dialog thread
     ///   read the route while it was off, the app picker's next pass reads it back on.
     gone_for_the_dialog: AtomicBool,
+    /// The app picker reads the app as gone though it is present (the dialog thread reads it present) — questions can be opened before
+    ///   its first pick.
+    gone_for_the_app_picker: AtomicBool,
 }
 
 impl FakeApp {
@@ -167,14 +170,22 @@ impl FakeApp {
     pub(crate) fn gone_for_the_dialog(&self, gone: bool) {
         self.gone_for_the_dialog.store(gone, Ordering::SeqCst);
     }
+
+    pub(crate) fn gone_for_the_app_picker(&self, gone: bool) {
+        self.gone_for_the_app_picker.store(gone, Ordering::SeqCst);
+    }
 }
 
 impl AppRoute for FakeApp {
     fn takes_questions(&self) -> bool {
-        // The seam names its dialog thread "ask-user" (`AskUser::start`).
-        if self.gone_for_the_dialog.load(Ordering::SeqCst)
-            && std::thread::current().name() == Some("ask-user")
-        {
+        // The seam names its dialog thread "ask-user" (`AskUser::start`); the app picker runs on the runtime's threads.
+        let dialog_thread = std::thread::current().name() == Some("ask-user");
+        let gone = if dialog_thread {
+            &self.gone_for_the_dialog
+        } else {
+            &self.gone_for_the_app_picker
+        };
+        if gone.load(Ordering::SeqCst) {
             return false;
         }
         self.present.load(Ordering::SeqCst)

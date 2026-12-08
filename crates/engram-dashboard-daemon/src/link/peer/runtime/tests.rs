@@ -1008,15 +1008,9 @@ async fn wait_until_unlocked(locks: &Locks) {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stored_helper_url_the_adapter_refuses_is_an_endpoint_error_never_a_fallback() {
-    let dir = TempDir::new();
-    let (a, _, _) = pc(&dir).await;
-    a.add(bystander(97)).unwrap();
-    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
-    a.stop().await;
-    drop(a);
-    // Re-sign a body carrying that URL, as a list saved before a stricter adapter would be.
+/// Re-signs the stopped PC's list with the relay URL `ADAPTER_REFUSES` and `relay_on` — as a list saved before a stricter adapter
+///   would be.
+fn store_refused_relay(dir: &TempDir, relay_on: bool) {
     let secret = {
         let blob = std::fs::read(dir.key_file()).unwrap();
         Secret::from_bytes(<[u8; 32]>::try_from(&blob[1..]).unwrap())
@@ -1025,12 +1019,23 @@ async fn a_stored_helper_url_the_adapter_refuses_is_an_endpoint_error_never_a_fa
         serde_json::from_str(&std::fs::read_to_string(dir.list_file()).unwrap()).unwrap();
     let mut body: serde_json::Value = serde_json::from_str(doc["body"].as_str().unwrap()).unwrap();
     body["network"]["relay"] = serde_json::Value::from(ADAPTER_REFUSES);
-    body["network"]["relay_on"] = serde_json::Value::from(true);
+    body["network"]["relay_on"] = serde_json::Value::from(relay_on);
     let body = serde_json::to_string(&body).unwrap();
     let tag = mac::sign(&secret, &body).unwrap();
     doc["body"] = serde_json::Value::from(body);
     doc["mac"] = serde_json::Value::from(engram_dashboard_base::text::hex_lower(&tag));
     std::fs::write(dir.list_file(), serde_json::to_string(&doc).unwrap()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stored_helper_url_the_adapter_refuses_is_an_endpoint_error_never_a_fallback() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    a.add(bystander(97)).unwrap();
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    a.stop().await;
+    drop(a);
+    store_refused_relay(&dir, true);
 
     let a = start(dir.path()).await;
     let failed = wait_until(&a, "endpoint error", PATIENCE, |s| {
@@ -1064,6 +1069,85 @@ async fn a_stored_helper_url_the_adapter_refuses_is_an_endpoint_error_never_a_fa
     })
     .unwrap();
     wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    a.stop().await;
+}
+
+/// A stored relay URL the adapter refuses, kept while relay is off, blocks no change that leaves relay off — the switch going off
+///   included, with the endpoint running — and turning relay on with it while the switch is on is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_url_kept_while_its_method_is_off_blocks_no_change_that_leaves_it_off() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    a.stop().await;
+    drop(a);
+    store_refused_relay(&dir, false);
+
+    let a = start(dir.path()).await;
+    wait_until(&a, "endpoint up with the refused URL kept", PATIENCE, is_up).await;
+    let kept = a.snapshot().network.unwrap();
+    assert!(
+        matches!(
+            a.patch_network(&NetworkPatch {
+                relay_on: Some(true),
+                ..NetworkPatch::default()
+            }),
+            Err(PeerError::Invalid(_))
+        ),
+        "turning relay on with that URL"
+    );
+    assert_eq!(a.snapshot().network, Some(kept), "nothing written");
+    a.patch_network(&NetworkPatch {
+        enabled: Some(false),
+        ..NetworkPatch::default()
+    })
+    .expect("switching off is not refused for a URL that stays off");
+    wait_until(&a, "endpoint down", PATIENCE, |s| {
+        s.endpoint == EndpointView::Off
+    })
+    .await;
+    a.stop().await;
+}
+
+/// A stored relay URL the adapter refuses, with relay on (the endpoint in error), does not block the switch going off — relay stays on
+///   — and turning the switch back on with it is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_url_whose_method_stays_on_does_not_block_the_switch_going_off() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    a.stop().await;
+    drop(a);
+    store_refused_relay(&dir, true);
+
+    let a = start(dir.path()).await;
+    wait_until(&a, "endpoint error", PATIENCE, |s| {
+        matches!(
+            s.endpoint,
+            EndpointView::Error(EndpointError::HelperRefused(_))
+        )
+    })
+    .await;
+    a.patch_network(&NetworkPatch {
+        enabled: Some(false),
+        ..NetworkPatch::default()
+    })
+    .expect("switching off is not refused for a URL the endpoint stops using");
+    wait_until(&a, "endpoint off", PATIENCE, |s| {
+        s.endpoint == EndpointView::Off
+    })
+    .await;
+    let off = a.snapshot().network.unwrap();
+    assert!(off.relay_on, "the method flag is kept");
+    assert!(
+        matches!(
+            a.patch_network(&NetworkPatch {
+                enabled: Some(true),
+                ..NetworkPatch::default()
+            }),
+            Err(PeerError::Invalid(_))
+        ),
+        "turning the switch on with that URL"
+    );
+    assert_eq!(a.snapshot().network, Some(off), "nothing written");
     a.stop().await;
 }
 
@@ -1209,6 +1293,47 @@ async fn a_switch_off_during_a_restart_flush_binds_nothing() {
         bring_ups(&a),
         before,
         "no endpoint was bound after the switch went off"
+    );
+    assert_eq!(a.snapshot().endpoint, EndpointView::Off);
+    a.stop().await;
+}
+
+/// A switch-off saved while an endpoint start is in its bind is honoured once the bind ends: that endpoint is closed unused — no accept
+///   task, no dialing, never `Up`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_switch_off_during_a_start_s_bind_starts_nothing() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    // `Up` is published before the start is counted — sampled once the actor finished that start.
+    settled(&a).await;
+    let before = bring_ups(&a);
+    let (reached_tx, reached) = oneshot::channel();
+    let (release, release_rx) = oneshot::channel();
+    *lock(&a.core.bind_hold) = Some((reached_tx, release_rx));
+    // A port change restarts the endpoint; the new one's start is held once it bound …
+    a.patch_network(&NetworkPatch {
+        port: Some(Some(free_port())),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    tokio::time::timeout(PATIENCE, reached)
+        .await
+        .expect("the start reached its bind")
+        .unwrap();
+    // … while the switch goes off.
+    a.patch_network(&NetworkPatch {
+        enabled: Some(false),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    release.send(()).unwrap();
+    settled(&a).await;
+    // Counted after the accept task, the dialing, the window's endpoint-up and `Up` are installed — none of them ran.
+    assert_eq!(
+        bring_ups(&a),
+        before,
+        "no endpoint was started after the switch went off"
     );
     assert_eq!(a.snapshot().endpoint, EndpointView::Off);
     a.stop().await;

@@ -144,6 +144,9 @@ pub(crate) fn source(ops: Arc<FakeOps>) -> Arc<OnceLock<Arc<FakeOps>>> {
 
 impl TrustOps for Arc<FakeOps> {
     fn snapshot(&self) -> PeerSnapshot {
+        // The window is read before the state lock: `accept_incoming` takes the state lock under the window lock.
+        let now = self.state.lock().unwrap().now;
+        let accept_new = self.accept.with(|w| w.view(now));
         let state = self.state.lock().unwrap();
         PeerSnapshot {
             status: state.status.clone(),
@@ -170,7 +173,7 @@ impl TrustOps for Arc<FakeOps> {
                 .collect(),
             knocks: state.knocks.clone(),
             nearby: state.nearby.clone(),
-            accept_new: self.accept.with(|w| w.view(state.now)),
+            accept_new,
         }
     }
 
@@ -247,7 +250,9 @@ impl TrustOps for Arc<FakeOps> {
         let mut state = self.state.lock().unwrap();
         let before = state.network.clone();
         let merged = patch.applied_to(&before);
-        merged.check_for_endpoint().map_err(PeerError::Invalid)?;
+        merged
+            .check_for_endpoint(&before)
+            .map_err(PeerError::Invalid)?;
         state.network = merged;
         Ok(before)
     }
@@ -297,24 +302,28 @@ impl TrustOps for Arc<FakeOps> {
         id: &PeerId,
         shown: &str,
     ) -> Result<String, PeerError> {
-        let now = self.state.lock().unwrap().now;
-        self.accept.admit(generation, now, || {
-            self.hold();
-            let mut state = self.state.lock().unwrap();
-            let taken: Vec<&str> = state.peers.iter().map(|p| p.name.as_str()).collect();
-            let name = incoming_name(&taken, shown, id);
-            self.record(format!("acceptIncoming {name}"));
-            FakeOps::insert(
-                &mut state,
-                TrustedPeer {
-                    id: *id,
-                    name: name.clone(),
-                    address: None,
-                    permission: Permission::Mail,
-                },
-            );
-            Ok(name)
-        })
+        // The fake's time is read under the window lock, as the peer link reads its clock.
+        self.accept.admit(
+            generation,
+            || self.state.lock().unwrap().now,
+            || {
+                self.hold();
+                let mut state = self.state.lock().unwrap();
+                let taken: Vec<&str> = state.peers.iter().map(|p| p.name.as_str()).collect();
+                let name = incoming_name(&taken, shown, id);
+                self.record(format!("acceptIncoming {name}"));
+                FakeOps::insert(
+                    &mut state,
+                    TrustedPeer {
+                        id: *id,
+                        name: name.clone(),
+                        address: None,
+                        permission: Permission::Mail,
+                    },
+                );
+                Ok(name)
+            },
+        )
     }
 
     fn regenerate(&self) -> Result<Regenerated, PeerError> {

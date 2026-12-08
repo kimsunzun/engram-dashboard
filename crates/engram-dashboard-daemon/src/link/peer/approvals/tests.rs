@@ -7,7 +7,7 @@ use engram_dashboard_transport::testing::ManualClock;
 
 use super::*;
 use crate::ask_user::fakes::{
-    eventually, next_dialog, no_dialog, FakeApp, FakeDialogs, FakeLanguage, Shown,
+    eventually, next_dialog, no_dialog, FakeApp, FakeDialogs, FakeLanguage, Shown, PATIENCE,
 };
 use crate::ask_user::{NoAppRoute, DIALOG_RATE};
 use crate::link::peer::testing::{pc, source, FakeOps};
@@ -2183,7 +2183,16 @@ fn an_approve_racing_a_close_adds_only_when_it_passed_the_window_first() {
             .add_entered
             .load(std::sync::atomic::Ordering::SeqCst)
     });
-    close_window(&rig);
+    // Bounded: an add held under the window's lock would block this close for good.
+    let (closed_tx, closed) = std::sync::mpsc::channel();
+    let ops = rig.ops.clone();
+    std::thread::spawn(move || {
+        ops.accept.with(AcceptWindow::close);
+        let _ = closed_tx.send(());
+    });
+    closed
+        .recv_timeout(PATIENCE)
+        .expect("the close did not wait for the add — the window's lock is not held across it");
     release.send(()).unwrap();
     assert_eq!(
         answering.join().unwrap(),

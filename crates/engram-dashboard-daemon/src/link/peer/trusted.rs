@@ -175,13 +175,20 @@ impl NetworkSettings {
         Ok(())
     }
 
-    /// Each helper URL — also one kept while its method is off — through the link adapter's own parse for its role (transport
-    ///   `iroh::check_relay_url` / `check_lookup_url`).
+    /// The helper URLs these settings would write over `before`, through the link adapter's own parse for each role (transport
+    ///   `iroh::check_relay_url` / `check_lookup_url`): each one the endpoint will use (the switch and its method on), and each one this
+    ///   write changes. An unchanged URL the endpoint will not use is not checked, so a stored one the adapter refuses never blocks a
+    ///   change that leaves it unused — its method off or the switch off.
     ///   ★Run on writes, not on load★: a later adapter or `url` upgrade that parses more strictly must not turn a stored list corrupt
     ///   (peers dropped, settings reset) — the store calls it when the settings change, and the endpoint build is where a stored setting
     ///   the adapter refuses shows up (an endpoint error).
-    pub(crate) fn check_for_endpoint(&self) -> Result<(), String> {
-        check_helpers(Some(&self.relay), Some(&self.address_lookup))
+    pub(crate) fn check_for_endpoint(&self, before: &NetworkSettings) -> Result<(), String> {
+        let relay =
+            ((self.enabled && self.relay_on) || self.relay != before.relay).then_some(&self.relay);
+        let lookup = ((self.enabled && self.lookup_on)
+            || self.address_lookup != before.address_lookup)
+            .then_some(&self.address_lookup);
+        check_helpers(relay, lookup)
     }
 }
 
@@ -886,14 +893,36 @@ mod tests {
         network.port = Some(0);
         assert!(network.check().is_err());
         network.port = None;
+        let stored = network.clone();
         network.relay = Helper::Url("https://relay.example.net".to_string());
         network.address_lookup = Helper::Url("https://dns.example.net/pkarr".to_string());
-        assert!(network.check_for_endpoint().is_ok());
+        assert!(network.check_for_endpoint(&stored).is_ok());
         // Built around the parser (as a hand-edited file could be): the adapter's own parse still refuses it — but only the endpoint
         //   check, never the read rule.
         network.relay = Helper::Url("https://999.999.999.999".to_string());
-        assert!(network.check_for_endpoint().is_err());
+        assert!(
+            network.check_for_endpoint(&stored).is_err(),
+            "a URL this write changes"
+        );
         assert!(network.check().is_ok());
+        // Kept unchanged it is checked only while the endpoint uses it — the switch and its method on.
+        network.enabled = true;
+        let kept = network.clone();
+        assert!(
+            network.check_for_endpoint(&kept).is_ok(),
+            "kept while relay is off"
+        );
+        network.relay_on = true;
+        assert!(
+            network.check_for_endpoint(&kept).is_err(),
+            "relay turned on"
+        );
+        let used = network.clone();
+        network.enabled = false;
+        assert!(
+            network.check_for_endpoint(&used).is_ok(),
+            "the switch turned off, relay left on"
+        );
     }
 
     #[test]

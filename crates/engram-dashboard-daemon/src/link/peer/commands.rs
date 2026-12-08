@@ -1098,7 +1098,7 @@ fn patch_of(
         ));
     };
     let merged = patch.applied_to(current);
-    merged.check_for_endpoint().map_err(|why| {
+    merged.check_for_endpoint(current).map_err(|why| {
         CommandError::invalid_argument(format!("the link refuses that server: {why}"))
     })?;
     Ok(patch)
