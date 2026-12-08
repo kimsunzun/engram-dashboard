@@ -1,7 +1,7 @@
 # ADR-0469: The runtime store installs pinned Node and adapters offline from tarballs it verified
 
-- Status: Accepted (2026-12-07, basis: S52.4 plan revision 7 after a full TRD review (Claude lead + Codex), accepted by the user at the rework cap with 「고치고 바로 시작 (권장)」; the override and proxy defaults are still to be confirmed by the user) · partly replaced by ADR-0472 (the daemon downloads Node and the pinned adapters)
-- Related: ADR-0264, ADR-0437, ADR-0439, ADR-0449, ADR-0452, ADR-0453 · Amended by ADR-0472 (the daemon downloads Node and the pinned adapters)
+- Status: Accepted (2026-12-07, basis: S52.4 plan revision 7 after a full TRD review (Claude lead + Codex), accepted by the user at the rework cap with 「고치고 바로 시작 (권장)」; the override and proxy defaults are still to be confirmed by the user) · partly replaced by ADR-0472 (the daemon downloads Node and the pinned adapters) · partly replaced by ADR-0473 (Store layout)
+- Related: ADR-0264, ADR-0437, ADR-0439, ADR-0449, ADR-0452, ADR-0453 · Amended by ADR-0472 (the daemon downloads Node and the pinned adapters) · Amended by ADR-0473 (Store layout)
 
 ## Context
 S52.5 runs the claude and codex ACP adapters on a Node the app manages (PRD D1: the daemon downloads Node and the pinned adapters; the adapters run the user's installed CLI). S52.4 builds the store that downloads, verifies and installs them, with no UI. The parent TRD said "install with `npm ci --ignore-scripts`". Three TRD review rounds in a row then found a new way for npm to resolve or fetch outside the pinned set (lock entries, then `package.json`, then version satisfaction and missing bundled children), and a fourth found that npm can run `git ls-remote` for hosted-git shorthand even with `--offline`.
