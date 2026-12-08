@@ -1,59 +1,52 @@
-# Handoff: S41 Reference Graph — U1–U4a + edge fix committed (QA pending); next = U4b referenceGraph.show, then one full QA
+# Handoff: S25 library screen — spec-brief UI review in progress (figures 1–6 reviewed, 7–12 left); PRD/TRD not yet synced with the 12-06..09 decisions
 
 ## Know first
-- Branch **v0.5.0/feat/structure-viewer** (worktree I:/Engram/apps/engram-dashboard-wt1), HEAD cf24ad75, 0 ahead / 0 behind origin at save (this handoff commit makes it 1 ahead, unpushed). Not merged to master.
-- Protocol version is now **9** (U2): an app built from this branch needs a daemon built from this branch.
-- A **preview app is still running** (isolated data dir, not the user's): app PID 25176, daemon PID 9208, vite PID 29524 (npm wrapper chain 22300 → 29444 → 29524), CDP 9223, data = C:/Users/kimsunzun/AppData/Local/Temp/claude/5e8357076cb62dd9/63b29430-7cf4-4f53-ba1d-bf298f46d438/scratchpad/s41-view/data. Cleanup, in this order, after checking each ExecutablePath: `MSYS_NO_PATHCONV=1 taskkill /PID 25176 /T /F` · `taskkill /PID 9208 /F` · `taskkill /PID 29524 /F` (then 29444, 22300 if alive). Scratch folder C:/Users/kimsunzun/AppData/Local/Temp/claude/5e8357076cb62dd9/63b29430-7cf4-4f53-ba1d-bf298f46d438/scratchpad/s41-view can go to the recycle bin afterwards.
-- User agreed process changes for this topic (2026-11-29): one re-review round max; **full QA once after U4** (each unit committed "QA pending"); small 1–2 line UI tweaks may be done by main directly (small-fix path, review batched).
-- Not ours: src-tauri/bindings/*.ts line-ending noise, untracked .claude/explain/.
+- **Branch `v0.5.0/feat/library-screen` is local only — never pushed.** 36 commits ahead of origin/master, 216 behind (master moved a lot). Merge or rebase origin/master before any code work.
+- The work is still the **design-review stage** (CLAUDE.md order: user decision → TRD → user decision → code). No code written. The user is reviewing `docs/process/S25-preset-library/spec-brief.html` figure by figure.
+- **User standard (repeated, firm):** every user-visible UI behaviour must be backed by an industry convention found in **source code or official docs**, researched **in one batch before showing**; memory is not evidence. Answer UI questions from `docs/research/` first; if a point is unresearched, research it (source-first) before recommending — never propose from memory. Also: talk with prior knowledge loaded; short answers; draw (ASCII/HTML) when asked "어떻게".
+- **Mocks show only real UI** (no explanation text inside mocks; explanations in numbered callouts). Design page = consolidated current design, no change history.
+- The decisions of this review are in `docs/process/S25-preset-library/screen-decisions-log.md` (each with the user's words). **PRD/TRD are synced only up to the 12-05 OD1–OD11 fold** (commit 1a5ae62b + a few edits); everything dated 12-06..09 in the log is in the HTML but NOT in prd.md/trd.md.
+- wt3 (`v0.5.0/feat/agent-harness-plugins`, S52, not merged) changes what S25 shows: backend → harness (ADR-0448: preset key `harness:`, `preset.setHarness`), harness ids from `harness.list` (ADR-0441), shared bottom-right background-work popup (ADR-0452, T-164). S25 edition 2 depends on ADR-0452.
 
 ## One-line state · next first action
-S41 = read-only "Reference Graph" slot (agents → presets → items graph). Done and committed: U1 daemon query `library.referenceGraph` (76eacdb5), U2 `LibraryChanged` signal + frontend bus path (e2029e4c), U3 slot kind `ReferenceGraph` + menu "Open reference graph" (e0707a6b), U4a viewer in src/slots/reference-graph/ (0ed04036), edge fix — edges follow dagre's route as a B-spline like mermaid (cf24ad75, review pending). User looked at the running app: "전체적으로 괜찮아 보이긴 했었는데", fine-tuning later.
-**Next:** U4b = `referenceGraph.show` (TRD §5 draft 9 — last-touched viewer kept in shell memory, resolve target first, shell holds one pending request per slot, typed CONFLICT/NOT_FOUND through the view-command bridge, monotonic deadline on the open-slot change) → review (include the batched edge-fix commit cf24ad75 and T-136 eff8ee8c) → one full QA (qa.md table: full regression + GUI; include: CLI write produces library-changed frame; themes dark/light/e-ink; real window-focus/visibility triggers; 10 agents with default preset fan-in screenshot) → TRD Implemented + README/tracking updates → integrate (push → CI → --no-ff merge; ask before master push).
+Reviewing spec-brief: figures 1–6 discussed and updated; the user was looking at the relink popover (figure 5 scene) when stopping. **Next:** (1) apply the two pending HTML edits below, (2) reopen the HTML and continue the review from figure 7 (block window) onward, (3) after the review ends, sync PRD/TRD with the decisions log in one pass (delegate), then TRD review → user decision → code.
+Pending HTML edits (decided, not drawn yet): selection/focus row states per industry default (subtle fill for selection, 1px outline for keyboard focus, faint hover — VS Code listWidget.ts) across figures; a small scene for the hover-revealed "All ▾" harness chip on an unrestricted row.
 
-## Repo state (measured at save, 14:23)
-- HEAD cf24ad75 on v0.5.0/feat/structure-viewer, equal to origin. Uncommitted of ours: none.
-- Engram repo (I:/Engram, local only, no push by convention): feedback commits 4239eea, 462e3b4, (deep-trigger row), 6b8476c this session.
+## Repo state (measured 2026-12-09 04:00)
+- Worktree I:/Engram/apps/engram-dashboard-wt1, branch `v0.5.0/feat/library-screen`, HEAD `316954e0` (+ this handoff commit), no upstream, 36 ahead / 216 behind origin/master.
+- Uncommitted of ours: none. Untracked: `.claude/explain/` (old files not ours + `2026-12-09-selection-focus-states.html`, a throwaway comparison page — keep or drop). `src-tauri/bindings/*.ts` line-ending noise is not ours.
+- Engram repo (I:/Engram, local only): feedback rows committed to `core/claude-global-shared/skills/engram-explain/feedback.md` (12-06, 12-08, 12-09).
+- Old branch `v0.5.0/feat/structure-viewer` has an unpushed handoff commit fb2e4164 (branch already merged) — harmless.
 
 ## Verification state
-- Per unit (coders ran): asset-library 992, agent 1994, daemon lib + control_agent 770, shell lib_unit 1501, layout_commands 158, daemon help 22, CLI help 11, protocol 132, vitest 2973 (+ reference-graph folder 79 after edge fix), tsc clean, cargo fmt clean, npm run build ok, licence generation ok.
-- Reviews: PRD+TRD deep 9 rounds PASS (2 rare show cases accepted as known limits); U1 full PASS; U2 full PASS; U3 light FIX→fixed (main diff check); U4a full FIX→fixed→PASS (one round). Edge fix: **not reviewed** (review pending, batched with U4b).
-- Seen in the running app: graph renders (17 nodes / 18 edges, no banner) with seeded data; edge fix removes the edge-behind-node look (screenshots C:/Users/kimsunzun/AppData/Local/Temp/claude/5e8357076cb62dd9/63b29430-7cf4-4f53-ba1d-bf298f46d438/scratchpad/s41-view/graph*.png).
-- **Not verified:** full QA (none run yet); real daemon round trip of busCommand / library-changed; themes light/e-ink; minimap fitted handling, keyboard Enter/Space in the real app; Tauri focus/IntersectionObserver triggers; 10-agent fan-in; Unix branches.
-- Rerun: `npx vitest run src/slots/reference-graph`; Rust per qa.md "모듈별 명령".
+- Docs only this session (PRD, TRD, tracking, research, spec-brief.html). No build, no tests. Every HTML change was checked by headless Edge screenshots (worker + main spot checks).
+- Not verified: anything Unreal-specific (Epic docs returned empty); block window as a separate OS window (unmeasured, TRD says so); "8 rows" picker height is arithmetic from react-select 300px.
+- Re-check command: open `docs/process/S25-preset-library/spec-brief.html`; screenshot: `"C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" --headless=new --disable-gpu --hide-scrollbars --virtual-time-budget=5000 --window-size=1100,30000 --screenshot=<png> file:///<path>`.
 
 ## Failed approaches (do-not)
-- Edges drawn with React Flow default curves (the official React Flow dagre example does this) → rank-skipping edges pass behind nodes. Catmull-Rom through dagre points with forced horizontal ends → S-curls. Use the B-spline (control points) as mermaid does.
-- Reviews: do not run TRD reviews at deep for ordinary dependency adds; rare recoverable timing cases are 권장, not must (feedback filed). Codex kept producing new cross-window timing cases until `show` became send-and-return.
-- REPL: `$` templates eat PowerShell `$var` / `$c[0]` (the hook then blocks the command) — write .ps1 files or avoid `$` in PowerShell one-liners.
-- U3 TRD assumed three control-slot lists; code already has one allowlist `isContentSlot` — only `hideOn` names the kind.
+- Applying convention findings whose evidence was memory/미확인 (first 37-item batch) → the user had to re-ask item by item. Only source- or doc-quoted findings go into drawings.
+- A one-item "…" menu holding Revert; "will be skipped" badge; "common" chips on every row; listing all user presets in a dropdown; Built-in/Library group headers in the settings picker — all rejected after research.
+- Naming the shipped original and the user copy `builtin` vs `built-in` (made-up hyphen distinction) — rejected; Orca `resources` layout disliked by the user; embedding originals in the exe disliked. **Folder layout/naming of the built-in original vs editable copy is still OPEN** (research: `docs/research/default-content-folder-naming-2026-12-08.md`, `builtin-original-and-user-copy-layout-2026-12-07.md`).
+- GitHub code search hits rate limits — workers should sparse-clone (clones under the session scratchpad, gone next session) or use raw.githubusercontent.com.
+
+## Resume command
+`git -C I:/Engram/apps/engram-dashboard-wt1 log --oneline -12 && start docs/process/S25-preset-library/spec-brief.html`
 
 ## Decisions
-User:
-- Next topic · (묻지 않음) read-only structure viewer before editing UI · 없음 · 「전체 스킬셋이 한눈에 보여야되잖아 … 편집 UI는 그 담에 하자」.
-- Click behaviour · 상황: the user said "click focuses one" · A dim rest ★ / B hide rest · 「니 추천대로」 · 같음 · 조건: double-click = hide rest (focus mode).
-- Search · 상황: highlight vs filter split among peers · A highlight+fit ★ / B hide · 「A가 맞아보이는데」 · 같음.
-- Problems-only toggle · 상황: no peer has it · 빼기 ★ / 두기 · 「ㅇㅇ 빼고」 · 같음.
-- Depth sliders · 상황: nesting shallow, no limit in code · 빼기 ★ / 두기 · 「ㅇㅇ」 · 같음.
-- Live update · 상황: S25 had "no broadcast" · push on write + Refresh ★ / polling · 「유저가 버튼을 누르거나 llm이 수정할때 쏘는」 · 같음 · ADR-0426.
-- Relayout behaviour · 상황: peers (Nx, Kiali) re-layout · B re-layout + anchor ★ / A keep positions · 「B안으로 하되」 · 같음 · 조건: 「관례 확인해보고 우리랑 비슷하면 그렇게 구현하자」.
-- Unused items · 보여주기 ★ / 숨기기 · 「A를 하고 끄는걸 추가하고」 · 같음.
-- Default preset shown · 보여주기 ★ / 숨기기 · 「ㅇㅇ 보여줘야지」 · 같음 · 조건: on/off UX later.
-- D1 slot extension · 상황: ~15 touch points either way · A1 generic plugin kind ★ / A2 hard-coded · 「나머지 하드코딩으로 놔두드니 … 한꺼번에 바꾸는게 좋아보이는데」 · 갈림 · ADR-0428 (existing kinds already shipped in v0.4.0 — conversion must read them).
-- No DLL now · 상황: crash would kill daemon + agents · in-tree pair ★ / DLL · 「A로 간다고 치고」 · 같음.
-- Naming · (묻지 않음) "structure" reads as struct · 「네이밍은 니 맘대로해. llm이 잘 따를만한걸로」 · — · → referenceGraph everywhere.
-- show reach · 상황: two open viewers must not both change · last-touched viewer ★ · 「ㅇㅇ 반영해」 · 같음.
-- Popups top layer · (묻지 않음) · 「슬롯안에서 하는건 슬롯안에 사이즈 … 팝업으로 호출되는건 정상적인 사이즈로」 · — · ADR-0429 (tooltips clip — ADR-0431).
-- Rare show cases accepted · A accept ★ / B guard · 「받아들이고 넘어가는건 맞고」 · 같음.
-- T-136 warn · 올리기 ★ / 안 함 · 「ㅇㅇ 올려도됨」 · 같음 · 조건: 「단순히 올리는거면 나한테 묻지 않아도될듯」.
-- T-137 · 그대로 ★ / 바꾸기 · 「따로 건들지마」 · 같음.
-- QA timing · A once after U4 ★ / per unit · 「A로 진행해」 · 같음.
-- Edge routing · 상황: confirmed practice (mermaid, dagre-d3, webknossos) · dagre route ★ / ELK · 「관례에 맞게 처리해」 · 같음 · then B-spline 「ㅇㅇ 바꿔」.
-- Node dragging · 상황: peers unconfirmed; re-layout resets in React Flow/Cytoscape · drag (session-only) ★ / none · 요지: user asked whether peers have pin/drag and noted it would reset anyway · 미정 — revisit after U4b if still wanted.
-Main:
-- Graph assembled in the daemon (ADR-0427), bare signal, `library.referenceGraph` + `referenceGraph.show`, React Flow + dagre (MIT), `item-ambiguous` refusal (ADR-0427 amends ADR-0386), mount-state rules for unusable mounts, T-139 held, `isContentSlot` kept (no isControlSlot helper), labels sentence style ("Open reference graph" / "Reference graph").
-Open: node dragging (above); default-preset edges drawn thin/dim — user questioned it (users may ask why it is grey) but also sees the clutter risk with many agents; main suggested keeping it dim + a legend entry "Default preset (auto)" — user: talk later; U4b; full QA; layout fine-tuning later (user); tracking updates for T-135/T-136/T-137/T-139 + T-109 note (existing kinds shipped) fold into the TRD-implemented commit.
+User (full lines with words: `screen-decisions-log.md`; key ones):
+- OD1–OD11 closed 12-05 (⚠ warning category; built-in shown; mounts on screen; English new names; no screen toggle — plugin-shaped, align with S52; graph links both ways; no folder watching; row ⟳ + ADR-0452 popup; Presets… only for agents taking presets; ask on reference-breaking delete listing all referrers; default row plain).
+- Built-in mount renamed engram → `built-in`, unlocked/editable, set apart by its own icon (no separator after re-audit), update keeps user-edited files (Orca-style hash compare; T-84 condition), "Restore default"/"Restore deleted defaults"; Copy button removed.
+- Mount Remove: short confirm for healthy mounts; ⚠ mounts removed at once. Mount state label "(missing)" etc. + tooltip.
+- New ▸ adds "New hooks.json" (not on mount rows). Settings "Preset attached to new agents": label "Default (built-in)", popup None · Default + search for user presets (no full list), select closes, ~8 rows + scroll, 100 rendered, description "Attached automatically to every new agent…".
+- Graph header button kept (slot has nothing to right-click) + right-click entries.
+- Preset editor: [↶][↷][Save] (Grafana order), no Revert button; drafts never prompt (switch preset, close slot, quit — tray app); unsaved overview: small dot on slot tab, "N unsaved ▾" in tree header with Save All / Discard All; ⚠ explained by tooltip.
+- Harness targeting: multi-select include list (preset `harness:` becomes a list — server change, unshipped format), chip only on restricted rows, chip click → checkbox popover with "All harnesses", hover/focus reveals faint "All ▾"; word "harness".
+- Row states: industry default (VS Code). Search results replace the list; Refs kept; plain empty states. Agent tree: keep current design; improvement topic later (T-170).
+- Tracking added: T-168 slot menus tuning, T-169 Rust clock traits, T-170 agent tree improvement.
+Main: convention batch + re-audit applied to the HTML (titles "<content> - <agent> - Engram", flat trash, restore auto-rename "(2)", "Delete anyway" with Cancel default, header icon buttons Add folder/Refresh, nested preset severity mark, relink header "Replace X with…"); shared search-picker component for add / relink / settings; save-model research files written.
+Open: built-in original vs copy folder layout/naming; restore suffix "(2)" vs ADR-0386 "(1)" (worker flagged); PRD/TRD sync; review of figures 7–12 not finished; TRD steps 11/12a/13 still "Re-review needed".
 
 ## References
-- docs/process/S41-structure-viewer/{prd.md, trd.md (draft 9 + review record), trd.html}; ADR-0426..0429, 0431; docs/reference/structure/reference-graph.md (touch-point list); docs/reference/structure/asset-library.md; .claude/skill-bindings/qa.md + qa-verify.md (GUI recipe).
-- Review/brief material (git-excluded): .review-s41/ (u1, u2, u3, u4a bundles; U4b design slice not written yet — cut TRD §5).
+- `docs/process/S25-preset-library/spec-brief.html` (the page under review), `screen-decisions-log.md`, `prd.md` §5-3, `trd.md` §1-9 · §1-10 · §5-4.
+- Research (this review): `docs/research/s25-ui-conventions-*-2026-12-08.md`, `s25-reaudit-*-2026-12-09.md`, plus picker/default/builtin/remove/save files dated 2026-12-05..09.
+- wt3: `../engram-dashboard-wt3/docs/process/S52-agent-harness-plugins/` (trd-harness-id.md), ADR-0441, 0448, 0452 on branch `v0.5.0/feat/agent-harness-plugins`.
