@@ -650,10 +650,10 @@ details.ref[open] summary{margin-bottom:10px}
   <figure id="f14">
   <figcaption><span class="fno">그림 5</span>프리셋 편집 칸 — 고친 것은 Save 전까지 초안이다. ⛔ 빨강은 실행을 막고, ⚠ 노랑은 건너뛴다.</figcaption>
   <div class="two">
-    <div class="scroll"><div class="win" style="min-width:470px" role="img" aria-label="Library 1 오른쪽 칸의 리뷰어 편집 칸. 탭과 이름에 저장 안 됨 표시, 강조색 Save 단추 하나, 문제 목록, Presets · Instructions · Skills · Hooks · Settings · Folders 칸. Save 단추에 툴팁, 첫 ⚠ 줄에 툴팁.">
+    <div class="scroll"><div class="win" style="min-width:470px" role="img" aria-label="Library 1 오른쪽 칸의 리뷰어 편집 칸. 탭과 이름에 저장 안 됨 표시, 되돌리기 · 다시 하기 아이콘 단추(다시 하기는 흐림)와 강조색 Save 단추, 문제 목록, Presets · Instructions · Skills · Hooks · Settings · Folders 칸. Save 단추에 툴팁, 첫 ⚠ 줄에 툴팁.">
       <div class="wbar">Library 1 <span style="color:var(--accent)">●</span><span class="x">✕</span></div>
       <div class="ed">
-        <div class="edh"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span class="t">리뷰어</span><span class="dirty" title="Unsaved">●</span><i class="n">1</i><span class="refs">Used by 2 agents</span><span style="margin-left:auto;position:relative" class="btn pri hot">Save<div class="tip" style="width:auto;white-space:nowrap;right:0;top:22px">Save (Ctrl+S)</div></span><i class="n">9</i></div>
+        <div class="edh"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span class="t">리뷰어</span><span class="dirty" title="Unsaved">●</span><i class="n">1</i><span class="refs">Used by 2 agents</span><span style="margin-left:auto;display:inline-flex;align-items:center;gap:6px"><span style="display:inline-flex;gap:2px"><span class="btn gbtn" style="padding:3px 4px" aria-label="Undo"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color:var(--app-text)"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></g></svg></span><span class="btn gbtn" style="padding:3px 4px;opacity:.4" aria-label="Redo" aria-disabled="true"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color:var(--app-text)"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></g></svg></span></span><span style="position:relative" class="btn pri hot">Save<div class="tip" style="width:auto;white-space:nowrap;right:0;top:22px">Save (Ctrl+S)</div></span></span><i class="n">9</i></div>
         <div class="plist" aria-label="Problems">
           <div class="pl b">⛔ <span>Two skills named review — review · 공용 규칙 › 팀/review</span></div>
           <div class="pl b">⛔ <span>strict — YAML syntax error, line 12</span></div>
@@ -688,7 +688,7 @@ details.ref[open] summary{margin-bottom:10px}
     <div class="col">
       <div class="caps" style="grid-template-columns:1fr">
         <span><i class="n">1</i>● 저장 안 됨 (슬롯 탭에도). 초안은 셸 쪽 파일 — 앱을 끄거나 죽어도 ●와 함께 돌아온다</span>
-        <span><i class="n">9</i>단추는 Save 하나 — 고친 게 있으면 강조색 (Ctrl+S). 저장 안 한 수정은 Ctrl+Z로 한 단계씩 되돌림 · 통째로 버리기 = 닫을 때 「Don't Save」</span>
+        <span><i class="n">9</i>Save — 고친 게 있으면 강조색 (Ctrl+S). ↶ ↷ = 되돌리기 · 다시 하기 (Ctrl+Z · Ctrl+Shift+Z), 할 게 없으면 흐리게 · Save 왼쪽에 붙임 (Grafana 방식). 통째로 버리기 = 닫을 때 「Don't Save」</span>
         <span><i class="n">2</i>문제 목록은 초안 기준. 누르면 그 줄로 스크롤 · 포커스 · 깜빡임</span>
         <span>⛔ = 실행 막힘 — 깨진 파일 · 같은 이름 스킬 · 못 쓰는 마운트</span>
         <span>⚠ = 실행 때 건너뜀 (툴팁으로 설명)</span>
