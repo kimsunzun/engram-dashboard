@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+use engram_dashboard_base::testing::wait_until;
+
 use engram_dashboard_agent::backend::{AgentBackend, InputEncoder, ShellBackend};
 use engram_dashboard_agent::output_core::{OutputCore, TurnWiring};
 use engram_dashboard_agent::session::AgentSession;
@@ -134,14 +136,22 @@ fn submit_byte_lands_in_its_own_read_even_when_the_body_takes_many_write_cycles(
     let script = "\
 $stdin=[Console]::OpenStandardInput();\
 $out=New-Object System.IO.StreamWriter([Console]::OpenStandardOutput());\
+$out.WriteLine('READY');$out.Flush();\
 $buf=New-Object byte[] 8192;\
 while(($n=$stdin.Read($buf,0,$buf.Length)) -gt 0){\
 $out.WriteLine(\"READ $n $($buf[$n-1])\");$out.Flush();\
 Start-Sleep -Milliseconds 10}";
-    let perl = "$|=1; while (($n = sysread(STDIN, $b, 8192)) > 0) { \
+    let perl = "$|=1; print \"READY\\n\"; while (($n = sysread(STDIN, $b, 8192)) > 0) { \
 printf(\"READ %d %d\\n\", $n, ord(substr($b, -1))); select(undef, undef, undef, 0.01) }";
 
     let (session, sink) = session_over(common::script_child(script, ("perl", perl)));
+    // T-188: the write-confirmation wait starts at submit, so child startup stays out of it and a loaded machine's slow drain fits.
+    let session = session.with_input_flush_budget(Duration::from_secs(30));
+    assert!(
+        wait_until(Duration::from_secs(60), || sink.text().contains("READY")),
+        "the child did not report READY within 60 s. So far: {}",
+        tail(&sink.text())
+    );
 
     // ★Avoid multiples of 8192★: if it divides exactly, the body's last read ends exactly at the boundary and the CR may **by chance**
     //   ride alone — passing even with the defect (the oracle goes blind).

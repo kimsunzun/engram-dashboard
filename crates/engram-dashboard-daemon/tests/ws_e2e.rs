@@ -88,27 +88,32 @@ impl Client {
     }
 
     async fn next(&mut self) -> Option<Incoming> {
+        self.try_next().await.expect("recv timeout")
+    }
+
+    /// As [`Self::next`], but a receive that outlasts `NET_TIMEOUT` comes back as `Err` so the caller can report what it collected.
+    async fn try_next(&mut self) -> Result<Option<Incoming>, tokio::time::error::Elapsed> {
         loop {
-            let item = tokio::time::timeout(NET_TIMEOUT, self.ws.next())
-                .await
-                .expect("recv timeout")?;
+            let Some(item) = tokio::time::timeout(NET_TIMEOUT, self.ws.next()).await? else {
+                return Ok(None);
+            };
             match item {
                 Ok(Message::Text(t)) => {
                     let ev: AgentEvent =
                         serde_json::from_str(&t).expect("control JSON parse failed");
-                    return Some(Incoming::Event(ev));
+                    return Ok(Some(Incoming::Event(ev)));
                 }
                 Ok(Message::Binary(b)) => {
                     let f = decode_frame(&b).expect("binary frame decode failed");
-                    return Some(Incoming::Frame(
+                    return Ok(Some(Incoming::Frame(
                         f.agent_id,
                         f.epoch,
                         f.seq,
                         f.payload.to_vec(),
-                    ));
+                    )));
                 }
                 Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => continue,
-                Ok(Message::Close(_)) | Err(_) => return None,
+                Ok(Message::Close(_)) | Err(_) => return Ok(None),
                 Ok(Message::Frame(_)) => continue,
             }
         }
@@ -934,25 +939,47 @@ async fn case07_truncated_replay() {
     let id = spawn_shell_agent(&server);
     let epoch = server.manager.agent_epoch(id).unwrap();
 
-    // (~60–80B per line × 40000 ≈ 2.3–3MB → the 2MB ring's oldest gets pushed above 0.) The loop in the agent shell's own syntax.
+    // The ring evicts past 4096 entries or 2MB; PTY reads coalesce into up to 4KB under load, so then only the byte limit
+    //   evicts (~58B per line before terminal escapes × 80000 ≈ 4.6MB). The loop in the agent shell's own syntax, then an end
+    //   marker spelled so the echoed command line does not contain it.
     #[cfg(windows)]
-    let flood: &[u8] = b"for /L %i in (1,1,40000) do @echo TRUNCATE_LINE_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\n";
+    let flood: &[u8] = b"for /L %i in (1,1,80000) do @echo TRUNCATE_LINE_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\necho TRUNC^_DONE\r\n";
     #[cfg(not(windows))]
     let flood: &[u8] =
-        b"i=1; while [ $i -le 40000 ]; do echo TRUNCATE_LINE_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXX $i; i=$((i+1)); done\n";
+        b"i=1; while [ $i -le 80000 ]; do echo TRUNCATE_LINE_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXX $i; i=$((i+1)); done; echo TRUNC_\"\"DONE\n";
     server
         .manager
         .write_stdin(id, flood, InputOrigin::User)
         .unwrap();
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    // T-188: waits on output progress, not a fixed deadline — a loaded machine needs most of the flood before the byte limit evicts.
+    let hang_guard = std::time::Instant::now() + Duration::from_secs(300);
+    let mut newest = None;
+    // The stall clock runs from the first output seen; until then only the hang guard covers a slow shell startup.
+    let mut last_progress = std::time::Instant::now();
     loop {
         let snap = server.manager.get_snapshot(id).unwrap();
-        if snap.first().map(|c| c.seq).unwrap_or(0) > 0 && snap.len() >= 10 {
+        let oldest = snap.first().map(|c| c.seq).unwrap_or(0);
+        if oldest > 0 && snap.len() >= 10 {
             break;
         }
-        if std::time::Instant::now() >= deadline {
-            panic!("timeout waiting for ring eviction (oldest>0)");
+        let joined: Vec<u8> = snap.iter().flat_map(|c| c.data.iter().copied()).collect();
+        if joined.windows(10).any(|w| w == b"TRUNC_DONE") {
+            panic!(
+                "the flood finished (TRUNC_DONE) without ring eviction: oldest seq {oldest}, {} entries, {} bytes",
+                snap.len(),
+                joined.len()
+            );
+        }
+        let seen = snap.last().map(|c| c.seq);
+        if seen != newest {
+            newest = seen;
+            last_progress = std::time::Instant::now();
+        } else if newest.is_some() && last_progress.elapsed() >= Duration::from_secs(10) {
+            panic!("output stalled before ring eviction: newest seq {newest:?} unchanged for 10 s (oldest seq {oldest})");
+        }
+        if std::time::Instant::now() >= hang_guard {
+            panic!("hang guard: no ring eviction within 300 s (newest seq {newest:?})");
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -2486,26 +2513,40 @@ async fn wait_replay_complete(c: &mut Client, id: Uuid) {
     }
 }
 
-/// Collects the frame seqs of an id, stopping when the marker appears in the payload (including that frame's seq).
+/// Collects the frame seqs of an id, stopping when the marker appears in its output so far (including that frame's seq).
+// T-188: a deadlock (nothing arrives) is caught by the per-receive NET_TIMEOUT; the 300 s guard only stops a stream that never sends the marker.
 async fn collect_frame_seqs_until_marker(c: &mut Client, id: Uuid, marker: &str) -> Vec<u64> {
+    let hang_guard = std::time::Instant::now() + Duration::from_secs(300);
     let mut seqs = Vec::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while std::time::Instant::now() < deadline {
-        match c.next().await {
-            Some(Incoming::Frame(aid, _, seq, payload)) if aid == id => {
+    let mut tail = Vec::new();
+    loop {
+        if std::time::Instant::now() >= hang_guard {
+            panic!(
+                "hang guard: marker '{marker}' not seen within 300 s while messages kept arriving (collected {} frames)",
+                seqs.len()
+            );
+        }
+        match c.try_next().await {
+            Ok(Some(Incoming::Frame(aid, _, seq, payload))) if aid == id => {
                 seqs.push(seq);
-                if String::from_utf8_lossy(&payload).contains(marker) {
+                // Matched across frames — a marker split across two frames still counts; only a marker-length tail is kept.
+                tail.extend_from_slice(&payload);
+                if tail.windows(marker.len()).any(|w| w == marker.as_bytes()) {
                     return seqs;
                 }
+                tail.drain(..tail.len().saturating_sub(marker.len() - 1));
             }
-            Some(_) => continue,
-            None => break,
+            Ok(Some(_)) => continue,
+            Ok(None) => panic!(
+                "connection closed before marker '{marker}' arrived (collected {} frames)",
+                seqs.len()
+            ),
+            Err(_) => panic!(
+                "nothing received for {NET_TIMEOUT:?} before marker '{marker}' arrived (collected {} frames)",
+                seqs.len()
+            ),
         }
     }
-    panic!(
-        "timeout/close before marker '{marker}' arrived (collected {})",
-        seqs.len()
-    );
 }
 
 async fn collect_frames_until_marker(c: &mut Client, id: Uuid, marker: &str) -> Vec<Vec<u8>> {
