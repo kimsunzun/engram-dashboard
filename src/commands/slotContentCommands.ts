@@ -50,17 +50,6 @@ register({
   },
 })
 
-// ADR-0394: the PC list. Opening it is not a trust change — its actions are the human-only `peers.*` (peerCommands.ts).
-register({
-  id: 'slot.fill.peers',
-  title: () => t('slot.fillPeers'),
-  category: 'slot',
-  run: args => {
-    const { viewId, slotId } = requireCoords(args, 'slot.fill.peers')
-    return useViewStore.getState().setSlotContent(viewId, slotId, { type: 'peers' })
-  },
-})
-
 register({
   id: 'slot.fill.referenceGraph',
   title: () => t('slot.fillReferenceGraph'),
@@ -123,13 +112,12 @@ registerSlotMenu('empty', [
       { commandId: 'slot.fill.agentList', group: 'content', order: 10 },
       { commandId: 'slot.fill.usage', group: 'content', order: 30 },
       { commandId: 'slot.fill.referenceGraph', group: 'content', order: 40 },
-      { commandId: 'slot.fill.peers', group: 'content', order: 50 },
     ],
   },
 ])
 
 // ADR-0067: "Monitor agent" contribution — shown on empty·agent slots (assigns a running agent to the right-clicked slot).
-//   ★hideOn = ['agent_list','usage','reference_graph','peers','settings']★: on the source slot (tree), the usage slot, the reference graph slot, the PC list and the settings slot, "monitor an agent
+//   ★hideOn = ['agent_list','usage','reference_graph','settings']★: on the source slot (tree), the usage slot, the reference graph slot and the settings slot, "monitor an agent
 //   here" is meaningless (the content of those slots is itself UI). The universal '*' registration covers empty·agent together and only these types
 //   are taken out by subtraction (ADR-0065 hideOn — not an allowlist, keeps the common single source).
 registerSlotMenu('*', [
@@ -137,7 +125,7 @@ registerSlotMenu('*', [
     commandId: 'slot.assignRunningAgent',
     group: 'content',
     order: 5,
-    hideOn: ['agent_list', 'usage', 'reference_graph', 'peers', 'settings'],
+    hideOn: ['agent_list', 'usage', 'reference_graph', 'settings'],
   },
 ])
 

@@ -381,10 +381,8 @@ describe('layout.setSlotContent variant shape validation', () => {
     expect(setSlotContentSpy).not.toHaveBeenCalled()
   })
 
-  it('the removed kind preset_palette is refused by the whitelist', () => {
-    expect(() =>
-      run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'preset_palette' } }),
-    ).toThrow(/SlotContent variant/)
+  it.each(['preset_palette', 'peers'])('the removed kind %s is refused by the whitelist', type => {
+    expect(() => run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type } })).toThrow(/SlotContent variant/)
     expect(setSlotContentSpy).not.toHaveBeenCalled()
   })
 

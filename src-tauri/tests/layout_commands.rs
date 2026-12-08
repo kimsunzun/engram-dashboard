@@ -812,7 +812,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // TRD S21 usage-limit-slot §1-7 · TRD S21-storage §5-4 · §5-6 · §5-7 · §6-5 · §6-7 · TRD S26-window-chrome §3-2 · §4-5 · §5-3 · §6-1 · §6-6 · TRD S28 §4 · §7 · TRD S25-preset-library §5-2 1
     // 27: the `Peers` content kind (ADR-0394 — the PC list slot) in `layout.setSlotContent` and the `layout.get` rows.
     // 28: the `Settings` content kind and `settings_tab` of `layout.setSlotContent` · the `layout.get` rows · `settings.open` (ADR-0462).
-    assert_eq!(CATALOG_VERSION, 28);
+    // 29: the `Peers` content kind leaves `layout.setSlotContent` and the `layout.get` rows.
+    assert_eq!(CATALOG_VERSION, 29);
     assert_eq!(COMMAND_SPECS.len(), 37);
     assert_eq!(SettingsOpenArgs::SPEC.since, 28);
     for since in [
@@ -1877,25 +1878,32 @@ async fn slot_content_refuses_a_contradictory_pair() {
     assert_eq!(extra.code(), ErrorCode::InvalidArgument);
 }
 
-/// A retired kind is refused — the slot stays as it is.
-// ADR-0314
+/// A removed kind is refused — the slot stays as it is.
+// ADR-0314 (`PresetPalette`) · ADR-0060 (`Peers`)
 #[tokio::test]
-async fn slot_content_refuses_the_retired_preset_palette() {
+async fn slot_content_refuses_removed_kinds() {
     let (world, queue, receiver) = queued();
     let view = world.main_tabs().active;
     let slot = world.empty_slot(view);
-    let refused = error_of(
-        call(
-            &receiver,
-            &queue,
-            &world.mail,
-            "layout.setSlotContent",
-            json!({ "view_id": view.to_string(), "slot_id": slot.to_string(), "content": "PresetPalette" }),
-        )
-        .await,
-    );
-    assert_eq!(refused.code(), ErrorCode::InvalidArgument);
-    assert_eq!(world.content(view, slot), Some(SlotContent::Empty));
+    for content in ["PresetPalette", "Peers"] {
+        let mail = Mailbox::default();
+        let refused = error_of(
+            call(
+                &receiver,
+                &queue,
+                &mail,
+                "layout.setSlotContent",
+                json!({ "view_id": view.to_string(), "slot_id": slot.to_string(), "content": content }),
+            )
+            .await,
+        );
+        assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{content}");
+        assert_eq!(
+            world.content(view, slot),
+            Some(SlotContent::Empty),
+            "{content}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -2288,7 +2296,7 @@ async fn slot_content_places_a_settings_slot_and_only_settings_takes_settings_ta
         "{}",
         unknown.message()
     );
-    for content in ["Empty", "AgentList", "Usage", "ReferenceGraph", "Peers"] {
+    for content in ["Empty", "AgentList", "Usage", "ReferenceGraph"] {
         let other = refused(
             &receiver,
             &queue,

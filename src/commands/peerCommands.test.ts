@@ -1,5 +1,6 @@
-// peerCommands — the PC list slot's commands (ADR-0394): every trust action is human-only and off the bus, and each runs the
-// right daemon `peer.*` with the daemon's argument names. The screen that calls them is measured by `PeersSlot.test`.
+// peerCommands — the PC link UI's commands (ADR-0394): every trust action is human-only and off the bus, and each runs the
+// right daemon `peer.*` with the daemon's argument names. The screens that call them are measured by their own tests
+// (`slots/settings/pcLink/*.test.tsx`).
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,7 +12,7 @@ vi.mock('../api/clientFactory', () => ({ agentClient: client }))
 import './peerCommands' // side-effect: register
 import { getCommand, list, run, runAsHuman } from './registry'
 
-/** Every slot action that changes trust plus the slot's other writes. */
+/** Every UI action that changes trust plus the UI's other writes. */
 const HUMAN_ONLY = [
   'peers.add',
   'peers.rename',

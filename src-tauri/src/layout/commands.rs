@@ -72,13 +72,14 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 // Generation 27: the slot kind `Peers` joins `SlotContentKind` and the row `SlotKind` (ADR-0394).
 // Generation 28: the slot kind `Settings` joins `SlotContentKind` and the row `SlotKind`, `layout.setSlotContent` gains
 //   `settings_tab`, and `settings.open` joins the table (ADR-0462).
+// Generation 29: the slot kind `Peers` leaves `SlotContentKind` and the row `SlotKind` (ADR-0060 — a saved one is unknown content).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 28;
+    catalog_version: 29;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -98,14 +99,13 @@ declare_commands! {
     }
 
     /// What the slot holds — only `Agent` also takes `agent_id`, only `Usage` takes `show_claude` · `show_codex`, and only `Settings` takes `settings_tab`. `ReferenceGraph` = the asset library's reference graph (no fields).
-    /// `Peers` = the PC list (this user's other PCs; it shows the daemon's `peer.list` and is where the user answers trust requests). `Settings` = the settings screen.
+    /// `Settings` = the settings screen.
     enum SlotContentKind {
         Empty,
         Agent,
         AgentList,
         Usage,
         ReferenceGraph,
-        Peers,
         Settings,
     }
 
@@ -182,7 +182,6 @@ declare_commands! {
         AgentList,
         Usage,
         ReferenceGraph,
-        Peers,
         Settings,
         Unknown,
     }
@@ -613,7 +612,7 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     // ADR-0307
-    /// Changes what an area shows (content = Empty · Agent · AgentList · Usage · ReferenceGraph · Peers · Settings). Only with content=Agent give one of assign (name or id) | agent_id (id) — if not in the daemon roster,
+    /// Changes what an area shows (content = Empty · Agent · AgentList · Usage · ReferenceGraph · Settings). Only with content=Agent give one of assign (name or id) | agent_id (id) — if not in the daemon roster,
     /// NOT_FOUND and nothing changes. Only with content=Usage can show_claude · show_codex (whether to show that company) be given
     /// — an omitted field keeps the current value if that area is already Usage, otherwise true. Only with content=Settings can
     /// settings_tab (pc_connection) be given — omitted = pc_connection. To open settings, settings.open (reuses the first settings area, main window first).
@@ -934,7 +933,7 @@ declare_commands! {
     /// Reads the layout as one row per area — window number order → tab bar order → area order within the tab. With window (a window_id or a label within the same run ·
     /// numbers are not accepted) only that window, with agent (name or id) only the areas holding that agent (an empty list if in no area).
     /// Row = window · window_number · tab_index (position in that window's tab bar · from 0 — (window, tab_index) is the key grouping rows of the same
-    /// tab) · tab_name · tab_active (the tab visible in that window) · content (Empty · Agent · AgentList · Usage · ReferenceGraph · Peers · Settings · Unknown) ·
+    /// tab) · tab_name · tab_active (the tab visible in that window) · content (Empty · Agent · AgentList · Usage · ReferenceGraph · Settings · Unknown) ·
     /// agent (display name — omitted if unknown) · focused (the focused area within that tab — not the window · OS focus) · x · y · w ·
     /// h (normalized coordinates within the tab 0~1 — top-left is 0,0).
     /// ids = true also includes window_id · tab (the tab id other commands call view_id) · slot_id · agent_id (omitted by default —
@@ -2901,7 +2900,6 @@ fn row_of(row: rows::LayoutRow, ids: bool) -> LayoutRow {
             rows::SlotKind::AgentList => SlotKind::AgentList,
             rows::SlotKind::Usage => SlotKind::Usage,
             rows::SlotKind::ReferenceGraph => SlotKind::ReferenceGraph,
-            rows::SlotKind::Peers => SlotKind::Peers,
             rows::SlotKind::Settings => SlotKind::Settings,
             rows::SlotKind::Unknown => SlotKind::Unknown,
         },
@@ -3090,7 +3088,6 @@ fn slot_content(
         (SlotContentKind::ReferenceGraph, None) => {
             SlotContentWrite::Replace(SlotContent::ReferenceGraph)
         }
-        (SlotContentKind::Peers, None) => SlotContentWrite::Replace(SlotContent::Peers),
         // ADR-0462: only an openable tab is written (the refusal lists them).
         (SlotContentKind::Settings, None) => {
             let tab = settings_tab
@@ -3114,8 +3111,8 @@ fn slot_content(
 mod tests {
     use super::*;
 
-    /// ADR-0394: the PC list slot's trust actions are the webview's human-only commands — the shell table, which every agent
-    ///   can relay into, declares none of them (and no daemon `peer.*` name either).
+    /// ADR-0394: the PC link's trust actions are the webview's human-only commands — the shell table, which every agent can
+    ///   relay into, declares none of them (and no daemon `peer.*` name either).
     #[test]
     fn the_shell_table_declares_no_peer_command() {
         for spec in COMMAND_SPECS {

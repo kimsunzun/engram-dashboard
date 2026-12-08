@@ -97,9 +97,9 @@ describe('core content (slotContentCommands) routing', () => {
     run('slot.fill.usage', CTX)
     expect(vs.setSlotContent).toHaveBeenCalledWith('v1', 's1', { type: 'usage', show_claude: true, show_codex: true })
   })
-  it('slot.fill.peers → setSlotContent(…,{type:peers}) — opening the PC list is not a trust change, so it stays on the LLM surface', () => {
-    run('slot.fill.peers', CTX)
-    expect(vs.setSlotContent).toHaveBeenCalledWith('v1', 's1', { type: 'peers' })
+  it('the removed PC list slot has no fill command — no command, so the peers kind is never written from here', () => {
+    expect(() => run('slot.fill.peers', CTX)).toThrow(/unknown command id: 'slot\.fill\.peers'/)
+    expect(vs.setSlotContent).not.toHaveBeenCalled()
   })
 
   it('slot.createAgentHere: cwd picked in the dialog → spawnAgent → assignAgent(viewId, slotId, id)', async () => {
@@ -141,7 +141,6 @@ describe('core content (slotContentCommands) routing', () => {
       'slot.fill.agentList',
       'slot.fill.usage',
       'slot.fill.referenceGraph',
-      'slot.fill.peers',
     ])
     expect(items[1].children?.map(c => c.id)).not.toContain('slot.createAgentHere')
     expect(items.map(i => i.id)).not.toContain('slot.empty')
@@ -183,7 +182,7 @@ describe('language switch — slot menu and list() titles', () => {
     expect(ids(after)).toEqual(ids(before))
     const container = before.find(i => i.id === 'container:slot.newContent')!
     expect(container.title).toBe('New content')
-    expect(container.children!.map(c => c.title)).toEqual(['Open agent tree', 'Open usage limits', 'Open reference graph', 'Open PC list'])
+    expect(container.children!.map(c => c.title)).toEqual(['Open agent tree', 'Open usage limits', 'Open reference graph'])
     expect(before.find(i => i.id === 'slot.split.topBottom')!.title).toBe('Split horizontally')
     expect(after.find(i => i.id === 'container:slot.newContent')!.title).toBe('새 콘텐츠') // hangul-ok
   })

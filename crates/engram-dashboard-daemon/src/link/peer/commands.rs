@@ -1264,9 +1264,10 @@ fn agent_rows(row: &PeerRow) -> Vec<PeerAgentRow> {
 }
 
 /// The app's view of the peer area (ADR-0394): `peer.list --agents false` without a filter, as the protocol's [`PeerState`] the shell
-///   relays to the PC list slot — the same words and fields, so the slot reads one shape from both. Also the seam's listener for the
-///   app route. ★No agent rows★ (each PC's `directory` word stays): the slot does not show them, and every PC's rows in every push
-///   could grow one frame past the shell's message cap — then the peer state and the approvals would stop reaching the app.
+///   relays to the app (the PC connection tab and main's approval popup) — the same words and fields, so the app reads one shape from
+///   both. Also the seam's listener for the app route. ★No agent rows★ (each PC's `directory` word stays): the app does not show them,
+///   and every PC's rows in every push could grow one frame past the shell's message cap — then the peer state and the approvals would
+///   stop reaching the app.
 // ADR-0394
 pub(crate) struct AppPeerState {
     approvals: Arc<Approvals>,
@@ -1289,7 +1290,7 @@ impl crate::peer_state::PeerStateSource for AppPeerState {
             },
         ) {
             Ok(ok) => app_state(ok),
-            // Unreachable without a filter; still a state the slot can show, never a silent gap.
+            // Unreachable without a filter; still a state the app can show, never a silent gap.
             Err(e) => PeerState {
                 state: "unavailable".to_string(),
                 reason: Some(e.to_string()),

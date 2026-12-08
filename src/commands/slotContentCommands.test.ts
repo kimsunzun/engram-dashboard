@@ -81,11 +81,11 @@ describe('slot.fill.referenceGraph (ADR-0428)', () => {
 })
 
 describe('spawn cleanup — "Create" removal regression (ADR-0067)', () => {
-  it('the empty "New content" submenu has only tree · usage · reference graph · PC list (Create removed)', () => {
+  it('the empty "New content" submenu has only tree · usage · reference graph (Create removed)', () => {
     const container = buildSlotMenu('empty').find(i => i.id === 'container:slot.newContent')
     expect(container).toBeDefined()
     const childIds = container!.children!.map(c => c.id)
-    expect(childIds).toEqual(['slot.fill.agentList', 'slot.fill.usage', 'slot.fill.referenceGraph', 'slot.fill.peers'])
+    expect(childIds).toEqual(['slot.fill.agentList', 'slot.fill.usage', 'slot.fill.referenceGraph'])
     expect(childIds).not.toContain('slot.createAgentHere')
   })
 })

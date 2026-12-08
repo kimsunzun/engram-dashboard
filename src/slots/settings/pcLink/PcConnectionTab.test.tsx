@@ -1,7 +1,8 @@
 // PcConnectionTab (ADR-0463 · ADR-0466) — the PC connection tab over the real peer store and the real `peers.*` commands; only the
 // daemon call and the dialog seam are fakes. Measures: the approved section order, the switch and the method switches with their
 // descriptions, the cards of ① and the system questions of ② with the hold and the answered placeholder, the accept-new countdown and
-// its turn-on hint, the rows of ③ and ④, ⑥ inert, the new-ID-key confirm (Cancel by default, Enter cancels) and the language switch.
+// its turn-on hint, the rows of ③ and ④, ⑥ inert, the new-ID-key confirm (Cancel by default, Enter cancels), the language switch and
+// the store's rule that a late read does not overwrite a newer broadcast.
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -201,6 +202,11 @@ describe('layout', () => {
     expect(document.querySelector('img')).toBeNull()
     const hostile = Array.from(document.querySelectorAll('bdi[data-outside]')).filter(el => el.textContent === HOSTILE)
     expect(hostile).toHaveLength(2)
+  })
+
+  it('an unbroken run wraps inside the tab instead of widening it', async () => {
+    await mount(state())
+    expect(screen.getByTestId('settings-pc-connection').style.overflowWrap).toBe('anywhere')
   })
 
   it('every PC connection string has its Korean twin', () => {
@@ -567,6 +573,66 @@ describe('① requests and ② system questions', () => {
     expect(screen.queryByTestId('pc-requests')).toBeNull()
   })
 
+  it("an answered card says what was answered by the request's heading, not the daemon's summary", async () => {
+    await mount(state({ requests: [request('add', { summary: 'add PC office (bbbb…)' })] }))
+    await pastHold()
+    await click(screen.getByTestId('peers-approve'))
+    const ghost = document.querySelector('[data-ghost="r1"]') as HTMLElement
+    expect(ghost.textContent).toContain(t('peers.answeredApproved', { what: request('add').heading }))
+    expect(ghost.textContent).not.toContain('add PC office (bbbb…)')
+  })
+
+  it('an approve that replaced moved network fields says so in the answered card', async () => {
+    await mount(state({ requests: [request('setNetwork')] }))
+    await pastHold()
+    client.peerCommand.mockImplementation(async (name: string) =>
+      name === 'peer.approve' ? { outcome: 'applied', message: 'm', id: null, moved: ['relay'] } : state(),
+    )
+    await click(screen.getByTestId('peers-approve'))
+    const ghost = document.querySelector('[data-ghost="r1"]') as HTMLElement
+    expect(within(ghost).getByRole('status').textContent).toBe(t('peers.networkMoved', { fields: 'relay' }))
+  })
+
+  it('a notice follows a language switch — kept as data, worded at render', async () => {
+    await mount(state({ requests: [request('setNetwork')] }))
+    await pastHold()
+    client.peerCommand.mockImplementation(async (name: string) =>
+      name === 'peer.approve' ? { outcome: 'applied', message: 'm', id: null, moved: ['relay'] } : state(),
+    )
+    await click(screen.getByTestId('peers-approve'))
+    const status = within(document.querySelector('[data-ghost="r1"]') as HTMLElement).getByRole('status')
+    expect(status.textContent).toBe(en.peers.networkMoved.replace('{fields}', 'relay'))
+    act(() => {
+      setLanguage('ko')
+    })
+    expect(status.textContent).toBe(ko.peers.networkMoved.replace('{fields}', 'relay'))
+  })
+
+  it('an older daemon without a heading: the answered card falls back to the kind word and the summary', async () => {
+    await mount(state({ requests: [request('add', { heading: '', lines: [], summary: 'add PC office (bbbb…)' })] }))
+    await pastHold()
+    await click(screen.getByTestId('peers-approve'))
+    const ghost = document.querySelector('[data-ghost="r1"]') as HTMLElement
+    expect(ghost.textContent).toContain(t('peers.kindAdd'))
+    expect(ghost.textContent).toContain(t('peers.answeredApproved', { what: 'add PC office (bbbb…)' }))
+  })
+
+  it('an older daemon without question lines: the kind word and the summary show', async () => {
+    await mount(state({ requests: [request('add', { heading: '', lines: [] })] }))
+    const card = document.querySelector('[data-request="r1"]') as HTMLElement
+    expect(within(card).getByText(t('peers.kindAdd'))).toBeTruthy()
+    expect(within(card).getByText(request('add').summary)).toBeTruthy()
+  })
+
+  it('an agent without a name is said without an empty name part; a daemon-quoted name keeps its quotes', async () => {
+    await mount(state({ requests: [request('add', { agent_name: null }), request('add', { request: 'r2' })] }))
+    const nameless = document.querySelector('[data-request="r1"]') as HTMLElement
+    expect(nameless.textContent).toContain(t('peers.askedByNoName', { id: '6f1c2a90' }))
+    expect(nameless.textContent).not.toContain(t('peers.askedBy', { id: '6f1c2a90', name: '' }))
+    const named = document.querySelector('[data-request="r2"]') as HTMLElement
+    expect(Array.from(named.querySelectorAll('bdi[data-outside]')).some(el => el.textContent === '"builder"')).toBe(true)
+  })
+
   it('a refused answer keeps the card and says why in ①', async () => {
     await mount(state({ requests: [request('add')] }))
     await pastHold()
@@ -642,6 +708,20 @@ describe('③ other PCs and the accept-new window', () => {
   ])('a PC in state %s shows one state word', async (word, text) => {
     await mount(state({ pcs: [pc(word)] }))
     expect((document.querySelector('[data-online]') as HTMLElement).textContent).toBe(text())
+  })
+
+  it('an unknown daemon state word shows inside an isolated <bdi>, never markup', async () => {
+    await mount(state({ pcs: [pc(HOSTILE)] }))
+    const bdi = (document.querySelector('[data-online]') as HTMLElement).querySelector('bdi[data-outside]') as HTMLElement
+    expect(bdi.textContent).toBe(HOSTILE)
+    expect(bdi.style.unicodeBidi).toBe('isolate')
+    expect(document.querySelector('img')).toBeNull()
+  })
+
+  it('a duplicate-identity warning shows on its PC', async () => {
+    await mount(state({ pcs: [pc('duplicate_identity', { warning: 'duplicate identity — two running copies' })] }))
+    const row = document.querySelector(`[data-pc="${PC_ID}"]`) as HTMLElement
+    expect(within(row).getByRole('alert').textContent).toBe('duplicate identity — two running copies')
   })
 
   it('a disconnected PC says when it was last connected, in the UI language', async () => {
@@ -858,5 +938,17 @@ describe('a new ID key', () => {
   it.each(['key_transient', 'adopt_or_fresh', 'unavailable', 'not_started'])('is not offered while the state is %s', async word => {
     await mount(state({ state: word }))
     expect(screen.queryByTestId('pc-new-key')).toBeNull()
+  })
+})
+
+describe('the store', () => {
+  it('a read answer that comes after a broadcast does not overwrite it', async () => {
+    let answer: (s: PeerState) => void = () => {}
+    client.peerCommand.mockImplementation(() => new Promise(resolve => (answer = resolve as (s: PeerState) => void)))
+    const reading = usePeerStore.getState().read()
+    usePeerStore.getState().receive(state({ id: 'from-broadcast' }))
+    answer(state({ id: 'from-read' }))
+    await reading
+    expect(usePeerStore.getState().state?.id).toBe('from-broadcast')
   })
 })

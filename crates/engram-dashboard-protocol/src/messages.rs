@@ -670,8 +670,8 @@ pub enum AgentEvent {
     /// exists **only in the push direction** — the reply direction passes unfiltered★.
     ///
     /// ★The webview's producer (`ProtocolClient.busCommand`, `src/api/protocolClient.ts`) and the `CommandReply` branch of
-    /// `handleEvent` live and go **as a pair**★ — the same requirement as the shell's two correlation functions, one layer down. The PC list
-    /// slot's `ProtocolClient.peerCommand` (the daemon's `peer.*`, ADR-0394) rides the same pair.
+    /// `handleEvent` live and go **as a pair**★ — the same requirement as the shell's two correlation functions, one layer down. The PC link
+    /// UI's `ProtocolClient.peerCommand` (the daemon's `peer.*`, ADR-0394) rides the same pair.
     /// Without the branch the reply passes the last `if` and is dropped silently, and that call's promise **never resolves**: the
     /// frontend `sendCommand` sets no timer, and `invoke` ended in **success**, so `send().catch` is not called either; the shell's
     /// 30-second reply cap guards only against **no reply coming**. Envelopes the daemon delivers to the shell are executed from its own

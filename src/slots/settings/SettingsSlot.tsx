@@ -4,8 +4,10 @@
 //   written back, so a tab id a newer version saved stays in the file.
 // ★Choosing a tab writes it into the slot through the registry's `layout.setSlotContent`★ (one surface with the LLM — ADR-0055);
 //   the screen follows the shell's `layout:updated`, with no optimistic update (ADR-0035).
-// ★A coming-soon entry is listed but cannot be chosen★ — disabled, dimmed, with the coming-soon word.
-// ★Style = variables only (theme-compliant)★ like the other slot contents.
+// ★A coming-soon entry is listed but cannot be chosen★ — disabled, dimmed, with the coming-soon word on a line of its own under the
+//   name, so a long name ("Right-click menu") does not wrap around it in the narrow list.
+// ★Style = variables only (theme-compliant)★ like the other slot contents. The list and the panel scroll natively, so the slot sets
+//   `color-scheme` from the theme (`--color-scheme`, theme.css) — without it WebView2 draws those scrollbars light in the dark theme.
 
 import { useId, type CSSProperties } from 'react'
 
@@ -82,6 +84,7 @@ const ROOT: CSSProperties = {
   display: 'flex',
   width: '100%',
   height: '100%',
+  colorScheme: 'var(--color-scheme)',
   background: 'var(--bg)',
   color: 'var(--text)',
   fontFamily: 'var(--font-ui)',
@@ -116,9 +119,9 @@ const COMING_SOON: CSSProperties = {
 function tabStyle(openable: boolean, selected: boolean): CSSProperties {
   return {
     display: 'flex',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-    gap: '8px',
+    ...(openable
+      ? { alignItems: 'baseline', justifyContent: 'space-between', gap: '8px' }
+      : { flexDirection: 'column', alignItems: 'flex-start', gap: '2px' }),
     padding: '6px 10px',
     border: 'none',
     borderRadius: '6px',

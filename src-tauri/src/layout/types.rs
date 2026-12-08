@@ -53,9 +53,6 @@ pub enum SlotContent {
     },
     /// Reference graph of the asset library — a unit with no fields; the viewer fetches its own data. Kept as a variant until all slot kinds move to a registry together (ADR-0428).
     ReferenceGraph,
-    /// The PC list (this user's daemons on other PCs — ADR-0394). A unit with no fields: the peer state is the daemon's, relayed
-    /// to the webview. Older `state.json` files never hold it, so they load unchanged.
-    Peers,
     /// The settings screen; `tab` = the id of the tab it shows. The tabs are frontend registrations (`src/slots/settings`).
     /// A write takes only an openable id ([`SlotContent::check_write`]); a saved id this version does not know loads as written,
     /// and the frontend then shows its first openable tab without writing back.
@@ -118,7 +115,6 @@ impl SlotContent {
             | SlotContent::AgentList
             | SlotContent::Usage { .. }
             | SlotContent::ReferenceGraph
-            | SlotContent::Peers
             | SlotContent::Settings { .. } => None,
         }
     }
@@ -314,15 +310,11 @@ impl LayoutNode {
 mod tests {
     use super::{SettingsTabId, SlotContent};
 
-    /// The PC list slot (ADR-0394) is a bare tag on the wire and round-trips; the variants older files hold still read as before.
+    /// The removed PC list kind (`peers`) is no longer a slot content — a saved one stays unknown content (`state/schema.rs`);
+    ///   the variants older files hold still read as before.
     #[test]
-    fn the_peers_slot_round_trips_and_older_variants_still_read() {
-        let peers = serde_json::to_value(SlotContent::Peers).unwrap();
-        assert_eq!(peers, serde_json::json!({ "type": "peers" }));
-        assert_eq!(
-            serde_json::from_value::<SlotContent>(peers).unwrap(),
-            SlotContent::Peers
-        );
+    fn a_peers_tag_is_not_slot_content_and_older_variants_still_read() {
+        assert!(serde_json::from_str::<SlotContent>(r#"{"type":"peers"}"#).is_err());
         for (old, want) in [
             (r#"{"type":"empty"}"#, SlotContent::Empty),
             (r#"{"type":"agent_list"}"#, SlotContent::AgentList),

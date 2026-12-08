@@ -903,7 +903,7 @@ fn peer_list_shows_each_pcs_agents_and_leaves_them_out_on_request() {
     assert_eq!(one["pcs"][0]["agents"].as_array().unwrap().len(), 2);
 }
 
-/// The app's copy of the peer area is `peer.list`'s answer field for field — the slot reads one shape from both (ADR-0394): the
+/// The app's copy of the peer area is `peer.list`'s answer field for field — the app reads one shape from both (ADR-0394): the
 ///   mapping carries every field, and the copy the hub sends is what `peer.list --agents false` answers.
 #[test]
 fn the_app_state_serializes_like_the_peer_list_answer() {
@@ -1013,7 +1013,7 @@ fn with_agents(rig: &Rig, byte: u8, count: usize) {
     });
 }
 
-/// The app's copy leaves every agent row out, however many a PC lists — the slot does not show them, and they must not grow one push
+/// The app's copy leaves every agent row out, however many a PC lists — the app does not show them, and they must not grow one push
 ///   past the shell's message cap. The directory word stays.
 #[test]
 fn the_app_copy_carries_no_agent_rows() {

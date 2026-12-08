@@ -48,7 +48,7 @@ async function createReservedCodexProfile(outputFormat: AgentOutputFormat) {
 //   before reviving `humanOnly` (otherwise the same backend can be made through `agent.new` but not through this door, a
 //   mismatch; the places that measure it are `agentCommands.test.ts` and the policy tests in agent `commands.rs` and the daemon's
 //   `connection_core.rs`).
-// The gate itself is in use again elsewhere — the PC list slot's trust actions (`peerCommands.ts`, ADR-0394); it is just not a spawn door.
+// The gate itself is in use again elsewhere — the PC link UI's trust actions (`peerCommands.ts`, ADR-0394); it is just not a spawn door.
 
 // ★ADR-0078★: AgentOutputFormat boundary validator — a compile-time union is no runtime defence, so narrow to an allowlist
 //   of valid values. Unspecified (undefined/null) defaults to 'StreamJson' (back-compat). Specified but neither of the two valid values

@@ -1,15 +1,14 @@
-// Commands of the PC connection tab (`slots/settings/pcLink/`) and the PC list slot — each one runs one daemon `peer.*` on this
-//   app's own daemon connection, which the daemon types as the human.
+// Commands of the PC link UI (`slots/settings/pcLink/` — the PC connection tab, its dialogs and main's approval popup) — each one
+//   runs one daemon `peer.*` on this app's own daemon connection, which the daemon types as the human.
 //
 // ★Every action that changes trust is `humanOnly` and has no `help`★: `run` (the LLM surface — `window.__engramCmd.run`, the bus
 //   bridge) refuses them, the bus never lists them, and the shell command table declares none of them — so an agent cannot relay one and
-//   have it arrive at the daemon as the human. The slot calls them through `runAsHuman` from its buttons. Agents have the daemon's own
+//   have it arrive at the daemon as the human. The UI calls them through `runAsHuman` from its buttons. Agents have the daemon's own
 //   `peer.*` instead, where their trust changes only become requests a human approves.
-//   The slot's write actions that the daemon leaves open to agents (remove, an address edit) are human-only here too — an agent calls
-//   `peer.remove` / `peer.edit` itself; one rule for every slot write keeps the list short to check.
-// ★Reading stays open★: `peers.read` (peer.list) is what the slot does on mount — no trust change, so it is not human-only; it has no `help`
+//   The UI's write actions that the daemon leaves open to agents (remove, an address edit) are human-only here too — an agent calls
+//   `peer.remove` / `peer.edit` itself; one rule for every UI write keeps the list short to check.
+// ★Reading stays open★: `peers.read` (peer.list) is what the tab does on mount — no trust change, so it is not human-only; it has no `help`
 //   either, because agents read `peer.list` directly (one query per area — `docs/reference/llm-command-conventions.md`).
-// Opening the slot is `slot.fill.peers` (slotContentCommands) and the shell's `layout.setSlotContent content=Peers`.
 // ADR-0394
 
 import { agentClient } from '../api/clientFactory'
@@ -43,7 +42,7 @@ function optBool(args: CommandArgs | undefined, key: string, cmd: string): boole
   return v
 }
 
-/** One human-only slot action: builds the daemon arguments, runs the command, then reads the state again (the broadcast also comes). */
+/** One human-only UI action: builds the daemon arguments, runs the command, then reads the state again (the broadcast also comes). */
 function registerHumanOnly(
   id: string,
   title: () => string,
@@ -133,7 +132,7 @@ registerHumanOnly('peers.acceptNew', () => t('pcLink.allowNew'), 'peer.acceptNew
   return { open }
 })
 
-// Asks a listed PC's dialing to try now; no trust change — human-only here like every slot write (see the head).
+// Asks a listed PC's dialing to try now; no trust change — human-only here like every UI write (see the head).
 registerHumanOnly('peers.redial', () => t('pcLink.tryAgain'), 'peer.redial', args => ({
   id: str(args, 'id', 'peers.redial'),
 }))

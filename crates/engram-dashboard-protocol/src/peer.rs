@@ -1,8 +1,8 @@
-//! The peer state the app shows (the PC connection tab, the PC list slot and main's approval popup) — the wire copy of the daemon's
+//! The peer state the app shows (the PC connection tab and main's approval popup) — the wire copy of the daemon's
 //!   `peer.list` answer, carried by [`crate::AgentEvent::PeerStateUpdated`] to connections that subscribed
 //!   ([`crate::AgentCommand::PeerSubscribe`]).
 //!
-//! ★Same field names and words as `peer.list`★ (the daemon's `PeerListOk` in `link/peer/commands.rs`): the slot reads one shape
+//! ★Same field names and words as `peer.list`★ (the daemon's `PeerListOk` in `link/peer/commands.rs`): the app reads one shape
 //!   whether it came from this broadcast (or the shell's copy of the last one) or from its own `peer.list` call, and a daemon test holds the two serializations equal.
 //! ★The word fields are not raised to enums★ (the `QueuedInputRow` rule): when the daemon grows a word, an old app shows that one
 //!   row with an unknown word instead of failing to read the whole state.

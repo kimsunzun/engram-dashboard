@@ -1,11 +1,11 @@
 // Value mirror of the daemon's peer state: this PC's ID and addresses, the trusted PCs with their link state, refused PCs, waiting
 //   requests and the network settings. ★All behaviour is the daemon's★ — this store only holds what came.
 // Two ways in, one shape: the broadcast (`AgentEvent::PeerStateUpdated`, relayed while the shell's UI is built — eventBus hooks it)
-//   and a `peer.list` read — a PC tab's or slot's on mount (which also makes this PC's ID the first time — ADR-0389 d3). At boot each
+//   and a `peer.list` read — the PC connection tab's on mount (which also makes this PC's ID the first time — ADR-0389 d3). At boot each
 //   window takes the shell's copy of the last broadcast instead (`fetchCached`, no daemon call). While the daemon connection is not up
 //   the waiting requests are dropped (`dropRequests`). A read answer that comes back
 //   after a broadcast arrived is dropped: the broadcast is newer (copies of one connection come in order). The read leaves the agent
-//   rows out (`--agents false`), as the broadcast does: the slot does not show them, and every PC's rows could grow one answer past
+//   rows out (`--agents false`), as the broadcast does: the app does not show them, and every PC's rows could grow one answer past
 //   the shell's message cap.
 // The store calls only `agentClient` (ADR-0011).
 // ADR-0394

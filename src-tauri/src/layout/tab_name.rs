@@ -59,7 +59,6 @@ pub fn slot_label<'n>(
             show_codex: _,
         } => tab_word(lang, TabWord::Usage).to_owned(),
         SlotContent::ReferenceGraph => tab_word(lang, TabWord::ReferenceGraph).to_owned(),
-        SlotContent::Peers => tab_word(lang, TabWord::Peers).to_owned(),
         SlotContent::Settings { tab: _ } => tab_word(lang, TabWord::Settings).to_owned(),
     }
 }

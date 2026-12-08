@@ -44,7 +44,7 @@ export const INPUT_LOCKED_REFUSAL = 'input locked by another viewer; acquire fir
 
 export type ConnectionState = 'connected' | 'reconnecting' | 'down'
 
-/** A daemon `peer.*` command name — the PC list slot's only daemon commands (ADR-0394). */
+/** A daemon `peer.*` command name — the PC link UI's only daemon commands (ADR-0394). */
 export type PeerCommandName = `peer.${string}`
 
 /**
@@ -241,7 +241,7 @@ export interface AgentClient {
   /**
    * Runs a daemon `peer.*` command on this app's own daemon connection — the daemon types that caller as the human (ADR-0394). resolve = the
    * command's answer object; reject = [`BusCommandError`] (the daemon refused) or a connection error.
-   * ★Callers are the PC list slot's human-only commands (`commands/peerCommands.ts`) and its reads★: `peers.read` (open on the LLM
+   * ★Callers are the PC link UI's human-only commands (`commands/peerCommands.ts`) and its reads★: `peers.read` (open on the LLM
    * surface) calls only `peer.list`, which answers the same whoever asks; every write goes through a `humanOnly` command, which the
    * relayable paths (`__engramCmd.run`, the bus bridge) refuse — a relayed agent call must never reach the daemon as the human.
    * Accepted bypass: this client object is also on `window.__ENGRAM_AGENT__` (the cdp surface — `clientFactory.ts`), so a process of

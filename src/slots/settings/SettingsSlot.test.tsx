@@ -9,6 +9,10 @@ vi.mock('../../commands/dispatch', () => ({ fireAndForget }))
 import SettingsSlot from './SettingsSlot'
 import { __resetSettingsTabsForTest, registerSettingsTab, type OpenableSettingsTab } from './settingsTabs'
 
+// Reads the theme.css source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts`.
+declare function require(id: string): { readFileSync(p: string, enc: string): string }
+declare const process: { cwd(): string }
+
 afterEach(() => {
   cleanup()
   fireAndForget.mockReset()
@@ -70,6 +74,31 @@ describe('SettingsSlot — the production tabs', () => {
     const ids = [...screen.getAllByRole('tab'), ...screen.getAllByRole('tabpanel')].map(node => node.id)
     expect(ids.every(id => id !== '')).toBe(true)
     expect(new Set(ids).size).toBe(ids.length)
+  })
+
+  it('the slot takes its color-scheme from the theme token, so its native scrollbars follow the theme', () => {
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
+    expect(screen.getByTestId('settings-slot').style.getPropertyValue('color-scheme')).toBe('var(--color-scheme)')
+  })
+
+  it.each([
+    ['dark', 'dark'],
+    ['light', 'light'],
+    ['e-ink', 'light'],
+  ])('the %s theme sets --color-scheme: %s', (theme, scheme) => {
+    const css = require('node:fs').readFileSync(`${process.cwd()}/src/styles/theme.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const blocks = [...css.matchAll(new RegExp(`:root\\[data-theme='${theme}'\\]\\s*\\{([^}]*)\\}`, 'g'))].map(m => m[1])
+    const values = blocks.flatMap(body => [...body.matchAll(/--color-scheme:\s*([\w-]+)/g)].map(m => m[1]))
+    expect(values).toEqual([scheme])
+  })
+
+  it('a coming-soon entry puts the coming-soon word on its own line under the name; an openable tab stays one row', () => {
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
+    for (const id of ['shortcuts', 'context_menu']) {
+      expect(tabOf(id).style.flexDirection).toBe('column')
+      expect(tabOf(id).style.alignItems).toBe('flex-start')
+    }
+    expect(tabOf('pc_connection').style.flexDirection).toBe('')
   })
 
   it('choosing the tab already shown writes nothing', () => {

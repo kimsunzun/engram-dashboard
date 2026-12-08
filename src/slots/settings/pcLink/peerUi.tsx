@@ -1,5 +1,5 @@
-// The PC link's answer and safety pieces, shared by the PC connection tab (`PcConnectionTab.tsx`), the PC list slot
-//   (`components/slot/PeersSlot.tsx`) and main's approval popup (`ApprovalPopup.tsx`): request cards with their answer buttons, the hold that keeps a yes-button from acting under a
+// The PC link's answer and safety pieces, shared by the PC connection tab (`PcConnectionTab.tsx`), its dialogs and main's
+//   approval popup (`ApprovalPopup.tsx`): request cards with their answer buttons, the hold that keeps a yes-button from acting under a
 //   pointer something else moved there, the answered placeholders, notices and the words for the daemon's states.
 // ★Actions run only on the human path★: a card answers through a `humanOnly` command of `commands/peerCommands.ts` run by the caller
 //   through `runAsHuman` (never `run`, never the bus).
@@ -141,8 +141,6 @@ export type Notice =
   | { kind: 'done' }
   | { kind: 'moved'; fields: string }
   | { kind: 'regenerated'; id: string }
-  | { kind: 'removed'; name: string }
-  | { kind: 'removedNotSaved'; name: string }
   | { kind: 'failed'; message: string }
 
 export function NoticeLine({ notice }: { notice: Notice | undefined }) {
@@ -158,12 +156,6 @@ export function NoticeLine({ notice }: { notice: Notice | undefined }) {
     case 'regenerated':
       body = <Sentence text={t('peers.regenerated', { id: '{id}' })} values={{ id: groupId(notice.id) }} />
       break
-    case 'removed':
-      body = <Sentence text={t('peers.removed', { name: '{name}' })} values={{ name: notice.name }} />
-      break
-    case 'removedNotSaved':
-      body = <Sentence text={t('peers.removedNotSaved', { name: '{name}' })} values={{ name: notice.name }} />
-      break
     case 'failed':
       body = <Sentence text={t('peers.failed', { message: '{message}' })} values={{ message: notice.message }} />
       break
@@ -177,12 +169,8 @@ export function NoticeLine({ notice }: { notice: Notice | undefined }) {
 
 /** What one command's answer means for the human — read per command, never by a field that several answers share. */
 export function noticeOf(command: string, answer: unknown): Notice {
-  const a = (answer ?? {}) as { id?: unknown; moved?: unknown; saved?: unknown; name?: unknown }
+  const a = (answer ?? {}) as { id?: unknown; moved?: unknown }
   switch (command) {
-    case 'peers.remove': {
-      const name = typeof a.name === 'string' ? a.name : ''
-      return a.saved === false ? { kind: 'removedNotSaved', name } : { kind: 'removed', name }
-    }
     case 'peers.regenerateKey':
       return typeof a.id === 'string' ? { kind: 'regenerated', id: a.id } : { kind: 'done' }
     case 'peers.approve':
