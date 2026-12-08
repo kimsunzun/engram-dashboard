@@ -482,3 +482,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0469](0469-the-runtime-store-installs-pinned-node-and-adapters-offline.md) | The runtime store installs pinned Node and adapters offline from tarballs it verified | Accepted (partly replaced by ADR-0472: the daemon downloads Node and the pinned adapters / ADR-0473: Store layout) |
 | [0472](0472-built-in-node-and-adapters-ship-in-the-installer-and-are.md) | Built-in Node and adapters ship in the installer and are copied into the runtime store | Accepted |
 | [0473](0473-what-s524-coding-settled-in-the-runtime-store-layout-lock.md) | What S52.4 coding settled in the runtime store - layout, lock checks, GC gate and cancel | Accepted |
+| [0475](0475-the-acp-bridge-carries-every-harnesss-chat-mode.md) | The ACP bridge carries every harness's chat mode | Accepted |
