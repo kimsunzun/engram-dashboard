@@ -218,6 +218,16 @@ svg.dia .pendr{fill:var(--pend-soft);stroke:var(--pend);stroke-dasharray:3 2}
 .drop.lbl{font-family:var(--f-body);font-size:12px}
 .pop .grp{font-size:10.5px;color:var(--app-muted);font-weight:600;padding:4px 8px 1px}
 .tsep{border-top:1px solid var(--app-line);margin:4px 2px 3px}
+.ph .hics{margin-left:auto;display:inline-flex;gap:1px;align-items:center}
+.ph .hics .hic{display:inline-flex;align-items:center;padding:1px 3px;border-radius:3px;color:var(--app-muted)}
+.ph .hics + .menu{margin-left:2px}
+.dcur{position:absolute;width:20px;height:20px;z-index:4;pointer-events:none}
+.sev{font-size:11px;line-height:1}
+.sev.b{color:var(--err)}
+.bm.hx{color:var(--app-text);border-color:var(--app-muted);white-space:nowrap}
+.bm.faint{opacity:.5;border-style:dashed}
+.row.hv{background:var(--app-chip)}
+.stl{border-top:1px solid var(--app-line);padding:4px 10px;font-size:11.5px;color:var(--app-muted);background:var(--app-raise);display:flex;gap:6px;align-items:center}
 .setrow{display:flex;align-items:center;gap:12px;padding:8px 10px;flex-wrap:wrap}
 details.ref{border:1px solid var(--line);border-radius:8px;background:var(--paper);padding:8px 12px}
 details.ref summary{cursor:pointer;font-weight:600;font-size:14px}
@@ -271,6 +281,8 @@ details.ref[open] summary{margin-bottom:10px}
 <symbol id="i-graph" viewBox="0 0 16 16"><path d="M4.2 11.6L7.4 5M8.6 5L11.8 11.6M5.3 12.6h5.4" stroke="currentColor" stroke-width="1.2"/><circle cx="8" cy="3.6" r="1.9" fill="var(--app-panel)" stroke="currentColor" stroke-width="1.2"/><circle cx="3.6" cy="12.6" r="1.9" fill="var(--app-panel)" stroke="currentColor" stroke-width="1.2"/><circle cx="12.4" cy="12.6" r="1.9" fill="var(--app-panel)" stroke="currentColor" stroke-width="1.2"/></symbol>
 <symbol id="i-rclick" viewBox="0 0 16 16"><rect x="3.5" y="1.5" width="9" height="13" rx="4.5" fill="var(--app-panel)" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.8V7M3.8 7h8.4" stroke="currentColor" stroke-width="1.1"/><path d="M8.6 2.1a4 4 0 0 1 3.4 4.3H8.6z" fill="currentColor"/></symbol>
 <symbol id="i-lclick" viewBox="0 0 16 16"><rect x="3.5" y="1.5" width="9" height="13" rx="4.5" fill="var(--app-panel)" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.8V7M3.8 7h8.4" stroke="currentColor" stroke-width="1.1"/><path d="M7.4 2.1a4 4 0 0 0-3.4 4.3h3.4z" fill="currentColor"/></symbol>
+<symbol id="i-fadd" viewBox="0 0 16 16"><path d="M1.5 4a1 1 0 0 1 1-1h3.2l1.5 1.5h6.3a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M8 7v4.4M5.8 9.2h4.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path d="M12 1.8v3h-3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 <symbol id="i-mag" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.2 10.2L14 14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
 </svg>
 <main class="wrap">
@@ -303,39 +315,39 @@ details.ref[open] summary{margin-bottom:10px}
     <g><circle cx="510" cy="53" r="9" class="dot"/><text x="510" y="57" text-anchor="middle" font-size="11" font-weight="700" style="fill:var(--paper)">2</text></g>
     <rect x="534" y="42" width="248" height="360" rx="4" class="bx"/>
     <rect x="534" y="42" width="248" height="22" rx="4" class="chipr"/>
-    <text x="544" y="58" font-size="12" font-weight="600">정리봇 · Presets</text>
+    <text x="544" y="58" font-size="12" font-weight="600">Presets - 정리봇</text>
     <rect x="544" y="78" width="220" height="7" rx="2" class="chipr"/><rect x="544" y="92" width="206" height="7" rx="2" class="chipr"/><rect x="544" y="106" width="192" height="7" rx="2" class="chipr"/><rect x="544" y="120" width="220" height="7" rx="2" class="chipr"/><rect x="544" y="148" width="220" height="7" rx="2" class="chipr"/><rect x="544" y="162" width="206" height="7" rx="2" class="chipr"/><rect x="544" y="176" width="192" height="7" rx="2" class="chipr"/><rect x="544" y="190" width="220" height="7" rx="2" class="chipr"/><rect x="544" y="204" width="206" height="7" rx="2" class="chipr"/><rect x="544" y="232" width="200" height="7" rx="2" class="chipr"/><rect x="544" y="246" width="186" height="7" rx="2" class="chipr"/><rect x="544" y="260" width="172" height="7" rx="2" class="chipr"/>
     <g><circle cx="766" cy="53" r="9" class="dot"/><text x="766" y="57" text-anchor="middle" font-size="11" font-weight="700" style="fill:var(--paper)">3</text></g>
     <line x1="184" y1="84" x2="214" y2="96" class="ln" style="stroke:var(--err);stroke-dasharray:2 3"/>
     <rect x="220" y="90" width="262" height="146" rx="6" style="fill:var(--bg);opacity:.5"/>
     <rect x="214" y="84" width="262" height="146" rx="6" class="bx" style="stroke:var(--err);stroke-width:1.4"/>
-    <text x="226" y="103" font-size="12" font-weight="700">리뷰봇 · Launch blocked - Engram</text><text x="460" y="103" font-size="12" class="t-m">×</text>
+    <text x="226" y="103" font-size="12" font-weight="700">Launch blocked - 리뷰봇 - Engram</text><text x="460" y="103" font-size="12" class="t-m">×</text>
     <rect x="224" y="112" width="242" height="38" rx="3" class="chipr"/>
     <rect x="232" y="120" width="190" height="7" rx="2" style="fill:var(--err);opacity:.7"/><rect x="232" y="134" width="150" height="7" rx="2" class="chipr" style="stroke:var(--muted)"/>
     <rect x="226" y="160" width="230" height="7" rx="2" class="chipr"/><rect x="226" y="174" width="216" height="7" rx="2" class="chipr"/><rect x="226" y="188" width="202" height="7" rx="2" class="chipr"/><rect x="226" y="202" width="230" height="7" rx="2" class="chipr"/>
     <g><circle cx="456" cy="215" r="9" class="dot"/><text x="456" y="219" text-anchor="middle" font-size="11" font-weight="700" style="fill:var(--paper)">4</text></g>
     <rect x="560" y="300" width="214" height="90" rx="6" class="bx" style="stroke:var(--accent)"/>
-    <text x="572" y="320" font-size="12" font-weight="700">정리봇 · Launch notice</text>
+    <text x="572" y="320" font-size="12" font-weight="700">Launch notice - 정리봇</text>
     <rect x="572" y="332" width="190" height="7" rx="2" class="chipr"/><rect x="572" y="346" width="176" height="7" rx="2" class="chipr"/><rect x="572" y="360" width="162" height="7" rx="2" class="chipr"/>
     <g><circle cx="760" cy="312" r="9" class="dot"/><text x="760" y="316" text-anchor="middle" font-size="11" font-weight="700" style="fill:var(--paper)">5</text></g>
   </svg></div></div>
   <div class="caps">
     <span><i class="n">1</i>에이전트 트리 — 우클릭 Presets… · Duplicate. ⛔ 막힘 · ⚠ 건너뜀</span>
     <span><i class="n">2</i>라이브러리 슬롯 — 빈 슬롯 ▸ 새 콘텐츠 ▸ 라이브러리 ▸ 1–4. <b>번호마다 하나만</b> 열린다</span>
-    <span><i class="n">3</i>에이전트 프리셋 슬롯 — 트리 ▸ Presets…</span>
-    <span><i class="n">4</i>막힘 창 — 사람이 낸 실행이 막히면 그 줄 옆에 뜨는 별도 OS 창</span>
+    <span><i class="n">3</i>에이전트 프리셋 슬롯 — 트리 ▸ Presets…. 탭 이름 = 「내용 - 에이전트」</span>
+    <span><i class="n">4</i>막힘 창 — 사람이 낸 실행이 막히면 그 줄 옆에 뜨는 별도 OS 창. 창 제목 = 「내용 - 에이전트 - Engram」</span>
     <span><i class="n">5</i>실행 알림 팝업 — 실행은 됐고, 빠진 것만 알린다</span>
     <span>두 슬롯 다 보통 슬롯이라 팝아웃 · 도킹이 그대로 된다</span>
   </div>
 </figure>
   <figure id="f12">
   <figcaption><span class="fno">그림 2</span>라이브러리 슬롯 — 왼쪽 트리 맨 윗줄은 마운트(이름 붙은 실제 폴더)이고, 가운데는 목록, 오른쪽은 상세다.</figcaption>
-  <div class="scroll"><div class="win" style="min-width:820px" role="img" aria-label="Library 1 슬롯. 왼쪽 트리에 마운트 default_library, team-rules, 노란 경고의 old-share (missing)와 이유 툴팁, 구분선 아래 기본 제공 built-in, 맨 아래 Trash 줄. 가운데 목록, 오른쪽 상세.">
+  <div class="scroll"><div class="win" style="min-width:820px" role="img" aria-label="Library 1 슬롯. 왼쪽 트리에 마운트 default_library, team-rules, 노란 경고의 old-share (missing)와 이유 툴팁, 맨 아래 기본 제공 built-in과 Trash 줄. 가운데 목록, 오른쪽 상세.">
     <div class="wbar">Library 1<span class="x">✕</span></div>
     <div class="navrow"><span class="bt">←</span><span class="bt">→</span><span class="crumb">default_library › 스킬 › 리뷰</span> <i class="n">9</i></div>
     <div class="cols3">
       <div class="pane">
-        <div class="ph">▾ Library <span class="menu">…</span> <i class="n">1</i></div>
+        <div class="ph">▾ Library <span class="hics"><span class="hic" title="Add folder…" aria-label="Add folder…"><svg class="ic" aria-hidden="true"><use href="#i-fadd"/></svg></span><span class="hic" title="Refresh" aria-label="Refresh"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></span></span><span class="menu">…</span> <i class="n">1</i></div>
         <div class="tr" style="margin-top:4px"><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><b>default_library</b> <i class="n">2</i></div>
         <div class="tr l1"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>지침</div>
         <div class="tr l1"><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>스킬</div>
@@ -348,7 +360,6 @@ details.ref[open] summary{margin-bottom:10px}
         <div class="tr l1"><span class="tw"></span><svg class="ic" aria-hidden="true"><use href="#i-flink"/></svg>shared-docs</div>
         <div class="tr"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><b>team-rules</b></div>
         <div class="tr miss" style="position:relative"><span class="tw"></span><svg class="ic" aria-hidden="true" style="color:var(--warn)"><use href="#i-mount"/></svg><b>old-share</b> ⚠ (missing) <i class="n">3</i><div class="tip" style="left:118px;top:16px"><span class="mono">D:\share\old</span><br>The system cannot find the path specified. (os error 3)</div></div>
-        <div class="tsep"></div>
         <div class="tr"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-builtin"/></svg><b>built-in</b> <i class="n">5</i></div>
         <div class="tb"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg>Trash <i class="n">6</i></div>
       </div>
@@ -373,11 +384,11 @@ details.ref[open] summary{margin-bottom:10px}
     </div>
   </div></div>
   <div class="caps">
-    <span><i class="n">1</i>「…」 = Add folder… · ☑ Show built-in · Refresh</span>
+    <span><i class="n">1</i>머리 아이콘 = Add folder… · Refresh. 「…」 = ☑ Show built-in만</span>
     <span><i class="n">2</i>맨 윗줄은 마운트만. 경로는 마운트 이름부터</span>
     <span><i class="n">3</i>못 쓰는 마운트 = ⚠ 노랑 + (missing) · (unreadable) · (not responding). 이유는 툴팁</span>
     <span><i class="n">4</i>스킬 · 훅 = 폴더째 한 항목 (<code>SKILL.md</code> · <code>hooks.json</code>이 든 폴더). 링크 폴더 = 보통 색 + 링크 아이콘, 따라 들어가지 않음 — 툴팁에 대상 경로</span>
-    <span><i class="n">5</i><code>built-in</code> = 앱이 깔아 두는 기본 제공 폴더. 구분선 아래 · 전용 아이콘으로 따로 보이고, 다른 폴더처럼 고친다. 처음부터 보인다</span>
+    <span><i class="n">5</i><code>built-in</code> = 앱이 깔아 두는 기본 제공 폴더. 늘 맨 아래 · 전용 아이콘으로 따로 보이고 (구분선 없음), 다른 폴더처럼 고친다. 처음부터 보인다</span>
     <span><i class="n">6</i>휴지통 — 늘 보이고, 누르면 가운데가 휴지통 보기(그림 11)</span>
     <span><i class="n">7</i>필터 · 하위 폴더까지 검색 · 정렬(이름순, 폴더 먼저) · 여러 개 선택. 끌어서 여러 개 고르기는 목록에서만</span>
     <span><i class="n">8</i>상세 = 제목 → 위치 → 내용 → 참조. 참조 그래프 = 머리줄 오른쪽 Graph 버튼 (우클릭에도 있음)</span>
@@ -398,7 +409,7 @@ details.ref[open] summary{margin-bottom:10px}
     <div class="scn"><span class="where">목록 — 검색 결과 없음</span>
       <div class="mini" style="width:auto">
         <div class="fbar"><div class="search" style="color:var(--app-text)"><svg class="ic" aria-hidden="true"><use href="#i-mag"/></svg>xyz<span style="margin-left:auto;color:var(--app-muted)">✕</span></div></div>
-        <div class="empty"><span>No results for "xyz" in 리뷰.</span> <i class="n">12</i></div>
+        <div class="empty"><span>No results found in '리뷰'</span> <i class="n">12</i></div>
       </div>
     </div>
     <div class="scn" style="min-height:170px"><span class="where">트리 — 끌어 놓기</span>
@@ -408,7 +419,7 @@ details.ref[open] summary{margin-bottom:10px}
         <div class="tr l2" style="opacity:.35"><svg class="ic" aria-hidden="true"><use href="#i-skill"/></svg>review</div>
         <div class="tr"><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><b>team-rules</b></div>
         <div class="tr l1 drop" style="position:relative"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>스킬 <i class="n">13</i>
-          <span class="dragghost" style="left:96px;top:14px"><svg class="ic" aria-hidden="true"><use href="#i-skill"/></svg>review <span class="bd">+ Copy</span></span></div>
+          <svg class="dcur" style="left:122px;top:6px" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 1.5v13l3.4-3.1 2.3 5.1 2.2-1-2.3-5h4.7z" fill="#fff" stroke="#000" stroke-width="1.1" stroke-linejoin="round"/><rect x="10.5" y="11.5" width="8" height="8" rx="1" fill="#fff" stroke="#000" stroke-width="1"/><path d="M14.5 13v5M12 15.5h5" stroke="#000" stroke-width="1.4"/></svg><span class="dragghost" style="left:144px;top:24px;opacity:.85"><svg class="ic" aria-hidden="true"><use href="#i-skill"/></svg>review</span></div>
         <div class="tr l1" style="opacity:.5"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>지침</div>
       </div>
     </div>
@@ -426,7 +437,6 @@ details.ref[open] summary{margin-bottom:10px}
     <div class="scn"><span class="where">트리 — 마운트 없음</span>
       <div class="mini">
         <div class="empty" style="padding:10px 6px"><span>No folders added.</span><span class="btn">Add folder…</span></div>
-        <div class="tsep"></div>
         <div class="tr"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-builtin"/></svg><b>built-in</b></div>
         <div class="tb"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg>Trash</div>
       </div>
@@ -438,7 +448,7 @@ details.ref[open] summary{margin-bottom:10px}
   <div class="caps">
     <span><i class="n">11</i>검색 결과 = 폴더 없이 평평한 목록 + 회색 위치 열. ✕ · Esc로 지우면 폴더 목록으로</span>
     <span><i class="n">12</i>빈 상태 = 그 칸 안에 회색 문장 한 줄, 단추 없음. 검색 지우기는 검색 칸 ✕ · Esc. 마운트 없음만 Add folder…</span>
-    <span><i class="n">13</i>놓을 폴더 줄이 밝아진다. 같은 마운트 = 옮기기 (Ctrl 복사), 다른 마운트 = 복사 (Shift 옮기기). 묻지 않는다</span>
+    <span><i class="n">13</i>놓을 폴더 줄이 밝아진다. 같은 마운트 = 옮기기 (Ctrl 복사), 다른 마운트 = 복사 (Shift 옮기기). 묻지 않는다. 커서 옆에 끄는 이름(여러 개면 개수), 복사면 커서에 +</span>
     <span><i class="n">14</i>New ▸ · Rename = 그 자리에서 이름 고치기. 영어 기본 이름이 골라진 채 — Enter · 다른 곳 누름 확정, Esc 취소</span>
   </div>
 </figure>
@@ -455,11 +465,10 @@ details.ref[open] summary{margin-bottom:10px}
     </div>
     <div class="scn" style="min-height:236px"><span class="where">라이브러리 머리</span>
       <div class="mini">
-        <div class="ph">▾ Library<span class="menu rcb">…<svg class="cur" style="left:8px;top:8px" aria-hidden="true"><use href="#i-lclick"/></svg>
-          <div class="pop ctx" style="left:-4px;top:24px"><div class="mi">Add folder…</div><div class="sep"></div><div class="mi">Refresh</div><div class="sep"></div><div class="mi">☑ Show built-in</div></div></span></div>
+        <div class="ph">▾ Library<span class="hics"><span class="hic" title="Add folder…" aria-label="Add folder…"><svg class="ic" aria-hidden="true"><use href="#i-fadd"/></svg></span><span class="hic" title="Refresh" aria-label="Refresh"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></span></span><span class="menu rcb">…<svg class="cur" style="left:8px;top:8px" aria-hidden="true"><use href="#i-lclick"/></svg>
+          <div class="pop ctx" style="right:-4px;top:24px"><div class="mi">☑ Show built-in</div></div></span></div>
         <div class="tr dim"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><b>default_library</b></div>
         <div class="tr dim"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><b>team-rules</b></div>
-        <div class="tsep"></div>
         <div class="tr dim"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-builtin"/></svg><b>built-in</b></div>
       </div>
     </div>
@@ -490,7 +499,6 @@ details.ref[open] summary{margin-bottom:10px}
     <div class="scn" style="min-height:232px"><span class="where">라이브러리 트리 — built-in 줄</span>
       <div class="mini">
         <div class="tr dim"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><b>team-rules</b></div>
-        <div class="tsep"></div>
         <div class="tr rc"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-builtin"/></svg><b>built-in</b> <i class="n">5</i><svg class="cur" style="left:112px;top:2px" aria-hidden="true"><use href="#i-rclick"/></svg>
           <div class="pop ctx" style="left:122px;top:15px"><div class="mi">New <span class="sub">▸</span></div><div class="sep"></div><div class="mi">Hide built-in</div><div class="mi">Restore deleted defaults</div><div class="sep"></div><div class="mi">Paste</div><div class="sep"></div><div class="mi">Refresh</div></div></div>
       </div>
@@ -553,13 +561,12 @@ details.ref[open] summary{margin-bottom:10px}
   <figure id="fB">
   <figcaption><span class="fno">그림 4</span>기본 제공 <code>built-in/default</code> — 앱이 깔아 두는 프리셋. 새 에이전트에 자동으로 붙고, 다른 파일처럼 고칠 수 있다.</figcaption>
   <div class="two">
-    <div class="scroll"><div class="win" style="min-width:470px" role="img" aria-label="구분선 아래 built-in 마운트를 펼친 트리와 built-in/default 상세. priming 지침 하나와 settings/default 설정 하나.">
+    <div class="scroll"><div class="win" style="min-width:470px" role="img" aria-label="맨 아래 built-in 마운트를 펼친 트리와 built-in/default 상세. priming 지침 하나와 settings/default 설정 하나.">
       <div class="wbar">Library 1 <span class="x">✕</span></div>
       <div class="cols3" style="grid-template-columns:190px minmax(0,1fr);min-height:0">
         <div class="pane">
           <div class="tr dim" style="opacity:.5"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><b>default_library</b></div>
           <div class="tr dim" style="opacity:.5"><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><b>team-rules</b></div>
-          <div class="tsep"></div>
           <div class="tr"><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-builtin"/></svg><b>built-in</b> <i class="n">1</i></div>
           <div class="tr l1 on"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>default <i class="n">2</i></div>
           <div class="tr l1"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg><span style="color:var(--accent)">priming</span> <i class="n">3</i></div>
@@ -576,7 +583,7 @@ details.ref[open] summary{margin-bottom:10px}
     </div></div>
     <div class="col">
       <div class="caps" style="grid-template-columns:1fr">
-        <span><i class="n">1</i>앱이 깔아 두는 기본 제공 폴더. 자물쇠 없음 — 다른 폴더처럼 고칠 수 있다. 트리에선 구분선 아래 · 전용 아이콘</span>
+        <span><i class="n">1</i>앱이 깔아 두는 기본 제공 폴더. 자물쇠 없음 — 다른 폴더처럼 고칠 수 있다. 트리에선 맨 아래 · 전용 아이콘</span>
         <span><i class="n">2</i><code>built-in/default</code> = priming + 설정</span>
         <span><i class="n">3</i>priming = 파일 하나. 목차 + 요청 · 답 규칙만, 나머지는 <code>engram help</code></span>
         <span><i class="n">8</i>고친 기본 항목 = 파란 이름 (여기선 priming). 그 줄 우클릭 Restore default로 처음 내용</span>
@@ -590,7 +597,7 @@ details.ref[open] summary{margin-bottom:10px}
       <div class="setrow" style="flex-wrap:nowrap;align-items:flex-start;padding:10px 12px">
           <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1">
             <span>Preset attached to new agents</span>
-            <span style="font-size:11.5px;color:var(--app-muted);line-height:1.45">Attached automatically to every new Claude or Codex agent. Existing agents keep their presets. <i class="n" style="margin-left:4px">7</i></span>
+            <span style="font-size:11.5px;color:var(--app-muted);line-height:1.45">Attached automatically to every new agent. Existing agents keep their presets. <i class="n" style="margin-left:4px">7</i></span>
           </div>
           <span class="drop lbl" style="flex:none;white-space:nowrap">Default (built-in) ▾</span>
         </div>
@@ -600,7 +607,7 @@ details.ref[open] summary{margin-bottom:10px}
       <div class="setrow" style="flex-wrap:nowrap;align-items:flex-start;padding:10px 12px">
           <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1">
             <span>Preset attached to new agents</span>
-            <span style="font-size:11.5px;color:var(--app-muted);line-height:1.45">Attached automatically to every new Claude or Codex agent. Existing agents keep their presets.</span>
+            <span style="font-size:11.5px;color:var(--app-muted);line-height:1.45">Attached automatically to every new agent. Existing agents keep their presets.</span>
           </div>
           <span class="drop lbl" style="flex:none;white-space:nowrap">Default (built-in) ▴</span>
         </div>
@@ -634,7 +641,7 @@ details.ref[open] summary{margin-bottom:10px}
       <div class="setrow" style="flex-wrap:nowrap;align-items:flex-start;padding:10px 12px">
           <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1">
             <span>Preset attached to new agents</span>
-            <span style="font-size:11.5px;color:var(--app-muted);line-height:1.45">Attached automatically to every new Claude or Codex agent. Existing agents keep their presets.</span>
+            <span style="font-size:11.5px;color:var(--app-muted);line-height:1.45">Attached automatically to every new agent. Existing agents keep their presets.</span>
           </div>
           <span class="drop lbl" style="flex:none;white-space:nowrap">리뷰어 ▾</span><i class="n" style="margin-top:2px">5</i>
         </div>
@@ -661,20 +668,20 @@ details.ref[open] summary{margin-bottom:10px}
           <div class="pl w">⚠ <span><span class="mono">D:\old\notes</span> — missing</span></div>
         </div>
         <div class="sec"><div class="sech">Presets<span class="tools">＋ ⇐ <svg class="ic" aria-hidden="true"><use href="#i-mag"/></svg></span></div>
-          <div class="row"><span class="h">⋮⋮</span><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>공용 규칙 <span class="badge">1</span> <i class="n">3</i><span class="del">×</span></div>
+          <div class="row"><span class="h">⋮⋮</span><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>공용 규칙 <span class="sev b" title="Contains blocking problems">⛔</span> <i class="n">3</i><span class="del">×</span></div>
         </div>
         <div class="sec"><div class="sech">Instructions<span class="tools">＋ ⇐ <svg class="ic" aria-hidden="true"><use href="#i-mag"/></svg> <i class="n">6</i></span></div>
-          <div class="row"><span class="h">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>리뷰 규칙 <span class="bm">common</span><span class="del">×</span></div>
-          <div class="row"><span class="h">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>단계별로 쓰기 <span class="bm cx">codex</span> <i class="n">5</i><span class="del">×</span></div>
+          <div class="row"><span class="h">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>리뷰 규칙<span class="del">×</span></div>
+          <div class="row"><span class="h">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>단계별로 쓰기 <span class="bm hx">claude, gemini ▾</span> <i class="n">5</i><span class="del">×</span></div>
           <div class="row w"><span class="h">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>⚠ 옛 규칙 (missing) · <span class="lnk">Relink</span> <i class="n">4</i><span class="del">×</span></div>
         </div>
         <div class="sec"><div class="sech">Skills<span class="tools">＋ ⇐ <svg class="ic" aria-hidden="true"><use href="#i-mag"/></svg></span></div>
-          <div class="row"><svg class="ic" aria-hidden="true"><use href="#i-skill"/></svg>code-review <span class="bm cl">claude</span><span class="del">×</span></div>
-          <div class="row"><svg class="ic" aria-hidden="true"><use href="#i-skill"/></svg>review <span class="bm">common</span><span class="del">×</span></div>
+          <div class="row"><svg class="ic" aria-hidden="true"><use href="#i-skill"/></svg>code-review <span class="bm hx">claude ▾</span><span class="del">×</span></div>
+          <div class="row"><svg class="ic" aria-hidden="true"><use href="#i-skill"/></svg>review<span class="del">×</span></div>
           <div class="cline">Two skills named review — review · 공용 규칙 › 팀/review</div>
         </div>
         <div class="sec"><div class="sech">Hooks <i class="n">7</i><span class="tools">＋ ⇐ <svg class="ic" aria-hidden="true"><use href="#i-mag"/></svg></span></div>
-          <div class="row"><svg class="ic" aria-hidden="true"><use href="#i-hook"/></svg>format-on-save <span class="bm cx">codex</span><span class="del">×</span></div>
+          <div class="row"><svg class="ic" aria-hidden="true"><use href="#i-hook"/></svg>format-on-save <span class="bm hx">codex ▾</span><span class="del">×</span></div>
         </div>
         <div class="sec"><div class="sech">Settings<span class="tools">＋ ⇐ <svg class="ic" aria-hidden="true"><use href="#i-mag"/></svg></span></div>
           <div class="row"><span class="h">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-set"/></svg><span style="color:var(--err)">⛔ strict — YAML syntax error, line 12</span><span class="del">×</span></div>
@@ -689,12 +696,13 @@ details.ref[open] summary{margin-bottom:10px}
       <div class="caps" style="grid-template-columns:1fr">
         <span><i class="n">1</i>● 저장 안 됨 (슬롯 탭에도). 초안은 셸 쪽 파일 — 앱을 끄거나 죽어도 ●와 함께 돌아온다</span>
         <span><i class="n">9</i>Save — 고친 게 있으면 강조색 (Ctrl+S). ↶ ↷ = 되돌리기 · 다시 하기 (Ctrl+Z · Ctrl+Shift+Z), 할 게 없으면 흐리게 · Save 왼쪽에 붙임 (Grafana 방식). 통째로 버리기 = 닫을 때 「Don't Save」</span>
-        <span><i class="n">2</i>문제 목록은 초안 기준. 누르면 그 줄로 스크롤 · 포커스 · 깜빡임</span>
+        <span><i class="n">2</i>문제 목록은 초안 기준, 편집 칸 맨 위. 길면 몇 줄에서 자르고 「+N more」. 누르면 그 줄로 스크롤 · 포커스 · 깜빡임</span>
         <span>⛔ = 실행 막힘 — 깨진 파일 · 같은 이름 스킬 · 못 쓰는 마운트</span>
         <span>⚠ = 실행 때 건너뜀 (툴팁으로 설명)</span>
-        <span><i class="n">3</i>프리셋 줄은 접혀 열린다. 배지 = 안에 든 ⛔ 수</span>
-        <span><i class="n">4</i>Relink — 같은 종류만 보이는 검색 팝오버</span>
-        <span><i class="n">5</i>백엔드 칩 — 누르면 common · claude · codex를 고른다. 줄 우클릭 Target ▸ 도 같다</span>
+        <span><i class="n">3</i>프리셋 줄은 접혀 열린다. 안에 문제가 있으면 가장 심한 표시(⛔ · ⚠) 하나만, 수는 없다. 툴팁 「Contains blocking problems」</span>
+        <span><i class="n">4</i>Relink — 머리 「Replace 옛 규칙 with…」 검색 팝오버. 같은 종류(여기선 지침)만</span>
+        <span><i class="n">5</i>하네스 칩 — 하네스를 제한한 줄에만, 이름을 「, 」로 잇는다. 누르면 체크 팝오버: All harnesses(= 제한 없음, 나중에 생길 하네스도 · 켜면 목록 비움) + 하네스 목록마다 하나. 줄 우클릭 Harness ▸ (체크 항목)도 같다</span>
+        <span><i class="n">12</i>제한 없는 줄엔 칩이 없다. 마우스 · 키보드 포커스 · 선택된 줄에만 흐린 칩이 보이고, 팝오버가 열린 동안은 남는다</span>
         <span><i class="n">6</i>＋ 검색해 추가 · ⇐ 라이브러리에서 고른 것 · 🔍 라이브러리로 열기 · ⋮⋮ 순서</span>
         <span><i class="n">10</i>⋮⋮ 끌기 또는 눌러서 Move up · down · top · bottom. 키보드는 Alt+↑ · ↓</span>
         <span><i class="n">7</i>훅 칸은 스킬 다음</span>
@@ -703,19 +711,35 @@ details.ref[open] summary{margin-bottom:10px}
         <span>LLM은 초안을 못 본다 — <code>preset.save</code>로 파일에 바로 쓴다</span>
       </div>
       <div class="dlg" role="img" aria-label="저장 확인 창. Save가 기본 단추."><div class="tt">Do you want to save the changes you made to 리뷰어? <i class="n">11</i></div><span>Your changes will be lost if you don't save them.</span><div class="bts"><span class="btn pri focus">Save</span><span class="btn">Don't Save</span><span class="btn">Cancel</span></div></div>
-      <div class="mocks" role="img" aria-label="⋮⋮를 눌러 연 순서 메뉴와 백엔드 칩을 눌러 연 메뉴.">
-        <div class="scn" style="min-height:168px;width:200px"><span class="where">⋮⋮ 누름</span>
-          <div class="mini" style="width:180px">
-            <div class="row" style="position:relative;background:var(--app-sel)"><span class="h" style="color:var(--accent)">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>리뷰 규칙 <span class="bm">common</span> <i class="n">10</i>
+      <div class="mocks" role="img" aria-label="⋮⋮를 눌러 연 순서 메뉴, 하네스 칩을 눌러 연 체크 팝오버, 마우스를 올린 제한 없는 줄의 흐린 칩, Relink를 눌러 연 검색 팝오버.">
+        <div class="scn" style="min-height:168px;width:240px"><span class="where">⋮⋮ 누름</span>
+          <div class="mini" style="width:220px">
+            <div class="row" style="position:relative;background:var(--app-sel)"><span class="h" style="color:var(--accent)">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>리뷰 규칙 <span class="bm hx faint">All harnesses ▾</span> <i class="n">10</i>
               <div class="pop ctx" style="left:2px;top:19px"><div class="mi dis">Move up</div><div class="mi">Move down</div><div class="sep"></div><div class="mi dis">Move to top</div><div class="mi">Move to bottom</div></div></div>
             <div class="row" style="opacity:.5"><span class="h">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>단계별로 쓰기</div>
           </div>
         </div>
-        <div class="scn" style="min-height:168px;width:200px"><span class="where">칩 누름</span>
-          <div class="mini" style="width:180px">
-            <div class="row" style="position:relative"><span class="h">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>단계별로 쓰기 <span class="bm cx" style="background:var(--app-sel)">codex ▾</span> <i class="n">5</i>
-              <div class="pop ctx" style="left:84px;top:19px"><div class="mi">common</div><div class="mi">claude</div><div class="mi">✓ codex</div></div></div>
+        <div class="scn" style="min-height:168px;width:240px"><span class="where">칩 누름</span>
+          <div class="mini" style="width:220px">
+            <div class="row" style="position:relative"><span class="h">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>단계별로 쓰기 <span class="bm hx" style="background:var(--app-sel)">claude, gemini ▾</span> <i class="n">5</i>
+              <div class="pop ctx" style="left:94px;top:19px"><div class="mi">☐ All harnesses</div><div class="sep"></div><div class="mi">☑ claude</div><div class="mi">☐ codex</div><div class="mi">☑ gemini</div></div></div>
             <div class="row" style="opacity:.5"><span class="h">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>옛 규칙</div>
+          </div>
+        </div>
+        <div class="scn" style="min-height:96px;width:240px"><span class="where">제한 없는 줄 — 마우스 · 포커스 · 선택</span>
+          <div class="mini" style="width:220px">
+            <div class="row hv"><span class="h">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>리뷰 규칙 <span class="bm hx faint">All harnesses ▾</span> <i class="n">12</i><span class="del">×</span></div>
+            <div class="row"><span class="h">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>단계별로 쓰기 <span class="bm hx">claude, gemini ▾</span><span class="del">×</span></div>
+          </div>
+        </div>
+        <div class="scn" style="min-height:200px;width:240px"><span class="where">Relink 누름</span>
+          <div class="mini" style="width:220px">
+            <div class="row w" style="position:relative"><span class="h">⋮⋮</span><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>⚠ 옛 규칙 (missing) · <span class="lnk" style="background:var(--app-sel);border-radius:3px;padding:0 2px">Relink</span> <i class="n">4</i>
+              <div class="pop ctx" style="left:16px;top:19px;width:196px"><div class="hd">Replace 옛 규칙 with…</div>
+                <div style="display:flex;align-items:center;gap:6px;margin:1px 4px 3px;padding:1px 7px;border:1px solid var(--accent);border-radius:3px;background:var(--app-bg);color:var(--app-muted)">⌕ Search instructions</div>
+                <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>리뷰 규칙<span style="margin-left:auto;padding-left:8px;color:var(--app-muted);font-size:11px">default_library</span></div>
+                <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>팀 규칙<span style="margin-left:auto;padding-left:8px;color:var(--app-muted);font-size:11px">team-rules</span></div>
+                <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>메모<span style="margin-left:auto;padding-left:8px;color:var(--app-muted);font-size:11px">default_library</span></div></div></div>
           </div>
         </div>
       </div>
@@ -726,7 +750,7 @@ details.ref[open] summary{margin-bottom:10px}
   <figcaption><span class="fno">그림 6</span>에이전트 프리셋 슬롯 — 같은 편집 칸을 쓰지만 초안이 없고 바로 적용된다.</figcaption>
   <div class="two">
     <div class="scroll"><div class="win" style="min-width:450px" role="img" aria-label="에이전트 리뷰봇(codex 터미널)의 프리셋 슬롯. 파란 정보 줄, 문제 목록, 잠긴 Working folder, Presets 칸 맨 위에 built-in/default 줄.">
-      <div class="wbar">리뷰봇 · Presets <span class="x">✕</span></div>
+      <div class="wbar">Presets - 리뷰봇 <span class="x">✕</span></div>
       <div class="ed">
         <div class="edh"><span class="t">리뷰봇</span><span class="refs">codex · terminal</span> <i class="n">1</i><span class="btn gbtn" style="margin-left:auto" title="Show in reference graph" aria-label="Show in reference graph"><svg class="ic" aria-hidden="true"><use href="#i-graph"/></svg>Graph</span> <i class="n">6</i></div>
         <div class="infoline"><i class="ii">i</i><span>The codex terminal can't load preset instructions or skills: 리뷰 규칙, review <i class="n">2</i></span></div>
@@ -740,7 +764,7 @@ details.ref[open] summary{margin-bottom:10px}
         </div>
         <div class="sec"><div class="sech">▾ Presets<span class="tools">＋ ⇐ <svg class="ic" aria-hidden="true"><use href="#i-mag"/></svg></span></div>
           <div class="row"><span class="h">⋮⋮</span><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span class="mono">built-in/default</span> <i class="n">7</i><span class="del">×</span></div>
-          <div class="row"><span class="h">⋮⋮</span><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span class="mono">default_library/리뷰어</span> <span class="badge">1</span><span class="del">×</span></div>
+          <div class="row"><span class="h">⋮⋮</span><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span class="mono">default_library/리뷰어</span> <span class="sev b" title="Contains blocking problems">⛔</span><span class="del">×</span></div>
           <div class="row"><span class="h">⋮⋮</span><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span class="mono">team-rules/공용 규칙</span><span class="del">×</span></div>
           <div class="row" style="padding-left:30px"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>팀 규칙</div>
           <div class="row dim" style="padding-left:30px"><svg class="ic" aria-hidden="true"><use href="#i-set"/></svg>claude-only <i class="n">5</i></div>
@@ -757,15 +781,15 @@ details.ref[open] summary{margin-bottom:10px}
         </div>
       </div>
       <div class="dlg"><div class="tt">Detach built-in/default? <i class="n">9</i></div><span>The agent loses the Engram guide, Engram messages and the control channel.</span><span class="small">☐ Do not ask me again</span><div class="bts"><span class="btn">Cancel</span><span class="btn pri">Detach</span></div></div>
-      <div class="win" role="img" aria-label="프리셋이 없는 에이전트의 Presets 칸. 한 줄 안내."><div class="wbar">야간봇 · Presets</div><div class="ed"><div class="sec" style="border-top:0;padding-top:0"><div class="sech">▾ Presets<span class="tools">＋ ⇐ <svg class="ic" aria-hidden="true"><use href="#i-mag"/></svg></span></div><div class="empty" style="padding:8px">No presets attached. <i class="n">10</i></div></div></div></div>
+      <div class="win" role="img" aria-label="프리셋이 없는 에이전트의 Presets 칸. 한 줄 안내."><div class="wbar">Presets - 야간봇</div><div class="ed"><div class="sec" style="border-top:0;padding-top:0"><div class="sech">▾ Presets<span class="tools">＋ ⇐ <svg class="ic" aria-hidden="true"><use href="#i-mag"/></svg></span></div><div class="empty" style="padding:8px">No presets attached. <i class="n">10</i></div></div></div></div>
     </div>
   </div>
   <div class="caps">
-    <span><i class="n">1</i>머리 = 이름 + 백엔드 · 모드(만들 때 정해짐)</span>
+    <span><i class="n">1</i>머리 = 이름 + 하네스 · 모드(만들 때 정해짐)</span>
     <span><i class="n">2</i>codex 터미널이 못 싣는 지침 · 스킬 — 맨 위 ⓘ 정보 줄 (회색은 '안 실림' 줄에만)</span>
     <span><i class="n">3</i>문제 목록 = 실행 점검과 같은 줄</span>
     <span><i class="n">4</i>실행 중 · 준비 중 · 대화함이면 잠긴다. 경로는 읽기 전용 칸(고르기 · 복사 됨), Browse…만 꺼지고 이유는 칸 아래</span>
-    <span><i class="n">5</i>이 백엔드엔 안 실리는 줄은 흐리게 (여기선 claude 전용 설정)</span>
+    <span><i class="n">5</i>이 하네스엔 안 실리는 줄은 흐리게 (여기선 claude 전용 설정)</span>
     <span><i class="n">6</i>참조 그래프 = 머리줄 오른쪽 Graph 버튼 (우클릭에도 있음)</span>
     <span><i class="n">7</i>기본 제공도 보통 줄 — 경로의 마운트 이름이 출처. × 로 뗀다</span>
     <span><i class="n">8</i>트리 = ⛔ 막힘 · ⚠ 건너뛸 줄만 · ⟳ 시작 중. 프리셋 표시는 없다</span>
@@ -779,9 +803,9 @@ details.ref[open] summary{margin-bottom:10px}
     <div class="win tree"><div class="wbar">Agent tree</div><div class="ed" style="gap:3px">
       <div class="tr on"><svg class="ic" aria-hidden="true"><use href="#i-agent"/></svg>리뷰봇 <span style="color:var(--err)">⛔</span> <i class="n">1</i></div>
       <div class="tr"><svg class="ic" aria-hidden="true"><use href="#i-agent"/></svg>정리봇</div><div class="tr"><svg class="ic" aria-hidden="true"><use href="#i-agent"/></svg>야간봇</div></div></div>
-    <div class="tether"></div>
+    <div class="tether"><i class="n" style="position:absolute;left:5px;top:-24px">5</i></div>
     <div class="win float">
-      <div class="wbar">리뷰봇 · Launch blocked - Engram <i class="n">3</i><span class="x">✕</span></div>
+      <div class="wbar">Launch blocked - 리뷰봇 - Engram <i class="n">3</i><span class="x">✕</span></div>
       <div class="ed">
         <div class="plist">
           <div class="pl b">⛔ <span>리뷰어 › strict — YAML syntax error, line 12</span> <i class="n">4</i></div>
@@ -789,7 +813,7 @@ details.ref[open] summary{margin-bottom:10px}
           <div class="pl w">⚠ <span>옛 규칙 — missing</span></div>
         </div>
         <div class="sec"><div class="sech">▾ Presets <i class="n">2</i><span class="tools">＋ ⇐ <svg class="ic" aria-hidden="true"><use href="#i-mag"/></svg></span></div>
-          <div class="row"><span class="h">⋮⋮</span><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>리뷰어 <span class="badge">1</span><span class="del">×</span></div>
+          <div class="row"><span class="h">⋮⋮</span><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>리뷰어 <span class="sev b" title="Contains blocking problems">⛔</span><span class="del">×</span></div>
           <div class="row" style="padding-left:30px;color:var(--err)"><svg class="ic" aria-hidden="true"><use href="#i-set"/></svg>⛔ strict<span class="del">×</span></div>
           <div class="row"><span class="h">⋮⋮</span><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>공용 규칙<span class="del">×</span></div>
         </div>
@@ -801,6 +825,7 @@ details.ref[open] summary{margin-bottom:10px}
     <span><i class="n">2</i>안은 그 에이전트의 편집 칸 그대로 — 고치면 바로 저장</span>
     <span><i class="n">3</i>닫기는 ✕ · Esc뿐 (바깥을 눌러도 안 닫힘). Esc는 안쪽 팝오버 · 편집부터 닫는다. 바로 저장이라 닫을 때 안 묻는다. 에이전트마다 창 하나</span>
     <span><i class="n">4</i>줄 더블클릭 · 🔍 → 라이브러리 슬롯에서 그 파일을 연다</span>
+    <span><i class="n">5</i>자리 — 줄 오른쪽에 위 끝을 맞춰 뜬다. 자리가 없으면 왼쪽으로 뒤집고, 메인 창이 있는 모니터 안에 들인다. 작업 표시줄엔 안 나온다</span>
   </div>
 </figure>
   <figure id="f18">
@@ -808,7 +833,7 @@ details.ref[open] summary{margin-bottom:10px}
   <div class="scroll"><div class="desk" style="height:270px" role="img" aria-label="앱 창(점선) 오른쪽 아래. 백그라운드 작업 팝업 제목 줄 위에 정리봇의 실행 알림이 쌓여 있다. 세 줄.">
     <div class="ghost"></div>
     <div class="note-pop" style="position:absolute;right:14px;bottom:50px;width:440px">
-      <div style="display:flex;align-items:center;gap:8px;font-weight:700">정리봇 · Launch notice <i class="n">2</i><span style="margin-left:auto;color:var(--app-muted);font-weight:400">×</span></div>
+      <div style="display:flex;align-items:center;gap:8px;font-weight:700">Launch notice - 정리봇 <i class="n">2</i><span style="margin-left:auto;color:var(--app-muted);font-weight:400">×</span></div>
       <div class="ln"><span style="color:var(--warn)">⚠</span> Skipped a missing item: 리뷰어 › 옛 규칙 <i class="n">1</i></div>
       <div class="ln"><span style="color:var(--warn)">⚠</span> Mount old-share is missing — skipped 2 items in it</div>
       <div class="ln" style="display:flex;gap:6px;align-items:baseline"><i class="ii">i</i><span>The codex terminal can't load preset instructions or skills: 리뷰 규칙</span></div>
@@ -817,7 +842,7 @@ details.ref[open] summary{margin-bottom:10px}
   </div></div>
   <div class="caps">
     <span><i class="n">1</i>데몬은 코드 + 인자만 보내고, 문장은 화면이 만든다(영어 원문 + 한국어 번역). 알림 코드 11개</span>
-    <span><i class="n">2</i>앱 창 오른쪽 아래, 그림 9 공용 팝업과 한 줄로 쌓인다. 12초쯤 뒤 사라지고, 마우스가 올라가 있으면 기다린다</span>
+    <span><i class="n">2</i>앱 창 오른쪽 아래, 그림 9 공용 팝업과 한 줄로 쌓인다. 12초쯤 뒤 사라진다. 마우스가 올라가 있는 동안은 타이머가 멈추고, 떠나면 12초를 다시 센다</span>
     <span>다시 보기 = 그 에이전트의 프리셋 슬롯(그림 6) — 같은 내용이 남아 있다</span>
     <span>「한 번」은 데몬이 판단한다 — 같은 묶음이면 다음 실행엔 안 뜬다</span>
     <span>LLM · CLI는 같은 내용을 실행 답의 <code>notices</code>로 받는다</span>
@@ -860,61 +885,62 @@ details.ref[open] summary{margin-bottom:10px}
 </figure>
   <figure id="fD">
   <figcaption><span class="fno">그림 10</span>참조가 깨지는 삭제 — 참조하는 에셋을 전부 한 줄씩 보여 주고 처리 방법을 고르게 한다.</figcaption>
-  <div class="scroll"><div class="modalstage" role="img" aria-label="앱 가운데 확인 모달. format-on-save 훅의 hooks.json을 지우면 참조가 깨지는 프리셋 넷과 에이전트 넷이 한 줄씩 나오고 목록은 스크롤된다. 기본 단추 Cancel, Move and remove references too, Move to trash.">
+  <div class="scroll"><div class="modalstage" role="img" aria-label="앱 가운데 확인 모달. format-on-save 훅의 hooks.json을 지우면 참조가 깨지는 프리셋 넷과 에이전트 넷이 한 줄씩 나오고 목록은 스크롤된다. 지우는 항목 아래에 참조하는 줄이 들여 쓰여 있다. 기본 단추 Cancel, Move and remove references too, Delete anyway.">
     <div class="back"></div>
     <div class="dlg wide">
       <div class="tt">Delete <span class="mono">format-on-save/hooks.json</span>? <i class="n">1</i></div>
       <span>Without this file, the hook <b>format-on-save</b> disappears. 8 items reference it. <i class="n">2</i></span>
-      <div class="reflist" style="position:relative;max-height:150px;overflow:hidden;padding-right:12px">
-        <div class="rr"><span class="k">preset</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span>default_library/프리셋/리뷰어</span></span></div>
-        <div class="rr"><span class="k">preset</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span>default_library/프리셋/야간 점검</span></span></div>
-        <div class="rr"><span class="k">preset</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span>team-rules/공용 규칙</span></span></div>
-        <div class="rr"><span class="k">preset</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span>team-rules/프리셋/포맷 검사</span></span></div>
-        <div class="rr"><span class="k">agent</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-agent"/></svg><span>리뷰봇 — via 리뷰어</span></span></div>
-        <div class="rr"><span class="k">agent</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-agent"/></svg><span>야간봇 — via 야간 점검</span></span></div>
-        <div class="rr"><span class="k">agent</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-agent"/></svg><span>정리봇 — via 공용 규칙</span></span></div>
-        <div class="rr"><span class="k">agent</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-agent"/></svg><span>포맷봇 — via 포맷 검사</span></span></div>
+      <div class="reflist" style="position:relative;max-height:182px;overflow:hidden;padding-right:12px">
+        <div class="rr" style="grid-template-columns:minmax(0,1fr);font-weight:600"><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-hook"/></svg><span>format-on-save/hooks.json</span></span></div>
+        <div class="rr" style="padding-left:26px"><span class="k">preset</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span>default_library/프리셋/리뷰어</span></span></div>
+        <div class="rr" style="padding-left:26px"><span class="k">preset</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span>default_library/프리셋/야간 점검</span></span></div>
+        <div class="rr" style="padding-left:26px"><span class="k">preset</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span>team-rules/공용 규칙</span></span></div>
+        <div class="rr" style="padding-left:26px"><span class="k">preset</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span>team-rules/프리셋/포맷 검사</span></span></div>
+        <div class="rr" style="padding-left:26px"><span class="k">agent</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-agent"/></svg><span>리뷰봇 — via 리뷰어</span></span></div>
+        <div class="rr" style="padding-left:26px"><span class="k">agent</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-agent"/></svg><span>야간봇 — via 야간 점검</span></span></div>
+        <div class="rr" style="padding-left:26px"><span class="k">agent</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-agent"/></svg><span>정리봇 — via 공용 규칙</span></span></div>
+        <div class="rr" style="padding-left:26px"><span class="k">agent</span><span class="nm" style="display:flex;gap:5px;align-items:center;min-width:0"><svg class="ic" aria-hidden="true"><use href="#i-agent"/></svg><span>포맷봇 — via 포맷 검사</span></span></div>
         <div aria-hidden="true" style="position:absolute;top:2px;right:2px;bottom:2px;width:6px;border-radius:3px;background:var(--app-line);opacity:.55"></div>
         <div aria-hidden="true" style="position:absolute;top:2px;right:2px;width:6px;height:90px;border-radius:3px;background:var(--app-muted)"></div>
       </div>
-      <div class="bts"><span class="btn pri focus">Cancel</span> <i class="n">5</i><span class="btn">Move and remove references too</span> <i class="n">3</i><span class="btn">Move to trash</span> <i class="n">4</i></div>
+      <div class="bts"><span class="btn pri focus">Cancel</span> <i class="n">5</i><span class="btn">Move and remove references too</span> <i class="n">3</i><span class="btn">Delete anyway</span> <i class="n">4</i></div>
     </div>
   </div></div>
   <div class="caps">
     <span><i class="n">1</i>참조가 있을 때만 뜬다. <code>hooks.json</code> · <code>SKILL.md</code>를 지울 때도 같은 창. 앱 가운데 모달</span>
-    <span><i class="n">2</i>참조하는 프리셋 · 에이전트를 모두 한 줄씩 — 길면 목록만 스크롤. 여러 개를 골라 지우면 합쳐서</span>
+    <span><i class="n">2</i>지우는 항목 아래에 참조하는 프리셋 · 에이전트를 모두 한 줄씩 — 길면 목록만 스크롤. 여러 개를 골라 지우면 항목마다 묶어서</span>
     <span><i class="n">3</i>프리셋 목록에서 그 줄을 빼고 휴지통으로</span>
-    <span><i class="n">4</i>참조는 남고 그 줄은 ⚠ missing</span>
+    <span><i class="n">4</i>휴지통으로 — 참조는 남고 그 줄은 ⚠ missing</span>
     <span><i class="n">5</i>기본 단추는 Cancel — Enter를 눌러도 아무것도 안 지운다</span>
   </div>
 </figure>
   <figure id="f17">
   <figcaption><span class="fno">그림 11</span>휴지통 보기와 확인 모달 — 모든 마운트의 휴지통을 한 목록으로 보고, 비우기는 사람만 한다.</figcaption>
-  <div class="scroll"><div class="win" style="min-width:760px" role="img" aria-label="Library 1의 휴지통 보기. 최근에 지운 순서로 한 목록, 함께 지운 묶음만 머리줄로 묶였다. 맨 아래 휴지통을 못 읽는 마운트.">
+  <div class="scroll"><div class="win" style="min-width:760px" role="img" aria-label="Library 1의 휴지통 보기. 최근에 지운 순서로 평평한 한 목록. 맨 아래 휴지통을 못 읽는 마운트.">
     <div class="wbar">Library 1 <span class="x">✕</span></div>
     <div class="navrow"><span class="bt">←</span><span class="crumb">Library › Trash</span><span class="btn" style="margin-left:auto">Empty trash</span> <i class="n">1</i></div>
     <div class="ed" style="gap:2px">
-      <div class="li hd" style="grid-template-columns:minmax(0,1fr) 220px 140px"><span>Name</span><span>Original location</span><span>Deleted ▼</span></div>
+      <div class="li hd" style="grid-template-columns:minmax(0,1fr) 220px 140px"><span>Name</span><span>Original location</span><span>Deleted ▼ <i class="n">2</i></span></div>
       <div class="li" style="grid-template-columns:minmax(0,1fr) 220px 140px;color:var(--app-muted)"><span class="nm">(other) — can't be restored <i class="n">3</i></span><span class="mono">default_library/지침</span><span>2026-11-29 09:40</span></div>
-      <div class="tr st" style="color:var(--app-muted);margin-top:2px">▾ Deleted together · 2 items <i class="n">2</i></div>
-      <div class="li" style="grid-template-columns:minmax(0,1fr) 220px 140px;padding-left:22px"><span class="nm"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>옛 규칙</span><span class="mono">default_library/지침</span><span>2026-11-28 14:02</span></div>
-      <div class="li on" style="grid-template-columns:minmax(0,1fr) 220px 140px;padding-left:22px"><span class="nm"><svg class="ic" aria-hidden="true"><use href="#i-skill"/></svg>old-review</span><span class="mono">default_library/스킬</span><span>2026-11-28 14:02</span></div>
+      <div class="li" style="grid-template-columns:minmax(0,1fr) 220px 140px"><span class="nm"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>옛 규칙</span><span class="mono">default_library/지침</span><span>2026-11-28 14:02</span></div>
+      <div class="li on" style="grid-template-columns:minmax(0,1fr) 220px 140px"><span class="nm"><svg class="ic" aria-hidden="true"><use href="#i-skill"/></svg>old-review</span><span class="mono">default_library/스킬</span><span>2026-11-28 14:02</span></div>
       <div class="tr" style="margin-top:4px"><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><b>team-rules</b> <span style="color:var(--err);font-size:11.5px">Can't read the trash</span> <i class="n">4</i></div>
     </div>
   </div></div>
   <div class="mocks">
     <div class="pop"><div class="mi">Restore <i class="n">5</i></div><div class="sep"></div><div class="mi">Delete permanently</div></div>
     <div class="dlg"><div class="tt">Delete permanently</div><span>Permanently delete 3 items?</span><div class="bts"><span class="btn">Cancel</span><span class="btn dng">Delete</span></div></div>
-    <div class="dlg"><div class="tt">An item with the same name already exists</div><div class="bts"><span class="btn">Cancel</span><span class="btn pri">Restore as old-review (2)</span></div></div>
+    <div class="win" style="width:330px" role="img" aria-label="같은 이름이 있어 old-review (2)로 되살린 뒤의 휴지통 보기. 아래 상태 줄에 결과 한 줄."><div class="navrow"><span class="crumb">Library › Trash</span><span class="btn" style="margin-left:auto">Empty trash</span></div><div class="ed" style="gap:2px"><div class="li" style="grid-template-columns:minmax(0,1fr) 130px"><span class="nm"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>옛 규칙</span><span class="mono" style="color:var(--app-muted)">default_library/지침</span></div></div><div class="stl">Restored 'old-review' as 'old-review (2)'. <i class="n">7</i></div></div>
     <div class="win" style="width:300px" role="img" aria-label="빈 휴지통 보기. Empty trash 단추가 꺼져 있다."><div class="navrow"><span class="crumb">Library › Trash</span><span class="btn" style="margin-left:auto;opacity:.5">Empty trash</span></div><div class="empty">Trash is empty. <i class="n">6</i></div></div>
   </div>
   <div class="caps">
     <span><i class="n">1</i>비우기 · 영구 삭제 — 확인 뒤 Engram이 직접 지운다(OS 휴지통 안 씀). <b>LLM은 못 부른다</b></span>
-    <span><i class="n">2</i>최근에 지운 순서로 한 목록. 함께 지운 묶음만 머리줄로 묶는다 (되살리기 단위). 날짜는 연도까지</span>
+    <span><i class="n">2</i>최근에 지운 순서로 평평한 한 목록 — 묶음 머리줄 없음. 날짜는 연도까지</span>
     <span><i class="n">3</i>other 줄 = 흐리게 + 되살릴 수 없다고 적는다. 영구 삭제만 된다</span>
     <span><i class="n">4</i>휴지통을 못 읽는 마운트는 이유와 함께 이름만 나온다</span>
-    <span><i class="n">5</i>줄 우클릭 메뉴(여러 줄 가능). 되살리기 = 원래 자리로, 같은 이름이 있으면 이름 (2)</span>
+    <span><i class="n">5</i>줄 우클릭 메뉴(여러 줄 가능). 되살리기 = 원래 자리로</span>
     <span><i class="n">6</i>빈 휴지통 = 한 줄, Empty trash는 꺼진다</span>
+    <span><i class="n">7</i>원래 자리에 같은 이름이 있으면 묻지 않고 old-review (2)로 되살리고, 결과는 상태 한 줄로</span>
   </div>
 </figure>
   <figure id="fR">
@@ -939,14 +965,14 @@ details.ref[open] summary{margin-bottom:10px}
     <thead><tr><th>기능</th><th>화면 자리</th><th>명령</th></tr></thead>
     <tbody>
       <tr><td>목록 · 폴더 · 읽기 · 상태</td><td>트리 · 목록 · 상세 · 마운트 줄</td><td><code>library.list</code> · <code>folders</code> · <code>read</code> · <code>status</code></td></tr>
-      <tr><td>새로 고침</td><td>「…」 · 우클릭</td><td><code>library.refresh</code></td></tr>
+      <tr><td>새로 고침</td><td>트리 머리 아이콘 · 우클릭</td><td><code>library.refresh</code></td></tr>
       <tr><td>기본 제공 보이기 · 숨기기</td><td>「…」 · built-in 줄</td><td><code>libraryView.*</code> (번호마다)</td></tr>
       <tr><td>새 폴더 · 새 파일</td><td>우클릭 ▸ 새로 만들기</td><td><code>library.newFolder</code> · <code>newFile</code></td></tr>
-      <tr><td>마운트 추가 · 이름 · 폴더 · 제거</td><td>「…」 · 마운트 줄</td><td><code>library.addMount</code> · <code>renameMount</code> · <code>relocateMount</code> · <code>removeMount</code></td></tr>
+      <tr><td>마운트 추가 · 이름 · 폴더 · 제거</td><td>트리 머리 아이콘 · 마운트 줄</td><td><code>library.addMount</code> · <code>renameMount</code> · <code>relocateMount</code> · <code>removeMount</code></td></tr>
       <tr><td>옮기기 · 이름 · 복사 · 삭제</td><td>우클릭 · 끌어 놓기</td><td><code>library.move</code> · <code>rename</code> · <code>copy</code> · <code>delete</code></td></tr>
       <tr><td>휴지통 보기 · 되살리기</td><td>휴지통 줄</td><td><code>library.listTrash</code> · <code>restore</code></td></tr>
       <tr><td>휴지통 비우기 · 영구 삭제</td><td>휴지통 보기</td><td><code>library.emptyTrash</code> — <b>셸만, LLM 거부</b></td></tr>
-      <tr><td>프리셋 보기 · 편집 · 저장 · 점검</td><td>편집 칸</td><td><code>preset.get</code> · <code>add</code> · <code>remove</code> · <code>reorder</code> · <code>setBackend</code> · <code>save</code> · <code>check</code></td></tr>
+      <tr><td>프리셋 보기 · 편집 · 저장 · 점검</td><td>편집 칸</td><td><code>preset.get</code> · <code>add</code> · <code>remove</code> · <code>reorder</code> · <code>setHarness</code> · <code>save</code> · <code>check</code></td></tr>
       <tr><td>폴더 항목 미리보기</td><td>편집 칸 폴더 칸</td><td><code>preset.previewFolder</code></td></tr>
       <tr><td>다시 연결</td><td>[다시 연결]</td><td><code>library.relink</code></td></tr>
       <tr><td>에이전트 프리셋 붙이기 · 떼기 · 순서</td><td>에이전트 프리셋 슬롯</td><td><code>agent.presets</code> · <code>attachPreset</code> · <code>detachPreset</code> · <code>reorderPresets</code></td></tr>
