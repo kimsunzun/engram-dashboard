@@ -261,6 +261,12 @@ details.ref[open] summary{margin-bottom:10px}
 .tr.drop{background:var(--app-sel);box-shadow:inset 0 0 0 1px var(--accent)}
 .focus{outline:2px solid var(--accent);outline-offset:1px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+.ph .uns{display:inline-flex;align-items:center;padding:0 5px;margin-left:2px;border-radius:3px;font-weight:400;font-size:11px;color:var(--accent);white-space:nowrap}
+.ph .uns.on{background:var(--app-sel);box-shadow:inset 0 0 0 1px var(--accent)}
+.dot-u{color:var(--accent)}
+.mini .tab.on{color:var(--app-text);background:var(--app-panel);font-weight:600}
+.pop .mi .locg{margin-left:auto;padding-left:10px;color:var(--app-muted);font-size:11px}
 </style>
 </head>
 <body>
@@ -450,6 +456,49 @@ details.ref[open] summary{margin-bottom:10px}
     <span><i class="n">12</i>빈 상태 = 그 칸 안에 회색 문장 한 줄, 단추 없음. 검색 지우기는 검색 칸 ✕ · Esc. 마운트 없음만 Add folder…</span>
     <span><i class="n">13</i>놓을 폴더 줄이 밝아진다. 같은 마운트 = 옮기기 (Ctrl 복사), 다른 마운트 = 복사 (Shift 옮기기). 묻지 않는다. 커서 옆에 끄는 이름(여러 개면 개수), 복사면 커서에 +</span>
     <span><i class="n">14</i>New ▸ · Rename = 그 자리에서 이름 고치기. 영어 기본 이름이 골라진 채 — Enter · 다른 곳 누름 확정, Esc 취소</span>
+  </div>
+  <div class="mscn" role="img" aria-label="저장 안 한 프리셋이 셋인 라이브러리 슬롯. 슬롯 탭에 Library 1 ● 3, 트리 머리에 3 unsaved 단추, 트리와 목록의 초안 줄에 ●. 단추를 누르면 저장 안 한 프리셋 목록과 Save All · Discard All, Discard All을 누르면 확인 창.">
+    <div class="scn w2"><span class="where">저장 안 한 프리셋 3개 — 탭 · 트리 · 목록</span>
+      <div class="mini" style="width:auto;padding:0">
+        <div class="tabs"><span class="tab on">Library 1 <span class="dot-u">●</span> 3 <span style="color:var(--app-muted);margin-left:6px">✕</span></span><span style="display:inline-flex;align-items:center;padding:0 6px"><i class="n">15</i></span></div>
+        <div style="display:flex;gap:10px;padding:6px">
+          <div style="width:272px;flex:none;display:flex;flex-direction:column;gap:1px">
+            <div class="ph">▾ Library <span class="hics"><span class="hic" title="Add folder…" aria-label="Add folder…"><svg class="ic" aria-hidden="true"><use href="#i-fadd"/></svg></span><span class="hic" title="Refresh" aria-label="Refresh"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></span></span><span class="uns" title="Unsaved presets">3 unsaved ▾</span><span class="menu">…</span></div>
+            <div class="tr" style="margin-top:4px"><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><b>default_library</b></div>
+            <div class="tr l1"><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>프리셋</div>
+            <div class="tr l2"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>리뷰어 <span class="dot-u">●</span></div>
+            <div class="tr l2"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>야간 점검 <span class="dot-u">●</span></div>
+            <div class="tr l2"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>기본</div>
+            <div class="tr"><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><b>team-rules</b></div>
+            <div class="tr l1"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>팀 기본 <span class="dot-u">●</span></div>
+          </div>
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:1px">
+            <div class="li hd"><span>Name ▲</span><span>Type</span><span>Refs</span></div>
+            <div class="li on"><span class="nm"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>리뷰어 <span class="dot-u">●</span></span><span>Preset</span><span class="rf">2</span></div>
+            <div class="li"><span class="nm"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>야간 점검 <span class="dot-u">●</span></span><span>Preset</span><span class="rf">1</span></div>
+            <div class="li"><span class="nm"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>기본</span><span>Preset</span><span class="rf">0</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="scn"><span class="where">「3 unsaved」 누름 · Discard All 누름</span>
+      <div class="mini" style="width:auto;position:relative;height:150px">
+        <div class="ph">▾ Library <span class="hics"><span class="hic" title="Add folder…" aria-label="Add folder…"><svg class="ic" aria-hidden="true"><use href="#i-fadd"/></svg></span><span class="hic" title="Refresh" aria-label="Refresh"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></span></span><span class="uns on">3 unsaved ▾</span><span class="menu">…</span></div>
+        <div class="tr dim" style="opacity:.4"><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-mount"/></svg><b>default_library</b></div>
+        <div class="tr l1" style="opacity:.4"><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>프리셋</div>
+        <div class="pop ctx" style="right:4px;top:28px;width:250px">
+          <div class="mi hov"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>리뷰어 <span class="dot-u">●</span><span class="locg">default_library › 프리셋</span></div>
+          <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>야간 점검 <span class="dot-u">●</span><span class="locg">default_library › 프리셋</span></div>
+          <div class="mi"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>팀 기본 <span class="dot-u">●</span><span class="locg">team-rules</span></div>
+          <div class="sep"></div>
+          <div style="display:flex;gap:6px;justify-content:flex-end;padding:2px 4px"><span class="btn">Save All</span><span class="btn">Discard All</span></div>
+        </div>
+      </div>
+      <div class="dlg" style="margin-top:10px"><div class="tt">Discard changes to 3 presets?</div><div class="bts"><span class="btn">Cancel</span><span class="btn dng">Discard</span></div></div>
+    </div>
+  </div>
+  <div class="caps">
+    <span style="grid-column:1/-1"><i class="n">15</i>저장 안 한 프리셋 개수 — 슬롯 탭 「● 3」 · 트리 머리 「3 unsaved ▾」, 초안 줄은 트리 · 목록에 ●. 목록 줄을 누르면 열림 · Save All / Discard All (Discard All만 짧은 확인) (VS Code 「{0} unsaved」 · Save All · Revert All)</span>
   </div>
 </figure>
   <figure id="f13">
@@ -658,7 +707,7 @@ details.ref[open] summary{margin-bottom:10px}
   <figcaption><span class="fno">그림 5</span>프리셋 편집 칸 — 고친 것은 Save 전까지 초안이다. ⛔ 빨강은 실행을 막고, ⚠ 노랑은 건너뛴다.</figcaption>
   <div class="two">
     <div class="scroll"><div class="win" style="min-width:470px" role="img" aria-label="Library 1 오른쪽 칸의 리뷰어 편집 칸. 탭과 이름에 저장 안 됨 표시, 되돌리기 · 다시 하기 아이콘 단추(다시 하기는 흐림)와 강조색 Save 단추, 문제 목록, Presets · Instructions · Skills · Hooks · Settings · Folders 칸. Save 단추에 툴팁, 첫 ⚠ 줄에 툴팁.">
-      <div class="wbar">Library 1 <span style="color:var(--accent)">●</span><span class="x">✕</span></div>
+      <div class="wbar">Library 1 <span style="color:var(--accent)">●</span> 1 <i class="n">11</i><span class="x">✕</span></div>
       <div class="ed">
         <div class="edh"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span class="t">리뷰어</span><span class="dirty" title="Unsaved">●</span><i class="n">1</i><span class="refs">Used by 2 agents</span><span style="margin-left:auto;display:inline-flex;align-items:center;gap:6px"><span style="display:inline-flex;gap:2px"><span class="btn gbtn" style="padding:3px 4px" aria-label="Undo"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color:var(--app-text)"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></g></svg></span><span class="btn gbtn" style="padding:3px 4px;opacity:.4" aria-label="Redo" aria-disabled="true"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color:var(--app-text)"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></g></svg></span></span><span style="position:relative" class="btn pri hot">Save<div class="tip" style="width:auto;white-space:nowrap;right:0;top:22px">Save (Ctrl+S)</div></span></span><i class="n">9</i></div>
         <div class="plist" aria-label="Problems">
@@ -695,7 +744,7 @@ details.ref[open] summary{margin-bottom:10px}
     <div class="col">
       <div class="caps" style="grid-template-columns:1fr">
         <span><i class="n">1</i>● 저장 안 됨 (슬롯 탭에도). 초안은 셸 쪽 파일 — 앱을 끄거나 죽어도 ●와 함께 돌아온다</span>
-        <span><i class="n">9</i>Save — 고친 게 있으면 강조색 (Ctrl+S). ↶ ↷ = 되돌리기 · 다시 하기 (Ctrl+Z · Ctrl+Shift+Z), 할 게 없으면 흐리게 · Save 왼쪽에 붙임 (Grafana 방식). 통째로 버리기 = 닫을 때 「Don't Save」</span>
+        <span><i class="n">9</i>Save — 고친 게 있으면 강조색 (Ctrl+S). ↶ ↷ = 되돌리기 · 다시 하기 (Ctrl+Z · Ctrl+Shift+Z), 할 게 없으면 흐리게 · Save 왼쪽에 붙임 (Grafana 방식). 통째로 버리기 = 트리 머리 「N unsaved」 목록의 Discard All (그림 2)</span>
         <span><i class="n">2</i>문제 목록은 초안 기준, 편집 칸 맨 위. 길면 몇 줄에서 자르고 「+N more」. 누르면 그 줄로 스크롤 · 포커스 · 깜빡임</span>
         <span>⛔ = 실행 막힘 — 깨진 파일 · 같은 이름 스킬 · 못 쓰는 마운트</span>
         <span>⚠ = 실행 때 건너뜀 (툴팁으로 설명)</span>
@@ -707,10 +756,9 @@ details.ref[open] summary{margin-bottom:10px}
         <span><i class="n">10</i>⋮⋮ 끌기 또는 눌러서 Move up · down · top · bottom. 키보드는 Alt+↑ · ↓</span>
         <span><i class="n">7</i>훅 칸은 스킬 다음</span>
         <span><i class="n">8</i>폴더 칸 — Add folder…는 OS 폴더 고르기. 줄 더블클릭 · F2로 경로 고침. 없는 경로 = ⚠ (missing)</span>
-        <span><i class="n">11</i>묻는 곳 — 탭 ✕ · 슬롯 닫기 · 다른 프리셋 고르기 · 팝아웃 ✕. 앱 끄기 · LLM 닫기는 안 묻는다 (초안 남음)</span>
+        <span><i class="n">11</i>묻지 않음 — 다른 프리셋 고르기 · 슬롯 닫기 · 앱 끄기 모두 초안이 남고 ●로 보인다 (VS Code hot exit)</span>
         <span>LLM은 초안을 못 본다 — <code>preset.save</code>로 파일에 바로 쓴다</span>
       </div>
-      <div class="dlg" role="img" aria-label="저장 확인 창. Save가 기본 단추."><div class="tt">Do you want to save the changes you made to 리뷰어? <i class="n">11</i></div><span>Your changes will be lost if you don't save them.</span><div class="bts"><span class="btn pri focus">Save</span><span class="btn">Don't Save</span><span class="btn">Cancel</span></div></div>
       <div class="mocks" role="img" aria-label="⋮⋮를 눌러 연 순서 메뉴, 하네스 칩을 눌러 연 체크 팝오버, 마우스를 올린 제한 없는 줄의 흐린 칩, Relink를 눌러 연 검색 팝오버.">
         <div class="scn" style="min-height:168px;width:240px"><span class="where">⋮⋮ 누름</span>
           <div class="mini" style="width:220px">
