@@ -1,56 +1,78 @@
-# Cold-load fix landed (pushed, CI green); S52.4 stage plan written but its TRD review is held at the rework cap — needs the user
+# S52.4 chunks 1–6 landed and pushed; chunk 7 (records + real-host lane) is next and waits on one user approval
 
 ## Read first
-- User-facing replies in Korean only, first line = the answer; this session the user was repeatedly frustrated by answers that skipped the concrete situation or used a premise the app does not have (an "app update" — there is no update system). Lead with the scene: what the user does → what happens. Explain jargon (e.g. "terminal mode through the plugin" = only the *launch knowledge* moved into the wasm plugin; PTY stays in core).
-- Away mode: the user went to sleep with 「야야 이거 끝나고 푸쉬를하든 뭘하든 알아서 하고 다음 스탭까지 쭉쭉 진행해」 and 「30프로 정도 남기고 핸드오프 하면 될듯」 — autonomous, push allowed, handoff at ~70 %. Don't stop at stage ends when told to keep going (feedback row filed).
-- The user thought S52 was "right before the UI"; it is not — S52.4 (runtime store), S52.5 (ACP chat, the biggest), S52.6 (packaging) remain, then T-165 (plugin manager: on/off, third-party trust) and T-164 (background popup). JSON/chat mode is still native `chat.legacy` until S52.5.
+- User-facing replies: Korean only, first line = the answer, lead with the concrete scene. The user dislikes being asked to type a go-phrase ("그냥 해라고 하시면…"): when there is something to decide, ask it directly (「물어볼거 있음 물어봐. 테스트 할거 있으면 테스트 하고.」); otherwise keep going (「쭉쭉 진행해」).
+- PC load: QA builds made the PC stutter (user paused once). Every cargo run in briefs uses CARGO_BUILD_JOBS=8 and never two cargo commands at once; keep that.
+- The whole S52.4 store is in the agent crate src/runtime/{lock,layout,snapshot,demand,fetch,unpack,cancel,npm,store,gc,notify,settings}.rs, plugin-host registry (demands / keep set / gc_blocker), daemon src/runtime_wiring.rs. After S52.4: S52.5 (ACP chat, biggest), S52.6 (packaging), then T-165 / T-164.
 
 ## One-line state · next first action
-- State: the built-in plugin's release cold load (3.4 s > LOADING_WAIT 2 s) is fixed by wasmtime `parallel-compilation` (ADR-0461), committed 31b24457, pushed, CI run 47692103357 green. S52.4 plan `docs/process/S52-agent-harness-plugins/s524-plan.md` (revision 6) is committed (3faebc2c) but its full TRD review ended FIX at the 5-round rework cap → held; no S52.4 code exists.
-- Next first action (proposal — wait for the user): report to the user and ask (1) whether to accept the S52.4 plan with the two open Codex findings fixed in the plan without another review round, or run one more review round; plus the ask-later forks U1–U3 (below). Then start S52.4 chunk 1 via /engram-implement.
+- State: S52.4 chunks 1, 2, 3, 5, 4, 6 are committed and pushed (f2fedb83, e5616063, 07bd6fd7, e6a5b690, 1b51f970, d232ac25), each through deep review (Claude lead + risk-axis + Codex) and full-regression QA. Only chunk 7 remains (plan row "7. Records + real-host lane").
+- Next first action (proposal — wait for the user): get the answer to the pending question (qa binding 「셸 실 데몬」 row → `cargo build -p engram-dashboard-daemon --features runtime-fixtures` before stop_smoke), then start chunk 7 via /engram-implement: ADR amendment of ADR-0469 (via /engram-adr link/supersede partial), architecture.md, TRD §5 S52.4 "Implemented", tracking (T-164 note, §7 hand-overs to S52.5), qa binding rows (stop_smoke fixture build; the ignored real-host lane), `agent/tests/runtime_real_hosts.rs` (#[ignore]) run once with a deep data path (≥ 120 chars), optional scripts/pin-node.mjs + adapter bump steps.
 
-## Repo state (measured 20261207-052109)
-- wt3 branch v0.5.0/feat/agent-harness-plugins, HEAD 31b24457, 0 behind / 0 ahead of origin before this handoff commit (1 ahead after it, not pushed). Working tree clean.
-- This session's commits: 6af877f7 + aa1da237 ADR-0461; 3faebc2c S52.4 plan (review held); 31b24457 perf(plugin-host) parallel compile [qa partial: mutation not possible].
-- Engram repo (I:/Engram): feedback commits c1213cf (scene premise, user-facing-rules) and dc7a0bb (away mode continue past stage ends, global-rules) — local; `git log origin/master..master` printed nothing (push state not verified further).
-- Left from earlier: worktree I:/Engram/apps/wt3-c5 (merged branch s523b-c5) — removable with user OK.
-- Temp: C:/Users/kimsunzun/AppData/Local/Temp/clt (5.1 GB bench build) recycled; QA cleaned clt2 and its QA_TMP. Scratch benches remain under the session scratchpad (coldload/, offline/, review-*), disposable.
+## Repo state (measured 20261208-101629)
+- wt3 branch v0.5.0/feat/agent-harness-plugins, HEAD d232ac25, 0 behind / 0 ahead of origin before this handoff commit (1 ahead after it, not pushed). Working tree clean.
+- Session commits: 8dcc45b2 plan rev 7; 58752df9 + 7dc9589e ADR-0469; f2fedb83 c1; e5616063 c2; 07bd6fd7 c3; e6a5b690 c5; 1b51f970 c4; d232ac25 c6. All chunk commits carry [decision pending] (holds in tracking).
+- target/debug/engram-dashboard-daemon.exe is currently a runtime-fixtures build (dev daemons launched from it would use HttpFetcher::for_tests); `scripts/rebuild-run-debug.bat` rebuilds it plain.
+- Review snapshot refs refs/review/s524-c*-r* exist in the shared .git (local only, disposable — ask before deleting shared refs).
+- Not ours: worktree C:/Users/kimsunzun/AppData/Local/Temp/engram-qa-20261208-101554/wt (another session, multi-daemon).
+- Left from earlier: worktree I:/Engram/apps/wt3-c5 (merged) — removable with user OK (not checked this session).
 
 ## Verification state
-- Cold-load fix (31b24457): review deep (Claude lead + risk-axis + Codex) PASS after 3 rounds. QA PARTIAL: full regression PASS on tree 6547d522 (workspace 7263, gates 40/40, vitest 3101, tsc, built-in plugin host tests 85), lanes off (paths untouched; claude 2.1.330 / codex 0.172.0 unchanged), mutation check NOT possible (changed lines have no operator mutate.mjs supports), release bench cold 892 ms median / warm 51 ms / RAYON_NUM_THREADS=1 → 4.5 s. After QA only timing comments changed. CI green.
-- NOT verified: debug cold load (~44 s before; QA saw 83–109 s debug under load — not a benchmark); real OS thread-spawn failure path (covered by a unit test with a failing pool, not a real OS failure).
-- S52.4 plan: lead reviewer PASS (rev 5), Codex FIX (rev 6) — see Decisions/Open. 「게이트 미통과」 for the plan as a TRD (no review-pass line; §9 of the plan records the held review).
-- Re-run: full regression per .claude/skill-bindings/qa.md + qa-verify.md.
+- Every chunk: deep review to PASS or to a held class; QA = CI three jobs locally (+ --no-fail-fast, + built-in plugin cargo test --locked), mutation check, lanes per table. Chunk 6 also ran the claude + codex token lanes (PASS; codex conversations left in ~/.codex: 01a25234-c3d0…, 01a25235-2109…, 01a25235-457d…, 01a25235-6874…; claude sessions written under ~/.claude/projects) and stop_smoke with the fixture build (5 passed), and base+daemon tests in a CRLF checkout (QA caught a CRLF-only failure of two new source guards; fixed).
+- Passed over provisionally (user to confirm): ws_e2e case09 (T-83), src/util/harnessWordGate.test.ts 5 s timeout (T-163), two asset-library launch tests under load (T-169). Each passed alone at its baseline.
+- NOT verified: anything on Linux/macOS (tar.gz path, POSIX branches, exec bits); the in-tree tar symlink test is a skip on this PC (os error 1314); real nodejs.org / registry downloads through the store (chunk 7 real-host lane); release build without the marker (build-release.ps1 check only exercised standalone); ureq's actual log targets.
+- Re-run: full regression per .claude/skill-bindings/qa.md + qa-verify.md, with CARGO_BUILD_JOBS=8.
 
 ## Failed approaches (do not repeat)
-- Guest size profile (opt-level "s", codegen-units 1, strip) for faster compile: +40 % fuel and time on every guest call (claude settings-folder-load-set 446M → 640M fuel) for a one-time 0.25 s; dropped (ADR-0461 rejected alternatives). `lto = true` does nothing on a cdylib+rlib crate.
-- Patching npm-resolution findings one instance per review round (lock entries → package.json → version satisfaction → bundled children): replaced by the class fix D-c — npm runs `--offline` against a cache seeded only from tarballs our Rust fetcher verified (sha512), with allow-git/remote/directory=none, a missing --git path and a loopback tripwire registry. Measured working on npm 11.19.1 for both adapter locks; re-check on 11.21.3 in chunk 3.
-- Env var for the runtime override folder: the release daemon is launched via WMI and inherits no env (discovery/mod.rs:38) — use <data>/daemon/config/runtime.toml.
+- Patching validator / redaction / cancel-check findings one instance per round: Codex finds a new instance every round. Close the class instead (worked: allow-listed lock entries; diagnostics = origin + validated label only; npm output → error codes only; audit tables for cancel points), or hold the class after it repeats.
+- QA brief built by string-replacing a previous chunk's brief: produced a truncated file once and a stale mutation target once. Rebuild from the payload and verify size/opening line/snapshot before spawning.
+- `git add -A` output (LF→CRLF warnings) leaked into a tree id once; take the last line of write-tree output.
+- Source guards using find("\n}\n") break on CRLF checkouts (core.autocrlf=true here): normalise "\r\n" first.
 
 ## Resume command
-`git log --oneline -6 && git status --short && git rev-list --left-right --count @{u}...HEAD && sed -n '/## 9. Review record/,$p' docs/process/S52-agent-harness-plugins/s524-plan.md`
+`git log --oneline -8 && git status --short && git rev-list --left-right --count @{u}...HEAD && sed -n '/7. Records/p' docs/process/S52-agent-harness-plugins/s524-plan.md`
 
 ## Decisions
 User decided (this session):
-- 원인 조사 · 상황: release cold load 3.43 s > LOADING_WAIT 2 s, only the first try after a first start/new module fails · 선택지 원인 조사 ★ / 2초 유지 · 고른 것 「원인 조사해봐. 근데 앱을 업데이트라니? 아직 업데이트 시스템이 없잖아.」 · 같음
-- 미리 굽기(.cwasm) 제외 · 상황: parallel compile alone measured 0.6–0.8 s; precompile 5 ms but per-platform artifacts + unsafe deserialize + 7.3 MB · 선택지 병렬 컴파일(+빌드 최적화)만 ★ / 미리 굽기까지 · 고른 것 「ㅇㅇ 미리굽기는 빼. 쭉쭉 진행해. 지울건 지우고.」 · 같음 · 조건: earlier the user had suggested precompile as the default (「디폴트는 그냥 컴파일로 구워서 나가는게 좋지 않음? 이럴바에는?」) before the measurement
-- (묻지 않음) 다른 프로젝트와 비교 측정 · 선택지 없음 · 고른 것 「그럼 다른곳과 비교해서 확인해보면 되겠네. 어쨋든 쭉쭉 진행해.」 · —
-- (묻지 않음) 자율 진행 · push · 상황: Claude had planned "local commit, no push, ask in the morning" · 선택지 다음 단계까지 자율 진행·push / 커밋 후 대기 ★ · 고른 것 「야야 이거 끝나고 푸쉬를하든 뭘하든 알아서 하고 다음 스탭까지 쭉쭉 진행해.」 · 갈림 · 근거: 「야 커밋푸쉬하고 그냥 멈출거였어? 자율인데?」
-- (묻지 않음) 핸드오프 시점 · 선택지 없음 · 고른 것 「30프로 정도 남기고 핸드오프 하면 될듯」 · —
-Claude decided: guest size profile dropped (measured fuel cost); rayon pool started in HostEngine::new with serial fallback (thread-start failure is a value, matching the plugin-load workers); S52.4 Preparing flow deferred entirely to S52.5 (both reviewers' lifecycle findings; one protocol bump); override input = <data>/daemon/config/runtime.toml (WMI env); D-c offline npm as the security boundary; HTTP client ureq ~3.6 + rustls/ring + platform verifier (no tokio for gate 7; webpki-roots fails the licence gate); review intensity deep for the dependency change.
-Open (ask the user; defaults in brackets):
-- S52.4 plan review held at the cap. Open Codex musts (plan §9): custom-registry tarballs vs --allow-remote=none (built-in npmjs locks unaffected; candidate --replace-registry-host=always); stop_smoke may pick a stale daemon binary (probe must not execute an unknown binary). 권장: redirect port rule. [fix in the plan, then start chunk 1]
-- S52.4 forks U1 override folder = runtime.toml key, copy-only (offline route = copy a connected machine's runtime/ of the same OS/arch); U2 runtime progress in the shared popup once T-164 exists [yes]; U3 corporate proxy = runtime.toml https_proxy/no_proxy for the Rust downloader only, Windows system/PAC proxy off [as stated]; U5 report: new crates ureq, rustls, ring, rustls-platform-verifier, zip, tar, flate2 (+ rayon added in 31b24457).
-- WMI-launched dev daemons will download ~120 MB Node+adapters once per worktree after S52.4 lands — tell the user.
-- qa-verify lacks the CI step "built-in plugin: cargo test --locked (plugins/builtin-agent-harnesses)" — binding change needs approval.
-- Lead reviewer 권장 not done: a CI graph check that wasmtime keeps `parallel-compilation` (comments + ADR are the only guard).
-- Carried from the previous handoff, still open: chunk 8 create-menu UI [parked]; harnessWordGate load timeout → qa.md known failures?; usage slot needing a second manual refresh [not traced]; chunk 6 holds (1)(3)(4) and wording items; qa.md lane paths and guest-crate test line; slash_path reason / YamlFrontMatter consumer / triple registry assembly [recorded]; explain template vs rule line [unanswered].
+- S52.4 held plan review · 상황: TRD review stopped at the 5-round cap with two Codex musts open (custom registry vs --allow-remote, stale daemon in stop_smoke) · 선택지 고치고 바로 시작 ★ / 리뷰 한 번 더 · 고른 것 「고치고 바로 시작 (권장)」 · 같음
+- (묻지 않음) 진행 방식 · 상황: Claude had asked the user to say "그냥 해" to start · 선택지 없음 · 고른 것 「음? 물어볼거 있음 물어봐. 테스트 할거 있으면 테스트 하고.」 · —
+- (묻지 않음) 자율 진행 · 선택지 없음 · 고른 것 「쭉쭉 진행해.」 · —
+- (묻지 않음) 일시중지 · 상황: chunk 2 QA builds running, PC stuttering · 선택지 없음 · 고른 것 「일시중지해봐 끊기네」 · — · 근거: 「끊기네」
+- 재개 · 상황: QA stopped and its processes killed; Claude offered resuming locally (and deleting the QA temp worktree) or letting CI run QA · 선택지 로컬 재개 / CI에 맡기기 · 고른 것 「해도됨」 · —
+- 핸드오프 시점 · 상황: context past 70 %, chunk 6 just landed · 선택지 지금 핸드오프 ★ / 계속 · 고른 것 「핸드오프 하고 다음세션에서 하자.」 · 같음
+Claude decided (grounds in commit messages and plan §0/§8):
+- Plan rev 7: --replace-registry-host=always (measured needed on npm 11.19.1 and 11.21.3), stop_smoke scans the exe for a feature-gated marker, redirect origin includes the port; ADR-0469 written before chunk 1.
+- D-d: adapters under <data>/runtime/adapters/ (plugin id may be "node"); plugin lock drops the undefined node field.
+- Lock entries allow-listed; inBundle refused anywhere; every entry needs its own resolved + sha512; package names = validate-npm-package-name validForOldPackages (so events/buffer/legacy names pass); strict SemVer; case-collision and 255-char component rules.
+- A read-but-npm-refused pair is kept under its byte hash and does not block GC (folder known); a missing built-in plugin blocks GC; module-load errors after the scan do not block GC (plan §3 reworded).
+- Diagnostics never echo URL paths / server text / npm output (origin + validated label; npm error codes only).
+- Platform TreeRoot::end_after_exit (Windows ends the Job, POSIX sends nothing after a reap).
+- Store: cancel() never waits for a listener; no listener call after wait_exit returns true; settle push per entry, an entry's next terminal state replaces its own pending resend; GC refuses links below the resolved root; store root may itself be a link.
+- Agent command bindings keep bigint for u64 (existing convention, 35 fields); wire types are number.
+- Load limit CARGO_BUILD_JOBS=8 for all workers.
+Open (ask the user; defaults applied):
+- PENDING QUESTION (asked, unanswered): change qa.md 「셸 실 데몬」 row to build the daemon with --features runtime-fixtures (stop_smoke refuses a plain exe now; the lane is red as written).
+- Provisional pass-overs: T-83, T-163, T-169.
+- Held classes (decision pending): T-166 (names the OS cannot create), T-167 (diagnostics text / cancel inside dependency I/O), T-168 (POSIX npm tree end + reader lifetime), T-170 (link-check TOCTOU, panic leaves store dead).
+- Third-party plugins whose npm locks use inBundle / hasShrinkwrap are refused.
+- rustls 0.23.48 deprecates the ring default provider → downloads use no post-quantum key exchange.
+- New crates to report: ureq, rustls, ring, rustls-platform-verifier, zip, tar, flate2 (+ transitive); daemon dev-deps zip/tar/flate2/sha2/base64, optional url.
+- qa-verify suggestions (binding change needs approval): --no-fail-fast for the workspace test; add the built-in plugin cargo test --locked step; run cargo fmt --check first; consider a CRLF checkout for mutation copies.
+- U1 override = copy of another machine's runtime/ only; U2 runtime progress in the T-164 popup later; U3 corporate proxy = runtime.toml https_proxy/no_proxy + env only (no Windows system/PAC proxy).
+- WMI-launched dev daemons download ~120 MB once per worktree now.
+- Carried from earlier handoffs, still open: chunk 8 create-menu UI [parked]; usage slot second refresh [not traced]; chunk 6 (S52.3b) holds; explain template vs rule line [unanswered].
+
+## Hand-over notes for chunk 7 / S52.5 (from reviews; binding where marked)
+- chunk 7 ADR amendment must record: D-d adapters/ layout; no plugin-lock node field; url + base64 direct deps of agent; allow-listed lock entries / inBundle refused / old-package names; NpmRefused kept + not blocking GC; built-in missing blocks GC; no Verifying phase; Failed.url = origin only; cancel()/wait_exit guarantee; ureq cap layer; ring provider deprecation.
+- S52.5: snapshot revision restarts at 0 per daemon process (receivers reset on reconnect); override paths are final \\?\ paths handed to Node — verify Node runs from them; store worker/notifier panic leaves the store silently dead.
+- Recorded, not fixed: clock seam for fetch backoff/deadline; tripwire without SO_EXCLUSIVEADDRUSE; npm TEMP writes untraced; spawn→attach panic window; unix DWARF vs the marker const; RuntimeNeeds' first lock read on the boot task; duplicated test helpers (agent runtime_store.rs ↔ daemon runtime_status.rs); probe-failure diagnostics show the first NotFound.
 
 ## Stop conditions
-- Do not start S52.4 coding before the user answers the held plan review.
-- Before deleting any shared git item (ref, branch, stash, worktree), list exact names and confirm.
+- Do not edit .claude/skill-bindings/qa.md (or qa-verify.md) without the user's approval.
+- Before deleting any shared git item (refs/review/*, branches, stashes, worktrees), list exact names and confirm.
 
 ## References
-- docs/decisions/0461-the-built-in-plugins-first-load-compiles-in-parallel-not.md; ADR-0458, ADR-0441, ADR-0439, ADR-0452, ADR-0264.
-- docs/process/S52-agent-harness-plugins/s524-plan.md (§0 departures, §4 chunks, §5 forks, §7 hand-over to S52.5, §8 review map, §9 review record); trd.md §4.2, §5 S52.4.
-- crates/engram-dashboard-plugin-host/src/runtime.rs HostEngine::new / new_with_pool / COMPILE_POOL.
+- docs/process/S52-agent-harness-plugins/s524-plan.md (§0 D-a..D-d, §3, §4 chunk 7 row, §5, §7 hand-over to S52.5, §8–§9), trd.md §4.2 / §5 S52.4.
+- docs/decisions/0469-the-runtime-store-installs-pinned-node-and-adapters-offline.md.
+- docs/tracking.md T-166 … T-170, T-83, T-163.
+- docs/reference/architecture.md I14.
