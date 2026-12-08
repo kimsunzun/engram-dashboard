@@ -448,6 +448,7 @@ export const en = {
     noEntry: 'This PC was added, but this dialog cannot cancel it. Remove it from the list if you did not mean to add it.',
     dirtyHint: 'Apply or undo the typed value first.',
     undo: 'Undo',
+    readFailedStale: 'Could not read the latest state. What shows here may be out of date.',
     // ADR-0468: main's approval popup — its title, heading and lines are the daemon's.
     moreWaiting: '{count} more waiting',
     popupClose: 'Close (deny)',

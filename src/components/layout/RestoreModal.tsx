@@ -55,15 +55,16 @@ export default function RestoreModal({ status, onAnswer }: Props) {
   const titleId = useId()
   const descId = useId()
 
-  useModalLayer(overlayRef)
+  // On first appearance, when the answer ends and the buttons come alive, and when it is on top again (the approval popup above closed — a focus tried while it was inert failed), bring focus in if it is outside (body · where a disabled button dropped it). Prefer the less destructive "restore previous screen" so a single Enter is not an irreversible refusal.
+  const focusIn = (): void => {
+    if (busy) return
+    if (!dialogRef.current?.contains(document.activeElement)) acceptRef.current?.focus()
+  }
+  useModalLayer(overlayRef, focusIn)
   // Stops right after commit · before paint — so keys in between do not change the screen beneath.
   useLayoutEffect(() => pauseKeybindings(), [])
 
-  // On first appearance, and when the answer ends and the buttons come alive, bring focus in if it is outside (body · where a disabled button dropped it). Prefer the less destructive "restore previous screen" so a single Enter is not an irreversible refusal.
-  useEffect(() => {
-    if (busy) return
-    if (!dialogRef.current?.contains(document.activeElement)) acceptRef.current?.focus()
-  }, [busy])
+  useEffect(focusIn, [busy]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const answer = (accept: boolean): void => {
     setBusy(true)

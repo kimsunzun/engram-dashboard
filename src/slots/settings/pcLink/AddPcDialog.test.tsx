@@ -189,13 +189,21 @@ describe('waiting for the new PC', () => {
   })
 
   it('[Try again] runs peers.redial for that PC and waits again from its answer', async () => {
+    const redial = later<unknown>()
+    daemon.answers['peer.redial'] = () => redial.promise
     await connecting()
     await advance(CONNECT_WAIT_MS)
     await click(screen.getByTestId('pc-add-retry'))
     expect(sent('peer.redial')).toEqual([{ id: PC_ID }])
+    // The redial answers late: a whole wait passes before its answer, and the wait starts only then.
+    await advance(CONNECT_WAIT_MS)
+    expect(screen.queryByTestId('pc-add-connecting')).toBeNull()
+    await act(async () => redial.resolve({}))
     expect(screen.getByTestId('pc-add-connecting')).toBeTruthy()
     await advance(CONNECT_WAIT_MS - 1)
     expect(screen.queryByTestId('pc-add-no-response')).toBeNull()
+    await advance(1)
+    expect(screen.getByTestId('pc-add-no-response')).toBeTruthy()
     push(state({ pcs: [pc('online')] }))
     expect(seam.closed).toBe(1)
   })
@@ -362,5 +370,19 @@ describe("the daemon's refusals", () => {
     await click(screen.getByTestId('pc-add-submit'))
     expect(screen.getByTestId('pc-add-id-error').textContent).toBe(t('pcLink.alreadyAdded'))
     expect(screen.queryByRole('status')).toBeNull()
+  })
+})
+
+describe('the focus', () => {
+  it('a push turning External direct off while the address field has the focus moves it to the ID field — Esc still closes', async () => {
+    const s = state()
+    await open({ kind: 'add' }, { ...s, network: { ...s.network!, direct: true } })
+    screen.getByTestId('pc-add-address').focus()
+    push(state())
+    expect(screen.queryByTestId('pc-add-address')).toBeNull()
+    expect(document.activeElement).toBe(screen.getByTestId('pc-add-id'))
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+    await act(async () => {})
+    expect(seam.closed).toBe(1)
   })
 })

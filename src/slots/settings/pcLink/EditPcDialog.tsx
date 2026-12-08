@@ -6,7 +6,8 @@
 //   keeps it open; nothing here turns exposure on.
 // ★[Remove] asks first★ (`ConfirmDialog`: Cancel is the default answer, Enter cancels, the confirm button waits out the hold); only its
 //   [Remove] removes. Removed for this run but not saved → the dialog stays with the restart warning and [Close]. A PC removed
-//   elsewhere while the dialog is open → it says so and offers only [Close].
+//   elsewhere while the dialog is open → it says so and offers only [Close]; an open confirm goes with it and does not come back if
+//   the same ID is listed again — `peers.remove` names only the ID, so a stale confirm would remove whatever entry is listed then.
 // ★While [Save] or [Remove] is on its way the dialog cannot be dismissed★ (Esc, the backdrop and [Close] wait) — its outcome, a refusal
 //   or the restart warning, must reach the person.
 // ADR-0394
@@ -79,15 +80,20 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
   // Gone = removed elsewhere; the dialog's own removal shows its own outcome.
   const gone = pc === null && !busy && !removedNotSaved
   const ended = gone || removedNotSaved
-  // Ending takes [Save] and [Remove] away: when the focus went with them, it goes to [Close] — never to the body, where Esc would
-  //   miss the dialog. While a modal above makes this dialog inert it cannot take the focus; it is placed when this dialog is on top
-  //   again.
-  const leadToClose = () => {
+  // Ending takes [Save] and [Remove] away, and a push turning External direct off takes the address field away: when the focus went
+  //   with them, it goes to [Close] once ended, else to the name field — never to the body, where Esc would miss the dialog. While a
+  //   modal above makes this dialog inert it cannot take the focus; it is placed when this dialog is on top again.
+  const lead = () => {
     const el = box.current
-    if (!ended || el === null || el.contains(document.activeElement) || el.closest('[inert]') !== null) return
-    closeButton.current?.focus()
+    if (el === null || el.contains(document.activeElement) || el.closest('[inert]') !== null) return
+    if (ended) closeButton.current?.focus()
+    else nameField.current?.focus()
   }
-  useEffect(leadToClose, [ended]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(lead, [ended, direct]) // eslint-disable-line react-hooks/exhaustive-deps
+  // The confirm goes when the PC does (head).
+  useEffect(() => {
+    if (ended) setConfirming(false)
+  }, [ended])
   const newName = name.pending()
   const newAddress = direct ? address.pending() : undefined
   const canSave = !busy && !ended && (newName !== undefined || newAddress !== undefined) && name.text.trim() !== ''
@@ -130,7 +136,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
         maxWidth={460}
         fill
         onBackdrop={busy ? undefined : onClose}
-        onTopAgain={leadToClose}
+        onTopAgain={lead}
         onKeyDown={e => {
           if (e.key === 'Escape') {
             e.preventDefault()
@@ -209,7 +215,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
           </div>
         </div>
       </PcModal>
-      {confirming && (
+      {confirming && !ended && (
         <ConfirmDialog
           testId="pc-remove"
           title={<Sentence text={t('pcLink.removeTitle', { name: '{name}' })} values={{ name: lastName.current }} />}

@@ -73,13 +73,14 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 // Generation 28: the slot kind `Settings` joins `SlotContentKind` and the row `SlotKind`, `layout.setSlotContent` gains
 //   `settings_tab`, and `settings.open` joins the table (ADR-0462).
 // Generation 29: the slot kind `Peers` leaves `SlotContentKind` and the row `SlotKind` (ADR-0060 — a saved one is unknown content).
+// Generation 30: the `settings.open` answer gains `pending` (a reused window waiting for its first paint is not raised — ADR-0462).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 29;
+    catalog_version: 30;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -759,7 +760,8 @@ declare_commands! {
     /// tab, shows its layout tab and brings its window forward — omitting tab keeps the tab it shows. Otherwise it opens a new
     /// window with one tab holding one settings area (omitted tab = pc_connection).
     /// Answer = window · window_id · number (the window it is in — same meaning as window.create) · view_id · slot_id ·
-    /// reused (true = an existing area) · layout (that tab's area rows — layout.get rows shape · no ids).
+    /// reused (true = an existing area) · pending (true = that area's window was before its first paint, so it was not brought
+    /// forward — it shows soon, as window.raise pending; false for a new window) · layout (that tab's area rows — layout.get rows shape · no ids).
     /// Errors: INVALID_ARGUMENT for an unknown tab (the text lists the tabs) · CONFLICT while the UI is not open (started to the tray,
     /// or its build failed) — nothing changed; open it with window.showAll, then retry · CONFLICT if the new window could not be built · INTERNAL
     /// if the settings tab is shown but its window could not be brought forward (the text names the window; the tab stays shown).
@@ -774,6 +776,7 @@ declare_commands! {
         view_id: String,
         slot_id: String,
         reused: bool,
+        pending: bool,
         layout: Vec<LayoutRow>,
     } errors [CONFLICT];
 
@@ -1657,7 +1660,7 @@ fn verb_settings_open(
     ports: &LayoutPorts,
     args: SettingsOpenArgs,
 ) -> Result<SettingsOpenOk, CommandError> {
-    let tab = optional_text("tab", args.tab.as_deref())?;
+    // A blank tab goes to the shared parser too, whose refusal lists the tabs (as on the Tauri path).
     let opened = apply::open_settings(
         &ports.state,
         ports.subs.as_ref(),
@@ -1665,7 +1668,7 @@ fn verb_settings_open(
         ports.windows.as_ref(),
         ports.labels.as_ref(),
         ports.control.as_ref(),
-        tab,
+        args.tab.as_deref(),
     )
     .map_err(|error| match error {
         OpenSettingsError::UnknownTab(text) => CommandError::invalid_argument(text),
@@ -1680,6 +1683,7 @@ fn verb_settings_open(
         view_id: opened.view.to_string(),
         slot_id: opened.slot.to_string(),
         reused: opened.reused,
+        pending: opened.pending,
         layout: layout_of(opened.rows),
     })
 }

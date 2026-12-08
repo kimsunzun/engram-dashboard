@@ -3,6 +3,7 @@
 // cancels, only its [Remove] removes), a refusal in the dialog, the draft rule and a PC removed elsewhere.
 
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { useLayoutEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const client = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
 import { BusCommandError } from '../../../api/agentClient'
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { t } from '../../../i18n'
+import { usePeerStore } from '../../../store/peerStore'
 import { groupId } from './peerUi'
 import { click, daemon, isOff, later, open, pastHold, PC_ID, pc, push, seam, state, type } from './testing/dialogFixtures'
 
@@ -137,6 +139,17 @@ describe('saving', () => {
     expect(isOff(screen.getByTestId('pc-edit-save'))).toBe(true)
   })
 
+  it('a push turning External direct off while the address field has the focus moves it to the name field — Esc still closes', async () => {
+    await edit(direct({ pcs: [pc('online')] }))
+    screen.getByTestId('pc-edit-address').focus()
+    push(state({ pcs: [pc('online')] }))
+    expect(screen.queryByTestId('pc-edit-address')).toBeNull()
+    expect(document.activeElement).toBe(screen.getByTestId('pc-edit-name'))
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+    await act(async () => {})
+    expect(seam.closed).toBe(1)
+  })
+
   it('a PC removed elsewhere says so and offers only [Close]', async () => {
     await edit()
     push(state({ pcs: [] }))
@@ -213,6 +226,35 @@ describe('removing', () => {
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
     await act(async () => {})
     expect(seam.closed).toBe(1)
+  })
+
+  it('a PC removed by a push while the confirm is open takes the confirm away — nothing is sent, and it does not come back when the ID is listed again', async () => {
+    // What each commit shows, read before passive effects run — the confirm must be gone in the very commit that says the PC is gone.
+    const frames: { gone: boolean; confirm: boolean }[] = []
+    function Probe() {
+      usePeerStore(s => s.state)
+      useLayoutEffect(() => {
+        frames.push({ gone: screen.queryByTestId('pc-edit-gone') !== null, confirm: screen.queryByRole('alertdialog') !== null })
+      })
+      return null
+    }
+    await open({ kind: 'edit', id: PC_ID }, state({ pcs: [pc('online')] }), tab => (
+      <>
+        {tab}
+        <Probe />
+      </>
+    ))
+    await confirm()
+    push(state({ pcs: [] }))
+    expect(frames.some(f => f.gone)).toBe(true)
+    expect(frames.filter(f => f.gone && f.confirm)).toEqual([])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.getByTestId('pc-edit-gone')).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByTestId('pc-edit-close'))
+    push(state({ pcs: [pc('online')] }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await pastHold()
+    expect(sent('peer.remove')).toEqual([])
   })
 
   it('a refused removal shows its text in the dialog', async () => {

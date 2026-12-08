@@ -158,8 +158,8 @@ export function AddPcDialog({
   useEffect(() => {
     idField.current?.focus()
   }, [])
-  // A phase change replaces the buttons: when the focused one went with them, the focus goes to what the new phase leads with — never
-  //   to the body, where Esc and Tab would miss the dialog. While a modal above makes this dialog inert it cannot take the focus; it is
+  // A phase change replaces the buttons, and a push turning External direct off takes the address field away: when the focused one
+  //   went with them, the focus goes to what the phase leads with — never to the body, where Esc and Tab would miss the dialog. While a modal above makes this dialog inert it cannot take the focus; it is
   //   placed when this dialog is on top again (the upper modal's own focus return finds the gone button and gives up).
   const lead = () => {
     const el = box.current
@@ -172,6 +172,9 @@ export function AddPcDialog({
     focusedPhase.current = phase
     lead()
   }, [phase]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!direct) lead()
+  }, [direct]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The wait: from the answer of `peers.add` (or `peers.redial`) to CONNECT_WAIT_MS later.
   const waiting = phase === 'connecting'

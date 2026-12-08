@@ -1,7 +1,8 @@
 // ADR-0468: the in-app approval popup — main window only (mounted by `AppLayout`), modal over main like the restore question. It shows
 //   the one request whose `popup` flag the daemon set (at most one — the daemon paces it per kind on a clock shared with its OS dialog)
 //   and "{n} more waiting" for the rest, which ① of any open PC connection tab lists at once. Nothing shows while no row carries the flag
-//   — nor while the daemon connection is down (`peerStore.dropRequests`), when no answer could reach the daemon.
+//   — nor while the daemon connection is down (`peerStore.dropRequests`), when no answer could reach the daemon (a question answered
+//   here before that stays until its reply — below).
 // ★It answers as the OS dialog does★: the card and its buttons are the tab's (`RequestCard` in `peerUi.tsx`) in their dialog form —
 //   every answer but the plain no waits out the hold (HOLD_MS after the question appears and after anything that moves the buttons,
 //   checked again at click time); ✕ denies, and Esc once the person engaged (below). There is no way to close it without an answer (the
@@ -23,6 +24,13 @@
 //   its mousedown default is prevented, so the focus stays inside. A portal's events still bubble up the React tree, so the overlay
 //   stops click, context menu, mouse, pointer and key events.
 // An answer here or in ① consumes the request once at the daemon — the other place's late answer finds nothing.
+// ★A refusal outlives its row★: the daemon consumes the request before applying it, so a push can take the row away before the reply.
+//   The popup keeps the answered question up while its answer is on its way; if the answer then fails with the row gone, it stays with
+//   the refusal and its buttons off, and ✕ (or Esc once engaged) closes it without sending anything. Only failures stay: a success
+//   closes it with the row, so a success notice (moved fields, a new ID) goes with it. A row that left and is listed again (the daemon
+//   pushed the request again — after a dropped connection, say) is a new dialog: the answer in flight or refused is dropped, and the
+//   hold and "not engaged" start over. Known limit (raised to the user): a failed reply that comes before the push that removes the
+//   row shows its refusal until that push, which then closes the popup with it.
 // ADR-0394
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MutableRefObject } from 'react'
@@ -42,7 +50,20 @@ const ACTING_KEYS = new Set(['Escape', 'Enter', ' '])
 
 export default function ApprovalPopup() {
   const requests = usePeerStore(s => s.state?.requests ?? NO_REQUESTS)
-  const shown = requests.find(r => r.popup)
+  // The question this popup answered, from the answer until its reply — kept after a refusal that came with the row gone (head).
+  //   `left` = its row went away meanwhile.
+  const [answered, setAnswered] = useState<{ request: PeerStateRequest; left: boolean } | null>(null)
+  // Bumped when an answered row is listed again — part of the dialog's key, so that dialog starts over (head).
+  const [generation, setGeneration] = useState(0)
+  const listed = answered !== null && requests.some(r => r.request === answered.request.request)
+  // Adjusted during render, so no frame shows the old dialog over a row listed again.
+  if (answered !== null && !listed && !answered.left) setAnswered({ ...answered, left: true })
+  if (answered !== null && listed && answered.left) {
+    setAnswered(null)
+    setGeneration(g => g + 1)
+  }
+  const gone = answered !== null && !listed
+  const shown = gone ? answered.request : requests.find(r => r.popup)
   // What had the focus before the first question — kept across questions, given back when the last one goes.
   const returnTo = useRef<Element | null>(null)
   const open = shown !== undefined
@@ -54,18 +75,42 @@ export default function ApprovalPopup() {
     if (el instanceof HTMLElement && el !== document.body && el.isConnected && el.closest('[inert]') === null) el.focus()
   }, [open])
   if (!shown) return null
+  const settled = (request: PeerStateRequest, ok: boolean) => {
+    const listedNow = usePeerStore.getState().state?.requests.some(r => r.request === request.request) === true
+    setAnswered(a => (a?.request.request === request.request && (ok || listedNow) ? null : a))
+  }
   // A new question is a new dialog: the hold and the focus rule start again.
-  return <PopupDialog key={shown.request} request={shown} more={requests.length - 1} returnTo={returnTo} />
+  return (
+    <PopupDialog
+      key={`${shown.request}#${generation}`}
+      request={shown}
+      gone={gone}
+      more={requests.filter(r => r.request !== shown.request).length}
+      returnTo={returnTo}
+      onAnswer={request => setAnswered({ request, left: false })}
+      onSettled={settled}
+      onDismiss={() => setAnswered(null)}
+    />
+  )
 }
 
 function PopupDialog({
   request,
+  gone,
   more,
   returnTo,
+  onAnswer,
+  onSettled,
+  onDismiss,
 }: {
   request: PeerStateRequest
+  /** The row left after this popup answered it — only the outcome and ✕ (close) remain. */
+  gone: boolean
   more: number
   returnTo: MutableRefObject<Element | null>
+  onAnswer: (request: PeerStateRequest) => void
+  onSettled: (request: PeerStateRequest, ok: boolean) => void
+  onDismiss: () => void
 }) {
   const lang = useLanguage()
   const { busy, notices, act } = useHumanAct<'popup'>()
@@ -110,9 +155,14 @@ function PopupDialog({
     dialog.current?.focus()
   }, [attention])
 
-  const answer = (command: string, args: Record<string, unknown>) => void act('popup', command, args)
+  const answer = (command: string, args: Record<string, unknown>) => {
+    onAnswer(request)
+    void act('popup', command, args).then(done => onSettled(request, done.ok))
+  }
   const deny = () => {
-    if (!busy) answer('peers.deny', { request: request.request })
+    if (busy) return
+    if (gone) onDismiss()
+    else answer('peers.deny', { request: request.request })
   }
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Tab') {
@@ -212,14 +262,19 @@ function PopupDialog({
               <h2 id={titleId} style={{ flex: 1, fontSize: 13, margin: '0 0 4px' }}>
                 <Outside>{request.title}</Outside>
               </h2>
-              <Btn testId="approval-popup-close" ariaLabel={t('pcLink.popupClose')} off={busy || attentionHeld} onClick={deny}>
+              <Btn
+                testId="approval-popup-close"
+                ariaLabel={gone ? t('pcLink.close') : t('pcLink.popupClose')}
+                off={busy || attentionHeld}
+                onClick={deny}
+              >
                 ✕
               </Btn>
             </div>
             <RequestCard
               request={request}
               held={held}
-              busy={busy}
+              busy={busy || gone}
               asDialog
               noOff={attentionHeld}
               headingId={descId}

@@ -284,9 +284,9 @@ pub(crate) fn announce<'a>(
     }
 }
 
-// ── The handover part of the three new-window places ─────────────
+// ── The handover part of the four new-window places ─────────────
 //
-// The three places that open a window with a new label (`create_window` · `move_slot_to_window` · docking new window) ask the window port for a prewarm window first, and if one was handed over carry that claim ticket to the end, either confirm (`committed`) or take back (`release_spare`) exactly once. If the window's open is `Err`, neither is called (the window port already reaped it — `SpareClaim` docs).
+// The four places that open a window with a new label (`create_window` · `move_slot_to_window` · docking new window · `open_settings_popout`) ask the window port for a prewarm window first, and if one was handed over carry that claim ticket to the end, either confirm (`committed`) or take back (`release_spare`) exactly once. If the window's open is `Err`, neither is called (the window port already reaped it — `SpareClaim` docs).
 // ADR-0299
 
 // The new window's label: the handed-over prewarm window's if any, otherwise a new one from the issuer. (TRD S21-slot-docking §3-9)
@@ -792,8 +792,9 @@ pub fn open_reference_graph(
 }
 
 /// What [`open_settings`] showed — `window` = the identity of the window holding the settings slot (as a new window's answer),
-/// `view` · `slot` = its tab and slot, `reused` = an existing settings slot was shown, `rows` = that tab's layout rows taken
-/// under the lock that wrote it.
+/// `view` · `slot` = its tab and slot, `reused` = an existing settings slot was shown, `pending` = that reused slot's window was
+/// waiting for its first paint, so the raise did nothing (the first-paint gate shows it soon — `window_ctl::Applied::pending`; always
+/// false for a new window), `rows` = that tab's layout rows taken under the lock that wrote it.
 // ADR-0462
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsOpened {
@@ -801,6 +802,7 @@ pub struct SettingsOpened {
     pub view: ViewId,
     pub slot: Uuid,
     pub reused: bool,
+    pub pending: bool,
     pub rows: Vec<LayoutRow>,
 }
 
@@ -926,6 +928,7 @@ fn show_settings(
             view,
             slot,
             reused: true,
+            pending: false,
             rows: rows::rows_of_views(mgr, &[view]),
         },
         layout: mgr.snapshot(view).ok(),
@@ -938,7 +941,10 @@ fn bring_settings_forward(
     opened: SettingsOpened,
 ) -> Result<SettingsOpened, OpenSettingsError> {
     match control.apply(&opened.window.window, WindowAction::Raise) {
-        Ok(_) => Ok(opened),
+        Ok(applied) => Ok(SettingsOpened {
+            pending: applied.pending,
+            ..opened
+        }),
         Err(e) => Err(OpenSettingsError::NotRaised(format!(
             "the settings tab is shown in window {}, but that window could not be brought forward: {e}",
             opened.window.number
@@ -981,6 +987,7 @@ fn open_settings_popout(
                     view,
                     slot,
                     reused: false,
+                    pending: false,
                     rows: rows::rows_of_views(&mgr, &[view]),
                 },
                 layout: mgr.snapshot(view).ok(),

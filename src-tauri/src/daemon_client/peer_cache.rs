@@ -78,6 +78,7 @@ mod tests {
         let cache = PeerStateCache::default();
         assert_eq!(cache.current(), None);
         cache.relayed(Some(G1), G1, &state("a"));
+        assert_eq!(cache.current().map(|s| s.state), Some("a".into()));
         cache.relayed(Some(G1), G1, &state("b"));
         assert_eq!(cache.current().map(|s| s.state), Some("b".into()));
     }

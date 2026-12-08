@@ -342,6 +342,83 @@ describe('answers', () => {
     expect(popup()).not.toBeNull()
   })
 
+  it('a question answered here stays up until its reply when a push takes its row first; a success then closes it', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    let reply: (value: unknown) => void = () => {}
+    client.peerCommand.mockImplementation((name: string) =>
+      name === 'peer.deny' ? new Promise(resolve => (reply = resolve)) : Promise.resolve(name === 'peer.list' ? state([]) : {}),
+    )
+    await click(inPopup().getByTestId('peers-deny'))
+    push([])
+    expect(popup()).not.toBeNull()
+    await act(async () => reply({}))
+    expect(popup()).toBeNull()
+  })
+
+  it('a refusal that comes after a push took the row away still shows — the answers off, ✕ closes it and sends nothing', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    let refuse: (e: Error) => void = () => {}
+    client.peerCommand.mockImplementation((name: string) =>
+      name === 'peer.deny' ? new Promise((_, reject) => (refuse = reject)) : Promise.resolve(name === 'peer.list' ? state([]) : {}),
+    )
+    await click(inPopup().getByTestId('peers-deny'))
+    push([])
+    await act(async () => refuse(new Error('INTERNAL: could not save the decision')))
+    expect(inPopup().getByRole('status').textContent).toContain('could not save the decision')
+    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(true)
+    const close = inPopup().getByTestId('approval-popup-close')
+    expect(close.getAttribute('aria-label')).toBe(t('pcLink.close'))
+    const sentBefore = answerCalls().length
+    await click(close)
+    expect(popup()).toBeNull()
+    expect(answerCalls()).toHaveLength(sentBefore)
+  })
+
+  it('a question pushed again after its answer failed on a dropped connection is a new dialog — held, not engaged, focus on the box', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    let refuse: (e: Error) => void = () => {}
+    client.peerCommand.mockImplementation((name: string) =>
+      name === 'peer.deny' ? new Promise((_, reject) => (refuse = reject)) : Promise.resolve(name === 'peer.list' ? state([]) : {}),
+    )
+    const deny = inPopup().getByTestId('peers-deny')
+    fireEvent.mouseDown(deny)
+    await click(deny)
+    expect(box().hasAttribute('data-engaged')).toBe(true)
+    act(() => usePeerStore.getState().dropRequests())
+    await act(async () => refuse(new Error('connection lost')))
+    push([request('add', { popup: true })])
+    expect(box().hasAttribute('data-engaged')).toBe(false)
+    expect(document.activeElement).toBe(box())
+    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(true)
+    const sentBefore = answerCalls().length
+    expect(fireEvent.keyDown(box(), { key: 'Enter' })).toBe(false)
+    expect(answerCalls()).toHaveLength(sentBefore)
+  })
+
+  it('a refused answer whose row is listed again without the flag leaves no dialog behind when that row goes later', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    let refuse: (e: Error) => void = () => {}
+    client.peerCommand.mockImplementation((name: string) =>
+      name === 'peer.deny' ? new Promise((_, reject) => (refuse = reject)) : Promise.resolve(name === 'peer.list' ? state([]) : {}),
+    )
+    await click(inPopup().getByTestId('peers-deny'))
+    push([])
+    await act(async () => refuse(new Error('INTERNAL: could not save the decision')))
+    expect(popup()).not.toBeNull()
+    push([request('add')])
+    expect(popup()).toBeNull()
+    push([])
+    expect(popup()).toBeNull()
+  })
+
   it('a failed answer says why and keeps the question', async () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])

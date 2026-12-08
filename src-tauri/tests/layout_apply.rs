@@ -1702,6 +1702,8 @@ fn open_reference_graph_without_an_empty_slot_names_layout_set_slot_content() {
 struct Raises {
     probe: Probe,
     calls: Mutex<Vec<String>>,
+    /// What `apply` answers.
+    answer: Mutex<Applied>,
 }
 
 impl Raises {
@@ -1709,6 +1711,7 @@ impl Raises {
         Raises {
             probe: Probe::new(state),
             calls: Mutex::new(Vec::new()),
+            answer: Mutex::new(Applied::default()),
         }
     }
 
@@ -1724,7 +1727,7 @@ impl WindowControl for Raises {
             .lock()
             .unwrap()
             .push(format!("{label}:{action:?}"));
-        Ok(Applied::default())
+        Ok(*self.answer.lock().unwrap())
     }
 
     fn show_all(&self, _how: Activation) -> ShowAll {
@@ -1785,6 +1788,7 @@ fn open_settings_opens_a_popout_then_inserts_its_settings_slot() {
 
     let label = opened.window.window.clone();
     assert!(!opened.reused);
+    assert!(!opened.pending);
     assert_eq!(
         w.journal.take(),
         vec![
@@ -1829,6 +1833,7 @@ fn open_settings_reuses_the_settings_slot_and_raises_its_window_after_the_lock()
     let opened = w.open_settings(&raises, Some("pc_connection")).unwrap();
 
     assert!(opened.reused);
+    assert!(!opened.pending);
     assert_eq!(
         (opened.window.window.as_str(), opened.view, opened.slot),
         (MAIN_WINDOW_LABEL, first, slot)
@@ -1844,6 +1849,27 @@ fn open_settings_reuses_the_settings_slot_and_raises_its_window_after_the_lock()
         vec!["layout".to_string(), format!("tabs:{MAIN_WINDOW_LABEL}")],
         "no window opens"
     );
+}
+
+/// A reused settings window still waiting for its first paint is not raised: `pending` carries that into the answer instead of a
+/// plain success.
+#[test]
+fn open_settings_reports_a_reused_window_waiting_for_its_first_paint_as_pending() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+    w.write_raw(view, slot, settings("pc_connection"));
+    *raises.answer.lock().unwrap() = Applied {
+        pending: true,
+        ..Applied::default()
+    };
+
+    let opened = w.open_settings(&raises, None).unwrap();
+
+    assert!(opened.reused);
+    assert!(opened.pending);
+    assert_eq!(raises.calls(), vec![format!("{MAIN_WINDOW_LABEL}:Raise")]);
 }
 
 /// Another call made a settings slot while this one built its window: that slot is shown, and the new window goes back.

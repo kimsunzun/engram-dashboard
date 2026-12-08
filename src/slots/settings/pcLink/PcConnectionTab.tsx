@@ -22,7 +22,9 @@
 //   (the switch, a method, "Allow new PCs") is off with one hint line, until the person applies (Save / Apply — only the values on
 //   screen) or undoes them; a switch never carries a draft. Turning off stays available. A draft remembers the saved value it started
 //   from and goes when that saved value moves (changed elsewhere), so the row shows the new one — no silent revert by a later Apply.
-// ★The countdown is local★: `accept_new.closes_in_s` is as of the state received; the line counts down from then and goes at 0:00.
+// ★The countdown is local★: `accept_new.closes_in_s` is as of the state received; the line counts down from then and stops at 0:00.
+//   The line and [Stop allowing] stay while the last state received says open, until a closed state comes — the daemon rounds its
+//   remaining time down and keeps a monotonic deadline, so this PC's clock can reach 0 first.
 // ★Live actions need the peer link up★ (ADR-0466 d5): "Allow new PCs" is off with the turn-on hint while `endpoint` is not `up`.
 // ★Style = variables only (theme-compliant)★ like the other slot contents.
 
@@ -148,7 +150,8 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
   const shown = [...merged(cards, cardGhosts), ...merged(system, systemGhosts)].map(item =>
     'ghost' in item ? `~${item.ghost.id}` : item.request.request,
   )
-  const held = useHold(`${lang}|${geometry}|${place}|${shown.join(',')}`, moveClock)
+  // The stale-read line comes and goes above every section, so it moves the guarded controls too.
+  const held = useHold(`${lang}|${geometry}|${place}|${readFailed}|${shown.join(',')}`, moveClock)
   const requestsRef = useRef<HTMLElement>(null)
   useRevealNew(requestsRef, cards)
   const systemRef = useRef<HTMLDivElement>(null)
@@ -167,6 +170,12 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
           <div style={{ ...section, ...muted }}>{readFailed ? t('peers.readFailed') : t('peers.loading')}</div>
         ) : (
           <>
+            {/* A failed read (the tab's own, or the one after an action) leaves the last state on screen — say it may be stale. */}
+            {readFailed && (
+              <div role="status" data-testid="pc-read-failed" style={{ ...section, ...muted }}>
+                {t('pcLink.readFailedStale')}
+              </div>
+            )}
             <SwitchSection state={state} busy={busy} held={held} dirty={drafts.dirty} dirtyHintId={dirtyHintId} act={act} notice={notices.switch} />
             {(cards.length > 0 || cardGhosts.length > 0) && (
               <Section
@@ -570,12 +579,17 @@ function NameRow({ effective, busy, drafts }: { effective: string | null; busy: 
   )
 }
 
-/** Seconds left in the accept-new window as of now, or `null` while it is closed — counted from the state received, ticking. */
+/**
+ * Seconds left in the accept-new window as of now, or `null` while it is closed — counted from the state received, ticking, and held at
+ * 0 while that state still says open (the head). Within one state it never rises again: a wall clock set back does not lift it.
+ */
 function useWindowLeft(state: PeerState): number | null {
   const { open, closes_in_s } = state.accept_new
   // The moment this state came — `closes_in_s` is as of then.
   const receivedAt = useMemo(() => Date.now(), [state]) // eslint-disable-line react-hooks/exhaustive-deps
   const [, setTick] = useState(0)
+  // The lowest value shown for this state.
+  const lowest = useRef<{ state: PeerState; left: number } | null>(null)
   const ticking = open && closes_in_s !== null
   useEffect(() => {
     if (!ticking) return
@@ -583,8 +597,10 @@ function useWindowLeft(state: PeerState): number | null {
     return () => clearInterval(timer)
   }, [ticking, receivedAt])
   if (!ticking) return null
-  const left = Math.ceil(closes_in_s - (Date.now() - receivedAt) / 1000)
-  return left > 0 ? left : null
+  let left = Math.max(0, Math.ceil(closes_in_s - (Date.now() - receivedAt) / 1000))
+  if (lowest.current?.state === state) left = Math.min(left, lowest.current.left)
+  lowest.current = { state, left }
+  return left
 }
 
 function OtherPcsSection({

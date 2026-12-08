@@ -527,7 +527,8 @@ pub fn set_slot_content(
     )
 }
 
-/// The ⚙ button's answer — where the settings slot is. The bus `settings.open` answers the same fields plus the layout rows.
+/// The ⚙ button's answer — where the settings slot is; `pending` = its reused window was before its first paint, so it was not
+/// brought forward (it shows soon). The bus `settings.open` answers the same fields plus the layout rows.
 // ADR-0462
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 #[ts(export)]
@@ -540,6 +541,7 @@ pub struct SettingsShown {
     #[ts(type = "string")]
     pub slot_id: Uuid,
     pub reused: bool,
+    pub pending: bool,
 }
 
 /// ⚙ → `apply::open_settings` — the same function as the bus `settings.open` (ADR-0462). On the blocking pool: it may build a
@@ -586,6 +588,7 @@ pub async fn open_settings(app: AppHandle, tab: Option<String>) -> Result<Settin
             view_id: opened.view,
             slot_id: opened.slot,
             reused: opened.reused,
+            pending: opened.pending,
         })
     })
     .await

@@ -33,7 +33,8 @@ export default function SettingsSlot({ viewId, slotId, tab }: SettingsSlotProps)
   const panelId = `${baseId}-panel`
   const shown = shownSettingsTab(tab)
   const choose = (id: string) => {
-    if (viewId === null || id === tab) return
+    // ADR-0462: compared with the shown tab, not the saved id — clicking the fallback tab must not overwrite a newer version's id.
+    if (viewId === null || id === shown?.id) return
     fireAndForget('layout.setSlotContent', { viewId, slotId, content: { type: 'settings', tab: id } })
   }
   const Panel = shown?.panel

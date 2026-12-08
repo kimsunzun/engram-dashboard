@@ -120,6 +120,28 @@ describe('RestoreModal — covers and blocks', () => {
     expect(earlier.hasAttribute('inert')).toBe(false)
   })
 
+  it('when a modal above it closes, the focus that fell outside comes back to 「restore previous screen」', async () => {
+    mount(view('awaiting'))
+    await settle()
+    expect(document.activeElement).toBe(acceptBtn())
+    function Above() {
+      const ref = useRef<HTMLDivElement>(null)
+      useModalLayer(ref)
+      return createPortal(
+        <div ref={ref}>
+          <button type="button" data-above-button="">
+            above
+          </button>
+        </div>,
+        document.body,
+      )
+    }
+    const above = render(<Above />)
+    ;(document.querySelector('[data-above-button]') as HTMLElement).focus()
+    above.unmount()
+    expect(document.activeElement).toBe(acceptBtn())
+  })
+
   it('even with a load without a saves field (version mismatch with the shell) the modal shows — there is no guard ⅱ notice', async () => {
     const { saves: _omit, ...withoutSaves } = view('awaiting')
     mount(withoutSaves as RestoreStatusView)

@@ -407,6 +407,7 @@ export const ko = {
     noEntry: '이 PC를 추가했지만 이 창에서는 취소할 수 없습니다. 추가할 생각이 아니었다면 목록에서 제거하세요.',
     dirtyHint: '입력한 값을 먼저 적용하거나 되돌리세요.',
     undo: '되돌리기',
+    readFailedStale: '최신 상태를 읽지 못했습니다. 여기 보이는 내용이 지난 것일 수 있습니다.',
     moreWaiting: '{count}건 더 대기 중',
     popupClose: '닫기(거부)',
   },

@@ -757,15 +757,45 @@ describe('③ other PCs and the accept-new window', () => {
     expect(line()?.textContent).toContain(t('pcLink.receiving', { time: '4:31' }))
     await click(screen.getByTestId('pc-stop-allowing'))
     expect(client.peerCommand).toHaveBeenCalledWith('peer.acceptNew', { open: false })
+    push(state())
+    expect(line()).toBeNull()
+    expect(screen.queryByTestId('pc-stop-allowing')).toBeNull()
   })
 
-  it('the countdown line goes at 0:00 even before a new state comes', async () => {
+  it('the countdown stops at 0:00 and keeps [Stop allowing] while the state says open; a closed state takes both away', async () => {
     await mount(state({ accept_new: { open: true, closes_in_s: 2 } }))
     expect(screen.getByTestId('pc-accept-window').textContent).toContain(t('pcLink.receiving', { time: '0:02' }))
     await act(async () => {
-      vi.advanceTimersByTime(2000)
+      vi.advanceTimersByTime(5000)
     })
+    expect(screen.getByTestId('pc-accept-window').textContent).toContain(t('pcLink.receiving', { time: '0:00' }))
+    expect(screen.getByTestId('pc-stop-allowing')).toBeTruthy()
+    push(state())
     expect(screen.queryByTestId('pc-accept-window')).toBeNull()
+    expect(screen.queryByTestId('pc-stop-allowing')).toBeNull()
+  })
+
+  it('after 0:00 a wall clock set back does not lift the countdown again', async () => {
+    await mount(state({ accept_new: { open: true, closes_in_s: 2 } }))
+    const line = () => screen.getByTestId('pc-accept-window').textContent
+    await act(async () => {
+      vi.advanceTimersByTime(3000)
+    })
+    expect(line()).toContain(t('pcLink.receiving', { time: '0:00' }))
+    vi.setSystemTime(NOW)
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(line()).toContain(t('pcLink.receiving', { time: '0:00' }))
+  })
+
+  it('an open state with 0 seconds left (the daemon rounds down) still offers [Stop allowing] at 0:00', async () => {
+    await mount(state({ accept_new: { open: true, closes_in_s: 0 } }))
+    expect(screen.getByTestId('pc-accept-window').textContent).toContain(t('pcLink.receiving', { time: '0:00' }))
+    await click(screen.getByTestId('pc-stop-allowing'))
+    expect(client.peerCommand).toHaveBeenCalledWith('peer.acceptNew', { open: false })
+    push(state())
+    expect(screen.queryByTestId('pc-stop-allowing')).toBeNull()
   })
 
   it('with the peer link not up, 「Allow new PCs」 is off with the turn-on hint and sends nothing', async () => {
@@ -941,6 +971,58 @@ describe('a new ID key', () => {
   })
 })
 
+describe('a failed read', () => {
+  it('a failed read after an action says the shown state may be stale; the next state received takes the line away', async () => {
+    await mount(state())
+    expect(screen.queryByTestId('pc-read-failed')).toBeNull()
+    client.peerCommand.mockImplementation(async (name: string) => {
+      if (name === 'peer.list') throw new Error('connection down')
+      return {}
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await pastHold()
+    await click(screen.getByTestId('pc-allow-new'))
+    expect(client.peerCommand).toHaveBeenCalledWith('peer.acceptNew', { open: true })
+    expect(screen.getByTestId('pc-read-failed').textContent).toBe(t('pcLink.readFailedStale'))
+    expect(screen.getByTestId('pc-switch-section')).toBeTruthy()
+    push(state({ accept_new: { open: true, closes_in_s: 300 } }))
+    expect(screen.queryByTestId('pc-read-failed')).toBeNull()
+    warn.mockRestore()
+  })
+
+  it('a confirmed open whose follow-up read fails with no push still offers [Stop allowing]; a confirmed stop takes it away', async () => {
+    await mount(state())
+    let window: unknown = { open: true, closes_in_s: 300 }
+    client.peerCommand.mockImplementation(async (name: string) => {
+      if (name === 'peer.list') throw new Error('connection down')
+      if (name === 'peer.acceptNew') return { outcome: 'applied', request: null, accept_new: window, message: 'm' }
+      return {}
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await pastHold()
+    await click(screen.getByTestId('pc-allow-new'))
+    expect(screen.getByTestId('pc-accept-window').textContent).toContain(t('pcLink.receiving', { time: '5:00' }))
+    expect(screen.getByTestId('pc-read-failed')).toBeTruthy()
+    window = { open: false }
+    await click(screen.getByTestId('pc-stop-allowing'))
+    expect(screen.queryByTestId('pc-stop-allowing')).toBeNull()
+    warn.mockRestore()
+  })
+
+  it('the stale line coming or going holds the guarded controls again', async () => {
+    await mount(state())
+    await pastHold()
+    const allow = () => screen.getByTestId('pc-allow-new')
+    expect(isOff(allow())).toBe(false)
+    act(() => usePeerStore.setState({ readFailed: true }))
+    expect(isOff(allow())).toBe(true)
+    await pastHold()
+    expect(isOff(allow())).toBe(false)
+    act(() => usePeerStore.setState({ readFailed: false }))
+    expect(isOff(allow())).toBe(true)
+  })
+})
+
 describe('the store', () => {
   it('a read answer that comes after a broadcast does not overwrite it', async () => {
     let answer: (s: PeerState) => void = () => {}
@@ -950,5 +1032,42 @@ describe('the store', () => {
     answer(state({ id: 'from-read' }))
     await reading
     expect(usePeerStore.getState().state?.id).toBe('from-broadcast')
+  })
+
+  it('a read failure that comes after a broadcast does not mark the newer state stale', async () => {
+    let fail: (e: Error) => void = () => {}
+    client.peerCommand.mockImplementation(() => new Promise((_, reject) => (fail = reject)))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const reading = usePeerStore.getState().read()
+    usePeerStore.getState().receive(state({ id: 'from-broadcast' }))
+    fail(new Error('connection down'))
+    await reading
+    expect(usePeerStore.getState().readFailed).toBe(false)
+    warn.mockRestore()
+  })
+
+  it('a read that fails after a drop came meanwhile still shows the stale line', async () => {
+    await mount(state())
+    let fail: (e: Error) => void = () => {}
+    client.peerCommand.mockImplementation((name: string) =>
+      name === 'peer.list' ? new Promise((_, reject) => (fail = reject)) : Promise.resolve({}),
+    )
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await pastHold()
+    await click(screen.getByTestId('pc-allow-new'))
+    act(() => usePeerStore.getState().dropRequests())
+    await act(async () => fail(new Error('connection down')))
+    expect(screen.getByTestId('pc-read-failed').textContent).toBe(t('pcLink.readFailedStale'))
+    warn.mockRestore()
+  })
+
+  it('an acceptNew answer does not overwrite a broadcast that came during the call', () => {
+    usePeerStore.getState().receive(state())
+    const since = { broadcasts: usePeerStore.getState().broadcasts, drops: usePeerStore.getState().drops }
+    usePeerStore.getState().receive(state({ id: 'newer' }))
+    usePeerStore.getState().acceptNewAnswered({ open: true, closes_in_s: 300 }, since)
+    expect(usePeerStore.getState().state?.accept_new.open).toBe(false)
+    usePeerStore.getState().acceptNewAnswered({ open: true, closes_in_s: 300 }, { broadcasts: usePeerStore.getState().broadcasts, drops: usePeerStore.getState().drops })
+    expect(usePeerStore.getState().state?.accept_new).toEqual({ open: true, closes_in_s: 300 })
   })
 })

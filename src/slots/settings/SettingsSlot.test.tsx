@@ -101,6 +101,12 @@ describe('SettingsSlot — the production tabs', () => {
     expect(tabOf('pc_connection').style.flexDirection).toBe('')
   })
 
+  it('choosing the fallback tab shown for a saved unknown id writes nothing, so the saved id stays', () => {
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="from_the_future" />)
+    fireEvent.click(tabOf('pc_connection'))
+    expect(fireAndForget).not.toHaveBeenCalled()
+  })
+
   it('choosing the tab already shown writes nothing', () => {
     render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
     fireEvent.click(tabOf('pc_connection'))

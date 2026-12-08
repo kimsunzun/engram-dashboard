@@ -813,7 +813,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 27: the `Peers` content kind (ADR-0394 — the PC list slot) in `layout.setSlotContent` and the `layout.get` rows.
     // 28: the `Settings` content kind and `settings_tab` of `layout.setSlotContent` · the `layout.get` rows · `settings.open` (ADR-0462).
     // 29: the `Peers` content kind leaves `layout.setSlotContent` and the `layout.get` rows.
-    assert_eq!(CATALOG_VERSION, 29);
+    // 30: the `settings.open` answer gains `pending` (ADR-0462).
+    assert_eq!(CATALOG_VERSION, 30);
     assert_eq!(COMMAND_SPECS.len(), 37);
     assert_eq!(SettingsOpenArgs::SPEC.since, 28);
     for since in [
@@ -2001,6 +2002,7 @@ async fn settings_open_opens_a_new_popout_holding_one_settings_slot() {
         &[window.clone()]
     );
     assert_eq!(answer["reused"], false);
+    assert_eq!(answer["pending"], false);
     let tabs = apply::list_tabs(&world.state, &window).expect("the new window is in the model");
     assert_eq!(tabs.tabs.len(), 1);
     assert_eq!(
@@ -2071,6 +2073,7 @@ async fn settings_open_reuses_the_first_settings_slot_main_first_and_raises_its_
     .await;
 
     assert_eq!(answer["reused"], true);
+    assert_eq!(answer["pending"], false);
     assert_eq!(answer["window"], MAIN_WINDOW_LABEL);
     assert_eq!(answer["number"], 1);
     assert_eq!(answer["view_id"].as_str(), Some(first.to_string().as_str()));
@@ -2101,6 +2104,46 @@ async fn settings_open_reuses_the_first_settings_slot_main_first_and_raises_its_
         world.content(popout_tab, popout_slot),
         Some(settings("from_the_future"))
     );
+}
+
+/// A reused window still waiting for its first paint is not raised (`Applied::pending`): the answer says `pending`, as
+/// `window.raise` does, instead of reporting a plain success.
+#[tokio::test]
+async fn settings_open_says_pending_when_the_reused_window_has_not_painted_yet() {
+    let (world, queue, receiver) = queued();
+    let view = world.main_tabs().active;
+    let slot = world.empty_slot(view);
+    world.put(view, slot, settings("pc_connection"));
+    world.control.answer_with(Ok(Applied {
+        pending: true,
+        ..Applied::default()
+    }));
+
+    let answer = ok_of(&receiver, &queue, "settings.open", json!({})).await;
+
+    assert_eq!(answer["reused"], true);
+    assert_eq!(answer["pending"], true);
+    assert_eq!(
+        world.control.calls(),
+        vec![format!("apply:{MAIN_WINDOW_LABEL}:Raise")]
+    );
+}
+
+/// A blank tab (an unset shell variable) reaches the shared parser, whose refusal lists the tabs — the Tauri path's answer.
+#[tokio::test]
+async fn settings_open_with_a_blank_tab_lists_the_tabs_and_changes_nothing() {
+    let (world, queue, receiver) = queued();
+    for blank in ["", "   "] {
+        let error = refused(&receiver, &queue, "settings.open", json!({ "tab": blank })).await;
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error.message().contains("the tabs are: pc_connection"),
+            "{}",
+            error.message()
+        );
+    }
+    assert!(world.windows.opened.lock().unwrap().is_empty());
+    assert!(world.control.calls().is_empty());
 }
 
 /// Without a tab the reused slot keeps the tab it shows — an id this version does not know included.
