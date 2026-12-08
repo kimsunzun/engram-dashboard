@@ -118,6 +118,7 @@ figcaption .fno{font-family:var(--f-mono);color:var(--muted);font-weight:600;mar
 .btn.gbtn{display:inline-flex;align-items:center;gap:4px;padding:0 7px 0 5px;background:transparent;font-size:11.5px;line-height:18px;color:var(--app-text);cursor:pointer}
 .btn.gbtn .ic{color:var(--app-text)}
 .btn.pri{border-color:var(--accent);color:var(--accent)}
+.btn.pri.hot{background:var(--accent);color:var(--app-panel);font-weight:600}
 .btn.dng{border-color:var(--err);color:var(--err)}
 .plist{border:1px solid var(--app-line);border-radius:5px;padding:4px 6px;display:flex;flex-direction:column;gap:1px;background:var(--app-bg)}
 .pl{display:flex;gap:6px;align-items:baseline;padding:1px 4px;border-radius:3px;flex-wrap:wrap}
@@ -397,7 +398,7 @@ details.ref[open] summary{margin-bottom:10px}
     <div class="scn"><span class="where">목록 — 검색 결과 없음</span>
       <div class="mini" style="width:auto">
         <div class="fbar"><div class="search" style="color:var(--app-text)"><svg class="ic" aria-hidden="true"><use href="#i-mag"/></svg>xyz<span style="margin-left:auto;color:var(--app-muted)">✕</span></div></div>
-        <div class="empty"><span>No results for "xyz" in 리뷰.</span><span class="hint">Try another word or change the Filter.</span><span class="btn">Clear search</span> <i class="n">12</i></div>
+        <div class="empty"><span>No results for "xyz" in 리뷰.</span> <i class="n">12</i></div>
       </div>
     </div>
     <div class="scn" style="min-height:170px"><span class="where">트리 — 끌어 놓기</span>
@@ -420,7 +421,7 @@ details.ref[open] summary{margin-bottom:10px}
       </div>
     </div>
     <div class="scn"><span class="where">목록 — 빈 폴더</span>
-      <div class="mini" style="width:auto"><div class="empty"><span>This folder is empty.</span><span class="btn">New ▾</span></div></div>
+      <div class="mini" style="width:auto"><div class="empty"><span>This folder is empty.</span></div></div>
     </div>
     <div class="scn"><span class="where">트리 — 마운트 없음</span>
       <div class="mini">
@@ -436,7 +437,7 @@ details.ref[open] summary{margin-bottom:10px}
   </div>
   <div class="caps">
     <span><i class="n">11</i>검색 결과 = 폴더 없이 평평한 목록 + 회색 위치 열. ✕ · Esc로 지우면 폴더 목록으로</span>
-    <span><i class="n">12</i>빈 상태는 그 칸 안에 문장 하나 + 동작 둘까지 (검색 없음 · 빈 폴더 · 마운트 없음 · 고른 것 없음)</span>
+    <span><i class="n">12</i>빈 상태 = 그 칸 안에 회색 문장 한 줄, 단추 없음. 검색 지우기는 검색 칸 ✕ · Esc. 마운트 없음만 Add folder…</span>
     <span><i class="n">13</i>놓을 폴더 줄이 밝아진다. 같은 마운트 = 옮기기 (Ctrl 복사), 다른 마운트 = 복사 (Shift 옮기기). 묻지 않는다</span>
     <span><i class="n">14</i>New ▸ · Rename = 그 자리에서 이름 고치기. 영어 기본 이름이 골라진 채 — Enter · 다른 곳 누름 확정, Esc 취소</span>
   </div>
@@ -649,15 +650,15 @@ details.ref[open] summary{margin-bottom:10px}
   <figure id="f14">
   <figcaption><span class="fno">그림 5</span>프리셋 편집 칸 — 고친 것은 Save 전까지 초안이다. ⛔ 빨강은 실행을 막고, ⚠ 노랑은 건너뛴다.</figcaption>
   <div class="two">
-    <div class="scroll"><div class="win" style="min-width:470px" role="img" aria-label="Library 1 오른쪽 칸의 리뷰어 편집 칸. 탭과 이름에 저장 안 됨 표시, Save · … 단추, 문제 목록, Presets · Instructions · Skills · Hooks · Settings · Folders 칸.">
+    <div class="scroll"><div class="win" style="min-width:470px" role="img" aria-label="Library 1 오른쪽 칸의 리뷰어 편집 칸. 탭과 이름에 저장 안 됨 표시, 강조색 Save 단추 하나, 문제 목록, Presets · Instructions · Skills · Hooks · Settings · Folders 칸. Save 단추에 툴팁, 첫 ⚠ 줄에 툴팁.">
       <div class="wbar">Library 1 <span style="color:var(--accent)">●</span><span class="x">✕</span></div>
       <div class="ed">
-        <div class="edh"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span class="t">리뷰어</span><span class="dirty" title="Unsaved">●</span><i class="n">1</i><span class="refs">Used by 2 agents</span><span style="margin-left:auto" class="btn pri">Save</span><span class="btn">…</span><i class="n">9</i></div>
+        <div class="edh"><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg><span class="t">리뷰어</span><span class="dirty" title="Unsaved">●</span><i class="n">1</i><span class="refs">Used by 2 agents</span><span style="margin-left:auto;position:relative" class="btn pri hot">Save<div class="tip" style="width:auto;white-space:nowrap;right:0;top:22px">Save (Ctrl+S)</div></span><i class="n">9</i></div>
         <div class="plist" aria-label="Problems">
           <div class="pl b">⛔ <span>Two skills named review — review · 공용 규칙 › 팀/review</span></div>
           <div class="pl b">⛔ <span>strict — YAML syntax error, line 12</span></div>
-          <div class="pl w">⚠ <span>옛 규칙 — missing</span><span class="tag">will be skipped</span> <i class="n">2</i></div>
-          <div class="pl w">⚠ <span><span class="mono">D:\old\notes</span> — missing</span><span class="tag">will be skipped</span></div>
+          <div class="pl w" style="position:relative">⚠ <span>옛 규칙 — missing</span> <i class="n">2</i><div class="tip" style="width:auto;white-space:nowrap;left:205px;top:13px">Not found — skipped at launch</div></div>
+          <div class="pl w">⚠ <span><span class="mono">D:\old\notes</span> — missing</span></div>
         </div>
         <div class="sec"><div class="sech">Presets<span class="tools">＋ ⇐ <svg class="ic" aria-hidden="true"><use href="#i-mag"/></svg></span></div>
           <div class="row"><span class="h">⋮⋮</span><span class="tw">▸</span><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>공용 규칙 <span class="badge">1</span> <i class="n">3</i><span class="del">×</span></div>
@@ -687,10 +688,10 @@ details.ref[open] summary{margin-bottom:10px}
     <div class="col">
       <div class="caps" style="grid-template-columns:1fr">
         <span><i class="n">1</i>● 저장 안 됨 (슬롯 탭에도). 초안은 셸 쪽 파일 — 앱을 끄거나 죽어도 ●와 함께 돌아온다</span>
-        <span><i class="n">9</i>Ctrl+S = Save. Revert는 「…」 · 탭 우클릭에 (고친 게 있을 때만)</span>
+        <span><i class="n">9</i>단추는 Save 하나 — 고친 게 있으면 강조색 (Ctrl+S). 저장 안 한 수정은 Ctrl+Z로 한 단계씩 되돌림 · 통째로 버리기 = 닫을 때 「Don't Save」</span>
         <span><i class="n">2</i>문제 목록은 초안 기준. 누르면 그 줄로 스크롤 · 포커스 · 깜빡임</span>
-        <span>⛔ 빨강 = 실행을 막는다 — 깨진 파일 · 같은 이름 스킬 · 못 쓰는 마운트</span>
-        <span>⚠ 노랑 = 없는 항목 — 실행은 건너뛰고 알린다</span>
+        <span>⛔ = 실행 막힘 — 깨진 파일 · 같은 이름 스킬 · 못 쓰는 마운트</span>
+        <span>⚠ = 실행 때 건너뜀 (툴팁으로 설명)</span>
         <span><i class="n">3</i>프리셋 줄은 접혀 열린다. 배지 = 안에 든 ⛔ 수</span>
         <span><i class="n">4</i>Relink — 같은 종류만 보이는 검색 팝오버</span>
         <span><i class="n">5</i>백엔드 칩 — 누르면 common · claude · codex를 고른다. 줄 우클릭 Target ▸ 도 같다</span>
@@ -731,7 +732,7 @@ details.ref[open] summary{margin-bottom:10px}
         <div class="infoline"><i class="ii">i</i><span>The codex terminal can't load preset instructions or skills: 리뷰 규칙, review <i class="n">2</i></span></div>
         <div class="plist">
           <div class="pl b">⛔ <span>리뷰어 › <span class="mono">D:\share\docs</span> — unreadable</span></div>
-          <div class="pl w">⚠ <span>리뷰어 › 옛 규칙 — missing</span><span class="tag">will be skipped</span> <i class="n">3</i></div>
+          <div class="pl w">⚠ <span>리뷰어 › 옛 규칙 — missing</span> <i class="n">3</i></div>
         </div>
         <div class="sec"><div class="sech">▾ Working folder <i class="n">4</i></div>
           <div class="fld"><svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg><span class="path">D:\work\game</span><span class="btn" style="opacity:.5">Browse…</span></div>
@@ -785,7 +786,7 @@ details.ref[open] summary{margin-bottom:10px}
         <div class="plist">
           <div class="pl b">⛔ <span>리뷰어 › strict — YAML syntax error, line 12</span> <i class="n">4</i></div>
           <div class="pl b">⛔ <span>Mount team-rules — unreadable</span></div>
-          <div class="pl w">⚠ <span>옛 규칙 — missing</span><span class="tag">will be skipped</span></div>
+          <div class="pl w">⚠ <span>옛 규칙 — missing</span></div>
         </div>
         <div class="sec"><div class="sech">▾ Presets <i class="n">2</i><span class="tools">＋ ⇐ <svg class="ic" aria-hidden="true"><use href="#i-mag"/></svg></span></div>
           <div class="row"><span class="h">⋮⋮</span><span class="tw">▾</span><svg class="ic" aria-hidden="true"><use href="#i-preset"/></svg>리뷰어 <span class="badge">1</span><span class="del">×</span></div>
