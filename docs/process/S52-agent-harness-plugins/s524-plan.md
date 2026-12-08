@@ -116,6 +116,7 @@ Confidence: certain for names, versions, engines, bin and deps (registry JSON). 
 - Zed: `node.path` / `node.npm_path` / `node.ignore_system_version` settings (https://zed.dev/docs/reference/all-settings, via search summary; likely). Zed prefers a recent-enough system Node and downloads its own otherwise. Engram pins its own Node (closed, TRD §7).
 - Windows corporate proxies are usually set system-wide (WinINET settings, often a PAC script), not in env vars (general knowledge, not measured) — relevant to fork U3.
 - Retries: cargo `net.retry` default 3. Low-speed abort: cargo `http.low-speed-limit` 10 B/s over `http.timeout` 30 s. From cargo docs memory, not re-fetched; check in chunk 2.
+- Peer survey of how ACP clients obtain Node for the adapters (2026-12-08): `docs/research/acp-adapter-node-runtime-2026-12-08.md` — closest precedent = Block's Buzz / Berd (Tauri, same adapters, pinned + checksummed Node download).
 
 
 ## 3. Shape the chunks build to (proposal; forks in §5)

@@ -292,6 +292,7 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Status:** not started — deferred by the user (2026-11-10: 「나중에 업데이트 시스템에서 자세히 다루면 될듯」).
 - **Fact:** on a version mismatch the app and the daemon do not talk; the band only informs and offers 「다시 연결」 (ADR-0356). The user stops the daemon themselves (tray 「데몬 끄기」 for an older daemon; a newer one from the newer app or the OS).
 - **Next:** design how the app moves to a matching daemon — stop the old one and start the new one, never downgrade a newer daemon from an older app.
+- **Research (2026-12-08):** `docs/research/app-update-keep-agents-2026-12-08.md` — keeping agents alive across an update needs the daemon (and Node) outside the folder the installer overwrites plus a new app that can attach to an older daemon (Orca, herdr).
 
 ### T-81. Split the tray out of the app (client) process
 - **Status:** not started — idea/refactor. Keep the current shape for now (user 2026-11-09: 「트레이는 지금 클라에 종속되어있는데 분리해야되긴함. 일단은 이대로」). The unmerged branch `origin/v0.5.0/feat/multi-daemon` (`94059168`) folds T-15 and T-81 into that branch's T-126 (tray launcher) — master's T-126 is a different item; reconcile the numbers when that branch merges (see T-159).
