@@ -498,3 +498,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0466](0466-new-pcs-are-accepted-only-inside-a-5-minute-accept-window.md) | New PCs are accepted only inside a 5-minute accept window; outside it unknown PCs are refused at once and recorded | Accepted |
 | [0467](0467-the-agent-deny-cooldown-is-removed-choices-are-allow-deny.md) | The agent deny cooldown is removed; choices are Allow, Deny, and Deny and don't ask again; the per-kind dialog rate stays | Accepted |
 | [0468](0468-approval-questions-go-to-an-in-app-popup-while-the-apps-ui.md) | Approval questions go to an in-app popup while the app's UI is built, else the OS dialog | Accepted |
+| [0474](0474-the-shell-keeps-the-last-peer-state-it-relayed-a-page-reads.md) | The shell keeps the last peer state it relayed; a page reads it after attaching its listener; the app never reads peer.list at boot | Proposed |
