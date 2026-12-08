@@ -56,6 +56,7 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-11 | Per-child permission scope (R7) | Main | Deferred — remote stage |
 | T-9 | claude process pooling | Main | Deferred |
 | T-6 | cwd workspace validation | Main | Deferred — operations stage |
+| T-193 | Clicking a tab while chat text is selected makes the selection blink (grey ↔ blue) | Bug | Open — seen by the user 2026-12-09; cause not traced |
 | T-192 | A first large delivery to a freshly started pipe agent on a loaded machine can pass the 5 s input flush budget — error while the bytes still go out (retry may deliver twice) | Bug | Suspected, not measured — product decision if it matters (found by the S57 T-188 diagnosis) |
 | T-191 | A refused resume of terminal-mode claude is reported as success if claude takes over 3 s to exit | Bug | Measured idle: exits in 1.6–2.2 s (inside 3 s); under heavy load not measured — margin 0.8–1.4 s |
 | T-188 | Tests that time out or misread under local load (S55 QA 2026-12-07; S57 QA 2026-12-08) | Bug | All seven fixed in S57 (waits on progress, test-only seams); open: QA binding questions below |
@@ -141,6 +142,11 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Status:** Idea · recorded 2026-12-08. The user tests apps from several worktrees and had to close one to test another: 「여러개 트는 방법 한번 강구해야겠다」.
 - Read from config, not measured: every worktree's debug shell carries the same identifier `com.engram.dashboard.dev` (`src-tauri/tauri.dev.conf.json`, ADR-0137), and tauri-plugin-single-instance takes a global mutex named from it, so a second worktree's dev app should exit at once. `vite.config.ts` pins port 1420 with `strictPort` and `scripts/rebuild-run-debug.bat` reuses any server already on 1420, so a second worktree's app would load the first worktree's frontend.
 - Direction (not decided): a per-worktree identifier suffix and vite port in the dev launcher. The data folder (`.engram-dev`) is already per worktree.
+
+### T-193. Clicking a tab while chat text is selected makes the selection blink
+- **Status:** Open · recorded 2026-12-09 from the user's manual tray test (screen recording, frames checked by main).
+- Symptom: in a claude chat (JSON) view, with transcript text selected, each mouse click on the tab in the title row flips the selection highlight between the inactive (grey) and active (blue) colour, which reads as a blink.
+- Suspected (not traced): the tab click moves focus away from the chat content for a moment and back.
 
 ### T-192. A first large delivery to a fresh pipe agent can pass the input flush budget
 - **Status:** Suspected · recorded 2026-12-08 from the S57 diagnosis of T-188 (code reading only).
