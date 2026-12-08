@@ -484,3 +484,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0473](0473-what-s524-coding-settled-in-the-runtime-store-layout-lock.md) | What S52.4 coding settled in the runtime store - layout, lock checks, GC gate and cancel | Accepted |
 | [0475](0475-the-acp-bridge-carries-every-harnesss-chat-mode.md) | The ACP bridge carries every harness's chat mode | Accepted |
 | [0476](0476-what-s525-u1-coding-settled-in-the-acp-schema-framing-and.md) | What S52.5 U1 coding settled in the ACP schema, framing and mapper | Accepted |
+| [0477](0477-what-s525-u2a-coding-settled-in-the-turn-door-and-the-fake.md) | What S52.5 U2a coding settled in the turn door and the fake ACP agent | Accepted |
