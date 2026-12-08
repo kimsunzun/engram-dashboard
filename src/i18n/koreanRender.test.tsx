@@ -113,6 +113,9 @@ import UsageSlot from '../components/slot/UsageSlot'
 import ReferenceGraphSlot from '../slots/reference-graph/ReferenceGraphSlot'
 import PcConnectionTab from '../slots/settings/pcLink/PcConnectionTab'
 import ApprovalPopup from '../slots/settings/pcLink/ApprovalPopup'
+import { CONNECT_WAIT_MS } from '../slots/settings/pcLink/AddPcDialog'
+import { PcDialogHost } from '../slots/settings/pcLink/PcDialogs'
+import { HOLD_MS } from '../slots/settings/pcLink/peerUi'
 import SettingsSlot from '../slots/settings/SettingsSlot'
 import { node, sampleReply } from '../slots/reference-graph/testing/graphFixtures'
 import { view } from '../api/testing/fakeRestoreIpc'
@@ -453,6 +456,51 @@ describe('Korean render shows no English table text', () => {
     await waitFor(() => expect(document.querySelector('[data-testid="pc-switch-section"]')).not.toBeNull())
     expectNoEnglish()
     fireEvent.click(document.querySelector('[data-testid="pc-new-key"]') as HTMLElement)
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expectNoEnglish()
+  })
+
+  // ADR-0463: the add dialog — the ID checks and the turn-on line, then waiting and no response (fake timers for the hold and the
+  //   wait) — and the edit dialog with its remove confirm open.
+  it('PcDialogs — the add dialog (an ID error, the turn-on line, connecting, no response)', async () => {
+    vi.useFakeTimers()
+    try {
+      const s = peerFixture({ endpoint: 'off' })
+      usePeerStore.setState({ state: s, broadcasts: 1, readFailed: false })
+      const { rerender } = render(<PcDialogHost request={{ kind: 'add' }} state={s} onClose={() => {}} />)
+      fireEvent.change(document.querySelector('[data-testid="pc-add-id"]') as HTMLElement, { target: { value: 'zz' } })
+      expect(document.querySelector('[data-testid="pc-add-id-error"]')).not.toBeNull()
+      expect(document.querySelector('[data-testid="pc-add-turn-on"]')).not.toBeNull()
+      expectNoEnglish()
+      const up = peerFixture({})
+      client.peerCommand.mockImplementation(async (name: string) =>
+        name === 'peer.add' ? { outcome: 'applied', request: null, message: '', entry: 'e1' } : name === 'peer.list' ? up : {},
+      )
+      rerender(<PcDialogHost request={{ kind: 'add', prefill: { id: 'b'.repeat(64), name: 'study-pc' } }} state={up} onClose={() => {}} />)
+      await act(async () => {
+        vi.advanceTimersByTime(HOLD_MS)
+      })
+      fireEvent.click(document.querySelector('[data-testid="pc-add-submit"]') as HTMLElement)
+      await act(async () => {})
+      expect(document.querySelector('[data-testid="pc-add-connecting"]')).not.toBeNull()
+      expectNoEnglish()
+      await act(async () => {
+        vi.advanceTimersByTime(CONNECT_WAIT_MS)
+      })
+      expect(document.querySelector('[data-testid="pc-add-no-response"]')).not.toBeNull()
+      expectNoEnglish()
+    } finally {
+      client.peerCommand.mockImplementation(async (name: string): Promise<unknown> => (name === 'peer.list' ? client.peerState : {}))
+      usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
+      vi.useRealTimers()
+    }
+  })
+
+  it('PcDialogs — the edit dialog with its remove confirm open', () => {
+    const s = peerFixture({ filled: true })
+    render(<PcDialogHost request={{ kind: 'edit', id: s.pcs[0].id }} state={s} onClose={() => {}} />)
+    expectNoEnglish()
+    fireEvent.click(document.querySelector('[data-testid="pc-edit-remove"]') as HTMLElement)
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
     expectNoEnglish()
   })

@@ -14,9 +14,9 @@
 //   of the tab and its marked boxes, a scroll of the panel it scrolls in, the window events and this slot's place in the layout. Held:
 //   the answer buttons, and every control in its turn-on direction — the switch, a method switch, "Allow new PCs" (ADR-0463 d4,
 //   ADR-0466 d5: an agent may only request these). Turning off and "Stop allowing" are never held.
-// ★The new-ID-key confirm is a dialog in the window's top layer★ (ADR-0429 · ADR-0431): a portal to the document body, capped at the
-//   window with its own scroll; while it is open the rest of the window is inert and the shortcut dispatcher paused. Cancel has the
-//   focus; Enter (off the confirm button), Esc and a click on the backdrop cancel; its confirm button is held for HOLD_MS after it opens.
+// ★The new-ID-key confirm and the add / edit dialogs are modals in the window's top layer★ (ADR-0429 · ADR-0431 — `PcModal.tsx`); the
+//   confirm's default answer is Cancel and its confirm button waits out the hold (`ConfirmDialog`). The tab opens the add and edit
+//   dialogs through `PcDialogHost` (`PcDialogs.tsx`).
 // ★Nothing turns exposure on while a typed value is unconfirmed★: the values edited in place (② name, ⑤ relay URL, port, lookup URL)
 //   are drafts held by the tab (`useNetworkDrafts`). While any differs from its saved value, every control that turns exposure on
 //   (the switch, a method, "Allow new PCs") is off with one hint line, until the person applies (Save / Apply — only the values on
@@ -35,24 +35,21 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent,
   type ReactNode,
   type RefObject,
 } from 'react'
-import { createPortal } from 'react-dom'
 
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { PeerStateNetwork } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateNetwork'
 import type { PeerStatePc } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStatePc'
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
-import { pauseKeybindings } from '../../../commands/keybindings'
 import { t } from '../../../i18n'
 import { perLanguage } from '../../../i18n/intlLocale'
 import { useLanguage } from '../../../i18n/react'
-import { useModalLayer } from '../../../components/ui/modalStack'
 import { usePeerStore } from '../../../store/peerStore'
 import type { SettingsPanelProps } from '../settingsTabs'
 import { PcDialogHost, type PcDialogRequest } from './PcDialogs'
+import { ConfirmDialog } from './PcModal'
 import {
   Btn,
   CopyButton,
@@ -949,7 +946,11 @@ function NewKeyRow({ busy, act, notice }: { busy: boolean; act: Act; notice: Not
       <div style={{ ...muted, marginTop: 4 }}>{t('pcLink.newKeyLine')}</div>
       <NoticeLine notice={notice} />
       {asking && (
-        <NewKeyConfirm
+        <ConfirmDialog
+          testId="pc-new-key"
+          title={t('pcLink.newKeyTitle')}
+          line={t('pcLink.newKeyLine')}
+          confirmLabel={t('pcLink.newKeyConfirm')}
           onCancel={close}
           onConfirm={() => {
             close()
@@ -958,125 +959,5 @@ function NewKeyRow({ busy, act, notice }: { busy: boolean; act: Act; notice: Not
         />
       )}
     </div>
-  )
-}
-
-/**
- * The confirm of a new ID key — a modal in the window's top layer (ADR-0429: a portal to the document body, never inside the slot;
- * ADR-0431: capped at the window, scrolling inside). While it is open and on top of the window's modal stack (`useModalLayer`) the
- * rest of the window is `inert` and the shortcut dispatcher
- * is paused (as `RestoreModal`), so no key or click reaches what is behind it. ★A portal's events still bubble up the React tree★
- * (to the slot's `LayoutLeaf`: its click focuses the slot, its right-click opens the slot menu), so the overlay stops them there. ★The default is Cancel★: it has the focus when the
- * dialog opens, and Enter cancels unless the focus is on the confirm button (then the button's own press acts); Esc and a press on the
- * backdrop cancel. The confirm button is held for HOLD_MS after the dialog appears (a double click on "Make a new ID key…" must not
- * land on it). Tab stays inside.
- */
-function NewKeyConfirm({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) {
-  const overlay = useRef<HTMLDivElement>(null)
-  const dialog = useRef<HTMLDivElement>(null)
-  const cancel = useRef<HTMLButtonElement>(null)
-  const titleId = useId()
-  const descId = useId()
-  const held = useHold('open')
-  useModalLayer(overlay)
-  // Stops right after commit, before paint — so no key in between reaches a shortcut beneath it.
-  useLayoutEffect(() => pauseKeybindings(), [])
-  useEffect(() => {
-    cancel.current?.focus()
-  }, [])
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Escape' || (e.key === 'Enter' && (e.target as HTMLElement).dataset.testid !== 'pc-new-key-confirm')) {
-      e.preventDefault()
-      e.stopPropagation()
-      onCancel()
-      return
-    }
-    if (e.key !== 'Tab') return
-    const items = [...(dialog.current?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
-    const first = items[0]
-    const last = items[items.length - 1]
-    if (document.activeElement === (e.shiftKey ? first : last)) {
-      e.preventDefault()
-      ;(e.shiftKey ? last : first)?.focus()
-    }
-  }
-  return createPortal(
-    <div
-      ref={overlay}
-      data-testid="pc-new-key-overlay"
-      onMouseDown={e => {
-        e.stopPropagation()
-        // A primary press on the backdrop cancels, and its default (moving the focus to the body — after the opener got it back) is
-        //   cancelled; another button does not cancel (a right press would leave its contextmenu to land beneath the closed overlay);
-        //   one inside the dialog off a button keeps the focus where it is.
-        if (!dialog.current?.contains(e.target as Node)) {
-          e.preventDefault()
-          if (e.button === 0) onCancel()
-        } else if (!(e.target as Element).closest('button')) e.preventDefault()
-      }}
-      onClick={e => e.stopPropagation()}
-      onContextMenu={e => {
-        e.preventDefault()
-        e.stopPropagation()
-      }}
-      onPointerDown={e => e.stopPropagation()}
-      onKeyDown={e => e.stopPropagation()}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 50,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 16,
-        boxSizing: 'border-box',
-        background: 'rgba(0, 0, 0, 0.55)',
-        fontFamily: 'var(--font-ui)',
-        fontSize: 12,
-      }}
-    >
-      <div
-        ref={dialog}
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={descId}
-        onKeyDown={onKeyDown}
-        style={{
-          maxWidth: 380,
-          maxHeight: '100%',
-          overflowY: 'auto',
-          boxSizing: 'border-box',
-          padding: 16,
-          borderRadius: 6,
-          border: '1px solid var(--border)',
-          background: 'var(--bg-secondary)',
-          color: 'var(--text)',
-          overflowWrap: 'anywhere',
-        }}
-      >
-        <h2 id={titleId} style={{ fontSize: 13, margin: '0 0 8px' }}>
-          {t('pcLink.newKeyTitle')}
-        </h2>
-        <p id={descId} style={{ margin: '0 0 12px' }}>
-          {t('pcLink.newKeyLine')}
-        </p>
-        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }}>
-          <button
-            ref={cancel}
-            type="button"
-            data-testid="pc-new-key-cancel"
-            onClick={onCancel}
-            style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 4, padding: '1px 8px', fontSize: 12 }}
-          >
-            {t('peers.cancel')}
-          </button>
-          <Btn guarded off={held} testId="pc-new-key-confirm" onClick={onConfirm}>
-            <span style={{ color: 'var(--status-danger)' }}>{t('pcLink.newKeyConfirm')}</span>
-          </Btn>
-        </div>
-      </div>
-    </div>,
-    document.body,
   )
 }

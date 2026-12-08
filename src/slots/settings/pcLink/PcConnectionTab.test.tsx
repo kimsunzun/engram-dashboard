@@ -13,7 +13,8 @@ const client = vi.hoisted(() => ({
 }))
 vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
 
-// The add and edit dialogs are another unit's — the seam records what the tab asked for.
+// The add and edit dialogs are measured by their own tests (`AddPcDialog.test`, `EditPcDialog.test`) — the seam records what the tab
+// asked for.
 const dialogs = vi.hoisted(() => ({ requests: [] as unknown[] }))
 // The confirm pauses the shortcut dispatcher while it is open.
 const keys = vi.hoisted(() => ({ paused: [] as boolean[] }))
@@ -811,11 +812,16 @@ describe('a new ID key', () => {
     expect(client.peerCommand).not.toHaveBeenCalledWith('peer.regenerateKey', expect.anything())
   })
 
-  it('a press inside the dialog off a button keeps the focus in it', async () => {
+  it('a press on the dialog text keeps its default (text can be selected) and the focus inside: Esc still cancels', async () => {
     const dialog = await open()
     const event = fireEvent.mouseDown(within(dialog).getByText(t('pcLink.newKeyLine')))
-    expect(event).toBe(false) // default prevented: the focus stays on Cancel
-    expect(screen.getByRole('alertdialog')).toBeTruthy()
+    expect(event).toBe(true)
+    // The browser's default: the focus goes to the nearest focusable ancestor — the dialog box itself.
+    browserMouseDown(within(dialog).getByText(t('pcLink.newKeyLine')))
+    expect(document.activeElement).toBe(dialog)
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+    await act(async () => {})
+    expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
   it('Esc cancels too, and Tab stays inside the dialog', async () => {

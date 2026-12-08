@@ -88,9 +88,13 @@ registerHumanOnly('peers.setAddress', () => t('peers.editAddress'), 'peer.edit',
   return { id: str(args, 'id', cmd), address: optStr(args, 'address', cmd) ?? 'none' }
 })
 
-registerHumanOnly('peers.remove', () => t('peers.remove'), 'peer.remove', args => ({
-  id: str(args, 'id', 'peers.remove'),
-}))
+// `entry` = the token `peer.add` answered: the daemon removes the PC only while it is still that entry (the add dialog's [Cancel]). A
+//   given but blank entry is refused, never dropped — dropping it would make the call a plain remove of whatever entry is listed.
+registerHumanOnly('peers.remove', () => t('peers.remove'), 'peer.remove', args => {
+  const cmd = 'peers.remove'
+  const id = str(args, 'id', cmd)
+  return args?.entry === undefined ? { id } : { id, entry: str(args, 'entry', cmd) }
+})
 
 // The adopt question's third answer is `startFresh` — `peer.approve --start_fresh true`, never a deny.
 registerHumanOnly('peers.approve', () => t('peers.approve'), 'peer.approve', args => {

@@ -58,6 +58,8 @@ describe('the daemon command each runs', () => {
     ['peers.rename', { id: 'abcd', name: 'home' }, 'peer.edit', { id: 'abcd', new_name: 'home' }],
     ['peers.setAddress', { id: 'abcd', address: '' }, 'peer.edit', { id: 'abcd', address: 'none' }],
     ['peers.remove', { id: 'abcd' }, 'peer.remove', { id: 'abcd' }],
+    // The add dialog's [Cancel]: only the entry its add made.
+    ['peers.remove', { id: 'abcd', entry: ' e1 ' }, 'peer.remove', { id: 'abcd', entry: 'e1' }],
     ['peers.approve', { request: 'r1' }, 'peer.approve', { request: 'r1' }],
     // The adopt question's third answer is an approve with start_fresh — never a deny.
     ['peers.approve', { request: 'r1', startFresh: true }, 'peer.approve', { request: 'r1', start_fresh: true }],
@@ -90,6 +92,11 @@ describe('the daemon command each runs', () => {
     await expect(runAsHuman('peers.add', { id: 'abcd' }) as Promise<unknown>).rejects.toThrow(/name required/)
     await expect(runAsHuman('peers.acceptNew', {}) as Promise<unknown>).rejects.toThrow(/open required/)
     await expect(runAsHuman('peers.redial', {}) as Promise<unknown>).rejects.toThrow(/id required/)
+    expect(client.peerCommand).not.toHaveBeenCalled()
+  })
+
+  it('a given but blank entry is refused before anything is sent — never dropped into a plain remove', async () => {
+    await expect(runAsHuman('peers.remove', { id: 'abcd', entry: ' ' }) as Promise<unknown>).rejects.toThrow(/entry required/)
     expect(client.peerCommand).not.toHaveBeenCalled()
   })
 
