@@ -12,9 +12,9 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use engram_dashboard_base::logging::mask_secrets;
 use serde_json::{Map, Value};
 
+use super::redact::Secrets;
 use super::rpc::RpcError;
 use super::schema::{
     ContentBlock, PromptResponse, ReportedUsage, SessionUpdate, StopReason, ToolCallContent,
@@ -81,9 +81,8 @@ pub(crate) struct Mapped {
 pub(crate) struct Mapper {
     /// Consecutive thought chunks, emitted as one thinking row when another update kind arrives or the turn ends.
     thinking: Option<String>,
-    /// Exact values the link issued (the MCP bearer), replaced in agent text the mapper masks — a bare token has no
-    ///   `Bearer` prefix or key shape for the pattern masker to find.
-    secrets: Vec<String>,
+    /// Exact values the link issued (the MCP bearer), replaced in the agent text the mapper masks.
+    secrets: Secrets,
 }
 
 impl Mapper {
@@ -91,11 +90,11 @@ impl Mapper {
         Self::default()
     }
 
-    /// A mapper that also replaces these exact values in the agent's error text. Empty values are ignored.
-    pub(crate) fn with_secrets(secrets: Vec<String>) -> Self {
+    /// A mapper that also replaces these exact values in the agent's error text.
+    pub(crate) fn with_secrets(secrets: Secrets) -> Self {
         Self {
             thinking: None,
-            secrets: secrets.into_iter().filter(|s| !s.is_empty()).collect(),
+            secrets,
         }
     }
 
@@ -268,13 +267,9 @@ impl Mapper {
         })
     }
 
-    /// Exact secrets first, then the pattern masker, then the cap — each step needs the whole token to find it.
+    /// Masked before the cap — both maskers need the whole token to find it.
     fn error_text(&self, error: &RpcError) -> String {
-        let mut message = error.message.clone();
-        for secret in &self.secrets {
-            message = message.replace(secret.as_str(), "***");
-        }
-        let message = clip(&mask_secrets(&message), MAX_ERROR_CHARS);
+        let message = clip(&self.secrets.mask(&error.message), MAX_ERROR_CHARS);
         format!("agent error {}: {message}", error.code)
     }
 }
@@ -1355,7 +1350,7 @@ mod tests {
             message: format!("mcp server rejected credential {bare} (401)"),
             data: None,
         };
-        let events = Mapper::with_secrets(vec![String::new(), bare.to_owned()])
+        let events = Mapper::with_secrets(Secrets::new(vec![String::new(), bare.to_owned()]))
             .prompt_response(Err(&error), InputTokens::AsSent);
         assert_events(
             &events,
@@ -1430,7 +1425,7 @@ mod tests {
     }
 
     fn marked_mapper() -> Mapper {
-        let mut mapper = Mapper::with_secrets(vec![MARKER.to_owned()]);
+        let mut mapper = Mapper::with_secrets(Secrets::new(vec![MARKER.to_owned()]));
         mapper.update(&thought(MARKER), |_| false);
         mapper
     }

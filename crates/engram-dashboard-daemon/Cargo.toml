@@ -73,6 +73,16 @@ name = "drain-latency"
 path = "src/bin/drain_latency.rs"
 required-features = ["test-harness"]
 
+# ADR-0475: the fake ACP agent for this crate's tests — the agent package's source, included by `#[path]` (a test sees
+#   `CARGO_BIN_EXE_*` of its own package only). A name of its own: two bins of one name in the workspace would write the same
+#   file in `target/`. required-features keeps release builds from compiling it (same family as saturation-pilot);
+#   `test = false` as in the agent package.
+[[bin]]
+name = "engram-daemon-fake-acp"
+path = "src/bin/fake_acp.rs"
+required-features = ["test-harness"]
+test = false
+
 [dependencies]
 engram-dashboard-agent = { path = "../engram-dashboard-agent" }
 # ADR-0175 decision 1: file-log initialization (`logging`).

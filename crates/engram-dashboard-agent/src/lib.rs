@@ -44,6 +44,9 @@ pub mod reaper;
 // ADR-0469
 pub mod runtime;
 pub mod session;
+// ADR-0475: no caller until session ids move off `Uuid` (S52.5 U4); the allow leaves with that caller.
+#[allow(dead_code)]
+pub(crate) mod session_id;
 // ADR-0226
 pub(crate) mod session_id_latch;
 pub mod session_tracker;

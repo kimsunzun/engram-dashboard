@@ -20,9 +20,19 @@ description = "Engram Dashboard agent core — AgentManager·OutputCore·AgentTr
 #   below turns it on, so `cargo test -p engram-dashboard-agent` has it without a --features flag and the production graphs do
 #   not; a CI gate measures the daemon, shell and CLI graphs (`.github/workflows/ci.yml`). The daemon reaches it only through
 #   its own test feature (S52.4 chunk 6), never from `[dependencies]`.
+#   It also builds the fake ACP agent bin below.
 [features]
 test-harness = []
 test-support = []
+
+# ADR-0475: the fake ACP agent the ACP link's tests drive (script format in its `main.rs` head). `required-features` keeps
+#   every build without `test-support` from compiling it — release builds never do; the self-dev-dependency turns it on for
+#   `cargo test`. `test = false`: it compiles `acp/{debug,schema,rpc}.rs` by `#[path]`, and their unit tests belong to the lib.
+[[bin]]
+name = "engram-fake-acp"
+path = "src/bin/fake_acp/main.rs"
+required-features = ["test-support"]
+test = false
 
 [dependencies]
 # ★The workspace dependencies are only the three below (command · base · platform) — **do not add protocol here**★ —

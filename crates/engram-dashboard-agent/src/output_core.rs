@@ -18,7 +18,7 @@ use engram_dashboard_base::panic::uncontained;
 use crate::backend::TurnClassifier;
 use crate::inputs_pending::InputsPendingTable;
 use crate::queued_input::{QueuedInputs, RowPhase};
-use crate::turn::{TurnObservations, TurnSignal};
+use crate::turn::{TurnEndKind, TurnObservations, TurnSignal};
 use crate::types::{
     AgentId, AgentStatus, DropCause, OutputChunk, OutputEvent, OutputFrame, OutputPayload,
     OutputSink, QueuedInputEvent, ReplayKind, SinkId, StatusSink, SubscribeOutcome, TerminalReason,
@@ -156,6 +156,26 @@ impl TurnWiring {
     }
 }
 
+/// What [`OutputCore::observe_turn_signal`] records: progress or an end. Not `TurnSignal::Failed` — an error end rides on an
+///   observed event, and an end through the door at the same seq as an observed `Failed` would not fold it. The ACP hold keeps
+///   that from happening: it emits the cancelled turn's `TurnEnd` unobserved before its end fold, so the door's seq is larger.
+// ADR-0475: no caller until the ACP link (S52.5 U2b); the allow leaves with that caller.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DoorSignal {
+    Progress,
+    Ended(TurnEndKind),
+}
+
+impl From<DoorSignal> for TurnSignal {
+    fn from(signal: DoorSignal) -> Self {
+        match signal {
+            DoorSignal::Progress => TurnSignal::Progress,
+            DoorSignal::Ended(kind) => TurnSignal::Ended(kind),
+        }
+    }
+}
+
 impl OutputCore {
     pub fn new(
         id: AgentId,
@@ -271,7 +291,7 @@ impl OutputCore {
     ///   classifier would fold it into a clean end and erase the earlier error end (`last_end_failed`), letting mail that should stay
     ///   stopped flow. **This door writes nothing to the turn table — neither progress nor end.**
     /// ★Do not add cleanup callers (ADR-0127)★ — it writes no observation, so there is nothing to erase; `finish` + the finalize recheck
-    ///   in `emit` stay as they are.
+    ///   in `apply_turn_signal` (behind `emit` and `observe_turn_signal`) stay as they are.
     /// ★Three callers, **all in `backend/codex/transport.rs`**★: ① unattributed lines the peer leaks (including a late receipt outside our
     ///   turn, and its bubble) ② the user bubble the path synthesizes when idle (ADR-0127 — through the normal door the classifier records
     ///   progress, so a rejected `turn/start` leaves a never-opened turn
@@ -637,35 +657,66 @@ impl OutputCore {
         }
     }
 
+    /// Records a turn signal for this incarnation where no output event carries one — nothing goes in the ring and no seq is issued.
+    ///
+    /// The signal takes the last issued seq, read under the replay lock (0 before the first emit): a new seq without a ring slot would
+    ///   leave a gap the frontend waits on, and the table takes an equal seq as newest. The caller guarantees that no observed emit runs
+    ///   while it uses this door and that every observed emit before it has applied; an observed event after it takes the same or a
+    ///   larger seq and, applied later, wins (before the first emit both are 0).
+    /// An `Ended` rings `StatusSink::turn_ended` as one through `emit` does, from the caller's thread — not the pump — which the
+    ///   doorbell's non-blocking, non-reentrant contract allows. A call after `finish` writes and rings nothing; one racing `finish` may
+    ///   write, have the finalize recheck take the write back, and ring once — a spurious wake-up the receiver re-checks.
+    /// Intended callers (from S52.5 U2b): the manager once at publication (the handshake hold) and the ACP link's hold thread (the ready
+    ///   release, the end fold after a cancel barrier or a restart).
+    // ADR-0475: the handshake hold and the end fold after a cancel barrier have no output event to carry them.
+    // ADR-0113
+    // ADR-0475: no caller until the ACP link (S52.5 U2b); the allow leaves with that caller.
+    #[allow(dead_code)]
+    pub(crate) fn observe_turn_signal(&self, signal: DoorSignal) {
+        if self.finalized.load(Ordering::Acquire) {
+            return;
+        }
+        let seq = {
+            let _replay = self.replay.lock().expect("replay poisoned");
+            self.seq.load(Ordering::Relaxed).saturating_sub(1)
+        };
+        self.apply_turn_signal(seq, signal.into());
+    }
+
     /// Write the turn signal the classifier produced into the table, and ring the doorbell if it is an end. The caller calls it after
     ///   releasing the replay lock.
     fn record_turn_signal(&self, seq: u64, event: &OutputEvent) {
+        if let Some(signal) = (self.turn.classify)(event) {
+            self.apply_turn_signal(seq, signal);
+        }
+    }
+
+    /// The table write and the doorbell of one turn signal — shared by [`Self::record_turn_signal`] and [`Self::observe_turn_signal`].
+    fn apply_turn_signal(&self, seq: u64, signal: TurnSignal) {
         // ★ADR-0113 turn observation★: update the table **before fanout · notification** — the consumer notified queries the table at once
         //   (doorbell→flush), so reversed it would see the pre-update value. The table update takes only its own lock briefly (not the
         //   core lock); the notification follows after releasing it.
-        if let Some(signal) = (self.turn.classify)(event) {
-            // ★Carry the **output order (seq)** on the signal★: two emit callers (the pump · the injection thread that produced the input
-            //   echo) running in parallel can flip the table's apply order against emission order; seq is issued inside the replay lock
-            //   and is the **canonical output order**, so the table filters late signals with it (turn.rs).
-            self.turn.table.observe(self.id, self.epoch, seq, signal);
-            // ★A late emit after termination must not revive a ghost entry (load-bearing)★: while the injection thread is blocked on the
-            //   transport write, the pump can pass EOF→`finish` and empty the table, and the echo waking afterwards recreates the entry
-            //   with the **same epoch** (the table's drop-smaller-epochs rule cannot stop it) — it never gets an end signal.
-            //   ★What creates the order = **the table's mutex** (do not delete this argument)★: it puts our insert and `finish`'s forget
-            //   in a **total order**. Forget first: forget's unlock (release) synchronizes-with our lock (acquire), so the `finalized`
-            //   swap before forget happens-before our load → the load cannot read false. Insert first: the following forget erases it.
-            //   Either way no ghost remains. ★The `Acquire` of this load is not the grounds★ — `Relaxed` concludes the same; the mutex
-            //   carries the order, and "optimizing" the table update outside the lock (lock-free) would silently collapse this proof.
-            if self.finalized.load(Ordering::Acquire) {
-                self.turn.table.forget(self.id, self.epoch);
-            }
-            // ★The notification applies no epoch · finalize · seq gates (intentionally asymmetric with the table update above)★: the table
-            //   is **state** — a dead/old incarnation writing it pollutes the live one's facts — but the doorbell is a **one-shot
-            //   stimulus**: a surplus is absorbed as an empty-queue no-op (the consumer
-            //   re-verifies at run time) and an omission creates a wait ("omission < surplus" — the StatusSink::turn_ended contract).
-            if matches!(signal, TurnSignal::Ended(_)) {
-                self.status_sink.turn_ended(self.id, self.epoch);
-            }
+        // ★Carry the **output order (seq)** on the signal★: two emit callers (the pump · the injection thread that produced the input
+        //   echo) running in parallel can flip the table's apply order against emission order; seq is issued inside the replay lock
+        //   and is the **canonical output order**, so the table filters late signals with it (turn.rs).
+        self.turn.table.observe(self.id, self.epoch, seq, signal);
+        // ★A late emit after termination must not revive a ghost entry (load-bearing)★: while the injection thread is blocked on the
+        //   transport write, the pump can pass EOF→`finish` and empty the table, and the echo waking afterwards recreates the entry
+        //   with the **same epoch** (the table's drop-smaller-epochs rule cannot stop it) — it never gets an end signal.
+        //   ★What creates the order = **the table's mutex** (do not delete this argument)★: it puts our insert and `finish`'s forget
+        //   in a **total order**. Forget first: forget's unlock (release) synchronizes-with our lock (acquire), so the `finalized`
+        //   swap before forget happens-before our load → the load cannot read false. Insert first: the following forget erases it.
+        //   Either way no ghost remains. ★The `Acquire` of this load is not the grounds★ — `Relaxed` concludes the same; the mutex
+        //   carries the order, and "optimizing" the table update outside the lock (lock-free) would silently collapse this proof.
+        if self.finalized.load(Ordering::Acquire) {
+            self.turn.table.forget(self.id, self.epoch);
+        }
+        // ★The notification applies no epoch · finalize · seq gates (intentionally asymmetric with the table update above)★: the table
+        //   is **state** — a dead/old incarnation writing it pollutes the live one's facts — but the doorbell is a **one-shot
+        //   stimulus**: a surplus is absorbed as an empty-queue no-op (the consumer
+        //   re-verifies at run time) and an omission creates a wait ("omission < surplus" — the StatusSink::turn_ended contract).
+        if matches!(signal, TurnSignal::Ended(_)) {
+            self.status_sink.turn_ended(self.id, self.epoch);
         }
     }
 
@@ -722,7 +773,7 @@ impl OutputCore {
         //   parking, etc.) are never released.
         //   ★Not in the reaper★: it wakes only from the ReapMsg this finish sends, so it is **always later**, and above all it must sit at
         //   the same point as the `finalized` flag so the race with the emit-side late insert is closed by order (the finalize recheck
-        //   comment in emit is the other half). The epoch-match check is forget's.
+        //   in `apply_turn_signal` is the other half). The epoch-match check is forget's.
         // ADR-0113
         self.turn.table.forget(self.id, self.epoch);
         // The pending-list table is reaped at the same place. ★The emit-side finalize recheck is not needed for this table★ — its `set`
@@ -1554,6 +1605,73 @@ mod tests {
         assert!(turns.is_in_turn(id, 7), "progress signal → in a turn");
         core.emit(message_done());
         assert!(!turns.is_in_turn(id, 7), "end signal → not in a turn");
+    }
+
+    #[test]
+    fn observe_turn_signal_before_any_emit_takes_seq_zero() {
+        let (core, turns, id) = core_with_turns(MockStatusSink::new(), 7);
+        turns.register(id, 7);
+        core.observe_turn_signal(DoorSignal::Progress);
+        assert!(turns.is_in_turn(id, 7), "a fresh entry accepts seq 0");
+        core.observe_turn_signal(DoorSignal::Ended(TurnEndKind::Clean));
+        assert!(!turns.is_in_turn(id, 7));
+        // The first emit is issued seq 0: had the door taken a larger seq, this progress would be dropped as older.
+        core.emit(delta());
+        assert!(turns.is_in_turn(id, 7), "the first emit's seq 0 is newest");
+    }
+
+    #[test]
+    fn observe_turn_signal_takes_the_last_issued_seq_without_issuing_one() {
+        let (core, turns, id) = core_with_turns(MockStatusSink::new(), 7);
+        let sink = MockSink::new();
+        core.subscribe(sink.clone());
+        core.emit(delta());
+        core.emit(delta());
+        core.observe_turn_signal(DoorSignal::Ended(TurnEndKind::Clean));
+        assert!(
+            !turns.is_in_turn(id, 7),
+            "an end at the last issued seq (1) folds the progress at seq 1"
+        );
+        // Taken at seq 1, the door's end lets another signal at seq 1 through; at the next seq (2) it would drop it as older.
+        turns.observe(id, 7, 1, TurnSignal::Progress);
+        assert!(turns.is_in_turn(id, 7), "the door took seq 1, not 2");
+        turns.observe(id, 7, 1, TurnSignal::Ended(TurnEndKind::Clean));
+        core.emit(delta());
+        assert_eq!(sink.seqs(), vec![0, 1, 2], "the door issued no seq");
+        assert!(turns.is_in_turn(id, 7), "a later observed event wins");
+    }
+
+    #[test]
+    fn observe_turn_signal_rings_the_doorbell_on_an_end_only() {
+        let status = MockStatusSink::new();
+        let (core, _turns, id) = core_with_turns(status.clone(), 7);
+        core.observe_turn_signal(DoorSignal::Progress);
+        assert!(status.turn_ends().is_empty());
+        core.observe_turn_signal(DoorSignal::Ended(TurnEndKind::Other));
+        assert_eq!(status.turn_ends(), vec![(id, 7)]);
+    }
+
+    #[test]
+    fn observe_turn_signal_puts_nothing_in_the_ring() {
+        let (core, _turns, _id) = core_with_turns(MockStatusSink::new(), 7);
+        let sink = MockSink::new();
+        core.subscribe(sink.clone());
+        core.observe_turn_signal(DoorSignal::Progress);
+        core.observe_turn_signal(DoorSignal::Ended(TurnEndKind::Clean));
+        assert_eq!(sink.len(), 0);
+        assert!(core.snapshot().is_empty());
+    }
+
+    #[test]
+    fn observe_turn_signal_writes_and_rings_nothing_after_finish() {
+        let status = MockStatusSink::new();
+        let (core, turns, id) = core_with_turns(status.clone(), 7);
+        turns.register(id, 7);
+        core.finish(TerminalReason::Exited { code: Some(0) });
+        core.observe_turn_signal(DoorSignal::Progress);
+        core.observe_turn_signal(DoorSignal::Ended(TurnEndKind::Clean));
+        assert_eq!(turns.get(id, 7), None, "no entry comes back after finish");
+        assert!(status.turn_ends().is_empty());
     }
 
     /// A sink that reads the table at the doorbell moment — an observation window on the order 「table update → notification」.

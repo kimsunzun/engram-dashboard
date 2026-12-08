@@ -169,7 +169,7 @@ impl TurnObservations {
     ///   a moment; accepting such a signal revives an entry destined to vanish, whose end signal **never comes** — a ghost entry no one
     ///   can erase.
     /// ★The blocked range is narrow (no overclaiming)★: late signals with the **same** marker — notably an input echo arriving **after**
-    ///   `forget` — cannot be blocked here; the caller (`OutputCore::emit`) blocks them with the finalize flag (its comment is canonical),
+    ///   `forget` — cannot be blocked here; the caller (`OutputCore::apply_turn_signal`, behind `emit` and `observe_turn_signal`) blocks them with the finalize flag (its comment is canonical),
     ///   the main defense.
     /// ★Marker differs → **discard unconditionally**, never compare size★ (random number; `AgentProfile::epoch`). Only [`Self::register`]
     ///   changes the place, and registering before the live incarnation's first signal is what makes this safe (that function's order
@@ -287,7 +287,7 @@ impl TurnObservations {
     /// ★If not erased★: the "in a turn" mark of an agent that died mid-turn stays and a consumer waiting on that name (mail parking etc.)
     ///   is never released.
     /// ★Owner = `OutputCore::finish`★ (its comment is canonical, including the race with a late emit after termination). **Intentionally
-    ///   two call sites**: `finish` and the finalize recheck path of `emit` (taking back what it just put in; both through the same table
+    ///   two call sites**: `finish` and the finalize recheck in `OutputCore::apply_turn_signal` (behind `emit` and `observe_turn_signal`) (taking back what it just put in; both through the same table
     ///   mutex is what closes the race).
     /// **A third caller** would split that causality — deleting the emit side as a "forbidden second caller" reopens the ghost-entry hole.
     pub fn forget(&self, id: AgentId, epoch: u32) {

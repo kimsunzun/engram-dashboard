@@ -3,6 +3,7 @@
 //! One message per line in both directions. [`LineSplitter`] cuts the agent's stdout into lines under a byte cap,
 //!   [`parse_line`] sorts one line into a request, a notification or a response, and the `*_line` writers build ours.
 //! Batches are not part of ACP and read as not JSON-RPC. Pure: logging what a bad line was is the caller's job.
+//! This file names nothing outside `acp/` (only `acp/debug.rs` and `acp/schema.rs`): the fake ACP agent bin compiles it by `#[path]`.
 // ADR-0475
 
 use std::fmt;

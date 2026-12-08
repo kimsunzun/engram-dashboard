@@ -3,6 +3,7 @@
 //! Receive side: every struct ignores unknown fields, an enum word we do not know falls to its `Other` variant, and a
 //! `session/update` kind we do not map reads as [`SessionUpdate::Unknown`] with its kind word. `_meta` stays raw JSON.
 //! Send side: only the shapes the bridge writes; an empty optional field is left out.
+//! This file names nothing outside `acp/` (only `acp/debug.rs`): the fake ACP agent bin compiles it by `#[path]`.
 // ADR-0475: own types — the published ACP crates fail the async-runtime gate or turn on serde_json `preserve_order` workspace-wide.
 
 use std::fmt;
