@@ -703,6 +703,14 @@ pub struct AgentManager {
     // ADR-0334
     launch: LaunchPorts,
 
+    /// The window the resume verdict waits on a link without a connection axis (the link branch waits [`LINK_RESOLUTION_BACKSTOP`]) —
+    /// always [`EARLY_EXIT_WINDOW`] outside tests. A test seam: tests expecting a refusal widen it so the verdict rests on the child's
+    /// death or evidence, not on machine speed. ★Production must not change it★: [`crate::types::LAUNCH_REPLY_BOUND_SECS`] sums the
+    /// const, so another value here breaks the launch-wait chain (ADR-0360).
+    // ADR-0172
+    // ADR-0360
+    early_exit_window: Duration,
+
     /// Test only — when filled, the spawn sends the command it assembled and the materials on it here and stops before launching the process
     /// (measures argv without a real CLI).
     #[cfg(test)]
@@ -839,6 +847,7 @@ impl AgentManager {
             turns,
             inputs_pending,
             launch: LaunchPorts::noop(),
+            early_exit_window: EARLY_EXIT_WINDOW,
             #[cfg(test)]
             spec_probe: Mutex::new(None),
         }
@@ -848,6 +857,16 @@ impl AgentManager {
     // ADR-0334
     pub fn with_launch_ports(mut self, launch: LaunchPorts) -> Self {
         self.launch = launch;
+        self
+    }
+
+    /// Test seam — swaps the resume early-exit window (the branch without a link watch only); call before sharing (`Arc`).
+    /// Production callers must not use it: [`crate::types::LAUNCH_REPLY_BOUND_SECS`] sums [`EARLY_EXIT_WINDOW`] (ADR-0360).
+    // ADR-0172
+    // ADR-0360
+    #[doc(hidden)]
+    pub fn with_early_exit_window(mut self, window: Duration) -> Self {
+        self.early_exit_window = window;
         self
     }
 
@@ -2443,7 +2462,7 @@ impl AgentManager {
             None => self.early_activation_verdict(
                 profile.id,
                 &profile.command,
-                EARLY_EXIT_WINDOW,
+                self.early_exit_window,
                 LINK_RESOLUTION_BACKSTOP,
             ),
         };
