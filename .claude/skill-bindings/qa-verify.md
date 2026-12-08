@@ -29,6 +29,7 @@ cargo test -p engram-dashboard-platform --features snap-overlay -- window::snap 
 ```
 
 - 그 밖에 `qa.md` 「모듈별 명령」의 crate 줄을 전부 돈다(셸 타깃 다섯 · transport 세 줄 포함). daemon 줄은 뺀다 — backend 잡에 따로 없고 워크스페이스 줄이 이미 돈다.
+- CI 스텝 `built-in plugin: cargo test --locked (plugins/builtin-agent-harnesses, host target)` 의 로컬판 = `node scripts/build-plugins.mjs` 뒤 분리 실행 `-WorkDir "<워크트리 루트>/plugins/builtin-agent-harnesses"` 로 `cargo test --locked --target-dir ../../target/wasm`.
 - CI 스텝 `agent-harness-api: cargo build --target wasm32-wasip2 --features guest` 는 로컬에서 돌지 않는다 — CI 에만 둔다(사용자 2026-12-03). 빠진 스텝으로 보고하지 않는다.
 - `--list` 네 줄은 줄마다 `: test` 로 끝나는 줄이 1개 이상이어야 PASS 다.
 - `window::snap` 줄은 `test window::snap::` … `ok` 줄이 1개 이상이어야 PASS 다.
