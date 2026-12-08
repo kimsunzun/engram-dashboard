@@ -4,10 +4,12 @@
 //! whole pipeline over local servers with a Node.js archive built here from the runner's Node.js (on PATH, or the one
 //! `ENGRAM_TEST_NODE` names). Real time appears only as hang guards.
 
-// Shared with tests/runtime_fetch.rs and tests/runtime_npm.rs; this file uses the plain HTTP server only.
+// `file_server` is shared with tests/runtime_fetch.rs and tests/runtime_npm.rs (this file uses its plain HTTP server only),
+// `store_snapshot` with tests/runtime_real_hosts.rs.
 #[allow(dead_code)]
 mod support {
     pub mod file_server;
+    pub mod store_snapshot;
 }
 
 use std::collections::{BTreeMap, VecDeque};
@@ -44,6 +46,7 @@ use flate2::Compression;
 use serde_json::json;
 use sha2::{Digest, Sha256, Sha512};
 use support::file_server::{FileServer, Reply};
+use support::store_snapshot::adapter_state;
 
 /// A hang guard for what a test waits on; never a pass condition by itself.
 const HANG_GUARD: Duration = Duration::from_secs(120);
@@ -540,14 +543,6 @@ impl Rig {
             .map(|(_, state)| state.clone())
             .collect()
     }
-}
-
-fn adapter_state(snapshot: &RuntimeSnapshot, key: &RuntimeKey) -> Option<EntryState> {
-    snapshot
-        .adapters
-        .iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, state)| state.clone())
 }
 
 /// Waits until the snapshot passes `done`, and returns it.

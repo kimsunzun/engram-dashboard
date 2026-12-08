@@ -24,6 +24,10 @@
 // ADR-0337
 // ADR-0420
 
+mod support {
+    pub mod process_tree;
+}
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -51,7 +55,8 @@ use engram_dashboard_agent::types::{
     SinkId, StatusSink, ToolGrant, TurnOutcome, MCP_SERVER_NAME,
 };
 use engram_dashboard_base::testing::wait_until;
-use engram_dashboard_platform::spawn::{prepare_tree_root, TreeRoot};
+use engram_dashboard_platform::spawn::TreeRoot;
+use support::process_tree::{end_tree, spawn_tree};
 
 /// The `-c` line every scene's kit carries (TRD §7-3 — the raw `-c` path is exercised too).
 const EFFORT_LINE: &str = "model_reasoning_effort=\"low\"";
@@ -1126,43 +1131,6 @@ impl RawAppServer {
 impl Drop for RawAppServer {
     fn drop(&mut self) {
         end_tree(&self.tree, &mut self.child, "codex app-server");
-    }
-}
-
-/// Spawns `command` as the root of a process tree (`platform::spawn`) and wakes it — a failure cuts what started
-/// and panics.
-fn spawn_tree(command: &mut std::process::Command, what: &str) -> (std::process::Child, TreeRoot) {
-    prepare_tree_root(command);
-    let mut child = command
-        .spawn()
-        .unwrap_or_else(|e| panic!("spawn {what}: {e}"));
-    let tree = match TreeRoot::attach(&child) {
-        Ok(tree) => tree,
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("tie {what} to a process tree: {e}");
-        }
-    };
-    if let Err(e) = tree.start(&child) {
-        end_tree(&tree, &mut child, what);
-        panic!("wake {what}: {e}");
-    }
-    (child, tree)
-}
-
-/// Cuts `tree` and waits until the child and every member have exited, so the scene root's removal does not race a
-/// codex descendant. A tree still alive after 10 s panics (only prints while already panicking).
-fn end_tree(tree: &TreeRoot, child: &mut std::process::Child, what: &str) {
-    let _ = tree.kill(child);
-    let _ = child.wait();
-    if !wait_until(Duration::from_secs(10), || tree.members_gone()) {
-        let message = format!("{what}: its process tree outlived the kill for 10 s");
-        if std::thread::panicking() {
-            eprintln!("{message}");
-        } else {
-            panic!("{message}");
-        }
     }
 }
 
