@@ -36,7 +36,7 @@ type OnTerminalHook = Box<dyn Fn(TerminalReason) + Send + Sync>;
 ///   text; a few KB keeps it from being pushed out by later output. ★Do not remove the cap★ — the buffer grows for the session's life and
 ///   an agent spewing progress logs would leak memory.
 // ADR-0172
-const DIAGNOSTIC_CAP_BYTES: usize = 8 * 1024;
+pub(crate) const DIAGNOSTIC_CAP_BYTES: usize = 8 * 1024;
 
 /// An agent's output-side core state. An independent Mutex per field (same as the split motive in the session.rs module comment):
 /// while emit holds only the replay/subscribers lock briefly, it can run in parallel with other paths (status, etc.) without deadlock.
@@ -159,10 +159,10 @@ impl TurnWiring {
 /// What [`OutputCore::observe_turn_signal`] records: progress or an end. Not `TurnSignal::Failed` — an error end rides on an
 ///   observed event, and an end through the door at the same seq as an observed `Failed` would not fold it. The ACP hold keeps
 ///   that from happening: it emits the cancelled turn's `TurnEnd` unobserved before its end fold, so the door's seq is larger.
-// ADR-0475: no caller until the ACP link (S52.5 U2b); the allow leaves with that caller.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DoorSignal {
+    // ADR-0475: the manager's publication hold constructs it from S52.5 U4.
+    #[allow(dead_code)]
     Progress,
     Ended(TurnEndKind),
 }
@@ -223,6 +223,10 @@ impl OutputCore {
 
     pub fn id(&self) -> AgentId {
         self.id
+    }
+
+    pub(crate) fn epoch(&self) -> u32 {
+        self.epoch
     }
 
     /// Inject the finalize-time hook — spawn_session calls it once before registering in the sessions map. The closure runs only on the
@@ -666,12 +670,10 @@ impl OutputCore {
     /// An `Ended` rings `StatusSink::turn_ended` as one through `emit` does, from the caller's thread — not the pump — which the
     ///   doorbell's non-blocking, non-reentrant contract allows. A call after `finish` writes and rings nothing; one racing `finish` may
     ///   write, have the finalize recheck take the write back, and ring once — a spurious wake-up the receiver re-checks.
-    /// Intended callers (from S52.5 U2b): the manager once at publication (the handshake hold) and the ACP link's hold thread (the ready
-    ///   release, the end fold after a cancel barrier or a restart).
+    /// Callers: the manager once at publication (the handshake hold — from S52.5 U4) and the ACP link's hold thread
+    ///   (`acp/turn.rs`: the ready release, the end fold after a cancel hold).
     // ADR-0475: the handshake hold and the end fold after a cancel barrier have no output event to carry them.
     // ADR-0113
-    // ADR-0475: no caller until the ACP link (S52.5 U2b); the allow leaves with that caller.
-    #[allow(dead_code)]
     pub(crate) fn observe_turn_signal(&self, signal: DoorSignal) {
         if self.finalized.load(Ordering::Acquire) {
             return;

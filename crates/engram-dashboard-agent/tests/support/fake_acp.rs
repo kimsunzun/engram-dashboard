@@ -214,6 +214,16 @@ pub fn wait_for(method: &str, count: u64) -> Value {
     json!({ "do": "wait_for", "method": method, "count": count })
 }
 
+/// Waits until a file exists at `path` — a gate the test opens by creating it.
+pub fn wait_file(path: &Path) -> Value {
+    json!({ "do": "wait_file", "path": path.to_string_lossy() })
+}
+
+/// One line on the fake's stderr.
+pub fn stderr_line(text: Value) -> Value {
+    json!({ "do": "stderr", "text": text })
+}
+
 pub fn sleep(ms: u64) -> Value {
     json!({ "do": "sleep", "ms": ms })
 }

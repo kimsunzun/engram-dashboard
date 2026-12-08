@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +34,7 @@ use engram_dashboard_platform::spawn::{
 };
 
 use super::{ExitInfo, ProbeChild, ProbeCommand, ProbeError, ProbeSpawner};
+use crate::transport::spawn::{read_capped_line, skip_rest_of_line, LineEnd};
 
 /// Upper bound on waiting after kill for the child (on Windows, everything in the Job) to end — the share that waits for file locks to be
 /// released before the scratch folder is deleted (Windows cannot delete open files · a working folder).
@@ -68,95 +69,6 @@ impl ProbeSpawner for OsProbeSpawner {
         deadline: Instant,
     ) -> Result<Box<dyn ProbeChild>, ProbeError> {
         Ok(Box::new(OsProbeChild::spawn_resolved(cmd, deadline)?))
-    }
-}
-
-// ── Line reading ──────────────────────────────────────────────────────────────
-
-#[derive(Debug, PartialEq, Eq)]
-enum LineEnd {
-    /// The stream ended without a single byte.
-    Eof,
-    Complete,
-    /// Hit the bound — ★the rest of the line is not read yet★. Call [`skip_rest_of_line`] before reading the next line.
-    Cut,
-}
-
-/// Puts one line (including the trailing `\n`; a last piece ending without a newline is also a line) into `out` up to `cap` bytes. Hitting
-/// the bound is `Cut` right away without waiting for the rest — it returns soon even for output pouring in without newlines.
-fn read_capped_line(
-    reader: &mut impl BufRead,
-    cap: usize,
-    out: &mut Vec<u8>,
-) -> io::Result<LineEnd> {
-    let mut seen_any = false;
-    loop {
-        let (used, end) = {
-            let available = match reader.fill_buf() {
-                Ok(bytes) => bytes,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            };
-            if available.is_empty() {
-                return Ok(if seen_any {
-                    LineEnd::Complete
-                } else {
-                    LineEnd::Eof
-                });
-            }
-            seen_any = true;
-            let (chunk, found_newline) = match available.iter().position(|&b| b == b'\n') {
-                Some(i) => (available.get(..=i).unwrap_or(available), true),
-                None => (available, false),
-            };
-            let room = cap.saturating_sub(out.len());
-            match chunk.get(..room) {
-                Some(fits) if fits.len() < chunk.len() => {
-                    out.extend_from_slice(fits);
-                    (fits.len(), Some(LineEnd::Cut))
-                }
-                _ => {
-                    out.extend_from_slice(chunk);
-                    let end = if found_newline {
-                        Some(LineEnd::Complete)
-                    } else if out.len() >= cap {
-                        // Exactly filled the bound without a newline — waiting for the next byte would block until the deadline in front
-                        //   of a stalled child.
-                        Some(LineEnd::Cut)
-                    } else {
-                        None
-                    };
-                    (chunk.len(), end)
-                }
-            }
-        };
-        reader.consume(used);
-        if let Some(end) = end {
-            return Ok(end);
-        }
-    }
-}
-
-fn skip_rest_of_line(reader: &mut impl BufRead) -> io::Result<()> {
-    loop {
-        let (used, done) = {
-            let available = match reader.fill_buf() {
-                Ok(bytes) => bytes,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            };
-            if available.is_empty() {
-                return Ok(());
-            }
-            match available.iter().position(|&b| b == b'\n') {
-                Some(i) => (i + 1, true),
-                None => (available.len(), false),
-            }
-        };
-        reader.consume(used);
-        if done {
-            return Ok(());
-        }
     }
 }
 

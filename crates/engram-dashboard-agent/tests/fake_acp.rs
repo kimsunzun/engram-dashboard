@@ -320,6 +320,46 @@ fn each_request_gets_its_scripted_result_error_delay_or_silence() {
 }
 
 #[test]
+fn a_stderr_action_writes_one_line_with_values() {
+    let script = Script::new().on(
+        "initialize",
+        vec![
+            stderr_line(concat(vec![json!("saw "), echo("/params/protocolVersion")])),
+            respond(initialize_result(caps())),
+        ],
+    );
+    let mut peer = Peer::start(&script);
+    peer.request(1, "initialize", json!({ "protocolVersion": 1 }));
+    peer.until_response(1);
+    assert!(peer.stderr_shows("saw 1"), "{}", peer.stderr());
+}
+
+#[test]
+fn a_rule_waits_for_its_gate_file() {
+    let scratch = Scratch::new();
+    let gate = scratch.path("gate");
+    let script = Script::new().on(
+        "session/prompt",
+        vec![wait_file(&gate), respond(prompt_result("end_turn", None))],
+    );
+    let mut peer = Peer::start_in(scratch, &script);
+    peer.request(
+        1,
+        "session/prompt",
+        json!({ "sessionId": "s", "prompt": [] }),
+    );
+    peer.request(2, "session/load", json!({ "sessionId": "s" }));
+    let (before, _) = peer.until_response(2);
+    assert!(
+        before.iter().all(|line| line["id"] != json!(1)),
+        "the prompt is not answered while its gate is closed: {before:?}"
+    );
+    std::fs::write(&gate, b"").unwrap();
+    let (_, answer) = peer.until_response(1);
+    assert_eq!(answer["result"]["stopReason"], "end_turn");
+}
+
+#[test]
 fn updates_go_out_before_and_after_a_response_in_script_order() {
     let script = Script::new()
         .on("initialize", vec![respond(initialize_result(caps()))])

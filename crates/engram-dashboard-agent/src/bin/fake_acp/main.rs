@@ -37,7 +37,9 @@
 //! - `notify {method, params?}`; `request {method, params?, count?, id?}` — `count` (default 1) requests, numbered from 1 unless
 //!   `id` is given; their answers arrive as incoming lines (`record`).
 //! - `wait_answers {count}` — until that many answers to the fake's requests have arrived in all; `wait_for {method, count?}`
-//!   — until that many (default 1) messages of `method` have arrived in all.
+//!   — until that many (default 1) messages of `method` have arrived in all; `wait_file {path}` — until a file exists at `path`
+//!   (a gate the test opens).
+//! - `stderr {text}` — one line on stderr (values allowed; a non-string is written as JSON).
 //! - `sleep {ms}`; `exit {code?}`; `crash`; `write {raw}` — text to stdout as given (malformed or partial lines).
 //! - `spawn {tag, program?, args?, plan?, note?}` — `program` with `args`, or this binary as a plan child: `plan` =
 //!   `{"sleep_ms": <ms>, "children": [<spawn spec without do>...]}` — it starts its children, reports them, sleeps, exits;

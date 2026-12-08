@@ -1252,9 +1252,9 @@ pub struct SinkError;
 /// PTY output delivery abstraction — isolated so headless tests work without a Tauri dependency. ※S12: wire encoding is the
 ///   implementation's (ChannelOutputSink = base64 PtyEvent / the daemon frame sink = binary frame), so core is transport-agnostic.
 pub trait OutputSink: Send + Sync + 'static {
-    /// ★Contract = never blocks — if it cannot send, do not wait; `SinkError`★. Two callers hold an order lock (both exceptions to
-    ///   ADR-0006 「send without holding a lock」): the session's input lock (`input_order` — `SessionClassified` path) and the codex link's
-    ///   emit lane (`Announcer.order` — `announce`);
+    /// ★Contract = never blocks — if it cannot send, do not wait; `SinkError`★. Three callers hold an order lock (exceptions to
+    ///   ADR-0006 「send without holding a lock」): the session's input lock (`input_order` — `SessionClassified` path), the codex link's
+    ///   emit lane (`Announcer.order` — `announce`) and the ACP link's emit lane (`acp/link.rs` `Lane`, held with its state lock);
     /// an implementation waiting here stops that incarnation's input and cancellation (codex: input and the writer's emits) together.
     // ADR-0231
     fn send(&self, frame: OutputFrame<'_>) -> Result<(), SinkError>;
@@ -1278,15 +1278,15 @@ pub trait StatusSink: Send + Sync + 'static {
     ///
     /// ★Contract = non-blocking · non-reentrant (ADR-0006 callback discipline — never violate)★: at most a non-blocking notification
     ///   (channel send); IO, injection or reentrant calls stop the thread that called this callback until done.
-    /// ★That thread is the output pump **today**, not by structural guarantee (load-bearing)★: `emit` has two callers (the output pump ·
-    ///   the injection thread emitting the input echo — turn.rs header) and this hook runs on whichever emitted the end signal. It is
-    ///   pump-only now **because the input echo is classified as a
-    ///   progress signal** (backend classifier); a new non-pump emit path emitting end signals moves this contract's weight there — it
-    ///   must stay non-blocking so delivery work is not loaded onto the sending thread.
+    /// ★It runs on whichever thread rang it (load-bearing)★: the output pump for an end signal through `emit` (the injection thread's
+    ///   input echo is a progress signal, so it never rings here), and the ACP link's hold thread for an end through
+    ///   `OutputCore::observe_turn_signal` (the ready release and the end fold after a cancel hold — `acp/turn.rs`). Either thread
+    ///   stops for as long as this call takes, so it must stay non-blocking.
     /// ★It goes out on every end signal regardless of transition★: a consumer wanting "only when in a turn just before" decides on its own
     ///   side; narrowing here would drop the notification for a turn ending right away without assistant events, and a missing
     ///   notification makes the consumer wait forever.
     // ADR-0113
+    // ADR-0475 decision 11
     fn turn_ended(&self, _id: AgentId, _epoch: u32) {}
     /// This incarnation's user waiting list just became empty — the doorbell keeping parked mail from being tied up until the next turn
     ///   end when only the list empties. Default no-op.

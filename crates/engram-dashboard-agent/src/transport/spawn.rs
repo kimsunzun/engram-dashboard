@@ -1,5 +1,6 @@
 //! Where a path spawns its child — the spawn-failure guard [`ChildGuard`] shared by the three paths (stdio · pty · codex), group adoption
-//!   [`new_group_with`], and the two pipe paths' (stdio · codex) spawning [`spawn_piped`] and stderr draining [`drain_stderr`].
+//!   [`new_group_with`], and the two pipe paths' (stdio · codex) spawning [`spawn_piped`] and stderr draining [`drain_stderr`], and
+//!   the capped line reader [`read_capped_line`] (the usage query's stdout, the ACP link's stderr).
 //!
 //! ★The group and the guard clean up the failure path between spawn and the path standing★: the guard is armed right after spawn and the
 //!   first failable step is group adoption. A `?` after adoption returns → the group ends the adopted child and descendants spawned after
@@ -321,6 +322,95 @@ pub(crate) fn drain_stderr(
         });
     if let Err(e) = spawn_result {
         tracing::warn!(agent = %agent_id, "{what} stderr drain thread failed to start: {e}");
+    }
+}
+
+// ── Capped line reading (the usage query's stdout reader and the ACP link's stderr drain) ──────────────
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LineEnd {
+    /// The stream ended without a single byte.
+    Eof,
+    Complete,
+    /// Hit the bound — ★the rest of the line is not read yet★. Call [`skip_rest_of_line`] before reading the next line.
+    Cut,
+}
+
+/// Puts one line (including the trailing `\n`; a last piece ending without a newline is also a line) into `out` up to `cap` bytes. Hitting
+/// the bound is `Cut` right away without waiting for the rest — it returns soon even for output pouring in without newlines.
+pub(crate) fn read_capped_line(
+    reader: &mut impl BufRead,
+    cap: usize,
+    out: &mut Vec<u8>,
+) -> io::Result<LineEnd> {
+    let mut seen_any = false;
+    loop {
+        let (used, end) = {
+            let available = match reader.fill_buf() {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            if available.is_empty() {
+                return Ok(if seen_any {
+                    LineEnd::Complete
+                } else {
+                    LineEnd::Eof
+                });
+            }
+            seen_any = true;
+            let (chunk, found_newline) = match available.iter().position(|&b| b == b'\n') {
+                Some(i) => (available.get(..=i).unwrap_or(available), true),
+                None => (available, false),
+            };
+            let room = cap.saturating_sub(out.len());
+            match chunk.get(..room) {
+                Some(fits) if fits.len() < chunk.len() => {
+                    out.extend_from_slice(fits);
+                    (fits.len(), Some(LineEnd::Cut))
+                }
+                _ => {
+                    out.extend_from_slice(chunk);
+                    let end = if found_newline {
+                        Some(LineEnd::Complete)
+                    } else if out.len() >= cap {
+                        // Exactly filled the bound without a newline — waiting for the next byte would block until the deadline in front
+                        //   of a stalled child.
+                        Some(LineEnd::Cut)
+                    } else {
+                        None
+                    };
+                    (chunk.len(), end)
+                }
+            }
+        };
+        reader.consume(used);
+        if let Some(end) = end {
+            return Ok(end);
+        }
+    }
+}
+
+pub(crate) fn skip_rest_of_line(reader: &mut impl BufRead) -> io::Result<()> {
+    loop {
+        let (used, done) = {
+            let available = match reader.fill_buf() {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            if available.is_empty() {
+                return Ok(());
+            }
+            match available.iter().position(|&b| b == b'\n') {
+                Some(i) => (i + 1, true),
+                None => (available.len(), false),
+            }
+        };
+        reader.consume(used);
+        if done {
+            return Ok(());
+        }
     }
 }
 

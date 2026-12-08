@@ -1,0 +1,974 @@
+//! The turn state of an ACP link: the queue of inputs, the halt after an error, the prompt in flight and its hand-over, the
+//!   cancel hold, the first-turn evidence, and the hold thread's timeline and turn-signal door calls.
+//!
+//! The link holds every input and writes the next `session/prompt` only after the previous prompt's response and, after a
+//!   cancel, after the hold closed (ADR-0475 decision 12). The prompt in flight moves `Reserved` → `Writing` → `Written` |
+//!   `Failed` ([`WritePhase`], under the state lock). The hand-over — the live bubble, then `HandedOver { sent: true }` +
+//!   `Delivered` for a list item — goes out exactly once, under the lane: by the writer when the write returned, or by the pump
+//!   at the prompt's response if that came first (a response proves the write). The session's updates that arrive while the
+//!   line is being written are held: drawn after the hand-over when the write succeeds, without turn observation when it fails.
+//!   So the hand-over always stands in the ring before the turn's own events, `in_turn` is true before the waiting list
+//!   empties, and a line that came before the write was known to have happened is never taken for the prompt's. A prompt whose
+//!   write fails is never handed over: the core's end synthesis drops the input when the link ends.
+//! This module is the link's only turn-signal door caller, on the hold thread: `Ended(Clean)` at ready and `Ended(Other)` when
+//!   a cancel hold closes, each under the lane and the state lock, so no observed emit runs while the door is used and a stop
+//!   (`retiring`, set under the state lock) checked in the same section wins. The synthetic end is emitted under both locks for
+//!   the same reason.
+// ADR-0231
+// ADR-0475
+
+use std::collections::VecDeque;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use engram_dashboard_base::panic::uncontained;
+use engram_dashboard_base::sync;
+use serde_json::Value;
+
+use super::link::{terminal_teardown, Inner, Lane, Phase, Route, State, Waiting};
+use super::map::{bounded_id, Mapper};
+use super::rpc::{self, Id, RpcError};
+use super::schema::{
+    method, CancelNotification, PermissionOptionKind, PermissionOutcome, PromptRequest,
+    PromptResponse, ReportedUsage, RequestPermissionRequest, SessionUpdate, StopReason,
+    ToolCallStatus,
+};
+use super::{session, worker};
+use crate::output_core::DoorSignal;
+use crate::turn::TurnEndKind;
+use crate::types::{
+    DropCause, InputOrigin, OutputEvent, PtyError, QueuedInputEvent, TurnInput, Withdraw,
+};
+
+/// The real-time bound of every wait of the hold thread and the writer — a clock deadline is re-read at least this often,
+///   so a hand-driven test clock is seen within it.
+pub(super) const HOLD_POLL: Duration = Duration::from_millis(100);
+
+/// The most inputs the link holds — the codex link's limit.
+const INPUT_QUEUE_LIMIT: usize = 32;
+
+/// The most tool-call ids the refused set keeps; the oldest goes first.
+// ADR-0241
+const REFUSED_SLOTS: usize = 16;
+
+/// The most distinct dropped update kinds logged by name; later kinds are logged once together.
+const MAX_DROPPED_KINDS: usize = 64;
+
+/// The most session updates held while a prompt line is being written; past it (or past [`MAX_WRITING_BYTES`]) the held ones
+///   and the rest of that write go out without turn observation.
+const MAX_WRITING_UPDATES: usize = 64;
+
+/// The most bytes of raw update lines held while a prompt line is being written — one line can be most of a 4 MiB frame.
+const MAX_WRITING_BYTES: usize = 1024 * 1024;
+
+/// After a cancel, how long the hold waits for the prompt response before it ends the turn for the UI.
+// ADR-0475 decision 14
+const SYNTHETIC_END_AFTER: Duration = Duration::from_secs(5);
+
+/// What commits a conversation's first turn — the harness declares it (manifest `chat.first_turn_evidence`).
+// ADR-0475 decision 13
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FirstTurnEvidence {
+    /// A non-error prompt response whose `usage` shows input or output tokens > 0, whatever its stop reason.
+    Usage,
+    /// The first turn-bound update after the hand-over of a prompt that does not start with `/`.
+    Update,
+}
+
+/// One held input. No `Debug`: `text` is user text.
+struct Item {
+    id: String,
+    text: String,
+    origin: InputOrigin,
+    /// A user input on the waiting list (mail never is — ADR-0231).
+    listed: bool,
+    /// Its `Queued` is in the ring. An input taken before `start` waits for the core to announce it.
+    announced: bool,
+}
+
+/// Where the line of the prompt in flight stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WritePhase {
+    /// The writer took it and has not started writing — a withdraw still takes it back.
+    Reserved,
+    /// The line is going to the pipe; the session's updates are held until the write returns.
+    Writing,
+    /// The write returned and the hand-over went out; the session's turn-bound updates belong to this prompt.
+    Written,
+    /// The write failed; nothing the agent sends belongs to this prompt.
+    Failed,
+}
+
+/// The prompt in flight. No `Debug`: the item and the held updates carry user and agent text.
+struct InFlight {
+    request: i64,
+    item: Item,
+    /// The prompt text starts with `/` — a local command; its updates are not `"update"` evidence.
+    slash: bool,
+    write: WritePhase,
+    /// The session's updates that arrived while `Writing`, in order (bounded by [`MAX_WRITING_UPDATES`] and
+    ///   [`MAX_WRITING_BYTES`]).
+    writing_updates: Vec<SessionUpdate>,
+    /// The raw line bytes of `writing_updates`.
+    writing_bytes: usize,
+    /// The bound was passed: the held updates went out without turn observation, and so does the rest of this write.
+    writing_spilled: bool,
+}
+
+/// The cancel hold: open from the cancel until the barrier after the prompt response passed.
+struct Hold {
+    cancelled_at: Instant,
+    /// The UI-only `TurnEnd Interrupted` went out; a late response maps to usage only.
+    synthetic_end: bool,
+    /// The prompt response arrived — the hold closes at the next barrier.
+    answered: bool,
+}
+
+/// The first-turn latch input of this incarnation.
+#[derive(Default)]
+pub(super) struct FirstTurn {
+    /// The session id went to the latch — only then is a first turn reported.
+    pub(super) offered: bool,
+    pub(super) instructions_reached: bool,
+    reported: bool,
+}
+
+#[derive(Default)]
+pub(super) struct TurnState {
+    queue: VecDeque<Item>,
+    halted: bool,
+    in_flight: Option<InFlight>,
+    hold: Option<Hold>,
+    pub(super) first_turn: FirstTurn,
+    /// Bounded tool-call ids of the permission requests the link itself rejected.
+    refused: VecDeque<String>,
+}
+
+impl TurnState {
+    fn first_turn_due(&mut self) -> Option<After> {
+        let first = &mut self.first_turn;
+        if !first.offered || first.reported {
+            return None;
+        }
+        first.reported = true;
+        Some(After::FirstTurn(first.instructions_reached))
+    }
+
+    fn is_refused(&self, id: &str) -> bool {
+        self.refused.iter().any(|r| r == id)
+    }
+
+    fn remember_refused(&mut self, tool_call_id: &str) {
+        let id = bounded_id(tool_call_id).into_owned();
+        if self.is_refused(&id) {
+            return;
+        }
+        self.refused.push_back(id);
+        if self.refused.len() > REFUSED_SLOTS {
+            self.refused.pop_front();
+        }
+    }
+
+    /// A tool's end update (failed or completed) takes its id out of the refused set.
+    fn note_tool_end(&mut self, update: &SessionUpdate) {
+        let (id, status) = match update {
+            SessionUpdate::ToolCall(call) => (&call.tool_call_id, call.status),
+            SessionUpdate::ToolCallUpdate(change) => (&change.tool_call_id, change.status),
+            _ => return,
+        };
+        if matches!(
+            status,
+            Some(ToolCallStatus::Failed | ToolCallStatus::Completed)
+        ) {
+            let id = bounded_id(id);
+            self.refused.retain(|r| *r != *id);
+        }
+    }
+}
+
+#[cfg(test)]
+impl TurnState {
+    pub(super) fn queued(&self) -> usize {
+        self.queue.len()
+    }
+
+    pub(super) fn is_halted(&self) -> bool {
+        self.halted
+    }
+
+    pub(super) fn prompt_in_flight(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    pub(super) fn prompt_writing(&self) -> bool {
+        self.in_flight
+            .as_ref()
+            .is_some_and(|f| f.write == WritePhase::Writing)
+    }
+
+    /// The updates held while the prompt line is being written.
+    pub(super) fn writing_updates(&self) -> usize {
+        self.in_flight
+            .as_ref()
+            .map_or(0, |f| f.writing_updates.len())
+    }
+
+    pub(super) fn holding(&self) -> bool {
+        self.hold.is_some()
+    }
+}
+
+/// Work done after every lock is released: sink calls, the teardown and the log lines.
+pub(super) enum After {
+    FirstTurn(bool),
+    Teardown(String),
+    Halted,
+    HaltLifted,
+    DroppedKind(String),
+    DroppedKindsUntracked,
+    WritingUpdatesSpilled,
+    UsageMetaNotRead,
+    ToolTextNotCarried,
+    OversizedIds(usize),
+    UsageMissing,
+}
+
+/// What a locked step hands back: the hand-over (always observed) and the step's events, both emitted under the lane, and
+///   the work for after the locks.
+pub(super) struct Step {
+    pub(super) handover: Vec<OutputEvent>,
+    pub(super) events: Vec<OutputEvent>,
+    pub(super) route: Route,
+    pub(super) afters: Vec<After>,
+}
+
+impl Step {
+    pub(super) fn emit(self, inner: &Inner) -> Vec<After> {
+        inner.emit(self.handover, Route::Observed);
+        inner.emit(self.events, self.route);
+        self.afters
+    }
+}
+
+pub(super) fn run_afters(inner: &Arc<Inner>, afters: Vec<After>) {
+    let agent = inner.core().id();
+    for after in afters {
+        match after {
+            After::FirstTurn(reached) => {
+                tracing::debug!(%agent, reached, "acp: first turn reported");
+                if let Some(sink) = &inner.first_turn_sink {
+                    uncontained(|| sink(reached));
+                }
+            }
+            After::Teardown(reason) => terminal_teardown(inner, reason),
+            After::Halted => tracing::info!(%agent, "acp: inputs halted after a failed turn"),
+            After::HaltLifted => tracing::info!(%agent, "acp: halt lifted by a user input"),
+            After::DroppedKind(kind) => {
+                tracing::debug!(%agent, kind = %inner.masked(&kind), "acp: session/update kind dropped")
+            }
+            After::DroppedKindsUntracked => tracing::debug!(
+                %agent,
+                limit = MAX_DROPPED_KINDS,
+                "acp: further dropped session/update kinds not tracked"
+            ),
+            After::WritingUpdatesSpilled => tracing::debug!(
+                %agent,
+                limit = MAX_WRITING_UPDATES,
+                "acp: updates during a prompt write passed the bound; emitted unobserved"
+            ),
+            After::UsageMetaNotRead => tracing::debug!(%agent, "acp: usage_update _meta not read"),
+            After::ToolTextNotCarried => tracing::debug!(%agent, "acp: tool output not carried"),
+            After::OversizedIds(count) => {
+                tracing::debug!(%agent, count, "acp: peer ids carried as surrogates")
+            }
+            After::UsageMissing => {
+                tracing::info!(%agent, "acp: prompt response without usage; first turn not committed")
+            }
+        }
+    }
+}
+
+// ── Inputs ──────────────────────────────────────────────────────────────────────────
+
+/// Takes one input into the queue. A user input goes on the waiting list (`Queued`) and lifts the halt; mail does neither and
+///   waits behind every user input (ADR-0231). An input taken before `start` (the publication gap) is announced by
+///   [`announce_early_inputs`]. A closed link or a stop refuses it.
+pub(super) fn accept(inner: &Arc<Inner>, input: TurnInput) -> Result<(), PtyError> {
+    let text = String::from_utf8_lossy(&input.body).into_owned();
+    let listed = input.origin == InputOrigin::User;
+    let (lifted, started) = {
+        let lane = sync::lock(&inner.lane);
+        let started = lane.started;
+        let lifted = {
+            let mut st = sync::lock(&inner.state);
+            if st.closed {
+                return Err(PtyError::WriteFailed("acp: the link closed".into()));
+            }
+            if inner.retiring.load(Ordering::Acquire) {
+                return Err(PtyError::WriteFailed("acp: the agent is stopping".into()));
+            }
+            if st.turn.queue.len() >= INPUT_QUEUE_LIMIT {
+                return Err(PtyError::WriteFailed(format!(
+                    "acp: pending input reached the cap ({INPUT_QUEUE_LIMIT})"
+                )));
+            }
+            let lifted = listed && std::mem::take(&mut st.turn.halted);
+            st.turn.queue.push_back(Item {
+                id: input.id.clone(),
+                text: text.clone(),
+                origin: input.origin,
+                listed,
+                announced: !listed || started,
+            });
+            lifted
+        };
+        if listed && started {
+            inner.emit(
+                vec![OutputEvent::QueuedInput(QueuedInputEvent::Queued {
+                    id: input.id,
+                    text,
+                })],
+                Route::Observed,
+            );
+        }
+        (lifted, started)
+    };
+    inner.wake.notify_all();
+    if lifted && started {
+        run_afters(inner, vec![After::HaltLifted]);
+    }
+    Ok(())
+}
+
+/// At `start`: the `Queued` of the list items taken before, in arrival order, and the mark that later inputs announce
+///   themselves. No prompt goes before ready, which comes after this.
+pub(super) fn announce_early_inputs(inner: &Inner) {
+    let mut lane = sync::lock(&inner.lane);
+    lane.started = true;
+    let events: Vec<OutputEvent> = {
+        let mut st = sync::lock(&inner.state);
+        st.turn
+            .queue
+            .iter_mut()
+            .filter(|i| !i.announced)
+            .map(|i| {
+                i.announced = true;
+                OutputEvent::QueuedInput(QueuedInputEvent::Queued {
+                    id: i.id.clone(),
+                    text: i.text.clone(),
+                })
+            })
+            .collect()
+    };
+    inner.emit(events, Route::Observed);
+}
+
+/// ✕ on a held list item withdraws it — a queued one, or the prompt the writer reserved but has not started writing (the
+///   writer then skips it); from the write's start on it is too late.
+pub(super) fn withdraw(inner: &Arc<Inner>, id: &str) -> Withdraw {
+    let _lane = sync::lock(&inner.lane);
+    let (answer, announced) = {
+        let mut st = sync::lock(&inner.state);
+        let flight = st
+            .turn
+            .in_flight
+            .as_ref()
+            .filter(|f| f.item.listed && f.item.id == id)
+            .map(|f| (f.request, f.write));
+        match flight {
+            Some((request, WritePhase::Reserved)) => {
+                st.waiting.remove(&request);
+                let announced = st.turn.in_flight.take().is_some_and(|f| f.item.announced);
+                // A cancel of a prompt that never went out has no response to wait for.
+                st.turn.hold = None;
+                inner.wake.notify_all();
+                (Withdraw::Withdrawn, announced)
+            }
+            Some(_) => (Withdraw::TooLate, false),
+            None => match st.turn.queue.iter().position(|i| i.listed && i.id == id) {
+                Some(pos) => {
+                    let item = st.turn.queue.remove(pos);
+                    (Withdraw::Withdrawn, item.is_some_and(|i| i.announced))
+                }
+                None => (Withdraw::NotHeld, false),
+            },
+        }
+    };
+    if announced {
+        inner.emit(
+            vec![OutputEvent::QueuedInput(QueuedInputEvent::Dropped {
+                id: id.to_owned(),
+                cause: DropCause::Withdrawn,
+            })],
+            Route::Observed,
+        );
+    }
+    answer
+}
+
+/// Whether the writer may write the next prompt now. A stop (`retiring`) sends nothing more.
+pub(super) fn prompt_ready(inner: &Inner, st: &State) -> bool {
+    !st.closed
+        && !inner.retiring.load(Ordering::Acquire)
+        && st.phase == Phase::Ready
+        && st.session.is_some()
+        && st.turn.in_flight.is_none()
+        && st.turn.hold.is_none()
+        && !st.turn.halted
+        && !st.turn.queue.is_empty()
+}
+
+/// Reserves the next input (user inputs first, then mail) and registers its prompt request; returns the request id and the
+///   line. Nothing is emitted yet — the hand-over waits for the write (or the agent's answer to it).
+pub(super) fn take_prompt(inner: &Inner) -> Option<(i64, Vec<u8>)> {
+    let mut st = sync::lock(&inner.state);
+    if !prompt_ready(inner, &st) {
+        return None;
+    }
+    let pos = st
+        .turn
+        .queue
+        .iter()
+        .position(|i| i.origin == InputOrigin::User)
+        .unwrap_or(0);
+    let item = st.turn.queue.remove(pos)?;
+    let session = st.session.clone()?;
+    let request = st.next_id;
+    st.next_id += 1;
+    let params = PromptRequest::text(session.as_str(), item.text.clone());
+    let line = match rpc::request_line(&Id::Number(request), method::SESSION_PROMPT, &params) {
+        Ok(line) => line,
+        Err(e) => {
+            // A string-only request cannot fail to serialize; if it ever did, the input stays undelivered and its list row stays open
+            //   until the session ends — nothing tears the link down here.
+            drop(st);
+            tracing::warn!(agent = %inner.core().id(), "acp: prompt serialization failed: {e}");
+            return None;
+        }
+    };
+    st.waiting.insert(request, Waiting::Prompt);
+    st.turn.in_flight = Some(InFlight {
+        request,
+        slash: item.text.starts_with('/'),
+        item,
+        write: WritePhase::Reserved,
+        writing_updates: Vec::new(),
+        writing_bytes: 0,
+        writing_spilled: false,
+    });
+    Some((request, line))
+}
+
+/// The writer is about to write the line of `request`: `Reserved` → `Writing`. `false` = do not write it — the input was
+///   withdrawn, or a stop or the link's close came after the reservation; then the input goes back to the head of the queue
+///   and ends with the link like the others.
+pub(super) fn begin_write(inner: &Inner, request: i64) -> bool {
+    let mut st = sync::lock(&inner.state);
+    let st = &mut *st;
+    if !st
+        .turn
+        .in_flight
+        .as_ref()
+        .is_some_and(|f| f.request == request)
+    {
+        return false;
+    }
+    if stopped(inner, st) {
+        if let Some(flight) = st.turn.in_flight.take() {
+            st.waiting.remove(&request);
+            st.turn.queue.push_front(flight.item);
+        }
+        return false;
+    }
+    if let Some(flight) = st.turn.in_flight.as_mut() {
+        flight.write = WritePhase::Writing;
+    }
+    true
+}
+
+/// The write of `request` returned. Written: the hand-over, then the updates held during the write as this prompt's (without
+///   turn observation during a cancel hold). Failed: the held updates without turn observation — they were not about it. Once
+///   the response came first it was mapped with both, and nothing is left here.
+pub(super) fn finish_write(inner: &Arc<Inner>, request: i64, written: bool) {
+    let afters = {
+        let mut lane = sync::lock(&inner.lane);
+        let step = {
+            let mut st = sync::lock(&inner.state);
+            let st = &mut *st;
+            let (handover, held) = match st.turn.in_flight.as_mut() {
+                Some(flight) if flight.request == request => {
+                    let handover = if written {
+                        flight.write = WritePhase::Written;
+                        hand_over(&mut lane.mapper, &flight.item)
+                    } else {
+                        flight.write = WritePhase::Failed;
+                        Vec::new()
+                    };
+                    (handover, std::mem::take(&mut flight.writing_updates))
+                }
+                _ => (Vec::new(), Vec::new()),
+            };
+            let route = if written && st.turn.hold.is_none() {
+                Route::Observed
+            } else {
+                Route::Unobserved
+            };
+            let mut afters = Vec::new();
+            let events = map_updates(&mut st.turn, &mut lane, held, &mut afters);
+            Step {
+                handover,
+                events,
+                route,
+                afters,
+            }
+        };
+        step.emit(inner)
+    };
+    run_afters(inner, afters);
+}
+
+/// The hand-over events of `item`.
+fn hand_over(mapper: &mut Mapper, item: &Item) -> Vec<OutputEvent> {
+    let mut events = mapper.live_user_bubble(&item.text, &item.id);
+    if item.listed {
+        events.push(OutputEvent::QueuedInput(QueuedInputEvent::HandedOver {
+            id: item.id.clone(),
+            sent: true,
+        }));
+        events.push(OutputEvent::QueuedInput(QueuedInputEvent::Delivered {
+            id: item.id.clone(),
+        }));
+    }
+    events
+}
+
+/// Whether a response to `request` can be the prompt's: only once its line is being written or was written. A response to a
+///   reserved or failed prompt answers a line the agent never received.
+pub(super) fn prompt_answerable(turn: &TurnState, request: i64) -> bool {
+    turn.in_flight.as_ref().is_some_and(|f| {
+        f.request == request && matches!(f.write, WritePhase::Writing | WritePhase::Written)
+    })
+}
+
+/// Maps the response of the prompt in flight (one [`prompt_answerable`] passed) — while `Writing`, after its hand-over and the
+///   updates held during the write, which the writer has not emitted yet (a response proves the write). Outside a hold: observed, an error or a refusal / max-tokens /
+///   max-turn-requests end halts the queue, an error drops the list item `Rejected`. During a hold: unobserved, no halt, and
+///   after the synthetic end usage only (ADR-0475 decision 14).
+pub(super) fn prompt_response(
+    inner: &Inner,
+    st: &mut State,
+    lane: &mut Lane,
+    outcome: Result<Value, RpcError>,
+) -> Step {
+    let mut flight = st.turn.in_flight.take();
+    let (handover, held) = match flight.as_mut() {
+        Some(f) if f.write == WritePhase::Writing => (
+            hand_over(&mut lane.mapper, &f.item),
+            std::mem::take(&mut f.writing_updates),
+        ),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let mut afters = Vec::new();
+    let mut events = map_updates(&mut st.turn, lane, held, &mut afters);
+    let parsed: Result<PromptResponse, RpcError> = match outcome {
+        Ok(value) => serde_json::from_value(value).map_err(|_| RpcError {
+            code: rpc::INVALID_REQUEST,
+            message: "unreadable prompt response".to_owned(),
+            data: None,
+        }),
+        Err(error) => Err(error),
+    };
+    let tokens = inner.input_tokens;
+    let route = if let Some(hold) = st.turn.hold.as_mut() {
+        hold.answered = true;
+        events.extend(if hold.synthetic_end {
+            lane.mapper.late_prompt_response(parsed.as_ref(), tokens)
+        } else {
+            lane.mapper.prompt_response(parsed.as_ref(), tokens)
+        });
+        Route::Unobserved
+    } else {
+        events.extend(lane.mapper.prompt_response(parsed.as_ref(), tokens));
+        let failed = match &parsed {
+            Err(_) => true,
+            Ok(response) => matches!(
+                response.stop_reason,
+                StopReason::Refusal | StopReason::MaxTokens | StopReason::MaxTurnRequests
+            ),
+        };
+        if failed && !st.turn.halted {
+            st.turn.halted = true;
+            afters.push(After::Halted);
+        }
+        if let (Err(_), Some(flight)) = (&parsed, &flight) {
+            if flight.item.listed {
+                events.push(OutputEvent::QueuedInput(QueuedInputEvent::Dropped {
+                    id: flight.item.id.clone(),
+                    cause: DropCause::Rejected,
+                }));
+            }
+        }
+        Route::Observed
+    };
+    if inner.evidence == FirstTurnEvidence::Usage && flight.is_some() {
+        if let Ok(response) = &parsed {
+            match &response.usage {
+                Some(ReportedUsage::Tokens(usage))
+                    if usage.input_tokens > 0 || usage.output_tokens > 0 =>
+                {
+                    afters.extend(st.turn.first_turn_due());
+                }
+                Some(ReportedUsage::Tokens(_)) => {}
+                None | Some(ReportedUsage::Unreadable(_)) => {
+                    if !lane.usage_missing_logged {
+                        lane.usage_missing_logged = true;
+                        afters.push(After::UsageMissing);
+                    }
+                }
+            }
+        }
+    }
+    Step {
+        handover,
+        events,
+        route,
+        afters,
+    }
+}
+
+/// Maps one `session/update` of this session. While the prompt line is being written the update is held (see
+///   [`finish_write`]). After the write returned, the update belongs to that prompt — observed, and a turn-bound one may be
+///   `"update"` evidence; every other update — during the handshake, a cancel hold, before the write or after a failed one,
+///   or with no prompt to belong to — is emitted without turn observation, so a line no turn owns never leaves the agent busy
+///   for mail.
+pub(super) fn on_update(
+    inner: &Inner,
+    st: &mut State,
+    lane: &mut Lane,
+    update: SessionUpdate,
+    bytes: usize,
+) -> Step {
+    let mut afters = Vec::new();
+    if let Some(text) = session::attach_report(inner, &mut st.attach, &update) {
+        // From ready on, every report ends the link; before it, the start fails on the recorded report.
+        if st.phase == Phase::Ready {
+            afters.push(After::Teardown(format!(
+                "the mail channel did not attach: {text}"
+            )));
+        }
+        st.attach.failed.get_or_insert(text);
+    }
+    let ready = st.phase == Phase::Ready;
+    let write = st
+        .turn
+        .in_flight
+        .as_ref()
+        .filter(|_| ready)
+        .map(|f| f.write);
+    if write == Some(WritePhase::Writing) {
+        let mut spill = Vec::new();
+        if let Some(flight) = st.turn.in_flight.as_mut() {
+            let fits = flight.writing_updates.len() < MAX_WRITING_UPDATES
+                && flight.writing_bytes + bytes <= MAX_WRITING_BYTES;
+            if !flight.writing_spilled && fits {
+                flight.writing_updates.push(update);
+                flight.writing_bytes += bytes;
+            } else {
+                if !flight.writing_spilled {
+                    flight.writing_spilled = true;
+                    spill = std::mem::take(&mut flight.writing_updates);
+                    afters.push(After::WritingUpdatesSpilled);
+                }
+                spill.push(update);
+            }
+        }
+        let events = map_updates(&mut st.turn, lane, spill, &mut afters);
+        return Step {
+            handover: Vec::new(),
+            events,
+            route: Route::Unobserved,
+            afters,
+        };
+    }
+    let owned = write == Some(WritePhase::Written);
+    let turn_bound = matches!(
+        update,
+        SessionUpdate::AgentMessageChunk(_)
+            | SessionUpdate::AgentThoughtChunk(_)
+            | SessionUpdate::ToolCall(_)
+            | SessionUpdate::ToolCallUpdate(_)
+            | SessionUpdate::Plan(_)
+    );
+    let slash = st.turn.in_flight.as_ref().is_some_and(|f| f.slash);
+    if owned && turn_bound && inner.evidence == FirstTurnEvidence::Update && !slash {
+        afters.extend(st.turn.first_turn_due());
+    }
+    let route = if owned && st.turn.hold.is_none() {
+        Route::Observed
+    } else {
+        Route::Unobserved
+    };
+    let events = map_updates(&mut st.turn, lane, vec![update], &mut afters);
+    Step {
+        handover: Vec::new(),
+        events,
+        route,
+        afters,
+    }
+}
+
+/// Maps `updates` in order, with the refused set and the dropped-kind bookkeeping.
+fn map_updates(
+    turn: &mut TurnState,
+    lane: &mut Lane,
+    updates: Vec<SessionUpdate>,
+    afters: &mut Vec<After>,
+) -> Vec<OutputEvent> {
+    let mut events = Vec::new();
+    for update in updates {
+        let mapped = {
+            let turn = &*turn;
+            lane.mapper.update(&update, |id| turn.is_refused(id))
+        };
+        turn.note_tool_end(&update);
+        if let Some(kind) = mapped.dropped {
+            if lane.dropped_kinds.len() < MAX_DROPPED_KINDS {
+                if lane.dropped_kinds.insert(kind.clone()) {
+                    afters.push(After::DroppedKind(kind));
+                }
+            } else if !lane.dropped_kinds.contains(&kind) && !lane.dropped_kinds_untracked {
+                lane.dropped_kinds_untracked = true;
+                afters.push(After::DroppedKindsUntracked);
+            }
+        }
+        if mapped.usage_meta.is_some() {
+            afters.push(After::UsageMetaNotRead);
+        }
+        if mapped.tool_text.is_some() {
+            afters.push(After::ToolTextNotCarried);
+        }
+        if mapped.oversized_ids > 0 {
+            afters.push(After::OversizedIds(mapped.oversized_ids));
+        }
+        events.extend(mapped.events);
+    }
+    events
+}
+
+/// The U2b stand-in for the permission settlement of U2c: answers at once, fail-closed — the first `reject_once`, else
+///   `reject_always` (recorded as refused, so the tool's failed end shows `Refused`), else `cancelled`; `cancelled` during a
+///   cancel hold. The second value: no reject option was offered.
+// ADR-0475 decision 19
+pub(super) fn answer_permission_fail_closed(
+    turn: &mut TurnState,
+    request: &RequestPermissionRequest,
+) -> (PermissionOutcome, bool) {
+    if turn.hold.is_some() {
+        return (PermissionOutcome::Cancelled, false);
+    }
+    let reject = [
+        PermissionOptionKind::RejectOnce,
+        PermissionOptionKind::RejectAlways,
+    ]
+    .into_iter()
+    .find_map(|kind| request.options.iter().find(|o| o.kind == kind));
+    match reject {
+        Some(option) => {
+            turn.remember_refused(&request.tool_call.tool_call_id);
+            (
+                PermissionOutcome::Selected {
+                    option_id: option.option_id.clone(),
+                },
+                false,
+            )
+        }
+        None => (PermissionOutcome::Cancelled, true),
+    }
+}
+
+// ── Ready, cancel and the hold ──────────────────────────────────────────────────────
+
+/// Why the passed handshake still does not make the link ready.
+pub(super) enum NotReady {
+    /// A startup failure report came during the handshake (its masked text).
+    Attach(String),
+    /// The budget ended before the ready fold.
+    OverBudget,
+}
+
+/// The handshake passed: under the lane and the state lock, a startup failure report that came during it or the budget's end
+///   fails the start; otherwise the end fold of the publication `Progress` (the doorbell flushes parked mail) and
+///   `ReadyPending` — the writer stays idle until [`finish_ready`]. The deadline is read under the locks, so a wait for them
+///   cannot make the start succeed late.
+pub(super) fn release_handshake_hold(inner: &Inner, deadline: Instant) -> Result<(), NotReady> {
+    let _lane = sync::lock(&inner.lane);
+    let mut st = sync::lock(&inner.state);
+    if let Some(text) = &st.attach.failed {
+        return Err(NotReady::Attach(text.clone()));
+    }
+    if inner.clock.now() >= deadline {
+        return Err(NotReady::OverBudget);
+    }
+    uncontained(|| {
+        inner
+            .core()
+            .observe_turn_signal(DoorSignal::Ended(TurnEndKind::Clean))
+    });
+    st.phase = Phase::ReadyPending;
+    Ok(())
+}
+
+/// `LinkResolution::Ready` was delivered: the switch to `Ready` (prompts may be written from now on, and a startup failure
+///   report tears the link down), or — when a report came while the outcome was delivered — the terminal teardown. `false` =
+///   torn down.
+pub(super) fn finish_ready(inner: &Arc<Inner>) -> bool {
+    let failed = {
+        let _lane = sync::lock(&inner.lane);
+        let mut st = sync::lock(&inner.state);
+        let failed = st.attach.failed.clone();
+        if failed.is_none() {
+            st.phase = Phase::Ready;
+            inner.wake.notify_all();
+        }
+        failed
+    };
+    match failed {
+        Some(text) => {
+            terminal_teardown(inner, format!("the mail channel did not attach: {text}"));
+            false
+        }
+        None => true,
+    }
+}
+
+/// Cancels the prompt in flight: opens the hold and queues `session/cancel`. A second cancel during the hold, or a cancel
+///   with no prompt in flight (the response already processed), does nothing (ADR-0475 decision 14).
+pub(super) fn cancel(inner: &Arc<Inner>) -> Result<(), PtyError> {
+    {
+        let mut st = sync::lock(&inner.state);
+        if st.closed {
+            return Err(PtyError::WriteFailed("acp: the link closed".into()));
+        }
+        if st.turn.in_flight.is_none() || st.turn.hold.is_some() {
+            return Ok(());
+        }
+        let Some(session) = st.session.clone() else {
+            return Ok(());
+        };
+        let line = rpc::notification_line(
+            method::SESSION_CANCEL,
+            &CancelNotification {
+                session_id: session.as_str().to_owned(),
+            },
+        )
+        .map_err(|e| {
+            PtyError::WriteFailed(format!("acp: session/cancel serialization failed: {e}"))
+        })?;
+        st.turn.hold = Some(Hold {
+            cancelled_at: inner.clock.now(),
+            synthetic_end: false,
+            answered: false,
+        });
+        st.queue_line(line);
+        inner.wake.notify_all();
+    }
+    tracing::info!(agent = %inner.core().id(), "acp: cancel requested");
+    Ok(())
+}
+
+/// What the barrier before the next prompt after a cancelled turn found.
+pub(super) enum Barrier {
+    /// This link sweeps nothing: the hold closes on the prompt response alone.
+    NoSweep,
+}
+
+/// The barrier before the next prompt after a cancelled turn — U3 plugs the leftover sweep in here (ADR-0475 decision 15).
+fn barrier_before_next_prompt(_inner: &Inner) -> Barrier {
+    Barrier::NoSweep
+}
+
+enum HoldStep {
+    SyntheticEnd,
+    Close,
+}
+
+/// Whether the hold thread stops: the link closed or the agent is retiring (a stop wins over every hold step).
+fn stopped(inner: &Inner, st: &State) -> bool {
+    st.closed || inner.retiring.load(Ordering::Acquire)
+}
+
+/// The hold thread after ready: the cancel timeline until the link closes or the agent retires.
+pub(super) fn hold_loop(inner: &Arc<Inner>) {
+    loop {
+        let step = {
+            let mut st = sync::lock(&inner.state);
+            loop {
+                if stopped(inner, &st) {
+                    return;
+                }
+                if let Some(hold) = &st.turn.hold {
+                    if hold.answered {
+                        break HoldStep::Close;
+                    }
+                    if !hold.synthetic_end
+                        && inner.clock.now() >= hold.cancelled_at + SYNTHETIC_END_AFTER
+                    {
+                        break HoldStep::SyntheticEnd;
+                    }
+                }
+                worker::watch_adapter_exit(inner, &mut st);
+                st = sync::wait_timeout(&inner.wake, st, HOLD_POLL).0;
+            }
+        };
+        match step {
+            HoldStep::SyntheticEnd => synthetic_end(inner),
+            HoldStep::Close => close_hold(inner),
+        }
+    }
+}
+
+/// 5 s without the response: the UI-only `TurnEnd Interrupted`, without turn observation; queued inputs and mail stay held.
+///   Emitted holding the state lock as well, so a stop cannot land between the check and the emit.
+fn synthetic_end(inner: &Arc<Inner>) {
+    {
+        let mut lane = sync::lock(&inner.lane);
+        let mut st = sync::lock(&inner.state);
+        if stopped(inner, &st) {
+            return;
+        }
+        match st.turn.hold.as_mut() {
+            Some(hold) if !hold.answered && !hold.synthetic_end => {
+                hold.synthetic_end = true;
+                inner.emit(lane.mapper.synthetic_end(), Route::Unobserved);
+            }
+            _ => return,
+        }
+    }
+    tracing::info!(agent = %inner.core().id(), "acp: cancelled turn ended for the UI; hold kept");
+}
+
+/// The response arrived: the barrier, then — unless the link closed or the agent retires — the end fold through the door (it
+///   neither sets nor clears the stall and rings the doorbell) and the queue continues.
+fn close_hold(inner: &Arc<Inner>) {
+    match barrier_before_next_prompt(inner) {
+        Barrier::NoSweep => {}
+    }
+    let cancelled_at = {
+        let _lane = sync::lock(&inner.lane);
+        let mut st = sync::lock(&inner.state);
+        if stopped(inner, &st) {
+            return;
+        }
+        uncontained(|| {
+            inner
+                .core()
+                .observe_turn_signal(DoorSignal::Ended(TurnEndKind::Other))
+        });
+        st.turn.hold.take().map(|hold| hold.cancelled_at)
+    };
+    inner.wake.notify_all();
+    let ms =
+        cancelled_at.map(|at| inner.clock.now().saturating_duration_since(at).as_millis() as u64);
+    tracing::info!(agent = %inner.core().id(), ms, "acp: cancel hold closed");
+}

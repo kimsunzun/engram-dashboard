@@ -476,6 +476,21 @@ pub const LIBRARY_UNAVAILABLE_SKIPPED: &str = "library-unavailable-skipped";
 // ADR-0441
 pub const AGENT_HARNESS_UNAVAILABLE: &str = "agent-harness-unavailable";
 
+/// Run notice code: the ACP agent does not advertise a system prompt, so a chat launch's instructions were not sent (nothing
+///   taught — ADR-0209 decision 3). `args` = `{}`.
+// ADR-0475 decision 5
+pub const ACP_NO_SYSTEM_PROMPT: &str = "acp-no-system-prompt";
+
+/// Run notice code: a reopened ACP chat sent changed instructions, which the agent applies at its next compaction, not at
+///   the reopen. `args` = `{}`.
+// ADR-0475
+pub const ACP_INSTRUCTIONS_DEFERRED: &str = "acp-instructions-deferred";
+
+/// Run notice code: a cold wake reopened the ACP session with `session/resume` (the agent cannot load), which replays no
+///   history, so the slot starts empty. `args` = `{}`.
+// ADR-0475 decision 8
+pub const ACP_RESUMED_WITHOUT_HISTORY: &str = "acp-resumed-without-history";
+
 /// Whether a notice code reports an item a launch left out because it was absent — the manager logs those at `warn`,
 /// every other notice at `info`.
 // ADR-0387: a skip reaches a release log (default level `warn`).
@@ -499,6 +514,7 @@ pub fn reports_launch_skip(code: &str) -> bool {
 ///   the last preset of `via` and the line when there is one, or "attached to this agent" for an empty `via`.
 /// - [`LIBRARY_UNAVAILABLE_SKIPPED`] — the mount, the message and the items left out; an empty list ends after the
 ///   first sentence.
+/// - [`ACP_NO_SYSTEM_PROMPT`], [`ACP_INSTRUCTIONS_DEFERRED`], [`ACP_RESUMED_WITHOUT_HISTORY`] — a fixed sentence each.
 ///
 /// When their `args` do not have the shape the constant documents (not an object, a string field missing or not
 /// a string, a list that is not a list of strings, an empty `paths`, an absent `via`), they fall back to the generic wording; any other
@@ -533,6 +549,18 @@ pub fn notice_text(notice: &Notice) -> String {
 fn own_wording(notice: &Notice) -> Option<String> {
     let args = notice.args.as_object()?;
     match notice.code.as_str() {
+        // ADR-0475
+        ACP_NO_SYSTEM_PROMPT => Some(
+            "Notice: this agent takes no instructions in chat; the instructions were not sent.".to_string(),
+        ),
+        ACP_INSTRUCTIONS_DEFERRED => Some(
+            "Notice: changed instructions take effect at the agent's next compaction, not in this reopened session."
+                .to_string(),
+        ),
+        ACP_RESUMED_WITHOUT_HISTORY => Some(
+            "Notice: the agent reopened the conversation without its history; earlier messages are not shown."
+                .to_string(),
+        ),
         CODEX_TERMINAL_OMITTED => {
             let mut parts = Vec::new();
             for (key, label) in [("instructions", "instructions"), ("skills", "skills")] {

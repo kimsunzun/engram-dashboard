@@ -153,6 +153,12 @@ enum Action {
         #[serde(default = "one")]
         count: u64,
     },
+    WaitFile {
+        path: String,
+    },
+    Stderr {
+        text: Value,
+    },
     Sleep {
         ms: u64,
     },
@@ -617,6 +623,19 @@ fn run_action(shared: &Shared, trigger: Option<&Trigger>, action: &Action) -> bo
         Action::WaitFor { method, count } => {
             return shared.wait(|state| state.seen.get(method).copied().unwrap_or(0) >= *count);
         }
+        Action::WaitFile { path } => {
+            let path = std::path::Path::new(path);
+            while !path.exists() {
+                if lock(&shared.state).eof {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        Action::Stderr { text } => match substitute(shared, trigger, text) {
+            Value::String(text) => eprintln!("{text}"),
+            other => eprintln!("{other}"),
+        },
         Action::Sleep { ms } => thread::sleep(Duration::from_millis(*ms)),
         Action::Spawn {
             tag,

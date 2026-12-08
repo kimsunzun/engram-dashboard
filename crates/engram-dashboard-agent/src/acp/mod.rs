@@ -2,8 +2,9 @@
 //!
 //! [`schema`] holds our serde types for the subset we speak, [`rpc`] the JSON-RPC 2.0 line framing, and [`map`] the pure
 //!   mapping onto [`crate::types::OutputEvent`] with the ACP turn classifier, [`redact`] the exact replacement of the
-//!   secrets a link issued. The bridge names no harness: vendor `_meta` keys
-//!   pass through as raw JSON for the harness to read.
+//!   secrets a link issued. [`link`] is the transport of one chat incarnation ([`open`]); [`worker`] its stdout pump and stdin
+//!   writer, [`session`] the handshake, [`turn`] the queue, the cancel hold and the turn-signal door. The bridge names no
+//!   harness: vendor `_meta` keys pass through as raw JSON for the harness to read.
 //! Debug rule (every unit keeps it): no type in `acp/` that holds a peer-controlled string or JSON value, or a secret,
 //!   derives `Debug` — its hand-written `Debug` prints only kind names, byte lengths, counts, numeric ids and the ACP method
 //!   names of [`schema::method::ALL`], so no Debug print can carry peer text or a secret into a log or a test report.
@@ -24,12 +25,21 @@ macro_rules! debug_hides_peer_data {
 
 #[macro_use]
 mod debug;
+pub(crate) mod link;
 pub(crate) mod map;
 pub(crate) mod redact;
 pub(crate) mod rpc;
 pub(crate) mod schema;
+mod session;
+#[cfg(test)]
+mod tests;
+mod turn;
+mod worker;
 
 pub(crate) use debug::{json_len, Len, MethodName, Shape};
+// ADR-0475: the manager's entry; no caller until S52.5 U4.
+#[allow(unused_imports)]
+pub(crate) use link::open;
 
 /// The marker the Debug tests feed through peer-controlled fields.
 #[cfg(test)]
