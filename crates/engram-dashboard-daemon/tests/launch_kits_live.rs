@@ -425,8 +425,8 @@ impl Live {
     }
 }
 
-/// Kills and reaps one started agent: through [`Reap::now`] at the scene's own reap, or on drop when the scene panicked first —
-/// otherwise the child would keep running into the next scene and hold the scene root.
+/// Kills and reaps one started agent: through [`Reap::now`] at the scene's own reap, or on drop when the scene (or that reap)
+/// panicked first — otherwise the child would keep running into the next scene and hold the scene root.
 struct Reap<'a> {
     live: &'a Live,
     id: AgentId,
@@ -434,10 +434,11 @@ struct Reap<'a> {
 }
 
 impl Reap<'_> {
-    /// The scene's own reap, asserted ([`Live::kill_and_reap`]).
+    /// The scene's own reap, asserted ([`Live::kill_and_reap`]). Marked done only once it succeeded, so a failed reap still
+    /// gets the drop's fallback.
     fn now(mut self) {
-        self.done = true;
         self.live.kill_and_reap(self.id);
+        self.done = true;
     }
 }
 
