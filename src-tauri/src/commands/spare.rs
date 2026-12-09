@@ -45,13 +45,13 @@ pub(crate) fn is_spare_window(app: &AppHandle, label: &str) -> bool {
         .is_some_and(|spare| spare.is_spare(label))
 }
 
-/// The pool branch of window `Destroyed` (TRD §3-9 「rebuild」): a pool window is taken out of the pool and rebuilt; an adoption window awaiting show is a rebuild completion (neither builds while exiting · pool off — decision = `SpareState::on_destroyed`). The only place that erases a closing window's pool entry. Called outside the layout lock (`lib.rs`).
+/// The pool branch of window `Destroyed` (TRD §3-9 「rebuild」): a pool window is taken out of the pool and rebuilt; an adoption window awaiting show is a rebuild completion (neither builds while exiting · pool off · no UI — decision = `SpareState::on_destroyed`). The only place that erases a closing window's pool entry. Called outside the layout lock (`lib.rs`).
 // ADR-0295 · ADR-0299
 pub(crate) fn on_spare_window_destroyed(app: &AppHandle, label: &str) {
     let Some(spare) = app.try_state::<Arc<SpareState>>() else {
         return;
     };
-    if spare.on_destroyed(label) {
+    if spare.on_destroyed(label, crate::ui_host::require_ui(app).is_ok()) {
         spawn_spare_build(app);
     }
 }
@@ -364,7 +364,7 @@ mod tests {
         let (spare, label) = adopted();
         let (built, build) = counter();
         assert!(
-            spare.on_destroyed(&label),
+            spare.on_destroyed(&label, true),
             "destroyed comes first and builds"
         );
         complete_when_overdue(spare, label, Duration::from_secs(3), build).await;

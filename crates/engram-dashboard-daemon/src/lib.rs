@@ -670,10 +670,11 @@ pub async fn run() -> Result<(), i32> {
 
     // 2) Single instance guard = holding that data folder's connection file (`daemon\run\daemon.json`) (ADR-0135 decision 1 — the locked file
     //    and the file clients read are the same; the scope is the folder).
-    //    The guard must live for the process lifetime (released on Drop = singleness broken). The handle obtained here writes the connection
-    //    info in 8) — acquire → write is the invariant.
+    //    The handle obtained here writes the connection info in 8) — acquire → write is the invariant. Released on Drop = singleness ends.
     //    Do not lump the three branches: duplicate (normal yield) · third-party obstruction · system error ask the user for different things.
     // ADR-0264
+    // ADR-0487: the guard lasts for run()'s life, not the process's — a create still in `spawn_blocking` when run() returns can write the
+    //   roster after the guard is released (known gap, T-98).
     use crate::instance::{AcquireError, Acquired};
     let daemon_path = layout.daemon_file();
     let mut guard = match crate::instance::acquire(&daemon_path) {

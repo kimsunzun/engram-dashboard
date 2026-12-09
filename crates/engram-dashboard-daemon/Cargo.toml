@@ -137,7 +137,6 @@ serde = { version = "1", features = ["derive"] }
 # `raw_value` = the tail end that unpacks and re-wraps the raw text of the command field (ADR-0272 decision 4) — protocol already turns it on in the same build.
 serde_json = { version = "1", features = ["raw_value"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "1"
 # ADR-0389: the trusted list's MAC (`src/link/peer/mac.rs` — HKDF-SHA256 key derivation, HMAC-SHA256, constant-time verify). Already in
 #   the graph through transport's `iroh` (rustls / QUIC), so `Cargo.lock` gains no package.

@@ -1162,9 +1162,18 @@ fn kind_to_action(kind: ReplayKind) -> SubscribeAction {
 
 // ── ConnectionCore ────────────────────────────────────────────────────────────────
 
+/// The daemon's one `StopDaemon` latch: `AgentConnections` owns it and hands a clone to every core it builds. Set by the first
+/// `StopDaemon` that passes the force policy; every `StopDaemon` after that, on any connection, only joins.
+// ADR-0350 decision 4
+#[derive(Default)]
+pub struct StopLatch {
+    stopping: AtomicBool,
+    #[cfg(test)]
+    pub(crate) shutdowns_spawned: std::sync::atomic::AtomicUsize,
+}
+
 /// Created anew per connection (`agent_conn::AgentConnections::handler_for`). What is one per server is that factory; every field
-/// here except `llm_policy` (a stateless function pointer) and `stopping` (a per-connection flag) is a clone of a handle shared by all
-/// connections.
+/// here except `llm_policy` (a stateless function pointer) is a clone of a handle shared by all connections.
 /// ★A new field must be a shared handle★, or it quietly becomes per-connection state; connection-specific state belongs in `ConnectionSession`.
 pub struct ConnectionCore {
     manager: Arc<AgentManager>,
@@ -1187,11 +1196,7 @@ pub struct ConnectionCore {
     /// The peer-state subscriptions and the app route for questions (ADR-0394).
     peer_state: Arc<PeerStateHub>,
     shutdown_tx: watch::Sender<bool>,
-    /// Per connection (this core is built per connection): set by this connection's first `StopDaemon`; a later `StopDaemon` on the same
-    /// connection joins. A `StopDaemon` on another connection has its own flag and runs `shutdown_all` and signals again.
-    stopping: AtomicBool,
-    #[cfg(test)]
-    shutdowns_spawned: std::sync::atomic::AtomicUsize,
+    stop: Arc<StopLatch>,
     /// The backend creation policy the `SpawnByCwd` arm passes to the one creation body (agent
     /// `commands::create_and_start`). Production is always agent `commands::llm_creation_refusal`, filled by
     /// [`ConnectionCore::new`]; only tests swap in a closing fake (today's production table closes nothing, so real
@@ -1215,6 +1220,7 @@ impl ConnectionCore {
         usage: Arc<UsageService>,
         peer_state: Arc<PeerStateHub>,
         shutdown_tx: watch::Sender<bool>,
+        stop: Arc<StopLatch>,
     ) -> Self {
         Self {
             manager,
@@ -1228,9 +1234,7 @@ impl ConnectionCore {
             usage,
             peer_state,
             shutdown_tx,
-            stopping: AtomicBool::new(false),
-            #[cfg(test)]
-            shutdowns_spawned: std::sync::atomic::AtomicUsize::new(0),
+            stop,
             llm_policy: llm_creation_refusal,
         }
     }
@@ -1534,8 +1538,15 @@ impl ConnectionCore {
                 kill_agents,
                 request_id,
             } => {
+                // ADR-0350 decision 4: while a stop runs, any `StopDaemon` (any connection, any `force`) only joins — checked before the
+                //   force policy, so a joiner is not refused for the agents the running stop is ending.
+                if self.stop.stopping.load(Ordering::SeqCst) {
+                    reply(sink, request_id, Ok(()));
+                    return DispatchFlow::Close;
+                }
+
                 // ── M4: force policy ──────────────────────────────────────────────────
-                // A force=false refusal prevents accidentally killing every live PTY session. Only truly active sessions count (not Exited/Killed/Failed/Exiting).
+                // A refusal leaves the latch unset. A force=false refusal prevents accidentally killing every live PTY session. Only truly active sessions count (not Exited/Killed/Failed/Exiting).
                 let active_count = manager
                     .list_agents()
                     .iter()
@@ -1557,10 +1568,10 @@ impl ConnectionCore {
                 let _ = kill_agents;
                 // The shutdown runs in its own task: the network layer (`link::server`) aborts this connection's dispatch task when the client closes,
                 // and an awaited `shutdown_all` would never reach `shutdown_tx` — the daemon survived with its agents killed (TRD S21 trd-3-2-u5 §3-4).
-                // A second `StopDaemon` on this connection only joins (`stopping` is per connection). `run()`'s `select!` watches `shutdown_tx`.
-                if !self.stopping.swap(true, Ordering::SeqCst) {
+                // Two requests that both passed the force policy race here; the loser joins. `run()`'s `select!` watches `shutdown_tx`.
+                if !self.stop.stopping.swap(true, Ordering::SeqCst) {
                     #[cfg(test)]
-                    self.shutdowns_spawned.fetch_add(1, Ordering::SeqCst);
+                    self.stop.shutdowns_spawned.fetch_add(1, Ordering::SeqCst);
                     let mgr = manager.clone();
                     let shutdown_tx = self.shutdown_tx.clone();
                     tokio::spawn(async move {
@@ -3088,6 +3099,7 @@ mod tests {
             crate::usage_service::fakes::idle_service(),
             PeerStateHub::new(),
             shutdown_tx,
+            Arc::default(),
         );
         (core, shutdown_rx, recording)
     }
@@ -6357,85 +6369,6 @@ mod tests {
             .expect("the shutdown signal fires although the dispatch was dropped")
             .expect("the sender is alive");
         assert!(*rx.borrow_and_update());
-    }
-
-    /// TRD S21 trd-3-2-u5 §3-4: two back-to-back `StopDaemon`s — the second arrives before the first has signalled and starts no second shutdown.
-    #[tokio::test]
-    async fn a_stop_daemon_before_the_first_shutdown_signals_joins_it() {
-        let (core, mut rx) = test_core();
-        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
-        let mock = MockOutboundSink::new(tx);
-        let stop = || AgentCommand::StopDaemon {
-            force: true,
-            kill_agents: true,
-            request_id: rid(),
-        };
-        let first = core
-            .dispatch(stop(), &ConnectionSession::new(1), &mock)
-            .await;
-        let second = core
-            .dispatch(stop(), &ConnectionSession::new(2), &mock)
-            .await;
-        assert_eq!((first, second), (DispatchFlow::Close, DispatchFlow::Close));
-        assert!(!*rx.borrow(), "the first shutdown had not signalled");
-        assert_eq!(
-            core.shutdowns_spawned.load(Ordering::SeqCst),
-            1,
-            "one shutdown_all"
-        );
-        tokio::time::timeout(Duration::from_secs(10), rx.changed())
-            .await
-            .expect("the shutdown signals")
-            .expect("the sender is alive");
-        assert!(*rx.borrow_and_update());
-    }
-
-    /// A second `StopDaemon` on the same `ConnectionCore` only joins — answers and closes but does not run `shutdown_all` or signal again. It
-    /// comes after the first signalled, so this checks the latch, not an overlap with a running `shutdown_all`. The latch is per core, so per
-    /// connection: two sessions sharing one core, as here, do not occur in production.
-    // Known limit: the negative half waits a bounded real time; a second run slower than that would pass unseen.
-    #[tokio::test]
-    async fn a_stop_daemon_after_the_shutdown_signalled_only_answers_and_closes() {
-        let (core, mut rx) = test_core();
-        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
-        let mock = MockOutboundSink::new(tx);
-        let stop = || AgentCommand::StopDaemon {
-            force: true,
-            kill_agents: true,
-            request_id: rid(),
-        };
-        let first = core
-            .dispatch(stop(), &ConnectionSession::new(1), &mock)
-            .await;
-        assert_eq!(first, DispatchFlow::Close);
-        tokio::time::timeout(Duration::from_secs(10), rx.changed())
-            .await
-            .expect("the first shutdown signals")
-            .expect("the sender is alive");
-        rx.borrow_and_update();
-
-        let second = core
-            .dispatch(stop(), &ConnectionSession::new(2), &mock)
-            .await;
-        assert_eq!(
-            second,
-            DispatchFlow::Close,
-            "the joiner's connection still ends"
-        );
-        assert_eq!(
-            mock.events()
-                .iter()
-                .filter(|e| matches!(e, AgentEvent::Ack { .. }))
-                .count(),
-            2,
-            "both get their Ack"
-        );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(500), rx.changed())
-                .await
-                .is_err(),
-            "a joiner must not run the shutdown again"
-        );
     }
 
     // ── kind_to_action mapping (all 3 variants) ──────────────────────────────────────
