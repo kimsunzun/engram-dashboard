@@ -4,6 +4,7 @@ Rules to follow when you create or change a command that an LLM calls through th
 
 - **Status:** draft (S27 · 2026-10-26). 「정함」 (decided) is what was agreed with the user; 「미정」 (undecided) is not yet decided — do not follow an undecided item as if it were decided.
 - **Decision record:** ADR-0307 (`docs/decisions/0307-llm-command-rules-a-command-is-one-call-a-query-prints.md`)
+- **Recorded exceptions to LLM-first control** (an agent cannot do these; the person does): emptying the library trash (ADR-0322 decision 1 · ADR-0419 decision 2 — `library.emptyTrash` is shell-only) · stopping or restarting the daemon (ADR-0451 — no bus, CLI or MCP verb; the tray and Quit only). A new exception needs its own ADR.
 - **Supporting research:** `docs/research/llm-command-design-query-vs-action-2026-10-26.md` · `docs/research/pane-positional-addressing-2026-10-26.md`
 - **This document is edited in place** (settled doctrine). The *reason* a rule changed and the alternatives dropped are kept in an ADR.
 
@@ -54,3 +55,4 @@ Rules to follow when you create or change a command that an LLM calls through th
 - Do the candidates go into the ambiguous · missing error (§1-3)?
 - Does the response carry what the next call needs (a new id · the changed layout) (§1-4)?
 - Did you write the usage in `prompts/engram-help.md` — the usage instructions the LLM reads are there.
+- Does it widen trust (who may reach this PC, how it is reached, its identity)? Then an agent's call only records a pending request and is answered at once ("requested" + the request id — never a wait for the human), a human's call applies, and answering the request is human-only — the gate reads the typed caller, never an argument or the entrance label; the app's action for it is `humanOnly`, has no `help` and stays out of the shell command table (ADR-0394; precedent `peer.*` — `crates/engram-dashboard-daemon/src/link/peer/commands.rs`).

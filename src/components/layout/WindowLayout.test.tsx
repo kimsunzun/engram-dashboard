@@ -268,6 +268,13 @@ describe('WindowLayout — boot pull retry/surfacing (ADR-0102)', () => {
     })
     expect(screen.queryByTestId('tab-bar')).toBeNull()
   })
+
+  it('the boot-error text carries the shared status-text class', async () => {
+    listenShouldReject = true
+    render(<WindowLayout label="main" />)
+    await waitFor(() => expect(screen.getByTestId('window-boot-error')).toBeTruthy(), { timeout: 3000 })
+    expect(screen.getByTestId('window-boot-error').classList.contains('engram-status-text')).toBe(true)
+  })
 })
 
 // ── First screen and first screen notice — a window the shell built hidden is shown on the notice (`theme/firstPaint.ts`) ──
@@ -422,6 +429,28 @@ describe('WindowLayout — get_view keep-alive retry self-heal (FIX-3)', () => {
   })
 })
 
+describe('WindowLayout — tab canvas waiting for its view', () => {
+  it('the view-loading text carries the shared status-text class', async () => {
+    invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'list_tabs') {
+        return {
+          label: (args as { window: string }).window,
+          tabs: [{ id: 'v1', name: 'Tab 1', named: true }],
+          active: 'v1',
+          version: 1,
+        }
+      }
+      // The view never arrives, so the tab canvas stays on its loading text.
+      if (cmd === 'get_view') return new Promise(() => {})
+      return undefined
+    })
+
+    render(<WindowLayout label="main" />)
+    const text = await screen.findByText('Loading view…')
+    expect(text.parentElement!.classList.contains('engram-status-text')).toBe(true)
+  })
+})
+
 describe('WindowLayout — window:tabs-updated own-label filter', () => {
   it('own label emit → active tab swap (v1→v2)', async () => {
     render(<WindowLayout label="main" />)
@@ -493,7 +522,7 @@ describe('WindowLayout — keep-alive no-remount(ADR-0056, S4-F5)', () => {
 })
 
 describe('WindowLayout — 0-tab self-close (§5-2/G2 · TRD S26-window-chrome §5-5)', () => {
-  const CLOSE_IF_EMPTY = ['window_control', { window: 'wid-slot-popup-1', action: 'close', ifEmpty: true }]
+  const CLOSE_IF_EMPTY = ['window_control', { window: 'wid-slot-popup-1', action: 'close', ifEmpty: true, origin: 'user' }]
 
   it('0-tab signal (window:tabs-updated{tabs:[]}) → registry window.close{if_empty} with the window_id received when it had tabs', async () => {
     render(<WindowLayout label="slot-popup-1" />)
@@ -1073,7 +1102,9 @@ describe('WindowLayout — title row', () => {
     const close = screen.getByTestId('caption-close')
     expect(close.getAttribute('aria-label')).toBe('Close window')
     fireEvent.click(close)
-    expect(closeCalls()).toEqual([['window_control', { window: 'slot-popup-4', action: 'close', ifEmpty: false }]])
+    expect(closeCalls()).toEqual([
+      ['window_control', { window: 'slot-popup-4', action: 'close', ifEmpty: false, origin: 'user' }],
+    ])
   })
 
   it('the title row follows the focused · maximized of the window fact (window:frame)', async () => {
@@ -1145,7 +1176,7 @@ describe('WindowLayout — place of the notice layer', () => {
       expect(closeCalls()).toEqual([
         ['window_control', { window: 'slot-popup-6', action: 'minimize', ifEmpty: null }],
         ['window_control', { window: 'slot-popup-6', action: 'maximize', ifEmpty: null }],
-        ['window_control', { window: 'slot-popup-6', action: 'close', ifEmpty: false }],
+        ['window_control', { window: 'slot-popup-6', action: 'close', ifEmpty: false, origin: 'user' }],
       ]),
     )
   })
@@ -1584,7 +1615,9 @@ describe('WindowLayout — waiting mode (window_role · spare:adopted)', () => {
 
     emit('window:tabs-updated', { label: SPARE, tabs: [], active: 'p1', version: 4 })
     await waitFor(() =>
-      expect(closeCalls()).toEqual([['window_control', { window: 'w-spare', action: 'close', ifEmpty: true }]]),
+      expect(closeCalls()).toEqual([
+        ['window_control', { window: 'w-spare', action: 'close', ifEmpty: true, origin: 'user' }],
+      ]),
     )
   })
 

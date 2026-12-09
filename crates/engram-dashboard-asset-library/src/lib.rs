@@ -7607,13 +7607,15 @@ claude: {changed: true}
     //   the first scan — and goes round to a fresh scan once the judgement is done, which walks both mounts.
     #[test]
     fn a_first_scan_whose_wait_for_the_load_judgement_runs_out_records_nothing_and_goes_round() {
+        // The short limit is for the reader's wait on the judgement; each folder op runs inline on its asker
+        // (`SettledSpawn`), so the ops here answer before their waits start.
         let limit = Duration::from_millis(300);
         let io = BoundedIo::new(
             limit,
             LaunchWaits::LAUNCH,
             LIST_CAP,
             Arc::new(StatOps::default()),
-            Arc::new(ThreadSpawn),
+            Arc::new(SettledSpawn),
         );
         let (svc, store) = mounted_io(&[("library", "/lib"), ("team", "/team")], Vec::new(), io);
         store.mem("/lib").file("a.md", "a");

@@ -1,6 +1,7 @@
 // TabBar — one window's (label) tab list + active-tab marker + [+] new tab + per-tab close + inline name edit (ADR-0057, §7-2).
 //
 // ★§5 hands/brain split★: human actions (tab switch/add/close/rename) call only the viewStore actions (switchTab/createTab/closeTab/renameTab) — the same surface as the LLM (window.__engramCmd).
+//   The ⚙ button runs the registry command `settings.open` (ADR-0462); it sits after the tab row, so it is outside the strip measure and the tab drag zone.
 // The real state change is made by the backend ViewManager (authority) and reflected through the window:tabs-updated emit (no optimistic update).
 //
 // ★Tab drag (TRD S21-slot-docking §4-2 · §4-4) = the head is the OS (HTML5) drag source · `tabStrip/useTabDragSource`★ — one hook per tab bar. Drawing rules:
@@ -20,8 +21,9 @@ import {
   type RefObject,
 } from 'react'
 
-import { Plus, X } from 'lucide-react'
+import { Plus, Settings, X } from 'lucide-react'
 import type { ViewMeta } from '../../api/layoutTypes'
+import { fireAndForget } from '../../commands/dispatch'
 import { t } from '../../i18n'
 import { shownTab, stripHeld } from './dock/dragOverride'
 import { useLocalDrag } from './dock/localDrag'
@@ -447,6 +449,19 @@ export default function TabBar({
           />
         )}
       </div>
+      <button
+        type="button"
+        aria-label={t('settings.open')}
+        title={t('settings.open')}
+        data-testid="tab-settings"
+        onClick={() => fireAndForget('settings.open')}
+        className="group/settings"
+        style={SETTINGS_STYLE}
+      >
+        <span aria-hidden className={SETTINGS_HOVER} style={ADD_CIRCLE}>
+          <Settings size={BUTTON_ICON} strokeWidth={2} />
+        </span>
+      </button>
     </div>
   )
 }
@@ -457,6 +472,7 @@ const BUTTON_ICON = 13
 // ★Keep class names as whole strings★ — Tailwind scans source text, so joined fragments produce no classes. Do not put the hover color in inline `background` — inline beats the class and the hover circle disappears.
 const BUTTON_HOVER = 'bg-transparent hover:bg-[var(--tab-button-hover-bg)]'
 const ADD_HOVER = 'group-hover/add:bg-[var(--tab-button-hover-bg)]'
+const SETTINGS_HOVER = 'group-hover/settings:bg-[var(--tab-button-hover-bg)]'
 
 const CLOSE_STYLE: CSSProperties = {
   flexShrink: 0,
@@ -485,6 +501,18 @@ const ADD_STYLE: CSSProperties = {
   color: 'var(--tab-text-inactive)',
   cursor: 'pointer',
   padding: `0 0 0 ${TAB_ADD_GAP}px`,
+}
+
+// ⚙ = the `+` look in normal flow after the row: it never shrinks, so the row (and the tabs) give way first when the title row narrows.
+const SETTINGS_STYLE: CSSProperties = {
+  flexShrink: 0,
+  display: 'flex',
+  alignItems: 'center',
+  background: 'transparent',
+  border: 'none',
+  color: 'var(--tab-text-inactive)',
+  cursor: 'pointer',
+  padding: `${SURFACE_TOP}px ${TAB_ADD_GAP}px 0`,
 }
 
 const ADD_CIRCLE: CSSProperties = {

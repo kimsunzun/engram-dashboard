@@ -1,55 +1,49 @@
 # Architecture
 
-What each module does, who it talks to and over what, and the runtime invariants. Extracted from the current code — if the invariants and the code disagree, do not quietly fix the invariants to match the code. Work out whether the code is wrong (a regression) or the intent changed, and report it. Canonical member list = the root `Cargo.toml`; canonical boundary and isolation gate of each crate = the header of that crate's `src/lib.rs`; canonical per-file responsibility = that file's header and the `// ADR-NNNN` anchor. Design principles are in `CLAUDE.md` 「설계 원칙」.
+Who talks to whom over what, and the runtime invariants. Extracted from the current code — if the invariants and the code disagree, do not quietly fix the invariants to match the code. Work out whether the code is wrong (a regression) or the intent changed, and report it. Canonical member list = the root `Cargo.toml`; canonical boundary and isolation gate of each crate = the header of that crate's `src/lib.rs`; canonical per-file responsibility = that file's header and the `// ADR-NNNN` anchor. Design principles are in `CLAUDE.md` 「설계 원칙」.
 
 ## Connection diagram
 
 ```text
-[앱 프로세스 engram-dashboard.exe]
-  프론트(React, 창마다 한 벌)
+[tray launcher engram-tray.exe — crates/engram-dashboard-tray-launch, std only]
+    │  starts the sibling engram-dashboard.exe with --hidden and exits (app already running → single-instance no-op)
+    ▼
+[app process engram-dashboard.exe]
+  frontend (React, one per window)
     │  Tauri invoke · event · Channel
     ▼
-  셸(src-tauri)
-    │  WS 127.0.0.1 — 연결 1개, daemon.json 으로 찾는다
-    │  (데몬 띄우기 = WMI 로 Job 밖에서 · 끄기 = StopDaemon 프레임)
+  shell (src-tauri)
+    │  WS 127.0.0.1 — one connection, found through daemon.json
+    │  (daemon launch = outside the Job — Windows WMI · unix setsid; stop = StopDaemon frame)
+    │  (daemon start = the app process only — at launch per daemon.startOnLaunch, the tray item, explicit requests; windows only attach — ADR-0442)
     ▼
-[데몬 프로세스 engram-dashboard-daemon.exe]
-  link(WS 행 — transport 위) · agent(런타임) · 명령 버스 · messaging(우편) · 제어 평면(HTTP)
-    │  PTY(터미널 모드) · stdio(JSON 모드)
-    ▼
-[에이전트 N — claude · codex · 셸]
-    │  engram.exe(CLI) · MCP 툴 → HTTP /control/* · /mcp (Bearer 토큰)
-    └──▶ 데몬 제어 평면
+[daemon process engram-dashboard-daemon.exe]
+  link (WS row — on transport) · agent (runtime) · command bus (+ peer.* and their approvals)
+  · messaging (mail) · control plane (HTTP) · ask_user (app, else the OS approval dialog)
+    │  PTY (terminal mode) · stdio (JSON mode)            ║  peer link (link/peer — transport iroh,
+    ▼                                                     ║  UDP / QUIC, node keys, trusted PCs only)
+[agents N — claude · codex · shell]                       ║
+    │  engram.exe (CLI) · MCP tools → HTTP /control/* · /mcp (Bearer token)
+    └──▶ daemon control plane                             ╚══▶ [the same user's daemons on other PCs]
 ```
 
 Crate dependencies (arrow = depends on, the production graph):
 
 ```text
 src-tauri     ─▶ protocol · command · base · platform · transport(ws)      (agent 는 의존하지 않는다)
-daemon        ─▶ agent · asset-library · protocol · transport(ws) · messaging · command · base · platform
+daemon        ─▶ agent · asset-library · protocol · transport(ws · iroh) · messaging · command · base · platform
 cli           ─▶ agent · command
 agent         ─▶ command · base · platform
 asset-library ─▶ agent · command · base · platform
-base · platform · command · messaging · transport · protocol
+base · platform · command · messaging · transport · protocol · tray-launch
               ─▶ 워크스페이스 의존 0
 ```
 
 ## Modules
 
-**Three processes.** Shell (app) · daemon · agent. The daemon owns the agents, so agents stay alive when the app is turned off and on.
+Module responsibilities are not repeated here: the list = `CLAUDE.md` 「모듈」, each crate's boundary and gates = the header of its `src/lib.rs`, and a promise other code relies on = the comment right above the code that would break it.
 
-- **Frontend (`src/`)** — only renders the screen. Communication with agents and the daemon goes through the shell over a single `agentClient` (`ProtocolClient` + `TauriTransport`) — commands = invoke (`forward_daemon_command` and others), output = Tauri Channel, broadcast = Tauri event. For state the shell owns (layout · window · settings · restore), the frontend invokes shell commands directly. The control surface = the `window.__engramCmd` registry (`src/commands/`), and a bus command comes down from the shell to the webview and rides the same `registry.run`.
-- **Shell (`src-tauri`)** — the daemon's resident client. It holds the window · tray · layout (the authority for windows · tabs · slots) · shell settings · screen state persistence · finding/launching/shutting down the daemon (`discovery`). It does not own agents. It talks to the daemon over one WS connection (`daemon_client` — one however many windows there are) and relays output frames to a Channel per window (`output_router`). It is registered on the daemon command bus as the owner of the layout commands (`window/tab/slot`). The only window is main, and pop-outs are created at run time.
-- **daemon** — the agent host that owns `AgentManager`, and the assembly room. It accepts shell connections on the transport (`link` — the WS accept loop and the connection port `conn_port` its upper layers see), runs the command bus registry and delivery (`command_roster` · `command_delivery`), and plugs the real adapters into the messaging kernel (`messaging_host`). The control plane (`control`) = one HTTP server carrying MCP (`/mcp`) and the CLI route (`/control/*`) — an agent's identity comes only from the Bearer token. Every route into the daemon's own command table passes one entrance (`control/commands.rs` `call_daemon_command`: the argument check, the input lease, and the shell-only gate — a `SHELL_ONLY` command such as `library.emptyTrash` is refused off the shell socket, and the control discovery list `/control/commands` omits it; ADR-0157 · ADR-0231 · ADR-0419). Data folder layout (`data_dir`) · single-instance guard (`instance`) · `daemon.json` (`portfile`) · usage query (`usage_service`) are here too.
-- **agent** — the agent runtime (Tauri import 0). Session lifetime · output pump · `transport` (PTY · stdio) · `backend` (claude · codex · shell · a gemini stub — backend-specific knowledge lives only here) · turn observation · waiting input · profile persistence · `agent.*` · `usage.*` · `library.*` · `preset.*` command declarations (the library, preset and agent-preset bodies — and the judgement of `agent.new`'s presets — come through the `LibraryCommandHost` port). Output and state go out only through the `OutputSink`/`StatusSink` traits.
-- **asset-library** — the preset library (ADR-0311). It reads, checks and resolves the instruction · skill · hook · settings · preset files in named mounts — folders anywhere, read as one virtual tree whose top holds the mounts (ADR-0396) — and makes an agent's launch materials; the service (`LibraryService`) owns the catalog and its scans. Tauri import 0, no network client and no process runner (ADR-0359), no OS `cfg` (OS behaviour comes from platform). Its workspace dependencies are exactly agent · platform · command · base — agent defines the ports this crate implements or calls, and agent does not know this crate. The daemon's part is to create the service, plug its ports in and pass it values, nothing more — it plugs the service in as the agent manager's launch-kit source and as the command table's library port (`host.rs` implements agent's `LibraryCommandHost`), the manager into the service as its profile-edit port, and the all-connection fanout as its changed port (ADR-0426). The canonical boundary and gates = the header of its `lib.rs`.
-- **cli** — `engram.exe`. A spawned agent attaches to the daemon control route over HTTP with `ENGRAM_TOKEN` · `ENGRAM_CONTROL_URL`. It only authenticates and delivers, and the daemon also produces the help screen. bin name = agent `CLI_EXE_NAME`.
-- **protocol** — the shell ↔ daemon wire contract (messages · output binary frame codec · ts-rs bindings). No domain logic.
-- **command** — command bus tooling (envelope · error · declaration macro · table · routing). There are zero commands here, and a command is declared next to its producer (`agent.*` · `library.*` · `preset.*` = agent, `mail.*` = daemon, `window/tab/slot` = shell, webview commands = frontend).
-- **messaging** — the mail kernel between agents (delivery · parking · bounced · ledger). Zero workspace dependencies; the only seam is the port traits the kernel owns, and the daemon holds the real adapters.
-- **base** — the bottom foundation leaf crate. General-purpose helpers with zero domain knowledge (data file read decision · atomic write · logging · clock seam · panic containment and so on). The canonical entry condition = the header of its `lib.rs`.
-- **platform** — the OS layer leaf crate. Operational code that varies by OS (process · Job Object · launching · window · input · file lock) is placed only here.
-- **transport** — reusable transport lib (ADR-0177). The shell depends on it (`ws` feature) for its daemon link `daemon_client/link/` (stage 3 3-2 · ADR-0310); the shell's daemon connection runs on it in every build (driver = `daemon_client/connection.rs`). The daemon's accepting side runs on it too (`daemon/src/link/` — stage 3 3-3).
+Not yet folded into code comments (S37 multi-daemon, written before the S48 fold): `structure/daemon-link.md` (shell ↔ daemon link, daemon side) · `structure/peer-link.md` (daemon ↔ daemon peer link over transport `iroh`, cross-PC mail and agent directory — ADR-0388) · `structure/messaging.md` (messaging kernel and daemon host) · `structure/command-bus.md` · `structure/transport.md`. Each is to be folded into the comments above the code it describes and then deleted.
 
 ## Runtime invariants
 
@@ -76,7 +70,7 @@ The 「리뷰」 column = what a reviewer checks in a change that touches that a
 - Activation is resume only. On failure it does not fall back to a new conversation; it ends in the observed exit state and records the failure in the profile. (ADR-0082 · ADR-0172)
 - The activation entries (bus `wake_existing` · WS `SpawnProfile`) and boot restore call the same decision `backend::can_resume_profile`. The explicit WS `resume=true` request does not go through that decision.
 - The published `Failed` is only `TerminalReason::Error` (pump panic) — the end point of a resume failure is usually `Exited`, and the failure stands in the activation result (`RestoreOutcome::Failed`) and the profile 「마지막 실패」 axis.
-- Per-backend session table = `docs/reference/structure/agent-backend.md`.
+- Per-backend session behaviour = `AgentBackend::assigns_session_id` and `can_resume_profile` in `crates/engram-dashboard-agent/src/backend/mod.rs`.
 
 ## Frontend rules
 
@@ -93,7 +87,7 @@ The 「리뷰」 column = what a reviewer checks in a change that touches that a
 
 ## Windows
 
-- The static window is main only — declared in `src-tauri/tauri.conf.json` but `"create": false`, so the shell creates it at boot at the saved position.
+- The static window is main only — declared in `src-tauri/tauri.conf.json` but `"create": false`, so the shell creates it at the saved position whenever it builds the UI (`ui_host` — built on demand, unloaded by Close windows): at boot, at the first show after a tray-only launch (`--hidden` builds no window), and at the first show after Close windows destroyed every window while the process and the tray stayed. (ADR-0443 · ADR-0460)
 - Pop-outs are created at run time (`/popup` route · `PopoutPage` — it owns the tabs, ADR-0057). label = `slot-popup-<실행 표식>-<n>`, so it changes with every run — what points to the same window across restarts is the persistent id. (ADR-0302)
 - All code that creates a window passes through `WebviewEnv::finish` (`src-tauri/src/webview_env.rs` — webview data folder · browser arguments · background · OS frame). On an OS where the app draws the window buttons (currently Windows) the OS frame is withdrawn (`decorations(false)` · `shadow(true)`) and a web title bar stands in its place. (ADR-0054 · ADR-0283)
 - The window buttons call registry commands (invoke `window_control`) — the same service as the bus window state commands. OS window title · minimum window size = the shell `chrome` module. (ADR-0300 · ADR-0301 · ADR-0302 · ADR-0303)

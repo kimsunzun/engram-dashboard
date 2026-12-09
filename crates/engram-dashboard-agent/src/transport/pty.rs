@@ -259,6 +259,7 @@ impl AgentTransport for PtyTransport {
         let watcher_child = self.child.clone();
         let watcher_master = self.master.clone();
         let watcher_shutdown = self.shutdown.clone();
+        let leftovers = self.group.after_leader_exit();
         let watcher = std::thread::Builder::new()
             .name("engram-pty-watcher".into())
             .spawn(move || loop {
@@ -275,6 +276,9 @@ impl AgentTransport for PtyTransport {
                     //   returns — binding the taken master and
                     //   dropping it after the guard would break that.
                     let _ = watcher_master.lock().expect("master poisoned").take();
+                    // ADR-0430: unix — a same-group descendant that ignores the hang-up keeps the slave open, so the pump would never
+                    //   see EOF and the group owner would never drop; end what is left of the group (a no-op on Windows).
+                    let _ = leftovers.end_rest();
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(50));
@@ -394,11 +398,16 @@ impl AgentTransport for PtyTransport {
         // 2~3. wait is a reap (zombie prevention). The second call is Err since it already died — ignored (idempotent).
         {
             let mut child = self.child.lock().expect("child poisoned");
-            let _ = child.kill();
+            // ★No kill once it is reaped★ — portable-pty's unix kill signals the raw pid without looking at the cached status, and
+            //   after the watcher reaped the child that number may already be someone else's (ADR-0434).
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                let _ = child.kill();
+            }
             let _ = child.wait();
         }
 
-        // 4. Terminate the whole group → down to grandchild processes → release the ConPTY slave handle. A no-op on an OS with no group.
+        // 4. Terminate the whole group → down to grandchild processes → release the ConPTY slave handle. Unix: the session leader's
+        //   process group (ADR-0430).
         let _ = self.group.terminate(1);
 
         // 5. master.take() → drop → ClosePseudoConsole → reader EOF — the core of the kill causality. Where `CLOSE_NEEDS_DRAIN` holds, the
@@ -1156,5 +1165,69 @@ mod kill_mid_burst {
             "the agent must end `Killed`: {:?}",
             statuses.statuses()
         );
+    }
+}
+
+/// A PTY agent that exits on its own while a same-group descendant ignores the hang-up and keeps the terminal open — the session
+///   must still finish and the descendant must end (ADR-0430). Unix only: the fixture is `sh`, and the case is the unix process
+///   group (on Windows closing the pseudo console ends its clients).
+#[cfg(all(test, unix))]
+mod natural_exit_with_a_lingering_descendant {
+    use super::*;
+    use crate::output_core::TurnWiring;
+    use crate::types::{AgentId, AgentInfo, AgentStatus, StatusSink};
+    use engram_dashboard_platform::process::pid_alive;
+    use engram_dashboard_platform::testing::wait_until;
+
+    struct NoopStatusSink;
+    impl StatusSink for NoopStatusSink {
+        fn status_changed(&self, _id: AgentId, _s: AgentStatus, _e: u32) {}
+        fn agent_list_updated(&self, _a: Vec<AgentInfo>) {}
+    }
+
+    #[test]
+    fn the_session_finishes_and_a_hangup_ignoring_descendant_ends() {
+        let dir = std::env::temp_dir().join(format!(
+            "engram-agent-pty-hup-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir(&dir).expect("test folder");
+        // The descendant ignores SIGHUP before it announces itself; the agent exits only after that, so the hang-up its exit sends
+        //   always finds the descendant ignoring it.
+        let script = "sh -c 'trap \"\" HUP; echo $$ > pid.tmp && mv pid.tmp pid; exec sleep 30' & \
+                      while [ ! -f pid ]; do sleep 0.05; done; exit 0";
+        let spec = CommandSpec {
+            program: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: vec![],
+            cwd: dir.clone(),
+        };
+        let (transport, _pid) = PtyTransport::open(&spec, 80, 24).expect("open");
+        let core = Arc::new(OutputCore::new(
+            uuid::Uuid::new_v4(),
+            0,
+            Arc::new(NoopStatusSink) as Arc<dyn StatusSink>,
+            TurnWiring::detached(),
+        ));
+        transport.start(core.clone());
+
+        let descendant: u32 = wait_until("the descendant's pid file", || {
+            std::fs::read_to_string(dir.join("pid"))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
+        });
+        wait_until("the session to finish", || {
+            (!core.status().is_live()).then_some(())
+        });
+        core.join_pump(Duration::from_secs(10));
+        wait_until("the descendant to end", || {
+            (!pid_alive(descendant)).then_some(())
+        });
+
+        drop(transport);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

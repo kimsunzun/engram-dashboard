@@ -11,7 +11,7 @@ import type { TurnOutcome } from "./TurnOutcome";
  * `id`/`message_id` and no `MessageDone`/`Error` variant. Besides, it is tied to the `AgentEvent::Output`·
  * `export_all_to` use sites, so extending it risks breaking that contract. Satisfying ADR-0045 "self-describing +
  * swappability (preserve optional turn_id/message_id)" requires mirroring agent `OutputEvent` with zero field loss,
- * so a clean **new wire type** is introduced (OutputChunk stays as is, only for the GetSnapshot snapshot).
+ * so a clean **new wire type** is introduced (OutputChunk stays as is; nothing sends it now, see its doc).
  *
  * ★The agent↔wire conversion is the daemon adapter★ (ADR-0003 isolation): agent `OutputEvent` (domain type, no Serialize)
  * → this wire type is mapped explicitly by daemon `connection_core::output_event_to_wire`. protocol owns only the wire

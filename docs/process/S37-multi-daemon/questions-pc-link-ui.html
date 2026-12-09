@@ -1,0 +1,180 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>PC 연결 · 남은 질문</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: question card on top, three live mini-panels side by side (stack on narrow), evidence table below. Dark-only, matching the existing PC-link mocks. */
+:root{--bg:#121419;--win:#1b1e25;--panel:#20242c;--line:#2f3540;--fg:#dde1e8;--muted:#8a93a3;--accent:#6fa8ff;--ok:#4fbf7f;--warn:#e0b25a;--bad:#e06a6a;
+--ui:"Segoe UI","Malgun Gothic",system-ui,sans-serif;--mono:Consolas,"Cascadia Mono",monospace;color-scheme:dark}
+[hidden]{display:none!important}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:14px/1.6 var(--ui);margin:0;padding-block:28px 48px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1180px;margin:0 auto;display:grid;gap:22px}
+h1{font-size:20px;margin:0;text-wrap:balance}
+h2{font-size:15px;margin:0 0 6px;text-wrap:balance}
+p{margin:0;max-width:72ch}
+.lead{color:var(--fg)}
+.muted{color:var(--muted);font-size:13px}
+.q{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px;display:grid;gap:8px}
+.q b{color:#fff}
+ol.steps{margin:0;padding-left:20px;display:grid;gap:2px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:14px}
+.col{display:grid;gap:10px;align-content:start;min-width:0}
+.colhead{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.badge{font-weight:700;font-size:13px;border:1px solid var(--line);border-radius:4px;padding:0 7px;background:#232833}
+.badge.rec{border-color:#3d7a52;background:#1f3a2a;color:#9fe0b8}
+.win{border:1px solid #3a4150;border-radius:8px;background:var(--win);overflow:hidden}
+.tb{padding:6px 12px;background:#171a20;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted);display:flex;gap:8px}
+.tb .sp{flex:1}
+.sec{padding:10px 14px 12px}
+.sec h3{font-size:13px;margin:0 0 6px;color:#9fb4e0}
+.row{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;align-items:center;padding:7px 0;border-bottom:1px solid #262a33}
+.row:last-child{border-bottom:none}
+.name{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.val{grid-column:2;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.val label{font-size:12px;color:var(--muted)}
+.val input{flex:1;min-width:120px;background:#14161b;border:1px solid #333a46;color:#ccd;padding:3px 8px;border-radius:3px;font:12px var(--mono)}
+.val input.dirty{border-color:var(--warn)}
+.rowhint{grid-column:2;font-size:12px;color:var(--warn)}
+button{font:12px var(--ui);cursor:pointer}
+.btn{background:#2a2f3a;border:1px solid #3a4150;color:#dde;padding:2px 10px;border-radius:4px}
+.btn.ok{background:#2d5a3d;border-color:#3d7a52}
+.btn:focus-visible,.sw:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sw{width:34px;height:18px;border-radius:9px;background:#3a3f4a;border:none;position:relative;padding:0;flex:none}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#cfd3da;transition:left .12s}
+.sw[aria-checked="true"]{background:var(--accent)}
+.sw[aria-checked="true"]::after{left:18px}
+.sw:disabled{opacity:.35;cursor:not-allowed}
+.sw.pend{box-shadow:0 0 0 2px var(--warn)}
+.sechint{font-size:12px;color:var(--warn);margin:0 0 6px}
+.bar{display:flex;gap:8px;align-items:center;justify-content:flex-end;padding:8px 14px;border-top:1px solid var(--line);background:#2a2618;font-size:12px}
+.bar span{flex:1;color:var(--warn)}
+.daemon{background:#14161b;border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;display:grid;gap:4px}
+.daemon .t{color:var(--muted);font-size:11px;letter-spacing:.04em}
+.chips{display:flex;flex-wrap:wrap;gap:4px}
+.chip{border:1px solid var(--line);border-radius:10px;padding:0 8px;color:var(--muted)}
+.chip.on{border-color:#3d6aa8;color:#cfe0ff}
+.log{font-family:var(--mono);color:#aab;white-space:pre-wrap;min-height:3.2em}
+.reset{justify-self:start}
+.tw{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px}
+table{border-collapse:collapse;width:100%;font-size:13px;min-width:720px}
+th,td{border-bottom:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}
+th{color:var(--muted);font-weight:600}
+tr:last-child td{border-bottom:none}
+.src{font-size:12px;color:var(--muted)}
+@media (prefers-reduced-motion:reduce){.sw::after{transition:none}}
+</style>
+
+<div class="wrap">
+<header style="display:grid;gap:6px">
+<h1>PC 연결 탭 · 남은 질문</h1>
+<p class="muted">설정 › PC 연결 탭에 대해 집에서 처리하기로 한 질문들을 하나씩 결정하는 페이지입니다. 결정이 끝난 질문은 아래로 쌓입니다.</p>
+</header>
+
+<section class="q" id="q1">
+<h2>질문 1 · "연결 방법"에서 입력한 값이 남아 있을 때 다른 스위치를 막을까</h2>
+<p class="lead">세 안 모두 아래 패널을 직접 눌러 볼 수 있습니다. <b>패널 밑의 "데몬에 적용된 설정"</b>이 실제로 반영된 값입니다. 화면의 스위치나 입력칸 모양이 아니라 이 줄이 바뀌는지를 보면 됩니다.</p>
+<p class="muted">시작 장면: 릴레이 서버 칸에 <code>https://relay.my-home.net</code>을 입력만 하고 [적용]은 아직 안 누른 상태입니다(노란 테두리).</p>
+<ol class="steps">
+<li>"같은 네트워크" 스위치를 켜 보세요. A에서는 막히고 B·C에서는 켜집니다.</li>
+<li>"주소 조회 서버" 칸에 아무 주소나 입력하고 그 행의 스위치를 켜 보세요.</li>
+<li>[적용]이나 [되돌리기]를 누르고 데몬 줄이 어떻게 바뀌는지 보세요.</li>
+</ol>
+</section>
+
+<div class="cols" id="cols"></div>
+
+<section style="display:grid;gap:8px">
+<h2>세 안 비교와 관례</h2>
+<div class="tw"><table>
+<thead><tr><th></th><th>스위치</th><th>URL·포트 값</th><th>입력이 남은 동안</th><th>같은 방식을 쓰는 앱</th><th>바꿀 양</th></tr></thead>
+<tbody>
+<tr><td><b>A</b> 지금 구현</td><td>누르는 즉시 적용</td><td>행마다 [적용]</td><td>페이지의 모든 "켜기"가 막힘</td><td>찾은 앱 없음<div class="src">조사한 앱: Windows 11 설정, Syncthing, qBittorrent, VS Code, GNOME 지침</div></td><td>없음</td></tr>
+<tr><td><b>B</b> 그 행만</td><td>누르는 즉시 적용</td><td>행마다 [적용]</td><td>값을 입력한 그 행의 "켜기"만 막힘</td><td>스위치 즉시 적용 = Microsoft Fluent 지침 · 값은 저장 버튼 = Windows 11 프록시 설정(주소 입력 후 Save)</td><td>막는 조건의 범위만 좁힘 (코드 크기 미측정)</td></tr>
+<tr><td><b>C</b> 한 번에</td><td>[적용]을 눌러야 반영</td><td>스위치와 함께 한 번에 [적용]</td><td>해당 없음 (전부 대기)</td><td>Syncthing 설정 창(Save) · qBittorrent 옵션(Apply)</td><td>큼 · Fluent 지침상 확인 버튼이 필요한 것은 스위치 대신 체크박스로 바꿔야 함</td></tr>
+</tbody></table></div>
+<p class="muted">확인 못 함: macOS 시스템 설정 · KDE · Tailscale은 공식 문서를 읽지 못했습니다. "같은 행의 입력값을 스위치가 쓰는가"에 대한 선례는 찾지 못했습니다(조사 2026-12-09, 출처: learn.microsoft.com toggles 지침, support.microsoft.com 프록시 안내, syncthing <code>settingsModalView.html</code>, qBittorrent <code>optionsdialog.cpp</code>).</p>
+</section>
+</div>
+
+<script>
+const ROWS=[
+ {k:'lan',label:'같은 네트워크'},
+ {k:'relay',label:'릴레이 서버',f:'relayUrl',ph:'기본 (n0)'},
+ {k:'direct',label:'외부 직접 연결',f:'port',ph:'47121',pre:'포트'},
+ {k:'lookup',label:'주소 조회 서버',f:'lookupUrl',ph:'기본 (n0)'}];
+const MODES=[
+ {id:'A',title:'지금 구현',desc:'입력이 남으면 페이지의 모든 켜기 스위치를 막음'},
+ {id:'B',title:'그 행만 막기',desc:'입력이 남은 행의 켜기 스위치만 막음',rec:true},
+ {id:'C',title:'전부 한 번에 적용',desc:'스위치도 [적용]을 눌러야 반영'}];
+const HINT='입력한 값을 먼저 적용하거나 되돌리세요.';
+const base=()=>({lan:false,relay:true,direct:false,lookup:false,relayUrl:'',port:'47121',lookupUrl:''});
+const st={};
+function init(id){const a=base();const d={...a,relayUrl:'https://relay.my-home.net'};st[id]={applied:a,draft:d,log:[]};}
+MODES.forEach(m=>init(m.id));
+const fdirty=(s,f)=>f&&s.draft[f]!==s.applied[f];
+const anyF=s=>ROWS.some(r=>fdirty(s,r.f));
+const anyAll=s=>Object.keys(s.applied).some(k=>s.draft[k]!==s.applied[k]);
+function say(s,t){s.log.unshift(t);s.log=s.log.slice(0,3);}
+function showVal(r,v){return v===''?r.ph:v;}
+function swState(id,s,r){
+ if(id==='C') return {on:s.draft[r.k],dis:false,pend:s.draft[r.k]!==s.applied[r.k]};
+ const on=s.applied[r.k];
+ let dis=false;
+ if(!on){ if(id==='A') dis=anyF(s); else dis=fdirty(s,r.f); }
+ return {on,dis,pend:false};
+}
+function render(){
+ const host=document.getElementById('cols');
+ host.innerHTML='';
+ MODES.forEach(m=>{
+  const s=st[m.id];
+  const col=document.createElement('div');col.className='col';
+  let rows='';
+  ROWS.forEach(r=>{
+   const w=swState(m.id,s,r);
+   const dirty=fdirty(s,r.f);
+   let val='';
+   if(r.f){
+    val='<div class="val">'+(r.pre?'<label for="'+m.id+r.f+'">'+r.pre+'</label>':'')+
+     '<input id="'+m.id+r.f+'" data-m="'+m.id+'" data-f="'+r.f+'" class="'+(dirty?'dirty':'')+'" placeholder="'+r.ph+'" value="'+s.draft[r.f]+'" aria-label="'+r.label+' 값">'+
+     (dirty&&m.id!=='C'?'<button class="btn ok" data-act="apply" data-m="'+m.id+'" data-f="'+r.f+'">적용</button><button class="btn" data-act="undo" data-m="'+m.id+'" data-f="'+r.f+'">되돌리기</button>':'')+'</div>';
+   }
+   const rh=(m.id==='B'&&w.dis)?'<div class="rowhint">'+HINT+'</div>':'';
+   rows+='<div class="row"><button class="sw'+(w.pend?' pend':'')+'" role="switch" aria-checked="'+w.on+'" aria-label="'+r.label+'" title="'+(w.dis?HINT:'')+'" '+(w.dis?'disabled':'')+' data-act="sw" data-m="'+m.id+'" data-k="'+r.k+'"></button><div class="name">'+r.label+'</div>'+val+rh+'</div>';
+  });
+  const sechint=(m.id==='A'&&anyF(s))?'<p class="sechint">'+HINT+'</p>':'';
+  const n=Object.keys(s.applied).filter(k=>s.draft[k]!==s.applied[k]).length;
+  const bar=(m.id==='C'&&anyAll(s))?'<div class="bar"><span>적용 안 된 변경 '+n+'개</span><button class="btn" data-act="undoall" data-m="C">되돌리기</button><button class="btn ok" data-act="applyall" data-m="C">적용</button></div>':'';
+  const a=s.applied;
+  const chips=ROWS.map(r=>'<span class="chip'+(a[r.k]?' on':'')+'">'+r.label+' '+(a[r.k]?'켬':'끔')+(r.f?' · '+showVal(r,a[r.f]):'')+'</span>').join('');
+  col.innerHTML='<div class="colhead"><span class="badge'+(m.rec?' rec':'')+'">'+m.id+(m.rec?' · 추천':'')+'</span><b>'+m.title+'</b><span class="muted">'+m.desc+'</span></div>'+
+   '<div class="win"><div class="tb">설정 › PC 연결<span class="sp"></span></div><div class="sec"><h3>연결 방법</h3>'+sechint+rows+'</div>'+bar+'</div>'+
+   '<div class="daemon"><div class="t">데몬에 적용된 설정</div><div class="chips">'+chips+'</div><div class="log">'+(s.log.join('\n')||'아직 바뀐 것 없음')+'</div></div>'+
+   '<button class="btn reset" data-act="reset" data-m="'+m.id+'">처음 장면으로</button>';
+  host.appendChild(col);
+ });
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button[data-act]');if(!b||b.disabled)return;
+ const s=st[b.dataset.m];const act=b.dataset.act;
+ const lab=k=>ROWS.find(r=>r.k===k||r.f===k).label;
+ if(act==='sw'){const k=b.dataset.k;
+  if(b.dataset.m==='C'){s.draft[k]=!s.draft[k];}
+  else{s.applied[k]=!s.applied[k];s.draft[k]=s.applied[k];say(s,'즉시 반영: '+lab(k)+' '+(s.applied[k]?'켬':'끔'));}}
+ if(act==='apply'){const f=b.dataset.f;s.applied[f]=s.draft[f];say(s,'반영: '+lab(f)+' 값 → '+showVal(ROWS.find(r=>r.f===f),s.applied[f]));}
+ if(act==='undo'){const f=b.dataset.f;s.draft[f]=s.applied[f];}
+ if(act==='applyall'){const n=Object.keys(s.applied).filter(k=>s.draft[k]!==s.applied[k]).length;s.applied={...s.draft};say(s,'한 번에 반영: 변경 '+n+'개');}
+ if(act==='undoall'){s.draft={...s.applied};}
+ if(act==='reset'){init(b.dataset.m);}
+ render();
+});
+document.addEventListener('input',e=>{
+ const i=e.target;if(!i.dataset.f)return;
+ st[i.dataset.m].draft[i.dataset.f]=i.value;
+ const pos=i.selectionStart,id=i.id;render();
+ const n=document.getElementById(id);if(n){n.focus();n.setSelectionRange(pos,pos);}
+});
+render();
+</script>
+
+</html>

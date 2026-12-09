@@ -9,6 +9,15 @@ vi.mock('@tauri-apps/api/core', () => ({
     onmessage: unknown = null
   },
 }))
+/** Listener registration that succeeds — only the boot-attach cases use it (`vi.doMock` before the import). */
+function mockTauriEvents(): void {
+  vi.doMock('@tauri-apps/api/event', () => ({
+    listen: vi.fn(async () => () => {}),
+  }))
+  vi.doMock('@tauri-apps/api/window', () => ({
+    getCurrentWindow: () => ({ label: 'main' }),
+  }))
+}
 
 type Win = Window & {
   __ENGRAM_AGENT__?: unknown
@@ -27,6 +36,8 @@ beforeEach(() => {
 })
 afterEach(() => {
   clearEnv()
+  vi.doUnmock('@tauri-apps/api/event')
+  vi.doUnmock('@tauri-apps/api/window')
 })
 
 describe('clientFactory (daemon-only)', () => {
@@ -61,5 +72,31 @@ describe('clientFactory (daemon-only)', () => {
     const ctrl = factory.getDaemonControl()
     expect(ctrl).toBeInstanceOf(DaemonDaemonControl)
     expect((window as Win).__ENGRAM_DAEMON__).toBe(ctrl)
+  })
+
+  // ADR-0442: a window's boot only attaches — the app process starts the daemon at launch; no window starts it on its own.
+  it('the boot attaches only — daemon_ensure, never daemon_start or daemon_connect', async () => {
+    mockTauriEvents()
+    const core = await import('@tauri-apps/api/core')
+    const factory = await import('./clientFactory')
+    await factory.attachDaemonAtBoot()
+    const called = vi.mocked(core.invoke).mock.calls.map((c) => c[0])
+    expect(called).toContain('daemon_ensure')
+    expect(called).not.toContain('daemon_start')
+    expect(called).not.toContain('daemon_connect')
+    expect(called).not.toContain('discover_daemon')
+  })
+
+  it('a boot attach that finds no daemon does not throw', async () => {
+    mockTauriEvents()
+    const core = await import('@tauri-apps/api/core')
+    vi.mocked(core.invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === 'daemon_ensure') throw 'no live daemon (no endpoint record) — is the daemon running?'
+      return undefined
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const factory = await import('./clientFactory')
+    await expect(factory.attachDaemonAtBoot()).resolves.toBeUndefined()
+    warn.mockRestore()
   })
 })

@@ -8,6 +8,7 @@
 //! What real code does not cover is listed at the section 「byte path walked by the connection drive」.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -38,19 +39,20 @@ use engram_dashboard_lib::daemon_client::protocol_state::{
 use engram_dashboard_lib::layout::apply;
 use engram_dashboard_lib::layout::commands::{
     make_table, LayoutGetArgs, LayoutPorts, RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs,
-    SettingsResetArgs, SettingsSchemaArgs, SettingsSetArgs, SlotPopoutArgs, SplitListArgs,
-    SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs, WindowCloseArgs,
+    SettingsOpenArgs, SettingsResetArgs, SettingsSchemaArgs, SettingsSetArgs, SlotPopoutArgs,
+    SplitListArgs, SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs, WindowCloseArgs,
     WindowGetThemeArgs, WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs, WindowMinimizeArgs,
-    WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs, WindowUnmaximizeArgs, CATALOG_VERSION,
-    COMMAND_SPECS,
+    WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs, WindowUnloadAllArgs,
+    WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
 };
 use engram_dashboard_lib::layout::geometry::Insets;
 use engram_dashboard_lib::layout::tab_name::effective_tab_name;
 use engram_dashboard_lib::layout::window_ctl::{
-    Activation, Applied, OsWindowState, WindowAction, WindowControl,
+    Activation, Applied, HideOrigin, NoAnswer, OsWindowState, ShowAll, UnloadAll, WindowAction,
+    WindowControl,
 };
 use engram_dashboard_lib::layout::{
-    tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, SlotContent, SpareClaim,
+    tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SlotContent, SpareClaim,
     SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied, SplitRatioOutcome, SubscriptionSync,
     UiMetrics, ViewManager, ViewSnapshot, WindowBounds, WindowHost, WindowPlace, WindowTabsPayload,
     MAIN_WINDOW_LABEL,
@@ -130,7 +132,13 @@ struct Windows {
     placed: Mutex<Vec<(String, WindowPlace, bool)>>,
     /// Runs once before the next `open_at` — a write slipping between the two locks of new-window docking.
     on_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// No UI exists — the real port's `require_ui` refusal: `require_ui` · `open` · `open_at` · `move_window` refuse with [`NO_UI`] and `claim_spare` asks no pool.
+    no_ui: AtomicBool,
 }
+
+/// The refusal text this fake port answers with no UI (the real one is the shell's `ui_host::UI_NOT_OPEN`).
+const NO_UI: &str =
+    "the Engram UI is not open (test port) — open it with window.showAll, then retry";
 
 impl Windows {
     fn new(state: LayoutState) -> Self {
@@ -142,6 +150,15 @@ impl Windows {
             spare_calls: Mutex::new(Vec::new()),
             placed: Mutex::new(Vec::new()),
             on_open: Mutex::new(None),
+            no_ui: AtomicBool::new(false),
+        }
+    }
+
+    fn ui(&self) -> Result<(), String> {
+        if self.no_ui.load(Ordering::SeqCst) {
+            Err(NO_UI.to_string())
+        } else {
+            Ok(())
         }
     }
 }
@@ -149,6 +166,7 @@ impl Windows {
 impl WindowHost for Windows {
     // Must come before entering the model: the bus `window.create` · `slot.popout` also open the window first (TRD S21-slot-docking §3-9 · ADR-0299). It takes no lock — the lock position is measured by `layout_apply.rs`, and waiting here would turn a defect into a hang.
     fn open(&self, label: &str) -> Result<(), String> {
+        self.ui()?;
         if let Ok(mgr) = self.state.0.try_lock() {
             assert!(
                 !mgr.windows.contains_key(label),
@@ -160,6 +178,7 @@ impl WindowHost for Windows {
     }
 
     fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
+        self.ui()?;
         let meddle = self.on_open.lock().unwrap().take();
         if let Some(meddle) = meddle {
             meddle();
@@ -183,10 +202,14 @@ impl WindowHost for Windows {
     }
 
     fn move_window(&self, _label: &str, _at: &WindowPlace) -> Result<(), MoveFailed> {
-        Ok(())
+        self.ui().map_err(|error| MoveFailed {
+            step: MoveStep::Position,
+            error,
+        })
     }
 
     fn claim_spare(&self) -> Option<SpareClaim> {
+        self.ui().ok()?;
         let label = self.spare.lock().unwrap().take()?;
         self.spare_calls
             .lock()
@@ -211,15 +234,23 @@ impl WindowHost for Windows {
             .unwrap()
             .push(format!("release:{}", claim.label));
     }
+
+    fn require_ui(&self) -> Result<(), String> {
+        self.ui()
+    }
 }
 
-/// Window state port stand-in — records calls (`"apply:<label>:<action>"` · `"apply_unmodeled:<label>:<action>"` · `"show_all:<branch>"` · `"hide_all"` · `"state:<label>"`) and the calling thread. A label not in `states` has no OS window; `unmodeled` labels answer as windows outside the model.
+/// Window state port stand-in — records calls (`"apply:<label>:<action>"` · `"apply_unmodeled:<label>:<action>"` · `"show_all:<branch>"` · `"hide_all:<origin>"` · `"unload_all"` · `"state:<label>"`) and the calling thread. A label not in `states` has no OS window; `unmodeled` labels answer as windows outside the model.
 #[derive(Default)]
 struct Control {
     calls: Mutex<Vec<String>>,
     threads: Mutex<Vec<std::thread::ThreadId>>,
     answer: Mutex<Option<Result<Applied, String>>>,
     focused: Mutex<bool>,
+    /// The show-all answer; `None` = `Shown` with `focused`.
+    shown: Mutex<Option<ShowAll>>,
+    /// The close-windows answer; `None` = `Unloading`.
+    unloaded: Mutex<Option<UnloadAll>>,
     states: Mutex<BTreeMap<String, OsWindowState>>,
     unmodeled: Mutex<BTreeSet<String>>,
 }
@@ -252,13 +283,28 @@ impl WindowControl for Control {
             .unwrap_or(Ok(Applied::default()))
     }
 
-    fn show_all(&self, how: Activation) -> bool {
+    fn show_all(&self, how: Activation) -> ShowAll {
         self.note(format!("show_all:{how:?}"));
-        *self.focused.lock().unwrap()
+        self.shown
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(ShowAll::Shown {
+                focused: *self.focused.lock().unwrap(),
+            })
     }
 
-    fn hide_all(&self) {
-        self.note("hide_all".to_string());
+    fn hide_all(&self, origin: HideOrigin) {
+        self.note(format!("hide_all:{origin:?}"));
+    }
+
+    fn unload_all(&self) -> UnloadAll {
+        self.note("unload_all".to_owned());
+        self.unloaded
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(UnloadAll::Unloading)
     }
 
     fn state(&self, label: &str) -> Option<OsWindowState> {
@@ -394,6 +440,8 @@ impl SettingsEvents for FakeSettingsEvents {
     }
 
     fn ui_language_changed(&self) {}
+
+    fn daemon_start_on_launch_changed(&self) {}
 }
 
 impl FakeSettingsEvents {
@@ -727,6 +775,7 @@ fn the_table_holds_exactly_the_declared_commands() {
             "restore.answer",
             "restore.status",
             "settings.get",
+            "settings.open",
             "settings.reset",
             "settings.schema",
             "settings.set",
@@ -756,6 +805,7 @@ fn the_table_holds_exactly_the_declared_commands() {
             "window.raise",
             "window.setTheme",
             "window.showAll",
+            "window.unloadAll",
             "window.unmaximize",
         ]
     );
@@ -773,8 +823,16 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // Rises with any declaration change (answer shape, vocabulary, error declarations), not only when the name count grows.
     // ADR-0219 · ADR-0227 · ADR-0276 · ADR-0225 · ADR-0291 · ADR-0308 · ADR-0314
     // TRD S21 usage-limit-slot §1-7 · TRD S21-storage §5-4 · §5-6 · §5-7 · §6-5 · §6-7 · TRD S26-window-chrome §3-2 · §4-5 · §5-3 · §6-1 · §6-6 · TRD S28 §4 · §7 · TRD S25-preset-library §5-2 1
-    assert_eq!(CATALOG_VERSION, 23);
-    assert_eq!(COMMAND_SPECS.len(), 36);
+    // 27: the `Peers` content kind (ADR-0394 — the PC list slot) in `layout.setSlotContent` and the `layout.get` rows.
+    // 28: the `Settings` content kind and `settings_tab` of `layout.setSlotContent` · the `layout.get` rows · `settings.open` (ADR-0462).
+    // 29: the `Peers` content kind leaves `layout.setSlotContent` and the `layout.get` rows.
+    // 30: the `settings.open` answer gains `pending` (ADR-0462).
+    // 31: `window.unloadAll` (ADR-0460).
+    assert_eq!(CATALOG_VERSION, 31);
+    assert_eq!(COMMAND_SPECS.len(), 38);
+    assert_eq!(SettingsOpenArgs::SPEC.since, 28);
+    // ADR-0460
+    assert_eq!(WindowUnloadAllArgs::SPEC.since, 31);
     for since in [
         TabMoveArgs::SPEC.since,
         TabDockArgs::SPEC.since,
@@ -1235,8 +1293,15 @@ async fn hide_all_and_show_all_reach_the_port() {
     .await
     .outcome
     .expect("show all");
-    assert_eq!((hidden, shown), (json!({}), json!({ "focused": true })));
-    assert_eq!(world.control.calls(), ["hide_all", "show_all:NoSteal"]);
+    assert_eq!(
+        (hidden, shown),
+        (json!({}), json!({ "focused": true, "ui": "shown" }))
+    );
+    // ADR-0456 decision 5: a bus hide is a command's — it never shows the first-hide notice.
+    assert_eq!(
+        world.control.calls(),
+        ["hide_all:Command", "show_all:NoSteal"]
+    );
 }
 
 /// Closing main hides everything instead of refusing; closing a pop-out closes it (TRD §5-4).
@@ -1254,7 +1319,7 @@ async fn window_close_hides_everything_for_main_and_closes_a_popout() {
     .outcome
     .expect("close main");
     assert_eq!(main, json!({ "outcome": "HiddenAll" }));
-    assert_eq!(world.control.calls(), ["hide_all"]);
+    assert_eq!(world.control.calls(), ["hide_all:Command"]);
     assert!(
         world.windows.closed.lock().unwrap().is_empty(),
         "main is not closed"
@@ -1834,25 +1899,32 @@ async fn slot_content_refuses_a_contradictory_pair() {
     assert_eq!(extra.code(), ErrorCode::InvalidArgument);
 }
 
-/// A retired kind is refused — the slot stays as it is.
-// ADR-0314
+/// A removed kind is refused — the slot stays as it is.
+// ADR-0314 (`PresetPalette`) · ADR-0060 (`Peers`)
 #[tokio::test]
-async fn slot_content_refuses_the_retired_preset_palette() {
+async fn slot_content_refuses_removed_kinds() {
     let (world, queue, receiver) = queued();
     let view = world.main_tabs().active;
     let slot = world.empty_slot(view);
-    let refused = error_of(
-        call(
-            &receiver,
-            &queue,
-            &world.mail,
-            "layout.setSlotContent",
-            json!({ "view_id": view.to_string(), "slot_id": slot.to_string(), "content": "PresetPalette" }),
-        )
-        .await,
-    );
-    assert_eq!(refused.code(), ErrorCode::InvalidArgument);
-    assert_eq!(world.content(view, slot), Some(SlotContent::Empty));
+    for content in ["PresetPalette", "Peers"] {
+        let mail = Mailbox::default();
+        let refused = error_of(
+            call(
+                &receiver,
+                &queue,
+                &mail,
+                "layout.setSlotContent",
+                json!({ "view_id": view.to_string(), "slot_id": slot.to_string(), "content": content }),
+            )
+            .await,
+        );
+        assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{content}");
+        assert_eq!(
+            world.content(view, slot),
+            Some(SlotContent::Empty),
+            "{content}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1901,6 +1973,407 @@ async fn slot_content_places_a_reference_graph() {
         .filter(|row| row["content"] == "ReferenceGraph")
         .count();
     assert_eq!(placed, 1, "the answer rows name the placed kind");
+}
+
+// ── settings slot (ADR-0462) ──
+
+fn settings(tab: &str) -> SlotContent {
+    SlotContent::Settings {
+        tab: tab.to_string(),
+    }
+}
+
+impl World {
+    /// Writes straight into the model, past the write check — a slot as a saved file can hold it (an unknown tab included).
+    fn put(&self, view: uuid::Uuid, slot: uuid::Uuid, content: SlotContent) {
+        self.state
+            .0
+            .lock()
+            .unwrap()
+            .set_slot_content(view, slot, content)
+            .expect("slot in the model");
+    }
+
+    /// A second tab in main, made the visible one — the first tab is then inactive. Returns (first tab, second tab).
+    fn second_main_tab(&self) -> (uuid::Uuid, uuid::Uuid) {
+        let first = self.main_tabs().active;
+        let second =
+            apply::create_tab(&self.state, &Subs, &Events, MAIN_WINDOW_LABEL, None).unwrap();
+        assert_eq!(self.main_tabs().active, second);
+        (first, second)
+    }
+}
+
+/// No settings slot anywhere: a new pop-out opens with one tab holding one settings slot on the asked tab, and nothing is raised.
+#[tokio::test]
+async fn settings_open_opens_a_new_popout_holding_one_settings_slot() {
+    let (world, queue, receiver) = queued();
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "settings.open",
+        json!({ "tab": "pc_connection" }),
+    )
+    .await;
+
+    let window = answer["window"].as_str().expect("window label").to_string();
+    assert_eq!(
+        world.windows.opened.lock().unwrap().as_slice(),
+        &[window.clone()]
+    );
+    assert_eq!(answer["reused"], false);
+    assert_eq!(answer["pending"], false);
+    let tabs = apply::list_tabs(&world.state, &window).expect("the new window is in the model");
+    assert_eq!(tabs.tabs.len(), 1);
+    assert_eq!(
+        answer["view_id"].as_str(),
+        Some(tabs.active.to_string().as_str())
+    );
+    assert_eq!(answer["window_id"].as_str(), Some(tabs.window_id.as_str()));
+    let slots = world.slots(tabs.active);
+    assert_eq!(slots.len(), 1);
+    assert_eq!(
+        answer["slot_id"].as_str(),
+        Some(slots[0].to_string().as_str())
+    );
+    assert_eq!(
+        world.content(tabs.active, slots[0]),
+        Some(settings("pc_connection"))
+    );
+    let layout = rows(&answer, "layout");
+    assert_eq!(layout.len(), 1);
+    assert_eq!(layout[0]["content"], "Settings");
+    assert_no_ids(&layout);
+    assert!(
+        world.control.calls().is_empty(),
+        "a new window is not raised: {:?}",
+        world.control.calls()
+    );
+}
+
+/// Omitting the tab opens a new settings slot on the default tab.
+#[tokio::test]
+async fn settings_open_without_a_tab_opens_the_default_tab() {
+    let (world, queue, receiver) = queued();
+    let answer = ok_of(&receiver, &queue, "settings.open", json!({})).await;
+    let view: uuid::Uuid = answer["view_id"].as_str().unwrap().parse().unwrap();
+    let slot: uuid::Uuid = answer["slot_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(world.content(view, slot), Some(settings("pc_connection")));
+}
+
+/// One settings slot: the first one found — main before a pop-out — is reused: its tab is set, its layout tab becomes the visible
+/// one and its window is brought forward; no window opens and the pop-out's settings slot is untouched.
+#[tokio::test]
+async fn settings_open_reuses_the_first_settings_slot_main_first_and_raises_its_window() {
+    let (world, queue, receiver) = queued();
+    let (first, _second) = world.second_main_tab();
+    let main_slot = world.empty_slot(first);
+    world.put(first, main_slot, settings("from_the_future"));
+    let popout = apply::create_window(
+        &world.state,
+        &Subs,
+        &Events,
+        world.windows.as_ref(),
+        world.labels.as_ref(),
+    )
+    .unwrap();
+    let popout_tab = apply::list_tabs(&world.state, &popout.window)
+        .unwrap()
+        .active;
+    let popout_slot = world.empty_slot(popout_tab);
+    world.put(popout_tab, popout_slot, settings("from_the_future"));
+    let opened_before = world.windows.opened.lock().unwrap().len();
+
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "settings.open",
+        json!({ "tab": "pc_connection" }),
+    )
+    .await;
+
+    assert_eq!(answer["reused"], true);
+    assert_eq!(answer["pending"], false);
+    assert_eq!(answer["window"], MAIN_WINDOW_LABEL);
+    assert_eq!(answer["number"], 1);
+    assert_eq!(answer["view_id"].as_str(), Some(first.to_string().as_str()));
+    assert_eq!(
+        answer["slot_id"].as_str(),
+        Some(main_slot.to_string().as_str())
+    );
+    assert_eq!(
+        world.content(first, main_slot),
+        Some(settings("pc_connection")),
+        "its tab is set"
+    );
+    assert_eq!(
+        world.main_tabs().active,
+        first,
+        "its layout tab is the visible one"
+    );
+    assert_eq!(
+        world.control.calls(),
+        vec![format!("apply:{MAIN_WINDOW_LABEL}:Raise")]
+    );
+    assert_eq!(
+        world.windows.opened.lock().unwrap().len(),
+        opened_before,
+        "no window opens"
+    );
+    assert_eq!(
+        world.content(popout_tab, popout_slot),
+        Some(settings("from_the_future"))
+    );
+}
+
+/// A reused window still waiting for its first paint is not raised (`Applied::pending`): the answer says `pending`, as
+/// `window.raise` does, instead of reporting a plain success.
+#[tokio::test]
+async fn settings_open_says_pending_when_the_reused_window_has_not_painted_yet() {
+    let (world, queue, receiver) = queued();
+    let view = world.main_tabs().active;
+    let slot = world.empty_slot(view);
+    world.put(view, slot, settings("pc_connection"));
+    world.control.answer_with(Ok(Applied {
+        pending: true,
+        ..Applied::default()
+    }));
+
+    let answer = ok_of(&receiver, &queue, "settings.open", json!({})).await;
+
+    assert_eq!(answer["reused"], true);
+    assert_eq!(answer["pending"], true);
+    assert_eq!(
+        world.control.calls(),
+        vec![format!("apply:{MAIN_WINDOW_LABEL}:Raise")]
+    );
+}
+
+/// A blank tab (an unset shell variable) reaches the shared parser, whose refusal lists the tabs — the Tauri path's answer.
+#[tokio::test]
+async fn settings_open_with_a_blank_tab_lists_the_tabs_and_changes_nothing() {
+    let (world, queue, receiver) = queued();
+    for blank in ["", "   "] {
+        let error = refused(&receiver, &queue, "settings.open", json!({ "tab": blank })).await;
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error.message().contains("the tabs are: pc_connection"),
+            "{}",
+            error.message()
+        );
+    }
+    assert!(world.windows.opened.lock().unwrap().is_empty());
+    assert!(world.control.calls().is_empty());
+}
+
+/// Without a tab the reused slot keeps the tab it shows — an id this version does not know included.
+#[tokio::test]
+async fn settings_open_without_a_tab_keeps_the_reused_slots_tab() {
+    let (world, queue, receiver) = queued();
+    let view = world.main_tabs().active;
+    let slot = world.empty_slot(view);
+    world.put(view, slot, settings("from_the_future"));
+
+    let answer = ok_of(&receiver, &queue, "settings.open", json!({})).await;
+
+    assert_eq!(answer["reused"], true);
+    assert_eq!(world.content(view, slot), Some(settings("from_the_future")));
+}
+
+/// An unknown tab is refused before anything — the text lists the tabs, and no slot, tab or window changes.
+#[tokio::test]
+async fn settings_open_with_an_unknown_tab_lists_the_tabs_and_changes_nothing() {
+    let (world, queue, receiver) = queued();
+    let (first, second) = world.second_main_tab();
+    let slot = world.empty_slot(first);
+    world.put(first, slot, settings("from_the_future"));
+
+    let error = refused(
+        &receiver,
+        &queue,
+        "settings.open",
+        json!({ "tab": "shortcuts" }),
+    )
+    .await;
+
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("pc_connection"),
+        "{}",
+        error.message()
+    );
+    assert_eq!(
+        world.content(first, slot),
+        Some(settings("from_the_future"))
+    );
+    assert_eq!(world.main_tabs().active, second);
+    assert!(world.windows.opened.lock().unwrap().is_empty());
+    assert!(world.control.calls().is_empty());
+}
+
+/// ADR-0447: with no UI the call is refused with nothing changed — a saved settings slot in an inactive tab is not activated and
+/// its tab not written, no window opens — and the answer names `window.showAll`.
+#[tokio::test]
+async fn settings_open_with_no_ui_is_refused_with_nothing_changed() {
+    let (world, queue, receiver) = queued();
+    let (first, second) = world.second_main_tab();
+    let slot = world.empty_slot(first);
+    world.put(first, slot, settings("from_the_future"));
+    world.windows.no_ui.store(true, Ordering::SeqCst);
+    let version = world.main_tabs().version;
+
+    let error = refused(
+        &receiver,
+        &queue,
+        "settings.open",
+        json!({ "tab": "pc_connection" }),
+    )
+    .await;
+
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert!(
+        error.message().contains("window.showAll"),
+        "{}",
+        error.message()
+    );
+    assert_eq!(
+        world.main_tabs().active,
+        second,
+        "the saved settings tab is not activated"
+    );
+    assert_eq!(
+        world.content(first, slot),
+        Some(settings("from_the_future"))
+    );
+    assert_eq!(
+        world.main_tabs().version,
+        version,
+        "the model did not change"
+    );
+    assert!(world.windows.opened.lock().unwrap().is_empty());
+    assert!(world.control.calls().is_empty());
+
+    // With no settings slot at all, the new-window path is refused the same way.
+    world.put(first, slot, SlotContent::Empty);
+    let error = refused(&receiver, &queue, "settings.open", json!({})).await;
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert!(world.windows.opened.lock().unwrap().is_empty());
+}
+
+/// A window that could not be brought forward is `INTERNAL`, not `CONFLICT`: the tab is already written and its layout tab
+/// shown, and the text says so.
+#[tokio::test]
+async fn settings_open_says_what_was_shown_when_the_window_cannot_be_raised() {
+    let (world, queue, receiver) = queued();
+    let (first, _second) = world.second_main_tab();
+    let slot = world.empty_slot(first);
+    world.put(first, slot, settings("from_the_future"));
+    world
+        .control
+        .answer_with(Err("no OS window (test)".to_string()));
+
+    let error = refused(
+        &receiver,
+        &queue,
+        "settings.open",
+        json!({ "tab": "pc_connection" }),
+    )
+    .await;
+
+    assert_eq!(error.code(), ErrorCode::Internal);
+    assert_eq!(
+        world.content(first, slot),
+        Some(settings("pc_connection")),
+        "the tab stays written"
+    );
+    assert_eq!(
+        world.main_tabs().active,
+        first,
+        "its layout tab stays shown"
+    );
+    assert!(
+        error.message().contains("is shown in window 1"),
+        "{}",
+        error.message()
+    );
+    assert!(
+        error.message().contains("no OS window (test)"),
+        "{}",
+        error.message()
+    );
+}
+
+/// ADR-0462: `layout.setSlotContent` places a settings slot on an openable tab (omitted = pc_connection), refuses another id with the
+/// list, and every other kind refuses `settings_tab`.
+#[tokio::test]
+async fn slot_content_places_a_settings_slot_and_only_settings_takes_settings_tab() {
+    let (world, queue, receiver) = queued();
+    let view = world.main_tabs().active;
+    let slot = world.empty_slot(view);
+    let at = |extra: serde_json::Value| {
+        let mut args = json!({ "view_id": view.to_string(), "slot_id": slot.to_string() });
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        args
+    };
+
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "layout.setSlotContent",
+        at(json!({ "content": "Settings" })),
+    )
+    .await;
+    assert_eq!(world.content(view, slot), Some(settings("pc_connection")));
+    assert_eq!(
+        rows(&answer, "layout")
+            .iter()
+            .filter(|row| row["content"] == "Settings")
+            .count(),
+        1,
+        "the answer rows name the placed kind"
+    );
+
+    world.put(view, slot, settings("from_the_future"));
+    ok_of(
+        &receiver,
+        &queue,
+        "layout.setSlotContent",
+        at(json!({ "content": "Settings", "settings_tab": "pc_connection" })),
+    )
+    .await;
+    assert_eq!(world.content(view, slot), Some(settings("pc_connection")));
+
+    world.put(view, slot, SlotContent::Empty);
+    let unknown = refused(
+        &receiver,
+        &queue,
+        "layout.setSlotContent",
+        at(json!({ "content": "Settings", "settings_tab": "shortcuts" })),
+    )
+    .await;
+    assert_eq!(unknown.code(), ErrorCode::InvalidArgument);
+    assert!(
+        unknown.message().contains("pc_connection"),
+        "{}",
+        unknown.message()
+    );
+    for content in ["Empty", "AgentList", "Usage", "ReferenceGraph"] {
+        let other = refused(
+            &receiver,
+            &queue,
+            "layout.setSlotContent",
+            at(json!({ "content": content, "settings_tab": "pc_connection" })),
+        )
+        .await;
+        assert_eq!(other.code(), ErrorCode::InvalidArgument, "{content}");
+    }
+    assert_eq!(
+        world.content(view, slot),
+        Some(SlotContent::Empty),
+        "a refusal changes nothing"
+    );
 }
 
 /// Usage slot via the bus: a removed field is `true` at first, then the current value (a one-field toggle leaves the other alone).
@@ -2578,7 +3051,7 @@ async fn settings_get_answers_from_the_shared_service() {
         .expect("success reply");
     assert_eq!(all["rev"], 0);
     let items = all["items"].as_array().expect("items");
-    assert_eq!(items.len(), 13);
+    assert_eq!(items.len(), 15);
     assert_eq!(
         items[0],
         json!({"key": "theme.default", "value": "dark", "is_default": true})
@@ -3022,7 +3495,7 @@ async fn settings_schema_describes_the_keys() {
         .await
         .outcome
         .expect("success reply");
-    assert_eq!(all["items"].as_array().expect("items").len(), 13);
+    assert_eq!(all["items"].as_array().expect("items").len(), 15);
 }
 
 /// ADR-0373: the LLM path of a `ui.language` write reaches the language hook, which here does what production does to the layout (`apply::language_changed`), so `tab.list` answers in the new language.
@@ -3049,6 +3522,8 @@ async fn a_bus_ui_language_write_reaches_the_language_hook_and_renames_auto_tabs
             )
             .unwrap();
         }
+
+        fn daemon_start_on_launch_changed(&self) {}
     }
 
     let (world, mut ports) = World::build();
@@ -3130,6 +3605,8 @@ async fn a_bus_theme_default_write_reaches_every_window_without_its_own_theme() 
         }
 
         fn ui_language_changed(&self) {}
+
+        fn daemon_start_on_launch_changed(&self) {}
     }
 
     let (world, mut ports) = World::build();
@@ -3170,11 +3647,12 @@ async fn a_bus_theme_default_write_reaches_every_window_without_its_own_theme() 
 //
 // The coordinator is real (only ports are fake) and the test holds the same instance as the table. Measured: the envelope reaches it, answer shape, error kinds → `CONFLICT` · `INTERNAL`, and the blocking acceptance body runs off the runtime thread. Screen-swap order · rollback are measured beside the coordinator (`--test lib_unit`).
 
-/// Window port stand-in of the restore acceptance — every window is visible and creation always succeeds; records hidden windows and the body's thread.
+/// Window port stand-in of the restore acceptance — every window is visible and creation always succeeds; records hidden windows and the body's thread. `not_built` = the UI is not built (the real port's `ui_host::built_gate` refusal).
 #[derive(Default)]
 struct RestoreScreen {
     opened: Mutex<Vec<String>>,
     threads: Mutex<Vec<std::thread::ThreadId>>,
+    not_built: Mutex<Option<String>>,
 }
 
 impl RestoreWindows for RestoreScreen {
@@ -3220,6 +3698,13 @@ impl RestoreWindows for RestoreScreen {
 
     fn destroy(&self, _label: &str) -> Result<(), String> {
         Ok(())
+    }
+
+    fn require_built(&self) -> Result<(), String> {
+        match self.not_built.lock().unwrap().clone() {
+            Some(text) => Err(text),
+            None => Ok(()),
+        }
     }
 }
 
@@ -7915,4 +8400,375 @@ async fn spawn_into_a_tab_takes_its_window_and_refuses_another_before_spawning()
     let layout = rows(&ok, "layout");
     assert_eq!(layout.len(), 1);
     assert_eq!(layout[0]["window"], json!(pop));
+}
+
+// ── No UI (ADR-0447) — the window port refuses with its text; nothing changes ─────────────────────
+
+impl World {
+    fn without_ui(&self) {
+        self.windows.no_ui.store(true, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn with_no_ui_window_create_is_refused_with_the_ports_text_and_the_model_unchanged() {
+    let (world, queue, receiver) = queued();
+    let version = world.version();
+    world.without_ui();
+
+    let error = refused(&receiver, &queue, "window.create", json!({})).await;
+
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(error.message(), NO_UI);
+    assert_eq!(world.version(), version);
+    assert_eq!(
+        apply::list_windows(&world.state).unwrap(),
+        [MAIN_WINDOW_LABEL]
+    );
+    assert!(world.windows.opened.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn with_no_ui_slot_popout_is_refused_before_moving_anything_into_a_new_or_an_existing_window()
+{
+    for existing in [false, true] {
+        let (world, queue, receiver) = queued();
+        let target = existing.then(|| world.popout().0);
+        let (view, slot) = world.filled_slot();
+        *world.windows.spare.lock().unwrap() = Some(popup_label(99));
+        let version = world.version();
+        world.without_ui();
+        let mut args = json!({ "view_id": view.to_string(), "slot_id": slot.to_string() });
+        if let Some(target) = &target {
+            args["to_window"] = json!(target);
+        }
+
+        let error = refused(&receiver, &queue, "slot.popout", args).await;
+
+        assert_eq!(error.code(), ErrorCode::Conflict, "existing={existing}");
+        assert_eq!(
+            error.message(),
+            NO_UI,
+            "not \"target window not found\" — existing={existing}"
+        );
+        assert_eq!(world.version(), version, "existing={existing}");
+        assert!(
+            world.slots(view).contains(&slot),
+            "the slot stays — existing={existing}"
+        );
+        assert!(
+            world.windows.spare_calls.lock().unwrap().is_empty(),
+            "no prewarmed window asked — existing={existing}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn with_no_ui_tab_detach_is_refused_whether_it_creates_a_window_or_reuses_its_own() {
+    let (world, queue, receiver) = queued();
+    let a = world.main_tabs().active;
+    let b = world.add_tab(MAIN_WINDOW_LABEL, a);
+    world.show(b, world.empty_slot(b), agent_id(ALPHA), "alpha");
+    let (pop, p0) = world.popout();
+    world.show(p0, world.empty_slot(p0), agent_id(BETA), "beta");
+    let opened = world.windows.opened.lock().unwrap().len();
+    let version = world.version();
+    world.without_ui();
+
+    for (agent, how) in [(ALPHA, "create"), (BETA, "reuse")] {
+        let error = refused(&receiver, &queue, "tab.detach", json!({ "tab_of": agent })).await;
+
+        assert_eq!(error.code(), ErrorCode::Conflict, "{how}");
+        assert!(
+            error.message().contains(NO_UI),
+            "{how}: {}",
+            error.message()
+        );
+    }
+    assert_eq!(world.version(), version);
+    assert_eq!(world.tab_ids(MAIN_WINDOW_LABEL), [a, b]);
+    assert_eq!(world.tab_ids(&pop), [p0]);
+    assert_eq!(
+        world.windows.opened.lock().unwrap().len(),
+        opened,
+        "no window opened"
+    );
+}
+
+/// The real window-state port refuses with the UI text before its main-thread job (`commands::window_ctl`); the verb carries that text, not "no OS window".
+#[tokio::test]
+async fn with_no_ui_a_window_action_answers_the_ports_text() {
+    let (world, queue, receiver) = queued();
+    world.control.answer_with(Err(NO_UI.to_string()));
+
+    let error = refused(
+        &receiver,
+        &queue,
+        "window.minimize",
+        json!({ "window": MAIN_WINDOW_LABEL }),
+    )
+    .await;
+
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(error.message(), NO_UI);
+}
+
+#[tokio::test]
+async fn with_no_ui_a_restore_accept_is_refused_and_the_copy_still_waits_while_a_decline_is_answered(
+) {
+    let (world, queue, receiver) = queued();
+    world.crash_copy_awaits(0);
+    world.without_ui();
+
+    let error = refused(
+        &receiver,
+        &queue,
+        "restore.answer",
+        json!({ "accept": true }),
+    )
+    .await;
+
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(error.message(), NO_UI);
+    assert_eq!(world.restore.status().crash_copy, CrashCopyStatus::Awaiting);
+
+    let declined = ok_of(
+        &receiver,
+        &queue,
+        "restore.answer",
+        json!({ "accept": false }),
+    )
+    .await;
+    assert_eq!(declined["restored_windows"], 0);
+    assert_eq!(world.restore.status().crash_copy, CrashCopyStatus::Answered);
+}
+
+// ── window.showAll — answers at once from the UI phase (ADR-0443) ──
+
+#[tokio::test]
+async fn window_show_all_answers_shown_or_building_and_a_failed_ui_is_a_conflict() {
+    for (shown, want) in [
+        (
+            ShowAll::Shown { focused: true },
+            json!({ "focused": true, "ui": "shown" }),
+        ),
+        (
+            ShowAll::Building,
+            json!({ "focused": false, "ui": "building" }),
+        ),
+    ] {
+        let (world, queue, receiver) = queued();
+        *world.control.shown.lock().unwrap() = Some(shown.clone());
+
+        let answer = ok_of(&receiver, &queue, "window.showAll", json!({})).await;
+
+        assert_eq!(answer, want, "{shown:?}");
+        assert_eq!(world.control.calls(), ["show_all:NoSteal"]);
+    }
+
+    let (world, queue, receiver) = queued();
+    *world.control.shown.lock().unwrap() = Some(ShowAll::Failed);
+
+    let error = refused(&receiver, &queue, "window.showAll", json!({})).await;
+
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(
+        error.message(),
+        "The Engram window could not be opened in this session. Restart Engram."
+    );
+    assert_eq!(
+        error.args().and_then(|a| a.get("ui")),
+        Some(&json!("failed"))
+    );
+}
+
+// An honest error instead of "shown": quitting builds and shows nothing; a show job that did not answer may not have run.
+#[tokio::test]
+async fn window_show_all_refuses_while_quitting_and_when_the_show_job_did_not_answer() {
+    for (shown, code, text) in [
+        (
+            ShowAll::Quitting,
+            ErrorCode::Conflict,
+            "Engram is quitting; nothing was shown",
+        ),
+        (
+            ShowAll::NoAnswer(NoAnswer {
+                timed_out: true,
+                text: "show all windows — late".to_owned(),
+            }),
+            ErrorCode::Timeout,
+            "show all windows — late",
+        ),
+        (
+            ShowAll::NoAnswer(NoAnswer {
+                timed_out: false,
+                text: "show all windows — not run".to_owned(),
+            }),
+            ErrorCode::Internal,
+            "show all windows — not run",
+        ),
+    ] {
+        let (world, queue, receiver) = queued();
+        *world.control.shown.lock().unwrap() = Some(shown.clone());
+
+        let error = refused(&receiver, &queue, "window.showAll", json!({})).await;
+
+        assert_eq!(error.code(), code, "{shown:?}");
+        assert_eq!(error.message(), text, "{shown:?}");
+        assert_eq!(error.args(), None, "{shown:?}: no ui word");
+    }
+}
+
+/// The daemon's and the CLI's unknown-command clauses and the shell's no-UI refusal all name `window.showAll` — it must stay a shell command, declared with its `ui` answer and `CONFLICT`.
+#[test]
+fn window_show_all_stays_declared_with_its_ui_answer_and_conflict() {
+    let spec = spec_of("window.showAll").expect("the shell declares window.showAll");
+    let shape: serde_json::Value =
+        serde_json::from_str(spec.ok_schema).expect("the schema is JSON");
+    assert_eq!(shape["properties"]["ui"]["type"], "string", "{shape}");
+    assert_eq!(shape["properties"]["focused"]["type"], "boolean", "{shape}");
+    assert_declared("window.showAll", ErrorCode::Conflict);
+    assert_declared("window.showAll", ErrorCode::Timeout);
+    for word in [
+        "building",
+        "failed",
+        "quitting",
+        "window.list",
+        "window.close",
+        "window.hideAll",
+    ] {
+        assert!(spec.summary.contains(word), "{word}: {}", spec.summary);
+    }
+}
+
+// ── window.unloadAll — Close windows, answered at once (ADR-0460) ──
+
+#[tokio::test]
+async fn window_unload_all_reaches_the_port_and_answers_the_state_at_once() {
+    for (answer, state) in [
+        (UnloadAll::Unloading, "unloading"),
+        (UnloadAll::Absent, "absent"),
+    ] {
+        let (world, queue, receiver) = queued();
+        *world.control.unloaded.lock().unwrap() = Some(answer.clone());
+
+        let ok = ok_of(&receiver, &queue, "window.unloadAll", json!({})).await;
+
+        assert_eq!(ok, json!({ "state": state }), "{answer:?}");
+        assert_eq!(world.control.calls(), ["unload_all"]);
+    }
+}
+
+// ADR-0460 decision 6: nothing closed — an error naming why; the crash-copy one names the commands that clear it.
+#[tokio::test]
+async fn window_unload_all_refuses_by_state_and_when_the_close_job_did_not_answer() {
+    for (answer, code, words) in [
+        (
+            UnloadAll::CrashCopyOpen,
+            ErrorCode::Conflict,
+            &["restore.status", "restore.answer"][..],
+        ),
+        (
+            UnloadAll::Building,
+            ErrorCode::Conflict,
+            &["still opening"][..],
+        ),
+        (
+            UnloadAll::Failed,
+            ErrorCode::Conflict,
+            &["could not be opened"][..],
+        ),
+        (UnloadAll::Quitting, ErrorCode::Conflict, &["quitting"][..]),
+        (
+            UnloadAll::NoAnswer(NoAnswer {
+                timed_out: true,
+                text: "close windows — late".to_owned(),
+            }),
+            ErrorCode::Timeout,
+            &["close windows — late"][..],
+        ),
+        (
+            UnloadAll::NoAnswer(NoAnswer {
+                timed_out: false,
+                text: "close windows — not run".to_owned(),
+            }),
+            ErrorCode::Internal,
+            &["close windows — not run"][..],
+        ),
+    ] {
+        let (world, queue, receiver) = queued();
+        *world.control.unloaded.lock().unwrap() = Some(answer.clone());
+
+        let error = refused(&receiver, &queue, "window.unloadAll", json!({})).await;
+
+        assert_eq!(error.code(), code, "{answer:?}");
+        for word in words {
+            assert!(
+                error.message().contains(word),
+                "{answer:?}: {}",
+                error.message()
+            );
+        }
+    }
+}
+
+#[test]
+fn window_unload_all_is_declared_with_its_state_answer_conflict_and_timeout() {
+    let spec = spec_of("window.unloadAll").expect("the shell declares window.unloadAll");
+    let shape: serde_json::Value =
+        serde_json::from_str(spec.ok_schema).expect("the schema is JSON");
+    assert_eq!(shape["properties"]["state"]["type"], "string", "{shape}");
+    assert_declared("window.unloadAll", ErrorCode::Conflict);
+    assert_declared("window.unloadAll", ErrorCode::Timeout);
+    for word in ["unloading", "absent", "window.showAll", "restore.answer"] {
+        assert!(spec.summary.contains(word), "{word}: {}", spec.summary);
+    }
+}
+
+// ADR-0460 decision 5: an accept needs the built UI — refused while it is still opening, and the copy still waits.
+#[tokio::test]
+async fn a_restore_accept_while_the_ui_is_not_built_is_a_conflict_and_the_copy_still_waits() {
+    let (world, queue, receiver) = queued();
+    world.crash_copy_awaits(1);
+    let screen = world.attach_restore_ports();
+    *screen.not_built.lock().unwrap() = Some("still opening (test port)".to_owned());
+
+    let error = refused(
+        &receiver,
+        &queue,
+        "restore.answer",
+        json!({ "accept": true }),
+    )
+    .await;
+
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(error.message(), "still opening (test port)");
+    assert_eq!(world.restore.status().crash_copy, CrashCopyStatus::Awaiting);
+    assert!(screen.opened.lock().unwrap().is_empty(), "no window opened");
+
+    *screen.not_built.lock().unwrap() = None;
+    let accepted = ok_of(
+        &receiver,
+        &queue,
+        "restore.answer",
+        json!({ "accept": true }),
+    )
+    .await;
+    assert!(accepted["restored_windows"].as_u64().unwrap() >= 1);
+    assert_eq!(world.restore.status().crash_copy, CrashCopyStatus::Answered);
+}
+
+// ── No daemon stop on the bus (ADR-0451) ──
+
+/// Agents cannot stop the daemon (a stop ends every agent, the caller included): no linked declaration and no entry of the shell's registration packet is `daemon.stop`.
+// ADR-0451
+#[test]
+fn no_shell_declaration_is_named_daemon_stop() {
+    assert!(spec_of("daemon.stop").is_none());
+    let (_world, ports) = World::build();
+    let decls = make_table(ports).decls();
+    assert!(
+        decls.iter().all(|decl| decl.name != "daemon.stop"),
+        "the registration carries daemon.stop"
+    );
 }

@@ -546,6 +546,7 @@ export default function AgentList() {
         {!listLoaded ? null : flatRows.length === 0 ? (
           // ★Empty list = a centering div instead of the tree★: react-arborist is not mounted — an empty state has no scroll/virtualization surface.
           <div
+            className="engram-status-text"
             style={{
               height: '100%',
               display: 'flex',

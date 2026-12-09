@@ -100,6 +100,9 @@ class FakeTransport implements Transport {
     this.replayCalls.push(gen)
     return Promise.resolve(gen)
   }
+  getCachedPeerState(): Promise<null> {
+    return Promise.resolve(null)
+  }
   getUsageSnapshot(): Promise<{ socketEpoch: number; snapshots: [] }> {
     return Promise.resolve({ socketEpoch: 0, snapshots: [] })
   }

@@ -1,4 +1,4 @@
-// App boot wiring — a tab window runs the global wiring (settings · keys · bus command report · scroll · daemon boot · list query).
+// App boot wiring — a tab window runs the global wiring (settings · keys · bus command report · scroll · daemon attach · list query).
 
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,7 +8,7 @@ const wiring = vi.hoisted(() => ({
   installKeybindings: vi.fn(() => () => {}),
   installViewCommandBridge: vi.fn(() => () => {}),
   installNativeScrollActivity: vi.fn(() => () => {}),
-  bootstrapDaemonIfNeeded: vi.fn(async () => {}),
+  attachDaemonAtBoot: vi.fn(async () => {}),
   initEventBus: vi.fn(async () => {}),
   getAgents: vi.fn(async () => []),
   listProfiles: vi.fn(async () => []),
@@ -21,7 +21,7 @@ vi.mock('./components/ui/nativeScrollActivity', () => ({
   installNativeScrollActivity: wiring.installNativeScrollActivity,
 }))
 vi.mock('./api/clientFactory', () => ({
-  bootstrapDaemonIfNeeded: wiring.bootstrapDaemonIfNeeded,
+  attachDaemonAtBoot: wiring.attachDaemonAtBoot,
   agentClient: { getAgents: wiring.getAgents, listProfiles: wiring.listProfiles },
 }))
 vi.mock('./store/eventBus', () => ({ initEventBus: wiring.initEventBus }))

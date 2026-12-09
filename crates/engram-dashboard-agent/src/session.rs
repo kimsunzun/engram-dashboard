@@ -55,6 +55,8 @@ pub struct AgentSession {
     ///   but only records the call**
     /// to assert "the wait was issued" without time measurement (= non-flaky).
     sleeper: fn(Duration),
+    /// The wait for a delivery write to land — [`INPUT_FLUSH_BUDGET`] outside tests (only [`Self::with_input_flush_budget`] changes it).
+    input_flush_budget: Duration,
     /// This incarnation launched to resume a stored conversation — invariant per incarnation. The subscription response carries it with `epoch`.
     /// ★The incarnation marker is not this field but `epoch` alone★ — putting a marker here too would make two markers.
     continues_conversation: bool,
@@ -124,6 +126,7 @@ impl AgentSession {
             reads_messages,
             submit_pacing: crate::backend::SUBMIT_PACING,
             sleeper: blocking_sleep,
+            input_flush_budget: INPUT_FLUSH_BUDGET,
             continues_conversation: false,
             session_id_latch: None,
             launch_lease: Mutex::new(None),
@@ -190,6 +193,16 @@ impl AgentSession {
     pub(crate) fn with_submit_pacing(mut self, pacing: Duration, sleeper: fn(Duration)) -> Self {
         self.submit_pacing = pacing;
         self.sleeper = sleeper;
+        self
+    }
+
+    /// Test seam — swaps the delivery write-confirmation wait; call before the session is shared.
+    /// Production callers must not use it: [`INPUT_FLUSH_BUDGET`] is weighed between a falsely failed (then duplicated) delivery
+    /// and one stuck agent holding the delivery loop.
+    // T-188: an integration test over a real child widens it so a loaded machine's slow child startup is not a delivery failure.
+    #[doc(hidden)]
+    pub fn with_input_flush_budget(mut self, budget: Duration) -> Self {
+        self.input_flush_budget = budget;
         self
     }
 
@@ -525,7 +538,7 @@ impl AgentSession {
     ///   **are not cancelled** and may go out late, and the upper layer's reparking then delivers
     ///   the same envelope again (two copies in one turn). Removing it needs a cancel verb taking the chunk out of the queue on timeout.
     fn confirm_written(&self) -> Result<(), PtyError> {
-        match self.transport.flush_input(INPUT_FLUSH_BUDGET) {
+        match self.transport.flush_input(self.input_flush_budget) {
             Err(PtyError::Unsupported(_)) => Ok(()),
             other => other,
         }

@@ -9,8 +9,9 @@
 //! It does not look at the caller: the screen is the same for everyone (per-caller filters withdrawn — ADR-0220 decision 4), so this route is not mail and a
 //! mail-blocked credential reads it too (`mcp_server::ControlRoute::is_mail`).
 //! It does not interpret client text: it only picks a `## <id>` section of the daemon's own distribution file and gives it as is — it touches neither the roster's `help`
-//! blob (ADR-0156) nor UI command payloads (ADR-0081). The words `window` · `settings` · `library` are screen names, not UI command names or CLI families; the command names and arguments of those screens exist only in that body's prose.
-//! Six screens, all required (`HelpTopic::ALL`): `library` joined with the library, preset and agent-preset commands (ADR-0386).
+//! blob (ADR-0156) nor UI command payloads (ADR-0081). The words `window` · `settings` · `library` · `peer` are screen names, not UI command names or CLI families; the command names and arguments of those screens exist only in that body's prose.
+//! Seven screens, all required (`HelpTopic::ALL`): `library` joined with the library, preset and agent-preset commands (ADR-0386); `peer` with the
+//! links to this user's other PCs (ADR-0394).
 // ADR-0081
 // ADR-0092
 // ADR-0156
@@ -48,7 +49,7 @@ const ENV_HELP_FILE: &str = "ENGRAM_HELP_FILE";
 /// A markdown heading, not an HTML comment, on purpose: viewers hide the comment form entirely, so the editor saw no section boundary (7KB read as undivided prose). The header title is level 1 (`# `) and does not match this level-2 pattern.
 const SECTION_OPEN: &str = "## ";
 
-/// The section id of the top-level screen; the other five are the screen words as is ([`HelpTopic::section_id`]).
+/// The section id of the top-level screen; the other six are the screen words as is ([`HelpTopic::section_id`]).
 const SECTION_ROOT: &str = "root";
 
 /// The words of the three screens with no family constant (`CLI_GROUP_*`): window, settings and library are called only by full name (`window.list` · `settings.get` · `library.list` · `preset.get`) with no `<family> <verb>` entrance, so family constants would create families the CLI parser does not accept.
@@ -56,6 +57,8 @@ const HELP_TOPIC_WINDOW: &str = "window";
 const HELP_TOPIC_SETTINGS: &str = "settings";
 // ADR-0386
 const HELP_TOPIC_LIBRARY: &str = "library";
+/// The peer screen (`peer.*` — the links to this user's other PCs, ADR-0394): called by full name only, like window and settings.
+const HELP_TOPIC_PEER: &str = "peer";
 
 /// Old screen word → current screen. Accepted only as a request word, not carried in the bounce wording.
 ///
@@ -72,6 +75,7 @@ enum HelpTopic {
     Window,
     Settings,
     Library,
+    Peer,
 }
 
 impl HelpTopic {
@@ -83,6 +87,7 @@ impl HelpTopic {
         HelpTopic::Window,
         HelpTopic::Settings,
         HelpTopic::Library,
+        HelpTopic::Peer,
     ];
 
     fn section_id(self) -> &'static str {
@@ -93,6 +98,7 @@ impl HelpTopic {
             HelpTopic::Window => HELP_TOPIC_WINDOW,
             HelpTopic::Settings => HELP_TOPIC_SETTINGS,
             HelpTopic::Library => HELP_TOPIC_LIBRARY,
+            HelpTopic::Peer => HELP_TOPIC_PEER,
         }
     }
 
@@ -710,6 +716,33 @@ mod tests {
         }
     }
 
+    /// Agents cannot stop the daemon (ADR-0451): no rendered screen, not the raw help file and not the priming names
+    /// `daemon.stop`, and the agent screen says the person stops it from the tray, so an agent asked to stop it passes that on.
+    // ADR-0451
+    #[test]
+    fn no_help_text_offers_an_agent_daemon_stop() {
+        let _env = env_guard();
+        let source = HelpSource::new(repo_root());
+        let priming = std::fs::read_to_string(repo_root().join("builtin/instructions/priming.md"))
+            .expect("the priming file exists");
+        let agent = screen_of(&source, Some(CLI_GROUP_AGENT));
+        for words in [
+            "Agents cannot stop or restart the daemon",
+            "tray (Stop daemon",
+        ] {
+            assert!(agent.contains(words), "{words}: {agent}");
+        }
+        let screens = HelpTopic::ALL
+            .iter()
+            .map(|topic| screen_of(&source, topic.group_word()));
+        for text in [priming, shipped_file()].into_iter().chain(screens) {
+            assert!(
+                !text.contains("daemon.stop"),
+                "an agent daemon stop is offered: {text}"
+            );
+        }
+    }
+
     /// The root screen's library line and the priming's pointer line name the file operations (move · copy · delete ·
     /// restore), so an agent asked to move or delete a library file finds the library screen from either (ADR-0419).
     // ADR-0419
@@ -1001,7 +1034,7 @@ mod tests {
         );
     }
 
-    /// The five screen words each reach their own screen — a word wired to another screen still shows a success envelope, so it checks they differ from each other and the head is its own family.
+    /// The six screen words each reach their own screen — a word wired to another screen still shows a success envelope, so it checks they differ from each other and the head is its own family.
     #[test]
     fn each_group_word_renders_its_own_screen() {
         let _env = env_guard();
@@ -1018,7 +1051,7 @@ mod tests {
             );
             seen.push((word, screen));
         }
-        assert_eq!(seen.len(), 5, "the screen words are five: {seen:?}");
+        assert_eq!(seen.len(), 6, "the screen words are six: {seen:?}");
         let root = screen_of(&source, None);
         for (word, screen) in &seen {
             assert_ne!(*screen, root, "{word} is the same as the top-level screen");

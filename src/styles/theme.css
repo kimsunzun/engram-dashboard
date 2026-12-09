@@ -2,6 +2,12 @@
 :root[data-theme='light'] { --bg: #f5f5f5; --bg-secondary: #fff; --surface-elevated: #ffffff; --text: #1a1a1a; --text-muted: #666; --border: #ccc; --accent: #0066cc; --status-running: #1a7f37; /* active (Running) glyph color — green readable on the light bg (github-light family, ADR-0062 color revision) */ --status-blocked: #9a6700; /* warning color for an item that cannot be opened due to its last failure — amber readable on the light bg (ADR-0173) */ --scrollbar-thumb: rgba(0, 0, 0, 0.28); /* dark translucent thumb on the light bg */ --status-danger: #cf222e; /* danger — red readable on the light bg (github-light family) */ --vendor-claude: #d97757; --vendor-codex: var(--text-muted); /* the dark theme's light gray is invisible on a white bg */ }
 :root[data-theme='e-ink']  { --bg: #ffffff; --bg-secondary: #f0f0f0; --surface-elevated: #f0f0f0; --text: #000000; --text-muted: #444; --border: #000; --accent: #000; --status-running: var(--text-muted); /* e-ink neutralizes color — Running is also muted (neutral), leaving only the shape (keeps the ADR-0062 e-ink intent, exception to the color revision) */ --status-blocked: var(--text); /* e-ink neutralizes color — the forbidden marker uses the body color so only the shape remains */ --scrollbar-thumb: rgba(0, 0, 0, 0.32); /* dark translucent thumb on the white high-contrast bg (e-ink emphasis) */ --status-danger: var(--text); --vendor-claude: var(--text); --vendor-codex: var(--text); /* e-ink neutralizes color — danger is told apart by bar shape, company by icon shape */ }
 
+/* Native scrollbars and form controls a slot draws itself follow the theme through `color-scheme: var(--color-scheme)` on that slot
+   (the settings slot) — WebView2 draws them light unless told the scheme. e-ink is a light scheme. */
+:root[data-theme='dark']  { --color-scheme: dark; }
+:root[data-theme='light'] { --color-scheme: light; }
+:root[data-theme='e-ink']  { --color-scheme: light; }
+
 /* Tab bar (ADR-0295 decision 1 · ADR-0298 — Chrome style, user decision 2026-10-19) — the bar is one step darker than the content surface (--bg), and the active tab is
    the same surface as the content so it flows into the canvas below. Inactive tabs are not filled, only separators; hover is a rounded faint surface. edge = a 1px line under the bar (broken only
    where the active tab covers it).

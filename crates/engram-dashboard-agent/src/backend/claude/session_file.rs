@@ -224,7 +224,9 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("engram-tracker-test-{name}"));
+        // The pid keeps runs from other worktrees on this PC out of each other's folder (one run's setup wipes the folder).
+        let dir =
+            std::env::temp_dir().join(format!("engram-tracker-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir

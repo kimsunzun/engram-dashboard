@@ -7,7 +7,7 @@
 //! ## Wiring
 //! The caller is the connection driver (`connection.rs` `accept_inbound`, for a daemon `CommandRequest`); the wire frames are `AgentEvent::CommandRequest` (daemon → shell) and `AgentCommand::CommandOutcome` (shell → daemon). The shell's own names go onto the daemon's roster on every connect (`connection.rs` `register_commands`, packet = [`registration_command`]). The sending side exists too — the daemon finds the owner in its registry and writes the envelope onto that connection (`engram_dashboard_daemon::command_delivery` · ADR-0154); a name not in the shell table goes one hop further down to the webview ([`ViewCommandPort`] · real = `crate::view_commands`).
 //!
-//! The opposite direction does not reach yet: the reply of the daemon→shell round trip (`AgentEvent::CommandReply`) is not separated by the webview's `handleEvent` (`src/api/protocolClient.ts`), so the promise of a webview-issued command does not resolve (source of truth: the `AgentEvent::CommandReply` comment of `engram_dashboard_protocol`) — a separate bridge from this module's daemon→shell direction.
+//! The opposite direction (a webview-issued bus command) is a separate bridge, not this module: the webview's `handleEvent` (`src/api/protocolClient.ts`) settles that command's promise on `AgentEvent::CommandReply` (`settleCommandReply`; source of truth: the `AgentEvent::CommandReply` comment of `engram_dashboard_protocol`).
 //!
 //! Verified in `tests/layout_commands.rs` (drives the receiver, the outcome writer and the registration packet without a connection; its residue list is canonical) and `connection/tests.rs` (the driver's arm on a memory network).
 // ADR-0155

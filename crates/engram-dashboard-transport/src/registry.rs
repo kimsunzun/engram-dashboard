@@ -211,11 +211,11 @@ impl<W: Wire> Registry<W> {
     ///
     /// ★Removes itself from the registry when it ends★ — after dropping the channel, before teardown waits for the receiver end; a newer same-name peer is left alone;
     /// also on abnormal end and when it ends at its first poll (the supervisor starts after raising). ★Not in the generation table★ (the tag is new per connection —
-    /// TRD 3 §3-1 ① `conn-<ConnId>`): the counter is the table's, the replaced handle's, or new, and generations restart from 1 for a tag never `add`ed and absent
+    /// the daemon labels `accepted-<n>`, `link/server.rs`): the counter is the table's, the replaced handle's, or new, and generations restart from 1 for a tag never `add`ed and absent
     /// (receiving tags are assumed not reused).
     ///
     /// ★The upgrade permit ([`crate::ConnPermit`]) is released on entering the operating phase★, or where the channel is dropped if it never does (before the receiver end
-    /// drains — TRD 3 §5 14); it also covers the not-yet-existing auth-wait permit's role (3-3 U4).
+    /// drains — TRD 3 §5 14); it also covers the auth wait (there is no separate auth-wait permit).
     /// After [`Registry::close_all`] it is not registered and closes before the
     /// handshake with [`CloseCode::GOING_AWAY`], without reading or writing the channel.
     pub fn attach_with_policy(

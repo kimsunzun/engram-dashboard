@@ -1,4 +1,5 @@
-//! The WMI call of [`super::spawn_outside_job`] — pairing COM initialization with its release · `Win32_Process.Create`. The classification
+//! The WMI call of [`super::spawn_outside_job`] — pairing COM initialization with its release · `Win32_Process.Create` and its
+//!   `ReturnValue` · `ProcessId` answer. The classification
 //!   of the initialization result ([`classify_com_init`]) is an OS-independent rule compiled and tested on
 //! every OS; the rest is Windows only.
 // ADR-0266, ADR-0271
@@ -50,10 +51,21 @@ impl Drop for ComGuard {
     }
 }
 
-/// Returns `ReturnValue` without raising it as an error — deciding on it is the caller's job; `u32::MAX` if the answer object or value
-///   cannot be obtained. `create_flags` = `None` passes no startup information (`ProcessStartupInformation`).
+/// What one `Win32_Process.Create` call answered.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) struct Created {
+    /// `ReturnValue`, not raised as an error — deciding on it is the caller's job; `u32::MAX` if the answer object or value cannot
+    ///   be obtained.
+    pub(super) rv: u32,
+    /// The `ProcessId` out-parameter — `None` when the answer carries none.
+    pub(super) pid: Option<u32>,
+    /// The precise system clock read as soon as the call returned (scale of [`crate::process::process_creation_time`]).
+    pub(super) returned_at: u64,
+}
+
+/// `create_flags` = `None` passes no startup information (`ProcessStartupInformation`).
 #[cfg(windows)]
-pub(super) fn create(exe: &Path, create_flags: Option<i32>) -> Result<u32, DetachedSpawnError> {
+pub(super) fn create(exe: &Path, create_flags: Option<i32>) -> Result<Created, DetachedSpawnError> {
     // Interface trait — needed for startup_inst.cast::<IUnknown>() (embedding the embedded object as a VARIANT).
     use windows::core::{Interface, BSTR, VARIANT};
     use windows::Win32::System::Com::{
@@ -183,17 +195,31 @@ pub(super) fn create(exe: &Path, create_flags: Option<i32>) -> Result<u32, Detac
                 None,
             )
             .map_err(hresult_err)?;
+        // ADR-0445: read before anything else, so our own process is never created after it.
+        let returned_at = crate::process::precise_now();
 
-        let rv = match out {
-            Some(out) => read_u32_prop(&out, "ReturnValue").unwrap_or(u32::MAX),
-            None => u32::MAX,
+        let (rv, pid) = match out {
+            Some(out) => (
+                read_u32_prop(&out, "ReturnValue").unwrap_or(u32::MAX),
+                read_u32_prop(&out, "ProcessId"),
+            ),
+            None => (u32::MAX, None),
         };
-        Ok(rv)
+        Ok(Created {
+            rv,
+            pid,
+            returned_at,
+        })
     }
 }
 
+/// No WMI here — only the diagnostic raw call (`wmi_create_raw`, `test-support`) reaches this; unix launches without WMI (ADR-0430).
 #[cfg(not(windows))]
-pub(super) fn create(_exe: &Path, _create_flags: Option<i32>) -> Result<u32, DetachedSpawnError> {
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
+pub(super) fn create(
+    _exe: &Path,
+    _create_flags: Option<i32>,
+) -> Result<Created, DetachedSpawnError> {
     Err(DetachedSpawnError::Io(io::ErrorKind::Unsupported.into()))
 }
 
@@ -209,7 +235,7 @@ unsafe fn read_u32_prop(
     use windows::core::{BSTR, VARIANT};
     let mut value = VARIANT::default();
     obj.Get(&BSTR::from(name), 0, &mut value, None, None).ok()?;
-    // ReturnValue is VT_I4 — windows-core's TryFrom<&VARIANT> for u32 handles the conversion.
+    // ReturnValue and ProcessId are VT_I4 — windows-core's TryFrom<&VARIANT> for u32 handles the conversion; an empty (VT_NULL) value fails it.
     u32::try_from(&value).ok()
 }
 

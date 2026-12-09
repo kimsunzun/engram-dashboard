@@ -679,7 +679,7 @@ describe('WsTransport B-1: ensureReady (attach-only) / start (spawn) split (ADR-
     expect(t.connectionState).toBe('down')
   })
 
-  it('only start calls discover_daemon (causes spawn) — commands do not call it', async () => {
+  it('only start calls discover_daemon — commands do not call it', async () => {
     const t = new WsTransport({ authToken: TEST_TOKEN })
     await connect(t) // = start()
     expect(invokeMock).toHaveBeenCalledTimes(1)
@@ -700,12 +700,12 @@ describe('WsTransport B-1: ensureReady (attach-only) / start (spawn) split (ADR-
     await Promise.resolve()
     const er = t.ensureReady()
     await er // Already connected → resolves immediately
-    // ★No-spawn kept★: the attach path never calls discover_daemon (which triggers a spawn); read_daemon_info (no-spawn re-query, ADR-0021 hot-swap tracking) may be called during reconnect (allowed).
+    // ★Attach path kept★: the attach path never calls discover_daemon (start's lookup); read_daemon_info (the re-query, ADR-0021 hot-swap tracking) may be called during reconnect (allowed).
     expect(invokeMock).not.toHaveBeenCalledWith('discover_daemon')
     t.close()
   })
 
-  it('reconnect must not discover_daemon (spawn) — it attaches to the current daemon by re-querying read_daemon_info (no-spawn)', async () => {
+  it('reconnect must not discover_daemon — it attaches to the current daemon by re-querying read_daemon_info', async () => {
     const t = new WsTransport({ authToken: TEST_TOKEN })
     const ws1 = await connect(t)
     expect(invokeMock).toHaveBeenCalledTimes(1) // Only the first discover, once
@@ -777,7 +777,7 @@ describe('WsTransport B-1: ensureReady (attach-only) / start (spawn) split (ADR-
     }
     await vi.advanceTimersByTimeAsync(11000)
 
-    // ★No-spawn kept★: read_daemon_info (no-spawn) may be called to follow a dead daemon, but discover_daemon (which triggers a spawn) is 0 calls to the end — the daemon does not come back and it settles at 'down'.
+    // ★Attach path kept★: read_daemon_info may be called to follow a dead daemon, but discover_daemon (start's lookup) is 0 calls to the end — the daemon does not come back and it settles at 'down'.
     expect(invokeMock).not.toHaveBeenCalledWith('discover_daemon')
     expect(t.connectionState).toBe('down')
     t.close()

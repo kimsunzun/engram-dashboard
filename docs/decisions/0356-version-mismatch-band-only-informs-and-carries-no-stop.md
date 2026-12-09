@@ -1,7 +1,7 @@
 # ADR-0356: Version-mismatch band only informs and carries 「다시 연결」, no stop button
 
-- Status: Accepted (2026-11-10, basis: user decision 2026-11-10 「높고 낮은거 빼고 안내만해. 데몬은 알아서 끄라고하고. 나중에 업데이트 시스템에서 자세히 다루면 될듯」 · 「ㅇㅇ 그냥 다시연결로해. 끄기 말고. 그게 좋아보이네」)
-- Related: Amends ADR-0344 (the stop button of the band in decisions 1 through 4) · Amends ADR-0350 (the stop button on the version-mismatch band in decision 1) · ADR-0345 (「다시 연결」 on the disconnected band — the same button now also sits on the version band) · ADR-0342 (version mismatch shown on the connection-failure surface) · `docs/tracking.md` T-84 (update system)
+- Status: Accepted (2026-11-10, basis: user decision 2026-11-10 「높고 낮은거 빼고 안내만해. 데몬은 알아서 끄라고하고. 나중에 업데이트 시스템에서 자세히 다루면 될듯」 · 「ㅇㅇ 그냥 다시연결로해. 끄기 말고. 그게 좋아보이네」) · partly replaced by ADR-0442 (decision 4 LLM stop and the daemon_shutdown line in Consequences)
+- Related: Amends ADR-0344 (the stop button of the band in decisions 1 through 4) · Amends ADR-0350 (the stop button on the version-mismatch band in decision 1) · ADR-0345 (「다시 연결」 on the disconnected band — the same button now also sits on the version band) · ADR-0342 (version mismatch shown on the connection-failure surface) · `docs/tracking.md` T-84 (update system) · Amended by ADR-0442 (decision 4 LLM stop and the daemon_shutdown line in Consequences)
 
 ## Context
 

@@ -1,6 +1,7 @@
 # S42 TRD — Unix port, part 1
 
 - Status: edition 6 · 2026-11-29 (round-4 review fixes) · ADR-0430 (amends ADR-0266 decision 7) · ADR-0397 (probe), ADR-0230 / ADR-0266 (platform neutrality)
+- Implemented (2026-12-02). Decisions made while coding: ADR-0434.
 
 ## Scope and PRD relation
 

@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use engram_dashboard_platform::fs::{retry_busy, Retry};
+use engram_dashboard_platform::fs::{retry_busy_with, Retry};
 use uuid::Uuid;
 
 use super::ProbeError;
@@ -81,14 +81,22 @@ const DELETE_RETRY: Retry = Retry {
     pause: Duration::from_millis(10),
 };
 
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        // ADR-0291: a missing folder is success, and an error that is not a lock is not retried.
-        let outcome = retry_busy(DELETE_RETRY, || match fs::remove_dir_all(&self.path) {
+/// Deletes the scratch folder at `path` within [`DELETE_RETRY`], calling `pause` before each retry.
+// ADR-0291: a missing folder is success, and an error that is not a lock is not retried.
+fn remove_scratch(path: &Path, pause: impl FnMut(Duration)) -> io::Result<()> {
+    retry_busy_with(
+        DELETE_RETRY,
+        || match fs::remove_dir_all(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
-        });
-        if let Err(err) = outcome {
+        },
+        pause,
+    )
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        if let Err(err) = remove_scratch(&self.path, std::thread::sleep) {
             tracing::debug!(path = %self.path.display(), "scratch folder delete failed — the sweep at startup will collect it: {err}");
         }
     }
@@ -229,35 +237,43 @@ mod tests {
             "the condition under which the delete must fail was not set up"
         );
 
+        // Cleanup is left to `TempRoot`, which ignores errors — a scanner reopening the file right after
+        //   this close can fail an immediate delete.
         drop(locked);
-        fs::remove_dir_all(&path).expect("cleanup");
     }
 
-    /// If the lock is released soon during drop, the retried delete succeeds — the case where a grandchild lets go of the working folder a
-    ///   little late.
+    /// A delete that fails while another handle holds a file inside succeeds on a retry once that handle is closed — the case where a
+    ///   grandchild lets go of the working folder a little late.
     #[cfg(windows)]
     #[test]
-    fn drop_retries_a_delete_that_fails_only_briefly() {
+    fn remove_scratch_retries_a_delete_that_fails_only_briefly() {
         use std::os::windows::fs::OpenOptionsExt;
 
         let root = TempRoot::new("scratch-brief-lock");
         let scratch = ScratchDir::create(root.path()).expect("create");
         let path = scratch.path().to_path_buf();
-        let locked = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .share_mode(0)
-            .open(path.join("held.txt"))
-            .expect("exclusive open");
-        let release = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(40));
-            drop(locked);
-        });
+        let mut locked = Some(
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .share_mode(0)
+                .open(path.join("held.txt"))
+                .expect("exclusive open"),
+        );
+        let mut pauses = 0usize;
 
-        drop(scratch);
-        release.join().expect("release the lock");
+        // The first pause closes the handle on this thread, so the next attempt starts only after the close returned.
+        let outcome = remove_scratch(&path, |pause| {
+            pauses += 1;
+            match locked.take() {
+                Some(file) => drop(file),
+                None => thread::sleep(pause),
+            }
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
         assert!(!path.exists(), "still there after the lock was released");
+        assert!(pauses >= 1, "the first delete did not hit the lock");
     }
 
     #[test]

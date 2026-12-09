@@ -89,6 +89,8 @@ use engram_dashboard_agent::types::{
     OutputSink, SinkError, SinkId, StatusSink,
 };
 use engram_dashboard_base::testing::wait_until;
+use engram_dashboard_platform::process::ProcessIdentity;
+use engram_dashboard_platform::testing::{HeldProcess, Pin};
 
 // ── Question table ───────────────────────────────────────────────────────────────────
 
@@ -1782,48 +1784,84 @@ fn private_modes(raw: &[u8]) -> Vec<String> {
     out
 }
 
-/// Every live descendant PID under `root` (excluding root itself).
-fn descendants(root: u32) -> Vec<u32> {
-    let mut out: Vec<u32> = Vec::new();
-    let mut frontier = vec![root];
-    while let Some(p) = frontier.pop() {
-        for c in engram_dashboard_platform::process::child_pids(p) {
-            if !out.contains(&c) {
-                out.push(c);
-                frontier.push(c);
-            }
-        }
-    }
-    out
+/// Every live descendant under `root` (excluding root itself), by identity. ★Not a raw ppid walk★: Windows keeps a dead parent's PID as
+///   its children's ppid, so when a tree process reuses that PID, older unrelated processes look like its children (T-115 — a `vctip.exe`
+///   born before the run). `subtree` keeps only processes born after their parent.
+fn descendants(root: ProcessIdentity) -> Vec<ProcessIdentity> {
+    engram_dashboard_platform::process::subtree(root.pid, root.start_time)
+        .into_iter()
+        .filter(|d| *d != root)
+        .collect()
 }
 
-fn pid_alive(pid: u32) -> bool {
-    engram_dashboard_platform::process::pid_alive(pid)
+/// The identity of a live PID — `None` once it is gone or unreadable.
+fn identity(pid: u32) -> Option<ProcessIdentity> {
+    engram_dashboard_platform::process::process_creation_time(pid)
+        .map(|start_time| ProcessIdentity { pid, start_time })
 }
 
-/// Everything among `known` and `root` that is still alive — ★walks again under what is alive★ to catch descendants born **after** the
-///   preceding enumeration.
+fn pids(list: &[HeldProcess]) -> Vec<u32> {
+    list.iter().map(HeldProcess::pid).collect()
+}
+
+/// The PIDs of everything among `known`, `root` and their descendants found now that has not exited — ★walks again under what is
+///   alive★ to catch descendants born **after** the preceding enumeration, pinning each one it finds.
 ///
 /// ★Re-checking the snapshot is not enough★: a grandchild born after the enumeration just before shutdown **survives with nobody
 ///   looking**, and Q10 ("is the tree empty") would go green through that hole.
 /// ★Remaining limit★: an orphan whose parent already died is not found by this walk — it sees only descendants with an unbroken chain.
-fn alive_survivors(root: u32, known: &[u32]) -> Vec<u32> {
-    let mut seen: Vec<u32> = std::iter::once(root).chain(known.iter().copied()).collect();
+/// ★Unreadable entries★: `subtree` leaves out a child whose start time cannot be read (it cannot be ordered against its parent) — the
+///   class that produced the false survivors (other-user / SYSTEM processes under a reused PID, T-115 · T-145); the tree's own
+///   processes run as the test user and are expected to stay readable. Every entry is judged through its pinned handle
+///   (`HeldProcess`): the PID cannot be reused while held, and a held entry that turns unreadable still answers "exited" exactly.
+///   An entry found by the walk that is already gone is not counted. ★One that cannot be pinned for any other reason counts as a
+///   survivor for this poll only★ (not kept in `found`): after shutdown PIDs are being freed, so a child can die and its PID go to a
+///   SYSTEM / other-user process between the walk's start-time read and the pin (access denied). A reused PID drops out of the next
+///   walk; a real survivor that cannot be pinned fails every poll until the deadline, so the check still fails closed.
+/// ★`found` is owned by the caller and kept across polls★: a descendant pinned in one poll stays pinned and checked in every later
+///   one, even after its parent exits and the walk no longer reaches it.
+fn alive_survivors(
+    root: &HeldProcess,
+    known: &[HeldProcess],
+    found: &mut Vec<HeldProcess>,
+) -> Vec<u32> {
+    let fixed: Vec<&HeldProcess> = std::iter::once(root).chain(known).collect();
+    let mut unpinned: Vec<u32> = Vec::new();
     let mut i = 0usize;
-    while i < seen.len() {
-        let p = seen[i];
+    while i < fixed.len() + found.len() {
+        let p = fixed
+            .get(i)
+            .copied()
+            .unwrap_or_else(|| &found[i - fixed.len()]);
         i += 1;
-        if !pid_alive(p) {
+        if p.exited() {
             continue;
         }
-        for c in descendants(p) {
-            if !seen.contains(&c) {
-                seen.push(c);
+        let parent = p.identity();
+        for c in descendants(parent) {
+            let held = fixed
+                .iter()
+                .copied()
+                .chain(found.iter())
+                .any(|h| h.identity() == c);
+            if held || unpinned.contains(&c.pid) {
+                continue;
+            }
+            match HeldProcess::pin(c) {
+                Pin::Held(h) => found.push(h),
+                Pin::Gone => {}
+                // Not printed per poll (every 20 ms) — a real survivor shows up in the final assertion's PID list.
+                Pin::Failed(_) => unpinned.push(c.pid),
             }
         }
     }
-    seen.retain(|p| pid_alive(*p));
-    seen
+    fixed
+        .into_iter()
+        .chain(found.iter())
+        .filter(|h| !h.exited())
+        .map(HeldProcess::pid)
+        .chain(unpinned)
+        .collect()
 }
 
 // ── Q1 — does it launch under a real PTY (★gate★) ────────────────────────────────────
@@ -2388,16 +2426,23 @@ fn q10_shutdown_empties_the_process_tree() {
         assert!(s.wait_first_bytes(), "{}: no first byte", row.name);
         s.wait_quiet();
 
-        let root = s.child_pid.expect("did not get the PTY's direct child PID");
+        let root_pid = s.child_pid.expect("did not get the PTY's direct child PID");
+        let root = identity(root_pid)
+            .and_then(|id| HeldProcess::pin(id).unless_gone())
+            .expect(
+            "the PTY's direct child is readable and pinned (only Windows implements the start-time reader and the pin)",
+        );
         // The Job Object is assigned the direct child (`cmd.exe`); the real CLI is its grandchild·great-grandchild. That depth must be
         //   checked to exist first so "the tree is empty" is not an empty assertion.
         // ★The seen list is **accumulated as a union**★ — a single snapshot would drop a middle link born and dead in between, and even if
         //   its child remains nobody looks.
-        let mut tree_before: Vec<u32> = Vec::new();
+        let mut tree_before: Vec<HeldProcess> = Vec::new();
         let deep = wait_until(Duration::from_secs(15), || {
-            for p in descendants(root) {
-                if !tree_before.contains(&p) {
-                    tree_before.push(p);
+            for p in descendants(root.identity()) {
+                if !tree_before.iter().any(|h| h.identity() == p) {
+                    if let Some(h) = HeldProcess::pin(p).unless_gone() {
+                        tree_before.push(h);
+                    }
                 }
             }
             !tree_before.is_empty()
@@ -2411,16 +2456,19 @@ fn q10_shutdown_empties_the_process_tree() {
         // ★Enumerate again — do not re-check only the old snapshot★: a grandchild born **after** the enumeration above is not in the snapshot,
         //   so looking only at the list again goes green with it surviving.
         let mut alive_after: Vec<u32> = Vec::new();
+        let mut found_after: Vec<HeldProcess> = Vec::new();
         let gone = wait_until(Duration::from_secs(10), || {
-            alive_after = alive_survivors(root, &tree_before);
+            alive_after = alive_survivors(&root, &tree_before, &mut found_after);
             alive_after.is_empty()
         });
         let status_after = s.core.status();
 
         println!(
-            "[Q10 {}] root={root} descendants={tree_before:?} · shutdown {shutdown_took:?} → \
-             join_pump {join_took:?} · alive={alive_after:?} · status {status_before:?} → {status_after:?}",
-            row.name
+            "[Q10 {}] root={root_pid} descendants={:?} · shutdown {shutdown_took:?} → \
+             join_pump {join_took:?} · alive={:?} · status {status_before:?} → {status_after:?}",
+            row.name,
+            pids(&tree_before),
+            alive_after
         );
         assert!(
             deep || !cfg!(windows),
@@ -2429,9 +2477,10 @@ fn q10_shutdown_empties_the_process_tree() {
         );
         assert!(
             gone,
-            "{}: {alive_after:?} is still alive after shutdown — ★§3-5 gate★ this is not a regression but \
+            "{}: {:?} is still alive after shutdown — ★§3-5 gate★ this is not a regression but \
              a violation of the **first verb** of the kill causality (ADR-0001), so the Job Object placement must be looked at again",
-            row.name
+            row.name,
+            alive_after
         );
 
         // ── From here on is the second verb ──────────────────────────────────────────────────

@@ -86,14 +86,20 @@ async fn a_real_socket_peer_shakes_hands_in_two_steps_and_round_trips_a_request(
 /// (external fact): with no listening socket a connection is refused without being established ([`refusal_of`] re-measures it each time), and the live bind stops anyone else taking the number (measured on Windows 11: an
 /// ordinary bind got `AddrInUse` (10048), a forced `SO_REUSEADDR` bind `PermissionDenied` (10013)). ★Do not go back to 「open and close right away」★ — someone else could take the number, accept TCP and cut during the upgrade;
 /// that too comes up `Unreachable` with **`os error 10054`** (same number for FIN or RST), so an assertion on `os error` alone would pass that branch — which is why [`refusal_of`] pins the number too.
-fn unlistened_port() -> (TcpSocket, SocketAddr) {
+/// ★macOS: port 1, nothing held★ (external fact): there a SYN to a bound socket that is not listening is dropped, not refused (the dial
+/// times out, `os error 60`), so the held socket gives no refusal. Port 1 is privileged — nobody can take it between the measurement and
+/// the dial without root — and nothing listens on it on CI runners; if something does, [`refusal_of`] fails loudly instead of passing.
+fn unlistened_port() -> (Option<TcpSocket>, SocketAddr) {
+    if cfg!(target_os = "macos") {
+        return (None, "127.0.0.1:1".parse().expect("address syntax"));
+    }
     let socket = TcpSocket::new_v4().expect("v4 socket");
     socket
         .bind("127.0.0.1:0".parse().expect("address syntax"))
         .expect("bind");
     let addr = socket.local_addr().expect("local_addr");
     assert_ne!(addr.port(), 0);
-    (socket, addr)
+    (Some(socket), addr)
 }
 
 /// Measures the refusal that address gives **right now** as `os error N` (the measuring confirms 「nobody is listening」). ★The number is measured each time, not hard-coded★ — it differs per platform (Windows 10061 · Linux 111 ·

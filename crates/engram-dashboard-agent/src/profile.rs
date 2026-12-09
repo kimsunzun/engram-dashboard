@@ -34,6 +34,9 @@ pub enum AgentOutputFormat {
 /// ★Name collision★ — `protocol::AgentCommand` is a different thing (the wire command sent to the daemon). Wire mirror =
 ///   `protocol::AgentSpawnCommand`;
 /// frontend mirror = the same-named type in `src/api/types.ts`.
+///
+/// A new variant makes an older build treat agent-profiles.json as damaged — it copies it to .corrupt and overwrites it with an
+///   empty list on first save; bump the PROFILES schema_version so an older build refuses instead (persistence/mod.rs, ADR-0291).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum AgentCommand {

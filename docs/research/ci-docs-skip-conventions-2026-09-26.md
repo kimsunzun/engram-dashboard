@@ -2,7 +2,7 @@
 
 - **Status:** final — reflects 2 adversarial reviews (Codex report review FIX · doc-aware document review FIX). Decision = keep ADR-0232 (settings unchanged); only the wording of its grounds was trimmed to match this report. **One user decision pending** — whether to add the two 「거부 후보」 below (third-party detection action · `[skip ci]`) to ADR-0232's rejected alternatives.
 - **Method:** `/research` medium · design-decision mode. 3 collection tracks in parallel (① the workflow files of real repositories ② GitHub behavior and pitfalls ③ the rationale for choosing include/exclude lists · the case where docs are test inputs) → main checked the load-bearing quotes against the original files (grounding) → cross-family (Codex) adversarial review.
-- **Trigger:** After ADR-0232 (a push or PR that changes only docs paths does not launch CI) was decided, the user asked 「보통 그렇게 하나」. It is also the survey planned by the to-do (`docs/todo/ci-scope.md`) that was deleted when that ADR was decided.
+- **Trigger:** After ADR-0232 (a push or PR that changes only docs paths does not launch CI) was decided, the user asked 「보통 그렇게 하나」. It is also the survey planned by the to-do (`ci-scope` in the former todo list) that was deleted when that ADR was decided.
 - **Confidence legend:** **certain** = checked against original files or official docs and two or more independent sources · **likely** = checked but one source, or a necessary reading of the docs · **uncertain** = could not check / inference.
 - **Reference point in time:** each repository's default branch, viewed 2026-09-26. The SHA in the table is the first 12 digits of the HEAD the collector read.
 

@@ -7,13 +7,15 @@
 //!   direct child (order: [`new_group_with`] doc). Both cover only spawn **failure**; ending after the path stands is the path's
 //!   `shutdown()` kill causality (ADR-0001), and on success the guard is released ending nothing. The placement is measured by the source test
 //!   `the_guard_is_armed_and_the_child_adopted_first_after_spawn` (no seam to inject a failure).
-//! ★A descendant spawned before adoption is ended on no path — this module does not close the gap★: all three spawn awake and then adopt,
-//!   so a grandchild the direct child (`cmd.exe`) already spawned is outside the group (platform `group` `adopt` doc); on success closing
-//!   the path does not end it
+//! ★On Windows a descendant spawned before adoption is ended on no path — this module does not close the gap★: all three spawn awake and
+//!   then adopt, so a grandchild the direct child (`cmd.exe`) already spawned is outside the Job (platform `group` `adopt` doc); on
+//!   success closing the path does not end it
 //!   (`KILL_ON_JOB_CLOSE`), on failure the guard ends only the direct child, and the same when adoption itself fails. Closing it = spawn
 //!   suspended (stdio · codex only — portable-pty has no such route), out of scope (TRD
 //!   `docs/process/S21-crate-boundaries/trd-A-data-file-unification.md` §3-7 ·
-//!   `docs/tracking.md` T-53).
+//!   `docs/tracking.md` T-53). Unix has no such gap: the direct child leads its own process group from exec (pipe paths via platform
+//!   `spawn::prepare_group_member`, the pty path via portable-pty's session), so everything it spawns is born in the group adoption
+//!   records (ADR-0430).
 // ADR-0291
 
 use std::io::{self, BufRead, BufReader};
@@ -23,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use engram_dashboard_base::logging::mask_secrets;
 use engram_dashboard_platform::group::GroupOwner;
-use engram_dashboard_platform::spawn::hide_console_window;
+use engram_dashboard_platform::spawn::{hide_console_window, prepare_group_member, release_child};
 
 use crate::output_core::OutputCore;
 use crate::types::{CommandSpec, PtyError};
@@ -88,8 +90,8 @@ const REAP_POLL: Duration = Duration::from_millis(10);
 /// ★Ends the direct child only — the group ends descendants★: on Windows claude · codex run as `cmd.exe /c <CLI>` (platform
 ///   `console_command`), so the real CLI is a grandchild. The step after arming is [`new_group_with`]: a failure after adoption ends
 ///   descendants spawned after adoption
-///   via the group and the direct child again via this guard (harmless if already ended). Descendants spawned before adoption · a failed
-///   adoption · an OS without groups (outside Windows) end only the direct child (module doc).
+///   via the group and the direct child again via this guard (harmless if already ended). Descendants spawned before adoption (Windows) ·
+///   a failed adoption end only the direct child (module doc).
 /// ★Do not find and end descendants by pid★ — `taskkill /T` (platform `process::kill_tree`) builds the tree from parent pids alone without
 ///   start time, so where processes carrying a dead parent's pid are common (measured 2026-10-10 · U7 review) it kills even a stranger's
 ///   tree under a reused
@@ -164,7 +166,8 @@ impl<C: Reap> Drop for ChildGuard<C> {
 ///   [`Reap`] doc).
 /// Failure-path cleanup — the caller's locals drop in reverse declaration order, guard declared first:
 ///   - A later step fails: the group owner drops first and the Job closes, so the OS ends the adopted child and descendants spawned after
-///   adoption (`KILL_ON_JOB_CLOSE`); then the guard ends the direct child again (harmless) and reaps it.
+///   adoption (`KILL_ON_JOB_CLOSE`; unix: the owner's drop signals the child's process group); then the guard ends the direct child
+///   again (harmless) and reaps it.
 ///   - This fails: no group (the empty group drops inside) — the guard ends only the direct child.
 // ADR-0291
 pub(crate) fn new_group_with(pid: Option<u32>) -> Result<GroupOwner, PtyError> {
@@ -175,11 +178,52 @@ pub(crate) fn new_group_with(pid: Option<u32>) -> Result<GroupOwner, PtyError> {
     Ok(group)
 }
 
+/// A spawned std `Child` that is released through platform `spawn::release_child` once its last owner lets go of it — std's `Child`
+///   never waits on drop, so on unix a child that ends after the path finalized (it closed stdout first, so the pump's `try_wait`
+///   found it running) would stay a zombie until the daemon exits. Unix: a running child goes to a waiter thread — the group owner
+///   dropped with the same path ends it (the owner is the path's last field, so it drops right after) and the waiter reaps it then;
+///   an ended one (or one `shutdown`'s kill + wait reaped — std caches that status) is reaped at once, keeping the
+///   reap-then-terminate order. Windows: a plain drop, as before.
+// ADR-0434
+pub(crate) struct ReapingChild(Option<Child>);
+
+impl ReapingChild {
+    pub(crate) fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+}
+
+impl std::ops::Deref for ReapingChild {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        self.0.as_ref().expect("the child is held until drop")
+    }
+}
+
+impl std::ops::DerefMut for ReapingChild {
+    fn deref_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("the child is held until drop")
+    }
+}
+
+impl Drop for ReapingChild {
+    fn drop(&mut self) {
+        let Some(child) = self.0.take() else {
+            return;
+        };
+        let pid = child.id();
+        // Only unix can fail here (Windows only drops it), so Windows logs nothing new.
+        if let Err(e) = release_child(child) {
+            tracing::warn!(pid, "child reap: the child stays unreaped: {e}");
+        }
+    }
+}
+
 /// What [`spawn_piped`] hands over — the child in the group and its three pipes. ★No guard from here on★ — the receiving path moves it
-///   into its own field with no failable step. Dropping this on Windows drops the group owner too and ends the members; without groups
-///   (outside Windows) the child keeps running.
+///   into its own field with no failable step. Dropping this drops the group owner too and ends the members (Windows: the Job closes;
+///   unix: the owner's drop signals the group — ADR-0430).
 pub(crate) struct PipedChild {
-    pub(crate) child: Child,
+    pub(crate) child: ReapingChild,
     pub(crate) stdin: Option<ChildStdin>,
     pub(crate) stdout: Option<ChildStdout>,
     pub(crate) stderr: Option<ChildStderr>,
@@ -204,6 +248,8 @@ pub(crate) fn spawn_piped(spec: &CommandSpec, what: &str) -> Result<PipedChild, 
 
     // A headless background process — the daemon may be a windowless process, so the cmd.exe shim opens a new console.
     hide_console_window(&mut cmd);
+    // ADR-0430: unix adopts only a child that leads its own process group.
+    prepare_group_member(&mut cmd);
 
     let child = cmd
         .spawn()
@@ -217,7 +263,7 @@ pub(crate) fn spawn_piped(spec: &CommandSpec, what: &str) -> Result<PipedChild, 
     let stderr = child.stderr.take();
 
     Ok(PipedChild {
-        child: guard.into_inner(),
+        child: ReapingChild::new(guard.into_inner()),
         stdin,
         stdout,
         stderr,

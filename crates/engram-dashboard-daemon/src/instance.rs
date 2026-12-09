@@ -1,10 +1,10 @@
-//! Single-instance guard — holds the data folder's `daemon.json` with a restricted share mode (ADR-0135).
+//! Single-instance guard — holds the data folder's `daemon.json`: on Windows with a restricted share mode (ADR-0135), on unix with an exclusive `flock` (ADR-0430).
 //!
 //! Only one daemon per data folder may run. The decision is obtaining a read+write handle to that folder's connection file — if obtained, the folder is ours; if not, someone else holds it or a third party is interfering.
 //!
 //! ★The file we hold = the file the client reads (ADR-0135 decision 1)★: with a separate lock file, deleting the data folder while the daemon runs would leave only the undeletable lock file and lose the address — the client can neither connect nor shut it down, and a new daemon is blocked by the lock. ★Do not split it into two files again.★
 //!
-//! ## Share mode = allow reads only (`FILE_SHARE_READ` = 1 — platform's `fs::open_deny_write`)
+//! ## Windows: share mode = allow reads only (`FILE_SHARE_READ` = 1 — platform's `fs::open_deny_write`)
 //!
 //! Measured:
 //! - A second daemon's read+write open → `ERROR_SHARING_VIOLATION` (32). This is all of the exclusion: arbitration applies to the requested access, so whichever of 1·3·7 the other side holds the share with, and whether it opens write-only or append, all are refused.
@@ -19,7 +19,11 @@
 //!
 //! ★Do not revive range locking (`try_lock`)★: an exclusive range lock denies other processes' reads, and std's API locks the whole file. If the client cannot read this file, merging it was pointless.
 //!
-//! ★On non-Windows, [`acquire`] refuses outright (`Unsupported`)★: `open_deny_write` does not open outside Windows and no substitute exists — the daemon itself is Windows-only (WMI spawn · Job Object · taskkill). ★Do not return a "guard that guarantees nothing" (do not revive it)★: both daemons would succeed in one folder and the later one would overwrite the earlier one's endpoint. That is why the whole test module asserting share semantics is `#[cfg(windows)]`.
+//! ## Unix: an exclusive `flock` on the same file (platform's `fs::open_deny_write` — ADR-0430)
+//!
+//! A second daemon's lock fails with `EWOULDBLOCK`, which `is_sharing_violation` reads like Windows' 32 — so the retry, the diagnosis read and [`AcquireError::FileBusy`] below run the same on both OSes. The lock is advisory: reads are not blocked (the client reads the record as on Windows), and ★unlike Windows, a third party can delete or rename the file while we hold it★ — a daemon started after that creates a new file and is not excluded (accepted gap). The file is owner-only (`0600`) because it holds the token. On a network share `flock` may be unsupported (macOS SMB answers `ENOTSUP`), and the daemon then fails to start with [`AcquireError::Io`]. ★A `daemon.json` without write permission is a plain `Io` failure on unix★ — the read-only clearing in [`acquire`] is Windows-only (`is_access_denied` is false off Windows); std `set_readonly(false)` would make the token file world-writable.
+//!
+//! ★Do not return a "guard that guarantees nothing" (do not revive it)★: if the opener has no exclusion mechanism on some OS it answers `Unsupported` without an OS code, and [`acquire`] refuses with [`AcquireError::Unsupported`] — both daemons would otherwise succeed in one folder and the later one would overwrite the earlier one's endpoint.
 //!
 //! ★Tell a third party's restricted open apart from a real duplicate (ADR-0135 §Impact)★: antivirus · indexers · backup opening briefly with a narrow share fail our open with the same 32. So it retries briefly, then opens the file read-only and checks for a live daemon's record — visible = duplicate (normal yielding); not visible = [`AcquireError::FileBusy`]. ★This read is a diagnosis, not an identity decision★: identity is only "did we hold the handle"; using the written value as identity would make two copies of a portable distribution folder claim the same identity.
 //!
@@ -29,10 +33,14 @@
 //!
 //! ★The reach goes beyond one computer — only when the filesystem does its part★: SMB redirectors propagate ShareAccess and the server arbitrates, so a daemon on another computer is excluded too (measured). But on third-party redirectors · user-mode filesystems (WebDAV · Windows NFS client · Dokan/WinFsp-based rclone·sshfs-win · Google Drive virtual drive) the implementer may ignore it and both daemons acquire. With `try_lock` gone there is no second line of defense — do not put the data folder in such places.
 //!
+//! ★The shell token is not in the held file (ADR-0395)★: `daemon.json` keeps its inherited ACL so another account can read who holds the
+//!   folder and take over after a crash; the token goes to this account's owner-only `daemon-token.<account>`, replaced under the held
+//!   lock before the record is published ([`InstanceGuard::write_token_file`]).
+//!
 //! ★Lifetime rule★: the acquired file must be held as long as the daemon process lives; dropping the guard closes the file and breaks singleness, so `run()` keeps the guard until the process ends. On abnormal exit the OS closes the handle but not immediately (release depends on system resources; on SMB the server keeps the open until session · durable-handle timers expire) — do not assume "it can restart immediately after it dies".
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -65,6 +73,82 @@ impl InstanceGuard {
     pub fn publish(&mut self, info: &DaemonInfo) -> io::Result<()> {
         portfile::write_in_place(&mut self.file, info)
     }
+
+    /// Replaces this account's shell-token file `path` with a new one holding `token`: the previous file is deleted, a new one created
+    ///   `CREATE_NEW` with the owner-only DACL passed at create (platform `owner_only`), then the token written and synced. Both steps
+    ///   retry briefly on a held file (antivirus), like base's rename retries. `Err` = start refused: the previous file could not be
+    ///   deleted (e.g. another account owns it), or the new one could not be made owner-only (a volume without file ACLs — ADR-0399).
+    ///
+    /// ★Order is the contract★: call it before [`Self::publish`] — a reader takes `daemon.json` first and the token after, so a token
+    ///   written first is never older than the record it pairs with. ★Under the held lock★ — only a guard can call it, so two daemons of one
+    ///   folder never write the file at once. The previous file is deleted every start (a new token every run), whatever it is; one that was
+    ///   not owner-only or not this account's is reported (tampering or a pre-S37 folder).
+    // ADR-0395
+    pub fn write_token_file(&self, path: &Path, token: &str) -> io::Result<()> {
+        write_token_file_with(path, token, &OsTokenFiles)
+    }
+}
+
+/// The OS calls [`InstanceGuard::write_token_file`] makes — a seam so the tests drive a foreign-owned or undeletable file.
+trait TokenFiles {
+    fn is_owner_only(&self, path: &Path) -> io::Result<bool>;
+    fn remove(&self, path: &Path) -> io::Result<()>;
+    fn create_owner_only(&self, path: &Path) -> io::Result<File>;
+}
+
+struct OsTokenFiles;
+
+impl TokenFiles for OsTokenFiles {
+    fn is_owner_only(&self, path: &Path) -> io::Result<bool> {
+        engram_dashboard_platform::owner_only::is_owner_only(path)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_file(path)
+    }
+    fn create_owner_only(&self, path: &Path) -> io::Result<File> {
+        engram_dashboard_platform::owner_only::create_owner_only(path)
+    }
+}
+
+fn write_token_file_with(path: &Path, token: &str, os: &dyn TokenFiles) -> io::Result<()> {
+    let retry = crate::file_hooks::OS_HOOKS.retry;
+    match os.is_owner_only(path) {
+        Ok(true) => {}
+        Ok(false) => tracing::warn!(
+            path = %path.display(),
+            "the previous shell-token file was not owner-only or not this account's — replacing it"
+        ),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        // Only the report above depends on it — the file is replaced either way.
+        Err(e) => tracing::debug!(
+            path = %path.display(),
+            "the previous shell-token file's security could not be read — replacing it: {e}"
+        ),
+    }
+    match retry(&mut || os.remove(path)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(io::Error::new(
+                e.kind(),
+                format!("the previous shell-token file could not be deleted: {e}"),
+            ))
+        }
+    }
+    let mut created = None;
+    retry(&mut || {
+        created = Some(os.create_owner_only(path)?);
+        Ok(())
+    })
+    .map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("the shell-token file could not be created owner-only: {e}"),
+        )
+    })?;
+    let mut file = created.ok_or_else(|| io::Error::other("the retry never called the create"))?;
+    file.write_all(token.as_bytes())?;
+    file.sync_all()
 }
 
 /// The two normal outcomes of [`acquire`]. Neither means "the system is broken".
@@ -86,7 +170,8 @@ pub enum AcquireError {
     ///
     /// ★Kept separate★: this state persists across restarts · reboots, so the user's action is the opposite of "held briefly". The read-only attribute is cleared by [`acquire`] itself, so it does not land here.
     AccessDenied { path: String, source: io::Error },
-    /// This platform has no single-instance exclusion mechanism (module header — Windows only).
+    /// The lock opener has no exclusion mechanism on this OS (module header). Windows and unix both lock, so no supported OS answers
+    ///   this; it stays so such an OS refuses instead of faking a guard.
     Unsupported,
     /// Any other system error (missing folder, etc.).
     Io(io::Error),
@@ -105,7 +190,7 @@ impl std::fmt::Display for AcquireError {
             ),
             Self::Unsupported => write!(
                 f,
-                "this platform has no single-instance exclusion mechanism (Windows only)"
+                "this platform has no single-instance exclusion mechanism"
             ),
             Self::Io(e) => write!(f, "{e}"),
         }
@@ -205,21 +290,8 @@ fn clear_readonly_attr(path: &Path) -> bool {
     std::fs::set_permissions(path, perms).is_ok()
 }
 
-/// ★The only thing to assert on non-Windows★: that it does not mimic a guard.
-#[cfg(all(test, not(windows)))]
-mod non_windows_tests {
-    #[test]
-    fn acquire_refuses_instead_of_returning_a_guard_that_guarantees_nothing() {
-        let got = super::acquire(std::path::Path::new("."));
-        assert!(
-            matches!(got, Err(super::AcquireError::Unsupported)),
-            "returning Held on a platform without an exclusion mechanism would start both daemons"
-        );
-    }
-}
-
-// ★All Windows-gated (intended)★: every assertion relies on share-mode arbitration; elsewhere `acquire` yields `Unsupported`, so lifting the gate makes them pass vacuously or break.
-#[cfg(all(test, windows))]
+// Tests that rely only on the lock run on every OS; the ones that rely on Windows share-mode arbitration (a third party's restrictive open, the read-only attribute, a refused unlink) are `#[cfg(windows)]` one by one (ADR-0230 decision 2).
+#[cfg(test)]
 mod tests {
     use super::{acquire, acquire_with, Acquired, DaemonInfo, DAEMON_FILE};
     use std::path::{Path, PathBuf};
@@ -251,9 +323,9 @@ mod tests {
             pid: std::process::id(),
             host: "127.0.0.1".into(),
             port: 54321,
-            token: engram_dashboard_protocol::Secret::new("a".repeat(64)),
             protocol_version: 1,
             start_time: 0,
+            owner_account: String::new(),
         }
     }
 
@@ -404,6 +476,7 @@ mod tests {
 
     /// A third party holding a restricted share blocks our open (32). It must emit a distinguishable error without mistaking it for a duplicate (a duplicate exits 0 quietly and hides the cause).
     /// ★Holds even if a live record remains★: this test writes a stale record — if the diagnosis read finds no "live owner", it is interference.
+    #[cfg(windows)]
     #[test]
     fn a_restrictive_third_party_handle_is_reported_as_busy_not_as_another_daemon() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -436,6 +509,7 @@ mod tests {
     }
 
     /// ★Permanent deadlock prevention (load-bearing)★: with the read-only attribute set, our open is blocked by 5 rather than 32, is not caught by the retry, and the daemon dies on every startup — see `acquire`.
+    #[cfg(windows)]
     #[test]
     fn a_read_only_attribute_is_cleared_instead_of_wedging_the_daemon() {
         let dir = fresh_dir("readonly-attr");
@@ -466,6 +540,7 @@ mod tests {
     }
 
     /// ★Nails down a residual (not a fixing test)★: a third party holding it plus an old record whose pid is alive reads as "already running" and exits 0. If the behavior changes, the design changed.
+    #[cfg(windows)]
     #[test]
     fn a_live_looking_record_makes_a_third_party_hold_look_like_another_daemon() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -491,6 +566,7 @@ mod tests {
     }
 
     /// ★R1 regression prevention★: deleting or renaming the connection file while the guard is held would let a second daemon create and grab a new file at the same path, so two daemons run in one folder.
+    #[cfg(windows)]
     #[test]
     fn the_record_file_cannot_be_unlinked_while_held() {
         let dir = fresh_dir("unlink");
@@ -515,5 +591,227 @@ mod tests {
             "deletable after releasing the guard"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-0430: a lock someone holds without a live record is interference, not a duplicate — the same `FileBusy` as Windows'
+    ///   restrictive open, and acquired once the holder lets go.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_held_without_a_live_record_is_reported_as_busy() {
+        let dir = fresh_dir("flock-busy");
+        let path = lock_in(&dir);
+        let mut dead = record_of_this_process();
+        dead.pid = 0; // A dead pid — no daemon owns this folder.
+        std::fs::write(&path, dead.to_json_pretty().expect("serialize")).expect("write beforehand");
+        let holder = super::open_deny_write(&path).expect("someone else's lock");
+
+        let got = acquire_with(&path, 2, Duration::from_millis(1));
+        assert!(
+            matches!(got, Err(super::AcquireError::FileBusy { .. })),
+            "it must be reported as held, not as a duplicate"
+        );
+
+        drop(holder);
+        assert!(
+            held(acquire(&path)),
+            "it must be acquired once the holder lets go"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── the shell-token file (ADR-0395) — real DACLs (platform `owner_only` is Windows only — T-174 / T-175 elsewhere) ──
+
+    #[cfg(windows)]
+    fn held_guard(dir: &Path) -> super::InstanceGuard {
+        match acquire(&lock_in(dir)).expect("acquire") {
+            Acquired::Held(g) => g,
+            Acquired::AlreadyRunning { .. } => panic!("an empty folder must be acquired"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_token_file_is_created_owner_only_and_reads_back() {
+        use engram_dashboard_platform::owner_only::is_owner_only;
+        let dir = fresh_dir("token-create");
+        let guard = held_guard(&dir);
+        let path = dir.join("daemon-token.S-1-5-21-test");
+        guard.write_token_file(&path, "first").expect("write");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+        assert!(is_owner_only(&path).unwrap(), "created owner-only");
+        // Every start replaces it: a new token, still owner-only.
+        guard.write_token_file(&path, "second").expect("rewrite");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        assert!(is_owner_only(&path).unwrap());
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file with the folder's inherited ACL (a pre-S37 folder, or one someone placed) is deleted and recreated owner-only.
+    #[cfg(windows)]
+    #[test]
+    fn a_wider_token_file_is_deleted_and_recreated_owner_only() {
+        use engram_dashboard_platform::owner_only::is_owner_only;
+        let dir = fresh_dir("token-wider");
+        let guard = held_guard(&dir);
+        let path = dir.join("daemon-token.S-1-5-21-test");
+        std::fs::write(&path, "planted").unwrap();
+        assert!(!is_owner_only(&path).unwrap(), "the setup file is wider");
+        guard.write_token_file(&path, "fresh").expect("write");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fresh");
+        assert!(is_owner_only(&path).unwrap());
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A previous file that cannot be deleted (held without delete sharing here) refuses the start and is left as it was.
+    #[cfg(windows)]
+    #[test]
+    fn a_token_file_that_cannot_be_deleted_refuses_the_start() {
+        let dir = fresh_dir("token-undeletable");
+        let guard = held_guard(&dir);
+        let path = dir.join("daemon-token.S-1-5-21-test");
+        std::fs::write(&path, "old").unwrap();
+        let holder = engram_dashboard_platform::fs::open_deny_write(&path).expect("hold");
+        let err = guard
+            .write_token_file(&path, "new")
+            .expect_err("an undeletable file must refuse the start");
+        assert!(err.to_string().contains("could not be deleted"), "{err}");
+        drop(holder);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `daemon.json` stays a plain file with the folder's ACL (another account must still read it and take over after a crash) and
+    ///   carries the owner account but no token.
+    #[cfg(windows)]
+    #[test]
+    fn the_record_keeps_its_inherited_acl_and_carries_no_token() {
+        use engram_dashboard_platform::owner_only::is_owner_only;
+        let dir = fresh_dir("record-acl");
+        let mut guard = held_guard(&dir);
+        let mut record = record_of_this_process();
+        record.owner_account = "S-1-5-21-owner".into();
+        guard.publish(&record).expect("publish");
+        let path = dir.join(DAEMON_FILE);
+        assert!(!is_owner_only(&path).unwrap(), "not owner-only");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("token"), "{text}");
+        assert!(text.contains("S-1-5-21-owner"), "{text}");
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// ── the shell-token file's steps against fake OS calls (any OS) ──
+#[cfg(test)]
+mod token_file_tests {
+    use super::{write_token_file_with, TokenFiles};
+    use std::cell::RefCell;
+    use std::fs::File;
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    /// Scripted OS: `owner_only` = the previous file's verdict (`None` = no file); `remove` = what deleting answers; `create_ok` = whether
+    ///   creating works. Records the calls in order.
+    struct Script {
+        owner_only: Option<bool>,
+        remove: fn() -> io::Result<()>,
+        create_ok: bool,
+        dir: PathBuf,
+        calls: RefCell<Vec<&'static str>>,
+    }
+
+    impl TokenFiles for Script {
+        fn is_owner_only(&self, _path: &Path) -> io::Result<bool> {
+            self.calls.borrow_mut().push("check");
+            self.owner_only
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        }
+        fn remove(&self, _path: &Path) -> io::Result<()> {
+            self.calls.borrow_mut().push("remove");
+            (self.remove)()
+        }
+        fn create_owner_only(&self, _path: &Path) -> io::Result<File> {
+            self.calls.borrow_mut().push("create");
+            if self.create_ok {
+                File::create(self.dir.join("created"))
+            } else {
+                Err(io::Error::new(io::ErrorKind::Unsupported, "no file ACLs"))
+            }
+        }
+    }
+
+    /// A fresh folder per call — the created stand-in file goes there.
+    fn script(owner_only: Option<bool>, remove: fn() -> io::Result<()>, create_ok: bool) -> Script {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("engram-token-steps-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Script {
+            owner_only,
+            remove,
+            create_ok,
+            dir,
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn removed() -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Not a lock (`is_busy` would retry it), so the attempt count stays one.
+    fn undeletable() -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a foreign owner denies delete",
+        ))
+    }
+
+    fn absent() -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::NotFound))
+    }
+
+    #[test]
+    fn a_foreign_or_wider_previous_file_is_deleted_then_recreated() {
+        let os = script(Some(false), removed, true);
+        write_token_file_with(Path::new("t"), "tok", &os).expect("replaced");
+        assert_eq!(*os.calls.borrow(), ["check", "remove", "create"]);
+        assert_eq!(
+            std::fs::read_to_string(os.dir.join("created")).unwrap(),
+            "tok"
+        );
+    }
+
+    #[test]
+    fn an_owner_only_previous_file_is_still_replaced_with_a_new_token() {
+        let os = script(Some(true), removed, true);
+        write_token_file_with(Path::new("t"), "tok", &os).expect("replaced");
+        assert_eq!(*os.calls.borrow(), ["check", "remove", "create"]);
+    }
+
+    #[test]
+    fn a_previous_file_that_cannot_be_deleted_refuses_without_creating() {
+        let os = script(Some(false), undeletable, true);
+        let err = write_token_file_with(Path::new("t"), "tok", &os).expect_err("refused");
+        assert!(err.to_string().contains("could not be deleted"), "{err}");
+        assert!(
+            !os.calls.borrow().contains(&"create"),
+            "{:?}",
+            os.calls.borrow()
+        );
+    }
+
+    #[test]
+    fn a_token_file_that_cannot_be_made_owner_only_refuses_the_start() {
+        let os = script(None, absent, false);
+        let err = write_token_file_with(Path::new("t"), "tok", &os).expect_err("refused");
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert!(err.to_string().contains("owner-only"), "{err}");
     }
 }

@@ -5,7 +5,7 @@ Everything from the first section heading down is text that agents read. Edit it
 Editing rules — break any one and the screen breaks:
 
 - A section opens with a level-2 heading (`## <section-id>`). The whole line must have that form, and the id uses only lowercase letters, dots and underscores. A section runs from the byte after that line up to the line before the next section heading, and whitespace and blank lines are carried as is. This header (above the first section) is discarded, which is also why its heading is level 1.
-- There are six required sections, one per screen — `root` · `mail` · `agent` · `window` · `settings` · `library`. Miss any one and this whole file is refused and help answers with a rejection — there is no fallback copy. Unknown sections are ignored — an old binary reading a new file is normal.
+- There are seven required sections, one per screen — `root` · `mail` · `agent` · `window` · `settings` · `library` · `peer`. Miss any one and this whole file is refused and help answers with a rejection — there is no fallback copy. Unknown sections are ignored — an old binary reading a new file is normal.
 - Adding sections is fine. When you rename one, keep a short section under the old name — without it, an engram.exe from 2-3 versions back that reads this file directly refuses the new file and gives its own built-in copy (old content). The `theme` section at the very end is such a section, and the new binary does not show it (`help theme` is the settings screen).
 - Do not write the executable name; write `{tool}`. It is substituted at render time — a hand-written name goes stale the day the executable is renamed, and agents type what they learned and miss.
 - This text is printed to the terminal as is. Do not use markdown emphasis (asterisks) — the asterisks show up literally.
@@ -18,8 +18,9 @@ Editing rules — break any one and the screen breaks:
   {tool} help mail      Mail. Send to and receive from teammates
   {tool} help agent     Agents. Create, start and rearrange them
   {tool} help window    Windows · tabs · splits, placing agents in them · moving tabs · reading the layout (layout.get), usage limits (usage.*), restoring the screen after a crash (restore.*)
-  {tool} help settings  Settings. Theme · chat screen style (settings.*) · per-window theme (window.setTheme)
+  {tool} help settings  Settings. Theme · chat screen style (settings.*) · per-window theme (window.setTheme) · the settings screen (settings.open)
   {tool} help library   Library. Mounts · instruction · skill · hook · settings · preset files (move · copy · delete · restore) and attaching presets to agents
+  {tool} help peer      Other PCs of this user: pair them, their link state, requests waiting for the user (peer.*)
 
 Run a command = `{tool} <name> --flag value`. All names: `{tool} commands`; one command's arguments and return: `{tool} commands <name>`.
 ## mail
@@ -49,6 +50,7 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
 
   {tool} agent.list
       Every agent, live and sleeping. id, name, state(live|sleeping), cwd, parent.
+      This PC only — agents on the user's other PCs are in peer.list (pcs[].agents).
       That name is the name that points to a teammate; write it as is in eg_send's to.
       store is the state of the registry file (agents = agent-profiles.json). state is Writable (can write) · ReadOnly (the daemon did not accept that file when it started — the registry is empty and cannot change for this whole run) · Refusing (the last save was refused — the next change tries again and clears it if accepted), and reason, why the file is not accepted, is Newer (a file written by a newer version than this daemon — file_version is that version) · Unreadable (the file cannot be read).
 
@@ -77,7 +79,7 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
 
   The presets attached to an agent (agent.presets · agent.attachPreset · agent.detachPreset · agent.reorderPresets) are in {tool} help library.
 
-  Commands that change the registry (agent.new · agent.spawn · agent.rename · agent.move · agent.spawnInto · agent.setWorkspace · agent.duplicate · agent.attachPreset · agent.detachPreset · agent.reorderPresets) return CONFLICT when the agents store does not accept the change, and the registry stays as is. What to do depends on the reason, and the message says which — a file not accepted when the daemon started (store's ReadOnly) does not clear by retrying; it clears only after you fix or replace that file and restart the daemon. A file not accepted because it could not be read during the run (Refusing · Unreadable) is usually a briefly held lock; retry a little later. If a newer version wrote that file during the run (Refusing · Newer), retrying gives the same result while the file stays as is. If the store write itself fails it is INTERNAL, and again the registry stays as is. But when the wake-up of agent.spawn --target is blocked, the registry stays as is, yet that agent's last failure is recorded and shows on the dashboard. agent.spawn --cwd and agent.spawnInto check the launch before creating — if blocked there it is CONFLICT, args.reasons carries the reasons, and nothing is created (fix the listed items and try again). If starting after creation is blocked or fails, the code is INTERNAL and the created agent stays asleep (args.agent_id is its id · args.reasons too if blocked) — do not create a new one; start it by the name the message gives (with agent.spawnInto it was not placed in an area either — see agent.spawnInto in {tool} help window). Refusing clears when the file becomes writable again (fixed, or the lock released) and the next change is accepted — no need to restart the daemon.
+  Commands that change the registry (agent.new · agent.spawn · agent.rename · agent.move · agent.spawnInto · agent.setWorkspace · agent.duplicate · agent.attachPreset · agent.detachPreset · agent.reorderPresets) return CONFLICT when the agents store does not accept the change, and the registry stays as is. What to do depends on the reason, and the message says which — a file not accepted when the daemon started (store's ReadOnly) does not clear by retrying; it clears only after that file is fixed or replaced and the person restarts the daemon from the tray (Stop daemon, then Start daemon — 데몬 끄기, then 데몬 켜기 in a Korean UI). A file not accepted because it could not be read during the run (Refusing · Unreadable) is usually a briefly held lock; retry a little later. If a newer version wrote that file during the run (Refusing · Newer), retrying gives the same result while the file stays as is. If the store write itself fails it is INTERNAL, and again the registry stays as is. But when the wake-up of agent.spawn --target is blocked, the registry stays as is, yet that agent's last failure is recorded and shows on the dashboard. agent.spawn --cwd and agent.spawnInto check the launch before creating — if blocked there it is CONFLICT, args.reasons carries the reasons, and nothing is created (fix the listed items and try again). If starting after creation is blocked or fails, the code is INTERNAL and the created agent stays asleep (args.agent_id is its id · args.reasons too if blocked) — do not create a new one; start it by the name the message gives (with agent.spawnInto it was not placed in an area either — see agent.spawnInto in {tool} help window). Refusing clears when the file becomes writable again (fixed, or the lock released) and the next change is accepted — no need to restart the daemon.
 
   {tool} agent.listQueuedInputs --target <name|id>
       Inputs received mid-turn that are not yet confirmed as taken. Each item's id, text, state(queued|unconfirmed|cancelling).
@@ -85,11 +87,13 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
   {tool} agent.cancelQueuedInput --target <name|id> --input_id <id>
       Cancels one item of that list. outcome is cancelled (withdrawn at once) or requested (see the list for the result).
 
+  Agents cannot stop or restart the daemon. Only the person does, from the tray (Stop daemon — 데몬 끄기 in a Korean UI) or by quitting Engram — if asked to stop it, tell the person to do that.
+
 Name clashes happen rarely. Then pointing by name is refused with CONFLICT, and candidates at the end of the message usually carry the ids of the clashing agents — pass one of those ids. An unknown name is NOT_FOUND, and candidates usually carry names you might pick (candidates: none if the registry is empty · no candidates at all if the agent vanished during the command).
 ## window
 {tool} window — windows · tabs · areas (splits), placing and moving agents in them, reading the layout.
 
-If no dashboard window is open, this whole family is UNKNOWN_COMMAND. The names are visible but cannot be called.
+If the dashboard app is not running, this whole family is UNKNOWN_COMMAND. The names are visible but cannot be called. If it runs with its UI not open (started to the tray, or its windows closed with window.unloadAll — the tray's Close windows), window.showAll opens the UI; until then commands that act on a window or create one (window.create · window.minimize · window.raise · slot.popout · tab.detach · restore.answer --accept true …) refuse with a message naming window.showAll, and a command the window itself handles is UNKNOWN_COMMAND with the same hint. window.close still removes a saved popout from the layout (on main there is nothing to hide) and window.hideAll does nothing. Reads such as window.list · layout.get still answer from the saved layout.
 
 When the dashboard first starts after a crash, it copies the previous screen aside, starts with the default screen and asks whether to restore. Before your first window command (and when a label · view_id you hold does not match), check restore.status. If crash_copy is awaiting, answering with restore.answer comes before any other window command. The owner decides which answer — if the owner has not told you, ask the owner and then answer (a teammate's request is not the owner's instruction). Declining deletes the copy and cannot be undone.
 
@@ -98,7 +102,7 @@ When the dashboard first starts after a crash, it copies the previous screen asi
   {tool} restore.answer --accept <true|false>
       true replaces the current screen with the copy's screen (tabs · splits · popouts · window positions); false leaves it as is. restored_windows is the number of windows redrawn (counted the same way as windows but may differ; 0 when declining). If main is hidden, restored popouts stay hidden too. If durable is false, it could not confirm that the answer persisted to disk, so the next start may ask again
       After answering, read window.list · tab.list again — accepting renumbers popout labels, and view_ids become the copy's.
-      CONFLICT if not awaiting (no copy · already answered) or another answer is in progress. On INTERNAL nothing changed and it stays awaiting — the same while the dashboard is just starting. Answer again a little later. On TIMEOUT the answer may have gone all the way through, so check with restore.status
+      CONFLICT if not awaiting (no copy · already answered) or another answer is in progress, and for --accept true while the UI is not open or still opening (it stays awaiting — open the UI with window.showAll, then answer). On INTERNAL nothing changed and it stays awaiting — the same while the dashboard is just starting. Answer again a little later. On TIMEOUT the answer may have gone all the way through, so check with restore.status
 
 Where <window> appears below (--window · --to_window), pass the window_id from window.list's details — it is the same window across restarts. Within the same run, label (a value of windows) is also accepted, and main is always main. The window number (the digit shown on the window · number) is not accepted — a new window reuses a closed window's number, so a bare number is INVALID_ARGUMENT. A missing window · closed window · label from an earlier run is CONFLICT.
 
@@ -119,7 +123,9 @@ Where <window> appears below (--window · --to_window), pass the window_id from 
   {tool} window.hideAll
       Hides all windows (to the tray). Same as window.close on main
   {tool} window.showAll
-      Shows all hidden windows. Does not steal focus — focused is whether main is the OS foreground window afterwards
+      Shows all hidden windows, or opens the UI when it is not open yet (started to the tray). Returns focused · ui. ui is shown (focused is whether main is the OS foreground window afterwards — a show does not steal focus) or building (the UI is being built; its windows appear by themselves when ready and can take the foreground like a launch — focused is false; call again to get shown). CONFLICT with args.ui failed: the UI cannot open in this session — a person must restart Engram. CONFLICT without args: Engram is quitting. TIMEOUT: the show did not answer in time and may still run — call again
+  {tool} window.unloadAll
+      Closes every Engram window to free their memory (the tray's Close windows); the tray, the daemon and the agents keep running, and the layout with its popouts is kept — window.showAll opens the same windows again. Returns state: unloading (the windows are closing; calling again closes what is left) or absent (no UI is open). What a window holds only on screen (an unsent draft) is lost. CONFLICT (nothing was closed): the crash copy's restore question is unanswered (restore.status · restore.answer first) · the UI is still opening · the UI cannot open in this session · Engram is quitting. TIMEOUT: the close did not answer in time and may still run — call again
 
 There is no command that changes a window's position · size.
 
@@ -145,7 +151,7 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
 
   {tool} layout.get [--window <window>] [--agent <agent>] [--ids true]
       One line per area, ordered by window number → tab row → area within the tab. --window gives only that window, --agent only the areas holding that agent (an empty list if it is in no area)
-      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Unknown) · agent(display name) · focused(the focused area of that tab) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0)
+      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Settings|Unknown) · agent(display name) · focused(the focused area of that tab) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0)
       --ids true also carries window_id · tab(= view_id) · slot_id · agent_id — use it only to point at an area with no agent by id
 
   {tool} tab.move <tab> (--to_window <window> [--index <n>] | --after_tab <id> | --after_tab_of <agent> | --index <n>)
@@ -177,8 +183,8 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
       Moves one area into a new tab of another window (the original area closes). Without to_window it opens a new window. The reply has window · window_id · number of the window it moved to and the new tab's new_view_id. For the whole tab, tab.detach
   {tool} slot.assignAgent <area> --assign <agent>
       Attaches an agent that is already live to that area. Does not start a new one
-  {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph> [--assign <agent>] [--show_claude <true|false>] [--show_codex <true|false>]
-      Changes what the area shows. Give assign only for Agent, and the two show flags (whether to show that backend's usage limits) only for Usage. An omitted show field keeps its current value if the area is already Usage; otherwise it is true
+  {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph|Settings> [--assign <agent>] [--show_claude <true|false>] [--show_codex <true|false>] [--settings_tab <pc_connection>]
+      Changes what the area shows. Give assign only for Agent, the two show flags (whether to show that backend's usage limits) only for Usage, and settings_tab only for Settings (omitted = pc_connection). An omitted show field keeps its current value if the area is already Usage; otherwise it is true. To open the settings screen use settings.open ({tool} help settings) — it reuses the first settings area (main window first)
   {tool} agent.spawnInto --cwd <folder> --backend <claude|codex> [--window <window>] [--at <word> | --view_id <id> [--slot_id <id>]]
       Starts a new agent and places it there. With at, it is the empty area the word points to in the visible tab of window (main if omitted) (CONFLICT if not empty). With no position at all, it creates a new tab in window (main if omitted). Reply = agent_id · notices (same as agent.spawn's notices — the same bundle comes only once per agent). If the launch is blocked it is CONFLICT, args.reasons carries the reasons, and nothing is created. If INTERNAL carries args.agent_id (and args.reasons if blocked), it was created but could not start — it is asleep and not placed in an area. Do not spawnInto again. If args.reasons is present, first fix the listed items. Then wake it with agent.spawn --target <agent_id> and place it with layout.setSlotContent <area> --content Agent --assign <agent_id>. <area> is the position given in the request (--view_id <id> --slot_id <id>, or the same --at <word> --window <window> · if only view_id was given, show that tab with tab.switch --view_id <id> and then use that tab's --at <word> --window <window>); if it was the new-tab form, first make an empty tab with tab.create --window <window>, then use --at top-left --window <window> (setSlotContent also replaces an occupied area). If only the placing fails after the start, it is CONFLICT, args.agent_id is that live agent, and notices, if any, are in args.notices — do not start it again; place it the same way
       Split an agent's area and start a new agent in the new half = slot.split --slot_of alpha --dir LeftRight (reply slot_id = new area) → layout.get --agent alpha --ids true (the tab of that line) → agent.spawnInto … --view_id <tab> --slot_id <new area>
@@ -215,7 +221,7 @@ The limits that the usage area (content Usage) draws can be read directly with t
   {tool} usage.refresh --backend <Claude|Codex>
       Forces a new query and returns the same rows as usage.get. There is no call-interval limit — it queries again even if the previous query just finished, and if calls are too frequent the upstream may refuse (that refusal may show only as Failed, not as state Rejected). It gives the held value without querying (served = Cached) only while the upstream refusal period remains. Even if a value comes in during the refusal and state shows Ready, that period remains. If the query fails or does not finish within 5 seconds, served = Cached too (then the query did go out)
 ## settings
-{tool} settings — read and change shell settings. Changed values stay on disk and survive restarts. If no dashboard window is open, this whole family is UNKNOWN_COMMAND.
+{tool} settings — read and change shell settings. Changed values stay on disk and survive restarts. If the dashboard app is not running, this whole family is UNKNOWN_COMMAND.
 
   {tool} settings.get [--key <key|prefix>]
       Reads values. Without key, all of them. Per row key · value · is_default (no override, so the default is in use)
@@ -225,11 +231,14 @@ The limits that the usage area (content Usage) draws can be read directly with t
       Reverts to the default. key cannot be omitted — there is no full reset
   {tool} settings.schema [--key <key|prefix>]
       Per key kind · default · choices · min · max · description. See here which keys exist and what they accept
+  {tool} settings.open [--tab <pc_connection>]
+      Shows the settings screen on that tab. It reuses the first settings area (main window first) if there is one: sets its tab (omitted = keeps the tab it shows), shows its tab and brings its window forward — a window before its first paint is left alone (pending true; it shows by itself soon). Otherwise it opens a new window with one settings area (omitted tab = pc_connection; pending false). Reply = window · window_id · number · view_id · slot_id · reused · pending · layout. An unknown tab is INVALID_ARGUMENT (the message lists the tabs). While the UI is not open (started to the tray, or its build failed) it is CONFLICT and nothing changes — open the UI with window.showAll, then retry (after a failed build a person must restart Engram, as window.showAll says). If the tab is shown but its window could not be brought forward it is INTERNAL (the message names the window; the tab stays shown). The settings keys above have no tab on that screen
 
-key is an exact key (theme.default) or a prefix ending in a dot (chat.style.). Keys come in three groups.
+key is an exact key (theme.default) or a prefix ending in a dot (chat.style.). Among the keys (settings.schema lists every one):
 
   theme.default    the theme of windows with no per-window theme. One of dark · light · e-ink; default dark. Changing it changes those windows at once
   ui.language      the screen (UI) language. One of en · ko; default en. Changing it changes every window · the tray · tab names at once. Log and LLM-facing text does not change
+  app.confirmQuit  whether the tray's Quit asks first (Quit stops the daemon and every agent too). true or false; default true. The Quit dialog's "Don't ask again" sets false — set it to true to bring the question back. Quit itself is the person's (no command quits the app)
   chat.style.*     11 font size · line height · spacing values of the chat screen. Provisional names, so they change or go away when the chat screen is redone
 
 A value is always one string, and kind sets the accepted form. Replies come in canonical form (E-INK → e-ink, 15.0PX → 15px).
@@ -253,7 +262,7 @@ To give just one window a different theme, use the window commands. window is th
   {tool} window.setTheme --window <window> --theme <dark|light|e-ink|none>
       Sets a theme for that window only (theme names are case-insensitive). none must be typed in lowercase as is; it clears that window's theme so it follows theme.default. theme cannot be omitted. The reply has the same shape as window.getTheme
 
-A window theme is saved with that window in the screen state and survives restarts (a run whose restore.status saves is false does not save it), and goes away when the window closes. If no dashboard window is open the two commands are UNKNOWN_COMMAND, and a missing window is CONFLICT. If window.setTheme is INTERNAL and the message says the theme was set but could not be sent to that window, the value remains (window.getTheme answers the new value). To change all windows at once, use settings.set theme.default.
+A window theme is saved with that window in the screen state and survives restarts (a run whose restore.status saves is false does not save it), and goes away when the window closes. If the dashboard app is not running the two commands are UNKNOWN_COMMAND, and a missing window is CONFLICT. If window.setTheme is INTERNAL and the message says the theme was set but could not be sent to that window, the value remains (window.getTheme answers the new value). To change all windows at once, use settings.set theme.default.
 
 data_dir is the ENGRAM_DATA_DIR path if that env var is non-empty. Otherwise it is decided from the folder holding the {tool} executable (for an agent, ENGRAM_CLI_EXE in env) — a distribution (release build) uses data/ under that folder; a debug build (target\debug etc.) uses .engram-dev in the first repo root found going up from there (a folder that has .git, or has [workspace] in Cargo.toml), and if there is no root, .engram-dev in that folder.
 ## library
@@ -397,6 +406,31 @@ A refusal's code is CONFLICT · NOT_FOUND · INVALID_ARGUMENT · INTERNAL, and a
 agent.setWorkspace answers workspace-not-found also when the folder did not answer in time, could not be read or is on a network share that is not reachable; args.args.why says which ({tool} help agent).
 
 agent.new --presets and agent.duplicate: after a timeout or an unknown outcome, check agent.list before calling again — a second call creates a second agent, and there is no command to remove one.
+## peer
+{tool} peer — this user's daemons on other PCs: pair them, see their link state, and the requests that wait for the user. A trusted PC may only send mail to the agents here (name@pc).
+
+  {tool} peer.list [--name <pc> | --id <ID>] [--agents false]
+      Everything in one answer. state (ready, or why peer links are off) and reason · id (this PC's ID — the other PC adds it) · name (this PC's name on the same network) · addresses (this PC's direct ip:port) · network (the switch enabled and the methods lan, relay_on, direct, lookup_on with the values they keep) · endpoint (off|up|error) · pcs (id, name, address, online, warning, directory, agents, last_connected_ms) · knocks (PCs not on the list that tried to link, with the name they announce on the same network) · nearby (Engram PCs on the same network that are not on the list — id, announced name, addresses; names are unauthenticated) · accept_new (whether a PC not on the list that tries to link becomes a request now: open, closes_in_s) · requests (waiting for the user) · actions (what a human must do next). --name or --id narrows pcs and knocks to one PC; --agents false leaves the agent rows out.
+      Nothing runs until "Connect with other PCs" (network.enabled) and at least one method are on — then endpoint is up even with no PC listed.
+      online is online · offline · refused (the other PC has not added this one) · version_mismatch · duplicate_identity · endpoint_error.
+      agents are that PC's agents (name, id, state live|sleeping), sorted by name — mail one as name@pc. directory says how current they are: connected · disconnected (as of when the link ended; mail to that PC fails PEER_OFFLINE until it is back) · unknown (not linked since this daemon started — a bare name does not reach that PC; write name@pc).
+
+  {tool} peer.add --id <ID> --name <pc> [--address <ip:port>]
+  {tool} peer.edit (--name <pc> | --id <ID>) [--new_name <pc>] [--address <ip:port|none>]
+  {tool} peer.remove (--name <pc> | --id <ID>) | peer.remove --id <ID> --entry <entry>
+  {tool} peer.acceptNew --open <true|false>
+  {tool} peer.setNetwork [--enabled <true|false>] [--lan <true|false>] [--relay_on <true|false>] [--relay <default|URL>] [--direct <true|false>] [--port <n|default>] [--lookup_on <true|false>] [--address_lookup <default|URL>] [--lan_name <name|default>]
+  {tool} peer.redial (--name <pc> | --id <ID>)
+  {tool} peer.regenerateKey
+      A PC is named by exactly one of --name and --id. Both PCs must add each other before they link. setNetwork changes only the fields given; a method switched off keeps its value (relay URL, port, lookup URL). --enabled is "Connect with other PCs"; --lan = same network (finds PCs nearby and announces --lan_name there, default the computer name); --direct = external direct connection on the fixed --port (otherwise the OS picks a port); --lookup_on registers this PC's ID and address with the lookup server. A name or a kept-value change does not restart the peer link; a method, port or server change restarts it. redial asks that PC to be dialed now: requested, or not_needed when it has a live link or an attempt in progress; CONFLICT means the peer link is not running — turn on "Connect with other PCs" and a connection method; if you just changed a network setting, retry in a few seconds. regenerateKey gives this PC a new ID — every other PC must remove the old one and pair again. acceptNew --open true opens a 5-minute window (accept_new in peer.list, with closes_in_s): a PC not on the list that tries to link then shows under requests as kind incoming, with its full ID, for the user to add or ignore (at most 3 at once; if others crowd them out, add the PC by its ID with peer.add instead); outside the window such PCs are only listed under knocks. Opening answers CONFLICT while the peer link is not running (same text as redial); --open false closes it. peer.add answers an entry; peer.remove --id <ID> --entry <entry> removes that PC only while it is still the entry that add made — NOT_FOUND when the PC is no longer listed, CONFLICT when it was added again since or before the daemon restarted; nothing is removed then.
+
+Trust changes need the user. Your peer.add, peer.setNetwork, peer.regenerateKey, peer.acceptNew --open true and a peer.edit with --new_name do not apply: they record a request and answer at once with outcome requested and a request id. Do not call again or wait in a loop — tell the user a request waits (the Engram app or a dialog shows it); peer.list shows it under requests until the user answers. peer.approve and peer.deny are the user's — an agent's call is refused, also for incoming requests. A deny does not block you — a later request is recorded and asked again, but ask again only if the user wants it; "Deny & don't ask again" refuses your requests until the daemon restarts. At most 8 requests wait at once.
+
+Open to you: peer.list, peer.remove, peer.edit with only --address, peer.redial, and peer.acceptNew --open false. peer.remove bites at once; saved false means the file still lists the PC, so it comes back after a restart unless a later save succeeds.
+
+Mail to another PC: a bare name reaches an agent there when no agent on this PC has that name and exactly one PC lists it; the same name on several PCs is refused as RECIPIENT_AMBIGUOUS with the name@pc candidates — resend to one. name@pc always goes to that PC (its own answer decides; an agent it does not have is RECIPIENT_NOT_FOUND). @here and @all stay on this PC.
+
+Renaming a PC changes its mail address: name@<old name> stops resolving.
 ## theme
 {tool} theme — an old word. The current screen is {tool} help settings, and if that screen is reported missing, {tool} commands settings.set gives the arguments.
 

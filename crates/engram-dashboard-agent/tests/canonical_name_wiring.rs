@@ -19,10 +19,8 @@
 //!   `AgentProfile::canonical_name_when_live()` and **must equal the live name asserted here** (else the parking key and the post-restore
 //!   name diverge and mail silently expires after the 24h TTL). Each case also pins that the two derivations give **the same string**.
 //!
-//! Windows only — spawns cmd.exe.
+//! The child is the OS default interactive shell (`platform::shell::default_shell`).
 // ADR-0101 / ADR-0116
-
-#![cfg(windows)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -79,13 +77,13 @@ fn spawn_seeded(
     info
 }
 
-/// A harmless child that does not die at once (interactive cmd.exe — a prompt under the PTY). Name derivation ignores process behavior;
+/// A harmless child that does not die at once (the default shell — a prompt under the PTY). Name derivation ignores process behavior;
 ///   only "a live session exists" is needed.
 fn idle_shell(name: &str, cwd: PathBuf) -> AgentProfile {
     AgentProfile::new(
         name.to_string(),
         AgentCommand::Shell {
-            program: "cmd.exe".into(),
+            program: engram_dashboard_platform::shell::default_shell().into(),
             args: vec![],
         },
         cwd,

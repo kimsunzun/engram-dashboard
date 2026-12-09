@@ -756,6 +756,10 @@ mod tests {
             self.outside("release_spare");
             self.note(format!("release:{}", claim.label));
         }
+
+        fn require_ui(&self) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     impl DropShell for Rig {

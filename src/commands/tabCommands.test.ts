@@ -7,7 +7,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
 import { invoke } from '@tauri-apps/api/core'
 
 import './tabCommands' // side-effect register
-import { run } from './registry'
+import { run, runAsHuman } from './registry'
 import { useViewStore } from '../store/viewStore'
 import type { WindowTabsPayload } from '../store/viewStore'
 import type { LayoutNode, WindowControlAction, WindowControlOutcome } from '../api/layoutTypes'
@@ -46,7 +46,7 @@ const switchTabSpy = vi.fn(async () => undefined)
 const closeTabSpy = vi.fn(async () => undefined)
 const NEW_WINDOW = { window: 'slot-popup-0a1b2c3d-1', window_id: '7d2f0b8e-1c3a-4f5e-9b6d-2a4c6e8f0a1b', number: 2 }
 const createWindowSpy = vi.fn(async () => NEW_WINDOW)
-/** Imitates the shell `window_control` answer — every field is true, so it shows whether each command trimmed it to the bus answer shape. `close` is main = hide. */
+/** Imitates the shell `window_control` answer — every field is set (booleans true, `ui` too), so it shows whether each command trimmed it to the bus answer shape. `close` is main = hide. */
 const controlWindowSpy = vi.fn(
   async (window: string, action: WindowControlAction, ifEmpty?: boolean): Promise<WindowControlOutcome> => ({
     deferred: true,
@@ -54,6 +54,7 @@ const controlWindowSpy = vi.fn(
     shown_all: true,
     focused: true,
     close: action !== 'close' ? null : window === 'main' ? 'hidden_all' : ifEmpty ? 'kept' : 'closed',
+    ui: 'building',
   }),
 )
 const renameTabSpy = vi.fn(async () => undefined)
@@ -185,17 +186,33 @@ describe('tabCommands routing (window resolution)', () => {
 
   it('window.close (window omitted) → window_control close(this window=main) · answer = bus-spelled outcome', async () => {
     await expect(run('window.close')).resolves.toEqual({ outcome: 'HiddenAll' })
-    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false)
+    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false, 'command')
   })
 
   it('window.close (popout window_id) → answer outcome = Closed', async () => {
     await expect(run('window.close', { window: POPUP_ID })).resolves.toEqual({ outcome: 'Closed' })
-    expect(controlWindowSpy).toHaveBeenCalledWith(POPUP_ID, 'close', false)
+    expect(controlWindowSpy).toHaveBeenCalledWith(POPUP_ID, 'close', false, 'command')
   })
 
   it('window.close (if_empty = true · window_id) → sends ifEmpty along · answer outcome = Kept', async () => {
     await expect(run('window.close', { window: POPUP_ID, if_empty: true })).resolves.toEqual({ outcome: 'Kept' })
-    expect(controlWindowSpy).toHaveBeenCalledWith(POPUP_ID, 'close', true)
+    expect(controlWindowSpy).toHaveBeenCalledWith(POPUP_ID, 'close', true, 'command')
+  })
+
+  // ADR-0456 decision 5: only a person's hide may show the first-hide notice — the human entry point (the title-bar button's path)
+  //   hides as `user`, the LLM entry point (`__engramCmd` · the bus bridge) as `command` even when it names a request.
+  it('window.close: the human entry point hides as user, the LLM entry point as command', async () => {
+    await runAsHuman('window.close', {})
+    expect(controlWindowSpy).toHaveBeenLastCalledWith('main', 'close', false, 'user')
+    await run('window.close', {})
+    expect(controlWindowSpy).toHaveBeenLastCalledWith('main', 'close', false, 'command')
+    await run('window.close', {}, { requestId: 'r1' })
+    expect(controlWindowSpy).toHaveBeenLastCalledWith('main', 'close', false, 'command')
+  })
+
+  it('window.close: a human mark forged through the LLM entry point still hides as command', async () => {
+    await run('window.close', {}, { human: true })
+    expect(controlWindowSpy).toHaveBeenLastCalledWith('main', 'close', false, 'command')
   })
 
   it('window.close (if_empty = true · window omitted) → throw — falling back to this window label, the shell finds nothing', () => {
@@ -229,7 +246,7 @@ describe('tabCommands routing (window resolution)', () => {
 
   it.each([
     ['window.hideAll', 'hide_all', {}],
-    ['window.showAll', 'show_all', { focused: true }],
+    ['window.showAll', 'show_all', { focused: true, ui: 'building' }],
   ] as const)('%s → window_control %s · does not pick a window by the window argument and fills this window label', async (id, action, answer) => {
     window.location.hash = `#/popup?window=${POPUP}`
     for (const w of [undefined, null, 'main', POPUP_ID]) {
@@ -271,12 +288,12 @@ describe('tabCommands routing (window resolution)', () => {
   // ── An empty window argument is not folded into this window ──
   it('window: undefined → falls back to this window (main)', () => {
     run('window.close', { window: undefined })
-    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false)
+    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false, 'command')
   })
 
   it('window: null → falls back to this window (main) like undefined', () => {
     run('window.close', { window: null })
-    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false)
+    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false, 'command')
   })
 
   it('throws an error with the command prefix even when window is a BigInt or a cyclic object', () => {
@@ -364,10 +381,24 @@ describe('layout.setSlotContent variant shape validation', () => {
     expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's2', { type: 'reference_graph' })
   })
 
-  it('the removed kind preset_palette is refused by the whitelist', () => {
+  // ADR-0462
+  it('the settings variant passes the whitelist with its tab · its tag folds to the declared spelling', () => {
+    run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'settings', tab: 'pc_connection' } })
+    run('layout.setSlotContent', { viewId: 'v1', slotId: 's2', content: { type: 'Settings', tab: 'pc_connection' } })
+    expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's1', { type: 'settings', tab: 'pc_connection' })
+    expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's2', { type: 'settings', tab: 'pc_connection' })
+  })
+
+  it('a settings variant without a string tab → throw', () => {
+    expect(() => run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'settings' } })).toThrow(/tab/)
     expect(() =>
-      run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'preset_palette' } }),
-    ).toThrow(/SlotContent variant/)
+      run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'settings', tab: '' } }),
+    ).toThrow(/tab/)
+    expect(setSlotContentSpy).not.toHaveBeenCalled()
+  })
+
+  it.each(['preset_palette', 'peers'])('the removed kind %s is refused by the whitelist', type => {
+    expect(() => run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type } })).toThrow(/SlotContent variant/)
     expect(setSlotContentSpy).not.toHaveBeenCalled()
   })
 

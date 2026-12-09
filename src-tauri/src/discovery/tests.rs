@@ -35,7 +35,7 @@ fn probe_leftovers(dir: &Path) -> usize {
         .unwrap_or(0)
 }
 
-/// A real race: the pre-check undoes the folder it created, so when two calls overlap, right after B sees A's folder as "there" A deletes it and B's probe trips with NotFound — timing, not permission, so a perfectly good folder must not be decided "not writable". The tray "turn daemon on" and the boot ensure are not serialized (commands/discovery.rs).
+/// A real race: the pre-check undoes the folder it created, so when two calls overlap, right after B sees A's folder as "there" A deletes it and B's probe trips with NotFound — timing, not permission, so a perfectly good folder must not be decided "not writable". This process runs one ensure at a time (the one start — ADR-0442), but a check another process runs on the same folder still overlaps.
 /// Do not create the target folder in advance: then no one undoes it and the interleaving never happens (the test would pass proving nothing).
 #[test]
 fn concurrent_checks_racing_on_folder_creation_do_not_produce_a_false_failure() {
@@ -230,14 +230,187 @@ fn public_entry_points_read_the_record_from_the_layout_daemon_file() {
     assert_eq!(live.map(|i| i.pid), Some(std::process::id()));
 }
 
+// ── data-folder volume check (ADR-0399) ─────────────────────────────────────────────────
+
+/// The volume query's answer, fixed — `Err` carries the kind of the read failure. Counts its calls and records the folder asked.
+pub(crate) struct FakeVolume {
+    answer: Result<bool, io::ErrorKind>,
+    asked: Mutex<Vec<PathBuf>>,
+}
+
+impl FakeVolume {
+    pub(crate) fn new(answer: Result<bool, io::ErrorKind>) -> Self {
+        Self {
+            answer,
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn asked(&self) -> Vec<PathBuf> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl VolumeAcls for FakeVolume {
+    fn stores_acls(&self, dir: &Path) -> io::Result<bool> {
+        self.asked.lock().unwrap().push(dir.to_path_buf());
+        self.answer.map_err(io::Error::from)
+    }
+}
+
+#[test]
+fn the_volume_check_passes_only_a_drive_that_stores_acls() {
+    let dir = Path::new("E:/Engram/data");
+    check_data_dir_volume(dir, &FakeVolume::new(Ok(true))).expect("NTFS passes");
+
+    let e = check_data_dir_volume(dir, &FakeVolume::new(Ok(false))).expect_err("FAT / exFAT");
+    assert!(
+        matches!(&e, DiscoveryError::UnprotectedVolume { path } if path == &dir.display().to_string()),
+        "{e:?}"
+    );
+    assert_eq!(e.volume_refusal(), Some(VolumeRefusal::Unprotected));
+    assert!(
+        e.to_string().contains("NTFS drive"),
+        "the log text names the fix: {e}"
+    );
+
+    // Unreadable flags refuse too — never read as "has ACLs".
+    let e = check_data_dir_volume(dir, &FakeVolume::new(Err(io::ErrorKind::PermissionDenied)))
+        .expect_err("unreadable");
+    assert!(
+        matches!(&e, DiscoveryError::VolumeUnreadable { .. }),
+        "{e:?}"
+    );
+    assert_eq!(e.volume_refusal(), Some(VolumeRefusal::Unreadable));
+    assert!(
+        e.to_string().contains("NTFS drive"),
+        "the log text names the fix: {e}"
+    );
+}
+
+#[test]
+fn only_the_two_volume_failures_are_typed_refusals() {
+    let others = [
+        DiscoveryError::DataDirUnwritable {
+            path: "X".into(),
+            reason: "denied".into(),
+        },
+        DiscoveryError::Timeout(Duration::from_secs(5)),
+        DiscoveryError::ExeNotFound("x".into()),
+        DiscoveryError::Io("x".into()),
+    ];
+    for e in others {
+        assert_eq!(e.volume_refusal(), None, "{e:?}");
+        let failure = StartFailure::from(e);
+        assert_eq!(failure.refusal, None);
+    }
+    let failure = StartFailure::from(DiscoveryError::UnprotectedVolume {
+        path: "E:/x".into(),
+    });
+    assert_eq!(failure.refusal, Some(VolumeRefusal::Unprotected));
+    assert!(
+        failure.message.contains("E:/x"),
+        "the English text stays for the log: {failure}"
+    );
+}
+
+// The rejection `daemon_start` hands the frontend (`src/api/daemonControl.ts` reads these keys and words).
+#[test]
+fn a_start_failure_serializes_as_the_typed_refusal_and_the_english_text() {
+    let refused = StartFailure {
+        refusal: Some(VolumeRefusal::Unreadable),
+        message: "m".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(refused).unwrap(),
+        serde_json::json!({"refusal": "unreadable", "message": "m"})
+    );
+    assert_eq!(
+        serde_json::to_value(StartFailure::other("timed out")).unwrap(),
+        serde_json::json!({"refusal": null, "message": "timed out"})
+    );
+    assert_eq!(
+        serde_json::to_value(VolumeRefusal::Unprotected).unwrap(),
+        "unprotected"
+    );
+}
+
+#[test]
+fn the_pre_spawn_checks_refuse_a_drive_without_acls_after_the_writable_check() {
+    let dir = fresh_probe_dir("volume-refused");
+    std::fs::create_dir_all(&dir).expect("create folder");
+    for (answer, refusal) in [
+        (Ok(false), VolumeRefusal::Unprotected),
+        (Err(io::ErrorKind::Other), VolumeRefusal::Unreadable),
+    ] {
+        let volume = FakeVolume::new(answer);
+        let e = pre_spawn_checks(&dir, false, &volume).expect_err("refused");
+        assert_eq!(e.volume_refusal(), Some(refusal), "{e:?}");
+        assert_eq!(
+            volume.asked(),
+            [dir.clone()],
+            "the data root is the folder asked"
+        );
+    }
+    pre_spawn_checks(&dir, false, &FakeVolume::new(Ok(true))).expect("NTFS passes");
+    std::fs::remove_dir_all(&dir).expect("clean up");
+
+    // An unwritable folder fails the writable check first; the drive is not asked.
+    let file = fresh_probe_dir("volume-after-writable");
+    std::fs::write(&file, b"").expect("a file where the folder should be");
+    let volume = FakeVolume::new(Ok(false));
+    let e = pre_spawn_checks(&file, false, &volume).expect_err("not a folder");
+    assert!(
+        matches!(e, DiscoveryError::DataDirUnwritable { .. }),
+        "{e:?}"
+    );
+    assert!(volume.asked().is_empty());
+    std::fs::remove_file(&file).expect("clean up");
+}
+
+/// `ENGRAM_DATA_DIR` set: the WMI daemon would not see it, so neither check speaks about the folder (`ensure_daemon`).
+#[test]
+fn the_pre_spawn_checks_are_skipped_under_the_data_dir_override() {
+    let volume = FakeVolume::new(Ok(false));
+    pre_spawn_checks(Path::new("Z:/no/such/folder"), true, &volume)
+        .expect("nothing is checked under the override");
+    assert!(volume.asked().is_empty(), "the drive is not asked");
+}
+
+#[test]
+fn a_refused_drive_blocks_the_spawn() {
+    let dir = fresh_probe_dir("volume-no-spawn");
+    std::fs::create_dir_all(&dir).expect("create folder");
+    for answer in [Ok(false), Err(io::ErrorKind::PermissionDenied)] {
+        let reader = FakeReader::new(vec![Ok(None)]);
+        let spawner = CountingSpawner::ok();
+        let volume = FakeVolume::new(answer);
+        let mut pre_spawn = || pre_spawn_checks(&dir, false, &volume);
+        let e = ensure_with(
+            &reader,
+            &spawner,
+            &FakeLiveness { dead: vec![] },
+            &FakeClock::new(),
+            Path::new("daemon.exe"),
+            &mut pre_spawn,
+            &OpenGate,
+            Duration::from_secs(5),
+        )
+        .expect_err("refused before the spawn");
+        assert!(e.volume_refusal().is_some(), "{e:?}");
+        assert_eq!(spawner.count.get(), 0, "nothing spawned ({answer:?})");
+    }
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
 pub(crate) fn info(pid: u32, version: u32) -> DaemonInfo {
     DaemonInfo {
         pid,
         host: "127.0.0.1".into(),
         port: 12345,
-        token: engram_dashboard_protocol::Secret::new("t".repeat(64)),
         protocol_version: version,
         start_time: 0,
+        owner_account: "S-1-5-21-1-2-3-1001".into(),
     }
 }
 
@@ -282,9 +455,23 @@ impl CountingSpawner {
     }
 }
 impl Spawner for CountingSpawner {
-    fn spawn(&self, _exe: &Path) -> Result<(), DiscoveryError> {
+    fn spawn(&self, _exe: &Path) -> Result<Option<ProcessIdentity>, DiscoveryError> {
         self.count.set(self.count.get() + 1);
-        Ok(())
+        Ok(Some(ProcessIdentity {
+            pid: 500,
+            start_time: 77,
+        }))
+    }
+}
+
+/// Admits every launch.
+struct OpenGate;
+impl LaunchGate for OpenGate {
+    fn launch(
+        &self,
+        launch: &mut dyn FnMut() -> Result<Option<ProcessIdentity>, DiscoveryError>,
+    ) -> Result<Option<ProcessIdentity>, DiscoveryError> {
+        launch()
     }
 }
 
@@ -332,6 +519,7 @@ fn live_existing_file_returns_without_spawn() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_secs(5),
     )
     .expect("succeeds when the file is live");
@@ -362,6 +550,7 @@ fn attach_to_live_daemon_skips_the_pre_spawn_gate() {
         &clock,
         Path::new("daemon.exe"),
         &mut pre_spawn,
+        &OpenGate,
         Duration::from_secs(5),
     )
     .expect("must attach to a live daemon regardless of the gate");
@@ -393,6 +582,7 @@ fn pre_spawn_gate_failure_blocks_spawn_and_propagates() {
         &clock,
         Path::new("daemon.exe"),
         &mut pre_spawn,
+        &OpenGate,
         Duration::from_secs(5),
     )
     .unwrap_err();
@@ -435,6 +625,7 @@ fn gate_failure_leaves_an_existing_portfile_intact() {
         &clock,
         Path::new("daemon.exe"),
         &mut pre_spawn,
+        &OpenGate,
         Duration::from_millis(50),
     )
     .unwrap_err();
@@ -482,6 +673,7 @@ fn a_dead_looking_portfile_is_never_deleted() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_millis(50),
     );
 
@@ -513,6 +705,7 @@ fn stale_file_triggers_cleanup_and_spawn_then_polls_new() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_secs(5),
     )
     .expect("new daemon discovered");
@@ -541,6 +734,7 @@ fn missing_file_spawns_and_polls() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_secs(5),
     )
     .unwrap();
@@ -562,6 +756,7 @@ fn timeout_when_daemon_never_writes() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_millis(200), // 50ms interval → timeout after a few polls
     )
     .unwrap_err();
@@ -582,6 +777,7 @@ fn version_mismatch_live_daemon_errors_without_spawn() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_secs(5),
     )
     .unwrap_err();
@@ -609,11 +805,67 @@ fn dead_pid_with_old_protocol_spawns_instead_of_erroring() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_secs(5),
     )
     .unwrap();
     assert_eq!(got.pid, 601);
     assert_eq!(spawner.count.get(), 1);
+}
+
+/// ADR-0395: the record's owner account is only a hint — a forged record naming another account's SID that nobody holds (its pid is
+///   dead) does not keep this app from starting its own daemon; the spawned daemon's lock acquire decides who holds the folder.
+#[test]
+fn a_forged_foreign_owner_record_nobody_holds_spawns_our_own_daemon() {
+    let mut forged = info(620, PROTOCOL_VERSION);
+    forged.owner_account = "S-1-5-21-9-9-9-2002".into();
+    let reader = FakeReader::new(vec![
+        Ok(Some(forged)),
+        Ok(Some(info(621, PROTOCOL_VERSION))),
+    ]);
+    let spawner = CountingSpawner::ok();
+    let liveness = FakeLiveness { dead: vec![620] };
+    let clock = FakeClock::new();
+
+    let got = ensure_with(
+        &reader,
+        &spawner,
+        &liveness,
+        &clock,
+        Path::new("daemon.exe"),
+        &mut noop_pre_spawn(),
+        &OpenGate,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(got.pid, 621);
+    assert_eq!(spawner.count.get(), 1);
+}
+
+/// ADR-0395: nor does a foreign owner on a live record decide anything here — the record is returned, and the dial's listener account
+///   check on the connection decides (the shell never trusts the hint either way).
+#[test]
+fn a_live_record_is_attached_whatever_owner_it_names() {
+    let mut foreign = info(630, PROTOCOL_VERSION);
+    foreign.owner_account = "S-1-5-21-9-9-9-2002".into();
+    let reader = FakeReader::new(vec![Ok(Some(foreign.clone()))]);
+    let spawner = CountingSpawner::ok();
+    let liveness = FakeLiveness { dead: vec![] };
+    let clock = FakeClock::new();
+
+    let got = ensure_with(
+        &reader,
+        &spawner,
+        &liveness,
+        &clock,
+        Path::new("daemon.exe"),
+        &mut noop_pre_spawn(),
+        &OpenGate,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(got, foreign);
+    assert_eq!(spawner.count.get(), 0);
 }
 
 #[test]
@@ -633,6 +885,7 @@ fn dead_pid_with_newer_protocol_also_spawns_instead_of_erroring() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_secs(5),
     )
     .unwrap();
@@ -657,6 +910,7 @@ fn corrupt_existing_file_cleans_and_spawns() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_secs(5),
     )
     .unwrap();
@@ -668,7 +922,7 @@ fn corrupt_existing_file_cleans_and_spawns() {
 fn spawn_failure_propagates() {
     struct FailingSpawner;
     impl Spawner for FailingSpawner {
-        fn spawn(&self, _exe: &Path) -> Result<(), DiscoveryError> {
+        fn spawn(&self, _exe: &Path) -> Result<Option<ProcessIdentity>, DiscoveryError> {
             Err(DiscoveryError::SpawnFailed { rv: 9 })
         }
     }
@@ -683,12 +937,93 @@ fn spawn_failure_propagates() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_secs(5),
     )
     .unwrap_err();
     assert!(
         matches!(err, DiscoveryError::SpawnFailed { rv: 9 }),
         "{err:?}"
+    );
+}
+
+// ── launch admission (ADR-0445) ─────────────────────────────────────────────────────────
+
+/// Records what the launch answered; refuses when `closed`.
+struct RecordingGate {
+    closed: bool,
+    seen: RefCell<Vec<Option<ProcessIdentity>>>,
+}
+impl LaunchGate for RecordingGate {
+    fn launch(
+        &self,
+        launch: &mut dyn FnMut() -> Result<Option<ProcessIdentity>, DiscoveryError>,
+    ) -> Result<Option<ProcessIdentity>, DiscoveryError> {
+        if self.closed {
+            return Err(DiscoveryError::LaunchClosed);
+        }
+        let answer = launch();
+        if let Ok(identity) = &answer {
+            self.seen.borrow_mut().push(*identity);
+        }
+        answer
+    }
+}
+
+#[test]
+fn the_spawn_goes_through_the_launch_gate_with_its_identity() {
+    let reader = FakeReader::new(vec![Ok(None), Ok(Some(info(500, PROTOCOL_VERSION)))]);
+    let spawner = CountingSpawner::ok();
+    let gate = RecordingGate {
+        closed: false,
+        seen: RefCell::new(Vec::new()),
+    };
+    ensure_with(
+        &reader,
+        &spawner,
+        &FakeLiveness { dead: vec![] },
+        &FakeClock::new(),
+        Path::new("daemon.exe"),
+        &mut noop_pre_spawn(),
+        &gate,
+        Duration::from_secs(5),
+    )
+    .expect("the daemon came up");
+    assert_eq!(spawner.count.get(), 1);
+    assert_eq!(
+        *gate.seen.borrow(),
+        [Some(ProcessIdentity {
+            pid: 500,
+            start_time: 77
+        })]
+    );
+}
+
+#[test]
+fn a_closed_launch_gate_spawns_nothing_and_fails_at_once() {
+    let reader = FakeReader::new(vec![Ok(None)]);
+    let spawner = CountingSpawner::ok();
+    let clock = FakeClock::new();
+    let err = ensure_with(
+        &reader,
+        &spawner,
+        &FakeLiveness { dead: vec![] },
+        &clock,
+        Path::new("daemon.exe"),
+        &mut noop_pre_spawn(),
+        &RecordingGate {
+            closed: true,
+            seen: RefCell::new(Vec::new()),
+        },
+        Duration::from_secs(5),
+    )
+    .unwrap_err();
+    assert!(matches!(err, DiscoveryError::LaunchClosed), "{err:?}");
+    assert_eq!(spawner.count.get(), 0);
+    assert_eq!(
+        clock.slept.load(Ordering::SeqCst),
+        0,
+        "no polling after a refusal"
     );
 }
 
@@ -713,6 +1048,7 @@ fn polling_keeps_going_on_repeated_corrupt_then_timeout() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_millis(200),
     )
     .unwrap_err();
@@ -738,6 +1074,7 @@ fn polling_keeps_going_on_repeated_version_mismatch_then_timeout() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_millis(200),
     )
     .unwrap_err();
@@ -793,6 +1130,7 @@ fn timeout_recovers_old_daemon_if_still_live() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_millis(150),
     )
     .expect("recovers if the old daemon is actually live");
@@ -821,6 +1159,7 @@ fn timeout_reports_version_mismatch_if_old_daemon_is_live_but_mismatched() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_millis(150),
     )
     .unwrap_err();
@@ -851,6 +1190,7 @@ fn timeout_does_not_recover_if_old_daemon_really_dead() {
         &clock,
         Path::new("daemon.exe"),
         &mut noop_pre_spawn(),
+        &OpenGate,
         Duration::from_millis(150),
     )
     .unwrap_err();
@@ -861,12 +1201,19 @@ fn timeout_does_not_recover_if_old_daemon_really_dead() {
 
 #[test]
 fn status_live_file_reports_alive_with_pid_port() {
-    let reader = FakeReader::new(vec![Ok(Some(info(111, PROTOCOL_VERSION)))]);
+    let mut live = info(111, PROTOCOL_VERSION);
+    live.start_time = 4_321;
+    let reader = FakeReader::new(vec![Ok(Some(live))]);
     let liveness = FakeLiveness { dead: vec![] };
     let s = status_with(&reader, &liveness);
     assert!(s.alive);
     assert_eq!(s.pid, Some(111));
     assert_eq!(s.port, Some(12345));
+    assert_eq!(
+        s.start_time,
+        Some(4_321),
+        "the identity the tray's liveness keeps (ADR-0444)"
+    );
 }
 
 #[test]
@@ -895,22 +1242,36 @@ fn status_missing_file_is_not_alive_no_pid() {
     assert!(!s.alive);
     assert_eq!(s.pid, None);
     assert_eq!(s.port, None);
+    assert_eq!(s.start_time, None);
 }
 
-// ── read_live_daemon (attach info including token, no-spawn) — ADR-0021 hot-swap tracking ──────
+// ── read_live_daemon (the full record, no-spawn) — ADR-0021 hot-swap tracking ──────
 
 #[test]
-fn read_live_returns_full_info_with_token() {
+fn read_live_returns_the_full_record() {
     let reader = FakeReader::new(vec![Ok(Some(info(666, PROTOCOL_VERSION)))]);
     let liveness = FakeLiveness { dead: vec![] };
     let got = read_live_with(&reader, &liveness).expect("Some when the daemon is live");
-    assert_eq!(got.pid, 666);
-    assert_eq!(got.host, "127.0.0.1");
-    assert_eq!(got.port, 12345);
+    assert_eq!(got, info(666, PROTOCOL_VERSION));
+}
+
+/// The token is read from this account's file next to `daemon.json`, as written (ADR-0395); another account's file is not read.
+#[test]
+fn the_token_is_read_from_this_accounts_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(dir.path());
+    std::fs::create_dir_all(layout.daemon_file().parent().unwrap()).unwrap();
+    std::fs::write(layout.token_file("S-1-5-21-mine"), "my-token").unwrap();
+    std::fs::write(layout.token_file("S-1-5-21-theirs"), "their-token").unwrap();
     assert_eq!(
-        got.token.expose(),
-        "t".repeat(64),
-        "the reconnect attach must carry the token"
+        read_token(dir.path(), "S-1-5-21-mine").unwrap(),
+        engram_dashboard_protocol::Secret::new("my-token")
+    );
+    assert_eq!(
+        read_token(dir.path(), "S-1-5-21-nobody")
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::NotFound
     );
 }
 
@@ -968,7 +1329,14 @@ fn ensure_daemon_missing_exe_is_exe_not_found() {
     let data_dir = std::env::temp_dir();
     let missing = std::env::temp_dir().join("engram-definitely-missing-daemon.exe");
     let _ = std::fs::remove_file(&missing);
-    let err = ensure_daemon(&data_dir, &missing, Duration::from_millis(50), false).unwrap_err();
+    let err = ensure_daemon(
+        &data_dir,
+        &missing,
+        Duration::from_millis(50),
+        false,
+        &OpenGate,
+    )
+    .unwrap_err();
     assert!(matches!(err, DiscoveryError::ExeNotFound(_)), "{err:?}");
 }
 
@@ -1027,7 +1395,7 @@ fn real_wmi_spawn_smoke() {
     // The daemon too overwrites it if stale, but we clear it out explicitly and move on.
     let _ = std::fs::remove_file(&daemon_path);
 
-    WmiSpawner { console: false }
+    let launched = WmiSpawner { console: false }
         .spawn(&exe_abs)
         .expect("WMI Win32_Process.Create succeeds (RV=0, windowless)");
 
@@ -1063,6 +1431,15 @@ fn real_wmi_spawn_smoke() {
     }
 
     let info = result.expect("the daemon spawned by WMI must publish daemon.json");
+    // ADR-0445: the launch names the daemon it created — the identity the daemon publishes for itself.
+    assert_eq!(
+        launched,
+        Some(ProcessIdentity {
+            pid: info.pid,
+            start_time: info.start_time,
+        }),
+        "the launch identity names the published daemon"
+    );
     assert!(info.port != 0, "the spawned daemon publishes a valid port");
     assert_eq!(
         info.protocol_version, PROTOCOL_VERSION,

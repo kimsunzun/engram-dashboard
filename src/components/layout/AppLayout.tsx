@@ -6,6 +6,7 @@ import RestoreModal from './RestoreModal'
 import StateFileNotice from './StateFileNotice'
 import WindowLayout from './WindowLayout'
 import { restoreClient, type RestoreClient } from '../../api/restoreClient'
+import ApprovalPopup from '../../slots/settings/pcLink/ApprovalPopup'
 import { MAIN_WINDOW_LABEL } from '../../store/viewStore'
 
 interface Props {
@@ -15,7 +16,7 @@ interface Props {
 
 // ★No fixed chrome (ADR-0063)★: no left fixed Sidebar (AgentList mount) · bottom DiffPanel · StatusBar. The agent tree exists only as slot content and is absent at boot — placed through the empty slot menu or `layout.setSlotContent` (ADR-0222); being a slot it can be moved · split · closed · rearranged (§5 LLM control surface). StatusBar/DiffPanel were S0 view-stage remnants (0 real function) — reimplement if a real diff/status bar is needed.
 // ★Single layout authority (ADR-0035 · 0057)★: the main canvas · SlotContextMenu · tree assignment all unify on viewStore (= a mirror of the backend ViewManager). main and popups mount the same WindowLayout, the same code path (D-2).
-// ★The restore modal · state file notice are attached only here★ — this route is main; `App` runs per window, so attaching there would block popouts too (TRD S21-storage §6-7 · the tree window was removed in ADR-0225). Both read the same single state (`restoreClient` — one subscription · one pull).
+// ★The restore modal · state file notice · approval popup are attached only here★ — this route is main; `App` runs per window, so attaching there would block popouts too (TRD S21-storage §6-7 · the tree window was removed in ADR-0225 · ADR-0468: the popup lives in main only). The first two read the same single state (`restoreClient` — one subscription · one pull).
 export default function AppLayout({ restore = restoreClient }: Props) {
   useEffect(() => restore.install(), [restore])
   const status = useSyncExternalStore(restore.subscribe, restore.status)
@@ -46,6 +47,7 @@ export default function AppLayout({ restore = restoreClient }: Props) {
       </div>
       {/* Draw the covering layer only while asking — if always laid down, even transparent it eats clicks beneath it. */}
       {awaiting && <RestoreModal status={status} onAnswer={restore.answer} />}
+      <ApprovalPopup />
     </>
   )
 }

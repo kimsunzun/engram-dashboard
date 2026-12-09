@@ -133,6 +133,8 @@ impl<'de> Deserialize<'de> for PersistedContent {
 /// The `type` strings of retired slot kinds.
 // ADR-0314: old data is dropped without asking — held as unknown content, the raw object would survive every save and
 //   that slot would stay as "unknown content" with a restore warning.
+// ADR-0462: `peers` (the removed PC list slot) is deliberately not listed — an old one stays unknown content
+//   (`convert.rs` `a_saved_peers_slot_loads_as_unknown_content_and_is_written_back`).
 const RETIRED_KINDS: [&str; 1] = ["preset_palette"];
 
 fn is_retired(raw: &Value) -> bool {
@@ -204,6 +206,7 @@ mod tests {
                         show_codex: _,
                     } => "usage",
                     SlotContent::ReferenceGraph => "reference_graph",
+                    SlotContent::Settings { tab: _ } => "settings",
                 });
             }
             LayoutNode::Split {
@@ -255,7 +258,13 @@ mod tests {
                 layout: split(
                     SplitDir::LeftRight,
                     slot(SlotContent::Empty),
-                    slot(SlotContent::ReferenceGraph),
+                    split(
+                        SplitDir::TopBottom,
+                        slot(SlotContent::ReferenceGraph),
+                        slot(SlotContent::Settings {
+                            tab: "pc_connection".to_string(),
+                        }),
+                    ),
                 ),
                 focused_slot_id: None,
             },
@@ -287,6 +296,7 @@ mod tests {
                 "agent_list",
                 "usage",
                 "reference_graph",
+                "settings",
                 "left_right",
                 "top_bottom",
             ])

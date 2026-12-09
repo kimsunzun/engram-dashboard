@@ -347,6 +347,11 @@ describe('AgentList tree render', () => {
     expect(empty.closest('[data-agent-list]')).toBeTruthy()
   })
 
+  it('empty list → the notice carries the shared status-text class (side padding · centered wrapping)', () => {
+    render(<AgentList />)
+    expect(screen.getByText(/No agents/).classList.contains('engram-status-text')).toBe(true)
+  })
+
   it('non-empty list → the tree container mounts + rows are inside it', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)

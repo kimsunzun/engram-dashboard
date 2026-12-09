@@ -112,6 +112,12 @@ vi.mock('../agent/AgentList', () => ({
 vi.mock('../../slots/reference-graph/ReferenceGraphSlot', () => ({
   default: () => <div data-testid="reference-graph-slot" />,
 }))
+// ── SettingsSlot stub — only checks the settings variant mounts with its tab (the slot itself is SettingsSlot.test's job) ──
+vi.mock('../../slots/settings/SettingsSlot', () => ({
+  default: ({ tab, slotId }: { tab: string; slotId: string }) => (
+    <div data-testid="settings-slot" data-tab={tab} data-slot-id={slotId} />
+  ),
+}))
 
 // ── @xterm stub — TerminalSlot is not actually rendered, but this guards import resolution ────
 vi.mock('@xterm/xterm', () => ({
@@ -312,6 +318,15 @@ describe('ViewLayoutRenderer — slot branch', () => {
   it('content.type=reference_graph slot → ReferenceGraphSlot mounts and fills the slot (hasContent=true)', () => {
     render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'reference_graph' })} focusedSlotId={null} />)
     expect(screen.getByTestId('reference-graph-slot')).toBeTruthy()
+    expect(emptyIcons()).toHaveLength(0)
+    expect(borderOf('s1').style.justifyContent).not.toBe('center')
+    expect(borderOf('s1').style.overflow).toBe('hidden')
+  })
+
+  // ADR-0462
+  it('content.type=settings slot → SettingsSlot mounts with its tab and fills the slot (hasContent=true)', () => {
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'settings', tab: 'pc_connection' })} focusedSlotId={null} />)
+    expect(screen.getByTestId('settings-slot').getAttribute('data-tab')).toBe('pc_connection')
     expect(emptyIcons()).toHaveLength(0)
     expect(borderOf('s1').style.justifyContent).not.toBe('center')
     expect(borderOf('s1').style.overflow).toBe('hidden')
@@ -638,6 +653,32 @@ describe('ViewLayoutRenderer — slot branch', () => {
       expect(screen.getByText('No target')).toBeTruthy()
       expect(screen.queryByTestId('rich-slot')).toBeNull()
       expect(leafVeil('s1')).toBeNull()
+    })
+
+    // The class sits on the placeholder text itself, not on the border element: the slot menu renders inside the border element
+    //   (no portal), so a class there would center the menu items by inheritance.
+    it('connecting · no target: the placeholder text carries the shared status-text class, the border element does not', () => {
+      agentStoreState.profiles = [profile(GONE)]
+      const { rerender } = render(<ViewLayoutRenderer node={slotNode('s1', GONE)} focusedSlotId={null} />)
+      expect(screen.getByText('Connecting to agent…').classList.contains('engram-status-text')).toBe(true)
+      expect(borderOf('s1').classList.contains('engram-status-text')).toBe(false)
+
+      agentStoreState.agentsLoaded = true
+      agentStoreState.profilesLoaded = true
+      agentStoreState.profiles = []
+      rerender(<ViewLayoutRenderer node={slotNode('s1', GONE)} focusedSlotId={null} />)
+      expect(screen.getByText('No target').classList.contains('engram-status-text')).toBe(true)
+      expect(borderOf('s1').classList.contains('engram-status-text')).toBe(false)
+    })
+
+    it('the slot menu opened on a placeholder slot has no status-text ancestor (its items do not inherit centering)', () => {
+      agentStoreState.profiles = [profile(GONE)]
+      render(<ViewLayoutRenderer node={slotNode('s1', GONE)} focusedSlotId={null} />)
+      expect(screen.getByText('Connecting to agent…')).toBeTruthy()
+      fireEvent.contextMenu(frameOf('s1'))
+      const menu = screen.getByRole('menu')
+      expect(borderOf('s1').contains(menu)).toBe(true)
+      expect(menu.closest('.engram-status-text')).toBeNull()
     })
   })
 

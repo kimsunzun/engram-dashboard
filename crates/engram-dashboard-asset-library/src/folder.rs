@@ -1276,6 +1276,36 @@ mod tests {
         }
     }
 
+    /// Runs the spawns whose index (0-based, in spawn order) is in `threaded` on a thread and every other spawn inline,
+    /// before `spawn` returns — so a wait bounds only the job a test holds on purpose, and every other job has answered
+    /// before the wait starts, however loaded the machine is. A job run inline on a held op blocks the asker: hold only a
+    /// threaded one.
+    struct ScriptedSpawn {
+        spawned: AtomicUsize,
+        threaded: HashSet<usize>,
+    }
+
+    impl ScriptedSpawn {
+        fn threading(threaded: &[usize]) -> Arc<ScriptedSpawn> {
+            Arc::new(ScriptedSpawn {
+                spawned: AtomicUsize::new(0),
+                threaded: threaded.iter().copied().collect(),
+            })
+        }
+    }
+
+    impl Spawn for ScriptedSpawn {
+        fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+            let at = self.spawned.fetch_add(1, Ordering::SeqCst);
+            if self.threaded.contains(&at) {
+                return ThreadSpawn.spawn(name, job);
+            }
+            // A panic is answered by the job's own guard ("worker panicked"), as on a thread; the asker goes on.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            Ok(())
+        }
+    }
+
     fn bounded(ops: &Arc<FakeOps>, limit: Duration, waits: LaunchWaits) -> Arc<BoundedIo> {
         let ops: Arc<dyn FolderOps> = Arc::clone(ops) as Arc<dyn FolderOps>;
         Arc::new(BoundedIo::new(
@@ -2157,26 +2187,35 @@ mod tests {
 
     #[test]
     fn an_abandoned_call_is_removed_when_it_completes_and_the_next_ask_starts_fresh() {
-        let ops = Arc::new(FakeOps::default());
-        ops.hold("/k");
-        let io = bounded(&ops, ms(5_000), waits(ms(100), ms(1_000)));
-        let first = io.begin_launch();
-        assert_eq!(
-            io.stat_all(&first, &[req("/k")])[&k("/k")],
-            unreadable(TIMEOUT)
-        );
-        assert_eq!(
-            lock(&io.inflight).len(),
-            1,
-            "the abandoned call is still running"
-        );
+        within(|| {
+            let ops = Arc::new(FakeOps::default());
+            ops.hold("/k");
+            // Only the first, held ask's worker gets a thread; the second ask's stat answers before its wait starts.
+            let io = BoundedIo::new(
+                ms(5_000),
+                waits(ms(100), ms(1_000)),
+                LIST_CAP,
+                Arc::clone(&ops) as Arc<dyn FolderOps>,
+                ScriptedSpawn::threading(&[0]),
+            );
+            let first = io.begin_launch();
+            assert_eq!(
+                io.stat_all(&first, &[req("/k")])[&k("/k")],
+                unreadable(TIMEOUT)
+            );
+            assert_eq!(
+                lock(&io.inflight).len(),
+                1,
+                "the abandoned call is still running"
+            );
 
-        ops.release("/k");
-        assert_inflight_empty(&io);
-        let next = io.begin_launch();
-        assert_eq!(io.stat_all(&next, &[req("/k")])[&k("/k")], FolderStatus::Ok);
-        assert_eq!(ops.count("stat", "/k"), 2);
-        assert_inflight_empty(&io);
+            ops.release("/k");
+            assert_inflight_empty(&io);
+            let next = io.begin_launch();
+            assert_eq!(io.stat_all(&next, &[req("/k")])[&k("/k")], FolderStatus::Ok);
+            assert_eq!(ops.count("stat", "/k"), 2);
+            assert_inflight_empty(&io);
+        });
     }
 
     // ── the production listing ────────────────────────────────────────────────────────────────────────────
@@ -2565,12 +2604,13 @@ mod tests {
     #[test]
     fn bounded_jobs_answer_in_order_within_the_required_budget() {
         within(|| {
+            // Only the held job (index 1) gets a thread: the budget bounds it alone.
             let bounded = BoundedIo::new(
                 ms(300),
                 LaunchWaits::LAUNCH,
                 LIST_CAP,
                 Arc::new(FakeOps::default()),
-                Arc::new(ThreadSpawn),
+                ScriptedSpawn::threading(&[1]),
             );
             let io = bounded.begin_read();
             let (hold, held) = mpsc::channel::<()>();

@@ -59,6 +59,11 @@ describe('slot menu contributions — visibility hideOn (ADR-0067)', () => {
     expect(allIds('usage')).not.toContain('slot.assignRunningAgent')
     expect(allIds('reference_graph')).not.toContain('slot.assignRunningAgent')
   })
+
+  // ADR-0462: the settings slot is UI itself — placing an agent "here" means nothing.
+  it('the settings slot drops it through hideOn', () => {
+    expect(allIds('settings')).not.toContain('slot.assignRunningAgent')
+  })
 })
 
 describe('slot.fill.referenceGraph (ADR-0428)', () => {

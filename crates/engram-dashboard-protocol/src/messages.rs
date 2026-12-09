@@ -1,5 +1,8 @@
 //! wire messages — client→daemon [`AgentCommand`], daemon→client [`AgentEvent`].
 //! Both are externally-tagged JSON (serde default).
+//! ★A wire change here is not caught on the webview side★: the generated `bindings/` (gate: `ci.yml` "ts-rs bindings are in sync") are imported
+//!   only for `StructuredEvent`, queued-input and usage types; most control shapes are hand-written in `src/api/types.ts`, `agentClient.ts`,
+//!   `wsFrame.ts` — update those by hand.
 
 use serde_json::value::RawValue;
 use ts_rs::TS;
@@ -9,6 +12,7 @@ use crate::domain::{
     EnvelopeFormat, RestoreReport, SnapshotChunk, UsageLimitSnapshot,
 };
 use crate::ids::{AgentId, OwnerToken, ProfileId, RequestId};
+use crate::peer::PeerState;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
@@ -96,7 +100,7 @@ pub enum AgentCommand {
     /// Query the whole agent list (the daemon also auto-pushes right after connecting, but explicit queries are allowed too).
     /// The response is [`AgentEvent::AgentList`] with request_id attached (dedicated reply).
     ListAgents { request_id: RequestId },
-    /// Daemon shutdown (§5 LLM control). force=true shuts down even with active agents, kill_agents=true cleans them up together.
+    /// Daemon shutdown. force=true shuts down even with active agents, kill_agents=true cleans them up together. Only the shell's stop flight sends it (tray Stop · Quit); the shell refuses it from a webview (ADR-0451).
     StopDaemon {
         force: bool,
         kill_agents: bool,
@@ -375,6 +379,24 @@ pub enum AgentCommand {
         vendor: AgentBackendKind,
         request_id: RequestId,
     },
+
+    // ── UI language (ADR-0372 · ADR-0394) ──────────────────────────────────────────────────────
+    /// The user's `ui.language` (a shell setting — `"en"` | `"ko"`), so the daemon's own user-facing text (its native approval
+    /// dialogs) follows it. The shell sends it on every connection it opens and again when the setting changes; the last one wins.
+    /// No answer (no `request_id`). A word the daemon does not know means English — the field is a plain string so a later language
+    /// does not make an older daemon refuse the frame. ★The daemon does not read the shell's settings file★ — this is the only way it learns the language.
+    SetUiLanguage { language: String },
+
+    // ── Peer state (ADR-0394) ───────────────────────────────────────────────────────
+    /// This connection's peer-state subscription, replaced whole — the last one wins; when the connection drops it is
+    /// `{subscribed: false}`. No answer (no `request_id`).
+    /// `subscribed` = the app's UI is built (its windows shown, minimized or hidden to the tray alike): the daemon sends
+    ///   [`AgentEvent::PeerStateUpdated`] to this connection now and whenever the peer state or the waiting requests change, and its
+    ///   "ask the user" seam routes questions to the app (its in-app popup) instead of the OS dialog while any connection holds it
+    ///   (ADR-0468).
+    /// ★The shell sends it, never the webview★ — it is the shell's UI phase (the shell's `forward_daemon_command` drops a webview
+    ///   copy), so one page cannot keep the OS dialog away.
+    PeerSubscribe { subscribed: bool },
 }
 
 /// One row of the daemon registry's **client projection** (an element of [`AgentEvent::CommandList`]).
@@ -490,7 +512,8 @@ pub enum AgentEvent {
         agent_id: AgentId,
         reason: String,
     },
-    /// Low-frequency structured output (TextDelta/Usage/ToolCall etc.).
+    /// Never sent — the daemon sends live output as binary frames (tag0 terminal bytes · tag1 [`StructuredEvent`]). Only the variant
+    /// remains in the vocabulary.
     Output {
         #[ts(type = "string")]
         agent_id: AgentId,
@@ -647,7 +670,8 @@ pub enum AgentEvent {
     /// exists **only in the push direction** — the reply direction passes unfiltered★.
     ///
     /// ★The webview's producer (`ProtocolClient.busCommand`, `src/api/protocolClient.ts`) and the `CommandReply` branch of
-    /// `handleEvent` live and go **as a pair**★ — the same requirement as the shell's two correlation functions, one layer down.
+    /// `handleEvent` live and go **as a pair**★ — the same requirement as the shell's two correlation functions, one layer down. The PC link
+    /// UI's `ProtocolClient.peerCommand` (the daemon's `peer.*`, ADR-0394) rides the same pair.
     /// Without the branch the reply passes the last `if` and is dropped silently, and that call's promise **never resolves**: the
     /// frontend `sendCommand` sets no timer, and `invoke` ended in **success**, so `send().catch` is not called either; the shell's
     /// 30-second reply cap guards only against **no reply coming**. Envelopes the daemon delivers to the shell are executed from its own
@@ -698,6 +722,13 @@ pub enum AgentEvent {
         subscribed: Vec<AgentBackendKind>,
     },
 
+    // ADR-0394
+    /// The peer state — goes only to connections subscribed by [`AgentCommand::PeerSubscribe`]. Not an answer to a request. Sent on
+    /// subscribing and on every change; a connection's copies go out in order, so the last one is the current state.
+    PeerStateUpdated {
+        state: PeerState,
+    },
+
     /// With request_id, a specific command failed.
     Error {
         request_id: Option<RequestId>,
@@ -740,7 +771,7 @@ pub enum SubscribeAction {
 /// `id`/`message_id` and no `MessageDone`/`Error` variant. Besides, it is tied to the `AgentEvent::Output`·
 /// `export_all_to` use sites, so extending it risks breaking that contract. Satisfying ADR-0045 "self-describing +
 /// swappability (preserve optional turn_id/message_id)" requires mirroring agent `OutputEvent` with zero field loss,
-/// so a clean **new wire type** is introduced (OutputChunk stays as is, only for the GetSnapshot snapshot).
+/// so a clean **new wire type** is introduced (OutputChunk stays as is; nothing sends it now, see its doc).
 ///
 /// ★The agent↔wire conversion is the daemon adapter★ (ADR-0003 isolation): agent `OutputEvent` (domain type, no Serialize)
 /// → this wire type is mapped explicitly by daemon `connection_core::output_event_to_wire`. protocol owns only the wire
@@ -987,15 +1018,13 @@ pub enum ToolOutcome {
     Refused,
 }
 
-/// Output chunk — kind-agnostic (design §2).
-/// (Structured per-turn output gets actually filled in when the TUI↔structured switching mode is designed — for now only the shape is opened.)
-///
-/// ※S15/ADR-0045: tag1 structured events flow not through this type but through [`StructuredEvent`] above (zero field loss
-/// mirror). This `OutputChunk` remains only for the GetSnapshot snapshot (AgentEvent::Output/Snapshot) contract.
+/// Payload of [`AgentEvent::Output`], which the daemon never sends — a shape left in the wire vocabulary, carried by no live path.
+/// Live output goes out as binary frames (tag0 terminal bytes · tag1 [`StructuredEvent`], ADR-0045); `GetSnapshot` answers with
+/// `SnapshotChunk`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
 pub enum OutputChunk {
-    /// Console raw bytes (the only real use now). Not carried on the JSON path — codec binary frame only.
+    /// Console raw bytes. Real terminal output travels in the codec's tag0 binary frame, not in this type.
     TerminalBytes(
         #[serde(with = "serde_bytes")]
         #[ts(type = "number[]")]
@@ -1676,7 +1705,7 @@ mod tests {
         assert_eq!(launch_blocked, None);
     }
 
-    /// ★The old preset wire does not decode — that is why v8 bumped the version★ (`PROTOCOL_VERSION`'s v8 entry; the current version is 9). A daemon of this
+    /// ★The old preset wire does not decode — that is why v8 bumped the version★ (`PROTOCOL_VERSION`'s v8 entry; the current version is 11). A daemon of this
     ///   version fails to parse an old shell's preset command; the version check cuts that pair before the handshake.
     #[test]
     fn the_retired_preset_wire_does_not_decode() {
@@ -1708,7 +1737,7 @@ mod tests {
         let back: AgentEvent = serde_json::from_str(&json).unwrap();
         assert!(matches!(back, AgentEvent::LibraryChanged {}));
         assert_eq!(serde_json::to_string(&back).unwrap(), json);
-        assert_eq!(crate::PROTOCOL_VERSION, 9);
+        assert_eq!(crate::PROTOCOL_VERSION, 11);
     }
 
     #[test]
@@ -2557,6 +2586,19 @@ mod tests {
         }
     }
 
+    // ── UI language ──
+
+    #[test]
+    fn set_ui_language_json_golden_and_roundtrip() {
+        let cmd = AgentCommand::SetUiLanguage {
+            language: "ko".to_owned(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert_eq!(json, r#"{"SetUiLanguage":{"language":"ko"}}"#);
+        let back: AgentCommand = serde_json::from_str(&json).unwrap();
+        assert!(matches!(back, AgentCommand::SetUiLanguage { language } if language == "ko"));
+    }
+
     // ── Usage limits ──
 
     #[test]
@@ -2593,6 +2635,34 @@ mod tests {
             r#"{"RefreshUsageLimits":{"vendor":"claude"}}"#
         )
         .is_err());
+    }
+
+    // ── Peer state (ADR-0394) ──
+
+    #[test]
+    fn peer_subscribe_json_golden_and_roundtrip() {
+        let cmd = AgentCommand::PeerSubscribe { subscribed: true };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert_eq!(json, r#"{"PeerSubscribe":{"subscribed":true}}"#);
+        let back: AgentCommand = serde_json::from_str(&json).unwrap();
+        assert_eq!(json, serde_json::to_string(&back).unwrap());
+        // The field is required — an empty frame must not fold into a default.
+        assert!(serde_json::from_str::<AgentCommand>(r#"{"PeerSubscribe":{}}"#).is_err());
+    }
+
+    /// The canonical state shape is the golden in `peer` — this measures the event envelope.
+    #[test]
+    fn peer_state_updated_json_golden_and_roundtrip() {
+        let ev = AgentEvent::PeerStateUpdated {
+            state: crate::peer::tests::sample(),
+        };
+        let json = serde_json::to_value(&ev).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "PeerStateUpdated": { "state": serde_json::to_value(crate::peer::tests::sample()).unwrap() } })
+        );
+        let back: AgentEvent = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&back).unwrap(), json);
     }
 
     /// The canonical full snapshot shape is the golden in `domain` — this measures the event envelope and `subscribed`.

@@ -490,7 +490,9 @@ mod tests {
     use crate::profile::{AgentCommand, AttachedPreset};
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("engram-persist-test-{name}"));
+        // The pid keeps runs from other worktrees on this PC out of each other's folder (one run's setup wiped another's).
+        let dir =
+            std::env::temp_dir().join(format!("engram-persist-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }

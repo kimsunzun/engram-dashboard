@@ -48,6 +48,15 @@ html, body, #root {
   }
 }
 
+/* Status text centered in a slot or window area (empty list, connecting, loading, load failure): keeps the text off the
+   area edges and wraps it inside a narrow area — the same side padding (8px) and centering as SlotErrorBoundary's `p-2 text-center`. Centering, color and font
+   stay with each site. Unlayered like the rule above, so no Tailwind utility on the same element can override it. */
+.engram-status-text {
+  padding-inline: 8px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
 /* ADR-0053: xterm scrollbar visual unification (the sole exception to the shared ScrollArea seam).
    xterm owns its own scrollbar and cannot be wrapped by the React ScrollArea component. Instead it is styled here with the same theme.css
    tokens (--scrollbar-*) to match the look of the other overlay scrollbars (single source — color is the per-theme

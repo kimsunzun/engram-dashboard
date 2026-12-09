@@ -245,5 +245,6 @@ describe('tabStripLayout — width cap (frozen width of closing mode) · visibil
       }
     }
     expect(bad).toEqual([])
-  })
+    // Exhaustive sweep of about 600k layouts: about 4.5 s alone, so the default 5 s budget ran out under machine load (T-188).
+  }, 30_000)
 })

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { __resetRegistryForTest, register } from './registry'
-import { comboOf, installKeybindings, isEditableTarget, setKeybindingsPaused } from './keybindings'
+import { comboOf, installKeybindings, isEditableTarget, pauseKeybindings } from './keybindings'
 import { useThemeStore } from '../store/themeStore'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -136,6 +136,13 @@ describe('comboOf (key combination normalization)', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 describe('installKeybindings (installed listener wiring/lifecycle)', () => {
   let dispose: (() => void) | null = null
+  /** Pauses a test took — released after it. */
+  const releases: (() => void)[] = []
+  const pause = () => {
+    const release = pauseKeybindings()
+    releases.push(release)
+    return release
+  }
 
   beforeEach(() => {
     __resetRegistryForTest()
@@ -145,7 +152,7 @@ describe('installKeybindings (installed listener wiring/lifecycle)', () => {
   afterEach(() => {
     dispose?.()
     dispose = null
-    setKeybindingsPaused(false)
+    for (const release of releases.splice(0)) release()
     document.body.innerHTML = ''
     vi.restoreAllMocks()
   })
@@ -236,7 +243,7 @@ describe('installKeybindings (installed listener wiring/lifecycle)', () => {
     register({ id: 'tab.next', title: () => 'next', run: spy })
     dispose = installKeybindings()
 
-    setKeybindingsPaused(true)
+    pause()
     const e = fireCtrlTab(document.body)
     expect(spy).not.toHaveBeenCalled()
     expect(e.defaultPrevented).toBe(false)
@@ -247,9 +254,25 @@ describe('installKeybindings (installed listener wiring/lifecycle)', () => {
     register({ id: 'tab.next', title: () => 'next', run: spy })
     dispose = installKeybindings()
 
-    setKeybindingsPaused(true)
+    const release = pause()
     fireCtrlTab(document.body)
-    setKeybindingsPaused(false)
+    release()
+    fireCtrlTab(document.body)
+    expect(spy).toHaveBeenCalledTimes(1)
+  })
+
+  it('two overlapping pauses: the first released does not resume shortcuts under the second; a release twice counts once', () => {
+    const spy = vi.fn()
+    register({ id: 'tab.next', title: () => 'next', run: spy })
+    dispose = installKeybindings()
+
+    const first = pause()
+    const second = pause()
+    first()
+    first()
+    fireCtrlTab(document.body)
+    expect(spy).not.toHaveBeenCalled()
+    second()
     fireCtrlTab(document.body)
     expect(spy).toHaveBeenCalledTimes(1)
   })

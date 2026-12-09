@@ -1,0 +1,61 @@
+# GitHub Pages — publishes the human architecture overview page only. Read ADR-0435 (`docs/decisions/0435-*`) before changing this workflow.
+#
+# What it publishes: `docs/reference/architecture.html` as `/architecture.html` (plus an `index.html` that forwards to it).
+# Nothing else in the repository becomes part of the site. README's Architecture link points at
+# https://kimsunzun.github.io/engram-dashboard/architecture.html.
+# Pages source must be "GitHub Actions" (repo Settings → Pages, or `gh api -X POST repos/<owner>/<repo>/pages -f build_type=workflow`).
+name: Pages
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'docs/reference/architecture.html'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time; a newer push waits instead of cancelling a deploy in progress.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Collect the published files
+        shell: bash
+        run: |
+          mkdir -p _site
+          cp docs/reference/architecture.html _site/architecture.html
+          printf '%s\n' '<!doctype html><meta charset="utf-8"><title>Engram Dashboard</title>' \
+            '<meta http-equiv="refresh" content="0; url=architecture.html">' \
+            '<a href="architecture.html">Architecture overview</a>' > _site/index.html
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    # A manual run from another branch builds but never deploys.
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}architecture.html
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -1,6 +1,6 @@
 # TRD — codex backend Phase 0 · Phase 1 (S21)
 
-> Status: **first edition (2026-09-07).** It covers only the **first two** of the three phases fixed by the approved design briefing (`briefing.html`). The backend contract test bench, which the briefing listed as an 「상시」 item, is **moved up to Phase 0 and stands before any wiring** (user decision 2026-09-07). Phase 1 wiring starts only after the facts we know today from `--help` text alone have been confirmed by actually running codex there.
+> Status: **Implemented · 2026-09-14** (Phase 0 · 1 merged in `532e0d6a`) · **first edition (2026-09-07).** It covers only the **first two** of the three phases fixed by the approved design briefing (`briefing.html`). The backend contract test bench, which the briefing listed as an 「상시」 item, is **moved up to Phase 0 and stands before any wiring** (user decision 2026-09-07). Phase 1 wiring starts only after the facts we know today from `--help` text alone have been confirmed by actually running codex there.
 >
 > **How to read:** every claim in this document about codex behavior carries a **source grade**: `[실측]` (actually run on this PC) · `[도움말]` (only read in the `--help` text, never run) · `[미확인]` (neither). A codex claim without a grade must not appear in this document.
 >

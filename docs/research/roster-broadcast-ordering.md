@@ -4,7 +4,7 @@
 - **Method:** 3 parallel collection tracks (direct peers · mechanism precedents · repository constraints) → main-session evidence verification → 1 cross-family adversarial review (effort high, including its own web search).
 - **Date:** 2026-08-26.
 - **Confidence legend:** certain (evidence verification passed + original text checked) / likely (single source or static reading) / uncertain (not examined).
-- **Links:** `../tracking.md` T-32·T-16 · `../todo/replay-subscription.md` 「재생·구독」 (replay · subscription) · `../todo/roster-consistency.md`.
+- **Links:** `../tracking.md` T-32·T-16 (T-32 also holds the former todo items "replay · subscription — view · daemon off-and-on consistency" and "roster consistency").
 
 ## Problem
 
@@ -95,7 +95,7 @@ Key findings (in order of severity):
 ## Open issues · limits
 
 - ★**The choice has not been decided.** The review grew the requirements to three (ordering · loss recovery · status-event race), and whether to bind the three into one design or split them is the next decision.★
-- **There is one prerequisite** — what `../todo/replay-subscription.md` noted: *「명부 조회가 원래 읽기였는데 부착 권위로 승격됐다 — 정합 작업 때 이 구조부터 정할 것」* (the registry query was originally a read but was promoted to the attach authority — settle this structure first during the consistency work).
+- **There is one prerequisite** — what `../tracking.md` T-32 notes (formerly the todo "replay · subscription" item): *「명부 조회가 원래 읽기였는데 부착 권위로 승격됐다 — 정합 작업 때 이 구조부터 정할 것」* (the registry query was originally a read but was promoted to the attach authority — settle this structure first during the consistency work).
 - **There has never been a runtime reproduction.** Everything is static reading.
 - **Collection gaps (abstentions):** herdr's license · source · loss recovery · orca's registry sync mechanism · paseo · the Docker events convention · systemd D-Bus · wezterm's recovery after a subscription break · whether the Zed `RoomUpdated` payload is really the full set · the unknown-field policy of `AgentEvent` serde · whether a `PROTOCOL_VERSION` bump is needed · the ordering-related passage in the original Saltzer.
 - **The adversarial review was one round (medium).** It caught what did not pass, and is not a proof that nothing remains.

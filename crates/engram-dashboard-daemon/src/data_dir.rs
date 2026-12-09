@@ -283,8 +283,18 @@ impl DataLayout {
     }
 
     /// The daemon's lock and connection file (ADR-0135) — the record clients read is published only here. The shell and `scripts/engram.mjs` know the same place separately.
+    ///   Batch scripts hardcode the `daemon\run\daemon.json` layout too: `scripts/rebuild-run-debug.bat` (`.engram-dev\…`) and
+    ///   `scripts/rebuild-run-release.bat` (`target\release\data\…`).
     pub fn daemon_file(&self) -> PathBuf {
         self.daemon_run_dir().join(DAEMON_FILE)
+    }
+
+    /// This account's shell-token file (`account` = platform `account::current_account_id`), next to [`Self::daemon_file`]; the name is
+    ///   protocol's [`engram_dashboard_protocol::token_file_name`], which the shell builds too.
+    // ADR-0395
+    pub fn token_file(&self, account: &str) -> PathBuf {
+        self.daemon_run_dir()
+            .join(engram_dashboard_protocol::token_file_name(account))
     }
 
     pub fn mcp_config_dir(&self) -> PathBuf {
@@ -691,6 +701,12 @@ mod tests {
         assert_eq!(
             l.daemon_file(),
             root.join("daemon").join("run").join("daemon.json")
+        );
+        assert_eq!(
+            l.token_file("S-1-5-21-9"),
+            root.join("daemon")
+                .join("run")
+                .join("daemon-token.S-1-5-21-9")
         );
         assert_eq!(
             l.mcp_config_dir(),

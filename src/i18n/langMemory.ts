@@ -7,8 +7,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 
 import type { Lang } from './index'
 
-// Must equal the prefix the shell's init script reads (ADR-0373 decision 6). Keep this one-line `export const` form — a
-//   shell test is to pin the two by matching this line as text.
+// Must equal the prefix the shell's init script reads (ADR-0373 decision 6). Keep this one-line `export const` form — the
+//   shell test in `src-tauri/src/webview_env.rs` pins the two by matching this line as text.
 export const LANG_KEY_PREFIX = 'engram.lang.'
 
 /** This window's key — `null` outside the shell (bare browser · tests), where there is no window label. */

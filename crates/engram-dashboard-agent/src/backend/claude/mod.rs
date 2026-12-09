@@ -1971,13 +1971,28 @@ mod tests {
             // ADR-0099: config_path is an Option — Some, since this is the MCP-capable (claude) case.
             config_path: Some(PathBuf::from("C:/data/mcp/agent-x.json")),
             // The default helper carries send_exe so the ENGRAM_CLI_EXE injection path can be verified.
-            send_exe: Some(PathBuf::from("C:/app/engram.exe")),
+            send_exe: Some(fixture_dir("app").join("engram.exe")),
             // ADR-0094: the base helper leaves grants empty — the grant tests fill them (so the mcp-config tests are
             //   not affected by --allowedTools).
             grants: vec![],
             // ADR-0133: the same pair as the daemon output of the MCP-capable branch (config_path=Some) — no mail.
             mail_allowed: false,
         }
+    }
+
+    /// An absolute fixture folder on every OS, under the temp folder. A drive-letter literal (`C:/app`) is relative on
+    /// unix and its `:` is the unix `PATH` separator, so `join_paths` refuses it and the PATH injection takes its skip
+    /// branch.
+    fn fixture_dir(name: &str) -> PathBuf {
+        std::env::temp_dir().join(name)
+    }
+
+    /// The `PATH` value of the fixture folders `names`, joined with the host separator.
+    fn path_value(names: &[&str]) -> String {
+        std::env::join_paths(names.iter().map(|name| fixture_dir(name)))
+            .expect("fixture folders hold no PATH separator")
+            .into_string()
+            .expect("UTF-8 temp folder")
     }
 
     /// A variant carrying send-entry grants (MCP + CLI) (ADR-0094) — for verifying `--allowedTools` injection.
@@ -2108,9 +2123,10 @@ mod tests {
             .iter()
             .find(|(k, _)| k == CLI_EXE_ENV)
             .map(|(_, v)| v.as_str());
+        let expected = fixture_dir("app").join("engram.exe");
         assert_eq!(
             send_exe,
-            Some("C:/app/engram.exe"),
+            expected.to_str(),
             "ENGRAM_CLI_EXE = absolute path of endpoint.send_exe"
         );
     }
@@ -2151,7 +2167,7 @@ mod tests {
     // ── ADR-0094: PATH injection (bare executable name resolution — prepend the send_exe parent directory) ──────────
     #[test]
     fn claude_cli_only_endpoint_injects_path_with_send_exe_dir_prepended() {
-        // send_exe of ep_cli_only() = C:/app/engram.exe → parent = C:/app.
+        // send_exe of ep_cli_only() = <temp>/app/engram.exe → parent = <temp>/app.
         let s = spec_with_control(
             &terminal(vec![]),
             SpawnMode::Fresh,
@@ -2170,7 +2186,7 @@ mod tests {
             .expect("at least one element in PATH");
         assert_eq!(
             first,
-            std::path::PathBuf::from("C:/app"),
+            fixture_dir("app"),
             "PATH first element = send_exe parent directory: {path}"
         );
         if let Some(orig) = std::env::var_os("PATH") {
@@ -2237,7 +2253,7 @@ mod tests {
 
     #[test]
     fn claude_profile_path_survives_as_tail_uppercase_key() {
-        let profile_env = vec![("PATH".to_string(), "C:\\custom;C:\\other".to_string())];
+        let profile_env = vec![("PATH".to_string(), path_value(&["custom", "other"]))];
         let s = spec_with_env(&terminal(vec![]), Some(ep_cli_only()), profile_env);
         let entries = path_entries(&s);
         assert_eq!(
@@ -2249,14 +2265,14 @@ mod tests {
         let components: Vec<std::path::PathBuf> = std::env::split_paths(entries[0]).collect();
         assert_eq!(
             components.first(),
-            Some(&std::path::PathBuf::from("C:/app")),
-            "PATH first component = send_exe parent (C:/app): {:?}",
+            Some(&fixture_dir("app")),
+            "PATH first component = send_exe parent (<temp>/app): {:?}",
             components
         );
         assert!(
-            components.contains(&std::path::PathBuf::from("C:\\custom"))
-                && components.contains(&std::path::PathBuf::from("C:\\other")),
-            "the profile PATH (C:\\custom;C:\\other) must survive as the tail: {:?}",
+            components.contains(&fixture_dir("custom"))
+                && components.contains(&fixture_dir("other")),
+            "the profile PATH (<temp>/custom, <temp>/other) must survive as the tail: {:?}",
             components
         );
     }
@@ -2276,7 +2292,7 @@ mod tests {
         let components: Vec<std::path::PathBuf> = std::env::split_paths(entries[0]).collect();
         assert_eq!(
             components.first(),
-            Some(&std::path::PathBuf::from("C:/app")),
+            Some(&fixture_dir("app")),
             "PATH first component = send_exe parent: {:?}",
             components
         );
@@ -2316,8 +2332,8 @@ mod tests {
         let components: Vec<std::path::PathBuf> = std::env::split_paths(entries[0]).collect();
         assert_eq!(
             components.first(),
-            Some(&std::path::PathBuf::from("C:/app")),
-            "PATH first component = send_exe parent (C:/app): {:?}",
+            Some(&fixture_dir("app")),
+            "PATH first component = send_exe parent (<temp>/app): {:?}",
             components
         );
         assert!(
@@ -2337,8 +2353,8 @@ mod tests {
         // Exactly the same key duplicated — does not rely on case-insensitive matching, so it runs on every OS
         //   (distinguished from the cfg(windows) sibling test).
         let profile_env = vec![
-            ("PATH".to_string(), "C:\\first".to_string()),
-            ("PATH".to_string(), "C:\\second".to_string()),
+            ("PATH".to_string(), path_value(&["first"])),
+            ("PATH".to_string(), path_value(&["second"])),
         ];
         let s = spec_with_env(&terminal(vec![]), Some(ep_cli_only()), profile_env);
         let entries = path_entries(&s);
@@ -2351,18 +2367,18 @@ mod tests {
         let components: Vec<std::path::PathBuf> = std::env::split_paths(entries[0]).collect();
         assert_eq!(
             components.first(),
-            Some(&std::path::PathBuf::from("C:/app")),
+            Some(&fixture_dir("app")),
             "PATH first component = send_exe parent: {:?}",
             components
         );
         assert!(
-            components.contains(&std::path::PathBuf::from("C:\\second")),
-            "tail = the last PATH value (C:\\second) preserved: {:?}",
+            components.contains(&fixture_dir("second")),
+            "tail = the last PATH value (<temp>/second) preserved: {:?}",
             components
         );
         assert!(
-            !components.contains(&std::path::PathBuf::from("C:\\first")),
-            "the first PATH value (C:\\first) must not be used as the base (the last wins): {:?}",
+            !components.contains(&fixture_dir("first")),
+            "the first PATH value (<temp>/first) must not be used as the base (the last wins): {:?}",
             components
         );
     }
@@ -2382,7 +2398,7 @@ mod tests {
     ///   to compare tail survival against.
     #[test]
     fn claude_mcp_capable_spawn_gets_cli_wiring_with_mail_marked_off() {
-        let profile_env = vec![("PATH".to_string(), "C:\\custom".to_string())];
+        let profile_env = vec![("PATH".to_string(), path_value(&["custom"]))];
         let s = spec_with_env(&terminal(vec![]), Some(ep()), profile_env);
         for key in ["ENGRAM_TOKEN", "ENGRAM_CONTROL_URL", CLI_EXE_ENV] {
             assert!(
@@ -2396,11 +2412,11 @@ mod tests {
         let components: Vec<PathBuf> = std::env::split_paths(entries[0]).collect();
         assert_eq!(
             components.first(),
-            Some(&PathBuf::from("C:/app")),
+            Some(&fixture_dir("app")),
             "front of PATH = send_exe sibling directory: {components:?}"
         );
         assert!(
-            components.contains(&PathBuf::from("C:\\custom")),
+            components.contains(&fixture_dir("custom")),
             "the profile PATH survives as the tail: {components:?}"
         );
         assert!(
@@ -2412,7 +2428,7 @@ mod tests {
 
     #[test]
     fn claude_non_mcp_spawn_gets_the_same_wiring() {
-        let profile_env = vec![("PATH".to_string(), "C:\\custom".to_string())];
+        let profile_env = vec![("PATH".to_string(), path_value(&["custom"]))];
         let s = spec_with_env(&terminal(vec![]), Some(ep_cli_only()), profile_env);
         for key in ["ENGRAM_TOKEN", "ENGRAM_CONTROL_URL", CLI_EXE_ENV] {
             assert!(
@@ -2426,11 +2442,11 @@ mod tests {
         let components: Vec<PathBuf> = std::env::split_paths(entries[0]).collect();
         assert_eq!(
             components.first(),
-            Some(&PathBuf::from("C:/app")),
+            Some(&fixture_dir("app")),
             "front of PATH = send_exe sibling directory: {components:?}"
         );
         assert!(
-            components.contains(&PathBuf::from("C:\\custom")),
+            components.contains(&fixture_dir("custom")),
             "the profile PATH survives as the tail: {components:?}"
         );
         assert!(

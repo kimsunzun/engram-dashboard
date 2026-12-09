@@ -187,7 +187,8 @@ describe('TitleRow — window buttons', () => {
     expect(controlCalls()).toEqual([
       ['window_control', { window: 'main', action: 'minimize', ifEmpty: null }],
       ['window_control', { window: 'main', action: 'maximize', ifEmpty: null }],
-      ['window_control', { window: 'main', action: 'close', ifEmpty: false }],
+      // ADR-0456: the button is a person's click — the hide carries `user` (the first-hide notice reads it).
+      ['window_control', { window: 'main', action: 'close', ifEmpty: false, origin: 'user' }],
     ])
   })
 
@@ -222,7 +223,9 @@ describe('TitleRow — window buttons', () => {
     )
     expect(button('caption-minimize').querySelector('svg.lucide-minus')).toBeTruthy()
     fireEvent.click(close)
-    expect(controlCalls()).toEqual([['window_control', { window: 'slot-popup-3', action: 'close', ifEmpty: false }]])
+    expect(controlCalls()).toEqual([
+      ['window_control', { window: 'slot-popup-3', action: 'close', ifEmpty: false, origin: 'user' }],
+    ])
   })
 
   it('hover · text color only by class — no inline color · background (inline would beat hover) · focus border', () => {

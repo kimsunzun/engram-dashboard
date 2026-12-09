@@ -18,6 +18,7 @@ pub enum SlotKind {
     AgentList,
     Usage,
     ReferenceGraph,
+    Settings,
     Unknown,
 }
 
@@ -119,6 +120,7 @@ fn kind(content: &SlotContent) -> SlotKind {
         SlotContent::AgentList => SlotKind::AgentList,
         SlotContent::Usage { .. } => SlotKind::Usage,
         SlotContent::ReferenceGraph => SlotKind::ReferenceGraph,
+        SlotContent::Settings { .. } => SlotKind::Settings,
     }
 }
 

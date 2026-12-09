@@ -5,10 +5,16 @@ import type { ConnectionStateWord } from "./ConnectionStateWord";
 /**
  * What the frontend gets about the daemon link — the payload of the `daemon-connection-state` event and the reply of
  * the `daemon_connection_state` pull (TRD S21 trd-3-2-u5 §4-2). Routing (`link/route.rs`) is its only producer and
- * emits it when `(state, band)` changes — a band can change while `state` keeps its word.
+ * emits it when `(state, band, cause)` changes — a band or a cause can change while `state` keeps its word.
  */
 export type ConnectionStatus = { state: ConnectionStateWord, 
 /**
  * The connection band the windows show; `null` = none.
  */
-band: Band | null, };
+band: Band | null, 
+/**
+ * Why the last daemon start failed, untranslated (e.g. an unwritable data folder — ADR-0134 decision 4); `null` = none.
+ * Any start writes it — launch, tray or request (ADR-0442); a new start attempt and a link that connects clear it.
+ * Windows show it only under a plain band ①.
+ */
+cause: string | null, };

@@ -64,7 +64,8 @@ The list of launchers and how to run builds and tests are in [scripts/README.md]
 
 ## Documentation
 
-- [Architecture](docs/reference/architecture.md) — modules, connections, runtime invariants
+- [Architecture](https://kimsunzun.github.io/engram-dashboard/architecture.html) — overview page: the three processes, crate dependencies, and how input, output and commands flow (English / Korean)
+- [architecture.md](docs/reference/architecture.md) — the canonical text for contributors: cross-crate wiring and runtime invariants
 - [Documentation index](docs/README.md) — all documents, including design decisions and development logs
 
 ## License
