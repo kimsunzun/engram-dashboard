@@ -506,3 +506,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0471](0471-the-quit-confirmation-title-bar-shows-the-program-name.md) | The Quit confirmation title bar shows the program name Engram, not the heading again | Accepted |
 | [0474](0474-the-shell-keeps-the-last-peer-state-it-relayed-a-page-reads.md) | The shell keeps the last peer state it relayed; a page reads it after attaching its listener; the app never reads peer.list at boot | Proposed |
 | [0489](0489-the-built-in-mount-is-named-built-in-was-engram.md) | The built-in mount is named built-in (was engram) | Accepted |
+| [0490](0490-new-agents-get-a-preset-from-one-daemon-setting-stored-in.md) | New agents get a preset from one daemon setting stored in the profile registry | Proposed |
