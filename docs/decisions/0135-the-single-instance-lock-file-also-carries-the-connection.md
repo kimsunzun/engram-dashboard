@@ -1,7 +1,7 @@
 # ADR-0135: The single-instance lock file also carries the connection info
 
-- Status: Accepted (2026-08-14, user decision — the precedent survey + adversarial verification refuted the two-file structure) · partly replaced by ADR-0264 (the lock file location of decision 1 — moved to the single `daemon\run\daemon.json` · no exclusion lock at the old location)
-- Related: Amends ADR-0134 (merge the connection-key file into the lock file) · ADR-0024(daemon discovery · portfile) · ADR-0129(net crate — owns the single-instance guard · portfile) · `crates/engram-dashboard-net/src/instance.rs` · `crates/engram-dashboard-net/src/portfile.rs` · Amended by ADR-0264 (the lock file location of decision 1 — moved to the single `daemon\run\daemon.json` · no exclusion lock at the old location)
+- Status: Accepted (2026-08-14, user decision — the precedent survey + adversarial verification refuted the two-file structure) · partly replaced by ADR-0264 (the lock file location of decision 1 — moved to the single `daemon\run\daemon.json` · no exclusion lock at the old location) · partly replaced by ADR-0395 (decision 1: the lock file also carries the token)
+- Related: Amends ADR-0134 (merge the connection-key file into the lock file) · ADR-0024(daemon discovery · portfile) · ADR-0129(net crate — owns the single-instance guard · portfile) · `crates/engram-dashboard-net/src/instance.rs` · `crates/engram-dashboard-net/src/portfile.rs` · Amended by ADR-0264 (the lock file location of decision 1 — moved to the single `daemon\run\daemon.json` · no exclusion lock at the old location) · Amended by ADR-0395 (decision 1: the lock file also carries the token)
 
 ## Context
 

@@ -17,6 +17,7 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
+import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type { ConnectionState, UsageSnapshotPull } from './agentClient'
@@ -57,6 +58,8 @@ function parseBand(raw: unknown): Band | null {
   const band = isRecord(raw) ? raw : {}
   if (band.kind === 'not_connected') return { kind: 'not_connected', refused: band.refused === true }
   if (band.kind === 'version') return { kind: 'version', can_stop: band.can_stop === true }
+  if (band.kind === 'account') return { kind: 'account', unverified: band.unverified === true }
+  if (band.kind === 'volume') return { kind: 'volume', unreadable: band.unreadable === true }
   console.warn(`[TauriTransport] unknown connection band '${String(band.kind)}' — treated as not connected`)
   return { kind: 'not_connected', refused: false }
 }
@@ -69,6 +72,8 @@ function sameBand(a: Band | null, b: Band | null): boolean {
   if (a === null || b === null) return a === b
   if (a.kind === 'not_connected' && b.kind === 'not_connected') return a.refused === b.refused
   if (a.kind === 'version' && b.kind === 'version') return a.can_stop === b.can_stop
+  if (a.kind === 'account' && b.kind === 'account') return a.unverified === b.unverified
+  if (a.kind === 'volume' && b.kind === 'volume') return a.unreadable === b.unreadable
   return false
 }
 
@@ -262,6 +267,15 @@ export class TauriTransport implements Transport {
           this.messageCb?.({
             kind: 'control',
             event: { UsageLimitsUpdated: { snapshot, socketEpoch: socket_epoch } },
+          })
+        }),
+      )
+      // ADR-0394 · ADR-0468: the peer state — the protocol `PeerState` as is, to every window (main's approval popup and any PC tab read it).
+      registered.push(
+        await listen<unknown>('peer-state-updated', (e) => {
+          this.messageCb?.({
+            kind: 'control',
+            event: { PeerStateUpdated: { state: e.payload } },
           })
         }),
       )
@@ -480,6 +494,13 @@ export class TauriTransport implements Transport {
   async getUsageSnapshot(): Promise<UsageSnapshotPull> {
     const r = await invoke<ShellUsageSnapshotReply>('get_usage_snapshot')
     return { socketEpoch: r.socket_epoch, snapshots: r.snapshots }
+  }
+
+  // Read only once this window's `peer-state-updated` listener is registered (the Tauri `listen` resolved) — read before, the copy could
+  //   predate a push this window then never receives; until then it reads nothing and the next push fills the state.
+  async getCachedPeerState(): Promise<PeerState | null> {
+    if (this.unlisten.length === 0) return null
+    return (await invoke<PeerState | null>('peer_state_cached')) ?? null
   }
 
   // Generation guard (Fix-C ①): generation++ makes an in-flight doConnect stale. connectPromise=null lets the next ensureReady/start connect anew (closedByUser blocks it, but start resets it).

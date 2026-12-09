@@ -980,7 +980,7 @@ mod close_request_tests {
 
     // A new window · a reuse move is the same gap — it is closed right after opening or moving.
     impl WindowHost for ClosingHost<'_> {
-        // Must come before entering the model: all three new-window places open the window first (TRD S21-slot-docking §3-9 · ADR-0299).
+        // Must come before entering the model: all four new-window places open the window first (TRD S21-slot-docking §3-9 · ADR-0299).
         fn open(&self, label: &str) -> Result<(), String> {
             let mgr = self
                 .rig

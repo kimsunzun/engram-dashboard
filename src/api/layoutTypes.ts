@@ -31,3 +31,6 @@ export type { GraphShowMode } from '../../src-tauri/bindings/GraphShowMode'
 export type { GraphShowRequest } from '../../src-tauri/bindings/GraphShowRequest'
 export type { GraphShowTarget } from '../../src-tauri/bindings/GraphShowTarget'
 export type { GraphViewerOpened } from '../../src-tauri/bindings/GraphViewerOpened'
+// ADR-0462: the settings tabs the shell accepts on a write, and where `open_settings` (⚙) showed the settings slot.
+export type { SettingsTabId } from '../../src-tauri/bindings/SettingsTabId'
+export type { SettingsShown } from '../../src-tauri/bindings/SettingsShown'

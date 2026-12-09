@@ -7,9 +7,15 @@
 //!
 //! ★Vocabulary wall★ — the agent vocabulary reaches this module only through the `conn_port` contract
 //! (`ConnectionHandlerFactory::handshake_error_frame` · the handler calls); nothing here decodes a command.
-// ADR-0310
+//!
+//! [`peer`] is the separate daemon ↔ daemon link (its own head) — it shares nothing with the shell link above.
+// ADR-0310, ADR-0389
 
 mod auth;
 mod handshake;
+// The daemon starts and stops the peer link and the `peer.*` commands drive its trust operations; the wire's mail and directory frames
+//   wait for their callers (mail and the directory — the next pieces).
+#[allow(dead_code)]
+pub(crate) mod peer;
 pub(crate) mod server;
 mod wire;

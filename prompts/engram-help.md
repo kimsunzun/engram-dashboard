@@ -5,7 +5,7 @@ Everything from the first section heading down is text that agents read. Edit it
 Editing rules — break any one and the screen breaks:
 
 - A section opens with a level-2 heading (`## <section-id>`). The whole line must have that form, and the id uses only lowercase letters, dots and underscores. A section runs from the byte after that line up to the line before the next section heading, and whitespace and blank lines are carried as is. This header (above the first section) is discarded, which is also why its heading is level 1.
-- There are six required sections, one per screen — `root` · `mail` · `agent` · `window` · `settings` · `library`. Miss any one and this whole file is refused and help answers with a rejection — there is no fallback copy. Unknown sections are ignored — an old binary reading a new file is normal.
+- There are seven required sections, one per screen — `root` · `mail` · `agent` · `window` · `settings` · `library` · `peer`. Miss any one and this whole file is refused and help answers with a rejection — there is no fallback copy. Unknown sections are ignored — an old binary reading a new file is normal.
 - Adding sections is fine. When you rename one, keep a short section under the old name — without it, an engram.exe from 2-3 versions back that reads this file directly refuses the new file and gives its own built-in copy (old content). The `theme` section at the very end is such a section, and the new binary does not show it (`help theme` is the settings screen).
 - Do not write the executable name; write `{tool}`. It is substituted at render time — a hand-written name goes stale the day the executable is renamed, and agents type what they learned and miss.
 - This text is printed to the terminal as is. Do not use markdown emphasis (asterisks) — the asterisks show up literally.
@@ -18,8 +18,9 @@ Editing rules — break any one and the screen breaks:
   {tool} help mail      Mail. Send to and receive from teammates
   {tool} help agent     Agents. Create, start and rearrange them
   {tool} help window    Windows · tabs · splits, placing agents in them · moving tabs · reading the layout (layout.get), usage limits (usage.*), restoring the screen after a crash (restore.*)
-  {tool} help settings  Settings. Theme · chat screen style (settings.*) · per-window theme (window.setTheme)
+  {tool} help settings  Settings. Theme · chat screen style (settings.*) · per-window theme (window.setTheme) · the settings screen (settings.open)
   {tool} help library   Library. Mounts · instruction · skill · hook · settings · preset files (move · copy · delete · restore) and attaching presets to agents
+  {tool} help peer      Other PCs of this user: pair them, their link state, requests waiting for the user (peer.*)
 
 Run a command = `{tool} <name> --flag value`. All names: `{tool} commands`; one command's arguments and return: `{tool} commands <name>`.
 ## mail
@@ -49,6 +50,7 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
 
   {tool} agent.list
       Every agent, live and sleeping. id, name, state(live|sleeping), cwd, parent.
+      This PC only — agents on the user's other PCs are in peer.list (pcs[].agents).
       That name is the name that points to a teammate; write it as is in eg_send's to.
       store is the state of the registry file (agents = agent-profiles.json). state is Writable (can write) · ReadOnly (the daemon did not accept that file when it started — the registry is empty and cannot change for this whole run) · Refusing (the last save was refused — the next change tries again and clears it if accepted), and reason, why the file is not accepted, is Newer (a file written by a newer version than this daemon — file_version is that version) · Unreadable (the file cannot be read).
 
@@ -149,7 +151,7 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
 
   {tool} layout.get [--window <window>] [--agent <agent>] [--ids true]
       One line per area, ordered by window number → tab row → area within the tab. --window gives only that window, --agent only the areas holding that agent (an empty list if it is in no area)
-      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Unknown) · agent(display name) · focused(the focused area of that tab) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0)
+      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Settings|Unknown) · agent(display name) · focused(the focused area of that tab) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0)
       --ids true also carries window_id · tab(= view_id) · slot_id · agent_id — use it only to point at an area with no agent by id
 
   {tool} tab.move <tab> (--to_window <window> [--index <n>] | --after_tab <id> | --after_tab_of <agent> | --index <n>)
@@ -181,8 +183,8 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
       Moves one area into a new tab of another window (the original area closes). Without to_window it opens a new window. The reply has window · window_id · number of the window it moved to and the new tab's new_view_id. For the whole tab, tab.detach
   {tool} slot.assignAgent <area> --assign <agent>
       Attaches an agent that is already live to that area. Does not start a new one
-  {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph> [--assign <agent>] [--show_claude <true|false>] [--show_codex <true|false>]
-      Changes what the area shows. Give assign only for Agent, and the two show flags (whether to show that backend's usage limits) only for Usage. An omitted show field keeps its current value if the area is already Usage; otherwise it is true
+  {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph|Settings> [--assign <agent>] [--show_claude <true|false>] [--show_codex <true|false>] [--settings_tab <pc_connection>]
+      Changes what the area shows. Give assign only for Agent, the two show flags (whether to show that backend's usage limits) only for Usage, and settings_tab only for Settings (omitted = pc_connection). An omitted show field keeps its current value if the area is already Usage; otherwise it is true. To open the settings screen use settings.open ({tool} help settings) — it reuses the first settings area (main window first)
   {tool} agent.spawnInto --cwd <folder> --backend <claude|codex> [--window <window>] [--at <word> | --view_id <id> [--slot_id <id>]]
       Starts a new agent and places it there. With at, it is the empty area the word points to in the visible tab of window (main if omitted) (CONFLICT if not empty). With no position at all, it creates a new tab in window (main if omitted). Reply = agent_id · notices (same as agent.spawn's notices — the same bundle comes only once per agent). If the launch is blocked it is CONFLICT, args.reasons carries the reasons, and nothing is created. If INTERNAL carries args.agent_id (and args.reasons if blocked), it was created but could not start — it is asleep and not placed in an area. Do not spawnInto again. If args.reasons is present, first fix the listed items. Then wake it with agent.spawn --target <agent_id> and place it with layout.setSlotContent <area> --content Agent --assign <agent_id>. <area> is the position given in the request (--view_id <id> --slot_id <id>, or the same --at <word> --window <window> · if only view_id was given, show that tab with tab.switch --view_id <id> and then use that tab's --at <word> --window <window>); if it was the new-tab form, first make an empty tab with tab.create --window <window>, then use --at top-left --window <window> (setSlotContent also replaces an occupied area). If only the placing fails after the start, it is CONFLICT, args.agent_id is that live agent, and notices, if any, are in args.notices — do not start it again; place it the same way
       Split an agent's area and start a new agent in the new half = slot.split --slot_of alpha --dir LeftRight (reply slot_id = new area) → layout.get --agent alpha --ids true (the tab of that line) → agent.spawnInto … --view_id <tab> --slot_id <new area>
@@ -229,6 +231,8 @@ The limits that the usage area (content Usage) draws can be read directly with t
       Reverts to the default. key cannot be omitted — there is no full reset
   {tool} settings.schema [--key <key|prefix>]
       Per key kind · default · choices · min · max · description. See here which keys exist and what they accept
+  {tool} settings.open [--tab <pc_connection>]
+      Shows the settings screen on that tab. It reuses the first settings area (main window first) if there is one: sets its tab (omitted = keeps the tab it shows), shows its tab and brings its window forward — a window before its first paint is left alone (pending true; it shows by itself soon). Otherwise it opens a new window with one settings area (omitted tab = pc_connection; pending false). Reply = window · window_id · number · view_id · slot_id · reused · pending · layout. An unknown tab is INVALID_ARGUMENT (the message lists the tabs). While the UI is not open (started to the tray, or its build failed) it is CONFLICT and nothing changes — open the UI with window.showAll, then retry (after a failed build a person must restart Engram, as window.showAll says). If the tab is shown but its window could not be brought forward it is INTERNAL (the message names the window; the tab stays shown). The settings keys above have no tab on that screen
 
 key is an exact key (theme.default) or a prefix ending in a dot (chat.style.). Among the keys (settings.schema lists every one):
 
@@ -402,6 +406,31 @@ A refusal's code is CONFLICT · NOT_FOUND · INVALID_ARGUMENT · INTERNAL, and a
 agent.setWorkspace answers workspace-not-found also when the folder did not answer in time, could not be read or is on a network share that is not reachable; args.args.why says which ({tool} help agent).
 
 agent.new --presets and agent.duplicate: after a timeout or an unknown outcome, check agent.list before calling again — a second call creates a second agent, and there is no command to remove one.
+## peer
+{tool} peer — this user's daemons on other PCs: pair them, see their link state, and the requests that wait for the user. A trusted PC may only send mail to the agents here (name@pc).
+
+  {tool} peer.list [--name <pc> | --id <ID>] [--agents false]
+      Everything in one answer. state (ready, or why peer links are off) and reason · id (this PC's ID — the other PC adds it) · name (this PC's name on the same network) · addresses (this PC's direct ip:port) · network (the switch enabled and the methods lan, relay_on, direct, lookup_on with the values they keep) · endpoint (off|up|error) · pcs (id, name, address, online, warning, directory, agents, last_connected_ms) · knocks (PCs not on the list that tried to link, with the name they announce on the same network) · nearby (Engram PCs on the same network that are not on the list — id, announced name, addresses; names are unauthenticated) · accept_new (whether a PC not on the list that tries to link becomes a request now: open, closes_in_s) · requests (waiting for the user) · actions (what a human must do next). --name or --id narrows pcs and knocks to one PC; --agents false leaves the agent rows out.
+      Nothing runs until "Connect with other PCs" (network.enabled) and at least one method are on — then endpoint is up even with no PC listed.
+      online is online · offline · refused (the other PC has not added this one) · version_mismatch · duplicate_identity · endpoint_error.
+      agents are that PC's agents (name, id, state live|sleeping), sorted by name — mail one as name@pc. directory says how current they are: connected · disconnected (as of when the link ended; mail to that PC fails PEER_OFFLINE until it is back) · unknown (not linked since this daemon started — a bare name does not reach that PC; write name@pc).
+
+  {tool} peer.add --id <ID> --name <pc> [--address <ip:port>]
+  {tool} peer.edit (--name <pc> | --id <ID>) [--new_name <pc>] [--address <ip:port|none>]
+  {tool} peer.remove (--name <pc> | --id <ID>) | peer.remove --id <ID> --entry <entry>
+  {tool} peer.acceptNew --open <true|false>
+  {tool} peer.setNetwork [--enabled <true|false>] [--lan <true|false>] [--relay_on <true|false>] [--relay <default|URL>] [--direct <true|false>] [--port <n|default>] [--lookup_on <true|false>] [--address_lookup <default|URL>] [--lan_name <name|default>]
+  {tool} peer.redial (--name <pc> | --id <ID>)
+  {tool} peer.regenerateKey
+      A PC is named by exactly one of --name and --id. Both PCs must add each other before they link. setNetwork changes only the fields given; a method switched off keeps its value (relay URL, port, lookup URL). --enabled is "Connect with other PCs"; --lan = same network (finds PCs nearby and announces --lan_name there, default the computer name); --direct = external direct connection on the fixed --port (otherwise the OS picks a port); --lookup_on registers this PC's ID and address with the lookup server. A name or a kept-value change does not restart the peer link; a method, port or server change restarts it. redial asks that PC to be dialed now: requested, or not_needed when it has a live link or an attempt in progress; CONFLICT means the peer link is not running — turn on "Connect with other PCs" and a connection method; if you just changed a network setting, retry in a few seconds. regenerateKey gives this PC a new ID — every other PC must remove the old one and pair again. acceptNew --open true opens a 5-minute window (accept_new in peer.list, with closes_in_s): a PC not on the list that tries to link then shows under requests as kind incoming, with its full ID, for the user to add or ignore (at most 3 at once; if others crowd them out, add the PC by its ID with peer.add instead); outside the window such PCs are only listed under knocks. Opening answers CONFLICT while the peer link is not running (same text as redial); --open false closes it. peer.add answers an entry; peer.remove --id <ID> --entry <entry> removes that PC only while it is still the entry that add made — NOT_FOUND when the PC is no longer listed, CONFLICT when it was added again since or before the daemon restarted; nothing is removed then.
+
+Trust changes need the user. Your peer.add, peer.setNetwork, peer.regenerateKey, peer.acceptNew --open true and a peer.edit with --new_name do not apply: they record a request and answer at once with outcome requested and a request id. Do not call again or wait in a loop — tell the user a request waits (the Engram app or a dialog shows it); peer.list shows it under requests until the user answers. peer.approve and peer.deny are the user's — an agent's call is refused, also for incoming requests. A deny does not block you — a later request is recorded and asked again, but ask again only if the user wants it; "Deny & don't ask again" refuses your requests until the daemon restarts. At most 8 requests wait at once.
+
+Open to you: peer.list, peer.remove, peer.edit with only --address, peer.redial, and peer.acceptNew --open false. peer.remove bites at once; saved false means the file still lists the PC, so it comes back after a restart unless a later save succeeds.
+
+Mail to another PC: a bare name reaches an agent there when no agent on this PC has that name and exactly one PC lists it; the same name on several PCs is refused as RECIPIENT_AMBIGUOUS with the name@pc candidates — resend to one. name@pc always goes to that PC (its own answer decides; an agent it does not have is RECIPIENT_NOT_FOUND). @here and @all stay on this PC.
+
+Renaming a PC changes its mail address: name@<old name> stops resolving.
 ## theme
 {tool} theme — an old word. The current screen is {tool} help settings, and if that screen is reported missing, {tool} commands settings.set gives the arguments.
 

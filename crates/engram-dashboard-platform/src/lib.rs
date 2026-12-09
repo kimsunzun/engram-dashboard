@@ -23,10 +23,14 @@
 //!   shell, wrapping a CLI in a console shell) · [`env`] (home dir, executable name/sibling path, env var name
 //! comparison) · [`window`] (identity, placement and z-order, restoring placement, topmost window under the cursor, diagnostics,
 //!   foreground checks, title bar chrome, snap overlay behind feature `snap-overlay`) ·
-//! [`input`] (cursor position, primary button, Esc state) · [`os`] (whether the host uses Windows path rules) · [`pty`]
-//!   (whether closing a pseudo-terminal waits for its output to be read) · [`startup`] (sign-in start values of the current
-//!   user — Windows `Run` and its Task Manager record) · [`user_mutex`] (a mutex shared by the signed-in user's processes in one session) ·
-//!   [`dialog`] (a confirmation with a "don't ask again" check — Windows task dialog, looked up at run time).
+//! [`input`] (cursor position, primary button, Esc state) · [`os`] (whether the host uses Windows path rules) · [`pty`] (whether closing a
+//!   pseudo-terminal waits for its output to be read) · [`account`] (current account id, machine id, computer name, the account owning one end of a
+//!   local TCP connection) · [`secret`] (sealing a secret for the current account — DPAPI) · [`owner_only`] (creating and checking files only the
+//!   current account can open, whether a folder's volume stores file ACLs) · [`approval`] (the native approve / deny / deny-and-stop dialog) ·
+//!   [`account_lock`] (a lock only the current account can take, shared by its sessions — a private namespace bounded by its SID) ·
+//!   [`startup`] (sign-in start values of the current user — Windows `Run` and its Task Manager record) · [`user_mutex`] (a mutex shared
+//!   by the signed-in user's processes in one session) · [`dialog`] (a confirmation with a "don't ask again" check — Windows task dialog,
+//!   looked up at run time).
 //!   Module headers and public docs are the source of truth.
 //!
 //! Functions that take a window accept `raw-window-handle`'s `HasWindowHandle`; variant matching happens here too (TRD S21-slot-docking
@@ -67,7 +71,8 @@
 //!    ★`#[cfg]`-split unix branches run only in the manual cross-platform probe★ (ADR-0397) — development and `ci.yml` are
 //!    Windows only (ADR-0230); locally they are only type-checked, with `cargo check --target` for a unix target. `cfg!(windows)`
 //!    branches (`env::env_key_eq`, `fs::is_access_denied` · `fs::is_busy`) are type-checked on both sides but run on another OS
-//!    only there.
+//!    only there. The ADR-0395 account and security modules (`account` · `secret` · `owner_only` · `approval` · `account_lock`) are
+//!    Windows only: off Windows their functions answer `Unsupported` (their docs state the defined behaviour — T-174 / T-175).
 //! 4. **Logs are printed only on paths with no way to return a result (`Drop`)** (TRD 1-3 §3-7 —
 //!   `docs/process/S21-crate-boundaries/trd-1-3-platform-crate.md`). Other failures return as values and the caller words them
 //!    (no domain words in this crate's logs — rule 1). Printing calls the `tracing` facade directly (ADR-0266 decision 9, ADR-0268); base
@@ -227,6 +232,9 @@
 
 // ADR-0266, ADR-0275, ADR-0278
 // ADR-0278
+pub mod account;
+pub mod account_lock;
+pub mod approval;
 pub mod dialog;
 pub mod env;
 pub mod file_holders;
@@ -234,8 +242,10 @@ pub mod fs;
 pub mod group;
 pub mod input;
 pub mod os;
+pub mod owner_only;
 pub mod process;
 pub mod pty;
+pub mod secret;
 pub mod shell;
 pub mod spawn;
 pub mod startup;
@@ -244,4 +254,6 @@ mod test_window;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod user_mutex;
+#[cfg(windows)]
+mod win;
 pub mod window;

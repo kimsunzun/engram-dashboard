@@ -5,7 +5,7 @@ use super::*;
 
 use std::sync::mpsc;
 
-use engram_dashboard_protocol::{Secret, PROTOCOL_VERSION};
+use engram_dashboard_protocol::PROTOCOL_VERSION;
 use engram_dashboard_transport::testing::ManualClock;
 
 use crate::daemon_client::link::test_log::capture;
@@ -21,9 +21,9 @@ fn record(pid: u32, start_time: u64) -> RecordRead {
             pid,
             host: "127.0.0.1".into(),
             port: 5123,
-            token: Secret::new("d".repeat(64)),
             protocol_version: PROTOCOL_VERSION,
             start_time,
+            owner_account: String::new(),
         }
         .to_json_pretty()
         .unwrap(),
@@ -411,6 +411,10 @@ struct OneRead(RecordRead);
 impl RecordReader for OneRead {
     fn read(&self) -> RecordRead {
         self.0.clone()
+    }
+
+    fn read_token(&self) -> Option<engram_dashboard_protocol::Secret> {
+        None
     }
 }
 

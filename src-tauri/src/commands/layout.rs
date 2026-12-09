@@ -527,6 +527,74 @@ pub fn set_slot_content(
     )
 }
 
+/// The ⚙ button's answer — where the settings slot is; `pending` = its reused window was before its first paint, so it was not
+/// brought forward (it shows soon). The bus `settings.open` answers the same fields plus the layout rows.
+// ADR-0462
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct SettingsShown {
+    pub window: String,
+    pub window_id: String,
+    pub number: u32,
+    #[ts(type = "string")]
+    pub view_id: Uuid,
+    #[ts(type = "string")]
+    pub slot_id: Uuid,
+    pub reused: bool,
+    pub pending: bool,
+}
+
+/// ⚙ → `apply::open_settings` — the same function as the bus `settings.open` (ADR-0462). On the blocking pool: it may build a
+/// window (an `async fn` alone still runs the build on a runtime worker — the `window_control` reason) and waits for the raise job.
+#[tauri::command]
+pub async fn open_settings(app: AppHandle, tab: Option<String>) -> Result<SettingsShown, String> {
+    // ADR-0292: `try_state`, not `state` — the daemon client is managed only when its runtime builds (`lib.rs` setup), and a
+    //   panic in this command would end the shell.
+    let (Some(state), Some(router), Some(client), Some(counter)) = (
+        app.try_state::<LayoutState>(),
+        app.try_state::<Arc<OutputRouter>>(),
+        app.try_state::<Arc<DaemonClient>>(),
+        app.try_state::<Arc<PopupCounter>>(),
+    ) else {
+        return Err(
+            "settings cannot be opened: the layout, output router, daemon client or window numbering is not registered"
+                .to_string(),
+        );
+    };
+    let (state, router, client, counter) = (
+        state.inner().clone(),
+        router.inner().clone(),
+        client.inner().clone(),
+        counter.inner().clone(),
+    );
+    tauri::async_runtime::spawn_blocking(move || {
+        let opened = apply::open_settings(
+            &state,
+            &RouterSubs {
+                router: &router,
+                client: &client,
+            },
+            &TauriEvents { app: &app },
+            &TauriWindowHost { app: &app },
+            &*counter,
+            &TauriWindowControl::new(app.clone()),
+            tab.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(SettingsShown {
+            window: opened.window.window,
+            window_id: opened.window.window_id,
+            number: opened.window.number,
+            view_id: opened.view,
+            slot_id: opened.slot,
+            reused: opened.reused,
+            pending: opened.pending,
+        })
+    })
+    .await
+    .map_err(|e| format!("opening settings did not finish: {e}"))?
+}
+
 /// Write the display fields of a usage slot field by field — only given fields change, a `None` field keeps the slot's current value; a slot that was not usage becomes usage with `None` fields `true` (the same apply function as Usage in bus `layout.setSlotContent`).
 /// Do not substitute by sending a whole content through `set_slot_content`: the content the webview holds is stale until the broadcast arrives and would revert other fields to old values (a Claude off right after Codex on turns Codex back off). Reading and writing in one lock is the apply service's responsibility. A nonexistent view·slot is `Err`.
 // ADR-0258

@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>멀티 데몬 구조</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: one wide column, picture first — whole structure, code map, two runtime flows, then one collapsed detail block.
+   Same colour vocabulary as spec-brief.html: new = blue, changed = amber, unchanged = grey. Dark-first. */
+:root {
+  --bg: #14161b;
+  --surface: #1c1f26;
+  --elevated: #252932;
+  --fg: #e6e8ee;
+  --muted: #9aa1b0;
+  --line: #4a5160;
+  --new: #7fb0ff;
+  --new-bg: #1b2a44;
+  --chg: #e7b65c;
+  --chg-bg: #33291a;
+  --font-body: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif;
+  --font-mono: Consolas, "D2Coding", "JetBrains Mono", monospace;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #f5f6f9; --surface: #ffffff; --elevated: #eef0f5; --fg: #1b1e25; --muted: #5d6474;
+    --line: #b9c0cc; --new: #2a62c9; --new-bg: #e6eefc; --chg: #a86f00; --chg-bg: #fbf1dd;
+    color-scheme: light;
+  }
+}
+:root[data-theme="light"] {
+  --bg: #f5f6f9; --surface: #ffffff; --elevated: #eef0f5; --fg: #1b1e25; --muted: #5d6474;
+  --line: #b9c0cc; --new: #2a62c9; --new-bg: #e6eefc; --chg: #a86f00; --chg-bg: #fbf1dd;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg); color: var(--fg); font-family: var(--font-body);
+  font-size: 15px; line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 32px 48px;
+}
+main { max-width: 1120px; margin: 0 auto; display: grid; gap: 36px; }
+header { display: grid; gap: 6px; }
+h1 { font-size: 26px; margin: 0; text-wrap: balance; }
+h2 { font-size: 19px; margin: 0; text-wrap: balance; }
+.lede { margin: 0; color: var(--fg); max-width: 65ch; }
+section { display: grid; gap: 12px; min-width: 0; }
+figure { margin: 0; display: grid; gap: 10px; min-width: 0; }
+.scroll { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.scroll svg { display: block; width: 100%; min-width: 760px; height: auto; }
+figcaption { color: var(--muted); font-size: 14px; max-width: 110ch; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--muted); margin: 0; padding: 0; list-style: none; }
+.legend li { display: flex; align-items: center; gap: 6px; }
+.sw { width: 14px; height: 14px; border-radius: 3px; border: 2px solid var(--line); background: var(--elevated); }
+.sw.new { border-color: var(--new); background: var(--new-bg); }
+.sw.chg { border-color: var(--chg); background: var(--chg-bg); }
+
+details { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; }
+summary { cursor: pointer; font-weight: 700; }
+summary:focus-visible { outline: 2px solid var(--new); outline-offset: 3px; }
+.more { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 18px; margin: 14px 0 4px; font-size: 14px; }
+.more dt { color: var(--muted); }
+.more dd { margin: 0; max-width: 80ch; }
+code { font-family: var(--font-mono); font-size: 0.92em; }
+@media (max-width: 600px) { .more { grid-template-columns: 1fr; gap: 2px; } .more dd { margin-bottom: 8px; } }
+
+/* SVG parts (styled from the page so both themes work) */
+svg text { font-family: var(--font-body); font-size: 12.5px; fill: var(--fg); }
+svg .mono { font-family: var(--font-mono); }
+svg .m { fill: var(--muted); }
+svg .b { font-weight: 700; }
+svg .h { font-size: 15px; font-weight: 700; }
+svg .s { font-size: 11.5px; }
+svg .tn { fill: var(--new); }
+svg .tc { fill: var(--chg); }
+svg .frame { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 6 5; }
+svg .box { fill: var(--elevated); stroke: var(--line); stroke-width: 1.5; }
+svg .keep { fill: var(--elevated); stroke: var(--line); stroke-width: 1.5; }
+svg .new { fill: var(--new-bg); stroke: var(--new); stroke-width: 1.8; }
+svg .chg { fill: var(--chg-bg); stroke: var(--chg); stroke-width: 1.8; }
+svg .crate { fill: none; stroke-width: 2; }
+svg .crate.keep { fill: var(--surface); }
+svg .crate.chg { fill: var(--surface); stroke: var(--chg); }
+svg .dash { stroke-dasharray: 5 4; }
+svg .ln { stroke: var(--fg); stroke-width: 1.5; fill: none; }
+svg .ln.m { stroke: var(--muted); }
+svg .ln.n { stroke: var(--new); }
+svg .ln.thick { stroke-width: 3; }
+svg .halo { stroke: var(--surface); stroke-width: 7; fill: none; }
+svg .ah { fill: var(--fg); }
+svg .ah.n { fill: var(--new); }
+svg .ah.m { fill: var(--muted); }
+@media (max-width: 600px) { h1 { font-size: 22px; } }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <h1>멀티 데몬 구조</h1>
+  <p class="lede">다른 PC에 있는 데몬끼리 iroh로 직접 이어서, 한 PC의 에이전트가 다른 PC의 에이전트에게 우편을 보낼 수 있게 한다.</p>
+</header>
+
+<section>
+  <h2>전체 구조</h2>
+  <figure>
+    <div class="scroll">
+      <svg viewBox="0 0 1000 440" role="img" aria-label="PC A와 PC B. 각 PC 안에서 앱과 daemon은 WebSocket loopback으로 잇고, PC 사이는 daemon끼리 iroh QUIC으로 직접 잇는다. helper servers는 relay와 주소 찾기를 돕고, daemon은 승인을 OS 승인 창으로 묻는다.">
+        <defs>
+          <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah"/></marker>
+          <marker id="a1n" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah n"/></marker>
+        </defs>
+
+        <!-- PC A -->
+        <rect class="frame" x="20" y="20" width="380" height="400" rx="12"/>
+        <text x="40" y="46" class="h">PC A</text>
+        <rect class="box" x="50" y="62" width="320" height="90" rx="8"/>
+        <text x="210" y="90" text-anchor="middle" class="b">앱</text>
+        <text x="210" y="111" text-anchor="middle" class="m">셸 (src-tauri) + webview (React)</text>
+        <rect class="new" x="155" y="121" width="110" height="22" rx="11"/>
+        <text x="210" y="136" text-anchor="middle" class="s tn">PC 목록 칸</text>
+        <line class="ln" x1="257" y1="155" x2="257" y2="212" marker-start="url(#a1)" marker-end="url(#a1)"/>
+        <text x="249" y="188" text-anchor="end" class="s">WebSocket · loopback</text>
+        <rect class="box" x="144" y="216" width="226" height="84" rx="8"/>
+        <text x="257" y="248" text-anchor="middle" class="h">daemon</text>
+        <text x="257" y="272" text-anchor="middle" class="m s">에이전트 소유 · 우편 호스트</text>
+        <rect class="new dash" x="40" y="228" width="88" height="54" rx="6"/>
+        <text x="84" y="251" text-anchor="middle" class="s tn">OS</text>
+        <text x="84" y="268" text-anchor="middle" class="s tn">승인 창</text>
+        <line class="ln n" x1="144" y1="255" x2="131" y2="255" marker-end="url(#a1n)"/>
+        <line class="ln m" x1="257" y1="300" x2="182" y2="350"/>
+        <line class="ln m" x1="257" y1="300" x2="258" y2="350"/>
+        <line class="ln m" x1="257" y1="300" x2="334" y2="350"/>
+        <rect class="box" x="150" y="350" width="64" height="28" rx="14"/>
+        <rect class="box" x="226" y="350" width="64" height="28" rx="14"/>
+        <rect class="box" x="302" y="350" width="64" height="28" rx="14"/>
+        <text x="182" y="368" text-anchor="middle" class="s">agent</text>
+        <text x="258" y="368" text-anchor="middle" class="s">agent</text>
+        <text x="334" y="368" text-anchor="middle" class="s">agent</text>
+
+        <!-- PC B (mirror) -->
+        <rect class="frame" x="600" y="20" width="380" height="400" rx="12"/>
+        <text x="960" y="46" text-anchor="end" class="h">PC B</text>
+        <rect class="box" x="630" y="62" width="320" height="90" rx="8"/>
+        <text x="790" y="90" text-anchor="middle" class="b">앱</text>
+        <text x="790" y="111" text-anchor="middle" class="m">셸 (src-tauri) + webview (React)</text>
+        <rect class="new" x="735" y="121" width="110" height="22" rx="11"/>
+        <text x="790" y="136" text-anchor="middle" class="s tn">PC 목록 칸</text>
+        <line class="ln" x1="743" y1="155" x2="743" y2="212" marker-start="url(#a1)" marker-end="url(#a1)"/>
+        <text x="751" y="188" class="s">WebSocket · loopback</text>
+        <rect class="box" x="630" y="216" width="226" height="84" rx="8"/>
+        <text x="743" y="248" text-anchor="middle" class="h">daemon</text>
+        <text x="743" y="272" text-anchor="middle" class="m s">에이전트 소유 · 우편 호스트</text>
+        <rect class="new dash" x="872" y="228" width="88" height="54" rx="6"/>
+        <text x="916" y="251" text-anchor="middle" class="s tn">OS</text>
+        <text x="916" y="268" text-anchor="middle" class="s tn">승인 창</text>
+        <line class="ln n" x1="856" y1="255" x2="869" y2="255" marker-end="url(#a1n)"/>
+        <line class="ln m" x1="743" y1="300" x2="666" y2="350"/>
+        <line class="ln m" x1="743" y1="300" x2="742" y2="350"/>
+        <line class="ln m" x1="743" y1="300" x2="818" y2="350"/>
+        <rect class="box" x="634" y="350" width="64" height="28" rx="14"/>
+        <rect class="box" x="710" y="350" width="64" height="28" rx="14"/>
+        <rect class="box" x="786" y="350" width="64" height="28" rx="14"/>
+        <text x="666" y="368" text-anchor="middle" class="s">agent</text>
+        <text x="742" y="368" text-anchor="middle" class="s">agent</text>
+        <text x="818" y="368" text-anchor="middle" class="s">agent</text>
+
+        <!-- between PCs -->
+        <line class="ln n thick" x1="374" y1="258" x2="626" y2="258" marker-start="url(#a1n)" marker-end="url(#a1n)"/>
+        <text x="500" y="244" text-anchor="middle" class="b tn">iroh · QUIC</text>
+        <text x="500" y="280" text-anchor="middle" class="m s">daemon ↔ daemon</text>
+        <line class="ln n dash" x1="500" y1="330" x2="500" y2="290"/>
+        <rect class="new dash" x="420" y="330" width="160" height="54" rx="6"/>
+        <text x="500" y="352" text-anchor="middle" class="s tn b">helper servers</text>
+        <text x="500" y="372" text-anchor="middle" class="s tn">relay · 주소 찾기</text>
+      </svg>
+    </div>
+    <figcaption>PC 안은 앱↔daemon이 WebSocket(loopback), PC 사이는 daemon끼리 iroh(QUIC)로 잇는다. 파란색이 이번에 새로 생기는 것이다.<br>
+    helper servers는 다른 네트워크일 때 주소 찾기와 중계를 돕는다. 신뢰 PC 변경은 사람이 승인한다.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>코드 구조</h2>
+  <ul class="legend">
+    <li><span class="sw new"></span>새로</li>
+    <li><span class="sw chg"></span>바뀜</li>
+    <li><span class="sw"></span>그대로</li>
+  </ul>
+  <figure>
+    <div class="scroll">
+      <svg viewBox="0 0 1100 800" role="img" aria-label="crate 블록 지도. daemon crate 안에 새 폴더 link/peer/와 ask_user가 생기고, link/peer/는 transport의 새 iroh 기능, messaging의 원격 분기, platform의 새 OS 함수를 쓴다.">
+        <defs>
+          <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah"/></marker>
+        </defs>
+
+        <!-- top row: shell · frontend · protocol -->
+        <rect class="crate chg" x="20" y="20" width="330" height="100" rx="10"/>
+        <text x="38" y="46" class="b">shell <tspan class="mono m s">src-tauri</tspan></text>
+        <rect class="chg" x="38" y="62" width="150" height="40" rx="6"/>
+        <text x="113" y="87" text-anchor="middle" class="mono s">daemon_client</text>
+        <rect class="chg" x="200" y="62" width="132" height="40" rx="6"/>
+        <text x="266" y="87" text-anchor="middle" class="mono s">discovery</text>
+
+        <rect class="crate chg" x="390" y="20" width="310" height="100" rx="10"/>
+        <text x="408" y="46" class="b">frontend <tspan class="mono m s">src/</tspan></text>
+        <rect class="new" x="408" y="62" width="130" height="40" rx="6"/>
+        <text x="473" y="87" text-anchor="middle" class="s">PC 목록 칸</text>
+        <rect class="keep" x="550" y="62" width="132" height="40" rx="6"/>
+        <text x="616" y="87" text-anchor="middle" class="mono s">agentClient</text>
+        <line class="ln" x1="390" y1="82" x2="354" y2="82" marker-end="url(#a3)"/>
+        <text x="370" y="74" text-anchor="middle" class="s m">invoke</text>
+
+        <rect class="crate chg" x="740" y="20" width="340" height="100" rx="10"/>
+        <text x="758" y="46" class="b">protocol <tspan class="m s">셸 ↔ 데몬 wire 계약</tspan></text>
+        <rect class="chg" x="758" y="62" width="130" height="40" rx="6"/>
+        <text x="823" y="87" text-anchor="middle" class="mono s">DaemonInfo</text>
+        <rect class="new" x="900" y="62" width="162" height="40" rx="6"/>
+        <text x="981" y="87" text-anchor="middle" class="mono s">peer-state broadcast</text>
+
+        <!-- daemon crate -->
+        <rect class="crate chg" x="20" y="160" width="1060" height="284" rx="10"/>
+        <text x="1062" y="186" text-anchor="end" class="b">daemon crate <tspan class="m s">· 안의 칸은 폴더·파일 (crate 아님)</tspan></text>
+
+        <rect class="chg" x="40" y="200" width="210" height="80" rx="8"/>
+        <text x="56" y="224" class="mono b">link/</text>
+        <text x="56" y="245" class="s">셸 연결 받기</text>
+        <text x="56" y="265" class="s tc">+ 다른 OS 계정 거절</text>
+
+        <rect class="chg" x="270" y="200" width="200" height="80" rx="8"/>
+        <text x="286" y="224" class="mono b">control/</text>
+        <text x="286" y="245" class="s">MCP · <tspan class="mono">/control/*</tspan></text>
+        <text x="286" y="265" class="s tc">+ <tspan class="mono">peer.*</tspan> → <tspan class="mono">DaemonTable</tspan></text>
+
+        <rect class="chg" x="270" y="300" width="200" height="80" rx="8"/>
+        <text x="286" y="324" class="mono b">messaging_host.rs</text>
+        <text x="286" y="345" class="s">우편 호스트</text>
+        <text x="286" y="365" class="s tc">+ PC 목록 복사본 공급</text>
+
+        <rect class="new" x="510" y="200" width="360" height="228" rx="8"/>
+        <text x="526" y="224" class="mono b tn">link/peer/</text>
+        <rect class="box" x="526" y="238" width="158" height="38" rx="5"/>
+        <text x="605" y="262" text-anchor="middle" class="s">신원 키 · ID</text>
+        <rect class="box" x="696" y="238" width="158" height="38" rx="5"/>
+        <text x="775" y="262" text-anchor="middle" class="s">신뢰 목록</text>
+        <rect class="box" x="526" y="284" width="158" height="38" rx="5"/>
+        <text x="605" y="308" text-anchor="middle" class="s">accept gate</text>
+        <rect class="box" x="696" y="284" width="158" height="38" rx="5"/>
+        <text x="775" y="308" text-anchor="middle" class="mono s">PeerWire</text>
+        <rect class="box" x="526" y="330" width="158" height="38" rx="5"/>
+        <text x="605" y="354" text-anchor="middle" class="mono s">Registry&lt;PeerWire&gt;</text>
+        <rect class="box" x="696" y="330" width="158" height="38" rx="5"/>
+        <text x="775" y="354" text-anchor="middle" class="s"><tspan class="mono">peer.*</tspan> 명령표</text>
+        <rect class="box" x="526" y="376" width="158" height="38" rx="5"/>
+        <text x="605" y="400" text-anchor="middle" class="s">directory (목록 복사본)</text>
+        <rect class="box" x="696" y="376" width="158" height="38" rx="5"/>
+        <text x="775" y="393" text-anchor="middle" class="mono s">RemoteDeliveryPort</text>
+        <text x="775" y="408" text-anchor="middle" class="m s">adapter</text>
+
+        <rect class="new" x="900" y="200" width="160" height="100" rx="8"/>
+        <text x="916" y="224" class="mono b tn">ask_user</text>
+        <text x="916" y="247" class="s">사람에게 승인 묻기</text>
+        <text x="916" y="267" class="s m">앱의 PC 목록 칸,</text>
+        <text x="916" y="285" class="s m">없으면 OS 승인 창</text>
+
+        <!-- arrows inside daemon -->
+        <line class="ln" x1="470" y1="240" x2="506" y2="240" marker-end="url(#a3)"/>
+        <line class="ln" x1="870" y1="250" x2="896" y2="250" marker-end="url(#a3)"/>
+
+        <!-- bottom row: transport · messaging · platform -->
+        <rect class="crate chg" x="20" y="480" width="340" height="240" rx="10"/>
+        <text x="190" y="504" text-anchor="middle" class="b">transport crate</text>
+        <rect class="keep" x="36" y="516" width="150" height="74" rx="6"/>
+        <text x="111" y="538" text-anchor="middle" class="mono b s">ws</text>
+        <text x="111" y="558" text-anchor="middle" class="mono s">WsDialer</text>
+        <text x="111" y="576" text-anchor="middle" class="mono s">WsListener</text>
+        <rect class="new" x="198" y="516" width="146" height="74" rx="6"/>
+        <text x="271" y="538" text-anchor="middle" class="mono b s tn">iroh (feature)</text>
+        <text x="271" y="558" text-anchor="middle" class="s">endpoint · QUIC</text>
+        <text x="271" y="576" text-anchor="middle" class="mono s">accept_if</text>
+        <rect class="keep" x="36" y="602" width="308" height="34" rx="6"/>
+        <text x="190" y="624" text-anchor="middle" class="mono s">Dialer · Listener · LinkTx · LinkRx</text>
+        <rect class="keep" x="36" y="646" width="150" height="34" rx="6"/>
+        <text x="111" y="668" text-anchor="middle" class="mono s">Registry · Peer</text>
+        <rect class="chg" x="198" y="646" width="146" height="34" rx="6"/>
+        <text x="271" y="668" text-anchor="middle" class="mono s">Policy</text>
+
+        <rect class="crate chg" x="380" y="480" width="340" height="240" rx="10"/>
+        <text x="550" y="504" text-anchor="middle" class="b">messaging crate</text>
+        <rect class="chg" x="396" y="516" width="308" height="30" rx="6"/>
+        <text x="550" y="536" text-anchor="middle" class="mono s">MessagingService · handle_send</text>
+        <rect class="new" x="396" y="554" width="308" height="30" rx="6"/>
+        <text x="550" y="574" text-anchor="middle" class="mono s">resolve_token → Resolution::Remote</text>
+        <rect class="new" x="396" y="592" width="308" height="30" rx="6"/>
+        <text x="550" y="612" text-anchor="middle" class="mono s">RemoteDeliveryPort (trait)</text>
+        <rect class="new" x="396" y="630" width="308" height="30" rx="6"/>
+        <text x="550" y="650" text-anchor="middle" class="s">원격 입구 · backstop</text>
+        <rect class="chg" x="396" y="668" width="308" height="30" rx="6"/>
+        <text x="550" y="688" text-anchor="middle" class="s"><tspan class="mono">AddressingSources</tspan> + 다른 PC 행</text>
+
+        <rect class="crate chg" x="740" y="480" width="340" height="240" rx="10"/>
+        <text x="910" y="504" text-anchor="middle" class="b">platform crate</text>
+        <rect class="keep" x="756" y="516" width="308" height="30" rx="6"/>
+        <text x="910" y="536" text-anchor="middle" class="mono s">process · pty · window …</text>
+        <rect class="new" x="756" y="554" width="308" height="30" rx="6"/>
+        <text x="910" y="574" text-anchor="middle" class="s">seal / unseal (DPAPI)</text>
+        <rect class="new" x="756" y="592" width="308" height="30" rx="6"/>
+        <text x="910" y="612" text-anchor="middle" class="s">계정 id (SID) · 기기 id</text>
+        <rect class="new" x="756" y="630" width="308" height="30" rx="6"/>
+        <text x="910" y="650" text-anchor="middle" class="s">승인 창 (Approve · Deny)</text>
+        <rect class="new" x="756" y="668" width="308" height="30" rx="6"/>
+        <text x="910" y="688" text-anchor="middle" class="s">owner-only 파일 · loopback 상대 계정</text>
+
+        <!-- cross-crate arrows -->
+        <line class="ln" x1="145" y1="120" x2="145" y2="196" marker-end="url(#a3)"/>
+        <text x="153" y="146" class="s m">WebSocket</text>
+        <line class="ln" x1="111" y1="280" x2="111" y2="512" marker-end="url(#a3)"/>
+        <text x="119" y="470" class="s m">ws 위에서</text>
+        <line class="ln" x1="440" y1="380" x2="440" y2="512" marker-end="url(#a3)"/>
+        <polyline class="halo" points="566,428 566,462 271,462 271,512"/>
+        <polyline class="ln" points="566,428 566,462 271,462 271,512" marker-end="url(#a3)"/>
+        <text x="300" y="456" class="s m">iroh 위에서</text>
+        <text x="448" y="400" class="s m">보내기</text>
+        <line class="ln" x1="660" y1="428" x2="660" y2="512" marker-end="url(#a3)"/>
+        <text x="668" y="470" class="s m">원격 우편</text>
+        <line class="ln" x1="820" y1="428" x2="820" y2="477" marker-end="url(#a3)"/>
+        <text x="828" y="470" class="s m">키 봉인</text>
+        <line class="ln" x1="980" y1="300" x2="980" y2="477" marker-end="url(#a3)"/>
+        <text x="988" y="470" class="s m">OS 창</text>
+
+        <!-- untouched -->
+        <text x="20" y="770" class="s m">변경 없음:</text>
+        <rect class="keep" x="96" y="752" width="76" height="28" rx="14"/>
+        <text x="134" y="770" text-anchor="middle" class="mono s">agent</text>
+        <rect class="keep" x="182" y="752" width="76" height="28" rx="14"/>
+        <text x="220" y="770" text-anchor="middle" class="mono s">cli</text>
+        <rect class="keep" x="268" y="752" width="76" height="28" rx="14"/>
+        <text x="306" y="770" text-anchor="middle" class="mono s">base</text>
+      </svg>
+    </div>
+    <figcaption>큰 칸은 crate, 안의 칸은 폴더·파일·타입이다. 화살표는 누가 누구를 쓰는지 가리킨다.<br>
+    <code>link/peer/</code>와 <code>ask_user</code>는 daemon crate 안의 새 폴더다.</figcaption>
+  </figure>
+</section>
+<section>
+  <h2>실행 흐름</h2>
+  <figure>
+    <div class="scroll">
+      <svg viewBox="0 0 1000 500" role="img" aria-label="두 PC 잇기. 에이전트가 peer.add를 부르면 daemon A는 요청만 기록하고 사람에게 묻는다. 사람이 승인하면 신뢰 목록에 저장하고 iroh로 daemon B에 연결한다. B의 accept gate가 A가 B의 목록에 있는지 본 뒤 Hello로 연결되고, 서로 DirSnapshot으로 에이전트 목록을 보낸다.">
+        <defs>
+          <marker id="f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah"/></marker>
+          <marker id="f1n" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah n"/></marker>
+        </defs>
+        <text x="20" y="22" class="b">두 PC 잇기</text>
+        <text x="20" y="44" class="s m">PC A</text>
+        <line class="ln m" x1="60" y1="40" x2="660" y2="40"/>
+        <text x="980" y="44" text-anchor="end" class="s m">PC B</text>
+        <line class="ln m" x1="760" y1="40" x2="940" y2="40"/>
+        <!-- lane heads -->
+        <rect class="box" x="50" y="54" width="120" height="34" rx="6"/>
+        <text x="110" y="76" text-anchor="middle" class="b s">사람</text>
+        <rect class="box" x="270" y="54" width="120" height="34" rx="6"/>
+        <text x="330" y="76" text-anchor="middle" class="b s">agent</text>
+        <rect class="box" x="500" y="54" width="120" height="34" rx="6"/>
+        <text x="560" y="76" text-anchor="middle" class="b s">daemon A</text>
+        <rect class="box" x="820" y="54" width="120" height="34" rx="6"/>
+        <text x="880" y="76" text-anchor="middle" class="b s">daemon B</text>
+        <line class="ln m dash" x1="110" y1="88" x2="110" y2="488"/>
+        <line class="ln m dash" x1="330" y1="88" x2="330" y2="488"/>
+        <line class="ln m dash" x1="560" y1="88" x2="560" y2="488"/>
+        <line class="ln m dash" x1="880" y1="88" x2="880" y2="488"/>
+
+        <line class="ln" x1="330" y1="120" x2="556" y2="120" marker-end="url(#f1)"/>
+        <text x="445" y="112" text-anchor="middle" class="s"><tspan class="mono">peer.add</tspan> (B의 ID)</text>
+        <line class="ln m dash" x1="560" y1="160" x2="334" y2="160" marker-end="url(#f1)"/>
+        <text x="445" y="152" text-anchor="middle" class="s m">요청만 기록, 승인 대기</text>
+        <line class="ln n" x1="560" y1="200" x2="114" y2="200" marker-end="url(#f1n)"/>
+        <text x="220" y="192" text-anchor="middle" class="s tn">승인 묻기: PC 목록 칸 또는 OS 승인 창</text>
+        <line class="ln" x1="110" y1="240" x2="556" y2="240" marker-end="url(#f1)"/>
+        <text x="220" y="232" text-anchor="middle" class="s">Approve</text>
+        <rect class="box" x="470" y="258" width="180" height="40" rx="6"/>
+        <text x="560" y="275" text-anchor="middle" class="s">신뢰 목록에 저장</text>
+        <text x="560" y="291" text-anchor="middle" class="s">iroh endpoint 시작</text>
+        <line class="ln n thick" x1="560" y1="330" x2="874" y2="330" marker-end="url(#f1n)"/>
+        <text x="720" y="322" text-anchor="middle" class="s tn">iroh 연결</text>
+        <rect class="new" x="760" y="346" width="230" height="44" rx="6"/>
+        <text x="875" y="364" text-anchor="middle" class="s">accept gate: A가 B의 목록에 있나</text>
+        <text x="875" y="381" text-anchor="middle" class="s m">없으면 not paired로 끊음</text>
+        <line class="ln n" x1="564" y1="420" x2="876" y2="420" marker-start="url(#f1n)" marker-end="url(#f1n)"/>
+        <text x="720" y="412" text-anchor="middle" class="s"><tspan class="mono">Hello</tspan> · 연결됨</text>
+        <line class="ln n" x1="564" y1="466" x2="876" y2="466" marker-start="url(#f1n)" marker-end="url(#f1n)"/>
+        <text x="720" y="458" text-anchor="middle" class="s"><tspan class="mono">DirSnapshot</tspan> · 서로의 에이전트 목록</text>
+      </svg>
+    </div>
+    <figcaption>에이전트는 신뢰 변경을 요청만 하고, 사람이 승인해야 반영된다.<br>
+    B도 A의 ID를 자기 목록에 넣어 두어야 연결이 받아들여진다.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="scroll">
+      <svg viewBox="0 0 1000 560" role="img" aria-label="우편 한 통. agent x가 eg_send로 보내면 daemon A가 에이전트 목록 복사본에서 PC B를 고르고 iroh로 Mail을 보낸다. daemon B는 자기 PC 에이전트 중에서만 찾아 agent y에게 전달하고 MailVerdict를 돌려준다. 7초 안에 결과가 오면 그대로 답하고, 안 오면 pending으로 먼저 답한 뒤 늦은 결과를 notice로 알린다.">
+        <defs>
+          <marker id="f2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah"/></marker>
+          <marker id="f2n" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah n"/></marker>
+        </defs>
+        <text x="20" y="22" class="b">우편 한 통</text>
+        <text x="20" y="44" class="s m">PC A</text>
+        <line class="ln m" x1="60" y1="40" x2="460" y2="40"/>
+        <text x="980" y="44" text-anchor="end" class="s m">PC B</text>
+        <line class="ln m" x1="560" y1="40" x2="940" y2="40"/>
+        <rect class="box" x="50" y="54" width="120" height="34" rx="6"/>
+        <text x="110" y="76" text-anchor="middle" class="b s">agent x</text>
+        <rect class="box" x="320" y="54" width="120" height="34" rx="6"/>
+        <text x="380" y="76" text-anchor="middle" class="b s">daemon A</text>
+        <rect class="box" x="580" y="54" width="120" height="34" rx="6"/>
+        <text x="640" y="76" text-anchor="middle" class="b s">daemon B</text>
+        <rect class="box" x="830" y="54" width="120" height="34" rx="6"/>
+        <text x="890" y="76" text-anchor="middle" class="b s">agent y</text>
+        <line class="ln m dash" x1="110" y1="88" x2="110" y2="548"/>
+        <line class="ln m dash" x1="380" y1="88" x2="380" y2="548"/>
+        <line class="ln m dash" x1="640" y1="88" x2="640" y2="548"/>
+        <line class="ln m dash" x1="890" y1="88" x2="890" y2="548"/>
+
+        <!-- 7 s bracket -->
+        <polyline class="ln m" points="98,120 88,120 88,380 98,380"/>
+        <text x="80" y="255" text-anchor="end" class="s m">최대</text>
+        <text x="80" y="271" text-anchor="end" class="s m">7초</text>
+
+        <line class="ln" x1="110" y1="120" x2="376" y2="120" marker-end="url(#f2)"/>
+        <text x="245" y="112" text-anchor="middle" class="s"><tspan class="mono">eg_send</tspan> to: y</text>
+        <rect class="new" x="250" y="136" width="260" height="44" rx="6"/>
+        <text x="380" y="154" text-anchor="middle" class="s">resolve: 이 PC에 y 없음</text>
+        <text x="380" y="171" text-anchor="middle" class="s">PC B 목록 복사본에 있음</text>
+        <line class="ln n thick" x1="380" y1="210" x2="636" y2="210" marker-end="url(#f2n)"/>
+        <text x="510" y="202" text-anchor="middle" class="s tn"><tspan class="mono">Mail</tspan> (iroh)</text>
+        <rect class="new" x="530" y="226" width="220" height="44" rx="6"/>
+        <text x="640" y="244" text-anchor="middle" class="s">검사 후 이 PC 에이전트</text>
+        <text x="640" y="261" text-anchor="middle" class="s">중에서만 찾기</text>
+        <line class="ln" x1="640" y1="300" x2="886" y2="300" marker-end="url(#f2)"/>
+        <text x="765" y="292" text-anchor="middle" class="s">우편 전달 (from x@A)</text>
+        <line class="ln n" x1="640" y1="340" x2="384" y2="340" marker-end="url(#f2n)"/>
+        <text x="510" y="332" text-anchor="middle" class="s tn"><tspan class="mono">MailVerdict</tspan>: delivered</text>
+        <line class="ln" x1="380" y1="380" x2="114" y2="380" marker-end="url(#f2)"/>
+        <text x="245" y="372" text-anchor="middle" class="s">결과: delivered</text>
+
+        <line class="ln m dash" x1="20" y1="410" x2="980" y2="410"/>
+        <rect class="box" x="400" y="398" width="200" height="24" rx="12"/>
+        <text x="500" y="414" text-anchor="middle" class="s m">7초 안에 결과가 안 오면</text>
+
+        <line class="ln" x1="380" y1="452" x2="114" y2="452" marker-end="url(#f2)"/>
+        <text x="245" y="444" text-anchor="middle" class="s">pending (unconfirmed)</text>
+        <line class="ln n dash" x1="640" y1="492" x2="384" y2="492" marker-end="url(#f2n)"/>
+        <text x="510" y="484" text-anchor="middle" class="s tn">늦은 <tspan class="mono">MailVerdict</tspan> (120초 안)</text>
+        <line class="ln" x1="380" y1="532" x2="114" y2="532" marker-end="url(#f2)"/>
+        <text x="245" y="524" text-anchor="middle" class="s">notice로 최종 결과</text>
+      </svg>
+    </div>
+    <figcaption>daemon A는 받아 둔 에이전트 목록으로 받는 PC를 고르고, daemon B는 자기 PC 에이전트에게만 배달한다.<br>
+    결과는 7초까지 기다려 답하고, 늦게 온 결과는 나중에 notice로 알린다.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <details>
+    <summary>자세히</summary>
+    <dl class="more">
+      <dt>배달 결과</dt>
+      <dd><code>delivered</code> · <code>held</code> (받는 에이전트가 자거나 바쁨) · <code>refused</code> · <code>unknown_recipient</code>. 연결이 없으면 보내지 않고 바로 <code>PEER_OFFLINE</code>.</dd>
+      <dt>주소</dt>
+      <dd>이름만 쓰면 이 PC에서 먼저 찾고, 없으면 다른 PC 목록에서 찾는다. 같은 이름이 여러 PC에 있으면 거절하고 <code>name@pc</code> 후보를 알려 준다.</dd>
+      <dt>막는 것</dt>
+      <dd>accept gate: 목록에 없는 PC의 연결을 프레임을 읽기 전에 끊는다. 받는 프레임마다 목록을 다시 확인한다. PC당 분당 600통, 본문 64 KiB 상한: 고장 난 상대 daemon 대비. 받은 우편은 그 PC 에이전트에게만 간다(다른 PC로 넘기지 않음). 다른 OS 계정의 앱 연결은 거절한다.</dd>
+      <dt>PeerWire 메시지</dt>
+      <dd><code>Hello</code> · <code>Mail</code> · <code>MailVerdict</code> · <code>ReplyOverdue</code> · <code>DirSnapshot</code> · <code>DirDelta</code> · <code>DirResync</code> · <code>Probe</code> / <code>ProbeAck</code> · <code>Duplicate</code></dd>
+      <dt>나중으로</dt>
+      <dd>outbox · 에이전트 루프 감지 · 첨부 · 화면 없는 PC의 승인 CLI · <code>name@*</code> 여러 PC 동시 전송</dd>
+    </dl>
+  </details>
+</section>
+
+</main>
+</body>
+</html>

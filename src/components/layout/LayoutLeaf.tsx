@@ -13,6 +13,7 @@ import RichSlot from '../slot/RichSlot'
 import DomSlot from '../slot/DomSlot'
 import UsageSlot from '../slot/UsageSlot'
 import ReferenceGraphSlot from '../../slots/reference-graph/ReferenceGraphSlot'
+import SettingsSlot from '../../slots/settings/SettingsSlot'
 import AgentList from '../agent/AgentList'
 import { isContentSlot } from '../agent/selectOpenTarget'
 import { agentPresence } from '../agent/mergeTreeNodes'
@@ -201,11 +202,12 @@ const SlotBody = memo(function SlotBody({
           : presence === 'reserved'
             ? 'stopped'
             : 'noTarget'
-  // The agent_list, usage and reference_graph variants are real renderers that fill the slot 100%, so hasContent=true (the centering placeholder style must not break them, ADR-0060/0062).
+  // The agent_list, usage, reference_graph and settings variants are real renderers that fill the slot 100%, so hasContent=true (the centering placeholder style must not break them, ADR-0060/0062).
   const isAgentList = node.content.type === 'agent_list'
   const isUsage = node.content.type === 'usage'
   const isReferenceGraph = node.content.type === 'reference_graph'
-  const hasContent = agentSlot === 'view' || isAgentList || isUsage || isReferenceGraph
+  const isSettings = node.content.type === 'settings'
+  const hasContent = agentSlot === 'view' || isAgentList || isUsage || isReferenceGraph || isSettings
   return (
     <div
       ref={borderRef}
@@ -272,6 +274,9 @@ const SlotBody = memo(function SlotBody({
           <UsageSlot content={node.content} viewId={targetViewId} slotId={node.id} />
         ) : node.content.type === 'reference_graph' ? (
           <ReferenceGraphSlot slotId={node.id} />
+        ) : node.content.type === 'settings' ? (
+          // ADR-0462: the tab it holds may be one this version does not know — the slot then shows its first openable tab.
+          <SettingsSlot viewId={targetViewId} slotId={node.id} tab={node.content.tab} />
         ) : isForeign ? (
           // TRD S21-storage §6-2: only the shell holds the original — the menu is the empty-slot menu as is, and placing content there erases the original.
           // ADR-0280

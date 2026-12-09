@@ -9,6 +9,7 @@
 
 import { invoke } from '@tauri-apps/api/core'
 
+import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type { ConnectionState, UsageSnapshotPull } from './agentClient'
 import type { InboundMessage, Transport } from './transport'
@@ -419,6 +420,11 @@ export class WsTransport implements Transport {
   // A carrier without a shell cache — it is a direct daemon connection, so nothing sends the usage subscription (`UsageSubscribe`) either. Production is fixed to Tauri (ADR-0036).
   getUsageSnapshot(): Promise<UsageSnapshotPull> {
     return Promise.resolve({ socketEpoch: 0, snapshots: [] })
+  }
+
+  // No shell, so no copy of the last peer state.
+  getCachedPeerState(): Promise<PeerState | null> {
+    return Promise.resolve(null)
   }
 
   // Observe the daemon wire events and synthesize the replay boundary (replayBoundary) (legacy direct single-flight). SubscribeAck remembers the unfinished request's epoch/truncated; ReplayComplete closes it with a success boundary and promotes a merged next request (pending),

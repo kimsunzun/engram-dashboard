@@ -3,6 +3,7 @@
 import { agentClient } from '../api/clientFactory'
 import { list as cmdList, run as cmdRun } from '../commands/registry'
 import { useAgentStore } from './agentStore'
+import { usePeerStore } from './peerStore'
 import { useUsageStore } from './usageStore'
 import { initMainWindowFromBackend, subscribeViewEvents } from './viewStore'
 
@@ -125,6 +126,17 @@ export function initEventBus(): Promise<void> {
       )
       void useUsageStore.getState().pull()
 
+      // ADR-0394 · ADR-0468: the peer state — main's approval popup and any PC connection tab read it. ★Hook up first, then take the
+      //   shell's copy★: the daemon pushes when the shell subscribes (its UI built), usually before this page listens, so a question
+      //   already waiting would not pop up until the next change. Never `peer.list` here — that would make this PC's ID at every first
+      //   run (ADR-0389 d3); a PC tab reads it itself on mount.
+      unlistenFns.push(
+        agentClient.onPeerStateUpdated(state => {
+          usePeerStore.getState().receive(state)
+        }),
+      )
+      void usePeerStore.getState().fetchCached()
+
       // Reconnect resync (Q2) + re-attach trigger for output views (see resyncAfterReconnect): without it the agent tree and profile list go stale on spawn/kill/profile broadcasts missed while disconnected. ★The first connected is skipped★ to avoid duplicating the App.tsx boot load. Same lastState guard as ProtocolClient (prev!=='connected' && cur==='connected'); the initial value is the current state so a first connected notification is not a re-transition.
       let lastConn = agentClient.connectionState
       unlistenFns.push(
@@ -134,6 +146,8 @@ export function initEventBus(): Promise<void> {
           if (state === 'connected' && prev !== 'connected') {
             void resyncAfterReconnect()
           }
+          // ADR-0468: off the daemon no answer can go, so the waiting questions (and main's popup) go until the daemon pushes them again.
+          if (state !== 'connected') usePeerStore.getState().dropRequests()
         }),
       )
     } catch (err) {

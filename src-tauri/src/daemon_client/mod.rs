@@ -25,6 +25,10 @@ pub mod replay_events;
 pub mod replay_flight;
 // ADR-0343: the one stop path (single flight · identity-checked kill) — TRD S21 trd-3-2-u5 §3-3.
 pub mod shutdown;
+// ADR-0468: the last peer state relayed to the webviews — what a page reads when it starts listening.
+pub(crate) mod peer_cache;
+// ADR-0468: what the daemon is told about the app — whether its UI is built (pure).
+pub mod peer_watch;
 // ADR-0442 · ADR-0445: the one start (token · serialization · launch admission · spawned identities).
 pub mod start;
 // Usage interest (layout → daemon subscription set) + subscription reconciliation · cache state machine (pure — TRD S21 usage-limit-slot §1-7).
@@ -41,7 +45,7 @@ use engram_dashboard_transport::SystemClock;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
-pub use connection::HandshakeError;
+pub use connection::{HandshakeError, StartAttempt};
 pub use connection::{LAUNCH_CALLER_WAIT, LAUNCH_MARGIN_SECS, LAUNCH_REPLY_BOUND_SECS};
 use events::{DaemonEvents, TauriEmitter};
 // The assembly that discards notifications is harness-only (`events::NoDaemonEvents` doc) — it does not exist in production builds at all.
@@ -51,6 +55,8 @@ use inbound::InboundSlot;
 use link::endpoint::LocalEndpointSource;
 use link::DaemonKey;
 use op::DaemonOps;
+use peer_cache::PeerStateCache;
+use peer_watch::PeerWatch;
 use refusal::{RefusalAlerts, TauriRefusalBox};
 use shutdown::{StopPorts, Stopper};
 use start::{LaunchAdmission, StartPorts, Starter};
@@ -100,7 +106,7 @@ impl ConnectionStatus {
     };
 }
 
-/// The two connection bands (TRD S21 trd-3-2-u5 §4-1). A reader that meets a `kind` it does not know treats it as
+/// The connection bands (TRD S21 trd-3-2-u5 §4-1 · ADR-0395 · ADR-0399). A reader that meets a `kind` it does not know treats it as
 /// `not_connected` without a cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -112,6 +118,12 @@ pub enum Band {
     /// ② The running daemon speaks another protocol version. `can_stop` = a stop applies: the daemon is older than
     /// this app and did not start after this app's process. No frontend reads it since ADR-0356.
     Version { can_stop: bool },
+    /// The daemon's listener runs under another OS account, so this app sent nothing (ADR-0395); `unverified` = its account could not be
+    /// read at all (the app and Engram not run the same way — elevated vs not).
+    Account { unverified: bool },
+    /// The last daemon start was refused before a spawn: the data folder's drive does not store file ACLs (FAT / exFAT), or
+    /// `unreadable` = whether it does could not be read (ADR-0399).
+    Volume { unreadable: bool },
 }
 
 /// The shared handle to one shell's usage interest ([`UsageInterest`]) — held by the connection driver, the side that changes the interest (layout recompute · hide · shrink timer) and the webview pull (TRD S21 usage-limit-slot §1-7).
@@ -150,6 +162,15 @@ struct NoDaemonAnywhere;
 impl link::endpoint::EndpointSource for NoDaemonAnywhere {
     fn current(&self) -> link::endpoint::Current {
         link::endpoint::Current::Absent
+    }
+
+    fn verify_server(
+        &self,
+        _ends: Option<engram_dashboard_transport::SocketEnds>,
+    ) -> Result<(), link::account::CheckFailure> {
+        Err(link::account::CheckFailure::Refused(
+            link::account::AccountRefusal::Unverified,
+        ))
     }
 }
 
@@ -191,6 +212,11 @@ pub struct DaemonClient {
     inbound: Arc<InboundSlot>,
     /// The usage interest — outlives every connection (it comes from the layout, not the socket). Shared with the driver.
     usage: SharedUsageInterest,
+    /// The peer watch — what the daemon is told about the app; the UI phase changes it. A leaf lock; the want is queued to the driver
+    ///   inside it, so the queue order is the order of the wants.
+    peer: Arc<Mutex<PeerWatch>>,
+    /// The last relayed peer state — the driver writes it, a page's read takes a copy ([`peer_cache`]).
+    peer_cache: Arc<PeerStateCache>,
     /// The driver on the transport crate (`connection`): connect, ensure, close, command round trips, fire-and-forget sends, unsubscribe, replay requests and usage nudges go there; `status_rx` is its watch.
     link: connection::LinkClient,
     stopper: Arc<Stopper>,
@@ -341,6 +367,7 @@ impl DaemonClient {
     ) -> Self {
         let inbound = Arc::new(InboundSlot::new());
         let usage = SharedUsageInterest::default();
+        let peer_cache = Arc::new(PeerStateCache::default());
         let admission = Arc::new(LaunchAdmission::new(rt.clone(), clock));
         let link = start(
             &rt,
@@ -352,6 +379,7 @@ impl DaemonClient {
                 inbound: inbound.clone(),
                 refusals: refusals.clone(),
                 usage: usage.clone(),
+                peer_cache: peer_cache.clone(),
                 attached: admission.clone(),
             },
         );
@@ -369,6 +397,8 @@ impl DaemonClient {
             inbound,
             refusals,
             usage,
+            peer: Arc::new(Mutex::new(PeerWatch::new())),
+            peer_cache,
             link,
             stopper,
             starter,
@@ -513,6 +543,12 @@ impl DaemonClient {
         self.link.unsubscribe(agent_id);
     }
 
+    /// The user's `ui.language` changed (or the app started) — the daemon's own dialogs follow it (ADR-0372). Never blocks; the
+    ///   value is kept and sent on every connection the client opens.
+    pub fn set_ui_language(&self, code: &str) {
+        self.link.set_ui_language(code);
+    }
+
     /// A command without a reply (Resize …); `agent_resize` uses it. Never blocks; with no connection it is dropped (ADR-0195) and the frontend re-issues a lost Resize. Contract: `LinkClient::send_fire_and_forget`.
     pub fn send_fire_and_forget(&self, cmd: AgentCommand) {
         self.link.send_fire_and_forget(cmd);
@@ -543,6 +579,20 @@ impl DaemonClient {
             .lock()
             .set_visible(label, visible, mgr, Instant::now());
         self.run_usage_action(action);
+    }
+
+    /// The last peer state relayed on the open connection, if any ([`peer_cache`]) — no daemon round trip.
+    pub(crate) fn peer_state_cached(&self) -> Option<engram_dashboard_protocol::PeerState> {
+        self.peer_cache.current()
+    }
+
+    /// The UI phase changed (ADR-0468) — what the daemon is told may change too ([`peer_watch`]). Never blocks. The want is queued under
+    ///   the peer-watch lock, so two wants reach the driver in the order they were decided.
+    pub(crate) fn peer_ui_phase_changed(&self, phase: crate::ui_host::UiPhase) {
+        let mut watch = sync::lock(&self.peer);
+        if let Some(want) = watch.phase_changed(phase) {
+            self.link.set_peer_want(want);
+        }
     }
 
     // The single place that handles the recompute result — the usage-interest lock is already released (a nudge carries no set, so order does not interleave outside the lock — [`Self::nudge_usage_interest`]).

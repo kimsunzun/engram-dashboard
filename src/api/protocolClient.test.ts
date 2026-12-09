@@ -86,6 +86,9 @@ class MockTransport implements Transport {
     return Promise.resolve(gen)
   }
   usagePull: UsageSnapshotPull = { socketEpoch: 0, snapshots: [] }
+  getCachedPeerState(): Promise<null> {
+    return Promise.resolve(null)
+  }
   getUsageSnapshot(): Promise<UsageSnapshotPull> {
     return Promise.resolve(this.usagePull)
   }
@@ -1123,6 +1126,8 @@ describe('connection band and the start cause', () => {
   const plain: Band = { kind: 'not_connected', refused: false }
   const refused: Band = { kind: 'not_connected', refused: true }
   const version: Band = { kind: 'version', can_stop: true }
+  const account: Band = { kind: 'account', unverified: false }
+  const volume: Band = { kind: 'volume', unreadable: false }
 
   it('notifies listeners on a band change with the same state word and reads the band through', () => {
     const t = new MockTransport('down')
@@ -1148,6 +1153,8 @@ describe('connection band and the start cause', () => {
   it.each([
     ['band ②', version],
     ['band ① refused', refused],
+    ['the account band', account],
+    ['the volume band', volume],
   ])('does not read the cause while %s holds', (_name, band) => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
@@ -1161,6 +1168,8 @@ describe('connection band and the start cause', () => {
   it.each([
     ['band ②', version],
     ['band ① refused', refused],
+    ['the account band', account],
+    ['the volume band', volume],
   ])('keeps no cause of its own: the plain ① after %s shows the shell status\'s none', (_name, band) => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
@@ -1713,6 +1722,49 @@ describe('usage — broadcast branch · ⟳ · shell cache pull', () => {
     const c = new ProtocolClient(t)
     await expect(c.getUsageSnapshot()).resolves.toEqual({ socketEpoch: 5, snapshots: [snap(2)] })
     expect(t.ensureReadyCalls).toBe(0)
+    expect(t.sent).toEqual([])
+  })
+})
+
+// ── peer (ADR-0394) ───────────────────────────────────────────────────────────────────
+describe('peer state and peer commands', () => {
+  it('PeerStateUpdated → onPeerStateUpdated(state) · nothing after off', () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const seen: unknown[] = []
+    const off = c.onPeerStateUpdated(s => seen.push(s))
+    t.control({ PeerStateUpdated: { state: { state: 'ready' } } })
+    expect(seen).toEqual([{ state: 'ready' }])
+    off()
+    t.control({ PeerStateUpdated: { state: { state: 'ready' } } })
+    expect(seen).toHaveLength(1)
+  })
+
+  it('peerCommand → one Command envelope; the CommandReply with its request_id resolves it with the Ok value', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.peerCommand('peer.approve', { request: 'r1' })
+    await Promise.resolve()
+    expect(t.sent).toEqual([
+      { Command: { envelope: { name: 'peer.approve', request_id: 'req-1', owner: 'daemon', proto_ver: 1, args: { request: 'r1' } } } },
+    ])
+    t.control({ CommandReply: { reply: { request_id: 'req-1', outcome: { Ok: { outcome: 'applied' } } } } })
+    await expect(p).resolves.toEqual({ outcome: 'applied' })
+  })
+
+  it('an Err reply rejects with the code and message', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.peerCommand('peer.deny', { request: 'gone' })
+    await Promise.resolve()
+    t.control({ CommandReply: { reply: { request_id: 'req-1', outcome: { Err: { code: 'NOT_FOUND', message: 'no such request' } } } } })
+    await expect(p).rejects.toMatchObject({ name: 'BusCommandError', code: 'NOT_FOUND', message: 'NOT_FOUND: no such request' })
+  })
+
+  it('a name outside peer.* is refused before anything is sent', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    await expect(c.peerCommand('agent.list' as `peer.${string}`, {})).rejects.toThrow(/not a peer command/)
     expect(t.sent).toEqual([])
   })
 })

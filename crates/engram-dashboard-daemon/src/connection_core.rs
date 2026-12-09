@@ -71,6 +71,7 @@ use crate::command_delivery::{CommandDeliveries, LocalCommands, OutcomeLanding};
 use crate::command_roster::CommandRoster;
 use crate::conn_port::{ConnId, FrameFanout};
 use crate::control::registry::ControlRegistry;
+use crate::peer_state::PeerStateHub;
 use crate::usage_service::book::RequestKind;
 use crate::usage_service::UsageService;
 use engram_dashboard_command::{
@@ -222,6 +223,8 @@ pub(crate) fn command_request_id(
         | AgentCommand::Subscribe { .. }
         | AgentCommand::Unsubscribe { .. }
         | AgentCommand::UsageSubscribe { .. }
+        | AgentCommand::SetUiLanguage { .. }
+        | AgentCommand::PeerSubscribe { .. }
         // The sender's reply: the key inside belongs to a request this daemon issued, so the sender has no wait slot.
         | AgentCommand::CommandOutcome { .. } => None,
     }
@@ -288,7 +291,11 @@ pub(crate) fn dispatch_order(cmd: &AgentCommand) -> DispatchOrder {
         // ADR-0231: a cancel belongs to ① — overtaking an earlier `WriteStdin` of the same connection, the roster would not yet know that text.
         | AgentCommand::CancelQueuedInput { .. }
         // A usage subscription is a full replacement: of two in a row the last must win. No await, so it does not hold the lane.
-        | AgentCommand::UsageSubscribe { .. } => DispatchOrder::InOrder,
+        | AgentCommand::UsageSubscribe { .. }
+        // The last language sent wins — in the lane so two in a row keep their order. No await.
+        | AgentCommand::SetUiLanguage { .. }
+        // A peer subscription is a full replacement too: the last must win. No await.
+        | AgentCommand::PeerSubscribe { .. } => DispatchOrder::InOrder,
     }
 }
 
@@ -1176,6 +1183,8 @@ pub struct ConnectionCore {
     // ADR-0155
     locals: Arc<dyn LocalCommands>,
     usage: Arc<UsageService>,
+    /// The peer-state subscriptions and the app route for questions (ADR-0394).
+    peer_state: Arc<PeerStateHub>,
     shutdown_tx: watch::Sender<bool>,
     /// Per connection (this core is built per connection): set by this connection's first `StopDaemon`; a later `StopDaemon` on the same
     /// connection joins. A `StopDaemon` on another connection has its own flag and runs `shutdown_all` and signals again.
@@ -1203,6 +1212,7 @@ impl ConnectionCore {
         deliveries: CommandDeliveries,
         locals: Arc<dyn LocalCommands>,
         usage: Arc<UsageService>,
+        peer_state: Arc<PeerStateHub>,
         shutdown_tx: watch::Sender<bool>,
     ) -> Self {
         Self {
@@ -1215,6 +1225,7 @@ impl ConnectionCore {
             deliveries,
             locals,
             usage,
+            peer_state,
             shutdown_tx,
             stopping: AtomicBool::new(false),
             #[cfg(test)]
@@ -1231,6 +1242,10 @@ impl ConnectionCore {
 
     pub fn usage(&self) -> &UsageService {
         &self.usage
+    }
+
+    pub fn peer_state(&self) -> &PeerStateHub {
+        &self.peer_state
     }
 
     pub fn multiview(&self) -> &MultiViewState {
@@ -2195,6 +2210,19 @@ impl ConnectionCore {
                 self.usage.replace_subscription(conn_id, vendors);
             }
 
+            // ADR-0372: the language of the daemon's own dialogs. No answer — the shell does not wait on it.
+            AgentCommand::SetUiLanguage { language } => {
+                self.control_registry.set_ui_language(&language);
+                // The app's request cards carry the question in this language too (ADR-0394) — rebuild them now.
+                self.peer_state.nudge();
+            }
+
+            // ADR-0394, ADR-0468: the shell's subscription (its UI is built), which also routes the questions to the app. No answer —
+            //   the state goes out by broadcast.
+            AgentCommand::PeerSubscribe { subscribed } => {
+                self.peer_state.replace(conn_id, subscribed);
+            }
+
             // ★No entry is an `Error`, not an `Ack`★: a quiet `Ack` would be read by the shell as "looked up" and it would wait forever for a value.
             AgentCommand::RefreshUsageLimits { vendor, request_id } => {
                 let answered = match usage_vendor_key(vendor) {
@@ -3024,6 +3052,7 @@ mod tests {
             deliveries,
             locals,
             crate::usage_service::fakes::idle_service(),
+            PeerStateHub::new(),
             shutdown_tx,
         );
         (core, shutdown_rx, recording)
@@ -5599,6 +5628,27 @@ mod tests {
         );
     }
 
+    // ── ADR-0372: SetUiLanguage ──────────────────────────────────────────────────
+    /// The shell's language lands where the dialogs read it; nothing is answered (the shell does not wait on it).
+    #[tokio::test]
+    async fn set_ui_language_records_the_language_without_an_answer() {
+        let (core, control_registry) = test_core_with_control_registry();
+        assert_eq!(control_registry.ui_language(), crate::ask_user::Lang::En);
+        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+        let mock = MockOutboundSink::new(tx);
+        let session = ConnectionSession::new(1);
+        core.dispatch(
+            AgentCommand::SetUiLanguage {
+                language: "ko".to_string(),
+            },
+            &session,
+            &mock,
+        )
+        .await;
+        assert!(mock.events().is_empty(), "no answer: {:?}", mock.events());
+        assert_eq!(control_registry.ui_language(), crate::ask_user::Lang::Ko);
+    }
+
     // ── ADR-0096: SetEnvelopeFormat ──────────────────────────────────────────────
     #[tokio::test]
     async fn set_envelope_format_acks_and_mutates_send_path_state() {
@@ -6768,6 +6818,7 @@ mod tests {
         let sender = SenderIdentity {
             peer_id: uuid::Uuid::new_v4(),
             epoch: 0,
+            node: None,
         };
         let req = SendMeta {
             request: true,
@@ -6799,6 +6850,7 @@ mod tests {
                 SenderIdentity {
                     peer_id: boss.id,
                     epoch: 0,
+                    node: None,
                 },
                 "boss",
                 &["sleepy".to_string()],
@@ -6883,6 +6935,7 @@ mod tests {
                 SenderIdentity {
                     peer_id: sleepy.id,
                     epoch: 0,
+                    node: None,
                 },
                 "sleepy",
                 &["helper".to_string()],
@@ -7027,6 +7080,7 @@ mod tests {
                 SenderIdentity {
                     peer_id: uuid::Uuid::new_v4(),
                     epoch: 0,
+                    node: None,
                 },
                 "outsider",
                 &["sleepy".to_string()],

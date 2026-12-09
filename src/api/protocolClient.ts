@@ -26,6 +26,7 @@ import type {
   OutputSubscription,
   QueuedInputListing,
   ReplayLiveInfo,
+  PeerCommandName,
   UsageSnapshotPull,
   ViewOutputState,
   ViewPhase,
@@ -33,6 +34,7 @@ import type {
 } from './agentClient'
 import type { QueuedInputRow } from '../../crates/engram-dashboard-protocol/bindings/QueuedInputRow'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
+import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { InboundMessage, Transport } from './transport'
 import type {
   AgentBackendKind,
@@ -126,9 +128,9 @@ function isRecord(raw: unknown): raw is Record<string, unknown> {
   return typeof raw === 'object' && raw !== null
 }
 
-/** Band ② or ① `refused` — the bands a start attempt's cause never shows under (TRD S21 trd-3-2-u5 R21). */
+/** Band ②, the account band (ADR-0395), the volume band (ADR-0399) or ① `refused` — the bands a start attempt's cause never shows under (TRD S21 trd-3-2-u5 R21). */
 function refusesCause(band: Band | null): boolean {
-  return band !== null && (band.kind === 'version' || band.refused)
+  return band !== null && (band.kind !== 'not_connected' || band.refused)
 }
 
 // ViewOutputState (§5 LLM control surface — ADR-0046): the type lives in agentClient.ts (the LLM discovers it by type).
@@ -148,6 +150,7 @@ export class ProtocolClient implements AgentClient {
   private restoreCbs = new Set<(report: RestoreReport) => void>()
   private profileListCbs = new Set<(profiles: AgentProfile[]) => void>()
   private usageCbs = new Set<(snapshot: UsageLimitSnapshot, socketEpoch: number) => void>()
+  private peerStateCbs = new Set<(state: PeerState) => void>()
   private libraryCbs = new Set<() => void>()
 
   private offMessage: (() => void) | null = null
@@ -187,7 +190,7 @@ export class ProtocolClient implements AgentClient {
 
   // ADR-0442: the shell is the one writer of the cause (its `ConnectionStatus`); it is read through, never kept here.
   get connectionError(): string | null {
-    // TRD S21 trd-3-2-u5 R21: a cause never shows while connected, under band ② or under ① `refused`.
+    // TRD S21 trd-3-2-u5 R21: a cause never shows while connected, under band ②, the account band, the volume band or under ① `refused`.
     if (this.transport.connectionState === 'connected' || refusesCause(this.transport.connectionBand)) return null
     return this.transport.connectionCause ?? null
   }
@@ -674,7 +677,7 @@ export class ProtocolClient implements AgentClient {
       for (const cb of this.libraryCbs) cb()
       return
     }
-    // ADR-0272: the reply of `busCommand`, the pair of the `Command` envelope it sends — without this branch that promise never resolves
+    // ADR-0272: the reply of `busCommand` and `peerCommand` (ADR-0394), the pair of the `Command` envelope they send — without this branch that promise never resolves
     //   (`AgentEvent::CommandReply` doc in messages.rs). The correlation key is inside `reply`: the envelope's `request_id`.
     if ('CommandReply' in msg) {
       this.settleCommandReply((msg.CommandReply as { reply?: unknown }).reply)
@@ -685,6 +688,11 @@ export class ProtocolClient implements AgentClient {
       const u = msg.UsageLimitsUpdated as { snapshot: UsageLimitSnapshot; socketEpoch?: unknown }
       const socketEpoch = typeof u.socketEpoch === 'number' ? u.socketEpoch : 0
       for (const cb of this.usageCbs) cb(u.snapshot, socketEpoch)
+      return
+    }
+    if ('PeerStateUpdated' in msg) {
+      const p = msg.PeerStateUpdated as { state: PeerState }
+      for (const cb of this.peerStateCbs) cb(p.state)
       return
     }
     if ('Snapshot' in msg) {
@@ -1010,6 +1018,18 @@ export class ProtocolClient implements AgentClient {
   getUsageSnapshot(): Promise<UsageSnapshotPull> {
     return this.transport.getUsageSnapshot()
   }
+  getCachedPeerState(): Promise<PeerState | null> {
+    return this.transport.getCachedPeerState()
+  }
+
+  // ── peer (ADR-0394) ─────────────────────────────────────────────────────────────
+  // The envelope's `owner` is the destination token; the daemon answers its own table by name, so any token reaches it (`command_delivery`).
+  peerCommand(name: PeerCommandName, args: Record<string, unknown>): Promise<unknown> {
+    if (!name.startsWith('peer.')) return Promise.reject(new Error(`[ProtocolClient] not a peer command: ${name}`))
+    return this.sendCommand<unknown>((request_id) => ({
+      Command: { envelope: { name, request_id, owner: 'daemon', proto_ver: 1, args } },
+    }))
+  }
 
   // ── status/list/restore/profile events — registry registration + remove disposer ──────────────────
   onAgentListUpdated(cb: (agents: AgentInfo[]) => void): () => void {
@@ -1042,6 +1062,13 @@ export class ProtocolClient implements AgentClient {
       this.usageCbs.delete(cb)
     }
   }
+  onPeerStateUpdated(cb: (state: PeerState) => void): () => void {
+    this.peerStateCbs.add(cb)
+    return () => {
+      this.peerStateCbs.delete(cb)
+    }
+  }
+
   onLibraryChanged(cb: () => void): () => void {
     this.libraryCbs.add(cb)
     return () => {
