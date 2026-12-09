@@ -32,6 +32,7 @@ use uuid::Uuid;
 use crate::failure::AgentFailureKind;
 use crate::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
 use crate::profile::{AgentLaunch, AgentProfile, SpawnMode};
+use crate::session_id::SessionId;
 use crate::session_tracker::SessionIdSource;
 use crate::transport::{AgentTransport, LinkSink, OutputDecoder};
 use crate::turn::TurnSignal;
@@ -152,8 +153,8 @@ pub(crate) fn inject_cli_entrance(env: &mut Vec<(String, String)>, endpoint: &Co
 
 /// A **one-verb** port through which a backend hands the session id it **fetched** from the other side to the assembly point.
 ///
-/// Called exactly once after the id is actually received, never otherwise. The argument is the string as given — ★it does not decide
-///   whether it is a uuid★ (the receiver's job), so the port holds for a value that cannot be read as a uuid.
+/// Called exactly once after the id is actually received, never otherwise. The argument is the string as given — ★it does not check the
+///   id★ (the receiver reads it as a [`crate::session_id::SessionId`]), so the port holds for any string the peer gave.
 ///
 /// ★This shape keeps `ProfileRegistry` out of `backend/` (ADR-0004)★: visible here, the link would know the profile schema; the assembly
 ///   point wraps its recording means in this verb.
@@ -284,7 +285,7 @@ pub(crate) fn refuse_native_terminal(command: &AgentLaunch) -> Result<(), Harnes
 /// ★Does not know an explicit resume request★ — the calling entry decides whether to add it.
 // ADR-0185
 pub fn can_resume_profile(harness: &dyn AgentHarness, p: &AgentProfile) -> bool {
-    harness.can_resume_stored_session(&p.command) && p.backend_session_id.is_some()
+    can_resume_stored_session(harness, &p.command) && p.backend_session_id.is_some()
 }
 
 /// Canonical doc = [`AgentHarness::materialize`]. ★This call may write to disk★ (through `fs`, only inside the volatile folder).
@@ -328,28 +329,44 @@ pub fn precheck_control_endpoint(
 /// ★The assembly point decides by this **whether to lay down** the delivery port★ — a port to a harness without the axis would make the
 ///   supervisor wait on a channel nobody calls. A `false` harness (claude · shell · stdio · codex terminal) keeps the old path byte for byte.
 /// ★Why the harness (ADR-0004)★: 「usable right after launch, or needs a round trip」 is per-program; the manager matching the launch would leak it.
+/// ★An ACP launch always declares one★ — the bridge reports its handshake outcome whatever the harness's own answer.
+// ADR-0475 decision 6
 pub fn declares_link(harness: &dyn AgentHarness, c: &AgentLaunch) -> bool {
-    harness.declares_link(c)
+    harness.declares_link(c) || harness.transport_shape(c) == TransportShape::Acp
 }
 
+/// Canonical doc = [`AgentHarness::assigns_session_id`]. ★Never for an ACP launch, whatever the harness answers★ — the adapter
+///   issues the id in its handshake; a UUID drawn here would take the first-submission latch first and the adapter's real id
+///   would be refused as its second offer.
+// ADR-0475 decision 9
+// ADR-0226
 pub fn assigns_session_id(harness: &dyn AgentHarness, c: &AgentLaunch) -> bool {
-    harness.assigns_session_id(c)
+    harness.assigns_session_id(c) && harness.transport_shape(c) != TransportShape::Acp
 }
 
+/// Canonical doc = [`AgentHarness::can_resume_stored_session`]. ★Always for an ACP launch, whatever the harness answers★ — the
+///   bridge reopens a stored session with `session/load` or `session/resume`, so a stored id is never dropped for Fresh before
+///   the handshake.
+// ADR-0475 decision 8
+// ADR-0185
 pub fn can_resume_stored_session(harness: &dyn AgentHarness, c: &AgentLaunch) -> bool {
-    harness.can_resume_stored_session(c)
+    harness.can_resume_stored_session(c) || harness.transport_shape(c) == TransportShape::Acp
 }
 
 pub fn supports_control_channel(harness: &dyn AgentHarness) -> bool {
     harness.supports_control_channel()
 }
 
-pub fn accepts_mcp_config(harness: &dyn AgentHarness) -> bool {
-    harness.accepts_mcp_config()
+/// Canonical doc = [`AgentHarness::accepts_mcp_config`] — asked per launch.
+// ADR-0475 decision 4
+pub fn accepts_mcp_config(harness: &dyn AgentHarness, c: &AgentLaunch) -> bool {
+    harness.accepts_mcp_config(c)
 }
 
-pub fn writes_mcp_config_file(harness: &dyn AgentHarness) -> bool {
-    harness.writes_mcp_config_file()
+/// Canonical doc = [`AgentHarness::writes_mcp_config_file`] — asked per launch.
+// ADR-0475 decision 4
+pub fn writes_mcp_config_file(harness: &dyn AgentHarness, c: &AgentLaunch) -> bool {
+    harness.writes_mcp_config_file(c)
 }
 
 pub fn uses_mail(harness: &dyn AgentHarness) -> bool {
@@ -362,8 +379,8 @@ pub fn build_command_spec(
     harness: &dyn AgentHarness,
     c: &AgentLaunch,
     mode: SpawnMode,
-    session_id: Option<Uuid>,
-    resume_session_id: Option<Uuid>,
+    session_id: Option<SessionId>,
+    resume_session_id: Option<SessionId>,
     cwd: PathBuf,
     env: Vec<(String, String)>,
     control: Option<ControlEndpoint>,
@@ -400,7 +417,7 @@ pub fn open_spawn(
     rows: u16,
     sid_sink: Option<SessionIdSink>,
     first_turn_sink: Option<FirstTurnSink>,
-    resume_session_id: Option<Uuid>,
+    resume_session_id: Option<SessionId>,
     link_sink: Option<LinkSink>,
     control: Option<&ControlEndpoint>,
     artifacts: &LaunchArtifacts,
@@ -431,7 +448,7 @@ pub fn session_id_source(
     harness: &dyn AgentHarness,
     agent_id: AgentId,
     child_pid: u32,
-    expected_sid: Uuid,
+    expected_sid: SessionId,
 ) -> Option<Box<dyn SessionIdSource>> {
     harness.session_id_source(agent_id, child_pid, expected_sid)
 }
@@ -470,9 +487,9 @@ pub fn live_resume_failure_kind(
 ///   implementation
 /// (ADR-0004 isolation — neither this module nor the session nor the transport knows the shape).
 /// The physical link shape the backend requires — a **reported value**. The real link is built by [`AgentHarness::open_spawn`], and even
-///   there this value is not matched again to pick a constructor (ADR-0191 — the only deciding switch is the resolved harness); today the only
-///   reader is the
-/// declaration-table tripwire (`tests::expected_codec_axis`).
+///   there this value is not matched again to pick a constructor (ADR-0191 — the only deciding switch is the resolved harness). The one
+///   value the manager reads is [`TransportShape::Acp`], whose launch the bridge opens instead (ADR-0475 decision 2); every other value's
+///   only reader is the declaration-table tripwire (`tests::expected_codec_axis`).
 ///
 /// ★Whether output is structured is implied here★: `StdioNdjson` means line-based JSON, which the link itself does not know (a dumb pipe —
 ///   ADR-0044), so the `structured` cap is injected by the backend that chose the pipe (ADR-0030).
@@ -492,6 +509,10 @@ pub enum TransportShape {
     ///   the link itself holds id, method and order of outgoing lines — the bytes [`AgentTransport::send_input`] receives are **the
     ///   message body**, not a wire frame, and the encoder does not touch them ([`InputEncoder::TransportFramed`]).
     StdioBidiJson,
+    /// The ACP v1 bridge — the manager builds the launch with [`AgentHarness::chat_launch`] and opens the link itself, instead of
+    ///   [`AgentHarness::build_spec`] and [`AgentHarness::open_spawn`]. A link that reports its outcome ([`declares_link`]).
+    // ADR-0475 decision 2
+    Acp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -630,7 +651,7 @@ pub fn resume_transcript_events(
     harness: &dyn AgentHarness,
     c: &AgentLaunch,
     cwd: &std::path::Path,
-    session_id: Uuid,
+    session_id: &SessionId,
 ) -> Vec<crate::types::OutputEvent> {
     harness.resume_transcript_events(c, cwd, session_id)
 }
@@ -698,10 +719,10 @@ mod tests {
         harness(c).supports_control_channel()
     }
     fn accepts_mcp_config(c: &AgentLaunch) -> bool {
-        harness(c).accepts_mcp_config()
+        harness(c).accepts_mcp_config(c)
     }
     fn writes_mcp_config_file(c: &AgentLaunch) -> bool {
-        harness(c).writes_mcp_config_file()
+        harness(c).writes_mcp_config_file(c)
     }
     fn transport_shape(c: &AgentLaunch) -> TransportShape {
         harness(c).transport_shape(c)
@@ -1068,7 +1089,7 @@ mod tests {
         let profile = |c: AgentLaunch, s: Option<Uuid>| {
             let mut p =
                 AgentProfile::new("t".into(), c, std::path::PathBuf::from("."), vec![], false);
-            p.backend_session_id = s;
+            p.backend_session_id = s.map(SessionId::from);
             p
         };
 
@@ -1207,6 +1228,7 @@ mod tests {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         for c in &mail_eligibility_samples() {
             if native_terminal(c) {
@@ -1220,6 +1242,7 @@ mod tests {
                 //   side it is a backend-injected value (ADR-0238), not a link report; both pipe shapes are true today and `interrupt`
                 //   tells PTY (false · ADR-0245) from pipes.
                 TransportShape::StdioBidiJson => (false, false),
+                TransportShape::Acp => unreachable!("no native harness launches over ACP"),
             };
             let parts = harness(c)
                 .open_spawn(

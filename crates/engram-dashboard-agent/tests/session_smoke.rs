@@ -95,6 +95,7 @@ fn session_compose_resize_exiting_kill() {
         env: vec![],
         cwd: cwd.clone(),
         console_line: None,
+        env_remove: Vec::new(),
     };
     let (transport, _child_pid) = PtyTransport::open(&spec, 80, 24).expect("open failed");
 

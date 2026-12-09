@@ -42,9 +42,13 @@ mod turn;
 mod worker;
 
 pub(crate) use debug::{json_len, Len, MethodName, Shape};
-// ADR-0475: the manager's entry; no caller until S52.5 U4.
-#[allow(unused_imports)]
 pub(crate) use link::open;
+pub use link::{ChatDeclarations, ChatLaunch, McpAttachWatch, McpHttp};
+pub use map::InputTokens;
+pub use schema::RequestPermissionRequest;
+pub use sweep::{CliMatch, LaunchRoles};
+pub use turn::FirstTurnEvidence;
+pub use worker::LinkGuest;
 
 /// The marker the Debug tests feed through peer-controlled fields.
 #[cfg(test)]

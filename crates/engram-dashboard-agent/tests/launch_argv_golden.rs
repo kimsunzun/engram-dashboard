@@ -20,6 +20,7 @@ use engram_dashboard_agent::backend;
 use engram_dashboard_agent::commands::NEW_AGENT_OUTPUT_FORMAT;
 use engram_dashboard_agent::launch::LaunchArtifacts;
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
+use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::types::{CommandSpec, ControlEndpoint, ToolGrant};
 use engram_dashboard_platform::shell::console_command;
 use serde::{Deserialize, Serialize};
@@ -233,8 +234,8 @@ fn actual_cases() -> Vec<(String, CommandSpec)> {
                         .expect("a native launch"),
                     &command,
                     mode,
-                    session_id,
-                    resume_session_id,
+                    session_id.map(SessionId::from),
+                    resume_session_id.map(SessionId::from),
                     PathBuf::from("/golden/work"),
                     profile_env(),
                     control,
@@ -257,7 +258,7 @@ fn actual_cases() -> Vec<(String, CommandSpec)> {
                     .expect("a native launch"),
                 &command,
             )
-            .then_some(FRESH_SID),
+            .then_some(SessionId::from(FRESH_SID)),
             None,
             PathBuf::from("/golden/work"),
             Vec::new(),

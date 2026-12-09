@@ -50,7 +50,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use engram_dashboard_platform::shell::{console_command, text_is_cli_safe};
-use uuid::Uuid;
 
 use self::decoder::CodexAppServerDecoder;
 use self::protocol::{
@@ -64,6 +63,7 @@ use crate::backend::{
 use crate::failure::AgentFailureKind;
 use crate::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
 use crate::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
+use crate::session_id::SessionId;
 use crate::transport::{AgentTransport, LinkSink, OutputDecoder};
 use crate::turn::{TurnEndKind, TurnSignal};
 use crate::types::{
@@ -107,7 +107,7 @@ fn is_app_server(command: &AgentLaunch) -> bool {
 // ADR-0420
 fn thread_open(
     spec: &CommandSpec,
-    resume_session_id: Option<Uuid>,
+    resume_session_id: Option<SessionId>,
     developer_instructions: Option<String>,
     config: Option<serde_json::Value>,
 ) -> ThreadOpen {
@@ -116,7 +116,7 @@ fn thread_open(
     let sandbox = Some(SandboxMode::WorkspaceWrite);
     match resume_session_id {
         Some(thread_id) => ThreadOpen::Resume(ThreadResumeParams {
-            thread_id: thread_id.to_string(),
+            thread_id: String::from(thread_id),
             cwd,
             approval_policy,
             sandbox,
@@ -148,7 +148,7 @@ fn thread_open(
 // ADR-0420
 fn app_server_open(
     spec: &CommandSpec,
-    resume_session_id: Option<Uuid>,
+    resume_session_id: Option<SessionId>,
     artifacts: &LaunchArtifacts,
 ) -> Result<AppServerOpen, PtyError> {
     if !artifacts.real {
@@ -479,7 +479,7 @@ impl AgentHarness for CodexBackend {
     // ADR-0099
     // ADR-0128
     // ADR-0209
-    fn accepts_mcp_config(&self) -> bool {
+    fn accepts_mcp_config(&self, _command: &AgentLaunch) -> bool {
         true
     }
 
@@ -490,7 +490,7 @@ impl AgentHarness for CodexBackend {
     // ADR-0086
     // ADR-0099
     // ADR-0209
-    fn writes_mcp_config_file(&self) -> bool {
+    fn writes_mcp_config_file(&self, _command: &AgentLaunch) -> bool {
         false
     }
 
@@ -602,8 +602,8 @@ impl AgentHarness for CodexBackend {
         &self,
         command: &AgentLaunch,
         _mode: SpawnMode,
-        _session_id: Option<Uuid>,
-        _resume_session_id: Option<Uuid>,
+        _session_id: Option<SessionId>,
+        _resume_session_id: Option<SessionId>,
         cwd: PathBuf,
         mut env: Vec<(String, String)>,
         control: Option<ControlEndpoint>,
@@ -726,6 +726,7 @@ impl AgentHarness for CodexBackend {
                     env,
                     cwd,
                     console_line: None,
+                    env_remove: Vec::new(),
                 })
             }
             AgentLaunch::Program { .. } => {
@@ -795,7 +796,7 @@ impl AgentHarness for CodexBackend {
         rows: u16,
         sid_sink: Option<SessionIdSink>,
         first_turn_sink: Option<FirstTurnSink>,
-        resume_session_id: Option<Uuid>,
+        resume_session_id: Option<SessionId>,
         link_sink: Option<LinkSink>,
         _control: Option<&ControlEndpoint>,
         artifacts: &LaunchArtifacts,
@@ -951,6 +952,7 @@ mod tests {
     use super::protocol::method;
     use super::*;
     use crate::types::{ToolGrant, TurnOutcome, CLI_EXE_ENV};
+    use uuid::Uuid;
 
     fn codex(extra_args: Vec<&str>) -> AgentLaunch {
         AgentLaunch::harness(
@@ -1048,7 +1050,7 @@ mod tests {
             .build_spec(
                 &codex_app_server(vec![]),
                 SpawnMode::Resume,
-                Some(sid),
+                Some(SessionId::from(sid)),
                 None,
                 PathBuf::from("."),
                 vec![],
@@ -1087,7 +1089,7 @@ mod tests {
                 command,
                 mode,
                 None,
-                resume_session_id,
+                resume_session_id.map(SessionId::from),
                 PathBuf::from(cwd),
                 vec![],
                 None,
@@ -1463,6 +1465,7 @@ mod tests {
             env: vec![],
             cwd: PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         let open = |command: &AgentLaunch| {
             crate::backend::open_spawn(
@@ -1974,6 +1977,7 @@ mod tests {
             ],
             cwd: PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         FakeAppServer {
             spec,
@@ -2213,7 +2217,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             24,
             Some(sink),
             None,
-            Some(resume_target),
+            Some(SessionId::from(resume_target)),
             Some(link_sink),
             None,
             &LaunchArtifacts::default(),
@@ -2241,12 +2245,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             vec![format!("resumed-{resume_target}")],
             "the id of the resume response was not recorded — `start_only` means `thread/start` went out, and an original without the prefix means the value we sent was rewritten instead of the peer's answer"
         );
-        // ★The value this fake gives is **not a uuid** — pinned here★. The record verb (`manager::session_id_sink`) **quietly drops** a value failing `Uuid::parse_str`, so this branch is not 「recorded」 but **a split**: the link keeps this
-        //   string as `thread_id` and sends every later turn with it while the on-disk `backend_session_id` stays **old**, and the next resume opens a thread this incarnation never talked in.
-        //   ★The partner measuring the split is `a_non_uuid_thread_id_leaves_the_stored_one_diverged` in `manager.rs`; this only measures that the bench creates that condition★ — otherwise the `assert_eq!` above would read as 「it got recorded」.
+        // ★The value this fake gives is **not a uuid** — pinned here★: the record verb (`manager::session_id_sink`) records it as an opaque
+        //   session id, so the next resume opens the thread the link talks in (ADR-0475 decision 9). The partner measuring that is
+        //   `a_non_uuid_thread_id_replaces_the_stored_one` in `manager.rs`; this only measures that the bench creates that condition.
         assert!(
             Uuid::parse_str(&got[0]).is_err(),
-            "the fake's answer reads as a uuid — the premise of this item (the assembly point drops this value) is stale: {got:?}"
+            "the fake's answer reads as a uuid — the premise of this item (a non-uuid id from the peer) is stale: {got:?}"
         );
         assert!(
             leftover.is_empty(),
@@ -2320,7 +2324,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             24,
             Some(sink),
             None,
-            Some(resume_target),
+            Some(SessionId::from(resume_target)),
             Some(link_sink),
             None,
             &LaunchArtifacts::default(),
@@ -3026,7 +3030,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     fn a_resuming_app_server_handshake_carries_the_instructions_field() {
         let text = "teach the reply contract\nyou can't skip 50% of it\n";
         let s = spec_with_control(&codex_app_server(vec![]), Some(endpoint()));
-        let params = match thread_open(&s, Some(Uuid::new_v4()), Some(text.to_string()), None) {
+        let params = match thread_open(
+            &s,
+            Some(SessionId::from(Uuid::new_v4())),
+            Some(text.to_string()),
+            None,
+        ) {
             ThreadOpen::Resume(p) => p,
             ThreadOpen::Start(_) => panic!("start was picked although it is a resume"),
         };
@@ -3049,11 +3058,16 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             env: Vec::new(),
             cwd: PathBuf::from("C:/workspace"),
             console_line: None,
+            env_remove: Vec::new(),
         };
         let thread = Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2222);
         let handshake = |resume: Option<Uuid>| {
-            let open = app_server_open(&spec, resume, &LaunchArtifacts::default())
-                .expect("a Noop open plan");
+            let open = app_server_open(
+                &spec,
+                resume.map(SessionId::from),
+                &LaunchArtifacts::default(),
+            )
+            .expect("a Noop open plan");
             assert!(open.extra_roots.is_empty(), "a Noop spawn sent skill roots");
             assert!(
                 open.first_turn_context.is_none(),
@@ -3105,7 +3119,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 
     fn open_plan(resume: Option<Uuid>, artifacts: &LaunchArtifacts) -> AppServerOpen {
         let s = spec_with_control(&codex_app_server(vec![]), Some(endpoint()));
-        app_server_open(&s, resume, artifacts).expect("an open plan")
+        app_server_open(&s, resume.map(SessionId::from), artifacts).expect("an open plan")
     }
 
     fn developer_instructions_of(plan: &AppServerOpen) -> Option<String> {
@@ -3360,7 +3374,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             let plan = AppServerOpen {
                 thread: thread_open(
                     &s,
-                    resume.then_some(sent),
+                    resume.then_some(SessionId::from(sent)),
                     None,
                     Some(serde_json::json!({ "hooks": hooks })),
                 ),
@@ -3539,7 +3553,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                     let plan = AppServerOpen {
                         thread: thread_open(
                             &s,
-                            resume.then(Uuid::new_v4),
+                            (resume.then(Uuid::new_v4)).map(SessionId::from),
                             Some("dev text".to_string()),
                             None,
                         ),
@@ -3630,7 +3644,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             );
             let s = spec(&codex_app_server(vec![]), "C:/workspace");
             let plan = AppServerOpen {
-                thread: thread_open(&s, Some(Uuid::new_v4()), Some("dev text".to_string()), None),
+                thread: thread_open(
+                    &s,
+                    Some(SessionId::from(Uuid::new_v4())),
+                    Some("dev text".to_string()),
+                    None,
+                ),
                 extra_roots: Vec::new(),
                 first_turn_context: None,
                 expected_hooks: None,
@@ -3662,7 +3681,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             );
             let s = spec(&codex_app_server(vec![]), "C:/workspace");
             let plan = AppServerOpen {
-                thread: thread_open(&s, resume.then(Uuid::new_v4), None, None),
+                thread: thread_open(
+                    &s,
+                    (resume.then(Uuid::new_v4)).map(SessionId::from),
+                    None,
+                    None,
+                ),
                 extra_roots: vec!["C:/vol/engram/skills".into()],
                 first_turn_context: None,
                 expected_hooks: None,
@@ -3722,7 +3746,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             24,
             None,
             Some(first_turn),
-            Some(Uuid::new_v4()),
+            Some(SessionId::from(Uuid::new_v4())),
             Some(link_sink),
             None,
             &real_json_artifacts(Some(MERGED), true),

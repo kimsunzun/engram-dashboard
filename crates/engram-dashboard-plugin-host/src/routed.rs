@@ -22,6 +22,7 @@ use engram_dashboard_agent::backend::{
 use engram_dashboard_agent::failure::AgentFailureKind;
 use engram_dashboard_agent::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
+use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::session_tracker::SessionIdSource;
 use engram_dashboard_agent::transport::{LinkSink, OutputDecoder};
 use engram_dashboard_agent::types::{
@@ -67,12 +68,12 @@ impl AgentHarness for RoutedHarness {
         self.plugin.supports_control_channel()
     }
 
-    fn accepts_mcp_config(&self) -> bool {
-        self.plugin.accepts_mcp_config()
+    fn accepts_mcp_config(&self, command: &AgentLaunch) -> bool {
+        self.plugin.accepts_mcp_config(command)
     }
 
-    fn writes_mcp_config_file(&self) -> bool {
-        self.plugin.writes_mcp_config_file()
+    fn writes_mcp_config_file(&self, command: &AgentLaunch) -> bool {
+        self.plugin.writes_mcp_config_file(command)
     }
 
     fn materialize(
@@ -91,8 +92,8 @@ impl AgentHarness for RoutedHarness {
         &self,
         command: &AgentLaunch,
         mode: SpawnMode,
-        session_id: Option<Uuid>,
-        resume_session_id: Option<Uuid>,
+        session_id: Option<SessionId>,
+        resume_session_id: Option<SessionId>,
         cwd: PathBuf,
         env: Vec<(String, String)>,
         control: Option<ControlEndpoint>,
@@ -142,7 +143,7 @@ impl AgentHarness for RoutedHarness {
         rows: u16,
         sid_sink: Option<SessionIdSink>,
         first_turn_sink: Option<FirstTurnSink>,
-        resume_session_id: Option<Uuid>,
+        resume_session_id: Option<SessionId>,
         link_sink: Option<LinkSink>,
         control: Option<&ControlEndpoint>,
         artifacts: &LaunchArtifacts,
@@ -201,7 +202,7 @@ impl AgentHarness for RoutedHarness {
         &self,
         command: &AgentLaunch,
         cwd: &Path,
-        session_id: Uuid,
+        session_id: &SessionId,
     ) -> Vec<OutputEvent> {
         self.by_mode(command)
             .resume_transcript_events(command, cwd, session_id)
@@ -211,7 +212,7 @@ impl AgentHarness for RoutedHarness {
         &self,
         agent_id: AgentId,
         child_pid: u32,
-        expected_sid: Uuid,
+        expected_sid: SessionId,
     ) -> Option<Box<dyn SessionIdSource>> {
         self.plugin
             .session_id_source(agent_id, child_pid, expected_sid)
@@ -262,7 +263,7 @@ mod tests {
         fn supports_control_channel(&self) -> bool {
             false
         }
-        fn accepts_mcp_config(&self) -> bool {
+        fn accepts_mcp_config(&self, _command: &AgentLaunch) -> bool {
             false
         }
         fn materialize(
@@ -280,8 +281,8 @@ mod tests {
             &self,
             _: &AgentLaunch,
             _: SpawnMode,
-            _: Option<Uuid>,
-            _: Option<Uuid>,
+            _: Option<SessionId>,
+            _: Option<SessionId>,
             _: PathBuf,
             _: Vec<(String, String)>,
             _: Option<ControlEndpoint>,
@@ -311,7 +312,7 @@ mod tests {
             _: u16,
             _: Option<SessionIdSink>,
             _: Option<FirstTurnSink>,
-            _: Option<Uuid>,
+            _: Option<SessionId>,
             _: Option<LinkSink>,
             _: Option<&ControlEndpoint>,
             _: &LaunchArtifacts,
@@ -339,7 +340,12 @@ mod tests {
             self.took("input_echo_event");
             None
         }
-        fn resume_transcript_events(&self, _: &AgentLaunch, _: &Path, _: Uuid) -> Vec<OutputEvent> {
+        fn resume_transcript_events(
+            &self,
+            _: &AgentLaunch,
+            _: &Path,
+            _: &SessionId,
+        ) -> Vec<OutputEvent> {
             self.took("resume_transcript_events");
             Vec::new()
         }
@@ -347,7 +353,7 @@ mod tests {
             &self,
             _: AgentId,
             _: u32,
-            _: Uuid,
+            _: SessionId,
         ) -> Option<Box<dyn SessionIdSource>> {
             self.took("session_id_source");
             None
@@ -414,6 +420,7 @@ mod tests {
             console_line: None,
             env: Vec::new(),
             cwd: cwd.join("C6F-missing"),
+            env_remove: Vec::new(),
         };
         let _ = routed.open_spawn(
             command,
@@ -427,7 +434,7 @@ mod tests {
             None,
             &LaunchArtifacts::default(),
         );
-        let _ = routed.resume_transcript_events(command, cwd, Uuid::nil());
+        let _ = routed.resume_transcript_events(command, cwd, &SessionId::from(Uuid::nil()));
     }
 
     /// Every launch-shaped call goes by the launch's mode — terminal to the plugin, chat to the chat path; the turn
@@ -497,7 +504,7 @@ mod tests {
         );
 
         let ctx = CallCtx::capped();
-        let _ = routed.session_id_source(AgentId::new_v4(), 1, Uuid::nil());
+        let _ = routed.session_id_source(AgentId::new_v4(), 1, SessionId::from(Uuid::nil()));
         let _ = routed.usage_probe(&ctx);
         let _ = routed.resume_failure_kind("evidence", &ctx);
         let _ = routed.settings_view(&ctx);

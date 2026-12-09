@@ -239,6 +239,7 @@ fn without_repeats(value: &Value) -> Value {
 mod tests {
     use super::*;
     use crate::backend::CallCtx;
+    use crate::session_id::SessionId;
 
     use std::io;
 
@@ -754,7 +755,7 @@ mod tests {
             .build_spec(
                 &command(output_format),
                 mode,
-                Some(SID),
+                Some(SessionId::from(SID)),
                 None,
                 root().join("work"),
                 profile_env,

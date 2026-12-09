@@ -34,7 +34,7 @@
 //! Leftover sweep (`sweep.rs`): the current group's watch sits in its own slot, replaced by a restart's step 5; the writer starts
 //!   each prompt's record, the hold thread runs the kill point, the escalation, the 7 s check and the barrier, and a window it cannot
 //!   prove clean is answered with the restart. The slot lock nests only as `close_window` takes it (above).
-//! Not built yet: the manager branch that opens a link (U4).
+//! The manager opens a link for a launch whose harness reports `TransportShape::Acp` (`manager/acp_launch.rs`).
 // ADR-0475
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -98,9 +98,9 @@ pub(super) const RESTART_CONFIRM_WAIT: Duration = Duration::from_secs(5);
 
 /// The MCP endpoint of a chat launch — host-built from the control endpoint, never a guest field (ADR-0475 decision 3).
 #[derive(Clone)]
-pub(crate) struct McpHttp {
-    pub(crate) url: String,
-    pub(crate) bearer: String,
+pub struct McpHttp {
+    pub url: String,
+    pub bearer: String,
 }
 
 /// The bearer prints as its length.
@@ -113,18 +113,36 @@ impl fmt::Debug for McpHttp {
     }
 }
 
-/// What a harness hands the bridge for one chat launch. The harness side (`AgentHarness::chat_launch`) lands in U4.
-pub(crate) struct ChatLaunch {
-    pub(crate) spec: CommandSpec,
-    pub(crate) session_meta: Option<Value>,
-    pub(crate) additional_dirs: Vec<PathBuf>,
+/// What a harness hands the bridge for one chat launch (`AgentHarness::chat_launch`).
+pub struct ChatLaunch {
+    pub spec: CommandSpec,
+    pub session_meta: Option<Value>,
+    pub additional_dirs: Vec<PathBuf>,
     /// Merged into `_meta` only when the live `initialize` does not advertise `additionalDirectories`.
-    pub(crate) additional_dirs_meta: Option<Value>,
-    pub(crate) config_options: Vec<(String, String)>,
-    pub(crate) system_prompt: Option<String>,
-    pub(crate) mcp: Option<McpHttp>,
+    pub additional_dirs_meta: Option<Value>,
+    pub config_options: Vec<(String, String)>,
+    pub system_prompt: Option<String>,
+    pub mcp: Option<McpHttp>,
     /// Who the launch's processes are, for the leftover sweep's exemption by role.
-    pub(crate) roles: LaunchRoles,
+    pub roles: LaunchRoles,
+}
+
+/// What a harness declares about reading its ACP chat (`AgentHarness::chat_declarations`) — manifest `chat.input_tokens` and
+///   `chat.first_turn_evidence`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatDeclarations {
+    pub input_tokens: InputTokens,
+    pub first_turn_evidence: FirstTurnEvidence,
+}
+
+/// The manifest defaults: `"as-sent"` and `"usage"`.
+impl Default for ChatDeclarations {
+    fn default() -> Self {
+        Self {
+            input_tokens: InputTokens::AsSent,
+            first_turn_evidence: FirstTurnEvidence::Usage,
+        }
+    }
 }
 
 /// Counts and lengths only: the session `_meta`, the prompt and the option values may hold user text.
@@ -166,11 +184,11 @@ impl fmt::Debug for AcpLaunch {
 }
 
 /// Whether the daemon control plane has bound a new MCP session carrying this link generation's attach nonce — the
-///   positive half of the attach evidence (ADR-0475 decision 7). The daemon implements it in U4.
+///   positive half of the attach evidence (ADR-0475 decision 7). The manager hands every link the one it was built with.
 /// ★Must answer at once from memory — never block, never call back into the link★: the handshake and a restart call it on the
 ///   hold thread and check their deadline only after it returns, and the pump waits for a running restart before it finishes,
 ///   so a blocking implementation would keep a stopped agent from ever finishing.
-pub(crate) trait McpAttachWatch: Send + Sync {
+pub trait McpAttachWatch: Send + Sync {
     fn bound(&self, agent: AgentId, epoch: u32, attach: &str) -> bool;
 }
 
@@ -644,7 +662,7 @@ pub(crate) struct AcpLink {
 }
 
 impl AcpLink {
-    /// The value `SpawnParts::delivery_ack` carries for this incarnation (the manager branch of U4).
+    /// The value `SpawnParts::delivery_ack` carries for this incarnation.
     // ADR-0231
     pub(crate) fn delivery_ack(&self) -> Arc<DeliveryAck> {
         self.delivery_ack.clone()

@@ -10,15 +10,14 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 /// The most bytes a session id may hold.
-pub(crate) const MAX_SESSION_ID_BYTES: usize = 256;
-
+pub const MAX_SESSION_ID_BYTES: usize = 256;
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub(crate) struct SessionId(String);
+pub struct SessionId(String);
 
 /// Why a string is not a usable session id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UnusableSessionId {
+pub enum UnusableSessionId {
     Empty,
     TooLong { bytes: usize },
     ControlCharacter,
@@ -43,7 +42,7 @@ impl fmt::Display for UnusableSessionId {
 impl std::error::Error for UnusableSessionId {}
 
 impl SessionId {
-    pub(crate) fn parse(id: impl Into<String>) -> Result<Self, UnusableSessionId> {
+    pub fn parse(id: impl Into<String>) -> Result<Self, UnusableSessionId> {
         let id = id.into();
         if id.is_empty() {
             return Err(UnusableSessionId::Empty);
@@ -57,8 +56,30 @@ impl SessionId {
         Ok(Self(id))
     }
 
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The nil reading of the UUID-only paths: any spelling `Uuid::parse_str` reads as nil counts, as it did while the id was
+    ///   a `Uuid` — a stored nil reads as no session there (ADR-0218): the held-file capture launches fresh on it and a harness
+    ///   resuming by the stored id refuses it. ★Never asked for an ACP launch★: an adapter's id is opaque, and any usable one,
+    ///   a nil spelling included, is a real session.
+    // ADR-0475 decision 9
+    pub fn is_nil_uuid(&self) -> bool {
+        self.as_uuid().is_some_and(|id| id.is_nil())
+    }
+
+    /// The id as a UUID, for a path that names its session only by one — `None` when it is not one. Every spelling
+    ///   `Uuid::parse_str` reads is accepted, so a hand-edited spelling comes back as the canonical form.
+    pub fn as_uuid(&self) -> Option<uuid::Uuid> {
+        uuid::Uuid::parse_str(&self.0).ok()
+    }
+}
+
+/// A drawn UUID is always a usable id — the terminal paths that issue the id draw one (ADR-0475 decision 9).
+impl From<uuid::Uuid> for SessionId {
+    fn from(id: uuid::Uuid) -> Self {
+        Self(id.to_string())
     }
 }
 
@@ -140,6 +161,32 @@ mod tests {
         assert!(serde_json::from_str::<SessionId>("\"\"").is_err());
         assert!(serde_json::from_str::<SessionId>(&escaped_control).is_err());
         assert!(serde_json::from_str::<SessionId>("7").is_err());
+    }
+
+    #[test]
+    fn every_uuid_spelling_of_nil_reads_as_nil() {
+        assert!(SessionId::from(uuid::Uuid::nil()).is_nil_uuid());
+        for nil in [
+            "00000000000000000000000000000000",
+            "{00000000-0000-0000-0000-000000000000}",
+            "urn:uuid:00000000-0000-0000-0000-000000000000",
+        ] {
+            assert!(SessionId::parse(nil).unwrap().is_nil_uuid(), "{nil}");
+        }
+        for other in ["sess-0", "0"] {
+            assert!(!SessionId::parse(other).unwrap().is_nil_uuid(), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_uuid_spelling_reads_back_as_the_canonical_uuid() {
+        let uuid = uuid::Uuid::new_v4();
+        let braced_upper = format!("{{{}}}", uuid.to_string().to_uppercase());
+        assert_eq!(
+            SessionId::parse(braced_upper).unwrap().as_uuid(),
+            Some(uuid)
+        );
+        assert_eq!(SessionId::parse("sess & calc").unwrap().as_uuid(), None);
     }
 
     #[test]

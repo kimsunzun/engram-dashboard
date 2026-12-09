@@ -56,23 +56,23 @@ const SHELL_WRAPPER: &str = "cmd.exe";
 /// Who the launch's processes are, for the exemption by role (ADR-0475 decision 15). The default is a native `command` agent with
 ///   no CLI identity: only the members alive at ready are exempt.
 #[derive(Clone, Default)]
-pub(crate) struct LaunchRoles {
+pub struct LaunchRoles {
     /// The root is an adapter (a Node wrapper the manifest names in `chat.adapter`): CLI matches under it are exempt by role.
-    pub(crate) adapter: bool,
-    pub(crate) cli: Option<CliMatch>,
+    pub adapter: bool,
+    pub cli: Option<CliMatch>,
 }
 
 /// The CLI's identity: a process matches when its image is `image`, its command line holds every one of `args` as a whole
 ///   argument after the program, and — for a script CLI — `script` is the script the interpreter runs. A native CLI is its real
 ///   executable (codex also `app-server`); a script CLI is Node with the package script.
 #[derive(Clone)]
-pub(crate) struct CliMatch {
-    pub(crate) image: String,
-    pub(crate) args: Vec<String>,
+pub struct CliMatch {
+    pub image: String,
+    pub args: Vec<String>,
     /// A script CLI's script: the first argument after the interpreter's options (the argv slot Node runs), never any later one.
-    pub(crate) script: Option<String>,
+    pub script: Option<String>,
     /// What a shell wrapper's command line names to start the CLI (the resolved path, or the shim it was followed from).
-    pub(crate) named_as: Vec<String>,
+    pub named_as: Vec<String>,
 }
 
 /// The creation-time window of the prompt in flight: from its record's start `t_w` to the hold's close (open while `None`).

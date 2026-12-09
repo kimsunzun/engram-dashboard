@@ -617,7 +617,7 @@ pub(crate) mod fake {
         fn supports_control_channel(&self) -> bool {
             false
         }
-        fn accepts_mcp_config(&self) -> bool {
+        fn accepts_mcp_config(&self, _command: &AgentLaunch) -> bool {
             false
         }
         #[allow(clippy::too_many_arguments)]
@@ -625,8 +625,8 @@ pub(crate) mod fake {
             &self,
             _: &AgentLaunch,
             _: SpawnMode,
-            _: Option<AgentId>,
-            _: Option<AgentId>,
+            _: Option<engram_dashboard_agent::session_id::SessionId>,
+            _: Option<engram_dashboard_agent::session_id::SessionId>,
             _: PathBuf,
             _: Vec<(String, String)>,
             _: Option<ControlEndpoint>,

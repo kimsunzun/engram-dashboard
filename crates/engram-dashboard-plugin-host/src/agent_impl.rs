@@ -37,6 +37,7 @@ use engram_dashboard_agent::failure::AgentFailureKind;
 use engram_dashboard_agent::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
 use engram_dashboard_agent::mechanisms::{self, HeldFileThreadId, PidJson};
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
+use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::session_tracker::SessionIdSource;
 use engram_dashboard_agent::transport::pty::PtyTransport;
 use engram_dashboard_agent::transport::LinkSink;
@@ -203,29 +204,37 @@ impl PluginHarness {
 /// The session-id placeholder of the manifest's session args.
 const SID: &str = "{sid}";
 
-/// The resume handle a launch uses, by the harness's session-id mechanism: a harness whose id the held-file capture
-///   discovers reads a nil id as no resume (the native held-file harness's rule); any other passes it unchanged, so a guest
-///   that refuses a nil id (as native claude does) fails loudly. `session_ref` (the argv) and `open_spawn` (the capture)
-///   both take it, so the launch and its observer agree.
+/// The resume handle a launch uses, by the harness's session-id mechanism. A harness whose id the held-file capture
+///   discovers names its session only by a UUID (the capture reads nothing else): it gets the stored id in canonical form,
+///   and a nil spelling or a non-UUID reads as no resume — the native held-file harness's rule, and what the built-in
+///   codex guest's `resume_argument` takes. Any other harness gets the id unchanged, so a guest that refuses a nil id (as
+///   native claude does) fails loudly. `session_ref` (the argv) and `open_spawn` (the capture) both take it, so the launch
+///   and its observer agree.
 // ADR-0218
-fn resume_handle(id: Option<Uuid>, nil_is_no_resume: bool) -> Option<Uuid> {
-    id.filter(|id| !(nil_is_no_resume && id.is_nil()))
+// ADR-0475 decision 9
+fn resume_handle(id: Option<SessionId>, nil_is_no_resume: bool) -> Option<SessionId> {
+    if !nil_is_no_resume {
+        return id;
+    }
+    id.and_then(|id| id.as_uuid())
+        .filter(|id| !id.is_nil())
+        .map(SessionId::from)
 }
 
 /// `nil_is_no_resume` = [`resume_handle`]'s rule for this harness ([`PluginHarness::held_file_session_id`]).
 fn session_ref(
     mode: SpawnMode,
-    session_id: Option<Uuid>,
-    resume_session_id: Option<Uuid>,
+    session_id: Option<SessionId>,
+    resume_session_id: Option<SessionId>,
     nil_is_no_resume: bool,
 ) -> api::SessionRef {
     match mode {
         SpawnMode::Fresh => session_id.map_or(api::SessionRef::Fresh, |id| {
-            api::SessionRef::Assigned(id.to_string())
+            api::SessionRef::Assigned(String::from(id))
         }),
         SpawnMode::Resume => resume_handle(resume_session_id.or(session_id), nil_is_no_resume)
             .map_or(api::SessionRef::Fresh, |id| {
-                api::SessionRef::Resume(id.to_string())
+                api::SessionRef::Resume(String::from(id))
             }),
     }
 }
@@ -357,14 +366,14 @@ impl AgentHarness for PluginHarness {
             .is_some_and(|mail| mail.cli_entrance)
     }
 
-    fn accepts_mcp_config(&self) -> bool {
+    fn accepts_mcp_config(&self, _command: &AgentLaunch) -> bool {
         self.manifest()
             .mail
             .as_ref()
             .is_some_and(|mail| mail.mcp_terminal != McpTerminal::None)
     }
 
-    fn writes_mcp_config_file(&self) -> bool {
+    fn writes_mcp_config_file(&self, _command: &AgentLaunch) -> bool {
         self.manifest()
             .mail
             .as_ref()
@@ -430,8 +439,8 @@ impl AgentHarness for PluginHarness {
         &self,
         command: &AgentLaunch,
         mode: SpawnMode,
-        session_id: Option<Uuid>,
-        resume_session_id: Option<Uuid>,
+        session_id: Option<SessionId>,
+        resume_session_id: Option<SessionId>,
         cwd: PathBuf,
         env: Vec<(String, String)>,
         control: Option<ControlEndpoint>,
@@ -491,7 +500,7 @@ impl AgentHarness for PluginHarness {
         rows: u16,
         sid_sink: Option<SessionIdSink>,
         first_turn_sink: Option<FirstTurnSink>,
-        resume_session_id: Option<Uuid>,
+        resume_session_id: Option<SessionId>,
         _link_sink: Option<LinkSink>,
         _control: Option<&ControlEndpoint>,
         _artifacts: &LaunchArtifacts,
@@ -554,7 +563,7 @@ impl AgentHarness for PluginHarness {
         &self,
         agent_id: AgentId,
         child_pid: u32,
-        expected_sid: Uuid,
+        expected_sid: SessionId,
     ) -> Option<Box<dyn SessionIdSource>> {
         match self.terminal()?.session_id_source.as_ref()? {
             SessionIdMechanism::PidJson {
@@ -592,8 +601,8 @@ impl PluginHarness {
         &self,
         command: &AgentLaunch,
         mode: SpawnMode,
-        session_id: Option<Uuid>,
-        resume_session_id: Option<Uuid>,
+        session_id: Option<SessionId>,
+        resume_session_id: Option<SessionId>,
         cwd: PathBuf,
         env: Vec<(String, String)>,
         control: Option<ControlEndpoint>,
@@ -844,24 +853,36 @@ mod tests {
 
     #[test]
     fn a_nil_resume_id_is_fresh_only_for_a_held_file_harness_and_the_capture_reads_it_the_same() {
-        let id = Uuid::new_v4();
-        let nil = Some(Uuid::nil());
+        let id = SessionId::from(Uuid::new_v4());
+        let nil = Some(SessionId::from(Uuid::nil()));
         // held-file capture: nil = no resume, for the argv and the capture alike.
         assert_eq!(
-            session_ref(SpawnMode::Resume, None, nil, true),
+            session_ref(SpawnMode::Resume, None, nil.clone(), true),
             api::SessionRef::Fresh
         );
-        assert_eq!(resume_handle(nil, true), None);
+        assert_eq!(resume_handle(nil.clone(), true), None);
         // Any other mechanism: the guest gets the stored id unchanged.
         assert_eq!(
-            session_ref(SpawnMode::Resume, None, nil, false),
+            session_ref(SpawnMode::Resume, None, nil.clone(), false),
             api::SessionRef::Resume(Uuid::nil().to_string())
         );
-        assert_eq!(resume_handle(nil, false), nil);
+        assert_eq!(resume_handle(nil.clone(), false), nil);
+        // held-file: every UUID spelling of nil is no resume, a UUID goes out canonical, a non-UUID is no resume.
+        let simple_nil = SessionId::parse(Uuid::nil().simple().to_string()).unwrap();
+        assert_eq!(resume_handle(Some(simple_nil.clone()), true), None);
+        assert_eq!(
+            session_ref(SpawnMode::Resume, None, Some(simple_nil), true),
+            api::SessionRef::Fresh
+        );
+        let upper = SessionId::parse(id.as_str().to_uppercase()).unwrap();
+        assert_eq!(resume_handle(Some(upper), true), Some(id.clone()));
+        let opaque = SessionId::parse("thread-7").unwrap();
+        assert_eq!(resume_handle(Some(opaque.clone()), true), None);
+        assert_eq!(resume_handle(Some(opaque.clone()), false), Some(opaque));
         for held_file in [true, false] {
             assert_eq!(
-                session_ref(SpawnMode::Resume, None, Some(id), held_file),
-                api::SessionRef::Resume(id.to_string())
+                session_ref(SpawnMode::Resume, None, Some(id.clone()), held_file),
+                api::SessionRef::Resume(id.as_str().to_owned())
             );
         }
     }

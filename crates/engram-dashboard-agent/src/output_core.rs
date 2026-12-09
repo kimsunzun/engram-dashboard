@@ -161,8 +161,6 @@ impl TurnWiring {
 ///   that from happening: it emits the cancelled turn's `TurnEnd` unobserved before its end fold, so the door's seq is larger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DoorSignal {
-    // ADR-0475: the manager's publication hold constructs it from S52.5 U4.
-    #[allow(dead_code)]
     Progress,
     Ended(TurnEndKind),
 }
@@ -670,7 +668,7 @@ impl OutputCore {
     /// An `Ended` rings `StatusSink::turn_ended` as one through `emit` does, from the caller's thread — not the pump — which the
     ///   doorbell's non-blocking, non-reentrant contract allows. A call after `finish` writes and rings nothing; one racing `finish` may
     ///   write, have the finalize recheck take the write back, and ring once — a spurious wake-up the receiver re-checks.
-    /// Callers: the manager once at publication (the handshake hold — from S52.5 U4) and the ACP link's hold thread
+    /// Callers: the manager once at publication (the handshake hold) and the ACP link's hold thread
     ///   (`acp/turn.rs`: the ready release, the end fold after a cancel hold).
     // ADR-0475: the handshake hold and the end fold after a cancel barrier have no output event to carry them.
     // ADR-0113

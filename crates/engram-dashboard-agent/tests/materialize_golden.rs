@@ -26,6 +26,7 @@ use engram_dashboard_agent::launch::{
     LaunchArtifacts, LaunchFs, LaunchKit, LaunchPlan, RawSetting, SkillRef, SourceRef,
 };
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
+use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::types::{ControlEndpoint, ToolGrant};
 use harness_golden::{
     assert_header, assert_replay, assert_same_cases, at, fill, guest_expectation, guest_matches,
@@ -505,8 +506,8 @@ fn launch_json(
         harness,
         command,
         mode,
-        session_id,
-        resume_session_id,
+        session_id.map(SessionId::from),
+        resume_session_id.map(SessionId::from),
         at(&input.cwd),
         constants.env(),
         control,

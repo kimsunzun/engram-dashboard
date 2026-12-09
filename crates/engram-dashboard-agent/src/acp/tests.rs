@@ -261,6 +261,7 @@ fn base_launch(dir: &Scratch) -> AcpLaunch {
                 console_line: None,
                 env: Vec::new(),
                 cwd: dir.0.clone(),
+                env_remove: Vec::new(),
             },
             session_meta: None,
             additional_dirs: Vec::new(),

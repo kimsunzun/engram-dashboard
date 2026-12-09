@@ -232,8 +232,8 @@ mod tests {
             ),
             (
                 CoreRestoreOutcome::FreshFallback {
-                    old_sid: Some(old),
-                    new_sid: new,
+                    old_sid: Some(engram_dashboard_agent::session_id::SessionId::from(old)),
+                    new_sid: engram_dashboard_agent::session_id::SessionId::from(new),
                     reason: "resume exited early".into(),
                 },
                 json!({

@@ -17,22 +17,25 @@ use std::time::{Duration, Instant};
 
 use engram_dashboard_base::sync;
 
+use crate::acp::McpAttachWatch;
 use crate::backend::native::NativeHarnesses;
-use crate::backend::{self, AgentHarness, CallCtx};
+use crate::backend::{self, AgentHarness, CallCtx, TransportShape};
 use crate::failure::AgentFailureKind;
 use crate::harness_lookup::{HarnessHandle, HarnessLookup};
 use crate::inputs_pending::InputsPendingTable;
 #[cfg(test)]
 use crate::launch::LaunchArtifacts;
 use crate::launch::{LaunchKitGuard, LaunchLease, LaunchPorts, LaunchScope, Notice};
-use crate::output_core::{OutputCore, QueuedWiring, TurnWiring};
+use crate::output_core::{DoorSignal, OutputCore, QueuedWiring, TurnWiring};
 use crate::profile::{
     AgentLaunch, AgentProfile, ProfileRegistry, RestoreOutcome, RestoreReport, SpawnMode,
     StoreError, StoreStatus,
 };
 use crate::queued_input::{QueuedInputs, QueuedListing};
 use crate::reaper::{self, ReaperCmd, ReaperDeps};
+use crate::runtime::port::{AdapterRuntime, NoRuntime};
 use crate::session::AgentSession;
+use crate::session_id::SessionId;
 use crate::session_id_latch::SessionIdLatch;
 use crate::session_tracker::SessionTracker;
 use crate::transport::{LinkResolution, LinkSink};
@@ -43,10 +46,12 @@ use crate::types::{
     SinkId, StatusSink, SubscribeReply, TerminalReason, TerminationIntent,
 };
 
+mod acp_launch;
 mod prelaunch;
 mod profile_edit;
 mod roster_edit;
 
+use acp_launch::AcpSinks;
 pub use roster_edit::{WorkspaceRefusal, WorkspaceSet};
 
 const DEFAULT_COLS: u16 = 80;
@@ -549,20 +554,22 @@ impl LaunchHarness {
 /// `AgentHarness::open_spawn` contract, and this function is what makes that inexpressibility real.
 // ADR-0185
 // ADR-0218
-fn resume_handle_for(mode: SpawnMode, stored: Option<uuid::Uuid>) -> Option<uuid::Uuid> {
+fn resume_handle_for(mode: SpawnMode, stored: Option<SessionId>) -> Option<SessionId> {
     match mode {
         SpawnMode::Resume => stored,
         SpawnMode::Fresh => None,
     }
 }
 
-/// Whether a spawn handed `resume_session_id` continues a conversation. A nil id is no handle: a harness whose id the
-///   held-file capture discovers launches fresh on it, and one that resumes by the stored id refuses it, so no spawn
-///   that came up resumed a nil id. Same rule as the plugin harness's `resume_handle` (plugin-host `agent_impl.rs`) and the
-///   built-in guest's codex `resume_argument` (`plugins/builtin-agent-harnesses/src/codex/mod.rs`).
+/// Whether a spawn handed `resume_session_id` continues a conversation. Outside ACP a nil UUID ([`SessionId::is_nil_uuid`])
+///   is no handle: a harness whose id the held-file capture discovers launches fresh on it, and one that resumes by the
+///   stored id refuses it, so no spawn that came up resumed a nil id. Same rule as the plugin harness's `resume_handle`
+///   (plugin-host `agent_impl.rs`) and the built-in guest's codex `resume_argument`
+///   (`plugins/builtin-agent-harnesses/src/codex/mod.rs`). An ACP launch reopens whatever id it holds, so any handle continues.
 // ADR-0218
-fn continues_conversation(resume_session_id: Option<uuid::Uuid>) -> bool {
-    resume_session_id.is_some_and(|id| !id.is_nil())
+// ADR-0475 decision 9
+fn continues_conversation(acp: bool, resume_session_id: Option<&SessionId>) -> bool {
+    resume_session_id.is_some_and(|id| acp || !id.is_nil_uuid())
 }
 
 /// **Our side's session id** handed to the backend and the first-submission latch — `Some` only for issuing-axis backends (Fresh = newly
@@ -576,8 +583,8 @@ fn session_id_to_hand_over(
     harness: &dyn AgentHarness,
     command: &AgentLaunch,
     mode: SpawnMode,
-    stored_handle: Option<uuid::Uuid>,
-) -> Option<uuid::Uuid> {
+    stored_handle: Option<SessionId>,
+) -> Option<SessionId> {
     if !backend::assigns_session_id(harness, command) {
         return None;
     }
@@ -593,9 +600,9 @@ fn session_id_to_hand_over(
 /// ★Compare-and-swap ([`ProfileRegistry::commit_session_id`])★: writes only if the field is `expected` (what this incarnation saw at start —
 /// Fresh `None` after clearing · Resume the stored value) or already that value; ★not the overwrite `observe_session_id`★ (a claude file
 /// watcher change before the first submission would be rewound). On success `expected` moves (defensive; production calls once).
-/// The `String` → `Uuid` decoding is here (profile schema knowledge, not `backend/` — ADR-0004). ★Do not assume v4★: codex gives UUIDv7
-/// (`01a0a08f-…`) while claude's is a drawn v4, in the same `backend_session_id` field; ★no version validation★ (`Uuid::parse_str` accepts both).
-/// ★Unreadable → logged and **dropped**, never a panic★: this call runs outside the containment marker, so a panic would let the hook end the
+/// The `String` → [`SessionId`] decoding is here (profile schema knowledge, not `backend/` — ADR-0004): an opaque id of 1–256 bytes
+///   with no control character — a UUID of any version, or an ACP adapter's own id (ADR-0475 decision 9).
+/// ★Unusable → logged and **dropped**, never a panic★: this call runs outside the containment marker, so a panic would let the hook end the
 /// daemon over a format change (ADR-0292); a failed record just makes the resume fall to Fresh, honestly reported. ★The value is not logged★.
 /// ★Pins the incarnation marker (ADR-0007/0163)★: bound to one spawn, a record arriving after **a newer incarnation stood** is refused; a
 /// session that **only ended** keeps the marker, so this is no late-record block (that window: the link's `record_session_id` doc).
@@ -610,24 +617,24 @@ fn session_id_sink(
     profiles: Arc<ProfileRegistry>,
     id: AgentId,
     incarnation: u32,
-    expected: Option<uuid::Uuid>,
+    expected: Option<SessionId>,
 ) -> backend::SessionIdSink {
     let expected = Mutex::new(expected);
     Arc::new(move |raw: &str| {
         // ★Do not put the record call in a match guard★ — a side-effecting guard runs 0 or 2 times if an arm slips in front; keep decision and branching apart.
-        let sid = match uuid::Uuid::parse_str(raw) {
+        let sid = match SessionId::parse(raw) {
             Ok(sid) => sid,
             Err(e) => {
                 tracing::warn!(
                     agent = %id,
                     epoch = incarnation,
-                    "could not read the session id the backend gave as a uuid, dropping it: {e}"
+                    "could not read the session id the backend gave, dropping it: {e}"
                 );
                 return;
             }
         };
         let mut seen = sync::lock(&expected);
-        let written = profiles.commit_session_id(id, incarnation, *seen, sid);
+        let written = profiles.commit_session_id(id, incarnation, seen.as_ref(), sid.clone());
         if written {
             *seen = Some(sid);
         }
@@ -682,11 +689,15 @@ fn first_turn_sink_recording_hash(
 /// **every resume silently disappears**; a wiring structure test measures the carrying. `continues_conversation` = this spawn carried a
 /// resume handle (not that the resume succeeded).
 /// `launch_lease` = this incarnation's launch-material reclaim lease — carried on the session and reclaimed by the reaper (TRD S25 §5-2 4 (c2) ②).
+/// `handshake_hold` = the link holds a handshake until ready (an ACP link): the turn table shows the publication in a turn, so mail
+///   waits for the ready fold.
 // ADR-0226
+// ADR-0475 decision 12
 struct SpawnIncarnation {
     continues_conversation: bool,
     latch: Arc<SessionIdLatch>,
     launch_lease: LaunchLease,
+    handshake_hold: bool,
 }
 
 pub struct AgentManager {
@@ -747,6 +758,15 @@ pub struct AgentManager {
     ///   activation resolves its harness here once and hands the handle down; profile-level questions (resume) ask here too.
     // ADR-0441
     harnesses: Arc<dyn HarnessLookup>,
+
+    /// The runtime-store port an ACP launch asks for its adapter — default = [`NoRuntime`]; the daemon plugs its store.
+    // ADR-0475 decision 2
+    runtime: Arc<dyn AdapterRuntime>,
+
+    /// The control plane's MCP attach evidence every ACP link reads — default = a stand-in that answers no binding seen, until U4b
+    ///   wires the daemon's watch through [`AgentManager::with_attach_watch`].
+    // ADR-0475 decision 7
+    attach: Arc<dyn McpAttachWatch>,
 
     /// Test only — when filled, the spawn sends the command it assembled and the materials on it here and stops before launching the process
     /// (measures argv without a real CLI).
@@ -885,6 +905,8 @@ impl AgentManager {
             inputs_pending,
             launch: LaunchPorts::noop(),
             harnesses: Arc::new(NativeHarnesses),
+            runtime: Arc::new(NoRuntime),
+            attach: Arc::new(acp_launch::NoAttachWatch),
             #[cfg(test)]
             spec_probe: Mutex::new(None),
         }
@@ -901,6 +923,20 @@ impl AgentManager {
     // ADR-0441
     pub fn with_harnesses(mut self, harnesses: Arc<dyn HarnessLookup>) -> Self {
         self.harnesses = harnesses;
+        self
+    }
+
+    /// Swaps the runtime-store port — call before sharing (`Arc`).
+    // ADR-0475 decision 2
+    pub fn with_runtime(mut self, runtime: Arc<dyn AdapterRuntime>) -> Self {
+        self.runtime = runtime;
+        self
+    }
+
+    /// Swaps the MCP attach watch every ACP link reads — call before sharing (`Arc`).
+    // ADR-0475 decision 7
+    pub fn with_attach_watch(mut self, attach: Arc<dyn McpAttachWatch>) -> Self {
+        self.attach = attach;
         self
     }
 
@@ -1087,7 +1123,7 @@ impl AgentManager {
         self.profiles.list()
     }
 
-    pub fn agent_backend_session_id(&self, id: AgentId) -> Option<uuid::Uuid> {
+    pub fn agent_backend_session_id(&self, id: AgentId) -> Option<SessionId> {
         self.profiles.get(id).and_then(|p| p.backend_session_id)
     }
 
@@ -1513,6 +1549,15 @@ impl AgentManager {
             ));
         }
 
+        // ADR-0475 decision 2: a launch the harness serves over ACP passes its host checks and the runtime gate before anything
+        //   of it is registered, prepared or issued — the bridge then replaces `build_spec` and `open_spawn` below.
+        let acp = backend::transport_shape(harness, &profile.command) == TransportShape::Acp;
+        let adapter = if acp {
+            self.acp_preflight(harness, profile)?
+        } else {
+            None
+        };
+
         // One scope for this whole launch, opened after the reservation and the running check (a moot request opens
         //   none) and passed to every kit call below; every launch kind passes through here. Contract =
         //   `LaunchKitSource::begin_launch`.
@@ -1642,10 +1687,10 @@ impl AgentManager {
                 profile.id
             )));
         }
-        let resume_session_id = resume_handle_for(mode, stored_handle);
+        let resume_session_id = resume_handle_for(mode, stored_handle.clone());
 
         let assigns_sid = backend::assigns_session_id(harness, &profile.command);
-        let sid = session_id_to_hand_over(harness, &profile.command, mode, stored_handle);
+        let sid = session_id_to_hand_over(harness, &profile.command, mode, stored_handle.clone());
 
         // ADR-0086 ★Called right before spec assembly★ — `build_command_spec` must inject the endpoint the backend's way (claude=`--mcp-config`); the
         //   marker is the value settled above, so a token is issued per incarnation (lifetime = (AgentId,epoch)).
@@ -1668,8 +1713,8 @@ impl AgentManager {
             // ★The third axis too★: deriving 「does it read the file we wrote」 from 「uses mail through MCP」 would hand a backend that enables MCP another way
             //   a plaintext token file it never reads (ADR-0209 · `backend::writes_mcp_config_file`).
             let needs = crate::types::ControlChannelNeeds {
-                accepts_mcp_config: backend::accepts_mcp_config(harness),
-                writes_mcp_config_file: backend::writes_mcp_config_file(harness),
+                accepts_mcp_config: backend::accepts_mcp_config(harness, &profile.command),
+                writes_mcp_config_file: backend::writes_mcp_config_file(harness, &profile.command),
                 uses_mail: backend::uses_mail(harness),
             };
             self.control
@@ -1733,31 +1778,59 @@ impl AgentManager {
                 profile.id
             ))
         })?;
-        let spec = backend::build_command_spec(
-            harness,
-            &profile.command,
-            mode,
-            sid,
-            resume_session_id,
-            cwd.clone(),
-            profile.env.clone(),
-            control_endpoint.clone(),
-            &artifacts,
-            &call,
-        )
-        .map_err(|e| {
-            PtyError::SpawnFailed(format!(
-                "launch command assembly failed: {e} (agent {})",
-                profile.id
-            ))
-        })?;
+        // ADR-0475 decision 2: an ACP launch is built by `chat_launch` — the same materials, the same endpoint (its MCP entry is
+        //   host-built from it) and the same resume handle — and its command is the adapter's.
+        let chat = if acp {
+            Some(
+                harness
+                    .chat_launch(
+                        &profile.command,
+                        adapter,
+                        resume_session_id.as_ref(),
+                        cwd.clone(),
+                        profile.env.clone(),
+                        control_endpoint.as_ref(),
+                        &artifacts,
+                        &call,
+                    )
+                    .map_err(|e| {
+                        PtyError::SpawnFailed(format!(
+                            "chat launch assembly failed: {e} (agent {})",
+                            profile.id
+                        ))
+                    })?,
+            )
+        } else {
+            None
+        };
+        let spec = match &chat {
+            Some(chat) => chat.spec.clone(),
+            None => backend::build_command_spec(
+                harness,
+                &profile.command,
+                mode,
+                sid.clone(),
+                resume_session_id.clone(),
+                cwd.clone(),
+                profile.env.clone(),
+                control_endpoint.clone(),
+                &artifacts,
+                &call,
+            )
+            .map_err(|e| {
+                PtyError::SpawnFailed(format!(
+                    "launch command assembly failed: {e} (agent {})",
+                    profile.id
+                ))
+            })?,
+        };
         #[cfg(test)]
         self.probe_spec(&spec, &artifacts)?;
 
         // ADR-0079: only json-mode claude actually reads the transcript — the terminal is restored by TUI PTY repaint
         //   and shell has no conversation, so other backends return an empty Vec.
         let seed_events = match mode {
-            SpawnMode::Resume => match sid {
+            SpawnMode::Resume => match &sid {
                 Some(s) => backend::resume_transcript_events(harness, &profile.command, &cwd, s),
                 None => Vec::new(),
             },
@@ -1790,44 +1863,61 @@ impl AgentManager {
             epoch,
             session_id_sink(self.profiles.clone(), profile.id, epoch, stored_handle),
         );
-        if let Some(s) = sid {
-            latch.offer(&s.to_string());
+        if let Some(s) = &sid {
+            latch.offer(s.as_str());
         }
-        let parts = backend::open_spawn(
-            harness,
-            &profile.command,
-            &spec,
-            DEFAULT_COLS,
-            DEFAULT_ROWS,
-            Some(latch.offer_sink()),
-            // ★A backend whose link owns the turn counts submissions here★ — that mode's session does not; whether to plug it in is the backend's decision (others drop it).
-            // ADR-0226 · ADR-0231: persisted when the id became real (the peer's first user message echo).
-            // ADR-0337: the hash recorded is the kit's (what this launch carried), not the re-read roster's.
-            Some(first_turn_sink_recording_hash(
-                &latch,
-                self.profiles.clone(),
-                profile.id,
-                epoch,
-                kit.instructions_hash.clone(),
-            )),
-            resume_session_id,
-            link_sink,
-            // ★The **same endpoint** passed to `build_command_spec` above★ — the command-line translation is done
-            //   there; this hands the same value over again for a backend whose channel needs control-plane data
-            //   when it opens (today only claude's leftover cleaner, which reads the agent id; codex ignores it —
-            //   its priming comes from the kit, ADR-0370). What a backend reads from it is the backend's call —
-            //   this site does not know (ADR-0004).
-            control_endpoint.as_ref(),
-            &artifacts,
-        )?;
+        // ★A backend whose link owns the turn counts submissions here★ — that mode's session does not; whether to plug it in is the backend's decision (others drop it).
+        // ADR-0226 · ADR-0231: persisted when the id became real (the peer's first user message echo).
+        // ADR-0337: the hash recorded is the kit's (what this launch carried), not the re-read roster's.
+        let first_turn_sink = first_turn_sink_recording_hash(
+            &latch,
+            self.profiles.clone(),
+            profile.id,
+            epoch,
+            kit.instructions_hash.clone(),
+        );
+        let parts = match chat {
+            // ADR-0475 decision 6: `acp::open` only spawns; the handshake starts after publication (`spawn_session`).
+            Some(chat) => self.open_acp(
+                harness,
+                &profile.command,
+                chat,
+                AcpSinks {
+                    resume: resume_session_id.clone(),
+                    instructions_changed: artifacts.instructions_changed,
+                    session_id: latch.offer_sink(),
+                    first_turn: first_turn_sink,
+                    link: link_sink,
+                },
+            )?,
+            None => backend::open_spawn(
+                harness,
+                &profile.command,
+                &spec,
+                DEFAULT_COLS,
+                DEFAULT_ROWS,
+                Some(latch.offer_sink()),
+                Some(first_turn_sink),
+                resume_session_id.clone(),
+                link_sink,
+                // ★The **same endpoint** passed to `build_command_spec` above★ — the command-line translation is done
+                //   there; this hands the same value over again for a backend whose channel needs control-plane data
+                //   when it opens (today only claude's leftover cleaner, which reads the agent id; codex ignores it —
+                //   its priming comes from the kit, ADR-0370). What a backend reads from it is the backend's call —
+                //   this site does not know (ADR-0004).
+                control_endpoint.as_ref(),
+                &artifacts,
+            )?,
+        };
 
         // ADR-0226: these incarnation facts are held only by the session (what carries them on the wire is the subscription response).
         // ★The materials reclaim lease comes from the guard★ — so it reclaims through the source that prepared (not the port caught at manager construction).
         // TRD S25 §5-2 4 (c2) ③
         let incarnation = SpawnIncarnation {
-            continues_conversation: continues_conversation(resume_session_id),
+            continues_conversation: continues_conversation(acp, resume_session_id.as_ref()),
             latch,
             launch_lease: kit_guard.lease(),
+            handshake_hold: acp,
         };
         let (session, child_pid) =
             self.spawn_session(profile.id, spec, parts, epoch, seed_events, incarnation)?;
@@ -2315,6 +2405,7 @@ impl AgentManager {
             continues_conversation,
             latch,
             launch_lease,
+            handshake_hold,
         } = incarnation;
         let backend::SpawnParts {
             transport,
@@ -2342,6 +2433,7 @@ impl AgentManager {
                 pending: self.inputs_pending.clone(),
             }),
         );
+        let hold_core = handshake_hold.then(|| core.clone());
 
         // 2.1. ★ADR-0079 seed-before-publish (load-bearing order)★: seed the restored past events of resume into the core Ring **before the session becomes
         //      observable** (before the sessions map insert) — the core is still this function's local Arc, unreachable by subscribe/emit paths. Closes (a)
@@ -2410,6 +2502,11 @@ impl AgentManager {
         // The waiting-list table goes in the same place for the same reason — it drops unregistered writes, so a late registration leaves that incarnation's list invisible to mail.
         // ADR-0231
         self.inputs_pending.register(id, epoch);
+        // ADR-0475 decision 12: the handshake hold — after the slot is claimed and before the session is visible to mail, so mail
+        //   arriving at publication waits for the link's ready fold.
+        if let Some(core) = hold_core {
+            core.observe_turn_signal(DoorSignal::Progress);
+        }
 
         // ★ADR-0019 — register in sessions **before** starting the pump★: the finish hook sends ReapMsg; on a fast exit EOF→finish must find the session in the map
         //    or reap is a no-op and the session becomes a zombie. `attach_pump` completes synchronously inside start, so `join_pump` is independent of insert order.
@@ -3366,6 +3463,7 @@ mod tests {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         }
     }
 
@@ -3474,7 +3572,7 @@ mod tests {
     #[test]
     fn releasing_the_handle_does_not_disturb_a_transport_that_refills_it() {
         let (profiles, id, epoch) = sink_fixture();
-        profiles.observe_session_id(id, Some(epoch), Uuid::new_v4());
+        profiles.observe_session_id(id, Some(epoch), SessionId::from(Uuid::new_v4()));
         let next_epoch = profiles.epoch_for_spawn(id).expect("profile");
         assert_eq!(profiles.release_session_id(id), Some(true));
 
@@ -3484,7 +3582,7 @@ mod tests {
 
         assert_eq!(
             profiles.get(id).and_then(|p| p.backend_session_id),
-            Some(from_transport)
+            Some(SessionId::from(from_transport))
         );
     }
 
@@ -3494,17 +3592,22 @@ mod tests {
     fn the_commit_port_does_not_rewind_a_value_another_writer_set() {
         let (profiles, id, epoch) = sink_fixture();
         let started_with = Uuid::new_v4();
-        assert!(profiles.observe_session_id(id, Some(epoch), started_with));
+        assert!(profiles.observe_session_id(id, Some(epoch), SessionId::from(started_with)));
         let tracker_wrote = Uuid::new_v4();
-        assert!(profiles.observe_session_id(id, None, tracker_wrote));
+        assert!(profiles.observe_session_id(id, None, SessionId::from(tracker_wrote)));
         let history = profiles.get(id).expect("profile").old_session_ids;
 
-        session_id_sink(profiles.clone(), id, epoch, Some(started_with))(&started_with.to_string());
+        session_id_sink(
+            profiles.clone(),
+            id,
+            epoch,
+            Some(SessionId::from(started_with)),
+        )(&started_with.to_string());
 
         let p = profiles.get(id).expect("profile");
         assert_eq!(
             p.backend_session_id,
-            Some(tracker_wrote),
+            Some(SessionId::from(tracker_wrote)),
             "the port rewound another writer's value to the start value — it changed to an overwrite verb"
         );
         assert_eq!(
@@ -3519,19 +3622,19 @@ mod tests {
     fn a_resumed_thread_s_first_echo_changes_nothing() {
         let (profiles, id, epoch) = sink_fixture();
         let stored = Uuid::new_v4();
-        assert!(profiles.observe_session_id(id, Some(epoch), stored));
+        assert!(profiles.observe_session_id(id, Some(epoch), SessionId::from(stored)));
         let history = profiles.get(id).expect("profile").old_session_ids;
         let latch = SessionIdLatch::new(
             id,
             epoch,
-            session_id_sink(profiles.clone(), id, epoch, Some(stored)),
+            session_id_sink(profiles.clone(), id, epoch, Some(SessionId::from(stored))),
         );
 
         (latch.offer_sink())(&stored.to_string());
         (latch.first_turn_sink())(true);
 
         let p = profiles.get(id).expect("profile");
-        assert_eq!(p.backend_session_id, Some(stored));
+        assert_eq!(p.backend_session_id, Some(SessionId::from(stored)));
         assert_eq!(
             p.old_session_ids, history,
             "the same value but the history moved"
@@ -3576,7 +3679,7 @@ mod tests {
         assert_eq!(stored_hash(&profiles, id).as_deref(), Some("k"));
         assert_eq!(
             profiles.get(id).expect("profile").backend_session_id,
-            Some(sid),
+            Some(SessionId::from(sid)),
             "the wrapped port no longer reaches the latch"
         );
 
@@ -3670,7 +3773,7 @@ mod tests {
                         crate::backend::native::native_harness(&c).expect("a native launch"),
                         &c,
                         mode,
-                        stored
+                        stored.map(SessionId::from)
                     ),
                     None,
                     "{c:?} {mode:?}: a sid went out to a backend we do not issue for"
@@ -3685,19 +3788,19 @@ mod tests {
                     crate::backend::native::native_harness(&claude).expect("a native launch"),
                     &claude,
                     SpawnMode::Resume,
-                    stored
+                    stored.map(SessionId::from)
                 ),
-                stored,
+                stored.map(SessionId::from),
                 "{claude:?}: Resume hands over the stored value read"
             );
             let minted = session_id_to_hand_over(
                 crate::backend::native::native_harness(&claude).expect("a native launch"),
                 &claude,
                 SpawnMode::Fresh,
-                stored,
+                stored.map(SessionId::from),
             );
             assert!(
-                minted.is_some() && minted != stored,
+                minted.is_some() && minted != stored.map(SessionId::from),
                 "{claude:?}: Fresh must be a newly drawn value (no reuse of the stored value — ADR-0076): {minted:?}"
             );
         }
@@ -3715,8 +3818,8 @@ mod tests {
         port(&second.to_string());
 
         let p = profiles.get(id).expect("profile");
-        assert_eq!(p.backend_session_id, Some(second));
-        assert_eq!(p.old_session_ids, vec![first]);
+        assert_eq!(p.backend_session_id, Some(SessionId::from(second)));
+        assert_eq!(p.old_session_ids, vec![SessionId::from(first)]);
     }
 
     /// Clearing an empty field again is a no-op (it does not save either).
@@ -3738,12 +3841,12 @@ mod tests {
     fn fresh_never_carries_a_resume_handle() {
         let stored = uuid::Uuid::new_v4();
         assert_eq!(
-            resume_handle_for(SpawnMode::Resume, Some(stored)),
-            Some(stored)
+            resume_handle_for(SpawnMode::Resume, Some(SessionId::from(stored))),
+            Some(SessionId::from(stored))
         );
         assert_eq!(resume_handle_for(SpawnMode::Resume, None), None);
         assert_eq!(
-            resume_handle_for(SpawnMode::Fresh, Some(stored)),
+            resume_handle_for(SpawnMode::Fresh, Some(SessionId::from(stored))),
             None,
             "a handle was carried out on Fresh — the moment that combination becomes expressible, the two consumers' decisions split"
         );
@@ -3757,7 +3860,10 @@ mod tests {
 
         session_id_sink(profiles.clone(), id, epoch, None)(&sid.to_string());
 
-        assert_eq!(profiles.get(id).unwrap().backend_session_id, Some(sid));
+        assert_eq!(
+            profiles.get(id).unwrap().backend_session_id,
+            Some(SessionId::from(sid))
+        );
     }
 
     /// ★A dead incarnation's late record cannot overwrite the live one's value★ — this verb holds its own spawn's marker, which goes stale when the next spawn draws a new one.
@@ -3778,19 +3884,20 @@ mod tests {
 
         assert_eq!(
             profiles.get(id).unwrap().backend_session_id,
-            Some(live_sid),
+            Some(SessionId::from(live_sid)),
             "the dead incarnation's record overwrote the live incarnation's value"
         );
     }
 
-    /// A value that cannot be read as a uuid is **dropped** — a panic would end the daemon, being outside the marker ([`session_id_sink`] doc).
+    /// A value that is not a usable session id is **dropped** — a panic would end the daemon, being outside the marker ([`session_id_sink`] doc).
     #[test]
-    fn a_non_uuid_session_id_is_dropped_without_panicking() {
+    fn an_unusable_session_id_is_dropped_without_panicking() {
         let (profiles, id, epoch) = sink_fixture();
         let sink = session_id_sink(profiles.clone(), id, epoch, None);
 
-        sink("not-a-uuid");
         sink("");
+        sink(&"a".repeat(crate::session_id::MAX_SESSION_ID_BYTES + 1));
+        sink("line\nbreak");
 
         assert_eq!(
             profiles.get(id).unwrap().backend_session_id,
@@ -3799,22 +3906,27 @@ mod tests {
         );
     }
 
-    /// ★Measures the **cost** of dropping — 「diverged」, not 「not written」★: with a stored handle **already present** and a non-uuid thread id from the peer, the link keeps sending with that string
-    /// while the disk stays old — the next resume opens a thread this incarnation never talked in, silently. Pair: `backend/codex/mod.rs`
-    /// `tests::a_resume_target_makes_the_handshake_issue_thread_resume` (its fake returns `resumed-<uuid>`). ★Not about flipping 「must drop」★ (reason: [`session_id_sink`]); it pins that the
-    /// outcome **has a cost**, so silence is a decision, not a regression.
+    /// ★An opaque id the peer answers on a resume replaces the stored one★ — the link talks in that id from then on, so the next resume
+    ///   must open it, not the old one (ADR-0475 decision 9). Pair: `backend/codex/mod.rs`
+    ///   `tests::a_resume_target_makes_the_handshake_issue_thread_resume` (its fake answers `resumed-<uuid>`).
     #[test]
-    fn a_non_uuid_thread_id_leaves_the_stored_one_diverged() {
+    fn a_non_uuid_thread_id_replaces_the_stored_one() {
         let (profiles, id, epoch) = sink_fixture();
-        let stored = Uuid::new_v4();
-        assert!(profiles.observe_session_id(id, Some(epoch), stored));
+        let stored = SessionId::from(Uuid::new_v4());
+        assert!(profiles.observe_session_id(id, Some(epoch), stored.clone()));
 
-        session_id_sink(profiles.clone(), id, epoch, Some(stored))("resumed-abc");
+        session_id_sink(profiles.clone(), id, epoch, Some(stored.clone()))("resumed-abc");
 
+        let profile = profiles.get(id).unwrap();
         assert_eq!(
-            profiles.get(id).unwrap().backend_session_id,
-            Some(stored),
-            "a value that failed decoding touched the stored handle — the decision to drop was broken"
+            profile.backend_session_id,
+            Some(SessionId::parse("resumed-abc").unwrap()),
+            "the id the peer answered was not recorded"
+        );
+        assert_eq!(
+            profile.old_session_ids,
+            vec![stored],
+            "the stored id did not go into history"
         );
     }
 
@@ -4805,7 +4917,7 @@ mod tests {
         ] {
             let manager = bare_manager().with_harnesses(Arc::new(Unavailable(unavailable.clone())));
             let mut profile = claude_profile_that_cannot_launch();
-            profile.backend_session_id = Some(Uuid::new_v4());
+            profile.backend_session_id = Some(SessionId::from(Uuid::new_v4()));
             manager.profiles.upsert(profile.clone());
             let reason = format!("agent harness 'claude' unavailable: {unavailable}");
 
@@ -4862,7 +4974,7 @@ mod tests {
                 .unwrap(),
             SpawnMode::Fresh
         );
-        claude.backend_session_id = Some(Uuid::new_v4());
+        claude.backend_session_id = Some(SessionId::from(Uuid::new_v4()));
         assert_eq!(
             manager
                 .activation_mode(&claude, false, &launch_budget())
@@ -4894,7 +5006,7 @@ mod tests {
     fn an_activation_during_a_working_folder_change_is_refused_and_records_nothing() {
         let manager = bare_manager();
         let mut profile = claude_profile_that_cannot_launch();
-        profile.backend_session_id = Some(Uuid::new_v4());
+        profile.backend_session_id = Some(SessionId::from(Uuid::new_v4()));
         manager.profiles.upsert(profile.clone());
         seed_earlier_failure(&manager, profile.id);
         let _held = hold_working_folder(&manager, profile.id);
@@ -4923,7 +5035,7 @@ mod tests {
         let fresh = claude_profile_that_cannot_launch();
         manager.profiles.upsert(fresh.clone());
         let mut resume = claude_profile_that_cannot_launch();
-        resume.backend_session_id = Some(Uuid::new_v4());
+        resume.backend_session_id = Some(SessionId::from(Uuid::new_v4()));
         manager.profiles.upsert(resume.clone());
         seed_earlier_failure(&manager, fresh.id);
         seed_earlier_failure(&manager, resume.id);
@@ -5534,7 +5646,7 @@ mod tests {
             fn supports_control_channel(&self) -> bool {
                 false
             }
-            fn accepts_mcp_config(&self) -> bool {
+            fn accepts_mcp_config(&self, _command: &AgentLaunch) -> bool {
                 false
             }
             #[allow(clippy::too_many_arguments)]
@@ -5542,8 +5654,8 @@ mod tests {
                 &self,
                 _: &crate::profile::AgentLaunch,
                 _: SpawnMode,
-                _: Option<Uuid>,
-                _: Option<Uuid>,
+                _: Option<SessionId>,
+                _: Option<SessionId>,
                 _: std::path::PathBuf,
                 _: Vec<(String, String)>,
                 _: Option<crate::types::ControlEndpoint>,
@@ -5625,12 +5737,35 @@ mod tests {
         );
     }
 
-    /// A nil stored id is no handle: the spawn it was handed to did not continue a conversation (ADR-0218).
+    /// A nil stored id, in any UUID spelling, is no handle outside ACP: the spawn it was handed to did not continue a
+    ///   conversation (ADR-0218).
     #[test]
     fn a_nil_resume_handle_does_not_continue_a_conversation() {
-        assert!(!continues_conversation(None));
-        assert!(!continues_conversation(Some(Uuid::nil())));
-        assert!(continues_conversation(Some(Uuid::new_v4())));
+        assert!(!continues_conversation(false, None));
+        assert!(!continues_conversation(
+            false,
+            Some(&SessionId::from(Uuid::nil()))
+        ));
+        assert!(!continues_conversation(
+            false,
+            Some(&SessionId::parse(Uuid::nil().simple().to_string()).unwrap())
+        ));
+        assert!(continues_conversation(
+            false,
+            Some(&SessionId::from(Uuid::new_v4()))
+        ));
+    }
+
+    /// ★An ACP launch applies no nil reading★ — the link reopens the stored id as it is (`session/load` or `session/resume`),
+    ///   so an adapter id spelled as the nil UUID continues its conversation.
+    // ADR-0475 decision 9
+    #[test]
+    fn an_acp_handle_spelled_as_the_nil_uuid_continues_its_conversation() {
+        assert!(continues_conversation(
+            true,
+            Some(&SessionId::from(Uuid::nil()))
+        ));
+        assert!(!continues_conversation(true, None));
     }
 
     /// ★A dead session's evidence includes **the diagnostic stream**★ — a structured session's console ring is empty and only stderr fills; missing it was defect (2) (stream-json is the default, so the classifier ran
@@ -7361,7 +7496,8 @@ mod tests {
         // ★The anchor is **the line reading from the roster**★ — one more line follows (`resume_handle_for` clearing Fresh); the order assertion measures the place of 「the read」.
         let resume_read = only("let stored_handle = match mode {");
         let handle_gated = only("let resume_session_id = resume_handle_for(");
-        let spec_built = only("let spec = backend::build_command_spec(");
+        let spec_built = only("None => backend::build_command_spec(");
+        let chat_built = only(".chat_launch(");
 
         // ★The read must be **before** the spec assembly (ADR-0208)★ — a command-line-resuming backend (codex terminal `resume <id>`) takes the value at argv assembly; pushed after, the resume **silently becomes a new
         //   conversation** in that mode only.
@@ -7380,6 +7516,21 @@ mod tests {
             spec_call.iter().any(|l| l.contains("resume_session_id")),
             "the spec assembly does not receive the resume handle — the terminal-mode codex cannot emit `resume <id>`: \
              {spec_call:?}"
+        );
+        // ADR-0475 decision 8: the ACP launch's assembly takes the same handle, read before it — the handshake reopens it.
+        assert!(
+            resume_read < chat_built,
+            "the handle read is after the chat launch assembly (read {resume_read} · assembly {chat_built})"
+        );
+        let chat_call_end = code[chat_built..]
+            .iter()
+            .position(|l| *l == ")" || l.starts_with(");"))
+            .expect("end of the chat launch call");
+        assert!(
+            code[chat_built..chat_built + chat_call_end]
+                .iter()
+                .any(|l| l.contains("resume_session_id")),
+            "the chat launch assembly does not receive the resume handle — an ACP chat could never reopen its session"
         );
 
         assert!(
@@ -7617,9 +7768,15 @@ mod tests {
         //   kit's hash (what the wrapper does = `first_turn_sink_recording_hash` tests).
         assert!(
             spawning.contains(
-                "Some(first_turn_sink_recording_hash(&latch,self.profiles.clone(),profile.id,epoch,kit.instructions_hash.clone()))"
-            ),
+                "letfirst_turn_sink=first_turn_sink_recording_hash(&latch,self.profiles.clone(),profile.id,epoch,kit.instructions_hash.clone());"
+            ) && spawning.contains("Some(first_turn_sink)"),
             "the latch's first-turn port is not carried on `open_spawn` — the id of the mode where the link owns the turn is never persisted"
+        );
+        // ADR-0475 decision 13: an ACP link owns the turn too — its sinks are the same latch's ports.
+        assert!(
+            spawning.contains("session_id:latch.offer_sink()")
+                && spawning.contains("first_turn:first_turn_sink"),
+            "the ACP link does not get the latch's ports — an ACP chat never persists its session id"
         );
         assert!(
             !spawning.contains("Some(session_id_sink("),
@@ -7635,10 +7792,10 @@ mod tests {
         //   measured by `only_a_backend_that_assigns_ids_gets_one_handed_over`.
         assert!(
             spawning
-                .contains("letsid=session_id_to_hand_over(harness,&profile.command,mode,stored_handle);"),
+                .contains("letsid=session_id_to_hand_over(harness,&profile.command,mode,stored_handle.clone());"),
             "the sid to put into the latch does not go through the issuing-axis decision (`session_id_to_hand_over`)"
         );
-        let offer = spawning.find("ifletSome(s)=sid{latch.offer(").expect(
+        let offer = spawning.find("ifletSome(s)=&sid{latch.offer(").expect(
             "there is no line putting the issued value into the latch — the id of an issuing backend is never committed",
         );
         let open = spawning
@@ -7648,9 +7805,14 @@ mod tests {
             offer < open,
             "the offer of the issued value is after `open_spawn` — the first submission may go out without knowing the id"
         );
+        let open_acp = spawning.find("self.open_acp(").expect("`open_acp` call");
+        assert!(
+            offer < open_acp,
+            "the offer of the issued value is after the ACP link opens — the first submission may go out without knowing the id"
+        );
         assert!(
             spawning.contains(
-                "SpawnIncarnation{continues_conversation:continues_conversation(resume_session_id),latch,launch_lease:kit_guard.lease()}"
+                "SpawnIncarnation{continues_conversation:continues_conversation(acp,resume_session_id.as_ref()),latch,launch_lease:kit_guard.lease(),handshake_hold:acp}"
             ),
             "the latch spawn made · the materials lease of the source that prepared are not carried in `SpawnIncarnation`"
         );
@@ -7663,7 +7825,7 @@ mod tests {
 
         let session = squashed_production_body("fn spawn_session(", "pub fn restore_all(");
         let head = session
-            .find("letSpawnIncarnation{continues_conversation,latch,launch_lease}=incarnation;")
+            .find("letSpawnIncarnation{continues_conversation,latch,launch_lease,handshake_hold}=incarnation;")
             .expect("`spawn_session` does not destructure `SpawnIncarnation` by name");
         let parts = session
             .find("letbackend::SpawnParts{")
@@ -8038,7 +8200,7 @@ mod tests {
 
             assert_eq!(
                 profiles.get(id).and_then(|p| p.backend_session_id),
-                Some(sid),
+                Some(SessionId::from(sid)),
                 "{failure:?}"
             );
             assert!(profiles.is_dirty(), "{failure:?}");
@@ -8077,7 +8239,7 @@ mod tests {
 
         assert_eq!(
             profiles.get(id).and_then(|p| p.backend_session_id),
-            Some(sid)
+            Some(SessionId::from(sid))
         );
         assert!(profiles.is_dirty());
         assert_eq!(
@@ -8201,7 +8363,7 @@ mod tests {
             for stored in [Some(Uuid::new_v4()), None] {
                 let (manager, store) = scripted_manager();
                 let mut profile = claude_profile_that_cannot_launch();
-                profile.backend_session_id = stored;
+                profile.backend_session_id = stored.map(SessionId::from);
                 manager.profiles.upsert(profile.clone());
                 store.set(failure);
 
@@ -8221,7 +8383,7 @@ mod tests {
                     manager
                         .agent_snapshot(profile.id)
                         .and_then(|p| p.backend_session_id),
-                    stored,
+                    stored.map(SessionId::from),
                     "{failure:?}: in-memory roster unchanged"
                 );
                 assert_eq!(
@@ -8278,7 +8440,7 @@ mod tests {
             let old = Uuid::new_v4();
             let mut profile = claude_profile_that_cannot_launch();
             profile.display_name = Some("d8".into());
-            profile.backend_session_id = Some(old);
+            profile.backend_session_id = Some(SessionId::from(old));
             store.script(&[Outcome::Saves], failure);
 
             let err = manager
@@ -8291,7 +8453,7 @@ mod tests {
                 .expect("the registration is not reverted");
             assert_eq!(
                 mem.backend_session_id,
-                Some(old),
+                Some(SessionId::from(old)),
                 "{failure:?}: the clearing was not applied, so the old handle remains"
             );
             assert!(mem.old_session_ids.is_empty(), "{failure:?}");
@@ -8311,7 +8473,7 @@ mod tests {
             );
             assert_eq!(
                 store.disk(profile.id).and_then(|p| p.backend_session_id),
-                Some(old),
+                Some(SessionId::from(old)),
                 "{failure:?}: the registration was saved"
             );
             let _ = std::fs::remove_dir(&profile.cwd);

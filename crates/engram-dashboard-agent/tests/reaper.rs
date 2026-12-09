@@ -17,6 +17,7 @@ use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{AgentLaunch, AgentProfile, ProfileRegistry, SpawnMode};
 use engram_dashboard_agent::reaper::ReaperDeps;
 use engram_dashboard_agent::session::AgentSession;
+use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::transport::api::ApiTransport;
 use engram_dashboard_agent::types::{
@@ -185,7 +186,7 @@ fn user_kill_keeps_profile_corpse_with_session_id() {
     let id = profile.id;
     let sid = Uuid::new_v4();
     let mut seeded = profile.clone();
-    seeded.backend_session_id = Some(sid);
+    seeded.backend_session_id = Some(SessionId::from(sid));
     profiles.try_upsert(seeded.clone()).expect("save succeeds");
 
     let info = manager
@@ -217,7 +218,7 @@ fn user_kill_keeps_profile_corpse_with_session_id() {
     );
     assert_eq!(
         profiles.get(id).and_then(|p| p.backend_session_id),
-        Some(sid),
+        Some(SessionId::from(sid)),
         "userkill: backend_session_id was lost — reactivation cannot resume (ADR-0083 regression)"
     );
 }

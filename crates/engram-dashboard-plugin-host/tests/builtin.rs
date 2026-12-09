@@ -27,6 +27,7 @@ use engram_dashboard_agent::launch::{
     LaunchArtifacts, LaunchKit, LaunchPlan, RawSetting, SkillRef, StdLaunchFs,
 };
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
+use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::types::CommandSpec;
 use engram_dashboard_agent_harness_api as api;
 use engram_dashboard_platform::process::ProcessIdentity;
@@ -305,8 +306,8 @@ fn a_builtin_harness_routes_chat_to_the_native_path_and_terminal_to_the_plugin()
         let axes = |h: &dyn AgentHarness| {
             (
                 h.supports_control_channel(),
-                h.accepts_mcp_config(),
-                h.writes_mcp_config_file(),
+                h.accepts_mcp_config(&chat),
+                h.writes_mcp_config_file(&chat),
                 h.reads_messages(),
                 h.uses_mail(),
             )
@@ -793,7 +794,7 @@ fn a_large_real_kit_stays_well_within_the_builtin_guests_budgets() {
         &plugin,
         &command,
         SpawnMode::Fresh,
-        Some(GOLDEN_FRESH_SID),
+        Some(SessionId::from(GOLDEN_FRESH_SID)),
         None,
         cwd.clone(),
         env.clone(),
@@ -1116,8 +1117,8 @@ fn the_builtin_terminal_launches_reproduce_the_native_argv_golden() {
             &plugin,
             &command,
             spawn_mode,
-            session_id,
-            resume_session_id,
+            session_id.map(SessionId::from),
+            resume_session_id.map(SessionId::from),
             PathBuf::from("/golden/work"),
             env,
             control,
@@ -1227,6 +1228,7 @@ fn lock_holding_spec(home: &Path, lock: &Path, cwd: &Path) -> CommandSpec {
             (LOCK_PATH_ENV.to_string(), lock.display().to_string()),
         ],
         cwd: cwd.to_path_buf(),
+        env_remove: Vec::new(),
     }
 }
 
@@ -1244,6 +1246,7 @@ fn idle_spec(home: &Path, cwd: &Path) -> CommandSpec {
         console_line: None,
         env: vec![("CODEX_HOME".to_string(), home.display().to_string())],
         cwd: cwd.to_path_buf(),
+        env_remove: Vec::new(),
     }
 }
 
@@ -1377,24 +1380,16 @@ fn a_fresh_builtin_codex_terminal_spawn_hands_the_captured_id_to_the_sink() {
 ///   the sink it was handed by the time it returns. A started capture keeps its copy of the sink until it finds a lock or
 ///   its child ends (agent `held_file::run_capture`), and the idle child holds no lock, so the copy stands as long as the
 ///   child runs: the fresh spawn beside it shows that copy, which makes the check structural — no wait bounds it.
-#[test]
-fn a_resume_builtin_codex_terminal_spawn_starts_no_capture() {
-    if !engram_dashboard_platform::os::windows_paths() {
-        eprintln!("skipped: the lock holder lookup is Windows-only");
-        return;
-    }
-    let (builtin, _) = Builtin::load(None);
-    let plugin = builtin.registry.get("codex").expect("admitted");
-    let command = launch("codex", AgentOutputFormat::Terminal);
-    let thread = uuid::Uuid::new_v4();
-    let bin = fake_programs(&builtin.root);
+/// The command line of a built-in codex terminal resume launch handed `stored`.
+fn codex_resume_line(plugin: &dyn AgentHarness, root: &Path, stored: SessionId) -> String {
+    let bin = fake_programs(root);
     let resumed = AgentHarness::build_spec(
-        &plugin,
-        &command,
+        plugin,
+        &launch("codex", AgentOutputFormat::Terminal),
         SpawnMode::Resume,
         None,
-        Some(thread),
-        builtin.root.clone(),
+        Some(stored),
+        root.to_path_buf(),
         vec![(
             "PATH".to_string(),
             std::env::join_paths([&bin]).unwrap().into_string().unwrap(),
@@ -1404,55 +1399,101 @@ fn a_resume_builtin_codex_terminal_spawn_starts_no_capture() {
         &ctx(),
     )
     .expect("the resume launch");
-    let line = resumed
+    resumed
         .console_line
         .clone()
-        .unwrap_or_else(|| resumed.args.join(" "));
+        .unwrap_or_else(|| resumed.args.join(" "))
+}
+
+/// The sink copies outside one built-in codex terminal spawn after it returns: the test's own one, plus the capture's when
+///   one started. The idle child holds no lock, so a started capture keeps its copy as long as the child runs.
+fn sink_copies_after_codex_spawn(
+    plugin: &dyn AgentHarness,
+    home: &Path,
+    root: &Path,
+    resume_session_id: Option<SessionId>,
+) -> usize {
+    let (sink, _) = recording_sink();
+    let parts = AgentHarness::open_spawn(
+        plugin,
+        &launch("codex", AgentOutputFormat::Terminal),
+        &idle_spec(home, root),
+        80,
+        24,
+        Some(sink.clone()),
+        None,
+        resume_session_id,
+        None,
+        None,
+        &LaunchArtifacts::default(),
+    )
+    .expect("the terminal spawn");
+    let tree = OwnTree::new(parts.child_pid);
+    let copies = Arc::strong_count(&sink);
+    let child_ran = engram_dashboard_platform::process::pid_alive_with_start_time(
+        tree.root.pid,
+        tree.root.start_time,
+    );
+    parts.transport.shutdown();
+    assert!(
+        child_ran,
+        "the idle child ended before the count was read — a capture could have let go of the sink with it"
+    );
+    copies
+}
+
+#[test]
+fn a_resume_builtin_codex_terminal_spawn_starts_no_capture() {
+    if !engram_dashboard_platform::os::windows_paths() {
+        eprintln!("skipped: the lock holder lookup is Windows-only");
+        return;
+    }
+    let (builtin, _) = Builtin::load(None);
+    let plugin = builtin.registry.get("codex").expect("admitted");
+    let thread = uuid::Uuid::new_v4();
+    let line = codex_resume_line(&plugin, &builtin.root, SessionId::from(thread));
     assert!(
         line.contains(&format!("resume {thread}")),
         "this handle does not resume by argv, so \"no capture\" below has no ground: {line}"
     );
 
     let (home, _) = codex_home_with_lock(&builtin.root, thread);
-    // The sink copies outside the spawn after it returns: the test's own one, plus the capture's when one started.
-    let copies_after_spawn = |resume_session_id: Option<uuid::Uuid>| {
-        let (sink, _) = recording_sink();
-        let parts = AgentHarness::open_spawn(
-            &plugin,
-            &command,
-            &idle_spec(&home, &builtin.root),
-            80,
-            24,
-            Some(sink.clone()),
-            None,
-            resume_session_id,
-            None,
-            None,
-            &LaunchArtifacts::default(),
-        )
-        .expect("the terminal spawn");
-        let tree = OwnTree::new(parts.child_pid);
-        let copies = Arc::strong_count(&sink);
-        let child_ran = engram_dashboard_platform::process::pid_alive_with_start_time(
-            tree.root.pid,
-            tree.root.start_time,
-        );
-        parts.transport.shutdown();
-        assert!(
-            child_ran,
-            "the idle child ended before the count was read — a capture could have let go of the sink with it"
-        );
-        copies
-    };
     assert_eq!(
-        copies_after_spawn(None),
+        sink_copies_after_codex_spawn(&plugin, &home, &builtin.root, None),
         2,
         "a fresh spawn's capture did not keep the sink — the count below proves nothing"
     );
     assert_eq!(
-        copies_after_spawn(Some(thread)),
+        sink_copies_after_codex_spawn(&plugin, &home, &builtin.root, Some(SessionId::from(thread))),
         1,
         "the resume spawn started a capture: it kept the sink"
+    );
+}
+
+/// ★A stored nil spelled without hyphens launches fresh and the host captures the new id★ — the guest cannot resume it
+///   (`resume_argument` takes only a canonical non-nil UUID), so the host must not count the launch as resumed by argv.
+// ADR-0218
+// ADR-0475 decision 9
+#[test]
+fn a_non_hyphenated_nil_on_the_builtin_codex_terminal_launches_fresh_and_is_captured() {
+    if !engram_dashboard_platform::os::windows_paths() {
+        eprintln!("skipped: the lock holder lookup is Windows-only");
+        return;
+    }
+    let (builtin, _) = Builtin::load(None);
+    let plugin = builtin.registry.get("codex").expect("admitted");
+    let simple_nil = || SessionId::parse(uuid::Uuid::nil().simple().to_string()).unwrap();
+    let line = codex_resume_line(&plugin, &builtin.root, simple_nil());
+    assert!(
+        !line.contains(" resume "),
+        "the stored nil resumed by argv: {line}"
+    );
+
+    let (home, _) = codex_home_with_lock(&builtin.root, uuid::Uuid::new_v4());
+    assert_eq!(
+        sink_copies_after_codex_spawn(&plugin, &home, &builtin.root, Some(simple_nil())),
+        2,
+        "the launch with a stored nil started no capture — the new thread id would be lost"
     );
 }
 
@@ -1593,7 +1634,7 @@ fn every_builtin_harness_with_a_settings_view_takes_mcp_and_mail() {
             continue;
         }
         assert!(
-            harness.accepts_mcp_config() && harness.uses_mail(),
+            harness.accepts_mcp_config(&launch(id, AgentOutputFormat::Terminal)) && harness.uses_mail(),
             "{id} has a settings view, so its agents get the built-in priming, but it lacks MCP or mail"
         );
     }

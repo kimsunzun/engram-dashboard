@@ -4022,6 +4022,7 @@ mod tests {
     use super::super::protocol::{ThreadItemEntry, ThreadStartParams};
     use super::*;
     use crate::output_core::TurnWiring;
+    use crate::session_id::SessionId;
     use crate::turn::TurnObservations;
     use crate::types::{
         AgentId, AgentStatus, DeliveryAckState, OutputFrame, OutputPayload, OutputSink, SinkError,
@@ -5957,6 +5958,7 @@ mod tests {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         }
     }
 
@@ -5968,6 +5970,7 @@ mod tests {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         CodexAppServerTransport::open(&spec, true, None, start_open(), None, None).expect("open")
     }
@@ -12307,9 +12310,14 @@ mod tests {
             env: Vec::new(),
             cwd: std::path::PathBuf::from("C:/workspace"),
             console_line: None,
+            env_remove: Vec::new(),
         };
-        let plan = super::super::app_server_open(&spec, Some(uuid::Uuid::new_v4()), &artifacts)
-            .expect("the open plan");
+        let plan = super::super::app_server_open(
+            &spec,
+            Some(SessionId::from(uuid::Uuid::new_v4())),
+            &artifacts,
+        )
+        .expect("the open plan");
         let context = plan
             .first_turn_context
             .clone()

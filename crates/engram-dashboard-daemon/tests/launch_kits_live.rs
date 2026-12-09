@@ -1766,9 +1766,12 @@ async fn codex_l3_real_kits_carry_the_builtin_priming() {
                 .get(id)
                 .and_then(|p| p.backend_session_id)
                 .expect("L3 JSON: the codex thread id was not recorded");
-            println!("L3 JSON created codex thread {thread} in ~/.codex — removing it is the user's call");
+            println!(
+                "L3 JSON created codex thread {} in ~/.codex — removing it is the user's call",
+                thread.as_str()
+            );
             live.kill_and_reap(id);
-            let developer = rollout_developer_texts(&thread.to_string());
+            let developer = rollout_developer_texts(thread.as_str());
             assert!(
                 developer.contains(&merged_priming()),
                 "{scene}: codex did not receive the merged priming as developer instructions — the developer texts \
@@ -1855,9 +1858,12 @@ async fn codex_l5_missing_items_reach_codex_as_a_launch_note() {
                 .get(id)
                 .and_then(|p| p.backend_session_id)
                 .expect("L5 JSON: the codex thread id was not recorded");
-            println!("L5 JSON created codex thread {thread} in ~/.codex — removing it is the user's call");
+            println!(
+                "L5 JSON created codex thread {} in ~/.codex — removing it is the user's call",
+                thread.as_str()
+            );
             live.kill_and_reap(id);
-            let developer = rollout_developer_texts(&thread.to_string());
+            let developer = rollout_developer_texts(thread.as_str());
             assert!(
                 developer
                     .iter()
@@ -1912,11 +1918,14 @@ async fn codex_l6_a_preset_in_one_mount_reaches_codex_with_a_skill_from_another(
         .get(id)
         .and_then(|p| p.backend_session_id)
         .expect("L6 codex: the codex thread id was not recorded");
-    println!("L6 codex created codex thread {thread} in ~/.codex — removing it is the user's call");
+    println!(
+        "L6 codex created codex thread {} in ~/.codex — removing it is the user's call",
+        thread.as_str()
+    );
     live.kill_and_reap(id);
     live.end().await;
 
-    let developer = rollout_developer_texts(&thread.to_string());
+    let developer = rollout_developer_texts(thread.as_str());
     assert!(
         developer.iter().any(|text| text.contains(&skill)),
         "L6 codex: codex did not list the skill of mount B — the developer texts begin: {:?}",

@@ -654,7 +654,7 @@ mod tests {
         fn supports_control_channel(&self) -> bool {
             false
         }
-        fn accepts_mcp_config(&self) -> bool {
+        fn accepts_mcp_config(&self, _command: &AgentLaunch) -> bool {
             false
         }
         #[allow(clippy::too_many_arguments)]
@@ -662,8 +662,8 @@ mod tests {
             &self,
             _: &AgentLaunch,
             _: engram_dashboard_agent::profile::SpawnMode,
-            _: Option<uuid::Uuid>,
-            _: Option<uuid::Uuid>,
+            _: Option<engram_dashboard_agent::session_id::SessionId>,
+            _: Option<engram_dashboard_agent::session_id::SessionId>,
             _: PathBuf,
             _: Vec<(String, String)>,
             _: Option<engram_dashboard_agent::types::ControlEndpoint>,

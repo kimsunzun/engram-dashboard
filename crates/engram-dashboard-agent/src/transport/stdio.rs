@@ -445,6 +445,7 @@ mod tests {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
 
         let (plain, _pid) = StdioTransport::open(&spec, false, None).expect("open plain");
@@ -484,6 +485,7 @@ mod tests {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         let (transport, _pid) = StdioTransport::open(&spec, false, None).expect("open");
         let marks = Arc::new(Marks::default());
@@ -507,6 +509,7 @@ mod tests {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         let turn_open = Arc::new(AtomicBool::new(false));
         let answer = Arc::clone(&turn_open);
@@ -574,6 +577,7 @@ mod tests {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
 
         let (announced, _pid) = StdioTransport::open(&spec, true, None).expect("open");
@@ -641,6 +645,7 @@ mod tests {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         let (transport, pid) = StdioTransport::open(&spec, false, None).expect("open");
         let pid = pid.expect("a child pid");
@@ -698,6 +703,7 @@ mod tests {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         let (transport, _pid) = StdioTransport::open(&spec, true, None).expect("open");
         let transport = Arc::new(transport);
@@ -787,6 +793,7 @@ mod tests {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         let (transport, pid) = StdioTransport::open(&spec, true, None).expect("open");
         let root_pid = pid.expect("child PID");
@@ -866,6 +873,7 @@ mod tests {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         let (transport, _pid) = StdioTransport::open(&spec, true, None).expect("open");
         assert!(transport.process_group().is_none());

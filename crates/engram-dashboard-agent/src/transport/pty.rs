@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use engram_dashboard_base::panic::{contain, Caught};
 use engram_dashboard_base::sync;
+use engram_dashboard_platform::env::env_key_eq;
 use engram_dashboard_platform::group::GroupOwner;
 use engram_dashboard_platform::pty::{
     env_entry_passable, spawn_console_line, ConsoleChild, PseudoConsole, CLOSE_NEEDS_DRAIN,
@@ -286,6 +287,11 @@ fn build_pty_command(spec: &CommandSpec) -> CommandBuilder {
         cmd.arg(a);
     }
     cmd.cwd(&spec.cwd);
+    // ADR-0475 decision 3: `CommandBuilder::new` copied the daemon's environment and the registry hives; the removals
+    //   apply to that inherited block and keep out a default below, while a key the spec sets itself still goes out.
+    for k in &spec.env_remove {
+        cmd.env_remove(k);
+    }
     // ADR-0184: the PTY transport declares a terminal identity to the child (the four rejected alternatives = that ADR).
     // The daemon is launched through WMI (WmiPrvSE.exe parent), so the inherited environment is the **service environment** with no TERM ·
     //   COLORTERM. portable-pty passes the whole inherited environment (+ HKLM/HKCU `Environment` hives on Windows)
@@ -297,8 +303,12 @@ fn build_pty_command(spec: &CommandSpec) -> CommandBuilder {
     // Follows ADR-0049's env default discipline — ★explicit-skip★: a key the profile already gives is not injected (deterministic, not
     //   merge-order last-wins). ★Case-insensitive★: Windows env names are; on unix a lowercase `term` would not override `TERM`
     //   and **both** would go out in the child block — `eq_ignore_ascii_case` blocks that.
+    // A key the spec removes gets no default either — the default would undo the removal. A removal names a variable by the
+    //   OS rule (`env_key_eq`): on unix removing `term` leaves `TERM`, so its default still goes out.
     for (key, value) in [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")] {
-        if !spec.env.iter().any(|(k, _)| k.eq_ignore_ascii_case(key)) {
+        if !spec.env.iter().any(|(k, _)| k.eq_ignore_ascii_case(key))
+            && !spec.env_remove.iter().any(|k| env_key_eq(k, key))
+        {
             cmd.env(key, value);
         }
     }
@@ -739,6 +749,7 @@ mod tests {
             env,
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         }
     }
 
@@ -799,6 +810,75 @@ mod tests {
                 ("COLORTERM".to_string(), "truecolor".to_string()),
                 ("term".to_string(), SENTINEL_TERM.to_string()),
             ]
+        );
+    }
+
+    /// ★A removed terminal key gets no default, unless the spec sets it★ — the TERM default would otherwise undo the removal;
+    ///   the other default stays. `get_env` is right here: the removal also took any inherited TERM out of the block.
+    // ADR-0475 decision 3
+    #[test]
+    fn a_removed_terminal_key_gets_no_default_unless_the_spec_sets_it() {
+        let mut removed = spec_with_env(Vec::new());
+        removed.env_remove = vec!["TERM".to_owned()];
+        let cmd = build_pty_command(&removed);
+        assert_eq!(
+            cmd.get_env("TERM"),
+            None,
+            "the TERM default undid the removal"
+        );
+        assert_eq!(
+            cmd.get_env("COLORTERM").and_then(|v| v.to_str()),
+            Some("truecolor")
+        );
+
+        // The removal's key is compared by the OS rule: on Windows `term` names TERM (no default); elsewhere it names another
+        //   variable and the TERM default stays — that side is `env_key_eq`'s own unit test (platform `env.rs`).
+        let mut lower = spec_with_env(Vec::new());
+        lower.env_remove = vec!["term".to_owned()];
+        let cmd = build_pty_command(&lower);
+        let expected = (!env_key_eq("term", "TERM")).then_some("xterm-256color");
+        assert_eq!(cmd.get_env("TERM").and_then(|v| v.to_str()), expected);
+
+        let mut set = spec_with_env(vec![("TERM".to_owned(), SENTINEL_TERM.to_owned())]);
+        set.env_remove = vec!["TERM".to_owned()];
+        let cmd = build_pty_command(&set);
+        assert_eq!(
+            cmd.get_env("TERM").and_then(|v| v.to_str()),
+            Some(SENTINEL_TERM)
+        );
+    }
+
+    /// ★A removal reaches the inherited block, and a key the spec sets is kept★ — the builder copied this process's environment
+    ///   (the daemon's), so a variable of it is in the child's block until the spec removes it; one the spec both removes and sets
+    ///   goes out with the spec's value. `get_env` reads the whole block here on purpose: the inherited copy is what is removed.
+    // ADR-0475 decision 3
+    #[test]
+    fn a_removed_variable_leaves_the_pty_block_unless_the_spec_sets_it() {
+        let tag = uuid::Uuid::new_v4().simple().to_string().to_uppercase();
+        let inherited = format!("ENGRAM_TEST_INHERITED_{tag}");
+        let kept = format!("ENGRAM_TEST_KEPT_{tag}");
+        std::env::set_var(&inherited, "from-daemon");
+        std::env::set_var(&kept, "from-daemon");
+        let plain = build_pty_command(&spec_with_env(Vec::new()));
+        let mut spec = spec_with_env(vec![(kept.clone(), "from-spec".to_owned())]);
+        spec.env_remove = vec![inherited.clone(), kept.clone()];
+        let removed = build_pty_command(&spec);
+        std::env::remove_var(&inherited);
+        std::env::remove_var(&kept);
+
+        assert!(
+            plain.get_env(&inherited).is_some(),
+            "the premise: the builder carries this process's environment"
+        );
+        assert_eq!(
+            removed.get_env(&inherited),
+            None,
+            "the removed variable stayed in the block"
+        );
+        assert_eq!(
+            removed.get_env(&kept).and_then(|v| v.to_str()),
+            Some("from-spec"),
+            "the key the spec sets did not go out with its value"
         );
     }
 
@@ -1090,6 +1170,7 @@ mod input_seen_latch {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         }
     }
 
@@ -1208,6 +1289,7 @@ mod conpty_wedge {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         shutdown_unwedges_a_blocked_write(&spec);
     }
@@ -1317,6 +1399,7 @@ mod contained_pump {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         let (transport, _pid) = PtyTransport::open(&spec, 80, 24).expect("open");
         let marks = Arc::new(Marks::default());
@@ -1391,6 +1474,7 @@ mod kill_mid_burst {
             env: vec![],
             cwd: std::path::PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         }
     }
 
@@ -1559,6 +1643,7 @@ mod natural_exit_with_a_lingering_descendant {
             env: vec![],
             cwd: dir.clone(),
             console_line: None,
+            env_remove: Vec::new(),
         };
         let (transport, _pid) = PtyTransport::open(&spec, 80, 24).expect("open");
         let core = Arc::new(OutputCore::new(
@@ -1586,5 +1671,117 @@ mod natural_exit_with_a_lingering_descendant {
 
         drop(transport);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// `env_remove` on a real PTY child — ★launches a real child process★ (separate from the process-free `mod tests`, whose builder
+///   test reads only the environment block). The child writes whether one variable is defined into a file in its working
+///   folder — never a value or its whole environment (which holds this process's credentials), and not to the screen, where
+///   the console title can repeat the command line.
+// ADR-0475 decision 3
+#[cfg(test)]
+mod env_remove_child {
+    use std::time::Duration;
+
+    use engram_dashboard_base::testing::wait_until;
+
+    use super::*;
+    use crate::output_core::TurnWiring;
+    use crate::types::{AgentId, AgentInfo, AgentStatus, StatusSink};
+
+    /// Hang guard for the child's answer.
+    const GUARD: Duration = Duration::from_secs(20);
+    const ANSWER: &str = "answer.txt";
+
+    struct NoopStatus;
+
+    impl StatusSink for NoopStatus {
+        fn status_changed(&self, _id: AgentId, _status: AgentStatus, _epoch: u32) {}
+        fn agent_list_updated(&self, _agents: Vec<AgentInfo>) {}
+    }
+
+    /// Whether `key` is defined in a PTY child started with `env` and `env_remove`.
+    fn defined_in_pty_child(
+        key: &str,
+        env: Vec<(String, String)>,
+        env_remove: Vec<String>,
+    ) -> bool {
+        let dir =
+            std::env::temp_dir().join(format!("engram-pty-env-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (program, args): (&str, Vec<String>) = if cfg!(windows) {
+            let words =
+                format!("/d /c if defined {key} (echo yes>{ANSWER}) else (echo no>{ANSWER})");
+            ("cmd.exe", words.split(' ').map(str::to_owned).collect())
+        } else {
+            let script = format!(
+                "if [ -n \"${{{key}+x}}\" ]; then echo yes > {ANSWER}; else echo no > {ANSWER}; fi"
+            );
+            ("sh", vec!["-c".to_owned(), script])
+        };
+        let spec = CommandSpec {
+            program: program.into(),
+            args,
+            env,
+            cwd: dir.clone(),
+            console_line: None,
+            env_remove,
+        };
+        let (transport, _pid) = PtyTransport::open(&spec, 80, 24).expect("open");
+        let core = Arc::new(OutputCore::new(
+            uuid::Uuid::new_v4(),
+            0,
+            Arc::new(NoopStatus) as Arc<dyn StatusSink>,
+            TurnWiring::detached(),
+        ));
+        transport.start(core.clone());
+        let read = || {
+            std::fs::read_to_string(dir.join(ANSWER))
+                .ok()
+                .map(|text| text.trim().to_owned())
+                .filter(|text| text == "yes" || text == "no")
+        };
+        assert!(
+            wait_until(GUARD, || read().is_some()),
+            "the PTY child never said whether {key} is defined"
+        );
+        let defined = read().as_deref() == Some("yes");
+        transport.shutdown();
+        core.join_pump(Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&dir);
+        defined
+    }
+
+    /// ★A removed inherited variable is absent in the PTY child, and a key the spec both removes and sets is present★ — with the
+    ///   premise that the same variable reaches a child that does not remove it.
+    #[test]
+    fn a_removed_variable_is_absent_in_the_pty_child_unless_the_spec_sets_it() {
+        let tag = uuid::Uuid::new_v4().simple().to_string().to_uppercase();
+        let inherited = format!("ENGRAM_TEST_INHERITED_{tag}");
+        let kept = format!("ENGRAM_TEST_KEPT_{tag}");
+        std::env::set_var(&inherited, "from-daemon");
+        std::env::set_var(&kept, "from-daemon");
+        let premise = defined_in_pty_child(&inherited, Vec::new(), Vec::new());
+        let removed = defined_in_pty_child(&inherited, Vec::new(), vec![inherited.clone()]);
+        let set = defined_in_pty_child(
+            &kept,
+            vec![(kept.clone(), "from-spec".to_owned())],
+            vec![kept.clone()],
+        );
+        std::env::remove_var(&inherited);
+        std::env::remove_var(&kept);
+
+        assert!(
+            premise,
+            "the premise: {inherited} reaches a PTY child that does not remove it"
+        );
+        assert!(
+            !removed,
+            "the removed variable {inherited} reached the PTY child"
+        );
+        assert!(
+            set,
+            "the key the spec sets ({kept}) did not reach the PTY child"
+        );
     }
 }

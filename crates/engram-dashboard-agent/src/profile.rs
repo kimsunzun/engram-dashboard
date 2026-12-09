@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::failure::AgentFailureKind;
 use crate::profile_edit::{Attachments, PresetPathRename};
+use crate::session_id::SessionId;
 use crate::types::AgentId;
 
 // ── Neutral run command ─────────────────────────────────────────────────────────────
@@ -148,8 +149,8 @@ pub enum RestoreOutcome {
     /// resume failed → fallback to a new session. States which sid was discarded and which was newly created.
     /// (no silent stale — always make visible what changed)
     FreshFallback {
-        old_sid: Option<Uuid>,
-        new_sid: Uuid,
+        old_sid: Option<SessionId>,
+        new_sid: SessionId,
         reason: String,
     },
     /// Skipped because it is not a restore target, e.g. `auto_restore=false`.
@@ -243,10 +244,11 @@ pub struct AgentProfile {
     ///   us the id it drew.
     /// Either way it is 「an id in that backend's session namespace」. No backward-compat shim for the old `claude_session_id` name
     ///   (`docs/tracking.md` T-33 · S21 TRD §6-1).
-    pub backend_session_id: Option<Uuid>,
+    /// An opaque id — a UUID string where the terminal path drew it, the adapter's own id on an ACP chat (ADR-0475 decision 9).
+    pub backend_session_id: Option<SessionId>,
 
     /// History of past session ids discarded by fallback or clear (for audit and debugging).
-    pub old_session_ids: Vec<Uuid>,
+    pub old_session_ids: Vec<SessionId>,
 
     /// ★**An opaque marker** of one incarnation★ — order has no meaning; the only question is "is the stream being read the same as that
     ///   earlier one". Compare by **match/mismatch only**, never derive "newer"
@@ -787,7 +789,7 @@ fn merge_preserving_live(m: &mut HashMap<AgentId, AgentProfile>, mut profile: Ag
         // ★Behavior changes for claude too★: Resume of an issuing-axis backend reads this field from the registry and now sees the drift
         //   sid `SessionTracker` put in (`observe_session_id(id, None, ..)`), where the registration
         //   right before used to overwrite it with the snapshot.
-        profile.backend_session_id = live.backend_session_id;
+        profile.backend_session_id = live.backend_session_id.clone();
         profile.old_session_ids = live.old_session_ids.clone();
         // ★Attached presets · the 「Default」 field · the last applied instructions hash · the working folder also go to live★ — after
         //   creation these fields are written by preset commands · launches · the working-folder change (`agent.setWorkspace`), not by
@@ -1018,7 +1020,12 @@ impl ProfileRegistry {
     // ADR-0007
     // ADR-0163
     // ADR-0185
-    pub fn observe_session_id(&self, id: AgentId, incarnation: Option<u32>, new_sid: Uuid) -> bool {
+    pub fn observe_session_id(
+        &self,
+        id: AgentId,
+        incarnation: Option<u32>,
+        new_sid: SessionId,
+    ) -> bool {
         self.mutate_if(|m| {
             m.get_mut(&id)
                 .is_some_and(|p| replace_session_id(p, incarnation, new_sid, |_| true))
@@ -1049,8 +1056,8 @@ impl ProfileRegistry {
         &self,
         id: AgentId,
         incarnation: u32,
-        expected: Option<Uuid>,
-        new: Uuid,
+        expected: Option<&SessionId>,
+        new: SessionId,
     ) -> bool {
         let mut changed_by_another_writer = false;
         let written = self.mutate_if(|m| {
@@ -1071,15 +1078,16 @@ impl ProfileRegistry {
         written
     }
 
-    /// Draws a new session id — ★does not touch the registry (does not persist)★.
+    /// Draws a new session id (a UUID — the terminal paths that issue the id hand over one) — ★does not touch the registry (does not
+    ///   persist)★.
     ///
     /// Kept here to leave the single issuing point in the registry. A new uuid every time keeps the Fresh seal 「always a new sid」
     ///   (ADR-0076 — 「Session ID already in use」).
     /// Persisted at the first submission by [`ProfileRegistry::commit_session_id`].
     // ADR-0226
     // ADR-0076
-    pub fn mint_session_id() -> Uuid {
-        Uuid::new_v4()
+    pub fn mint_session_id() -> SessionId {
+        SessionId::from(Uuid::new_v4())
     }
 
     /// The verb by which a Fresh spawn starts by emptying the field — pushes the old value into the history and persists the empty field.
@@ -1453,12 +1461,12 @@ fn snapshot(map: &ProfileMap) -> Vec<AgentProfile> {
 fn replace_session_id(
     p: &mut AgentProfile,
     incarnation: Option<u32>,
-    new_sid: Uuid,
-    admits: impl FnOnce(Option<Uuid>) -> bool,
+    new_sid: SessionId,
+    admits: impl FnOnce(Option<&SessionId>) -> bool,
 ) -> bool {
     if incarnation.is_some_and(|e| e != p.epoch)
-        || p.backend_session_id == Some(new_sid)
-        || !admits(p.backend_session_id)
+        || p.backend_session_id.as_ref() == Some(&new_sid)
+        || !admits(p.backend_session_id.as_ref())
     {
         return false;
     }
@@ -1721,23 +1729,23 @@ mod tests {
         let reg = ProfileRegistry::new(store.clone());
         let mut p = sample();
         let sid1 = Uuid::new_v4();
-        p.backend_session_id = Some(sid1);
+        p.backend_session_id = Some(SessionId::from(sid1));
         let id = p.id;
         reg.upsert(p);
         let sid2 = Uuid::new_v4();
 
-        assert!(reg.observe_session_id(id, None, sid2));
+        assert!(reg.observe_session_id(id, None, SessionId::from(sid2)));
         let got = reg.get(id).unwrap();
-        assert_eq!(got.backend_session_id, Some(sid2));
+        assert_eq!(got.backend_session_id, Some(SessionId::from(sid2)));
         assert!(
-            got.old_session_ids.contains(&sid1),
+            got.old_session_ids.contains(&SessionId::from(sid1)),
             "the old sid must remain in the history"
         );
 
-        assert!(!reg.observe_session_id(id, None, sid2));
+        assert!(!reg.observe_session_id(id, None, SessionId::from(sid2)));
 
         let persisted = store.load();
-        assert_eq!(persisted[0].backend_session_id, Some(sid2));
+        assert_eq!(persisted[0].backend_session_id, Some(SessionId::from(sid2)));
     }
 
     // ── Incarnation guard (ADR-0007/0163 · ADR-0185) ──
@@ -1753,17 +1761,17 @@ mod tests {
         reg.upsert(p);
         let live = reg.epoch_for_spawn(id).unwrap();
         let held = Uuid::new_v4();
-        assert!(reg.observe_session_id(id, Some(live), held));
+        assert!(reg.observe_session_id(id, Some(live), SessionId::from(held)));
 
         let stale = live.wrapping_add(1);
         let intruder = Uuid::new_v4();
         assert!(
-            !reg.observe_session_id(id, Some(stale), intruder),
+            !reg.observe_session_id(id, Some(stale), SessionId::from(intruder)),
             "an observation with a different marker passed"
         );
         assert_eq!(
             reg.get(id).unwrap().backend_session_id,
-            Some(held),
+            Some(SessionId::from(held)),
             "refused but the value changed"
         );
     }
@@ -1778,8 +1786,11 @@ mod tests {
         let live = reg.epoch_for_spawn(id).unwrap();
         let sid = Uuid::new_v4();
 
-        assert!(reg.observe_session_id(id, Some(live), sid));
-        assert_eq!(reg.get(id).unwrap().backend_session_id, Some(sid));
+        assert!(reg.observe_session_id(id, Some(live), SessionId::from(sid)));
+        assert_eq!(
+            reg.get(id).unwrap().backend_session_id,
+            Some(SessionId::from(sid))
+        );
     }
 
     /// `None` = no axis to compare → writes regardless of the marker (the claude-side file watcher branch).
@@ -1794,9 +1805,12 @@ mod tests {
 
         // ★It also measures that attaching a marker at the same place gets refused★ — without this pair, this entry is green even if the guard
         //   disappears entirely.
-        assert!(!reg.observe_session_id(id, Some(live.wrapping_add(1)), sid));
-        assert!(reg.observe_session_id(id, None, sid));
-        assert_eq!(reg.get(id).unwrap().backend_session_id, Some(sid));
+        assert!(!reg.observe_session_id(id, Some(live.wrapping_add(1)), SessionId::from(sid)));
+        assert!(reg.observe_session_id(id, None, SessionId::from(sid)));
+        assert_eq!(
+            reg.get(id).unwrap().backend_session_id,
+            Some(SessionId::from(sid))
+        );
     }
 
     // ── First-submission persistence — compare-and-swap (ADR-0226) ──
@@ -1821,8 +1835,11 @@ mod tests {
         let (reg, store, id, live) = registry_with_live_incarnation();
         let minted = ProfileRegistry::mint_session_id();
 
-        assert!(reg.commit_session_id(id, live, None, minted));
-        assert_eq!(reg.get(id).unwrap().backend_session_id, Some(minted));
+        assert!(reg.commit_session_id(id, live, None, minted.clone()));
+        assert_eq!(
+            reg.get(id).unwrap().backend_session_id,
+            Some(minted.clone())
+        );
         assert_eq!(
             store.load()[0].backend_session_id,
             Some(minted),
@@ -1842,36 +1859,49 @@ mod tests {
     fn a_resumed_incarnations_first_offer_with_a_different_id_replaces_the_stored_one() {
         let (reg, store, id, live) = registry_with_live_incarnation();
         let stored = Uuid::new_v4();
-        assert!(reg.observe_session_id(id, Some(live), stored));
+        assert!(reg.observe_session_id(id, Some(live), SessionId::from(stored)));
         let resumed_as = Uuid::new_v4();
 
-        assert!(reg.commit_session_id(id, live, Some(stored), resumed_as));
+        assert!(reg.commit_session_id(
+            id,
+            live,
+            Some(&SessionId::from(stored)),
+            SessionId::from(resumed_as)
+        ));
         let got = reg.get(id).unwrap();
-        assert_eq!(got.backend_session_id, Some(resumed_as));
+        assert_eq!(got.backend_session_id, Some(SessionId::from(resumed_as)));
         assert!(
-            got.old_session_ids.contains(&stored),
+            got.old_session_ids.contains(&SessionId::from(stored)),
             "the old value is pushed into the history"
         );
-        assert_eq!(store.load()[0].backend_session_id, Some(resumed_as));
+        assert_eq!(
+            store.load()[0].backend_session_id,
+            Some(SessionId::from(resumed_as))
+        );
     }
 
     #[test]
     fn commit_session_id_with_the_value_already_in_the_slot_does_not_write() {
         let (reg, store, id, live) = registry_with_live_incarnation();
         let stored = Uuid::new_v4();
-        assert!(reg.observe_session_id(id, Some(live), stored));
+        assert!(reg.observe_session_id(id, Some(live), SessionId::from(stored)));
         let before = saves(&store);
 
-        assert!(!reg.commit_session_id(id, live, Some(stored), stored));
+        assert!(!reg.commit_session_id(
+            id,
+            live,
+            Some(&SessionId::from(stored)),
+            SessionId::from(stored)
+        ));
         assert_eq!(
             saves(&store),
             before,
             "with the same value there must be no disk write"
         );
         let got = reg.get(id).unwrap();
-        assert_eq!(got.backend_session_id, Some(stored));
+        assert_eq!(got.backend_session_id, Some(SessionId::from(stored)));
         assert!(
-            !got.old_session_ids.contains(&stored),
+            !got.old_session_ids.contains(&SessionId::from(stored)),
             "the same value is not pushed into the history"
         );
     }
@@ -1884,24 +1914,32 @@ mod tests {
         // Resuming incarnation: saw the stored value S at the start, but before the first submission the tracker wrote Y.
         let (reg, store, id, live) = registry_with_live_incarnation();
         let stored = Uuid::new_v4();
-        assert!(reg.observe_session_id(id, Some(live), stored));
+        assert!(reg.observe_session_id(id, Some(live), SessionId::from(stored)));
         let drifted = Uuid::new_v4();
-        assert!(reg.observe_session_id(id, None, drifted));
+        assert!(reg.observe_session_id(id, None, SessionId::from(drifted)));
         let before = saves(&store);
 
-        assert!(!reg.commit_session_id(id, live, Some(stored), stored));
-        assert_eq!(reg.get(id).unwrap().backend_session_id, Some(drifted));
+        assert!(!reg.commit_session_id(
+            id,
+            live,
+            Some(&SessionId::from(stored)),
+            SessionId::from(stored)
+        ));
+        assert_eq!(
+            reg.get(id).unwrap().backend_session_id,
+            Some(SessionId::from(drifted))
+        );
         assert_eq!(saves(&store), before, "a refusal means no disk write");
 
         // Fresh incarnation: saw an empty field at the start, but before the first submission the tracker wrote Y.
         let (reg, _store, id, live) = registry_with_live_incarnation();
         let drifted = Uuid::new_v4();
-        assert!(reg.observe_session_id(id, None, drifted));
+        assert!(reg.observe_session_id(id, None, SessionId::from(drifted)));
 
         assert!(!reg.commit_session_id(id, live, None, ProfileRegistry::mint_session_id()));
         assert_eq!(
             reg.get(id).unwrap().backend_session_id,
-            Some(drifted),
+            Some(SessionId::from(drifted)),
             "the tracker value stands as is"
         );
     }
@@ -1913,7 +1951,12 @@ mod tests {
         let (reg, store, id, live) = registry_with_live_incarnation();
         let before = saves(&store);
 
-        assert!(!reg.commit_session_id(id, live.wrapping_add(1), None, Uuid::new_v4()));
+        assert!(!reg.commit_session_id(
+            id,
+            live.wrapping_add(1),
+            None,
+            SessionId::from(Uuid::new_v4())
+        ));
         assert_eq!(reg.get(id).unwrap().backend_session_id, None);
         assert_eq!(saves(&store), before);
     }
@@ -1921,7 +1964,12 @@ mod tests {
     #[test]
     fn commit_session_id_on_a_missing_profile_is_refused() {
         let reg = ProfileRegistry::new(Arc::new(MemStore::default()));
-        assert!(!reg.commit_session_id(AgentId::new_v4(), 0, None, Uuid::new_v4()));
+        assert!(!reg.commit_session_id(
+            AgentId::new_v4(),
+            0,
+            None,
+            SessionId::from(Uuid::new_v4())
+        ));
     }
 
     /// ★The two record verbs go through **one** guard helper★ (ADR-0217 decision 6) — running shows only 「the same result」, not 「the same
@@ -1968,13 +2016,13 @@ mod tests {
     fn release_session_id_pushes_the_old_value_and_persists_an_empty_slot() {
         let (reg, store, id, live) = registry_with_live_incarnation();
         let old = Uuid::new_v4();
-        assert!(reg.observe_session_id(id, Some(live), old));
+        assert!(reg.observe_session_id(id, Some(live), SessionId::from(old)));
 
         assert_eq!(reg.release_session_id(id), Some(true));
         let got = reg.get(id).unwrap();
         assert_eq!(got.backend_session_id, None);
         assert!(
-            got.old_session_ids.contains(&old),
+            got.old_session_ids.contains(&SessionId::from(old)),
             "the old value goes into the history"
         );
         assert_eq!(
@@ -2621,29 +2669,32 @@ mod tests {
         let reg = ProfileRegistry::new(Arc::new(MemStore::default()));
         let mut p = sample();
         let first = Uuid::new_v4();
-        p.backend_session_id = Some(first);
+        p.backend_session_id = Some(SessionId::from(first));
         let id = p.id;
         reg.upsert(p);
 
         let stale_snapshot = reg.get(id).unwrap();
-        assert_eq!(stale_snapshot.backend_session_id, Some(first));
+        assert_eq!(
+            stale_snapshot.backend_session_id,
+            Some(SessionId::from(first))
+        );
         assert!(stale_snapshot.old_session_ids.is_empty());
 
         // In between, the other side gave a new handle and the record port wrote it to the registry.
         let arrived = Uuid::new_v4();
-        assert!(reg.observe_session_id(id, None, arrived));
+        assert!(reg.observe_session_id(id, None, SessionId::from(arrived)));
 
         reg.upsert_preserving_hierarchy(stale_snapshot);
 
         let after = reg.get(id).unwrap();
         assert_eq!(
             after.backend_session_id,
-            Some(arrived),
+            Some(SessionId::from(arrived)),
             "a handle arriving after the snapshot was overwritten by spawn registration — the way back to that conversation is gone"
         );
         assert_eq!(
             after.old_session_ids,
-            vec![first],
+            vec![SessionId::from(first)],
             "the handle was kept but the history reverted to the snapshot — pushed-out handles vanish from the list"
         );
     }
@@ -3176,7 +3227,7 @@ mod tests {
 
             assert!(reg.update_with(id, |p| p.auto_restore = false));
             let sid = ProfileRegistry::mint_session_id();
-            assert!(reg.commit_session_id(id, live, None, sid));
+            assert!(reg.commit_session_id(id, live, None, sid.clone()));
 
             let mem = reg.get(id).unwrap();
             assert!(
@@ -3185,7 +3236,7 @@ mod tests {
             );
             assert_eq!(
                 mem.backend_session_id,
-                Some(sid),
+                Some(sid.clone()),
                 "dropping it loses the latch's session id — {failure:?}"
             );
             assert!(reg.is_dirty(), "{failure:?}");
@@ -3272,7 +3323,7 @@ mod tests {
         let sid = ProfileRegistry::mint_session_id();
 
         let before = store.attempts();
-        assert!(!reg.commit_session_id(id, stale, None, sid));
+        assert!(!reg.commit_session_id(id, stale, None, sid.clone()));
         assert_eq!(
             store.attempts(),
             before,
@@ -3302,7 +3353,7 @@ mod tests {
             reg.upsert(parent);
             let live = reg.epoch_for_spawn(id).unwrap();
             let sid = ProfileRegistry::mint_session_id();
-            reg.commit_session_id(id, live, None, sid);
+            reg.commit_session_id(id, live, None, sid.clone());
             let before = reg.get(id).unwrap();
             let mut moved = before.clone();
             moved.env = vec![("MOVED".into(), "1".into())];
@@ -3405,7 +3456,7 @@ mod tests {
 
         let live = reg.epoch_for_spawn(id).unwrap();
         let sid = ProfileRegistry::mint_session_id();
-        reg.commit_session_id(id, live, None, sid);
+        reg.commit_session_id(id, live, None, sid.clone());
         assert_eq!(reg.try_release_session_id(id).unwrap(), Some(true));
         assert_eq!(reg.try_release_session_id(id).unwrap(), Some(false));
         assert_eq!(reg.try_release_session_id(Uuid::new_v4()).unwrap(), None);

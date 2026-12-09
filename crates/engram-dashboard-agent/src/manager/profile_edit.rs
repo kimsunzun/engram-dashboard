@@ -71,6 +71,7 @@ mod tests {
     use super::*;
     use crate::profile::scripted_store::{Outcome, FAILURES};
     use crate::profile::{AttachedPreset, StoreError};
+    use crate::session_id::SessionId;
     use crate::types::TerminalReason;
 
     fn attachments(default_preset: bool, paths: &[&str]) -> Attachments {
@@ -99,9 +100,8 @@ mod tests {
     }
 
     fn converse(manager: &AgentManager, id: AgentId) {
-        assert!(manager
-            .profiles
-            .update_with(id, |p| p.backend_session_id = Some(Uuid::new_v4())));
+        assert!(manager.profiles.update_with(id, |p| p.backend_session_id =
+            Some(SessionId::from(Uuid::new_v4()))));
     }
 
     // ── attachment writes ──

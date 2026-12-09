@@ -7,11 +7,10 @@
 
 use std::path::PathBuf;
 
-use uuid::Uuid;
-
 use crate::backend::{AgentHarness, CallCtx, HarnessCallError};
 use crate::launch::LaunchArtifacts;
 use crate::profile::{AgentLaunch, SpawnMode};
+use crate::session_id::SessionId;
 use crate::types::{BackendCaps, CommandSpec, ControlEndpoint, ModelCaps, SessionCaps};
 
 pub struct ShellBackend;
@@ -30,7 +29,7 @@ impl AgentHarness for ShellBackend {
         false
     }
 
-    fn accepts_mcp_config(&self) -> bool {
+    fn accepts_mcp_config(&self, _command: &AgentLaunch) -> bool {
         // provision is never called (false above), so this value is not consumed; honestly false for contract completeness.
         // ADR-0099
         false
@@ -47,8 +46,8 @@ impl AgentHarness for ShellBackend {
         &self,
         command: &AgentLaunch,
         _mode: SpawnMode,
-        _session_id: Option<Uuid>,
-        _resume_session_id: Option<Uuid>,
+        _session_id: Option<SessionId>,
+        _resume_session_id: Option<SessionId>,
         cwd: PathBuf,
         env: Vec<(String, String)>,
         _control: Option<ControlEndpoint>,
@@ -62,6 +61,7 @@ impl AgentHarness for ShellBackend {
                 env,
                 cwd,
                 console_line: None,
+                env_remove: Vec::new(),
             }),
             AgentLaunch::Harness { .. } => {
                 unreachable!("ShellBackend handles only the Program launch. dispatch bug.")

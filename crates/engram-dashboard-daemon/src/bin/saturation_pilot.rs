@@ -1008,9 +1008,7 @@ impl RunState {
     /// Called after a send succeeds — the session id is persisted by the first submit (ADR-0226), so it is not in the roster before that.
     fn learn_session_id(&mut self, manager: &AgentManager, agent_id: AgentId) {
         if self.session_id.is_none() {
-            self.session_id = manager
-                .agent_backend_session_id(agent_id)
-                .map(|s| s.to_string());
+            self.session_id = manager.agent_backend_session_id(agent_id).map(String::from);
         }
     }
 

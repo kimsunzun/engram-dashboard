@@ -48,6 +48,7 @@ use crate::backend::{
 use crate::failure::AgentFailureKind;
 use crate::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
 use crate::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
+use crate::session_id::SessionId;
 use crate::session_tracker::SessionIdSource;
 use crate::transport::stdio::{InterruptLine, StdioTransport};
 use crate::transport::{AgentTransport, LinkSink, OutputDecoder};
@@ -106,7 +107,7 @@ impl AgentHarness for ClaudeBackend {
         true
     }
 
-    fn accepts_mcp_config(&self) -> bool {
+    fn accepts_mcp_config(&self, _command: &AgentLaunch) -> bool {
         // claude attaches the mcp-config with `--mcp-config` → MCP-capable.
         //
         // ★What this value decides — education and enforcement, not wiring (ADR-0133)★:
@@ -136,7 +137,7 @@ impl AgentHarness for ClaudeBackend {
     // ADR-0086
     // ADR-0099
     // ADR-0209
-    fn writes_mcp_config_file(&self) -> bool {
+    fn writes_mcp_config_file(&self, _command: &AgentLaunch) -> bool {
         true
     }
 
@@ -156,8 +157,8 @@ impl AgentHarness for ClaudeBackend {
         &self,
         command: &AgentLaunch,
         mode: SpawnMode,
-        session_id: Option<Uuid>,
-        _resume_session_id: Option<Uuid>,
+        session_id: Option<SessionId>,
+        _resume_session_id: Option<SessionId>,
         cwd: PathBuf,
         mut env: Vec<(String, String)>,
         control: Option<ControlEndpoint>,
@@ -222,6 +223,13 @@ impl AgentHarness for ClaudeBackend {
                         args.push("--include-partial-messages".to_string());
                         // ADR-0044 follow-up done / ADR-0008 reuse: json (stream-json) resume enabled.
                         if let Some(sid) = session_id {
+                            // ADR-0475 decision 9: claude is handed only a UUID, in its canonical form — the argv reaches cmd.exe unescaped
+                            //   (`console_command`), and a stored id that is not one (a hand edit) could carry `% & ^ | < >`.
+                            let Some(sid) = sid.as_uuid() else {
+                                return Err(HarnessCallError::Refused(
+                                    "the stored claude session id is not a UUID — not launching the process".to_owned(),
+                                ));
+                            };
                             // ★Measured (claude 2.1.170)★: headless stream-json also supports `--resume <sid>` — it coexists with `-p`/`--input-format stream-json`/`--output-format stream-json` and resumes losslessly with no
                             //   "session already in use", so it uses the same mode split as the terminal branch (controlled-sid infrastructure, ADR-0008).
                             let flag = match mode {
@@ -326,6 +334,7 @@ impl AgentHarness for ClaudeBackend {
                     env,
                     cwd,
                     console_line: None,
+                    env_remove: Vec::new(),
                 }
             }
             // A `Program` launch is resolved by its kind and never reaches this harness, but it is handled defensively.
@@ -335,6 +344,7 @@ impl AgentHarness for ClaudeBackend {
                 env,
                 cwd,
                 console_line: None,
+                env_remove: Vec::new(),
             },
         })
     }
@@ -405,7 +415,7 @@ impl AgentHarness for ClaudeBackend {
         // ★For this backend, the session counts turns★ — there is no mode where the link owns the turn (`mid_turn_policy`), so there is no
         //   place to call this port (ADR-0226 — the session counts before sending).
         first_turn_sink: Option<FirstTurnSink>,
-        resume_session_id: Option<Uuid>,
+        resume_session_id: Option<SessionId>,
         // ★This backend has no link to set up — `declares_link()` is false, so the assembly point gives `None`
         //   in the first place. Receiving and ignoring it is the contract (the same shape as the `session_id` field).
         _link_sink: Option<LinkSink>,
@@ -496,12 +506,15 @@ impl AgentHarness for ClaudeBackend {
         &self,
         command: &AgentLaunch,
         cwd: &std::path::Path,
-        session_id: Uuid,
+        session_id: &SessionId,
     ) -> Vec<OutputEvent> {
-        if is_stream_json(command) {
-            read_transcript_events(cwd, session_id)
-        } else {
-            Vec::new()
+        if !is_stream_json(command) {
+            return Vec::new();
+        }
+        // The transcript is named by the UUID we drew: an id that is not one names no transcript, and never a path.
+        match session_id.as_uuid() {
+            Some(sid) => read_transcript_events(cwd, sid),
+            None => Vec::new(),
         }
     }
 
@@ -511,7 +524,7 @@ impl AgentHarness for ClaudeBackend {
         &self,
         agent_id: AgentId,
         child_pid: u32,
-        expected_sid: Uuid,
+        expected_sid: SessionId,
     ) -> Option<Box<dyn SessionIdSource>> {
         session_file::ClaudeSessionIdSource::new(agent_id, child_pid, expected_sid)
             .map(|s| Box::new(s) as Box<dyn SessionIdSource>)
@@ -1893,7 +1906,7 @@ mod tests {
             .build_spec(
                 command,
                 mode,
-                sid,
+                sid.map(SessionId::from),
                 None,
                 PathBuf::from("."),
                 vec![],
@@ -1914,7 +1927,7 @@ mod tests {
             .build_spec(
                 command,
                 mode,
-                sid,
+                sid.map(SessionId::from),
                 None,
                 PathBuf::from("."),
                 vec![],
@@ -2802,6 +2815,48 @@ mod tests {
             s.args.iter().any(|x| x == &sid.to_string()),
             "the resume sid must be carried in the arguments"
         );
+    }
+
+    fn build_with_stored(stored: &str) -> Result<CommandSpec, HarnessCallError> {
+        ClaudeBackend.build_spec(
+            &json(vec![]),
+            SpawnMode::Resume,
+            Some(SessionId::parse(stored).unwrap()),
+            None,
+            PathBuf::from("."),
+            vec![],
+            None,
+            &LaunchArtifacts::default(),
+            &CallCtx::capped(),
+        )
+    }
+
+    /// ★A stored id that is not a UUID never reaches the argv★ — the launch is refused (the argv goes to cmd.exe unescaped), and
+    ///   the text does not echo the id.
+    // ADR-0475 decision 9
+    #[test]
+    fn a_stored_non_uuid_session_id_is_refused_and_never_reaches_the_argv() {
+        let stored = "sess & calc";
+        let Err(HarnessCallError::Refused(reason)) = build_with_stored(stored) else {
+            panic!("a non-UUID stored id was launched");
+        };
+        assert!(reason.contains("not a UUID"), "{reason}");
+        assert!(!reason.contains(stored), "the refusal echoes the id");
+    }
+
+    /// ★A hand-edited UUID spelling goes out canonical★ — hyphenated lowercase, as the drawn id was.
+    #[test]
+    fn a_stored_uuid_spelling_goes_out_in_its_canonical_form() {
+        let sid = Uuid::new_v4();
+        let edited = format!("{{{}}}", sid.to_string().to_uppercase());
+        let s = build_with_stored(&edited).expect("a UUID spelling is launched");
+        let at = s
+            .args
+            .iter()
+            .position(|a| a == "--resume")
+            .expect("--resume");
+        assert_eq!(s.args[at + 1], sid.to_string());
+        assert!(!s.args.iter().any(|a| a.contains(&edited)));
     }
 
     // ── ADR-0049: default MAX_THINKING_TOKENS injection in json mode (enables extended thinking) ──────
@@ -4043,7 +4098,7 @@ mod tests {
             crate::backend::native::native_harness(&json(vec![])).expect("a native launch"),
             &json(vec![]),
             SpawnMode::Resume,
-            Some(sid),
+            Some(SessionId::from(sid)),
             None,
             PathBuf::from("."),
             vec![],
@@ -5865,6 +5920,7 @@ mod tests {
             env: vec![],
             cwd: PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         let parts = crate::backend::open_spawn(
             crate::backend::native::native_harness(&json(vec![])).expect("a native launch"),
@@ -6120,6 +6176,7 @@ mod tests {
             env: vec![],
             cwd: PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         let (t, pid) = StdioTransport::open(&probe, true, None).expect("open");
         assert!(leftover_cleaner(&t, pid, None).is_some());

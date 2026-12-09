@@ -11,9 +11,8 @@
 
 // ADR-0175: the old `agent/` submodules were folded up into the crate root — removes the double `agent` reading of the crate name and
 //   the module name in paths. The first group below is what moved.
-// ADR-0475: no production caller until the manager opens an ACP link (S52.5 U4); the allow leaves with that caller.
-#[allow(dead_code)]
-mod acp;
+// ADR-0475
+pub mod acp;
 pub mod backend;
 // ADR-0155
 pub mod commands;
@@ -44,9 +43,8 @@ pub mod reaper;
 // ADR-0469
 pub mod runtime;
 pub mod session;
-// ADR-0475: no caller until session ids move off `Uuid` (S52.5 U4); the allow leaves with that caller.
-#[allow(dead_code)]
-pub(crate) mod session_id;
+// ADR-0475
+pub mod session_id;
 // ADR-0226
 pub(crate) mod session_id_latch;
 pub mod session_tracker;

@@ -104,7 +104,7 @@ pub(super) const LATE_BARRIER: Duration = Duration::from_secs(5);
 /// What commits a conversation's first turn — the harness declares it (manifest `chat.first_turn_evidence`).
 // ADR-0475 decision 13
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FirstTurnEvidence {
+pub enum FirstTurnEvidence {
     /// A non-error prompt response whose `usage` shows input or output tokens > 0, whatever its stop reason.
     Usage,
     /// The first turn-bound update after the hand-over of a prompt that does not start with `/`.

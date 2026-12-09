@@ -584,8 +584,8 @@ pub(crate) fn restore_outcome_to_wire(outcome: &CoreRestoreOutcome) -> WireResto
             new_sid,
             reason,
         } => WireRestoreOutcome::FreshFallback {
-            old_sid: old_sid.map(|u| u.to_string()),
-            new_sid: new_sid.to_string(),
+            old_sid: old_sid.as_ref().map(|id| id.as_str().to_owned()),
+            new_sid: new_sid.as_str().to_owned(),
             reason: reason.clone(),
         },
         CoreRestoreOutcome::Blocked { reason } => WireRestoreOutcome::Blocked {
@@ -709,8 +709,15 @@ fn profile_to_wire(p: &CoreProfile) -> WireProfile {
         command: spawn_command_to_wire(&p.command),
         cwd: p.cwd.to_string_lossy().into_owned(),
         env: p.env.clone(),
-        backend_session_id: p.backend_session_id.map(|u| u.to_string()),
-        old_session_ids: p.old_session_ids.iter().map(|u| u.to_string()).collect(),
+        backend_session_id: p
+            .backend_session_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        old_session_ids: p
+            .old_session_ids
+            .iter()
+            .map(|u| u.as_str().to_owned())
+            .collect(),
         epoch: p.epoch,
         auto_restore: p.auto_restore,
         restart_policy: restart_policy_to_wire(p.restart_policy),
@@ -3232,7 +3239,9 @@ mod tests {
             false,
         );
         // A sid remaining on a command that cannot resume — a hand-edited profile file makes it today.
-        profile.backend_session_id = Some(uuid::Uuid::new_v4());
+        profile.backend_session_id = Some(engram_dashboard_agent::session_id::SessionId::from(
+            uuid::Uuid::new_v4(),
+        ));
         let created = core
             .manager
             .try_create_agent(profile)
@@ -3282,7 +3291,9 @@ mod tests {
             vec![],
             false,
         );
-        profile.backend_session_id = Some(uuid::Uuid::new_v4());
+        profile.backend_session_id = Some(engram_dashboard_agent::session_id::SessionId::from(
+            uuid::Uuid::new_v4(),
+        ));
         let created = core
             .manager
             .try_create_agent(profile)
@@ -3692,7 +3703,9 @@ mod tests {
             .into_started()
             .expect("this call really launches (not a duplicate request)");
         let mut resumable = shell();
-        resumable.backend_session_id = Some(uuid::Uuid::new_v4());
+        resumable.backend_session_id = Some(engram_dashboard_agent::session_id::SessionId::from(
+            uuid::Uuid::new_v4(),
+        ));
         let resumed = core
             .manager
             .spawn_agent(&resumable, SpawnMode::Resume)
@@ -6705,8 +6718,8 @@ mod tests {
         assert_eq!(restore_outcome_to_wire(&Co::Started), Wo::Started);
 
         match restore_outcome_to_wire(&Co::FreshFallback {
-            old_sid: Some(old),
-            new_sid: new,
+            old_sid: Some(engram_dashboard_agent::session_id::SessionId::from(old)),
+            new_sid: engram_dashboard_agent::session_id::SessionId::from(new),
             reason: "r".into(),
         }) {
             Wo::FreshFallback {
@@ -6723,7 +6736,7 @@ mod tests {
 
         match restore_outcome_to_wire(&Co::FreshFallback {
             old_sid: None,
-            new_sid: new,
+            new_sid: engram_dashboard_agent::session_id::SessionId::from(new),
             reason: "r2".into(),
         }) {
             Wo::FreshFallback { old_sid, .. } => assert_eq!(old_sid, None, "None preserved"),

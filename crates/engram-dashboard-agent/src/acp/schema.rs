@@ -565,7 +565,7 @@ pub(crate) struct UsageUpdate {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RequestPermissionRequest {
+pub struct RequestPermissionRequest {
     pub(crate) session_id: String,
     pub(crate) tool_call: ToolCallUpdate,
     pub(crate) options: Vec<PermissionOption>,

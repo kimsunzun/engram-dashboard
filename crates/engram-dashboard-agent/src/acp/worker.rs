@@ -645,9 +645,9 @@ fn write_line(inner: &Inner, gen: u64, line: &[u8]) -> std::io::Result<()> {
 
 // ── Guest calls ─────────────────────────────────────────────────────────────────────
 
-/// The live guest calls of a harness (`AgentHarness::permission_answer` and `usage_from_meta`, adapted in U4). Called on the
-///   link worker only, never on the pump, with no link lock held.
-pub(crate) trait LinkGuest: Send + Sync {
+/// The live guest calls of a harness (`AgentHarness::link_guest`). Called on the link worker only, never on the pump, with no
+///   link lock held.
+pub trait LinkGuest: Send + Sync {
     /// The harness overrides the permission answer: only then is an "Unavailable" or unusable answer fail-closed; otherwise the
     ///   host default stands and the guest is never asked (ADR-0438, ADR-0475 decision 19).
     fn overrides_permission(&self) -> bool;

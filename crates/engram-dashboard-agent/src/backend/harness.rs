@@ -16,9 +16,13 @@ use super::{
     no_turn_signals, FirstTurnSink, InputEncoder, SessionIdSink, SettingsView, SpawnParts,
     TransportShape, TurnClassifier,
 };
+use crate::acp::{ChatDeclarations, ChatLaunch, LinkGuest};
 use crate::failure::AgentFailureKind;
 use crate::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
 use crate::profile::{AgentLaunch, SpawnMode};
+use crate::runtime::snapshot::RuntimeKey;
+use crate::runtime::store::AdapterLaunch;
+use crate::session_id::SessionId;
 use crate::session_tracker::SessionIdSource;
 use crate::transport::pty::PtyTransport;
 use crate::transport::{LinkSink, OutputDecoder};
@@ -173,10 +177,13 @@ pub trait AgentHarness: Send + Sync {
     ///   **can it plug in MCP**" — orthogonal. Claude and codex are both true here (codex's attachment is not a file — table above), shell
     ///   false;
     /// "control channel only through the CLI" would be the former true, the latter false.
+    /// ★Per launch★: one harness can answer differently by mode (a manifest's `mcp_terminal` ≠ `mcp_chat`), so the manager asks
+    ///   with the launch it provisions for.
     // ADR-0126
     // ADR-0133
     // ADR-0209
-    fn accepts_mcp_config(&self) -> bool;
+    // ADR-0475 decision 4
+    fn accepts_mcp_config(&self, command: &AgentLaunch) -> bool;
 
     /// Whether this backend **reads the mcp-config file the daemon wrote, by path** (claude=true — `--mcp-config <path>`).
     ///
@@ -191,10 +198,13 @@ pub trait AgentHarness: Send + Sync {
     ///   on disk + a spawn-abort risk** (quiet). No secrets for unknown backends.
     /// ★A backend that declared true keeps fail-closed★ — without this file its MCP entry physically disappears, so continuing on a write
     ///   failure would run an agent without a control channel.
+    /// ★Per launch★, as [`AgentHarness::accepts_mcp_config`]: a chat launch over ACP carries the bearer over the adapter's
+    ///   stdin and answers false.
     // ADR-0086
     // ADR-0099
     // ADR-0209
-    fn writes_mcp_config_file(&self) -> bool {
+    // ADR-0475 decision 4
+    fn writes_mcp_config_file(&self, _command: &AgentLaunch) -> bool {
         false
     }
 
@@ -250,8 +260,8 @@ pub trait AgentHarness: Send + Sync {
         &self,
         command: &AgentLaunch,
         mode: SpawnMode,
-        session_id: Option<Uuid>,
-        resume_session_id: Option<Uuid>,
+        session_id: Option<SessionId>,
+        resume_session_id: Option<SessionId>,
         cwd: PathBuf,
         env: Vec<(String, String)>,
         control: Option<ControlEndpoint>,
@@ -310,6 +320,69 @@ pub trait AgentHarness: Send + Sync {
         false
     }
 
+    /// The runtime-store adapter `command` runs on, when it needs one — the manager asks it first for a launch whose
+    ///   [`AgentHarness::transport_shape`] is [`TransportShape::Acp`], and the launch goes on only with that adapter usable.
+    /// ★Default = `None`★ (no adapter: a native command).
+    // ADR-0475 decision 2
+    fn runtime_requirement(&self, _command: &AgentLaunch) -> Option<RuntimeKey> {
+        None
+    }
+
+    /// Host-only checks of a chat launch over ACP that need no guest call (the CLI resolves, the extra-args rule) — asked before
+    ///   the runtime gate, so a launch that cannot start never waits for its runtime.
+    /// ★Default = `Ok`★.
+    // ADR-0475 decision 2
+    fn chat_precheck(
+        &self,
+        _command: &AgentLaunch,
+        _env: &[(String, String)],
+    ) -> Result<(), HarnessCallError> {
+        Ok(())
+    }
+
+    /// What one ACP chat launch hands the bridge — the call that replaces [`AgentHarness::build_spec`] for a launch whose
+    ///   [`AgentHarness::transport_shape`] is [`TransportShape::Acp`]; the manager then opens the link itself.
+    ///
+    /// `adapter` = the usable runtime adapter of [`AgentHarness::runtime_requirement`] (`None` when it needs none). `resume` = the
+    ///   stored session to reopen (`None` = a fresh session). `control` = the endpoint the daemon issued: the MCP entry
+    ///   ([`ChatLaunch::mcp`]) is built from it by the host, never by a guest. `artifacts` = this incarnation's
+    ///   [`AgentHarness::materialize`] result.
+    /// ★Default = refused★: a harness that reports `Acp` must implement it.
+    // ADR-0475 decision 2
+    // ADR-0475 decision 3
+    #[allow(clippy::too_many_arguments)]
+    fn chat_launch(
+        &self,
+        _command: &AgentLaunch,
+        _adapter: Option<AdapterLaunch>,
+        _resume: Option<&SessionId>,
+        _cwd: PathBuf,
+        _env: Vec<(String, String)>,
+        _control: Option<&ControlEndpoint>,
+        _artifacts: &LaunchArtifacts,
+        _ctx: &CallCtx,
+    ) -> Result<ChatLaunch, HarnessCallError> {
+        Err(HarnessCallError::Refused(
+            "this agent harness has no chat launch over ACP".to_owned(),
+        ))
+    }
+
+    /// How the bridge reads this harness's ACP chat: the prompt response's token mapping and the first-turn evidence (manifest
+    ///   `chat.input_tokens` · `chat.first_turn_evidence`).
+    /// ★Default = the manifest defaults★ (`"as-sent"` · `"usage"`).
+    // ADR-0475 decision 10
+    // ADR-0475 decision 13
+    fn chat_declarations(&self, _command: &AgentLaunch) -> ChatDeclarations {
+        ChatDeclarations::default()
+    }
+
+    /// The live guest calls of an ACP chat launch (permission answers, usage from `_meta`), made on the link's worker.
+    /// ★Default = `None`★: every permission request gets the host default and no usage is read from `_meta`.
+    // ADR-0475 decision 19
+    fn link_guest(&self, _command: &AgentLaunch) -> Option<Arc<dyn LinkGuest>> {
+        None
+    }
+
     /// This backend **builds the physical link itself** to launch `command` and hands it out at once with the other values session
     ///   assembly needs.
     ///
@@ -366,7 +439,7 @@ pub trait AgentHarness: Send + Sync {
         rows: u16,
         sid_sink: Option<SessionIdSink>,
         first_turn_sink: Option<FirstTurnSink>,
-        resume_session_id: Option<Uuid>,
+        resume_session_id: Option<SessionId>,
         // Where the connection's outcome is delivered — comes only to backends whose `declares_link()` is true.
         _link_sink: Option<LinkSink>,
         control: Option<&ControlEndpoint>,
@@ -514,7 +587,7 @@ pub trait AgentHarness: Send + Sync {
         &self,
         _command: &AgentLaunch,
         _cwd: &std::path::Path,
-        _session_id: Uuid,
+        _session_id: &SessionId,
     ) -> Vec<OutputEvent> {
         Vec::new()
     }
@@ -534,7 +607,7 @@ pub trait AgentHarness: Send + Sync {
         &self,
         _agent_id: AgentId,
         _child_pid: u32,
-        _expected_sid: Uuid,
+        _expected_sid: SessionId,
     ) -> Option<Box<dyn SessionIdSource>> {
         None
     }

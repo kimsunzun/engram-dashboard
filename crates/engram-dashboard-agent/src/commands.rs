@@ -4270,6 +4270,7 @@ mod tests {
 
     use super::*;
     use crate::launch::{notice_row, BlockReason, Reason};
+    use crate::session_id::SessionId;
 
     /// Fake manager — ★neither a process nor a PTY★. If this harness does not stand, T-1 is broken.
     #[derive(Default)]
@@ -4591,7 +4592,7 @@ mod tests {
             let mut profile = profile;
             profile.display_name = Some(name.to_string());
             if resumable {
-                profile.backend_session_id = Some(uuid::Uuid::new_v4());
+                profile.backend_session_id = Some(SessionId::from(uuid::Uuid::new_v4()));
             }
             self.profiles.lock().unwrap().insert(id, profile);
             self.rows.lock().unwrap().push(AgentRosterRow {

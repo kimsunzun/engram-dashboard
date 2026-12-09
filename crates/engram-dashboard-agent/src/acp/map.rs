@@ -47,7 +47,7 @@ const MCP_TOOL_PREFIX: &str = "mcp__";
 /// How a prompt response's `usage` becomes [`OutputEvent::Usage`]`.input_tokens` — the harness declares it.
 // ADR-0475: token parity — the shown input number keeps its meaning per harness when its chat moves to ACP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InputTokens {
+pub enum InputTokens {
     /// `inputTokens` as the adapter sent it.
     AsSent,
     /// `inputTokens + cachedReadTokens + cachedWriteTokens` — the full prompt, for an adapter whose `inputTokens` leaves the
@@ -86,6 +86,7 @@ pub(crate) struct Mapper {
 }
 
 impl Mapper {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self::default()
     }

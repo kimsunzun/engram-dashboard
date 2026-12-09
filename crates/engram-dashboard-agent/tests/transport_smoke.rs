@@ -74,6 +74,7 @@ fn transport_open_input_resize_shutdown() {
         env: vec![],
         cwd: PathBuf::from("."),
         console_line: None,
+        env_remove: Vec::new(),
     };
     let (transport, _child_pid) = PtyTransport::open(&spec, 80, 24).expect("open failed");
 
@@ -144,6 +145,7 @@ fn pty_input_queue_preserves_fifo_order() {
         env: vec![],
         cwd: PathBuf::from("."),
         console_line: None,
+        env_remove: Vec::new(),
     };
     let (transport, _pid) = PtyTransport::open(&spec, 80, 24).expect("open failed");
     let core = Arc::new(OutputCore::new(
@@ -207,6 +209,7 @@ fn pty_input_queue_refuses_overflow_and_writes_after_shutdown() {
         env: vec![],
         cwd: PathBuf::from("."),
         console_line: None,
+        env_remove: Vec::new(),
     };
     let (transport, _pid) = PtyTransport::open(&spec, 80, 24).expect("open failed");
     let core = Arc::new(OutputCore::new(

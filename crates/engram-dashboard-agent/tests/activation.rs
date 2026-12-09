@@ -35,6 +35,7 @@ use engram_dashboard_agent::profile::{
     AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, ProfileStore, RestoreOutcome,
     SpawnMode,
 };
+use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo, AgentStatus, ControlChannel, ControlEndpoint, InputOrigin,
@@ -503,7 +504,7 @@ fn user_kill_then_reactivate_finds_profile_and_resumes() {
     //   auto_restore=true observes the kill reaping's downgrade.
     let sid = Uuid::new_v4();
     let mut seeded = profile.clone();
-    seeded.backend_session_id = Some(sid);
+    seeded.backend_session_id = Some(SessionId::from(sid));
     seeded.auto_restore = true;
     profiles.try_upsert(seeded.clone()).expect("store succeeds");
 
@@ -537,7 +538,7 @@ fn user_kill_then_reactivate_finds_profile_and_resumes() {
     );
     assert_eq!(
         profiles.get(id).and_then(|p| p.backend_session_id),
-        Some(sid),
+        Some(SessionId::from(sid)),
         "backend_session_id was lost by a user kill — reactivation cannot resume (ADR-0083 regression)"
     );
 
@@ -804,7 +805,7 @@ fn a_fresh_spawn_persists_no_session_id_and_moves_the_old_handle_to_history() {
         false,
     );
     let claude_old = Uuid::new_v4();
-    claude.backend_session_id = Some(claude_old);
+    claude.backend_session_id = Some(SessionId::from(claude_old));
 
     for p in [&codex, &claude] {
         if let Ok(outcome) = manager.spawn_agent(p, SpawnMode::Fresh) {
@@ -837,7 +838,7 @@ fn a_fresh_spawn_persists_no_session_id_and_moves_the_old_handle_to_history() {
         "a Fresh spawn wrote a session id into the registry — persisting is the first submission's job (ADR-0226)"
     );
     assert!(
-        got.old_session_ids.contains(&claude_old),
+        got.old_session_ids.contains(&SessionId::from(claude_old)),
         "the old handle did not go into history — spawn died before the clearing point and the assertion above idles"
     );
     let on_disk = store
@@ -866,7 +867,7 @@ fn fresh_claude_spec_carries_the_minted_session_id() {
                 .expect("a native launch"),
             &command,
             SpawnMode::Fresh,
-            Some(minted),
+            Some(minted.clone()),
             None,
             std::env::temp_dir(),
             vec![],
@@ -882,7 +883,7 @@ fn fresh_claude_spec_carries_the_minted_session_id() {
             .unwrap_or_else(|| panic!("{command:?}: no `--session-id`: {:?}", spec.args));
         assert_eq!(
             spec.args.get(at + 1),
-            Some(&minted.to_string()),
+            Some(&minted.as_str().to_owned()),
             "{command:?}: the drawn value was not put in: {:?}",
             spec.args
         );
@@ -1059,7 +1060,7 @@ fn uuid_after(line: &str, flag: &str) -> Option<Uuid> {
     words.next().and_then(|w| Uuid::parse_str(w).ok())
 }
 
-fn stored_on_disk(store: &FileProfileStore, id: AgentId) -> Option<Uuid> {
+fn stored_on_disk(store: &FileProfileStore, id: AgentId) -> Option<SessionId> {
     store
         .load()
         .into_iter()
@@ -1085,7 +1086,7 @@ fn d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission() {
     let (fake_dir, args_log) = fake_claude_dir("d1");
     let (mut profile, cwd) = claude_on_fake_path("d1-claude", &fake_dir);
     let garbage = Uuid::new_v4();
-    profile.backend_session_id = Some(garbage);
+    profile.backend_session_id = Some(SessionId::from(garbage));
     let id = profile.id;
     profiles
         .try_upsert(profile.clone())
@@ -1113,7 +1114,7 @@ fn d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission() {
     );
     assert_eq!(
         profiles.get(id).and_then(|p| p.backend_session_id),
-        Some(garbage),
+        Some(SessionId::from(garbage)),
         "Phase A's resume failure does not touch the handle"
     );
 
@@ -1145,7 +1146,7 @@ fn d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission() {
         "the drawn id was written into the registry before submission"
     );
     assert!(
-        got.old_session_ids.contains(&garbage),
+        got.old_session_ids.contains(&SessionId::from(garbage)),
         "the garbage id did not go into history"
     );
     assert_eq!(
@@ -1166,12 +1167,12 @@ fn d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission() {
         .expect("submit");
     assert_eq!(
         profiles.get(id).and_then(|p| p.backend_session_id),
-        Some(minted),
+        Some(SessionId::from(minted)),
         "the drawn id is not in the registry even after the first submission — the latch was not put on the session or the offer was missing"
     );
     assert_eq!(
         stored_on_disk(&store, id),
-        Some(minted),
+        Some(SessionId::from(minted)),
         "the drawn id is not on disk even after the first submission"
     );
     // The spawn-time snapshot's Running is always true on a link without a connection axis, so check separately whether the fake is

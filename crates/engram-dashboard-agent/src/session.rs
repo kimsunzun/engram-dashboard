@@ -1223,6 +1223,7 @@ mod tests {
             env: vec![],
             cwd: PathBuf::from("."),
             console_line: None,
+            env_remove: Vec::new(),
         };
         // json mode = structured carrier → structured=true injected into StdioTransport (in production the backend building that link
         //   puts in the same value — ADR-0191).

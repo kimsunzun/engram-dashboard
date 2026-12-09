@@ -21,6 +21,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::backend::SessionIdSink;
+use crate::session_id::SessionId;
 use crate::session_tracker::{SessionIdPoll, SessionIdSource};
 use crate::types::{AgentId, ControlEndpoint};
 use held_file::LockLayout;
@@ -118,13 +119,15 @@ pub struct PidJson {
 }
 
 impl PidJson {
-    /// The observer of one incarnation. `None` = the folder cannot be named (no home) — not an observation target.
+    /// The observer of one incarnation. `None` = not an observation target: the folder cannot be named (no home), or the id
+    ///   handed over is not a UUID, which no session file can name ([`parse_session_json`]).
     pub fn session_id_source(
         &self,
         agent_id: AgentId,
         child_pid: u32,
-        expected_sid: Uuid,
+        expected_sid: SessionId,
     ) -> Option<Box<dyn SessionIdSource>> {
+        let expected_sid = expected_sid.as_uuid()?;
         let dir = our_dir(&self.dir_env, &self.dir_default)?.join(&self.subdir);
         Some(Box::new(PidJsonSource::new(
             dir,
@@ -145,12 +148,15 @@ const READ_RETRIES: u32 = 3;
 #[derive(Debug)]
 struct SessionFile {
     pid: Option<u32>,
-    session_id: Option<Uuid>,
+    session_id: Option<SessionId>,
 }
 
-/// A JSON object with an optional `pid` (a `u32`) and an optional `field` (a UUID string). Other keys are not read
-///   whatever their type (claude's `version` and `updatedAt` included); a wrong-typed `pid` or `field` makes the whole file
-///   unreadable (`None`).
+/// A JSON object with an optional `pid` (a `u32`) and an optional `field` (a UUID string, read back in its canonical form).
+///   Other keys are not read whatever their type (claude's `version` and `updatedAt` included); a wrong-typed `pid` or a
+///   `field` that is not a UUID makes the whole file unreadable (`None`).
+/// ★The id stays a UUID★: a recorded id goes back into the harness's argv on resume, which a Windows console launch hands to
+///   cmd.exe unescaped (claude's `console_command`); a UUID holds none of the characters cmd.exe interprets.
+// ADR-0475 decision 9
 fn parse_session_json(bytes: &[u8], field: &str) -> Option<SessionFile> {
     let Value::Object(map) = serde_json::from_slice::<Value>(bytes).ok()? else {
         return None;
@@ -158,7 +164,11 @@ fn parse_session_json(bytes: &[u8], field: &str) -> Option<SessionFile> {
     let typed = |key: &str| map.get(key).filter(|value| !value.is_null()).cloned();
     Some(SessionFile {
         pid: typed("pid").map(serde_json::from_value).transpose().ok()?,
-        session_id: typed(field).map(serde_json::from_value).transpose().ok()?,
+        session_id: typed(field)
+            .map(serde_json::from_value::<Uuid>)
+            .transpose()
+            .ok()?
+            .map(SessionId::from),
     })
 }
 
@@ -194,11 +204,11 @@ pub(crate) fn resolve_in_dir(
     dir: &Path,
     field: &str,
     child_pid: u32,
-    expected: Uuid,
+    expected: &SessionId,
 ) -> ResolveOutcome {
     let direct = dir.join(format!("{child_pid}.json"));
     if let Some(sf) = read_session_path(&direct, field) {
-        if sf.session_id == Some(expected) {
+        if sf.session_id.as_ref() == Some(expected) {
             return ResolveOutcome::DirectMatch { pid: child_pid };
         }
     }
@@ -210,7 +220,7 @@ pub(crate) fn resolve_in_dir(
                 continue;
             }
             if let Some(sf) = read_session_path(&path, field) {
-                if sf.session_id == Some(expected) {
+                if sf.session_id.as_ref() == Some(expected) {
                     if let Some(pid) = sf.pid {
                         return ResolveOutcome::ScanMatch { pid };
                     }
@@ -231,15 +241,17 @@ pub(crate) struct PidJsonSource {
     agent_id: AgentId,
     child_pid: u32,
     /// The sid we first assigned — the key of PID learning (scan).
-    expected_sid: Uuid,
+    expected_sid: SessionId,
     /// The actual file PID learned through the PID shim bypass. None means not yet resolved.
     pub(crate) resolved_pid: Option<u32>,
     /// The sid last observed (initially = `expected_sid`) — a difference from it counts as a change.
-    last_seen_sid: Uuid,
+    last_seen_sid: SessionId,
     attempts: u32,
 }
 
 impl PidJsonSource {
+    /// `expected_sid` is a UUID because a session file names its session only by one ([`parse_session_json`]); it is kept in
+    ///   the canonical form the file values are read in, so a hand-edited spelling still matches.
     pub(crate) fn new(
         dir: PathBuf,
         field: String,
@@ -247,14 +259,15 @@ impl PidJsonSource {
         child_pid: u32,
         expected_sid: Uuid,
     ) -> Self {
+        let expected_sid = SessionId::from(expected_sid);
         Self {
             dir,
             field,
             agent_id,
             child_pid,
+            last_seen_sid: expected_sid.clone(),
             expected_sid,
             resolved_pid: None,
-            last_seen_sid: expected_sid,
             attempts: 0,
         }
     }
@@ -266,16 +279,16 @@ impl SessionIdSource for PidJsonSource {
             // ── PID not yet resolved: try to resolve ──
             None => {
                 self.attempts += 1;
-                match resolve_in_dir(&self.dir, &self.field, self.child_pid, self.expected_sid) {
+                match resolve_in_dir(&self.dir, &self.field, self.child_pid, &self.expected_sid) {
                     ResolveOutcome::DirectMatch { pid } => {
                         self.resolved_pid = Some(pid);
-                        self.last_seen_sid = self.expected_sid;
+                        self.last_seen_sid = self.expected_sid.clone();
                         tracing::info!(agent = %self.agent_id, pid, "session_tracker: PID matched directly (no shim)");
                         SessionIdPoll::Unchanged
                     }
                     ResolveOutcome::ScanMatch { pid } => {
                         self.resolved_pid = Some(pid);
-                        self.last_seen_sid = self.expected_sid;
+                        self.last_seen_sid = self.expected_sid.clone();
                         // Early detection of a broken assumption (H-1.1): our child PID differs from the file PID = shim.
                         tracing::warn!(
                             agent = %self.agent_id,
@@ -313,14 +326,14 @@ impl SessionIdSource for PidJsonSource {
                     return SessionIdPoll::Unchanged;
                 };
                 if current != self.last_seen_sid {
-                    let old = self.last_seen_sid;
-                    self.last_seen_sid = current;
+                    // The ids are peer text: their Debug prints the length only (ADR-0475 decision 9).
                     tracing::info!(
                         agent = %self.agent_id,
-                        %old,
-                        new = %current,
+                        old = ?self.last_seen_sid,
+                        new = ?current,
                         "session_tracker: session id change detected (/clear etc.)"
                     );
+                    self.last_seen_sid = current.clone();
                     SessionIdPoll::Changed(current)
                 } else {
                     SessionIdPoll::Unchanged
@@ -424,7 +437,10 @@ mod tests {
         let sid = Uuid::new_v4();
         let json = format!(r#"{{"pid":7,"sid":"{sid}","other":[1]}}"#);
         let file = parse_session_json(json.as_bytes(), "sid").expect("parsed");
-        assert_eq!((file.pid, file.session_id), (Some(7), Some(sid)));
+        assert_eq!(
+            (file.pid, file.session_id),
+            (Some(7), Some(SessionId::from(sid)))
+        );
         let other = parse_session_json(json.as_bytes(), "sessionId").expect("parsed");
         assert_eq!(other.session_id, None, "another field name reads nothing");
         for bad in [r#"{"pid":"7"}"#, r#"{"sid":7}"#, "[1]", "not json"] {
@@ -432,15 +448,33 @@ mod tests {
         }
     }
 
+    /// ★The session id of a session file is a UUID, read back canonical★ — any other string makes the file unreadable, so a
+    ///   recorded id never holds a character cmd.exe interprets; a hand-edited UUID spelling reads as the drawn one.
+    // ADR-0475 decision 9
+    #[test]
+    fn a_session_file_whose_id_is_not_a_uuid_is_unreadable() {
+        for bad in [
+            r#"{"pid":7,"sid":"sess-7 & calc"}"#,
+            r#"{"pid":7,"sid":"%PATH%"}"#,
+            r#"{"pid":7,"sid":""}"#,
+        ] {
+            assert!(parse_session_json(bad.as_bytes(), "sid").is_none(), "{bad}");
+        }
+        let sid = Uuid::new_v4();
+        let upper = format!(r#"{{"pid":7,"sid":"{}"}}"#, sid.to_string().to_uppercase());
+        let file = parse_session_json(upper.as_bytes(), "sid").expect("parsed");
+        assert_eq!(file.session_id, Some(SessionId::from(sid)));
+    }
+
     #[test]
     fn the_pid_json_source_reads_under_the_variable_and_subfolder_with_its_field() {
         let dir = std::env::temp_dir().join(format!("engram-pid-json-{}", Uuid::new_v4().simple()));
         let sessions = dir.join("runs");
         fs::create_dir_all(&sessions).unwrap();
-        let sid = Uuid::new_v4();
+        let sid = SessionId::from(Uuid::new_v4());
         fs::write(
             sessions.join("41.json"),
-            format!(r#"{{"pid":41,"current":"{sid}"}}"#),
+            format!(r#"{{"pid":41,"current":"{}"}}"#, sid.as_str()),
         )
         .unwrap();
         let env_name = format!("ENGRAM_TEST_PID_JSON_{}", Uuid::new_v4().simple());
@@ -455,10 +489,10 @@ mod tests {
             .session_id_source(Uuid::new_v4(), 41, sid)
             .expect("a folder");
         assert_eq!(source.poll(), SessionIdPoll::Unchanged);
-        let next = Uuid::new_v4();
+        let next = SessionId::from(Uuid::new_v4());
         fs::write(
             sessions.join("41.json"),
-            format!(r#"{{"pid":41,"current":"{next}"}}"#),
+            format!(r#"{{"pid":41,"current":"{}"}}"#, next.as_str()),
         )
         .unwrap();
         assert_eq!(source.poll(), SessionIdPoll::Changed(next));

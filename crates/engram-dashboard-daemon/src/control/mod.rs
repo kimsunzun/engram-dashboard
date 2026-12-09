@@ -604,10 +604,12 @@ mod tests {
                 accepts_mcp_config: accepts_mcp_config(
                     engram_dashboard_agent::backend::native::native_harness(&command)
                         .expect("a native launch"),
+                    &command,
                 ),
                 writes_mcp_config_file: writes_mcp_config_file(
                     engram_dashboard_agent::backend::native::native_harness(&command)
                         .expect("a native launch"),
+                    &command,
                 ),
                 uses_mail: uses_mail(
                     engram_dashboard_agent::backend::native::native_harness(&command)
@@ -676,10 +678,12 @@ mod tests {
             accepts_mcp_config: accepts_mcp_config(
                 engram_dashboard_agent::backend::native::native_harness(&command)
                     .expect("a native launch"),
+                &command,
             ),
             writes_mcp_config_file: writes_mcp_config_file(
                 engram_dashboard_agent::backend::native::native_harness(&command)
                     .expect("a native launch"),
+                &command,
             ),
             uses_mail: uses_mail(
                 engram_dashboard_agent::backend::native::native_harness(&command)
@@ -752,7 +756,7 @@ mod tests {
             .build_spec(
                 &AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
                 SpawnMode::Fresh,
-                Some(id),
+                Some(engram_dashboard_agent::session_id::SessionId::from(id)),
                 None,
                 PathBuf::from("."),
                 profile_env,

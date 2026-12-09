@@ -136,6 +136,7 @@ fn spec(program: &str, args: &[&str]) -> CommandSpec {
         env: vec![],
         cwd: PathBuf::from("."),
         console_line: None,
+        env_remove: Vec::new(),
     }
 }
 

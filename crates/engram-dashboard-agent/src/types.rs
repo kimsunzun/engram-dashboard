@@ -454,6 +454,11 @@ pub struct CommandSpec {
     ///   starts it; the pipe transports refuse it (`transport::spawn::spawn_piped`).
     pub console_line: Option<String>,
     pub env: Vec<(String, String)>,
+    /// Variables removed from the environment the child inherits, before `env` is applied — so a key `env` sets is kept.
+    ///   Applied at process creation on both spawn paths (`transport::spawn::spawn_piped`, the PTY transport's builder), which
+    ///   is also the environment the program is resolved in.
+    // ADR-0475 decision 3
+    pub env_remove: Vec<String>,
     pub cwd: std::path::PathBuf,
 }
 
@@ -475,6 +480,7 @@ impl CommandSpec {
             args,
             console_line,
             env,
+            env_remove: Vec::new(),
             cwd,
         }
     }

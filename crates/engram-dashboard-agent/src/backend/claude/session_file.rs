@@ -21,9 +21,8 @@
 
 use std::path::PathBuf;
 
-use uuid::Uuid;
-
 use crate::mechanisms::PidJsonSource;
+use crate::session_id::SessionId;
 use crate::session_tracker::{SessionIdPoll, SessionIdSource};
 use crate::types::AgentId;
 
@@ -38,8 +37,10 @@ fn sessions_dir() -> Option<PathBuf> {
 pub(super) struct ClaudeSessionIdSource(PidJsonSource);
 
 impl ClaudeSessionIdSource {
-    /// `None` = the sessions directory was not found → this incarnation is not an observation target (no damage).
-    pub(super) fn new(agent_id: AgentId, child_pid: u32, expected_sid: Uuid) -> Option<Self> {
+    /// `None` = not an observation target (no damage): the sessions directory was not found, or the id is not a UUID — claude
+    ///   is handed only a UUID (`build_spec` refuses any other), so no session file names another.
+    pub(super) fn new(agent_id: AgentId, child_pid: u32, expected_sid: SessionId) -> Option<Self> {
+        let expected_sid = expected_sid.as_uuid()?;
         Some(Self(PidJsonSource::new(
             sessions_dir()?,
             SESSION_ID_FIELD.to_owned(),
@@ -61,6 +62,8 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
+    use uuid::Uuid;
+
     use super::*;
     use crate::mechanisms::{resolve_in_dir, ResolveOutcome, MAX_RESOLVE_ATTEMPTS};
 
@@ -71,28 +74,32 @@ mod tests {
         dir
     }
 
-    fn write_session(dir: &Path, pid: u32, sid: Uuid) {
+    fn write_session(dir: &Path, pid: u32, sid: &SessionId) {
+        write_session_text(dir, pid, sid.as_str());
+    }
+
+    fn write_session_text(dir: &Path, pid: u32, sid: &str) {
         let json = format!(r#"{{"pid":{pid},"sessionId":"{sid}","status":"idle"}}"#);
         fs::write(dir.join(format!("{pid}.json")), json).unwrap();
     }
 
-    fn source_in(dir: &Path, child_pid: u32, sid: Uuid) -> ClaudeSessionIdSource {
+    fn source_in(dir: &Path, child_pid: u32, sid: SessionId) -> ClaudeSessionIdSource {
         ClaudeSessionIdSource(PidJsonSource::new(
             dir.to_path_buf(),
             SESSION_ID_FIELD.to_owned(),
             Uuid::new_v4(),
             child_pid,
-            sid,
+            sid.as_uuid().expect("a drawn id"),
         ))
     }
 
     #[test]
     fn resolve_direct_match() {
         let dir = temp_dir("direct");
-        let sid = Uuid::new_v4();
-        write_session(&dir, 1000, sid);
+        let sid = SessionId::from(Uuid::new_v4());
+        write_session(&dir, 1000, &sid);
         assert_eq!(
-            resolve_in_dir(&dir, SESSION_ID_FIELD, 1000, sid),
+            resolve_in_dir(&dir, SESSION_ID_FIELD, 1000, &sid),
             ResolveOutcome::DirectMatch { pid: 1000 }
         );
         let _ = fs::remove_dir_all(&dir);
@@ -101,11 +108,11 @@ mod tests {
     #[test]
     fn resolve_scan_match_on_pid_shim() {
         let dir = temp_dir("scan");
-        let sid = Uuid::new_v4();
+        let sid = SessionId::from(Uuid::new_v4());
         // Our child_pid is 2000, but the actual file exists under another PID (3000) with our sid (shim).
-        write_session(&dir, 3000, sid);
+        write_session(&dir, 3000, &sid);
         assert_eq!(
-            resolve_in_dir(&dir, SESSION_ID_FIELD, 2000, sid),
+            resolve_in_dir(&dir, SESSION_ID_FIELD, 2000, &sid),
             ResolveOutcome::ScanMatch { pid: 3000 }
         );
         let _ = fs::remove_dir_all(&dir);
@@ -115,7 +122,7 @@ mod tests {
     fn resolve_not_found() {
         let dir = temp_dir("notfound");
         assert_eq!(
-            resolve_in_dir(&dir, SESSION_ID_FIELD, 1, Uuid::new_v4()),
+            resolve_in_dir(&dir, SESSION_ID_FIELD, 1, &SessionId::from(Uuid::new_v4())),
             ResolveOutcome::NotFound
         );
         let _ = fs::remove_dir_all(&dir);
@@ -124,8 +131,8 @@ mod tests {
     #[test]
     fn poll_detects_sid_change() {
         let dir = temp_dir("change");
-        let sid1 = Uuid::new_v4();
-        write_session(&dir, 1000, sid1);
+        let sid1 = SessionId::from(Uuid::new_v4());
+        write_session(&dir, 1000, &sid1);
 
         let mut source = source_in(&dir, 1000, sid1);
 
@@ -135,18 +142,49 @@ mod tests {
         assert_eq!(source.0.resolved_pid, Some(1000));
 
         // /clear simulation — replace the sessionId of the same PID's file
-        let sid2 = Uuid::new_v4();
-        write_session(&dir, 1000, sid2);
+        let sid2 = SessionId::from(Uuid::new_v4());
+        write_session(&dir, 1000, &sid2);
 
         assert_eq!(source.poll(), SessionIdPoll::Changed(sid2));
         assert_eq!(source.poll(), SessionIdPoll::Unchanged);
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// ★A sessionId that is not a UUID is never recorded★ — the file reads as unreadable, so the drift observer reports no
+    ///   change and nothing reaches the profile (a recorded id goes into claude's `--resume` argv on the next start).
+    // ADR-0475 decision 9
+    #[test]
+    fn a_non_uuid_session_id_in_the_session_file_is_ignored() {
+        let dir = temp_dir("non-uuid");
+        let sid = SessionId::from(Uuid::new_v4());
+        write_session(&dir, 1000, &sid);
+        let mut source = source_in(&dir, 1000, sid);
+        assert_eq!(source.poll(), SessionIdPoll::Unchanged);
+        assert_eq!(source.0.resolved_pid, Some(1000));
+
+        write_session_text(&dir, 1000, "sess & calc");
+        assert_eq!(source.poll(), SessionIdPoll::Unchanged);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// ★A hand-edited spelling of the handed-over UUID still finds its file★ — claude writes the canonical form it was given,
+    ///   and the observer compares canonical forms.
+    #[test]
+    fn a_hand_edited_uuid_spelling_matches_the_canonical_file() {
+        let dir = temp_dir("spelling");
+        let sid = Uuid::new_v4();
+        write_session(&dir, 1000, &SessionId::from(sid));
+        let edited = SessionId::parse(sid.to_string().to_uppercase()).unwrap();
+        let mut source = source_in(&dir, 1000, edited);
+        assert_eq!(source.poll(), SessionIdPoll::Unchanged);
+        assert_eq!(source.0.resolved_pid, Some(1000));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn poll_degrades_after_max_attempts() {
         let dir = temp_dir("degrade");
-        let mut source = source_in(&dir, 1, Uuid::new_v4());
+        let mut source = source_in(&dir, 1, SessionId::from(Uuid::new_v4()));
         for _ in 0..MAX_RESOLVE_ATTEMPTS - 1 {
             assert_eq!(source.poll(), SessionIdPoll::Unchanged);
         }

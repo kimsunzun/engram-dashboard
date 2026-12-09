@@ -272,6 +272,7 @@ pub(super) fn accepts_skill_name(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::backend::CallCtx;
+    use crate::session_id::SessionId;
 
     use std::cell::Cell;
 
@@ -950,7 +951,7 @@ mod tests {
                 &command(output_format),
                 mode,
                 None,
-                Some(SID),
+                Some(SessionId::from(SID)),
                 work(),
                 Vec::new(),
                 control,

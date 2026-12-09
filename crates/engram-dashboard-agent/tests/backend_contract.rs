@@ -453,12 +453,12 @@ fn assert_declared(name: &str, b: &'static dyn AgentHarness, sample: &AgentLaunc
             "{name}: supports_control_channel"
         );
         assert_eq!(
-            b.accepts_mcp_config(),
+            b.accepts_mcp_config(row_sample),
             d.accepts_mcp_config,
             "{name}: accepts_mcp_config"
         );
         assert_eq!(
-            b.writes_mcp_config_file(),
+            b.writes_mcp_config_file(row_sample),
             d.writes_mcp_config_file,
             "{name}: writes_mcp_config_file — if true, a plaintext token JSON is written to disk at every spawn"
         );

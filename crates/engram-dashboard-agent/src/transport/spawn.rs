@@ -247,6 +247,10 @@ pub(crate) fn spawn_piped(spec: &CommandSpec, what: &str) -> Result<PipedChild, 
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args);
     cmd.current_dir(&spec.cwd);
+    // ADR-0475 decision 3: removals before the sets, so a key the spec sets is kept.
+    for k in &spec.env_remove {
+        cmd.env_remove(k);
+    }
     for (k, v) in &spec.env {
         cmd.env(k, v);
     }
@@ -635,11 +639,104 @@ mod tests {
             console_line: Some("/d /s /c \"exit\"".into()),
             env: Vec::new(),
             cwd: std::path::PathBuf::from("."),
+            env_remove: Vec::new(),
         };
         let Err(PtyError::SpawnFailed(reason)) = spawn_piped(&spec, "probe") else {
             panic!("a console-line spec started through the pipes");
         };
         assert!(reason.contains("console line"), "{reason}");
+    }
+
+    /// What a piped child started from `base` prints for the one variable `key` — the child prints that variable only, never
+    ///   its whole environment (which holds this process's credentials): `set <key>` lists the names starting with `key`, and the
+    ///   test names are unique.
+    fn printed_in_piped_child(base: &CommandSpec, key: &str) -> String {
+        let (program, args) = if cfg!(windows) {
+            (
+                "cmd.exe",
+                vec![
+                    "/d".to_owned(),
+                    "/c".to_owned(),
+                    "set".to_owned(),
+                    key.to_owned(),
+                ],
+            )
+        } else {
+            ("printenv", vec![key.to_owned()])
+        };
+        let spec = CommandSpec {
+            program: program.into(),
+            args,
+            ..base.clone()
+        };
+        // The group is held until the child is reaped: dropping it ends the child.
+        let PipedChild {
+            mut child,
+            stdout,
+            group,
+            ..
+        } = spawn_piped(&spec, "probe").expect("spawn the variable printer");
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut stdout.expect("stdout"), &mut bytes).unwrap();
+        let _ = child.wait();
+        drop(group);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// ★A removal reaches the inherited environment, and a key the spec sets is kept★ — a variable of this process (the daemon's
+    ///   environment) is absent in the child once the spec removes it; one the spec both removes and sets arrives with the spec's
+    ///   value. Failure messages name the keys only.
+    // ADR-0475 decision 3
+    #[test]
+    fn a_removed_variable_is_absent_in_the_piped_child_unless_the_spec_sets_it() {
+        let tag = uuid::Uuid::new_v4().simple().to_string().to_uppercase();
+        let inherited = format!("ENGRAM_TEST_INHERITED_{tag}");
+        let kept = format!("ENGRAM_TEST_KEPT_{tag}");
+        std::env::set_var(&inherited, "from-daemon");
+        std::env::set_var(&kept, "from-daemon");
+        let base = CommandSpec {
+            program: String::new(),
+            args: Vec::new(),
+            console_line: None,
+            env: vec![(kept.clone(), "from-spec".to_owned())],
+            cwd: std::path::PathBuf::from("."),
+            env_remove: vec![inherited.clone(), kept.clone()],
+        };
+        let plain = CommandSpec {
+            env: Vec::new(),
+            env_remove: Vec::new(),
+            ..base.clone()
+        };
+        let premise = printed_in_piped_child(&plain, &inherited);
+        let removed = printed_in_piped_child(&base, &inherited);
+        let set = printed_in_piped_child(&base, &kept);
+        std::env::remove_var(&inherited);
+        std::env::remove_var(&kept);
+
+        let value_of = |printed: &str, key: &str| -> Option<String> {
+            if cfg!(windows) {
+                let prefix = format!("{key}=");
+                printed
+                    .lines()
+                    .find_map(|l| l.trim_end().strip_prefix(&prefix).map(str::to_owned))
+            } else {
+                printed.lines().next().map(|l| l.trim_end().to_owned())
+            }
+        };
+        assert_eq!(
+            value_of(&premise, &inherited).as_deref(),
+            Some("from-daemon"),
+            "the premise: {inherited} is inherited by a child that does not remove it"
+        );
+        assert!(
+            value_of(&removed, &inherited).is_none(),
+            "the removed variable {inherited} reached the child"
+        );
+        assert_eq!(
+            value_of(&set, &kept).as_deref(),
+            Some("from-spec"),
+            "the key the spec sets ({kept}) did not arrive with its value"
+        );
     }
 
     /// The early-return finder of the item above is not blind — it catches `return` and `let … else` and does not catch `if … else`.

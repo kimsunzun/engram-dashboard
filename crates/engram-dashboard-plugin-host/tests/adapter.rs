@@ -22,6 +22,7 @@ use engram_dashboard_agent::launch::{
     LaunchArtifacts, LaunchKit, LaunchPlan, SkillRef, StdLaunchFs,
 };
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
+use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::types::{ControlEndpoint, ToolGrant};
 use engram_dashboard_agent::usage::{
     ExitInfo, ProbeChild, ProbeCommand, ProbeEnv, ProbeError, ProbeSpawner, UsageProbe,
@@ -213,8 +214,8 @@ fn a_harness_the_guest_does_not_override_answers_from_its_manifest() {
     );
     assert!(
         !bare.supports_control_channel()
-            && !bare.accepts_mcp_config()
-            && !bare.writes_mcp_config_file()
+            && !bare.accepts_mcp_config(&command)
+            && !bare.writes_mcp_config_file(&command)
     );
     assert!(bare.reads_messages() && !bare.uses_mail());
 
@@ -251,7 +252,7 @@ fn a_harness_the_guest_does_not_override_answers_from_its_manifest() {
             &command,
             SpawnMode::Resume,
             None,
-            Some(sid),
+            Some(SessionId::from(sid)),
             cwd.clone(),
             vec![("PATH".into(), path)],
             None,
@@ -277,7 +278,7 @@ fn a_harness_the_guest_does_not_override_answers_from_its_manifest() {
     );
     assert!(bare.usage_probe(&ctx()).unwrap().is_none());
     assert!(bare
-        .session_id_source(Uuid::new_v4(), 1, Uuid::new_v4())
+        .session_id_source(Uuid::new_v4(), 1, SessionId::from(Uuid::new_v4()))
         .is_none());
     let view = bare.settings_view(&ctx()).unwrap().expect("a view");
     assert_eq!(view.backend(), "bare");
@@ -315,7 +316,11 @@ fn an_overriding_harness_still_takes_the_manifest_default_for_an_export_it_does_
         (Some("adapter-omitted"), Some("adapter-same-name"))
     );
     assert!(full.assigns_session_id(&terminal("full", &[])));
-    assert!(full.supports_control_channel() && full.writes_mcp_config_file() && full.uses_mail());
+    assert!(
+        full.supports_control_channel()
+            && full.writes_mcp_config_file(&terminal("full", &[]))
+            && full.uses_mail()
+    );
 }
 
 // ── materialize ────────────────────────────────────────────────────────────────────
@@ -513,7 +518,7 @@ fn terminal_launch_gets_placeholders_and_the_host_substitutes_them_and_adds_the_
         .build_spec(
             &terminal("full", &["--extra"]),
             SpawnMode::Fresh,
-            Some(sid),
+            Some(SessionId::from(sid)),
             None,
             cwd.clone(),
             vec![
@@ -582,7 +587,7 @@ fn terminal_launch_gets_placeholders_and_the_host_substitutes_them_and_adds_the_
         .build_spec(
             &terminal("full", &[]),
             SpawnMode::Resume,
-            Some(sid),
+            Some(SessionId::from(sid)),
             None,
             cwd,
             vec![(
@@ -710,7 +715,7 @@ fn a_nil_resume_id_is_fresh_only_for_a_held_file_harness() {
                 &terminal(id, &[]),
                 SpawnMode::Resume,
                 None,
-                Some(Uuid::nil()),
+                Some(SessionId::from(Uuid::nil())),
                 loaded.dir("nil-resume-cwd"),
                 vec![(
                     "ADAPTER_PROGRAM".into(),

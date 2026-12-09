@@ -633,7 +633,10 @@ fn l1_l2_l3_codex_json_fresh_then_changed_then_unchanged_resume() {
     println!("L1 answer: {answer}");
     // Printed before the asserts: the thread exists in `~/.codex` from this turn on, even if L1 fails below.
     if let Some(thread) = profiles.get(id).and_then(|p| p.backend_session_id) {
-        println!("L1 created codex thread {thread} in ~/.codex — removing it is the user's call");
+        println!(
+            "L1 created codex thread {} in ~/.codex — removing it is the user's call",
+            thread.as_str()
+        );
     }
     assert!(answer.contains("live-lib"), "L1: {answer}");
     assert!(answer.contains("live-folder"), "L1: {answer}");
@@ -653,7 +656,10 @@ fn l1_l2_l3_codex_json_fresh_then_changed_then_unchanged_resume() {
         .get(id)
         .and_then(|p| p.backend_session_id)
         .expect("L1's thread id was not persisted");
-    println!("L1 left codex thread {thread} in ~/.codex — removing it is the user's call");
+    println!(
+        "L1 left codex thread {} in ~/.codex — removing it is the user's call",
+        thread.as_str()
+    );
 
     // ── L2 ── L1's first echo recorded L1's hash.
     let stored = profiles.get(id).expect("profile");

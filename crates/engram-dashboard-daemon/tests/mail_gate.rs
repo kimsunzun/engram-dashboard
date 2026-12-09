@@ -514,10 +514,12 @@ async fn a_credential_minted_by_the_real_provision_path_is_refused_end_to_end() 
         accepts_mcp_config: accepts_mcp_config(
             engram_dashboard_agent::backend::native::native_harness(&command)
                 .expect("a native launch"),
+            &command,
         ),
         writes_mcp_config_file: writes_mcp_config_file(
             engram_dashboard_agent::backend::native::native_harness(&command)
                 .expect("a native launch"),
+            &command,
         ),
         uses_mail: uses_mail(
             engram_dashboard_agent::backend::native::native_harness(&command)
@@ -670,10 +672,12 @@ fn codex_mails_over_mcp_and_the_cli_mirror_closes() {
         accepts_mcp_config: accepts_mcp_config(
             engram_dashboard_agent::backend::native::native_harness(&command)
                 .expect("a native launch"),
+            &command,
         ),
         writes_mcp_config_file: writes_mcp_config_file(
             engram_dashboard_agent::backend::native::native_harness(&command)
                 .expect("a native launch"),
+            &command,
         ),
         uses_mail: uses_mail(
             engram_dashboard_agent::backend::native::native_harness(&command)

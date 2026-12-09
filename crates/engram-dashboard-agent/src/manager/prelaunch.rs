@@ -216,6 +216,7 @@ impl AgentManager {
 
 #[cfg(test)]
 mod tests {
+    use crate::session_id::SessionId;
     use std::collections::{HashMap, VecDeque};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -431,7 +432,7 @@ mod tests {
         locks_free: bool,
         reserved: bool,
         roster_epoch: Option<u32>,
-        roster_sid: Option<Uuid>,
+        roster_sid: Option<SessionId>,
         /// The number of control-channel issue requests so far.
         provisions: usize,
         live_session: bool,
@@ -775,7 +776,7 @@ mod tests {
         fn profile(self) -> AgentProfile {
             let mut p = profile_of(claude_chat(), golden_env());
             if matches!(self, Way::Resume) {
-                p.backend_session_id = Some(STORED_SID);
+                p.backend_session_id = Some(SessionId::from(STORED_SID));
             }
             p
         }
@@ -887,7 +888,7 @@ mod tests {
                 crate::backend::native::native_harness(&command).expect("a native launch"),
                 &command,
             ) {
-                p.backend_session_id = Some(STORED_SID);
+                p.backend_session_id = Some(SessionId::from(STORED_SID));
             }
             rig.manager.profiles.upsert(p.clone());
             let _ = rig.manager.activate_profile(&p, SpawnMode::Resume);
@@ -942,7 +943,7 @@ mod tests {
         let kits = ScriptedKits::new(Vec::new());
         let rig = kits.rig();
         let mut caller = profile_of(claude_chat(), golden_env());
-        caller.backend_session_id = Some(STORED_SID);
+        caller.backend_session_id = Some(SessionId::from(STORED_SID));
         rig.manager.profiles.upsert(caller.clone());
         let attached = attachments(false, &["/team/a.md"]);
         assert!(rig
@@ -975,7 +976,7 @@ mod tests {
         );
         assert_eq!(
             s.profile.backend_session_id,
-            Some(STORED_SID),
+            Some(SessionId::from(STORED_SID)),
             "not before session derivation (the Fresh clear)"
         );
 
@@ -1589,7 +1590,11 @@ mod tests {
             Some(s.epoch),
             "not prepared with this incarnation's marker"
         );
-        assert_eq!(s.roster_sid, Some(STORED_SID), "after the session-id clear");
+        assert_eq!(
+            s.roster_sid,
+            Some(SessionId::from(STORED_SID)),
+            "after the session-id clear"
+        );
         assert_eq!(s.provisions, 0, "after the control-channel issue");
         let _ = rig.spec();
     }
@@ -2292,7 +2297,8 @@ mod tests {
                 "backend::build_command_spec(",
                 "control_endpoint.clone(),&artifacts,&call)",
                 "self.probe_spec(&spec,&artifacts)?;",
-                "control_endpoint.as_ref(),&artifacts)?;",
+                "self.open_acp(",
+                "control_endpoint.as_ref(),&artifacts)",
                 "launch_lease:kit_guard.lease()",
                 "self.spawn_session(profile.id,spec,parts,epoch,seed_events,incarnation)?;",
                 "kit_guard.disarm();",
@@ -2314,8 +2320,8 @@ mod tests {
         );
         assert_eq!(
             spawn.matches("&artifacts").count(),
-            3,
-            "something other than assembly · probe · launch passes the materials"
+            4,
+            "something other than the assembly (chat launch or command) · probe · launch passes the materials"
         );
 
         // The prepare is called from the spawn path only, inside the launch's scope.
