@@ -8,21 +8,22 @@ Every modal in the frontend is hand-rolled (RestoreModal, the PC tab dialogs, th
 - Out: non-modal popovers and menus (UsageSlot's usage popup, SlotContextMenu, AgentMonitoringPicker) — they close on an outside press and are a separate pattern; the method-row batch apply (S37 follow-up).
 
 ## 3. Requirements
-- R1 One modal component: renders into the window top layer (portal to body) on the existing modal stack (only the top modal is interactive; the one beneath learns when it is on top again), dims the window, keeps Tab inside, pauses app shortcuts, stops events from reaching the slot beneath, returns focus to the opener on close, role dialog or alertdialog with labelled-by / described-by.
+- R1 One modal component: renders into the window top layer (portal to body) on the existing modal stack (only the top modal is interactive; the one beneath learns when it is on top again), dims the window, keeps Tab inside, pauses app shortcuts, stops events from reaching the slot beneath, role dialog or alertdialog with labelled-by / described-by.
+- R1b Focus return on close stays with the host that opened the modal.
 - R2 The caller decides what Esc and a backdrop press do (default: nothing) and where focus starts (default: the dialog box itself, so Enter / Space press no button).
 - R3 Input guard option (default off): for 1 s after the modal appears, after the window gains focus or becomes visible, and after it is on top again, clicks on its buttons (close included) and Esc do nothing; then they work normally. Convention: Firefox `security.dialog_enable_delay` = 1000 ms.
-- R4 The guard is on for the approval popup and the restore question (popups the user did not open), and for the PC confirm dialogs (new ID key, remove PC) and the add dialog, where it keeps their existing open / uncovered / window-to-front holds against a double-click on the opener. Only the add dialog's re-hold on ID change / box move goes (user 2026-12-09).
+- R4 The guard is on for the approval popup and the restore question only. The PC confirm / add / edit dialogs keep their own per-button holds exactly as shipped, except that the add dialog's re-hold on ID change / box move goes (user 2026-12-09).
 - R5 The approval popup drops its engage rule (pointer press / Tab before keys work); with the guard it behaves as R3.
 
 ## 4. Acceptance
 - AC1 A new modal needs no portal, stack, backdrop, trap or shortcut code of its own (the approval popup, restore question and PC dialogs contain none after the move).
 - AC2 Approval popup: a click on Allow / Deny / ✕ or Esc within 1 s of it appearing, or of the window coming to the front, does nothing; after 1 s each works; Enter does nothing while focus is on the dialog box.
-- AC3 Restore question: same guard.
+- AC3 Restore question: same guard; Esc and a backdrop press never close it, before or after the hold.
 - AC4 PC add dialog: changing the ID or the dialog moving does not lock [Add]; its open hold, its hold after a refusal and its hold when uncovered stay.
 - AC5 All behaviour the existing modal tests pin (stacking, top-again, focus return, Tab trap, inert, shortcut pause) still holds.
 
 ## 5. Open decisions
-- None for the user. Main defaults: (a) no layout-move hold inside modals (Chromium's move check dropped; user 「심플하게」) — buttons that shift with no attention event (refusal line, "more waiting", a gone question) are accepted; (b) the guard holds every button, the close button, Esc and a backdrop action alike — the confirm dialogs' Cancel is now held for 1 s too (one rule, safe side).
+- None for the user. Main defaults: (a) no layout-move hold inside modals (Chromium's move check dropped; user 「심플하게」) — buttons that shift with no attention event (refusal line, "more waiting", a gone question) are accepted; (b) the guard holds every button, the close button, Esc and a backdrop action alike in the two popups that use it.
 
 ## 6. Risks
 - Focus and key regressions in dialogs already shipped on master (S37) — covered by moving the existing tests, not rewriting them.
