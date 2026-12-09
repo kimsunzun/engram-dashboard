@@ -37,7 +37,6 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-171 | Agent input layer — urgent vs deferred system inputs (deferred ones ride the next input, no extra turn) | Main | Not started — separate topic (user 2026-11-19) |
 | T-190 | Heavy local test runs from several sessions on one PC collide — a machine-wide wait for full regressions | Minor feature · cleanup | Idea — user 2026-12-08 「그런 시스템은 나중에 생각할거긴함」; not designed |
 | T-189 | Dev apps from several worktrees cannot run at the same time — one dev identifier and one vite port | Minor feature · cleanup | Idea — user 2026-12-08 「여러개 트는 방법 한번 강구해야겠다」; not designed |
-| T-144 | Agent list row glyph `aria-label` reads the raw status (`Running` / `Reserved`) in Korean mode — intended? | Minor feature · cleanup | Question (user) · found 2026-11-30 by the S44 coder |
 | T-143 | The live codex/claude test lanes write their sessions into the user's real `~/.codex` / `~/.claude` | Minor feature · cleanup | Idea — run them with an isolated `CODEX_HOME` / config dir |
 | T-142 | Open branches that add or edit ADRs: convert them to the English ADR format after merging master (S43) | Minor feature · cleanup | Waiting for trigger — each such branch's master merge |
 | T-148 | Frontend module split | Main | Decision pending (user) — whether to do it and its scope (2026-08-26); do not start from another session |
@@ -60,7 +59,6 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-109 | The S25 library screen as a plugin-shaped extension (public surfaces only); a plugin system later | Main | Waiting for trigger — S25 client stage (steps 11–13 TRD) · user 2026-11-14 |
 | T-104 | Library file watcher — show files changed outside Engram without a refresh | Main | Deferred by the user (2026-11-11) — target = UI step 13 or later |
 | T-86 | Tray 「데몬 켜기」 reconnects but slots keep the daemon-down icon | Main | Deferred to the multi-daemon topic with the tray work (user 2026-11-10) |
-| T-85 | A new window starts a daemon the user stopped (boot start in every window) | Main | Closed by S53 (ADR-0442 — windows only attach; U3 `162db1b1`) |
 | T-84 | Update system — replace a version-mismatched daemon | Main | Not started — deferred by the user (ADR-0356) |
 | T-77 | LLM control — remaining gaps (moved from todo) | Main | Waiting for trigger — close each gap when its feature is touched |
 | T-75 | Criterion for separating the shell · webview inner structure (hexagonal, etc.) | Main | To do — after the preset topic (S25) |
@@ -83,45 +81,36 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-192 | A first large delivery to a freshly started pipe agent on a loaded machine can pass the 5 s input flush budget — error while the bytes still go out (retry may deliver twice) | Bug | Suspected, not measured — product decision if it matters (found by the S57 T-188 diagnosis) |
 | T-191 | A refused resume of terminal-mode claude is reported as success if claude takes over 3 s to exit | Bug | Measured idle: exits in 1.6–2.2 s (inside 3 s); under heavy load not measured — margin 0.8–1.4 s |
 | T-188 | Tests that time out or misread under local load (S55 QA 2026-12-07; S57 QA 2026-12-08) | Bug | All seven fixed in S57 (waits on progress, test-only seams); open: QA binding questions below |
-| T-169 | Flaky shell test `daemon_client::connection::tests::the_first_band_after_a_failed_launch_start_carries_its_cause` under workspace load (S55 QA) | Bug | Fixed in the harness (2026-12-06, reviewed, QA PASS) — the clock advance raced the retry gap's sleep |
 | T-168 | S55 tray follow-ups — open holds (unload design, sign-in edge cases, roaming profiles, notice form) | Main | U1–U4 implemented; U3/U4 tray-click checks deferred to the user checklist (`docs/unverified-tests.md`, user 2026-12-07); holds H1–H6, H8–H10 open (defaults applied); H11 closed (ADR-0470) |
 | T-167 | S54 flaky tests — four flakes fixed · open holds and leftovers | Bug | Holds open — two user decisions (late-birth residual, member-list rule) |
-| T-157 | Flaky Windows test `usage::scratch::tests::drop_retries_a_delete_that_fails_only_briefly` (master CI 2026-12-02) | Bug | Not started · seen once on master CI (attempt 2 green) |
 | T-151 | Replay · subscription leftovers — silent head truncation · `resume=false` · mobile sleep mode | Bug | Waiting for trigger — first observed truncation / mobile client |
 | T-150 | CI-only replay-order test failure recorded, not fixed (`subscribe_emits_…`); plus an observation-only record of two `stdio_…` smoke failures | Bug | Waiting for trigger — recurrence of the replay-order failure (no local repro) |
 | T-149 | Terminal dimension propagation — four send points with their own decisions | Bug | Waiting for trigger — folding the four send points / font settings |
 | T-124 | base `write_atomic` opens its temp with `File::create` — a link planted at the temp name is followed and its target truncated | Bug | Not started · pre-existing · found by the S25 step 9b U2a review |
 | T-123 | `LibraryService::rewrite_in` does not re-check the file before its write — an outside edit between its read and write is lost | Bug | Not started · pre-existing · found by the S25 step 9b TRD (R11) |
-| T-114 | Platform test `escape_reads_up_when_nobody_holds_it` reads the live Esc key state | Bug | Kept as is (user decision) — fails only while Esc is held; rerun it |
 | T-113 | Agent tree rename input may remount on every keystroke (suspected, pre-existing) | Bug | Open — not reproduced; found by S35 review |
 | T-111 | A stopping daemon releases its instance lock before its launch bodies finish — a successor's boot sweeps can remove an in-progress launch folder | Bug | Open — theoretical path, found in the S25 step 8 review |
 | T-78 | In-app codex terminal on codex 0.163.0 — alt-screen · mouse tracking (S21 TRD §6-F) | Bug | Open — user decision on the default |
 | T-45 | Duplicate spawn names · codex shown as claude | Bug | Deferred — bundled with the id switch |
 | T-39 | Dim failed/rejected usage values | Bug | Deferred — bundled with the usage work |
 | T-28 | Freshly spawned recipient does not submit the letter | Bug | Cause identified · not started |
-| T-25 | Main window misses the connection banner | Bug | Cause not identified |
 | T-41 | Esc does nothing during a hook in the first turn | Bug | Not started · reproduced 3/6 |
 | T-20 | Delete during wake-up → revives | Bug | Deferred |
 | T-21 | Agent started during shutdown is missed | Bug | Deferred — the gap grows from S25 step 8 |
 | T-30 | No `in_flight_targets` backstop | Bug | Registered preventively · follow-up = clear this axis (useless after S29 · amend ADR-0142 first) |
 | T-31 | Someone else delivers first → 「대기 중」 reply | Bug | Deferred |
 | T-32 | No serialization of registry broadcasts | Bug | Not started · T-16 is a prerequisite |
-| T-33 | `agents.json` new kind backward compatibility | Bug | Trigger presumed met · waiting for user judgment · A closes only the new edition's share |
+| T-33 | `agents.json` new kind backward compatibility | Bug | Decided 2026-12-10 (user) — skip unknown kinds on read, keep them on save; to implement |
 | T-19 | Mail CLI empty response = success | Bug | Deferred |
 | T-53 | Spawning — a grandchild that started before being put in the group | Bug | Not started · theoretical path |
 | T-54 | Four permanent `taskkill /T` callers | Bug | Not started · pre-existing risk · production caller gone (`TaskKiller` / `daemon_stop` removed in `3592a84d`, S36) — only QA and test callers remain |
 | T-55 | Atomic write ignores a folder sync failure and reports 「썼다」 | Porting | Ready to start — trigger fired (S42, `ce32a99b`); the gap is still there |
-| T-56 | Five codex terminal real-CLI contract tests fail | Bug | Start-screen wait raised 45 s → 120 s (`a55195b4`, user 2026-11-12); codex lane `backend_contract` 11/11 PASS at 120 s (S25 step 7 P5 QA) — whether to close is open |
 | T-57 | Late reap × failed activation → `auto_restore=true` on a dead agent | Bug | Not started · theoretical path · harmless for now because boot auto-restore is OFF |
 | T-58 | Menu-originated command · preset change failures are not shown on screen | Bug | Not started · pre-existing (frontend) |
-| T-59 | Flake where the Job member list does not become complete within 4 tries because of 「멤버 수 ≠ 명단 수」 | Bug | Not started · pre-existing (platform) · observed once in CI |
 | T-83 | Daemon test `ws_e2e case09_slow_consumer_closed_others_unaffected` fails intermittently | Bug | Watch — confirm with a rerun series (S42 `76ffce90` rewrote case09 into paced flood blocks) |
 | T-80 | A spewing agent shown in a slot makes the daemon close the connection on a full send queue → reconnect/replay storm | Bug | Not started · pre-existing · left out of 3-3 (replace-only scope, user 2026-11-10) |
 | T-94 | A claude that exits right after launch is answered "started" with no failure mark | Bug | Not started · known limit of S25 step 20 (ADR-0348 decision 6) |
-| T-95 | A pass-through `--settings` (or instructions / snapshot flag) in claude `extra_args` replaces the one Engram passes | Bug | Not started · pre-existing · found by S25 step 5 review |
 | T-96 | No cap on the number of claude `--add-dir` pairs vs the cmd.exe 8191-character line | Bug | Not started · theoretical path · found by S25 step 5 review |
-| T-101 | `path_is_cli_safe` does not refuse `!` — a path holding `!` is altered under cmd `DelayedExpansion` | Bug | Not started · pre-existing · theoretical path · found by S25 step 5 review · widened by S25 step 6 (`text_is_cli_safe`, codex cwd guard) |
-| T-102 | Codex pass-through `extra_args` are not guarded on the cmd line (odd `"` · cmd metachars) | Bug | Not started · pre-existing · recorded decision (S25 step 6 TRD R10) |
 | T-88 | Non-npm codex shims (pnpm · npm ≤ 6 · yarn v1) put `%*` inside `IF ( )` — an unquoted `)` in a `-c` line could break it | Bug | Unverified (from memory) · found by S25 step 6 review |
 | T-89 | Codex first-turn delivery is confirmed by the turn window, not by `clientUserMessageId` | Bug | Not started · theoretical path · found by S25 step 6 review |
 | T-90 | A mismatched-turnId echo on our thread consumes the codex first-turn report with `false` | Bug | Not started · theoretical path (safe direction) · found by S25 step 6 review |
@@ -144,7 +133,6 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-119 | A JSON array argument from Windows PowerShell 5.1 loses its inner quotes (CLI refuses it) | Bug | Not started · pre-existing · found by the step-10a live check |
 | T-118 | Improve the agent priming's content (10a only translates it) | Minor feature · cleanup | Decision pending (user) — trigger fired (step 10a frozen `9c47851d`; S25 merged `51c231f8`) |
 | T-116 | Drop the CI Hangul check (ADR-0383) once the English habit has settled | Minor feature · cleanup | Decision pending (user) — trigger fired (S25 merged `51c231f8`, 2026-11-26) |
-| T-100 | CLAUDE.md 「최소한만 막기」 — add 「그 밖의 막기는 실제로 불편이 생기면 그때 더한다.」 | Minor feature · cleanup | Decision pending (user) — trigger passed (CLAUDE.md revised since, e.g. `0527f0bc` · `cdd8aa09` · `25e10274`; the sentence is still missing) |
 | T-71 | Do not point at tracking numbers — just delete when resolved | Minor feature · cleanup | To do — later as an issue |
 | T-70 | Criterion for guessing the version ahead of a branch — 0.5.0 side if it is a feature | Minor feature · cleanup | To do — later as an issue |
 | T-69 | Step number convention — an S number for each new topic | Minor feature · cleanup | Partly done · remaining = minor commit prefixes |
@@ -448,14 +436,6 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Not checked:** whether the band's 「다시 연결」 (the frontend `DaemonControl.start()` path) clears the icon; whether master before S36 behaves the same (likely — S36 did not touch the tray or slots).
 - **Guess (unverified):** the tray start reattaches only the shell link (`attach_in_background`); the frontend's reconnect path that re-reads agents and slot state does not run.
 
-### T-85. A new window starts a daemon the user stopped (boot start in every window)
-- **Status:** Closed 2026-12-04 by S53 — the app process owns daemon start; windows only attach (ADR-0442, U3 `162db1b1`).
-- **Status:** deferred to the multi-daemon topic — user 2026-11-10: 「나중에 다중에이전트 선택할때 결정하는게 좋을듯? 일단은 이대로 유지하자」.
-- **Fact (code trace by the S36 PRD+TRD review, not run):** every window runs the boot start (`bootstrapDaemonIfNeeded` → `daemon_start` → `ensure_daemon`, which spawns a daemon when none runs). After a tray 「데몬 끄기」 or LLM `daemon.stop`, opening a popout claims the spare, the rebuilt spare boots, and a daemon starts again; the main window's link reattaches. Pre-existing on master.
-- **Decided but not landed:** ADR-0350 decision 5 (boot start in the main window only, R17) and decision 2's attach-after-failed-start (R15) were to land in S21 U5b-2; S36 replaced U5b-2 without them. R17 needs the listener single-flight (parked `4d25dfa7`, `tauriTransport.ts`) with it. R15 looks unnecessary — the boot pulls already create the handle (S21 U5b-1).
-- **Next:** decide in the multi-daemon topic which window or component owns starting a daemon.
-- **Related:** `docs/research/client-without-daemon-message-2026-11-07.md` — its open note leaves the multi-daemon "no daemon chosen" state to the multi-daemon PRD.
-
 ### T-84. Update system — replace a version-mismatched daemon
 - **Status:** not started — deferred by the user (2026-11-10: 「나중에 업데이트 시스템에서 자세히 다루면 될듯」).
 - **Fact:** on a version mismatch the app and the daemon do not talk; the band only informs and offers 「다시 연결」 (ADR-0356). The user stops the daemon themselves (tray 「데몬 끄기」 for an older daemon; a newer one from the newer app or the OS).
@@ -571,11 +551,6 @@ Full text before the simplification (investigation records · reverted attempts 
 
 ## Bug
 
-### T-169. Flaky shell test under workspace load — `the_first_band_after_a_failed_launch_start_carries_its_cause`
-- **Cause and fix (2026-12-06):** `advance_through_retries` waited for `searches() == n + 1 && sleepers() > 0`; the boot hold's 60 s timer already satisfies `sleepers() > 0` and `searches` counts up before the gap's sleep is armed, so the manual clock could be advanced before that sleep existed and the gap never fired (diagnosis: 5/100 isolated failures at HEAD, 5/5 with a 30 ms widening after the count; the fixed condition 100/100 and 20/20 widened). Fix = `ManualClock::sleeper_due_in(d)` (transport `testing.rs`) and the three `sleepers() > 0` waits in `connection/tests.rs` now wait for the gap's own sleep. Test harness only. The same race shape after a fixed real-time pause (`let_*_run` then `clock.advance`, ~11 sites in connection / shutdown / start tests) was not diagnosed — fix if one fails.
-- **Status:** Recorded 2026-12-06 by the S55 QA (round 2). In `cargo test --workspace -- --test-threads=4` the `lib_unit` test failed: `connection/tests.rs:116:9: not reached within 10 s: the next attempt's gap` (`wait_for` 10 s limit); 1687 passed, 1 failed. The same run's standalone `cargo test -p engram-dashboard --test lib_unit` passed (1688), and the base point 6215eb94 passed it with `--exact` (isolated, not under load). `src-tauri/src/daemon_client/**` is untouched by S55. Not re-run to pass (ADR-0038). Repro (may need load): `cargo test -p engram-dashboard --test lib_unit -- --exact daemon_client::connection::tests::the_first_band_after_a_failed_launch_start_carries_its_cause`. Fix at the root per the user's rule for flakes (S54).
-
-
 ### T-167. S54 flaky tests — holds and leftovers
 - **Status:** In progress · recorded 2026-12-05. Topic folder `docs/process/S54-flaky-tests/`. Items fixed: 1 `usage::process::tests::drop_kills_the_whole_tree` (recurrence after S45 / T-145) at the root by ADR-0454 (TRD `trd-tree-kill-wait.md`); 2 T-157 (`trd-scratch-drop-retry.md`); 3 the asset-library launch/folder/lib tests (`trd-asset-library-test-budgets.md`); 4 T-59, test side only (`trd-job-member-list.md`, production rule held below); the S53 branch's T-166 (the same recurrence) is closed by item 1 and was dropped at the merge.
 - **Hold (user decision, default applied):** ADR-0454 accepts that a process born after the kill's member listing and before `terminate` is killed but not waited for; it is only reported (`LateMember::Possible`). Alternative = treat growth as "exit not proven" (cost: every spawn during a kill waits the full caller budget).
@@ -586,13 +561,6 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Frontend suite under load (seen once, S37 U2b-P1 QA 2026-12-07, not investigated):** one full `npm test` failed 21 tests in 5 files — `src/components/layout/TabBar.test.tsx` (17, the "tab drag (OS drag source)" group: `Unable to find an element by: [data-testid="tab"]`), `RestoreModal.test.tsx`, `tabStrip/layout.test.ts` (width-cap invariant), `slot/UsageSlot.test.tsx` ("opening and closing the popup gives 0 queries"), `slot/chat/ToolGroupRow.test.tsx` (`Test timed out in 5000ms`). None of the files or their sources was in the change; the 5 files alone pass (261) on the change and on its base `046508b8`; the next full run passed 3140/3140.
 - **Asset-library wall-clock test budgets (S54 U3 survey, not seen failing):** ~30 tests in `crates/engram-dashboard-asset-library/src/{folder,launch,lib,ops,agent_edit}.rs` let unheld ops answer on real threads within a sub-second budget, assert an elapsed upper bound, or a charge lower bound after a sleep (list: S54 U3 diagnosis report). Fix with the U3 pattern (settled IO / `ScriptedSpawn`) when one fails. Also: `lib.rs` `a_first_scan_whose_wait_for_the_load_judgement_runs_out_records_nothing_and_goes_round` still passes if a run-out wait recorded `Ok` for every mount (pre-existing weak assertion).
 - **Not fixed 권장 (S54 U1 review):** list/pin error kinds are dropped (warning says only "coverage incomplete"); `kill` reads per-member facts (command line) under the mutex before `terminate`, latency unmeasured; the slow-exit test helpers discard the nested helper's stderr (a failed launch shows as a 10 s ready timeout); the helper pair is duplicated in platform and agent tests; the platform slow-exit test leaks its temp folder on panic; a member under another user's token (e.g. a sandbox) would make every drop wait the full 2 s (not observed).
-
-### T-157. Flaky Windows test `usage::scratch::tests::drop_retries_a_delete_that_fails_only_briefly`
-- **Status:** Not started · recorded 2026-12-02 by the tracking audit (S50).
-- **Seen:** master CI run 46736191426 attempt 1 (the S42 merge `ce32a99b`) failed it; attempt 2 was green. `crates/engram-dashboard-agent/src/usage/scratch.rs` was not changed by S42 (last touched by S38). Failure text verbatim: `panicked at crates\engram-dashboard-agent\src\usage\scratch.rs:260:9: still there after the lock was released`.
-- **Where:** `crates/engram-dashboard-agent/src/usage/scratch.rs` test `drop_retries_a_delete_that_fails_only_briefly` (`#[cfg(windows)]`) — it opens `held.txt` with share mode 0, a thread drops that handle after `sleep(40 ms)`, and the drop of `ScratchDir` must remove the folder through its `retry_busy` delete (`DELETE_RETRY`).
-- **Suspected cause (unverified):** on a loaded runner the thread's release can land after the drop's retry window ends, so the delete gives up while the file is still held.
-- **Next:** reproduce under load first; do not fix by raising the sleep (ADR-0038 · debugging conventions) — make the release ordering deterministic instead (e.g. release on a signal from inside the retry).
 
 ### T-151. Replay · subscription leftovers
 - **Status:** Waiting for trigger — each item below has its own. Moved from the former todo list (2026-12-01). The "view · daemon off-and-on consistency" item of the same list went to T-32.
@@ -632,11 +600,6 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Case:** `rewrite_in` (asset-library) takes a preset file's tag and bytes, rewrites the references, then writes. It does not compare the file's tag again right before the write, so an edit made outside Engram between the read and the write is overwritten. Every reference walk uses it (relink, mount rename, and the 9b delete-detach / move / rename walks).
 - **Next:** compare the tag again just before the write (inside the same hold) and answer the item as changed if it differs.
 
-### T-114. Platform test `escape_reads_up_when_nobody_holds_it` reads the live Esc key state
-- **Status:** kept as is (user decision, 2026-11-18) — found in S38 QA; predates S38.
-- **Symptom:** `crates/engram-dashboard-platform/src/input.rs` `input::portable_tests::escape_reads_up_when_nobody_holds_it` asserts `!escape_down()`, which reads `GetAsyncKeyState(VK_ESCAPE)` — the physical key right now. It failed once in a local full regression on an interactive desktop and passed minutes later on the same tree (likely a user keypress; not proven). CI is not affected (no one types there).
-- **Decision:** leave the test unchanged; the user just does not press Esc during a local run. If it fails locally, rerun that test alone before treating it as a regression. A QA run must not ask the user to stop using the keyboard.
-
 ### T-113. Agent tree rename input may remount on every keystroke (suspected, pre-existing)
 - **Status:** open — not reproduced on screen (S35 code review, 2026-11-17). Predates S35.
 - **Suspicion:** `AgentList` defines `NodeRenderer` inside its render and passes it to react-arborist `<Tree>` as children; the rename draft is `AgentList` state, so every keystroke re-renders `AgentList` and creates a new `NodeRenderer` identity. If react-arborist mounts it as a component, the row and its rename input remount per keystroke, which could reset the caret or break Korean IME composition. A UI-language switch re-renders the same way.
@@ -670,12 +633,6 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Problem:** If mail is parked for a sleeping (Raw) agent and then it is spawned, the letter sits in the input box but the turn does not start (S22 measurement 2026-08-18 · twice). Cause (confirmed with the daemon debug log) = the submit CR is written at spawn + about 501 ms, but the claude CLI finishes MCP initialization about 492 ms after that. It is normal for an idle recipient that has finished booting.
 - **Next:** Do not lengthen the fixed delay (no magic numbers). Investigate the 「수신자 준비됨」 signal first — the earlier `/research` found no complete precedent in comparison tools. A Raw agent has no turn signal, so there is no cheap test path.
 - **Rationale:** ADR-0038
-
-### T-25. The main window misses the connection banner (intermittent)
-- **Status:** Deferred (root cause not identified · 1 of 2 reproductions, so no guess fixes — at start, follow the ADR-0038 procedure).
-- **Problem:** `window.__ENGRAM_AGENT__.connectionError` had a string but the main window notification area was empty (the agent tree window at the same time did show it · S21 deployed build measurement 2026-08-16). Calling `reportConnectionError('TEST-XYZ')` by hand made it appear immediately — the subscription was in place and only the first notification was missed.
-- **Next:** Suspicion (unconfirmed) = mount/notification race + suppression of re-notifying the same string (`if (this.connError === next) return`) — if the first notification is missed, there is never a re-notification. Confirm causality first.
-- **Rationale:** `src/api/protocolClient.ts` · `src/components/layout/ConnectionNotice.tsx`
 
 ### T-41. Esc does nothing during a hook in the first turn of a new agent
 - **Status:** Not started · minor (user judgment — only in the first turn). Reproduced 3/6 (2026-10-01 · claude 2.1.284). Not caused by T-40 (ADR-0262).
@@ -721,7 +678,7 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Rationale:** `docs/research/roster-broadcast-ordering.md` · `RosterDiff::dispatch` in `crates/engram-dashboard-daemon/src/messaging_host.rs` (enqueue while holding the snapshot lock — the `RosterDiff` header is the canonical rationale) · ADR-0006
 
 ### T-33. Backward compatibility after a new backend kind is written into `agents.json`
-- **Status:** Deferred (user decision 2026-09-07 — it is in development, so losing the roster is accepted · 0 code changes). ★The reintroduction trigger (「`kind: "Codex"` 가 실린 빌드가 릴리스로 나간다」) appears to be met★ — `profile.rs` at the `v0.3.2` tag already has the `Codex` kind (`git grep -n Codex v0.3.2 -- '*profile.rs'` → `profile.rs:66`). Waiting for user judgment.
+- **Status:** Decided 2026-12-10 (user 「무시하고 해」) — option ① below: read the roster entry by entry, skip an entry whose `kind` this build does not know (a newer build's kind, or one a later build removed), and write skipped entries back unchanged on save so an older build never erases them; a regression test for an unknown `kind` comes with it. Only builds carrying this fix are protected (v0.3.x already released still drop the roster). Earlier: deferred 2026-09-07 (in development, roster loss accepted); trigger met at `v0.3.2` (`Codex` kind released).
 - **Problem:** The profile file is parsed as a whole (`crates/engram-dashboard-agent/src/persistence/mod.rs:120`). If even one unknown `kind` exists, the whole parse fails, the file is pushed out as `.corrupt` (`:86-94`), and boot proceeds with an empty roster — if rolled back to an old version, one codex takes everything else with it. A temporary spawn also writes the profile to disk, so it is stamped the moment codex is first launched.
 - ★**A amendment (2026-10-11 · ADR-0291 R2 · R9):** Option ② now exists — a file written by a newer edition's `schema_version` is neither read nor overwritten and stays read-only for that whole run. However, it is blocked only if the edition is raised when a new `kind` is added; if the edition is not raised, an old build sees that file as corrupt, copies it to `agents.json.corrupt` just before the first save, and overwrites it with an empty roster (only the copy name changes and the loss is the same — the pushing out as `.corrupt` and the line numbers in "Problem" above describe the state before A). So only the new edition's share of this item is closed (TRD A §8-2 4).★
 - **Next:** Three options — ① tolerant parsing (read one by one and skip unknown ones) ② actually read `schema_version` and leave the file untouched if it is an unreadable version (whether reading code exists is unchecked) ③ keep accepting. Whichever option, a regression test for an unknown `kind` (0 now) comes with it.
@@ -753,13 +710,6 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Next:** At porting time, raise a sync failure as a separate result (or error) and make the caller not delete the restore state then.
 - **Rationale:** `crates/engram-dashboard-base/src/file.rs` (rename helper) · TRD A §3-5 R10 · ADR-0291
 
-### T-56. Five codex terminal (PTY) real-CLI contract tests fail — the screen stops at `model: loading`
-- **Status:** Not started · pre-existing (found by the QA full of crate boundary A U7 and the same symptom at HEAD `bfd96dbc` — 2026-10-10) · cause not identified.
-- **Problem:** The codex terminal rows q4 · q5 · q8 · q11 · q12 of `cargo test -p engram-dashboard-agent --test backend_contract -- --ignored` fail. The screen does not advance past `model: loading … directory: loading`, so the startup modal · composer (`Ask Codex to do anything`) does not appear (the same when run one at a time). At the top of the screen there is a codex warning 「could not create PATH aliases: Refusing to create helper binaries under temporary dir …」 — it may be because the test's sandbox home is under %TEMP% (presumption · codex-cli 0.156.1).
-- **Next:** Measure again with the sandbox home outside %TEMP% · if that does not work, separate the codex edition · login state.
-- **Rationale:** `crates/engram-dashboard-agent/tests/backend_contract.rs` (near q4 `:1262` · q11 `:2165`)
-- **Update 2026-11-12 (S25 step 7 P4 QA):** on codex 0.167 the lane failed q4 / q11 / q12 the same way (screen stuck on "loading" past the 45 s start-screen wait; the baseline `70c35894` fails the same three with 11 tests at 4 threads; q11 once showed codex's own app-server readiness timeout). User: 「아니 그냥하드코딩으로 길게 하던가. 변수하나 바꾸면 되는거잖아. 구지 그걸 트래킹으로해야됨?」 — `a55195b4` raised `STARTUP_TIMEOUT` in `backend_contract.rs` 45 s → 120 s, no new tracking entry. With it the codex lane passed `backend_contract` 11/11 (step 7 P5 QA, `4d920305`). A codex that exits on its own app-server timeout would still fail. Whether this closes T-56 (its q5 · q8 and the 0.156.1 PATH-alias warning were not re-examined) is not decided.
-
 ### T-57. When a late reap and a failed activation overlap, `auto_restore=true` is left on a dead agent
 - **Status:** Not started · theoretical path (code reading — no reproduction · measurement) · ★harmless for now★ — the operating daemon does not call boot auto-restore (the startup 9) comment of `crates/engram-dashboard-daemon/src/lib.rs` · near `:782` · user decision 2026-07-09). Pointed out by the crate boundary A U5b-1 review and deferred as out of scope (commit `424c6da5` body 「미룬 것」).
 - **Problem:** The reaper's clearing of `auto_restore` runs only when the dead incarnation's marker equals the profile's current marker (ADR-0084 — `apply_disposition` in `crates/engram-dashboard-agent/src/reaper.rs` · near `:130-145`). After an old session dies, before its reap arrives, the caller's activation replaces the marker with a new one (`epoch_for_spawn` — `manager.rs:1402` · memory only, ADR-0291 decision 10) and then fails (the save rejection of archiving the old handle · the resume handle race `:1455-1481` · process open failure); then no live session exists but only the marker has changed, so the late-arriving reap skips the clearing — a dead agent with `auto_restore=true` stays in the roster. If boot auto-restore is turned on, the next boot revives that agent. ★The same shape after a process open failure existed from before A (the marker went before opening the process then too) — A added one more occasion, the save rejection (code reading)★.
@@ -771,12 +721,6 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Problem:** If a command sent from a menu (e.g. `agent.spawnInto`) or preset creation · deletion fails, only a warn · error remains in the console and nothing is on the screen a person looks at. Deleting an agent row shows a 「실패」 badge — the same failure looks different on each surface. When the store is read-only · this write is rejected (ADR-0291 decision 6), a person has no way to know besides this (that state is visible only to the LLM through `agent.list`).
 - **Next:** Decide a common display (notification · badge) that shows a person the failure of menu-originated commands · preset changes — it is a surface a person sees, so it is a user decision. It can be looked at together with the on-screen notice for a read-only store (TRD A §8-3 「화면 안내가 없다」).
 - **Rationale:** TRD A §8-3 · what the user sees in ADR-0291 「Consequences / invariants」 · how to find call sites = `rg "spawnInto|Preset" src/`
-
-### T-59. The Job member list does not become complete within 4 retries, with 「멤버 수 2 · 명단 1」 (flake)
-- **Status:** Not started · pre-existing (platform — that code unchanged since 1-3 U3 `6cc06f14`) · observed once on the CI windows runner (2026-10-12 · run `38225403350` · commit `1b3664be` — that commit changed only daemon `lib.rs` and docs) · rerunning the same job was green.
-- **Problem:** The test `group::tests::a_dead_parent_held_open_is_off_the_list_and_reads_dead` (`crates/engram-dashboard-platform/src/group/mod.rs:751`) failed at 「끝났지만 핸들이 붙든 멤버가 있어도 명단은 완전해야 한다」 — `member_pids` (`group/windows.rs` · retry limit `MEMBER_LIST_ATTEMPTS` = 4) produced `Job 멤버 명단이 4 번 안에 완전해지지 않았다 — 마지막 답: 멤버 2 · 명단 1 · 물은 칸 512 · 잘린 답 false`. The buffer was large enough (no truncation) and the member count and list count diverged → it looks like a race where the Job's count of a just-finished process and the moment that process lands in the PID list are briefly out of step (inference · not measured).
-- **Operational impact:** The claude leftover cleanup (ADR-0262) uses the same function — check what happens when this error occurs there.
-- **Next:** Separate the cause by measurement (whether the lack of an interval between retries is the cause · which Windows document allows 「수 ≠ 목록」). ★Do not fit it by raising the limit · wait (ADR-0038)★.
 
 ### T-83. `ws_e2e case09_slow_consumer_closed_others_unaffected` fails intermittently
 - **Status:** Watch — confirm with a rerun series. S42 `76ffce90` (in master via `ce32a99b`) rewrote case09 to flood in paced blocks (T-140 held item (2)); whether that removes the Windows flake under `--test-threads=4` is unknown. Recorded 2026-11-10.
@@ -797,26 +741,10 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Why open:** claude has no link verdict, and ADR-0201 left claude Fresh early-exit detection out of scope.
 - **Next:** design how claude Fresh settles its first seconds (an early-exit window like the resume path), then record last failure through the one create body.
 
-### T-95. A pass-through `--settings` (or instructions / snapshot flag) in claude `extra_args` replaces the one Engram passes
-- **Status:** not started · pre-existing · found 2026-11-09 by the S25 step 5 code review (`baf769ff`).
-- **Problem:** the claude `build_spec` (`backend/claude/mod.rs`) appends the agent's `command.extra_args` after its own flags. claude takes `--settings`, `--append-system-prompt-file` and `--system-prompt-snapshot` once and keeps the last value (step-5 review — not measured on the real CLI), so a pass-through `--settings <x>` replaces the merged settings file (real materials — S25 step 5); `--append-system-prompt-file` replaces the merged instructions or the priming; `--system-prompt-snapshot on` undoes the real-material `off`. Losing the merged settings drops `allowedMcpServers`, so the Engram MCP tools can go missing when the user's global settings carry `allowedMcpServers: []`.
-- **Next:** decide whether to refuse or warn on these flags in `extra_args` (a check at preset/agent edit or at launch) or accept and document it. Related: the S25 TRD §6-3 row on `extra_args` and the default-only preview.
-
 ### T-96. No cap on the number of claude `--add-dir` pairs vs the cmd.exe 8191-character line
 - **Status:** not started · theoretical path · found 2026-11-09 by the S25 step 5 code review (`baf769ff`).
 - **Problem:** claude runs as `cmd.exe /c claude …` on Windows (`platform::shell::console_command`), and cmd.exe refuses a command line over 8191 characters. Each preset folder entry adds `--add-dir <folder>`; nothing counts them (the S25 TRD claims no claude length budget — only codex has `CMD_LINE_LIMIT_UTF16`). Estimate, not measured: ≈ 70 entries of ≈ 100 characters fill the line together with the other flags. What claude does then is not measured (expected: cmd refuses and claude never starts — an early exit, see T-94).
 - **Next:** add a claude length check (a count at `check` time like the codex budget, block ②) or a cap on folder entries; measure first how the failure shows.
-
-### T-101. `path_is_cli_safe` does not refuse `!` — a path holding `!` is altered under cmd `DelayedExpansion`
-- **Status:** not started · pre-existing (the rule moved unchanged from daemon `control/priming.rs` to `platform::shell` in S25 step 5) · theoretical path · found 2026-11-09 by the S25 step 5 code review (`baf769ff`).
-- **Problem:** `CMD_UNSAFE_CHARS` = `% & ^ | < >` (`crates/engram-dashboard-platform/src/shell.rs`). When cmd delayed expansion is on (registry `DelayedExpansion=1` under `Command Processor` — off by default), cmd expands `!NAME!` and drops a lone `!`, so a path holding `!` reaches claude changed. `console_command` passes `/c` without `/V:OFF`. Affects every path the rule guards (the priming file in daemon `control/priming.rs`, and from S25 step 5 the claude merged instructions, settings file, plugin folder and preset folder entries) — and any other path on the same cmd line.
-- **Next:** add `!` to the rule (a folder holding `!` is then refused at `preset.add` and blocks with ②), or pass `/V:OFF` to cmd — check the shim side first (the npm `.cmd` shim runs under cmd too).
-- **Widened by S25 step 6** (2026-11-10): `platform::shell::text_is_cli_safe` (the codex preset `-c` lines and the priming value) sits on the same `CMD_UNSAFE_CHARS`, and the codex real-terminal working-folder guard (`backend/codex/cmdline.rs` `cwd_reaches_codex_unchanged` — moved there from `launch.rs` by S25 step 7 P2) repeats the set as a literal (T-92) — adding `!` to the platform set alone would not reach that guard. Nor would it cover a priming with spaces: `backend/codex/cmdline.rs` `priming_value` consults `text_is_cli_safe` only when the text holds no space (a spaced value is quoted), and cmd's delayed expansion is believed to act inside quotes like `%` (not measured) — so `!` in the priming needs its own refusal there, or `/V:OFF`.
-
-### T-102. Codex pass-through `extra_args` are not guarded on the cmd line
-- **Status:** not started · pre-existing · a recorded decision of S25 step 6 (`trd-codex-translation.md` R10 — the user's own input; not re-raised by the step-6 code review).
-- **Problem:** the codex `build_spec` appends `command.extra_args` before the preset `-c` lines and the priming argument. An argument with an odd number of `"` flips cmd's quote state for every later argument (measured M5), so the priming's `<` `>` can become redirections; a `% & ^ | < >` in it reaches cmd as is — including a `%` that pairs with a lone `%` in the real-terminal working folder, which the folder guard lets through (ADR-0353 decision 3). The preset lines are guarded (odd `"` and the metachars refused), the pass-through is not. The command-line count does include them (an upper bound); the old Noop path, which had no such bound (archived T-87), now runs only in tests.
-- **Next:** decide whether `extra_args` get the same guard (refuse at agent edit or at launch) or stay the user's responsibility.
 
 ### T-88. Non-npm codex shims may put `%*` inside an `IF ( )` block
 - **Status:** unverified (from memory) · found 2026-11-10 by the S25 step 6 code review (P1 risk axis).
@@ -926,11 +854,6 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Unused `tracing-subscriber`** in `crates/engram-dashboard-daemon/Cargo.toml` — still declared, 0 uses in the crate (rg 2026-12-01). Removing it changes the manifest → build check.
 - **`v0.3.0/chore/misc` is abandoned** — do not reuse it or merge it: it forked before ADR-0175 and conflicts with master's `.claude/skills/` removal. Its unique content was moved to the skill source on 2026-08-26; the branch is kept (no branch deletion convention).
 
-### T-144. Agent list row glyph `aria-label` reads the raw status in Korean mode — intended?
-- **Status:** question for the user · found 2026-11-30 by the S44 coder; not a table value.
-- **Case:** `src/components/agent/AgentList.tsx` sets the row glyph's `aria-label` to `data.status` outside the pending phase, so a screen reader hears the raw status vocabulary (`Running`, `Reserved`) even when `ui.language` is Korean. The comment above it says 「The heard name stays the state vocabulary as is」 (the failure reason lives in the row `title`; machine reading uses `data-agent-glyph-shape`), which reads as a deliberate choice, but it does not say whether the untranslated word is meant in Korean mode (ADR-0372 · 0373 added the Korean UI language).
-- **Question:** is the raw state vocabulary in Korean mode intended? If not, label it through `t()` with a key per status in `en.ts` and `ko.ts`, keeping the comment's reasons.
-
 ### T-142. Open branches that add or edit ADRs — convert to the English ADR format after merging master
 - **Status:** waiting for trigger — the master merge of each open branch that adds or edits ADRs. S43 converted every ADR on master to the English format and renamed the Korean-named files (ADR-0433).
 - **Problem:** a branch cut before S43 writes ADRs in the Korean format (`- 상태:`, Korean headings, a Hangul file name) and may edit files that master renamed.
@@ -949,7 +872,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 ### T-92. The codex real-terminal cwd guard repeats the cmd metachar set
 - **Status:** not started · found 2026-11-10 by the S25 step 6 code review (the cwd-guard delta).
-- **Problem:** `backend/codex/cmdline.rs` `cwd_reaches_codex_unchanged` (in `launch.rs` until S25 step 7 P2 moved it into one helper shared by `materialize` and the port's `working_folder_blocks`) writes `& ^ | < >` as a literal instead of using the platform `CMD_UNSAFE_CHARS` (`crates/engram-dashboard-platform/src/shell.rs`), so a change to the platform set (e.g. `!` — T-101) would not reach it. There is also no separate test row for `>`.
+- **Problem:** `backend/codex/cmdline.rs` `cwd_reaches_codex_unchanged` (in `launch.rs` until S25 step 7 P2 moved it into one helper shared by `materialize` and the port's `working_folder_blocks`) writes `& ^ | < >` as a literal instead of using the platform `CMD_UNSAFE_CHARS` (`crates/engram-dashboard-platform/src/shell.rs`), so a change to the platform set would not reach it. There is also no separate test row for `>`.
 - **Next:** expose the set (or a space-aware helper) from `platform::shell` and use it in the guard; add the `>` row.
 
 ### T-93. The codex live test L5 leaves its temporary folder on every run
@@ -971,11 +894,6 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Status:** Decision pending (user) — trigger fired: S25 merged (`51c231f8`, 2026-11-26). Original note (user 2026-11-19): 「초반에만 좀 적용하다가 나중에 배자」, a light note, not a decision to act now.
 - **What:** the `gates` step 「Hangul check」 in `.github/workflows/ci.yml` runs `node scripts/check-hangul.mjs` (ADR-0383, master S38). Removing it amends ADR-0383.
 - **Weigh then:** keeping it costs `hangul-ok` markers on intentional Korean fixtures and user quotes; dropping it loses the only guard against workers writing Korean code text from Korean briefs. Count how often the gate fired during S25 before deciding.
-
-### T-100. CLAUDE.md 「최소한만 막기」 — add the follow-up rule
-- **Status:** Decision pending (user) — trigger passed: CLAUDE.md was revised since (e.g. `0527f0bc`, `cdd8aa09`, `25e10274`) and the sentence is still missing (checked 2026-12-02). Original: record it as feedback, do not edit CLAUDE.md now (user 2026-11-10).
-- **Proposal:** append to the 「설계 원칙」 line 「최소한만 막기」 (added in `9969ac60`) the sentence 「그 밖의 막기는 실제로 불편이 생기면 그때 더한다.」 — from the user's follow-up 2026-11-10 「일단 너무 막지 말고 추가로 막는건 실제로 불편하면 막자고」.
-- **Next:** when CLAUDE.md is next revised, ask the user once and add it.
 
 ### T-71. Do not point at tracking numbers — just delete when resolved
 - **Old number:** T-67 — moved on 2026-10-23 because the number overlapped with the slot docking branch.
