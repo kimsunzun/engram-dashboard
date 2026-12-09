@@ -2819,7 +2819,7 @@ mod tests {
     // ── the per-folder listing sequence on the real walk (premise 47) ─────────────────────────────────────
 
     #[test]
-    fn listed_at_is_the_draw_before_the_step_that_yields_the_folder() {
+    fn listed_at_numbers_each_folder_and_its_entries_are_read_after_that_draw() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let x = write(&root, "D/x.md", "x");

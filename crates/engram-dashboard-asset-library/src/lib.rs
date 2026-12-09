@@ -7603,40 +7603,49 @@ claude: {changed: true}
     }
 
     // ADR-0402 decision 5: a first scan whose whole wait for the load-time judgement runs out (here the judgement is
-    //   held up by the library lock, not by IO) states no mount — it records nothing, walks nothing and does not raise
-    //   the first scan — and goes round to a fresh scan once the judgement is done, which walks both mounts.
+    //   held at a folder op that runs inline on its asker, which no budget cuts) states no mount — it records nothing,
+    //   walks nothing and does not raise the first scan — and goes round to a fresh scan once the judgement is done,
+    //   which walks both mounts.
     #[test]
     fn a_first_scan_whose_wait_for_the_load_judgement_runs_out_records_nothing_and_goes_round() {
         // The short limit is for the reader's wait on the judgement; each folder op runs inline on its asker
-        // (`SettledSpawn`), so the ops here answer before their waits start.
+        // (`SettledSpawn`), so the judgement's canonicalize at the door holds it until the door opens.
         let limit = Duration::from_millis(300);
+        let ops = Arc::new(StatOps::default());
+        ops.2.close_at(PathBuf::from("/lib"));
         let io = BoundedIo::new(
             limit,
             LaunchWaits::LAUNCH,
             LIST_CAP,
-            Arc::new(StatOps::default()),
+            Arc::clone(&ops) as Arc<dyn FolderOps>,
             Arc::new(SettledSpawn),
         );
         let (svc, store) = mounted_io(&[("library", "/lib"), ("team", "/team")], Vec::new(), io);
         store.mem("/lib").file("a.md", "a");
-        let held = svc.gate.lib().write().unwrap();
         let judge = on_thread(&svc, |svc| svc.judge_at_load(&svc.io.begin_read()));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while *lock(&svc.load_judgement) != Judgement::Running {
-            assert!(Instant::now() < deadline, "the judgement never started");
-            thread::sleep(Duration::from_millis(2));
-        }
+        ops.2.wait_parked();
         let reader = on_thread(&svc, |svc| svc.first_scan_join());
-        // The reader's wait ran out: it drew its scan's ticket with nothing stated, and its walk waits for the lock.
-        svc.gate.wait_for("the reader's scan entered", |line, _| {
-            line == [("scan", true)]
-        });
-        assert_eq!(
-            svc.load_judge_blocked
-                .load(std::sync::atomic::Ordering::SeqCst),
-            1
+        // T-167: the reader waits a second time only after its first scan — whose wait ran out — ended.
+        wait_judge_waiters(&svc, 2);
+        assert!(
+            store.scans().is_empty(),
+            "the scan whose wait ran out walked nothing"
         );
-        drop(held);
+        for name in ["library", "team"] {
+            let mount = MountName::parse(name).unwrap();
+            let seen = svc.with_read(|state| state.seen(&mount));
+            assert_eq!(
+                seen,
+                MountSeen {
+                    state: MountState::Unreadable {
+                        why: crate::gate::NOT_WALKED.to_owned()
+                    },
+                    walked: false
+                },
+                "{name}: nothing recorded"
+            );
+        }
+        ops.2.open();
         assert!(join(judge));
         join(reader).unwrap();
         for name in ["library", "team"] {
@@ -7654,6 +7663,138 @@ claude: {changed: true}
             lib_walks, 1,
             "walked once, on the round after the judgement"
         );
+    }
+
+    // ADR-0360 · T-121: a caller whose budget is shorter than the running load-time judgement stops waiting when its
+    //   budget is spent — `false`, the budget charged in full — while the judgement runs on; once it is done, even a
+    //   caller with no budget left gets `true` at once.
+    #[test]
+    fn a_short_budget_waiter_stops_at_its_budget_while_the_load_judgement_runs_on() {
+        let ops = Arc::new(StatOps::default());
+        ops.2.close_at(PathBuf::from("/lib"));
+        // Settled: the judgement's canonicalize runs inline on its asker, so it is held at the door, not cut by a budget.
+        let io = BoundedIo::new(
+            Duration::from_secs(60),
+            LaunchWaits::LAUNCH,
+            LIST_CAP,
+            Arc::clone(&ops) as Arc<dyn FolderOps>,
+            Arc::new(SettledSpawn),
+        );
+        let (svc, _store) = mounted_io(&[("library", "/lib"), ("team", "/team")], Vec::new(), io);
+        let judge = on_thread(&svc, |svc| svc.judge_at_load(&svc.io.begin_read()));
+        ops.2.wait_parked();
+
+        let short = svc.io.begin_read_within(Duration::from_millis(50));
+        assert!(
+            !svc.judge_at_load(&short),
+            "the judgement is still running when the budget is spent"
+        );
+        assert_eq!(short.required_left(), Duration::ZERO, "charged in full");
+        assert_eq!(
+            svc.load_judge_blocked
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(*lock(&svc.load_judgement), Judgement::Running);
+
+        ops.2.open();
+        assert!(join(judge));
+        assert!(svc.judge_at_load(&svc.io.begin_read_within(Duration::ZERO)));
+    }
+
+    /// Folder ops whose first canonicalize of `first` parks at the door and then panics — a judgement that dies part-way;
+    /// every canonicalize after that panic is counted by folder (`again`), every other ask answers at once (`Ok`, no
+    /// identity).
+    struct PanicOnce {
+        first: PathBuf,
+        door: CanonicalDoor,
+        panicked: std::sync::atomic::AtomicBool,
+        again: Mutex<HashMap<PathBuf, usize>>,
+    }
+
+    impl FolderOps for PanicOnce {
+        fn stat(&self, _: &Path) -> FolderStatus {
+            FolderStatus::Ok
+        }
+
+        fn list(&self, _: &Path, _: usize) -> Result<FolderListing, FolderStatus> {
+            Err(FolderStatus::Unreadable("not modeled".to_owned()))
+        }
+
+        fn canonical(&self, p: &Path) -> io::Result<PathBuf> {
+            self.door.pass(p);
+            if p == self.first
+                && !self
+                    .panicked
+                    .swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                panic!(
+                    "the first judgement dies at its canonicalize of {}",
+                    p.display()
+                );
+            }
+            if self.panicked.load(std::sync::atomic::Ordering::SeqCst) {
+                *lock(&self.again).entry(p.to_path_buf()).or_default() += 1;
+            }
+            Ok(p.to_path_buf())
+        }
+
+        fn identity(&self, _: &Path) -> io::Result<engram_dashboard_platform::fs::FileIdentity> {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
+
+        fn read(&self, _: &Path, _: u64) -> io::Result<String> {
+            Err(io::Error::other("not modeled"))
+        }
+    }
+
+    // T-121: a load-time judgement whose runner panicked is run again by exactly one of the callers waiting for it — the
+    //   others wait for that one — and every waiter gets `true`.
+    #[test]
+    fn after_a_panicked_load_judgement_exactly_one_waiter_runs_it_again() {
+        // The judgement dies at its last canonicalize: settled IO runs the batch's asks inline in mount order, so the
+        //   panic unwinds the runner's own thread and leaves no ask of the batch unstarted.
+        let ops = Arc::new(PanicOnce {
+            first: PathBuf::from("/team"),
+            door: CanonicalDoor::default(),
+            panicked: std::sync::atomic::AtomicBool::new(false),
+            again: Mutex::new(HashMap::new()),
+        });
+        ops.door.close_at(PathBuf::from("/team"));
+        let io = BoundedIo::new(
+            Duration::from_secs(60),
+            LaunchWaits::LAUNCH,
+            LIST_CAP,
+            Arc::clone(&ops) as Arc<dyn FolderOps>,
+            Arc::new(SettledSpawn),
+        );
+        let (svc, _store) = mounted_io(&[("library", "/lib"), ("team", "/team")], Vec::new(), io);
+        let first = on_thread(&svc, |svc| svc.judge_at_load(&svc.io.begin_read()));
+        ops.door.wait_parked();
+        let waiters: Vec<JoinHandle<bool>> = (0..2)
+            .map(|_| on_thread(&svc, |svc| svc.judge_at_load(&svc.io.begin_read())))
+            .collect();
+        wait_judge_waiters(&svc, 2);
+
+        ops.door.open();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !first.is_finished() {
+            assert!(Instant::now() < deadline, "the first runner hung");
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(first.join().is_err(), "the first runner panicked");
+        for waiter in waiters {
+            assert!(join(waiter));
+        }
+
+        // The dead run counted nothing after its panic; one replacement run asks each folder once.
+        let again = lock(&ops.again).clone();
+        assert_eq!(
+            again,
+            HashMap::from([(PathBuf::from("/lib"), 1), (PathBuf::from("/team"), 1)]),
+            "exactly one replacement runner"
+        );
+        assert_eq!(*lock(&svc.load_judgement), Judgement::Done);
     }
 
     // ADR-0400 decision 10: a held mount relocated to its own folder and judged free is no longer held during its
@@ -8127,9 +8268,14 @@ claude: {changed: true}
 
     // ADR-0326 decision 6 · ADR-0409 decision 15: a view taken while a two-item trash step is held between its items
     //   lists the first item only; empty-all with those rows after the step finished leaves the late row and the record.
+    //   T-132: the view's bounded jobs are settled (they run on its own thread), so the view held at the door waits for
+    //   the test's signal and no read budget runs out under it.
     #[test]
     fn empty_all_takes_only_the_rows_the_view_listed_and_a_late_row_and_the_record_stay() {
-        let (svc, store) = two_mounts();
+        let (svc, store) = mounted_settled(
+            &[("library", "/lib"), ("team", "/team")],
+            Arc::new(StatOps::default()),
+        );
         let lib = store.mem("/lib");
         lib.file("a.md", "a");
         lib.file("b.md", "b");
