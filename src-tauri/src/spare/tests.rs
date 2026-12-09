@@ -1333,6 +1333,7 @@ fn a_spare_lost_with_no_ui_is_removed_without_a_rebuild_or_a_warn() {
                 ui_present,
                 "being built"
             );
+            assert!(!spare.is_spare(&building.label));
             building.finish();
             // adopted, awaiting its show
             let (spare, _) = fresh();

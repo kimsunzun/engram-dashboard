@@ -958,8 +958,9 @@ mod tests {
         events
     }
 
-    /// The second `StopDaemon`, on another connection, arrives before the first has signalled and starts no second shutdown. The
-    /// current-thread runtime of `#[tokio::test]` does not poll the spawned shutdown until this test awaits, so the two overlap.
+    /// TRD S21 trd-3-2-u5 §3-4: the second `StopDaemon`, on another connection, arrives before the first has signalled and starts
+    /// no second shutdown. The current-thread runtime of `#[tokio::test]` does not poll the spawned shutdown until this test yields
+    /// (the `StopDaemon` arm never returns Pending), so the two overlap.
     #[tokio::test]
     async fn a_stop_daemon_before_the_first_shutdown_signals_joins_it() {
         let factory = test_factory();
