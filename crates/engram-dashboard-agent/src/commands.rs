@@ -41,7 +41,7 @@ use crate::queued_input::{ListedState, QueuedListing};
 use crate::profile::AgentOutputFormat as CoreAgentOutputFormat;
 use crate::profile::{
     AgentCommand, AgentProfile, Refusal, Reparent, SpawnMode, StoreError, StoreStatus,
-    KEPT_CHILDREN_REFUSAL,
+    KEPT_CHILDREN_REFUSAL, KEPT_PARENT_REFUSAL,
 };
 use crate::types::{
     AgentId, AgentStatus, CancelError, CancelOutcome, PtyError, AGENT_STATE_LIVE,
@@ -2133,7 +2133,7 @@ pub trait AgentCommandHost: Send + Sync {
         display_name: Option<String>,
     ) -> Result<RenameOutcome, PtyError>;
     /// ★`Reparent::Refused` does not tell absence from a structural conflict★ — the handler tells them apart **by re-querying the
-    /// roster** (`verb_move`). Only the kept-children refusal has its own value (`ProfileRegistry::try_reparent`).
+    /// roster** (`verb_move`). The two refusals that come from kept agents have their own values (`ProfileRegistry::try_reparent`).
     fn reparent_agent(&self, child: AgentId, parent: Option<AgentId>)
         -> Result<Reparent, PtyError>;
     /// `agent.setWorkspace` ([`AgentManager::try_set_workspace`]) — `cwd` as typed; the manager normalizes and stats it.
@@ -3285,11 +3285,16 @@ fn verb_move(
         ),
         other => CommandError::internal(format!("could not move '{token}': {other}")),
     })?;
-    // ADR-0485: the one refusal the roster cannot explain — the children are agents this build does not show.
-    if moved == Reparent::RefusedForKeptChildren {
+    // ADR-0485: the two refusals the roster cannot explain — they come from agents this build does not show.
+    let unseen = match moved {
+        Reparent::RefusedForKeptChildren => Some(KEPT_CHILDREN_REFUSAL),
+        Reparent::RefusedForKeptParent => Some(KEPT_PARENT_REFUSAL),
+        Reparent::Moved | Reparent::Refused => None,
+    };
+    if let Some(why) = unseen {
         return Err(CommandError::of(
             ErrorCode::Conflict,
-            format!("'{token}' cannot go there. {KEPT_CHILDREN_REFUSAL}"),
+            format!("'{token}' cannot go there. {why}"),
         ));
     }
     if moved != Reparent::Moved {
@@ -6653,6 +6658,21 @@ mod tests {
             None,
             "nothing moved"
         );
+
+        // kid is listed at the root, but its stored parent is kept — moving under it says so.
+        let err = call(
+            &table,
+            "agent.move",
+            json!({ "target": lead.id.to_string(), "parent": kid.id.to_string() }),
+        )
+        .expect_err("a parent under a kept agent takes no child");
+        assert_eq!(err.code(), ErrorCode::Conflict);
+        assert!(
+            err.message().contains(KEPT_PARENT_REFUSAL),
+            "{}",
+            err.message()
+        );
+        assert_eq!(manager.agent_snapshot(lead.id).unwrap().parent_id, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

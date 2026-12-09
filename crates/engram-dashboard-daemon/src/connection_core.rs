@@ -21,7 +21,7 @@ use engram_dashboard_agent::manager::RenameOutcome as CoreRenameOutcome;
 use engram_dashboard_agent::manager::{Activated, NoticeDelivery};
 use engram_dashboard_agent::profile::RestoreReport as CoreRestoreReport;
 use engram_dashboard_agent::profile::SpawnMode;
-use engram_dashboard_agent::profile::{Reparent, KEPT_CHILDREN_REFUSAL};
+use engram_dashboard_agent::profile::{Reparent, KEPT_CHILDREN_REFUSAL, KEPT_PARENT_REFUSAL};
 use engram_dashboard_agent::queued_input::{ListedRow, ListedState, QueuedListing};
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo as CoreAgentInfo, AgentStatus as CoreStatus, CancelError, InputOrigin,
@@ -1924,11 +1924,16 @@ impl ConnectionCore {
                         "reparent rejected (missing/self-parent/cycle/2-level): child={child_id}"
                     )),
                 ),
-                // ADR-0485: the refusal the tree cannot explain — its children are agents this build does not show.
+                // ADR-0485: the refusals the tree cannot explain — they come from agents this build does not show.
                 Ok(Reparent::RefusedForKeptChildren) => reply(
                     sink,
                     request_id,
                     Err(format!("{KEPT_CHILDREN_REFUSAL} child={child_id}")),
+                ),
+                Ok(Reparent::RefusedForKeptParent) => reply(
+                    sink,
+                    request_id,
+                    Err(format!("{KEPT_PARENT_REFUSAL} child={child_id}")),
                 ),
                 Err(e) => reply(
                     sink,
@@ -2987,15 +2992,15 @@ mod tests {
     /// A core whose profile store reports `kept` as the links of entries it keeps as read (ADR-0485).
     fn test_core_with_kept(
         kept: Vec<engram_dashboard_agent::profile::KeptAgent>,
-    ) -> ConnectionCore {
-        let (core, _rx, _fanout) = test_core_on_stores(
+    ) -> (ConnectionCore, Arc<crate::test_doubles::RecordingFanout>) {
+        let (core, _rx, fanout) = test_core_on_stores(
             CommandDeliveries::new(),
             &|_, _| Arc::new(crate::command_delivery::NoLocalCommands),
             Arc::default(),
             None,
             kept,
         );
-        core
+        (core, fanout)
     }
 
     /// The body of [`test_core_built`] — while `refusing` is not [`STORE_SAVES`] the profile store fails to save.
@@ -3725,11 +3730,10 @@ mod tests {
     }
 
     // ── Kept agents on the wire (ADR-0485) ──────────────────────────────────────────────
-    //    A known child of a kept root goes out with `parent_id: null` (its stored link stays); moving a root whose only children are
-    //    kept agents is refused with the reason, not the generic text.
+    //    A known child of a kept root goes out with `parent_id: null` (its stored link stays) in the reply and in the broadcast after a
+    //    change; a move refused because of a kept child or a kept grandparent says so, not the generic text.
     #[tokio::test]
-    async fn kept_agents_stay_off_the_wire_and_a_root_with_only_kept_children_says_why_it_cannot_move(
-    ) {
+    async fn kept_agents_stay_off_the_wire_and_moves_refused_because_of_them_say_why() {
         use engram_dashboard_agent::profile::KeptAgent;
         let (kept_root, kept_child) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         let shell = |name: &str| {
@@ -3748,7 +3752,7 @@ mod tests {
         let lead = shell("lead");
         let mut kid = shell("kid");
         kid.parent_id = Some(kept_root);
-        let core = test_core_with_kept(vec![
+        let (core, fanout) = test_core_with_kept(vec![
             KeptAgent {
                 id: kept_root,
                 parent_id: None,
@@ -3778,47 +3782,92 @@ mod tests {
             &mock,
         )
         .await;
-        let req = rid();
-        core.dispatch(
-            AgentCommand::ReparentProfile {
-                child_id: holder.id,
-                parent_id: Some(lead.id),
-                request_id: req,
-            },
-            &session,
-            &mock,
-        )
-        .await;
+        // holder has only a kept child; kid's stored parent is kept; the third move succeeds and broadcasts the list.
+        let moves = [
+            (holder.id, lead.id),
+            (lead.id, kid.id),
+            (lead.id, holder.id),
+        ];
+        let mut requests = Vec::new();
+        for (child_id, parent) in moves {
+            let request_id = rid();
+            requests.push(request_id);
+            core.dispatch(
+                AgentCommand::ReparentProfile {
+                    child_id,
+                    parent_id: Some(parent),
+                    request_id,
+                },
+                &session,
+                &mock,
+            )
+            .await;
+        }
 
+        let at_root = |profiles: &[serde_json::Value], what: &str| {
+            let row = profiles
+                .iter()
+                .find(|p| p["id"] == kid.id.to_string())
+                .unwrap_or_else(|| panic!("{what}: kid listed"));
+            assert_eq!(
+                row["parent_id"],
+                serde_json::Value::Null,
+                "{what}: a known child of a kept root goes out at the root"
+            );
+            assert!(
+                profiles
+                    .iter()
+                    .all(|p| p["id"] != kept_root.to_string() && p["id"] != kept_child.to_string()),
+                "{what}: kept agents are not on the wire"
+            );
+        };
         match mock.events().as_slice() {
             [AgentEvent::ProfileList { profiles, .. }, AgentEvent::Error {
-                request_id: Some(r),
-                message,
+                request_id: Some(first),
+                message: kept_children,
                 ..
-            }] => {
-                let wire = profiles
+            }, AgentEvent::Error {
+                request_id: Some(second),
+                message: kept_parent,
+                ..
+            }, AgentEvent::Ack { request_id: third }] => {
+                let wire: Vec<serde_json::Value> = profiles
                     .iter()
-                    .find(|p| p.id == kid.id)
-                    .expect("kid listed");
+                    .map(|p| serde_json::to_value(p).unwrap())
+                    .collect();
+                at_root(&wire, "ProfileList reply");
                 assert_eq!(
-                    serde_json::to_value(wire).unwrap()["parent_id"],
-                    serde_json::Value::Null,
-                    "a known child of a kept root goes out at the root"
+                    [*first, *second, *third],
+                    [requests[0], requests[1], requests[2]]
                 );
                 assert!(
-                    profiles
-                        .iter()
-                        .all(|p| p.id != kept_root && p.id != kept_child),
-                    "kept agents are not on the wire"
+                    kept_children.contains(KEPT_CHILDREN_REFUSAL),
+                    "{kept_children}"
                 );
-                assert_eq!(*r, req);
-                assert!(message.contains(KEPT_CHILDREN_REFUSAL), "{message}");
+                assert!(kept_parent.contains(KEPT_PARENT_REFUSAL), "{kept_parent}");
             }
-            other => panic!("expected ProfileList then one Error: {other:?}"),
+            other => panic!("expected ProfileList, two Errors, one Ack: {other:?}"),
         }
+        let broadcasts: Vec<serde_json::Value> = fanout
+            .texts()
+            .iter()
+            .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .filter_map(|ev| ev.get("ProfileListUpdated").cloned())
+            .collect();
+        let [updated] = broadcasts.as_slice() else {
+            panic!("expected one ProfileListUpdated broadcast: {broadcasts:?}");
+        };
+        at_root(
+            updated["profiles"].as_array().expect("profiles"),
+            "ProfileListUpdated broadcast",
+        );
         assert_eq!(
             core.manager.agent_snapshot(holder.id).unwrap().parent_id,
             None
+        );
+        assert_eq!(
+            core.manager.agent_snapshot(lead.id).unwrap().parent_id,
+            Some(holder.id)
         );
     }
 

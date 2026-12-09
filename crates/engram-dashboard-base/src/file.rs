@@ -860,8 +860,9 @@ mod tests {
         let dir = temp_dir("write-planted");
         let path = dir.join("state.json");
         std::fs::write(&path, "old").unwrap();
-        let temps = planned_temps(&path, TEMP_DRAWS - 1);
-        for planted in &temps[..TEMP_DRAWS - 2] {
+        // Every name but the last is taken, so the write lands on the last draw allowed — a loop that stops one draw early fails here.
+        let temps = planned_temps(&path, TEMP_DRAWS);
+        for planted in &temps[..TEMP_DRAWS - 1] {
             std::fs::write(planted, b"planted").unwrap();
         }
 
@@ -878,10 +879,10 @@ mod tests {
 
         assert_eq!(outcome, WriteOutcome::Written);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
-        for planted in &temps[..TEMP_DRAWS - 2] {
+        for planted in &temps[..TEMP_DRAWS - 1] {
             assert_eq!(std::fs::read(planted).unwrap(), b"planted");
         }
-        assert!(!temps[TEMP_DRAWS - 2].exists());
+        assert!(!temps[TEMP_DRAWS - 1].exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -933,9 +934,15 @@ mod tests {
             assert!(e.to_string().contains(&dir.display().to_string()), "{e}");
         };
 
+        // `scripted` panics past its last name, so more than TEMP_DRAWS draws fail; the count catches fewer.
+        let drawn = Cell::new(0);
+        let mut source = scripted(temps.clone());
         let replacing = replace_with(
             &path,
-            scripted(temps.clone()),
+            |p: &Path| {
+                drawn.set(drawn.get() + 1);
+                source(p)
+            },
             |_| panic!("no temp was made, so nothing is filled"),
             || panic!("no temp was made, so it does not ask"),
             |_, _| panic!("no temp was made, so it does not rename"),
@@ -943,6 +950,7 @@ mod tests {
             &mut |_| panic!("no temp was made, so it does not sync"),
         );
         check(replacing.unwrap_err());
+        assert_eq!(drawn.get(), TEMP_DRAWS);
         let key = dir.join("key");
         let key_temps = planned_temps(&key, TEMP_DRAWS);
         for planted in &key_temps {

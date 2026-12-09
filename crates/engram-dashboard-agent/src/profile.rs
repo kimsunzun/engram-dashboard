@@ -876,7 +876,8 @@ impl ProfileRegistry {
     /// leak cycles and orphans (ADR-0071 lock discipline).
     ///
     /// Kept agents count with their stored links: a child that has only kept children is refused with
-    ///   [`Reparent::RefusedForKeptChildren`]; a kept agent is never moved and is not a parent to move under (the generic refusal).
+    ///   [`Reparent::RefusedForKeptChildren`]; a parent whose stored parent is kept with [`Reparent::RefusedForKeptParent`]; a kept
+    ///   agent is never moved and is not a parent to move under (the generic refusal).
     ///
     /// The entry with a caller — a save is attempted even on a rule violation (`Ok(Reparent::Refused…)`).
     // ADR-0072
@@ -1446,6 +1447,10 @@ fn reparent_one_level(
         }
         match m.get(&pid) {
             Some(parent) if parent.parent_id.is_none() => {}
+            // ADR-0485: every view shows this parent at the root, so the generic "not top-level" would not explain it.
+            Some(parent) if parent.parent_id.is_some_and(|up| kept.contains_key(&up)) => {
+                return Reparent::RefusedForKeptParent;
+            }
             _ => return Reparent::Refused,
         }
         if m.values().any(|p| p.parent_id == Some(child_id)) {
@@ -1475,6 +1480,9 @@ pub enum Reparent {
     Refused,
     /// Refused only because every child of the moved agent is a kept agent — the routes answer [`KEPT_CHILDREN_REFUSAL`].
     RefusedForKeptChildren,
+    /// Refused because the new parent's stored parent is a kept agent (it is shown at the root) — the routes answer
+    ///   [`KEPT_PARENT_REFUSAL`].
+    RefusedForKeptParent,
 }
 
 /// The refusal text of [`Reparent::RefusedForKeptChildren`] on every route (bus `agent.move`, WebSocket `ReparentProfile`) — without it
@@ -1482,6 +1490,12 @@ pub enum Reparent {
 // ADR-0485
 pub const KEPT_CHILDREN_REFUSAL: &str =
     "This agent has child agents with backend kinds this version cannot show.";
+
+/// The refusal text of [`Reparent::RefusedForKeptParent`] on every route — the new parent looks top-level in every view, so the
+///   generic one-level sentence would not explain the refusal.
+// ADR-0485
+pub const KEPT_PARENT_REFUSAL: &str =
+    "The new parent sits under an agent with a backend kind this version cannot show.";
 
 fn update_present(m: &mut ProfileMap, id: AgentId, f: impl FnOnce(&mut AgentProfile)) -> bool {
     match m.get_mut(&id) {
@@ -2519,6 +2533,39 @@ mod tests {
         assert_eq!(
             reg.try_reparent(id, Some(root_hidden))
                 .expect("save succeeds"),
+            Reparent::Refused
+        );
+    }
+
+    /// A known agent whose stored parent is kept is shown at the root, so moving another agent under it is refused with its own
+    ///   reason, not the generic one-level one. A known parent with a known parent stays the generic refusal.
+    // ADR-0485
+    #[test]
+    fn moving_under_an_agent_whose_parent_is_kept_is_refused_for_the_kept_parent() {
+        let hidden = Uuid::new_v4();
+        let mut under_hidden = sample();
+        under_hidden.parent_id = Some(hidden);
+        let lead = sample();
+        let mut under_lead = sample();
+        under_lead.parent_id = Some(lead.id);
+        let mover = sample();
+        let (kid, sub, mid) = (under_hidden.id, under_lead.id, mover.id);
+        let store = kept_store(
+            vec![under_hidden, lead, under_lead, mover],
+            vec![KeptAgent {
+                id: hidden,
+                parent_id: None,
+            }],
+        );
+        let reg = ProfileRegistry::new(store.clone());
+
+        assert_eq!(
+            reg.try_reparent(mid, Some(kid)).expect("save succeeds"),
+            Reparent::RefusedForKeptParent
+        );
+        assert_eq!(reg.get(mid).unwrap().parent_id, None);
+        assert_eq!(
+            reg.try_reparent(mid, Some(sub)).expect("save succeeds"),
             Reparent::Refused
         );
     }

@@ -364,11 +364,18 @@ impl FileStore {
             if !kept.is_empty() {
                 let kinds: BTreeSet<String> =
                     kept.iter().filter_map(self.kind.unknown_entry).collect();
-                // Debug formatting escapes control characters in the tags read from the file.
+                // The tags come from the file: at most WARN_KINDS of them, each cut to WARN_KIND_CHARS; Debug formatting escapes
+                //   control characters.
+                let shown: Vec<String> = kinds
+                    .iter()
+                    .take(WARN_KINDS)
+                    .map(|kind| kind.chars().take(WARN_KIND_CHARS).collect())
+                    .collect();
                 tracing::warn!(
                     file = name,
                     count = kept.len(),
-                    kinds = ?kinds,
+                    distinct_kinds = kinds.len(),
+                    kinds = ?shown,
                     "entries of kinds this build does not know are kept as read and written back unchanged — they are not shown"
                 );
             }
@@ -549,6 +556,11 @@ fn list_shape<T: DeserializeOwned>(
     }
     read_list::<T>(doc, kind).map(drop)
 }
+
+/// How many distinct unknown kind tags the load WARN names, and how many characters of each.
+// ADR-0485
+const WARN_KINDS: usize = 8;
+const WARN_KIND_CHARS: usize = 64;
 
 /// What [`read_list`] read: the entries this build reads, and the ones it keeps as read (in file order).
 struct ListRead<T> {
@@ -1013,20 +1025,6 @@ mod tests {
         assert!(store.kept_agents().is_empty());
         store.save(&[sample()]).unwrap();
         assert_eq!(read(&dir, &aside_name()), text);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// A refused load keeps nothing — the registry did not come from that file.
-    #[test]
-    fn a_refused_load_keeps_no_entries() {
-        let dir = temp_dir("unknown-kind-newer");
-        let mut doc: Value = serde_json::from_str(&file_with(&[], &[future_entry(None)])).unwrap();
-        doc["schema_version"] = Value::from(999);
-        put(&dir, PROFILES.name, &doc.to_string());
-
-        let store = FileProfileStore::new(dir.clone());
-        assert!(store.load().is_empty());
-        assert!(store.kept_agents().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

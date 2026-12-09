@@ -1533,13 +1533,14 @@ mod tests {
     fn members_gone_waits_for_a_slow_exiting_member() {
         use crate::testing::wait_until;
 
-        // Declared first, so it is dropped after the tree and the child are gone.
-        let dir = RemoveOnDrop(std::env::temp_dir().join(format!(
+        let path = std::env::temp_dir().join(format!(
             "engram-platform-slow-exit-{}-{}",
             std::process::id(),
             uuid::Uuid::new_v4().simple()
-        )));
-        std::fs::create_dir(&dir.0).expect("test folder");
+        ));
+        std::fs::create_dir(&path).expect("test folder");
+        // Armed only once this test made the folder, and declared before the tree and the child, so it is dropped after them.
+        let dir = RemoveOnDrop(path);
         let ready = dir.0.join("ready");
         let mut cmd = Command::new(std::env::current_exe().expect("this test binary"));
         cmd.args([
