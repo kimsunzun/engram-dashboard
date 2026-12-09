@@ -1363,6 +1363,7 @@ jobs:
           crates/engram-dashboard-agent/src/transport/stdio.rs
           crates/engram-dashboard-agent/src/usage/process.rs
           crates/engram-dashboard-agent/src/usage/scratch.rs
+          crates/engram-dashboard-base/src/file.rs
           crates/engram-dashboard-base/src/logging/mod.rs
           crates/engram-dashboard-daemon/src/connection_core.rs
           crates/engram-dashboard-daemon/src/control/mcp_config.rs
@@ -1467,6 +1468,7 @@ jobs:
           crates/engram-dashboard-agent/src/backend/codex/settings.rs
           crates/engram-dashboard-agent/src/usage/process.rs
           crates/engram-dashboard-agent/src/usage/scratch.rs
+          crates/engram-dashboard-base/src/file.rs
           crates/engram-dashboard-base/src/logging/mod.rs
           crates/engram-dashboard-daemon/src/instance.rs
           # integration tests (`tests/`)
