@@ -1,6 +1,6 @@
 # S60 — tracking quick wins · TRD (parent)
 
-**Status:** Draft r5 · 2026-12-10 · parent TRD, no step TRDs · canonical ADRs: ADR-0291 (amendment to file, T-124), new ADR for T-33, amendment ADR to ADR-0352 (T-98). ADR-0350 decision 4 (T-97), ADR-0447 (T-168), ADR-0072 and ADR-0314 decision 5 stand.
+**Status:** Implemented · 2026-12-10 · parent TRD, no step TRDs · canonical ADRs: ADR-0485 (T-33), ADR-0486 (amends ADR-0291 R12, T-124), ADR-0487 (amends ADR-0352, T-98). ADR-0350 decision 4 (T-97), ADR-0447 (T-168), ADR-0072 and ADR-0314 decision 5 stand.
 
 PRD: `prd.md` (R1–R13, AC1–AC12). Item texts: `docs/tracking.md`.
 
