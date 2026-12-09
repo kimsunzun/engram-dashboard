@@ -10982,6 +10982,20 @@ mod tests {
         assert_eq!(why.code, TRASH_UNUSABLE);
         assert_eq!(why.args["mount"], "team", "{}", why.args);
         assert!(why.args["staging_kept"].is_object(), "{}", why.args);
+        assert!(
+            why.args["staging"]
+                .as_str()
+                .is_some_and(|at| at.starts_with("team/")),
+            "{}",
+            why.args
+        );
+        let staging = why.args["staging_disk"]
+            .as_str()
+            .expect("the staging's disk path");
+        assert!(
+            Path::new(staging).starts_with(world.at("lib2")) && Path::new(staging).exists(),
+            "kept where it was made: {staging}"
+        );
         assert!(!world.there("lib2/a.md"), "nothing placed");
         assert_eq!(world.text("lib/a.md"), "a");
         assert!(!world.there("lib/.trash"), "the original was not trashed");

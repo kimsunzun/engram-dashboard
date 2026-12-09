@@ -10,9 +10,9 @@
 //!   [`LibraryService::change_at`] runs, under its write lock and in this order: link admission
 //!   (`LibraryService::admit`) before any read, the store read of the file's current bytes, the parse, the `baseRev`
 //!   check against the `rev` of those bytes, the operation over [`PresetLists`] keeping every kept item's origin, no
-//!   write when the lists come out unchanged, `format::rewrite_lists`, the file's tag read again (moved since the read:
-//!   `rev-mismatch`, nothing written), `LibraryStore::write_atomic`, and the item made from the written bytes applied
-//!   per item.
+//!   write when the lists come out unchanged, `format::rewrite_lists`, the file's tag read again (moved since the read
+//!   over other bytes: `rev-mismatch`, nothing written), `LibraryStore::write_atomic`, and the item made from the
+//!   written bytes applied per item.
 //! - **Never re-created.** A file or parent missing at the read answers `not-found` before anything is written.
 //! - **Bytes read are applied also on a refusal.** When the bytes read differ from the catalog item, the item made from
 //!   them is applied before the edit can refuse, so the next edit is judged against them.
@@ -31,7 +31,7 @@
 //! `wrong-kind`; a path in no registered mount `NotFound` · `not-found`; a link at or above the file `InvalidArgument`
 //! · `path-through-link`; the file or a parent missing `NotFound` · `not-found` (nothing is re-created); another read
 //! error or a link probe error `Unavailable` · `library-read-failed`; the file changed outside Engram between its read
-//! and the write (its tag moved) `Conflict` · `rev-mismatch` with the current `rev`, the file as it was; a file that
+//! and the write (its tag moved and its bytes differ) `Conflict` · `rev-mismatch` with the current `rev`, the file as it was; a file that
 //! does not read as a preset, or one the writer cannot rewrite exactly, `InvalidArgument` with the reader's or writer's
 //! code (`WriteError::to_reason`), the file untouched; a failed write `Unavailable` · [`LIBRARY_WRITE_FAILED`], the
 //! file as it was.
@@ -86,7 +86,7 @@ use crate::{
     LIBRARY_UNAVAILABLE, PATH_THROUGH_LINK, STAT_UNANSWERED,
 };
 
-/// The code of a `baseRev` that is not the `rev` of the bytes read inside the change, or of a file whose tag moved
+/// The code of a `baseRev` that is not the `rev` of the bytes read inside the change, or of a file whose bytes changed
 /// between that read and the write (`args` = `{rev}`, the current one).
 // ADR-0378
 pub const REV_MISMATCH: &str = "rev-mismatch";
@@ -1090,8 +1090,8 @@ impl LibraryService {
     /// One preset file's rewrite inside a change (module header, from the link admission to the per-item apply), with
     /// no answer view — what an edit and each file of a relink run. `touched` gathers every key applied, also when it
     /// refuses. Refusals: those every edit can answer (module header) but the first two, `base_rev` other than the
-    /// `rev` read `Conflict` · [`REV_MISMATCH`], the file's tag moved between the read and the write `Conflict` ·
-    /// [`REV_MISMATCH`] (the current bytes applied, nothing written), and `op`'s own.
+    /// `rev` read `Conflict` · [`REV_MISMATCH`], the file changed between the read and the write (its tag moved and its
+    /// bytes differ) `Conflict` · [`REV_MISMATCH`] (the current bytes applied, nothing written), and `op`'s own.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn rewrite_in<T>(
         &self,
@@ -1164,8 +1164,9 @@ impl LibraryService {
             backends,
         )
         .map_err(|e| invalid(e.to_reason()))?;
-        // T-123: the tag read again under the same hold, so an outside edit since the read is not overwritten. A write
-        //   between this check and the rename is still lost (no file lock across processes).
+        // T-123: the tag read again under the same hold, so an outside edit since the read is not overwritten; a moved
+        //   tag over the same bytes (a touch, a sync tool) is no edit. A write between this check and the rename is still
+        //   lost (no file lock across processes).
         let now = self
             .store
             .tag(&file)
@@ -1176,12 +1177,15 @@ impl LibraryService {
                 .store
                 .read(&file, LIBRARY_READ_CAP)
                 .map_err(|e| read_refused(preset, &e))?;
-            touched.extend(self.apply_bytes(catalog, preset, &current, now, current_seq));
-            return Err(LibraryRefusal::new(
-                RefusalClass::Conflict,
-                REV_MISMATCH,
-                json!({ "rev": sha256_hex(&current) }),
-            ));
+            let current_rev = sha256_hex(&current);
+            if current_rev != rev {
+                touched.extend(self.apply_bytes(catalog, preset, &current, now, current_seq));
+                return Err(LibraryRefusal::new(
+                    RefusalClass::Conflict,
+                    REV_MISMATCH,
+                    json!({ "rev": current_rev }),
+                ));
+            }
         }
         let written_seq = seq();
         self.store
@@ -2966,6 +2970,41 @@ mod tests {
         assert_eq!(w.writes(), 0, "nothing written");
         assert_eq!(w.text("P.yaml"), outside, "the outside edit survives");
         assert_eq!(w.catalog_rev("library/P.yaml"), Some(current));
+    }
+
+    // T-123: a tag that moved between the edit's read and its write over the same bytes (a touch, a sync tool rewriting
+    //   them) is no outside edit — the edit writes.
+    #[test]
+    fn a_tag_moved_over_the_same_bytes_between_the_read_and_the_write_still_writes() {
+        let w = World::new();
+        library(
+            &w,
+            "instructions:\n- library/rules/a.md\n- library/rules/b.md\n",
+        );
+        w.view("library/P.yaml");
+        let file = w.lib("P.yaml");
+        *lock(&w.disk.after_read) = Some((
+            w.lib("P.yaml"),
+            Box::new(move || {
+                let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+                fs::File::options()
+                    .write(true)
+                    .open(file)
+                    .unwrap()
+                    .set_modified(past)
+                    .unwrap();
+            }),
+        ));
+
+        let remove = RemoveEntries::Items(strings(&["library/rules/a.md"]));
+        let view = w
+            .svc
+            .preset_remove(&lp("library/P.yaml"), &remove, None)
+            .unwrap();
+
+        assert_eq!(paths(&view.instructions), ["library/rules/b.md"]);
+        assert_eq!(w.writes(), 1);
+        assert!(!w.text("P.yaml").contains("rules/a.md"));
     }
 
     // ── reorder ─────────────────────────────────────────────────────────────────────────────────────────────

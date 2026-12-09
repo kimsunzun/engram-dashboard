@@ -16,17 +16,17 @@
 //! - **A reference is re-pointed only in the list its new target goes into.** An entry of the old path in another list
 //!   of the file as read stays as it is. A touched list keeps the first place of each target (ADR-0339). Folder
 //!   entries are never touched.
-//! - **A per-file refusal skips the file; an IO failure stops.** A refusal tied to the file's content or name (a reader or
-//!   writer refusal, a link or a dot / temp name, the file gone, the file changed outside Engram since its read —
-//!   `rev-mismatch`, a rewrite that would make the preset reach itself — `preset-cycle`) is recorded and the walk and the agent rewrite go on. A file in a mount that cannot be read (each
-//!   unreadable mount walked again first, before the change; inside it the recorded states decide) is skipped the same
-//!   way with `library-unavailable` `{mount, message}` — its disk is not touched under the write lock. A mount that
-//!   cannot be read and was never walked this run is one skipped row at its top: what in it refers to the old paths is
-//!   unknown, so references there may remain; `fixed` and `more` keep meaning the pairs fixed within the mounts read,
-//!   and the same relink run again once the mount is back finishes it (ADR-0400 decision 6). A read or write failure stops the walk, and
-//!   the agents are not rewritten. A stop before any file was written answers that failure's refusal; after one, the
-//!   answer carries it. Once the failure is cleared, running the same relink again recovers the rest — there is no
-//!   journal (ADR-0335).
+//! - **A per-file refusal skips the file; an IO failure stops.** A refusal tied to the file's content or name (a reader
+//!   or writer refusal, a link or a dot / temp name, the file gone, the file changed outside Engram since its read —
+//!   `rev-mismatch`, a rewrite that would make the preset reach itself — `preset-cycle`) is recorded and the walk and
+//!   the agent rewrite go on. A file in a mount that cannot be read (each unreadable mount walked again first, before
+//!   the change; inside it the recorded states decide) is skipped the same way with `library-unavailable`
+//!   `{mount, message}` — its disk is not touched under the write lock. A mount that cannot be read and was never walked this
+//!   run is one skipped row at its top: what in it refers to the old paths is unknown, so references there may remain;
+//!   `fixed` and `more` keep meaning the pairs fixed within the mounts read, and the same relink run again once the
+//!   mount is back finishes it (ADR-0400 decision 6). A read or write failure stops the walk, and the agents are not
+//!   rewritten. A stop before any file was written answers that failure's refusal; after one, the answer carries it.
+//!   Once the failure is cleared, running the same relink again recovers the rest — there is no journal (ADR-0335).
 // ADR-0330
 // ADR-0335
 // ADR-0339
