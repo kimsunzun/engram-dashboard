@@ -3,7 +3,7 @@
 - Status: draft 4, 2026-12-10. ADR: to write after review — the shared modal and its guard; amends ADR-0468 decision 2 (Deny, ✕ and Esc are held too; no layout-move hold) and replaces the S37 engage rule (TRD M3 as built).
 
 ## Scope and PRD
-Implements PRD R1–R5. Frontend only; no wire, no persistence, no new UI strings.
+Implements PRD R1–R5. Frontend only; no wire, no persistence, no new UI strings. Conditional: a shell → page activation event only if QA shows window `focus` / visibility do not reach the page when main is shown from minimized or the tray.
 
 ## Module boundary
 - New `src/components/ui/Modal.tsx` grown from `src/slots/settings/pcLink/PcModal.tsx` (portal to body + `useModalLayer` + backdrop + Tab trap + event isolation + aria + `pauseKeybindings`), keeping its window-size cap with internal scroll (ADR-0429/0431). Callers import the shared one; PcModal goes.
@@ -16,7 +16,7 @@ Implements PRD R1–R5. Frontend only; no wire, no persistence, no new UI string
   - while held: a capture-phase `click` listener on the box drops activation of any button (keyboard-made clicks included); Esc is dropped before `onKeyDown`/`onEscape`; `onBackdrop` is not called. At 1000 ms everything works (999 / 1000 ms tested).
   - the guard only rearms; it moves no focus. `onAttention` fires after each rearm so the caller places focus: the approval popup puts it on the box (as today); the restore question moves it to accept only when focus is outside the dialog and the dialog can take input (its current recovery).
   - `useModalGuard()` gives the render-time held flag for styling only.
-- Callers: RestoreModal (guard, `initialFocus` = accept, Esc / backdrop do nothing, keeps its focus recovery on uncover and after a failed answer, its press-off-a-button rule); ApprovalPopup (guard, box focus, Tab order to the plain no first, two-step "Start fresh"; engage state and key swallowing deleted); ConfirmDialog, AddPcDialog, EditPcDialog render through Modal with `guard` off and keep their own per-button holds (`useHold` / `useGeometry` / `MoveClock` / `Btn guarded`) and their own uncover focus recovery unchanged — except AddPcDialog drops its re-hold on ID change and on box moves (viewport scroll, ResizeObserver, window resize) and keeps its open, refusal, uncover and window focus / visibility holds — split `useGeometry`'s triggers or give the dialog its own attention clock; the confirm dialogs keep all their holds, resize included.
+- Callers: RestoreModal (guard, `initialFocus` = accept, Esc / backdrop do nothing, keeps its focus recovery on uncover and after a failed answer, its press-off-a-button rule); ApprovalPopup (guard, captures the queue's original focus target before Modal registers the overlay or moves focus, box focus via onAttention, Tab order to the plain no first, two-step "Start fresh"; engage state and key swallowing deleted); ConfirmDialog, AddPcDialog, EditPcDialog render through Modal with `guard` off and keep their own per-button holds (`useHold` / `useGeometry` / `MoveClock` / `Btn guarded`) and their own uncover focus recovery unchanged — except AddPcDialog drops its re-hold on ID change and on box moves (viewport scroll, ResizeObserver, window resize) and keeps its open, refusal, uncover and window focus / visibility holds — split `useGeometry`'s triggers or give the dialog its own attention clock; the confirm dialogs keep all their holds, resize included.
 - Kept: `useGeometry`, `useHold`, `MoveClock` stay for the PC connection tab and the PC dialogs.
 
 ## Tests
@@ -38,3 +38,4 @@ One unit, one coder (all files overlap through the modal).
 `docs/reference/architecture.md` frontend rules: one line — modals render through `src/components/ui/Modal.tsx`; `guard` for popups the user did not open.
 
 ## Review record
+- PRD+TRD review passed 2026-12-10 · full (Claude lead + Codex) · PASS round 4 · reviewed draft 4 at 6dbcea56.
