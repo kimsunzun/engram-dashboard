@@ -505,3 +505,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0470](0470-the-quit-confirmation-defaults-to-cancel-so-enter-does-not.md) | The Quit confirmation defaults to Cancel so Enter does not stop the daemon | Accepted |
 | [0471](0471-the-quit-confirmation-title-bar-shows-the-program-name.md) | The Quit confirmation title bar shows the program name Engram, not the heading again | Accepted |
 | [0474](0474-the-shell-keeps-the-last-peer-state-it-relayed-a-page-reads.md) | The shell keeps the last peer state it relayed; a page reads it after attaching its listener; the app never reads peer.list at boot | Proposed |
+| [0485](0485-the-profile-file-is-read-entry-by-entry-an-entry-of-an.md) | The profile file is read entry by entry; an entry of an unknown backend kind is kept as read and written back unchanged | Accepted |
