@@ -1,7 +1,7 @@
 # ADR-0491: Launch notices: delivery mode per caller, recorded on reply or on the popup's acknowledgement
 
 - Status: Accepted (2026-12-10, basis: TODO)
-- Related: TODO
+- Related: Amends ADR-0341 (decision 5 when a notice set counts as shown)
 
 ## Context
 TODO — what problem had to be solved.
