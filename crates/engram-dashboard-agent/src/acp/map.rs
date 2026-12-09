@@ -1,7 +1,7 @@
 //! The pure mapping from ACP session updates and prompt responses to the core's output events, and the ACP turn classifier.
 //!
-//! No I/O, clock or threads — the link feeds updates in arrival order. The only state here is the open thinking block and
-//!   the exact secrets the link issued; what needs the link's state comes in as an argument (the refused-call set,
+//! No I/O, clock or threads — the link feeds updates in arrival order. The only state here is the open thinking block, the
+//!   tool calls held for their input (bounded) and the exact secrets the link issued; what needs the link's state comes in as an argument (the refused-call set,
 //!   whether a cancel hold is on) and what the link acts on goes back raw (the usage `_meta`, the word of a dropped update
 //!   kind, a tool's text output, a count of ids replaced for length).
 //! Every text and JSON payload is capped and every peer id is bounded in length before it becomes an event: the replay
@@ -44,6 +44,9 @@ const SURROGATE_PREFIX: &str = "h:";
 /// The title prefix of an MCP tool call.
 const MCP_TOOL_PREFIX: &str = "mcp__";
 
+/// The most tool calls held for their input at once ([`Mapper::held`]); one more emits the oldest as it is.
+const MAX_HELD_CALLS: usize = 64;
+
 /// How a prompt response's `usage` becomes [`OutputEvent::Usage`]`.input_tokens` — the harness declares it.
 // ADR-0475: token parity — the shown input number keeps its meaning per harness when its chat moves to ACP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,11 +79,27 @@ pub(crate) struct Mapped {
     pub(crate) oversized_ids: usize,
 }
 
+/// A tool call announced without its input, as it will be drawn: its carried id, title and kind as of the latest update.
+struct HeldCall {
+    id: String,
+    title: String,
+    kind: ToolKind,
+}
+
 /// The mapping state of one session.
 #[derive(Default)]
 pub(crate) struct Mapper {
     /// Consecutive thought chunks, emitted as one thinking row when another update kind arrives or the turn ends.
     thinking: Option<String>,
+    /// Tool calls announced `pending` with no input and no content, oldest first, their titles capped. claude-agent-acp
+    ///   announces each call so (`rawInput: {}`, the title "Terminal") and sends the real input and title in the next update;
+    ///   a call is drawn once that update, or a status or content of it, arrives — or at the turn's end as it stands. A call
+    ///   announced already running (codex-acp's read and search calls carry no input) is drawn at once.
+    // T-172
+    held: Vec<HeldCall>,
+    /// The turn already ended for the UI ([`Self::synthetic_end`]) and no prompt was written since: a call announced now is
+    ///   drawn at once, so nothing is held into the next turn.
+    ended: bool,
     /// Exact values the link issued (its bearers), replaced in the agent text the mapper masks (error and tool text).
     secrets: Secrets,
 }
@@ -95,6 +114,8 @@ impl Mapper {
     pub(crate) fn with_secrets(secrets: Secrets) -> Self {
         Self {
             thinking: None,
+            held: Vec::new(),
+            ended: false,
             secrets,
         }
     }
@@ -135,17 +156,29 @@ impl Mapper {
             },
             SessionUpdate::ToolCall(call) => {
                 let id = carried_id(&call.tool_call_id, &mut out);
-                out.events.push(OutputEvent::ToolCall {
-                    name: clip(&call.title, MAX_TEXT_CHARS),
-                    args_json: call
-                        .raw_input
-                        .as_ref()
-                        .map_or_else(|| "{}".to_owned(), capped_json),
-                    id: Some(id.clone()),
-                    turn_id: None,
-                    message_id: None,
-                    category: tool_category(&call.title, call.kind),
-                });
+                // ACP: a call announced without a status is pending.
+                let pending = matches!(call.status, None | Some(ToolCallStatus::Pending));
+                if pending
+                    && no_input(call.raw_input.as_ref())
+                    && call.content.is_empty()
+                    && !self.ended
+                {
+                    self.hold(
+                        HeldCall {
+                            id,
+                            title: clip(&call.title, MAX_TEXT_CHARS),
+                            kind: call.kind,
+                        },
+                        &mut out,
+                    );
+                    return out;
+                }
+                out.events.push(tool_call_event(
+                    &id,
+                    &call.title,
+                    call.raw_input.as_ref(),
+                    call.kind,
+                ));
                 // A new call has no earlier content to clear, so an empty list shows nothing.
                 let content = (!call.content.is_empty()).then_some(call.content.as_slice());
                 let refused = refused(&id);
@@ -153,6 +186,21 @@ impl Mapper {
             }
             SessionUpdate::ToolCallUpdate(change) => {
                 let id = carried_id(&change.tool_call_id, &mut out);
+                if let Some(at) = self.held.iter().position(|held| held.id == id) {
+                    let held = &mut self.held[at];
+                    if let Some(title) = &change.title {
+                        held.title = clip(title, MAX_TEXT_CHARS);
+                    }
+                    if let Some(kind) = change.kind {
+                        held.kind = kind;
+                    }
+                    let input = change.raw_input.as_ref().filter(|raw| !no_input(Some(raw)));
+                    if input.is_some() || change.status.is_some() || change.content.is_some() {
+                        let held = self.held.remove(at);
+                        out.events
+                            .push(tool_call_event(&held.id, &held.title, input, held.kind));
+                    }
+                }
                 let refused = refused(&id);
                 tool_progress(
                     &id,
@@ -177,29 +225,58 @@ impl Mapper {
         out
     }
 
+    /// Holds `call`; over [`MAX_HELD_CALLS`] the oldest held call is drawn as it stands.
+    fn hold(&mut self, call: HeldCall, out: &mut Mapped) {
+        if self.held.len() == MAX_HELD_CALLS {
+            let oldest = self.held.remove(0);
+            out.events.push(tool_call_event(
+                &oldest.id,
+                &oldest.title,
+                None,
+                oldest.kind,
+            ));
+        }
+        self.held.push(call);
+    }
+
+    /// What a turn's end draws first: every held call as it stands, then the open thinking block — a call is held only
+    ///   while nothing else of it arrived, and a thought before it was already drawn when it was announced.
+    fn flush_open(&mut self) -> Vec<OutputEvent> {
+        let mut events: Vec<OutputEvent> = self
+            .held
+            .drain(..)
+            .map(|held| tool_call_event(&held.id, &held.title, None, held.kind))
+            .collect();
+        events.extend(self.flush_thinking());
+        events
+    }
+
     /// The user bubble of a live input, written by the link at the prompt write — after the thinking block still open, so
     ///   that block stays in the turn it came from. `uuid` = the queued input's id, so the frontend places the bubble where
     ///   the input's `Delivered` ack puts it and draws it once.
     // ADR-0231
     // ADR-0475
     pub(crate) fn live_user_bubble(&mut self, text: &str, input_id: &str) -> Vec<OutputEvent> {
+        self.ended = false;
         let mut events: Vec<OutputEvent> = self.flush_thinking().into_iter().collect();
         events.push(user_bubble(text, Some(input_id)));
         events
     }
 
-    /// The end of a `session/load` history replay (its response arrived): the thinking block the history left open.
+    /// The end of a `session/load` history replay (its response arrived): the calls and the thinking block the history left
+    ///   open.
     pub(crate) fn finish_replay(&mut self) -> Vec<OutputEvent> {
-        self.flush_thinking().into_iter().collect()
+        self.flush_open()
     }
 
-    /// Maps the response to `session/prompt`: the open thinking block, the turn's usage when readable, then its end.
+    /// Maps the response to `session/prompt`: the held calls and the open thinking block, the turn's usage when readable, then
+    ///   its end.
     pub(crate) fn prompt_response(
         &mut self,
         response: Result<&PromptResponse, &RpcError>,
         tokens: InputTokens,
     ) -> Vec<OutputEvent> {
-        let mut events: Vec<OutputEvent> = self.flush_thinking().into_iter().collect();
+        let mut events = self.flush_open();
         match response {
             Ok(response) => {
                 events.extend(usage(response, tokens));
@@ -219,11 +296,13 @@ impl Mapper {
         events
     }
 
-    /// The end the link shows at once when the user cancels: the open thinking block, then an interrupted end. The
-    ///   adapter's own response comes later and maps through [`Self::late_prompt_response`].
+    /// The end the link shows at once when the user cancels: the held calls and the open thinking block, then an interrupted
+    ///   end. The adapter's own response comes later and maps through [`Self::late_prompt_response`]; a call it announces
+    ///   until the next prompt is drawn at once, not held — no end of the cancelled turn is left to draw it at.
     // ADR-0475: the cancelled turn ends for the UI now; its late response may only add usage.
     pub(crate) fn synthetic_end(&mut self) -> Vec<OutputEvent> {
-        let mut events: Vec<OutputEvent> = self.flush_thinking().into_iter().collect();
+        self.ended = true;
+        let mut events = self.flush_open();
         events.push(OutputEvent::TurnEnd {
             turn_id: None,
             outcome: TurnOutcome::Interrupted,
@@ -273,6 +352,32 @@ impl Mapper {
     fn error_text(&self, error: &RpcError) -> String {
         let message = clip(&self.secrets.mask(&error.message), MAX_ERROR_CHARS);
         format!("agent error {}: {message}", error.code)
+    }
+}
+
+/// Whether a call's `rawInput` carries no input: absent, `null` or an empty object.
+fn no_input(raw: Option<&Value>) -> bool {
+    match raw {
+        None | Some(Value::Null) => true,
+        Some(Value::Object(fields)) => fields.is_empty(),
+        Some(_) => false,
+    }
+}
+
+/// The drawn call: its title (capped), its input as JSON (`{}` when none), its category.
+fn tool_call_event(
+    id: &str,
+    title: &str,
+    raw_input: Option<&Value>,
+    kind: ToolKind,
+) -> OutputEvent {
+    OutputEvent::ToolCall {
+        name: clip(title, MAX_TEXT_CHARS),
+        args_json: raw_input.map_or_else(|| "{}".to_owned(), capped_json),
+        id: Some(id.to_owned()),
+        turn_id: None,
+        message_id: None,
+        category: tool_category(title, kind),
     }
 }
 
@@ -523,7 +628,7 @@ impl fmt::Debug for Mapped {
     }
 }
 
-/// The open thinking block prints as its length and the secrets as a count.
+/// The open thinking block prints as its length, the held calls and the secrets as counts.
 impl fmt::Debug for Mapper {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Mapper")
@@ -531,6 +636,7 @@ impl fmt::Debug for Mapper {
                 "thinking",
                 &self.thinking.as_ref().map(|text| Len(text.len())),
             )
+            .field("held", &self.held.len())
             .field("secrets", &self.secrets.len())
             .finish()
     }
@@ -632,8 +738,10 @@ mod tests {
                         }
                     }
                 }
-                (false, Inbound::Notification { method, params }) => {
-                    assert_eq!(method, method::SESSION_UPDATE, "{name}");
+                // Another notification (claude's `_auth/status_update`): the link drops it.
+                (false, Inbound::Notification { method, .. })
+                    if method != method::SESSION_UPDATE => {}
+                (false, Inbound::Notification { params, .. }) => {
                     let note: SessionNotification = serde_json::from_value(params).unwrap();
                     let mapped = mapper.update(&note.update, |id| refused.contains(id));
                     out.events.extend(mapped.events);
@@ -754,102 +862,338 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_prompt_turn_maps_bubble_thinking_text_usage_and_end() {
-        let replay = replay("claude/prompt-turn.jsonl", InputTokens::AsSent);
-        assert_events(
-            &replay.events,
-            &[
-                bubble("Say hi", "q-3"),
-                thinking("The user wants a greeting. Keep it short."),
-                says("Hi", Some("msg_01")),
-                says("!", Some("msg_01")),
-                usage_of(12, 40),
-                end(TurnOutcome::Completed),
-            ],
-        );
-        assert_eq!(
-            replay.usage_meta,
-            vec![json!({ "_claude/rateLimit": {
-                "five_hour": { "utilization": 0.42, "resets_at": "2026-12-08T20:00:00Z" },
-                "seven_day": { "utilization": 0.18, "resets_at": "2026-12-12T00:00:00Z" }
-            } })]
-        );
-        assert!(
-            replay.dropped.is_empty() && replay.tool_text.is_empty(),
-            "{replay:?}"
-        );
+    /// The claude CLI's notice that our MCP server did not start (the recorder's entry points at no server) — an agent message.
+    const CLAUDE_MCP_NOTICE: &str = "\n\n> **MCP server \"engram\" failed to start:** Its tools are unavailable in this session. Run /mcp for the error.\n\n";
+
+    fn says_in(message_id: &str, pieces: &[&str]) -> Vec<OutputEvent> {
+        pieces
+            .iter()
+            .map(|text| says(text, Some(message_id)))
+            .collect()
     }
 
     #[test]
-    fn tool_calls_map_with_categories_and_a_refused_call_ends_refused() {
-        let replay = replay("claude/tool-refused.jsonl", InputTokens::AsSent);
-        assert_events(
-            &replay.events,
-            &[
-                bubble("Clean the build folder", "q-4"),
-                tool(
-                    "Bash",
-                    json!({ "command": "rm -rf build", "description": "Remove build folder" }),
-                    "toolu_01A",
-                    ToolCategory::Command,
-                ),
-                result("toolu_01A", ToolOutcome::Refused),
-                tool(
-                    "Read build.log",
-                    json!({ "file_path": "C:/work/demo/build.log" }),
-                    "toolu_01B",
-                    ToolCategory::Read,
-                ),
-                result("toolu_01B", ToolOutcome::Failed),
-                tool(
-                    "mcp__engram__send_message",
-                    json!({ "to": "Bob", "text": "done" }),
-                    "toolu_01C",
-                    ToolCategory::Mcp,
-                ),
-                structured(
-                    "plan",
-                    json!({ "entries": [
-                        { "content": "Check build folder", "priority": "high", "status": "completed" },
-                        { "content": "Report", "priority": "medium", "status": "pending" }
-                    ] }),
-                ),
-                says("I did not remove the folder.", None),
-                usage_of(30, 55),
-                end(TurnOutcome::Completed),
-            ],
+    fn a_prompt_turn_maps_bubble_text_usage_and_end() {
+        let replay = replay("claude/prompt-turn.jsonl", InputTokens::AsSent);
+        let mut expected = vec![bubble("Say hi", "q-3"), says(CLAUDE_MCP_NOTICE, None)];
+        expected.extend(says_in(
+            "msg_011ChrKBXMFPqWe7V89vFxsL",
+            &["Hi! 👋 What", " can I help you with today?"],
+        ));
+        expected.extend([usage_of(2, 18), end(TurnOutcome::Completed)]);
+        assert_events(&replay.events, &expected);
+        // claude-agent-acp 0.115.0 forwards the CLI's rate-limit info: the window kind, its reset in epoch seconds, and both
+        //   windows' utilization (0–1) in `unifiedWindows` — no top-level utilization.
+        let rate_limits: Vec<&Value> = replay
+            .usage_meta
+            .iter()
+            .filter_map(|meta| meta.get("_claude/rateLimit"))
+            .collect();
+        assert_eq!(rate_limits.len(), 1, "{:?}", replay.usage_meta);
+        let info = rate_limits[0];
+        assert_eq!(info["rateLimitType"], "five_hour");
+        assert_eq!(info["resetsAt"], 1_796_836_200);
+        assert_eq!(info.get("utilization"), None);
+        assert_eq!(info["unifiedWindows"]["five_hour"]["utilization"], 0.27);
+        assert_eq!(info["unifiedWindows"]["seven_day"]["utilization"], 0.52);
+        assert_eq!(
+            info["unifiedWindows"]["seven_day"]["resetsAt"],
+            1_797_130_800
         );
+        assert_eq!(replay.dropped, vec!["available_commands_update"]);
+        assert!(replay.tool_text.is_empty(), "{replay:?}");
+    }
+
+    /// T-172: claude-agent-acp announces a call as `Terminal` with `rawInput: {}` and sends the command in the next update — the
+    ///   call is drawn with that title and input; the refused permission ends it as refused.
+    // T-172
+    #[test]
+    fn a_refused_tool_call_is_drawn_with_its_real_input_and_ends_refused() {
+        let replay = replay("claude/tool-refused.jsonl", InputTokens::AsSent);
+        let id = "toolu_01R3piuQdJeR1gr8M7FbYPQ7";
+        let command = "echo hi > engram-permission-check.txt";
+        let mut expected = vec![
+            bubble(
+                "Use your Bash tool to run `echo hi > engram-permission-check.txt` in the working folder. If it is refused, say so in one short sentence.",
+                "q-3",
+            ),
+            says(CLAUDE_MCP_NOTICE, None),
+            tool(command, json!({ "command": command }), id, ToolCategory::Command),
+            result(id, ToolOutcome::Refused),
+        ];
+        expected.extend(says_in(
+            "msg_011ChrKAcyJfXBiQJeVXEATZ",
+            &[
+                "You decl",
+                "ined perm",
+                "ission for",
+                " the Bash command, so `",
+                "engram-permission-check.",
+                "txt` wasn't created",
+                ".",
+            ],
+        ));
+        expected.extend([usage_of(4, 152), end(TurnOutcome::Completed)]);
+        assert_events(&replay.events, &expected);
         assert_eq!(
             replay.tool_text,
             vec![
-                tool_text(
-                    "toolu_01A",
-                    "The user doesn't want to proceed with this tool use."
-                ),
-                tool_text("toolu_01B", "File does not exist."),
-                tool_text("toolu_01C", "sent"),
+                tool_text(id, "Write test file in working folder"),
+                tool_text(id, "```\nUser refused permission to run tool\n```"),
             ]
         );
         assert_eq!(
             replay.dropped,
-            vec!["available_commands_update", "turn_summary"]
+            vec!["available_commands_update", "session_info_update"]
         );
     }
 
+    /// T-172: a call held for its input is drawn when an update brings it, when the call progresses, or at the turn's end as
+    ///   it stands; a call announced with its input is drawn at once.
+    // T-172
+    #[test]
+    fn a_call_announced_without_input_is_drawn_once_its_input_or_progress_arrives() {
+        let announced = |id: &str| {
+            update_of(
+                json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": "Terminal", "kind": "execute", "status": "pending", "rawInput": {} }),
+            )
+        };
+        let mut mapper = Mapper::new();
+        assert_events(&mapper.update(&announced("a"), |_| false).events, &[]);
+        let titled = update_of(
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "a", "title": "ls" }),
+        );
+        assert_events(&mapper.update(&titled, |_| false).events, &[]);
+        let input = update_of(
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "a", "rawInput": { "command": "ls -la" } }),
+        );
+        assert_events(
+            &mapper.update(&input, |_| false).events,
+            &[tool(
+                "ls",
+                json!({ "command": "ls -la" }),
+                "a",
+                ToolCategory::Command,
+            )],
+        );
+        // Drawn once: a later input change is not drawn again.
+        assert_events(&mapper.update(&input, |_| false).events, &[]);
+
+        mapper.update(&announced("b"), |_| false);
+        let failed = update_of(
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "b", "status": "failed" }),
+        );
+        assert_events(
+            &mapper.update(&failed, |_| false).events,
+            &[
+                tool("Terminal", json!({}), "b", ToolCategory::Command),
+                result("b", ToolOutcome::Failed),
+            ],
+        );
+
+        mapper.update(&announced("c"), |_| false);
+        mapper.update(&thought("after the call"), |_| false);
+        assert_events(
+            &mapper.prompt_response(
+                Ok(&serde_json::from_value(json!({ "stopReason": "end_turn" })).unwrap()),
+                InputTokens::AsSent,
+            ),
+            &[
+                tool("Terminal", json!({}), "c", ToolCategory::Command),
+                thinking("after the call"),
+                end(TurnOutcome::Completed),
+            ],
+        );
+
+        let with_input = update_of(
+            json!({ "sessionUpdate": "tool_call", "toolCallId": "d", "title": "Read a.txt", "kind": "read", "rawInput": { "path": "a.txt" } }),
+        );
+        assert_events(
+            &mapper.update(&with_input, |_| false).events,
+            &[tool(
+                "Read a.txt",
+                json!({ "path": "a.txt" }),
+                "d",
+                ToolCategory::Read,
+            )],
+        );
+    }
+
+    /// Past the hold's cap the oldest held call is drawn as it stands, so the hold stays bounded.
+    #[test]
+    fn the_oldest_held_call_is_drawn_past_the_cap() {
+        let mut mapper = Mapper::new();
+        for n in 0..MAX_HELD_CALLS {
+            let call = update_of(
+                json!({ "sessionUpdate": "tool_call", "toolCallId": format!("t{n}"), "title": "Terminal", "rawInput": {} }),
+            );
+            assert_events(&mapper.update(&call, |_| false).events, &[]);
+        }
+        let one_more = update_of(
+            json!({ "sessionUpdate": "tool_call", "toolCallId": "last", "title": "Terminal", "rawInput": {} }),
+        );
+        assert_events(
+            &mapper.update(&one_more, |_| false).events,
+            &[tool("Terminal", json!({}), "t0", ToolCategory::Other)],
+        );
+        assert_eq!(mapper.held.len(), MAX_HELD_CALLS);
+    }
+
+    /// R1: only a `pending` announcement without input is held (claude's shape); a call announced already running without
+    ///   input — codex-acp's read and search calls — is drawn at once, so it shows while it runs.
+    // T-172
+    #[test]
+    fn a_call_announced_running_without_input_is_drawn_at_once() {
+        let read = update_of(
+            json!({ "sessionUpdate": "tool_call", "toolCallId": "r", "title": "Read file 'a.txt'", "kind": "read", "status": "in_progress" }),
+        );
+        let mut mapper = Mapper::new();
+        assert_events(
+            &mapper.update(&read, |_| false).events,
+            &[tool(
+                "Read file 'a.txt'",
+                json!({}),
+                "r",
+                ToolCategory::Read,
+            )],
+        );
+        assert!(mapper.held.is_empty());
+    }
+
+    /// A held call keeps its title capped, as it will be drawn — the hold's memory stays bounded by its call count.
+    #[test]
+    fn a_held_calls_title_is_capped_while_it_is_held() {
+        let long = "t".repeat(MAX_TEXT_CHARS + 10);
+        let mut mapper = Mapper::new();
+        mapper.update(
+            &update_of(json!({ "sessionUpdate": "tool_call", "toolCallId": "a", "title": long, "status": "pending" })),
+            |_| false,
+        );
+        assert_eq!(mapper.held[0].title.chars().count(), MAX_TEXT_CHARS + 1);
+        mapper.update(
+            &update_of(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "a", "title": format!("u{long}") })),
+            |_| false,
+        );
+        assert_eq!(mapper.held[0].title.chars().count(), MAX_TEXT_CHARS + 1);
+        assert!(mapper.held[0].title.starts_with('u'));
+    }
+
+    /// M6: a call announced after the synthetic end is drawn at once — the late response and the next turn's end draw nothing
+    ///   of it — and the next prompt holds calls again.
+    #[test]
+    fn a_call_announced_after_the_synthetic_end_is_not_carried_into_the_next_turn() {
+        let announced = |id: &str| {
+            update_of(
+                json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": "Terminal", "kind": "execute", "status": "pending", "rawInput": {} }),
+            )
+        };
+        let cancelled: PromptResponse =
+            serde_json::from_value(json!({ "stopReason": "cancelled" })).unwrap();
+        let ended: PromptResponse =
+            serde_json::from_value(json!({ "stopReason": "end_turn" })).unwrap();
+        let mut mapper = Mapper::new();
+        mapper.synthetic_end();
+        assert_events(
+            &mapper.update(&announced("late"), |_| false).events,
+            &[tool("Terminal", json!({}), "late", ToolCategory::Command)],
+        );
+        assert_events(
+            &mapper.late_prompt_response(Ok(&cancelled), InputTokens::AsSent),
+            &[],
+        );
+        assert_events(&mapper.live_user_bubble("B", "q-9"), &[bubble("B", "q-9")]);
+        assert_events(&mapper.update(&announced("next"), |_| false).events, &[]);
+        assert_events(
+            &mapper.prompt_response(Ok(&ended), InputTokens::AsSent),
+            &[
+                tool("Terminal", json!({}), "next", ToolCategory::Command),
+                end(TurnOutcome::Completed),
+            ],
+        );
+    }
+
+    /// Token parity: `WithCache` adds the cache writes as well as the cache reads (no recording has a non-zero write).
+    #[test]
+    fn with_cache_counts_the_cache_writes_too() {
+        let response = PromptResponse {
+            stop_reason: StopReason::EndTurn,
+            usage: Some(ReportedUsage::Tokens(TokenUsage {
+                input_tokens: 5,
+                output_tokens: 6,
+                cached_read_tokens: Some(100),
+                cached_write_tokens: Some(20),
+            })),
+            meta: None,
+        };
+        assert_events(
+            &Mapper::new().prompt_response(Ok(&response), InputTokens::WithCache),
+            &[usage_of(125, 6), end(TurnOutcome::Completed)],
+        );
+        assert_events(
+            &Mapper::new().prompt_response(Ok(&response), InputTokens::AsSent),
+            &[usage_of(5, 6), end(TurnOutcome::Completed)],
+        );
+    }
+
+    /// A plan update is one generic structured row (fork F10) — no pinned adapter sent one when asked, so it is not in a
+    ///   recording.
+    #[test]
+    fn a_plan_maps_to_a_generic_structured_row() {
+        let plan = update_of(json!({ "sessionUpdate": "plan", "entries": [
+            { "content": "Check build folder", "priority": "high", "status": "completed" }
+        ] }));
+        assert_events(
+            &Mapper::new().update(&plan, |_| false).events,
+            &[structured(
+                "plan",
+                json!({ "entries": [{ "content": "Check build folder", "priority": "high", "status": "completed" }] }),
+            )],
+        );
+    }
+
+    /// A diff in a tool's content shows as `--- path` / `+++ path` with its old lines as `-` and its new lines as `+`.
+    #[test]
+    fn a_diff_shows_as_tool_text() {
+        let edit = update_of(
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "e", "status": "completed", "content": [
+            { "type": "diff", "path": "C:/work/demo/README.md", "oldText": "# Demo\nThsi is a demo.", "newText": "# Demo\nThis is a demo." }
+        ] }),
+        );
+        let mapped = Mapper::new().update(&edit, |_| false);
+        assert_eq!(
+            mapped.tool_text,
+            Some(tool_text(
+                "e",
+                "--- C:/work/demo/README.md\n+++ C:/work/demo/README.md\n-# Demo\n-Thsi is a demo.\n+# Demo\n+This is a demo.",
+            ))
+        );
+    }
+
+    /// The cancel ends the turn at once, the call still held for its input drawn before the end; the late update and the late
+    ///   response add only the call's failure and the usage.
     #[test]
     fn after_a_cancel_the_late_response_adds_usage_only() {
         let replay = replay("claude/cancel.jsonl", InputTokens::AsSent);
+        let id = "toolu_01RyefvEindzNUrVC78ewrya";
         assert_events(
             &replay.events,
             &[
-                bubble("Count to 100 slowly", "q-5"),
-                says("1, 2, 3", None),
+                bubble(
+                    "Run the command `ping -n 30 127.0.0.1` with your Bash tool, then tell me its last line.",
+                    "q-4",
+                ),
+                tool("Terminal", json!({}), id, ToolCategory::Command),
                 end(TurnOutcome::Interrupted),
-                thinking("Stopping."),
-                says(", 4", None),
-                usage_of(8, 9),
+                result(id, ToolOutcome::Failed),
+                usage_of(0, 0),
             ],
+        );
+        assert_eq!(
+            replay.tool_text,
+            vec![tool_text(
+                id,
+                "Claude stopped this tool call before it ran."
+            )]
         );
     }
 
@@ -960,19 +1304,32 @@ mod tests {
             &replay.events,
             &[
                 history("Say hi"),
-                says("Hi!", None),
-                thinking("Recalling the greeting."),
+                says(
+                    "Hi! 👋 What can I help you with today?",
+                    Some("msg_011ChrKBXMFPqWe7V89vFxsL"),
+                ),
+                history("Run the command `ping -n 30 127.0.0.1` with your Bash tool, then tell me its last line."),
+                history("[Request interrupted by user]"),
             ],
         );
-        assert_eq!(replay.dropped, vec!["user_message_chunk"]);
+        assert!(replay.dropped.is_empty(), "{:?}", replay.dropped);
+        let image = update_of(
+            json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" } }),
+        );
+        let mapped = Mapper::new().update(&image, |_| false);
+        assert!(mapped.events.is_empty());
+        assert_eq!(mapped.dropped.as_deref(), Some("user_message_chunk"));
     }
 
     #[test]
     fn setup_fixtures_map_to_no_event() {
-        for name in [
-            "claude/session-new.jsonl",
-            "claude/session-resume.jsonl",
-            "codex/session-new.jsonl",
+        for (name, dropped) in [
+            (
+                "claude/session-new.jsonl",
+                &["available_commands_update", "current_mode_update"][..],
+            ),
+            ("claude/session-resume.jsonl", &[][..]),
+            ("codex/session-new.jsonl", &["config_option_update"][..]),
         ] {
             let replay = replay(name, InputTokens::AsSent);
             assert_events(&replay.events, &[]);
@@ -980,64 +1337,85 @@ mod tests {
                 replay.tool_text.is_empty() && replay.usage_meta.is_empty(),
                 "{name}: {replay:?}"
             );
+            assert_eq!(replay.dropped, dropped, "{name}");
         }
-        assert_eq!(
-            replay("claude/session-new.jsonl", InputTokens::AsSent).dropped,
-            vec!["available_commands_update"]
+    }
+
+    /// codex-acp 2.13.0: a read announced without its input is drawn when it runs; our MCP server's failed start is a failed
+    ///   `mcp__engram__startup` call with the forwarded error as its text.
+    #[test]
+    fn codex_tools_text_and_the_mcp_startup_failure_map() {
+        let replay = replay("codex/prompt-tools.jsonl", InputTokens::WithCache);
+        let read = "exec-c93deb3e-b49e-4757-a7ff-e5d78b81db5c";
+        let mcp = "mcp_startup.engram.3a87e997-9f44-47ca-9bfa-1674ba584a0b";
+        let mut expected = vec![bubble(
+            "Print the file notes.txt in the working folder with a shell command, then reply with its first word only.",
+            "q-3",
+        )];
+        expected.extend(says_in(
+            "msg_069d87fb5fd62f1e016b19666f474c87d0919e8f7624832b19",
+            &[
+                "I", "’ll", " read", " ", "`notes", ".txt", "` in", " the", " shell", ".",
+            ],
+        ));
+        expected.extend([
+            tool(
+                "Read file 'C:/work/demo\\notes.txt'",
+                json!({}),
+                read,
+                ToolCategory::Read,
+            ),
+            tool("mcp__engram__startup", json!({}), mcp, ToolCategory::Mcp),
+            result(mcp, ToolOutcome::Failed),
+        ]);
+        expected.extend(says_in(
+            "msg_069d87fb5fd62f1e016b196673cda087d0979bc5edc5bb0c81",
+            &["P", "ine", "apple"],
+        ));
+        expected.extend([usage_of(19_670 + 34_304, 60), end(TurnOutcome::Completed)]);
+        assert_events(&replay.events, &expected);
+        assert_eq!(replay.tool_text.len(), 1, "{:?}", replay.tool_text);
+        assert_eq!(replay.tool_text[0].id, mcp);
+        assert!(
+            replay.tool_text[0].text.starts_with(
+                "[codex-acp forwarded startup error] MCP server `engram` failed to start"
+            ),
+            "{:?}",
+            replay.tool_text
         );
     }
 
+    /// codex-acp 2.13.0 in read-only mode asks before a write; our refusal ends the call refused, and the adapter ends the
+    ///   turn as cancelled.
     #[test]
-    fn codex_reasoning_tools_diffs_and_the_mcp_startup_failure_map() {
-        let replay = replay("codex/prompt-tools.jsonl", InputTokens::WithCache);
-        assert_events(
-            &replay.events,
+    fn a_refused_codex_write_ends_refused_and_the_turn_cancelled() {
+        let replay = replay("codex/permission.jsonl", InputTokens::WithCache);
+        let id = "exec-8206119a-ca18-4109-bb4a-3f0cf61e0584";
+        let command = "Set-Content -LiteralPath 'out.txt' -Value 'hi' -NoNewline";
+        let mut expected = vec![bubble(
+            "Create a file named out.txt containing the word hi in the working folder with a shell command. If you are not allowed, say so in one short sentence.",
+            "q-3",
+        )];
+        expected.extend(says_in(
+            "msg_0ffa2dd7edbf8d61016b19667d8ae087d0b3924a4b71d781d0",
             &[
-                bubble("Fix the typo in README.md", "q-3"),
-                tool(
-                    "mcp__engram__startup",
-                    json!({}),
-                    "mcp-startup-engram",
-                    ToolCategory::Mcp,
-                ),
-                result("mcp-startup-engram", ToolOutcome::Failed),
-                thinking("**Planning the fix**\n\nI'll read README.md first."),
-                tool(
-                    "Read README.md",
-                    json!({ "path": "README.md" }),
-                    "call_1",
-                    ToolCategory::Read,
-                ),
-                tool(
-                    "Edit README.md",
-                    json!({ "path": "README.md" }),
-                    "call_2",
-                    ToolCategory::Edit,
-                ),
-                tool(
-                    "Run git diff --stat",
-                    json!({ "command": ["pwsh", "-c", "git diff --stat"] }),
-                    "call_3",
-                    ToolCategory::Command,
-                ),
-                result("call_3", ToolOutcome::Failed),
-                says("Fixed the typo.", None),
-                usage_of(1840 + 22016, 96),
-                end(TurnOutcome::Completed),
+                "I", "’ll", " use", " a", " shell", " command", " to", " write", " ", "`hi",
+                "` to", " ", "`out", ".txt", "` in", " the", " working", " folder", ".",
             ],
-        );
-        assert_eq!(
-            replay.tool_text,
-            vec![
-                tool_text("mcp-startup-engram", "MCP server engram failed to start: connection refused"),
-                tool_text("call_1", "# Demo\nThsi is a demo."),
-                tool_text(
-                    "call_2",
-                    "--- C:/work/demo/README.md\n+++ C:/work/demo/README.md\n-# Demo\n-Thsi is a demo.\n+# Demo\n+This is a demo.",
-                ),
-                tool_text("call_3", "exit code 1"),
-            ]
-        );
+        ));
+        expected.extend([
+            tool(
+                command,
+                json!({ "command": command, "cwd": "C:/work/demo" }),
+                id,
+                ToolCategory::Command,
+            ),
+            result(id, ToolOutcome::Refused),
+            usage_of(28_075, 125),
+            end(TurnOutcome::Interrupted),
+        ]);
+        assert_events(&replay.events, &expected);
+        assert_eq!(replay.tool_text, vec![tool_text(id, "")]);
     }
 
     #[test]
@@ -1050,17 +1428,19 @@ mod tests {
                 .map(|e| format!("{e:?}"))
                 .collect::<Vec<_>>()
         };
+        // The recorded cache hit: codex-acp reports cache reads and no cache writes.
+        let cache_hit = "codex/codex-acp-2.13.0-cache-hit.jsonl";
         assert_eq!(
-            usage_line("codex/cache-hit.jsonl", InputTokens::WithCache),
-            vec![format!("{:?}", usage_of(310 + 23552 + 128, 12))]
+            usage_line(cache_hit, InputTokens::WithCache),
+            vec![format!("{:?}", usage_of(62 + 27_008, 7))]
         );
         assert_eq!(
-            usage_line("codex/cache-hit.jsonl", InputTokens::AsSent),
-            vec![format!("{:?}", usage_of(310, 12))]
+            usage_line(cache_hit, InputTokens::AsSent),
+            vec![format!("{:?}", usage_of(62, 7))]
         );
         assert_eq!(
             usage_line("claude/prompt-turn.jsonl", InputTokens::AsSent),
-            vec![format!("{:?}", usage_of(12, 40))]
+            vec![format!("{:?}", usage_of(2, 18))]
         );
     }
 
@@ -1287,7 +1667,8 @@ mod tests {
             let mut mapper = Mapper::new();
             let call = mapper.update(
                 &update_of(json!({
-                    "sessionUpdate": "tool_call", "toolCallId": long, "title": "Bash", "kind": "execute", "status": "pending"
+                    "sessionUpdate": "tool_call", "toolCallId": long, "title": "Bash", "kind": "execute", "status": "pending",
+                    "rawInput": { "command": "ls" }
                 })),
                 |_| false,
             );
@@ -1496,7 +1877,7 @@ mod tests {
         assert_eq!(
             format!("{:?}", marked_mapper()),
             format!(
-                "Mapper {{ thinking: Some(len={}), secrets: 1 }}",
+                "Mapper {{ thinking: Some(len={}), held: 0, secrets: 1 }}",
                 MARKER.len()
             )
         );

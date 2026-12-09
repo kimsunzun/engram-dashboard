@@ -4,7 +4,7 @@
 //! advertises them (else it fails the start) and adds the manifest's `chat.env_remove`; everything else the materials
 //! carry reaches the adapter here or refuses the launch, naming the material (ADR-0475 decision 3).
 //!
-//! - `CODEX_PATH` = the resolved CLI; `CODEX_CONFIG` = the thread config: the profile's own `CODEX_CONFIG` object, the preset
+//! - `CODEX_PATH` = the resolved CLI — for the `codex.cmd` npm generates, the native `codex.exe` it would start (`native_codex`); `CODEX_CONFIG` = the thread config: the profile's own `CODEX_CONFIG` object, the preset
 //!   `-c` lines as dotted keys, and the hook assembly's `hooks` object with its per-run trust entries (`hooks.state`).
 //! - codex-acp moves `CODEX_CONFIG.hooks` to one `-c hooks=…` argument of the `app-server` it starts, and adds the provider
 //!   overrides it derives from `MODEL_PROVIDER` and the config. So the line budget (ADR-0420 decision 9) is counted on that
@@ -16,8 +16,9 @@
 //!
 //! codex-acp 2.13.0 behaviour copied by hand from its bundle (Apache-2.0): `prepareCodexHookConfig`, `providerStartupConfig`,
 //! `toToml` and its bundled cross-spawn 7.1.2 (MIT) `parse.js` / `escape.js`. A pin bump that changes them makes the count
-//! drift from the real line. That codex reads `hooks.state` from this override in app-server mode, and the thread config
-//! keys for the preset lines, are 「미검」 until the live lane runs them.
+//! drift from the real line. Measured live against codex-cli 0.172.0 (`acp_chat_live`): codex reads `hooks.state` from this
+//! override in app-server mode (an attached hook runs trusted on a fresh and on a reopened chat), preset lines reach the
+//! thread as undotted and dotted keys, and the rendered line is the line the process gets through an `.exe` and a `.cmd`.
 // ADR-0420
 // ADR-0475 decision 20
 
@@ -27,6 +28,7 @@ use serde_json::{Map, Value};
 use super::cmdline::SHIM_MARGIN;
 use super::{APP_SERVER_SUBCOMMAND, CODEX_PROGRAM, CONFIG_OVERRIDE_FLAG};
 use crate::os::Os;
+use crate::shim::{is_script_shim, listed, parent, shim_entry, ShimReader};
 
 /// The variables codex-acp reads at startup.
 const CODEX_PATH_ENV: &str = "CODEX_PATH";
@@ -35,14 +37,30 @@ const MODEL_PROVIDER_ENV: &str = "MODEL_PROVIDER";
 /// The shell cross-spawn starts a `.cmd` through.
 const COMSPEC_ENV: &str = "ComSpec";
 
+/// The native binaries `@openai/codex`'s `bin/codex.js` starts on Windows: (target triple, platform package under `@openai`).
+const NATIVE_TARGETS: [(&str, &str); 2] = [
+    ("x86_64-pc-windows-msvc", "codex-win32-x64"),
+    ("aarch64-pc-windows-msvc", "codex-win32-arm64"),
+];
+/// The npm scope of the codex packages.
+const NPM_SCOPE: &str = "@openai";
+/// What `codex.js` sets for the binary it starts: its package root, and one manager flag after removing the others.
+const PACKAGE_ROOT_ENV: &str = "CODEX_MANAGED_PACKAGE_ROOT";
+const MANAGED_BY_NPM_ENV: &str = "CODEX_MANAGED_BY_NPM";
+const OTHER_MANAGER_ENVS: [&str; 3] = [
+    "CODEX_MANAGED_BY_BUN",
+    "CODEX_MANAGED_BY_PNPM",
+    "CODEX_MANAGED_BY_VITE_PLUS",
+];
+
 /// The manifest's `chat.config_options` for codex — a guest `chat-launch` answers them itself.
 const CONFIG_OPTIONS: [(&str, &str); 1] = [("mode", "agent-full-access")];
 
 /// The thread config key codex-acp moves to the `app-server` command line.
-const HOOKS_KEY: &str = "hooks";
+pub(crate) const HOOKS_KEY: &str = "hooks";
 
 /// A command line a process gets, in UTF-16 units: 32,767 with the terminating NUL (`CreateProcessW`).
-const DIRECT_LINE_LIMIT_UTF16: usize = 32_766;
+pub(crate) const DIRECT_LINE_LIMIT_UTF16: usize = 32_766;
 /// The command line `cmd.exe` runs, in UTF-16 units.
 const SHELL_LINE_LIMIT_UTF16: usize = 8_191;
 /// The budget of a `.cmd` / `.bat` startup line: the shell limit less [`SHIM_MARGIN`] — the npm shim expands its line again
@@ -52,10 +70,11 @@ const SHELL_LINE_BUDGET_UTF16: usize = SHELL_LINE_LIMIT_UTF16 - SHIM_MARGIN;
 
 /// The refusal over the chat budget — ADR-0420 decision 9's words for chat.
 // ADR-0420
-const CHAT_BUDGET_ADVICE: &str =
+pub(crate) const CHAT_BUDGET_ADVICE: &str =
     "codex chat command line limit exceeded — reduce hooks or use terminal mode";
 
-/// The codex `chat-launch`. `system_root` = the daemon's `SystemRoot` (the `env-var` import), for `ComSpec` on Windows.
+/// The codex `chat-launch`. `system_root` = the daemon's `SystemRoot` (the `env-var` import), for `ComSpec` on Windows; `fs`
+/// reads an npm script shim the resolved CLI may be ([`native_codex`]).
 /// The env is the profile's with the materials' env over it (a key both set takes the materials' value, as the manifest
 /// default does), before the launch reads or replaces any variable in it. `Err` cancels the spawn: no adapter or CLI, a material codex chat cannot carry, a profile `CODEX_CONFIG` that is not a
 /// JSON object, a preset `-c` line without `=`, on Windows a `CODEX_PATH` that is neither an `.exe` nor a `.cmd` or no
@@ -69,6 +88,7 @@ pub fn chat_launch(
     req: &LaunchReq,
     artifacts: &Artifacts,
     system_root: Option<&str>,
+    fs: &dyn ShimReader,
     warn: &mut dyn FnMut(&str),
 ) -> Result<ChatSpec, String> {
     if let Some(field) = uncarried(artifacts) {
@@ -80,7 +100,7 @@ pub fn chat_launch(
         .adapter
         .as_ref()
         .ok_or("codex chat runs on its runtime adapter, which this launch was not given")?;
-    let codex_path = req
+    let mut codex_path = req
         .resolved_cli
         .clone()
         .ok_or_else(|| format!("{CODEX_PROGRAM} not found on PATH"))?;
@@ -89,6 +109,26 @@ pub fn chat_launch(
     for (key, value) in &artifacts.env {
         env.retain(|(k, _)| !os.env_key_eq(k, key));
         env.push((key.clone(), value.clone()));
+    }
+    let mut env_remove = Vec::new();
+    if os.windows_paths() && is_script_shim(&codex_path) {
+        match native_codex(os, &codex_path, fs) {
+            Some(native) => {
+                // As `codex.js` sets them for the binary it starts — a profile value included.
+                for key in OTHER_MANAGER_ENVS {
+                    take(os, &mut env, key);
+                    env_remove.push(key.to_owned());
+                }
+                take(os, &mut env, PACKAGE_ROOT_ENV);
+                take(os, &mut env, MANAGED_BY_NPM_ENV);
+                env.push((PACKAGE_ROOT_ENV.to_owned(), native.package_root));
+                env.push((MANAGED_BY_NPM_ENV.to_owned(), "1".to_owned()));
+                codex_path = native.exe;
+            }
+            None => warn(&format!(
+                "codex chat starts the script shim {codex_path:?} as is — it is not npm's generated shim, or not exactly one native codex.exe is installed for it — so a cancel's sweep may end the shim's node process if the adapter restarts codex during a turn"
+            )),
+        }
     }
     let profile_config = take(os, &mut env, CODEX_CONFIG_ENV);
     let mut config = match &profile_config {
@@ -162,7 +202,7 @@ pub fn chat_launch(
             args: vec![adapter.script.clone()],
             env,
             cwd: req.cwd.clone(),
-            env_remove: Vec::new(),
+            env_remove,
         },
         session_meta_json: None,
         config_options: CONFIG_OPTIONS
@@ -173,6 +213,62 @@ pub fn chat_launch(
         // ADR-0482 decision 5: the CLI codex-acp starts is `codex app-server`.
         cli_args: vec![APP_SERVER_SUBCOMMAND.to_owned()],
     })
+}
+
+/// The native binary an npm `codex.cmd` would start, and its package root.
+struct NativeCodex {
+    exe: String,
+    package_root: String,
+}
+
+/// What the npm script shim `shim` would start in the end: the shim runs `@openai/codex`'s `bin/codex.js`, which starts the
+/// platform package's `vendor\<triple>\bin\codex.exe` — the package found as Node's `require.resolve` finds it from the script
+/// (else the `vendor` folder in the package root). Starting that binary directly gives the leftover sweep one CLI identity
+/// (`codex.exe app-server`), which the `cmd.exe` → `node` → `codex.exe` chain has none of. The script picks the triple by
+/// its Node's architecture, which the guest cannot read: exactly one installed binary is followed, none or both is `None`
+/// (the shim is started as is), as is a shim npm did not generate (`shim_entry`). `codex.js` resolves its package root
+/// through links (`realpathSync`); a guest cannot, so a linked install's `CODEX_MANAGED_PACKAGE_ROOT` is the linked
+/// spelling — unverified whether codex tells the two spellings apart.
+// ADR-0483
+fn native_codex(os: Os, shim: &str, fs: &dyn ShimReader) -> Option<NativeCodex> {
+    let entry = shim_entry(os, shim, fs)?;
+    let bin = parent(&entry)?;
+    let package_root = parent(bin)?;
+    let found: Vec<String> = NATIVE_TARGETS
+        .iter()
+        .filter_map(|(triple, package)| {
+            let vendor = match package_dir(os, bin, package, fs) {
+                Some(dir) => os.join(&dir, "vendor"),
+                None => os.join(package_root, "vendor"),
+            };
+            let exe = os.join(&os.join(&os.join(&vendor, triple), "bin"), "codex.exe");
+            listed(os, &exe, fs).then_some(exe)
+        })
+        .collect();
+    match found.as_slice() {
+        [exe] => Some(NativeCodex {
+            exe: exe.clone(),
+            package_root: package_root.to_owned(),
+        }),
+        _ => None,
+    }
+}
+
+/// Node's lookup of `@openai/<package>/package.json` from a script in folder `from`: `<dir>\node_modules\@openai\<package>`
+/// for `from` and each folder above it, a folder itself named `node_modules` skipped; the first whose `package.json` is listed.
+fn package_dir(os: Os, from: &str, package: &str, fs: &dyn ShimReader) -> Option<String> {
+    let mut dir = Some(from);
+    while let Some(here) = dir {
+        let name = here.rsplit(['\\', '/']).next().unwrap_or_default();
+        if !os.same_path(name, "node_modules") {
+            let candidate = os.join(&os.join(&os.join(here, "node_modules"), NPM_SCOPE), package);
+            if listed(os, &os.join(&candidate, "package.json"), fs) {
+                return Some(candidate);
+            }
+        }
+        dir = parent(here);
+    }
+    None
 }
 
 /// The first material codex chat has no channel for, by its WIT `artifacts` name: the skill roots (codex-acp has no
@@ -213,7 +309,7 @@ fn last_value(os: Os, env: &[(String, String)], key: &str) -> Option<String> {
 
 /// The preset `-c key=value` lines as thread config entries, in order (a later key wins): the key trimmed, the trimmed
 /// value read as TOML, or kept as a string when it does not parse — codex's own reading of a `-c` value.
-fn preset_config(config_args: &[String]) -> Result<Vec<(String, Value)>, String> {
+pub(crate) fn preset_config(config_args: &[String]) -> Result<Vec<(String, Value)>, String> {
     let mut out = Vec::new();
     for pair in config_args.chunks(2) {
         let [flag, line] = pair else {
@@ -354,14 +450,7 @@ pub(crate) fn startup_line(
         .map(|(_, ext)| ext.to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "exe" | "com" => {
-            let line = std::iter::once(codex_path)
-                .chain(args.iter().map(String::as_str))
-                .map(node_quote)
-                .collect::<Vec<_>>()
-                .join(" ");
-            Ok((line, DIRECT_LINE_LIMIT_UTF16))
-        }
+        "exe" | "com" => Ok((direct_line(codex_path, args), DIRECT_LINE_LIMIT_UTF16)),
         "cmd" | "bat" => {
             let mut shell = format!("\"{}\"", escape_percent(codex_path));
             for arg in args {
@@ -377,6 +466,15 @@ pub(crate) fn startup_line(
             "codex chat starts CODEX_PATH as an .exe or a .cmd, and {codex_path:?} is neither — put a codex.exe or codex.cmd ahead of it on the PATH this agent starts with (the agent's PATH variable or the system PATH)"
         )),
     }
+}
+
+/// The line of `codex_path` started directly with `args`, each quoted as Node quotes it.
+pub(crate) fn direct_line(codex_path: &str, args: &[String]) -> String {
+    std::iter::once(codex_path)
+        .chain(args.iter().map(String::as_str))
+        .map(node_quote)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// How Node (libuv) quotes one argument of a direct start: as is when it holds no space, TAB or `"`; an empty one as `""`;
@@ -428,6 +526,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::shim::Files;
 
     const EXE: &str = r"C:\tools\codex.exe";
     const COMSPEC: &str = r"C:\Windows\System32\cmd.exe";
@@ -479,6 +578,7 @@ mod tests {
             req,
             artifacts,
             Some(r"C:\Windows"),
+            &Files::default(),
             &mut |_| {},
         )
     }
@@ -580,6 +680,7 @@ mod tests {
             &req(Some(EXE), &profile),
             &artifacts,
             Some(r"C:\Windows"),
+            &Files::default(),
             &mut |m| warned.push(m.to_owned()),
         )
         .unwrap();
@@ -828,6 +929,7 @@ mod tests {
                 &req(Some(EXE), &[(CODEX_CONFIG_ENV, profile)]),
                 &artifacts,
                 Some(r"C:\Windows"),
+                &Files::default(),
                 &mut |m| warned.push(m.to_owned()),
             )
             .unwrap();
@@ -856,6 +958,7 @@ mod tests {
             ),
             &Artifacts::default(),
             Some(r"C:\Windows"),
+            &Files::default(),
             &mut |m| warned.push(m.to_owned()),
         )
         .unwrap();
@@ -868,12 +971,16 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(warned.len(), 1, "{warned:?}");
+        // The other warning: this `.cmd` is no npm shim the launch can follow.
+        let about_comspec: Vec<&String> =
+            warned.iter().filter(|m| m.contains(COMSPEC_ENV)).collect();
+        assert_eq!(about_comspec.len(), 1, "{warned:?}");
         let quiet = chat_launch(
             Os::Windows,
             &req(Some(EXE), &[("ComSpec", r"c:\windows\system32\CMD.EXE")]),
             &Artifacts::default(),
             Some(r"C:\Windows"),
+            &Files::default(),
             &mut |m| panic!("{m}"),
         );
         assert!(quiet.is_ok());
@@ -886,6 +993,7 @@ mod tests {
             &req(Some(EXE), &[]),
             &Artifacts::default(),
             None,
+            &Files::default(),
             &mut |_| {},
         )
     }
@@ -927,10 +1035,230 @@ mod tests {
             &req(Some("/usr/bin/codex"), &[]),
             &huge,
             None,
+            &Files::default(),
             &mut |_| {},
         )
         .unwrap();
         assert_eq!(env_of(&spec, COMSPEC_ENV), None);
         assert_eq!(env_of(&spec, CODEX_PATH_ENV), Some("/usr/bin/codex"));
+    }
+    /// The npm shim as npm writes `codex.cmd`.
+    const CODEX_CMD_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n";
+
+    const NPM_CMD: &str = r"C:\npm\codex.cmd";
+    const PACKAGE: &str = r"C:\npm\node_modules\@openai\codex";
+    /// The platform package where npm 7+ puts it: nested under the codex package.
+    const NESTED: &str = r"C:\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64";
+    const NESTED_EXE: &str = r"C:\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe";
+
+    /// An npm global install: the shim, the package script, and the platform packages at `packages` (folder, triple).
+    fn npm_install(packages: &[(&str, &str)]) -> Files {
+        let mut files = Files::default();
+        files
+            .texts
+            .insert(NPM_CMD.to_owned(), CODEX_CMD_SHIM.to_owned());
+        files
+            .folders
+            .insert(format!(r"{PACKAGE}\bin"), vec!["codex.js".to_owned()]);
+        for (folder, triple) in packages {
+            files.folders.insert(
+                (*folder).to_owned(),
+                vec!["package.json".to_owned(), "vendor".to_owned()],
+            );
+            files.folders.insert(
+                format!(r"{folder}\vendor\{triple}\bin"),
+                vec![
+                    "codex-code-mode-host.exe".to_owned(),
+                    "codex.exe".to_owned(),
+                ],
+            );
+        }
+        files
+    }
+
+    fn launch_with(
+        files: &Files,
+        req: &LaunchReq,
+        artifacts: &Artifacts,
+    ) -> (Result<ChatSpec, String>, Vec<String>) {
+        let mut warned = Vec::new();
+        let spec = chat_launch(
+            Os::Windows,
+            req,
+            artifacts,
+            Some(r"C:\Windows"),
+            files,
+            &mut |m| warned.push(m.to_owned()),
+        );
+        (spec, warned)
+    }
+
+    /// ADR-0483: an npm `codex.cmd` is followed to the native `codex.exe` its `codex.js` would start, with the variables the
+    ///   script sets for it — so the CLI the adapter starts is `codex.exe app-server`, one identity for the sweep, and the
+    ///   `.exe` budget applies.
+    // ADR-0483
+    #[test]
+    fn an_npm_codex_cmd_is_followed_to_the_native_codex_exe() {
+        let files = npm_install(&[(NESTED, "x86_64-pc-windows-msvc")]);
+        let profile = [
+            ("CODEX_MANAGED_BY_PNPM", "1"),
+            ("codex_managed_package_root", r"C:\x"),
+        ];
+        let (spec, warned) =
+            launch_with(&files, &req(Some(NPM_CMD), &profile), &Artifacts::default());
+        let spec = spec.unwrap();
+        assert_eq!(env_of(&spec, CODEX_PATH_ENV), Some(NESTED_EXE));
+        assert_eq!(env_of(&spec, PACKAGE_ROOT_ENV), Some(PACKAGE));
+        assert_eq!(env_of(&spec, MANAGED_BY_NPM_ENV), Some("1"));
+        assert_eq!(env_of(&spec, "CODEX_MANAGED_BY_PNPM"), None);
+        assert_eq!(
+            spec.launch
+                .env
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(PACKAGE_ROOT_ENV))
+                .count(),
+            1
+        );
+        assert_eq!(spec.launch.env_remove, OTHER_MANAGER_ENVS);
+        assert_eq!(spec.cli_args, ["app-server"]);
+        assert!(warned.is_empty(), "{warned:?}");
+        // The `.exe` budget: a hook set the `.cmd` line cannot hold starts once the shim is followed.
+        let big = Artifacts {
+            hook_config_json: Some(
+                json!({ "Stop": [{ "hooks": [{ "type": "command", "command": "x".repeat(9_000) }] }] }).to_string(),
+            ),
+            ..Artifacts::default()
+        };
+        assert!(launch_with(&files, &req(Some(NPM_CMD), &[]), &big)
+            .0
+            .is_ok());
+        let refused = launch(&req(Some(NPM_CMD), &[]), &big).unwrap_err();
+        assert!(refused.starts_with(CHAT_BUDGET_ADVICE), "{refused}");
+    }
+
+    /// Node's lookup order: the package nested under `codex` wins over a hoisted one; a hoisted one is found walking up; with no
+    ///   platform package the `vendor` folder in the package root.
+    #[test]
+    fn the_platform_package_is_found_as_node_resolves_it() {
+        let hoisted = r"C:\npm\node_modules\@openai\codex-win32-arm64";
+        let both = npm_install(&[
+            (NESTED, "x86_64-pc-windows-msvc"),
+            (hoisted, "aarch64-pc-windows-msvc"),
+        ]);
+        // Two installed binaries: the script's architecture decides, which the guest cannot read.
+        let (spec, warned) = launch_with(&both, &req(Some(NPM_CMD), &[]), &Artifacts::default());
+        assert_eq!(env_of(&spec.unwrap(), CODEX_PATH_ENV), Some(NPM_CMD));
+        assert_eq!(warned.len(), 1, "{warned:?}");
+
+        let only_hoisted = npm_install(&[(hoisted, "aarch64-pc-windows-msvc")]);
+        let (spec, _) = launch_with(
+            &only_hoisted,
+            &req(Some(NPM_CMD), &[]),
+            &Artifacts::default(),
+        );
+        assert_eq!(
+            env_of(&spec.unwrap(), CODEX_PATH_ENV),
+            Some(
+                r"C:\npm\node_modules\@openai\codex-win32-arm64\vendor\aarch64-pc-windows-msvc\bin\codex.exe"
+            )
+        );
+
+        // A nested package without the binary shadows a hoisted one that has it, as `require.resolve` does.
+        let hoisted_x64 = r"C:\npm\node_modules\@openai\codex-win32-x64";
+        let mut shadowed = npm_install(&[(hoisted_x64, "x86_64-pc-windows-msvc")]);
+        let (spec, _) = launch_with(&shadowed, &req(Some(NPM_CMD), &[]), &Artifacts::default());
+        assert_eq!(
+            env_of(&spec.unwrap(), CODEX_PATH_ENV),
+            Some(
+                r"C:\npm\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe"
+            )
+        );
+        shadowed
+            .folders
+            .insert(NESTED.to_owned(), vec!["package.json".to_owned()]);
+        let (spec, _) = launch_with(&shadowed, &req(Some(NPM_CMD), &[]), &Artifacts::default());
+        assert_eq!(env_of(&spec.unwrap(), CODEX_PATH_ENV), Some(NPM_CMD));
+
+        let mut vendored = npm_install(&[]);
+        vendored.folders.insert(
+            format!(r"{PACKAGE}\vendor\x86_64-pc-windows-msvc\bin"),
+            vec!["codex.exe".to_owned()],
+        );
+        let (spec, _) = launch_with(&vendored, &req(Some(NPM_CMD), &[]), &Artifacts::default());
+        assert_eq!(
+            env_of(&spec.unwrap(), CODEX_PATH_ENV),
+            Some(r"C:\npm\node_modules\@openai\codex\vendor\x86_64-pc-windows-msvc\bin\codex.exe")
+        );
+    }
+
+    /// A shim that cannot be followed is started as is, with the `.cmd` budget, and the launch says so; nothing it would set
+    ///   is set. A wrapper that sets a variable before the npm entry is such a shim: started in its place, `codex.exe` would
+    ///   lose the variable.
+    #[test]
+    fn a_shim_that_cannot_be_followed_runs_as_is_and_is_told() {
+        let unreadable = Files::default();
+        let no_binary = npm_install(&[]);
+        let mut wrapper = npm_install(&[(NESTED, "x86_64-pc-windows-msvc")]);
+        wrapper.texts.insert(
+            NPM_CMD.to_owned(),
+            CODEX_CMD_SHIM.replace(
+                "SETLOCAL\r\n",
+                "SETLOCAL\r\nSET CODEX_HOME=C:\\codex-work\r\n",
+            ),
+        );
+        for files in [&unreadable, &no_binary, &wrapper] {
+            let (spec, warned) =
+                launch_with(files, &req(Some(NPM_CMD), &[]), &Artifacts::default());
+            let spec = spec.unwrap();
+            assert_eq!(env_of(&spec, CODEX_PATH_ENV), Some(NPM_CMD));
+            assert_eq!(env_of(&spec, PACKAGE_ROOT_ENV), None);
+            assert!(spec.launch.env_remove.is_empty());
+            assert_eq!(warned.len(), 1, "{warned:?}");
+            assert!(
+                warned[0].contains("starts the script shim") && warned[0].contains("as is"),
+                "{warned:?}"
+            );
+        }
+        // An `.exe`, and any path off Windows, is never read as a shim.
+        let (spec, warned) = launch_with(&no_binary, &req(Some(EXE), &[]), &Artifacts::default());
+        assert_eq!(env_of(&spec.unwrap(), CODEX_PATH_ENV), Some(EXE));
+        assert!(warned.is_empty());
+    }
+    /// ADR-0483: the check's ACP chat count (`cmdline::acp_chat_fits`) is this launch's count for an `.exe` `CODEX_PATH` at its
+    ///   bound — the same hook set fits both at the boundary and is refused by both one character over.
+    // ADR-0420
+    // ADR-0483
+    #[test]
+    fn the_checks_acp_count_is_the_launchs_exe_count() {
+        use super::super::cmdline::acp_chat_fits;
+        use super::super::hook_assembly::HookAssembly;
+        let bound = {
+            let mut path = String::from(r"C:\ ");
+            path.push_str(&"x".repeat(260 - path.len() - ".exe".len()));
+            path + ".exe"
+        };
+        let hooks = |n: usize| json!({ "Stop": [{ "hooks": [{ "type": "command", "command": "x".repeat(n) }] }] });
+        let mut config = Map::new();
+        config.insert(HOOKS_KEY.to_owned(), hooks(0));
+        let (line, limit) = startup_line(&bound, &startup_args(&config, None), COMSPEC).unwrap();
+        let fit = limit - line.encode_utf16().count();
+        let preset = ["-c".to_owned(), "model=\"o3\"".to_owned()];
+        for (n, fits) in [(fit, true), (fit + 1, false)] {
+            let checked = acp_chat_fits(&HookAssembly {
+                config_args: preset.to_vec(),
+                hook_config: Some(hooks(n)),
+                ..HookAssembly::default()
+            });
+            let launched = launch(
+                &req(Some(&bound), &[]),
+                &Artifacts {
+                    config_args: preset.to_vec(),
+                    hook_config_json: Some(hooks(n).to_string()),
+                    ..Artifacts::default()
+                },
+            );
+            assert_eq!(checked.is_ok(), fits, "{n}: {checked:?}");
+            assert_eq!(launched.is_ok(), fits, "{n}");
+        }
     }
 }

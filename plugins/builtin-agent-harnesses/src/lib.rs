@@ -21,6 +21,7 @@ pub mod codex;
 pub mod frontmatter;
 mod hooks;
 pub mod os;
+pub mod shim;
 mod usage_text;
 #[cfg(target_arch = "wasm32")]
 mod wit;

@@ -132,12 +132,18 @@ jobs:
         with:
           key: backend
 
+      # The runtime store tests drive the real npm (runtime_npm.rs): pin Node 24 like the gates and frontend jobs — the runner's
+      #   own Node 22 / npm 10 let a git-spec install succeed that the test expects to fail (it passes on npm 11; mechanism unconfirmed).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
       # ADR-0439: the plugin-host integration tests load the test plugins' wasm modules, which are build output (gitignored)
       #   — without this step they fail with "run: node scripts/build-plugins.mjs". Both test steps that run them (the
       #   workspace regression and `plugin-host gate 1`) come after it. The script also reads every module's
       #   `engram:api-version` section and fails unless each copy equals the API crate's `API_VERSION` — the check that a
-      #   real guest built through `export_harness_plugin!` carries it (ADR-0438). Node = the runner's own, as for the Hangul
-      #   check in the gates job; the wasm32-wasip2 target comes from rust-toolchain.toml. It also builds the built-in
+      #   real guest built through `export_harness_plugin!` carries it (ADR-0438). Node = the setup-node step above (24); the
+      #   wasm32-wasip2 target comes from rust-toolchain.toml. It also builds the built-in
       #   plugin's module (`plugins/builtin-agent-harnesses/harnesses.wasm`, ADR-0436).
       - name: 'build-plugins: the test plugins and the built-in plugin module (node scripts/build-plugins.mjs)'
         shell: bash

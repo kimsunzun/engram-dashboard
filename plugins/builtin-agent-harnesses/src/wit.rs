@@ -33,10 +33,10 @@ fn warn(message: &str) {
     host::log(host::LogLevel::Warn, message);
 }
 
-/// The claude chat launch's shim follower over the host's file imports.
+/// The chat launches' shim follower over the host's file imports.
 struct HostFiles;
 
-impl claude::chat::ShimReader for HostFiles {
+impl crate::shim::ShimReader for HostFiles {
     fn read_file(&self, path: &str) -> Result<String, String> {
         host::read_file(path)
     }
@@ -112,6 +112,7 @@ impl AgentHarnessPlugin for Plugin {
                 &req,
                 &artifacts,
                 host::env_var("SystemRoot").as_deref(),
+                &HostFiles,
                 &mut warn,
             ),
             None => Err(not_overridden(&harness_id, "chat-launch")),

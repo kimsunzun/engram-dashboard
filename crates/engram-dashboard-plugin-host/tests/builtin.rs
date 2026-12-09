@@ -1648,9 +1648,10 @@ fn the_builtin_guest_answers_both_chat_launches_through_the_module() {
     if windows {
         std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
         std::fs::write(&entry, "").unwrap();
+        // The `.cmd` npm's cmd-shim writes for a script: only a generated shim is followed.
         std::fs::write(
             bin.join("claude.cmd"),
-            "@ECHO off\r\nSET dp0=%~dp0\r\n\"%dp0%\\node.exe\"  \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n",
+            "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n",
         )
         .unwrap();
     }

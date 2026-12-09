@@ -25,6 +25,7 @@
 // ADR-0472
 
 mod support {
+    pub mod builtin_demands;
     pub mod process_tree;
     pub mod store_snapshot;
 }
@@ -37,16 +38,17 @@ use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use engram_dashboard_agent::runtime::demand::{DemandLock, RuntimeDemand};
+use engram_dashboard_agent::runtime::demand::DemandLock;
 use engram_dashboard_agent::runtime::fetch::{HttpFetcher, ProxySettings};
-use engram_dashboard_agent::runtime::layout::{LockHash, StoreLayout};
-use engram_dashboard_agent::runtime::lock::{validate_npm_pair, HostLock, PluginLock};
-use engram_dashboard_agent::runtime::snapshot::{EntryState, RuntimeKey, RuntimeSnapshot};
+use engram_dashboard_agent::runtime::layout::StoreLayout;
+use engram_dashboard_agent::runtime::lock::HostLock;
+use engram_dashboard_agent::runtime::snapshot::{EntryState, RuntimeKey};
 use engram_dashboard_agent::runtime::store::{NpmInstaller, RuntimeStore, StoreConfig};
 use engram_dashboard_base::testing::wait_until;
 use engram_dashboard_base::time::{Clock, SystemClock};
 use engram_dashboard_platform::file_holders::holders_of;
 use serde_json::{json, Value};
+use support::builtin_demands::{builtin_demands, repo_root, settled};
 use support::process_tree::{end_tree, spawn_tree};
 use support::store_snapshot::adapter_state;
 
@@ -64,15 +66,6 @@ const STOP_GUARD: Duration = Duration::from_secs(60);
 
 /// The ACP protocol version the `initialize` request offers.
 const ACP_PROTOCOL_VERSION: u64 = 1;
-
-fn repo_root() -> PathBuf {
-    dunce::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .expect("the repository root")
-}
-
-fn builtin_plugin_dir() -> PathBuf {
-    repo_root().join("plugins").join("builtin-agent-harnesses")
-}
 
 /// A temporary folder removed on drop; its data folder is padded to [`MIN_DATA_ROOT_CHARS`].
 struct DeepScratch {
@@ -203,62 +196,6 @@ fn longest_path(dir: &Path) -> (usize, PathBuf) {
         }
     }
     longest
-}
-
-/// One demand per adapter of the built-in plugin's lock, built as the plugin host builds it: the lock parsed, the npm
-/// pair validated against the lock's registry, the folder named after the lockfile's hash.
-fn builtin_demands() -> Vec<RuntimeDemand> {
-    let plugin_dir = builtin_plugin_dir();
-    let manifest: toml::Table = std::fs::read_to_string(plugin_dir.join("plugin.toml"))
-        .expect("read plugin.toml")
-        .parse()
-        .expect("plugin.toml is TOML");
-    let plugin_id = manifest["id"].as_str().expect("plugin.toml id");
-    let lock = PluginLock::parse(
-        &std::fs::read_to_string(plugin_dir.join("runtime.lock.toml"))
-            .expect("read the plugin lock"),
-    )
-    .expect("the plugin lock is valid");
-    lock.adapters
-        .iter()
-        .map(|(name, adapter)| {
-            let dir = plugin_dir.join(&adapter.dir);
-            let package_json = std::fs::read(dir.join("package.json")).expect("package.json");
-            let package_lock =
-                std::fs::read(dir.join("package-lock.json")).expect("package-lock.json");
-            if let Err(refusal) = validate_npm_pair(&package_json, &package_lock, &lock.registry) {
-                panic!("{name}: npm pair refused: {refusal}");
-            }
-            RuntimeDemand {
-                key: RuntimeKey::new(plugin_id, name).expect("an adapter key"),
-                plugin_dir: plugin_dir.clone(),
-                lock: DemandLock::Locked {
-                    registry: lock.registry.clone(),
-                    adapter: adapter.clone(),
-                    lock_hash: LockHash::of(&package_lock),
-                },
-            }
-        })
-        .collect()
-}
-
-/// Every entry usable, or one of them stopped short of it for this run.
-fn settled(snapshot: &RuntimeSnapshot, keys: &[RuntimeKey]) -> bool {
-    let terminal = |state: &EntryState| {
-        state.usable()
-            || matches!(
-                state,
-                EntryState::Failed { .. } | EntryState::Unavailable { .. }
-            )
-    };
-    let states: Vec<Option<EntryState>> = keys.iter().map(|k| adapter_state(snapshot, k)).collect();
-    let all_usable = snapshot.node.usable()
-        && states
-            .iter()
-            .all(|s| s.as_ref().is_some_and(EntryState::usable));
-    let any_stopped = terminal(&snapshot.node) && !snapshot.node.usable()
-        || states.iter().flatten().any(|s| terminal(s) && !s.usable());
-    all_usable || any_stopped
 }
 
 /// The variant name of a state — what the progress lines print, without the byte counts.

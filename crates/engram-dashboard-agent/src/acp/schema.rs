@@ -780,8 +780,12 @@ mod tests {
                         assert_eq!(round_trip::<RequestPermissionResponse>(&result), result);
                         covered.insert("session/request_permission response".to_owned());
                     }
-                    (false, Inbound::Notification { method, params }) => {
-                        assert_eq!(method, method::SESSION_UPDATE, "{name}");
+                    (false, Inbound::Notification { method, .. })
+                        if method != method::SESSION_UPDATE =>
+                    {
+                        covered.insert("other notification".to_owned());
+                    }
+                    (false, Inbound::Notification { params, .. }) => {
                         let note: SessionNotification =
                             serde_json::from_value(params.clone()).unwrap();
                         if let SessionUpdate::Unknown { kind } = &note.update {
@@ -844,9 +848,9 @@ mod tests {
             "session/update agent_thought_chunk",
             "session/update tool_call",
             "session/update tool_call_update",
-            "session/update plan",
             "session/update usage_update",
             "session/update unknown",
+            "other notification",
         ]
         .into_iter()
         .map(str::to_owned)
@@ -897,7 +901,7 @@ mod tests {
             fixtures::sent("codex/session-new.jsonl", method::SESSION_NEW)
         );
         let load = ReopenSessionRequest {
-            session_id: "0b6f3f0e-6c1a-4d4e-9a57-2f7f0c1d5e11".to_owned(),
+            session_id: "e5ebf9b1-49a9-4afb-917b-06d856c16ff4".to_owned(),
             cwd: "C:/work/demo".into(),
             mcp_servers: engram_mcp(),
             system_prompt: Some(SystemPrompt::append("You are agent Ada.")),
@@ -908,18 +912,18 @@ mod tests {
             sent_line(1, method::SESSION_LOAD, &load),
             fixtures::sent("claude/session-load.jsonl", method::SESSION_LOAD)
         );
-        let resume = ReopenSessionRequest {
+        // The link reopens with the same request by either method.
+        assert_eq!(
+            sent_line(1, method::SESSION_RESUME, &load),
+            fixtures::sent("claude/session-resume.jsonl", method::SESSION_RESUME)
+        );
+        let without_servers = ReopenSessionRequest {
             mcp_servers: Vec::new(),
             meta: None,
             ..load
         };
-        let written = sent_line(1, method::SESSION_RESUME, &resume);
         assert_eq!(
-            written,
-            fixtures::sent("claude/session-resume.jsonl", method::SESSION_RESUME)
-        );
-        assert_eq!(
-            written["params"]["mcpServers"],
+            sent_line(1, method::SESSION_RESUME, &without_servers)["params"]["mcpServers"],
             json!([]),
             "mcpServers is written even when empty"
         );
@@ -1058,7 +1062,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hand_written_initialize_fixtures_advertise_the_system_prompt_for_both_adapters() {
+    fn the_recorded_initialize_answers_advertise_the_system_prompt_for_both_adapters() {
         for name in ["claude/session-new.jsonl", "codex/session-new.jsonl"] {
             let init = fixtures::lines(name)
                 .into_iter()

@@ -15,16 +15,17 @@
 // ADR-0337
 
 use engram_dashboard_agent_harness_api::{ConfigOrigin, HookRef, LaunchMode};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
+use super::chat::{self, CHAT_BUDGET_ADVICE};
 use super::hook_assembly::{
     hook_assembly, hooks_line_readable, is_hooks_line, HookAssembly, TERMINAL_HOOK_BUDGET_ADVICE,
 };
 use super::{
     mcp_override_value, Reason, APPROVAL_FLAG, APPROVAL_ON_REQUEST, APP_SERVER_STDIO_FLAG,
-    APP_SERVER_SUBCOMMAND, CD_FLAG, CMD_LINE_LIMIT_UTF16, CODEX_PROGRAM, CONFIG_OVERRIDE_FLAG,
-    DEVELOPER_INSTRUCTIONS_KEY, MCP_URL_BUDGET, NEWLINE_REPLACEMENT, RESUME_SUBCOMMAND,
-    SANDBOX_FLAG, SANDBOX_WORKSPACE_WRITE, TOKEN_ENV,
+    APP_SERVER_SUBCOMMAND, CD_FLAG, CHAT_OVER_ACP, CMD_LINE_LIMIT_UTF16, CODEX_PROGRAM,
+    CONFIG_OVERRIDE_FLAG, DEVELOPER_INSTRUCTIONS_KEY, MCP_URL_BUDGET, NEWLINE_REPLACEMENT,
+    RESUME_SUBCOMMAND, SANDBOX_FLAG, SANDBOX_WORKSPACE_WRITE, TOKEN_ENV,
 };
 use crate::os::{text_is_cli_safe, Os};
 
@@ -171,16 +172,84 @@ pub(crate) fn cwd_reaches_codex_unchanged(cwd: &str) -> bool {
         && (quoted_on_the_line || !cwd.contains(['&', '^', '|', '<', '>']))
 }
 
-/// The hook assembly of `line` ([`hook_assembly`]) when the command line it gives fits ([`fits_with`] over the
-/// assembly's non-hook `config_args` and, in terminal mode, its `hook_args` right after them — JSON mode counts no
-/// hook line, the thread config carries the hooks). The one entry point of the check (its notices) and `materialize`
-/// (its lines), so both count the same line. `Err` = the assembly's refusal, or [`fits_with`]'s.
+/// The hook assembly of `line` ([`hook_assembly`]) when the command line it gives fits: [`fits_with`] over the
+/// assembly's non-hook `config_args` and, in terminal mode, its `hook_args` right after them — the native JSON mode counts
+/// no hook line, the thread config carries the hooks; a chat line over ACP ([`CHAT_OVER_ACP`]) is [`acp_chat_fits`]. The
+/// one entry point of the check (its notices) and `materialize` (its lines), so both count the same line. `Err` = the
+/// assembly's refusal, or the count's.
 // ADR-0337
 // ADR-0420
 pub(crate) fn assembled(os: Os, line: &Line<'_>) -> Result<HookAssembly, Reason> {
     let assembly = hook_assembly(os, line)?;
-    fits_with(line, &assembly.config_args, &assembly.hook_args)?;
+    if line.mode == LaunchMode::Chat && CHAT_OVER_ACP {
+        acp_chat_fits(&assembly)?;
+    } else {
+        fits_with(line, &assembly.config_args, &assembly.hook_args)?;
+    }
     Ok(assembly)
+}
+
+/// The `CODEX_PATH` the ACP chat count assumes: an `.exe` path of Windows `MAX_PATH` (260) holding a space, so Node quotes
+/// it (+2) — never below a real one.
+fn codex_exe_bound() -> String {
+    let mut path = String::from(r"C:\ ");
+    path.push_str(&"x".repeat(260 - path.len() - ".exe".len()));
+    path.push_str(".exe");
+    path
+}
+
+/// Whether the chat line over ACP fits — the `app-server` command codex-acp starts, rendered as the chat launch renders it
+/// (`chat::startup_args` / `chat::startup_line`): the hook object as one `-c hooks=…` argument and the provider overrides
+/// the preset lines configure, behind a `codex.exe` at [`codex_exe_bound`] started directly. The preset lines, the MCP
+/// attachment, the profile's extra args (refused in chat) and the instructions are not on that line. What only the launch
+/// knows — the real `CODEX_PATH` and its form, a profile `MODEL_PROVIDER` or `CODEX_CONFIG` — the launch counts on the line
+/// it renders; a `.cmd` `CODEX_PATH` (an npm shim the chat launch could not follow) has the smaller budget there, so a hook set
+/// this check passes can still be refused at that launch. `Err` = `command-line-too-long` (`{needed, limit}`, with
+/// `hooks_counted` and the chat `advice` when hooks are on the line) or `codex-config-line-invalid` (`{index, line}`: a
+/// preset argument the thread config cannot take, counted over the assembly's preset lines).
+// ADR-0420
+// ADR-0483
+pub(crate) fn acp_chat_fits(assembly: &HookAssembly) -> Result<(), Reason> {
+    let mut config = Map::new();
+    let preset = chat::preset_config(&assembly.config_args)
+        .map_err(|_| invalid_preset_line(&assembly.config_args))?;
+    for (key, value) in preset {
+        config.insert(key, value);
+    }
+    if let Some(hooks) = &assembly.hook_config {
+        config.insert(chat::HOOKS_KEY.to_owned(), hooks.clone());
+    }
+    let args = chat::startup_args(&config, None);
+    let rendered = chat::direct_line(&codex_exe_bound(), &args);
+    let limit = chat::DIRECT_LINE_LIMIT_UTF16;
+    let needed = rendered.encode_utf16().count();
+    if needed > limit {
+        let mut args = json!({ "needed": needed, "limit": limit });
+        if assembly.hook_config.is_some() {
+            args["hooks_counted"] = json!(true);
+            args["advice"] = json!(CHAT_BUDGET_ADVICE);
+        }
+        return Err(Reason::new("command-line-too-long", args, None));
+    }
+    Ok(())
+}
+
+/// `codex-config-line-invalid` for the first `-c` pair of `config_args` that [`chat::preset_config`] refuses: `index` = the
+/// pair's place, `line` = its last argument.
+fn invalid_preset_line(config_args: &[String]) -> Reason {
+    let (index, line) = config_args
+        .chunks(2)
+        .enumerate()
+        .find(|(_, pair)| {
+            !matches!(pair, [flag, line] if flag == CONFIG_OVERRIDE_FLAG && line.contains('='))
+        })
+        .map(|(index, pair)| (index, pair.last().cloned().unwrap_or_default()))
+        .unwrap_or_default();
+    Reason::new(
+        "codex-config-line-invalid",
+        json!({ "index": index, "line": line }),
+        None,
+    )
 }
 
 /// Whether the whole launch command line of `line` — with `config_args` and `hook_args` in place of
@@ -306,6 +375,54 @@ mod tests {
         needed_with(&line, &[], &[]).expect("a count")
     }
 
+    fn assembly(config_args: &[&str], hooks: Option<Value>) -> HookAssembly {
+        HookAssembly {
+            config_args: config_args.iter().map(|a| (*a).to_owned()).collect(),
+            hook_config: hooks,
+            ..HookAssembly::default()
+        }
+    }
+
+    /// ADR-0483: over ACP the preset lines go in the thread config, not on the line — a set the native chat count refuses fits.
+    #[test]
+    fn the_acp_chat_count_leaves_the_preset_lines_off_the_line() {
+        let long = format!("model_instructions={}", "x".repeat(9_000));
+        let line = Line {
+            mode: LaunchMode::Chat,
+            cwd: "w",
+            extra_args: &[],
+            config_args: &[],
+            config_origins: &[],
+            hooks: &[],
+            instructions: None,
+        };
+        let preset = assembly(&["-c", &long], None);
+        assert_eq!(
+            fits_with(&line, &preset.config_args, &[]).unwrap_err().code,
+            "command-line-too-long"
+        );
+        assert_eq!(acp_chat_fits(&preset), Ok(()));
+    }
+
+    /// ADR-0420 decision 9 over ACP: a hook set the `.exe` line cannot hold is refused with the chat wording; the bound path is
+    ///   quoted at MAX_PATH.
+    // ADR-0420
+    #[test]
+    fn the_acp_chat_count_refuses_a_hook_set_over_the_exe_budget_with_the_chat_advice() {
+        assert_eq!(codex_exe_bound().encode_utf16().count(), 260);
+        let hooks = |n: usize| {
+            Some(
+                json!({ "Stop": [{ "hooks": [{ "type": "command", "command": "x".repeat(n) }] }] }),
+            )
+        };
+        let refused = acp_chat_fits(&assembly(&[], hooks(33_000))).unwrap_err();
+        assert_eq!(refused.code, "command-line-too-long");
+        assert_eq!(refused.args["limit"], json!(32_766));
+        assert_eq!(refused.args["hooks_counted"], json!(true));
+        assert_eq!(refused.args["advice"], json!(CHAT_BUDGET_ADVICE));
+        assert_eq!(acp_chat_fits(&assembly(&[], hooks(30_000))), Ok(()));
+    }
+
     #[test]
     fn units_count_quotes_and_backslashes_twice_and_utf16_units() {
         assert_eq!(units(r#"a"b\c"#), 7);
@@ -373,5 +490,19 @@ mod tests {
         assert_eq!(code(json!([" -a=x"])), "codex-config-line-invalid");
         assert_eq!(code(json!(["a=b&c"])), "codex-config-unsafe-char");
         assert_eq!(code(json!(["a=\"b"])), "codex-config-unsafe-char");
+    }
+
+    /// The ACP count names the preset argument the thread config cannot take, as the other config refusals do.
+    #[test]
+    fn the_acp_count_names_the_preset_line_it_cannot_take() {
+        let refused = acp_chat_fits(&HookAssembly {
+            config_args: ["-c", "model=o3", "-c", "novalue"]
+                .map(str::to_owned)
+                .to_vec(),
+            ..HookAssembly::default()
+        })
+        .unwrap_err();
+        assert_eq!(refused.code, "codex-config-line-invalid");
+        assert_eq!(refused.args, json!({ "index": 1, "line": "novalue" }));
     }
 }

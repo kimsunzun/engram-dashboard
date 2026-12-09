@@ -5,12 +5,15 @@
 //!
 //! - The CLI the adapter runs is `CLAUDE_CODE_EXECUTABLE`: the resolved CLI as is, or — for the npm script shim a Windows
 //!   install leaves, which the adapter cannot start (`spawn EINVAL`) — the package entry the shim launches (fork F8). A shim
-//!   whose entry cannot be found refuses the launch. claude-agent-sdk runs a script CLI with its `executable` option, `node`
+//!   npm did not generate, or whose entry cannot be found, refuses the launch. claude-agent-sdk runs a script CLI with its `executable` option, `node`
 //!   from `PATH` when unset, and the adapter sets none — so a script CLI gets `executable` = the adapter's own Node.
 //! - `_meta.claudeCode.options`: `settingSources` = project and local (fork F1), the merged settings file, the skill plugin
 //!   folder, `executable` for a script CLI, and the profile's extra args as a flag → value map; the folder entries also go
-//!   there when the live agent does not advertise `additionalDirectories` (the host decides). These option keys are
-//!   claude-agent-sdk options the adapter passes on — 「미검」 against the pinned adapter until the live lane runs them.
+//!   there when the live agent does not advertise `additionalDirectories` (the host decides). These keys are
+//!   claude-agent-sdk options the adapter passes on. The live lane (`acp_chat_live` `claude_meta_options_reach_the_cli`)
+//!   shows, against the pinned adapter, `settingSources`, `plugins`, `extraArgs` and the folder entries reaching the
+//!   CLI's command line and the settings file's values applied by the CLI. Unverified live: `executable` for a script CLI
+//!   (that lane's claude is a native binary).
 // ADR-0475 decision 3
 // ADR-0475 decision 29
 // ADR-0475 decision 36
@@ -20,6 +23,7 @@ use serde_json::{json, Map, Value};
 
 use super::launch::NO_AUTOUPDATE_ENV;
 use crate::os::Os;
+use crate::shim::{is_script_shim, shim_entry, ShimReader};
 
 /// The variable claude-agent-acp reads for the CLI it starts.
 const CLI_ENV: &str = "CLAUDE_CODE_EXECUTABLE";
@@ -41,15 +45,7 @@ const SDK_SCRIPT_ENDINGS: [&str; 5] = [".js", ".mjs", ".tsx", ".ts", ".jsx"];
 /// The extra-args key claude-agent-sdk replaces with its `settings` option (it writes `--settings` itself).
 const SETTINGS_FLAG: &str = "settings";
 
-/// File names the host imports read for the shim follower — the guest has no file system of its own.
-pub trait ShimReader {
-    /// A UTF-8 file of at most 1 MiB (the `read-file` import).
-    fn read_file(&self, path: &str) -> Result<String, String>;
-    /// The names in a folder (the `list-dir` import).
-    fn list_names(&self, path: &str) -> Result<Vec<String>, String>;
-}
-
-/// The claude `chat-launch`. `Err` cancels the spawn: no adapter, no CLI, a script shim whose entry cannot be found, a profile
+/// The claude `chat-launch`. `Err` cancels the spawn: no adapter, no CLI, a script shim that cannot be followed, a profile
 /// extra arg that is not `--flag`, `--flag value` or `--flag=value` or that repeats a flag, a profile `--settings` beside
 /// the preset settings file, or a material claude chat cannot carry.
 // ADR-0475 decision 3
@@ -199,98 +195,27 @@ fn extra_args(args: &[String]) -> Result<Map<String, Value>, String> {
 
 /// The CLI the adapter can start for the resolved `path`: off Windows, or an executable, as is; on Windows an npm script
 /// shim (`.cmd`, `.bat`, `.ps1`) → the package entry it launches, read from the shim and found next to it. `Err` = fork F8's
-/// refusal.
+/// refusal, also for a script that is not npm's generated shim.
 // ADR-0475 decision 36
 fn cli_for_adapter(os: Os, path: &str, fs: &dyn ShimReader) -> Result<String, String> {
-    let lower = path.to_ascii_lowercase();
-    let shim = [".cmd", ".bat", ".ps1"]
-        .iter()
-        .any(|ext| lower.ends_with(ext));
-    if !os.windows_paths() || !shim {
+    if !os.windows_paths() || !is_script_shim(path) {
         return Ok(path.to_owned());
     }
     shim_entry(os, path, fs).ok_or_else(|| {
         format!(
-            "put claude.exe (Claude Code {CLI_FLOOR} or newer) ahead of the script shim on the PATH this agent starts with — the agent's PATH variable or the system PATH (found a script shim at {path:?} whose package entry could not be found)"
+            "put claude.exe (Claude Code {CLI_FLOOR} or newer) ahead of the script shim on the PATH this agent starts with — the agent's PATH variable or the system PATH (found a script shim at {path:?} that is not npm's generated shim or whose package entry could not be found)"
         )
     })
 }
 
-/// The markers npm's shims put before a path relative to the shim's folder: `%dp0%\` (`.cmd`), `%~dp0\` (older `.cmd`)
-/// and `$basedir/` (`.ps1`).
-const SHIM_DIR_MARKERS: [&str; 3] = ["%dp0%\\", "%~dp0\\", "$basedir/"];
-
-/// The last path a shim names under `node_modules` ending in `.js` or `.mjs` (a script claude-agent-sdk runs under its
-/// `executable`) or `.exe`, joined to the shim's folder, when that file is listed there. The `node.exe` next to the shim,
-/// also named relative to it, is not under `node_modules`.
-fn shim_entry(os: Os, shim: &str, fs: &dyn ShimReader) -> Option<String> {
-    let text = fs.read_file(shim).ok()?;
-    let folder = parent(shim)?;
-    let mut found = None;
-    for marker in SHIM_DIR_MARKERS {
-        let mut rest = text.as_str();
-        while let Some(at) = rest.find(marker) {
-            rest = &rest[at + marker.len()..];
-            let relative = rest
-                .split(['"', '\'', '\r', '\n'])
-                .next()
-                .unwrap_or_default();
-            let lower = relative.to_ascii_lowercase();
-            let entry = lower.contains("node_modules")
-                && (relative.ends_with(".js")
-                    || relative.ends_with(".mjs")
-                    || lower.ends_with(".exe"));
-            if entry {
-                found = Some(relative.to_owned());
-            }
-        }
-    }
-    let relative = found?.replace('/', "\\");
-    let entry = os.join(folder, &relative);
-    let (entry_folder, name) = entry.rsplit_once('\\')?;
-    let listed = fs.list_names(entry_folder).ok()?;
-    listed
-        .iter()
-        .any(|listed| os.same_path(listed, name))
-        .then_some(entry)
-}
-
-/// The folder part of a Windows path (before its last separator).
-fn parent(path: &str) -> Option<&str> {
-    path.rfind(['\\', '/']).map(|at| &path[..at])
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use engram_dashboard_agent_harness_api::{
         AdapterRef, LaunchKit, LaunchMode, LaunchPlan, SessionRef,
     };
 
     use super::*;
-
-    /// Files and folders the shim follower may read.
-    #[derive(Default)]
-    struct Files {
-        texts: HashMap<String, String>,
-        folders: HashMap<String, Vec<String>>,
-    }
-
-    impl ShimReader for Files {
-        fn read_file(&self, path: &str) -> Result<String, String> {
-            self.texts
-                .get(path)
-                .cloned()
-                .ok_or_else(|| "no such file".to_owned())
-        }
-        fn list_names(&self, path: &str) -> Result<Vec<String>, String> {
-            self.folders
-                .get(path)
-                .cloned()
-                .ok_or_else(|| "no such folder".to_owned())
-        }
-    }
+    use crate::shim::Files;
 
     fn req(resolved_cli: Option<&str>, extra_args: &[&str]) -> LaunchReq {
         LaunchReq {
@@ -557,7 +482,7 @@ mod tests {
     const CMD_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n";
 
     /// The `.ps1` shim npm writes beside it.
-    const PS1_SHIM: &str = "#!/usr/bin/env pwsh\n$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n$exe=\"\"\nif (Test-Path \"$basedir/node$exe\") {\n  & \"$basedir/node$exe\"  \"$basedir/node_modules/@anthropic-ai/claude-code/cli.js\" $args\n}\n";
+    const PS1_SHIM: &str = "#!/usr/bin/env pwsh\n$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n\n$exe=\"\"\nif ($PSVersionTable.PSVersion -lt \"6.0\" -or $IsWindows) {\n  # Fix case when both the Windows and Linux builds of Node\n  # are installed in the same directory\n  $exe=\".exe\"\n}\n$ret=0\nif (Test-Path \"$basedir/node$exe\") {\n  # Support pipeline input\n  if ($MyInvocation.ExpectingInput) {\n    $input | & \"$basedir/node$exe\"  \"$basedir/node_modules/@anthropic-ai/claude-code/cli.js\" $args\n  } else {\n    & \"$basedir/node$exe\"  \"$basedir/node_modules/@anthropic-ai/claude-code/cli.js\" $args\n  }\n  $ret=$LASTEXITCODE\n} else {\n  # Support pipeline input\n  if ($MyInvocation.ExpectingInput) {\n    $input | & \"node$exe\"  \"$basedir/node_modules/@anthropic-ai/claude-code/cli.js\" $args\n  } else {\n    & \"node$exe\"  \"$basedir/node_modules/@anthropic-ai/claude-code/cli.js\" $args\n  }\n  $ret=$LASTEXITCODE\n}\nexit $ret\n";
 
     fn npm_files(shim: &str, text: &str, listed: bool) -> Files {
         let mut files = Files::default();
@@ -601,7 +526,8 @@ mod tests {
         }
     }
 
-    /// Fork F8: a shim whose entry is not listed, or that cannot be read, refuses with the guidance and the shim's path.
+    /// Fork F8: a shim whose entry is not listed, that cannot be read, or that is not npm's generated shim (a wrapper that sets
+    ///   a variable first) refuses with the guidance and the shim's path.
     // ADR-0475 decision 36
     #[test]
     fn a_shim_whose_entry_cannot_be_found_refuses_with_the_guidance() {
@@ -612,11 +538,20 @@ mod tests {
             r"C:\npm\node_modules\@anthropic-ai\claude-code".to_owned(),
             vec!["cli.cjs".to_owned()],
         );
+        let wrapper = npm_files(
+            shim,
+            &CMD_SHIM.replace(
+                "SETLOCAL\r\n",
+                "SETLOCAL\r\nSET CLAUDE_CONFIG_DIR=C:\\work-claude\r\n",
+            ),
+            true,
+        );
         for files in [
             npm_files(shim, CMD_SHIM, false),
             Files::default(),
             npm_files(shim, "@echo off", true),
             cjs,
+            wrapper,
         ] {
             let refused = chat_launch(
                 Os::Windows,

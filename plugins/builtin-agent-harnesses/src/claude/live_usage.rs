@@ -144,6 +144,27 @@ mod tests {
         assert_eq!(obs.model_scoped, None);
     }
 
+    /// The shape claude-agent-acp 0.115.0 forwarded in the recording (`tests/fixtures/acp/claude/prompt-turn.jsonl` of the agent
+    ///   crate): no top-level utilization — both windows' utilization only in `unifiedWindows`.
+    #[test]
+    fn the_recorded_rate_limit_info_gives_both_windows() {
+        let obs = read(json!({ RATE_LIMIT_KEY: {
+            "isUsingOverage": false,
+            "overageDisabledReason": "org_level_disabled",
+            "overageStatus": "rejected",
+            "rateLimitType": "five_hour",
+            "resetsAt": 1_796_836_200,
+            "status": "allowed",
+            "unifiedWindows": {
+                "five_hour": { "resetsAt": 1_796_836_200, "status": "allowed", "utilization": 0.27 },
+                "seven_day": { "resetsAt": 1_797_130_800, "status": "allowed", "utilization": 0.52 }
+            }
+        } }))
+        .expect("an observation");
+        assert_eq!(obs.five_hour, window(Some(27.0), Some(1_796_836_200)));
+        assert_eq!(obs.weekly, window(Some(52.0), Some(1_797_130_800)));
+    }
+
     /// The old shape (no utilization) still carries the reset; another window kind or an empty info carries nothing.
     #[test]
     fn a_partial_or_foreign_window_carries_only_what_it_holds() {

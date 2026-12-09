@@ -97,6 +97,12 @@ pub(crate) const CMD_LINE_LIMIT_UTF16: usize = 8191;
 // ADR-0337
 pub(crate) const MCP_URL_BUDGET: usize = 128;
 
+/// Whether built-in codex chat runs over ACP — the chat line [`cmdline::assembled`] counts. False while the manifest's
+/// `chat.legacy` routes codex chat to the native app-server path, whose line it counts; flipped in the change that drops
+/// `legacy` (`tests::the_chat_route_switch_follows_the_manifests_legacy_key` fails until both agree).
+// ADR-0483
+pub(crate) const CHAT_OVER_ACP: bool = false;
+
 /// The subcommand of the resident JSON server and its transport — the JSON mode and the usage query.
 pub(crate) const APP_SERVER_SUBCOMMAND: &str = "app-server";
 pub(crate) const APP_SERVER_STDIO_FLAG: &str = "--stdio";
@@ -276,6 +282,22 @@ mod tests {
     use engram_dashboard_agent_harness_api::McpTool;
 
     use super::*;
+
+    /// ADR-0483: the chat line the check counts ([`CHAT_OVER_ACP`]) follows the route the manifest gives built-in codex chat — the
+    ///   native app-server path while its chat table names `legacy`, ACP once it does not.
+    // ADR-0483
+    #[test]
+    fn the_chat_route_switch_follows_the_manifests_legacy_key() {
+        let manifest: toml::Table = toml::from_str(include_str!("../../plugin.toml")).unwrap();
+        let codex = manifest["agent_harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|harness| harness["id"].as_str() == Some(crate::CODEX))
+            .expect("the codex harness");
+        let legacy = codex["chat"].get("legacy").is_some();
+        assert_eq!(CHAT_OVER_ACP, !legacy);
+    }
 
     #[test]
     fn only_the_rollout_wording_in_any_case_settles_a_resume_failure() {

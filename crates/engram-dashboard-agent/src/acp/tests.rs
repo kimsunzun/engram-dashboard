@@ -2173,7 +2173,11 @@ fn an_update_with_no_prompt_in_flight_leaves_the_agent_idle_and_mail_flowing() {
             1,
             vec![
                 respond(prompt_result("end_turn", None)),
-                update(tool_call("late-1", "mcp__other__startup", "other")),
+                // With its input, so the mapper draws it at once (a call announced without input waits for it).
+                update(json!({
+                    "sessionUpdate": "tool_call", "toolCallId": "late-1", "title": "mcp__other__startup",
+                    "kind": "other", "status": "pending", "rawInput": { "server": "other" }
+                })),
             ],
         )
         .on("session/prompt", ok_turn());

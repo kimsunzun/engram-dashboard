@@ -704,7 +704,10 @@ mod tests {
             (id, method.as_str()),
             (Id::Number(0), "session/request_permission")
         );
-        assert_eq!(params["toolCall"]["toolCallId"], "toolu_01A");
+        assert_eq!(
+            params["toolCall"]["toolCallId"],
+            "toolu_01R3piuQdJeR1gr8M7FbYPQ7"
+        );
     }
 
     #[test]

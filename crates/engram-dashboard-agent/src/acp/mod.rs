@@ -56,8 +56,8 @@ pub use worker::LinkGuest;
 pub(crate) const MARKER: &str = "MRK7peer";
 
 /// The ACP logs under `tests/fixtures/acp/<harness>/`: one JSON object per line, `{"dir": "out" | "in", "msg": <one JSON-RPC
-///   message>}`, `out` = client → agent. These lines are hand-written to the ACP v1 shapes (the 2026-12-02 spike kept no raw
-///   logs); the sanitizing recorder replaces them with recordings of the pinned adapters.
+///   message>}`, `out` = client → agent. Recordings of the pinned adapters by the sanitizing recorder (`tests/acp_record.rs`),
+///   except `claude/error.jsonl`, hand-written to the ACP v1 shapes (an overloaded API is not reproducible on demand).
 #[cfg(test)]
 pub(crate) mod fixtures {
     use serde_json::Value;
@@ -67,7 +67,7 @@ pub(crate) mod fixtures {
         pub(crate) msg: Value,
     }
 
-    pub(crate) const ALL: [(&str, &str); 10] = [
+    pub(crate) const ALL: [(&str, &str); 11] = [
         (
             "claude/session-new.jsonl",
             include_str!("../../tests/fixtures/acp/claude/session-new.jsonl"),
@@ -105,8 +105,12 @@ pub(crate) mod fixtures {
             include_str!("../../tests/fixtures/acp/codex/prompt-tools.jsonl"),
         ),
         (
-            "codex/cache-hit.jsonl",
-            include_str!("../../tests/fixtures/acp/codex/cache-hit.jsonl"),
+            "codex/codex-acp-2.13.0-cache-hit.jsonl",
+            include_str!("../../tests/fixtures/acp/codex/codex-acp-2.13.0-cache-hit.jsonl"),
+        ),
+        (
+            "codex/permission.jsonl",
+            include_str!("../../tests/fixtures/acp/codex/permission.jsonl"),
         ),
     ];
 
