@@ -1,20 +1,31 @@
 # ADR-0488: What S52.5 U5b-1 settled on the real adapters: shim following, the recorder and the live lane
 
-- Status: Accepted (2026-12-10, basis: TODO)
-- Related: TODO
+- Status: Accepted (2026-12-10, basis: S52.5 unit U5b-1 code review — deep, Claude lead + Claude risk-axis (secret and personal-data boundary) + Codex; Claude PASS at round 2; Codex closed its security finding at round 4 and its remaining test-harness findings repeated one class for three rounds and are held for the user (docs/tracking.md T-172 item 15); QA full regression, the claude lane, the new acp_chat_live claude_ and codex_ lanes on the real adapters, two mutations caught and a release-build GUI run PASS)
+- Related: ADR-0475 (decisions 7, 15, 20) · ADR-0476 · ADR-0483 · ADR-0420
 
 ## Context
-TODO — what problem had to be solved.
+U5b-1 proves the ACP route on the pinned adapters (claude-agent-acp 0.115.0 on claude 2.1.330, codex-acp 2.13.0 on codex-cli 0.172.0) while production chat still runs native through `RoutedHarness` `legacy`. It carries what ADR-0483 handed on (the npm `codex.cmd` sweep identity, the chat line count at attach time, the re-recorded fixtures) plus U2d's sanitizing recorder and the live lane that measures TRD §19.
 
 ## Decision
-TODO — what was decided.
+1. **Only an npm-generated shim is followed.** The shared shim reader (`plugins/builtin-agent-harnesses/src/shim.rs`) follows a `.cmd`/`.ps1` only when its non-blank lines are exactly one cmd-shim template, in order. codex follows it to the native `codex.exe` the way `@openai/codex` `bin/codex.js` finds it (platform package, exactly one binary), sets `CODEX_PATH` to it with `CODEX_MANAGED_PACKAGE_ROOT` and `CODEX_MANAGED_BY_NPM=1`, and removes the other `CODEX_MANAGED_BY_*`; otherwise codex stays on the `.cmd` route with a warning. claude has no `.cmd` route, so a wrapper that is not a generated shim is refused with the PATH guidance.
+2. **The attach-time codex chat line count for ACP** renders the app-server line as the chat launch does (an `.exe` path bounded at 260 quoted characters, hooks and provider overrides on the line, preset `-c` lines in `CODEX_CONFIG`), behind `CHAT_OVER_ACP` (false), which a test pins to the manifest's codex `legacy` key; U5b-2 flips both together.
+3. **The mapper holds claude's empty announcement.** A tool call announced `pending` (or without status) with no input and no content is held until its input or any progress arrives or the turn ends (at most 64, titles clipped), because claude names it `Terminal` with an empty input and sends the real title and input in the next update (T-172 item 2). Nothing is held between a synthetic end and the next prompt; a running announcement is drawn at once.
+4. **The recorder sanitizes decoded JSON.** Each recorded line is parsed; every string value and key is cleaned (work folder, home, markers anywhere; user and host names as whole tokens) and checked; any `*auth/status_update` params become `{"account":"[account]"}`; a surviving marker, user or host name, key-shaped secret or JWT refuses the write. A test that runs everywhere re-checks the committed fixtures.
+5. **The live lane** (`crates/engram-dashboard-daemon/tests/acp_chat_live.rs`, `#[ignore]`) builds the ACP route from a copy of the built-in plugin without its `legacy` lines, shares one runtime folder (`%TEMP%\engram-acp-live\data`, override `ENGRAM_ACP_LIVE_DATA`) filled by the first lane that needs it, serializes claude scenes behind a lock with an owner pid per scene folder, and prints process command lines masked.
+6. **CI's backend job pins Node 24** (`actions/setup-node`), like the gates and frontend jobs: on the runner's Node 22 / npm 10 `runtime_npm`'s git-spec test failed on every run since 2026-12-07 (cause by elimination, unconfirmed), and cargo stopped before the daemon and plugin-host tests.
 
 ## Rejected alternatives
-- TODO alternative A — why it was dropped.
-- TODO alternative B — why it was dropped.
+- Following any `.cmd` that names the npm entry — a user's wrapper that sets `CODEX_HOME` first would lose that environment (review). [review]
+- Counting the native and the ACP line at attach time together — hook sets that run natively today would be refused (code). [code]
+- Holding every announcement without input — codex announces read and search calls `in_progress` without input, so their rows would stay hidden while they run (codex-acp bundle, review). [review]
+- Sanitizing the serialized text — each escape spelling (`\n` before a name, escaped paths) opened another hole across three review rounds. [review]
+- Letting the real-host runtime lane seed the shared folder — it measures a disposable deep path (LongPaths) on purpose (code). [code]
 
 ## Rationale
-TODO — measurements, reviews and other support for the decision.
+Measured on the real adapters (TRD §19): both CLIs bind our MCP endpoint, with the `X-Engram-Attach` nonce, before `session/new|load` returns (claude about 2–3 s, codex about 1.9 s), so ADR-0475 decision 7's evidence holds and no lazy-connect fallback is needed; an attached codex hook runs trusted over `CODEX_CONFIG.hooks` on a fresh and a reopened chat (ADR-0475 decision 20's gate); a cancel ends the turn in about 41 ms, kills the turn's children, keeps the CLI and app-server, and needed no replacement; both adapters exit on stdin EOF (claude about 40 ms, codex about 2 s); `session/load` took 0.9–2.7 s; both advertise `resume` and `additionalDirectories`; `set_config_option` answers with current values; usage carries `inputTokens`, `outputTokens`, `cachedReadTokens`, `cachedWriteTokens` (always 0 on codex-acp) and `totalTokens`; the claude settings file reaches the CLI through the SDK's initialize request, not `--settings`; the rendered codex line equals the real one for `.exe` and `.cmd`. QA: 7,926 workspace tests, 3,108 frontend tests, 41 gates over a temporary index that includes new files, and both live lanes PASS.
 
 ## Consequences / invariants
-TODO — the code and gates this decision binds; what breaks if it is violated.
+- U5b-2 flips `CHAT_OVER_ACP` with the `legacy` key and adds the live lane and the recorder command to the qa lane table (user approval pending).
+- Contradicts fork F1 in part: under `settingSources ["project","local"]` claude still lists user-level commands and skills. Fork F5 (codex thinking shown) is unverified live — neither pin sent a thought chunk.
+- claude-agent-acp starts a session in permission mode `auto`; codex 0.172 refuses a `profile` config key; codex reads `CODEX_CONFIG` dotted keys as paths.
+- Still open from §19: the D3 `_meta` prompt on resume, claude usage for local commands, other env variables the claude adapter reads, POSIX. codex starts helpers mid-session (`node_repl.exe`, `codex-code-mode-host.exe`); the cancel scenes saw none survive, but whether a helper's kill harms the next turn is not measured.
