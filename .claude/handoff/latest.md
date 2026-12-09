@@ -1,91 +1,55 @@
-# Handoff: S37 PC-link UI — U4 done (U4b, U4d, cross-family fix round), all pushed; next session = home tests + batched questions + skipped GUI checks
+# S60 tracking quick wins — coding in progress (U2 coding, U3 small fix, codex reviews waiting on quota)
 
-## Know first
-- User is Korean, wants SHORT replies, conclusion first; never coin words. User will handle the batched questions **at home** and start testing/checks in the next session ("다음세션에서 테스트 및 확인 등 들어갈게").
-- **Network rule:** home/real-network checks run only when the user says 「집이니깐 준비됐고 테스트하자」. On the company PC: "Connect with other PCs" stays OFF, never "Allow new PCs", answer approvals Deny.
-- **Both home PCs must build this same branch** (v0.5.0/feat/multi-daemon, PROTOCOL_VERSION 11 since U2b). Get it with `git fetch origin && git switch v0.5.0/feat/multi-daemon && git pull`. master merge comes after home tests (handbook: push → CI green → --no-ff merge; merged branches are kept, not deleted).
-- **Codex (cross-family)** is back but its plan limit is small: today 17 calls (~2M uncached tokens, 7 in parallel) hit the limit once (recovered 16:47). Spread calls; give code-only diffs; doc/reference reviews stay Claude-only (review binding, user 2026-12-01). The "resumed thread re-reads everything" claim was WRONG (rollouts show ~96% cache hits) — do not repeat it; cost cause not established.
-- **Disk:** C: filled twice today with QA cold builds (worktree + baseline). Put QA worktrees/target dirs on I: (≈295 GB free), one cold build at a time.
-- **GUI QA practicalities:** debug app is single-instance; vite fixed on 1420; wt2's vite held 1420 all day (auto-mode classifier refused killing it). Release build ≈17–20 min. Real input only while an Engram window is foreground.
-- QA workers stall (600 s no output) on long sleeps — tell them to poll ≤ 30 s per call and print each call.
+## What to know first
+- The user is asleep (away mode, said 「나 자러 가야되서 나머지는 나중에」). Do NOT merge to master; stop at push + CI green and report.
+- Codex hit its usage limit at ~03:47 KST; it said "try again at 4:32 AM". Codex reviews of U1 delta and U3 are pending until then.
+- This handoff was saved mid-work as a checkpoint: **in progress — later artifacts than this document exist** (U2 coder, U3 fix round).
 
-## One-line state · next first action
-S37 PC-link UI U1–U4 Implemented and pushed (HEAD ccda3c85 before this handoff commit). Next session (user at home): (1) batched questions below, one by one with a scene each; (2) home tests from docs/unverified-tests.md (`home …` rows) — only after the user's 「테스트하자」; (3) the GUI checks skipped today ("any PC" rows added for U4b, U4d, the fix round) when the user allows the screen. U5 (agent tree grouping) waits for S25's screen stage merging to master. Parent trd.md U5 (two-PC check) = the home tests.
+## One-line status · next first action
+- Status: S60 = one batch of small tracking fixes (docs/process/S60-tracking-quick-wins/{README,prd,trd}.md). PRD+TRD review PASS (5 rounds). ADR-0485/0486/0487 filed. U4 (frontend+CI) and U1 (base/platform/agent) coded + Claude-reviewed PASS; U3 (asset-library) coded, lead PASS, 권장 fix round sent to its coder; U2 (daemon+shell) coder running.
+- Next: (1) when U2 coder returns → commit U2 files locally → full code review (lead worker-reviewer + codex after 04:32). (2) after 04:32: codex re-review of U1 delta (`git diff de7fc1f2 dd9b38d6`, fresh call — previous resume died on quota) and codex review of U3 (`git diff 267b5ffb 9957fc41` + U3 fix delta; prompt file scratchpad s60-u3-review-codex.md). (3) then /engram-qa per unit (U4, U1, U2, U3 — one at a time; claude+codex lanes per binding, F8). (4) TRD hardening commit (Implemented line, tracking updates), push, CI green, stop.
 
-## Repo state (measured 20261209-002231)
-- Branch v0.5.0/feat/multi-daemon == origin (0 ahead / 0 behind) at ccda3c85 before this handoff commit. Untracked: .claude/explain/ (mocks; keep). Local-only review material: .claude/review-tmp/ (s37-u4/, s37-codex/ — briefs, diffs, Codex verdict files).
-- Worktree I:/Engram/apps/engram-dashboard-s37merge is gone. I:/Engram/apps/engram-dashboard-wt-checklist still exists (removal needs user OK). wt2 is now on v0.5.0/fix/t188-load-flakes-2 (another session's).
-- Engram repo (I:/Engram): master ahead 8 of origin (feedback/insights commits, not pushed by protocol). Uncommitted there: core/claude-global-shared/settings.json (M) and hooks/remote-tool-site-guard.js (??) — NOT this session's; do not touch.
+## Repo state (measured 04:00 KST)
+- Branch v0.5.0/chore/tracking-quick-wins, HEAD 9957fc41; 18 commits ahead of origin/v0.5.0/chore/tracking-quick-wins (last push = 0c3b99b4 work-folder claim). Based on origin/master f3d21e67 (multi-daemon merge).
+- Uncommitted = U2 coder's in-progress edits (daemon Cargo.toml/Cargo.lock, agent_conn.rs, connection_core.rs, experiment/record.rs, lib.rs, tests/launch_kits_live.rs; src-tauri spare/*). U3 fix round will add asset-library edits.
+- Local commits marked "Review pending" = U4 8134298c, U1 de7fc1f2 + dd9b38d6, U3 9957fc41.
 
 ## Verification state
-Commits this session (all pushed):
-- 581df4b9 checklist: 6 S37 rows PASS on a release build (real input).
-- 689d7a21 U4b add/edit dialogs: review deep Claude-only (단독 family) PASS r3; QA PARTIAL (full regression PASS, mutation 2/2; GUI skipped by user). Later Codex: u4b re-review PASS.
-- 3faffa53 U4d PeersSlot removal: review deep (Claude lead + lens + Codex) PASS r2; QA FAIL-unlabeled (T-200 flake), otherwise PASS; mutation not run; GUI skipped.
-- 135c52bc daemon cross-family fixes (P1/P2/P3): Codex + Claude concurrency PASS; QA FAIL-labelled (T-201 flake unlabeled-but-baseline-passes, T-202 FAIL(선재)); mutation not run.
-- 12f32503 shell/frontend cross-family fixes (U3/U4a/U4b/U4c): Claude PASS r3, Codex u3/u4b PASS, u4a/u4c held as classes; QA PARTIAL (workspace 8029, frontend 3340, gates 34/34, mutation 2/2; GUI skipped).
-- 946373c2 ADR-0474 (Proposed). ccda3c85 TRD U4 Implemented + README.
-- claude/codex lanes PASS on 689d7a21 (lanes.tsv updated) — the P3/U4c 결정 대기 for lanes is closed.
-Unverified (not run): all GUI scenes since U4b (checklist "any PC" rows); all home/two-PC rows; mutation for U4d and the daemon fix round.
-Re-run: QA via /engram-qa (binding .claude/skill-bindings/qa.md); frontend `npx vitest run src`; shell `cargo test -p engram-dashboard --test lib_unit --test layout_commands --test layout_apply`; daemon `CARGO_INCREMENTAL=0 cargo test -p engram-dashboard-daemon -- --test-threads=4`.
+- Run: U4 npm test 3352 pass, tsc ok; U1 cargo test base/platform/agent/daemon all pass (coder runs; one daemon peer-runtime test `link::peer::runtime::tests::a_local_address_change_makes_only_the_waiting_pcs_dial_now` failed once then passed — wall-clock flake, pre-existing, not touched); U3 cargo test -p engram-dashboard-asset-library 1003 pass, 8 manual mutations caught.
+- Reviews: U4 PASS (lead + codex). U1 deep: lead PASS after round 1, risk-axis PASS, codex round-1 FIX applied → **codex re-review not done (quota)**. U3 lead PASS (+权장 fixes in flight) → **codex review not done**. U2 not reviewed.
+- Not run: /engram-qa for any unit (gate not passed — all code commits are 「게이트 미통과」), GUI rename check, claude/codex live lanes, CI.
 
-## Failed approaches (do-not)
-- Do not build QA worktrees/baselines on C: (filled to 0 twice; os error 112). Use I:.
-- Do not launch Codex before the quota recovery time (launched 2 min early → 4 failures).
-- Do not keep fixing instances of a class that recurs in consecutive review rounds — hold it (done for T-205, T-206, T-207).
-- Do not let a QA worker wait silently > 60 s (stream watchdog kills it).
-- Do not kill another worktree's vite/app without the user's explicit OK — even then the auto-mode classifier refused (`taskkill /PID 28436`: "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive or Unwanted Actions]").
+## Failed approaches
+- codex `exec resume` for U1 re-review exited 1 with empty output: "ERROR: You’ve hit your usage limit ... try again at 4:32 AM." — wait, then use a fresh `codex exec` (U1 thread tokens were near 200k anyway).
 
 ## Resume command
-`git -C I:/Engram/apps/engram-dashboard log --oneline -8 && git -C I:/Engram/apps/engram-dashboard status -sb`
+- `git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline origin/master..HEAD && git -C I:/Engram/apps/engram-dashboard-wt2 status --short --untracked-files=no`
 
 ## Decisions
-User decided:
-- (묻지 않음) 체크리스트 실측 · 상황: 이 PC에서 돌릴 S37 행 10개 · 선택지 없음 · 고른 것 「지금 돌려.그리고 쭉쭉 진행 ㄱㄱ」 · 추천과 —
-- (묻지 않음) QA 순서 · 상황: 다른 작업이 GUI를 기다림 · 선택지 없음 · 고른 것 「다른쪽이 니 qA 기다리고 있다니깐.」 · 추천과 — · 조건: 「QA 다 끝나면 얘기해」
-- wt2 vite 종료 · 상황: wt2 vite가 1420을 쥠, 다른 worktree 프로세스 · 선택지 끈다 / 그대로(release) ★ · 고른 것 「꺼 wt가 너 기다리는중이야」 · 추천과 갈림 · 근거: 「wt2가 너 기다리는중이야」 (분류기가 거부해 실행 못 함)
-- (묻지 않음) GUI QA 연기 · 상황: 다른 작업이 화면 사용 · 선택지 없음 · 고른 것 「너 QA 오래걸리면 다른 곳부터 먼저할게」 · 추천과 — · 조건: 「끊기 애매하면 계속하고」
-- (묻지 않음) GUI QA 생략 · 상황: U4b 이후 GUI 확인 대기 · 선택지 없음 · 고른 것 「테스트 제끼고 하던거 마저 이어서 진행해.」 · 추천과 —
-- (묻지 않음) Codex 재사용 · 상황: Codex 한도 회복 · 선택지 없음 · 고른 것 「다음에는 codex도 돌려.」 · 추천과 —
-- claude/codex 실행 검사 · 상황: P3·U4c 레인 미실행, 토큰 비용, 이전 분류기 거부 · 선택지 돌린다 ★ / 안 함 · 고른 것 「ㅇㅇ 진행해.」 · 추천과 같음
-- (묻지 않음) 질문 처리 시점 · 상황: 결정 대기·질문 약 17건 · 선택지 없음 · 고른 것 「쌓인 질문처리는 집에서 할게」 · 추천과 — · 조건: 「일단 쭉쭉진행해」
-- (묻지 않음) 문서 리뷰 Codex 제외 재확인 · 상황: Codex 한도 · 선택지 없음 · 고른 것 「문서는 그냥 재껴도 된다고 했었잖아」 · 추천과 —
-- (묻지 않음) 핸드오프 시점 · 고른 것 「그럼 핸드오프 하자. 다음세션에서 테스트 및 확인 등 들어갈게」 · 추천과 —
-Claude decided:
-- U4b/U4d/daemon fix/FE fix reviews at deep (trust boundary; persisted/wire compat); Codex for U4d and all fix rounds.
-- Moved past provisionally: T-200 (shell flake), T-201 (daemon flake, baseline passed, 5/5 alone), T-202 (platform FAIL(선재)); recorded in docs/tracking.md.
-- ADR-0474 (shell keeps the last relayed peer state; pages read it after attaching; no peer.list at boot) — status Proposed: the user's to confirm.
-- No separate ADR-0410 amendment: ADR-0468 already amends it (TRD D7).
-- U4 hardened in the TRD although held items remain (they live in tracking + §7).
-- Codex token-threshold change proposal withdrawn (evidence wrong).
+User:
+- T-100: 「주석이든 뭐든 해당 것을 찾을때 닿을 수 있는곳으로 문장을 넣으면 될듯」 → CLAUDE.md keeps the general rule; backend clause moved to settings_check.rs header.
+- T-144 close: 「그냥 빼 구지 이거 넣어야될 필요성이 없어 보이는데」. T-169 close: 「항목 닫아. 나중에 문제 되면 그때 수정하자」. T-56 close: 「닫어」. T-101 close: 「닫아」 (rare). T-95/T-102 close: 「닫아」 (extra_args unreachable; presets cover it).
+- T-33: 「아아 어 무시하고 해」 = skip unknown kinds on read, keep them on save.
+- Feedback goes to global feedback, not tracking: 「피드백 올리라는건 트래킹이 아니라 글로벌 피드백 얘기한거였어」 (recorded in global-feedback.md, Engram commit dd93735).
+- Scope: 「일단 여기까지만 작업 다하고 핸드오프 하거나 그냥 종료하면 될듯」.
+Claude:
+- Closed as already resolved: T-85, T-157, T-59, T-25, T-114 (archived). T-30 and T-55 dropped from S60 after TRD review (T-30 axis guards the drain tail window; T-55 POSIX-only + crash-copy deletion gap) — **tracking text for T-30/T-55 not yet updated with these findings**.
+- T-97: latch check before force check; tests via AgentConnections factory. T-168: UI flag into on_destroyed. T-33 extras: kept agents count in all hierarchy rules; one presented read; two refusal texts (kept children / kept parent) on agent.move and WS ReparentProfile.
+- F8: claude+codex lanes per unit as the binding says.
+Open for the user (closing report):
+- F2: T-33 load reports skipped entries by one WARN only (no lasting signal) — failure-reporting rule c.
+- ADR-0485 decision 4 does not mention the kept-parent refusal added in U1 review → needs an amendment record.
+- Not fixed 권장 to list: asset-library refs.rs ignores presets attached to kept agents (preset may show 0 refs); trash.rs replace_file duplicates base write_atomic (exhaustion still AlreadyExists); numeric round-trip of kept entries is JSON-value only; AgentList rowContext not memoized; IME Enter-during-composition check; U3 short-budget test uses real 50 ms.
+- Not yet reviewed with the user: T-78 (codex --no-alt-screen), T-39, T-19, T-188, T-119, T-69, T-70.
+- Global feedback row about CLAUDE.md being Korean is now moot (master translated CLAUDE.md to English) — mark it at harvest.
 
-## Batched user questions (ask one by one, each with a scene; at home)
-1. U4a draft model — keep? (§7 M2)
-2. U4c popup key/engage rule M3 + held class: Deny/✕/Esc can act before the attention hold commits; + T-206 popup answered-dialog lifecycle (old reply clearing a newer answer; failure before row-removing push shows only until that push); ✕ = Close in the failure state (ADR-0468 d2 amend if kept).
-3. T-207 PC tab answer/read ordering (pre-open broadcast discards the confirmed answer; in-flight read replaces it).
-4. T-205 endpoint start vs switch-off races (brief, listed PCs only).
-5. T-204 + reconnect-vs-popup debounce + daemon restart opening the OS dialog before the app reconnects.
-6. T-199 add dialog shows only [Close] (no [Cancel]) when the link goes down while waiting.
-7. Drafted copy: pcLink.dirtyHint, undo, moreWaiting, popupClose, systemQuestions, noPcs, nearbyNone, knockLast, sameRelayNote, newKeyTitle/newKeyConfirm, 「설정 열기」/「설정」, incoming 「무시」, acceptNew body, pcLink.noEntry, pcLink.readFailedStale; Korean particle in approved copy 「「{name}」를 제거…」 / 「{name}」로 (을/으로 after a consonant).
-8. PRD O25 class (A cards + popup, built) vs (B rows only); P2 refused link-up closing the window.
-9. U4b coder choices: Esc/backdrop off while adding/waiting/cancelling; [Add] hold also on ID change/box move; no auto-close after "no response" (now closes on later online); remove failures other than NOT_FOUND/CONFLICT show text + [Close].
-10. ADR-0474 confirm; settings.open --tab optional + pending answer (ADR-0462 d3 to amend).
-11. Checklist row "Real Quit with a question open → OS dialog within 60 s": code says tray Quit stops the daemon too — fix the expectation?
-12. Flakes T-200..T-203: fix now or later?
-13. Unfixed 권장 (fix any?): buttons swap meaning in place in the add dialog; brief endpoint restart leaves the add dialog in "down"; no timeout on a lost reply (modal can't close); nearby changes bypass the trailing notification window; failed bind publishes an error for changed settings; quick_binds abort path untested; add/edit lead() checks the inner box, not the scroll box (focus can jump into a field).
-14. Dock target only on a tab head (Chrome accepts anywhere) — tracking item?
-15. Per-worktree debug identifier/port tracking item.
-16. Older PRD opens: O1 (25 s wait), O20, O21/O22, O23, O24; OS host name announced by default; peer.redial no rate limit.
-17. Remove worktree I:/Engram/apps/engram-dashboard-wt-checklist?
+## Worker conversations to resume
+- U1 coder agentId a45862aa2fbb9c0e2 (≈380k tokens) · U3 coder a30061a1e800e312c (≈380k) · TRD author a0e40a1998424cd0d · U1 lead reviewer af40337b1627e0c3f · U3 lead reviewer a1b61d1b083091fef. Codex TRD thread 01a25bd9-bb27-70f0-b97e-83dc289ba8d2 (done). Codex U1 review thread 01a25c10-4ee4-7cb2-8790-67a987d892ea (round 1 verdict FIX; re-review failed on quota — start fresh).
 
 ## Stop conditions
-- Before any home/real-network test: wait for the user's 「테스트하자」 at home.
-- Before killing/touching another worktree's processes: ask (and expect the classifier to refuse).
-- Before running claude/codex lanes again: the approval was for this session.
+- A BLOCK verdict, a codex quota still exhausted after 04:32 with no other path, or QA failures needing user choice → record and stop before push.
 
 ## Reference paths
-- docs/unverified-tests.md (To test: "any PC" GUI rows for U4b / U4d / fix round; `home …` rows)
-- docs/tracking.md T-199 – T-207
-- docs/process/S37-multi-daemon/trd-pc-link-ui.md (§6 U4 Implemented, §7 Main decided / Open) · trd.md (U5 two-PC check)
-- docs/decisions/0468, 0474
-- .claude/review-tmp/s37-codex/*-verdict.md (Codex findings per piece), triage-brief.md
+- docs/process/S60-tracking-quick-wins/trd.md (units, test plan §5, forks) · prd.md
+- docs/decisions/0485-…, 0486-…, 0487-…
+- .claude/skill-bindings/qa.md (QA rows)
