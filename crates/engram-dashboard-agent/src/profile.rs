@@ -419,7 +419,7 @@ pub trait ProfileStore: Send + Sync + 'static {
     fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError>;
     /// Loaded once at boot. Empty list if missing, damaged or refused.
     fn load(&self) -> Vec<AgentProfile>;
-    /// The links of the entries the last [`Self::load`] kept as read (a kind this build does not know) — asked once, right after it.
+    /// The links of the entries the first [`Self::load`] kept as read (a kind this build does not know) — asked once, right after it.
     ///   Default = none. ★A store wrapping another must pass this through★, or the registry treats those agents as absent and clears
     ///   the links that point at them.
     // ADR-0485

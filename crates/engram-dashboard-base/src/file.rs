@@ -356,8 +356,10 @@ pub enum WriteOutcome {
     Skipped,
 }
 
-/// Writes to a temp file in the same folder and **swaps it in by rename** — dying mid-write leaves no half file. On failure the temp
-/// file is removed and the target is unchanged. If rename hits a lock, it retries via [`OsHooks::retry`].
+/// Writes to a temp file in the same folder and **swaps it in by rename** — dying mid-write leaves no half file. The temp is created
+/// new; a temp name that is already taken is left alone and another is drawn, and when every draw is taken the write fails with
+/// [`io::ErrorKind::Other`] naming the folder. On failure the temp this call created is removed and the target is unchanged. If
+/// rename hits a lock, it retries via [`OsHooks::retry`].
 ///
 /// If the target folder is missing, it creates the missing folders above it too — created folders stay even if the write fails. After the
 ///   swap it
@@ -579,7 +581,7 @@ fn replace_with(
     outcome
 }
 
-/// How many temp names [`replace_with`] draws before it gives up — the asset library's `trash.rs` uses the same count.
+/// How many temp names [`replace_with`] draws before it gives up.
 // ADR-0486
 const TEMP_DRAWS: usize = 16;
 
