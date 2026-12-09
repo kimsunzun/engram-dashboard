@@ -514,6 +514,24 @@ describe('row right-click menu', () => {
     expect(document.querySelector('[data-agent-rename-input="p1"]')).toBeNull()
   })
 
+  // T-113: a row renderer identity made per render remounts the row and replaces the input on each keystroke (caret jump, broken IME composition).
+  it('typing in the rename input keeps the same input element after each keystroke', () => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+    render(<AgentList />)
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="p1"]') as HTMLElement)
+    fireEvent.click(screen.getByText('Rename'))
+    const input = document.querySelector('[data-agent-rename-input="p1"]') as HTMLInputElement
+    expect(input).toBeTruthy()
+    let typed = ''
+    for (const ch of 'abc') {
+      typed += ch
+      fireEvent.change(input, { target: { value: typed } })
+      expect(document.querySelector('[data-agent-rename-input="p1"]')).toBe(input)
+      expect(input.value).toBe(typed)
+      expect(document.activeElement).toBe(input)
+    }
+  })
+
   // ADR-0373 `draftStart` (the same rule as TabBar's seed): the baseline is the name the edit started from.
   it('the name changes from outside while editing, then Enter without editing → no renameProfile', () => {
     useAgentStore.setState({ profiles: [profile('p2', 'C:/x', 0, 'fixed name')] })
