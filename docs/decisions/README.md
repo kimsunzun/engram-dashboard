@@ -487,3 +487,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0477](0477-what-s525-u2a-coding-settled-in-the-turn-door-and-the-fake.md) | What S52.5 U2a coding settled in the turn door and the fake ACP agent | Accepted |
 | [0478](0478-what-s525-u2b-coding-settled-in-the-acp-link-core.md) | What S52.5 U2b coding settled in the ACP link core | Accepted |
 | [0479](0479-what-s525-u2c-coding-settled-in-permissions-link-restart-and.md) | What S52.5 U2c coding settled in permissions, link restart and panic recovery | Accepted |
+| [0480](0480-what-s525-u3-coding-settled-in-the-births-record-and-the.md) | What S52.5 U3 coding settled in the births record and the sweep | Accepted |
