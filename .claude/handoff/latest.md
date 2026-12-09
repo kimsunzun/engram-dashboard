@@ -1,62 +1,74 @@
-# S52.5 stage TRD done (v6, review at cap); user approved starting implementation with all defaults — next session starts U1
+# S52.5 implementation: U1–U4b landed (7 pieces, pushed); next = U5 (built-in chat switches to ACP) after a short pre-U5 checklist
 
 ## Read first
-- User-facing replies: Korean, first line = the answer, explain with a concrete example; the user asked several times for simpler explanations this session. Never coin names — say the file name (I called `.claude/skill-bindings/qa.md` "QA 체크리스트" and the user did not know what it was).
-- The user finds the pace slow (「생각보다 느리네」). Lessons from the S52.5 TRD review spiral (5 rounds): keep TRDs at decisions + boundaries (the TRD grew to ~600 lines of timers and lock orders); when a fix needs a new mechanism, main decides the structure before handing it to a worker; re-reviews check only "finding closed" and "did the fix break existing behaviour", not open-ended new hunting; hold a finding class after it repeats (the user: 「재리뷰가 계속 나온다는것 자체가 이거이거 수정하라고 하는 것에 대한 결정이 잘 이루어지지 않은거 아님?」).
-- PC load: every cargo run CARGO_BUILD_JOBS=8, never two cargo commands at once.
-- Peer comparisons must use apps at our scale, not Zed/JetBrains alone (user 2026-12-08).
+- User-facing replies: Korean, first line = the answer, concrete example first; never coin names — say file names (carried).
+- The user wants work to proceed without waiting for them and to be asked midway when something may differ from their intent: 「쭉진행해 … 진행하다가 중간중간 물어봐서 내 생각하고 다르면 수정 하면 될듯?」.
+- The user finds the cross-family (Codex) review too strict (「codex가 뭔가 너무 불필요하게 깐깐한것 같지 않음?」) and had it raised as feedback, NOT set as a rule. Until they decide, keep using closure-only re-reviews from round 2 (finding closed + regression on touched lines, no new hunting) — that was already the handoff lesson from the previous session — and the "same class two rounds running → hold" rule. Do not change the review skill's must bar without the user.
+- PC load: every cargo run CARGO_BUILD_JOBS=8, never two cargo commands at once (carried).
+- Coder context runs out around one unit + 1–2 fix rounds (~500k): ask the coder for a handover memo and spawn a fresh coder (done 4 times this session; works).
 
 ## One-line state · next first action
-- State: S52.4 is implemented (chunk 7 landed 9f40c515, pushed). Runtime packaging decided: built-in Node + adapters ship in the installer, copied into the versioned store (ADR-0472, S52.6 builds it). S52.5 stage TRD `docs/process/S52-agent-harness-plugins/trd-acp-bridge.md` v6 committed (f7b56728); user approved starting implementation with every fork default (F1–F8, F10, F11, F7 included) and without another review round.
-- Next first action (proposal — confirm with the user first): /engram-implement S52.5 from the plan-notice stage. Per the implement binding, write the ADRs for the TRD decisions later work leans on before coding (TRD §14.2 list and §18 「메인이 정함」), then announce the plan and spawn the U1 coder (ACP types, JSON-RPC framing, event mapping, goldens from spike/hand-written logs).
+- State: S52.5 units U1, U2a, U2b, U2c, U3, U4a, U4b are committed and pushed (each: review → QA → ADR → commit). Production behaviour is unchanged so far: built-in claude/codex chat still runs the native paths (RoutedHarness `legacy`). A manifest-only ACP harness runs end to end in the daemon (test acp_plugin_chat).
+- Next first action (proposal — confirm with the user first):
+  1. Small fix owed from U4b QA: add tests for the chat env filter's exemption in plugin-host agent_impl.rs ~1036 (`env_key_eq(key, TOKEN_ENV) && value == host_token`) — a mutation `&&`→`||` survived: cases = a non-ENGRAM_TOKEN key holding the host's token, and an ENGRAM_TOKEN key holding a foreign live bearer (ADR-0482 consequences). Small-fix path or bundle into U5.
+  2. Before U5 coding, tell the user about F7 (every saved codex **chat** profile with non-empty extra args stops launching after U5 until args are removed or the agent switches to terminal) — promised to them this session.
+  3. /engram-implement continues at U5 (TRD §17): built-in guest overrides (claude, codex chat-launch incl. the codex hooks route; claude usage-from-meta), manifest cli_env = "CODEX_PATH" / extra_args = false / input_tokens = "with-cache", OutputEvent::ToolOutput + wire (protocol 11 → 12) + frontend OUT rendering, `legacy` dropped → chat switches to ACP; live lanes rewritten (acp_chat_live.rs, control_send, launch_kits_live) incl. §19 measurements; qa lane table + CI --skip list (qa.md edits need user approval); GUI check. Fold in U2d (the sanitizing recorder + re-recorded fixtures, needs real adapters) and these carried items: built-in claude guest terminal argv puts the session id unchecked (plugins/builtin-agent-harnesses/src/claude/launch.rs ~260-267); give the built-in codex CLI its `app-server` command-line identity for the sweep (ADR-0482 decision 5); the shim CLI's node child mid-turn (claude npm-shim route, TRD §9.3/F8); tool_call_update title/rawInput (T-172 item 2) settles with the recording; ChatLaunch.roles for the built-ins.
+  Then U6 (Preparing), U7 (removal, ADR supersessions/amendments incl. ADR-0113, ADR-0430 POSIX confirmation, ADR-0241; move leftover.rs record/listener tests into births.rs).
 
-## Repo state (measured 20261209-004234)
-- wt3 branch v0.5.0/feat/agent-harness-plugins, HEAD f7b56728, 0 behind / 2 ahead of origin before this handoff commit (3 ahead after it), not pushed: f4b29786 (qa bindings, [review pending]) and f7b56728 (S52.5 TRD). Working tree clean.
-- Session commits: a88a27e8 research ×2; a8d7a883 + 2cc0f5dc + dbe788d7 ADR-0472/0473; 9f40c515 chunk 7 (pushed); f4b29786; f7b56728.
-- target/debug/engram-dashboard-daemon.exe is still a runtime-fixtures build (scripts/rebuild-run-debug.bat rebuilds it plain).
-- Not ours: many other worktrees exist (git worktree list); leave them.
+## Repo state (measured 20261209-195655)
+- wt3 branch v0.5.0/feat/agent-harness-plugins, HEAD 3b41489e, 0 ahead / 0 behind origin before this handoff commit (1 ahead after it, unpushed). Working tree clean.
+- Session commits (code + ADR pairs): a8576407/db7baca7 ADR-0475; 76caf42d/0127783e U1; 251e1ce7/25228128 U2a; cfb0e39b/1979a51c U2b; d8ae5124/2b2389c4 U2c; 4e4bf3c3/e510711c U3 (incl. .github/workflows/ci.yml gate-4 list + acp/tests.rs); 9ebfe7b6/ba6e1342 U4a; ba80423b/3b41489e U4b. Commits marked [decision pending]: U2a, U2b, U2c, U3 (holds in docs/tracking.md T-172).
+- Engram repo (I:/Engram, outside this worktree): d245f23 engram-qa feedback row (release -OutDir quoting), 3d652fa engram-review feedback row (Codex must bar, user-raised).
+- target/release in wt3 holds the U4a/U4b QA release builds; target/debug daemon may still be a runtime-fixtures build (scripts/rebuild-run-debug.bat rebuilds it plain) — not re-checked.
+- Not ours: other worktrees (wt2's vite on 1420, its debug app 42844 / daemon 10656 were running all session) — leave them.
 
 ## Verification state
-- Chunk 7: review light, 3 rounds PASS; QA re-run PASS (full regression three CI jobs locally, codex lane, real-host lane: Node Ready 12.5 s, adapters usable 57.9 s, longest store path 308, LongPathsEnabled on). First QA failed platform gate 4 (cfg!(windows) in the new test, fixed) and two ws_e2e timeouts (case07/case11, passed at baseline and on re-run; T-171).
-- f4b29786 (qa.md / qa-verify.md edits): only src/util/launcherWiring.test.ts run (6 passed); the full regression the qa.md row requires is owed — run it with the next QA (「리뷰 대기」, small-fix path).
-- S52.5 TRD v6: Claude lead and risk-axis PASS at round 5; Codex FIX at round 5 (4 must) applied in v6 without re-review (user accepted). One head-on split provisionally resolved to the stricter side: vanished turn-born member → fresh snapshot or Job replacement (risk reviewer R5-1 says it causes spurious replacements; recorded in TRD §15).
-- NOT verified: Node/npm near 260 chars with LongPathsEnabled off; Linux/macOS anything; release build carrying the bundle (S52.6); every 「미검」 row in TRD §19 (CLI start timing per adapter, X-Engram-Attach forwarding, usage on every model prompt, cross-spawn escaping, codex hooks.state via CODEX_CONFIG, POSIX restart).
-- Re-run: full regression per .claude/skill-bindings/qa.md + qa-verify.md; real-host lane `cargo test -p engram-dashboard-agent --test runtime_real_hosts -- --ignored --nocapture`.
+Run (each unit, QA via /engram-qa, all on the working tree before commit):
+- U1: full regression PASS, mutations caught. U2a: full + GUI PASS. U2b: full + claude/codex lanes + GUI PASS. U2c: full + Job lane PASS (known failure ws_e2e real_process::ignored_daemon_kill_cleans_pty_child only). U3: full (after adding acp/tests.rs to platform gate 4's list) + claude lane + Job lane (known failure only) + GUI cancel scene PASS. U4a: full + claude/codex/real-host runtime lanes + 4 GUI scenes (incl. claude chat resuming its stored session after a daemon restart) PASS. U4b: full (7903 workspace tests) + claude/codex/runtime lanes + GUI PASS; one surviving mutation (the owed test above).
+- Re-run: full regression per .claude/skill-bindings/qa.md + qa-verify.md; agent crate alone `CARGO_BUILD_JOBS=8 cargo test -p engram-dashboard-agent -- --test-threads=4`; plugin-host needs `node scripts/build-plugins.mjs` first.
+NOT verified:
+- Real adapters (claude-agent-acp, codex-acp) have not carried a chat yet — U5. TRD §19 「미검」 rows all open.
+- Unix branches: the real PTY env_remove child test, GroupOwner::confirm_gone on POSIX, the identity-less CLI rule outside Windows.
+- LongPathsEnabled off (lanes ran with it on; longest store path 308).
+- env-remove actually taking effect in a codex terminal launch (only the launch was observed).
 
 ## Failed approaches (do not repeat)
-- TRD review fixes handed to a worker finding-by-finding: each fix added a mechanism that became the next round's finding (turn-signal door → handshake ordering → failure display). Decide structure first.
-- Re-review prompts asking for "new problems from the vN changes": invites endless new findings. Ask closure + regression only.
-- Codex threads past 200k tokens: start a fresh call with the previous findings file (done in rounds 4–5).
+- Fixing review findings instance by instance when the same class keeps coming (U2a record redaction ping-pong, U2b/U2c transition windows, U3 timing edges): after two rounds of the same class, prescribe the structure once or move the class to hold.
+- Briefing reviewers with "hit the new surface the fix created harder" in later rounds: invites endless new findings; closure-only from round 2.
+- A brief line that contradicted an ADR (U4b "keep one screen" vs ADR-0475 decision 3) cost a round — check briefs against the ADR before sending.
+- Narrowing a lane in a QA brief without checking the binding's lane paths (U4b codex lane: daemon/src/lib.rs is a codex path) — QA raised it itself.
+- Codex threads past 200k: start a fresh call with the previous findings.
 
 ## Resume command
-`git log --oneline -6 && git status --short && git rev-list --left-right --count @{u}...HEAD && sed -n '/## 17/,/## 18/p' docs/process/S52-agent-harness-plugins/trd-acp-bridge.md`
+`git log --oneline -16 && git status --short && git rev-list --left-right --count @{u}...HEAD && grep -n "T-172" docs/tracking.md | head -2 && sed -n '/## 17/,/## 18/p' docs/process/S52-agent-harness-plugins/trd-acp-bridge.md`
 
 ## Decisions
 User decided (this session):
-- 런타임 배포 방식 · 상황: S52.4 저장소는 첫 실행에 Node·어댑터를 받음, 피어 조사(Buzz·Berd 받음 / AionUi·Qwen 설치 파일에 넣음), 미구현 예외 처리(대기 화면·실패 안내·PAC 프록시·오프라인) · 선택지 설치 파일에 넣고 버전별 폴더로 복사 ★ / 첫 실행 다운로드 유지 / 사용자 Node 재사용 · 고른 것 「ㅇㅇ 알았어. 그럼 한번 진행해봐.」 · 같음 · 근거: 「딜레이 하고 구현 복잡도? 만 해결되면 자동 다운로드해도 손해볼게 없긴한데 예외사항이나 뭐 이것저것 고려해보면 꺼려지는게 있긴 해서.」 — the research report (acp-adapter-node-runtime) had recommended keeping the download; decided differently (Claude switched its recommendation after the user's concern).
-- 사용자 Node가 더 높으면 사용자 것 · 상황: 내장 Node가 이미 있으면 아끼는 것 없음, 메이저 호환 불명 · 선택지 사용자 버전이 높으면 사용자 것 / 내장만 사용 ★ · 고른 것 「ㅇㅇ 알았어」 · 같음
-- (묻지 않음) 피어 비교 기준 · 선택지 없음 · 고른 것 「좀 유명한거 기준으로 제대로 조사좀 해봐.」 · — · 근거: 「zed jetbrain 이라 대규모니깐 그렇고 우리수준에서 봐야지.」
-- 업데이트 때 에이전트 유지 · 상황: 막는 건 설치 폴더의 데몬 exe와 버전 게이트, Node는 버전별 폴더면 무관 · 선택지 T-84에서 다룸 ★ / 지금 설계 · 고른 것 「ㅇㅇ 알았어. 그럼 한번 진행해봐.」 · 같음
-- qa 바인딩 세 줄 · 상황: stop_smoke가 일반 빌드를 거부해 행이 빨강, 실 호스트 레인 행 없음, qa-verify에 CI 내장 플러그인 스텝 없음 · 선택지 고친다 ★ / 지시서로만 · 고른 것 「고쳐도 되긴하는데」 · 같음
-- (묻지 않음) 진행 속도 · 선택지 없음 · 고른 것 「ㅇㅇ 알았어 쭉 진행해. 생각보다 느리네.」 · —
-- S52.5 구현 시작 · 상황: TRD 리뷰 5라운드 상한, Claude PASS·Codex FIX 반영 후 재리뷰 없음, F7은 추가 인자 있는 codex 채팅 프로필을 깨뜨림 · 선택지 기본값으로 바로 시작 ★ / 리뷰 한 번 더 · 고른 것 「핸드오프 하고 구현 시작하자.」 · 같음
+- (묻지 않음) 진행 방식 · 선택지 없음 · 고른 것 「음? 쭉진행해. 내가 지금 하나하나 봐줄수가 없어서 진행하다가 중간중간 물어봐서 내 생각하고 다르면 수정 하면 될듯?」 · — · 조건: 「진행하다가 중간중간 물어봐서 내 생각하고 다르면 수정 하면 될듯」
+- 리뷰 기준(must·재리뷰 범위)을 지시 기준으로 정할지 · 상황: Codex가 오작동 상대·수 ms 경합·테스트 보조 코드까지 must로 올려 U2a·U2b가 5라운드, 보류 12건 누적, 실제 보안 결함도 Codex가 잡음, 같은 피드백이 2026-12-01 사용자 결정으로 세 번 기각됨 · 선택지 기준으로 정함 ★ / 피드백으로만 올림 · 고른 것 「must가 뭐였더라? 어쨋든 피드백으로 올려」 · 갈림 · 근거: 「codex가 뭔가 너무 불필요하게 깐깐한것 같지 않음?」
+- 세션 끊기 · 상황: U4b 마무리 단계, 맥락 70% 초과, 다음 U5부터 사용자 체감 변화(F7) · 선택지 U4b 커밋 후 핸드오프 ★ / 계속 진행 · 고른 것 「끊기 가능할때 핸드오프 하자.」 · 같음
 Claude decided:
-- ADR-0472 decision 4: no network fallback for broken built-in bundles (reinstall instead). ADR-0473 records chunk 1–6 settlements (adapters/ layout, allow-listed lock keys, GC gate, label-only diagnostics, cancel guarantee, FetchLimits size cap).
-- S52.5 TRD 「메인이 정함」 list (TRD §18): own serde ACP types (official crate pulls futures — gate 7), handshake in AgentTransport::start(core), pending rows in list_agents/roster, one-section publication, per-prompt birth records, strict sweep with 5/7/10 s escalation, permission reserve 32, opaque SessionId, chat.first_turn_evidence, no GC in-use set (ADR-0472 precondition), etc.
-Open (defaults applied, ask later):
-- T-171: (2) LongPathsEnabled off unverified; (3) two unfixed cleanup-report suggestions; (4) one-off ws_e2e case07/case11 timeout.
-- Provisional pass-overs T-83, T-163 (failed again once today), T-169 — never confirmed by the user.
-- Held: T-166–T-170 (S52.4 review classes); S52.6 TRD item marked Re-review needed (ADR-0472).
-- QA left codex conversations in ~/.codex: 01a254af-e138…, 01a254b0-3a70…, 01a254b0-6569…, 01a254b0-8b64… (plus earlier ones listed in the previous handoff); deleting is the user's call.
-- Carried, still open: chunk 8 create-menu UI [parked]; usage slot second refresh [not traced]; explain template vs rule line [unanswered].
+- Unit splits: U2 → U2a (fake agent, turn door, SessionId, Secrets) / U2b (link core) / U2c (permissions, restart, panics) / U2d (recorder, deferred to U5 because it needs real adapters and tokens); U4 → U4a (agent crate) / U4b (plugin-host + daemon). Grounds: file overlap and coder context size.
+- Every coding decision is recorded in ADR-0476 (U1), 0477 (U2a), 0478 (U2b), 0479 (U2c), 0480 (U3), 0481 (U4a), 0482 (U4b); TRD lines corrected where facts changed (§7.0 DoorSignal, §13 masking order, §16 fake-agent note).
+- Prescribed structures (not left to coders): hand-over via a write phase and ReadyPending (U2b); the pump never finishes while a restart runs (U2c); the post-cancel timeline with a decision at cancel + 10 s per TRD §7.2's 10 s row (U3); two nil readings (U4a); the daemon-wide live-bearer screen per ADR-0475 decision 3 (U4b, withdrawing main's own brief line).
+- docs/reference/architecture.md I3 rewritten in English with the ACP lane and leaf locks.
+- .github/workflows/ci.yml: crates/engram-dashboard-agent/src/acp/tests.rs added to platform gate 4's test-branch list (small fix; per-test #[cfg(windows)]).
+Open (defaults applied, ask the user):
+- docs/tracking.md T-172 items 1–12: U1 late chunks after the synthetic end (drawn), tool_call_update title/rawInput, 3 copied codex helpers; U2a fake record redaction, release-build invariant, real-time fake tests / file-level feature gates; U2b transition windows and resource policy (1 KiB request-id cap, backlog burst); POSIX GroupOwner::terminate pre-existing; U2c restart-transition windows and permission resource policy; U3 sweep timing edges.
+- qa binding edits awaiting approval: add crates/engram-dashboard-agent/src/transport/spawn.rs to the claude/codex lane paths (the capped line reader moved there from usage/process.rs); the release -OutDir quoting inside the env wrapper (feedback row d245f23); QA also suggested a mail park/deliver log line and noting the release build's Cargo.toml line-ending change.
+- ADR-0475 rejected alternatives tagged [weak] (open_spawn building the link, StdioBidiJson reuse, host filling launch-spec.program, births drain, CLI by image alone, writer queue cap, harness-caps file) — shown to nobody yet.
+- U4b: chat_precheck runs before materialize (a plugin whose only CLI source is a materials PATH and sets chat.cli_env is refused); manager continues_conversation cannot know a held-file harness drops a non-UUID id.
+- Carried from earlier: T-171, T-83/T-163/T-169 provisional pass-overs, T-166–T-170, chunk 8 create-menu UI [parked], usage slot second refresh, explain template vs rule line.
+- QA leftovers in ~/.codex and ~/.claude/projects (lane threads, launch_kits_live sessions, GUI agent sessions under engram-qa-* slugs) — deleting is the user's call.
 
 ## Stop conditions
 - Do not edit .claude/skill-bindings/qa.md or qa-verify.md without the user's approval.
-- Before deleting any shared git item (refs/review/*, branches, stashes, worktrees), list exact names and confirm.
-- A TRD review finding class that repeats twice: hold it and tell the user instead of another round.
+- Before U5 coding, tell the user about F7.
+- Do not change the review skill's must bar or re-review rule without the user.
+- Before deleting any shared git item (refs, branches, stashes, worktrees), list exact names and confirm.
 
 ## References
-- docs/process/S52-agent-harness-plugins/trd-acp-bridge.md (§17 units U1–U7, §18 forks, §19 미검, §14.2 ADR list).
-- docs/decisions/0472-*.md, 0473-*.md, 0469-*.md.
-- docs/research/acp-adapter-node-runtime-2026-12-08.md, app-update-keep-agents-2026-12-08.md.
-- docs/tracking.md T-171, T-164, T-84.
+- docs/process/S52-agent-harness-plugins/trd-acp-bridge.md (§17 units, §18 forks, §19 미검, §16 test plan).
+- docs/decisions/0475-*.md through 0482-*.md.
+- docs/tracking.md T-172.
+- C:/Users/kimsunzun/.claude/skills/engram-review/feedback.md (last row), C:/Users/kimsunzun/.claude/skills/engram-qa/feedback.md (last row).
