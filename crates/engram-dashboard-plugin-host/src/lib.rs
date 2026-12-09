@@ -4,8 +4,10 @@
 //! [`HarnessRegistry`] (harness id → [`PluginHarness`] + state loading / ready / error / disabled), the wasmtime host
 //! ([`HostEngine`], per-plugin threads, fuel and wall-clock budgets, host imports, the WASI surface), and
 //! [`PluginHarness`] as the agent crate's `AgentHarness` — manifest defaults, guest overrides, the host side of the
-//! launch, settings and usage calls, and the secret rule ([`LiveBearers`]). The built-in plugin's harnesses serve their
-//! chat mode through the native chat path their manifest names ([`RoutedHarness`], until the ACP chat lands). It also
+//! launch, settings and usage calls, and the secret rule ([`LiveBearers`]). A harness whose manifest has a chat table serves
+//! chat mode over ACP (`PluginHarness::chat_launch`, its live guest calls through the link — ADR-0475); the built-in plugin's
+//! harnesses still serve theirs through the native chat path their manifest names ([`RoutedHarness`], until the ACP chat
+//! lands for them). It also
 //! tells the runtime store what the plugins need — [`engram_dashboard_agent::runtime::demand::RuntimeDemand`]s, the keep
 //! set and what keeps a GC from running (`demand` module header) — reading the plugins' runtime locks and npm files with
 //! the agent crate's parsers.
@@ -21,8 +23,11 @@
 //! - No registry lock exists, so none is held while a caller waits on a plugin thread; lookups hand out owned handles.
 //! - OS-dependent code (final paths of handles, listing through a handle, the host OS, resolving a program) lives in the
 //!   platform crate.
-//! - A guest never sees a bearer token: every string the adapter or an import sends into a guest is checked against the
-//!   live bearers first, and the token reaches a child only through the host's placeholder substitution (`secret`).
+//! - A guest never sees a bearer token: every string the adapter or an import sends into a guest — a live ACP payload (a
+//!   permission request, a usage `_meta`) included — is checked against the live bearers first, and the token reaches a
+//!   terminal child only through the host's placeholder substitution (`secret`); a chat adapter gets it only in the
+//!   `ENGRAM_TOKEN` the host sets and over its stdin, and a chat command line or other env value holding a live bearer is
+//!   refused.
 //! - The scan never hides a read the OS failed: an unknown install folder, a failed folder listing (an unreachable link
 //!   included), `plugin.toml` check, manifest read or runtime lock / npm file read makes
 //!   [`HarnessRegistry::scan_complete`] false, and [`HarnessRegistry::gc_blocker`] then names a reason, so the runtime

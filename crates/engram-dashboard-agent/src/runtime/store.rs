@@ -753,6 +753,17 @@ impl RuntimeStore {
         }
     }
 
+    /// Why the store stopped working on its own — the worker or `runtime-notify` ended without a [`RuntimeStore::cancel`]
+    ///   (a panic); `None` while both run, and after a cancel whatever ended before it.
+    pub fn ended_unplanned(&self) -> Option<String> {
+        // Read before the cancel flag: a thread that ends because of a cancel ends after the flag is set.
+        let ended = *lock(&self.exits.ended);
+        if ended == 0 || self.inner.cancel.is_cancelled() {
+            return None;
+        }
+        Some(format!("{ended} of the runtime store's 2 threads ended"))
+    }
+
     /// Waits up to `timeout` for both threads to end — a listener call in progress included; true once both have. Call
     /// after [`RuntimeStore::cancel`]. Callers on several threads each wait their own `timeout`.
     pub fn wait_exit(&self, timeout: Duration) -> bool {

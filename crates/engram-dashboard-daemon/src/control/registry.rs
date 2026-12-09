@@ -5,9 +5,10 @@
 //! ★Security★: the token string is never logged (tracing records only AgentId/epoch). The reverse token↔identity map is keyed by the token string, so Debug is not derived.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
 
+use engram_dashboard_agent::acp::McpAttachWatch;
 use engram_dashboard_agent::types::AgentId;
 
 // ADR-0110
@@ -71,8 +72,21 @@ pub struct ControlRegistry {
 struct Inner {
     token_to_binding: HashMap<String, TokenBinding>,
     agent_to_token: HashMap<AgentId, String>,
-    session_to_identity: HashMap<String, BoundIdentity>,
+    session_to_identity: HashMap<String, SessionBinding>,
 }
+
+/// One bound MCP session: who it is pinned to, and the attach nonce its `initialize` carried.
+struct SessionBinding {
+    identity: BoundIdentity,
+    /// The `X-Engram-Attach` header of the `initialize` request; `None` = it had none.
+    attach: Option<String>,
+    /// A missing `attach` was already logged for a chat link that asked (`attach_bound`) — an atomic, so the ask sets it under
+    ///   the read lock.
+    warned: AtomicBool,
+}
+
+/// The longest attach nonce kept — a link's nonce is a UUID's 32 hex digits; a longer header value counts as none.
+const ATTACH_MAX: usize = 128;
 
 impl ControlRegistry {
     pub fn new() -> Self {
@@ -91,7 +105,7 @@ impl ControlRegistry {
             // The session binding attached with the old token is stale too — erase it together.
             inner
                 .session_to_identity
-                .retain(|_, ident| ident.agent_id != id);
+                .retain(|_, bound| bound.identity.agent_id != id);
         }
         inner.token_to_binding.insert(
             token.clone(),
@@ -149,11 +163,16 @@ impl ControlRegistry {
     /// ★No-overwrite + exact-token recheck (FIX 7)★: session↔identity is fixed only once, at initialize (identity pinning). An existing binding is never overwritten, so the middleware can detect and reject a cross-token takeover (session S opened with token A, later used with token B). Just before binding it also rechecks that the very token string used for verification is still this agent's current credential (`agent_to_token[agent] == validated_token`) — a revoke or reissue slipping in between validate→bind makes it skip the binding and return None.
     /// ★Why recheck the exact token, not the identity★: checking only that the identity of the live token matches (id and epoch) relies on the remote invariant "the incarnation marker differs on every re-activation (ADR-0007)". Comparing the verified token string directly keeps the check local — even if that invariant breaks (a token reissued with the same id·epoch), an initialize arriving with a stale token is not bound.
     /// Returns Some(identity) if newly bound; None if a binding exists (duplicate init, harmless) or the token is dead or replaced (unauthorized).
+    ///
+    /// `attach` = the `X-Engram-Attach` header of the `initialize` request, kept with the binding — a chat link's attach
+    ///   evidence ([`McpAttachWatch`]), recorded only once the session is bound, so an `initialize` that failed never counts.
+    // ADR-0475 decision 7
     pub fn bind_session_if_absent(
         &self,
         session_id: &str,
         identity: BoundIdentity,
         validated_token: &str,
+        attach: Option<&str>,
     ) -> Option<BoundIdentity> {
         let mut inner = self.inner.write().expect("control registry poisoned");
         let token_current = inner
@@ -167,12 +186,22 @@ impl ControlRegistry {
         if inner.session_to_identity.contains_key(session_id) {
             return None;
         }
-        inner
-            .session_to_identity
-            .insert(session_id.to_string(), identity);
+        let attach = attach
+            .filter(|nonce| !nonce.is_empty() && nonce.len() <= ATTACH_MAX)
+            .map(str::to_owned);
+        let kept = attach.is_some();
+        inner.session_to_identity.insert(
+            session_id.to_string(),
+            SessionBinding {
+                identity,
+                attach,
+                warned: AtomicBool::new(false),
+            },
+        );
         tracing::info!(
             agent = %identity.agent_id,
             epoch = identity.epoch,
+            attach = kept,
             "control channel session bound (ADR-0086, pinned)"
         );
         Some(identity)
@@ -184,7 +213,47 @@ impl ControlRegistry {
             .expect("control registry poisoned")
             .session_to_identity
             .get(session_id)
-            .copied()
+            .map(|bound| bound.identity)
+    }
+
+    /// Whether an MCP session of (`agent`, `epoch`) is bound carrying `attach` — read from memory under the read lock only,
+    ///   never waiting on I/O or a writer's turn of its own. A bound session of that identity without the header is logged
+    ///   once at the first ask (a CLI that drops custom headers), after the lock is released, so the cause of the chat link's
+    ///   attach failure is in the log; a terminal agent's sessions, which no link asks about, log nothing.
+    // ADR-0475 decision 7
+    // ADR-0479 decision 10
+    pub fn attach_bound(&self, agent: AgentId, epoch: u32, attach: &str) -> bool {
+        let identity = BoundIdentity {
+            agent_id: agent,
+            epoch,
+        };
+        let bare = {
+            let inner = self.inner.read().expect("control registry poisoned");
+            let sessions = inner
+                .session_to_identity
+                .values()
+                .filter(|bound| bound.identity == identity);
+            if sessions
+                .clone()
+                .any(|bound| bound.attach.as_deref() == Some(attach))
+            {
+                return true;
+            }
+            sessions
+                .filter(|bound| {
+                    bound.attach.is_none() && !bound.warned.swap(true, Ordering::Relaxed)
+                })
+                .count()
+        };
+        if bare > 0 {
+            tracing::warn!(
+                agent = %agent,
+                epoch,
+                sessions = bare,
+                "control channel MCP session bound without the X-Engram-Attach header — not attach evidence for the chat link"
+            );
+        }
+        false
     }
 
     /// Called by the middleware when the client closes the session with DELETE (FIX 8). Keeps session_to_identity from growing without bound on the normal teardown path. No-op if absent.
@@ -220,7 +289,7 @@ impl ControlRegistry {
         }
         inner
             .session_to_identity
-            .retain(|_, ident| !(ident.agent_id == id && ident.epoch == epoch));
+            .retain(|_, bound| !(bound.identity.agent_id == id && bound.identity.epoch == epoch));
         tracing::info!(agent = %id, epoch, "control channel token revoked (ADR-0086)");
     }
 
@@ -315,6 +384,14 @@ impl ControlRegistry {
         if let Some(hook) = hook {
             hook();
         }
+    }
+}
+
+/// The daemon's attach watch: a chat link's MCP attach evidence is a bound session carrying its nonce.
+// ADR-0475 decision 7
+impl McpAttachWatch for ControlRegistry {
+    fn bound(&self, agent: AgentId, epoch: u32, attach: &str) -> bool {
+        self.attach_bound(agent, epoch, attach)
     }
 }
 
@@ -481,7 +558,7 @@ mod tests {
             epoch: 0,
         };
         assert_eq!(
-            reg.bind_session_if_absent("sess-abc", ident, &t),
+            reg.bind_session_if_absent("sess-abc", ident, &t, None),
             Some(ident),
             "the first binding succeeds"
         );
@@ -506,11 +583,11 @@ mod tests {
             epoch: 0,
         };
         assert_eq!(
-            reg.bind_session_if_absent("sess", ident_a, &ta),
+            reg.bind_session_if_absent("sess", ident_a, &ta, None),
             Some(ident_a)
         );
         assert_eq!(
-            reg.bind_session_if_absent("sess", ident_b, &tb),
+            reg.bind_session_if_absent("sess", ident_b, &tb, None),
             None,
             "an already bound session is not overwritten (pinning)"
         );
@@ -532,7 +609,7 @@ mod tests {
         };
         reg.revoke(id, 0); // discarded just before binding
         assert_eq!(
-            reg.bind_session_if_absent("sess", ident, &t),
+            reg.bind_session_if_absent("sess", ident, &t, None),
             None,
             "a dead token's session must not be bound (exact-token recheck)"
         );
@@ -557,7 +634,7 @@ mod tests {
             "reissue changed the current token"
         );
         assert_eq!(
-            reg.bind_session_if_absent("sess", ident, &stale),
+            reg.bind_session_if_absent("sess", ident, &stale, None),
             None,
             "after reissue a stale token's session must not be bound (exact-token F2)"
         );
@@ -565,7 +642,7 @@ mod tests {
         // Control group.
         let cur = current_token(&reg, id);
         assert_eq!(
-            reg.bind_session_if_absent("sess", ident, &cur),
+            reg.bind_session_if_absent("sess", ident, &cur, None),
             Some(ident),
             "binding with the current credential token succeeds"
         );
@@ -583,6 +660,7 @@ mod tests {
                 epoch: 0,
             },
             &t,
+            None,
         );
         assert_eq!(reg.bound_session_count(), 1);
         reg.unbind_session("sess-del");
@@ -602,6 +680,7 @@ mod tests {
                 epoch: 0,
             },
             &t,
+            None,
         );
         reg.revoke(id, 0);
         assert!(
@@ -609,6 +688,80 @@ mod tests {
             "revoke deletes the session binding too"
         );
         assert_eq!(reg.bound_session_count(), 0);
+    }
+
+    /// ★The attach evidence is a bound session carrying the nonce★ — of that (agent, epoch) only, gone with the binding; a
+    ///   header-less binding is no evidence and is logged once, at the first ask; an over-long header counts as none.
+    // ADR-0475 decision 7
+    #[test]
+    fn a_bound_session_carrying_the_nonce_is_the_attach_evidence() {
+        let reg = ControlRegistry::new();
+        let id = AgentId::new_v4();
+        let t = tok(&reg, id, 3);
+        let ident = BoundIdentity {
+            agent_id: id,
+            epoch: 3,
+        };
+        assert!(!reg.attach_bound(id, 3, "n1"), "nothing bound yet");
+        reg.bind_session_if_absent("s1", ident, &t, Some("n1"));
+        assert!(reg.attach_bound(id, 3, "n1"));
+        assert!(!reg.attach_bound(id, 3, "n2"), "another generation's nonce");
+        assert!(!reg.attach_bound(id, 4, "n1"), "another epoch");
+        assert!(
+            McpAttachWatch::bound(&reg, id, 3, "n1"),
+            "the port answers the same"
+        );
+
+        let (_, lines) = crate::log_capture::capture_loud(|| {
+            reg.bind_session_if_absent("s2", ident, &t, None);
+            assert!(!reg.attach_bound(id, 3, "n2"));
+            assert!(!reg.attach_bound(id, 3, "n2"));
+        });
+        let warned: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("X-Engram-Attach"))
+            .collect();
+        assert_eq!(warned.len(), 1, "one warn naming the header: {lines:?}");
+
+        reg.bind_session_if_absent("s3", ident, &t, Some(&"x".repeat(ATTACH_MAX + 1)));
+        assert!(!reg.attach_bound(id, 3, &"x".repeat(ATTACH_MAX + 1)));
+
+        reg.revoke(id, 3);
+        assert!(
+            !reg.attach_bound(id, 3, "n1"),
+            "the evidence goes with the binding"
+        );
+    }
+
+    /// ★The attach ask never waits for the write lock★ (ADR-0479 decision 10): with a reader holding the registry, the first ask
+    ///   about a header-less binding — the one that logs — still answers.
+    // ADR-0479 decision 10
+    #[test]
+    fn the_attach_ask_answers_while_a_reader_holds_the_registry() {
+        use std::sync::Arc;
+        let reg = Arc::new(ControlRegistry::new());
+        let id = AgentId::new_v4();
+        let t = tok(&reg, id, 3);
+        reg.bind_session_if_absent(
+            "s1",
+            BoundIdentity {
+                agent_id: id,
+                epoch: 3,
+            },
+            &t,
+            None,
+        );
+        let held = reg.inner.read().expect("control registry poisoned");
+        let (answered, answer) = std::sync::mpsc::channel();
+        let asker = {
+            let reg = reg.clone();
+            std::thread::spawn(move || answered.send(reg.attach_bound(id, 3, "n1")).unwrap())
+        };
+        // A hang guard only: an ask that takes the write lock blocks until `held` drops.
+        let first = answer.recv_timeout(std::time::Duration::from_secs(30));
+        drop(held);
+        asker.join().unwrap();
+        assert_eq!(first, Ok(false), "the ask waited for the write lock");
     }
 
     // ── ADR-0096·0103: envelope format global state ────────────────────────────────────────────

@@ -1,8 +1,11 @@
 //! The secret rule on the host side (ADR-0438 decision 4): a guest never sees a bearer token. Guest inputs are built
 //! from data taken before token injection, and before a guest call the adapter checks every string it sends into the
-//! guest against the live bearer values ([`LiveBearers`]) and refuses the call when one appears; the imports
-//! (`env-var`, `env-vars`, `read-file`, `list-dir`, `log`) withhold what holds one. A launch's token reaches the child
-//! only through the host's substitution of the per-launch placeholders after the guest answered (`agent_impl`).
+//! guest against the live bearer values ([`LiveBearers`]) and refuses the call when one appears — a live ACP payload a chat
+//! link hands its guest (a permission request, a usage `_meta`) included (ADR-0475 decision 3); the imports (`env-var`,
+//! `env-vars`, `read-file`, `list-dir`, `log`) withhold what holds one. A launch's token reaches the child only through
+//! the host's substitution of the per-launch placeholders after the guest answered (`agent_impl`) — a chat adapter's
+//! command line, which carries none, and its env values but the host's own `ENGRAM_TOKEN` are refused when they hold a live
+//! bearer all the same.
 //!
 //! **Fail-closed**: until the daemon hands the registry its bearer source ([`crate::HarnessRegistry::set_live_bearers`])
 //! there is nothing to check against, so the adapter refuses every guest call it checks — a settings call that sends only
@@ -67,15 +70,7 @@ impl BearerSlot {
         call: &str,
         inputs: &[&dyn GuestBound],
     ) -> Result<(), HarnessCallError> {
-        let Some(bearers) = self.0.get() else {
-            return Err(HarnessCallError::Unavailable(format!(
-                "{call}: no live-bearer check is wired, so the guest call is refused (secret rule)"
-            )));
-        };
-        let leaks = inputs
-            .iter()
-            .any(|input| input.any_str(&mut |text| bearers.appears_in(text)));
-        if leaks {
+        if self.holds_live(call, inputs)? {
             tracing::warn!(
                 call,
                 "guest call refused: an input holds a live bearer token (secret rule)"
@@ -85,6 +80,70 @@ impl BearerSlot {
             )));
         }
         Ok(())
+    }
+
+    /// Refuses a chat adapter's command line (program and args) that holds a live bearer — any process can read a command
+    ///   line (ADR-0475 decision 4) — or any command line while no bearer source is set. The reason names the call, never the
+    ///   token.
+    pub(crate) fn check_command_line(
+        &self,
+        call: &str,
+        items: &[&dyn GuestBound],
+    ) -> Result<(), HarnessCallError> {
+        if self.holds_live(call, items)? {
+            tracing::warn!(
+                call,
+                "launch refused: its command line holds a live bearer token (secret rule)"
+            );
+            return Err(HarnessCallError::Refused(format!(
+                "{call}: the command line holds a live bearer token, so the launch is refused (secret rule)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Refuses a chat adapter's env when an entry holds a live bearer (ADR-0475 decision 4) — the caller leaves out the host's
+    ///   own token entry. The reason names the key of a value that holds one, never the value, and no key at all when the key
+    ///   holds one.
+    pub(crate) fn check_launch_env<'a>(
+        &self,
+        call: &str,
+        env: impl IntoIterator<Item = &'a (String, String)>,
+    ) -> Result<(), HarnessCallError> {
+        for (key, value) in env {
+            if self.holds_live(call, &[key as &dyn GuestBound])? {
+                tracing::warn!(
+                    call,
+                    "launch refused: an environment entry holds a live bearer token (secret rule)"
+                );
+                return Err(HarnessCallError::Refused(format!(
+                    "{call}: an environment entry holds a live bearer token, so the launch is refused (secret rule)"
+                )));
+            }
+            if self.holds_live(call, &[value as &dyn GuestBound])? {
+                tracing::warn!(
+                    call,
+                    key = %key.escape_debug(),
+                    "launch refused: an env value holds a live bearer token (secret rule)"
+                );
+                return Err(HarnessCallError::Refused(format!(
+                    "{call}: the env value of {key:?} holds a live bearer token, so the launch is refused (secret rule)"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether one of `inputs`' strings holds a live bearer; `Err` = no bearer source is set (nothing to check against).
+    fn holds_live(&self, call: &str, inputs: &[&dyn GuestBound]) -> Result<bool, HarnessCallError> {
+        let Some(bearers) = self.0.get() else {
+            return Err(HarnessCallError::Unavailable(format!(
+                "{call}: no live-bearer check is wired, so the call is refused (secret rule)"
+            )));
+        };
+        Ok(inputs
+            .iter()
+            .any(|input| input.any_str(&mut |text| bearers.appears_in(text))))
     }
 }
 
@@ -155,8 +214,11 @@ bound!(api::LaunchReq {
     extra_args,
     user_cli_path,
     kit,
-    mail
+    mail,
+    adapter,
+    resolved_cli
 } no_str { epoch, mode });
+bound!(api::AdapterRef { node, script });
 bound!(api::LaunchKit {
     plan,
     volatile_dir,
@@ -227,6 +289,15 @@ bound!(api::NativePlaces {
     home,
     cwd,
     profile_env
+});
+bound!(api::PermissionReq {
+    tool_call_json,
+    options
+});
+bound!(api::PermissionOption {
+    option_id,
+    name,
+    kind
 });
 bound!(api::ProbeReq { resolved_cli });
 bound!(api::ProbeOutput {

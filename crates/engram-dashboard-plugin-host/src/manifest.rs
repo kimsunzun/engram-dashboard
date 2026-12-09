@@ -144,9 +144,41 @@ pub struct Chat {
     pub env_remove: Vec<String>,
     #[serde(default)]
     pub config_options: BTreeMap<String, String>,
+    /// `false` = a chat launch takes no profile extra args: one that has any is refused, and the default launch never
+    ///   appends them.
+    #[serde(default = "yes")]
+    pub extra_args: bool,
+    #[serde(default)]
+    pub input_tokens: InputTokens,
+    #[serde(default)]
+    pub first_turn_evidence: FirstTurnEvidence,
     /// The old chat path by mechanism name — S52.3–S52.4 only.
     #[serde(default)]
     pub legacy: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// How the prompt response's `usage` maps to the input token count (the agent's `acp::InputTokens`).
+// ADR-0475 decision 10
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InputTokens {
+    #[default]
+    AsSent,
+    WithCache,
+}
+
+/// What commits a chat session's first turn (the agent's `acp::FirstTurnEvidence`).
+// ADR-0475 decision 13
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FirstTurnEvidence {
+    #[default]
+    Usage,
+    Update,
 }
 
 impl HarnessManifest {
@@ -470,6 +502,29 @@ legacy = "claude-stream-json"
         ] {
             assert!(parse_manifest(&text).is_err(), "{why}");
         }
+    }
+
+    #[test]
+    fn the_chat_reading_keys_default_and_parse() {
+        let chat = |table: &str| {
+            let text = format!(
+                "id = \"p\"\nversion = \"1\"\napi = \"0.1.0\"\n[[agent_harnesses]]\nid = \"a\"\nname = \"A\"\n[agent_harnesses.chat]\ncommand = \"x\"\n{table}"
+            );
+            parse_manifest(&text).map(|m| m.agent_harnesses[0].chat.clone().expect("a chat table"))
+        };
+        let plain = chat("").expect("parses");
+        assert!(plain.extra_args);
+        assert_eq!(plain.input_tokens, InputTokens::AsSent);
+        assert_eq!(plain.first_turn_evidence, FirstTurnEvidence::Usage);
+        let set = chat(
+            "extra_args = false\ninput_tokens = \"with-cache\"\nfirst_turn_evidence = \"update\"\n",
+        )
+        .expect("parses");
+        assert!(!set.extra_args);
+        assert_eq!(set.input_tokens, InputTokens::WithCache);
+        assert_eq!(set.first_turn_evidence, FirstTurnEvidence::Update);
+        assert!(chat("input_tokens = \"cached\"\n").is_err());
+        assert!(chat("first_turn_evidence = \"text\"\n").is_err());
     }
 
     /// A plugin id and a chat adapter key name folders in the runtime store, so a Windows device name is refused for

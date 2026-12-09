@@ -1,7 +1,9 @@
 //! The plugin runtime store in the daemon (ADR-0469): what the store is told at start ([`RuntimeBoot`] — the install's host
 //! lock and `<data>/daemon/config/runtime.toml` in production), starting it with its pushes to every connection
 //! ([`start_runtime`]), the background install after `daemon.json` is published ([`RuntimeHandle::prefetch`] — one GC, then
-//! `ensure`), and the bounded stop ([`RuntimeHandle::stop`]).
+//! `ensure`), the bounded stop ([`RuntimeHandle::stop`]), and the store as the manager reads it ([`DaemonRuntime`], the
+//! agent's runtime port). The store takes one change listener: the connections' push and the port's subscribers share it
+//! through the port's fan-out.
 //!
 //! The test seam lives here too, behind the `runtime-fixtures` feature only (`Cargo.toml`): `base_url_override` and
 //! `demands_override`, the environment variables [`PREFETCH_ENV`] and [`TEST_LOCK_ENV`] — read only by a daemon built with that
@@ -12,18 +14,20 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use engram_dashboard_agent::commands::{NoRuntime, RuntimeStatusHost};
 use engram_dashboard_agent::runtime::demand::RuntimeDemand;
 use engram_dashboard_agent::runtime::fetch::{HttpFetcher, ProxySettings};
 use engram_dashboard_agent::runtime::layout::LockHash;
+use engram_dashboard_agent::runtime::port::{AdapterRuntime, RuntimeListener};
 use engram_dashboard_agent::runtime::settings::read_runtime_settings;
-use engram_dashboard_agent::runtime::snapshot::RuntimeKey;
+use engram_dashboard_agent::runtime::snapshot::{EntryState, RuntimeKey, RuntimeSnapshot};
 use engram_dashboard_agent::runtime::store::{
-    NpmInstaller, RuntimeStore, StoreConfig, StoreSeams, PREFETCH_OFF,
+    AdapterLaunch, NpmInstaller, RuntimeStore, StoreConfig, StoreSeams, PREFETCH_OFF,
 };
+use engram_dashboard_base::sync;
 use engram_dashboard_base::time::SystemClock;
 use engram_dashboard_plugin_host::HarnessRegistry;
 
@@ -181,19 +185,106 @@ pub struct RuntimeHandle {
     store: Option<Arc<RuntimeStore>>,
     status: Arc<dyn RuntimeStatusHost>,
     prefetch: bool,
+    /// The manager's port over this store, told the demand set [`RuntimeHandle::prefetch`] used.
+    port: Option<Arc<DaemonRuntime>>,
     #[cfg(feature = "runtime-fixtures")]
     demands_override: Option<Vec<RuntimeDemand>>,
 }
 
-/// Starts the store and plugs its pushes into `fanout` (`connection_core::runtime_changed_port`) — before any install, so
-/// no push is missed; nothing is installed until [`RuntimeHandle::prefetch`]. Cheap enough to run before the publish:
-/// creating `paths.root`, reading the host lock and starting two threads (the override folder is checked on the worker).
-/// Call after the global tracing subscriber is set — the store's threads log through the subscriber current here. A store
-/// that cannot start (a bad proxy setting, an unusable `paths.root`) is one warning and a handle whose `runtime.status`
-/// answers Node `Failed` with [`NOT_STARTED`] and the error's kind; nothing is pushed.
+/// The runtime store as the manager reads it — the agent's [`AdapterRuntime`]. Made before the manager, given its store by
+///   [`start_runtime`]: the manager is built before the connection registry the store's pushes need exists.
+// ADR-0475
+pub struct DaemonRuntime {
+    /// The started store, or why there is none (`Err` = the reason every adapter is unavailable).
+    store: OnceLock<Result<Arc<RuntimeStore>, String>>,
+    /// The subscribers of the store's change notices, after the connections' push.
+    listeners: Mutex<Vec<Arc<dyn Fn(&RuntimeSnapshot) + Send + Sync>>>,
+    /// The demand set [`RuntimeHandle::prefetch`] gave `ensure` — what a retry asks again, so no adapter is dropped.
+    demands: Mutex<Option<Vec<RuntimeDemand>>>,
+}
+
+/// Why an adapter is unavailable before [`start_runtime`] gave the port its store.
+const NOT_STARTED_YET: &str = "the runtime store is not started yet";
+
+impl DaemonRuntime {
+    pub fn new() -> Arc<DaemonRuntime> {
+        Arc::new(DaemonRuntime {
+            store: OnceLock::new(),
+            listeners: Mutex::new(Vec::new()),
+            demands: Mutex::new(None),
+        })
+    }
+
+    /// A port with no store at all: every adapter is unavailable for `reason` (the in-process test server's
+    ///   [`PREFETCH_OFF`]).
+    pub fn without_store(reason: impl Into<String>) -> Arc<DaemonRuntime> {
+        let port = DaemonRuntime::new();
+        port.give(Err(reason.into()));
+        port
+    }
+
+    /// The first call wins: a daemon run starts one store.
+    fn give(&self, store: Result<Arc<RuntimeStore>, String>) {
+        if self.store.set(store).is_err() {
+            tracing::warn!("runtime port given a second store; the first is kept");
+        }
+    }
+
+    /// Hands `snapshot` to every subscriber, none of them called under the list's lock.
+    fn notify(&self, snapshot: &RuntimeSnapshot) {
+        let listeners = sync::lock(&self.listeners).clone();
+        for listener in listeners {
+            listener(snapshot);
+        }
+    }
+}
+
+impl AdapterRuntime for DaemonRuntime {
+    fn launch(&self, key: &RuntimeKey) -> Result<AdapterLaunch, EntryState> {
+        match self.store.get() {
+            Some(Ok(store)) => store.adapter_launch(key),
+            Some(Err(reason)) => Err(EntryState::Unavailable {
+                reason: reason.clone(),
+            }),
+            None => Err(EntryState::Unavailable {
+                reason: NOT_STARTED_YET.to_owned(),
+            }),
+        }
+    }
+
+    fn retry(&self) {
+        let Some(Ok(store)) = self.store.get() else {
+            return;
+        };
+        // Before the prefetch there is nothing to retry: the prefetch's `ensure` queues everything.
+        if let Some(demands) = sync::lock(&self.demands).as_ref() {
+            store.ensure(demands);
+        }
+    }
+
+    fn subscribe(&self, listener: RuntimeListener) {
+        sync::lock(&self.listeners).push(Arc::from(listener));
+    }
+
+    fn dead(&self) -> Option<String> {
+        match self.store.get() {
+            Some(Ok(store)) => store.ended_unplanned(),
+            _ => None,
+        }
+    }
+}
+
+/// Starts the store and plugs its pushes into `fanout` (`connection_core::runtime_changed_port`) and `port`'s subscribers —
+/// before any install, so no push is missed; nothing is installed until [`RuntimeHandle::prefetch`]. Cheap enough to run
+/// before the publish: creating `paths.root`, reading the host lock and starting two threads (the override folder is
+/// checked on the worker). Call after the global tracing subscriber is set — the store's threads log through the subscriber
+/// current here. A store that cannot start (a bad proxy setting, an unusable `paths.root`) is one warning and a handle
+/// whose `runtime.status` answers Node `Failed` with [`NOT_STARTED`] and the error's kind; nothing is pushed, and `port`
+/// answers every adapter unavailable with that reason.
 pub fn start_runtime(
     paths: RuntimePaths,
     boot: RuntimeBoot,
+    port: &Arc<DaemonRuntime>,
     fanout: Arc<dyn FrameFanout>,
 ) -> RuntimeHandle {
     let prefetch = boot.prefetch;
@@ -203,18 +294,30 @@ pub fn start_runtime(
     match build_store(paths, boot) {
         Ok(store) => {
             let store = Arc::new(store);
-            // Plugged before any `ensure` (`RuntimeHandle::prefetch`), so no push is missed (`RuntimeStore::on_change`).
-            store.on_change(crate::connection_core::runtime_changed_port(fanout));
+            // Plugged before any `ensure` (`RuntimeHandle::prefetch`), so no push is missed (`RuntimeStore::on_change`). The
+            //   store takes one listener: the connections' push, then the port's subscribers. The port holds the store, so the
+            //   listener holds the port weakly — a strong one would keep the store from ever dropping (its `Drop` cancels).
+            let connections = crate::connection_core::runtime_changed_port(fanout);
+            let subscribers: Weak<DaemonRuntime> = Arc::downgrade(port);
+            store.on_change(move |snapshot| {
+                connections(snapshot);
+                if let Some(subscribers) = subscribers.upgrade() {
+                    subscribers.notify(snapshot);
+                }
+            });
+            port.give(Ok(store.clone()));
             RuntimeHandle {
                 status: store.clone(),
                 store: Some(store),
                 prefetch,
+                port: Some(port.clone()),
                 #[cfg(feature = "runtime-fixtures")]
                 demands_override,
             }
         }
         Err(why) => {
             tracing::warn!(root = %root.display(), "runtime store not started: {why}");
+            port.give(Err(format!("{NOT_STARTED}: {why}")));
             RuntimeHandle::not_started(&why)
         }
     }
@@ -305,6 +408,7 @@ impl RuntimeHandle {
             store: None,
             status: Arc::new(status),
             prefetch: false,
+            port: None,
             #[cfg(feature = "runtime-fixtures")]
             demands_override: None,
         }
@@ -345,6 +449,11 @@ impl RuntimeHandle {
             drop(store.gc(needs.gc_blocker, needs.keep));
         } else {
             tracing::info!("runtime gc skipped: prefetch off");
+        }
+        // Told to the port after the GC is queued (a retry never runs ahead of it) and before `ensure` (a subscriber that hears
+        //   of a failure and retries asks for this same set).
+        if let Some(port) = &self.port {
+            *sync::lock(&port.demands) = Some(needs.demands.clone());
         }
         store.ensure(&needs.demands);
     }

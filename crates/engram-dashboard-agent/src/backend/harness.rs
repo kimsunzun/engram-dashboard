@@ -329,13 +329,15 @@ pub trait AgentHarness: Send + Sync {
     }
 
     /// Host-only checks of a chat launch over ACP that need no guest call (the CLI resolves, the extra-args rule) — asked before
-    ///   the runtime gate, so a launch that cannot start never waits for its runtime.
+    ///   the runtime gate, so a launch that cannot start never waits for its runtime. `env` = the profile env, `cwd` = the
+    ///   profile's working folder (relative lookups are taken against it, as the child takes them).
     /// ★Default = `Ok`★.
     // ADR-0475 decision 2
     fn chat_precheck(
         &self,
         _command: &AgentLaunch,
         _env: &[(String, String)],
+        _cwd: &Path,
     ) -> Result<(), HarnessCallError> {
         Ok(())
     }
@@ -377,9 +379,14 @@ pub trait AgentHarness: Send + Sync {
     }
 
     /// The live guest calls of an ACP chat launch (permission answers, usage from `_meta`), made on the link's worker.
+    ///   `env` = the launch's profile env (a usage reading may depend on it, as the WIT `usage-from-meta` takes it).
     /// ★Default = `None`★: every permission request gets the host default and no usage is read from `_meta`.
     // ADR-0475 decision 19
-    fn link_guest(&self, _command: &AgentLaunch) -> Option<Arc<dyn LinkGuest>> {
+    fn link_guest(
+        &self,
+        _command: &AgentLaunch,
+        _env: &[(String, String)],
+    ) -> Option<Arc<dyn LinkGuest>> {
         None
     }
 

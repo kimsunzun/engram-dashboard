@@ -437,6 +437,7 @@ pub fn terminal_launch(
         args,
         env,
         cwd: req.cwd.clone(),
+        env_remove: Vec::new(),
     })
 }
 
@@ -458,6 +459,8 @@ mod tests {
             profile_env: vec![("PATH".to_owned(), r"C:\bin".to_owned())],
             extra_args: vec!["-m".to_owned(), "o3".to_owned()],
             user_cli_path: None,
+            adapter: None,
+            resolved_cli: None,
             kit: LaunchKit {
                 plan: LaunchPlan {
                     instructions: Vec::new(),

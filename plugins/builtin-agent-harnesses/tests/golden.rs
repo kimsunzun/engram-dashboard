@@ -492,6 +492,8 @@ fn launch_req(input: &Value, constants: &Value, harness: &str) -> m::LaunchReq {
         profile_env: serde_json::from_value(constants["profile_env"].clone()).expect("profile env"),
         extra_args: strings(&input["extra_args"]),
         user_cli_path: None,
+        adapter: None,
+        resolved_cli: None,
         kit: m::LaunchKit {
             plan: m::LaunchPlan {
                 instructions: plan["instructions"]

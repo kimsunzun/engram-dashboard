@@ -1,8 +1,9 @@
 //! `RoutedHarness` — a built-in harness whose two modes live in two places until the ACP chat lands: terminal mode is the
 //! plugin harness, chat mode the native chat path the manifest's chat table names (`legacy`). One id, one place per
-//! concern (ADR-0441): a method that takes the launch goes by its mode; every mode-independent answer — the control and
-//! mail axes, the resume-failure classification, the session-id source, the settings view, the usage probe — comes from
-//! the plugin. Taking the whole id down (chat included) when the built-in plugin is disabled or not loaded is the daemon
+//! concern (ADR-0441): a method that takes the launch goes by its mode — the two mail axes included, which are per launch
+//! (ADR-0475 decision 4), so the native chat path keeps its own file axis; every mode-independent answer — the control
+//! channel and mail-use axes, the resume-failure classification, the session-id source, the settings view, the usage
+//! probe — comes from the plugin. Taking the whole id down (chat included) when the built-in plugin is disabled or not loaded is the daemon
 //! lookup's job (`DaemonHarnesses::get` answers by the plugin state); a chat handle resolved before a disable keeps running.
 //!
 //! The mode-independent answers equal the native chat path's for both built-in ids today (the manifest declares the same
@@ -69,11 +70,11 @@ impl AgentHarness for RoutedHarness {
     }
 
     fn accepts_mcp_config(&self, command: &AgentLaunch) -> bool {
-        self.plugin.accepts_mcp_config(command)
+        self.by_mode(command).accepts_mcp_config(command)
     }
 
     fn writes_mcp_config_file(&self, command: &AgentLaunch) -> bool {
-        self.plugin.writes_mcp_config_file(command)
+        self.by_mode(command).writes_mcp_config_file(command)
     }
 
     fn materialize(

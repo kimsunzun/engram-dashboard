@@ -23,8 +23,8 @@ use crate::types::{AgentId, MidTurnPolicy, PtyError};
 #[cfg(test)]
 mod tests;
 
-/// A stand-in until U4b wires the daemon's attach watch: it answers that no binding was seen, so an ACP launch whose link
-///   waits for MCP attach evidence does not get it.
+/// The attach watch of an assembly without a control plane (the daemon plugs its control registry): it answers that no
+///   binding was seen, so an ACP launch whose link waits for MCP attach evidence does not get it.
 // ADR-0475 decision 7
 pub(super) struct NoAttachWatch;
 
@@ -55,7 +55,7 @@ impl AgentManager {
         profile: &AgentProfile,
     ) -> Result<Option<AdapterLaunch>, PtyError> {
         harness
-            .chat_precheck(&profile.command, &profile.env)
+            .chat_precheck(&profile.command, &profile.env, &profile.cwd)
             .map_err(|e| {
                 PtyError::SpawnFailed(format!("chat launch refused: {e} (agent {})", profile.id))
             })?;
@@ -81,6 +81,7 @@ impl AgentManager {
         &self,
         harness: &dyn AgentHarness,
         command: &AgentLaunch,
+        env: &[(String, String)],
         chat: ChatLaunch,
         sinks: AcpSinks,
     ) -> Result<SpawnParts, PtyError> {
@@ -98,7 +99,7 @@ impl AgentManager {
                 first_turn: Some(sinks.first_turn),
                 link: sinks.link,
                 attach: self.attach.clone(),
-                guest: harness.link_guest(command),
+                guest: harness.link_guest(command, env),
                 clock: Arc::new(SystemClock),
             },
         )?;

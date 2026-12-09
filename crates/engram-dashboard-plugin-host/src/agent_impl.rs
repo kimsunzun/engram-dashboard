@@ -1,22 +1,33 @@
 //! `PluginHarness` as the agent crate's [`AgentHarness`]: every method answers from the manifest unless the guest
-//! overrides the matching export (ADR-0438 decision 1). Terminal mode only — chat stays on the native legacy path until
-//! S52.5, so a chat launch here gets the typed refusal [`chat_not_supported`], never a panic.
+//! overrides the matching export (ADR-0438 decision 1). Terminal mode spawns a PTY through `build_spec`; a chat launch of a
+//! harness whose manifest has a chat table is served over ACP — it reports `TransportShape::Acp`, and the manager opens the
+//! link from `chat_launch` (ADR-0475 decision 2). A chat launch of a harness with no chat table gets a typed refusal, never a
+//! panic. The built-in harnesses' chat mode still goes to the native chat path their manifest names (`RoutedHarness`).
 //!
 //! **The launch path**
-//! - `materialize`: the launch request from the kit, checked against the live bearers, then the guest's
+//! - `materialize` (both modes): the launch request from the kit, checked against the live bearers, then the guest's
 //!   `materialize`; every fs-op is checked before the first is applied (plain paths inside the launch folder, links only to
 //!   the kit's skill folders, nothing written through a link), then they go through the confined [`LaunchFs`] the caller
 //!   passes, and the artifacts come back as [`LaunchArtifacts`]. The trait gives this call no agent id, epoch, session,
 //!   profile env or control channel, so the request carries them empty (`""`, `0`, fresh, none) — and no placeholder
-//!   exists to substitute in its file contents (the WIT `launch-req` says so).
-//! - `build_spec`: the request again, now with the session, the profile env without `ENGRAM_*` names and — with a
-//!   control channel — this launch's placeholders (a fresh nonce per launch); then the guest's `terminal-launch` (or the
+//!   exists to substitute in its file contents (the WIT `launch-req` says so). With no guest `materialize`, a chat launch
+//!   still carries what ACP takes from any harness: the merged instructions and the folder entries.
+//! - `build_spec` (terminal): the request again, now with the session, the profile env without `ENGRAM_*` names and — with
+//!   a control channel — this launch's placeholders (a fresh nonce per launch); then the guest's `terminal-launch` (or the
 //!   manifest default) with the `ENGRAM_*` names the guest set dropped, the placeholders replaced in env values, the
 //!   profile's own `ENGRAM_*` entries added back, the control-channel env added by the host
-//!   ([`mechanisms::inject_cli_entrance`]), the program resolved with the final env,
-//!   the platform's launch command built while the args still hold the placeholders, then the placeholders replaced in
-//!   it ([`CommandSpec::from_launch`]). The trait gives this call no kit either, so the request's kit is empty — the
+//!   ([`mechanisms::inject_cli_entrance`]), the program resolved with the final env and the guest's removals, the platform's
+//!   launch command built while the args still hold the placeholders, then the placeholders replaced in it
+//!   ([`CommandSpec::from_launch`]). The trait gives this call no kit either, so the request's kit is empty — the
 //!   materials reach the guest as `terminal-launch`'s `artifacts`.
+//! - `chat_launch` (chat over ACP): the same request in chat mode, plus the runtime adapter and the CLI resolved as the child
+//!   would find it; then the guest's `chat-launch` (or the manifest default) with the same `ENGRAM_*` rule, but the token
+//!   placeholder is refused anywhere (only the variable-name placeholder is substituted) — the bearer reaches the adapter
+//!   over its stdin and in the `ENGRAM_TOKEN` the host sets, and a command line or any other env value holding a live
+//!   bearer is refused; the
+//!   manifest's `chat.env_remove` joins the removals; the program must start directly (a script shim is refused). The MCP
+//!   entry, the system prompt and the extra folders are the host's, from the control endpoint and the artifacts — never
+//!   guest fields (ADR-0475 decision 3).
 //!
 //! **Guest errors**: a guest `err` is the harness's refusal ([`HarnessCallError::Refused`]); a call that did not answer
 //! (loading, busy, late, trapped, disabled) or a secret-rule refusal is [`HarnessCallError::Unavailable`] — both fail a
@@ -25,18 +36,25 @@
 // ADR-0438
 // ADR-0439
 // ADR-0441
+// ADR-0475
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use engram_dashboard_agent::acp::{
+    ChatDeclarations, ChatLaunch, CliMatch, FirstTurnEvidence, InputTokens, LaunchRoles, LinkGuest,
+    McpHttp, RequestPermissionRequest,
+};
 use engram_dashboard_agent::backend::{
     no_turn_signals, AgentHarness, CallCtx, FirstTurnSink, HarnessCallError, InputEncoder,
-    SessionIdSink, SettingsView, SpawnParts,
+    SessionIdSink, SettingsView, SpawnParts, TransportShape,
 };
 use engram_dashboard_agent::failure::AgentFailureKind;
 use engram_dashboard_agent::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
 use engram_dashboard_agent::mechanisms::{self, HeldFileThreadId, PidJson};
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
+use engram_dashboard_agent::runtime::snapshot::RuntimeKey;
+use engram_dashboard_agent::runtime::store::AdapterLaunch;
 use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::session_tracker::SessionIdSource;
 use engram_dashboard_agent::transport::pty::PtyTransport;
@@ -45,26 +63,24 @@ use engram_dashboard_agent::types::{
     AgentId, BackendCaps, CommandSpec, ControlEndpoint, DeliveryAck, MidTurnPolicy, ModelCaps,
     PtyError, SessionCaps, TOKEN_ENV,
 };
-use engram_dashboard_agent::usage::UsageProbe;
+use engram_dashboard_agent::usage::{UsageObservation, UsageProbe, UsageSource, UsageVendorKey};
 use engram_dashboard_agent_harness_api as api;
+use engram_dashboard_platform::env::env_key_eq;
 use engram_dashboard_platform::fs::{path_key, same_path, PathKey};
 use engram_dashboard_platform::shell::{self, launch_command, resolve_program, LaunchCommand};
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::convert::{self, Placeholders};
 use crate::harness::{GuestAnswer, PluginHarness};
 use crate::imports::is_engram_name;
-use crate::manifest::{McpTerminal, SessionIdSource as SessionIdMechanism, Terminal};
+use crate::manifest::{
+    Chat, FirstTurnEvidence as ManifestFirstTurnEvidence, InputTokens as ManifestInputTokens,
+    McpChat, McpTerminal, SessionIdSource as SessionIdMechanism, Terminal,
+};
 use crate::runtime::CallError;
 use crate::settings_view::PluginSettingsView;
 use crate::usage::PluginUsageProbe;
-
-/// The refusal of a chat launch: chat runs on the native legacy path until S52.5.
-pub(crate) fn chat_not_supported(harness: &str) -> HarnessCallError {
-    HarnessCallError::Refused(format!(
-        "chat mode is not supported by the plugin harness {harness:?} yet"
-    ))
-}
 
 /// A guest answer of a call that must reach the guest: not answered or not overridden is [`HarnessCallError::Unavailable`].
 pub(crate) fn answered<T>(call: &str, answer: GuestAnswer<T>) -> Result<T, HarnessCallError> {
@@ -91,8 +107,21 @@ impl PluginHarness {
         self.manifest().terminal.as_ref()
     }
 
-    /// The launch request of `command` in terminal mode (`Err` = chat, or a launch that is not this harness's).
-    fn terminal_extra_args<'a>(
+    fn chat(&self) -> Option<&Chat> {
+        self.manifest().chat.as_ref()
+    }
+
+    /// The refusal of a chat launch of a harness whose manifest has no chat table.
+    fn no_chat_mode(&self) -> HarnessCallError {
+        HarnessCallError::Refused(format!(
+            "the plugin harness {:?} has no chat mode",
+            self.id()
+        ))
+    }
+
+    /// The profile's extra args of a launch this harness serves (`Err` = a chat launch of a harness with no chat table, or a
+    ///   launch that is not this harness's).
+    fn launch_extra_args<'a>(
         &self,
         command: &'a AgentLaunch,
     ) -> Result<&'a [String], HarnessCallError> {
@@ -102,7 +131,8 @@ impl PluginHarness {
                 extra_args,
                 ..
             } => Ok(extra_args),
-            AgentLaunch::Harness { .. } => Err(chat_not_supported(self.id())),
+            AgentLaunch::Harness { extra_args, .. } if self.chat().is_some() => Ok(extra_args),
+            AgentLaunch::Harness { .. } => Err(self.no_chat_mode()),
             AgentLaunch::Program { .. } => Err(HarnessCallError::Refused(format!(
                 "a program launch is not the plugin harness {:?}",
                 self.id()
@@ -110,13 +140,36 @@ impl PluginHarness {
         }
     }
 
+    /// [`Self::launch_extra_args`] of a terminal launch — the PTY spawn path (`build_spec`, `open_spawn`); a chat launch is
+    ///   opened over ACP from `chat_launch` instead.
+    fn terminal_extra_args<'a>(
+        &self,
+        command: &'a AgentLaunch,
+    ) -> Result<&'a [String], HarnessCallError> {
+        let extra_args = self.launch_extra_args(command)?;
+        if Self::is_terminal(command) {
+            Ok(extra_args)
+        } else {
+            Err(HarnessCallError::Refused(format!(
+                "the plugin harness {:?} serves chat mode over ACP, not as a terminal spawn",
+                self.id()
+            )))
+        }
+    }
+
     fn is_terminal(command: &AgentLaunch) -> bool {
         command.mode() == Some(AgentOutputFormat::Terminal)
+    }
+
+    /// A chat launch this harness serves over ACP: chat mode, and a chat table in the manifest.
+    fn is_acp_chat(&self, command: &AgentLaunch) -> bool {
+        command.mode() == Some(AgentOutputFormat::StreamJson) && self.chat().is_some()
     }
 
     #[allow(clippy::too_many_arguments)]
     fn launch_req(
         &self,
+        mode: api::LaunchMode,
         extra_args: &[String],
         kit: &LaunchKit,
         cwd: &Path,
@@ -137,7 +190,7 @@ impl PluginHarness {
         Ok(api::LaunchReq {
             agent_id,
             epoch,
-            mode: api::LaunchMode::Terminal,
+            mode,
             cwd: convert::utf8(cwd).map_err(HarnessCallError::Refused)?,
             session,
             profile_env,
@@ -146,6 +199,9 @@ impl PluginHarness {
             user_cli_path: None,
             kit: convert::launch_kit(kit, instructions_text).map_err(HarnessCallError::Refused)?,
             mail,
+            // Only `chat-launch` gets these (`PluginHarness::acp_launch`).
+            adapter: None,
+            resolved_cli: None,
         })
     }
 
@@ -197,6 +253,7 @@ impl PluginHarness {
             args,
             env,
             cwd: req.cwd.clone(),
+            env_remove: Vec::new(),
         })
     }
 }
@@ -352,11 +409,14 @@ impl AgentHarness for PluginHarness {
             })
     }
 
+    // ADR-0475 decision 8: an ACP chat launch can always reopen a stored session — the live `initialize` decides how.
     fn can_resume_stored_session(&self, command: &AgentLaunch) -> bool {
-        Self::is_terminal(command)
-            && self
-                .terminal()
+        if Self::is_terminal(command) {
+            self.terminal()
                 .is_some_and(|terminal| terminal.resume_args.is_some())
+        } else {
+            self.is_acp_chat(command)
+        }
     }
 
     fn supports_control_channel(&self) -> bool {
@@ -366,18 +426,25 @@ impl AgentHarness for PluginHarness {
             .is_some_and(|mail| mail.cli_entrance)
     }
 
-    fn accepts_mcp_config(&self, _command: &AgentLaunch) -> bool {
-        self.manifest()
-            .mail
-            .as_ref()
-            .is_some_and(|mail| mail.mcp_terminal != McpTerminal::None)
+    // ADR-0475 decision 4: a chat launch answers from `mcp_chat`, a terminal launch from `mcp_terminal`.
+    fn accepts_mcp_config(&self, command: &AgentLaunch) -> bool {
+        self.manifest().mail.as_ref().is_some_and(|mail| {
+            if Self::is_terminal(command) {
+                mail.mcp_terminal != McpTerminal::None
+            } else {
+                mail.mcp_chat == McpChat::Acp
+            }
+        })
     }
 
-    fn writes_mcp_config_file(&self, _command: &AgentLaunch) -> bool {
-        self.manifest()
-            .mail
-            .as_ref()
-            .is_some_and(|mail| mail.mcp_terminal == McpTerminal::ConfigFile)
+    // ADR-0475 decision 4: a chat launch takes its bearer over the adapter's stdin, so no token file is written for it.
+    fn writes_mcp_config_file(&self, command: &AgentLaunch) -> bool {
+        Self::is_terminal(command)
+            && self
+                .manifest()
+                .mail
+                .as_ref()
+                .is_some_and(|mail| mail.mcp_terminal == McpTerminal::ConfigFile)
     }
 
     fn materialize(
@@ -388,14 +455,24 @@ impl AgentHarness for PluginHarness {
         fs: &dyn LaunchFs,
         ctx: &CallCtx,
     ) -> Result<LaunchArtifacts, HarnessCallError> {
-        let extra_args = self.terminal_extra_args(command)?;
+        let extra_args = self.launch_extra_args(command)?;
+        let terminal = Self::is_terminal(command);
         if !self.overrides("materialize") {
-            return Ok(LaunchArtifacts {
-                real: kit.plan.real,
-                ..LaunchArtifacts::default()
-            });
+            return if terminal {
+                Ok(LaunchArtifacts {
+                    real: kit.plan.real,
+                    ..LaunchArtifacts::default()
+                })
+            } else {
+                default_chat_artifacts(kit)
+            };
         }
         let req = self.launch_req(
+            if terminal {
+                api::LaunchMode::Terminal
+            } else {
+                api::LaunchMode::Chat
+            },
             extra_args,
             kit,
             cwd,
@@ -471,8 +548,8 @@ impl AgentHarness for PluginHarness {
         _control: Option<&ControlEndpoint>,
         _ctx: &CallCtx,
     ) -> Result<(), HarnessCallError> {
-        // A guest that cannot use the channel refuses in `terminal-launch` (its `err` cancels the spawn).
-        self.terminal_extra_args(command).map(|_| ())
+        // A guest that cannot use the channel refuses in its launch export (its `err` cancels the spawn).
+        self.launch_extra_args(command).map(|_| ())
     }
 
     fn capabilities(&self, command: &AgentLaunch) -> BackendCaps {
@@ -488,6 +565,94 @@ impl AgentHarness for PluginHarness {
                 max_tokens: false,
             },
         }
+    }
+
+    fn transport_shape(&self, command: &AgentLaunch) -> TransportShape {
+        if self.is_acp_chat(command) {
+            TransportShape::Acp
+        } else {
+            TransportShape::Pty
+        }
+    }
+
+    // A key the manifest check accepted always forms a `RuntimeKey` — the same id rule (`manifest::check_id`).
+    fn runtime_requirement(&self, command: &AgentLaunch) -> Option<RuntimeKey> {
+        let adapter = self.chat()?.adapter.as_deref()?;
+        if !self.is_acp_chat(command) {
+            return None;
+        }
+        RuntimeKey::new(self.plugin_id(), adapter).ok()
+    }
+
+    fn chat_precheck(
+        &self,
+        command: &AgentLaunch,
+        env: &[(String, String)],
+        cwd: &Path,
+    ) -> Result<(), HarnessCallError> {
+        let extra_args = self.launch_extra_args(command)?;
+        let chat = self.chat().ok_or_else(|| self.no_chat_mode())?;
+        if !chat.extra_args && !extra_args.is_empty() {
+            return Err(HarnessCallError::Refused(format!(
+                "{} chat takes no extra arguments — remove them from the profile or use terminal mode",
+                self.manifest().name
+            )));
+        }
+        // The control env is not issued yet, so the CLI is looked for over the profile env alone; `chat_launch` looks again
+        //   over the final one.
+        if chat.cli_env.is_some() {
+            self.resolve_cli(env, &chat.env_remove, cwd)?
+                .ok_or_else(|| self.cli_missing())?;
+        }
+        Ok(())
+    }
+
+    fn chat_launch(
+        &self,
+        command: &AgentLaunch,
+        adapter: Option<AdapterLaunch>,
+        resume: Option<&SessionId>,
+        cwd: PathBuf,
+        env: Vec<(String, String)>,
+        control: Option<&ControlEndpoint>,
+        artifacts: &LaunchArtifacts,
+        ctx: &CallCtx,
+    ) -> Result<ChatLaunch, HarnessCallError> {
+        self.acp_launch(command, adapter, resume, cwd, env, control, artifacts, ctx)
+            .map_err(|error| match control {
+                Some(endpoint) => without_token(error, &endpoint.token),
+                None => error,
+            })
+    }
+
+    fn chat_declarations(&self, _command: &AgentLaunch) -> ChatDeclarations {
+        let Some(chat) = self.chat() else {
+            return ChatDeclarations::default();
+        };
+        ChatDeclarations {
+            input_tokens: match chat.input_tokens {
+                ManifestInputTokens::AsSent => InputTokens::AsSent,
+                ManifestInputTokens::WithCache => InputTokens::WithCache,
+            },
+            first_turn_evidence: match chat.first_turn_evidence {
+                ManifestFirstTurnEvidence::Usage => FirstTurnEvidence::Usage,
+                ManifestFirstTurnEvidence::Update => FirstTurnEvidence::Update,
+            },
+        }
+    }
+
+    fn link_guest(
+        &self,
+        command: &AgentLaunch,
+        env: &[(String, String)],
+    ) -> Option<Arc<dyn LinkGuest>> {
+        let answers = self.overrides("permission-answer") || self.overrides("usage-from-meta");
+        (self.is_acp_chat(command) && answers).then(|| {
+            Arc::new(PluginLinkGuest {
+                harness: self.clone(),
+                profile_env: guest_env(env),
+            }) as Arc<dyn LinkGuest>
+        })
     }
 
     // The default `open_spawn` with the `held-file-thread-id` capture added: the lock appears only once the child is up.
@@ -623,6 +788,7 @@ impl PluginHarness {
             (endpoint.agent_id.to_string(), endpoint.epoch)
         });
         let req = self.launch_req(
+            api::LaunchMode::Terminal,
             extra_args,
             &kit,
             &cwd,
@@ -660,21 +826,10 @@ impl PluginHarness {
             args,
             mut env,
             cwd,
+            env_remove,
         } = spec;
         if guest {
-            // The WIT reserves `ENGRAM_*` to the host: a guest's would shadow or forge the control env added below.
-            let before = env.len();
-            env.retain(|(name, _)| !is_engram_name(name));
-            if env.len() != before {
-                tracing::warn!(
-                    harness = %self.id(),
-                    dropped = before - env.len(),
-                    "terminal-launch: ENGRAM_* names the guest set are dropped (secret rule)"
-                );
-            }
-            // As the native harnesses pass them: the profile's `ENGRAM_*` entries reach the child, and the control-channel
-            //   env added after them wins a name both set.
-            env.extend(profile_engram);
+            self.host_engram_env("terminal-launch", &mut env, profile_engram);
         }
         if let Some(endpoint) = &control {
             for (_, value) in &mut env {
@@ -683,8 +838,8 @@ impl PluginHarness {
             mechanisms::inject_cli_entrance(&mut env, endpoint);
         }
         let cwd = PathBuf::from(cwd);
-        let resolved =
-            resolve_program(&program, &env, &[], &cwd).map_err(HarnessCallError::Refused)?;
+        let resolved = resolve_program(&program, &env, &env_remove, &cwd)
+            .map_err(HarnessCallError::Refused)?;
         // ADR-0438: built while the args still hold the placeholders, so a refusal of a token-bearing argument names the
         //   placeholder, never the token; the token goes in after.
         let launch = launch_command(&resolved, args).map_err(HarnessCallError::Refused)?;
@@ -693,7 +848,515 @@ impl PluginHarness {
             None => launch,
         };
         console_line_fits(&launch)?;
-        Ok(CommandSpec::from_launch(launch, env, cwd))
+        Ok(CommandSpec {
+            env_remove,
+            ..CommandSpec::from_launch(launch, env, cwd)
+        })
+    }
+
+    /// A guest launch env made host-safe: the `ENGRAM_*` names the guest set dropped — the WIT reserves them to the host, so
+    ///   a guest's would shadow or forge the control env added after — and the profile's own `ENGRAM_*` entries added back, as
+    ///   the native harnesses pass them; the control-channel env added after them wins a name both set.
+    fn host_engram_env(
+        &self,
+        export: &str,
+        env: &mut Vec<(String, String)>,
+        profile_engram: Vec<(String, String)>,
+    ) {
+        let before = env.len();
+        env.retain(|(name, _)| !is_engram_name(name));
+        if env.len() != before {
+            tracing::warn!(
+                harness = %self.id(),
+                dropped = before - env.len(),
+                "{export}: ENGRAM_* names the guest set are dropped (secret rule)"
+            );
+        }
+        env.extend(profile_engram);
+    }
+}
+
+impl PluginHarness {
+    /// [`AgentHarness::chat_launch`]'s work; the caller takes the token out of its error texts.
+    #[allow(clippy::too_many_arguments)]
+    fn acp_launch(
+        &self,
+        command: &AgentLaunch,
+        adapter: Option<AdapterLaunch>,
+        resume: Option<&SessionId>,
+        cwd: PathBuf,
+        env: Vec<(String, String)>,
+        control: Option<&ControlEndpoint>,
+        artifacts: &LaunchArtifacts,
+        ctx: &CallCtx,
+    ) -> Result<ChatLaunch, HarnessCallError> {
+        let id = self.id();
+        let extra_args = self.launch_extra_args(command)?;
+        let chat = self.chat().ok_or_else(|| self.no_chat_mode())?;
+        let adapter = match (&chat.adapter, adapter) {
+            (Some(_), Some(adapter)) => Some(adapter),
+            (Some(key), None) => {
+                return Err(HarnessCallError::Refused(format!(
+                    "harness {id:?} chat runs on its runtime adapter {key:?}, which this launch was not given"
+                )))
+            }
+            // A native `chat.command`: the manager asks no runtime for it.
+            (None, _) => None,
+        };
+        let placeholders = Placeholders::new(&Uuid::new_v4().simple().to_string());
+        let guest = self.overrides("chat-launch");
+        let mut env = env;
+        if !guest {
+            // The manifest default carries the materials' env after the profile's, so it wins a key both set; its ENGRAM_*
+            //   names are the host's. Overlaid here, so the CLI below is resolved in the env the child gets.
+            let before = env.len() + artifacts.env.len();
+            env.extend(
+                artifacts
+                    .env
+                    .iter()
+                    .filter(|(name, _)| !is_engram_name(name))
+                    .cloned(),
+            );
+            if env.len() != before {
+                tracing::warn!(
+                    harness = %id,
+                    dropped = before - env.len(),
+                    "chat-launch: ENGRAM_* names in the launch materials' env are dropped (secret rule)"
+                );
+            }
+        }
+        let profile_engram: Vec<(String, String)> = env
+            .iter()
+            .filter(|(name, _)| is_engram_name(name))
+            .cloned()
+            .collect();
+        // The CLI as the child finds it: the launch env plus the env the host injects, after the manifest's removals.
+        let mut cli_env = env.clone();
+        if let Some(endpoint) = control {
+            mechanisms::inject_cli_entrance(&mut cli_env, endpoint);
+        }
+        let resolved_cli = self.resolve_cli(&cli_env, &chat.env_remove, &cwd)?;
+        let (agent_id, epoch) = control.map_or((String::new(), 0), |endpoint| {
+            (endpoint.agent_id.to_string(), endpoint.epoch)
+        });
+        // ADR-0475 decision 9: an ACP session id is opaque — no nil reading, the stored id as it is.
+        let session = resume.map_or(api::SessionRef::Fresh, |id| {
+            api::SessionRef::Resume(id.as_str().to_owned())
+        });
+        let mut req = self.launch_req(
+            api::LaunchMode::Chat,
+            extra_args,
+            &empty_launch_kit(),
+            &cwd,
+            agent_id,
+            epoch,
+            session,
+            guest_env(&env),
+            control
+                .map(|endpoint| convert::mail_attachment(endpoint, &placeholders))
+                .transpose()
+                .map_err(HarnessCallError::Refused)?,
+        )?;
+        req.adapter = adapter
+            .as_ref()
+            .map(|adapter| -> Result<api::AdapterRef, String> {
+                Ok(api::AdapterRef {
+                    node: convert::utf8(&adapter.node)?,
+                    script: convert::utf8(&adapter.script)?,
+                })
+            })
+            .transpose()
+            .map_err(HarnessCallError::Refused)?;
+        req.resolved_cli = resolved_cli.clone();
+        let spec = if guest {
+            let guest_artifacts =
+                convert::artifacts_to_api(artifacts).map_err(HarnessCallError::Refused)?;
+            self.bearers()
+                .check("chat-launch", &[&req, &guest_artifacts])?;
+            answered(
+                "chat-launch",
+                self.guest_chat_launch(req, guest_artifacts, ctx.deadline()),
+            )?
+            .map_err(HarnessCallError::Refused)?
+        } else {
+            self.default_chat_launch(&req, chat, env, artifacts)?
+        };
+        let api::ChatSpec {
+            launch,
+            session_meta_json,
+            config_options,
+            additional_dirs_meta_json,
+        } = spec;
+        let api::LaunchSpec {
+            program,
+            args,
+            mut env,
+            cwd,
+            mut env_remove,
+        } = launch;
+        if guest {
+            self.host_engram_env("chat-launch", &mut env, profile_engram);
+        }
+        // ADR-0475 decision 4: the bearer reaches a chat adapter over its stdin and in the ENGRAM_TOKEN the host sets — a command
+        //   line is readable by any process, and an adapter may turn an env value into one (codex-acp's CODEX_CONFIG).
+        if std::iter::once(&program)
+            .chain(&args)
+            .chain(env.iter().map(|(_, value)| value))
+            .any(|item| item.contains(&placeholders.token))
+        {
+            return Err(HarnessCallError::Refused(format!(
+                "harness {id:?} chat-launch put the bearer token placeholder in its launch — a chat adapter gets the \
+                 bearer over its stdin and in the ENGRAM_TOKEN the host sets, never in an argument or an env value of its own"
+            )));
+        }
+        let args = match control {
+            Some(endpoint) => {
+                // The token placeholder is in neither (checked above): only the variable's name goes in.
+                for (_, value) in &mut env {
+                    *value = placeholders.substitute(value, &endpoint.token, TOKEN_ENV);
+                }
+                mechanisms::inject_cli_entrance(&mut env, endpoint);
+                args.iter()
+                    .map(|arg| placeholders.substitute(arg, &endpoint.token, TOKEN_ENV))
+                    .collect()
+            }
+            None => args,
+        };
+        for name in &chat.env_remove {
+            if !env_remove.iter().any(|kept| env_key_eq(kept, name)) {
+                env_remove.push(name.clone());
+            }
+        }
+        // ADR-0475 decision 4: the bearer reaches a chat adapter in the host's ENGRAM_TOKEN only — a live one in any other env
+        //   value (a profile entry, the launch materials') is refused, naming the key.
+        let host_token = control.map(|endpoint| endpoint.token.as_str());
+        self.bearers().check_launch_env(
+            "chat-launch",
+            env.iter().filter(|(key, value)| {
+                !(env_key_eq(key, TOKEN_ENV) && Some(value.as_str()) == host_token)
+            }),
+        )?;
+        // Before resolution as well as after: a resolver or launch-command refusal quotes the program or an argument.
+        self.bearers()
+            .check_command_line("chat-launch", &[&program, &args])?;
+        let cwd = PathBuf::from(cwd);
+        let resolved = resolve_program(&program, &env, &env_remove, &cwd)
+            .map_err(HarnessCallError::Refused)?;
+        let LaunchCommand::Direct { program, args } =
+            launch_command(&resolved, args).map_err(HarnessCallError::Refused)?
+        else {
+            return Err(HarnessCallError::Refused(format!(
+                "harness {id:?} chat: {} is a script shim, and a chat adapter is started directly — name its executable",
+                resolved.path.display()
+            )));
+        };
+        // ADR-0475 decision 4: the resolved command line, as the child gets it.
+        self.bearers()
+            .check_command_line("chat-launch", &[&program, &args])?;
+        let roles = launch_roles(
+            adapter.as_ref(),
+            chat.cli_env.as_deref(),
+            &env,
+            resolved_cli,
+        );
+        // ADR-0475 decision 3: the MCP entry is built here from the endpoint, never by the guest.
+        let mcp = control
+            .filter(|endpoint| self.accepts_mcp_config(command) && endpoint.grants_mcp_send())
+            .map(|endpoint| McpHttp {
+                url: endpoint.url.clone(),
+                bearer: endpoint.token.clone(),
+            });
+        Ok(ChatLaunch {
+            spec: CommandSpec {
+                program,
+                args,
+                console_line: None,
+                env,
+                env_remove,
+                cwd,
+            },
+            session_meta: json_object("session-meta-json", session_meta_json)?,
+            additional_dirs: artifacts.add_dirs.clone(),
+            additional_dirs_meta: json_object(
+                "additional-dirs-meta-json",
+                additional_dirs_meta_json,
+            )?,
+            config_options,
+            system_prompt: artifacts
+                .instructions_text
+                .clone()
+                .filter(|text| !text.trim().is_empty()),
+            mcp,
+            roles,
+        })
+    }
+
+    /// The manifest default of `chat-launch`: the adapter's Node with its script, or the manifest `command` with its `args`;
+    ///   the profile's extra args after them unless `chat.extra_args` is false; `env` = the profile env with the artifacts' env
+    ///   after it (`acp_launch` overlays it), with `<chat.cli_env>` set to the resolved CLI when the manifest names one; the
+    ///   manifest's config options. The host adds `chat.env_remove`, and carries the artifacts' instructions text and folders
+    ///   itself; launch materials it cannot carry refuse the launch, naming the field — never a silent drop (ADR-0351
+    ///   precedent).
+    fn default_chat_launch(
+        &self,
+        req: &api::LaunchReq,
+        chat: &Chat,
+        mut env: Vec<(String, String)>,
+        artifacts: &LaunchArtifacts,
+    ) -> Result<api::ChatSpec, HarnessCallError> {
+        if let Some(field) = uncarried_artifact(artifacts) {
+            return Err(HarnessCallError::Refused(format!(
+                "harness {:?} chat: the launch materials carry {field}, which the manifest default chat launch cannot \
+                 carry — the guest's chat-launch must",
+                self.id()
+            )));
+        }
+        let (program, mut args) = match (&req.adapter, &chat.command) {
+            (Some(adapter), _) => (adapter.node.clone(), vec![adapter.script.clone()]),
+            (None, Some(command)) => (command.clone(), chat.args.clone()),
+            (None, None) => {
+                return Err(HarnessCallError::Refused(format!(
+                    "harness {:?} names no chat command",
+                    self.id()
+                )))
+            }
+        };
+        if chat.extra_args {
+            args.extend(req.extra_args.iter().cloned());
+        }
+        if let Some(name) = &chat.cli_env {
+            let cli = req.resolved_cli.clone().ok_or_else(|| self.cli_missing())?;
+            env.push((name.clone(), cli));
+        }
+        Ok(api::ChatSpec {
+            launch: api::LaunchSpec {
+                program,
+                args,
+                env,
+                cwd: req.cwd.clone(),
+                env_remove: Vec::new(),
+            },
+            session_meta_json: None,
+            config_options: chat
+                .config_options
+                .iter()
+                .map(|(id, value)| (id.clone(), value.clone()))
+                .collect(),
+            additional_dirs_meta_json: None,
+        })
+    }
+
+    /// The manifest `cli` resolved with `env` and `env_remove` as the child would find it (`launch-req.resolved-cli`);
+    ///   `None` = not found, or the manifest names none. The profile has no CLI path of its own (`AgentLaunch` carries none).
+    fn resolve_cli(
+        &self,
+        env: &[(String, String)],
+        env_remove: &[String],
+        cwd: &Path,
+    ) -> Result<Option<String>, HarnessCallError> {
+        let Some(cli) = self.manifest().cli.as_deref() else {
+            return Ok(None);
+        };
+        resolve_program(cli, env, env_remove, cwd)
+            .ok()
+            .map(|resolved| convert::utf8(&resolved.path))
+            .transpose()
+            .map_err(HarnessCallError::Refused)
+    }
+
+    /// The refusal of a chat launch whose `chat.cli_env` names a CLI that cannot be found.
+    fn cli_missing(&self) -> HarnessCallError {
+        HarnessCallError::Refused(match self.manifest().cli.as_deref() {
+            Some(cli) => format!("{cli} not found on PATH"),
+            None => format!("harness {:?} names chat.cli_env but no cli", self.id()),
+        })
+    }
+}
+
+/// The manifest default of `materialize` for a chat launch: what ACP carries for any harness — the merged instructions, which
+///   the host sends as the system prompt, and the folder entries, sent as `additionalDirectories`. Nothing is written.
+fn default_chat_artifacts(kit: &LaunchKit) -> Result<LaunchArtifacts, HarnessCallError> {
+    if !kit.plan.real {
+        return Ok(LaunchArtifacts::default());
+    }
+    let instructions_text = kit
+        .instructions_file
+        .as_deref()
+        .map(std::fs::read_to_string)
+        .transpose()
+        .map_err(|e| {
+            HarnessCallError::Refused(format!("cannot read the merged instructions file: {e}"))
+        })?
+        .filter(|text| !text.trim().is_empty());
+    let instructions_changed = instructions_text.is_some()
+        && kit.instructions_hash.is_some()
+        && kit.instructions_hash != kit.last_applied_instructions_hash;
+    Ok(LaunchArtifacts {
+        real: true,
+        add_dirs: kit.plan.folders.clone(),
+        instructions_text,
+        instructions_changed,
+        ..LaunchArtifacts::default()
+    })
+}
+
+/// The first launch material the manifest default `chat-launch` cannot carry, by its WIT `artifacts` name — it carries only the
+///   instructions text and the folders (the host's system prompt and `additionalDirectories`) and the env (the child's).
+///   `None` = nothing else is set.
+fn uncarried_artifact(artifacts: &LaunchArtifacts) -> Option<&'static str> {
+    let LaunchArtifacts {
+        real: _,
+        args,
+        instructions_file,
+        skill_roots,
+        settings_file,
+        add_dirs: _,
+        env: _,
+        config_args,
+        hook_args,
+        hook_config,
+        hook_trust,
+        instructions_override,
+        instructions_text: _,
+        instructions_changed: _,
+    } = artifacts;
+    [
+        ("args", !args.is_empty()),
+        ("instructions-file", instructions_file.is_some()),
+        ("skill-roots", !skill_roots.is_empty()),
+        ("settings-file", settings_file.is_some()),
+        ("config-args", !config_args.is_empty()),
+        ("hook-args", !hook_args.is_empty()),
+        ("hook-config-json", hook_config.is_some()),
+        ("hook-trust", !hook_trust.is_empty()),
+        ("instructions-override", instructions_override.is_some()),
+    ]
+    .into_iter()
+    .find_map(|(field, set)| set.then_some(field))
+}
+
+/// A guest's `*-json` field that must hold one JSON object (`None` = absent).
+fn json_object(field: &str, text: Option<String>) -> Result<Option<Value>, HarnessCallError> {
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(value @ Value::Object(_)) => Ok(Some(value)),
+        Ok(_) => Err(malformed(
+            "chat-launch",
+            format!("{field} is not a JSON object"),
+        )),
+        Err(e) => Err(malformed("chat-launch", format!("{field}: {e}"))),
+    }
+}
+
+/// Who an adapter launch's processes are, for the leftover sweep's exemption by role (ADR-0480 decision 3). The CLI is the one
+///   the adapter is told to run — the launch env's `<chat.cli_env>` value, else the resolved CLI. A script (`.js`, `.mjs`,
+///   `.cjs`) runs under the adapter's own Node; anything else is its own image with no command-line identity (the manifest
+///   names no arguments for it), so the sweep exempts it by launch role only. A script shim's target is not known to the
+///   host, so only the `cmd.exe` that names it matches, never its child. A native `chat.command` has no role: only the
+///   processes alive at ready are exempt.
+fn launch_roles(
+    adapter: Option<&AdapterLaunch>,
+    cli_env: Option<&str>,
+    env: &[(String, String)],
+    resolved_cli: Option<String>,
+) -> LaunchRoles {
+    let Some(adapter) = adapter else {
+        return LaunchRoles::default();
+    };
+    let told = cli_env.and_then(|name| {
+        env.iter()
+            .rev()
+            .find(|(key, _)| env_key_eq(key, name))
+            .map(|(_, value)| value.clone())
+    });
+    let cli = told.or(resolved_cli).map(|path| {
+        let script = [".js", ".mjs", ".cjs"].iter().any(|ext| {
+            path.len() > ext.len()
+                && path.is_char_boundary(path.len() - ext.len())
+                && path[path.len() - ext.len()..].eq_ignore_ascii_case(ext)
+        });
+        CliMatch {
+            image: if script {
+                adapter.node.to_string_lossy().into_owned()
+            } else {
+                path.clone()
+            },
+            args: Vec::new(),
+            script: script.then(|| path.clone()),
+            named_as: vec![path],
+        }
+    });
+    LaunchRoles { adapter: true, cli }
+}
+
+/// The live guest calls of one ACP chat launch, made on the link's worker. Every input — the permission request, the usage
+///   `_meta` and the profile env — is checked against the live bearers before the guest call, as the launch request is
+///   (ADR-0475 decision 3): the link's own screen knows only the bearer of its MCP entry, and a launch without one (no MCP
+///   send, `mcp_chat = "none"`) still holds its token in `ENGRAM_TOKEN`. A hit is `Unavailable`, which the link settles
+///   fail-closed.
+struct PluginLinkGuest {
+    harness: PluginHarness,
+    /// The launch's profile env, `ENGRAM_*` names removed.
+    profile_env: api::EnvList,
+}
+
+impl LinkGuest for PluginLinkGuest {
+    fn overrides_permission(&self) -> bool {
+        self.harness.overrides("permission-answer")
+    }
+
+    fn permission_answer(
+        &self,
+        request: &RequestPermissionRequest,
+    ) -> Result<Option<String>, HarnessCallError> {
+        let req = api::PermissionReq {
+            tool_call_json: request.tool_call_json(),
+            options: request
+                .options()
+                .map(|(option_id, name, kind)| api::PermissionOption {
+                    option_id: option_id.to_owned(),
+                    name: name.to_owned(),
+                    kind: kind.to_owned(),
+                })
+                .collect(),
+        };
+        self.harness.bearers().check("permission-answer", &[&req])?;
+        answered(
+            "permission-answer",
+            self.harness
+                .guest_permission_answer(req, CallCtx::capped().deadline()),
+        )
+    }
+
+    fn usage_from_meta(&self, meta: &Value) -> Result<Option<UsageObservation>, HarnessCallError> {
+        let export = "usage-from-meta";
+        if !self.harness.overrides(export) {
+            return Ok(None);
+        }
+        let meta_json = meta.to_string();
+        self.harness
+            .bearers()
+            .check(export, &[&meta_json, &self.profile_env])?;
+        let Some(observation) = answered(
+            export,
+            self.harness.guest_usage_from_meta(
+                meta_json,
+                self.profile_env.clone(),
+                CallCtx::capped().deadline(),
+            ),
+        )?
+        else {
+            return Ok(None);
+        };
+        let plugin = self.harness.plugin_id();
+        let key = UsageVendorKey::new(
+            convert::word(plugin, self.harness.id()).map_err(|why| malformed(export, why))?,
+        );
+        convert::observation(plugin, key, observation, UsageSource::Passive)
+            .map(Some)
+            .map_err(|why| malformed(export, why))
     }
 }
 

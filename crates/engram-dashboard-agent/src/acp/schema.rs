@@ -573,6 +573,30 @@ pub struct RequestPermissionRequest {
     pub(crate) meta: Option<Value>,
 }
 
+/// What a harness guest is asked about (the WIT `permission-req`): the request as this schema read it.
+impl RequestPermissionRequest {
+    /// The `toolCall` as JSON text — the fields this schema reads, unknown ones dropped.
+    pub fn tool_call_json(&self) -> String {
+        serde_json::to_value(&self.tool_call)
+            .map(|value| value.to_string())
+            .unwrap_or_default()
+    }
+
+    /// Each option as (option id, name, ACP kind word); a kind this schema does not know reads as `other`.
+    pub fn options(&self) -> impl Iterator<Item = (&str, &str, &'static str)> {
+        self.options.iter().map(|option| {
+            let kind = match option.kind {
+                PermissionOptionKind::AllowOnce => "allow_once",
+                PermissionOptionKind::AllowAlways => "allow_always",
+                PermissionOptionKind::RejectOnce => "reject_once",
+                PermissionOptionKind::RejectAlways => "reject_always",
+                PermissionOptionKind::Other => "other",
+            };
+            (option.option_id.as_str(), option.name.as_str(), kind)
+        })
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PermissionOption {

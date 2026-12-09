@@ -655,6 +655,90 @@ mod tests {
         }
     }
 
+    /// ★A plugin harness is provisioned by the mail axes of the launch's own mode★ (rows for a manifest whose `mcp_terminal` ≠
+    /// `mcp_chat`): read from the real plugin harness, a terminal launch gets the file its `config-file` names, a chat launch
+    /// the MCP grant and no token file (its bearer goes over the adapter's stdin), and a chat launch whose `mcp_chat` is none
+    /// CLI mail instead — the one `mail_allowed` derivation unchanged.
+    // ADR-0475 decision 4
+    // ADR-0209
+    #[test]
+    fn a_plugin_harness_is_provisioned_by_the_mail_axes_of_each_launch() {
+        use engram_dashboard_agent::backend::{
+            accepts_mcp_config, uses_mail, writes_mcp_config_file,
+        };
+        use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat};
+        use engram_dashboard_plugin_host::{HarnessRegistry, PluginFolders, Trust};
+
+        let _g = lock_env();
+        assert!(std::env::var(FORCE_CLI_ENV).is_err() && std::env::var(DISALLOW_MCP_ENV).is_err());
+        let root = std::env::temp_dir().join(format!("engram-mail-axes-{}", AgentId::new_v4()));
+        let plugin = root.join("plugins").join("axes");
+        std::fs::create_dir_all(&plugin).unwrap();
+        let harness = |id: &str, terminal: &str, chat: &str| {
+            format!(
+                "[[agent_harnesses]]\nid = \"{id}\"\nname = \"{id}\"\ncli = \"{id}\"\n\
+                 [agent_harnesses.mail]\ncli_entrance = true\ncli_mail = true\nmcp_terminal = \"{terminal}\"\n\
+                 mcp_chat = \"{chat}\"\nreads_messages = true\n[agent_harnesses.terminal]\nargs = []\n\
+                 [agent_harnesses.chat]\ncommand = \"{id}-acp\"\n"
+            )
+        };
+        std::fs::write(
+            plugin.join("plugin.toml"),
+            format!(
+                "id = \"axes\"\nversion = \"1\"\napi = \"0.1.0\"\n{}{}",
+                harness("split", "config-file", "acp"),
+                harness("cli-chat", "args", "none")
+            ),
+        )
+        .unwrap();
+        let registry = HarnessRegistry::scan(
+            &PluginFolders {
+                install: None,
+                data: root.join("plugins"),
+                data_root: root.clone(),
+            },
+            Trust::All,
+        );
+
+        for (id, mode, mcp, file) in [
+            ("split", AgentOutputFormat::Terminal, true, true),
+            ("split", AgentOutputFormat::StreamJson, true, false),
+            ("cli-chat", AgentOutputFormat::Terminal, true, false),
+            ("cli-chat", AgentOutputFormat::StreamJson, false, false),
+        ] {
+            let at = format!("{id} {mode:?}");
+            let harness = registry.agent_harness(id).expect("admitted");
+            let command = AgentLaunch::harness(id, mode, vec![]);
+            let needs = ControlChannelNeeds {
+                accepts_mcp_config: accepts_mcp_config(harness.as_ref(), &command),
+                writes_mcp_config_file: writes_mcp_config_file(harness.as_ref(), &command),
+                uses_mail: uses_mail(harness.as_ref()),
+            };
+            let (channel, data_dir) =
+                provision_test_channel_with_send(Some(PathBuf::from(CLI_EXE_NAME)));
+            let id_ = AgentId::new_v4();
+            let ep = channel
+                .provision(id_, 0, needs)
+                .expect("provision ok")
+                .expect("endpoint");
+            assert_eq!(ep.config_path.is_some(), file, "{at}: the token file");
+            assert_eq!(
+                data_dir.join("mcp-config").exists(),
+                file,
+                "{at}: nothing on disk without the file axis"
+            );
+            assert_eq!(ep.grants_mcp_send(), mcp, "{at}: the MCP grant");
+            assert_eq!(
+                ep.mail_allowed, !mcp,
+                "{at}: CLI mail exactly when MCP is not the launch's channel"
+            );
+            channel.revoke(id_, 0);
+            let _ = std::fs::remove_dir_all(&data_dir);
+        }
+        drop(registry);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Measures daemon→backend end to end that the knob turning off MCP mail reaches codex too (found 2026-09-20): the decision is [`DaemonControlChannel::build_grants`], but codex's
     /// MCP attachment once looked only at the control channel's existence, so the knob closed only claude while codex stayed open with `eg_send` auto-approved.
     /// Backend unit tests alone cannot stand this axis (hand-made endpoint); the two tests guard half each. The on row must stand together: off alone stays green

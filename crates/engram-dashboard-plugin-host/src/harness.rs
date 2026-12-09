@@ -139,6 +139,44 @@ impl PluginHarness {
         })
     }
 
+    pub(crate) fn guest_chat_launch(
+        &self,
+        req: api::LaunchReq,
+        artifacts: api::Artifacts,
+        deadline: Instant,
+    ) -> GuestAnswer<Result<api::ChatSpec, String>> {
+        guest_call!(self, "chat-launch", deadline, |h, store, id| {
+            Ok(
+                h.call_chat_launch(store, &id, &req.into(), &artifacts.into())?
+                    .map(Into::into),
+            )
+        })
+    }
+
+    pub(crate) fn guest_permission_answer(
+        &self,
+        req: api::PermissionReq,
+        deadline: Instant,
+    ) -> GuestAnswer<Option<String>> {
+        guest_call!(self, "permission-answer", deadline, |h, store, id| {
+            h.call_permission_answer(store, &id, &req.into())
+        })
+    }
+
+    pub(crate) fn guest_usage_from_meta(
+        &self,
+        meta_json: String,
+        profile_env: api::EnvList,
+        deadline: Instant,
+    ) -> GuestAnswer<Option<api::UsageObservation>> {
+        guest_call!(self, "usage-from-meta", deadline, |h, store, id| {
+            Ok(
+                h.call_usage_from_meta(store, &id, &meta_json, &profile_env)?
+                    .map(Into::into),
+            )
+        })
+    }
+
     /// Test seam: the raw `resume-failure-kind` call without the adapter's secret check — the registry tests drive a test
     ///   guest's modes through it.
     #[cfg(feature = "test-support")]

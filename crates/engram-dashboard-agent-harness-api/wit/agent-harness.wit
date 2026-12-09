@@ -117,15 +117,20 @@ interface types {
     /// placeholders below where the token or the name of the variable holding it belongs. Each placeholder carries a
     /// per-launch nonce (`{mcp_token:<nonce>}`, `{mcp_token_env:<nonce>}`), so text from users or presets never matches one.
     /// The host substitutes them in one place only: the args and env values of the final `launch-spec` (`terminal-launch`,
-    /// or `chat-spec.launch`). `materialize` gets no mail attachment, so `write-file` contents are never substituted, and
-    /// `artifacts` go back into `terminal-launch` and `chat-launch` unsubstituted. On every launch with a control channel
+    /// or `chat-spec.launch`). A `chat-spec.launch` holding the token placeholder anywhere (program, args or env values) is
+    /// refused — a chat adapter gets the bearer over its stdin (the MCP entry the host sends) and in the `ENGRAM_TOKEN` the
+    /// host sets, never in a value of its own (an adapter may turn an env value into arguments); the variable-name
+    /// placeholder may stand anywhere. `materialize` gets no mail attachment, so `write-file` contents are never
+    /// substituted, and `artifacts` go back into `terminal-launch` and `chat-launch` unsubstituted. On every launch with a
+    /// control channel
     /// the host sets `ENGRAM_TOKEN` (the variable that carries the token) and `ENGRAM_CONTROL_URL` in the final launch env,
     /// and — only when it found the engram CLI (`cli-exe` set) — `ENGRAM_CLI_EXE` and the CLI folder first on `PATH`;
     /// never the guest, whose env leaves them out (ADR-0208).
     record mail-attachment {
         /// The MCP endpoint URL.
         url: string,
-        /// The mcp-config file the host wrote for this launch; `none` = the harness takes no config file.
+        /// The mcp-config file the host wrote for this launch; `none` = the harness takes no config file (always at
+        /// `chat-launch`).
         mcp-config-file: option<string>,
         /// Stands for the bearer token value.
         token-placeholder: string,
@@ -152,11 +157,19 @@ interface types {
         resume(string),
     }
 
+    /// The runtime adapter a chat launch runs on: the Node.js the host installed and the adapter's entry script, both
+    /// absolute.
+    record adapter-ref {
+        node: string,
+        script: string,
+    }
+
     /// Everything a launch-side export knows about one launch. Built before token injection (secret rule, ADR-0438).
     /// What the host fills depends on the export: at `materialize` only `mode`, `cwd`, `extra-args`, `user-cli-path` and
-    /// `kit` — `agent-id` is empty, `epoch` 0, `session` `fresh`, `profile-env` empty and `mail` `none`; at `terminal-launch`
-    /// and `chat-launch` every field but `kit`, which is empty there (the materials come as the `artifacts` argument); a launch
-    /// with no control channel also gets an empty `agent-id` and `epoch` 0.
+    /// `kit` — `agent-id` is empty, `epoch` 0, `session` `fresh`, `profile-env` empty, `mail`, `adapter` and
+    /// `resolved-cli` `none`; at `terminal-launch` and `chat-launch` every field but `kit`, which is empty there (the
+    /// materials come as the `artifacts` argument) — `adapter` and `resolved-cli` only at `chat-launch`; a launch with no
+    /// control channel also gets an empty `agent-id` and `epoch` 0.
     record launch-req {
         agent-id: string,
         /// This incarnation of the agent; (`agent-id`, `epoch`) names one launch. An opaque token: compare it for equality
@@ -176,6 +189,13 @@ interface types {
         kit: launch-kit,
         /// `none` = no control channel for this launch.
         mail: option<mail-attachment>,
+        /// The adapter a chat launch whose manifest names `chat.adapter` runs on; `none` for a native `chat.command` and
+        /// at every other export.
+        adapter: option<adapter-ref>,
+        /// The CLI the adapter should run: `user-cli-path`, or else the manifest `cli`, resolved as the child would — over
+        /// the profile env plus what the host injects, after the manifest's `chat.env_remove`; `none` = not found, or
+        /// the manifest names no `cli`. Only at `chat-launch`.
+        resolved-cli: option<string>,
     }
 
     /// One file-system operation `materialize` asks for. Paths are relative to the launch folder and stay inside it.
@@ -257,14 +277,22 @@ interface types {
         args: list<string>,
         env: env-list,
         cwd: string,
+        /// Names removed from the environment the process inherits from the daemon, before `env` applies — so a name
+        /// `env` sets is kept — compared as the OS compares names. The program is resolved without them too. At
+        /// `chat-launch` the host adds the manifest's `chat.env_remove`.
+        env-remove: list<string>,
     }
 
-    /// An adapter launch: the process, the session `_meta` sent on `session/new` or `session/load`, and the config
-    /// options (id, value) applied before the first prompt.
+    /// An adapter launch: the process, the session `_meta` sent on `session/new`, `session/load` or `session/resume`
+    /// (a JSON object), and the config options (id, value) applied before the first prompt. The system prompt (the
+    /// launch's merged instructions) and the MCP entry (the control channel) are the host's, never fields here.
     record chat-spec {
         launch: launch-spec,
         session-meta-json: option<string>,
         config-options: list<tuple<string, string>>,
+        /// A JSON object the host merges into the session `_meta` only when the live agent does not advertise
+        /// `additionalDirectories` — the harness's own way to name the launch's extra folders (`artifacts.add-dirs`).
+        additional-dirs-meta-json: option<string>,
     }
 
     /// One option of an ACP permission request.

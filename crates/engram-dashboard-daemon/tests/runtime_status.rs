@@ -21,14 +21,16 @@ use engram_dashboard_agent::runtime::demand::{DemandLock, RuntimeDemand};
 use engram_dashboard_agent::runtime::fetch::ProxySettings;
 use engram_dashboard_agent::runtime::layout::LockHash;
 use engram_dashboard_agent::runtime::lock::PluginLock;
+use engram_dashboard_agent::runtime::port::AdapterRuntime;
+use engram_dashboard_agent::runtime::snapshot::EntryState;
 use engram_dashboard_agent::runtime::snapshot::RuntimeKey;
 use engram_dashboard_agent::runtime::store::{NO_LOCK, PREFETCH_OFF};
 use engram_dashboard_base::testing::wait_until;
 use engram_dashboard_daemon::conn_port::FrameFanout;
 use engram_dashboard_daemon::data_dir::DataLayout;
 use engram_dashboard_daemon::runtime_wiring::{
-    start_runtime, RuntimeBoot, RuntimeHandle, RuntimeNeeds, RuntimePaths, FIXTURE_MARKER,
-    NOT_STARTED, PREFETCH_ENV, RUNTIME_TOML, TEST_LOCK_ENV,
+    start_runtime, DaemonRuntime, RuntimeBoot, RuntimeHandle, RuntimeNeeds, RuntimePaths,
+    FIXTURE_MARKER, NOT_STARTED, PREFETCH_ENV, RUNTIME_TOML, TEST_LOCK_ENV,
 };
 use engram_dashboard_platform::os::runtime_platform_key;
 use engram_dashboard_protocol::{AgentEvent, RuntimeEntry, RuntimeSnapshot, RuntimeState};
@@ -511,15 +513,42 @@ fn a_clean_data_folder_installs_node_and_an_adapter_then_restarts_and_overrides_
 
     // 1. A clean data folder.
     let pushes = Arc::new(TwoConnections::default());
+    let port = DaemonRuntime::new();
+    assert_eq!(
+        port.launch(&key("a")),
+        Err(EntryState::Unavailable {
+            reason: "the runtime store is not started yet".to_owned()
+        }),
+        "the manager's port before the store starts"
+    );
+    let noticed: Arc<Mutex<Vec<u64>>> = Arc::default();
+    port.subscribe(Box::new({
+        let noticed = noticed.clone();
+        move |snapshot| noticed.lock().unwrap().push(snapshot.revision)
+    }));
     let handle = start_runtime(
         RuntimePaths::of(&data),
         fixture_boot(&lock, &server.base(), &demand),
+        &port,
         pushes.clone(),
     );
     handle.prefetch(RuntimeNeeds::default());
     let status = wait_settled(&handle, "first install");
     assert_eq!(status["node"]["state"], "Ready", "{status}");
     assert_eq!(adapter_state(&status, "a"), "Ready", "{status}");
+    // ADR-0475: the manager's port reads the same store, and its subscribers share the store's one listener with the
+    //   connections' push.
+    let launch = port.launch(&key("a")).expect("a usable adapter");
+    assert!(
+        launch.node.is_file() && launch.script.is_file(),
+        "{launch:?}"
+    );
+    let settled = status["revision"].as_u64().unwrap();
+    assert!(
+        wait_until(HANG_GUARD, || noticed.lock().unwrap().contains(&settled)),
+        "a subscriber of the port is told the settled snapshot"
+    );
+    assert_eq!(port.dead(), None, "the store runs");
     assert!(
         server.requests() >= 2,
         "Node.js and the tarball were fetched"
@@ -554,6 +583,7 @@ fn a_clean_data_folder_installs_node_and_an_adapter_then_restarts_and_overrides_
     let handle = start_runtime(
         RuntimePaths::of(&data),
         fixture_boot(&lock, &server.base(), &demand),
+        &DaemonRuntime::new(),
         Arc::new(TwoConnections::default()),
     );
     handle.prefetch(RuntimeNeeds::default());
@@ -581,6 +611,7 @@ fn a_clean_data_folder_installs_node_and_an_adapter_then_restarts_and_overrides_
     let handle = start_runtime(
         RuntimePaths::of(&fresh),
         boot,
+        &DaemonRuntime::new(),
         Arc::new(TwoConnections::default()),
     );
     handle.prefetch(RuntimeNeeds::default());
@@ -620,9 +651,11 @@ fn a_404_is_failed_with_its_origin_in_the_status_and_the_push_and_a_lost_termina
     std::fs::write(&lock, lock_text(UNUSED_BASE, b"never served")).unwrap();
     let demand = registry_demand(&scratch.path("plugin"), &server.base(), b"tgz");
     let pushes = Arc::new(TwoConnections::default());
+    let port = DaemonRuntime::new();
     let handle = start_runtime(
         RuntimePaths::of(&DataLayout::new(scratch.path("data"))),
         fixture_boot(&lock, &server.base(), &demand),
+        &port,
         pushes.clone(),
     );
     handle.prefetch(RuntimeNeeds::default());
@@ -671,7 +704,22 @@ fn a_404_is_failed_with_its_origin_in_the_status_and_the_push_and_a_lost_termina
         .cloned()
         .unwrap();
     assert_eq!(again, pushed, "the same snapshot");
+    // ADR-0475: the port's retry asks again for the demand set the prefetch used (the seam's override here) — the failed
+    //   entries are queued and fetched again, the adapter not dropped.
+    assert!(
+        matches!(port.launch(&key("a")), Err(EntryState::Failed { .. })),
+        "the port reads the failure"
+    );
+    let before = server.requests();
+    port.retry();
+    assert!(
+        wait_until(HANG_GUARD, || server.requests() > before),
+        "the retry fetched again"
+    );
+    let status = wait_settled(&handle, "404 again");
+    assert_eq!(adapter_state(&status, "a"), "Failed", "{status}");
     stop(&handle);
+    assert_eq!(port.dead(), None, "a stop is not an unplanned end");
 }
 
 /// A build without the host lock is `Unavailable` everywhere, with one info line and no warning.
@@ -694,6 +742,7 @@ fn a_missing_host_lock_is_unavailable_without_a_warning() {
         let handle = start_runtime(
             RuntimePaths::of(&DataLayout::new(scratch.path("data"))),
             boot,
+            &DaemonRuntime::new(),
             Arc::new(TwoConnections::default()),
         );
         handle.prefetch(RuntimeNeeds::default());
@@ -757,8 +806,13 @@ fn a_store_that_cannot_start_is_failed_with_the_error_kind_only() {
             vec!["runtime-is-a-file"],
         ),
     ] {
-        let handle = start_runtime(paths, boot, Arc::new(TwoConnections::default()));
+        let port = DaemonRuntime::new();
+        let handle = start_runtime(paths, boot, &port, Arc::new(TwoConnections::default()));
         assert!(handle.store().is_none(), "{what}: no store");
+        let Err(EntryState::Unavailable { reason }) = port.launch(&key("a")) else {
+            panic!("{what}: the port answers every adapter unavailable");
+        };
+        assert!(reason.starts_with(NOT_STARTED), "{what}: {reason}");
         let status = wire_status(&handle);
         assert_eq!(status["node"]["state"], "Failed", "{what}: {status}");
         assert_eq!(
@@ -779,6 +833,33 @@ fn a_store_that_cannot_start_is_failed_with_the_error_kind_only() {
     assert!(
         !data.runtime_dir().exists(),
         "the refused proxy made no runtime folder"
+    );
+}
+
+/// ★The daemon-wired store drops★: the store's one listener holds the manager's port weakly, so once its handle and the port
+/// are gone the store drops — its `Drop` cancels its threads (`RuntimeStore`). A strong hold would be a cycle (the port
+/// holds the store) that never drops.
+#[test]
+fn the_daemon_wired_store_drops_once_its_handle_and_port_are_gone() {
+    let scratch = Scratch::new("drop");
+    let data = DataLayout::new(scratch.path("data"));
+    let port = DaemonRuntime::new();
+    let handle = start_runtime(
+        RuntimePaths::of(&data),
+        RuntimeBoot::off(),
+        &port,
+        Arc::new(TwoConnections::default()),
+    );
+    let store = Arc::downgrade(handle.store().expect("the store starts"));
+    drop(handle);
+    assert!(
+        store.upgrade().is_some(),
+        "the premise: the port still holds the store"
+    );
+    drop(port);
+    assert!(
+        store.upgrade().is_none(),
+        "the store is still held after its handle and the port are gone"
     );
 }
 

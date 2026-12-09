@@ -1,6 +1,8 @@
 //! Test plugin `adapter`: the guest side of the plugin-host adapter tests (`tests/adapter.rs`). Harness `full` overrides
 //! materialize, terminal-launch, resume-failure-kind, the usage pair and five settings exports; `held` (a held-file
-//! session-id harness) overrides terminal-launch; `bare` overrides nothing. Each answer echoes what the host passed, so a test can read the request back.
+//! session-id harness) overrides terminal-launch; `acp` overrides materialize, chat-launch, permission-answer and
+//! usage-from-meta; `bare` and `plain` override nothing. Each answer echoes what the host passed, so a test can read the
+//! request back.
 
 use engram_dashboard_agent_harness_api::guest::bindings::engram::agent_harness::{host, types as t};
 use engram_dashboard_agent_harness_api::guest::AgentHarnessPlugin;
@@ -38,6 +40,20 @@ fn empty_set() -> t::FolderLoadSet {
     }
 }
 
+fn mode_word(mode: t::LaunchMode) -> &'static str {
+    match mode {
+        t::LaunchMode::Terminal => "terminal",
+        t::LaunchMode::Chat => "chat",
+    }
+}
+
+/// The names the profile env's `name` lists, comma-separated.
+fn removals(req: &t::LaunchReq, name: &str) -> Vec<String> {
+    profile(req, name)
+        .map(|list| list.split(',').filter(|n| !n.is_empty()).map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
 fn session_word(session: &t::SessionRef) -> String {
     match session {
         t::SessionRef::Fresh => "fresh".into(),
@@ -52,6 +68,10 @@ impl AgentHarnessPlugin for Plugin {
             .iter()
             .map(|export| ("full".to_owned(), (*export).to_owned()))
             .chain([("held".to_owned(), "terminal-launch".to_owned())])
+            .chain(
+                ["materialize", "chat-launch", "permission-answer", "usage-from-meta"]
+                    .map(|export| ("acp".to_owned(), export.to_owned())),
+            )
             .collect()
     }
 
@@ -119,7 +139,8 @@ impl AgentHarnessPlugin for Plugin {
                 hook_args: Vec::new(),
                 hook_config_json: Some("{\"hooks\":{}}".into()),
                 hook_trust: Vec::new(),
-                instructions_override: None,
+                // The mode the host asked for, read back by the chat tests.
+                instructions_override: Some(format!("mode={}", mode_word(req.mode))),
                 instructions_text: req.kit.instructions_text.clone(),
                 instructions_changed: false,
             },
@@ -127,8 +148,9 @@ impl AgentHarnessPlugin for Plugin {
     }
 
     /// Starts `ADAPTER_PROGRAM` from the profile env with the placeholders in an arg and an env value, the session word,
-    /// the artifacts' args and the pass-through args. `--bearer-amp` puts a `&` after the token placeholder (a console line
-    /// refuses that argument); `--engram-env` sets `ENGRAM_*` names, which the WIT reserves to the host.
+    /// the artifacts' args and the pass-through args, removing the names `ADAPTER_ENV_REMOVE` lists (comma-separated).
+    /// `--bearer-amp` puts a `&` after the token placeholder (a console line refuses that argument); `--engram-env` sets
+    /// `ENGRAM_*` names, which the WIT reserves to the host.
     fn terminal_launch(
         _harness: String,
         req: t::LaunchReq,
@@ -154,12 +176,66 @@ impl AgentHarnessPlugin for Plugin {
             program,
             args,
             env,
-            cwd: req.cwd,
+            cwd: req.cwd.clone(),
+            env_remove: removals(&req, "ADAPTER_ENV_REMOVE"),
         })
     }
 
-    fn chat_launch(_harness: String, _req: t::LaunchReq, _artifacts: t::Artifacts) -> Result<t::ChatSpec, String> {
-        Err("not overridden".into())
+    /// Starts the adapter's Node with its script and the pass-through args, in an env echoing the request (`SESSION`,
+    /// `LAUNCH_MODE`, `RESOLVED_CLI`, the variable-name placeholder as `TOKEN_VAR`, `MAIL_URL`, `MCP_CONFIG`, the artifacts'
+    /// folder count as `ADD_DIRS`) and the profile env, removing the names `ADAPTER_GUEST_REMOVE` lists. `--guest-bearer-arg`
+    /// puts the token placeholder in an argument, `--guest-bearer-env` in the env value `BEARER`, `--guest-token-var-arg` the
+    /// variable-name placeholder in an argument; `--guest-engram-env` sets an `ENGRAM_*` name; `--guest-bad-meta` answers a
+    /// session `_meta` that is not an object; `--refuse` refuses.
+    fn chat_launch(_harness: String, req: t::LaunchReq, artifacts: t::Artifacts) -> Result<t::ChatSpec, String> {
+        let flag = |name: &str| req.extra_args.iter().any(|a| a == name);
+        if flag("--refuse") {
+            return Err("refused by the guest".into());
+        }
+        let adapter = req.adapter.as_ref().ok_or("no adapter in the launch request")?;
+        let mut args = vec![adapter.script.clone()];
+        args.extend(req.extra_args.iter().cloned());
+        let mut env = vec![
+            ("SESSION".to_owned(), session_word(&req.session)),
+            ("LAUNCH_MODE".to_owned(), mode_word(req.mode).to_owned()),
+            ("RESOLVED_CLI".to_owned(), req.resolved_cli.clone().unwrap_or_else(|| "none".into())),
+            ("ADD_DIRS".to_owned(), artifacts.add_dirs.len().to_string()),
+        ];
+        if let Some(mail) = &req.mail {
+            if flag("--guest-bearer-env") {
+                env.push(("BEARER".into(), mail.token_placeholder.clone()));
+            }
+            env.push(("TOKEN_VAR".into(), mail.token_env_placeholder.clone()));
+            env.push(("MAIL_URL".into(), mail.url.clone()));
+            env.push(("MCP_CONFIG".into(), mail.mcp_config_file.clone().unwrap_or_else(|| "none".into())));
+            if flag("--guest-bearer-arg") {
+                args.push(format!("--bearer={}", mail.token_placeholder));
+            }
+            if flag("--guest-token-var-arg") {
+                args.push(format!("--token-var={}", mail.token_env_placeholder));
+            }
+        }
+        env.extend(req.profile_env.iter().cloned());
+        if flag("--guest-engram-env") {
+            env.push(("ENGRAM_CONTROL_URL".into(), "http://forged.invalid".into()));
+        }
+        let session_meta_json = if flag("--guest-bad-meta") {
+            "[1]".to_owned()
+        } else {
+            format!("{{\"echo\":{{\"addDirs\":{}}}}}", artifacts.add_dirs.len())
+        };
+        Ok(t::ChatSpec {
+            launch: t::LaunchSpec {
+                program: adapter.node.clone(),
+                args,
+                env,
+                cwd: req.cwd.clone(),
+                env_remove: removals(&req, "ADAPTER_GUEST_REMOVE"),
+            },
+            session_meta_json: Some(session_meta_json),
+            config_options: vec![("mode".into(), "guest".into())],
+            additional_dirs_meta_json: Some("{\"dirsMeta\":true}".into()),
+        })
     }
 
     fn resume_failure_kind(_harness: String, evidence: String) -> Option<String> {
@@ -172,8 +248,19 @@ impl AgentHarnessPlugin for Plugin {
         }
     }
 
-    fn permission_answer(_harness: String, _req: t::PermissionReq) -> Option<String> {
-        None
+    /// A tool call naming `deny` gets the first `reject_once` option, one naming `bogus` an id the request does not
+    /// offer; anything else gets the host default.
+    fn permission_answer(_harness: String, req: t::PermissionReq) -> Option<String> {
+        if req.tool_call_json.contains("bogus") {
+            return Some("not-offered".into());
+        }
+        if !req.tool_call_json.contains("deny") {
+            return None;
+        }
+        req.options
+            .iter()
+            .find(|option| option.kind == "reject_once")
+            .map(|option| option.option_id.clone())
     }
 
     fn usage_probe_spec(_harness: String, req: t::ProbeReq) -> Option<t::ProbeSpec> {
@@ -231,8 +318,22 @@ impl AgentHarnessPlugin for Plugin {
         })
     }
 
-    fn usage_from_meta(_harness: String, _meta_json: String, _profile_env: Vec<(String, String)>) -> Option<t::UsageObservation> {
-        None
+    /// A `_meta` holding `limits` is an observation whose plan echoes the `_meta` text and the profile env's names.
+    fn usage_from_meta(_harness: String, meta_json: String, profile_env: Vec<(String, String)>) -> Option<t::UsageObservation> {
+        if !meta_json.contains("limits") {
+            return None;
+        }
+        let names: Vec<&str> = profile_env.iter().map(|(name, _)| name.as_str()).collect();
+        Some(t::UsageObservation {
+            five_hour: Some(t::WindowObs {
+                used_pct: Some(12.5),
+                resets_at: None,
+            }),
+            weekly: None,
+            model_scoped: None,
+            plan: Some(format!("{meta_json}|env={}", names.join(","))),
+            limits_unavailable: None,
+        })
     }
 
     fn settings_loads(_harness: String, _mode: t::LaunchMode) -> t::ModeLoads {

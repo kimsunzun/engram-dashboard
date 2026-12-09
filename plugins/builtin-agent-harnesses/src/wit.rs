@@ -357,6 +357,11 @@ fn launch_req(req: w::LaunchReq) -> m::LaunchReq {
         profile_env: req.profile_env,
         extra_args: req.extra_args,
         user_cli_path: req.user_cli_path,
+        adapter: req.adapter.map(|adapter| m::AdapterRef {
+            node: adapter.node,
+            script: adapter.script,
+        }),
+        resolved_cli: req.resolved_cli,
         kit: m::LaunchKit {
             plan: m::LaunchPlan {
                 instructions: plan
@@ -567,6 +572,7 @@ fn launch_spec(spec: m::LaunchSpec) -> w::LaunchSpec {
         args: spec.args,
         env: spec.env,
         cwd: spec.cwd,
+        env_remove: spec.env_remove,
     }
 }
 

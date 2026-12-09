@@ -130,6 +130,12 @@ pub enum SessionRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterRef {
+    pub node: String,
+    pub script: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchReq {
     pub agent_id: String,
     pub epoch: u32,
@@ -141,6 +147,8 @@ pub struct LaunchReq {
     pub user_cli_path: Option<String>,
     pub kit: LaunchKit,
     pub mail: Option<MailAttachment>,
+    pub adapter: Option<AdapterRef>,
+    pub resolved_cli: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +206,7 @@ pub struct LaunchSpec {
     pub args: Vec<String>,
     pub env: EnvList,
     pub cwd: String,
+    pub env_remove: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +214,7 @@ pub struct ChatSpec {
     pub launch: LaunchSpec,
     pub session_meta_json: Option<String>,
     pub config_options: Vec<(String, String)>,
+    pub additional_dirs_meta_json: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -591,6 +601,11 @@ mod tests {
                 cli_mail_allowed: false,
                 cli_exe: None,
             }),
+            adapter: Some(AdapterRef {
+                node: "D:/data/runtime/node/24/node.exe".to_owned(),
+                script: "D:/data/runtime/adapters/p/a/0123456789ab/index.js".to_owned(),
+            }),
+            resolved_cli: Some("C:/tools/claude.exe".to_owned()),
         }
     }
 
@@ -606,6 +621,8 @@ mod tests {
                 session,
                 mode: LaunchMode::Terminal,
                 mail: None,
+                adapter: None,
+                resolved_cli: None,
                 ..launch_req()
             });
         }
@@ -650,12 +667,14 @@ mod tests {
             args: vec!["--resume".to_owned(), "4b1e".to_owned()],
             env: vec![("K".to_owned(), "V".to_owned())],
             cwd: "D:/work".to_owned(),
+            env_remove: vec!["CLAUDECODE".to_owned()],
         };
         round_trip(&launch);
         round_trip(&ChatSpec {
             launch,
             session_meta_json: Some(r#"{"claudeCode":{}}"#.to_owned()),
             config_options: vec![("mode".to_owned(), "bypassPermissions".to_owned())],
+            additional_dirs_meta_json: Some(r#"{"claudeCode":{"options":{}}}"#.to_owned()),
         });
         round_trip(&PermissionReq {
             tool_call_json: r#"{"toolCallId":"t1"}"#.to_owned(),

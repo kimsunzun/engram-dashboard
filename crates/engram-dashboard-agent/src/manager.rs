@@ -763,8 +763,8 @@ pub struct AgentManager {
     // ADR-0475 decision 2
     runtime: Arc<dyn AdapterRuntime>,
 
-    /// The control plane's MCP attach evidence every ACP link reads — default = a stand-in that answers no binding seen, until U4b
-    ///   wires the daemon's watch through [`AgentManager::with_attach_watch`].
+    /// The control plane's MCP attach evidence every ACP link reads — default = no binding ever seen; the daemon plugs its
+    ///   control registry ([`AgentManager::with_attach_watch`]).
     // ADR-0475 decision 7
     attach: Arc<dyn McpAttachWatch>,
 
@@ -1881,6 +1881,7 @@ impl AgentManager {
             Some(chat) => self.open_acp(
                 harness,
                 &profile.command,
+                &profile.env,
                 chat,
                 AcpSinks {
                     resume: resume_session_id.clone(),

@@ -36,12 +36,14 @@ pub mod usage_service;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
+use engram_dashboard_agent::acp::McpAttachWatch;
 use engram_dashboard_agent::commands::LibraryCommandHost;
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{LaunchPorts, StdLaunchFs};
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{ProfileRegistry, ProfileStore};
+use engram_dashboard_agent::runtime::port::AdapterRuntime;
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::CLI_EXE_NAME;
 use engram_dashboard_base::logging;
@@ -244,10 +246,31 @@ fn after_plugin_load(library: Option<&LibraryService>, library_changed: &dyn Fn(
     tracing::debug!(rechecked, "settings recheck after plugin load done");
 }
 
+/// What an ACP chat launch reads from the daemon: the runtime store's port and the MCP attach watch (the control registry).
+// ADR-0475
+struct AcpPorts {
+    runtime: Arc<dyn AdapterRuntime>,
+    attach: Arc<dyn McpAttachWatch>,
+}
+
+impl AcpPorts {
+    /// An assembly with no runtime store: every adapter is unavailable ("prefetch off"); `control` is its registry.
+    #[cfg(any(test, feature = "test-support"))]
+    fn storeless(control: Arc<control::registry::ControlRegistry>) -> AcpPorts {
+        AcpPorts {
+            runtime: runtime_wiring::DaemonRuntime::without_store(
+                engram_dashboard_agent::runtime::store::PREFETCH_OFF,
+            ),
+            attach: control,
+        }
+    }
+}
+
 fn build_daemon_wiring(
     layout: &DataLayout,
     harnesses: Arc<dyn HarnessLookup>,
     control: Arc<dyn engram_dashboard_agent::types::ControlChannel>,
+    acp: AcpPorts,
     flush_tx: tokio::sync::mpsc::UnboundedSender<messaging_host::FlushMsg>,
     idle_coalescer: Arc<messaging_host::IdleCoalescer>,
 ) -> DaemonWiring {
@@ -283,6 +306,7 @@ fn build_daemon_wiring(
         }),
         harnesses,
         control,
+        acp,
         flush_tx,
         idle_coalescer,
     );
@@ -400,6 +424,7 @@ fn build_daemon_wiring_with_store(
     launch_inputs: Option<LaunchInputs>,
     harnesses: Arc<dyn HarnessLookup>,
     control: Arc<dyn engram_dashboard_agent::types::ControlChannel>,
+    acp: AcpPorts,
     flush_tx: tokio::sync::mpsc::UnboundedSender<messaging_host::FlushMsg>,
     idle_coalescer: Arc<messaging_host::IdleCoalescer>,
 ) -> DaemonWiring {
@@ -427,8 +452,11 @@ fn build_daemon_wiring_with_store(
     tracker.start();
 
     // ADR-0441: one harness registry for the manager's activations and the library's settings answers.
+    // ADR-0475: an ACP chat launch asks the runtime store for its adapter and the control registry for its MCP binding.
     let manager = AgentManager::new_with_control(status_sink, profiles.clone(), tracker, control)
-        .with_harnesses(harnesses.clone());
+        .with_harnesses(harnesses.clone())
+        .with_runtime(acp.runtime)
+        .with_attach_watch(acp.attach);
     let (manager, library) = match launch_inputs {
         Some(inputs) => {
             let library = Arc::new(build_library_service(
@@ -806,11 +834,17 @@ pub async fn run() -> Result<(), i32> {
     let harness_port: Arc<dyn HarnessLookup> =
         Arc::new(harnesses::DaemonHarnesses(harness_registry.clone()));
 
-    // 6) AgentManager wiring.
+    // 6) AgentManager wiring. The runtime port is given its store at 6.1: the store's pushes need the connection registry
+    //   this wiring makes.
+    let runtime_port = runtime_wiring::DaemonRuntime::new();
     let wiring = build_daemon_wiring(
         &layout,
         harness_port.clone(),
         control,
+        AcpPorts {
+            runtime: runtime_port.clone(),
+            attach: control_registry.clone(),
+        },
         flush_tx.clone(),
         idle_coalescer.clone(),
     );
@@ -825,6 +859,7 @@ pub async fn run() -> Result<(), i32> {
     let runtime = runtime_wiring::start_runtime(
         runtime_wiring::RuntimePaths::of(&layout),
         runtime_wiring::RuntimeBoot::production(&layout),
+        &runtime_port,
         Arc::new(wiring.registry.clone()),
     );
     // `wiring` keeps holding the registry and hands it to the accept loop together — untying it would allow a mismatched pair (ADR-0129 `DaemonWiring`).
@@ -1151,6 +1186,7 @@ async fn start_test_server_inner(
         None,
         Arc::new(TestServerHarnesses),
         control,
+        AcpPorts::storeless(control_registry.clone()),
         flush_tx.clone(),
         idle_coalescer.clone(),
     );
@@ -1504,10 +1540,55 @@ mod tests {
             .find("pub fn start_runtime(")
             .expect("start_runtime")..];
         let start_runtime = &start_runtime[..start_runtime.find("\n}\n").expect("its end")];
+        let connections = start_runtime
+            .find("let connections = crate::connection_core::runtime_changed_port(fanout);")
+            .expect("start_runtime makes the push to the fanout it is given");
+        let plugged = start_runtime
+            .find("store.on_change(move |snapshot| {\n                connections(snapshot);")
+            .expect("the store's one listener calls that push first");
         assert!(
-            start_runtime
-                .contains("store.on_change(crate::connection_core::runtime_changed_port(fanout));"),
-            "start_runtime plugs the store's pushes into the fanout it is given"
+            connections < plugged,
+            "the push is made before it is plugged"
+        );
+    }
+
+    /// ★The production assembly gives the manager both ACP ports★ (ADR-0475): `run` makes the runtime port, hands it to the
+    /// wiring with the control registry as the attach watch, and starts the store over that same port; the assembly plugs both
+    /// into the manager. The end-to-end chat test (`tests/acp_plugin_chat.rs`) builds its manager by hand, so only the source
+    /// shows the production plug (each port itself is measured in `tests/runtime_status.rs` and `control::registry`).
+    #[test]
+    fn run_gives_the_manager_the_runtime_port_and_the_control_registry_as_its_attach_watch() {
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let run = squash(body_of("pub async fn run("));
+        let at = |needle: &str| {
+            run.find(needle)
+                .unwrap_or_else(|| panic!("`run` has `{needle}`"))
+        };
+        let made = at("letruntime_port=runtime_wiring::DaemonRuntime::new();");
+        let wiring = at("letwiring=build_daemon_wiring(");
+        let ports = at("AcpPorts{runtime:runtime_port.clone(),attach:control_registry.clone(),},");
+        let started = at("letruntime=runtime_wiring::start_runtime(");
+        assert!(
+            made < wiring && wiring < ports && ports < started,
+            "the port is made, then handed to the wiring with the control registry, then the store starts"
+        );
+        let start_call = &run[started..started + run[started..].find(");").expect("the call ends")];
+        assert!(
+            start_call.contains(",&runtime_port,"),
+            "the store starts over another port: {start_call}"
+        );
+        let boot = squash(body_of("fn build_daemon_wiring("));
+        let assembly_call = &boot[boot
+            .find("build_daemon_wiring_with_store(")
+            .expect("the boot path calls the assembly")..];
+        assert!(
+            assembly_call[..assembly_call.find(");").expect("the call ends")].contains(",acp,"),
+            "the boot path drops the ACP ports"
+        );
+        assert!(
+            squash(body_of("fn build_daemon_wiring_with_store("))
+                .contains(".with_runtime(acp.runtime).with_attach_watch(acp.attach);"),
+            "the assembly does not plug both ports into the manager"
         );
     }
 
@@ -1629,6 +1710,7 @@ mod tests {
                 &layout,
                 port.clone(),
                 Arc::new(engram_dashboard_agent::types::NoopControlChannel),
+                AcpPorts::storeless(Arc::new(control::registry::ControlRegistry::new())),
                 flush_tx,
                 Arc::new(messaging_host::IdleCoalescer::new()),
             )
@@ -1953,6 +2035,7 @@ mod tests {
                 layout,
                 harnesses,
                 Arc::new(engram_dashboard_agent::types::NoopControlChannel),
+                AcpPorts::storeless(Arc::new(control::registry::ControlRegistry::new())),
                 flush_tx,
                 Arc::new(messaging_host::IdleCoalescer::new()),
             )

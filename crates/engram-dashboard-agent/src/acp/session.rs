@@ -51,9 +51,10 @@ use crate::types::MCP_SERVER_NAME;
 // ADR-0475 decision 6
 pub(crate) const ACP_HANDSHAKE_BUDGET: Duration = Duration::from_secs(12);
 
-/// The header that carries a link generation's attach nonce on the MCP entry — not a secret.
+/// The header that carries a link generation's attach nonce on the MCP entry — not a secret. The daemon reads it on the MCP
+///   `initialize` request (`McpAttachWatch`).
 // ADR-0475 decision 7
-const ATTACH_HEADER: &str = "X-Engram-Attach";
+pub const ATTACH_HEADER: &str = "X-Engram-Attach";
 
 /// The most characters of agent text a failure reason keeps (masked first, then cut).
 const MAX_REASON_CHARS: usize = 1024;

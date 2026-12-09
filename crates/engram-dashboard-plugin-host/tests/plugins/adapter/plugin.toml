@@ -1,5 +1,7 @@
-# Two harnesses: `full` overrides the launch, settings, usage and resume exports the adapter tests drive; `bare`
-# overrides nothing, so every answer it gives is the manifest default.
+# `full` overrides the launch, settings, usage and resume exports the adapter tests drive; `held` is a held-file
+# session-id harness; `bare` overrides nothing, so every answer it gives is the manifest default (its chat is a native
+# ACP command). `acp` overrides the chat exports (`materialize`, `chat-launch`, `permission-answer`, `usage-from-meta`)
+# over a runtime adapter; `plain` runs its adapter by the manifest default, with every chat key set.
 id = "adapter"
 version = "0.1.0"
 api = "0.1.0"
@@ -39,3 +41,44 @@ cli = "adapter-bare-cli"
 [agent_harnesses.terminal]
 args = ["--quiet"]
 resume_args = ["--resume", "{sid}"]
+
+[agent_harnesses.chat]
+command = "adapter-bare-acp"
+args = ["--acp"]
+
+[[agent_harnesses]]
+id = "acp"
+name = "Acp"
+cli = "adapter-acp-cli"
+
+[agent_harnesses.mail]
+cli_entrance = true
+cli_mail = true
+mcp_terminal = "config-file"
+mcp_chat = "acp"
+reads_messages = true
+
+[agent_harnesses.chat]
+adapter = "acp-adapter"
+env_remove = ["CLAUDECODE"]
+
+[[agent_harnesses]]
+id = "plain"
+name = "Plain"
+cli = "adapter-plain-cli"
+
+[agent_harnesses.mail]
+cli_entrance = true
+cli_mail = true
+mcp_terminal = "args"
+mcp_chat = "acp"
+reads_messages = true
+
+[agent_harnesses.chat]
+adapter = "plain-adapter"
+cli_env = "ADAPTER_PLAIN_CLI"
+env_remove = ["CLAUDECODE", "ADAPTER_PLAIN_GONE"]
+extra_args = false
+input_tokens = "with-cache"
+first_turn_evidence = "update"
+config_options = { mode = "auto", model = "m1" }

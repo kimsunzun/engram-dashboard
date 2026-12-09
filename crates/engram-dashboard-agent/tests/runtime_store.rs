@@ -1812,6 +1812,7 @@ fn a_gc_queued_or_asked_after_the_worker_panicked_is_answered_that_the_worker_en
     let store = rig.start();
     store.ensure(&[demand("a", b"lock-a")]);
     assert!(parked.wait(), "the worker is parked");
+    assert_eq!(store.ended_unplanned(), None, "both threads run");
     let queued = store.gc(None, BTreeMap::new());
     release.open();
     let ended = GcOutcome::Skipped {
@@ -1820,7 +1821,13 @@ fn a_gc_queued_or_asked_after_the_worker_panicked_is_answered_that_the_worker_en
     assert_eq!(queued.recv_timeout(HANG_GUARD).unwrap(), ended, "queued");
     assert_eq!(gc(&store, None, BTreeMap::new()), ended, "asked after");
     assert!(rig.root().join("node/0.9.0").exists());
+    // ADR-0475: the unplanned end is what the manager's runtime port reports as the store being dead; a cancel is not.
+    assert!(
+        wait_until(HANG_GUARD, || store.ended_unplanned().is_some()),
+        "the worker's panic reads as an unplanned end"
+    );
     stop(&store);
+    assert_eq!(store.ended_unplanned(), None, "after a cancel, never");
 }
 
 fn real_fetcher(retries: u32, backoff: Duration) -> HttpFetcher {

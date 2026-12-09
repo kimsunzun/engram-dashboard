@@ -276,8 +276,9 @@ fn a_builtin_harness_routes_chat_to_the_native_path_and_terminal_to_the_plugin()
             "{id}"
         );
 
-        // The plugin refuses chat; the routed harness launches and materializes it the native way.
-        let refused = spec_of(&plugin, &chat, &cwd).expect_err("the plugin has no chat mode");
+        // The plugin builds no terminal spawn for chat (its chat mode goes over ACP); the routed harness launches and
+        //   materializes it the native way.
+        let refused = spec_of(&plugin, &chat, &cwd).expect_err("no terminal spawn for chat");
         assert!(refused.reason().contains("chat mode"), "{id}: {refused}");
         match (
             spec_of(routed.as_ref(), &chat, &cwd),
@@ -288,9 +289,12 @@ fn a_builtin_harness_routes_chat_to_the_native_path_and_terminal_to_the_plugin()
             other => panic!("{id}: the routed chat launch is not the native one: {other:?}"),
         }
         let kit = empty_kit(id);
-        assert!(
-            AgentHarness::materialize(&plugin, &chat, &kit, &cwd, &StdLaunchFs, &ctx()).is_err(),
-            "{id}: the plugin refuses a chat materialize"
+        // ADR-0475: the plugin's materialize is mode-aware — its guest places a chat launch's materials too, as the native
+        //   chat path does.
+        assert_eq!(
+            AgentHarness::materialize(&plugin, &chat, &kit, &cwd, &StdLaunchFs, &ctx()),
+            native.materialize(&chat, &kit, &cwd, &StdLaunchFs, &ctx()),
+            "{id}: the plugin's chat materialize"
         );
         assert_eq!(
             routed
@@ -306,14 +310,18 @@ fn a_builtin_harness_routes_chat_to_the_native_path_and_terminal_to_the_plugin()
         let axes = |h: &dyn AgentHarness| {
             (
                 h.supports_control_channel(),
-                h.accepts_mcp_config(&chat),
-                h.writes_mcp_config_file(&chat),
                 h.reads_messages(),
                 h.uses_mail(),
             )
         };
         assert_eq!(axes(routed.as_ref()), axes(&plugin), "{id}");
         assert_eq!(axes(routed.as_ref()), axes(native.as_ref()), "{id}");
+        // ADR-0475 decision 4: the mail axes are per launch — a chat launch's are the native chat path's while it serves
+        //   it; the plugin's own are the ACP ones (`mcp_chat`, never a token file).
+        let mail =
+            |h: &dyn AgentHarness| (h.accepts_mcp_config(&chat), h.writes_mcp_config_file(&chat));
+        assert_eq!(mail(routed.as_ref()), mail(native.as_ref()), "{id}");
+        assert_eq!(mail(&plugin), (true, false), "{id}");
         let evidence =
             "No conversation found with session ID: 8b1c — no rollout found for thread id";
         assert_eq!(

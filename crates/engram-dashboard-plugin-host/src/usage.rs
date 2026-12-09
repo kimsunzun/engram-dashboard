@@ -14,7 +14,7 @@ use std::time::Instant;
 use engram_dashboard_agent::backend::{CallCtx, HarnessCallError};
 use engram_dashboard_agent::usage::{
     run_probe_script, ProbeEnv, ProbeError, ProbeFailure, ProbeScript, UsageObservation,
-    UsagePolicy, UsageProbe, UsageVendorKey,
+    UsagePolicy, UsageProbe, UsageSource, UsageVendorKey,
 };
 use engram_dashboard_agent_harness_api as api;
 use engram_dashboard_platform::shell::resolve_program;
@@ -106,8 +106,10 @@ impl UsageProbe for PluginUsageProbe {
         )
         .map_err(unreadable)?
         {
-            Ok(observation) => convert::observation(plugin, self.key, observation)
-                .map_err(|why| unreadable(malformed(export, why))),
+            Ok(observation) => {
+                convert::observation(plugin, self.key, observation, UsageSource::Active)
+                    .map_err(|why| unreadable(malformed(export, why)))
+            }
             Err(error) => Err(convert::probe_failure(plugin, error)
                 .map_err(|why| unreadable(malformed(export, why)))?),
         }

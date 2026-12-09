@@ -501,19 +501,13 @@ impl HarnessRegistry {
     }
 
     /// The modes harness `id` launches in through [`HarnessRegistry::agent_harness`]: `terminal` when its manifest has a
-    /// terminal table, `chat` when it is served by a native chat path — the plugin harness itself has no chat mode yet.
+    /// terminal table, `chat` when it has a chat table — served by the native chat path a built-in manifest names, or else
+    /// over ACP by the plugin harness (ADR-0475).
     pub fn launch_modes(&self, id: &str) -> Vec<&'static str> {
-        let Some(harness) = self.harnesses.get(id) else {
-            return Vec::new();
-        };
-        let mut modes = Vec::new();
-        if harness.manifest().terminal.is_some() {
-            modes.push("terminal");
-        }
-        if self.legacy_chat(id).is_some() {
-            modes.push("chat");
-        }
-        modes
+        self.harnesses
+            .get(id)
+            .map(|harness| harness.manifest().modes())
+            .unwrap_or_default()
     }
 
     /// The native chat path of built-in harness `id`, by the `legacy` key of its manifest's chat table.

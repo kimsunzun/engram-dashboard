@@ -46,6 +46,7 @@ pub(crate) use link::open;
 pub use link::{ChatDeclarations, ChatLaunch, McpAttachWatch, McpHttp};
 pub use map::InputTokens;
 pub use schema::RequestPermissionRequest;
+pub use session::ATTACH_HEADER;
 pub use sweep::{CliMatch, LaunchRoles};
 pub use turn::FirstTurnEvidence;
 pub use worker::LinkGuest;

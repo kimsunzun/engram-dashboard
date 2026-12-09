@@ -4,7 +4,9 @@
 //!
 //! - Exempt is identified infrastructure only: every member alive when the link reported ready (pinned then); for an adapter
 //!   launch also a CLI match (image **and** command line, never image alone) whose parent is exempt, a `cmd.exe` child of the root
-//!   whose command line names the CLI, and so a CLI match under that wrapper. A native `command` agent has the ready set only.
+//!   whose command line names the CLI, and so a CLI match under that wrapper. A CLI the launch names no command-line identity for
+//!   is matched by image under its launch role only: the root's child, or the child of an exempt wrapper naming it. A native
+//!   `command` agent has the ready set only.
 //! - Turn-born = not exempt and created in [`T_W`, hold close) — recorded in this prompt's record or found by a pass — or a child
 //!   of a turn-born process whatever its creation time (ancestry by pinned identity: parent pid and a parent creation time not
 //!   after the child's). `T_W` is read after the record's fence, right before the record starts (TRD §7.3), so a birth during the
@@ -64,7 +66,8 @@ pub struct LaunchRoles {
 
 /// The CLI's identity: a process matches when its image is `image`, its command line holds every one of `args` as a whole
 ///   argument after the program, and — for a script CLI — `script` is the script the interpreter runs. A native CLI is its real
-///   executable (codex also `app-server`); a script CLI is Node with the package script.
+///   executable (codex also `app-server`); a script CLI is Node with the package script. A native CLI with no `args` has no
+///   command-line identity: it is exempt only by its launch role (`CliMatch::by_command_line`).
 #[derive(Clone)]
 pub struct CliMatch {
     pub image: String,
@@ -73,6 +76,14 @@ pub struct CliMatch {
     pub script: Option<String>,
     /// What a shell wrapper's command line names to start the CLI (the resolved path, or the shim it was followed from).
     pub named_as: Vec<String>,
+}
+
+impl CliMatch {
+    /// Whether the identity reaches past the image (required args, or a script). Without it a match is the image alone, which
+    ///   never makes a process infrastructure by itself.
+    fn by_command_line(&self) -> bool {
+        !self.args.is_empty() || self.script.is_some()
+    }
 }
 
 /// The creation-time window of the prompt in flight: from its record's start `t_w` to the hold's close (open while `None`).
@@ -153,8 +164,11 @@ pub(super) struct Node<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum Parent {
-    Exempt { is_root: bool },
+enum Parent<'a> {
+    Exempt {
+        is_root: bool,
+        facts: &'a ProcessFacts,
+    },
     Node(usize),
 }
 
@@ -210,11 +224,24 @@ fn class_of(
             memo[i] = Some(Class::Unproven(gap));
             return Class::Unproven(gap);
         }
-        let parent_is_root = matches!(parent, Some(Parent::Exempt { is_root: true }));
+        let parent_is_root = matches!(parent, Some(Parent::Exempt { is_root: true, .. }));
         let by_role = match (ctx.roles.adapter, &ctx.roles.cli) {
             (true, Some(cli)) => {
-                (parent_class == Some(Class::Exempt) && cli_match(cli, facts))
-                    || (parent_is_root && wrapper_naming(cli, facts))
+                let as_cli = if cli.by_command_line() {
+                    parent_class == Some(Class::Exempt)
+                } else {
+                    // ADR-0475 decision 15: image alone never matches — only the launch role (the root's child, or the child of an
+                    //   exempt wrapper naming the CLI) makes a same-image process the CLI.
+                    let parent_facts = match parent {
+                        Some(Parent::Exempt { facts, .. }) => Some(facts),
+                        Some(Parent::Node(j)) => Some(&nodes[j].birth.facts),
+                        None => None,
+                    };
+                    parent_is_root
+                        || (parent_class == Some(Class::Exempt)
+                            && parent_facts.is_some_and(|parent| wrapper_naming(cli, parent)))
+                };
+                (as_cli && cli_match(cli, facts)) || (parent_is_root && wrapper_naming(cli, facts))
             }
             _ => false,
         };
@@ -253,7 +280,7 @@ fn is_exempt(exempt: &[Arc<Birth>], pid: u32, create: u64) -> bool {
 }
 
 /// The latest holder of the child's parent number born no later than the child — exempt or a node.
-fn parent_of(ctx: &Context<'_>, nodes: &[Node<'_>], child: usize) -> Option<Parent> {
+fn parent_of<'a>(ctx: &Context<'a>, nodes: &[Node<'_>], child: usize) -> Option<Parent<'a>> {
     let me = nodes[child].birth;
     let (ppid, create) = (me.facts.ppid, me.facts.create);
     if ppid == 0 || ppid == me.pid {
@@ -274,6 +301,7 @@ fn parent_of(ctx: &Context<'_>, nodes: &[Node<'_>], child: usize) -> Option<Pare
         (Some(e), Some((j, n))) if n.birth.facts.create > e.facts.create => Some(Parent::Node(j)),
         (Some(e), _) => Some(Parent::Exempt {
             is_root: ctx.root == Some((e.pid, e.facts.create)),
+            facts: &e.facts,
         }),
         (None, Some((j, _))) => Some(Parent::Node(j)),
         (None, None) => None,
@@ -1809,6 +1837,74 @@ mod tests {
             classes,
             [Class::Exempt, Class::Exempt, Class::TurnBorn],
             "the wrapper and its app-server are exempt; a codex helper without app-server is not"
+        );
+    }
+
+    /// A native CLI the launch names no command-line identity for (no required args, no script).
+    fn bare_native_cli() -> LaunchRoles {
+        LaunchRoles {
+            adapter: true,
+            cli: Some(CliMatch {
+                image: CODEX.to_owned(),
+                args: Vec::new(),
+                script: None,
+                named_as: vec![CODEX_CMD.to_owned()],
+            }),
+        }
+    }
+
+    // ADR-0475 decision 15
+    #[test]
+    fn a_native_cli_without_a_command_line_identity_is_exempt_by_its_launch_role_only() {
+        let world = World::default();
+        world.add(ROOT, facts(900, 10, NODE, "node adapter.js"));
+        world.add(CLI, facts(ROOT, 20, CODEX, &format!(r#""{CODEX}" serve"#)));
+        let exempt = vec![world.exempt(ROOT), world.exempt(CLI)];
+        world.add(
+            10,
+            facts(ROOT, T_W + 1, CODEX, &format!(r#""{CODEX}" serve"#)),
+        );
+        world.add(
+            11,
+            facts(
+                ROOT,
+                T_W + 2,
+                CMD,
+                &format!(r#"cmd.exe /d /s /c ""{CODEX_CMD}" serve""#),
+            ),
+        );
+        world.add(
+            12,
+            facts(11, T_W + 3, CODEX, &format!(r#""{CODEX}" serve"#)),
+        );
+        world.add(
+            13,
+            facts(CLI, T_W + 4, CODEX, &format!(r#""{CODEX}" exec "ls""#)),
+        );
+        world.add(14, tool(ROOT, T_W + 5));
+        world.add(
+            15,
+            facts(14, T_W + 6, CODEX, &format!(r#""{CODEX}" serve"#)),
+        );
+        let classes = classes_of(
+            &world,
+            &bare_native_cli(),
+            &exempt,
+            open(),
+            &[10, 11, 12, 13, 14, 15],
+        );
+        assert_eq!(
+            classes,
+            [
+                Class::Exempt,
+                Class::Exempt,
+                Class::Exempt,
+                Class::TurnBorn,
+                Class::TurnBorn,
+                Class::TurnBorn
+            ],
+            "the root's child and the naming wrapper's child are the CLI by role; a same-image process under the exempt CLI \
+             or under a turn-born tool is not"
         );
     }
 

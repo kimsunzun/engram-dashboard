@@ -169,9 +169,10 @@ record!(api::MailAttachment => w::MailAttachment {
     url: same, mcp_config_file: same, token_placeholder: same, token_env_placeholder: same, grants: vec,
     cli_mail_allowed: same, cli_exe: same,
 });
+record!(api::AdapterRef => w::AdapterRef { node: same, script: same });
 record!(api::LaunchReq => w::LaunchReq {
     agent_id: same, epoch: same, mode: into, cwd: same, session: into, profile_env: same, extra_args: same,
-    user_cli_path: same, kit: into, mail: opt,
+    user_cli_path: same, kit: into, mail: opt, adapter: opt, resolved_cli: same,
 });
 record!(api::PermissionOption => w::PermissionOption { option_id: same, name: same, kind: same });
 record!(api::PermissionReq => w::PermissionReq { tool_call_json: same, options: vec });
@@ -222,8 +223,10 @@ impl From<api::FolderEntry> for w::FolderEntry {
 record!(w::WriteFileOp => api::WriteFileOp { path: same, contents: same });
 record!(w::LinkDirOp => api::LinkDirOp { link: same, target: same });
 record!(w::Materialized => api::Materialized { ops: vec, artifacts: into });
-record!(w::LaunchSpec => api::LaunchSpec { program: same, args: same, env: same, cwd: same });
-record!(w::ChatSpec => api::ChatSpec { launch: into, session_meta_json: same, config_options: same });
+record!(w::LaunchSpec => api::LaunchSpec { program: same, args: same, env: same, cwd: same, env_remove: same });
+record!(w::ChatSpec => api::ChatSpec {
+    launch: into, session_meta_json: same, config_options: same, additional_dirs_meta_json: same,
+});
 record!(w::ProbeFile => api::ProbeFile { path: same, contents: same });
 record!(w::WaitForStep => api::WaitForStep { text: same, timeout_ms: same });
 record!(w::ProbeSpec => api::ProbeSpec {
@@ -938,11 +941,12 @@ fn usage_detail(plugin: &str, detail: api::UsageDetail) -> Result<UsageDetail, S
     })
 }
 
-/// An active observation of `vendor` (`usage-parse` of `plugin`).
+/// An observation of `vendor` by `plugin` — active from `usage-parse`, passive from `usage-from-meta`.
 pub(crate) fn observation(
     plugin: &str,
     vendor: UsageVendorKey,
     observation: api::UsageObservation,
+    source: UsageSource,
 ) -> Result<UsageObservation, String> {
     let api::UsageObservation {
         five_hour,
@@ -967,7 +971,7 @@ pub(crate) fn observation(
                 .collect()
         }),
         plan,
-        source: UsageSource::Active,
+        source,
         limits_unavailable: limits_unavailable
             .map(|detail| usage_detail(plugin, detail))
             .transpose()?,

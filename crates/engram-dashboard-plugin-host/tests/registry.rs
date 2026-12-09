@@ -608,8 +608,8 @@ fn manifest_with_chat(plugin: &str, harness: &str) -> String {
 
 /// The install folder's built-in plugin is admitted before every other plugin — even one whose folder sorts first — and
 /// alone may hold a reserved id; the same folder name in the data folder is not the built-in one. Only the built-in
-/// harness serves chat through the native path its manifest names: a third-party manifest naming it gets terminal only and
-/// its chat launch is refused (ADR-0436 · ADR-0441).
+/// harness serves chat through the native path its manifest names: a third-party manifest naming it is the plugin harness
+/// alone, whose chat goes over ACP (ADR-0436 · ADR-0441 · ADR-0475).
 #[test]
 fn the_builtin_plugin_is_admitted_first_and_alone_holds_reserved_ids_and_the_native_chat_path() {
     let root =
@@ -668,7 +668,7 @@ fn the_builtin_plugin_is_admitted_first_and_alone_holds_reserved_ids_and_the_nat
     );
 
     assert_eq!(registry.launch_modes("claude"), ["terminal", "chat"]);
-    assert_eq!(registry.launch_modes("early"), ["terminal"]);
+    assert_eq!(registry.launch_modes("early"), ["terminal", "chat"]);
     let chat = |id: &str| {
         engram_dashboard_agent::profile::AgentLaunch::harness(
             id,
@@ -685,17 +685,8 @@ fn the_builtin_plugin_is_admitted_first_and_alone_holds_reserved_ids_and_the_nat
     let third = registry.agent_harness("early").expect("admitted");
     assert_eq!(
         third.transport_shape(&chat("early")),
-        engram_dashboard_agent::backend::TransportShape::Pty,
-        "a third-party harness is the plugin harness alone"
-    );
-    let refused = third.precheck_control_endpoint(
-        &chat("early"),
-        None,
-        &engram_dashboard_agent::backend::CallCtx::capped(),
-    );
-    assert!(
-        matches!(&refused, Err(e) if e.reason().contains("chat mode")),
-        "{refused:?}"
+        engram_dashboard_agent::backend::TransportShape::Acp,
+        "a third-party harness is the plugin harness alone: its chat goes over ACP, never the native path it names"
     );
     drop(registry);
     let _ = std::fs::remove_dir_all(&root);

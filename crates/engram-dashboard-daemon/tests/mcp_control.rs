@@ -683,3 +683,85 @@ async fn oversize_body_is_rejected_with_413() {
 
     handle.shutdown().await;
 }
+
+// ── ADR-0475 decision 7: a chat link's MCP attach evidence ────────────────────────────────────
+
+/// POSTs an `initialize` with `body`, the bearer and, when given, the `X-Engram-Attach` header; the status and the session id.
+async fn initialize_with(
+    url: &str,
+    bearer: &str,
+    body: serde_json::Value,
+    attach: Option<&str>,
+) -> (reqwest::StatusCode, Option<String>) {
+    let mut req = reqwest::Client::new()
+        .post(url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("Content-Type", "application/json")
+        .header("Authorization", format!("Bearer {bearer}"))
+        .json(&body);
+    if let Some(nonce) = attach {
+        req = req.header(engram_dashboard_agent::acp::ATTACH_HEADER, nonce);
+    }
+    let resp = req.send().await.expect("http request");
+    let sid = resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    (resp.status(), sid)
+}
+
+/// ★The attach evidence is the session an `initialize` bound, with the nonce its header carried★: an authenticated request
+///   whose `initialize` failed, a refused token and another nonce do not count, nor does a session bound without the header.
+#[tokio::test]
+async fn an_initialize_carrying_the_attach_header_is_the_attach_evidence_once_bound() {
+    use engram_dashboard_agent::acp::McpAttachWatch;
+
+    let registry = Arc::new(ControlRegistry::new());
+    let id = AgentId::new_v4();
+    registry.issue(id, 5, "attach-token".to_string(), false);
+    let (relay_bus, _relay_sweeper) =
+        engram_dashboard_daemon::command_delivery::CommandBus::without_commands();
+    let handle = start_mcp_server_without_help(
+        registry.clone(),
+        empty_slot(),
+        empty_messaging_slot(),
+        empty_commands_slot(),
+        relay_bus,
+    )
+    .await
+    .expect("start mcp server");
+    let url = &handle.url;
+
+    let failed = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": "not an object" });
+    let (_, sid) = initialize_with(url, "attach-token", failed, Some("n-failed")).await;
+    assert_eq!(sid, None, "a failed initialize opens no session");
+    assert!(
+        !registry.attach_bound(id, 5, "n-failed"),
+        "a failed initialize is no evidence"
+    );
+    let (status, _) = initialize_with(url, "bogus", initialize_body(), Some("n-bogus")).await;
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    assert!(!registry.attach_bound(id, 5, "n-bogus"));
+
+    let (status, sid) = initialize_with(url, "attach-token", initialize_body(), Some("n-1")).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert!(sid.is_some(), "initialize returns its session id");
+    assert!(registry.attach_bound(id, 5, "n-1"));
+    assert!(McpAttachWatch::bound(registry.as_ref(), id, 5, "n-1"));
+    assert!(
+        !registry.attach_bound(id, 5, "n-2"),
+        "another generation's nonce"
+    );
+
+    let (status, sid) = initialize_with(url, "attach-token", initialize_body(), None).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert!(sid.is_some());
+    assert_eq!(registry.bound_session_count(), 2);
+    assert!(
+        !registry.attach_bound(id, 5, "n-2"),
+        "a session without the header is no evidence"
+    );
+
+    handle.shutdown().await;
+}
