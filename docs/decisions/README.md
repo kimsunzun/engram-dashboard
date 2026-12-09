@@ -509,3 +509,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0490](0490-new-agents-get-a-preset-from-one-daemon-setting-stored-in.md) | New agents get a preset from one daemon setting stored in the profile registry | Proposed |
 | [0491](0491-launch-notices-delivery-mode-per-caller-recorded-on-reply-or.md) | Launch notices: delivery mode per caller, recorded on reply or on the popup's acknowledgement | Accepted |
 | [0492](0492-library-file-reads-and-os-open-stay-inside-the-mount.md) | Library file reads and OS open stay inside the mount | Accepted |
+| [0493](0493-shared-client-parts-one-floating-layer-one-confirm-dialog.md) | Shared client parts: one floating layer, one confirm dialog, one editor with read-only and no-card modes, find-and-focus by per-slot recency in the shell | Accepted |
