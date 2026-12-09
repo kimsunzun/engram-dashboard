@@ -1,20 +1,35 @@
 # ADR-0483: What S52.5 U5a coding settled in the built-in guests' chat launch and tool output
 
-- Status: Accepted (2026-12-09, basis: TODO)
-- Related: TODO
+- Status: Accepted (2026-12-09, basis: S52.5 unit U5a code review — deep, Claude lead + Claude risk-axis (launch rendering fidelity and the secret boundary) + Codex, 3 rounds, all PASS; QA full regression, the claude and codex lanes, two mutations caught and a release-build GUI run PASS)
+- Related: ADR-0475 (decisions 10, 20, 36) · ADR-0476 · ADR-0481 · ADR-0482 · ADR-0420 · Amends ADR-0475 (line budget)
 
 ## Context
-TODO — what problem had to be solved.
+TRD U5 was split. U5a lands everything the switch to ACP needs without switching production chat: `OutputEvent::ToolOutput` with its wire form (protocol 12) and the frontend OUT body, the built-in codex chat manifest keys, and the built-in guests' `chat-launch` and claude `usage-from-meta`. Built-in claude and codex chat still run the native paths through `RoutedHarness` (`legacy`). U5b records the real adapters, rewrites the live lanes and drops `legacy`. Coding read the pinned adapter bundles (codex-acp 2.13.0, claude-agent-acp 0.115.0, claude-agent-sdk 0.3.333) and found facts that differ from the TRD; review hardened the secret boundary and the launch rendering.
 
 ## Decision
-TODO — what was decided.
+1. **Tool output.** The ACP link emits `ToolOutput { id, text }` after the update's other events; it is not turn progress. Its text is masked before any clip, exactly like error text (ADR-0476 decision 3), and the link's exact secrets are the MCP bearer plus every `ENGRAM_TOKEN` value in the spawn env (keys compared with `env_key_eq`), with or without an MCP entry. The frontend replaces the tool's OUT body on each `ToolOutput`, an empty one empties it, and an absorbed claude `tool_result` wins over it. `PROTOCOL_VERSION` is 12.
+2. **The codex chat line budget counts what the pinned bundle renders.** codex-acp 2.13.0 bundles cross-spawn 7.1.2: a `.cmd`/`.bat` `CODEX_PATH` runs as `<ComSpec> /d /e:on /v:off /s /c "…"`, each argument quoted with `""` for an inner quote and every `%` written as `%%cd:~,%`, with no `^` and no special case for `node_modules/.bin/*.cmd`. Limits: `.exe`/`.com` 32,766 (Node's direct-start quoting); `.cmd`/`.bat` 8,191 − `SHIM_MARGIN` (300) = 7,891 over the whole shell line, the same margin the terminal budget keeps for a batch file's second expansion. Windows only; any other `CODEX_PATH` extension is refused. This corrects ADR-0475 decision 20's "doubled for `node_modules/.bin/*.cmd`".
+3. **The codex guest owns `ComSpec`**: it sets the system `cmd.exe` from `SystemRoot` (read through the `env-var` import); the host stays harness-agnostic.
+4. **The CLI's command-line identity comes from the guest** through the WIT field `chat-spec.cli-args` (into `CliMatch.args`); codex returns `["app-server"]`. It is not a manifest key.
+5. **Codex chat launch.** `CODEX_PATH` = the resolved CLI; `artifacts.env` is laid over the profile env first (the materials win a shared key); `CODEX_CONFIG` merges the profile's object, then preset `-c` lines as dotted keys, then `hooks` (with `hooks.state`), warning only for keys the profile's own object set; `mode` = `agent-full-access`. It refuses, naming the field: skill roots, a settings file, hook args, args, an instructions override, and trust entries without the hook object.
+6. **Claude chat launch.** `_meta.claudeCode.options` carries `settingSources ["project","local"]`, `settings`, `plugins` (`{type:"local",path}` per skill root) and `extraArgs` (a flag → value map: a repeated flag, and a profile `--settings` beside a preset settings file, are refused naming the position or flag, never the value). For a script CLI (the SDK's endings `.js .mjs .ts .tsx .jsx`, case-sensitive) it sets `executable` to the adapter's Node, so the adapter's Node runs it and the sweep identity (Node + script) holds. `CLAUDE_CODE_EXECUTABLE` replaces a profile value, with a warning. The F8 shim follower accepts a `.js`, `.mjs` or `.exe` entry; its refusal and the codex "no CLI" refusal point to the PATH the agent starts with (there is no per-agent CLI path setting). The claude chat `env_remove` adds `CLAUDE_AGENT_ACP_PROTOCOL`, `CLAUDE_AGENT_LOGS` and `CLAUDE_MODEL_CONFIG`; the CLI's own variables stay inherited.
+7. **Claude live usage** reads the CLI's `rate_limit_info` shape that claude-agent-acp forwards (`rateLimitType`, `utilization`, `resetsAt` in epoch seconds) and keeps the native account gate.
+8. **Claude terminal argv** takes a session id only in a spelling `uuid::Uuid::parse_str` accepts and writes it canonical (ADR-0481); the guest depends on `uuid` 1.23.3, the agent crate's version.
 
 ## Rejected alternatives
-- TODO alternative A — why it was dropped.
-- TODO alternative B — why it was dropped.
+- The TRD's double escaping for `node_modules/.bin/*.cmd` — the pinned bundle's cross-spawn 7.1.2 has no shim pattern (read in codex-acp `dist/index.js` and the lock), so it would over-count and refuse launches that run. [code]
+- The full 8,191 for a `.cmd` line — a line that fits but whose batch re-expansion reaches 8,192 fails with "The input line is too long"; the terminal budget's `SHIM_MARGIN` was set for that. [measured]
+- The host setting `ComSpec` — harness knowledge in the host (CLAUDE.md backend rule). [code]
+- Keeping the last value of a repeated claude extra flag — a silent drop, against TRD §9.4 (review). [review]
+- Masking only the MCP bearer in tool text — the host injects `ENGRAM_TOKEN` also when a launch has no MCP entry (review). [review]
+- Letting the SDK run a script CLI with `node` from PATH (its default) — the CLI would miss its sweep identity and run on an unpinned Node (code). [code]
+- Fixing the npm `codex.cmd` identity by the identity alone in U5a — the chain is `cmd.exe` → `node codex.js` → `codex.exe app-server`, and no single identity satisfies the sweep's parent-exempt rule; deferred to U5b, where built-in codex chat first reaches the sweep (Codex re-review agreed). [code]
 
 ## Rationale
-TODO — measurements, reviews and other support for the decision.
+Each decision closed a review finding or a coder finding checked against the pinned bundles (a reviewer independently read the four packages). QA: full regression (7,911 workspace tests, 3,108 frontend tests, 41 gates), claude lane (claude 2.1.330) and codex lane (codex-cli 0.172.0) PASS, mutations caught on the chat env exemption (`&&`→`||`, owed by ADR-0482) and the `ToolOutput` ring cost, and a release-build GUI turn whose tool row showed the real tool output.
 
 ## Consequences / invariants
-TODO — the code and gates this decision binds; what breaks if it is violated.
+- U5b, before dropping `legacy`: give the npm `codex.cmd` route a CLI identity the sweep accepts (default: the guest follows the shim to the native `codex.exe` and sets `CODEX_PATH` to it, as the claude route does); align `settings::command_line_fits` for chat, which still counts the legacy `app-server` line; re-record the claude fixture `prompt-turn.jsonl` with the real `rate_limit_info` shape; check live the claude `_meta` options (`settings`, `plugins`, `extraArgs`, `additionalDirectories`, a full-path `executable`), the `CODEX_CONFIG` dotted keys, and codex reading `hooks.state` from `-c hooks=`.
+- Visible after U5b: a claude chat profile that repeats an extra flag is refused; a codex chat with skill roots is refused (decision pending with the user, `docs/tracking.md` T-172).
+- Agent message text, thinking, tool titles and raw input are not masked by the link (unchanged by U5a).
+- The guest crate is a separate workspace: the qa mutation script cannot reach its lines.

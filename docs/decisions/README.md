@@ -482,7 +482,7 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0469](0469-the-runtime-store-installs-pinned-node-and-adapters-offline.md) | The runtime store installs pinned Node and adapters offline from tarballs it verified | Accepted (partly replaced by ADR-0472: the daemon downloads Node and the pinned adapters / ADR-0473: Store layout) |
 | [0472](0472-built-in-node-and-adapters-ship-in-the-installer-and-are.md) | Built-in Node and adapters ship in the installer and are copied into the runtime store | Accepted |
 | [0473](0473-what-s524-coding-settled-in-the-runtime-store-layout-lock.md) | What S52.4 coding settled in the runtime store - layout, lock checks, GC gate and cancel | Accepted |
-| [0475](0475-the-acp-bridge-carries-every-harnesss-chat-mode.md) | The ACP bridge carries every harness's chat mode | Accepted |
+| [0475](0475-the-acp-bridge-carries-every-harnesss-chat-mode.md) | The ACP bridge carries every harness's chat mode | Accepted (partly replaced by ADR-0483: line budget) |
 | [0476](0476-what-s525-u1-coding-settled-in-the-acp-schema-framing-and.md) | What S52.5 U1 coding settled in the ACP schema, framing and mapper | Accepted |
 | [0477](0477-what-s525-u2a-coding-settled-in-the-turn-door-and-the-fake.md) | What S52.5 U2a coding settled in the turn door and the fake ACP agent | Accepted |
 | [0478](0478-what-s525-u2b-coding-settled-in-the-acp-link-core.md) | What S52.5 U2b coding settled in the ACP link core | Accepted |
