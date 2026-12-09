@@ -79,7 +79,7 @@ No crate or package is added or removed. No wire or protocol change.
 - Comments made wrong by this change are fixed in the same commit: asset-library `store.rs` header (the T-124 caveat) and `trash.rs` `replace_file` ("Not base `write_atomic`, whose temp open follows a link"). `replace_file` itself stays.
 
 ### T-123 — re-check before the rewrite
-- Right before `write_atomic`, inside the same library write hold, `rewrite_in` reads the file's tag again. If it differs from the tag read at entry, nothing is written and the item is refused `rev-mismatch` (`Conflict`), the same answer as a client `base_rev` mismatch (fork F4). The catalog is not updated from the stale bytes.
+- Right before `write_atomic`, inside the same library write hold, `rewrite_in` reads the file's tag again. If it differs from the tag read at entry, the file is re-read through the same admission path as the first read: bytes equal to the ones the edit read → the write goes ahead; different bytes, or a re-read that fails or is no longer admissible (grown past the read cap, now a link) → nothing is written and the item is refused `rev-mismatch` (`Conflict`), the same answer as a client `base_rev` mismatch (fork F4). The catalog is never updated from stale or unadmitted bytes. (Refined in code review 2026-12-10.)
 - **Caller-visible:** the walks that call `rewrite_in` (relink, mount rename, 9b delete-detach/move/rename) already carry per-item refusals. Their answers can now hold this `rev-mismatch` skip (PRD §1).
 - **Residual:** an outside write between the re-check and the rename is still lost (no file lock across processes). The `rewrite_in` comment says so.
 
