@@ -81,6 +81,10 @@ pub(crate) trait Pinned: Send + Sync {
     fn terminate_raw(&self, exit_code: u32) -> io::Result<()>;
     /// Sort the raw result of [`Self::terminate_raw`] — even on failure, if it ended on its own meanwhile it is `Gone`.
     fn classify(&self, raw: io::Result<()>) -> io::Result<MemberKill>;
+    /// The platform's pinned member behind this one, for a platform call that takes it (the group's confirmation) — a fake has none.
+    fn member(&self) -> Option<&PinnedMember> {
+        None
+    }
 }
 
 /// The group's join notification port — [`ProcessGroup::watch_births`] hands it to `start`. Shared by several threads; the port handle
@@ -92,6 +96,11 @@ pub(crate) trait Pinned: Send + Sync {
 pub(crate) trait Births: Send + Sync {
     /// Wait for one notification up to `wait` and take it out. `Err` = failure of taking out itself (the port closed, etc.).
     fn next(&self, wait: Duration) -> io::Result<PortEvent>;
+    /// Make a [`Self::next`] in progress, or the next one, return at once (as `Other`). A port that cannot be woken keeps the
+    ///   default: the read ends at its own wait.
+    fn wake(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// `Gone` = it ended on its own after being held and before ending.
@@ -205,12 +214,20 @@ impl Pinned for Member {
     fn classify(&self, raw: io::Result<()>) -> io::Result<MemberKill> {
         self.pin.classify(raw).map(MemberKill::from)
     }
+
+    fn member(&self) -> Option<&PinnedMember> {
+        Some(&self.pin)
+    }
 }
 
 impl Births for BirthPort {
     fn next(&self, wait: Duration) -> io::Result<PortEvent> {
         // A path call picks the inherent method first — it does not come back to this trait method.
         BirthPort::next(self, wait).map(PortEvent::from)
+    }
+
+    fn wake(&self) -> io::Result<()> {
+        BirthPort::wake(self)
     }
 }
 

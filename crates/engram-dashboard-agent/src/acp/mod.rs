@@ -4,7 +4,8 @@
 //!   mapping onto [`crate::types::OutputEvent`] with the ACP turn classifier, [`redact`] the exact replacement of the
 //!   secrets a link issued and the guest-input screen. [`link`] is the transport of one chat incarnation ([`open`]); [`worker`] its
 //!   stdout pump, stdin writer and guest-call worker, [`session`] the handshake and the link restart, [`turn`] the queue, the
-//!   cancel hold and the turn-signal door, [`permission`] the permission settlement table and answer policy. The bridge names no
+//!   cancel hold and the turn-signal door, [`permission`] the permission settlement table and answer policy, [`births`] the
+//!   adapter group's birth record and its port listener, `sweep` the leftover sweep of a cancelled turn. The bridge names no
 //!   harness: vendor `_meta` keys pass through as raw JSON for the harness to read.
 //! Debug rule (every unit keeps it): no type in `acp/` that holds a peer-controlled string or JSON value, or a secret,
 //!   derives `Debug` — its hand-written `Debug` prints only kind names, byte lengths, counts, numeric ids and the ACP method
@@ -26,6 +27,7 @@ macro_rules! debug_hides_peer_data {
 
 #[macro_use]
 mod debug;
+pub(crate) mod births;
 pub(crate) mod link;
 pub(crate) mod map;
 mod permission;
@@ -33,6 +35,7 @@ pub(crate) mod redact;
 pub(crate) mod rpc;
 pub(crate) mod schema;
 mod session;
+mod sweep;
 #[cfg(test)]
 mod tests;
 mod turn;

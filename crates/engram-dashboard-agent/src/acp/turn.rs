@@ -14,6 +14,12 @@
 //!   a cancel hold closes — by the prompt response or by a link restart — each under the lane and the state lock, so no
 //!   observed emit runs while the door is used and a stop (`retiring`, set under the state lock) checked in the same section
 //!   wins. The synthetic end is emitted under both locks for the same reason.
+//! The hold's timeline drives the leftover sweep (`sweep.rs`, ADR-0475 decision 15) with no link lock held: the kill point, the
+//!   escalation from 5 s, the 7 s check, the passes until the cleanup deadline and its decision, and the barrier at the hold's
+//!   close. Passes are
+//!   bounded to cancel + 7 s while the response comes before then, so a window not proven clean is replaced through the link
+//!   restart with time left to confirm the old group gone by cancel + 10 s (an absolute deadline); the replacement closes the
+//!   hold. A window unproven at cancel + 10 s ends the link.
 // ADR-0231
 // ADR-0475
 
@@ -26,13 +32,16 @@ use engram_dashboard_base::panic::uncontained;
 use engram_dashboard_base::sync;
 use serde_json::Value;
 
-use super::link::{terminal_teardown, Inner, Lane, Phase, Route, State, Waiting};
+use super::link::{
+    terminal_teardown, Inner, Lane, Phase, Route, State, Waiting, RESTART_CONFIRM_WAIT,
+};
 use super::map::{bounded_id, Mapper};
 use super::rpc::{self, Id, RpcError};
 use super::schema::{
     method, CancelNotification, PromptRequest, PromptResponse, ReportedUsage, SessionUpdate,
     StopReason, ToolCallStatus,
 };
+use super::sweep::{self, Bounds, Proof};
 use super::{permission, session, worker};
 use crate::output_core::DoorSignal;
 use crate::turn::TurnEndKind;
@@ -68,6 +77,29 @@ const SYNTHETIC_END_AFTER: Duration = Duration::from_secs(5);
 /// After a cancel, how long the hold waits for the prompt response before it restarts the link.
 // ADR-0475 decision 14
 pub(super) const RESTART_AFTER: Duration = Duration::from_secs(35);
+
+/// After a cancel without the response yet, when the turn-born processes still alive are killed and later ones are killed on
+///   arrival (F3).
+// ADR-0475 decision 14
+pub(super) const KILL_POINT_AFTER: Duration = Duration::from_secs(3);
+
+/// After a cancel, when the escalation passes start, whatever the response.
+// ADR-0475 decision 14
+pub(super) const ESCALATE_AFTER: Duration = Duration::from_secs(5);
+
+/// After a cancel, when a window still unproven, or a turn-born member still alive, replaces the tree — early enough for the old
+///   group to be confirmed empty by [`CLEANUP_DEADLINE`].
+// ADR-0475 decision 14
+pub(super) const REPLACE_AFTER: Duration = Duration::from_secs(7);
+
+/// After a cancel, the cleanup deadline: the window proven clean, or the old group confirmed empty by a replacement.
+// ADR-0475 decision 14
+pub(super) const CLEANUP_DEADLINE: Duration = Duration::from_secs(10);
+
+/// How long the passes of a barrier after a response that arrived past the cleanup deadline (a late response) may run, from that
+///   arrival; a replacement it needs then gets its own [`RESTART_CONFIRM_WAIT`].
+// ADR-0475 decision 15
+pub(super) const LATE_BARRIER: Duration = Duration::from_secs(5);
 
 /// What commits a conversation's first turn — the harness declares it (manifest `chat.first_turn_evidence`).
 // ADR-0475 decision 13
@@ -107,6 +139,8 @@ enum WritePhase {
 struct InFlight {
     request: i64,
     item: Item,
+    /// The births record started for this prompt (`sweep.rs`), dropped at its end.
+    record: Option<u64>,
     /// The prompt text starts with `/` — a local command; its updates are not `"update"` evidence.
     slash: bool,
     write: WritePhase,
@@ -124,8 +158,25 @@ struct Hold {
     cancelled_at: Instant,
     /// The UI-only `TurnEnd Interrupted` went out; a late response maps to usage only.
     synthetic_end: bool,
-    /// The prompt response arrived — the hold closes at the next barrier.
-    answered: bool,
+    /// When the prompt response arrived, on the link's clock — the hold closes at the next barrier, bounded by this instant.
+    answered: Option<Instant>,
+    /// The kill point passed (3 s or the response).
+    kill_point: bool,
+    escalation: Escalation,
+    /// The 7 s check found no turn-born member alive.
+    checked: bool,
+    /// When the last pass between the clean 7 s check and the cleanup deadline started, on the link's clock.
+    patrolled_at: Option<Instant>,
+    /// The decision at the cleanup deadline confirmed the window clean.
+    confirmed: bool,
+}
+
+/// The escalation passes' result (from 5 s).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Escalation {
+    NotYet,
+    Proven,
+    Unproven,
 }
 
 /// The first-turn latch input of this incarnation.
@@ -231,11 +282,40 @@ impl TurnState {
     pub(super) fn holding(&self) -> bool {
         self.hold.is_some()
     }
+
+    /// The open hold's kill point passed.
+    pub(super) fn kill_point_passed(&self) -> bool {
+        self.hold.as_ref().is_some_and(|h| h.kill_point)
+    }
+
+    /// The open hold's prompt response arrived.
+    pub(super) fn hold_answered(&self) -> bool {
+        self.hold.as_ref().is_some_and(|h| h.answered.is_some())
+    }
+
+    /// The open hold's decision at the cleanup deadline confirmed the window clean.
+    pub(super) fn hold_confirmed(&self) -> bool {
+        self.hold.as_ref().is_some_and(|h| h.confirmed)
+    }
+
+    /// The open hold's 7 s check found the window clean.
+    pub(super) fn hold_checked(&self) -> bool {
+        self.hold.as_ref().is_some_and(|h| h.checked)
+    }
+
+    /// The open hold's escalation passes found the window clean.
+    pub(super) fn hold_escalated(&self) -> bool {
+        self.hold
+            .as_ref()
+            .is_some_and(|h| h.escalation == Escalation::Proven)
+    }
 }
 
 /// Work done after every lock is released: sink calls, the teardown and the log lines.
 pub(super) enum After {
     FirstTurn(bool),
+    /// A turn that was not cancelled ended: its births record is dropped.
+    RecordDone(u64),
     Teardown(String),
     Halted,
     HaltLifted,
@@ -276,6 +356,7 @@ pub(super) fn run_afters(inner: &Arc<Inner>, afters: Vec<After>) {
                     uncontained(|| sink(reached));
                 }
             }
+            After::RecordDone(rec) => sweep::end_record(inner, Some(rec)),
             After::Teardown(reason) => terminal_teardown(inner, reason),
             After::Halted => tracing::info!(%agent, "acp: inputs halted after a failed turn"),
             After::HaltLifted => tracing::info!(%agent, "acp: halt lifted by a user input"),
@@ -467,6 +548,7 @@ pub(super) fn take_prompt(inner: &Inner) -> Option<(u64, i64, Vec<u8>)> {
         request,
         slash: item.text.starts_with('/'),
         item,
+        record: None,
         write: WritePhase::Reserved,
         writing_updates: Vec::new(),
         writing_bytes: 0,
@@ -475,10 +557,10 @@ pub(super) fn take_prompt(inner: &Inner) -> Option<(u64, i64, Vec<u8>)> {
     Some((st.gen, request, line))
 }
 
-/// The writer is about to write the line of `request`: `Reserved` → `Writing`. `false` = do not write it — the input was
-///   withdrawn, or a stop or the link's close came after the reservation; then the input goes back to the head of the queue
-///   and ends with the link like the others.
-pub(super) fn begin_write(inner: &Inner, request: i64) -> bool {
+/// The writer is about to write the line of `request`, whose births record is `record`: `Reserved` → `Writing`. `false` = do not
+///   write it — the input was withdrawn, or a stop or the link's close came after the reservation; then the input goes back to the
+///   head of the queue and ends with the link like the others.
+pub(super) fn begin_write(inner: &Inner, request: i64, record: Option<u64>) -> bool {
     let mut st = sync::lock(&inner.state);
     let st = &mut *st;
     if !st
@@ -498,6 +580,7 @@ pub(super) fn begin_write(inner: &Inner, request: i64) -> bool {
     }
     if let Some(flight) = st.turn.in_flight.as_mut() {
         flight.write = WritePhase::Writing;
+        flight.record = record;
     }
     true
 }
@@ -596,7 +679,9 @@ pub(super) fn prompt_response(
     };
     let tokens = inner.input_tokens;
     let route = if let Some(hold) = st.turn.hold.as_mut() {
-        hold.answered = true;
+        hold.answered = Some(inner.clock.now());
+        // The cancelled turn's window ends here, for the kill on arrival as for the barrier.
+        sweep::close_window(inner, flight.as_ref().and_then(|f| f.record));
         events.extend(if hold.synthetic_end {
             lane.mapper.late_prompt_response(parsed.as_ref(), tokens)
         } else {
@@ -623,6 +708,9 @@ pub(super) fn prompt_response(
                     cause: DropCause::Rejected,
                 }));
             }
+        }
+        if let Some(rec) = flight.as_ref().and_then(|f| f.record) {
+            afters.push(After::RecordDone(rec));
         }
         Route::Observed
     };
@@ -862,7 +950,12 @@ pub(super) fn cancel(inner: &Arc<Inner>) -> Result<(), PtyError> {
         st.turn.hold = Some(Hold {
             cancelled_at: inner.clock.now(),
             synthetic_end: false,
-            answered: false,
+            answered: None,
+            kill_point: false,
+            escalation: Escalation::NotYet,
+            checked: false,
+            patrolled_at: None,
+            confirmed: false,
         });
         // ADR-0475 decision 14: every open permission request is answered before `session/cancel` goes on the wire.
         permission::cancel_all(inner, &mut st);
@@ -873,19 +966,14 @@ pub(super) fn cancel(inner: &Arc<Inner>) -> Result<(), PtyError> {
     Ok(())
 }
 
-/// What the barrier before the next prompt after a cancelled turn found.
-pub(super) enum Barrier {
-    /// This link sweeps nothing: the hold closes on the prompt response alone.
-    NoSweep,
-}
-
-/// The barrier before the next prompt after a cancelled turn — U3 plugs the leftover sweep in here (ADR-0475 decision 15).
-fn barrier_before_next_prompt(_inner: &Inner) -> Barrier {
-    Barrier::NoSweep
-}
-
 enum HoldStep {
+    KillPoint(Instant),
     SyntheticEnd,
+    Escalate(Instant),
+    Check(Instant),
+    Patrol(Instant),
+    Decide(Instant),
+    Replace(Instant),
     Close,
     Restart,
 }
@@ -898,12 +986,53 @@ pub(super) fn tick(inner: &Inner, st: &mut State) {
 }
 
 /// Whether the hold thread stops: the link closed or the agent is retiring (a stop wins over every hold step).
-fn stopped(inner: &Inner, st: &State) -> bool {
+pub(super) fn stopped(inner: &Inner, st: &State) -> bool {
     st.closed || st.ending || inner.retiring.load(Ordering::Acquire)
 }
 
-/// The hold thread after ready: the cancel timeline — the synthetic end, the hold's close, the restart at
-///   [`RESTART_AFTER`] — until the link closes or the agent retires.
+/// The step due for `hold` now — a window found unproven first (it is replaced at once), then the response, then the timeline in
+///   order; the sweep's steps only where it runs.
+fn due(inner: &Inner, hold: &Hold, now: Instant) -> Option<HoldStep> {
+    let at = hold.cancelled_at;
+    let since = now.saturating_duration_since(at);
+    if inner.sweep_on && hold.escalation == Escalation::Unproven {
+        return Some(HoldStep::Replace(at));
+    }
+    if hold.answered.is_some() {
+        return Some(HoldStep::Close);
+    }
+    if inner.sweep_on && !hold.kill_point && since >= KILL_POINT_AFTER {
+        return Some(HoldStep::KillPoint(at));
+    }
+    if !hold.synthetic_end && since >= SYNTHETIC_END_AFTER {
+        return Some(HoldStep::SyntheticEnd);
+    }
+    if inner.sweep_on {
+        match hold.escalation {
+            Escalation::NotYet if since >= ESCALATE_AFTER => return Some(HoldStep::Escalate(at)),
+            Escalation::Proven if !hold.checked && since >= REPLACE_AFTER => {
+                return Some(HoldStep::Check(at))
+            }
+            Escalation::Proven if hold.checked && !hold.confirmed && since >= CLEANUP_DEADLINE => {
+                return Some(HoldStep::Decide(at))
+            }
+            // One pass per [`HOLD_POLL`] of the link's clock until the cleanup deadline.
+            Escalation::Proven
+                if hold.checked
+                    && since < CLEANUP_DEADLINE
+                    && hold.patrolled_at.is_none_or(|last| now >= last + HOLD_POLL) =>
+            {
+                return Some(HoldStep::Patrol(at))
+            }
+            _ => {}
+        }
+    }
+    (since >= RESTART_AFTER).then_some(HoldStep::Restart)
+}
+
+/// The hold thread after ready: the cancel timeline (ADR-0475 decision 14) — the kill point, the synthetic end, the escalation from
+///   5 s, the 7 s check and the tree replacement of a window not proven clean, the passes until the cleanup deadline and its decision, the hold's
+///   close through the barrier, the restart at [`RESTART_AFTER`] — until the link closes or the agent retires.
 pub(super) fn hold_loop(inner: &Arc<Inner>) {
     loop {
         let step = {
@@ -912,17 +1041,13 @@ pub(super) fn hold_loop(inner: &Arc<Inner>) {
                 if stopped(inner, &st) {
                     return;
                 }
-                if let Some(hold) = &st.turn.hold {
-                    let now = inner.clock.now();
-                    if hold.answered {
-                        break HoldStep::Close;
-                    }
-                    if !hold.synthetic_end && now >= hold.cancelled_at + SYNTHETIC_END_AFTER {
-                        break HoldStep::SyntheticEnd;
-                    }
-                    if now >= hold.cancelled_at + RESTART_AFTER {
-                        break HoldStep::Restart;
-                    }
+                if let Some(step) = st
+                    .turn
+                    .hold
+                    .as_ref()
+                    .and_then(|hold| due(inner, hold, inner.clock.now()))
+                {
+                    break step;
                 }
                 tick(inner, &mut st);
                 #[cfg(test)]
@@ -933,11 +1058,128 @@ pub(super) fn hold_loop(inner: &Arc<Inner>) {
             }
         };
         match step {
+            HoldStep::KillPoint(at) => {
+                sweep::kill_point(inner);
+                update_hold(inner, at, |hold| hold.kill_point = true);
+            }
             HoldStep::SyntheticEnd => synthetic_end(inner),
+            HoldStep::Escalate(at) => {
+                // ADR-0475 decision 15: passes over the window so far; a member not gone by 7 s is a gap.
+                let by = at + REPLACE_AFTER;
+                let proof = sweep::run(
+                    inner,
+                    Bounds {
+                        kill_by: by,
+                        deadline: by,
+                        late_passes: 0,
+                        kill: true,
+                    },
+                );
+                note_escalation(inner, at, proof);
+            }
+            HoldStep::Check(at) => {
+                // No kill, and at most one fresh pass past 7 s: a turn-born member alive, or any gap, replaces the tree.
+                let by = at + REPLACE_AFTER;
+                let proof = sweep::run(
+                    inner,
+                    Bounds {
+                        kill_by: by,
+                        deadline: by,
+                        late_passes: 1,
+                        kill: false,
+                    },
+                );
+                match proof {
+                    Proof::Proven => update_hold(inner, at, |hold| hold.checked = true),
+                    Proof::Unproven(_) => {
+                        update_hold(inner, at, |hold| hold.escalation = Escalation::Unproven)
+                    }
+                    Proof::Stopped => {}
+                }
+            }
+            HoldStep::Patrol(at) => patrol(inner, at),
+            HoldStep::Decide(at) => decide(inner, at),
+            HoldStep::Replace(at) => replace_tree(inner, at + CLEANUP_DEADLINE),
             HoldStep::Close => close_hold(inner),
-            HoldStep::Restart => session::restart(inner, super::link::RESTART_CONFIRM_WAIT),
+            HoldStep::Restart => session::restart(inner, inner.clock.now() + RESTART_CONFIRM_WAIT),
         }
     }
+}
+
+/// Changes the hold of the cancel at `at`, if it is still the open one.
+fn update_hold(inner: &Inner, at: Instant, change: impl FnOnce(&mut Hold)) {
+    let mut st = sync::lock(&inner.state);
+    if let Some(hold) = st.turn.hold.as_mut().filter(|h| h.cancelled_at == at) {
+        change(hold);
+    }
+}
+
+fn note_escalation(inner: &Inner, at: Instant, proof: Proof) {
+    let escalation = match proof {
+        Proof::Proven => Escalation::Proven,
+        Proof::Unproven(_) => Escalation::Unproven,
+        Proof::Stopped => return,
+    };
+    update_hold(inner, at, |hold| hold.escalation = escalation);
+}
+
+/// Between a clean 7 s check and the cleanup deadline, with the hold open: a pass that kills and waits like the barrier's, bounded
+///   at cancel + 10 s — it covers births the record missed (a full record, a lost join; TRD §7.3: the reconcile kills what it sees).
+///   Its outcome decides nothing: the decision is taken at the deadline ([`decide`]).
+fn patrol(inner: &Arc<Inner>, at: Instant) {
+    let now = inner.clock.now();
+    update_hold(inner, at, |hold| hold.patrolled_at = Some(now));
+    let by = at + CLEANUP_DEADLINE;
+    let proof = sweep::run(
+        inner,
+        Bounds {
+            kill_by: by,
+            deadline: by,
+            late_passes: 0,
+            kill: true,
+        },
+    );
+    if let Proof::Unproven(gap) = proof {
+        tracing::debug!(agent = %inner.core().id(), gap = gap.label(), "acp: a pass before the cleanup deadline was unproven");
+    }
+}
+
+/// The cleanup deadline with the hold open after a clean 7 s check (TRD §7.2, 10 s): one pass that kills nothing decides — no
+///   turn-born member of the window alive and no gap confirms the cleanup (the kill on arrival goes on covering later births until
+///   the hold closes); anything else ends the link.
+fn decide(inner: &Arc<Inner>, at: Instant) {
+    let by = at + CLEANUP_DEADLINE;
+    let proof = sweep::run(
+        inner,
+        Bounds {
+            kill_by: by,
+            deadline: by,
+            late_passes: 0,
+            kill: false,
+        },
+    );
+    match proof {
+        Proof::Proven => update_hold(inner, at, |hold| hold.confirmed = true),
+        Proof::Unproven(gap) => terminal_teardown(
+            inner,
+            format!(
+                "the cancelled turn's cleanup was not confirmed by its deadline: {}",
+                gap.label()
+            ),
+        ),
+        Proof::Stopped => {}
+    }
+}
+
+/// A window not proven clean: the tree is replaced (ADR-0475 decision 15), its old group confirmed gone by `confirm_by` on the
+///   link's clock; the replacement closes the hold.
+fn replace_tree(inner: &Arc<Inner>, confirm_by: Instant) {
+    tracing::warn!(
+        agent = %inner.core().id(),
+        confirm_ms = confirm_by.saturating_duration_since(inner.clock.now()).as_millis() as u64,
+        "acp: cancelled turn not proven clean; replacing the adapter tree"
+    );
+    session::restart(inner, confirm_by);
 }
 
 /// A restart's last step, under the lane and the state lock. A stop, a close or the pump's end that came first abandons it
@@ -977,7 +1219,11 @@ pub(super) fn finish_restart(inner: &Arc<Inner>, deadline: Instant) -> Result<bo
             }
             delivered
         });
-        if hold.as_ref().is_some_and(|h| !h.synthetic_end) {
+        // A response that came first already ended the turn for the UI.
+        if hold
+            .as_ref()
+            .is_some_and(|h| !h.synthetic_end && h.answered.is_none())
+        {
             inner.emit(lane.mapper.synthetic_end(), Route::Unobserved);
         }
         uncontained(|| {
@@ -1002,6 +1248,22 @@ pub(super) fn finish_restart(inner: &Arc<Inner>, deadline: Instant) -> Result<bo
     Ok(true)
 }
 
+/// The barrier of the cancel at `at` whose response arrived at `answered` (the window's close, not when the barrier starts):
+///   (its passes' bound, a replacement's confirmation deadline). A response before cancel + 7 s bounds the passes there, leaving
+///   the replacement until cancel + 10 s; one before cancel + 10 s gets cancel + 10 s for both. A later one bounds its passes
+///   [`LATE_BARRIER`] from its arrival, and a replacement it needs gets its own deadline (`None`): its start + [`RESTART_CONFIRM_WAIT`]
+///   (TRD §7.4 step 2).
+pub(super) fn barrier_bounds(at: Instant, answered: Instant) -> (Instant, Option<Instant>) {
+    let cleanup = at + CLEANUP_DEADLINE;
+    if answered < at + REPLACE_AFTER {
+        (at + REPLACE_AFTER, Some(cleanup))
+    } else if answered < cleanup {
+        (cleanup, Some(cleanup))
+    } else {
+        (answered + LATE_BARRIER, None)
+    }
+}
+
 /// 5 s without the response: the UI-only `TurnEnd Interrupted`, without turn observation; queued inputs and mail stay held.
 ///   Emitted holding the state lock as well, so a stop cannot land between the check and the emit.
 fn synthetic_end(inner: &Arc<Inner>) {
@@ -1012,7 +1274,7 @@ fn synthetic_end(inner: &Arc<Inner>) {
             return;
         }
         match st.turn.hold.as_mut() {
-            Some(hold) if !hold.answered && !hold.synthetic_end => {
+            Some(hold) if hold.answered.is_none() && !hold.synthetic_end => {
                 hold.synthetic_end = true;
                 inner.emit(lane.mapper.synthetic_end(), Route::Unobserved);
             }
@@ -1022,11 +1284,45 @@ fn synthetic_end(inner: &Arc<Inner>) {
     tracing::info!(agent = %inner.core().id(), "acp: cancelled turn ended for the UI; hold kept");
 }
 
-/// The response arrived: the barrier, then — unless the link closed or the agent retires — the end fold through the door (it
-///   neither sets nor clears the stall and rings the doorbell) and the queue continues.
+/// The response arrived: the barrier (ADR-0475 decision 15) — the response is the kill point if 3 s had not passed, then passes
+///   over the closed window, bounded by [`barrier_bounds`]; a window not proven clean replaces the tree, which closes the hold.
+///   Then — unless the link closed or the agent retires — the record is dropped, the end fold goes through the door (it neither
+///   sets nor clears the stall and rings the doorbell) and the queue continues.
 fn close_hold(inner: &Arc<Inner>) {
-    match barrier_before_next_prompt(inner) {
-        Barrier::NoSweep => {}
+    let Some((at, kill_point, answered)) = sync::lock(&inner.state)
+        .turn
+        .hold
+        .as_ref()
+        .map(|h| (h.cancelled_at, h.kill_point, h.answered))
+    else {
+        return;
+    };
+    if inner.sweep_on {
+        if !kill_point {
+            sweep::kill_point(inner);
+        }
+        let (bound, confirm_by) = barrier_bounds(at, answered.unwrap_or_else(|| inner.clock.now()));
+        let proof = sweep::run(
+            inner,
+            Bounds {
+                kill_by: bound,
+                deadline: bound,
+                late_passes: 0,
+                kill: true,
+            },
+        );
+        match proof {
+            Proof::Proven => {}
+            Proof::Unproven(_) => {
+                let confirm_by =
+                    confirm_by.unwrap_or_else(|| inner.clock.now() + RESTART_CONFIRM_WAIT);
+                replace_tree(inner, confirm_by);
+                return;
+            }
+            Proof::Stopped => return,
+        }
+        // Before the fold: no next prompt (and so no next record) can start while the hold stands.
+        sweep::end_record(inner, None);
     }
     let cancelled_at = {
         let _lane = sync::lock(&inner.lane);

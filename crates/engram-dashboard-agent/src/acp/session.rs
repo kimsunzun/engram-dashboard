@@ -37,6 +37,7 @@ use super::schema::{
     SetConfigOptionRequest, SetConfigOptionResponse, SystemPrompt, ToolCallContent, ToolCallStatus,
     PROTOCOL_VERSION,
 };
+use super::sweep::{self, Watch};
 use super::turn::{self, NotReady, HOLD_POLL};
 use crate::launch::{
     escape_controls, Notice, ACP_INSTRUCTIONS_DEFERRED, ACP_NO_SYSTEM_PROMPT,
@@ -122,6 +123,8 @@ pub(super) fn run(inner: &Arc<Inner>) -> bool {
                 .now()
                 .saturating_duration_since(started)
                 .as_millis() as u64;
+            // ADR-0475 decision 15: what is alive when the link reports ready is the exempt set (a).
+            sweep::exempt_at_ready(inner);
             #[cfg(test)]
             if let Some(seam) = sync::lock(&inner.seams.before_ready_locks).as_ref() {
                 seam();
@@ -558,6 +561,8 @@ fn wait_attach(inner: &Inner, attach: &str, deadline: Instant) -> Result<(), Fai
 struct Held {
     /// The old group between its removal from the slot and its confirmation (step 2).
     old: Option<GroupOwner>,
+    /// The old group's sweep watch — its pinned CLI goes to the confirmation.
+    old_watch: Option<Arc<Watch>>,
     /// The new group was published into the slot (step 4).
     published: bool,
 }
@@ -575,14 +580,15 @@ impl Drop for Restarting<'_> {
     }
 }
 
-/// The link restart on the hold thread — 35 s after a cancel without a response, or the tree replacement of the barrier (U3
-///   calls it with the time left until its deadline on the link's clock as `confirm_within`). Same transport, session, epoch
+/// The link restart on the hold thread — 35 s after a cancel without a response, or the tree replacement of the sweep (called
+///   with the cancel's cleanup deadline). Step 2 confirms the old group gone by `confirm_by` on the link's clock, an absolute
+///   deadline the terminate does not extend. Same transport, session, epoch
 ///   and sinks; the next generation gets a new adapter. It starts only while the link is open, not ending and not retiring. A
 ///   stop, a close or the pump's end at any step abandons it; any other failure, a panic in its steps included, ends the link
 ///   through the terminal teardown with the reason. A restart that does not succeed terminates and confirms every adapter group
 ///   it holds or published before it clears `restarting`, and the pump does not finish before that (`link::wait_restart_left`).
 // ADR-0475 decision 16
-pub(super) fn restart(inner: &Arc<Inner>, confirm_within: Duration) {
+pub(super) fn restart(inner: &Arc<Inner>, confirm_by: Instant) {
     let agent = inner.core().id();
     #[cfg(test)]
     {
@@ -606,7 +612,7 @@ pub(super) fn restart(inner: &Arc<Inner>, confirm_within: Duration) {
     tracing::warn!(%agent, gen, "acp: link restart");
     let mut held = Held::default();
     let outcome = contain(AssertUnwindSafe(|| {
-        restart_steps(inner, gen, confirm_within, &mut held)
+        restart_steps(inner, gen, confirm_by, &mut held)
     }));
     match outcome {
         Ok(Ok(true)) => tracing::warn!(%agent, gen, "acp: link restart done"),
@@ -637,12 +643,17 @@ fn end_held(inner: &Inner, held: &mut Held) {
     if let Some(seam) = sync::lock(&inner.seams.before_end_held).as_ref() {
         seam();
     }
-    let mut groups: Vec<GroupOwner> = held.old.take().into_iter().collect();
+    let old_cli = sweep::cli_of(held.old_watch.take().as_ref());
+    let mut groups: Vec<(GroupOwner, Option<Arc<super::births::Birth>>)> =
+        held.old.take().map(|g| (g, old_cli)).into_iter().collect();
     if std::mem::take(&mut held.published) {
-        groups.extend(sync::lock(&inner.group).take());
+        let new_cli = sweep::current_cli(inner);
+        groups.extend(sync::lock(&inner.group).take().map(|g| (g, new_cli)));
     }
-    for group in groups {
-        if !terminate_and_confirm(inner, &group, RESTART_CONFIRM_WAIT, None) {
+    for (group, cli) in groups {
+        let cli = cli.as_deref().and_then(|b| b.pin.member());
+        let by = inner.clock.now() + RESTART_CONFIRM_WAIT;
+        if !terminate_and_confirm(inner, &group, by, None, cli) {
             tracing::warn!(agent = %inner.core().id(), "acp: adapter tree of an unfinished restart not confirmed gone");
             sync::lock(&inner.group).get_or_insert(group);
         }
@@ -653,15 +664,17 @@ fn end_held(inner: &Inner, held: &mut Held) {
 fn restart_steps(
     inner: &Arc<Inner>,
     gen: u64,
-    confirm_within: Duration,
+    confirm_by: Instant,
     held: &mut Held,
 ) -> Result<bool, String> {
     // Step 2: no second adapter on this session before the platform confirms the old tree gone.
     held.old = sync::lock(&inner.group).take();
+    held.old_watch = sync::lock(&inner.sweep).take();
     let Some(old) = held.old.as_ref() else {
         // A terminal teardown took the group and ends it.
         return Ok(false);
     };
+    let old_cli = sweep::cli_of(held.old_watch.as_ref());
     #[cfg(test)]
     let seam = sync::lock(&inner.seams.restart_confirm);
     #[cfg(test)]
@@ -670,10 +683,17 @@ fn restart_steps(
         .map(|f| f as &dyn Fn() -> std::io::Result<bool>);
     #[cfg(not(test))]
     let seam = None;
-    if !terminate_and_confirm(inner, old, confirm_within, seam) {
+    if !terminate_and_confirm(
+        inner,
+        old,
+        confirm_by,
+        seam,
+        old_cli.as_deref().and_then(|b| b.pin.member()),
+    ) {
         return Err("the old adapter tree was not confirmed gone".to_owned());
     }
     held.old = None;
+    held.old_watch = None;
     #[cfg(test)]
     if let Some(seam) = sync::lock(&inner.seams.before_respawn).as_ref() {
         seam();
@@ -689,10 +709,13 @@ fn restart_steps(
     if !respawn(inner, gen, &mut held.published)? {
         return Ok(false);
     }
-    // Step 5 (U3): the births watch and the exempt set of the new group.
+    // Step 5: the births watch of the new group; its exempt set is what is alive once the handshake passed (its ready).
+    let root_pid = sync::lock(&inner.child).id();
+    sweep::open_current(inner, root_pid);
     // Step 6.
     let deadline = inner.clock.now() + ACP_HANDSHAKE_BUDGET;
     handshake(inner, inner.plan.clone(), deadline, Mode::Restart).map_err(|f| f.reason)?;
+    sweep::exempt_at_ready(inner);
     #[cfg(test)]
     if let Some(seam) = sync::lock(&inner.seams.before_restart_ready).as_ref() {
         seam();

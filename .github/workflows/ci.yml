@@ -1570,6 +1570,7 @@ jobs:
           actual=$(os_cfg_files crates src-tauri -g '*.rs' -g '!crates/engram-dashboard-platform/**') || { echo "FAIL — rg errored"; exit 1; }
           expected=$(sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' <<'OS_CFG_FILES' | LC_ALL=C sort
           # test branches only
+          crates/engram-dashboard-agent/src/acp/tests.rs
           crates/engram-dashboard-agent/src/backend/claude/leftover.rs
           crates/engram-dashboard-agent/src/backend/claude/mod.rs
           crates/engram-dashboard-agent/src/backend/codex/cmdline.rs

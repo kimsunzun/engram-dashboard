@@ -250,6 +250,11 @@ pub fn spawn_program(tag: &str, program: &Path, args: &[&str]) -> Value {
     json!({ "do": "spawn", "tag": tag, "program": program.to_string_lossy(), "args": args })
 }
 
+/// Spawns `program` with `args`; a failed spawn is reported on stderr instead of ending the fake.
+pub fn try_spawn_program(tag: &str, program: &Path, args: &[&str]) -> Value {
+    json!({ "do": "try_spawn", "tag": tag, "program": program.to_string_lossy(), "args": args })
+}
+
 /// Spawns the fake as a plan child; `note` = words added to its command line and ignored.
 pub fn spawn_plan(tag: &str, plan: Value, note: &[&str]) -> Value {
     json!({ "do": "spawn", "tag": tag, "plan": plan, "note": note })

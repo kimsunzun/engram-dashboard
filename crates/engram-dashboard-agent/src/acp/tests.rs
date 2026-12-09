@@ -28,6 +28,7 @@ use super::link::{
 use super::map::{classify_turn, InputTokens};
 use super::schema::RequestPermissionRequest;
 use super::session::ACP_HANDSHAKE_BUDGET;
+use super::sweep::LaunchRoles;
 use super::turn::{FirstTurnEvidence, RESTART_AFTER};
 use super::worker::LinkGuest;
 use super::MARKER;
@@ -267,6 +268,7 @@ fn base_launch(dir: &Scratch) -> AcpLaunch {
             config_options: Vec::new(),
             system_prompt: None,
             mcp: None,
+            roles: LaunchRoles::default(),
         },
         resume: None,
         instructions_changed: false,
@@ -4590,4 +4592,938 @@ fn an_over_long_request_id_from_the_retired_adapter_does_not_end_the_restart() {
         turn_ends(e).contains(&TurnOutcome::Completed)
     });
     assert!(!h.turn(|s| s.closed));
+}
+
+// ── Leftover sweep (U3) ─────────────────────────────────────────────────────────────
+
+/// A plan child the fake starts that lives for a minute; `note` words go on its command line.
+#[cfg(windows)]
+fn long_child(tag: &str, note: &[&str]) -> Value {
+    spawn_plan(tag, plan(60_000, Vec::new()), note)
+}
+
+/// The fake binary itself, started as a program child that sleeps a minute; a kill while it is being created fails the spawn,
+///   which the fake reports and survives.
+#[cfg(windows)]
+fn long_program(tag: &str) -> Value {
+    let program = locate_bin("engram-fake-acp").expect("the fake ACP agent bin");
+    try_spawn_program(
+        tag,
+        &program,
+        &["--child", r#"{"sleep_ms":60000,"children":[]}"#],
+    )
+}
+
+/// The processes the fake reported starting (`fake-acp: pid <tag> <pid> <start>` on its stderr): tag → (pid, start time).
+#[cfg(windows)]
+fn spawned(h: &Harness) -> std::collections::HashMap<String, (u32, u64)> {
+    h.core
+        .diagnostic_tail()
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split("fake-acp: pid ").nth(1)?.split_whitespace();
+            let tag = words.next()?.to_owned();
+            let pid = words.next()?.parse().ok()?;
+            let start = words.next()?.parse().ok()?;
+            Some((tag, (pid, start)))
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn wait_spawned(h: &Harness, tags: &[&str]) -> std::collections::HashMap<String, (u32, u64)> {
+    assert!(
+        wait_until(GUARD, || tags.iter().all(|t| spawned(h).contains_key(*t))),
+        "{tags:?} not reported: {}",
+        h.core.diagnostic_tail()
+    );
+    spawned(h)
+}
+
+#[cfg(windows)]
+fn running((pid, start): (u32, u64)) -> bool {
+    engram_dashboard_platform::process::presence(pid, start)
+        == engram_dashboard_platform::process::Presence::Alive
+}
+
+#[cfg(windows)]
+fn current_watch(h: &Harness) -> Arc<super::sweep::Watch> {
+    sync::lock(&h.link.inner().sweep)
+        .clone()
+        .expect("the sweep runs on this platform")
+}
+
+/// Counts the sweep's kills of processes whose command line holds `word`, and spares them.
+#[cfg(windows)]
+fn spare(h: &Harness, word: &'static str) -> Arc<AtomicUsize> {
+    let spared = Arc::new(AtomicUsize::new(0));
+    let count = spared.clone();
+    *sync::lock(&current_watch(h).spare) = Some(Box::new(move |facts| {
+        let hit = facts.cmdline.contains(word);
+        if hit {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        hit
+    }));
+    spared
+}
+
+/// The link clock's now.
+#[cfg(windows)]
+fn link_now(clock: &ManualClock) -> Instant {
+    engram_dashboard_base::time::Clock::now(clock)
+}
+
+/// Moves the link clock forward by `step` every 10 ms of real time until dropped — a clock that runs on through the timeline
+///   instead of stopping at one of its points.
+#[cfg(windows)]
+struct Ticker {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl Ticker {
+    fn start(h: &Harness, step: Duration) -> Self {
+        let clock = h.clock.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            while !stopped.load(Ordering::SeqCst) {
+                clock.advance(step);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Ticker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// A link-clock instant a seam records.
+#[cfg(windows)]
+type Stamp = Arc<Mutex<Option<Instant>>>;
+
+/// When a restart's old group was confirmed gone, and whether the survivor still ran then.
+#[cfg(windows)]
+type Confirmed = Arc<Mutex<Option<(Instant, bool)>>>;
+
+/// Records, on the link clock, when the next restart starts and when its old group was confirmed gone (with whether `survivor`
+///   still ran then).
+#[cfg(windows)]
+fn watch_replacement(h: &Harness, survivor: (u32, u64)) -> (Stamp, Confirmed) {
+    let started: Stamp = Arc::default();
+    let confirmed: Confirmed = Arc::default();
+    {
+        let (clock, started) = (h.clock.clone(), started.clone());
+        *sync::lock(&h.link.inner().seams.before_restart_check) = Some(Box::new(move || {
+            started.lock().unwrap().get_or_insert(link_now(&clock));
+        }));
+    }
+    {
+        let (clock, confirmed) = (h.clock.clone(), confirmed.clone());
+        *sync::lock(&h.link.inner().seams.before_respawn) = Some(Box::new(move || {
+            *confirmed.lock().unwrap() = Some((link_now(&clock), running(survivor)));
+        }));
+    }
+    (started, confirmed)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_cancel_kills_the_turns_children_and_grandchildren_before_the_next_prompt() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = Script::new()
+        .handshake(caps_load(), "s")
+        .on_nth(
+            "session/prompt",
+            1,
+            vec![
+                spawn_plan(
+                    "tool",
+                    plan(60_000, vec![plan_child("grand", plan(60_000, Vec::new()))]),
+                    &[],
+                ),
+                update(message_chunk(json!("spawned"))),
+                wait_for("session/cancel", 1),
+                wait_file(&gate),
+                respond_to("session/prompt", prompt_result("cancelled", None)),
+            ],
+        )
+        .on("session/prompt", ok_turn());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    h.user("A");
+    h.wait_events("the turn spawned", |e| {
+        texts(e).contains(&"spawned".to_owned())
+    });
+    let pids = wait_spawned(&h, &["tool", "grand"]);
+    assert!(running(pids["tool"]) && running(pids["grand"]));
+    h.link.interrupt().unwrap();
+    h.wait_sent("session/cancel", 1);
+    h.user("B");
+    assert!(
+        running(pids["tool"]) && running(pids["grand"]),
+        "killed before the kill point"
+    );
+    h.open_gate(&gate);
+    h.wait_sent("session/prompt", 2);
+    assert!(
+        !running(pids["tool"]) && !running(pids["grand"]),
+        "the next prompt went with a turn-born process alive"
+    );
+    h.wait_events("B's turn ends", |e| turn_ends(e).len() == 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_exempt_cli_and_a_cli_child_born_mid_turn_survive_a_cancel_and_a_tool_child_does_not() {
+    const CLI_WORD: &str = "engram-cli-u3";
+    let program = locate_bin("engram-fake-acp").expect("the fake ACP agent bin");
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_load()))])
+        .on(
+            "session/new",
+            vec![
+                long_child("cli", &[CLI_WORD]),
+                respond(new_session_result("s")),
+            ],
+        )
+        .on_nth(
+            "session/prompt",
+            1,
+            vec![
+                long_child("cli2", &[CLI_WORD]),
+                long_child("tool", &[]),
+                update(message_chunk(json!("spawned"))),
+                wait_for("session/cancel", 1),
+                wait_file(&gate),
+                respond_to("session/prompt", prompt_result("cancelled", None)),
+            ],
+        )
+        .on("session/prompt", ok_turn());
+    let h = Harness::start(dir, script, true, |l| {
+        l.chat.roles = LaunchRoles {
+            adapter: true,
+            cli: Some(super::sweep::CliMatch {
+                image: program.to_string_lossy().into_owned(),
+                args: vec![CLI_WORD.to_owned()],
+                script: None,
+                named_as: Vec::new(),
+            }),
+        };
+    });
+    h.ready_and_idle();
+    h.user("A");
+    h.wait_events("the turn spawned", |e| {
+        texts(e).contains(&"spawned".to_owned())
+    });
+    let pids = wait_spawned(&h, &["cli", "cli2", "tool"]);
+    h.link.interrupt().unwrap();
+    h.wait_sent("session/cancel", 1);
+    h.user("B");
+    h.open_gate(&gate);
+    h.wait_sent("session/prompt", 2);
+    assert!(!running(pids["tool"]), "the tool child outlived the cancel");
+    assert!(running(pids["cli"]), "the CLI alive at ready was swept");
+    assert!(
+        running(pids["cli2"]),
+        "the adapter's CLI child born mid-turn was swept"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_birth_after_the_kill_point_is_killed_on_arrival() {
+    let dir = Scratch::new();
+    let (gate, release) = (dir.path("gate"), dir.path("release"));
+    let script = Script::new()
+        .handshake(caps_load(), "s")
+        .on_nth(
+            "session/prompt",
+            1,
+            vec![
+                update(message_chunk(json!("running"))),
+                wait_for("session/cancel", 1),
+                wait_file(&gate),
+                long_program("late"),
+                wait_file(&release),
+                respond_to("session/prompt", prompt_result("cancelled", None)),
+            ],
+        )
+        .on("session/prompt", ok_turn());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    h.user("A");
+    h.wait_events("the turn runs", |e| {
+        texts(e).contains(&"running".to_owned())
+    });
+    h.link.interrupt().unwrap();
+    h.wait_sent("session/cancel", 1);
+    h.clock.advance(super::turn::KILL_POINT_AFTER);
+    assert!(wait_until(GUARD, || h.turn(|s| s.turn.kill_point_passed())));
+    h.open_gate(&gate);
+    // Killed right as it joined the group: either its spawn failed under it, or it started and died.
+    assert!(
+        wait_until(GUARD, || h
+            .core
+            .diagnostic_tail()
+            .contains("fake-acp: spawn failed late")
+            || spawned(&h).contains_key("late")),
+        "the late spawn never finished: {}",
+        h.core.diagnostic_tail()
+    );
+    match spawned(&h).get("late") {
+        Some(&late) => {
+            // The clock stays at the kill point and the response has not come: only the kill on arrival can end it.
+            assert!(
+                wait_until(GUARD, || !running(late)),
+                "a birth after the kill point lived on"
+            );
+            eprintln!("late: started, then killed on arrival");
+        }
+        None => eprintln!("late: its spawn failed under the kill on arrival"),
+    }
+    assert!(h.turn(|s| s.turn.holding()));
+    h.open_gate(&release);
+    h.user("B");
+    h.wait_events("B's turn ends", |e| turn_ends(e).len() == 2);
+}
+
+/// A first adapter whose prompt starts a process the sweep cannot end (`spared-u3`) and never answers; a restarted one starts
+///   a tool child on its prompt and answers the cancel once `gate` opens.
+#[cfg(windows)]
+fn silent_with_a_survivor(dir: &Scratch, gate: &Path) -> Script {
+    let first = dir.path("first-prompt");
+    Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_both()))])
+        .on("session/new", vec![respond(new_session_result("s"))])
+        .on("session/resume", vec![respond(json!({}))])
+        .on(
+            "session/prompt",
+            vec![claim(
+                &first,
+                vec![
+                    long_child("survivor", &["spared-u3"]),
+                    update(message_chunk(json!("old"))),
+                ],
+                vec![
+                    long_child("tool2", &[]),
+                    update(message_chunk(json!("spawned2"))),
+                    wait_for("session/cancel", 1),
+                    wait_file(gate),
+                    respond_to("session/prompt", prompt_result("cancelled", None)),
+                ],
+            )],
+        )
+}
+
+/// Sends a prompt, cancels it, and moves the clock through the kill point and the escalation's start to its kill wait.
+#[cfg(windows)]
+fn cancel_into_the_escalation(h: &Harness, spared: &AtomicUsize) {
+    h.user("A");
+    h.wait_events("the first turn runs", |e| {
+        texts(e).contains(&"old".to_owned())
+    });
+    wait_spawned(h, &["survivor"]);
+    h.link.interrupt().unwrap();
+    h.wait_sent("session/cancel", 1);
+    h.clock.advance(super::turn::KILL_POINT_AFTER);
+    assert!(
+        wait_until(GUARD, || spared.load(Ordering::SeqCst) == 1),
+        "the kill point did not try"
+    );
+    h.clock
+        .advance(super::turn::ESCALATE_AFTER - super::turn::KILL_POINT_AFTER);
+    // The escalation's own kill: from here it waits for the survivor until 7 s.
+    assert!(
+        wait_until(GUARD, || spared.load(Ordering::SeqCst) == 2),
+        "the escalation did not try"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_member_surviving_to_seven_seconds_while_the_prompt_stays_silent_replaces_the_tree() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = silent_with_a_survivor(&dir, &gate);
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let spared = spare(&h, "spared-u3");
+    cancel_into_the_escalation(&h, &spared);
+    let cancelled = link_now(&h.clock) - super::turn::ESCALATE_AFTER;
+    let survivor = spawned(&h)["survivor"];
+    let (started, confirmed) = watch_replacement(&h, survivor);
+    assert_eq!(
+        h.link.inner().seams.restart_attempts.load(Ordering::SeqCst),
+        0,
+        "replaced before 7 s"
+    );
+    // The clock runs on from 5 s; the replacement confirms the old group by the absolute deadline on it.
+    let ticker = Ticker::start(&h, Duration::from_millis(20));
+    assert!(wait_until(GUARD, || h.turn(|s| s.gen == 2
+        && s.phase == Phase::Ready
+        && !s.turn.holding())));
+    drop(ticker);
+    assert_eq!(restarts_done(&h), 1);
+    let started = started.lock().unwrap().expect("a replacement");
+    assert!(
+        started >= cancelled + super::turn::REPLACE_AFTER,
+        "replaced before 7 s"
+    );
+    let (confirmed_at, survivor_ran) = confirmed.lock().unwrap().expect("a confirmed old group");
+    assert!(
+        confirmed_at < cancelled + super::turn::CLEANUP_DEADLINE,
+        "the old group was confirmed gone only after cancel + 10 s"
+    );
+    assert!(
+        !survivor_ran,
+        "the next adapter was spawned while a descendant of the old one lived"
+    );
+    assert!(!running(survivor));
+
+    // The next generation sweeps with its own watch.
+    h.user("B");
+    h.wait_events("the second turn spawned", |e| {
+        texts(e).contains(&"spawned2".to_owned())
+    });
+    let tool2 = wait_spawned(&h, &["tool2"])["tool2"];
+    h.link.interrupt().unwrap();
+    h.wait_sent("session/cancel", 2);
+    h.open_gate(&gate);
+    assert!(wait_until(GUARD, || !h.turn(|s| s.turn.holding())));
+    assert!(!running(tool2), "the restarted generation did not sweep");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_replacement_the_platform_cannot_confirm_ends_the_link_without_a_spawn() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = silent_with_a_survivor(&dir, &gate);
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let spared = spare(&h, "spared-u3");
+    *sync::lock(&h.link.inner().seams.restart_confirm) = Some(Box::new(|| {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }));
+    cancel_into_the_escalation(&h, &spared);
+    h.clock
+        .advance(super::turn::REPLACE_AFTER - super::turn::ESCALATE_AFTER);
+    assert_eq!(
+        h.failed_status(),
+        "the link restart failed: the old adapter tree was not confirmed gone"
+    );
+    assert_eq!(
+        h.sent("initialize").len(),
+        1,
+        "a second adapter was spawned"
+    );
+}
+
+/// A first adapter whose prompt starts a process the sweep cannot end (`spared-u3`) and answers the cancel once `gate` opens,
+///   then — once `after` opens — starts `after` itself; a restarted one answers every prompt.
+#[cfg(windows)]
+fn answered_with_a_survivor(dir: &Scratch, gate: &Path, after: &Path) -> Script {
+    let first = dir.path("first-prompt");
+    Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_both()))])
+        .on("session/new", vec![respond(new_session_result("s"))])
+        .on("session/resume", vec![respond(json!({}))])
+        .on(
+            "session/prompt",
+            vec![claim(
+                &first,
+                vec![
+                    long_child("survivor", &["spared-u3"]),
+                    update(message_chunk(json!("old"))),
+                    wait_for("session/cancel", 1),
+                    wait_file(gate),
+                    respond_to("session/prompt", prompt_result("cancelled", None)),
+                    wait_file(after),
+                    long_child("after", &[]),
+                ],
+                ok_turn(),
+            )],
+        )
+}
+
+/// Sends a prompt that starts the survivor and cancels it; returns the cancel's instant on the link clock.
+#[cfg(windows)]
+fn cancel_with_a_survivor(h: &Harness) -> Instant {
+    h.user("A");
+    h.wait_events("the first turn runs", |e| {
+        texts(e).contains(&"old".to_owned())
+    });
+    wait_spawned(h, &["survivor"]);
+    h.link.interrupt().unwrap();
+    h.wait_sent("session/cancel", 1);
+    link_now(&h.clock)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_survivor_of_the_barrier_after_an_early_response_replaces_the_tree_at_seven_seconds_with_one_turn_end(
+) {
+    let dir = Scratch::new();
+    let (gate, after) = (dir.path("gate"), dir.path("after"));
+    let script = answered_with_a_survivor(&dir, &gate, &after);
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let spared = spare(&h, "spared-u3");
+    let cancelled = cancel_with_a_survivor(&h);
+    let survivor = spawned(&h)["survivor"];
+    h.clock.advance(Duration::from_secs(1));
+    h.open_gate(&gate);
+    // The response is the kill point (one try); the barrier tries again and waits for the survivor.
+    assert!(
+        wait_until(GUARD, || spared.load(Ordering::SeqCst) >= 2),
+        "the barrier did not try"
+    );
+    h.wait_events("the response's own turn end", |e| turn_ends(e).len() == 1);
+    let (started, confirmed) = watch_replacement(&h, survivor);
+    let ticker = Ticker::start(&h, Duration::from_millis(20));
+    assert!(wait_until(GUARD, || h.turn(|s| s.gen == 2
+        && s.phase == Phase::Ready
+        && !s.turn.holding())));
+    drop(ticker);
+    let started = started.lock().unwrap().expect("a replacement");
+    assert!(
+        started >= cancelled + super::turn::REPLACE_AFTER,
+        "the barrier replaced before 7 s"
+    );
+    let (confirmed_at, survivor_ran) = confirmed.lock().unwrap().expect("a confirmed old group");
+    assert!(
+        confirmed_at < cancelled + super::turn::CLEANUP_DEADLINE,
+        "the old group was confirmed gone only after cancel + 10 s"
+    );
+    assert!(
+        !survivor_ran,
+        "the next adapter was spawned while the survivor lived"
+    );
+    assert_eq!(
+        turn_ends(&h.events()).len(),
+        1,
+        "the replacement ended a turn the response had already ended"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_birth_under_an_exempt_parent_after_the_response_survives_the_kill_on_arrival() {
+    let dir = Scratch::new();
+    let (gate, after) = (dir.path("gate"), dir.path("after"));
+    let script = answered_with_a_survivor(&dir, &gate, &after);
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let spared = spare(&h, "spared-u3");
+    cancel_with_a_survivor(&h);
+    h.open_gate(&gate);
+    assert!(wait_until(GUARD, || h.turn(|s| s.turn.hold_answered())));
+    // The barrier waits for the spared survivor (the clock stays put), so the record stays on and armed.
+    assert!(
+        wait_until(GUARD, || spared.load(Ordering::SeqCst) >= 2),
+        "the barrier did not try"
+    );
+    h.open_gate(&after);
+    let born = wait_spawned(&h, &["after"])["after"];
+    assert_eq!(
+        current_watch(&h).settle(),
+        super::births::Fence::Quiet,
+        "the listener did not settle"
+    );
+    assert!(
+        running(born),
+        "the exempt root's child born after the response was killed as turn-born"
+    );
+    assert!(h.turn(|s| s.turn.holding()));
+}
+
+/// A cancelled prompt that stays silent and, once `gate` opens, starts `late` (with `note` words — spared by the sweep's
+///   kills when `spared`); the clock is moved through a clean kill point, escalation and 7 s check, the record is made full,
+///   and the gate opens at 8 s. Returns the harness, the late child, the gate that releases the cancelled prompt's response, the
+///   cancel's instant on the link clock and the spared kill count.
+#[cfg(windows)]
+fn a_birth_missed_at_eight_seconds(
+    spared: bool,
+) -> (Harness, (u32, u64), PathBuf, Instant, Arc<AtomicUsize>) {
+    let dir = Scratch::new();
+    let (gate, release) = (dir.path("gate"), dir.path("release"));
+    let note: &[&str] = if spared { &["spared-u3"] } else { &[] };
+    let script = Script::new()
+        .handshake(caps_load(), "s")
+        .on_nth(
+            "session/prompt",
+            1,
+            vec![
+                update(message_chunk(json!("running"))),
+                wait_for("session/cancel", 1),
+                wait_file(&gate),
+                long_child("late", note),
+                wait_file(&release),
+                respond_to("session/prompt", prompt_result("cancelled", None)),
+            ],
+        )
+        .on("session/prompt", ok_turn());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let kills = spare(&h, "spared-u3");
+    h.user("A");
+    h.wait_events("the turn runs", |e| {
+        texts(e).contains(&"running".to_owned())
+    });
+    h.link.interrupt().unwrap();
+    h.wait_sent("session/cancel", 1);
+    let cancelled = link_now(&h.clock);
+    h.clock.advance(super::turn::KILL_POINT_AFTER);
+    assert!(wait_until(GUARD, || h.turn(|s| s.turn.kill_point_passed())));
+    h.clock
+        .advance(super::turn::ESCALATE_AFTER - super::turn::KILL_POINT_AFTER);
+    assert!(wait_until(GUARD, || h.turn(|s| s.turn.hold_escalated())));
+    h.clock
+        .advance(super::turn::REPLACE_AFTER - super::turn::ESCALATE_AFTER);
+    assert!(wait_until(GUARD, || h.turn(|s| s.turn.hold_checked())));
+    // A full record from here: the birth at 8 s is neither recorded nor killed on arrival — only a pass finds it.
+    current_watch(&h).fill_record();
+    h.clock.advance(Duration::from_secs(1));
+    h.open_gate(&gate);
+    let late = wait_spawned(&h, &["late"])["late"];
+    (h, late, release, cancelled, kills)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_birth_the_record_missed_after_a_clean_check_is_killed_by_a_pass_before_ten_seconds() {
+    let (h, late, release, cancelled, _) = a_birth_missed_at_eight_seconds(false);
+    h.clock.advance(Duration::from_secs(1));
+    assert!(
+        wait_until(GUARD, || !running(late)),
+        "no pass before the cleanup deadline killed the late child"
+    );
+    assert!(link_now(&h.clock) < cancelled + super::turn::CLEANUP_DEADLINE);
+    assert!(h.turn(|s| s.turn.holding() && !s.closed));
+    h.clock.advance(Duration::from_secs(1));
+    assert!(
+        wait_until(GUARD, || h.turn(|s| s.turn.hold_confirmed())),
+        "the decision at 10 s did not confirm the window"
+    );
+    h.open_gate(&release);
+    h.user("B");
+    h.wait_events("B's turn ends", |e| turn_ends(e).len() == 2);
+    assert!(!h
+        .status
+        .statuses
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|s| matches!(s, AgentStatus::Failed { .. })));
+    assert_eq!(
+        h.link.inner().seams.restart_attempts.load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_birth_that_survives_to_ten_seconds_ends_the_session_at_ten_seconds() {
+    let (h, late, _release, cancelled, kills) = a_birth_missed_at_eight_seconds(true);
+    // A pass at 9 s at the latest tries it, then waits for it until cancel + 10 s.
+    h.clock.advance(Duration::from_secs(1));
+    assert!(
+        wait_until(GUARD, || kills.load(Ordering::SeqCst) >= 1),
+        "no pass tried the late child"
+    );
+    assert!(h.turn(|s| !s.closed), "ended before the cleanup deadline");
+    h.clock.advance(Duration::from_secs(1));
+    assert_eq!(
+        h.failed_status(),
+        "the cancelled turn's cleanup was not confirmed by its deadline: a turn-born member is still alive"
+    );
+    assert_eq!(
+        link_now(&h.clock),
+        cancelled + super::turn::CLEANUP_DEADLINE,
+        "the link clock never passed cancel + 10 s"
+    );
+    assert!(
+        wait_until(GUARD, || !running(late)),
+        "the teardown left the late child"
+    );
+}
+
+/// A first adapter that stays silent through the cancel's cleanup deadline, then — once `gate` opens — starts a process the
+///   sweep cannot end and answers; a restarted one answers every prompt.
+#[cfg(windows)]
+fn late_with_a_survivor(dir: &Scratch, gate: &Path) -> Script {
+    let first = dir.path("first-prompt");
+    Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_both()))])
+        .on("session/new", vec![respond(new_session_result("s"))])
+        .on("session/resume", vec![respond(json!({}))])
+        .on(
+            "session/prompt",
+            vec![claim(
+                &first,
+                vec![
+                    update(message_chunk(json!("old"))),
+                    wait_for("session/cancel", 1),
+                    wait_file(gate),
+                    long_child("late", &["spared-u3"]),
+                    respond_to("session/prompt", prompt_result("cancelled", None)),
+                ],
+                ok_turn(),
+            )],
+        )
+}
+
+#[cfg(windows)]
+#[test]
+fn a_late_barriers_replacement_gets_its_own_confirmation_time() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = late_with_a_survivor(&dir, &gate);
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let kills = spare(&h, "spared-u3");
+    h.user("A");
+    h.wait_events("the first turn runs", |e| {
+        texts(e).contains(&"old".to_owned())
+    });
+    h.link.interrupt().unwrap();
+    h.wait_sent("session/cancel", 1);
+    h.clock.advance(super::turn::KILL_POINT_AFTER);
+    assert!(wait_until(GUARD, || h.turn(|s| s.turn.kill_point_passed())));
+    h.clock
+        .advance(super::turn::ESCALATE_AFTER - super::turn::KILL_POINT_AFTER);
+    assert!(wait_until(GUARD, || h.turn(|s| s.turn.hold_escalated())));
+    h.clock
+        .advance(super::turn::REPLACE_AFTER - super::turn::ESCALATE_AFTER);
+    assert!(wait_until(GUARD, || h.turn(|s| s.turn.hold_checked())));
+    h.clock
+        .advance(super::turn::CLEANUP_DEADLINE - super::turn::REPLACE_AFTER);
+    assert!(wait_until(GUARD, || h.turn(|s| s.turn.hold_confirmed())));
+    // The response comes at 11 s, after a survivor the kill on arrival cannot end.
+    h.clock.advance(Duration::from_secs(1));
+    h.open_gate(&gate);
+    assert!(wait_until(GUARD, || h.turn(|s| s.turn.hold_answered())));
+    assert!(
+        wait_until(GUARD, || kills.load(Ordering::SeqCst) >= 2),
+        "the barrier did not try"
+    );
+    // The barrier's passes end at the response + 5 s; the replacement then confirms within its own 5 s (the clock stays put).
+    h.clock.advance(super::turn::LATE_BARRIER);
+    assert!(wait_until(GUARD, || h.turn(|s| s.gen == 2
+        && s.phase == Phase::Ready
+        && !s.turn.holding())));
+    assert_eq!(restarts_done(&h), 1);
+    assert!(!h
+        .status
+        .statuses
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|s| matches!(s, AgentStatus::Failed { .. })));
+}
+
+/// A response that arrived just before cancel + 7 s keeps the 7 s bounds, however late its barrier starts (the window's close
+///   decides, not the barrier's start).
+#[test]
+fn the_barrier_bounds_follow_when_the_response_arrived() {
+    use super::turn::{barrier_bounds, CLEANUP_DEADLINE, REPLACE_AFTER};
+    let at = Instant::now();
+    let ms = Duration::from_millis;
+    assert_eq!(
+        barrier_bounds(at, at + REPLACE_AFTER - ms(1)),
+        (at + REPLACE_AFTER, Some(at + CLEANUP_DEADLINE))
+    );
+    assert_eq!(
+        barrier_bounds(at, at + REPLACE_AFTER),
+        (at + CLEANUP_DEADLINE, Some(at + CLEANUP_DEADLINE))
+    );
+    // A late one: its passes from the arrival; a replacement gets its own deadline from its start.
+    let late = at + CLEANUP_DEADLINE + ms(500);
+    assert_eq!(
+        barrier_bounds(at, late),
+        (late + super::turn::LATE_BARRIER, None)
+    );
+}
+
+/// A restart's confirmation that answers only after its absolute deadline does not authorize a respawn.
+#[test]
+fn a_confirmation_that_returns_past_the_deadline_does_not_count() {
+    let dir = Scratch::new();
+    let script = restart_script(&dir, caps_both());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    {
+        let clock = h.clock.clone();
+        *sync::lock(&h.link.inner().seams.restart_confirm) = Some(Box::new(move || {
+            clock.advance(super::link::RESTART_CONFIRM_WAIT);
+            Ok(true)
+        }));
+    }
+    cancel_into_restart(&h);
+    assert_eq!(
+        h.failed_status(),
+        "the link restart failed: the old adapter tree was not confirmed gone"
+    );
+    assert_eq!(
+        h.sent("initialize").len(),
+        1,
+        "a second adapter was spawned"
+    );
+}
+
+/// The adapter group's members with the facts that place them: (tag, parent tag, ms after the root).
+#[cfg(windows)]
+fn tree(h: &Harness, tags: &std::collections::HashMap<u32, String>) -> Vec<(String, String, i64)> {
+    let group = sync::lock(&h.link.inner().group)
+        .as_ref()
+        .and_then(|g| g.downgrade())
+        .expect("the group");
+    let root = sync::lock(&h.link.inner().child).id();
+    let mut members: Vec<(u32, engram_dashboard_platform::group::MemberFacts)> = group
+        .member_pids()
+        .expect("the member list")
+        .into_iter()
+        .filter_map(|pid| Some((pid, group.pin_member(pid, false).ok()??.facts().clone())))
+        .collect();
+    members.sort_by_key(|(_, f)| f.create);
+    let root_create = members
+        .iter()
+        .find(|(pid, _)| *pid == root)
+        .map_or(0, |(_, f)| f.create);
+    let image = |pid: u32| {
+        members
+            .iter()
+            .find(|(p, _)| *p == pid)
+            .and_then(|(_, f)| f.image.rsplit('\\').next().map(str::to_owned))
+            .unwrap_or_else(|| format!("pid {pid}"))
+    };
+    let name = |pid: u32| {
+        if pid == root {
+            "root".to_owned()
+        } else {
+            tags.get(&pid).cloned().unwrap_or_else(|| image(pid))
+        }
+    };
+    members
+        .iter()
+        .map(|(pid, f)| {
+            (
+                name(*pid),
+                name(f.ppid),
+                (f.create as i64 - root_create as i64) / 10_000,
+            )
+        })
+        .collect()
+}
+
+/// The console host Windows starts for a process created without a window — a member of the group, not one of the fake's.
+#[cfg(windows)]
+const CONSOLE_HOST: &str = "conhost.exe";
+
+/// §19: when the fake's processes appear relative to ready, the first prompt and a cancel — the method the pinned adapters are
+///   measured with in U5. Run with `--nocapture` to read the logged trees.
+#[cfg(windows)]
+#[test]
+fn the_process_tree_at_ready_after_a_prompt_and_after_a_cancel_is_logged() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_load()))])
+        .on(
+            "session/new",
+            vec![
+                long_child("mcp", &["mcp-server"]),
+                respond(new_session_result("s")),
+            ],
+        )
+        .on_nth(
+            "session/prompt",
+            1,
+            vec![
+                long_child("tool1", &[]),
+                respond(prompt_result("end_turn", Some((10, 5)))),
+            ],
+        )
+        .on_nth(
+            "session/prompt",
+            2,
+            vec![
+                long_child("tool2", &[]),
+                update(message_chunk(json!("spawned2"))),
+                wait_for("session/cancel", 1),
+                wait_file(&gate),
+                respond_to("session/prompt", prompt_result("cancelled", None)),
+            ],
+        )
+        .on("session/prompt", ok_turn());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let tags = || -> std::collections::HashMap<u32, String> {
+        spawned(&h)
+            .into_iter()
+            .map(|(tag, (pid, _))| (pid, tag))
+            .collect()
+    };
+    let at_ready = tree(&h, &tags());
+    eprintln!("acp process tree at ready: {at_ready:?}");
+    assert_eq!(
+        at_ready
+            .iter()
+            .map(|m| m.0.as_str())
+            .filter(|n| *n != CONSOLE_HOST)
+            .collect::<Vec<_>>(),
+        ["root", "mcp"]
+    );
+
+    h.user("A");
+    h.wait_events("the first turn ends", |e| turn_ends(e).len() == 1);
+    wait_spawned(&h, &["tool1"]);
+    let after_prompt = tree(&h, &tags());
+    eprintln!("acp process tree after the first prompt: {after_prompt:?}");
+    assert_eq!(
+        after_prompt
+            .iter()
+            .map(|m| m.0.as_str())
+            .filter(|n| *n != CONSOLE_HOST)
+            .collect::<Vec<_>>(),
+        ["root", "mcp", "tool1"]
+    );
+
+    h.user("B");
+    h.wait_events("the second turn spawned", |e| {
+        texts(e).contains(&"spawned2".to_owned())
+    });
+    wait_spawned(&h, &["tool2"]);
+    h.link.interrupt().unwrap();
+    h.wait_sent("session/cancel", 1);
+    h.open_gate(&gate);
+    assert!(wait_until(GUARD, || !h.turn(|s| s.turn.holding())));
+    let after_cancel = tree(&h, &tags());
+    eprintln!("acp process tree after the cancel: {after_cancel:?}");
+    assert_eq!(
+        after_cancel
+            .iter()
+            .map(|m| m.0.as_str())
+            .filter(|n| *n != CONSOLE_HOST)
+            .collect::<Vec<_>>(),
+        ["root", "mcp", "tool1"],
+        "only the cancelled turn's child goes; an earlier turn's child is outside its window"
+    );
 }

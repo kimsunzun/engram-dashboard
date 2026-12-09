@@ -24,13 +24,17 @@
 //! Locks: lane → state, never the reverse (the turn-signal door is called holding both, so the door's own locks and the
 //!   doorbell come after them); the child and the group come after the state lock (the hold thread's exit watch reads the
 //!   adapter under it), and nothing takes the state lock while holding either; the worker lanes come after the state lock; the
-//!   source lock is taken alone. Stdin is written by the writer only; `shutdown` and the terminal teardown take it with
+//!   source lock is taken alone; the sweep slot lock is taken alone or, in `sweep::close_window`, under the state lock with the
+//!   watch lock inside it (nothing holding the slot or the watch takes the state lock). Stdin is written by the writer only; `shutdown` and the terminal teardown take it with
 //!   `try_lock`, and a restart publishes the next pipe only after the old group is confirmed gone, when a write into the old
 //!   pipe has failed. Every lock and condvar
 //!   mutex here is taken poison-tolerant (ADR-0475 decision 17). Emits run under the lane — an ADR-0006 exception the codex link's
 //!   announcer takes too (`OutputSink::send` never blocks) — so a routing decision (observed or not) and its emit are one step
 //!   against the door, and the list events of one input keep their order across threads.
-//! Not built yet: the leftover sweep and the barrier's call into the restart (U3), the manager branch that opens a link (U4).
+//! Leftover sweep (`sweep.rs`): the current group's watch sits in its own slot, replaced by a restart's step 5; the writer starts
+//!   each prompt's record, the hold thread runs the kill point, the escalation, the 7 s check and the barrier, and a window it cannot
+//!   prove clean is answered with the restart. The slot lock nests only as `close_window` takes it (above).
+//! Not built yet: the manager branch that opens a link (U4).
 // ADR-0475
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -48,16 +52,17 @@ use std::time::{Duration, Instant};
 use engram_dashboard_base::panic::{contain, uncontained};
 use engram_dashboard_base::sync;
 use engram_dashboard_base::time::Clock;
-use engram_dashboard_platform::group::GroupOwner;
+use engram_dashboard_platform::group::{GroupOwner, PinnedMember};
 use serde_json::Value;
 
 use super::map::{InputTokens, Mapper};
 use super::permission;
 use super::redact::Secrets;
 use super::rpc::RpcError;
+use super::sweep::{LaunchRoles, Watch};
 use super::turn::{FirstTurnEvidence, TurnState};
 use super::worker::{self, Lanes, LinkGuest};
-use super::{session, turn};
+use super::{session, sweep, turn};
 use crate::backend::{FirstTurnSink, SessionIdSink};
 use crate::launch::escape_controls;
 use crate::output_core::{OutputCore, DIAGNOSTIC_CAP_BYTES};
@@ -118,6 +123,8 @@ pub(crate) struct ChatLaunch {
     pub(crate) config_options: Vec<(String, String)>,
     pub(crate) system_prompt: Option<String>,
     pub(crate) mcp: Option<McpHttp>,
+    /// Who the launch's processes are, for the leftover sweep's exemption by role.
+    pub(crate) roles: LaunchRoles,
 }
 
 /// Counts and lengths only: the session `_meta`, the prompt and the option values may hold user text.
@@ -347,7 +354,7 @@ pub(super) struct Inner {
     ///   further prompt is written, the hold thread stops and the terminal teardown does nothing. Set while holding the state lock, so a step that checks it under that lock is
     ///   ordered with the stop.
     // ADR-0475 decision 14: a stop during the hold wins over everything.
-    pub(super) retiring: AtomicBool,
+    pub(super) retiring: Arc<AtomicBool>,
     pub(super) core: OnceLock<Arc<OutputCore>>,
     pub(super) sid_sink: Option<SessionIdSink>,
     pub(super) first_turn_sink: Option<FirstTurnSink>,
@@ -371,6 +378,11 @@ pub(super) struct Inner {
     pub(super) child: Mutex<ReapingChild>,
     /// The current adapter group; the terminal teardown takes it out, a restart replaces it.
     pub(super) group: Mutex<Option<GroupOwner>>,
+    /// The platform gives a weak group handle, so the leftover sweep runs (ADR-0475 decision 15).
+    pub(super) sweep_on: bool,
+    /// The current group's sweep watch; a restart takes it at step 2 and puts the next group's in at step 5.
+    pub(super) sweep: Mutex<Option<Arc<Watch>>>,
+    pub(super) roles: Arc<LaunchRoles>,
     stderr: Arc<StderrTail>,
     #[cfg(test)]
     pub(super) seams: TestSeams,
@@ -517,6 +529,7 @@ pub(crate) fn open(
         config_options,
         system_prompt,
         mcp,
+        roles,
     } = chat;
     let secrets = Secrets::new(mcp.iter().map(|m| m.bearer.clone()));
     let overrides_permission = ports
@@ -531,6 +544,9 @@ pub(crate) fn open(
         group,
     } = spawn_piped(&spec, "acp adapter")?;
     let pid = child.id();
+    let retiring = Arc::new(AtomicBool::new(false));
+    let roles = Arc::new(roles);
+    let watch = Watch::open(group.downgrade(), pid, &retiring, Arc::clone(&roles));
     let tail = Arc::new(StderrTail::default());
     if let Some(stderr) = stderr {
         drain_stderr(stderr, tail.clone(), secrets.clone());
@@ -578,7 +594,7 @@ pub(crate) fn open(
         }),
         secrets,
         clock: ports.clock,
-        retiring: AtomicBool::new(false),
+        retiring,
         core: OnceLock::new(),
         sid_sink: ports.session_id,
         first_turn_sink: ports.first_turn,
@@ -603,6 +619,9 @@ pub(crate) fn open(
         }),
         child: Mutex::new(child),
         group: Mutex::new(Some(group)),
+        sweep_on: watch.is_some(),
+        sweep: Mutex::new(watch),
+        roles,
         stderr: tail,
         #[cfg(test)]
         seams: TestSeams::default(),
@@ -909,7 +928,10 @@ pub(super) fn wait_restart_left(inner: &Inner) {
 pub(super) fn end_group_now(inner: &Inner) {
     let group = sync::lock(&inner.group).take();
     if let Some(group) = group {
-        if !terminate_and_confirm(inner, &group, TEARDOWN_CONFIRM_WAIT, None) {
+        let cli = sweep::current_cli(inner);
+        let cli = cli.as_deref().and_then(|b| b.pin.member());
+        let by = inner.clock.now() + TEARDOWN_CONFIRM_WAIT;
+        if !terminate_and_confirm(inner, &group, by, None, cli) {
             tracing::warn!(agent = ?inner.core.get().map(|c| c.id()), "acp: adapter tree not confirmed gone after a pump panic");
         }
     }
@@ -927,7 +949,15 @@ fn end_adapter(inner: &Inner) -> bool {
     let Some(group) = sync::lock(&inner.group).take() else {
         return true;
     };
-    terminate_and_confirm(inner, &group, TEARDOWN_CONFIRM_WAIT, None)
+    let cli = sweep::current_cli(inner);
+    let by = inner.clock.now() + TEARDOWN_CONFIRM_WAIT;
+    terminate_and_confirm(
+        inner,
+        &group,
+        by,
+        None,
+        cli.as_deref().and_then(|b| b.pin.member()),
+    )
 }
 
 /// Whether the current adapter process has exited (and is reaped).
@@ -935,16 +965,18 @@ pub(super) fn adapter_reaped(inner: &Inner) -> bool {
     matches!(sync::lock(&inner.child).try_wait(), Ok(Some(_)))
 }
 
-/// Terminates `group` and polls the platform confirmation (ADR-0475 decision 16) for up to `within` on the link's clock (U3
-///   passes what is left until a deadline on that clock). `seam` stands in for the confirmation in tests. A terminate that
-///   fails, or a confirmation the OS cannot give, is not confirmed.
+/// Terminates `group` and polls the platform confirmation (ADR-0475 decision 16) until `by` on the link's clock — an absolute
+///   deadline, so the time the terminate takes does not extend it (the tree replacement passes the cancel's cleanup deadline). `cli` = the group's pinned CLI, where the platform has one (the POSIX
+///   confirmation reads it). `seam` stands in for the confirmation in tests. A terminate that fails, or a confirmation the OS cannot
+///   give, is not confirmed; nor is one that returns at or past `by`.
 pub(super) fn terminate_and_confirm(
     inner: &Inner,
     group: &GroupOwner,
-    within: Duration,
+    by: Instant,
     #[cfg_attr(not(test), allow(unused_variables))] seam: Option<
         &dyn Fn() -> std::io::Result<bool>,
     >,
+    cli: Option<&PinnedMember>,
 ) -> bool {
     // ADR-0475 decision 17: the terminate is an exception to ADR-0199's "the path kills nothing".
     if let Err(e) = group.terminate(1) {
@@ -952,18 +984,22 @@ pub(super) fn terminate_and_confirm(
         return false;
     }
     let _ = sync::lock(&inner.child).kill();
-    let by = inner.clock.now() + within;
     loop {
         let reaped = adapter_reaped(inner);
         #[cfg(test)]
         let answer = match seam {
             Some(seam) => seam(),
-            None => group.confirm_gone(reaped, None),
+            None => group.confirm_gone(reaped, cli),
         };
         #[cfg(not(test))]
-        let answer = group.confirm_gone(reaped, None);
+        let answer = group.confirm_gone(reaped, cli);
         match answer {
-            Ok(true) => return true,
+            // A confirmation that finished past the deadline does not count (the deadline is absolute).
+            Ok(true) if inner.clock.now() < by => return true,
+            Ok(true) => {
+                tracing::warn!(agent = ?inner.core.get().map(|c| c.id()), "acp: group confirmed gone only after the deadline");
+                return false;
+            }
             Ok(false) => {}
             Err(e) => {
                 tracing::warn!(agent = ?inner.core.get().map(|c| c.id()), "acp: group confirmation failed: {}", inner.masked(&e.to_string()));
@@ -1038,7 +1074,8 @@ pub(super) fn respawn(inner: &Arc<Inner>, gen: u64, published: &mut bool) -> Res
         }
         Err(group) => {
             // ADR-0475 decision 16: a closure during the spawn never leaves a new adapter running.
-            if !terminate_and_confirm(inner, &group, RESTART_CONFIRM_WAIT, None) {
+            let by = inner.clock.now() + RESTART_CONFIRM_WAIT;
+            if !terminate_and_confirm(inner, &group, by, None, None) {
                 tracing::warn!(agent = %inner.core().id(), "acp: adapter tree spawned during a close not confirmed gone");
             }
             Ok(false)

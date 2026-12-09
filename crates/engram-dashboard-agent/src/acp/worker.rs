@@ -36,6 +36,7 @@ use super::link::{
 use super::permission::{self, Admitted, Answer, Unavailable};
 use super::rpc::{self, Id, Inbound, LineError, LineSplitter, Piece, RpcError};
 use super::schema::{method, RequestPermissionRequest, SessionNotification};
+use super::sweep;
 use super::turn::{self, After};
 use super::MethodName;
 use crate::backend::HarnessCallError;
@@ -547,7 +548,9 @@ pub(super) fn write_loop(inner: &Arc<Inner>) {
                 if let Some(seam) = sync::lock(&inner.seams.on_reserved).as_ref() {
                     seam();
                 }
-                if !turn::begin_write(inner, request) {
+                // ADR-0475 decision 15: the prompt's record starts after a fence, before its write.
+                let record = sweep::start_record(inner);
+                if !turn::begin_write(inner, request, record) {
                     continue;
                 }
                 let written = write_prompt(inner, gen, &line);

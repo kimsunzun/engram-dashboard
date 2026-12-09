@@ -54,6 +54,8 @@
 //!   A child can still hold the client's pipes: on Windows it inherits the fake's own stdio handles (std spawns with handle
 //!   inheritance on), so the client's stdout EOF can come only once the fake's children have ended too. Plan children share the
 //!   fake's stderr on every platform, so the client's stderr EOF waits for live plan children everywhere.
+//! - `try_spawn {tag, program, args?}` — `spawn` of a program child whose failure is reported on stderr as
+//!   `fake-acp: spawn failed <tag>: <reason>` instead of ending the fake (a child ended while it is being created).
 //!
 //! Values — anywhere in a payload:
 //! - `{"$echo": <JSON pointer>, "from": <method>?}` — the value at that pointer in the triggering message, or in the latest

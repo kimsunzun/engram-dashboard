@@ -37,7 +37,9 @@ use engram_dashboard_platform::env::env_key_eq;
 use engram_dashboard_platform::shell::console_command;
 use uuid::Uuid;
 
-use leftover::{Cleaner, GateCell, LogTag};
+use leftover::{Cleaner, GateCell};
+
+use crate::acp::births::LogTag;
 
 use crate::backend::{
     inject_cli_entrance, AgentHarness, CallCtx, FirstTurnSink, HarnessCallError, InputEncoder,

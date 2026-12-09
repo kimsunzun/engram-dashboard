@@ -584,6 +584,19 @@ impl BirthPort {
             match self.os {}
         }
     }
+
+    /// Makes a [`Self::next`] in progress, or the next one, return at once with `Other` — a packet that is not a Job notification.
+    ///   For a reader that must notice a request without waiting out its read. `Err` = the OS refused the packet.
+    pub fn wake(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.os.wake()
+        }
+        #[cfg(not(windows))]
+        {
+            match self.os {}
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -1180,6 +1193,29 @@ mod tests {
 
         let _ = ping.kill();
         let _ = ping.wait();
+    }
+
+    /// A wake makes a waiting read return at once with `Other` — a packet that is not a Job notification.
+    #[cfg(windows)]
+    #[test]
+    fn a_wake_ends_a_waiting_read_with_other() {
+        let (_job, group) = new_group();
+        let mut held = None;
+        group
+            .watch_births(|port| {
+                held = Some(port);
+                Ok(())
+            })
+            .expect("attach");
+        let port = held.expect("start received the port");
+        let reader = {
+            let port = std::sync::Arc::clone(&port);
+            std::thread::spawn(move || port.next(Duration::from_secs(30)))
+        };
+        port.wake().expect("wake");
+        let read = reader.join().expect("the reader").expect("take out");
+        assert_eq!(read, PortOutcome::Other, "the read was not woken");
+        group.unwatch_births().expect("detach");
     }
 
     /// ① A parent that has ended but whose handle holds it (zombie) — it drops out of the group list and the list is complete (a zombie

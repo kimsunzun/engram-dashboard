@@ -22,22 +22,31 @@
 
 use std::fmt;
 use std::io;
-use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
-use engram_dashboard_base::panic::payload_text;
 use engram_dashboard_base::sync;
 use engram_dashboard_base::time::{Clock, SystemClock};
 
+use crate::acp::births::{millis, Birth, BirthWatch, Group, LogTag, Recorder};
 use crate::transport::input_queue::OnWritten;
 use crate::transport::process_group::{
-    Births, MemberKill, Pinned, PortEvent, ProcessFacts, ProcessGroup, RetiringSignal, GROUP_GONE,
+    MemberKill, Pinned, ProcessFacts, ProcessGroup, RetiringSignal,
 };
 use crate::transport::stdio::InterruptOut;
+
+// The tests below reach these through `use super::*`.
+#[cfg(test)]
+use crate::transport::process_group::{Births, PortEvent, GROUP_GONE};
+#[cfg(test)]
 use crate::types::AgentId;
+#[cfg(test)]
+use std::panic::{self, AssertUnwindSafe};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
+#[cfg(test)]
+use std::sync::{mpsc, OnceLock};
 
 /// Cap on the ancestor walk — the number of links from D(A₁) up to the top T. Measured chains are four or fewer (p3t3); more than that is
 ///   treated as a broken chain.
@@ -304,31 +313,7 @@ fn image_is(image: &str, name: &str) -> bool {
         .is_some_and(|file| file.eq_ignore_ascii_case(name))
 }
 
-// ── Birth record · listening for join notifications ──────────────────────────────────────────
-
-/// Cap on births put into one record — those over it are not put in and [`Recorder::full`] is raised (that link stays unknown, on the miss
-///   side).
-pub(super) const BIRTH_MAX: usize = 512;
-
-/// How long the listener thread waits for one notification — at each interval it checks whether the group is gone · retiring.
-const LISTEN_WAIT: Duration = Duration::from_millis(500);
-
-/// The FILETIME scale (100 ns) from 1601-01-01 to 1970-01-01.
-const UNIX_EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
-
-/// One process held right when its join notification arrived while the record was on — its number is not reused while held, and its facts
-///   remain after it exits.
-/// Dropping the last `Arc` closes the handle — drop it outside the record lock.
-///
-/// - `seq` = order notifications were taken out in this incarnation (not creation order).
-/// - `facts` = facts read when `pin` held it.
-pub(super) struct Birth {
-    pub pid: u32,
-    pub seq: u64,
-    pub facts: ProcessFacts,
-    pub pin: Box<dyn Pinned>,
-    pub killable: bool,
-}
+// ── Birth record links ──────────────────────────────────────────────────────────────────────
 
 impl Birth {
     pub(super) fn link(&self) -> Link<'_> {
@@ -339,584 +324,6 @@ impl Birth {
             killable: self.killable,
         }
     }
-}
-
-/// The birth record turned on and off by an interrupt episode — one per incarnation, shared by the opener · listener thread · pass.
-///
-/// - Records are told apart by number: [`Self::start`] turns on a new number; only whoever holds it turns it off ([`Self::stop`]) and
-///   copies it ([`Self::copy`]).
-///   The active number (`0` = off) is read lock-free through [`Self::active`].
-/// - [`Self::port_failed`] = the join-notification port failed for real — once raised it stays for the incarnation.
-///
-/// ★The record lock is a leaf★ — while held: fields · `Vec` · `Arc` clone · take-out only; no OS calls · handle closing (the last drop of
-///   `Arc<Birth>`) · logging ·
-/// other locks. Never held together with the gate lock; a taken-out record is dropped after release. A poisoned lock is used as it is.
-// ADR-0262
-pub(super) struct Recorder {
-    /// Write only inside the lock — the 「is it the same record」 decision and the insert · take-out form one section.
-    active: AtomicU64,
-    port_failed: AtomicBool,
-    inner: Mutex<RecInner>,
-}
-
-struct RecInner {
-    next_rec: u64,
-    next_seq: u64,
-    births: Vec<Arc<Birth>>,
-    full: bool,
-}
-
-struct Caught {
-    pid: u32,
-    facts: ProcessFacts,
-    pin: Box<dyn Pinned>,
-    killable: bool,
-}
-
-enum Admit {
-    Recorded {
-        seq: u64,
-    },
-    /// The record to receive it was turned off or replaced by another record.
-    Stale(Caught),
-    /// The same (number, creation) is already there — a nested Job's re-report · the re-notification on attach.
-    Known(Caught),
-    /// The cap was reached — `first` = this is the first overflow in this record.
-    Full {
-        caught: Caught,
-        first: bool,
-    },
-}
-
-impl Recorder {
-    pub(super) fn new() -> Self {
-        Self {
-            active: AtomicU64::new(0),
-            port_failed: AtomicBool::new(false),
-            inner: Mutex::new(RecInner {
-                next_rec: 0,
-                next_seq: 0,
-                births: Vec::new(),
-                full: false,
-            }),
-        }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, RecInner> {
-        sync::lock(&self.inner)
-    }
-
-    /// Turn on a new record and give its number (not `0`) — lower the overflow flag, and take out and return what was left in the previous
-    ///   record (the
-    /// receiver drops it).
-    pub(super) fn start(&self) -> (u64, Vec<Arc<Birth>>) {
-        let mut inner = self.lock();
-        let r = match inner.next_rec.wrapping_add(1) {
-            0 => 1,
-            r => r,
-        };
-        inner.next_rec = r;
-        inner.full = false;
-        self.active.store(r, Ordering::Release);
-        (r, std::mem::take(&mut inner.births))
-    }
-
-    /// Turn off only when `r` is on, and take out and return that record (the receiver drops it). Otherwise change nothing and return an
-    ///   empty one.
-    pub(super) fn stop(&self, r: u64) -> Vec<Arc<Birth>> {
-        if r == 0 {
-            return Vec::new();
-        }
-        let mut inner = self.lock();
-        if self.active.load(Ordering::Acquire) != r {
-            return Vec::new();
-        }
-        self.active.store(0, Ordering::Release);
-        std::mem::take(&mut inner.births)
-    }
-
-    pub(super) fn active(&self) -> u64 {
-        self.active.load(Ordering::Acquire)
-    }
-
-    pub(super) fn copy(&self, r: u64) -> Vec<Arc<Birth>> {
-        if r == 0 {
-            return Vec::new();
-        }
-        let inner = self.lock();
-        if self.active.load(Ordering::Acquire) != r {
-            return Vec::new();
-        }
-        inner.births.clone()
-    }
-
-    /// In the last record turned on, there was a birth that could not be put in because the cap was reached.
-    pub(super) fn full(&self) -> bool {
-        self.lock().full
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.lock().births.len()
-    }
-
-    pub(super) fn port_failed(&self) -> bool {
-        self.port_failed.load(Ordering::Acquire)
-    }
-
-    fn fail_port(&self) {
-        self.port_failed.store(true, Ordering::Release);
-    }
-
-    /// Put into record `r` — only while `r` is still on · (number, creation) is new · and within the cap.
-    fn admit(&self, r: u64, caught: Caught) -> Admit {
-        let mut inner = self.lock();
-        if r == 0 || self.active.load(Ordering::Acquire) != r {
-            return Admit::Stale(caught);
-        }
-        if inner
-            .births
-            .iter()
-            .any(|b| b.pid == caught.pid && b.facts.create == caught.facts.create)
-        {
-            return Admit::Known(caught);
-        }
-        if inner.births.len() >= BIRTH_MAX {
-            let first = !inner.full;
-            inner.full = true;
-            return Admit::Full { caught, first };
-        }
-        let seq = inner.next_seq;
-        inner.next_seq = seq.wrapping_add(1);
-        let Caught {
-            pid,
-            facts,
-            pin,
-            killable,
-        } = caught;
-        inner.births.push(Arc::new(Birth {
-            pid,
-            seq,
-            facts,
-            pin,
-            killable,
-        }));
-        Admit::Recorded { seq }
-    }
-}
-
-/// Log attribution — carries the agent id if the spawn has a control channel, and always the root PID (ADR-0217 — a spawn without a
-///   control channel
-/// has no id, so it is linked by the root).
-#[derive(Debug, Clone, Copy)]
-pub(super) struct LogTag {
-    agent: Option<AgentId>,
-    root_pid: u32,
-}
-
-impl LogTag {
-    pub(super) fn new(agent: Option<AgentId>, root_pid: u32) -> Self {
-        Self { agent, root_pid }
-    }
-
-    fn agent(&self) -> Option<tracing::field::DisplayValue<AgentId>> {
-        self.agent.map(tracing::field::display)
-    }
-}
-
-/// What the listener thread · port acquisition · opener · write confirmation ask the group — the real thing = [`ProcessGroup`]. Tests swap in
-/// a fake.
-pub(super) trait Group: Send + Sync + 'static {
-    fn member_pids(&self) -> io::Result<Vec<u32>>;
-    fn pin(&self, pid: u32, kill: bool) -> io::Result<Option<Box<dyn Pinned>>>;
-    fn watch_births(&self, start: impl FnOnce(Arc<dyn Births>) -> io::Result<()>)
-        -> io::Result<()>;
-    fn unwatch_births(&self) -> io::Result<()>;
-    fn is_gone(&self) -> bool;
-    fn retiring(&self) -> RetiringSignal;
-}
-
-// A path call picks the inherent method first — it does not come back to this trait method.
-impl Group for ProcessGroup {
-    fn member_pids(&self) -> io::Result<Vec<u32>> {
-        ProcessGroup::member_pids(self)
-    }
-
-    fn pin(&self, pid: u32, kill: bool) -> io::Result<Option<Box<dyn Pinned>>> {
-        ProcessGroup::pin(self, pid, kill)
-    }
-
-    fn watch_births(
-        &self,
-        start: impl FnOnce(Arc<dyn Births>) -> io::Result<()>,
-    ) -> io::Result<()> {
-        ProcessGroup::watch_births(self, start)
-    }
-
-    fn unwatch_births(&self) -> io::Result<()> {
-        ProcessGroup::unwatch_births(self)
-    }
-
-    fn is_gone(&self) -> bool {
-        ProcessGroup::is_gone(self)
-    }
-
-    fn retiring(&self) -> RetiringSignal {
-        ProcessGroup::retiring(self)
-    }
-}
-
-/// Acquire one incarnation's join-notification port — only the first caller creates the port, starts the listener thread and attaches the
-///   group; later callers
-/// read that result (a second `watch_births` never reaches the group; not reliant on the OS refusing).
-// ADR-0262
-pub(super) struct BirthWatch {
-    acquired: OnceLock<Result<(), ()>>,
-}
-
-impl BirthWatch {
-    pub(super) fn new() -> Self {
-        Self {
-            acquired: OnceLock::new(),
-        }
-    }
-
-    /// Can births be recorded — `Ok` = listener thread running and group attached. `Err` = port unusable (that episode is `Failed(port)`):
-    ///   acquisition failed · group
-    /// already gone · listener thread latched a failure ([`Recorder::port_failed`]).
-    ///
-    /// Still `Ok` after the listener ended because the group vanished or retired — a record turned on later receives no births (the miss
-    ///   side). The first call holds
-    /// the Job strongly during attach but does not block.
-    fn ensure_with<G: Group>(
-        &self,
-        group: &Arc<G>,
-        recorder: &Arc<Recorder>,
-        tag: &LogTag,
-        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
-    ) -> Result<(), ()> {
-        let acquired = *self
-            .acquired
-            .get_or_init(|| acquire(group, recorder, *tag, spawn));
-        if recorder.port_failed() {
-            return Err(());
-        }
-        acquired
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Stage {
-    BeforeStart,
-    StartFailed,
-    Started,
-}
-
-/// Port → start the listener thread → (only when the start is `Ok`) attach — so a draining thread already runs when notifications can
-///   start to pile up.
-/// Only a real OS failure is latched; a group already gone or an OS without groups fails only that episode.
-fn acquire<G: Group>(
-    group: &Arc<G>,
-    recorder: &Arc<Recorder>,
-    tag: LogTag,
-    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
-) -> Result<(), ()> {
-    let (attached_tx, attached_rx) = mpsc::sync_channel(1);
-    let mut stage = Stage::BeforeStart;
-    let watched = group.watch_births(|port| {
-        let listener = Listener {
-            port,
-            attached: attached_rx,
-            group: Arc::clone(group),
-            recorder: Arc::clone(recorder),
-            tag,
-        };
-        let spawned = spawn(Box::new(move || listen(listener)));
-        stage = match spawned {
-            Ok(()) => Stage::Started,
-            Err(_) => Stage::StartFailed,
-        };
-        spawned
-    });
-    // If there is no running thread (failure before start · start failed), there is no receiver so the send fails — there is just nobody
-    //   to tell.
-    let _ = attached_tx.send(watched.is_ok());
-    let Err(e) = watched else {
-        return Ok(());
-    };
-    match stage {
-        Stage::BeforeStart if matches!(e.kind(), GROUP_GONE | io::ErrorKind::Unsupported) => {
-            tracing::debug!(
-                agent = tag.agent(),
-                root_pid = tag.root_pid,
-                "no group, so the join notification port was not created: {e}"
-            );
-            return Err(());
-        }
-        Stage::BeforeStart => tracing::warn!(
-            agent = tag.agent(),
-            root_pid = tag.root_pid,
-            "could not create the join notification port — this incarnation does not clean up interrupt leftovers: {e}"
-        ),
-        Stage::StartFailed => tracing::warn!(
-            agent = tag.agent(),
-            root_pid = tag.root_pid,
-            "could not start the thread listening for join notifications, so the port was not attached — this incarnation does not clean up interrupt leftovers: {e}"
-        ),
-        Stage::Started => tracing::warn!(
-            agent = tag.agent(),
-            root_pid = tag.root_pid,
-            "could not attach the group to the join notification port — the listening thread ends and this incarnation does not clean up interrupt leftovers: {e}"
-        ),
-    }
-    recorder.fail_port();
-    Err(())
-}
-
-/// What the listener thread holds. It holds the group only through a neutral handle — the Job is upgraded only while the handle is being called.
-struct Listener<G> {
-    port: Arc<dyn Births>,
-    attached: Receiver<bool>,
-    group: Arc<G>,
-    recorder: Arc<Recorder>,
-    tag: LogTag,
-}
-
-#[derive(Clone, Copy)]
-enum End {
-    Gone,
-    Retiring,
-}
-
-enum Failure {
-    Take(io::Error),
-    Panic(String),
-}
-
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Failure::Take(e) => write!(f, "take {e}"),
-            Failure::Panic(message) => write!(f, "panic {message}"),
-        }
-    }
-}
-
-/// Listener thread body — runs for the incarnation's lifetime; join notifications arriving while the record is on are held and put in
-///   right away, the rest dropped.
-///
-/// - Start: first receive the opener's 「did it attach」; `false` → nothing to detach, end. A gone sender (opener panicked after attaching)
-///   → run as usual.
-/// - End: at each notification · timeout, group gone · retiring → turn off the record that was on and end (retiring: detach first).
-/// - Failure: take-out error · panic in a round → latch the port, turn off the record, detach → detached: end; not: keep taking out and
-///   discarding until the end
-///   above (an undrained attached port grows the kernel queue); if taking out fails too, end.
-///
-/// ★Each round is wrapped in `catch_unwind`, but this thread is outside the containment marker★ — the production hook ends a panic, so the
-///   body must not
-/// panic (no unwrap · no indexing · poison tolerated); the wrapper is a safety net for test builds without the hook.
-// ADR-0262
-// ADR-0292
-fn listen<G: Group>(l: Listener<G>) {
-    if let Ok(false) = l.attached.recv() {
-        return;
-    }
-    let attached_at = Instant::now();
-    let retiring = l.group.retiring();
-    let mut draining = false;
-    loop {
-        let round = panic::catch_unwind(AssertUnwindSafe(|| {
-            l.round(&retiring, draining, attached_at)
-        }));
-        let failure = match round {
-            Ok(Ok(None)) => continue,
-            Ok(Ok(Some(end))) => {
-                l.finish(end);
-                return;
-            }
-            Ok(Err(e)) => Failure::Take(e),
-            Err(payload) => Failure::Panic(payload_text(&*payload)),
-        };
-        if draining {
-            tracing::debug!(
-                agent = l.tag.agent(),
-                root_pid = l.tag.root_pid,
-                "failed to drain the join notification port that could not be detached, ending the listening: {failure}"
-            );
-            return;
-        }
-        if l.fail(failure) {
-            return;
-        }
-        draining = true;
-    }
-}
-
-impl<G: Group> Listener<G> {
-    /// Take out one notification, and give the reason when it is time to end. Unless merely draining, record the join. ★Do not take out while
-    /// holding an upgraded Job★ — it is upgraded only when called through the handle.
-    fn round(
-        &self,
-        retiring: &RetiringSignal,
-        draining: bool,
-        attached_at: Instant,
-    ) -> io::Result<Option<End>> {
-        let event = self.port.next(LISTEN_WAIT)?;
-        if self.group.is_gone() {
-            return Ok(Some(End::Gone));
-        }
-        if retiring.is_set() {
-            return Ok(Some(End::Retiring));
-        }
-        if let (PortEvent::Joined(pid), false) = (event, draining) {
-            self.record(pid, attached_at);
-        }
-        Ok(None)
-    }
-
-    /// If the record is on, hold it right away (outside the lock) — the notification's number must be opened and held for it to be both
-    ///   alive and not reused. Then
-    /// put it in only if it is the same record, and drop what could not be put in after the record lock is released.
-    fn record(&self, pid: u32, attached_at: Instant) {
-        let r = self.recorder.active();
-        if r == 0 {
-            return;
-        }
-        let Some((pin, killable)) = self.pin(pid) else {
-            return;
-        };
-        let facts = pin.facts().clone();
-        let born_ago_us = born_ago_us(facts.create);
-        let caught = Caught {
-            pid,
-            facts,
-            pin,
-            killable,
-        };
-        match self.recorder.admit(r, caught) {
-            Admit::Recorded { seq } => tracing::debug!(
-                agent = self.tag.agent(),
-                root_pid = self.tag.root_pid,
-                pid,
-                seq,
-                killable,
-                born_ago_us,
-                since_attach_ms = millis(attached_at.elapsed()),
-                "held a joined process and put it in the birth record"
-            ),
-            Admit::Full { caught, first } => {
-                drop(caught);
-                if first {
-                    tracing::debug!(
-                        agent = self.tag.agent(),
-                        root_pid = self.tag.root_pid,
-                        limit = BIRTH_MAX,
-                        "the birth record reached its cap, no more are added — overflowing links are not known"
-                    );
-                }
-            }
-            Admit::Stale(caught) | Admit::Known(caught) => drop(caught),
-        }
-    }
-
-    /// Also hold kill access — if refused, hold once more with query access only and use it only as a link (`false`).
-    fn pin(&self, pid: u32) -> Option<(Box<dyn Pinned>, bool)> {
-        let refused = match self.group.pin(pid, true) {
-            Ok(found) => return found.map(|pin| (pin, true)),
-            Err(e) => e,
-        };
-        match self.group.pin(pid, false) {
-            Ok(Some(pin)) => {
-                tracing::debug!(
-                    agent = self.tag.agent(),
-                    root_pid = self.tag.root_pid,
-                    pid,
-                    "kill access was refused, so it is held only as a link: {refused}"
-                );
-                Some((pin, false))
-            }
-            Ok(None) => None,
-            Err(e) => {
-                tracing::debug!(
-                    agent = self.tag.agent(),
-                    root_pid = self.tag.root_pid,
-                    pid,
-                    "could not hold a joined process: {e}"
-                );
-                None
-            }
-        }
-    }
-
-    /// Normal end — turn off the record that was on. A retiring group is still attached, so detach before releasing the port (the rule of
-    ///   `Births`).
-    fn finish(&self, end: End) {
-        drop(self.recorder.stop(self.recorder.active()));
-        let reason = match end {
-            End::Gone => "gone",
-            End::Retiring => {
-                // The group is closing soon, so a detach failure is only logged.
-                if let Err(e) = self.group.unwatch_births() {
-                    tracing::debug!(
-                        agent = self.tag.agent(),
-                        root_pid = self.tag.root_pid,
-                        "could not detach the join notification port from the retreating group: {e}"
-                    );
-                }
-                "retiring"
-            }
-        };
-        tracing::debug!(
-            agent = self.tag.agent(),
-            root_pid = self.tag.root_pid,
-            reason,
-            "ending the join notification listening"
-        );
-    }
-
-    /// Failure mode — latch the port, turn off the record that was on, and detach. True = detached (a group already gone also counts as
-    ///   detached).
-    fn fail(&self, failure: Failure) -> bool {
-        self.recorder.fail_port();
-        drop(self.recorder.stop(self.recorder.active()));
-        let (detached, port) = match self.group.unwatch_births() {
-            Ok(()) => (true, "detached".to_owned()),
-            Err(e) if e.kind() == GROUP_GONE => (true, "the group is already gone".to_owned()),
-            Err(e) => (false, format!("could not detach, only draining ({e})")),
-        };
-        match failure {
-            Failure::Take(e) => tracing::warn!(
-                agent = self.tag.agent(),
-                root_pid = self.tag.root_pid,
-                detached,
-                "could not take a join notification, so the birth record stopped — this incarnation does not clean up interrupt leftovers · port: {port}: {e}"
-            ),
-            Failure::Panic(message) => tracing::error!(
-                agent = self.tag.agent(),
-                root_pid = self.tag.root_pid,
-                detached,
-                "the join notification listening panicked, so the birth record stopped — this incarnation does not clean up interrupt leftovers · port: {port}: {message}"
-            ),
-        }
-        detached
-    }
-}
-
-/// Time from creation until now (µs) — used only for the 「join → open」 delay field in the log (selection does not look at the wall clock —
-///   TRD §3-6). If creation could not be
-/// read or the clock is before it, `None`.
-fn born_ago_us(create: u64) -> Option<u64> {
-    if create == 0 {
-        return None;
-    }
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
-    let now = u64::try_from(since.as_nanos() / 100)
-        .ok()?
-        .checked_add(UNIX_EPOCH_FILETIME)?;
-    now.checked_sub(create).map(|ticks| ticks / 10)
-}
-
-fn millis(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn micros(d: Duration) -> u64 {
@@ -1551,10 +958,13 @@ impl<G: Group> Cleaner<G> {
     }
 
     fn ensure_port(&self) -> Result<(), ()> {
-        self.watch
-            .ensure_with(&self.group, &self.recorder, &self.tag, |body| {
-                self.clock.spawn(LISTENER_THREAD, body)
-            })
+        self.watch.ensure_with(
+            &self.group,
+            &self.recorder,
+            &self.tag,
+            |body| self.clock.spawn(LISTENER_THREAD, body),
+            None,
+        )
     }
 }
 
@@ -3438,6 +2848,8 @@ mod tests {
 mod birth_tests {
     use super::*;
 
+    use crate::acp::births::{listen, Admit, Caught, Listener, BIRTH_MAX};
+
     use super::test_support::{Capture, FakePin, Line, Probe};
 
     use std::collections::HashMap;
@@ -3719,8 +3131,13 @@ mod birth_tests {
             spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
         ) -> Result<(), ()> {
             tracing::subscriber::with_default(Capture(Arc::clone(&self.lines)), || {
-                self.watch
-                    .ensure_with(&self.group, &self.recorder, &LogTag::new(None, ROOT), spawn)
+                self.watch.ensure_with(
+                    &self.group,
+                    &self.recorder,
+                    &LogTag::new(None, ROOT),
+                    spawn,
+                    None,
+                )
             })
         }
 
@@ -3919,11 +3336,11 @@ mod birth_tests {
         let recorder = Arc::new(Recorder::new());
         let probe = Probe::new(&recorder);
         let poisoned = panic::catch_unwind(AssertUnwindSafe(|| {
-            let _held = recorder.inner.lock();
+            let _held = recorder.record_lock().lock();
             panic!("imitated poison");
         }));
         assert!(poisoned.is_err());
-        assert!(recorder.inner.is_poisoned());
+        assert!(recorder.record_lock().is_poisoned());
 
         let (r, _) = recorder.start();
         recorded(&recorder, r, caught(1, 1, &probe));
@@ -4150,6 +3567,7 @@ mod birth_tests {
             group: Arc::clone(&rig.group),
             recorder: Arc::clone(&rig.recorder),
             tag: LogTag::new(None, ROOT),
+            on_recorded: None,
         };
         (rig.spawner())(Box::new(move || listen(listener))).expect("start");
         rig.wait_next();
@@ -4237,9 +3655,13 @@ mod birth_tests {
         let recorder = Arc::new(Recorder::new());
         let watch = BirthWatch::new();
         assert_eq!(
-            watch.ensure_with(&group, &recorder, &LogTag::new(None, x.id()), |body| {
-                SystemClock.spawn(LISTENER_THREAD, body)
-            }),
+            watch.ensure_with(
+                &group,
+                &recorder,
+                &LogTag::new(None, x.id()),
+                |body| { SystemClock.spawn(LISTENER_THREAD, body) },
+                None,
+            ),
             Ok(())
         );
         let (r, _) = recorder.start();
@@ -4410,7 +3832,10 @@ mod test_support {
         pub(super) fn held(&self) -> bool {
             let record = match self.recorder.upgrade() {
                 Some(recorder) => {
-                    let held = matches!(recorder.inner.try_lock(), Err(TryLockError::WouldBlock));
+                    let held = matches!(
+                        recorder.record_lock().try_lock(),
+                        Err(TryLockError::WouldBlock)
+                    );
                     held
                 }
                 None => false,
@@ -4547,6 +3972,8 @@ mod test_support {
 
 #[cfg(test)]
 mod gate_tests {
+    use crate::acp::births::{Admit, Caught};
+
     use super::test_support::{
         Capture, FakePin, Kill, Line, PinCall, Probe, ALIVE, EXITED, FAILING,
     };
@@ -4910,7 +4337,7 @@ mod gate_tests {
         }
 
         fn next_rec(&self) -> u64 {
-            self.recorder.lock().next_rec
+            self.recorder.last_record()
         }
 
         fn count(&self, level: Level) -> usize {

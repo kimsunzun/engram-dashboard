@@ -173,6 +173,12 @@ enum Action {
         #[serde(default)]
         note: Vec<String>,
     },
+    TrySpawn {
+        tag: String,
+        program: String,
+        #[serde(default)]
+        args: Vec<String>,
+    },
     Write {
         raw: String,
     },
@@ -663,6 +669,25 @@ fn run_action(shared: &Shared, trigger: Option<&Trigger>, action: &Action) -> bo
             for started in started {
                 eprintln!("fake-acp: pid {}", started.report());
                 state.pids.insert(started.tag, started.pid);
+            }
+        }
+        Action::TrySpawn { tag, program, args } => {
+            let spec = ChildSpec {
+                tag: tag.clone(),
+                program: Some(program.clone()),
+                args: args.clone(),
+                plan: None,
+                note: Vec::new(),
+            };
+            match spawn(&spec) {
+                Ok(started) => {
+                    let mut state = lock(&shared.state);
+                    for started in started {
+                        eprintln!("fake-acp: pid {}", started.report());
+                        state.pids.insert(started.tag, started.pid);
+                    }
+                }
+                Err(reason) => eprintln!("fake-acp: spawn failed {tag}: {reason}"),
             }
         }
         Action::Write { raw } => shared.send(raw.as_bytes()),
