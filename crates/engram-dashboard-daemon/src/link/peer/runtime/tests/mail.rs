@@ -641,8 +641,10 @@ async fn resync_requests_are_answered_at_most_once_a_second() {
         Vec::new(),
     )
     .await;
+    // Wait for A's published row, not any copy: the link-up snapshot can be the empty rev 0, and A's first publish delta
+    //   and its answer to B's link-up resync would then land after the baseline and be counted as answers.
     wait_for("B holds A's directory", || {
-        row_of(&b.link, &a.id).agents.is_some()
+        row_of(&b.link, &a.id).agents == Some(vec![agent("id-alice", "alice", AgentState::Live)])
     })
     .await;
     let sent = count(&a.link.core.dir_sent);

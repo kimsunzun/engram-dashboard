@@ -1175,6 +1175,12 @@ async fn every_frame_is_checked_against_the_list_and_stray_answers_are_dropped()
     let stranger = PeerId::from_bytes([99; 32]);
     a.add(bystander(98)).unwrap();
     wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    // `add` updates the trusted list at once but the actor puts the PC in its link book later (`Msg::Changed` → reconcile);
+    //   the endpoint can already be up, so wait for the book, or `link_up` below answers "not paired" and sends no probe.
+    wait_until(&a, "the listed PC tracked", PATIENCE, |_| {
+        lock(&a.core.book).nodes().any(|n| *n == listed)
+    })
+    .await;
     let core = &a.core;
     let probe = || PeerMsg::Probe { nonce: 5 };
 
