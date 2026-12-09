@@ -1,20 +1,43 @@
 # ADR-0493: Shared client parts: one floating layer, one confirm dialog, one editor with read-only and no-card modes, find-and-focus by per-slot recency in the shell
 
-- Status: Accepted (2026-12-10, basis: TODO)
-- Related: TODO
+- Status: Accepted (2026-12-10, basis: user rules of 2026-12-09 and 2026-12-10 recorded in `docs/process/S25-preset-library/screen-decisions-log.md` · TRD review passed at `53398e92` (full, 6 rounds); where the hidden ids live waits on hold 16)
+- Related: TRD `docs/process/S25-preset-library/trd.md` 1-9 「Find-and-focus」 and 「Confirmation suppression」 · 1-10 FloatingLayer · ConfirmDialog · PresetEditor · 2-4 holds 10 · 16 · PRD R59 · SD14 · SD22 · SD28 · SD34 · ADR-0428 (hard-coded slot kinds) · ADR-0429 · ADR-0431 (popup layer, clipped tooltip)
 
 ## Context
-TODO — what problem had to be solved.
+The S25 screens (library slot, agent preset slot, block window, detail card, search popovers, confirmations, "go to the slot" actions) need the same few behaviours in many places. The user's rule, from the decisions log, is to build each once with per-use options and not to copy code per feature. Quotes (screen-decisions-log.md, exact):
+- Floating placement (2026-12-09): 「그거 공용룰로 하는게 좋을듯? … 재각각 구현하지말아.」 then 「완전히 같은 룰로 한다기보다는 기능을 추가하던지 뭘하든지 공용화가 되야된다는거.」
+- Confirmations (2026-12-10): 「공용 팝업에 돈쇼 어게인도 공용화 잘 시켜서 코드 여러벌 만들지마.」
+- Find-and-focus (2026-12-10): 「그 마지막으로 만진거? 그거 공용화 가능함? … 하나도 안열려 있는것도 마찬가지.」, and its meaning of "last": 「ㅇㅇ 그렇게 하고」.
+- Reset of the suppressed confirmations (2026-12-10): 「ㅇㅇ 전체 초기화로 가면됨. … 어쨋든 설정추가.」
+- The agent preset slot mounts only the shared editor (2026-10-19): the user delegated 「알아서 해 이 부분은」 and main fixed the rule.
+
+On master no file in `src/` imports a Radix positioning package (only `@radix-ui/react-scroll-area`); popups are placed by the hand-written `clampMenuPosition` (`SlotContextMenu.tsx`, reused by the graph `Popup.tsx`). `settings/registry.rs` `Kind` has only `Choice`, `CssLength`, `CssNumber`; `app.confirmQuit` is a `Choice` of true or false. The reference graph already keeps one last-touched slot (`touch_graph_viewer`, `last_touched_graph`, `chosen_graph_slot`).
 
 ## Decision
-TODO — what was decided.
+1. **`FloatingLayer`** (`src/components/ui/`) is the one floating-placement part: anchor, preferred side, boundary, flip to the other side, shift inside, then cap at the window with inner scroll (ADR-0429, ADR-0431). Per-use options replace copies: the detail card's full-height fixed placement and outside-the-slot sides, search popovers, the harness chip popover, the Move menu, tooltips and context menus. The block window is an OS window and is excluded. It generalises `clampMenuPosition`; `SlotContextMenu` and the graph `Popup` move onto it. The engine under it (generalised function, or `@floating-ui/react-dom` as fallback) is §2-4 hold 10, decided at step 13 ⓪.
+2. **`ConfirmDialog`** (`src/components/ui/`) is the one confirmation dialog, on the window's modal stack (`useModalLayer`, `pauseKeybindings`, focus and Tab trap, backdrop rules). A use supplies its text, buttons, default button and an optional confirmation id; with an id it shows "Do not ask me again" and skips itself while the id is in the hidden set. A destructive delete that must always ask (the reference-breaking delete) passes no id.
+3. **Confirmation suppression** is one shell settings key (e.g. `confirm.hidden`, beside `app.confirmQuit`) holding the set of hidden ids, with one Settings button "Reset 'Do not ask me again' choices" (disabled with "None hidden" when empty). `Kind::IdSet(&'static [&'static str])` is added to the settings registry: canonical text is the sorted, de-duplicated, comma-separated id list with trimmed whitespace, `""` means none hidden, and an unknown id refuses the whole value with code and args. The LLM uses `settings.set confirm.hidden detach-default,mount-remove` and `settings.reset confirm.hidden`. Where the ids live is hold 16 (default: this one key).
+4. **`PresetEditor`** is one shared edit component for a library edit area, the agent preset slot and the block window, with modes: `readOnly` (the built-in default opened from the library list, and nested presets rendered recursively as a simple list), `noCard` (block window: a row press only selects, a double-click reveals, and the right-click menu stays) and `depth`. The agent preset slot mounts only this component and the data hook, never the library tree, list or filter.
+5. **Find-and-focus** is one shell-side selection core in the layout manager (`ViewManager`). It keeps **recency per live slot** (slot to last focus time), bound to the slot's content identity (kind plus key such as library number or `agent_id`) and a per-slot content generation that every report carries (an in-flight report for the old content is dropped). One bus command (`slot.focusLast {kind, key?, exclude?}`, name placeholder) picks the most recent matching slot and focuses it through the existing `slot.focus` path; with no touched slot it keeps the graph chooser's fallback (window number, tab row, tree preorder). The fallback for "none" belongs to the caller (graph opens a new slot, ⇐ is disabled, double-click or Reveal opens a closed number, an agent-name link selects the tree row). The reference graph keeps its own touch rules and viewer-instance check; only the selection core is shared. The ⇐ source is the first other library slot in the recency order published as `library-views:selection`.
 
 ## Rejected alternatives
-- TODO alternative A — why it was dropped.
-- TODO alternative B — why it was dropped.
+- **Per-feature placement code and per-dialog confirm copies** — the user said not to. Rejected directly by the user: 「그거 공용룰로 하는게 좋을듯? … 재각각 구현하지말아.」 and 「공용 팝업에 돈쇼 어게인도 공용화 잘 시켜서 코드 여러벌 만들지마.」 (rejected directly by the user).
+- **One identical placement rule for all uses** — the user: 「완전히 같은 룰로 한다기보다는 기능을 추가하던지 뭘하든지 공용화가 되야된다는거.」 So per-use differences are options of the one component. Rejected directly by the user.
+- **A per-confirmation settings key such as `confirm.detachDefaultPreset` (the earlier draft, never built) and per-confirm re-enable toggles** — replaced by one id set and one reset control (user 「ㅇㅇ 전체 초기화로 가면됨. … 어쨋든 설정추가.」; research `docs/research/dont-ask-again-reset-2026-12-10.md`: Unity "Reset to defaults", Oracle "Reset 'Do Not Show Again' Dialogs"; VS Code banners without a reset are a known failure). Rejected directly by the user.
+- **Reuse `Kind::Choice` for the hidden set** — a Choice is a fixed list of values (`app.confirmQuit` is true or false) and cannot hold a set of ids; a hand-built string would escape validation. Grounds: `code` (`settings/registry.rs` `Kind`; review 2026-12-10).
+- **One find-and-focus record per slot kind** — touching agent B's slot erased the order between two open slots of agent A. Grounds: `review` (2026-12-10 round 1). A record bound only to the kind, and not to the content, was also dropped: a model change that replaces content (agent A to agent B, Library 1 to Library 2) must prune the record (round 2), and in-flight reports need a content generation (round 3). Grounds: `review`.
+- **Reusing the whole `LibrarySlot` with an `editor-only` mode for the agent preset slot** — it would mount the tree, list, filter and virtual table. Fixed rule B15 (main, after the user's delegation 「알아서 해 이 부분은」) is to mount only the editor. Grounds: weak (design preference with no measurement), main decision under delegation.
+- **A separate component for the block window's rows (or a menu without Graph there)** — the user wants one component and one menu, `noCard` drops only the card. Grounds: `review`; the user accepted 「일단 그렇게 하자.」 for the no-card behaviour.
+- **Assuming "the Radix positioning already in use"** (spec-brief assumption) — no `src/` file imports one; this was found during review. Not a decision; the engine stays open under hold 10.
 
 ## Rationale
-TODO — measurements, reviews and other support for the decision.
+- One placement part, one confirm dialog, one editor and one selection core mean a rule change (flip, clip, suppression, "last touched") is made once and tested once; the user's rule was exactly that.
+- The shell owns recency because find-and-focus must work across windows and for LLM calls (LLM-first control); it generalises the graph's existing last-touched code rather than adding a second record.
+- Review: TRD review passed 2026-12-10, full, lead Claude plus cross-family codex, 6 rounds.
 
 ## Consequences / invariants
-TODO — the code and gates this decision binds; what breaks if it is violated.
+- Hold 16 (where the hidden ids live) and hold 10 (the placement engine) are open; the TRD defaults apply until the user or step 13 ⓪ closes them.
+- No new confirmation, popover or "go to the slot" action may add its own placement, suppression or slot search code; it must use these parts, or amend this ADR.
+- `Kind::IdSet` validates against the known confirmation ids listed in the kind (ids named at implementation, e.g. `detach-default`, `mount-remove`, `discard-all`); a new confirmation with an id adds it there, and `engram help` lists the ids beside the key.
+- Slot content writes must bump the content generation, and the slot's webview must send it with every focus report, or reports are dropped.
+- The graph's touch rules and viewer-instance check stay as they are; the chooser moves onto the shared core with unchanged behaviour.
