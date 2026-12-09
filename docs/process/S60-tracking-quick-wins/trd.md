@@ -43,6 +43,8 @@ No crate or package is added or removed. No wire or protocol change.
   - A known child whose stored `parent_id` names a kept agent is not dangling, so it is never cleared on save.
   - A known node with a kept child counts as a parent. So moving visible root A that has kept child H under B is refused (no B → A → H chain; ADR-0072 one level).
   - A kept agent's own link is left alone even when a rule would clear it, for example when its known parent is deleted. The build that knows its kind normalizes it.
+  - **Known agents: the existing normalization rules still win.** R1 promises to keep only links that are valid under ADR-0072. A link that is already invalid is cleared as today. In a pre-existing chain A → H → C (H kept, C known), C's parent H has its own parent (two-level), so C's link is cleared on save. H's link stays as read.
+  - **Refusal wording (failure-reporting rule e):** when a move is refused only because the moved agent's children are all kept agents, the `CONFLICT` text says "the agent has child agents created by a newer version, which this version cannot show". Otherwise the person and the LLM would see a root with no children and an unexplained refusal. The registry's reparent refusal carries this reason up to the `agent.move` verb (`commands.rs`), which today has only a `bool`. Other refusals keep today's one-level sentence. This is a bus/CLI error string, so it is English only, like the other `CommandError` texts; there is no `en.ts`/`ko.ts` key.
   - The registry gets the kept `(id, parent_id)` pairs from the store at load. They feed the rules as an extra read-only input to the internal map.
 - **One projection point for the view:** `ProfileRegistry` gets one function that presents a profile for outbound use: a stored `parent_id` that names a kept agent becomes `None`. The registry's presented reads (a presented `list`/`get`) apply it. Every outbound route reads through them:
   - the daemon wire profile (`connection_core.rs` `profile_to_wire` / `core_profiles_to_wire` callers)
@@ -55,7 +57,9 @@ No crate or package is added or removed. No wire or protocol change.
 - **Tests:**
   - an unknown-kind file loads the known entries, and save round-trips the unknown entry (equal as a JSON value) with no `.corrupt` copy
   - a known child of a kept parent keeps its `parent_id` in the file, and shows at the root in both the wire profile and an actual `agent.list` reply
-  - moving visible root A that has kept child H under B is refused (`reparent_one_level`), and `normalize_hierarchy` keeps H's link and A's root place on save
+  - moving visible root A that has kept child H under B is refused (`reparent_one_level`) with the newer-version wording, and `normalize_hierarchy` keeps H's link and A's root place on save
+  - a file holding A → H → C (H kept, C known): on save C's `parent_id` is cleared and H's link is unchanged
+  - the outbound root value is asserted per response: wire profile `parent_id: null`; `agent.list` row `parent` exactly as the `AgentRow` shape emits `None`
   - the existing `a_file_with_one_unreadable_item_is_corrupt_and_copied_aside_before_the_first_save` keeps its intent with a different breakage (a known kind with a bad field).
 
 ### T-97 — one stopping latch per daemon (matches ADR-0350 decision 4, no ADR change)
@@ -121,7 +125,7 @@ Rows from `.claude/skill-bindings/qa.md` 「돌릴 것 표」 and the local lane
 
 | Unit | Rows hit | Runs |
 |---|---|---|
-| U1 | Rust source (base, platform, agent) · claude + codex lane paths (`platform/src/shell.rs`; codex: `backend/codex/**`, `tests/codex_launch_live.rs`) | full regression · claude lane · codex lane (AC6: check for `engram-live-l5-*` leftovers) · mutation checks: T-33 unknown-kind test, T-33 kept-parent test (raw read instead of the presented read on one route), T-33 kept-child move refusal, T-124 planted-temp test, T-124 draws-exhausted kind |
+| U1 | Rust source (base, platform, agent) · claude + codex lane paths (`platform/src/shell.rs`; codex: `backend/codex/**`, `tests/codex_launch_live.rs`) | full regression · claude lane · codex lane (AC6: check for `engram-live-l5-*` leftovers) · mutation checks: T-33 unknown-kind test, T-33 kept-parent test (raw read instead of the presented read on one route), T-33 kept-child move refusal (and its wording), T-33 A → H → C clear, T-124 planted-temp test, T-124 draws-exhausted kind |
 | U2 | Rust source · `Cargo.toml`/`Cargo.lock` · claude + codex lane paths (`tests/launch_kits_live.rs`, `daemon/src/lib.rs`) | full regression · claude lane · codex lane · mutation checks: T-97 factory test (one latch per core again), T-97 latch-before-force order, T-168 no-UI decision |
 | U3 | Rust source (asset-library) · claude + codex lane paths (`asset-library/src/**`) | full regression · claude lane · codex lane · mutation checks: T-123 re-check test, T-126 (1) (the new test catches a broken range keep), T-129 (11), T-130 (11) (the two mutants that survived before must now be caught) |
 | U4 | Frontend (`src/**`) → GUI on · "other" (workflow files) | full regression · GUI: tree rename in the real app (caret kept while typing). Korean IME composition goes to `docs/unverified-tests.md` as a user row. Mutation check: the T-113 vitest with the renderer re-inlined. T-158: CI run after push + cross-platform probe (+ the first `pages.yml` run on master) |
