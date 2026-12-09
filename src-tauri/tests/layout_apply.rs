@@ -41,7 +41,8 @@ use engram_dashboard_lib::layout::target::{
     self as target, LocateError, Located, Target, TargetBy,
 };
 use engram_dashboard_lib::layout::window_ctl::{
-    self, Activation, Applied, CloseOutcome, OsWindowState, ShowAll, WindowAction, WindowControl,
+    self, Activation, Applied, CloseOutcome, HideOrigin, OsWindowState, ShowAll, UnloadAll,
+    WindowAction, WindowControl,
 };
 use engram_dashboard_lib::layout::{
     tree, LayoutNode, LayoutState, SlotContent, SpatialToken, SplitDir, SplitRatioOutcome,
@@ -1734,8 +1735,12 @@ impl WindowControl for Raises {
         unreachable!("open_settings never shows every window")
     }
 
-    fn hide_all(&self) {
+    fn hide_all(&self, _origin: HideOrigin) {
         unreachable!("open_settings never hides windows")
+    }
+
+    fn unload_all(&self) -> UnloadAll {
+        unreachable!("open_settings never unloads windows")
     }
 
     fn state(&self, _label: &str) -> Option<OsWindowState> {
