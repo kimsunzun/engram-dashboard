@@ -41,6 +41,8 @@
 //!   (a gate the test opens).
 //! - `stderr {text}` — one line on stderr (values allowed; a non-string is written as JSON).
 //! - `sleep {ms}`; `exit {code?}`; `crash`; `write {raw}` — text to stdout as given (malformed or partial lines).
+//! - `claim {path, then?, otherwise?}` — creates the file at `path` if it does not exist yet and runs `then`; when it exists
+//!   (another run of the fake, or an earlier action, created it) runs `otherwise`. Tells a restarted adapter from the first.
 //! - `spawn {tag, program?, args?, plan?, note?}` — `program` with `args`, or this binary as a plan child: `plan` =
 //!   `{"sleep_ms": <ms>, "children": [<spawn spec without do>...]}` — it starts its children, reports them, sleeps, exits;
 //!   `note` = words added to its command line and ignored (a command line that names a CLI; refused with `program`). A

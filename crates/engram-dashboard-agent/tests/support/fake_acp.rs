@@ -236,6 +236,11 @@ pub fn crash() -> Value {
     json!({ "do": "crash" })
 }
 
+/// Runs `then` in the first fake process (or action) to create the file at `path`, `otherwise` in every later one.
+pub fn claim(path: &Path, then: Vec<Value>, otherwise: Vec<Value>) -> Value {
+    json!({ "do": "claim", "path": path.to_string_lossy(), "then": then, "otherwise": otherwise })
+}
+
 pub fn write_raw(raw: &str) -> Value {
     json!({ "do": "write", "raw": raw })
 }

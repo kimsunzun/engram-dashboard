@@ -335,6 +335,59 @@ fn a_stderr_action_writes_one_line_with_values() {
 }
 
 #[test]
+fn only_the_first_run_to_claim_a_path_takes_the_then_branch() {
+    let scratch = Scratch::new();
+    let mark = scratch.path("mark");
+    let script = Script::new().on(
+        "session/prompt",
+        vec![claim(
+            &mark,
+            vec![respond(prompt_result("end_turn", None))],
+            vec![respond(prompt_result("refusal", None))],
+        )],
+    );
+    let script_path = scratch.path("script.json");
+    script.write_to(&script_path);
+    let mut first = Peer::start_in(scratch, &script);
+    first.request(
+        1,
+        "session/prompt",
+        json!({ "sessionId": "s", "prompt": [] }),
+    );
+    assert_eq!(
+        first.until_response(1).1["result"]["stopReason"],
+        "end_turn"
+    );
+    // A second process on the same script, as a restarted adapter is.
+    let mut second = command(Path::new(FAKE), &script_path).spawn().unwrap();
+    let mut stdin = second.stdin.take().unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": { "sessionId": "s", "prompt": [] } })
+    )
+    .unwrap();
+    drop(stdin);
+    let mut line = String::new();
+    BufReader::new(second.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let answer: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(answer["result"]["stopReason"], "refusal");
+    assert!(second.wait().unwrap().success());
+    first.request(
+        2,
+        "session/prompt",
+        json!({ "sessionId": "s", "prompt": [] }),
+    );
+    assert_eq!(
+        first.until_response(2).1["result"]["stopReason"],
+        "refusal",
+        "the path exists for the first run too"
+    );
+}
+
+#[test]
 fn a_rule_waits_for_its_gate_file() {
     let scratch = Scratch::new();
     let gate = scratch.path("gate");

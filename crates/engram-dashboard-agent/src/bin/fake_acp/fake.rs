@@ -181,6 +181,13 @@ enum Action {
         code: i32,
     },
     Crash,
+    Claim {
+        path: String,
+        #[serde(default)]
+        then: Vec<Action>,
+        #[serde(default)]
+        otherwise: Vec<Action>,
+    },
 }
 
 fn empty_object() -> Value {
@@ -661,6 +668,23 @@ fn run_action(shared: &Shared, trigger: Option<&Trigger>, action: &Action) -> bo
         Action::Write { raw } => shared.send(raw.as_bytes()),
         Action::Exit { code } => std::process::exit(*code),
         Action::Crash => std::process::abort(),
+        Action::Claim {
+            path,
+            then,
+            otherwise,
+        } => {
+            // Creating the file is atomic, so exactly one process — the first to get here — takes `then`.
+            let first = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .is_ok();
+            for action in if first { then } else { otherwise } {
+                if !run_action(shared, trigger, action) {
+                    return false;
+                }
+            }
+        }
     }
     true
 }

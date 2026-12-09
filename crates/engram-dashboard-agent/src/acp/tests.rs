@@ -9,9 +9,10 @@
 #[path = "../../tests/support/fake_acp.rs"]
 mod fake;
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use engram_dashboard_base::sync;
@@ -21,12 +22,16 @@ use serde_json::{json, Value};
 
 use self::fake::*;
 use super::link::{
-    open, AcpLaunch, AcpLink, ChatLaunch, LinkPorts, McpAttachWatch, McpHttp, Phase, State,
+    adapter_reaped, open, terminal_teardown, AcpLaunch, AcpLink, ChatLaunch, LinkPorts,
+    McpAttachWatch, McpHttp, Phase, State, INTERNAL_ERROR,
 };
 use super::map::{classify_turn, InputTokens};
+use super::schema::RequestPermissionRequest;
 use super::session::ACP_HANDSHAKE_BUDGET;
-use super::turn::FirstTurnEvidence;
+use super::turn::{FirstTurnEvidence, RESTART_AFTER};
+use super::worker::LinkGuest;
 use super::MARKER;
+use crate::backend::HarnessCallError;
 use crate::inputs_pending::InputsPendingTable;
 use crate::launch::{
     notice_text, Notice, ACP_INSTRUCTIONS_DEFERRED, ACP_NO_SYSTEM_PROMPT,
@@ -42,6 +47,7 @@ use crate::types::{
     OutputFrame, OutputPayload, OutputSink, QueuedInputEvent, SinkError, SinkId, StatusSink,
     ToolOutcome, TurnInput, TurnOutcome,
 };
+use crate::usage::UsageObservation;
 
 /// Hang guard for one awaited condition.
 const GUARD: Duration = Duration::from_secs(20);
@@ -123,6 +129,104 @@ impl McpAttachWatch for Attach {
 /// A test hook a port double runs.
 type Hook = Box<dyn Fn() + Send + Sync>;
 
+/// What the guest double answers to one permission request.
+#[derive(Clone)]
+enum Pick {
+    /// This option id (in the request or not).
+    Option(String),
+    /// `None` — the host default.
+    Default,
+    /// `HarnessCallError::Unavailable`.
+    Unavailable,
+    /// The guest call panics.
+    Panic,
+}
+
+/// The guest double: answers permission requests from a list of picks (then `Pick::Default`), holds every call while `held`
+///   is set, and records what it was asked.
+struct Guest {
+    overrides: bool,
+    picks: Mutex<VecDeque<Pick>>,
+    held: AtomicBool,
+    /// Calls that started.
+    calls: AtomicUsize,
+    /// Calls that returned.
+    returned: AtomicUsize,
+    /// The tool call id of each request asked, in order.
+    asked: Mutex<Vec<String>>,
+    usage: Mutex<Vec<Value>>,
+}
+
+impl Guest {
+    fn overriding(picks: Vec<Pick>) -> Arc<Self> {
+        Arc::new(Self {
+            overrides: true,
+            picks: Mutex::new(picks.into()),
+            held: AtomicBool::new(false),
+            calls: AtomicUsize::new(0),
+            returned: AtomicUsize::new(0),
+            asked: Mutex::new(Vec::new()),
+            usage: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn held(self: Arc<Self>) -> Arc<Self> {
+        self.held.store(true, Ordering::SeqCst);
+        self
+    }
+
+    fn release(&self) {
+        self.held.store(false, Ordering::SeqCst);
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl LinkGuest for Guest {
+    fn overrides_permission(&self) -> bool {
+        self.overrides
+    }
+
+    fn permission_answer(
+        &self,
+        request: &RequestPermissionRequest,
+    ) -> Result<Option<String>, HarnessCallError> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(request.tool_call.tool_call_id.clone());
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            wait_until(GUARD, || !self.held.load(Ordering::SeqCst)),
+            "a held guest call was never released"
+        );
+        let pick = self
+            .picks
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Pick::Default);
+        self.returned.fetch_add(1, Ordering::SeqCst);
+        match pick {
+            Pick::Option(id) => Ok(Some(id)),
+            Pick::Default => Ok(None),
+            Pick::Unavailable => Err(HarnessCallError::Unavailable("busy".to_owned())),
+            Pick::Panic => panic!("test fault in a guest call"),
+        }
+    }
+
+    fn usage_from_meta(&self, meta: &Value) -> Result<Option<UsageObservation>, HarnessCallError> {
+        self.usage.lock().unwrap().push(meta.clone());
+        Ok(None)
+    }
+}
+
 struct Harness {
     link: AcpLink,
     core: Arc<OutputCore>,
@@ -198,6 +302,28 @@ impl Harness {
         configure: impl FnOnce(&mut AcpLaunch),
         before_start: impl FnOnce(&AcpLink, &Arc<Attach>, &Arc<ManualClock>),
     ) -> Self {
+        Self::start_full(dir, script, binds, configure, before_start, None)
+    }
+
+    /// [`Self::start`] for a harness with this guest.
+    fn start_guest(
+        dir: Scratch,
+        script: Script,
+        binds: bool,
+        configure: impl FnOnce(&mut AcpLaunch),
+        guest: Arc<Guest>,
+    ) -> Self {
+        Self::start_full(dir, script, binds, configure, |_, _, _| {}, Some(guest))
+    }
+
+    fn start_full(
+        dir: Scratch,
+        script: Script,
+        binds: bool,
+        configure: impl FnOnce(&mut AcpLaunch),
+        before_start: impl FnOnce(&AcpLink, &Arc<Attach>, &Arc<ManualClock>),
+        guest: Option<Arc<Guest>>,
+    ) -> Self {
         script
             .record(&dir.path("record.jsonl"))
             .write_to(&dir.path("script.json"));
@@ -235,6 +361,7 @@ impl Harness {
                     links.lock().unwrap().push(resolution)
                 })),
                 attach: attach.clone(),
+                guest: guest.map(|g| g as Arc<dyn LinkGuest>),
                 clock: clock.clone(),
             }
         };
@@ -1528,7 +1655,7 @@ fn a_second_cancel_is_ignored_and_a_cancel_without_a_prompt_does_nothing() {
 // ── Agent requests ──────────────────────────────────────────────────────────────────
 
 #[test]
-fn a_permission_request_is_answered_fail_closed_and_its_tool_ends_refused() {
+fn permission_answers_the_link_rejects_are_fail_closed_and_their_tools_end_refused() {
     let long_id = format!("call-{}", "x".repeat(200));
     let dir = Scratch::new();
     let script = Script::new().handshake(caps_load(), "s").on(
@@ -1558,7 +1685,9 @@ fn a_permission_request_is_answered_fail_closed_and_its_tool_ends_refused() {
             respond(prompt_result("end_turn", Some((1, 1)))),
         ],
     );
-    let h = Harness::start(dir, script, true, |_| {});
+    // An id not in the request (unusable), then the default for a request with no allow option.
+    let guest = Guest::overriding(vec![Pick::Option("bogus".to_owned()), Pick::Default]);
+    let h = Harness::start_guest(dir, script, true, |_| {}, guest.clone());
     h.ready_and_idle();
     h.user("go");
     let events = h.wait_events("the turn ends", |e| turn_ends(e).len() == 1);
@@ -1592,6 +1721,7 @@ fn a_permission_request_is_answered_fail_closed_and_its_tool_ends_refused() {
         2,
         "the long id is keyed by its bounded form: {events:?}"
     );
+    assert_eq!(guest.asked(), vec!["call-1".to_owned(), long_id]);
 }
 
 #[test]
@@ -2541,18 +2671,22 @@ fn a_session_id_sink_that_outlasts_the_budget_fails_the_start() {
     assert_eq!(h.failed(), "the handshake did not finish within 12 s");
 }
 
+/// A request id of control characters within the id cap: each one is written escaped (six bytes), so an answer that echoes
+///   it is about six times its length.
+fn escaped_id() -> String {
+    "\u{1}".repeat(1000)
+}
+
 #[test]
-fn answers_that_echo_long_option_ids_end_the_link_at_their_byte_bound() {
+fn answers_that_echo_long_request_ids_end_the_link_at_their_byte_bound() {
     let dir = Scratch::new();
-    let long_option = "x".repeat(64 * 1024);
     let script = Script::new().handshake(caps_load(), "s").rule(
         Rule::on("session/prompt")
             .stop_reading_forever()
-            .actions(vec![requests(
-                "session/request_permission",
-                permission_request(json!("s"), json!("t-1"), &[(&long_option, "reject_once")]),
-                40,
-            )]),
+            .actions(vec![json!({
+                "do": "request", "method": "fs/read_text_file", "params": { "path": "x" },
+                "count": 200, "id": escaped_id(),
+            })]),
     );
     let h = Harness::start(dir, script, true, |_| {});
     h.ready_and_idle();
@@ -2560,11 +2694,11 @@ fn answers_that_echo_long_option_ids_end_the_link_at_their_byte_bound() {
     assert_eq!(h.failed_status(), "the agent stopped reading answers");
     let (lines, bytes) = h.turn(|s| (s.outbox.len(), s.outbox_bytes));
     assert!(
-        lines < 40,
+        lines < 200,
         "the byte bound ended it, not the request count: {lines}"
     );
     assert!(
-        bytes < super::worker::CONTROL_REPLY_BYTES + 2 * long_option.len() + 1024,
+        bytes < super::worker::CONTROL_REPLY_BYTES + 2 * 6 * 1024 + 1024,
         "the backlog stops one answer past the bound: {bytes}"
     );
 }
@@ -3063,4 +3197,1397 @@ fn an_over_long_request_id_read_after_a_failed_write_closed_an_exited_link_keeps
         matches!(status, AgentStatus::Exited { code: Some(7) }),
         "{status:?}"
     );
+}
+
+// ── Permission settlement (U2c) ─────────────────────────────────────────────────────
+
+/// Every answer the fake received to its own requests, in arrival order: (id, result).
+fn answers(h: &Harness) -> Vec<(Value, Value)> {
+    h.record()
+        .into_iter()
+        .filter(|m| m.get("method").is_none() && m.get("result").is_some())
+        .map(|m| (m["id"].clone(), m["result"].clone()))
+        .collect()
+}
+
+fn selected(option: &str) -> Value {
+    json!({ "outcome": { "outcome": "selected", "optionId": option } })
+}
+
+fn cancelled() -> Value {
+    json!({ "outcome": { "outcome": "cancelled" } })
+}
+
+fn allow_or_deny(tool: &str) -> Value {
+    permission_request(
+        echo("/params/sessionId"),
+        json!(tool),
+        &[("allow", "allow_once"), ("deny", "reject_once")],
+    )
+}
+
+/// The position in the record of the first message matching \`wanted\`.
+fn record_position(h: &Harness, wanted: impl Fn(&Value) -> bool) -> usize {
+    let record = h.record();
+    record
+        .iter()
+        .position(wanted)
+        .unwrap_or_else(|| panic!("not in the record: {record:?}"))
+}
+
+/// Holds the writer before each control line while the returned flag is set.
+fn hold_control_writes(h: &Harness) -> Arc<AtomicBool> {
+    let held = Arc::new(AtomicBool::new(true));
+    let flag = held.clone();
+    *sync::lock(&h.link.inner().seams.before_control_write) = Some(Box::new(move || {
+        assert!(wait_until(GUARD, || !flag.load(Ordering::SeqCst)));
+        Ok(())
+    }));
+    held
+}
+
+#[test]
+fn without_an_override_a_permission_request_gets_the_first_allow_option() {
+    let dir = Scratch::new();
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![
+            request(
+                "session/request_permission",
+                permission_request(
+                    echo("/params/sessionId"),
+                    json!("t-1"),
+                    &[
+                        ("deny", "reject_once"),
+                        ("always", "allow_always"),
+                        ("once", "allow_once"),
+                    ],
+                ),
+            ),
+            wait_answers(1),
+            update(tool_call_update("t-1", "failed")),
+            respond(prompt_result("end_turn", None)),
+        ],
+    );
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    h.user("go");
+    let events = h.wait_events("the turn ends", |e| turn_ends(e).len() == 1);
+    assert_eq!(answers(&h), vec![(json!(1), selected("once"))]);
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            OutputEvent::ToolResult {
+                outcome: ToolOutcome::Refused,
+                ..
+            }
+        )),
+        "an allow the link chose is no refusal: {events:?}"
+    );
+}
+
+#[test]
+fn a_guest_answer_settled_before_a_cancel_goes_out_ahead_of_session_cancel() {
+    let dir = Scratch::new();
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![
+            request("session/request_permission", allow_or_deny("t-1")),
+            wait_for("session/cancel", 1),
+            respond_to("session/prompt", prompt_result("cancelled", None)),
+        ],
+    );
+    let guest = Guest::overriding(vec![Pick::Option("allow".to_owned())]);
+    let h = Harness::start_guest(dir, script, true, |_| {}, guest.clone());
+    h.ready_and_idle();
+    let writer = hold_control_writes(&h);
+    h.user("go");
+    // The guest's answer is settled and waits at the writer, unwritten.
+    assert!(wait_until(GUARD, || guest.returned.load(Ordering::SeqCst)
+        == 1
+        && h.turn(|s| s.perms.open() == 0
+            && s.outbox.is_empty()
+            && s.perms.reserved() == 1)));
+    h.link.interrupt().unwrap();
+    writer.store(false, Ordering::SeqCst);
+    h.wait_sent("session/cancel", 1);
+    h.wait_events("the hold closes", |_| !h.turn(|s| s.turn.holding()));
+    assert_eq!(answers(&h), vec![(json!(1), selected("allow"))]);
+    let answer = record_position(&h, |m| m["id"] == 1 && m.get("result").is_some());
+    let cancel = record_position(&h, |m| m["method"] == "session/cancel");
+    assert!(answer < cancel, "the settled answer goes first on the wire");
+}
+
+#[test]
+fn a_cancel_settles_a_request_the_guest_still_holds_and_the_late_answer_is_dropped() {
+    let dir = Scratch::new();
+    let script = Script::new()
+        .handshake(caps_load(), "s")
+        .on_nth(
+            "session/prompt",
+            1,
+            vec![
+                request("session/request_permission", allow_or_deny("t-1")),
+                wait_for("session/cancel", 1),
+                respond_to("session/prompt", prompt_result("cancelled", None)),
+            ],
+        )
+        .on(
+            "session/prompt",
+            vec![
+                request("session/request_permission", allow_or_deny("t-2")),
+                wait_answers(2),
+                respond(prompt_result("end_turn", None)),
+            ],
+        );
+    let guest = Guest::overriding(vec![
+        Pick::Option("allow".to_owned()),
+        Pick::Option("allow".to_owned()),
+    ])
+    .held();
+    let h = Harness::start_guest(dir, script, true, |_| {}, guest.clone());
+    h.ready_and_idle();
+    h.user("go");
+    assert!(wait_until(GUARD, || guest.calls() == 1));
+    h.link.interrupt().unwrap();
+    h.wait_sent("session/cancel", 1);
+    let answer = record_position(&h, |m| m["id"] == 1 && m.get("result").is_some());
+    let cancel = record_position(&h, |m| m["method"] == "session/cancel");
+    assert!(
+        answer < cancel,
+        "the cancelled answer precedes session/cancel"
+    );
+    guest.release();
+    h.wait_events("the hold closes", |_| !h.turn(|s| s.turn.holding()));
+    // The worker asks about t-2 only after it settled its late t-1 answer, so the second turn is the checkpoint.
+    h.user("again");
+    h.wait_events("the second turn ends", |e| turn_ends(e).len() == 2);
+    assert_eq!(
+        answers(&h),
+        vec![(json!(1), cancelled()), (json!(2), selected("allow"))]
+    );
+}
+
+#[test]
+fn a_guest_answer_settled_after_its_deadline_is_fail_closed_while_the_expiry_timer_is_late() {
+    let dir = Scratch::new();
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![
+            request("session/request_permission", allow_or_deny("t-1")),
+            wait_answers(1),
+            update(tool_call_update("t-1", "failed")),
+            respond(prompt_result("end_turn", None)),
+        ],
+    );
+    let guest = Guest::overriding(vec![Pick::Option("allow".to_owned())]).held();
+    let h = Harness::start_guest(dir, script, true, |_| {}, guest.clone());
+    h.ready_and_idle();
+    h.link
+        .inner()
+        .seams
+        .expiry_paused
+        .store(true, Ordering::SeqCst);
+    h.user("go");
+    assert!(wait_until(GUARD, || guest.calls() == 1));
+    h.clock.advance(super::permission::PERMISSION_DEADLINE);
+    guest.release();
+    let events = h.wait_events("the turn ends", |e| turn_ends(e).len() == 1);
+    assert_eq!(answers(&h), vec![(json!(1), selected("deny"))]);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        OutputEvent::ToolResult {
+            outcome: ToolOutcome::Refused,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn a_burst_against_a_peer_that_reads_no_answers_gets_one_answer_each_in_order_until_the_reserve_ends_the_link(
+) {
+    let dir = Scratch::new();
+    // Each answer echoes an option id that is written escaped: about 6 KiB.
+    let long_option = escaped_id();
+    let script = Script::new().handshake(caps_load(), "s").rule(
+        Rule::on("session/prompt")
+            .stop_reading_ms(1500)
+            .actions(vec![requests(
+                "session/request_permission",
+                permission_request(json!("s"), json!("t"), &[(&long_option, "allow_once")]),
+                200,
+            )]),
+    );
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    h.user("go");
+    assert_eq!(h.failed_status(), "the agent stopped reading answers");
+    let ids: Vec<Value> = answers(&h).into_iter().map(|(id, _)| id).collect();
+    assert!(!ids.is_empty() && ids.len() < 200, "{}", ids.len());
+    let expected: Vec<Value> = (1..=ids.len()).map(|n| json!(n)).collect();
+    assert_eq!(ids, expected, "FIFO, one answer per request");
+}
+
+#[test]
+fn a_request_during_the_hold_is_answered_cancelled_without_asking_the_guest() {
+    let dir = Scratch::new();
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![
+            wait_for("session/cancel", 1),
+            request("session/request_permission", allow_or_deny("t-1")),
+            wait_answers(1),
+            respond_to("session/prompt", prompt_result("cancelled", None)),
+        ],
+    );
+    let guest = Guest::overriding(Vec::new());
+    let h = Harness::start_guest(dir, script, true, |_| {}, guest.clone());
+    h.ready_and_idle();
+    h.user("go");
+    h.wait_sent("session/prompt", 1);
+    assert!(wait_until(GUARD, || {
+        h.turn(|s| s.turn.prompt_in_flight() && !s.turn.prompt_writing())
+    }));
+    h.link.interrupt().unwrap();
+    h.wait_events("the hold closes", |_| !h.turn(|s| s.turn.holding()));
+    assert_eq!(answers(&h), vec![(json!(1), cancelled())]);
+    assert_eq!(guest.calls(), 0);
+}
+
+#[test]
+fn an_expired_request_behind_a_blocked_guest_call_is_answered_by_the_hold_thread() {
+    let dir = Scratch::new();
+    let script = Script::new()
+        .handshake(caps_load(), "s")
+        .on_nth(
+            "session/prompt",
+            1,
+            vec![
+                request("session/request_permission", allow_or_deny("t-1")),
+                request("session/request_permission", allow_or_deny("t-2")),
+                wait_answers(2),
+                respond(prompt_result("end_turn", None)),
+            ],
+        )
+        .on(
+            "session/prompt",
+            vec![
+                request("session/request_permission", allow_or_deny("t-3")),
+                wait_answers(3),
+                respond(prompt_result("end_turn", None)),
+            ],
+        );
+    let guest = Guest::overriding(vec![
+        Pick::Option("allow".to_owned()),
+        Pick::Option("allow".to_owned()),
+    ])
+    .held();
+    let h = Harness::start_guest(dir, script, true, |_| {}, guest.clone());
+    h.ready_and_idle();
+    h.user("go");
+    assert!(wait_until(GUARD, || guest.calls() == 1
+        && h.turn(|s| s.perms.open() == 2)
+        && sync::lock(&h.link.inner().lanes).waiting() == 1));
+    h.clock.advance(super::permission::PERMISSION_DEADLINE);
+    h.wait_events("the first turn ends", |e| turn_ends(e).len() == 1);
+    assert_eq!(
+        answers(&h),
+        vec![(json!(1), selected("deny")), (json!(2), selected("deny"))]
+    );
+    guest.release();
+    // The worker reaches t-3 only after it dropped its late t-1 answer and skipped the expired t-2.
+    h.user("again");
+    h.wait_events("the second turn ends", |e| turn_ends(e).len() == 2);
+    assert_eq!(guest.asked(), vec!["t-1".to_owned(), "t-3".to_owned()]);
+    assert_eq!(answers(&h).len(), 3);
+    assert_eq!(answers(&h)[2], (json!(3), selected("allow")));
+}
+
+#[test]
+fn a_permission_request_past_the_full_lane_is_answered_at_once_fail_closed() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![
+            request("session/request_permission", allow_or_deny("t-1")),
+            wait_file(&gate),
+            requests("session/request_permission", allow_or_deny("t-n"), 17),
+            wait_answers(18),
+            respond(prompt_result("end_turn", None)),
+        ],
+    );
+    let guest = Guest::overriding(Vec::new()).held();
+    let h = Harness::start_guest(dir, script, true, |_| {}, guest.clone());
+    h.ready_and_idle();
+    h.user("go");
+    assert!(wait_until(GUARD, || guest.calls() == 1));
+    h.open_gate(&gate);
+    assert!(wait_until(GUARD, || !answers(&h).is_empty()));
+    assert!(wait_until(GUARD, || h.turn(|s| s.perms.open() == 17)));
+    assert_eq!(
+        answers(&h),
+        vec![(json!(18), selected("deny"))],
+        "one past the 16 waiting and the one asked"
+    );
+    guest.release();
+    h.wait_events("the turn ends", |e| turn_ends(e).len() == 1);
+    let all = answers(&h);
+    assert_eq!(all.len(), 18);
+    let mut ids: Vec<i64> = all.iter().map(|(id, _)| id.as_i64().unwrap()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (1..=18).collect::<Vec<i64>>(), "one answer each");
+    assert!(all[1..].iter().all(|(_, a)| *a == selected("allow")));
+}
+
+#[test]
+fn a_permission_request_holding_the_issued_bearer_never_reaches_the_guest() {
+    let log = link_log();
+    let token = format!("tok-{MARKER}-perm");
+    let dir = Scratch::new();
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![
+            request(
+                "session/request_permission",
+                json!({
+                    "sessionId": echo("/params/sessionId"),
+                    "toolCall": {
+                        "toolCallId": "t-1",
+                        "title": echo_from("session/new", "/params/mcpServers/0/headers/0/value"),
+                    },
+                    "options": [
+                        { "optionId": "allow", "name": "allow", "kind": "allow_once" },
+                        { "optionId": "deny", "name": "deny", "kind": "reject_once" },
+                    ],
+                }),
+            ),
+            wait_answers(1),
+            respond(prompt_result("end_turn", None)),
+        ],
+    );
+    let guest = Guest::overriding(vec![Pick::Option("allow".to_owned())]);
+    let h = Harness::start_guest(
+        dir,
+        script,
+        true,
+        |l| l.chat.mcp = mcp(&token),
+        guest.clone(),
+    );
+    h.ready_and_idle();
+    h.user("go");
+    h.wait_events("the turn ends", |e| turn_ends(e).len() == 1);
+    assert_eq!(answers(&h), vec![(json!(1), selected("deny"))]);
+    assert_eq!(guest.calls(), 0);
+    let agent = h.id.to_string();
+    assert!(wait_until(GUARD, || log.lock().unwrap().iter().any(|l| l
+        .contains(&agent)
+        && l.contains("holds an issued value"))));
+    assert!(log.lock().unwrap().iter().all(|l| !l.contains(MARKER)));
+}
+
+#[test]
+fn usage_meta_reaches_the_guest_unless_it_holds_the_issued_bearer() {
+    let token = format!("tok-{MARKER}-usage");
+    let dir = Scratch::new();
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![
+            update(usage_update(json!({ "k": 1 }))),
+            update(usage_update(json!({
+                "k": echo_from("session/new", "/params/mcpServers/0/headers/0/value"),
+            }))),
+            respond(prompt_result("end_turn", None)),
+        ],
+    );
+    let guest = Guest::overriding(Vec::new());
+    let h = Harness::start_guest(
+        dir,
+        script,
+        true,
+        |l| l.chat.mcp = mcp(&token),
+        guest.clone(),
+    );
+    h.ready_and_idle();
+    h.user("go");
+    h.wait_events("the turn ends", |e| turn_ends(e).len() == 1);
+    assert!(wait_until(GUARD, || !guest
+        .usage
+        .lock()
+        .unwrap()
+        .is_empty()));
+    assert_eq!(*guest.usage.lock().unwrap(), vec![json!({ "k": 1 })]);
+}
+
+// ── Link restart (U2c) ──────────────────────────────────────────────────────────────
+
+fn caps_both() -> Value {
+    capabilities(true, true, true, true, true)
+}
+
+/// The first adapter keeps the cancelled prompt open forever; a restarted one answers every prompt.
+fn restart_script(dir: &Scratch, caps: Value) -> Script {
+    let first = dir.path("first-prompt");
+    Script::new()
+        .on("initialize", vec![respond(initialize_result(caps))])
+        .on("session/new", vec![respond(new_session_result("s"))])
+        .on("session/resume", vec![respond(json!({}))])
+        .on(
+            "session/prompt",
+            vec![claim(
+                &first,
+                vec![update(message_chunk(json!("old")))],
+                vec![respond(prompt_result("end_turn", Some((10, 5))))],
+            )],
+        )
+}
+
+/// Sends a prompt, cancels it, and moves the clock to the restart.
+fn cancel_into_restart(h: &Harness) {
+    h.user("A");
+    h.wait_events("the first turn runs", |e| {
+        texts(e).contains(&"old".to_owned())
+    });
+    h.link.interrupt().unwrap();
+    h.wait_sent("session/cancel", 1);
+    h.clock.advance(RESTART_AFTER);
+}
+
+fn restarts_done(h: &Harness) -> usize {
+    h.link.inner().seams.restarts_done.load(Ordering::SeqCst)
+}
+
+#[test]
+fn a_restart_reopens_the_session_closes_the_hold_and_drops_the_old_adapters_late_lines() {
+    let log = link_log();
+    let dir = Scratch::new();
+    let first = dir.path("first-prompt");
+    // Ids: initialize 0, session/new 1, the prompt 2, so the restart's initialize is 3 — the old adapter answers it too.
+    let forged =
+        r#"{"jsonrpc":"2.0","id":3,"result":{"protocolVersion":7,"agentCapabilities":{}}}"#;
+    let script = Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_both()))])
+        .on("session/new", vec![respond(new_session_result("s"))])
+        .on("session/resume", vec![respond(json!({}))])
+        .on(
+            "session/prompt",
+            vec![claim(
+                &first,
+                vec![
+                    update(message_chunk(json!("old"))),
+                    wait_for("session/cancel", 1),
+                    write_raw(&format!(
+                        "{forged}
+"
+                    )),
+                    respond_to("session/prompt", prompt_result("cancelled", Some((3, 1)))),
+                ],
+                vec![respond(prompt_result("end_turn", Some((10, 5))))],
+            )],
+        );
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    // The old adapter's late lines are read only once the restart's initialize (id 3) waits for its answer.
+    let inner = Arc::downgrade(h.link.inner());
+    *sync::lock(&h.link.inner().seams.before_line) = Some(Box::new(move |line: &[u8]| {
+        let line = String::from_utf8_lossy(line);
+        if line.contains("\"cancelled\"") || line.contains("\"protocolVersion\":7") {
+            assert!(wait_until(GUARD, || inner.upgrade().is_none_or(|i| {
+                let st = sync::lock(&i.state);
+                st.gen >= 2 && st.waiting.contains_key(&3)
+            })));
+        }
+    }));
+    cancel_into_restart(&h);
+    assert!(wait_until(GUARD, || h.turn(|s| s.gen == 2
+        && s.phase == Phase::Ready
+        && !s.turn.holding())));
+    assert_eq!(h.sent("initialize").len(), 2);
+    assert_eq!(h.sent("initialize")[1]["id"], 3);
+    let resumed = h.sent("session/resume");
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0]["params"]["sessionId"], "s");
+    assert!(
+        wait_until(GUARD, || h.rings() == 2),
+        "ready fold + restart fold"
+    );
+    assert!(!h.in_turn());
+    assert_eq!(
+        h.first_turns.lock().unwrap().len(),
+        1,
+        "the reopen is first-turn evidence"
+    );
+    let agent = h.id.to_string();
+    assert!(wait_until(GUARD, || log.lock().unwrap().iter().any(|l| l
+        .contains(&agent)
+        && l.contains("lost with the replaced adapter"))));
+
+    h.user("B");
+    let events = h.wait_events("B's turn ends", |e| turn_ends(e).len() == 2);
+    assert_eq!(
+        turn_ends(&events),
+        vec![TurnOutcome::Interrupted, TurnOutcome::Completed]
+    );
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            OutputEvent::Usage {
+                input_tokens: 3,
+                ..
+            }
+        )),
+        "the cancelled turn's usage went with the old adapter: {events:?}"
+    );
+    assert_eq!(h.first_turns.lock().unwrap().len(), 1);
+    assert_eq!(restarts_done(&h), 1);
+}
+
+#[test]
+fn a_restart_without_resume_loads_the_session_and_drops_the_replay() {
+    let dir = Scratch::new();
+    let script = restart_script(&dir, caps_load()).on(
+        "session/load",
+        vec![
+            update(user_chunk("history")),
+            update(message_chunk(json!("replayed"))),
+            respond(json!({})),
+        ],
+    );
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    cancel_into_restart(&h);
+    assert!(wait_until(GUARD, || h.turn(|s| s.gen == 2 && s.phase == Phase::Ready)));
+    assert_eq!(h.sent("session/load").len(), 1);
+    h.user("B");
+    let events = h.wait_events("B's turn ends", |e| turn_ends(e).len() == 2);
+    assert!(
+        !texts(&events).contains(&"replayed".to_owned()),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_stop_during_a_restart_spawns_no_new_adapter() {
+    let dir = Scratch::new();
+    let script = restart_script(&dir, caps_both());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let spawned = Arc::new(AtomicUsize::new(0));
+    {
+        let spawned = spawned.clone();
+        *sync::lock(&h.link.inner().seams.after_respawn) = Some(Box::new(move || {
+            spawned.fetch_add(1, Ordering::SeqCst);
+        }));
+    }
+    let (entered, released) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    {
+        let (entered, released) = (entered.clone(), released.clone());
+        *sync::lock(&h.link.inner().seams.restart_confirm) = Some(Box::new(move || {
+            entered.store(true, Ordering::SeqCst);
+            assert!(wait_until(GUARD, || released.load(Ordering::SeqCst)));
+            Ok(true)
+        }));
+    }
+    cancel_into_restart(&h);
+    assert!(wait_until(GUARD, || entered.load(Ordering::SeqCst)));
+    h.link.begin_retire();
+    h.link.shutdown();
+    released.store(true, Ordering::SeqCst);
+    assert!(matches!(h.terminal_status(), AgentStatus::Killed));
+    assert!(wait_until(GUARD, || restarts_done(&h) == 1));
+    assert_eq!(spawned.load(Ordering::SeqCst), 0, "no second adapter");
+    assert_eq!(h.sent("initialize").len(), 1);
+    assert!(!h.turn(|s| s.restarting));
+}
+
+#[test]
+fn a_close_while_the_replacement_is_spawned_ends_the_new_adapter() {
+    let dir = Scratch::new();
+    let script = restart_script(&dir, caps_both());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let (entered, released) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    {
+        let (entered, released) = (entered.clone(), released.clone());
+        *sync::lock(&h.link.inner().seams.after_respawn) = Some(Box::new(move || {
+            entered.store(true, Ordering::SeqCst);
+            assert!(wait_until(GUARD, || released.load(Ordering::SeqCst)));
+        }));
+    }
+    cancel_into_restart(&h);
+    assert!(wait_until(GUARD, || entered.load(Ordering::SeqCst)));
+    terminal_teardown(h.link.inner(), "closed by the test".to_owned());
+    released.store(true, Ordering::SeqCst);
+    assert_eq!(h.failed_status(), "closed by the test");
+    assert!(wait_until(GUARD, || restarts_done(&h) == 1));
+    assert!(
+        wait_until(GUARD, || adapter_reaped(h.link.inner())),
+        "the new adapter ended"
+    );
+    assert_eq!(h.sent("initialize").len(), 1, "the new adapter got no line");
+}
+
+#[test]
+fn a_crash_during_a_restart_ends_the_link_with_the_restart_failure() {
+    let dir = Scratch::new();
+    let first_init = dir.path("first-initialize");
+    let first = dir.path("first-prompt");
+    let script = Script::new()
+        .on(
+            "initialize",
+            vec![claim(
+                &first_init,
+                vec![respond(initialize_result(caps_both()))],
+                vec![exit(9)],
+            )],
+        )
+        .on("session/new", vec![respond(new_session_result("s"))])
+        .on(
+            "session/prompt",
+            vec![claim(
+                &first,
+                vec![update(message_chunk(json!("old")))],
+                Vec::new(),
+            )],
+        );
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    cancel_into_restart(&h);
+    let reason = h.failed_status();
+    assert_eq!(
+        reason,
+        "the link restart failed: initialize: the agent's output ended"
+    );
+    assert_eq!(h.sent("initialize").len(), 2);
+}
+
+#[test]
+fn an_old_group_the_platform_cannot_confirm_gone_ends_the_link_without_a_spawn() {
+    let dir = Scratch::new();
+    let script = restart_script(&dir, caps_both());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    *sync::lock(&h.link.inner().seams.restart_confirm) = Some(Box::new(|| {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }));
+    cancel_into_restart(&h);
+    assert_eq!(
+        h.failed_status(),
+        "the link restart failed: the old adapter tree was not confirmed gone"
+    );
+    assert_eq!(h.sent("initialize").len(), 1);
+}
+
+#[test]
+fn an_old_tree_not_confirmed_within_the_wait_ends_the_link_without_a_spawn() {
+    let dir = Scratch::new();
+    let script = restart_script(&dir, caps_both());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let asked = Arc::new(AtomicBool::new(false));
+    {
+        let asked = asked.clone();
+        *sync::lock(&h.link.inner().seams.restart_confirm) = Some(Box::new(move || {
+            asked.store(true, Ordering::SeqCst);
+            Ok(false)
+        }));
+    }
+    cancel_into_restart(&h);
+    assert!(wait_until(GUARD, || asked.load(Ordering::SeqCst)));
+    assert_eq!(
+        h.sent("initialize").len(),
+        1,
+        "no spawn while the wait runs"
+    );
+    h.clock.advance(super::link::RESTART_CONFIRM_WAIT);
+    assert_eq!(
+        h.failed_status(),
+        "the link restart failed: the old adapter tree was not confirmed gone"
+    );
+    assert_eq!(h.sent("initialize").len(), 1);
+}
+
+#[test]
+fn a_restart_whose_adapter_never_binds_the_mail_channel_ends_the_link() {
+    let dir = Scratch::new();
+    let script = restart_script(&dir, caps_both());
+    let h = Harness::start(dir, script, true, |l| l.chat.mcp = mcp("tok-restart"));
+    h.ready_and_idle();
+    h.attach.bind.store(false, Ordering::SeqCst);
+    cancel_into_restart(&h);
+    let nonces = || {
+        let mut asked = h.attach.asked.lock().unwrap().clone();
+        asked.dedup();
+        asked
+    };
+    assert!(
+        wait_until(GUARD, || nonces().len() == 2),
+        "the restart asks with a fresh nonce"
+    );
+    h.clock.advance(ACP_HANDSHAKE_BUDGET);
+    assert_eq!(
+        h.failed_status(),
+        "the link restart failed: the mail channel did not attach"
+    );
+    assert_ne!(nonces()[0], nonces()[1]);
+}
+
+// ── Panics in confined link threads (U2c) ───────────────────────────────────────────
+
+/// Calls of the panic hook's end (an abort in production) for a link thread's panic outside \`contain\`.
+static HOOK_ENDS: AtomicUsize = AtomicUsize::new(0);
+
+/// Installs the production hook body (\`base::panic::hook\`) for link threads, with an end that counts instead of aborting,
+///   and lines the panic tests up behind one lock so their counts do not mix.
+fn production_hook() -> MutexGuard<'static, ()> {
+    static INSTALLED: Once = Once::new();
+    static SERIAL: Mutex<()> = Mutex::new(());
+    INSTALLED.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if on_link_thread() {
+                engram_dashboard_base::panic::hook(info, &*previous, &|| {
+                    HOOK_ENDS.fetch_add(1, Ordering::SeqCst);
+                });
+            } else {
+                previous(info);
+            }
+        }));
+    });
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn hook_ends() -> usize {
+    HOOK_ENDS.load(Ordering::SeqCst)
+}
+
+#[test]
+fn a_panic_on_the_pump_ends_the_agent_failed_contained() {
+    let _hook = production_hook();
+    let ends = hook_ends();
+    let dir = Scratch::new();
+    let script = Script::new()
+        .handshake(caps_load(), "s")
+        .on("session/prompt", ok_turn());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    *sync::lock(&h.link.inner().seams.before_line) = Some(Box::new(|line: &[u8]| {
+        if String::from_utf8_lossy(line).contains("stopReason") {
+            panic!("test fault on the pump");
+        }
+    }));
+    h.user("go");
+    assert_eq!(h.failed_status(), "pump panicked: test fault on the pump");
+    assert_eq!(hook_ends(), ends, "contained");
+}
+
+#[test]
+fn a_panic_on_the_writer_ends_the_link_through_the_terminal_teardown() {
+    let _hook = production_hook();
+    let ends = hook_ends();
+    let dir = Scratch::new();
+    let script = Script::new()
+        .handshake(caps_load(), "s")
+        .on("session/prompt", ok_turn());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    *sync::lock(&h.link.inner().seams.before_prompt_write) =
+        Some(Box::new(|| panic!("test fault on the writer")));
+    h.user("go");
+    assert_eq!(h.failed_status(), INTERNAL_ERROR);
+    assert_eq!(hook_ends(), ends, "contained");
+}
+
+#[test]
+fn a_panic_on_the_hold_thread_while_it_holds_the_state_lock_ends_the_link() {
+    let _hook = production_hook();
+    let ends = hook_ends();
+    let dir = Scratch::new();
+    let script = Script::new().handshake(caps_load(), "s");
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    *sync::lock(&h.link.inner().seams.hold_tick_locked) =
+        Some(Box::new(|| panic!("test fault on the hold thread")));
+    assert_eq!(h.failed_status(), INTERNAL_ERROR);
+    assert!(
+        h.link.inner().state.is_poisoned(),
+        "the panic held the state lock"
+    );
+    assert!(h
+        .link
+        .send_turn(TurnInput {
+            id: "late".to_owned(),
+            body: b"x".to_vec(),
+            origin: InputOrigin::User,
+        })
+        .is_err());
+    assert_eq!(hook_ends(), ends, "contained");
+}
+
+#[test]
+fn a_panic_in_a_guest_call_on_the_worker_ends_the_link() {
+    let _hook = production_hook();
+    let ends = hook_ends();
+    let dir = Scratch::new();
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![request("session/request_permission", allow_or_deny("t-1"))],
+    );
+    let guest = Guest::overriding(vec![Pick::Panic]);
+    let h = Harness::start_guest(dir, script, true, |_| {}, guest);
+    h.ready_and_idle();
+    h.user("go");
+    assert_eq!(h.failed_status(), INTERNAL_ERROR);
+    assert_eq!(hook_ends(), ends, "contained");
+}
+
+#[test]
+fn a_panic_between_the_restart_confirmation_and_the_spawn_ends_the_link() {
+    let _hook = production_hook();
+    let ends = hook_ends();
+    let dir = Scratch::new();
+    let script = restart_script(&dir, caps_both());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    *sync::lock(&h.link.inner().seams.before_respawn) =
+        Some(Box::new(|| panic!("test fault inside a restart")));
+    cancel_into_restart(&h);
+    assert_eq!(h.failed_status(), INTERNAL_ERROR);
+    assert_eq!(h.sent("initialize").len(), 1, "no second adapter");
+    assert!(!h.turn(|s| s.restarting));
+    assert_eq!(hook_ends(), ends, "contained");
+}
+
+#[test]
+fn a_panic_while_the_peer_refuses_to_read_stdin_still_ends_the_link() {
+    let _hook = production_hook();
+    let ends = hook_ends();
+    let dir = Scratch::new();
+    let script = Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_load()))])
+        .rule(
+            Rule::on("session/new")
+                .stop_reading_forever()
+                .actions(vec![respond(new_session_result("s"))]),
+        );
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    h.user(&"x".repeat(2 * 1024 * 1024));
+    assert!(wait_until(GUARD, || h.turn(|s| s.turn.prompt_writing())));
+    *sync::lock(&h.link.inner().seams.hold_tick_locked) =
+        Some(Box::new(|| panic!("test fault with the writer blocked")));
+    assert_eq!(h.failed_status(), INTERNAL_ERROR);
+    assert_eq!(hook_ends(), ends, "contained");
+}
+
+#[test]
+fn a_panic_inside_an_uncontained_sink_call_reaches_the_hooks_end() {
+    let _hook = production_hook();
+    let ends = hook_ends();
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_load()))])
+        .on(
+            "session/new",
+            vec![wait_file(&gate), respond(new_session_result("s"))],
+        );
+    let h = Harness::start(dir, script, true, |_| {});
+    // The harness's session-id hook runs inside the sink, which the link calls uncontained.
+    *h.on_sid.lock().unwrap() = Some(Box::new(|| panic!("test fault in a shared-state sink")));
+    h.open_gate(&gate);
+    assert!(
+        wait_until(GUARD, || hook_ends() == ends + 1),
+        "the daemon would abort"
+    );
+}
+
+// ── Review round 1 (U2c) ────────────────────────────────────────────────────────────
+
+/// No adapter tree of this link is left: the group in the slot (if any) is confirmed gone by the platform.
+fn tree_gone(h: &Harness) -> bool {
+    let inner = h.link.inner();
+    let reaped = adapter_reaped(inner);
+    sync::lock(&inner.group)
+        .as_ref()
+        .is_none_or(|g| g.confirm_gone(reaped, None).unwrap_or(false))
+}
+
+#[test]
+fn the_old_adapter_ending_as_a_restart_begins_ends_the_agent_without_a_restart() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_both()))])
+        .on("session/new", vec![respond(new_session_result("s"))])
+        .on(
+            "session/prompt",
+            vec![
+                update(message_chunk(json!("old"))),
+                wait_for("session/cancel", 1),
+                wait_file(&gate),
+                exit(7),
+            ],
+        );
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    // The hold thread enters the restart and waits there until the pump decided to end; the pump waits before it reaps (and
+    //   so before it closes the link) until the hold thread's timeline ended.
+    let inner = Arc::downgrade(h.link.inner());
+    *sync::lock(&h.link.inner().seams.before_restart_check) = Some(Box::new(move || {
+        assert!(wait_until(GUARD, || inner
+            .upgrade()
+            .is_none_or(|i| sync::lock(&i.state).ending)));
+    }));
+    let inner = Arc::downgrade(h.link.inner());
+    *sync::lock(&h.link.inner().seams.after_pump_ending) = Some(Box::new(move || {
+        assert!(wait_until(GUARD, || inner
+            .upgrade()
+            .is_none_or(|i| i.seams.hold_ended.load(Ordering::SeqCst))));
+    }));
+    cancel_into_restart(&h);
+    assert!(wait_until(GUARD, || h
+        .link
+        .inner()
+        .seams
+        .restart_attempts
+        .load(Ordering::SeqCst)
+        == 1));
+    h.open_gate(&gate);
+    assert!(matches!(
+        h.terminal_status(),
+        AgentStatus::Exited { code: Some(7) }
+    ));
+    assert_eq!(restarts_done(&h), 0, "the restart never started");
+    assert_eq!(h.sent("initialize").len(), 1);
+    assert!(tree_gone(&h));
+}
+
+#[test]
+fn a_stop_between_the_replacements_spawn_and_its_publication_ends_the_new_adapter_first() {
+    let dir = Scratch::new();
+    let script = restart_script(&dir, caps_both());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let (entered, released) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    {
+        let (entered, released) = (entered.clone(), released.clone());
+        *sync::lock(&h.link.inner().seams.after_respawn) = Some(Box::new(move || {
+            entered.store(true, Ordering::SeqCst);
+            assert!(wait_until(GUARD, || released.load(Ordering::SeqCst)));
+        }));
+    }
+    cancel_into_restart(&h);
+    assert!(wait_until(GUARD, || entered.load(Ordering::SeqCst)));
+    h.link.begin_retire();
+    h.link.shutdown();
+    assert!(wait_until(GUARD, || h.turn(|s| s.pump_done)));
+    assert!(
+        matches!(h.core.status(), AgentStatus::Running),
+        "the pump does not finish while the restart runs"
+    );
+    released.store(true, Ordering::SeqCst);
+    assert!(matches!(h.terminal_status(), AgentStatus::Killed));
+    // The agent's end comes only after the restart ended the adapter it spawned.
+    assert!(
+        adapter_reaped(h.link.inner()),
+        "the new adapter ended before the agent did"
+    );
+    assert!(tree_gone(&h));
+    assert_eq!(h.sent("initialize").len(), 1);
+}
+
+#[test]
+fn a_pump_panic_during_a_restart_handshake_leaves_no_adapter() {
+    let _hook = production_hook();
+    let ends = hook_ends();
+    let dir = Scratch::new();
+    let script = restart_script(&dir, caps_both());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    *sync::lock(&h.link.inner().seams.before_line) = Some(Box::new(|line: &[u8]| {
+        if String::from_utf8_lossy(line).contains("protocolVersion") {
+            panic!("test fault on the pump during a restart");
+        }
+    }));
+    let released = Arc::new(AtomicBool::new(false));
+    {
+        let released = released.clone();
+        *sync::lock(&h.link.inner().seams.before_end_held) = Some(Box::new(move || {
+            assert!(wait_until(GUARD, || released.load(Ordering::SeqCst)));
+        }));
+    }
+    cancel_into_restart(&h);
+    assert!(wait_until(GUARD, || h.turn(|s| s.pump_done)));
+    assert!(
+        matches!(h.core.status(), AgentStatus::Running),
+        "the pump does not finish while the failed restart still holds its adapter"
+    );
+    released.store(true, Ordering::SeqCst);
+    let reason = h.failed_status();
+    assert_eq!(
+        reason,
+        "pump panicked: test fault on the pump during a restart"
+    );
+    assert!(
+        adapter_reaped(h.link.inner()),
+        "the new adapter ended before the agent did"
+    );
+    assert!(tree_gone(&h));
+    assert_eq!(h.sent("initialize").len(), 2);
+    assert_eq!(hook_ends(), ends, "contained");
+}
+
+#[test]
+fn a_pump_panic_ends_an_adapter_that_ignores_the_end_of_its_stdin() {
+    let _hook = production_hook();
+    let ends = hook_ends();
+    let dir = Scratch::new();
+    let script = Script::new().handshake(caps_load(), "s").rule(
+        Rule::on("session/prompt")
+            .stop_reading_forever()
+            .actions(ok_turn()),
+    );
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    *sync::lock(&h.link.inner().seams.before_line) = Some(Box::new(|line: &[u8]| {
+        if String::from_utf8_lossy(line).contains("stopReason") {
+            panic!("test fault on the pump");
+        }
+    }));
+    h.user("go");
+    assert_eq!(h.failed_status(), "pump panicked: test fault on the pump");
+    assert!(
+        adapter_reaped(h.link.inner()),
+        "the adapter ended before the agent did"
+    );
+    assert!(tree_gone(&h));
+    assert_eq!(hook_ends(), ends, "contained");
+}
+
+/// A restart script with the mail channel whose new adapter reports a failed startup of our server once \`gate\` opens.
+fn restart_report_script(dir: &Scratch, gate: &Path) -> Script {
+    let first = dir.path("first-prompt");
+    Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_both()))])
+        .on("session/new", vec![respond(new_session_result("s"))])
+        .on(
+            "session/resume",
+            vec![
+                respond(json!({})),
+                wait_file(gate),
+                update(mcp_startup_failed("engram")),
+            ],
+        )
+        .on(
+            "session/prompt",
+            vec![claim(
+                &first,
+                vec![update(message_chunk(json!("old")))],
+                Vec::new(),
+            )],
+        )
+}
+
+#[test]
+fn a_startup_report_after_the_restarts_attach_wait_fails_the_restart() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = restart_report_script(&dir, &gate);
+    let h = Harness::start(dir, script, true, |l| l.chat.mcp = mcp("tok-report"));
+    h.ready_and_idle();
+    let inner = Arc::downgrade(h.link.inner());
+    let opened = gate.clone();
+    *sync::lock(&h.link.inner().seams.before_restart_ready) = Some(Box::new(move || {
+        std::fs::write(&opened, b"").unwrap();
+        assert!(wait_until(GUARD, || inner
+            .upgrade()
+            .is_none_or(|i| sync::lock(&i.state).attach.failed.is_some())));
+    }));
+    cancel_into_restart(&h);
+    assert_eq!(
+        h.failed_status(),
+        "the link restart failed: the mail channel did not attach: no reason given"
+    );
+    assert!(tree_gone(&h));
+}
+
+#[test]
+fn a_restart_whose_ready_switch_comes_after_its_budget_fails() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = restart_report_script(&dir, &gate);
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let clock = h.clock.clone();
+    *sync::lock(&h.link.inner().seams.before_restart_ready) =
+        Some(Box::new(move || clock.advance(ACP_HANDSHAKE_BUDGET)));
+    cancel_into_restart(&h);
+    assert_eq!(
+        h.failed_status(),
+        format!(
+            "the link restart failed: the handshake did not finish within {} s",
+            ACP_HANDSHAKE_BUDGET.as_secs()
+        )
+    );
+}
+
+#[test]
+fn a_prompt_whose_write_the_restart_cut_ends_its_list_item_and_mail_flows_after() {
+    let dir = Scratch::new();
+    let script = Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_both()))])
+        .on("session/new", vec![respond(new_session_result("s"))])
+        .on("session/resume", vec![respond(json!({}))])
+        .on("session/prompt", ok_turn());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    // The first prompt's write blocks until the restart retired its generation, then fails as the killed pipe does.
+    let inner = Arc::downgrade(h.link.inner());
+    let fired = Arc::new(AtomicBool::new(false));
+    *sync::lock(&h.link.inner().seams.before_prompt_write) = Some(Box::new(move || {
+        if fired.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        assert!(wait_until(GUARD, || inner
+            .upgrade()
+            .is_none_or(|i| sync::lock(&i.state).gen >= 2)));
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    }));
+    let a = h.user("A");
+    assert!(wait_until(GUARD, || h.turn(|s| s.turn.prompt_writing())));
+    h.link.interrupt().unwrap();
+    h.clock.advance(RESTART_AFTER);
+    let events = h.wait_events("A's item ends", |e| {
+        list_events(e, &a)
+            .iter()
+            .any(|op| matches!(op, QueuedInputEvent::Dropped { .. }))
+    });
+    assert_eq!(
+        list_events(&events, &a),
+        vec![
+            QueuedInputEvent::Queued {
+                id: a.clone(),
+                text: "A".to_owned()
+            },
+            QueuedInputEvent::Dropped {
+                id: a.clone(),
+                cause: DropCause::Interrupted
+            },
+        ]
+    );
+    assert!(wait_until(GUARD, || h.turn(|s| s.gen == 2 && s.phase == Phase::Ready)));
+    h.mail("M");
+    h.wait_events("the mail turn ends", |e| {
+        turn_ends(e).contains(&TurnOutcome::Completed)
+    });
+    assert_eq!(
+        h.prompts(),
+        vec!["M".to_owned()],
+        "A never reached an adapter"
+    );
+}
+
+#[test]
+fn a_late_guest_answer_cannot_settle_a_later_request_that_reuses_its_id() {
+    let dir = Scratch::new();
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![
+            request("session/request_permission", allow_or_deny("t-1")),
+            wait_answers(1),
+            request_with_id("session/request_permission", allow_or_deny("t-2"), json!(1)),
+            wait_answers(2),
+            respond(prompt_result("end_turn", None)),
+        ],
+    );
+    let guest = Guest::overriding(vec![
+        Pick::Option("allow".to_owned()),
+        Pick::Option("deny".to_owned()),
+    ])
+    .held();
+    let h = Harness::start_guest(dir, script, true, |_| {}, guest.clone());
+    h.ready_and_idle();
+    h.user("go");
+    assert!(wait_until(GUARD, || guest.calls() == 1));
+    h.clock.advance(super::permission::PERMISSION_DEADLINE);
+    // The expired first request is answered; the peer reuses its id, and that request waits behind the held call.
+    assert!(wait_until(GUARD, || answers(&h).len() == 1
+        && h.turn(|s| s.perms.open() == 1)
+        && sync::lock(&h.link.inner().lanes).waiting() == 1));
+    guest.release();
+    h.wait_events("the turn ends", |e| turn_ends(e).len() == 1);
+    assert_eq!(
+        answers(&h),
+        vec![(json!(1), selected("deny")), (json!(1), selected("deny"))],
+        "the old allow did not settle the new request"
+    );
+    assert_eq!(guest.asked(), vec!["t-1".to_owned(), "t-2".to_owned()]);
+}
+
+#[test]
+fn an_over_long_option_id_is_never_echoed() {
+    let dir = Scratch::new();
+    let long = "x".repeat(super::worker::MAX_REQUEST_ID_BYTES + 1);
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![
+            request(
+                "session/request_permission",
+                permission_request(
+                    echo("/params/sessionId"),
+                    json!("t-1"),
+                    &[(&long, "allow_once"), (&long, "reject_once")],
+                ),
+            ),
+            wait_answers(1),
+            respond(prompt_result("end_turn", None)),
+        ],
+    );
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    h.user("go");
+    h.wait_events("the turn ends", |e| turn_ends(e).len() == 1);
+    assert_eq!(answers(&h), vec![(json!(1), cancelled())]);
+}
+
+#[test]
+fn open_permission_requests_are_charged_their_worst_answer_against_the_backlog_bound() {
+    let dir = Scratch::new();
+    let script = Script::new().handshake(caps_load(), "s").rule(
+        Rule::on("session/prompt")
+            .stop_reading_forever()
+            .actions(vec![
+                json!({
+                    "do": "request", "method": "fs/read_text_file", "params": { "path": "x" },
+                    "count": 150, "id": escaped_id(),
+                }),
+                requests(
+                    "session/request_permission",
+                    permission_request(json!("s"), json!("t"), &[(&escaped_id(), "reject_once")]),
+                    30,
+                ),
+            ]),
+    );
+    let guest = Guest::overriding(Vec::new()).held();
+    let h = Harness::start_guest(dir, script, true, |_| {}, guest.clone());
+    h.ready_and_idle();
+    // The writer writes nothing more, so the queue holds every answer exactly.
+    let writer = hold_control_writes(&h);
+    h.user("go");
+    // Expiry would queue every open entry's answer at once.
+    assert!(wait_until(GUARD, || guest.calls() == 1));
+    h.clock.advance(super::permission::PERMISSION_DEADLINE);
+    assert_eq!(h.failed_status(), "the agent stopped reading answers");
+    let bytes = h.turn(|s| s.outbox_bytes + s.perms.pending_bytes());
+    assert!(
+        bytes <= super::worker::CONTROL_REPLY_BYTES,
+        "the backlog with every open answer stays within the bound: {bytes}"
+    );
+    guest.release();
+    writer.store(false, Ordering::SeqCst);
+}
+
+#[test]
+fn a_failed_write_of_the_replacement_fails_the_restart() {
+    let dir = Scratch::new();
+    let script = restart_script(&dir, caps_both());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let inner = Arc::downgrade(h.link.inner());
+    *sync::lock(&h.link.inner().seams.before_control_write) = Some(Box::new(move || {
+        let replacement = inner
+            .upgrade()
+            .is_some_and(|i| sync::lock(&i.state).gen >= 2);
+        if replacement {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        } else {
+            Ok(())
+        }
+    }));
+    cancel_into_restart(&h);
+    let reason = h.failed_status();
+    assert!(
+        reason.starts_with("a control line could not be written to the agent"),
+        "{reason}"
+    );
+    assert!(tree_gone(&h));
+}
+
+#[test]
+fn live_updates_after_a_restarts_load_answer_are_not_dropped_as_history() {
+    let dir = Scratch::new();
+    let script = restart_script(&dir, caps_load()).on(
+        "session/load",
+        vec![
+            update(message_chunk(json!("replayed"))),
+            respond(json!({})),
+            update(message_chunk(json!("live after load"))),
+        ],
+    );
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    // The hold thread stays right after the load answer until the live update was drawn.
+    let events = h.events.clone();
+    *sync::lock(&h.link.inner().seams.after_reopen) = Some(Box::new(move || {
+        assert!(wait_until(GUARD, || texts(&events.0.lock().unwrap())
+            .contains(&"live after load".to_owned())));
+    }));
+    cancel_into_restart(&h);
+    assert!(wait_until(GUARD, || h.turn(|s| s.gen == 2 && s.phase == Phase::Ready)));
+    let drawn = texts(&h.events());
+    assert!(drawn.contains(&"live after load".to_owned()), "{drawn:?}");
+    assert!(!drawn.contains(&"replayed".to_owned()), "{drawn:?}");
+}
+
+#[test]
+fn an_over_long_request_id_from_the_retired_adapter_does_not_end_the_restart() {
+    let dir = Scratch::new();
+    let first = dir.path("first-prompt");
+    let bad = format!(
+        r#"{{"jsonrpc":"2.0","id":"{}","method":"fs/read_text_file","params":{{}}}}"#,
+        "x".repeat(2048)
+    );
+    let script = Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_both()))])
+        .on("session/new", vec![respond(new_session_result("s"))])
+        .on("session/resume", vec![respond(json!({}))])
+        .on(
+            "session/prompt",
+            vec![claim(
+                &first,
+                vec![
+                    update(message_chunk(json!("old"))),
+                    wait_for("session/cancel", 1),
+                    write_raw(&format!("{bad}\n")),
+                ],
+                ok_turn(),
+            )],
+        );
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let inner = Arc::downgrade(h.link.inner());
+    *sync::lock(&h.link.inner().seams.before_line) = Some(Box::new(move |line: &[u8]| {
+        if String::from_utf8_lossy(line).contains("fs/read_text_file") {
+            assert!(wait_until(GUARD, || inner
+                .upgrade()
+                .is_none_or(|i| sync::lock(&i.state).gen >= 2)));
+        }
+    }));
+    cancel_into_restart(&h);
+    assert!(wait_until(GUARD, || h.turn(|s| s.gen == 2 && s.phase == Phase::Ready)));
+    h.user("B");
+    h.wait_events("B's turn ends", |e| {
+        turn_ends(e).contains(&TurnOutcome::Completed)
+    });
+    assert!(!h.turn(|s| s.closed));
 }

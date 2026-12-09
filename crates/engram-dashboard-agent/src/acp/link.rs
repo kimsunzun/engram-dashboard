@@ -1,26 +1,36 @@
 //! The ACP link — the [`AgentTransport`] of one ACP chat incarnation: it owns the adapter process and its group, the stdin
 //!   writer, the waiting table, the turn state and the queued inputs under one state lock (ADR-0475 decision 2).
 //!
-//! [`open`] only spawns and starts the stderr drain; [`AgentTransport::start`] starts three threads, so the handshake runs
+//! [`open`] only spawns and starts the stderr drain; [`AgentTransport::start`] starts four threads, so the handshake runs
 //!   after publication:
 //! - `acp-pump` (`worker.rs`) reads the adapter's stdout and never waits on the writer or the hold thread — an agent request
 //!   is answered through the writer's queue.
 //! - `acp-writer` (`worker.rs`) is the only stdin writer: queued control lines first, then the next prompt the turn state
 //!   releases. It drops stdin when the link closes.
-//! - `acp-hold` (`session.rs`, `turn.rs`) runs the handshake, then the cancel hold, then watches the adapter's exit until the
-//!   pump ends (`worker::watch_adapter_exit`, on every one of its waits), and is the turn-signal door's only caller
-//!   in the link. The link outcome (`LinkResolution::Ready`) is delivered between the ready fold and the switch to `Ready`, so
-//!   no prompt reaches the adapter before the manager saw the start succeed.
+//! - `acp-hold` (`session.rs`, `turn.rs`) runs the handshake, then the cancel hold and the link restart, then watches the
+//!   adapter's exit until the pump ends; on every one of its waits it also expires permission requests (`turn::tick`). It is the
+//!   turn-signal door's only caller in the link. The link outcome (`LinkResolution::Ready`) is delivered between the ready fold
+//!   and the switch to `Ready`, so no prompt reaches the adapter before the manager saw the start succeed.
+//! - `acp-worker` (`worker.rs`) makes the guest calls (`permission-answer`, `usage-from-meta`) off the pump: two lanes,
+//!   permission first.
+//!
+//! Restart: one pump across generations. A restart raises `State.gen`, drops the old generation's waiting table, queued lines,
+//!   permission table and refused set, confirms the old group gone through the platform, spawns the next adapter into the same
+//!   slots and swaps the pump's source; lines and writes are tagged with their generation, so nothing of the old adapter
+//!   reaches the new one. While `restarting` is set the pump does not take the old adapter's EOF for the session's end.
+//! Panics: the writer, hold and worker bodies run inside `panic::contain` and end the link through [`terminal_teardown`]; calls
+//!   in them that change agent shared state (emits, the door, the sinks, usage) run `uncontained`.
 //!
 //! Locks: lane → state, never the reverse (the turn-signal door is called holding both, so the door's own locks and the
 //!   doorbell come after them); the child and the group come after the state lock (the hold thread's exit watch reads the
-//!   adapter under it), and nothing takes the state lock while holding either; stdin is taken by the writer only (`shutdown`
-//!   uses `try_lock`). Every lock and condvar
+//!   adapter under it), and nothing takes the state lock while holding either; the worker lanes come after the state lock; the
+//!   source lock is taken alone. Stdin is written by the writer only; `shutdown` and the terminal teardown take it with
+//!   `try_lock`, and a restart publishes the next pipe only after the old group is confirmed gone, when a write into the old
+//!   pipe has failed. Every lock and condvar
 //!   mutex here is taken poison-tolerant (ADR-0475 decision 17). Emits run under the lane — an ADR-0006 exception the codex link's
 //!   announcer takes too (`OutputSink::send` never blocks) — so a routing decision (observed or not) and its emit are one step
 //!   against the door, and the list events of one input keep their order across threads.
-//! Not built yet: permission settlement and link restart (S52.5 U2c), the leftover sweep (U3), the manager branch that opens a
-//!   link (U4).
+//! Not built yet: the leftover sweep and the barrier's call into the restart (U3), the manager branch that opens a link (U4).
 // ADR-0475
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -29,6 +39,8 @@ use std::io::BufReader;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::process::{ChildStderr, ChildStdin, ChildStdout};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -40,10 +52,12 @@ use engram_dashboard_platform::group::GroupOwner;
 use serde_json::Value;
 
 use super::map::{InputTokens, Mapper};
+use super::permission;
 use super::redact::Secrets;
 use super::rpc::RpcError;
 use super::turn::{FirstTurnEvidence, TurnState};
-use super::{session, turn, worker};
+use super::worker::{self, Lanes, LinkGuest};
+use super::{session, turn};
 use crate::backend::{FirstTurnSink, SessionIdSink};
 use crate::launch::escape_controls;
 use crate::output_core::{OutputCore, DIAGNOSTIC_CAP_BYTES};
@@ -57,6 +71,10 @@ use crate::types::{
     OutputEvent, PtyError, TransportCaps, TurnInput, Withdraw,
 };
 
+/// The failure reason of a contained panic in a link thread; the details are in the panic hook's log line.
+// ADR-0475 decision 17
+pub(super) const INTERNAL_ERROR: &str = "internal error in the chat link";
+
 /// How long the terminal teardown waits for the adapter to exit before it terminates the group.
 const TEARDOWN_EXIT_WAIT: Duration = Duration::from_secs(2);
 
@@ -69,7 +87,12 @@ const STDERR_LINE_MAX: usize = 4 * 1024;
 /// The period of the teardown's process polls.
 const TEARDOWN_POLL: Duration = Duration::from_millis(20);
 
+/// How long a restart waits for the platform to confirm the old group gone before it gives up on the restart.
+// ADR-0475 decision 16
+pub(super) const RESTART_CONFIRM_WAIT: Duration = Duration::from_secs(5);
+
 /// The MCP endpoint of a chat launch — host-built from the control endpoint, never a guest field (ADR-0475 decision 3).
+#[derive(Clone)]
 pub(crate) struct McpHttp {
     pub(crate) url: String,
     pub(crate) bearer: String,
@@ -137,6 +160,9 @@ impl fmt::Debug for AcpLaunch {
 
 /// Whether the daemon control plane has bound a new MCP session carrying this link generation's attach nonce — the
 ///   positive half of the attach evidence (ADR-0475 decision 7). The daemon implements it in U4.
+/// ★Must answer at once from memory — never block, never call back into the link★: the handshake and a restart call it on the
+///   hold thread and check their deadline only after it returns, and the pump waits for a running restart before it finishes,
+///   so a blocking implementation would keep a stopped agent from ever finishing.
 pub(crate) trait McpAttachWatch: Send + Sync {
     fn bound(&self, agent: AgentId, epoch: u32, attach: &str) -> bool;
 }
@@ -147,7 +173,9 @@ pub(crate) struct LinkPorts {
     pub(crate) first_turn: Option<FirstTurnSink>,
     pub(crate) link: Option<LinkSink>,
     pub(crate) attach: Arc<dyn McpAttachWatch>,
-    /// The hold thread's clock (handshake budget, cancel timeline); tests drive it by hand.
+    /// The harness's live guest calls; `None` = a harness with no guest (every permission request gets the host default).
+    pub(crate) guest: Option<Arc<dyn LinkGuest>>,
+    /// The hold thread's clock (handshake budget, cancel timeline, permission deadlines); tests drive it by hand.
     pub(crate) clock: Arc<dyn Clock>,
 }
 
@@ -181,23 +209,37 @@ pub(super) struct AttachState {
 }
 
 pub(super) struct State {
-    /// The link generation. Lines of an older generation are dropped (the restart of U2c raises it).
+    /// The link generation. Lines of an older generation are dropped; a restart raises it.
     pub(super) gen: u64,
+    /// A restart is replacing the adapter: the pump waits for the next generation's source instead of ending at an EOF, and the
+    ///   exit watch rests. Cleared on every exit of the restart (`session::restart`).
+    pub(super) restarting: bool,
+    /// The newest generation whose stdout ended — a restart's handshake fails on its own adapter's end.
+    pub(super) ended_gen: u64,
+    /// The request id of a restart's `session/load` while it replays history: this generation's updates are dropped, not
+    ///   emitted. The pump clears it when that request's answer arrives (`worker::on_response`), so what follows is live.
+    pub(super) drop_replay: Option<i64>,
+    /// The pump decided to end (set with `closed`, or at an EOF while no restart runs): a restart that has not started never
+    ///   starts, and one that runs publishes nothing more.
+    pub(super) ending: bool,
     /// No new writes; the writer drops stdin, the hold thread's timeline ends, inputs are refused.
     pub(super) closed: bool,
     pub(super) phase: Phase,
     pub(super) next_id: i64,
     /// This generation's waiting table.
     pub(super) waiting: HashMap<i64, Waiting>,
-    /// Control lines, written before any prompt in arrival order. Changed only through [`State::queue_line`] and
-    ///   [`State::next_line`], which keep `outbox_bytes`.
-    pub(super) outbox: VecDeque<Vec<u8>>,
+    /// Control lines of this generation, written before any prompt in arrival order. Changed only through
+    ///   [`State::queue_line`], [`State::queue_reserved_line`], [`State::next_line`] and [`State::retire_generation`], which keep
+    ///   `outbox_bytes`.
+    pub(super) outbox: VecDeque<OutLine>,
     /// The bytes queued in `outbox`.
     pub(super) outbox_bytes: usize,
     /// The session being opened or open — updates of another session are dropped.
     pub(super) session: Option<SessionId>,
     pub(super) turn: TurnState,
     pub(super) attach: AttachState,
+    /// This generation's permission settlement table and response reserve.
+    pub(super) perms: permission::Table,
     /// The reason of a terminal teardown in progress; the pump finishes with it.
     pub(super) teardown: Option<String>,
     /// The pump left its read loop (EOF or a panic); the exit watch stops.
@@ -216,16 +258,51 @@ pub(super) struct ExitWatch {
     pub(super) warned: bool,
 }
 
+/// One queued control line, tagged with the generation it was written for.
+pub(super) struct OutLine {
+    pub(super) gen: u64,
+    pub(super) bytes: Vec<u8>,
+    /// A permission answer: its write completion gives a response reserve slot back.
+    pub(super) reserved: bool,
+}
+
 impl State {
     pub(super) fn queue_line(&mut self, line: Vec<u8>) {
-        self.outbox_bytes += line.len();
-        self.outbox.push_back(line);
+        self.push_line(line, false);
     }
 
-    pub(super) fn next_line(&mut self) -> Option<Vec<u8>> {
+    /// A permission answer — never refused; the response reserve bounds it (`permission.rs`).
+    pub(super) fn queue_reserved_line(&mut self, line: Vec<u8>) {
+        self.push_line(line, true);
+    }
+
+    fn push_line(&mut self, bytes: Vec<u8>, reserved: bool) {
+        self.outbox_bytes += bytes.len();
+        self.outbox.push_back(OutLine {
+            gen: self.gen,
+            bytes,
+            reserved,
+        });
+    }
+
+    pub(super) fn next_line(&mut self) -> Option<OutLine> {
         let line = self.outbox.pop_front()?;
-        self.outbox_bytes -= line.len();
+        self.outbox_bytes -= line.bytes.len();
         Some(line)
+    }
+
+    /// The restart's first step: the next generation starts with no waiting request, queued line, permission entry, reserve,
+    ///   refused id or attach state of the old one, and the adapter's exit is watched afresh.
+    // ADR-0475 decision 16
+    pub(super) fn retire_generation(&mut self) {
+        self.gen += 1;
+        self.waiting.clear();
+        self.outbox.clear();
+        self.outbox_bytes = 0;
+        self.perms = permission::Table::default();
+        self.turn.forget_refused();
+        self.attach = AttachState::default();
+        self.exit_watch = ExitWatch::default();
     }
 }
 
@@ -243,6 +320,13 @@ pub(super) struct Lane {
     pub(super) usage_missing_logged: bool,
 }
 
+/// The current adapter's stdin, tagged with its generation: a line is written only into the pipe of the generation it was
+///   queued for.
+pub(super) struct StdinSlot {
+    pub(super) gen: u64,
+    pub(super) pipe: Option<ChildStdin>,
+}
+
 /// The stdout source the pump reads, tagged with its generation, and the teardown report the pump waits for.
 pub(super) struct Source {
     pub(super) gen: u64,
@@ -252,6 +336,8 @@ pub(super) struct Source {
 
 pub(super) struct Inner {
     pub(super) state: Mutex<State>,
+    /// The launch's command — a restart spawns it again.
+    pub(super) spec: CommandSpec,
     /// Woken on every state change the writer, the hold thread or a handshake wait may be waiting on.
     pub(super) wake: Condvar,
     pub(super) lane: Mutex<Lane>,
@@ -268,15 +354,22 @@ pub(super) struct Inner {
     pub(super) attach: Arc<dyn McpAttachWatch>,
     pub(super) input_tokens: InputTokens,
     pub(super) evidence: FirstTurnEvidence,
-    /// Taken by the hold thread when the handshake starts.
-    pub(super) plan: Mutex<Option<session::Plan>>,
+    /// What every handshake sends — the first and each restart's.
+    pub(super) plan: session::Plan,
+    pub(super) guest: Option<Arc<dyn LinkGuest>>,
+    /// The harness overrides the permission answer, so an "Unavailable" answer is fail-closed (ADR-0475 decision 19).
+    pub(super) overrides_permission: bool,
+    /// The worker's lanes (`worker.rs`); taken after the state lock when both are held.
+    pub(super) lanes: Mutex<Lanes>,
+    pub(super) lanes_cv: Condvar,
     /// Taken by the hold thread; delivered at most once.
     pub(super) link_sink: Mutex<Option<LinkSink>>,
     pub(super) source: Mutex<Source>,
     pub(super) source_cv: Condvar,
-    pub(super) stdin: Mutex<Option<ChildStdin>>,
+    pub(super) stdin: Mutex<StdinSlot>,
+    /// The current generation's adapter; a restart replaces it.
     pub(super) child: Mutex<ReapingChild>,
-    /// The current adapter group; the terminal teardown takes it out.
+    /// The current adapter group; the terminal teardown takes it out, a restart replaces it.
     pub(super) group: Mutex<Option<GroupOwner>>,
     stderr: Arc<StderrTail>,
     #[cfg(test)]
@@ -294,6 +387,9 @@ pub(super) type LineSeam = Box<dyn Fn(&[u8]) + Send + Sync>;
 
 #[cfg(test)]
 pub(super) type DeliverSeam = Box<dyn Fn(&LinkResolution) + Send + Sync>;
+
+#[cfg(test)]
+pub(super) type ConfirmSeam = Box<dyn Fn() -> std::io::Result<bool> + Send + Sync>;
 
 /// Test-only fault and observation points.
 #[cfg(test)]
@@ -318,6 +414,34 @@ pub(super) struct TestSeams {
     pub(super) refuse_pump_spawn: AtomicBool,
     /// Runs on the pump before each line is handled, with no link lock held.
     pub(super) before_line: Mutex<Option<LineSeam>>,
+    /// Runs on the writer right before a control line goes to the pipe, with no link lock held; an `Err` stands for the write's
+    ///   failure.
+    pub(super) before_control_write: Mutex<Option<PromptWriteSeam>>,
+    /// Runs on the hold thread inside its cancel-hold wait, holding the state lock.
+    pub(super) hold_tick_locked: Mutex<Option<Seam>>,
+    /// The hold thread's permission expiry does nothing while set (a delayed expiry timer).
+    pub(super) expiry_paused: AtomicBool,
+    /// Answers a restart's platform confirmation instead of the group.
+    pub(super) restart_confirm: Mutex<Option<ConfirmSeam>>,
+    /// Runs on the hold thread between a restart's confirmation (step 2) and its spawn (step 4).
+    pub(super) before_respawn: Mutex<Option<Seam>>,
+    /// Runs on the hold thread right after a restart spawned the next adapter and made it the current child, before it publishes
+    ///   the group.
+    pub(super) after_respawn: Mutex<Option<Seam>>,
+    /// The restarts this link finished, successful or not — counted after `restarting` was cleared.
+    pub(super) restarts_done: AtomicUsize,
+    /// The restarts this link entered, including one that found the link ending at step 1.
+    pub(super) restart_attempts: AtomicUsize,
+    /// Runs on the hold thread when it enters a restart, before the restart's first check.
+    pub(super) before_restart_check: Mutex<Option<Seam>>,
+    /// Runs on the pump after it decided to end and before it reaps the adapter, with no link lock held.
+    pub(super) after_pump_ending: Mutex<Option<Seam>>,
+    /// Runs on the hold thread before a restart that did not succeed ends the groups it holds or published.
+    pub(super) before_end_held: Mutex<Option<Seam>>,
+    /// Runs on the hold thread after a restart's handshake passed and before its ready locks are taken.
+    pub(super) before_restart_ready: Mutex<Option<Seam>>,
+    /// Runs on the hold thread right after a restart's reopen request was answered.
+    pub(super) after_reopen: Mutex<Option<Seam>>,
 }
 
 /// How an event batch reaches the core.
@@ -395,6 +519,10 @@ pub(crate) fn open(
         mcp,
     } = chat;
     let secrets = Secrets::new(mcp.iter().map(|m| m.bearer.clone()));
+    let overrides_permission = ports
+        .guest
+        .as_ref()
+        .is_some_and(|guest| guest.overrides_permission());
     let PipedChild {
         child,
         stdin,
@@ -421,6 +549,10 @@ pub(crate) fn open(
     let inner = Inner {
         state: Mutex::new(State {
             gen: 1,
+            restarting: false,
+            ended_gen: 0,
+            drop_replay: None,
+            ending: false,
             closed: false,
             phase: Phase::Handshake,
             next_id: 0,
@@ -430,10 +562,12 @@ pub(crate) fn open(
             session: None,
             turn: TurnState::default(),
             attach: AttachState::default(),
+            perms: permission::Table::default(),
             teardown: None,
             pump_done: false,
             exit_watch: ExitWatch::default(),
         }),
+        spec,
         wake: Condvar::new(),
         lane: Mutex::new(Lane {
             mapper: Mapper::with_secrets(secrets.clone()),
@@ -451,7 +585,11 @@ pub(crate) fn open(
         attach: ports.attach,
         input_tokens,
         evidence: first_turn_evidence,
-        plan: Mutex::new(Some(plan)),
+        plan,
+        guest: ports.guest,
+        overrides_permission,
+        lanes: Mutex::new(Lanes::default()),
+        lanes_cv: Condvar::new(),
         link_sink: Mutex::new(ports.link),
         source: Mutex::new(Source {
             gen: 1,
@@ -459,7 +597,10 @@ pub(crate) fn open(
             teardown_done: false,
         }),
         source_cv: Condvar::new(),
-        stdin: Mutex::new(stdin),
+        stdin: Mutex::new(StdinSlot {
+            gen: 1,
+            pipe: stdin,
+        }),
         child: Mutex::new(child),
         group: Mutex::new(Some(group)),
         stderr: tail,
@@ -536,7 +677,15 @@ impl AgentTransport for AcpLink {
         spawn_link_thread(&self.inner, "acp-writer", move || {
             // ADR-0475 decision 17: a panic in the writer ends the link through the terminal teardown.
             if contain(AssertUnwindSafe(|| worker::write_loop(&writer))).is_err() {
-                terminal_teardown(&writer, "internal error in the chat link".to_owned());
+                terminal_teardown(&writer, INTERNAL_ERROR.to_owned());
+            }
+        });
+
+        let guest_worker = self.inner.clone();
+        spawn_link_thread(&self.inner, "acp-worker", move || {
+            // ADR-0475 decision 17: a panic in a guest call or its settlement ends the link through the terminal teardown.
+            if contain(AssertUnwindSafe(|| worker::guest_loop(&guest_worker))).is_err() {
+                terminal_teardown(&guest_worker, INTERNAL_ERROR.to_owned());
             }
         });
 
@@ -548,13 +697,13 @@ impl AgentTransport for AcpLink {
                 }
             };
             if contain(AssertUnwindSafe(body)).is_err() {
-                terminal_teardown(&hold, "internal error in the chat link".to_owned());
+                terminal_teardown(&hold, INTERNAL_ERROR.to_owned());
             }
             #[cfg(test)]
             hold.seams.hold_ended.store(true, Ordering::SeqCst);
             // Whatever ended the timeline, the adapter's exit is watched until the pump ends.
             if contain(AssertUnwindSafe(|| worker::watch_until_pump_ends(&hold))).is_err() {
-                terminal_teardown(&hold, "internal error in the chat link".to_owned());
+                terminal_teardown(&hold, INTERNAL_ERROR.to_owned());
             }
             #[cfg(test)]
             hold.seams.hold_thread_done.store(true, Ordering::SeqCst);
@@ -655,7 +804,7 @@ impl AgentTransport for AcpLink {
             let _ = group.terminate(1);
         }
         if let Ok(mut stdin) = inner.stdin.try_lock() {
-            stdin.take();
+            stdin.pipe.take();
         }
     }
 
@@ -683,12 +832,15 @@ impl AgentTransport for AcpLink {
     }
 }
 
-/// The link's terminal teardown: closes the link (no new writes; the writer drops stdin), then on a thread of its own waits
-///   for the adapter to exit, terminates the group and waits for the platform to confirm it empty; the pump finishes with
-///   `reason` only after that report. The first call wins, and an earlier stop or close wins over it: while the agent retires
-///   (`shutdown` ends the adapter and the pump finishes `Killed`) or once the link closed (the pump's end, a failed start, a
-///   write that failed after the adapter exited) it does nothing, so the pump keeps its own outcome. `reason` is already masked.
-/// U2c routes the panic recovery and the exhausted permission reserve here.
+/// The link's terminal teardown — the recovery of a contained panic and the end of a link whose peer stopped reading or failed
+///   its restart: records `reason`, closes the link (no new writes, inputs refused, the pump's source wait and the hold thread
+///   end), drops stdin when the writer is not blocked in a write (best effort — a blocked writer cannot be waited on), then on a
+///   thread of its own, independent of the writer, waits for the adapter to exit, terminates whatever group is in the slot then
+///   (a restart's new one included) and waits for the platform to confirm it gone; the pump finishes with `reason` only after
+///   that report and after a running restart left, so the activation gate stays held while an adapter of this session may live.
+///   The first call wins, and an earlier stop or close wins over it: while the agent retires (`shutdown` ends the adapter and the
+///   pump finishes `Killed`) or once the link closed (the pump's end, a failed start, a write that failed after the adapter
+///   exited) it does nothing, so the pump keeps its own outcome. `reason` is already masked.
 // ADR-0475 decision 17: the terminate is an exception to ADR-0199's "the path kills nothing".
 pub(super) fn terminal_teardown(inner: &Arc<Inner>, reason: String) {
     {
@@ -710,15 +862,23 @@ pub(super) fn terminal_teardown(inner: &Arc<Inner>, reason: String) {
         st.closed = true;
         inner.wake.notify_all();
     }
+    inner.source_cv.notify_all();
+    inner.lanes_cv.notify_all();
+    if let Ok(mut stdin) = inner.stdin.try_lock() {
+        stdin.pipe.take();
+    }
     tracing::warn!(agent = ?inner.core.get().map(|c| c.id()), "acp: link teardown: {reason}");
-    let group = sync::lock(&inner.group).take();
     let helper = inner.clone();
     let spawned = std::thread::Builder::new()
         .name("acp-teardown".into())
         .spawn(move || {
-            if !end_adapter(&helper, group) {
-                tracing::warn!(agent = ?helper.core.get().map(|c| c.id()), "acp: adapter tree not confirmed gone");
-            }
+            // ADR-0475 decision 17: contained, and the report goes out whatever happened, so the pump's wait always ends.
+            let _ = contain(AssertUnwindSafe(|| {
+                if !end_adapter(&helper) {
+                    tracing::warn!(agent = ?helper.core.get().map(|c| c.id()), "acp: adapter tree not confirmed gone");
+                }
+                wait_restart_left(&helper);
+            }));
             report_teardown_done(&helper);
         });
     if let Err(e) = spawned {
@@ -732,30 +892,85 @@ fn report_teardown_done(inner: &Inner) {
     inner.source_cv.notify_all();
 }
 
-/// `true` = the platform confirmed the group empty. Outside Windows the group has no member count, so it is never confirmed
-///   (U2c adds the POSIX confirmation).
-fn end_adapter(inner: &Inner, group: Option<GroupOwner>) -> bool {
-    let exit_by = Instant::now() + TEARDOWN_EXIT_WAIT;
-    loop {
-        let exited = matches!(sync::lock(&inner.child).try_wait(), Ok(Some(_)));
-        if exited || Instant::now() >= exit_by {
-            break;
+/// Waits while a restart still runs: it ends every adapter tree it holds or published before it leaves. Released on every
+///   exit of the restart, an unwinding one included (`session::restart` clears `restarting` through a drop guard), and every
+///   restart step is bounded.
+// ADR-0475 decision 16
+pub(super) fn wait_restart_left(inner: &Inner) {
+    let mut st = sync::lock(&inner.state);
+    while st.restarting {
+        st = sync::wait_timeout(&inner.wake, st, TEARDOWN_POLL).0;
+    }
+}
+
+/// After a pump panic, which no teardown follows: the group in the slot is terminated and confirmed gone here, so an adapter
+///   that ignores stdin's end does not outlive the session.
+// ADR-0475 decision 17: the terminate is an exception to ADR-0199's "the path kills nothing".
+pub(super) fn end_group_now(inner: &Inner) {
+    let group = sync::lock(&inner.group).take();
+    if let Some(group) = group {
+        if !terminate_and_confirm(inner, &group, TEARDOWN_CONFIRM_WAIT, None) {
+            tracing::warn!(agent = ?inner.core.get().map(|c| c.id()), "acp: adapter tree not confirmed gone after a pump panic");
         }
+    }
+}
+
+/// `true` = the platform confirmed the group gone. Waits up to [`TEARDOWN_EXIT_WAIT`] for the adapter to exit, then takes the
+///   group out of its slot, terminates it and waits up to [`TEARDOWN_CONFIRM_WAIT`] for the confirmation.
+fn end_adapter(inner: &Inner) -> bool {
+    let exit_by = Instant::now() + TEARDOWN_EXIT_WAIT;
+    while !adapter_reaped(inner) && Instant::now() < exit_by {
         std::thread::sleep(TEARDOWN_POLL);
     }
-    // `shutdown` keeps the owner in its slot, so a missing one was taken by an earlier teardown.
-    let Some(group) = group else {
-        return false;
+    // `shutdown` keeps the owner in its slot; whoever else takes it — a restart, the pump after a panic — terminates and confirms
+    //   it itself, so an empty slot leaves nothing to end here.
+    let Some(group) = sync::lock(&inner.group).take() else {
+        return true;
     };
-    let _ = group.terminate(1);
-    let confirm_by = Instant::now() + TEARDOWN_CONFIRM_WAIT;
+    terminate_and_confirm(inner, &group, TEARDOWN_CONFIRM_WAIT, None)
+}
+
+/// Whether the current adapter process has exited (and is reaped).
+pub(super) fn adapter_reaped(inner: &Inner) -> bool {
+    matches!(sync::lock(&inner.child).try_wait(), Ok(Some(_)))
+}
+
+/// Terminates `group` and polls the platform confirmation (ADR-0475 decision 16) for up to `within` on the link's clock (U3
+///   passes what is left until a deadline on that clock). `seam` stands in for the confirmation in tests. A terminate that
+///   fails, or a confirmation the OS cannot give, is not confirmed.
+pub(super) fn terminate_and_confirm(
+    inner: &Inner,
+    group: &GroupOwner,
+    within: Duration,
+    #[cfg_attr(not(test), allow(unused_variables))] seam: Option<
+        &dyn Fn() -> std::io::Result<bool>,
+    >,
+) -> bool {
+    // ADR-0475 decision 17: the terminate is an exception to ADR-0199's "the path kills nothing".
+    if let Err(e) = group.terminate(1) {
+        tracing::warn!(agent = ?inner.core.get().map(|c| c.id()), "acp: group terminate failed: {}", inner.masked(&e.to_string()));
+        return false;
+    }
+    let _ = sync::lock(&inner.child).kill();
+    let by = inner.clock.now() + within;
     loop {
-        match group.active_processes() {
-            Ok(0) => return true,
-            Ok(_) => {}
-            Err(_) => return false,
+        let reaped = adapter_reaped(inner);
+        #[cfg(test)]
+        let answer = match seam {
+            Some(seam) => seam(),
+            None => group.confirm_gone(reaped, None),
+        };
+        #[cfg(not(test))]
+        let answer = group.confirm_gone(reaped, None);
+        match answer {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(agent = ?inner.core.get().map(|c| c.id()), "acp: group confirmation failed: {}", inner.masked(&e.to_string()));
+                return false;
+            }
         }
-        if Instant::now() >= confirm_by {
+        if inner.clock.now() >= by {
             return false;
         }
         std::thread::sleep(TEARDOWN_POLL);
@@ -770,6 +985,65 @@ pub(super) fn wait_teardown(inner: &Inner) -> Option<String> {
         source = sync::wait_timeout(&inner.source_cv, source, turn::HOLD_POLL).0;
     }
     Some(reason)
+}
+
+/// A restart's step 4: spawns the launch's command again and publishes the new adapter for generation `gen` — its child, group,
+///   stdin, stderr drain and stdout source — unless the link closed, is ending or the agent retires meanwhile; then the new tree
+///   is terminated and confirmed here and `Ok(false)` comes back. `published` is set in the section that publishes the group,
+///   so the restart knows to end it if it fails later. `Err` = the spawn failed (its masked reason).
+// ADR-0475 decision 16
+pub(super) fn respawn(inner: &Arc<Inner>, gen: u64, published: &mut bool) -> Result<bool, String> {
+    let PipedChild {
+        child,
+        stdin,
+        stdout,
+        stderr,
+        group,
+    } = spawn_piped(&inner.spec, "acp adapter").map_err(|e| inner.masked(&e.to_string()))?;
+    // The old child is reaped by its drop; the old group was confirmed gone and taken out before this spawn.
+    *sync::lock(&inner.child) = child;
+    #[cfg(test)]
+    if let Some(seam) = sync::lock(&inner.seams.after_respawn).as_ref() {
+        seam();
+    }
+    if let Some(stderr) = stderr {
+        drain_stderr(stderr, inner.stderr.clone(), inner.secrets.clone());
+    }
+    let publish = {
+        let st = sync::lock(&inner.state);
+        let live = !st.closed && !st.ending && !inner.retiring.load(Ordering::Acquire);
+        if live {
+            *sync::lock(&inner.group) = Some(group);
+            *published = true;
+            Ok(())
+        } else {
+            Err(group)
+        }
+    };
+    match publish {
+        Ok(()) => {
+            {
+                let mut slot = sync::lock(&inner.stdin);
+                slot.gen = gen;
+                slot.pipe = stdin;
+            }
+            {
+                let mut source = sync::lock(&inner.source);
+                source.gen = gen;
+                source.stdout = stdout;
+            }
+            inner.source_cv.notify_all();
+            inner.wake.notify_all();
+            Ok(true)
+        }
+        Err(group) => {
+            // ADR-0475 decision 16: a closure during the spawn never leaves a new adapter running.
+            if !terminate_and_confirm(inner, &group, RESTART_CONFIRM_WAIT, None) {
+                tracing::warn!(agent = %inner.core().id(), "acp: adapter tree spawned during a close not confirmed gone");
+            }
+            Ok(false)
+        }
+    }
 }
 
 #[cfg(test)]

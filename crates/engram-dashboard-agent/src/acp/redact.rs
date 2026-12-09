@@ -1,13 +1,14 @@
-//! Exact-value redaction of the secrets one link issued (the MCP bearer) — the one implementation behind the mapper's error
-//!   text and the link's log lines. A bare token has no `Bearer` prefix or key shape for the pattern masker (`mask_secrets`)
-//!   to find, so agent text bound for a log or an event goes through [`Secrets::mask`].
-//! Not here: the screen that keeps a live guest input holding an issued value away from the guest — the link's worker owns it.
+//! The secrets one link issued (the MCP bearer): their exact-value redaction — the one implementation behind the mapper's
+//!   error text and the link's log lines (a bare token has no `Bearer` prefix or key shape for the pattern masker,
+//!   `mask_secrets`, to find) — and the guest-input screen ([`Secrets::appears_in`]), which keeps a live payload holding one
+//!   away from the guest. Both find a value's exact text only, not an encoded or split one.
 // ADR-0475
 // ADR-0476
 
 use std::fmt;
 
 use engram_dashboard_base::logging::mask_secrets;
+use serde_json::Value;
 
 /// What an exact value is replaced with — the pattern masker's mark.
 const REDACTED: &str = "***";
@@ -48,6 +49,21 @@ impl Secrets {
     ///   prefix), after which the exact value is no longer there to find and its rest would stay in the text.
     pub(crate) fn mask(&self, text: &str) -> String {
         mask_secrets(&self.redact(text))
+    }
+
+    /// Whether any string or object key in `value` holds an issued value — the screen before a live payload (a permission
+    ///   request, a usage `_meta`) goes to the guest.
+    // ADR-0475 decision 3
+    pub(crate) fn appears_in(&self, value: &Value) -> bool {
+        let holds = |text: &str| self.values.iter().any(|v| text.contains(v.as_str()));
+        match value {
+            Value::String(text) => holds(text),
+            Value::Array(items) => items.iter().any(|item| self.appears_in(item)),
+            Value::Object(fields) => fields
+                .iter()
+                .any(|(key, field)| holds(key) || self.appears_in(field)),
+            Value::Null | Value::Bool(_) | Value::Number(_) => false,
+        }
     }
 }
 
@@ -101,6 +117,18 @@ mod tests {
             secrets.mask("tok_issued_1234 then Bearer abcdefghijklmnop"),
             "*** then Bearer ***"
         );
+    }
+
+    #[test]
+    fn the_screen_finds_an_issued_value_in_any_nested_string_or_key() {
+        let secrets = Secrets::new(vec![MARKER.to_owned()]);
+        let inside = |value: serde_json::Value| secrets.appears_in(&value);
+        assert!(inside(
+            serde_json::json!({ "a": [{ "b": format!("x{MARKER}y") }] })
+        ));
+        assert!(inside(serde_json::json!({ "a": { MARKER: 1 } })));
+        assert!(!inside(serde_json::json!({ "a": ["MRK7", 7, null, true] })));
+        assert!(!Secrets::default().appears_in(&serde_json::json!(MARKER)));
     }
 
     #[test]

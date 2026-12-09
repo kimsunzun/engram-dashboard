@@ -11,9 +11,9 @@
 //!   empties, and a line that came before the write was known to have happened is never taken for the prompt's. A prompt whose
 //!   write fails is never handed over: the core's end synthesis drops the input when the link ends.
 //! This module is the link's only turn-signal door caller, on the hold thread: `Ended(Clean)` at ready and `Ended(Other)` when
-//!   a cancel hold closes, each under the lane and the state lock, so no observed emit runs while the door is used and a stop
-//!   (`retiring`, set under the state lock) checked in the same section wins. The synthetic end is emitted under both locks for
-//!   the same reason.
+//!   a cancel hold closes — by the prompt response or by a link restart — each under the lane and the state lock, so no
+//!   observed emit runs while the door is used and a stop (`retiring`, set under the state lock) checked in the same section
+//!   wins. The synthetic end is emitted under both locks for the same reason.
 // ADR-0231
 // ADR-0475
 
@@ -30,11 +30,10 @@ use super::link::{terminal_teardown, Inner, Lane, Phase, Route, State, Waiting};
 use super::map::{bounded_id, Mapper};
 use super::rpc::{self, Id, RpcError};
 use super::schema::{
-    method, CancelNotification, PermissionOptionKind, PermissionOutcome, PromptRequest,
-    PromptResponse, ReportedUsage, RequestPermissionRequest, SessionUpdate, StopReason,
-    ToolCallStatus,
+    method, CancelNotification, PromptRequest, PromptResponse, ReportedUsage, SessionUpdate,
+    StopReason, ToolCallStatus,
 };
-use super::{session, worker};
+use super::{permission, session, worker};
 use crate::output_core::DoorSignal;
 use crate::turn::TurnEndKind;
 use crate::types::{
@@ -65,6 +64,10 @@ const MAX_WRITING_BYTES: usize = 1024 * 1024;
 /// After a cancel, how long the hold waits for the prompt response before it ends the turn for the UI.
 // ADR-0475 decision 14
 const SYNTHETIC_END_AFTER: Duration = Duration::from_secs(5);
+
+/// After a cancel, how long the hold waits for the prompt response before it restarts the link.
+// ADR-0475 decision 14
+pub(super) const RESTART_AFTER: Duration = Duration::from_secs(35);
 
 /// What commits a conversation's first turn — the harness declares it (manifest `chat.first_turn_evidence`).
 // ADR-0475 decision 13
@@ -159,7 +162,8 @@ impl TurnState {
         self.refused.iter().any(|r| r == id)
     }
 
-    fn remember_refused(&mut self, tool_call_id: &str) {
+    /// A rejection the link itself sent: the tool's failed end shows `Refused` (ADR-0241 decision 7).
+    pub(super) fn remember_refused(&mut self, tool_call_id: &str) {
         let id = bounded_id(tool_call_id).into_owned();
         if self.is_refused(&id) {
             return;
@@ -168,6 +172,16 @@ impl TurnState {
         if self.refused.len() > REFUSED_SLOTS {
             self.refused.pop_front();
         }
+    }
+
+    /// A new link generation starts with an empty refused set.
+    pub(super) fn forget_refused(&mut self) {
+        self.refused.clear();
+    }
+
+    /// A cancel hold is open — a permission request that arrives now is settled `cancelled`.
+    pub(super) fn holding_cancel(&self) -> bool {
+        self.hold.is_some()
     }
 
     /// A tool's end update (failed or completed) takes its id out of the refused set.
@@ -228,7 +242,8 @@ pub(super) enum After {
     DroppedKind(String),
     DroppedKindsUntracked,
     WritingUpdatesSpilled,
-    UsageMetaNotRead,
+    /// A `usage_update`'s `_meta` for the guest's usage lane.
+    UsageMeta(Value),
     ToolTextNotCarried,
     OversizedIds(usize),
     UsageMissing,
@@ -277,7 +292,7 @@ pub(super) fn run_afters(inner: &Arc<Inner>, afters: Vec<After>) {
                 limit = MAX_WRITING_UPDATES,
                 "acp: updates during a prompt write passed the bound; emitted unobserved"
             ),
-            After::UsageMetaNotRead => tracing::debug!(%agent, "acp: usage_update _meta not read"),
+            After::UsageMeta(meta) => worker::offer_usage(inner, meta),
             After::ToolTextNotCarried => tracing::debug!(%agent, "acp: tool output not carried"),
             After::OversizedIds(count) => {
                 tracing::debug!(%agent, count, "acp: peer ids carried as surrogates")
@@ -419,9 +434,9 @@ pub(super) fn prompt_ready(inner: &Inner, st: &State) -> bool {
         && !st.turn.queue.is_empty()
 }
 
-/// Reserves the next input (user inputs first, then mail) and registers its prompt request; returns the request id and the
-///   line. Nothing is emitted yet — the hand-over waits for the write (or the agent's answer to it).
-pub(super) fn take_prompt(inner: &Inner) -> Option<(i64, Vec<u8>)> {
+/// Reserves the next input (user inputs first, then mail) and registers its prompt request; returns the generation, the request
+///   id and the line. Nothing is emitted yet — the hand-over waits for the write (or the agent's answer to it).
+pub(super) fn take_prompt(inner: &Inner) -> Option<(u64, i64, Vec<u8>)> {
     let mut st = sync::lock(&inner.state);
     if !prompt_ready(inner, &st) {
         return None;
@@ -457,7 +472,7 @@ pub(super) fn take_prompt(inner: &Inner) -> Option<(i64, Vec<u8>)> {
         writing_bytes: 0,
         writing_spilled: false,
     });
-    Some((request, line))
+    Some((st.gen, request, line))
 }
 
 /// The writer is about to write the line of `request`: `Reserved` → `Writing`. `false` = do not write it — the input was
@@ -659,6 +674,15 @@ pub(super) fn on_update(
         }
         st.attach.failed.get_or_insert(text);
     }
+    if st.drop_replay.is_some() {
+        // ADR-0475 decision 8: a restart's `session/load` replays history the slot already shows.
+        return Step {
+            handover: Vec::new(),
+            events: Vec::new(),
+            route: Route::Unobserved,
+            afters,
+        };
+    }
     let ready = st.phase == Phase::Ready;
     let write = st
         .turn
@@ -742,8 +766,8 @@ fn map_updates(
                 afters.push(After::DroppedKindsUntracked);
             }
         }
-        if mapped.usage_meta.is_some() {
-            afters.push(After::UsageMetaNotRead);
+        if let Some(meta) = mapped.usage_meta {
+            afters.push(After::UsageMeta(meta));
         }
         if mapped.tool_text.is_some() {
             afters.push(After::ToolTextNotCarried);
@@ -754,37 +778,6 @@ fn map_updates(
         events.extend(mapped.events);
     }
     events
-}
-
-/// The U2b stand-in for the permission settlement of U2c: answers at once, fail-closed — the first `reject_once`, else
-///   `reject_always` (recorded as refused, so the tool's failed end shows `Refused`), else `cancelled`; `cancelled` during a
-///   cancel hold. The second value: no reject option was offered.
-// ADR-0475 decision 19
-pub(super) fn answer_permission_fail_closed(
-    turn: &mut TurnState,
-    request: &RequestPermissionRequest,
-) -> (PermissionOutcome, bool) {
-    if turn.hold.is_some() {
-        return (PermissionOutcome::Cancelled, false);
-    }
-    let reject = [
-        PermissionOptionKind::RejectOnce,
-        PermissionOptionKind::RejectAlways,
-    ]
-    .into_iter()
-    .find_map(|kind| request.options.iter().find(|o| o.kind == kind));
-    match reject {
-        Some(option) => {
-            turn.remember_refused(&request.tool_call.tool_call_id);
-            (
-                PermissionOutcome::Selected {
-                    option_id: option.option_id.clone(),
-                },
-                false,
-            )
-        }
-        None => (PermissionOutcome::Cancelled, true),
-    }
 }
 
 // ── Ready, cancel and the hold ──────────────────────────────────────────────────────
@@ -842,8 +835,9 @@ pub(super) fn finish_ready(inner: &Arc<Inner>) -> bool {
     }
 }
 
-/// Cancels the prompt in flight: opens the hold and queues `session/cancel`. A second cancel during the hold, or a cancel
-///   with no prompt in flight (the response already processed), does nothing (ADR-0475 decision 14).
+/// Cancels the prompt in flight: opens the hold, settles every open permission request `cancelled` and queues `session/cancel`.
+///   A second cancel during the hold, or a cancel with no prompt in flight (the response already processed), does nothing
+///   (ADR-0475 decision 14).
 pub(super) fn cancel(inner: &Arc<Inner>) -> Result<(), PtyError> {
     {
         let mut st = sync::lock(&inner.state);
@@ -870,6 +864,8 @@ pub(super) fn cancel(inner: &Arc<Inner>) -> Result<(), PtyError> {
             synthetic_end: false,
             answered: false,
         });
+        // ADR-0475 decision 14: every open permission request is answered before `session/cancel` goes on the wire.
+        permission::cancel_all(inner, &mut st);
         st.queue_line(line);
         inner.wake.notify_all();
     }
@@ -891,14 +887,23 @@ fn barrier_before_next_prompt(_inner: &Inner) -> Barrier {
 enum HoldStep {
     SyntheticEnd,
     Close,
+    Restart,
+}
+
+/// The hold thread's work at each of its waits: the adapter's exit watch and the permission expiry (a blocked guest call never
+///   holds a request past its deadline).
+pub(super) fn tick(inner: &Inner, st: &mut State) {
+    worker::watch_adapter_exit(inner, st);
+    permission::expire(inner, st);
 }
 
 /// Whether the hold thread stops: the link closed or the agent is retiring (a stop wins over every hold step).
 fn stopped(inner: &Inner, st: &State) -> bool {
-    st.closed || inner.retiring.load(Ordering::Acquire)
+    st.closed || st.ending || inner.retiring.load(Ordering::Acquire)
 }
 
-/// The hold thread after ready: the cancel timeline until the link closes or the agent retires.
+/// The hold thread after ready: the cancel timeline — the synthetic end, the hold's close, the restart at
+///   [`RESTART_AFTER`] — until the link closes or the agent retires.
 pub(super) fn hold_loop(inner: &Arc<Inner>) {
     loop {
         let step = {
@@ -908,24 +913,93 @@ pub(super) fn hold_loop(inner: &Arc<Inner>) {
                     return;
                 }
                 if let Some(hold) = &st.turn.hold {
+                    let now = inner.clock.now();
                     if hold.answered {
                         break HoldStep::Close;
                     }
-                    if !hold.synthetic_end
-                        && inner.clock.now() >= hold.cancelled_at + SYNTHETIC_END_AFTER
-                    {
+                    if !hold.synthetic_end && now >= hold.cancelled_at + SYNTHETIC_END_AFTER {
                         break HoldStep::SyntheticEnd;
                     }
+                    if now >= hold.cancelled_at + RESTART_AFTER {
+                        break HoldStep::Restart;
+                    }
                 }
-                worker::watch_adapter_exit(inner, &mut st);
+                tick(inner, &mut st);
+                #[cfg(test)]
+                if let Some(seam) = sync::lock(&inner.seams.hold_tick_locked).as_ref() {
+                    seam();
+                }
                 st = sync::wait_timeout(&inner.wake, st, HOLD_POLL).0;
             }
         };
         match step {
             HoldStep::SyntheticEnd => synthetic_end(inner),
             HoldStep::Close => close_hold(inner),
+            HoldStep::Restart => session::restart(inner, super::link::RESTART_CONFIRM_WAIT),
         }
     }
+}
+
+/// A restart's last step, under the lane and the state lock. A stop, a close or the pump's end that came first abandons it
+///   (`Ok(false)`); a startup failure report recorded after the attach wait, or the budget's end, fails it (`Err`, the reason).
+///   Otherwise the replacement closes the hold — a written cancelled prompt's response and usage went with the old adapter
+///   (logged; no `Usage`), and a prompt the old adapter never received ends its list item `Dropped { Interrupted }` so the
+///   waiting list empties — the UI-only end goes out if it had not, the end fold the hold owed goes through the door, and
+///   prompts may go again. The reopen of the id is first-turn evidence.
+// ADR-0475 decision 13
+// ADR-0475 decision 16
+pub(super) fn finish_restart(inner: &Arc<Inner>, deadline: Instant) -> Result<bool, String> {
+    let (afters, lost) = {
+        let mut lane = sync::lock(&inner.lane);
+        let mut st = sync::lock(&inner.state);
+        if stopped(inner, &st) {
+            return Ok(false);
+        }
+        if let Some(text) = &st.attach.failed {
+            return Err(format!("the mail channel did not attach: {text}"));
+        }
+        if inner.clock.now() >= deadline {
+            return Err(session::over_budget());
+        }
+        st.restarting = false;
+        st.phase = Phase::Ready;
+        let hold = st.turn.hold.take();
+        let lost = st.turn.in_flight.take().map(|flight| {
+            let delivered = flight.write == WritePhase::Written;
+            if !delivered && flight.item.listed && flight.item.announced {
+                inner.emit(
+                    vec![OutputEvent::QueuedInput(QueuedInputEvent::Dropped {
+                        id: flight.item.id.clone(),
+                        cause: DropCause::Interrupted,
+                    })],
+                    Route::Observed,
+                );
+            }
+            delivered
+        });
+        if hold.as_ref().is_some_and(|h| !h.synthetic_end) {
+            inner.emit(lane.mapper.synthetic_end(), Route::Unobserved);
+        }
+        uncontained(|| {
+            inner
+                .core()
+                .observe_turn_signal(DoorSignal::Ended(TurnEndKind::Other))
+        });
+        let afters: Vec<After> = st.turn.first_turn_due().into_iter().collect();
+        inner.wake.notify_all();
+        (afters, lost)
+    };
+    match lost {
+        Some(true) => {
+            tracing::info!(agent = %inner.core().id(), "acp: the cancelled turn's response and usage were lost with the replaced adapter")
+        }
+        Some(false) => {
+            tracing::info!(agent = %inner.core().id(), "acp: a cancelled prompt the replaced adapter never received was dropped")
+        }
+        None => {}
+    }
+    run_afters(inner, afters);
+    Ok(true)
 }
 
 /// 5 s without the response: the UI-only `TurnEnd Interrupted`, without turn observation; queued inputs and mail stay held.

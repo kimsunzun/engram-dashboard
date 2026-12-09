@@ -152,6 +152,30 @@ impl GroupOwner {
         }
     }
 
+    /// Whether the group is confirmed gone after a [`Self::terminate`] that returned `Ok` — what a caller waits for before it
+    ///   starts a successor on the same work. Windows: no process is left in the Job (the Job holds every descendant, so
+    ///   `root_reaped` and `cli` are not read). Unix: the group was ended, the caller reaped the leader (`root_reaped`) and the
+    ///   pinned CLI, when one is given, has exited; a descendant that left the group is not seen (ADR-0430). `Err` = the OS could
+    ///   not answer, which the caller reads as not confirmed.
+    // ADR-0430
+    pub fn confirm_gone(&self, root_reaped: bool, cli: Option<&PinnedMember>) -> io::Result<bool> {
+        #[cfg(windows)]
+        {
+            let _ = (root_reaped, cli);
+            Ok(self.job.active_processes()? == 0)
+        }
+        #[cfg(unix)]
+        {
+            if !self.ended.load(Ordering::Acquire) || !root_reaped {
+                return Ok(false);
+            }
+            match cli {
+                Some(cli) => cli.exited(),
+                None => Ok(true),
+            }
+        }
+    }
+
     /// A weak handle that does not hold the group. `None` = this OS hands out no weak handle (outside Windows — a placeholder there,
     ///   ADR-0430).
     pub fn downgrade(&self) -> Option<GroupRef> {
@@ -590,6 +614,24 @@ mod tests {
     use std::io;
 
     use super::{GroupRef, GROUP_GONE};
+
+    /// Windows reads the Job's count, so an empty Job is confirmed at once; unix needs the group ended and the leader reaped.
+    #[test]
+    fn an_empty_group_is_confirmed_gone_by_its_own_rule() {
+        let owner = super::GroupOwner::new().expect("group");
+        if cfg!(windows) {
+            assert!(owner.confirm_gone(false, None).expect("confirm"));
+        } else {
+            assert!(!owner
+                .confirm_gone(true, None)
+                .expect("confirm before terminate"));
+            owner.terminate(1).expect("terminate");
+            assert!(!owner
+                .confirm_gone(false, None)
+                .expect("confirm before the reap"));
+            assert!(owner.confirm_gone(true, None).expect("confirm"));
+        }
+    }
 
     /// The answer given by a handle with no owner — no members, nothing pinnable, no port (`start` not called); only the kind differs per OS.
     #[test]

@@ -1,22 +1,35 @@
 //! The ACP handshake, run on the hold thread right after `start`: `initialize` → `session/new` | `session/load` |
-//!   `session/resume` → config options read back → MCP attach evidence → ready, all inside one budget (ADR-0475 decisions 5–8).
+//!   `session/resume` → config options read back → MCP attach evidence → ready, all inside one budget (ADR-0475 decisions 5–8);
+//!   and the link restart, which runs the same handshake against the next adapter (ADR-0475 decision 16).
 //!
 //! The live `initialize` answer decides every capability question; nothing is cached across launches. Until ready every
 //!   event goes through the batch door without turn observation (`turn.rs` routes by the phase), so the publication `Progress`
 //!   keeps the agent busy for mail until the ready fold.
+//! A restart: `restarting` is marked and the generation raised; the old group is terminated and confirmed gone through the
+//!   platform before anything is spawned; `closed`, the pump's `ending` and retiring are checked before the spawn and again
+//!   before the new group is published; the handshake reopens the session resume-first (load with its replay dropped),
+//!   re-applies the config options and waits for this generation's attach evidence; the hold then closes after the attach
+//!   report and the budget are checked once more. A restart that cannot finish ends every group it holds or published, and the
+//!   link through the terminal teardown.
 // ADR-0475
 
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use engram_dashboard_base::panic::uncontained;
+use engram_dashboard_base::panic::{contain, uncontained};
 use engram_dashboard_base::sync;
+use engram_dashboard_platform::group::GroupOwner;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::link::{AttachState, Inner, McpHttp, Route, Waiting};
+use super::link::{
+    respawn, terminal_teardown, terminate_and_confirm, AttachState, Inner, McpHttp, Phase, Route,
+    Waiting, INTERNAL_ERROR, RESTART_CONFIRM_WAIT,
+};
 use super::rpc::{self, Id};
 use super::schema::{
     method, ContentBlock, HttpHeader, Implementation, InitializeRequest, InitializeResponse,
@@ -25,7 +38,6 @@ use super::schema::{
     PROTOCOL_VERSION,
 };
 use super::turn::{self, NotReady, HOLD_POLL};
-use super::worker;
 use crate::launch::{
     escape_controls, Notice, ACP_INSTRUCTIONS_DEFERRED, ACP_NO_SYSTEM_PROMPT,
     ACP_RESUMED_WITHOUT_HISTORY,
@@ -45,7 +57,8 @@ const ATTACH_HEADER: &str = "X-Engram-Attach";
 /// The most characters of agent text a failure reason keeps (masked first, then cut).
 const MAX_REASON_CHARS: usize = 1024;
 
-/// What the handshake sends, taken from the launch at `open`.
+/// What every handshake of the link sends, taken from the launch at `open`.
+#[derive(Clone)]
 pub(super) struct Plan {
     pub(super) cwd: PathBuf,
     pub(super) session_meta: Option<Value>,
@@ -71,6 +84,15 @@ fn fail<T>(step: &'static str, reason: impl Into<String>) -> Result<T, Failure> 
     })
 }
 
+/// Which handshake runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The incarnation's first: a cold wake reopens load-first, the outcome goes to the manager.
+    Start,
+    /// A link restart: the open session reopens resume-first; nothing goes to the manager or the session-id sink.
+    Restart,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Opened {
     New,
@@ -90,13 +112,10 @@ impl Opened {
 
 /// Runs the handshake and reports the link outcome. `true` = ready.
 pub(super) fn run(inner: &Arc<Inner>) -> bool {
-    let Some(plan) = sync::lock(&inner.plan).take() else {
-        return false;
-    };
     let started = inner.clock.now();
     let deadline = started + ACP_HANDSHAKE_BUDGET;
     let agent = inner.core().id();
-    match handshake(inner, plan, deadline) {
+    match handshake(inner, inner.plan.clone(), deadline, Mode::Start) {
         Ok((opened, notices)) => {
             let ms = inner
                 .clock
@@ -144,7 +163,7 @@ fn within_budget(inner: &Inner, deadline: Instant) -> Result<(), Failure> {
     Ok(())
 }
 
-fn over_budget() -> String {
+pub(super) fn over_budget() -> String {
     format!(
         "the handshake did not finish within {} s",
         ACP_HANDSHAKE_BUDGET.as_secs()
@@ -163,6 +182,7 @@ fn handshake(
     inner: &Inner,
     plan: Plan,
     deadline: Instant,
+    mode: Mode,
 ) -> Result<(Opened, Vec<Notice>), Failure> {
     let init: InitializeResponse = typed(
         method::INITIALIZE,
@@ -242,9 +262,14 @@ fn handshake(
         }
     };
 
-    // ADR-0475 decision 8: a cold wake prefers load (it carries the history) and falls back to resume.
+    // ADR-0475 decision 8: a cold wake prefers load (it carries the history) and falls back to resume; a restart prefers
+    //   resume and falls back to load with the replay dropped.
     let can_reopen = caps.load_session || session_caps.advertises_resume();
-    let (session_id, opened) = match plan.resume {
+    let reopen = match mode {
+        Mode::Start => plan.resume,
+        Mode::Restart => sync::lock(&inner.state).session.clone(),
+    };
+    let (session_id, opened) = match reopen {
         None => {
             let params = NewSessionRequest {
                 cwd: plan.cwd,
@@ -264,14 +289,18 @@ fn handshake(
         }
         Some(stored) => {
             // ADR-0082: no fresh fallback — the stored session stays for the next wake.
-            let (method_name, opened) = if caps.load_session {
+            let resume = session_caps.advertises_resume();
+            let load = caps.load_session && (mode == Mode::Start || !resume);
+            let (method_name, opened) = if load {
                 (method::SESSION_LOAD, Opened::Loaded)
-            } else if session_caps.advertises_resume() {
+            } else if resume {
                 (method::SESSION_RESUME, Opened::Resumed)
             } else {
                 return fail("session", "the agent can neither load nor resume a session");
             };
             sync::lock(&inner.state).session = Some(stored.clone());
+            // ADR-0475 decision 8: a restart's load replays history the slot already shows; dropped until its answer.
+            let drop_replay = mode == Mode::Restart && opened == Opened::Loaded;
             let params = ReopenSessionRequest {
                 session_id: stored.as_str().to_owned(),
                 cwd: plan.cwd,
@@ -280,37 +309,45 @@ fn handshake(
                 additional_directories,
                 meta,
             };
-            let _: Option<ReopenSessionResponse> =
-                typed(method_name, request(inner, method_name, &params, deadline)?)?;
-            if opened == Opened::Loaded {
+            let answer = request_marked(inner, method_name, &params, deadline, drop_replay)?;
+            let _: Option<ReopenSessionResponse> = typed(method_name, answer)?;
+            if opened == Opened::Loaded && mode == Mode::Start {
                 let mut lane = sync::lock(&inner.lane);
                 let events = lane.mapper.finish_replay();
                 inner.emit(events, Route::Unobserved);
             }
+            #[cfg(test)]
+            if mode == Mode::Restart {
+                if let Some(seam) = sync::lock(&inner.seams.after_reopen).as_ref() {
+                    seam();
+                }
+            }
             (stored, opened)
         }
     };
-    if opened == Opened::Resumed {
-        notices.push(notice(ACP_RESUMED_WITHOUT_HISTORY));
-    }
-    let reopened_with_change = opened != Opened::New && plan.instructions_changed;
-    if reopened_with_change && prompt_sent {
-        notices.push(notice(ACP_INSTRUCTIONS_DEFERRED));
-    }
-
-    // ADR-0475 decision 13: an id the agent cannot reopen never reaches the latch, so the next wake is fresh by design.
-    {
-        let mut st = sync::lock(&inner.state);
-        st.turn.first_turn.instructions_reached =
-            !has_instructions || (prompt_sent && !reopened_with_change);
-        st.turn.first_turn.offered = can_reopen;
-    }
-    if can_reopen {
-        if let Some(sink) = &inner.sid_sink {
-            uncontained(|| sink(session_id.as_str()));
+    if mode == Mode::Start {
+        if opened == Opened::Resumed {
+            notices.push(notice(ACP_RESUMED_WITHOUT_HISTORY));
         }
-    } else {
-        tracing::info!(agent = %inner.core().id(), "acp: session not kept: the agent cannot resume");
+        let reopened_with_change = opened != Opened::New && plan.instructions_changed;
+        if reopened_with_change && prompt_sent {
+            notices.push(notice(ACP_INSTRUCTIONS_DEFERRED));
+        }
+
+        // ADR-0475 decision 13: an id the agent cannot reopen never reaches the latch, so the next wake is fresh by design.
+        {
+            let mut st = sync::lock(&inner.state);
+            st.turn.first_turn.instructions_reached =
+                !has_instructions || (prompt_sent && !reopened_with_change);
+            st.turn.first_turn.offered = can_reopen;
+        }
+        if can_reopen {
+            if let Some(sink) = &inner.sid_sink {
+                uncontained(|| sink(session_id.as_str()));
+            }
+        } else {
+            tracing::info!(agent = %inner.core().id(), "acp: session not kept: the agent cannot resume");
+        }
     }
     within_budget(inner, deadline)?;
 
@@ -410,6 +447,17 @@ fn request<P: Serialize>(
     params: &P,
     deadline: Instant,
 ) -> Result<Value, Failure> {
+    request_marked(inner, method_name, params, deadline, false)
+}
+
+/// [`request`]; `drop_replay` = this generation's updates are dropped until the pump fills this request's answer.
+fn request_marked<P: Serialize>(
+    inner: &Inner,
+    method_name: &'static str,
+    params: &P,
+    deadline: Instant,
+    drop_replay: bool,
+) -> Result<Value, Failure> {
     let mut st = sync::lock(&inner.state);
     if st.closed {
         return fail(
@@ -426,6 +474,9 @@ fn request<P: Serialize>(
         )
     })?;
     st.waiting.insert(id, Waiting::Answer(None));
+    if drop_replay {
+        st.drop_replay = Some(id);
+    }
     st.queue_line(line);
     inner.wake.notify_all();
     loop {
@@ -457,13 +508,13 @@ fn request<P: Serialize>(
             st.waiting.remove(&id);
             return fail("mcp attach", reason);
         }
-        if st.closed {
+        if st.closed || st.ended_gen >= st.gen {
             return fail(
                 method_name,
                 format!("{method_name}: the agent's output ended"),
             );
         }
-        worker::watch_adapter_exit(inner, &mut st);
+        turn::tick(inner, &mut st);
         st = sync::wait_timeout(&inner.wake, st, HOLD_POLL).0;
     }
 }
@@ -482,7 +533,7 @@ fn wait_attach(inner: &Inner, attach: &str, deadline: Instant) -> Result<(), Fai
                     format!("the mail channel did not attach: {text}"),
                 );
             }
-            if st.closed {
+            if st.closed || st.ended_gen >= st.gen {
                 return fail("mcp attach", "mcp attach: the agent's output ended");
             }
         }
@@ -497,9 +548,157 @@ fn wait_attach(inner: &Inner, attach: &str, deadline: Instant) -> Result<(), Fai
             return Ok(());
         }
         let mut st = sync::lock(&inner.state);
-        worker::watch_adapter_exit(inner, &mut st);
+        turn::tick(inner, &mut st);
         let _ = sync::wait_timeout(&inner.wake, st, HOLD_POLL);
     }
+}
+
+/// What a running restart holds, so that a restart that does not succeed ends it before it leaves.
+#[derive(Default)]
+struct Held {
+    /// The old group between its removal from the slot and its confirmation (step 2).
+    old: Option<GroupOwner>,
+    /// The new group was published into the slot (step 4).
+    published: bool,
+}
+
+/// Clears `restarting` and a replay mark on every exit of a restart, an unwinding one included — the pump and the teardown
+///   helper wait for it.
+struct Restarting<'a>(&'a Inner);
+
+impl Drop for Restarting<'_> {
+    fn drop(&mut self) {
+        let mut st = sync::lock(&self.0.state);
+        st.restarting = false;
+        st.drop_replay = None;
+        self.0.wake.notify_all();
+    }
+}
+
+/// The link restart on the hold thread — 35 s after a cancel without a response, or the tree replacement of the barrier (U3
+///   calls it with the time left until its deadline on the link's clock as `confirm_within`). Same transport, session, epoch
+///   and sinks; the next generation gets a new adapter. It starts only while the link is open, not ending and not retiring. A
+///   stop, a close or the pump's end at any step abandons it; any other failure, a panic in its steps included, ends the link
+///   through the terminal teardown with the reason. A restart that does not succeed terminates and confirms every adapter group
+///   it holds or published before it clears `restarting`, and the pump does not finish before that (`link::wait_restart_left`).
+// ADR-0475 decision 16
+pub(super) fn restart(inner: &Arc<Inner>, confirm_within: Duration) {
+    let agent = inner.core().id();
+    #[cfg(test)]
+    {
+        inner.seams.restart_attempts.fetch_add(1, Ordering::SeqCst);
+        if let Some(seam) = sync::lock(&inner.seams.before_restart_check).as_ref() {
+            seam();
+        }
+    }
+    let gen = {
+        let mut st = sync::lock(&inner.state);
+        if st.closed || st.ending || inner.retiring.load(Ordering::Acquire) {
+            return;
+        }
+        st.restarting = true;
+        st.phase = Phase::Handshake;
+        st.retire_generation();
+        inner.wake.notify_all();
+        st.gen
+    };
+    let restarting = Restarting(inner);
+    tracing::warn!(%agent, gen, "acp: link restart");
+    let mut held = Held::default();
+    let outcome = contain(AssertUnwindSafe(|| {
+        restart_steps(inner, gen, confirm_within, &mut held)
+    }));
+    match outcome {
+        Ok(Ok(true)) => tracing::warn!(%agent, gen, "acp: link restart done"),
+        Ok(Ok(false)) => {
+            tracing::info!(%agent, gen, "acp: link restart abandoned; the link closed, is ending or the agent is stopping");
+            end_held(inner, &mut held);
+        }
+        Ok(Err(reason)) => {
+            tracing::warn!(%agent, gen, "acp: link restart failed: {reason}");
+            terminal_teardown(inner, format!("the link restart failed: {reason}"));
+            end_held(inner, &mut held);
+        }
+        // ADR-0475 decision 17: a panic between the steps ends the link like any contained panic in a link thread.
+        Err(_) => {
+            terminal_teardown(inner, INTERNAL_ERROR.to_owned());
+            end_held(inner, &mut held);
+        }
+    }
+    drop(restarting);
+    #[cfg(test)]
+    inner.seams.restarts_done.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Terminates and confirms the groups a restart that did not succeed holds or published. One the platform does not confirm
+///   goes back to the empty slot, where the terminal teardown or the owner's drop still ends it.
+fn end_held(inner: &Inner, held: &mut Held) {
+    #[cfg(test)]
+    if let Some(seam) = sync::lock(&inner.seams.before_end_held).as_ref() {
+        seam();
+    }
+    let mut groups: Vec<GroupOwner> = held.old.take().into_iter().collect();
+    if std::mem::take(&mut held.published) {
+        groups.extend(sync::lock(&inner.group).take());
+    }
+    for group in groups {
+        if !terminate_and_confirm(inner, &group, RESTART_CONFIRM_WAIT, None) {
+            tracing::warn!(agent = %inner.core().id(), "acp: adapter tree of an unfinished restart not confirmed gone");
+            sync::lock(&inner.group).get_or_insert(group);
+        }
+    }
+}
+
+/// Steps 2–7 of a restart; `Ok(false)` = abandoned for a stop, a close or the pump's end, `Err` = the masked reason it failed.
+fn restart_steps(
+    inner: &Arc<Inner>,
+    gen: u64,
+    confirm_within: Duration,
+    held: &mut Held,
+) -> Result<bool, String> {
+    // Step 2: no second adapter on this session before the platform confirms the old tree gone.
+    held.old = sync::lock(&inner.group).take();
+    let Some(old) = held.old.as_ref() else {
+        // A terminal teardown took the group and ends it.
+        return Ok(false);
+    };
+    #[cfg(test)]
+    let seam = sync::lock(&inner.seams.restart_confirm);
+    #[cfg(test)]
+    let seam = seam
+        .as_deref()
+        .map(|f| f as &dyn Fn() -> std::io::Result<bool>);
+    #[cfg(not(test))]
+    let seam = None;
+    if !terminate_and_confirm(inner, old, confirm_within, seam) {
+        return Err("the old adapter tree was not confirmed gone".to_owned());
+    }
+    held.old = None;
+    #[cfg(test)]
+    if let Some(seam) = sync::lock(&inner.seams.before_respawn).as_ref() {
+        seam();
+    }
+    // Step 3.
+    {
+        let st = sync::lock(&inner.state);
+        if st.closed || st.ending || inner.retiring.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+    }
+    // Step 4, with the second check inside.
+    if !respawn(inner, gen, &mut held.published)? {
+        return Ok(false);
+    }
+    // Step 5 (U3): the births watch and the exempt set of the new group.
+    // Step 6.
+    let deadline = inner.clock.now() + ACP_HANDSHAKE_BUDGET;
+    handshake(inner, inner.plan.clone(), deadline, Mode::Restart).map_err(|f| f.reason)?;
+    #[cfg(test)]
+    if let Some(seam) = sync::lock(&inner.seams.before_restart_ready).as_ref() {
+        seam();
+    }
+    // Step 7.
+    turn::finish_restart(inner, deadline)
 }
 
 /// The most startup tool calls of our server tracked at once — an adapter makes one per attach, and a call leaves the set
