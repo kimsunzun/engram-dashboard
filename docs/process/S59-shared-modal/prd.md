@@ -19,11 +19,11 @@ Every modal in the frontend is hand-rolled (RestoreModal, the PC tab dialogs, th
 - AC1 A new modal needs no portal, stack, backdrop, trap or shortcut code of its own (the approval popup, restore question and PC dialogs contain none after the move).
 - AC2 Approval popup: a click on Allow / Deny / ✕ or Esc within 1 s of it appearing, or of the window coming to the front, does nothing; after 1 s each works; Enter does nothing while focus is on the dialog box.
 - AC3 Restore question: same guard; Esc and a backdrop press never close it, before or after the hold.
-- AC4 PC add dialog: changing the ID or the dialog moving does not lock [Add]; its open hold, its hold after a refusal and its hold when uncovered stay.
+- AC4 PC add dialog: editing the ID, scrolling or the dialog / window resizing does not lock [Add]; its open hold, its hold after a refusal, its hold when uncovered and its hold when the window comes to the front (focus / visibility) stay.
 - AC5 All behaviour the existing modal tests pin (stacking, top-again, focus return, Tab trap, inert, shortcut pause) still holds.
 
 ## 5. Open decisions
-- None for the user. Main defaults: (a) no layout-move hold inside modals (Chromium's move check dropped; user 「심플하게」) — buttons that shift with no attention event (refusal line, "more waiting", a gone question) are accepted; (b) the guard holds every button, the close button, Esc and a backdrop action alike in the two popups that use it.
+- None for the user. Main defaults: (a) the shared guard has no layout-move hold (Chromium's move check dropped; user 「심플하게」); buttons that shift with no attention event (refusal line, "more waiting", a gone question) are accepted in the two guarded popups; the PC dialogs' own holds are untouched apart from AC4; (b) the guard holds every button, the close button, Esc and a backdrop action alike in the two popups that use it.
 
 ## 6. Risks
 - Focus and key regressions in dialogs already shipped on master (S37) — covered by moving the existing tests, not rewriting them.
