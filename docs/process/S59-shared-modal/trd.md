@@ -1,6 +1,6 @@
 # S59 TRD — Shared modal
 
-- Status: draft 4, 2026-12-10. ADR: to write after review — the shared modal and its guard; amends ADR-0468 decision 2 (Deny, ✕ and Esc are held too; no layout-move hold) and replaces the S37 engage rule (TRD M3 as built).
+- Status: Implemented 2026-12-10 (draft 4). ADR: to write after review — the shared modal and its guard; amends ADR-0468 decision 2 (Deny, ✕ and Esc are held too; no layout-move hold) and replaces the S37 engage rule (TRD M3 as built).
 
 ## Scope and PRD
 Implements PRD R1–R5. Frontend only; no wire, no persistence, no new UI strings. Conditional: a shell → page activation event only if QA shows window `focus` / visibility do not reach the page when main is shown from minimized or the tray.
