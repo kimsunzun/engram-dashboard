@@ -1182,7 +1182,7 @@ impl LibraryService {
         let unread = |why: &str| {
             tracing::debug!(
                 preset = preset.as_str(),
-                "preset changed since its read; not read again: {}",
+                "preset check before the write failed; not written: {}",
                 escape_controls(why)
             );
             changed(Value::Null)
