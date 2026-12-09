@@ -87,7 +87,7 @@ function useAgentRowContext(): AgentRowContextValue {
   return value
 }
 
-// T-113: module level — react-arborist renders `renderNode` as a component type, so a per-render identity remounts every row on each keystroke.
+// Module level on purpose: react-arborist renders `renderNode` as a component type, so a renderer created inside AgentList would get a new identity — and remount every row — on every AgentList render (each rename keystroke, each store update).
 function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNode>) {
   const {
     selectedAgentId,
