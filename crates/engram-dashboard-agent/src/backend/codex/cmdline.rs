@@ -308,8 +308,8 @@ mod tests {
     use crate::backend::hooks::HookRef;
 
     const PINNED_BARE: usize = 940;
-    const PINNED_WITH_PRIMING: usize = 2549;
-    const PINNED_HOOKS_THAT_FIT: usize = 21;
+    const PINNED_WITH_PRIMING: usize = 3022;
+    const PINNED_HOOKS_THAT_FIT: usize = 19;
 
     /// The pinned first hook and each further one, `(first, each_more)`. Every hook adds a trust key naming codex's
     /// session-flags source, which `hook_assembly::session_flags_source` spells per OS — `C:\<session-flags>\config.toml`

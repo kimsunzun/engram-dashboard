@@ -13,8 +13,10 @@ import './agentCommands'
 import './scrollCommands'
 import './chatCommands'
 import './usageCommands'
+import './peerCommands'
 import './connectionCommands'
 import './referenceGraphCommands'
+import './settingsCommands'
 
 import { validateSlotMenuContributions } from './slotMenu'
 

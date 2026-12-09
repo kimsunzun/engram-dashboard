@@ -5,7 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: (cmd: string, ...rest: unknown[]) => invokeMock(cmd, ...rest),
 }))
 
-import { DaemonDaemonControl } from './daemonControl'
+import { DaemonDaemonControl, DaemonStartError } from './daemonControl'
 import type { AgentClient, ConnectionState } from './agentClient'
 
 function fakeClient(
@@ -38,6 +38,23 @@ describe('DaemonDaemonControl (daemon mode)', () => {
     await expect(ctrl.start()).rejects.toBe(
       'cannot write to the data folder (C:\\x): Access is denied. (os error 5) — please extract to a writable location',
     )
+    expect(connect).not.toHaveBeenCalled()
+  })
+
+  // The shell's real rejection is a `StartFailure` object — it reaches callers as an Error with the English text, so a reply that prints
+  //   the error does not read `[object Object]`; the typed drive refusal rides along, the band itself is the shell's.
+  it.each([
+    [null, 'timed out waiting for the daemon to start (over 5s)'],
+    ['unprotected', 'the data folder (E:/x) is on a drive that does not store file permissions (FAT or exFAT)'],
+    ['unreadable', 'could not read the properties of the drive holding the data folder (E:/x)'],
+  ] as const)('a StartFailure (refusal %s) → rejects with a DaemonStartError carrying its message, and does not connect', async (refusal, message) => {
+    const connect = vi.fn(async () => undefined)
+    const ctrl = new DaemonDaemonControl(fakeClient('down', { connect }))
+    invokeMock.mockRejectedValueOnce({ refusal, message })
+    const err = await ctrl.start().catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DaemonStartError)
+    expect(err).toMatchObject({ name: 'DaemonStartError', message, refusal })
+    expect(String(err)).toBe(`DaemonStartError: ${message}`)
     expect(connect).not.toHaveBeenCalled()
   })
 

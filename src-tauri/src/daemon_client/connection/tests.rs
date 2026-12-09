@@ -43,7 +43,8 @@ use crate::daemon_client::test_support::{
 };
 use crate::daemon_client::usage_interest::{InterestAction, USAGE_INTEREST_SHRINK_DELAY};
 use crate::daemon_client::{Band, ConnectionState, ConnectionStatus, DaemonClient};
-use crate::discovery::{DiscoveryError, LaunchGate};
+use crate::discovery::tests::FakeVolume;
+use crate::discovery::{check_data_dir_volume, DiscoveryError, LaunchGate};
 use crate::layout::commands::CATALOG_VERSION;
 use crate::layout::{apply, LayoutState, MAIN_WINDOW_LABEL};
 use crate::output_channel::register_window;
@@ -85,6 +86,22 @@ impl EndpointSource for Record {
         self.reads.fetch_add(1, Ordering::SeqCst);
         self.now.lock().unwrap().clone()
     }
+
+    fn verify_server(
+        &self,
+        _ends: Option<engram_dashboard_transport::SocketEnds>,
+    ) -> Result<(), crate::daemon_client::link::account::CheckFailure> {
+        Ok(())
+    }
+
+    // As production: the start's found record gets this account's token (`LocalEndpointSource` reads its token file — ADR-0395).
+    fn endpoint_for(
+        &self,
+        key: DaemonKey,
+        info: engram_dashboard_protocol::DaemonInfo,
+    ) -> Endpoint {
+        crate::daemon_client::link::endpoint::endpoint_of(key, info, Some(Secret::new(TOKEN)))
+    }
 }
 
 /// The live record — it names [`SPAWNED`], the daemon the one start's fake search launches.
@@ -92,7 +109,7 @@ fn live() -> Current {
     Current::Live(Endpoint {
         key: DaemonKey::new(DAEMON),
         address: Address::new("ws://127.0.0.1:5123"),
-        credential: Secret::new(TOKEN),
+        credential: Some(Secret::new(TOKEN)),
         daemon: SPAWNED,
     })
 }
@@ -833,6 +850,7 @@ impl Bench {
                 inbound: Arc::new(InboundSlot::new()),
                 refusals: Arc::new(RefusalAlerts::new(Arc::new(RecordingRefusals::new()))),
                 usage: SharedUsageInterest::default(),
+                peer_cache: Arc::new(crate::daemon_client::peer_cache::PeerStateCache::default()),
                 attached: Arc::new(NoAttached),
             },
         );
@@ -1864,6 +1882,8 @@ fn label(cmd: &AgentCommand) -> String {
         AgentCommand::RefreshUsageLimits { vendor, .. } => format!("refresh:{vendor:?}"),
         AgentCommand::Unsubscribe { agent_id } => format!("unsubscribe:{agent_id}"),
         AgentCommand::ListAgents { .. } => "list".to_owned(),
+        AgentCommand::SetUiLanguage { language } => format!("language:{language}"),
+        AgentCommand::PeerSubscribe { subscribed } => format!("peer:{subscribed}"),
         other => format!("{other:?}"),
     }
 }
@@ -2133,6 +2153,227 @@ async fn a_command_sent_as_soon_as_the_peer_is_live_goes_out_after_the_registrat
         Ok(AgentEvent::Ack { request_id }) if request_id == rid
     ));
     joined("connect", connect).await.expect("connected");
+}
+
+// ADR-0372: the user's UI language goes out on every connection the client opens and again on each change.
+#[tokio::test]
+async fn the_ui_language_goes_out_on_every_connection_and_on_change() {
+    let h = Harness::new(live());
+    h.client.set_ui_language("ko");
+    let endpoint = h.connected().await;
+    assert_eq!(label(&h.command(&endpoint).await), "language:ko");
+    h.client.set_ui_language("en");
+    assert_eq!(label(&h.command(&endpoint).await), "language:en");
+
+    let endpoint = h.reconnected(&endpoint).await;
+    assert_eq!(
+        label(&h.command(&endpoint).await),
+        "language:en",
+        "the last value goes to the new connection"
+    );
+}
+
+// ADR-0394: what the daemon is told about the app goes out on change and again on every connection opened.
+#[tokio::test]
+async fn the_peer_want_goes_out_on_change_and_on_every_connection() {
+    use crate::daemon_client::peer_watch::PeerWant;
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    h.client.link.set_peer_want(PeerWant { subscribed: true });
+    assert_eq!(
+        label(&h.command(&endpoint).await),
+        "peer:true",
+        "a change goes out on the open connection"
+    );
+    let endpoint = h.reconnected(&endpoint).await;
+    assert_eq!(
+        label(&h.command(&endpoint).await),
+        "peer:true",
+        "the last want goes to the new connection"
+    );
+}
+
+// ADR-0468: the shell tells the daemon its UI is built when the build publishes `Built`, and again on every connection opened.
+#[tokio::test]
+async fn a_built_ui_subscribes_and_every_new_connection_hears_it_again() {
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    h.client
+        .peer_ui_phase_changed(crate::ui_host::UiPhase::Built);
+    assert_eq!(
+        label(&h.command(&endpoint).await),
+        "peer:true",
+        "the built UI goes out on the open connection"
+    );
+    let endpoint = h.reconnected(&endpoint).await;
+    assert_eq!(
+        label(&h.command(&endpoint).await),
+        "peer:true",
+        "a reconnect sends it again"
+    );
+}
+
+// ADR-0394: the daemon's peer-state broadcast is relayed to the frontend once, as is.
+#[tokio::test]
+async fn a_peer_state_broadcast_is_relayed_once() {
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    endpoint.push(text(&AgentEvent::PeerStateUpdated {
+        state: engram_dashboard_protocol::PeerState {
+            state: "ready".into(),
+            reason: None,
+            id: Some("me".into()),
+            addresses: vec![],
+            network: None,
+            name: None,
+            endpoint: "off".into(),
+            endpoint_error: None,
+            pcs: vec![],
+            knocks: vec![],
+            nearby: vec![],
+            accept_new: Default::default(),
+            requests: vec![],
+            actions: vec![],
+        },
+    }));
+    wait_for("the peer notice", || h.events.seen().len() >= 2).await;
+    assert_eq!(
+        h.events.seen(),
+        [
+            "status:connected:none".to_owned(),
+            "peers:ready:0".to_owned()
+        ]
+    );
+}
+
+fn peer_state(word: &str) -> engram_dashboard_protocol::PeerState {
+    engram_dashboard_protocol::PeerState {
+        state: word.into(),
+        reason: None,
+        id: None,
+        addresses: vec![],
+        network: None,
+        name: None,
+        endpoint: "off".into(),
+        endpoint_error: None,
+        pcs: vec![],
+        knocks: vec![],
+        nearby: vec![],
+        accept_new: Default::default(),
+        requests: vec![],
+        actions: vec![],
+    }
+}
+
+// ADR-0468: a page that starts listening late reads the last relayed copy; the connection's end clears it, so a reconnect serves nothing
+//   until the new connection pushes.
+#[tokio::test]
+async fn the_last_relayed_peer_state_is_kept_and_a_dropped_connection_clears_it() {
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    assert_eq!(h.client.peer_state_cached(), None, "nothing relayed yet");
+    endpoint.push(text(&AgentEvent::PeerStateUpdated {
+        state: peer_state("ready"),
+    }));
+    wait_for("the peer notice", || h.events.seen().len() >= 2).await;
+    assert_eq!(
+        h.client.peer_state_cached().map(|s| s.state),
+        Some("ready".to_owned())
+    );
+    let _endpoint = h.reconnected(&endpoint).await;
+    assert_eq!(
+        h.client.peer_state_cached(),
+        None,
+        "the dropped connection's copy went with it"
+    );
+}
+
+/// Reads the cache at the moment the peer state is emitted.
+struct CacheAtEmit {
+    cache: Arc<crate::daemon_client::peer_cache::PeerStateCache>,
+    seen: std::sync::Mutex<Vec<Option<String>>>,
+}
+
+impl crate::daemon_client::events::DaemonEvents for CacheAtEmit {
+    fn connection_status(&self, _: &crate::daemon_client::ConnectionStatus) {}
+    fn agent_list_updated(&self, _: &[engram_dashboard_protocol::AgentInfo]) {}
+    fn status_changed(
+        &self,
+        _: &engram_dashboard_protocol::AgentId,
+        _: &engram_dashboard_protocol::AgentStatus,
+        _: u32,
+    ) {
+    }
+    fn restore_result(&self, _: &engram_dashboard_protocol::RestoreReport) {}
+    fn profile_list_updated(&self, _: &[engram_dashboard_protocol::AgentProfile]) {}
+    fn library_changed(&self) {}
+    fn usage_limits_updated(
+        &self,
+        _: &engram_dashboard_protocol::UsageLimitSnapshot,
+        _: &[String],
+        _: u64,
+    ) {
+    }
+    fn peer_state_updated(&self, _: &engram_dashboard_protocol::PeerState) {
+        let now = self.cache.current().map(|s| s.state);
+        self.seen.lock().unwrap().push(now);
+    }
+}
+
+// ADR-0468: a peer state from a connection that is not the open one is neither emitted nor cached — the cache never misses a copy a
+//   page saw; other broadcasts of it still go out.
+#[test]
+fn a_peer_state_from_a_connection_that_is_not_the_open_one_is_not_relayed() {
+    use engram_dashboard_transport::Generation;
+    let cache = Arc::new(crate::daemon_client::peer_cache::PeerStateCache::default());
+    let probe = CacheAtEmit {
+        cache: cache.clone(),
+        seen: std::sync::Mutex::new(Vec::new()),
+    };
+    let names = RecordingEvents::default();
+    for open in [None, Some(Generation(4))] {
+        crate::daemon_client::connection::relay_broadcast(
+            &cache,
+            open,
+            &probe,
+            &names,
+            Generation(3),
+            &AgentEvent::PeerStateUpdated {
+                state: peer_state("tail"),
+            },
+        );
+    }
+    assert!(probe.seen.lock().unwrap().is_empty(), "not emitted");
+    assert_eq!(cache.current(), None, "not cached");
+}
+
+// ADR-0468: the cache is written before the emit on the one relay path — a page's read is never older than an event it saw.
+#[test]
+fn a_relayed_peer_state_is_cached_before_it_is_emitted() {
+    use engram_dashboard_transport::Generation;
+    let cache = Arc::new(crate::daemon_client::peer_cache::PeerStateCache::default());
+    let probe = CacheAtEmit {
+        cache: cache.clone(),
+        seen: std::sync::Mutex::new(Vec::new()),
+    };
+    let names = RecordingEvents::default();
+    let open = Some(Generation(3));
+    for word in ["a", "b"] {
+        crate::daemon_client::connection::relay_broadcast(
+            &cache,
+            open,
+            &probe,
+            &names,
+            Generation(3),
+            &AgentEvent::PeerStateUpdated {
+                state: peer_state(word),
+            },
+        );
+    }
+    assert_eq!(
+        *probe.seen.lock().unwrap(),
+        [Some("a".to_owned()), Some("b".to_owned())]
+    );
 }
 
 // TRD §6-2
@@ -3037,17 +3278,21 @@ async fn within<F: std::future::Future>(what: &str, wait: F) -> F::Output {
         .unwrap_or_else(|_| panic!("not within 10 s: {what}"))
 }
 
-/// Writes the daemon's endpoint record into `dir` — this test process's pid stands for a live daemon.
+/// Writes what a daemon publishes into `dir`, in its order — this account's token file, then the endpoint record (ADR-0395); this test
+///   process's pid stands for a live daemon, and its listener (this process too) passes the real account check.
 fn write_daemon_record(dir: &std::path::Path, port: u16, token: &str) {
-    let path = crate::discovery::DataLayout::new(dir).daemon_file();
+    let layout = crate::discovery::DataLayout::new(dir);
+    let path = layout.daemon_file();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let account = engram_dashboard_platform::account::current_account_id().expect("account");
+    std::fs::write(layout.token_file(&account), token).unwrap();
     let record = engram_dashboard_protocol::DaemonInfo {
         pid: std::process::id(),
         host: "127.0.0.1".into(),
         port,
-        token: Secret::new(token),
         protocol_version: PROTOCOL_VERSION,
         start_time: 0,
+        owner_account: account,
     };
     std::fs::write(path, record.to_json_pretty().unwrap()).unwrap();
 }
@@ -3113,9 +3358,9 @@ async fn round_trip(what: &str, client: &Arc<DaemonClient>, ws: &mut DaemonSocke
     );
 }
 
-// Production's transport (`DaemonClient::on_local_daemon`: ws dialer · the folder's `daemon.json` · system clock) on a
-// real socket: attach, one round trip, the daemon's link drops, and the retry alone reaches a daemon on a new port and
-// token written to `daemon.json`.
+// Production's transport (`DaemonClient::on_local_daemon`: ws dialer · the folder's `daemon.json` and token file · the real
+// listener account check · system clock) on a real socket: attach, one round trip, the daemon's link drops, and the retry
+// alone reaches a daemon on a new port and token.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_production_transport_attaches_answers_and_follows_the_daemon_to_a_new_port() {
     const TOKEN_B: &str = "eeee4444eeee4444eeee4444eeee4444eeee4444eeee4444eeee4444eeee4444";
@@ -3217,6 +3462,26 @@ async fn forward_drops_a_webview_usage_subscribe() {
         label(&h.command(&endpoint).await),
         m,
         "the webview's usage subscription does not go out on the socket"
+    );
+}
+
+// ADR-0394
+// The peer subscription is the shell's reading of its UI phase (ADR-0468) — a webview copy is dropped, so a page cannot keep the OS
+// dialog away from the questions.
+#[tokio::test]
+async fn forward_drops_a_webview_peer_subscribe() {
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    let cmd = serde_json::to_value(AgentCommand::PeerSubscribe { subscribed: true }).unwrap();
+    assert_eq!(
+        crate::commands::agent::forward_to_daemon(&h.client, cmd).await,
+        Ok(None)
+    );
+    let m = marker(&h.client);
+    assert_eq!(
+        label(&h.command(&endpoint).await),
+        m,
+        "the webview's peer subscription does not go out on the socket"
     );
 }
 
@@ -3516,9 +3781,12 @@ fn kinds(cmds: &[DriverCmd]) -> Vec<&'static str> {
             DriverCmd::IsLive { .. } => "IsLive",
             DriverCmd::Add { .. } => "Add",
             DriverCmd::Close { .. } => "Close",
+            DriverCmd::StartRefusal { .. } => "StartRefusal",
             DriverCmd::Unsubscribe { .. } => "Unsubscribe",
             DriverCmd::RequestReplay { .. } => "RequestReplay",
             DriverCmd::UsageNudge => "UsageNudge",
+            DriverCmd::UiLanguage(_) => "UiLanguage",
+            DriverCmd::PeerWant(_) => "PeerWant",
             DriverCmd::HoldForBootStart => "HoldForBootStart",
             DriverCmd::EndBootStartHold { .. } => "EndBootStartHold",
             DriverCmd::StartBegan => "StartBegan",
@@ -4252,6 +4520,310 @@ async fn a_refusal_while_the_boot_hold_is_on_shows_when_it_ends() {
     .await;
 }
 
+// ── the volume band (ADR-0399) ─────────────────────────────────────────────────────────────────────
+
+/// The data root the fake drive check names — no file system is touched.
+const DRIVE_ROOT: &str = "E:/Engram/data";
+
+const UNPROTECTED: Band = Band::Volume { unreadable: false };
+const UNREADABLE: Band = Band::Volume { unreadable: true };
+
+/// The two drive answers that refuse, the band each shows and its status line.
+const REFUSING_DRIVES: [(Result<bool, std::io::ErrorKind>, Band, &str); 2] = [
+    (Ok(false), UNPROTECTED, "status:down:unprotected_volume"),
+    (
+        Err(std::io::ErrorKind::PermissionDenied),
+        UNREADABLE,
+        "status:down:volume_unreadable",
+    ),
+];
+
+/// A search refused by the drive check on `answer` — what `discovery::ensure_daemon` returns for it.
+fn refused_start(answer: Result<bool, std::io::ErrorKind>) -> Result<(), DiscoveryError> {
+    Err(
+        check_data_dir_volume(std::path::Path::new(DRIVE_ROOT), &FakeVolume::new(answer))
+            .expect_err("a refusing drive"),
+    )
+}
+
+/// Hands one start's search answer to the band as the start does (`StartSteps::volume`), with the place the start took when it
+///   began — the ordering rule's own seam, driven without a search.
+fn answer_start<T>(
+    attempt: Option<(&LinkClient, crate::daemon_client::StartAttempt)>,
+    started: &Result<T, DiscoveryError>,
+) {
+    if let Some((link, attempt)) = attempt {
+        link.set_start_refusal(
+            attempt,
+            started
+                .as_ref()
+                .err()
+                .and_then(DiscoveryError::volume_refusal),
+        );
+    }
+}
+
+impl Harness {
+    /// A start beginning now: the link and the start's place in the start-attempt order.
+    fn start_now(&self) -> Option<(&LinkClient, crate::daemon_client::StartAttempt)> {
+        Some((self.link(), self.link().begin_start_attempt()))
+    }
+
+    /// The background retries of the current handle fail `n` more times (no daemon record).
+    async fn background_failures(&self, n: usize) {
+        let from = self.record.reads();
+        self.advance_until("background failed attempts", || {
+            self.record.reads() >= from + n
+        })
+        .await;
+    }
+}
+
+// A start whose search the drive refuses: the volume band, held through the background retries' failures (each answered as ①),
+//   then cleared by a start whose search passes — that start attaches and the link connects.
+#[tokio::test]
+async fn a_start_refused_by_the_drive_shows_its_cause_through_the_background_retries_until_a_start_passes(
+) {
+    for (answer, band, line) in REFUSING_DRIVES {
+        let (h, search) = Harness::with_search(Current::Absent);
+        search.drive_answers(answer);
+        let err = joined("the start", h.start(StartOrigin::Request))
+            .await
+            .expect_err("refused before a spawn");
+        assert!(
+            err.volume_refusal().is_some() && err.to_string().contains("NTFS drive"),
+            "the typed cause and the English text for the log: {err:?}"
+        );
+        assert_eq!(search.launches(), 0, "refused before a spawn");
+        wait_for("the volume band", || h.client.status().band == Some(band)).await;
+        h.client.ensure_in_background();
+        h.background_failures(5).await;
+        assert_eq!(h.client.status().band, Some(band));
+        assert!(
+            h.statuses().iter().all(|status| status.starts_with(line)),
+            "no background failure replaced it: {:?}",
+            h.statuses()
+        );
+
+        // The Engram folder moved to an NTFS drive: the next start passes and the link connects.
+        search.drive_answers(Ok(true));
+        let task = h.start(StartOrigin::Request);
+        let (endpoint, _) = h.next_link().await;
+        endpoint.push(hello());
+        joined("the start", task).await.expect("started");
+        wait_for("connected", || {
+            h.client.state() == ConnectionState::Connected
+        })
+        .await;
+        assert_eq!(h.client.status().band, None);
+    }
+}
+
+// ADR-0399 · ADR-0442: a drive refusal writes no cause — the volume band is the signal, and its English text must not come back as
+//   the cause of a later plain ① (here after a close drops the band and a re-attach fails).
+#[tokio::test]
+async fn a_drive_refused_start_writes_no_cause_that_a_later_plain_one_could_show() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    search.drive_answers(Ok(false));
+    let err = joined("the start", h.start(StartOrigin::Request))
+        .await
+        .expect_err("refused before a spawn");
+    assert!(err.volume_refusal().is_some(), "{err:?}");
+    wait_for("the volume band", || {
+        h.client.status().band == Some(UNPROTECTED)
+    })
+    .await;
+    h.client.close();
+    wait_for("no band after the close", || {
+        h.client.status().band.is_none()
+    })
+    .await;
+    assert!(joined("re-attach", h.ensure()).await.is_err());
+    wait_for("band ①", || h.client.status().band == BAND_ONE).await;
+    assert_eq!(
+        h.client.status().cause,
+        None,
+        "no stale drive text under the plain ①"
+    );
+}
+
+// A refusal cleared by a start that fails otherwise (here a timeout), before any handle answered: the band leaves the volume cause
+//   for ①, so the new start's untyped cause can show again.
+#[tokio::test]
+async fn a_refusal_cleared_before_any_handle_answered_falls_back_to_band_one() {
+    let h = Harness::new(Current::Absent);
+    answer_start(h.start_now(), &refused_start(Ok(false)));
+    wait_for("the volume band", || {
+        h.client.status().band == Some(UNPROTECTED)
+    })
+    .await;
+    answer_start::<()>(
+        h.start_now(),
+        &Err(DiscoveryError::Io(
+            "timed out waiting for the daemon to start".to_owned(),
+        )),
+    );
+    wait_for("band ①", || h.client.status().band == BAND_ONE).await;
+    assert_eq!(
+        h.statuses(),
+        [
+            "status:down:unprotected_volume",
+            "status:down:not_connected"
+        ]
+    );
+}
+
+// A close drops the held refusal, so the next re-add shows ①, not the old volume band.
+#[tokio::test]
+async fn a_close_drops_the_held_refusal_so_a_re_add_shows_band_one() {
+    let h = Harness::new(Current::Absent);
+    answer_start(h.start_now(), &refused_start(Ok(false)));
+    wait_for("the volume band", || {
+        h.client.status().band == Some(UNPROTECTED)
+    })
+    .await;
+    h.client.close();
+    wait_for("no band after the close", || {
+        h.client.status().band.is_none()
+    })
+    .await;
+
+    assert!(joined("re-attach", h.ensure()).await.is_err());
+    wait_for("band ①, not the old volume band", || {
+        h.client.status().band == BAND_ONE
+    })
+    .await;
+}
+
+// The latest-started attempt wins (ADR-0399), with a close in the same order: a start's search A begins, a close comes, then a
+//   newer start is refused and shows its cause; A then passes — its stale clear must not erase the newer cause.
+#[tokio::test]
+async fn a_newer_starts_refusal_survives_an_older_searchs_stale_clear() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    search.finds();
+    let (entered, release) = search.hold();
+    let task = h.start(StartOrigin::Request);
+    wait_for("search A started", || entered.try_recv().is_ok()).await;
+    h.client.close();
+    answer_start(h.start_now(), &refused_start(Ok(false)));
+    wait_for("the newer start's volume band", || {
+        h.client.status().band == Some(UNPROTECTED)
+    })
+    .await;
+    release.send(()).expect("search A waits");
+    let _ = joined("the start", task).await;
+    let_the_actor_run().await;
+    assert_eq!(h.client.status().band, Some(UNPROTECTED));
+}
+
+// An older attempt's refusal that arrives after a newer attempt's clear is ignored.
+#[tokio::test]
+async fn an_older_attempts_refusal_after_a_newer_clear_is_ignored() {
+    let h = Harness::new(Current::Absent);
+    answer_start(h.start_now(), &refused_start(Ok(false)));
+    wait_for("the volume band", || {
+        h.client.status().band == Some(UNPROTECTED)
+    })
+    .await;
+    let older = h.start_now();
+    let newer = h.start_now();
+    answer_start(newer, &Ok(()));
+    wait_for("band ①", || h.client.status().band == BAND_ONE).await;
+    answer_start(
+        older,
+        &refused_start(Err(std::io::ErrorKind::PermissionDenied)),
+    );
+    let_the_actor_run().await;
+    assert_eq!(h.client.status().band, BAND_ONE);
+}
+
+// A close while a start's search runs: the search's refusal comes after the close and shows nothing.
+#[tokio::test]
+async fn a_refusal_from_a_search_a_close_overtook_shows_no_band() {
+    let (h, search) = Harness::with_search(Current::Absent);
+    search.drive_answers(Ok(false));
+    let (entered, release) = search.hold();
+    let task = h.start(StartOrigin::Request);
+    wait_for("the search started", || entered.try_recv().is_ok()).await;
+    h.client.close();
+    release.send(()).expect("the search waits");
+    assert!(joined("the start", task).await.is_err());
+    let_the_actor_run().await;
+    assert_eq!(h.client.status().band, None);
+    assert!(
+        !h.statuses().iter().any(|line| line.contains("volume")),
+        "{:?}",
+        h.statuses()
+    );
+}
+
+// A refusal while the link is open cannot describe it — a daemon is up.
+#[tokio::test]
+async fn a_start_refusal_while_connected_is_not_shown() {
+    let h = Harness::new(live());
+    let _endpoint = h.connected().await;
+    answer_start(h.start_now(), &refused_start(Ok(false)));
+    let_the_actor_run().await;
+    assert_eq!(h.client.state(), ConnectionState::Connected);
+    assert_eq!(h.client.status().band, None);
+}
+
+// A connect clears the refusal by itself: no new start here — the attach's background retry finds a daemon and connects.
+#[tokio::test]
+async fn a_connect_clears_the_drive_cause_without_a_new_attempt() {
+    let h = Harness::new(Current::Absent);
+    answer_start(h.start_now(), &refused_start(Ok(false)));
+    assert!(joined("attach", h.ensure()).await.is_err());
+    wait_for("the volume band", || {
+        h.client.status().band == Some(UNPROTECTED)
+    })
+    .await;
+    h.record.set(live());
+    h.advance_until("a dial to the new daemon", || h.net.open_endpoints() > 0)
+        .await;
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    wait_for("connected", || {
+        h.client.state() == ConnectionState::Connected
+    })
+    .await;
+    assert_eq!(h.client.status().band, None);
+}
+
+// An explicit close hides the volume band like any other.
+#[tokio::test]
+async fn an_explicit_close_takes_the_volume_band_away() {
+    let h = Harness::new(Current::Absent);
+    answer_start(h.start_now(), &refused_start(Ok(false)));
+    wait_for("the volume band", || {
+        h.client.status().band == Some(UNPROTECTED)
+    })
+    .await;
+    h.client.close();
+    wait_for("no band", || h.client.status().band.is_none()).await;
+}
+
+// A daemon's refusal is newer than the start refusal and replaces it.
+#[tokio::test]
+async fn a_daemons_version_refusal_replaces_the_drive_cause() {
+    let h = Harness::new(Current::Absent);
+    answer_start(h.start_now(), &refused_start(Ok(false)));
+    wait_for("the volume band", || {
+        h.client.status().band == Some(UNPROTECTED)
+    })
+    .await;
+    h.record.set(Current::VersionMismatch {
+        daemon: PROTOCOL_VERSION - 1,
+        pid: 9,
+        start_time: 0,
+    });
+    assert!(joined("attach", h.ensure()).await.is_err());
+    wait_for("band ②", || {
+        matches!(h.client.status().band, Some(Band::Version { .. }))
+    })
+    .await;
+}
+
 // ADR-0442 — no window ends the cold boot: a window's failed connect or attach keeps the hold; only the launch start does.
 #[tokio::test]
 async fn a_window_connect_failure_keeps_the_boot_hold() {
@@ -4323,9 +4895,9 @@ fn spawned_info() -> DaemonInfo {
         pid: SPAWNED.pid,
         host: "127.0.0.1".into(),
         port: 5123,
-        token: Secret::new(TOKEN),
         protocol_version: PROTOCOL_VERSION,
         start_time: SPAWNED.start_time,
+        owner_account: String::new(),
     }
 }
 
@@ -4336,6 +4908,8 @@ struct Search {
     searches: AtomicUsize,
     launches: AtomicUsize,
     fails: Mutex<Option<String>>,
+    /// Set: the search first runs the real drive check (ADR-0399) on this fake volume answer.
+    drive: Mutex<Option<Result<bool, std::io::ErrorKind>>>,
     /// Set: the next search reports that it started and waits for the release.
     gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
     /// Set: the next launch call reports that it began and waits for the release.
@@ -4356,6 +4930,10 @@ impl Search {
 
     fn fail(&self, why: &str) {
         *self.fails.lock().unwrap() = Some(why.to_owned());
+    }
+
+    fn drive_answers(&self, answer: Result<bool, std::io::ErrorKind>) {
+        *self.drive.lock().unwrap() = Some(answer);
     }
 
     fn finds(&self) {
@@ -4417,6 +4995,9 @@ impl DaemonEnsure for Search {
         if self.panics.swap(false, Ordering::SeqCst) {
             panic!("the daemon search panicked (test)");
         }
+        if let Some(answer) = *self.drive.lock().unwrap() {
+            check_data_dir_volume(std::path::Path::new(DRIVE_ROOT), &FakeVolume::new(answer))?;
+        }
         if let Some(why) = self.fails.lock().unwrap().clone() {
             return Err(DiscoveryError::Io(why));
         }
@@ -4451,6 +5032,10 @@ impl RecordReader for RecordFile {
             _ => RecordRead::Absent,
         }
     }
+
+    fn read_token(&self) -> Option<Secret> {
+        Some(Secret::new(TOKEN))
+    }
 }
 
 /// Every process is alive.
@@ -4479,6 +5064,7 @@ impl Harness {
             searches: AtomicUsize::new(0),
             launches: AtomicUsize::new(0),
             fails: Mutex::new(None),
+            drive: Mutex::new(None),
             gate: Mutex::new(None),
             launch_gate: Mutex::new(None),
             finds: AtomicBool::new(false),

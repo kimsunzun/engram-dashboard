@@ -33,11 +33,13 @@ vi.mock('../../api/clientFactory', () => ({
 import ConnectionNotice from './ConnectionNotice'
 import { setLanguage } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
+import { ko } from '../../i18n/ko'
 
 const PLAIN: Band = { kind: 'not_connected', refused: false }
 const REFUSED: Band = { kind: 'not_connected', refused: true }
 const VERSION: Band = { kind: 'version', can_stop: true }
 const VERSION_FIXED: Band = { kind: 'version', can_stop: false }
+const VOLUME: Band = { kind: 'volume', unreadable: false }
 
 // Subscription notifications come from outside React, so they are wrapped in act (the Tauri event callback has the same shape in production).
 function emit(state: ConnectionState, band: Band | null, error: string | null = null) {
@@ -273,6 +275,21 @@ describe('ConnectionNotice — language switch', () => {
     emit('reconnecting', band, error)
 
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  // ADR-0399: the volume band is typed, so the open band follows the switch; the start's English text never shows under it.
+  it('the volume band follows the switch and never shows the start cause', () => {
+    render(<Root />)
+    emit('down', VOLUME, 'the data folder (E:/x) is on a drive that does not store file permissions (FAT or exFAT)')
+    const alert = screen.getByRole('alert')
+    expect(alert.getAttribute('data-band')).toBe('volume')
+    expect(alert.firstElementChild?.textContent).toBe('Could not connect to the daemon. The Engram folder is on a drive that cannot keep file permissions (FAT or exFAT). Exit Engram, move the Engram folder (for a portable copy, the whole folder with the exe) to an NTFS drive, then start it again.')
+
+    act(() => {
+      setLanguage('ko')
+    })
+
+    expect(screen.getByRole('alert').firstElementChild?.textContent).toBe(`${ko.connection.head} ${ko.connection.unprotectedVolumeCause}`)
   })
 
   it('a band left open follows the switch', () => {

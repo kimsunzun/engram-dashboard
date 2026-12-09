@@ -298,7 +298,7 @@ impl UiCore {
         self.run_claimed(steps)
     }
 
-    /// The build after its claim: usage marks → main + pop-outs → titles → resync → restore ports → `Built` → spare. A main failure ends in `Failed` with the usage marks put back to hidden.
+    /// The build after its claim: usage marks → main + pop-outs → titles → resync → restore ports → `Built` → approval route told → spare. A main failure ends in `Failed` (told the same way) with the usage marks put back to hidden.
     fn run_claimed(&self, steps: &impl UiBuildSteps) -> Result<(), BuildUiError> {
         // Transitions are logged after the state lock is released (leaf lock); a build that stalls leaves its last transition.
         tracing::info!(module = "ui_host", "ui phase Absent -> Building");
@@ -323,6 +323,7 @@ impl UiCore {
                 module = "ui_host",
                 "ui phase Building -> Failed (main window)"
             );
+            steps.phase_changed(UiPhase::Failed);
             steps.mark_usage(false);
             return Err(BuildUiError::MainWindowFailed);
         }
@@ -350,6 +351,7 @@ impl UiCore {
             return Err(BuildUiError::Exiting);
         }
         tracing::info!(module = "ui_host", "ui phase Building -> Built");
+        steps.phase_changed(UiPhase::Built);
         steps.build_spare();
         Ok(())
     }
@@ -386,7 +388,7 @@ impl UiHost {
         }
     }
 
-    /// Builds the UI if none exists yet, on the calling thread: main → pop-outs + theme push → OS titles → subscription resync → restore ports attached → `Built` → spare. `Err(MainWindowFailed)` = main could not be created; the caller decides what follows (a boot exits — ADR-0283).
+    /// Builds the UI if none exists yet, on the calling thread: main → pop-outs + theme push → OS titles → subscription resync → restore ports attached → `Built` → approval route told → spare. `Err(MainWindowFailed)` = main could not be created; the caller decides what follows (a boot exits — ADR-0283).
     pub(crate) fn build_ui(&self) -> Result<(), BuildUiError> {
         let Some(inputs) = self.inputs.get() else {
             tracing::error!(
@@ -703,6 +705,9 @@ trait UiBuildSteps {
     /// Boot step ⑩ — router and usage interest recomputed once with the final window set.
     fn resync_subscriptions(&self);
     fn attach_restore_ports(&self);
+    /// The phase a build ended in (`Built` or `Failed`), told after it is published — the daemon's approval route follows it
+    ///   (`daemon_client::peer_watch`, ADR-0468). `Building` is not told: it wants what `Absent` wanted.
+    fn phase_changed(&self, phase: UiPhase);
     fn build_spare(&self);
 }
 
@@ -773,6 +778,12 @@ impl UiBuildSteps for TauriBuildSteps<'_> {
             }),
             themes: inputs.themes.clone(),
         });
+    }
+
+    fn phase_changed(&self, phase: UiPhase) {
+        if let Some(client) = &self.0.client {
+            client.peer_ui_phase_changed(phase);
+        }
     }
 
     // ★Built on a worker thread★: in a boot the event loop creates windows after setup returns. The spare is written to the pool before it is built so the tray show and hide do not see it, and it comes after main (⑧) so the first window does not change.
@@ -1232,6 +1243,9 @@ mod tests {
         fn attach_restore_ports(&self) {
             self.note("restore_attach");
         }
+        fn phase_changed(&self, phase: UiPhase) {
+            self.note(&format!("phase({phase:?})"));
+        }
         fn build_spare(&self) {
             self.note("spare");
         }
@@ -1253,6 +1267,7 @@ mod tests {
                 "titles:Building",
                 "resync:Building",
                 "restore_attach:Building",
+                "phase(Built):Built",
                 "spare:Built",
             ]
         );
@@ -1299,6 +1314,7 @@ mod tests {
             [
                 "usage(true):Building",
                 "windows:Building",
+                "phase(Failed):Failed",
                 "usage(false):Failed"
             ]
         );
@@ -1387,6 +1403,7 @@ mod tests {
         fn sync_titles(&self) {}
         fn resync_subscriptions(&self) {}
         fn attach_restore_ports(&self) {}
+        fn phase_changed(&self, _: UiPhase) {}
         fn build_spare(&self) {}
     }
 

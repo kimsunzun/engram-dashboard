@@ -28,6 +28,8 @@ mod domain;
 pub mod handshake;
 mod ids;
 mod messages;
+// ADR-0394: the peer state the app shows (the PC connection tab, the approval popup).
+mod peer;
 // ADR-0231: placeholder for the seq of an output event that could not be carried — the daemon sink and the shell relay share one set.
 mod placeholder;
 mod secret;
@@ -37,7 +39,7 @@ pub use codec::{
     DecodedFrame, FrameHeader, FRAME_HEADER_LEN, FRAME_TAG_STRUCTURED_EVENT,
     FRAME_TAG_TERMINAL_BYTES,
 };
-pub use discovery::DaemonInfo;
+pub use discovery::{token_file_name, DaemonInfo};
 pub use domain::{
     AgentBackendKind, AgentFailureKind, AgentInfo, AgentOutputFormat, AgentProfile,
     AgentSpawnCommand, AgentStatus, Capabilities, ControlCaps, EnvelopeFormat, InputCaps,
@@ -50,6 +52,10 @@ pub use messages::{
     AgentCommand, AgentEvent, CommandListEntry, DeliveredCopy, DropCause, OutputChunk,
     QueuedInputCancel, QueuedInputEvent, QueuedInputRow, StructuredEvent, SubscribeAction,
     ToolCategory, ToolOutcome, TurnOutcome,
+};
+pub use peer::{
+    PeerState, PeerStateAcceptNew, PeerStateAgent, PeerStateKnock, PeerStateNearby,
+    PeerStateNetwork, PeerStatePc, PeerStateRequest,
 };
 pub use placeholder::{placeholder_error_frame, PLACEHOLDER_ERROR_MESSAGE};
 pub use secret::Secret;
@@ -76,7 +82,6 @@ pub use secret::Secret;
 /// - v7: usage limit slot (TRD S21 usage-limit-slot §1-6) — `AgentCommand::UsageSubscribe` (replaces the whole subscription set, no answer)·`RefreshUsageLimits` (answer = `Ack`)
 ///   + `AgentEvent::UsageLimitsUpdated`. Command axis: an old daemon's uncorrelated parse-failure `Error` leaves a subscribe failure invisible and ⟳ hanging.
 ///   Not a reason: the snapshot shape (`UsageLimitSnapshot`'s `revision` · `detail`) and `subscribed`.
-///
 /// - v8: the old preset (working-folder bookmark) wire is removed — commands `ListPresets` · `CreatePreset` · `DeletePreset` ·
 ///   `RenamePreset` and events `PresetList` · `PresetListUpdated` (TRD S25-preset-library §5-2 1). Command axis, non-tolerant like v3 · v6:
 ///   old shell + new daemon = the daemon cannot decode the preset command and answers `Error{request_id: None}`, so the shell's request
@@ -93,5 +98,29 @@ pub use secret::Secret;
 /// - v9: `AgentEvent::LibraryChanged` (ADR-0426) — a new broadcast. Old daemon + new shell is the silent malfunction: a view
 ///   that re-asks on the signal never hears it and stays stale with nothing loud.
 ///
+/// - v10: the multi-daemon branch (S37) bumped to v8 and v9 apart from the line above, so its two changes land here as one bump.
+///   (a) The shell token left `daemon.json` for the owner-only per-account file ([`token_file_name`]) and the record gained the
+///   owner account (ADR-0395). Discovery axis: a new shell reading an old daemon's record finds no token file — the bump makes it take
+///   the version-mismatch path instead (the old record still parses: the new type ignores its `token`). The other direction is not
+///   covered by the bump: an old shell's `DaemonInfo` requires `token` (no `#[serde(default)]`), so a new record does not parse for it
+///   and it takes its "not ready yet" path until its discovery times out.
+///   (b) The app's peer state (ADR-0394 — the PC list slot when this was bumped) — `AgentCommand::PeerSubscribe` + `AgentEvent::PeerStateUpdated`. Development axis:
+///   a daemon built before them meets a rebuilt shell routinely, answers the subscribe with an uncorrelated `Error` the shell only
+///   logs, and never broadcasts — the slot would stay silently stale after its one `peer.list` read on mount. The bump sends that pair
+///   down the version-mismatch path instead. Not a reason: the additive question fields of `PeerStateRequest` and the directory fields of `PeerStatePc` (`#[serde(default)]`).
+///   Pulled in: the pre-S38 Korean placeholder marker the frontend still accepted (`LEGACY_PLACEHOLDER_ERROR_MESSAGE`) is gone — a
+///   daemon old enough to send it is refused by this version (ADR-0383 consequence).
+///
+/// - v11: the PC connection settings (ADR-0463) — [`PeerStateNetwork`] drops `mdns` (required, so an older shell cannot read a new
+///   daemon's peer state at all) and gains the switch and the method flags (`enabled` · `lan` · `relay_on` · `direct` · `lookup_on`),
+///   whose `#[serde(default)]` false would show an older daemon's running endpoint as switched off — silent malfunction both ways.
+///   Not a reason: the additive fields `PeerState::name` · `nearby` · `accept_new` (an older daemon's state reads as the window closed,
+///   which it has none of), `PeerStatePc::last_connected_ms`, `PeerStateKnock::name`, `PeerStateRequest::popup` (an older daemon's rows read
+///   as no popup — its requests are still listed), and the new request kinds `acceptNew` · `incoming` (words, not enums — an older
+///   app shows an unknown kind).
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
-pub const PROTOCOL_VERSION: u32 = 9;
+/// [`AgentCommand::SetUiLanguage`] — fire-and-forget, so nothing waits on it: an old daemon cannot decode it and answers an uncorrelated
+/// `Error` the shell only logs, and an old daemon has no dialogs for the language to reach; a new daemon behind an old shell is never told
+/// and shows its dialogs in English, the documented default.
+pub const PROTOCOL_VERSION: u32 = 11;

@@ -1,6 +1,9 @@
 //! Shell-made UI text in both UI languages — tray menu labels and the tray's failure boxes, the first-hide notice and the Quit confirmation, the command-refusal box, the UI restart box, and the words of automatic tab names. Pure: every function takes the [`Lang`] explicitly; nothing here knows Tauri.
 //! There is no process-global language: the layout's language is a `ViewManager` field (changed under the layout lock, bumping the version when an automatic tab name changes), and the tray and the refusal box read the effective `ui.language` setting when needed. A global would make parallel tests share one language and let a late settings hook apply an older value last.
 //! The frontend has its own tables (`src/i18n/en.ts` · `ko.ts`) — the shell does not read them; the one word pinned equal on both sides is the `Foreign` tab-name word, by `layout::tab_name`'s test against `slot.foreignContent`.
+//! The daemon keeps a third en/ko table, for the native approval dialogs it shows (`crates/engram-dashboard-daemon/src/link/peer/approvals/text.rs`;
+//! the "N more waiting" line in its `ask_user.rs`). It never reads the shell's settings: the shell sends `AgentCommand::SetUiLanguage` on every
+//! connection it opens and on each change (`daemon_client/connection.rs` `set_ui_language`).
 // ADR-0372 — the shell keeps its own small en/ko table
 // ADR-0373 — no process-global language
 
@@ -252,6 +255,8 @@ pub enum TabWord {
     AgentTree,
     Usage,
     ReferenceGraph,
+    /// The settings slot, whatever tab it shows (ADR-0462).
+    Settings,
     /// A slot holding content this build does not know — not a `SlotContent` variant (the in-memory content is `Empty`, the
     /// raw value sits in a side table).
     Foreign,
@@ -259,12 +264,13 @@ pub enum TabWord {
 
 impl TabWord {
     // Add a new variant here too — a word missing from this list passes `tab_name::is_word` and is seeded as an agent name.
-    pub const ALL: [TabWord; 6] = [
+    pub const ALL: [TabWord; 7] = [
         TabWord::EmptySlot,
         TabWord::AgentUnknown,
         TabWord::AgentTree,
         TabWord::Usage,
         TabWord::ReferenceGraph,
+        TabWord::Settings,
         TabWord::Foreign,
     ];
 }
@@ -278,12 +284,14 @@ pub const fn tab_word(lang: Lang, word: TabWord) -> &'static str {
         (Lang::En, TabWord::AgentTree) => "Agent tree",
         (Lang::En, TabWord::Usage) => "Usage",
         (Lang::En, TabWord::ReferenceGraph) => "Reference graph",
+        (Lang::En, TabWord::Settings) => "Settings",
         (Lang::En, TabWord::Foreign) => "Unknown content",
         (Lang::Ko, TabWord::EmptySlot) => "빈 칸",
         (Lang::Ko, TabWord::AgentUnknown) => "에이전트",
         (Lang::Ko, TabWord::AgentTree) => "에이전트 트리",
         (Lang::Ko, TabWord::Usage) => "사용량",
         (Lang::Ko, TabWord::ReferenceGraph) => "참조 그래프",
+        (Lang::Ko, TabWord::Settings) => "설정",
         (Lang::Ko, TabWord::Foreign) => "알 수 없는 내용",
     }
 }

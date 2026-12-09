@@ -5,6 +5,7 @@
 
 import type { QueuedInputRow } from '../../crates/engram-dashboard-protocol/bindings/QueuedInputRow'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
+import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type {
   LibraryReferenceGraphArgs,
@@ -42,6 +43,9 @@ export interface QueuedInputListing {
 export const INPUT_LOCKED_REFUSAL = 'input locked by another viewer; acquire first'
 
 export type ConnectionState = 'connected' | 'reconnecting' | 'down'
+
+/** A daemon `peer.*` command name — the PC link UI's only daemon commands (ADR-0394). */
+export type PeerCommandName = `peer.${string}`
 
 /**
  * The daemon bus commands [`AgentClient.busCommand`] sends, each with its arguments and its answer (the agent crate bindings — `busTypes.ts`).
@@ -164,7 +168,8 @@ export interface AgentClient {
    * Cause text of the shell's last failed daemon start (human-readable, e.g. the unwritable data folder of ADR-0134), or null — whichever start failed:
    * the app's launch start, the tray item or an explicit request (ADR-0442). Only a cause shown under band ① (TRD S21 trd-3-2-u5 R14): it never raises a band.
    * It rides the connection state surface because a daemon that cannot start (data folder not writable) is otherwise indistinguishable from a causeless timeout (ADR-0134; §5 one control surface).
-   * The shell writes it (`ConnectionStatus.cause`) and clears it when a new start attempt begins or a link connects; read as null while connected, under band ② (`version`) and under band ① `refused`.
+   * The shell writes it (`ConnectionStatus.cause`) and clears it when a new start attempt begins or a link connects; read as null while connected, under band ② (`version`),
+   * the account band (ADR-0395), the volume band (ADR-0399) and under band ① `refused`.
    */
   readonly connectionError: string | null
   /**
@@ -219,6 +224,31 @@ export interface AgentClient {
    * A connection the daemon skipped while its queue was full gets none, so a view also asks again on its own triggers.
    */
   onLibraryChanged(cb: () => void): () => void
+  /**
+   * Peer-state broadcast (ADR-0394) — the daemon sends it while the app's UI is built (ADR-0468), on every change; the copies of one
+   * connection come in order, so the last one is the current state. Same shape as the `peer.list` answer.
+   */
+  onPeerStateUpdated(cb: (state: PeerState) => void): () => void
+  /**
+   * The shell's copy of the last peer-state broadcast on the open connection, or `null` (none open, no push yet) — no daemon round
+   * trip and no `peer.*` call, so it never makes this PC's ID (ADR-0389 d3 · ADR-0468). Call it **after** [`onPeerStateUpdated`] is set
+   * up: the shell writes the copy before it emits the same event, so the answer is never older than an event already received.
+   * On a carrier without a shell, always `null`.
+   */
+  getCachedPeerState(): Promise<PeerState | null>
+
+  // ── peer (ADR-0394) ─────────────────────────────────────────────────────────
+  /**
+   * Runs a daemon `peer.*` command on this app's own daemon connection — the daemon types that caller as the human (ADR-0394). resolve = the
+   * command's answer object; reject = [`BusCommandError`] (the daemon refused) or a connection error.
+   * ★Callers are the PC link UI's human-only commands (`commands/peerCommands.ts`) and its reads★: `peers.read` (open on the LLM
+   * surface) calls only `peer.list`, which answers the same whoever asks; every write goes through a `humanOnly` command, which the
+   * relayable paths (`__engramCmd.run`, the bus bridge) refuse — a relayed agent call must never reach the daemon as the human.
+   * Accepted bypass: this client object is also on `window.__ENGRAM_AGENT__` (the cdp surface — `clientFactory.ts`), so a process of
+   * this OS account driving the WebView debugging port can call it directly; same-account processes are inside the trust boundary
+   * (ADR-0395), and such a process could click the DOM anyway.
+   */
+  peerCommand(name: PeerCommandName, args: Record<string, unknown>): Promise<unknown>
 
   // ── usage ────────────────────────────────────────────────────────────────
   /**

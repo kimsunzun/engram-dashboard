@@ -5,13 +5,13 @@ use std::time::Duration;
 
 use crate::daemon_client::start::{SpawnOptions, StartOrigin};
 use crate::daemon_client::{ConnectionStatus, DaemonClient};
-use crate::discovery;
+use crate::discovery::{self, StartFailure};
 
 /// The daemon's address as handed to the WebView by `discover_daemon` · `daemon_start` · `read_daemon_info`.
 ///
 /// Never carries the daemon token: any script in the WebView (`csp: null`) can read a command's result, and the token
-/// would let it leave the WebView (another process · a direct socket). The shell reads the token from `daemon.json`
-/// for its own link; the WebView never needs it.
+/// would let it leave the WebView (another process · a direct socket). The shell reads the token from this account's token
+/// file (ADR-0395) for its own link; the WebView never needs it.
 // ADR-0310: D23 ① — the token stays out of this DTO; do not add it back.
 #[derive(serde::Serialize)]
 pub struct DaemonInfoDto {
@@ -51,13 +51,13 @@ pub struct DaemonStatusDto {
     pub port: Option<u16>,
 }
 
-// ADR-0442: an explicit start request (origin `Request`) — the shell's one start: attach (return its connection info) if a daemon runs, else spawn it, serialized with every other start and through the launch admission; `console=true` spawns with a console window (debug logs visible), `timeout_ms` bounds the wait for a new daemon (default 5 s, at most 60 s). Callers: the band 「Reconnect」, the LLM in-page `connection.reconnect`, cdp `__ENGRAM_DAEMON__.start()` (all `DaemonControl.start`). No window path starts the daemon on its own; the reconnect loop never calls this.
+// ADR-0442: an explicit start request (origin `Request`) — the shell's one start: attach (return its connection info) if a daemon runs, else spawn it, serialized with every other start and through the launch admission; `console=true` spawns with a console window (debug logs visible), `timeout_ms` bounds the wait for a new daemon (default 5 s, at most 60 s). Callers: the band 「Reconnect」, the LLM in-page `connection.reconnect`, cdp `__ENGRAM_DAEMON__.start()` (all `DaemonControl.start`). No window path starts the daemon on its own; the reconnect loop never calls this. Rejects with [`StartFailure`] — the typed volume refusal (ADR-0399) and the English text.
 #[tauri::command]
 pub async fn daemon_start(
     client: tauri::State<'_, Arc<DaemonClient>>,
     timeout_ms: Option<u64>,
     console: Option<bool>,
-) -> Result<DaemonInfoDto, String> {
+) -> Result<DaemonInfoDto, StartFailure> {
     request_start(client.inner(), timeout_ms, console).await
 }
 
@@ -87,7 +87,7 @@ async fn request_start(
     client: &DaemonClient,
     timeout_ms: Option<u64>,
     console: Option<bool>,
-) -> Result<DaemonInfoDto, String> {
+) -> Result<DaemonInfoDto, StartFailure> {
     let token = client.start_token();
     let options = SpawnOptions {
         console: console.unwrap_or(false),
@@ -98,7 +98,9 @@ async fn request_start(
         .await
         .map(DaemonInfoDto::from)
         // Security: the error message has no token (`DiscoveryError` holds none); the start already logged it.
-        .map_err(|e| e.to_string())
+        // ADR-0399: the rejection carries the typed refusal when the data folder's drive refused the start — the band already shows
+        //   that cause (the start's search answered it), so the frontend stores no text for it.
+        .map_err(StartFailure::from)
 }
 
 #[tauri::command]
@@ -155,9 +157,9 @@ mod tests {
             pid: 4321,
             host: "127.0.0.1".into(),
             port: 51000,
-            token: engram_dashboard_protocol::Secret::new("c".repeat(64)),
             protocol_version: 7,
             start_time: 999,
+            owner_account: "S-1-5-21-1-2-3-1001".into(),
         };
         let dto = DaemonInfoDto::from(info);
         assert_eq!(dto.pid, 4321);
@@ -173,7 +175,7 @@ mod tests {
         // `daemon_start` answers what `request_start` answers.
         fn returns_dto<'a, Fut>(_: fn(&'a DaemonClient, Option<u64>, Option<bool>) -> Fut)
         where
-            Fut: std::future::Future<Output = Result<DaemonInfoDto, String>>,
+            Fut: std::future::Future<Output = Result<DaemonInfoDto, StartFailure>>,
         {
         }
         returns_dto(request_start);
@@ -193,24 +195,22 @@ mod tests {
     }
 
     // ADR-0310: D23 ① — all three commands (`discover_daemon` · `daemon_start` · `read_daemon_info`) return this DTO, so its serialized form is what the WebView receives.
+    //   The record itself has no token since ADR-0395; the DTO stays these four fields (the owner account does not reach the WebView either).
     #[test]
     fn serialized_dto_carries_no_token() {
-        let token = "c".repeat(64);
+        let owner = "S-1-5-21-1-2-3-1001";
         let info = engram_dashboard_protocol::DaemonInfo {
             pid: 4321,
             host: "127.0.0.1".into(),
             port: 51000,
-            token: engram_dashboard_protocol::Secret::new(token.clone()),
             protocol_version: 7,
             start_time: 999,
+            owner_account: owner.into(),
         };
         let json = serde_json::to_value(DaemonInfoDto::from(info)).expect("DTO serializes");
         let fields = json.as_object().expect("DTO serializes to an object");
         assert!(!fields.contains_key("token"), "token field leaked: {json}");
-        assert!(
-            !json.to_string().contains(&token),
-            "token value leaked: {json}"
-        );
+        assert!(!json.to_string().contains(owner), "owner leaked: {json}");
         let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(keys, ["host", "pid", "port", "protocol_version"]);

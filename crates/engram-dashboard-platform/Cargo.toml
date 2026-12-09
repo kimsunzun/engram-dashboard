@@ -32,7 +32,9 @@ raw-window-handle = "0.6"
 # Foundation = shared by `process` (CloseHandle·FILETIME) · `file_holders` (Win32 error codes) · `group` ·
 #   Threading = OpenProcess/GetProcessTimes/GetExitCodeProcess · `group`'s TerminateProcess/WaitForSingleObject/
 #   ResumeThread · `spawn`'s CREATE_NO_WINDOW · CREATE_SUSPENDED · `window::snap`'s parent window thread guard
-#   (GetCurrentThreadId — behind the feature `snap-overlay`) · ToolHelp = process_parent_table's process
+#   (GetCurrentThreadId — behind the feature `snap-overlay`) · `account_lock`'s private namespace (CreateBoundaryDescriptorW ·
+#   AddSIDToBoundaryDescriptor · CreatePrivateNamespaceW · ClosePrivateNamespace; its SID from text via `Win32_Security_Authorization`'s
+#   ConvertStringSidToSidW) · ToolHelp = process_parent_table's process
 #   table (child_pids stands on it) and `group`'s thread snapshot (finds the first thread of a child launched suspended — std does not hand out that
 #   handle).
 # `Win32_System_RestartManager` = for `file_holders` — the four that ask 「who has this file open」,
@@ -60,25 +62,36 @@ raw-window-handle = "0.6"
 # `Win32_Graphics_Dwm` = `window::top_level_at`'s cloaked window decision (`DWMWA_CLOAKED`).
 # `Win32_Graphics_Gdi` = `window::restore_placement`'s monitor work area (`MonitorFromRect` · `GetMonitorInfoW` —
 #   moves screen coordinates to workspace coordinates) and `window::top_level_at`'s window shape (`GetWindowRgn` · `PtInRegion`).
+# `Win32_Security_Cryptography` = `secret`'s DPAPI (`CryptProtectData` · `CryptUnprotectData`).
+# `Win32_Security_Authorization` = SID text (`ConvertSidToStringSidW` — `account`), the owner-only descriptor from SDDL and reading a
+#   file's owner and DACL back (`ConvertStringSecurityDescriptorToSecurityDescriptorW` · `GetNamedSecurityInfoW` — `owner_only`).
 # `Win32_Storage_FileSystem` = `fs`'s file identity (`GetFileInformationByHandleEx` `FileIdInfo` · the fallback's
 #   `GetFileInformationByHandle`) and junction walking (`FileAttributeTagInfo` — non-following reparse tag · the delete mark
 #   on the same handle via `SetFileInformationByHandle`) and `fs::share_root`'s drive type (`GetDriveTypeW`) and `fs::rename_no_replace`
 #   (`MoveFileExW` · `GetFullPathNameW`) and `fs::make_removable` (`FileStandardInfo` · `FileBasicInfo` on the checked handle). ADR-0325
+#   Also `owner_only`'s `CreateFileW` (`CREATE_NEW` with the security attributes passed at create) and the volume's ACL support
+#   (`GetVolumeInformationByHandleW`).
 # `Win32_Globalization` = `fs::path_key`'s OS uppercase mapping (`LCMapStringEx` invariant `LCMAP_UPPERCASE`).
 #   ★Do not switch to `RtlUpcaseUnicodeChar`★ — it is documented for kernel mode only and its binding feature
 #   (`Wdk_System_SystemServices`) is twice this module (the measurement that both answer the same is in `src/fs/path_key.rs`).
 # `Win32_NetworkManagement_WNet` = `fs::share_root`'s remembered network connection of a drive letter with no volume
 #   (`WNetGetConnectionW`) — a mapped drive that is not connected (ADR-0387).
 # `Win32_System_SystemInformation` = `process::precise_now` (`GetSystemTimePreciseAsFileTime`) — the "`Create` returned" instant the
-#   launch identity check compares a creation time against (ADR-0445).
-# `Win32_System_Registry` = `startup`'s sign-in values under HKCU (`RegOpenKeyExW` · `RegCreateKeyExW` · `RegEnumValueW` ·
-#   `RegQueryValueExW` · `RegSetValueExW` · `RegDeleteValueW`). ADR-0455
-# `Win32_Security_Authorization` = `user_mutex`'s SID text for the mutex name (`ConvertSidToStringSidW`); the token query
+#   launch identity check compares a creation time against (ADR-0445) — and `account::computer_name` (`GetComputerNameExW`).
+# `Win32_System_Registry` = `account::machine_id` (`RegGetValueW` on `MachineGuid`), and `startup`'s sign-in values under HKCU
+#   (`RegOpenKeyExW` · `RegCreateKeyExW` · `RegEnumValueW` · `RegQueryValueExW` · `RegSetValueExW` · `RegDeleteValueW`). ADR-0455
+# `Win32_NetworkManagement_IpHelper` = the TCP table behind `account::tcp_client_account` / `tcp_server_account` (`GetExtendedTcpTable`,
+#   owner-module rows: owner PID and endpoint creation time).
+# `Win32_Security_Authorization` also = `user_mutex`'s SID text for the mutex name (`ConvertSidToStringSidW`); the token query
 #   (`GetTokenInformation`) is under `Win32_Security` and the mutex calls under `Win32_System_Threading`. ADR-0455
-# `Win32_UI_Controls` = `dialog`'s task dialog types (`TASKDIALOGCONFIG` · `TASKDIALOG_BUTTON` · the flags and notifications) —
-#   ★types only★: the function `TaskDialogIndirect` is looked up with `Win32_System_LibraryLoader`'s `GetModuleHandleW` ·
-#   `GetProcAddress`, never called through the binding (that would import it statically and kill every exe without the comctl32
-#   v6 manifest at load). ADR-0456
+# `Win32_UI_Controls` = `approval`'s and `dialog`'s Task Dialog types (`TASKDIALOGCONFIG` · `TASKDIALOG_BUTTON` · the flags and
+#   notifications) — ★only the types★: `TaskDialogIndirect` is found at run time, never called through the binding (a static import
+#   stops every exe without the comctl32 v6 manifest with 0xC0000139 at load — `approval` module head; ADR-0456).
+# `Win32_System_LibraryLoader` = that run-time lookup (`approval`: `LoadLibraryW` · `GetProcAddress`; `dialog`: `GetModuleHandleW` ·
+#   `GetProcAddress`). `Win32_System_ApplicationInstallationAndServicing` = `approval`'s comctl32 v6 activation context
+#   (`CreateActCtxW` · `ActivateActCtx`).
+# `Win32_System_StationsAndDesktops` · `Win32_System_RemoteDesktop` = `approval`'s "no desktop" check (window station flags ·
+#   `ProcessIdToSessionId`).
 # ★Not split into per-feature cargo features★ — turns on the union of the binding features used by this one dependency (ADR-0275
 #   decision 13). When moving a module over, add the features that module uses here.
 [target.'cfg(windows)'.dependencies]
@@ -108,10 +121,15 @@ windows = { version = "0.58", features = [
     "Win32_Globalization",
     "Win32_NetworkManagement_WNet",
     "Win32_System_SystemInformation",
-    "Win32_System_Registry",
+    "Win32_Security_Cryptography",
     "Win32_Security_Authorization",
+    "Win32_System_Registry",
+    "Win32_NetworkManagement_IpHelper",
     "Win32_UI_Controls",
     "Win32_System_LibraryLoader",
+    "Win32_System_ApplicationInstallationAndServicing",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_RemoteDesktop",
 ] }
 
 # `fs::rename_no_replace` on Unix — `renameat2(RENAME_NOREPLACE)` through `syscall` (Linux, Android) and `renamex_np(RENAME_EXCL)`
@@ -121,6 +139,6 @@ windows = { version = "0.58", features = [
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.186"
 
-# The `file_holders` · `fs` tests draw temp file names that do not collide — not in the production graph.
+# The `file_holders` · `fs` · `owner_only` tests draw temp file names that do not collide — not in the production graph.
 [dev-dependencies]
 uuid = { version = "1.8", features = ["v4"] }

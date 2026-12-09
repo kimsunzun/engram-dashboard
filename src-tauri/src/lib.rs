@@ -340,6 +340,9 @@ pub fn run() {
                             "LayoutState not registered — could not plug in the layout command table (commands the daemon delivers will fail)"
                         ),
                     }
+                    // ADR-0372: the daemon's own dialogs speak the user's language — sent on every connection, again on each change
+                    //   (`ui_language_changed`).
+                    client.set_ui_language(crate::ui_text::Lang::from_settings(&settings).code());
                     app.manage(client);
                 }
                 Err(e) => {
@@ -501,6 +504,7 @@ pub fn run() {
             commands::daemon_connection_state,
             commands::forward_daemon_command,
             commands::get_usage_snapshot,
+            commands::peer_state_cached,
             commands::show_main_ui,
             commands::hide_main_ui,
             commands::set_autostart,
@@ -519,6 +523,8 @@ pub fn run() {
             commands::assign_agent,
             commands::set_slot_content,
             commands::set_usage_slot,
+            // The ⚙ button — the same apply function as the bus `settings.open` (ADR-0462).
+            commands::open_settings,
             commands::spawn_into,
             commands::get_view,
             commands::list_tabs,

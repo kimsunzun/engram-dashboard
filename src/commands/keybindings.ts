@@ -55,14 +55,21 @@ const BINDINGS: Record<string, string> = {
   'ctrl+tab': 'tab.next',
 }
 
-let paused = false
+/** The holds that keep shortcuts from firing — one per open modal; shortcuts fire only while none is held. */
+const pauses = new Set<symbol>()
 
 /**
- * Stops or re-enables shortcut firing for this window. Owner = main's restore modal — `true` while it is up, `false` once closed.
- * If the modal blocks only the mouse, shortcuts change the screen beneath it (TRD S21-storage §6-7 N4). Separate per window (this module is one per webview).
+ * Stops shortcut firing in this window until the returned release is called (calling it again does nothing). Owners = the modals
+ * that block the window: main's restore modal and the PC connection tab's dialogs — each holds its own pause, so one closing does not
+ * resume shortcuts under another still open. If a modal blocks only the mouse, shortcuts change the screen beneath it (TRD
+ * S21-storage §6-7 N4). Separate per window (this module is one per webview).
  */
-export function setKeybindingsPaused(next: boolean): void {
-  paused = next
+export function pauseKeybindings(): () => void {
+  const hold = Symbol('keybindings pause')
+  pauses.add(hold)
+  return () => {
+    pauses.delete(hold)
+  }
 }
 
 /**
@@ -71,7 +78,7 @@ export function setKeybindingsPaused(next: boolean): void {
  */
 export function installKeybindings(): () => void {
   const onKeyDown = (e: KeyboardEvent): void => {
-    if (paused) return
+    if (pauses.size > 0) return
     // ★Focus guard first★ (the invariant above).
     if (isEditableTarget(e.target)) return
 

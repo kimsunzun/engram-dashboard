@@ -5,32 +5,33 @@ Who talks to whom over what, and the runtime invariants. Extracted from the curr
 ## Connection diagram
 
 ```text
-[트레이 런처 engram-tray.exe — crates/engram-dashboard-tray-launch, std only]
+[tray launcher engram-tray.exe — crates/engram-dashboard-tray-launch, std only]
     │  starts the sibling engram-dashboard.exe with --hidden and exits (app already running → single-instance no-op)
     ▼
-[앱 프로세스 engram-dashboard.exe]
-  프론트(React, 창마다 한 벌)
+[app process engram-dashboard.exe]
+  frontend (React, one per window)
     │  Tauri invoke · event · Channel
     ▼
-  셸(src-tauri)
-    │  WS 127.0.0.1 — 연결 1개, daemon.json 으로 찾는다
+  shell (src-tauri)
+    │  WS 127.0.0.1 — one connection, found through daemon.json
     │  (daemon launch = outside the Job — Windows WMI · unix setsid; stop = StopDaemon frame)
     │  (daemon start = the app process only — at launch per daemon.startOnLaunch, the tray item, explicit requests; windows only attach — ADR-0442)
     ▼
-[데몬 프로세스 engram-dashboard-daemon.exe]
-  link(WS 행 — transport 위) · agent(런타임) · 명령 버스 · messaging(우편) · 제어 평면(HTTP)
-    │  PTY(터미널 모드) · stdio(JSON 모드)
-    ▼
-[에이전트 N — claude · codex · 셸]
-    │  engram.exe(CLI) · MCP 툴 → HTTP /control/* · /mcp (Bearer 토큰)
-    └──▶ 데몬 제어 평면
+[daemon process engram-dashboard-daemon.exe]
+  link (WS row — on transport) · agent (runtime) · command bus (+ peer.* and their approvals)
+  · messaging (mail) · control plane (HTTP) · ask_user (app, else the OS approval dialog)
+    │  PTY (terminal mode) · stdio (JSON mode)            ║  peer link (link/peer — transport iroh,
+    ▼                                                     ║  UDP / QUIC, node keys, trusted PCs only)
+[agents N — claude · codex · shell]                       ║
+    │  engram.exe (CLI) · MCP tools → HTTP /control/* · /mcp (Bearer token)
+    └──▶ daemon control plane                             ╚══▶ [the same user's daemons on other PCs]
 ```
 
 Crate dependencies (arrow = depends on, the production graph):
 
 ```text
 src-tauri     ─▶ protocol · command · base · platform · transport(ws)      (agent 는 의존하지 않는다)
-daemon        ─▶ agent · asset-library · protocol · transport(ws) · messaging · command · base · platform
+daemon        ─▶ agent · asset-library · protocol · transport(ws · iroh) · messaging · command · base · platform
 cli           ─▶ agent · command
 agent         ─▶ command · base · platform
 asset-library ─▶ agent · command · base · platform
@@ -41,6 +42,8 @@ base · platform · command · messaging · transport · protocol · tray-launch
 ## Modules
 
 Module responsibilities are not repeated here: the list = `CLAUDE.md` 「모듈」, each crate's boundary and gates = the header of its `src/lib.rs`, and a promise other code relies on = the comment right above the code that would break it.
+
+Not yet folded into code comments (S37 multi-daemon, written before the S48 fold): `structure/daemon-link.md` (shell ↔ daemon link, daemon side) · `structure/peer-link.md` (daemon ↔ daemon peer link over transport `iroh`, cross-PC mail and agent directory — ADR-0388) · `structure/messaging.md` (messaging kernel and daemon host) · `structure/command-bus.md` · `structure/transport.md`. Each is to be folded into the comments above the code it describes and then deleted.
 
 ## Runtime invariants
 

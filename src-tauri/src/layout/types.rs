@@ -53,6 +53,50 @@ pub enum SlotContent {
     },
     /// Reference graph of the asset library — a unit with no fields; the viewer fetches its own data. Kept as a variant until all slot kinds move to a registry together (ADR-0428).
     ReferenceGraph,
+    /// The settings screen; `tab` = the id of the tab it shows. The tabs are frontend registrations (`src/slots/settings`).
+    /// A write takes only an openable id ([`SlotContent::check_write`]); a saved id this version does not know loads as written,
+    /// and the frontend then shows its first openable tab without writing back.
+    // ADR-0462
+    Settings { tab: String },
+}
+
+/// The settings tabs a write may open — the shell's list of openable ids. A coming-soon entry of the frontend registry is not
+/// one of them. Adding a tab = a variant here (and in [`Self::ALL`]) + its frontend registration.
+// ★The spelling is persisted★ as the `tab` text of `SlotContent::Settings` — renaming a variant strands saved slots on an id
+//   this version no longer opens.
+// ADR-0462
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SettingsTabId {
+    PcConnection,
+}
+
+impl SettingsTabId {
+    // Add a new variant here too — a tab missing from this list is refused on every write.
+    pub const ALL: [SettingsTabId; 1] = [SettingsTabId::PcConnection];
+    /// The tab a new settings slot opens on when none is given.
+    pub const DEFAULT: SettingsTabId = SettingsTabId::PcConnection;
+
+    /// The id as written in `SlotContent::Settings` — the serde spelling (a test holds the two together).
+    pub const fn id(self) -> &'static str {
+        match self {
+            SettingsTabId::PcConnection => "pc_connection",
+        }
+    }
+
+    /// An openable id, or the refusal text that lists them.
+    pub fn parse(id: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|tab| tab.id() == id)
+            .ok_or_else(|| {
+                format!(
+                    "unknown settings tab {id:?} — the tabs are: {}",
+                    Self::ALL.map(SettingsTabId::id).join(", ")
+                )
+            })
+    }
 }
 
 fn enabled() -> bool {
@@ -70,7 +114,18 @@ impl SlotContent {
             SlotContent::Empty
             | SlotContent::AgentList
             | SlotContent::Usage { .. }
-            | SlotContent::ReferenceGraph => None,
+            | SlotContent::ReferenceGraph
+            | SlotContent::Settings { .. } => None,
+        }
+    }
+
+    /// Whether a write (bus or Tauri) may put this content — `Err` = the refusal text. Only a settings tab is checked: it must be
+    /// openable. Restore does not ask, so a saved id loads as written.
+    // ADR-0462
+    pub fn check_write(&self) -> Result<(), String> {
+        match self {
+            SlotContent::Settings { tab } => SettingsTabId::parse(tab).map(|_| ()),
+            _ => Ok(()),
         }
     }
 }
@@ -253,7 +308,33 @@ impl LayoutNode {
 
 #[cfg(test)]
 mod tests {
-    use super::SlotContent;
+    use super::{SettingsTabId, SlotContent};
+
+    /// The removed PC list kind (`peers`) is no longer a slot content — a saved one stays unknown content (`state/schema.rs`);
+    ///   the variants older files hold still read as before.
+    #[test]
+    fn a_peers_tag_is_not_slot_content_and_older_variants_still_read() {
+        assert!(serde_json::from_str::<SlotContent>(r#"{"type":"peers"}"#).is_err());
+        for (old, want) in [
+            (r#"{"type":"empty"}"#, SlotContent::Empty),
+            (r#"{"type":"agent_list"}"#, SlotContent::AgentList),
+            (
+                r#"{"type":"agent","agent_id":"a"}"#,
+                SlotContent::Agent {
+                    agent_id: "a".to_string(),
+                },
+            ),
+            (
+                r#"{"type":"usage"}"#,
+                SlotContent::Usage {
+                    show_claude: true,
+                    show_codex: true,
+                },
+            ),
+        ] {
+            assert_eq!(serde_json::from_str::<SlotContent>(old).unwrap(), want);
+        }
+    }
 
     #[test]
     fn a_usage_slot_reads_missing_flags_as_on() {
@@ -297,5 +378,57 @@ mod tests {
         );
         assert_eq!(SlotContent::ReferenceGraph.agent_id(), None);
         assert!(!SlotContent::ReferenceGraph.is_empty());
+    }
+
+    // ADR-0462: the tab travels as data inside one variant; an id this version does not know still reads as written.
+    #[test]
+    fn a_settings_slot_carries_its_tab_and_reads_an_unknown_tab_as_written() {
+        let wire = serde_json::json!({ "type": "settings", "tab": "pc_connection" });
+        let slot = SlotContent::Settings {
+            tab: "pc_connection".to_string(),
+        };
+        assert_eq!(serde_json::to_value(&slot).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<SlotContent>(wire).unwrap(), slot);
+        assert_eq!(
+            serde_json::from_str::<SlotContent>(r#"{"type":"settings","tab":"from_the_future"}"#)
+                .unwrap(),
+            SlotContent::Settings {
+                tab: "from_the_future".to_string()
+            }
+        );
+        assert_eq!(slot.agent_id(), None);
+        assert!(!slot.is_empty());
+    }
+
+    #[test]
+    fn every_openable_settings_tab_id_is_its_serde_spelling() {
+        for tab in SettingsTabId::ALL {
+            assert_eq!(
+                serde_json::to_value(tab).unwrap(),
+                serde_json::json!(tab.id())
+            );
+            assert_eq!(SettingsTabId::parse(tab.id()), Ok(tab));
+        }
+        assert!(SettingsTabId::ALL.contains(&SettingsTabId::DEFAULT));
+    }
+
+    // ADR-0462: a write takes only an openable tab, and the refusal names the ones there are.
+    #[test]
+    fn a_write_refuses_a_settings_tab_that_is_not_openable_and_names_the_tabs() {
+        let refused = SlotContent::Settings {
+            tab: "shortcuts".to_string(),
+        }
+        .check_write()
+        .unwrap_err();
+        assert!(refused.contains("\"shortcuts\""), "{refused}");
+        assert!(refused.contains("pc_connection"), "{refused}");
+        assert_eq!(
+            SlotContent::Settings {
+                tab: "pc_connection".to_string()
+            }
+            .check_write(),
+            Ok(())
+        );
+        assert_eq!(SlotContent::Empty.check_write(), Ok(()));
     }
 }

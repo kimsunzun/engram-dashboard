@@ -30,6 +30,7 @@ const h = vi.hoisted(() => {
     // This window's Tauri label (`getCurrentWindow().label`) — what the `labels` filter of the usage broadcast looks at.
     windowLabel: 'main',
     usageSnapshotReply: { socket_epoch: 0, snapshots: [] } as unknown,
+    peerCacheReply: null as unknown,
   }
   class FakeChannel {
     onmessage: ((m: ArrayBuffer) => void) | null = null
@@ -99,6 +100,7 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
     return h.state.forwardReply
   }
   if (cmd === 'get_usage_snapshot') return h.state.usageSnapshotReply
+  if (cmd === 'peer_state_cached') return h.state.peerCacheReply
   if (cmd === 'request_replay') {
     // ADR-0046: the src-tauri single-flight assigns and returns gen (u64). The mock imitates it with a monotonic counter.
     h.state.requestReplayCalls += 1
@@ -187,6 +189,7 @@ beforeEach(() => {
   h.state.requestReplayReply = null
   h.state.windowLabel = 'main'
   h.state.usageSnapshotReply = { socket_epoch: 0, snapshots: [] }
+  h.state.peerCacheReply = null
   invokeMock.mockClear()
 })
 afterEach(() => {
@@ -398,6 +401,14 @@ describe('TauriTransport connection status DTO', () => {
     expect(t.connectionBand).toEqual({ kind: 'not_connected', refused: false })
     emit('daemon-connection-state', status('down', { kind: 'not_connected', refused: true }))
     expect(t.connectionBand).toEqual({ kind: 'not_connected', refused: true })
+    emit('daemon-connection-state', status('down', { kind: 'account', unverified: false }))
+    expect(t.connectionBand).toEqual({ kind: 'account', unverified: false })
+    emit('daemon-connection-state', status('down', { kind: 'account', unverified: true }))
+    expect(t.connectionBand).toEqual({ kind: 'account', unverified: true })
+    emit('daemon-connection-state', status('down', { kind: 'volume', unreadable: false }))
+    expect(t.connectionBand).toEqual({ kind: 'volume', unreadable: false })
+    emit('daemon-connection-state', status('down', { kind: 'volume', unreadable: true }))
+    expect(t.connectionBand).toEqual({ kind: 'volume', unreadable: true })
     emit('daemon-connection-state', status('connected'))
     expect(t.connectionState).toBe('connected')
     expect(t.connectionBand).toBeNull()
@@ -944,5 +955,26 @@ describe('TauriTransport usage', () => {
       ],
       ['get_usage_snapshot', undefined],
     ])
+  })
+})
+
+// ADR-0468: the shell's copy of the last peer state — read only once this window's listener is registered (a copy read before could
+//   predate a push this window then never receives), straight through the invoke, never as a daemon command.
+describe('TauriTransport getCachedPeerState', () => {
+  it('reads nothing before the listeners are registered, then the shell copy through invoke(peer_state_cached)', async () => {
+    h.state.peerCacheReply = { state: 'ready' }
+    const t = new TauriTransport()
+    await expect(t.getCachedPeerState()).resolves.toBeNull()
+    expect(invokeMock).not.toHaveBeenCalledWith('peer_state_cached', undefined)
+    await t.init()
+    await expect(t.getCachedPeerState()).resolves.toEqual({ state: 'ready' })
+    expect(invokeMock).toHaveBeenCalledWith('peer_state_cached', undefined)
+    expect(invokeMock).not.toHaveBeenCalledWith('forward_daemon_command', expect.anything())
+  })
+
+  it('an empty shell copy reads as null', async () => {
+    const t = new TauriTransport()
+    await t.init()
+    await expect(t.getCachedPeerState()).resolves.toBeNull()
   })
 })

@@ -17,7 +17,10 @@
 //!   for the calls in flight and ends a spawned daemon `daemon.json` does not name ([`DaemonClient::end_unpublished_for_quit`]).
 //! - The failure cause of a start goes to the routing actor (the only `ConnectionStatus` writer) as steps sent under the
 //!   serialization: "start began" clears the previous cause, "start failed" sets this one. A start refused before its search writes
-//!   neither; one the launch call refused (Quit closed the admission during its search) writes no cause.
+//!   neither; one the launch call refused (Quit closed the admission during its search) writes no cause. Every search also answers
+//!   the volume band (ADR-0399 — a refusal before a spawn for the data folder's drive), ordered by the start-attempt place it took
+//!   before its search. A drive refusal writes no cause: its band is the signal, and its English text kept as the cause would come
+//!   back under a later plain ① (after a close drops the band, say).
 // ADR-0442 · ADR-0445
 
 use std::path::PathBuf;
@@ -480,6 +483,10 @@ pub(crate) fn inert_ports() -> StartPorts {
         fn read(&self) -> RecordRead {
             RecordRead::Absent
         }
+
+        fn read_token(&self) -> Option<engram_dashboard_protocol::Secret> {
+            None
+        }
     }
     struct NoProcess;
     impl TargetProcess for NoProcess {
@@ -623,6 +630,8 @@ impl DaemonClient {
         }
         tracing::info!(?origin, "start: searching for the daemon");
         let steps = self.link.start_steps();
+        // ADR-0399: the start's place in the start-attempt order — a later start or a close wins over this one's volume answer.
+        let attempt = self.link.begin_start_attempt();
         steps.began();
         let ports = self.starter.ports.clone();
         let admission = self.starter.admission.clone();
@@ -640,6 +649,14 @@ impl DaemonClient {
                         .ensure
                         .ensure(admission.as_ref(), options.timeout, options.console);
                 admission.settle(&ports.reader.read(), ports.process.as_ref());
+                // ADR-0399: every search answers the volume band — a refusal before a spawn shows it, any other answer clears it.
+                steps.volume(
+                    attempt,
+                    found
+                        .as_ref()
+                        .err()
+                        .and_then(DiscoveryError::volume_refusal),
+                );
                 report(origin, &found, &steps);
                 // ADR-0444: while `_held` still lives — the found daemon must reach the watch before this start can show `Idle`.
                 if let Ok(info) = &found {
@@ -672,7 +689,10 @@ fn report(origin: StartOrigin, searched: &Result<DaemonInfo, DiscoveryError>, st
         Err(e) => {
             // ADR-0134 decision 4: the cause carries the remedy; it has no token (`DiscoveryError` holds none).
             tracing::warn!(?origin, "start: failed: {e}");
-            steps.failed(e.to_string());
+            // ADR-0399: the volume band shows a drive refusal in the UI language; its English text is no band ① cause.
+            if e.volume_refusal().is_none() {
+                steps.failed(e.to_string());
+            }
         }
     }
 }

@@ -112,6 +112,12 @@ vi.mock('../agent/AgentList', () => ({
 vi.mock('../../slots/reference-graph/ReferenceGraphSlot', () => ({
   default: () => <div data-testid="reference-graph-slot" />,
 }))
+// ── SettingsSlot stub — only checks the settings variant mounts with its tab (the slot itself is SettingsSlot.test's job) ──
+vi.mock('../../slots/settings/SettingsSlot', () => ({
+  default: ({ tab, slotId }: { tab: string; slotId: string }) => (
+    <div data-testid="settings-slot" data-tab={tab} data-slot-id={slotId} />
+  ),
+}))
 
 // ── @xterm stub — TerminalSlot is not actually rendered, but this guards import resolution ────
 vi.mock('@xterm/xterm', () => ({
@@ -312,6 +318,15 @@ describe('ViewLayoutRenderer — slot branch', () => {
   it('content.type=reference_graph slot → ReferenceGraphSlot mounts and fills the slot (hasContent=true)', () => {
     render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'reference_graph' })} focusedSlotId={null} />)
     expect(screen.getByTestId('reference-graph-slot')).toBeTruthy()
+    expect(emptyIcons()).toHaveLength(0)
+    expect(borderOf('s1').style.justifyContent).not.toBe('center')
+    expect(borderOf('s1').style.overflow).toBe('hidden')
+  })
+
+  // ADR-0462
+  it('content.type=settings slot → SettingsSlot mounts with its tab and fills the slot (hasContent=true)', () => {
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'settings', tab: 'pc_connection' })} focusedSlotId={null} />)
+    expect(screen.getByTestId('settings-slot').getAttribute('data-tab')).toBe('pc_connection')
     expect(emptyIcons()).toHaveLength(0)
     expect(borderOf('s1').style.justifyContent).not.toBe('center')
     expect(borderOf('s1').style.overflow).toBe('hidden')

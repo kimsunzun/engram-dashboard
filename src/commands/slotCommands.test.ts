@@ -97,6 +97,10 @@ describe('core content (slotContentCommands) routing', () => {
     run('slot.fill.usage', CTX)
     expect(vs.setSlotContent).toHaveBeenCalledWith('v1', 's1', { type: 'usage', show_claude: true, show_codex: true })
   })
+  it('the removed PC list slot has no fill command — no command, so the peers kind is never written from here', () => {
+    expect(() => run('slot.fill.peers', CTX)).toThrow(/unknown command id: 'slot\.fill\.peers'/)
+    expect(vs.setSlotContent).not.toHaveBeenCalled()
+  })
 
   it('slot.createAgentHere: cwd picked in the dialog → spawnAgent → assignAgent(viewId, slotId, id)', async () => {
     dialogMock.open.mockResolvedValue('C:/picked')
