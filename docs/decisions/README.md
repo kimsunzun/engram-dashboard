@@ -489,3 +489,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0479](0479-what-s525-u2c-coding-settled-in-permissions-link-restart-and.md) | What S52.5 U2c coding settled in permissions, link restart and panic recovery | Accepted |
 | [0480](0480-what-s525-u3-coding-settled-in-the-births-record-and-the.md) | What S52.5 U3 coding settled in the births record and the sweep | Accepted |
 | [0481](0481-what-s525-u4a-coding-settled-in-the-harness-surface-and.md) | What S52.5 U4a coding settled in the harness surface and session ids | Accepted |
+| [0482](0482-what-s525-u4b-coding-settled-in-the-plugin-host-chat-launch.md) | What S52.5 U4b coding settled in the plugin-host chat launch and the daemon ports | Accepted |
