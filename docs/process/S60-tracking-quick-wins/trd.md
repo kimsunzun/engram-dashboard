@@ -26,7 +26,7 @@ I checked every item against the code at `0c3b99b4`, which includes the multi-da
 - base (`file.rs`): T-124
 - platform: `process.rs` (T-54a), `shell.rs` (T-92), `spawn.rs` tests (T-167 a/b)
 - agent: `persistence/mod.rs` and `profile.rs` (T-33), `backend/codex/cmdline.rs` and `settings.rs` tests (T-92), `types.rs` test (T-156), `usage/process.rs` tests (T-167 b), `tests/codex_launch_live.rs` (T-93 if needed)
-- daemon: `connection_core.rs` and `agent_conn.rs` (T-97), `Cargo.toml` and `Cargo.lock` (T-152), `lib.rs` comment (T-98), `experiment/record.rs` test (T-156), `tests/launch_kits_live.rs` (T-121), `bin/roundtrip_smoke.rs` comment (T-54a)
+- daemon: `connection_core.rs` (T-97; T-33 wire projection and the `ReparentProfile` refusal text) and `agent_conn.rs` (T-97), `Cargo.toml` and `Cargo.lock` (T-152), `lib.rs` comment (T-98), `experiment/record.rs` test (T-156), `tests/launch_kits_live.rs` (T-121), `bin/roundtrip_smoke.rs` comment (T-54a)
 - shell: `spare/mod.rs`, `spare/tests.rs` and `commands/spare.rs` (T-168)
 - asset-library: `edit.rs` (T-123); `path.rs`, `mounts.rs`, `trash.rs`, `validate.rs`, `store.rs`, `resolve.rs`, `relink.rs`, `lib.rs` and `ops.rs` (tests, text and comments)
 - frontend: `src/components/agent/AgentList.tsx` (+ test) (T-113)
@@ -40,11 +40,15 @@ No crate or package is added or removed. No wire or protocol change.
 - **Skip rule:** an entry is skipped only when `command.kind` is a string that is not one of this build's `AgentCommand` tags. An entry with a known kind that fails to deserialize, or with no string kind, keeps today's rule (the whole file is damaged and copied aside before the first save). The list of known tags lives next to `AgentCommand` (`profile.rs`), and a test pins it to the serde variants.
 - **Kept entries:** the raw JSON values from the load the registry came from (the first load, same rule as `Claim`), in file order. Every save writes the registry's entries, then the kept ones. Nothing edits them. A load refusal (newer edition, unreadable) is unchanged and keeps nothing.
 - **Hierarchy:** kept agents take part in every hierarchy rule with their own `(id, parent_id)` as read, and are never changed. The rules are `normalize_hierarchy` (dangling, self-parent, two-level, `node_is_parent`) and `reparent_one_level` (parent must be a root, the moved node must have no children).
-  - A known child whose stored `parent_id` names a kept agent is not dangling, so it is never cleared on save.
+  - A known child whose stored `parent_id` names a kept agent is not dangling. Its link is kept on save when it is valid under ADR-0072; an invalid chain follows the known-agents rule below.
   - A known node with a kept child counts as a parent. So moving visible root A that has kept child H under B is refused (no B → A → H chain; ADR-0072 one level).
   - A kept agent's own link is left alone even when a rule would clear it, for example when its known parent is deleted. The build that knows its kind normalizes it.
   - **Known agents: the existing normalization rules still win.** R1 promises to keep only links that are valid under ADR-0072. A link that is already invalid is cleared as today. In a pre-existing chain A → H → C (H kept, C known), C's parent H has its own parent (two-level), so C's link is cleared on save. H's link stays as read.
-  - **Refusal wording (failure-reporting rule e):** when a move is refused only because the moved agent's children are all kept agents, the `CONFLICT` text says "the agent has child agents created by a newer version, which this version cannot show". Otherwise the person and the LLM would see a root with no children and an unexplained refusal. The registry's reparent refusal carries this reason up to the `agent.move` verb (`commands.rs`), which today has only a `bool`. Other refusals keep today's one-level sentence. This is a bus/CLI error string, so it is English only, like the other `CommandError` texts; there is no `en.ts`/`ko.ts` key.
+  - **Refusal wording (failure-reporting rule e):** when a move is refused only because the moved agent's children are all kept agents, the text says "This agent has child agents with backend kinds this version cannot show." This also covers kinds a later build removed. Otherwise the person and the LLM would see a root with no children and an unexplained refusal.
+    - The registry's reparent returns one refusal reason value instead of today's `bool`, through `AgentManager::try_reparent_agent`.
+    - Both refusal handlers map that value to the same text: the bus verb `agent.move` (`commands.rs`, `CONFLICT`) and the WebSocket `ReparentProfile` arm (`connection_core.rs`, today the generic "reparent rejected (missing/self-parent/cycle/2-level)").
+    - The tree drag (`AgentList.tsx` `reparent`) already shows the error string inside `agent.reparentFailed` (`{err}`), so the frontend needs no change.
+    - Other refusals keep their current sentence on each route. This is a bus/CLI error string, so it is English only, like the other `CommandError` texts; there is no `en.ts`/`ko.ts` key.
   - The registry gets the kept `(id, parent_id)` pairs from the store at load. They feed the rules as an extra read-only input to the internal map.
 - **One projection point for the view:** `ProfileRegistry` gets one function that presents a profile for outbound use: a stored `parent_id` that names a kept agent becomes `None`. The registry's presented reads (a presented `list`/`get`) apply it. Every outbound route reads through them:
   - the daemon wire profile (`connection_core.rs` `profile_to_wire` / `core_profiles_to_wire` callers)
@@ -57,7 +61,7 @@ No crate or package is added or removed. No wire or protocol change.
 - **Tests:**
   - an unknown-kind file loads the known entries, and save round-trips the unknown entry (equal as a JSON value) with no `.corrupt` copy
   - a known child of a kept parent keeps its `parent_id` in the file, and shows at the root in both the wire profile and an actual `agent.list` reply
-  - moving visible root A that has kept child H under B is refused (`reparent_one_level`) with the newer-version wording, and `normalize_hierarchy` keeps H's link and A's root place on save
+  - moving visible root A that has kept child H under B is refused (`reparent_one_level`) with the kept-children wording on both routes (`agent.move` reply and `ReparentProfile` error reply), and `normalize_hierarchy` keeps H's link and A's root place on save
   - a file holding A → H → C (H kept, C known): on save C's `parent_id` is cleared and H's link is unchanged
   - the outbound root value is asserted per response: wire profile `parent_id: null`; `agent.list` row `parent` exactly as the `AgentRow` shape emits `None`
   - the existing `a_file_with_one_unreadable_item_is_corrupt_and_copied_aside_before_the_first_save` keeps its intent with a different breakage (a known kind with a bad field).
@@ -147,17 +151,18 @@ No ADR for T-97 (it matches ADR-0350 decision 4), T-168 (ADR-0447 unchanged), T-
 
 Each unit ends with the build and its QA rows green.
 
-- **U1 — base · platform · agent:** T-124 · T-54a · T-167 (a)(b) · T-33 · T-92 · T-93 (verify; fix only if the lane shows leftovers) · T-156 `PtyEvent`. It also carries the asset-library comment fixes T-124 makes wrong (`store.rs` header, `trash.rs` `replace_file`) and the agent/daemon comment rewording of T-54a.
+- **U1 — base · platform · agent (+ daemon `connection_core.rs` for T-33's wire projection and `ReparentProfile` refusal text):** T-124 · T-54a · T-167 (a)(b) · T-33 · T-92 · T-93 (verify; fix only if the lane shows leftovers) · T-156 `PtyEvent`. It also carries the asset-library comment fixes T-124 makes wrong (`store.rs` header, `trash.rs` `replace_file`) and the agent/daemon comment rewording of T-54a.
 - **U2 — daemon · shell spare:** T-97 · T-152 · T-98 (doc) · T-121 live L4–L6 drop guard · T-156 `InjectionRecord` · T-168.
 - **U3 — asset-library:** T-123 · T-107 · T-117 (a)(b) · T-121 (text + mounts tests) · T-132 (2)(5)(6)(7) · T-126 (1) · T-129 (11) · T-130 (11) · T-167 (c).
 - **U4 — frontend · CI:** T-113 · T-158.
 
 **Order and parallelism:**
 - U3 comes after U1: they share `asset-library/src/store.rs` and `trash.rs`.
-- U1 and U2 share no file and can be coded in parallel.
+- U2 comes after U1: they share daemon `connection_core.rs` (T-33's reparent reason changes a signature the `ReparentProfile` arm uses).
+- U2 and U3 share no file and can be coded in parallel.
 - U4 shares nothing with the Rust units and can run any time.
 - QA runs are one at a time (qa binding: local stages do not run in parallel).
-- Suggested order: U1 ∥ U2 ∥ U4 → U3.
+- Suggested order: U1 (∥ U4) → U2 ∥ U3.
 
 ## 8. Forks
 
