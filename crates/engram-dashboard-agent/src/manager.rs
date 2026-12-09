@@ -916,9 +916,10 @@ impl AgentManager {
             let guard = self.sessions.read().expect("sessions poisoned");
             guard.values().cloned().collect()
         };
+        // ADR-0485: the presented sheet — a parent this build cannot show reads as none.
         let mut profiles: HashMap<AgentId, AgentProfile> = self
             .profiles
-            .list()
+            .list_presented()
             .into_iter()
             .map(|p| (p.id, p))
             .collect();
@@ -970,9 +971,10 @@ impl AgentManager {
     }
 
     /// The wire `ProfileList` still carries the profile type as is, so the data crosses the boundary, but the registry
-    /// handle does not.
+    /// handle does not. ★An outbound view★ — the registry's presented list, so it is not for writing back.
+    // ADR-0485
     pub fn agent_snapshots(&self) -> Vec<AgentProfile> {
-        self.profiles.list()
+        self.profiles.list_presented()
     }
 
     pub fn agent_backend_session_id(&self, id: AgentId) -> Option<uuid::Uuid> {
@@ -1137,14 +1139,15 @@ impl AgentManager {
         Ok(outcome)
     }
 
-    /// Tree hierarchy move (set/clear parent) — a change with a caller: a save `Err` leaves the hierarchy as is ([`PtyError::Store`]); a rule violation (`Ok(false)`) also attempts a save, so in a
+    /// Tree hierarchy move (set/clear parent) — a change with a caller: a save `Err` leaves the hierarchy as is ([`PtyError::Store`]); a rule violation (`Ok(Reparent::Refused…)`) also attempts a save, so in a
     /// refusal state it is `Err`.
     // ADR-0291 R17 (E4)
+    // ADR-0485
     pub fn try_reparent_agent(
         &self,
         child_id: AgentId,
         parent_id: Option<AgentId>,
-    ) -> Result<bool, PtyError> {
+    ) -> Result<crate::profile::Reparent, PtyError> {
         self.profiles
             .try_reparent(child_id, parent_id)
             .map_err(PtyError::Store)
@@ -5498,10 +5501,11 @@ mod tests {
         let helper = create(&manager, "C:/helper", Some("helper"));
         put_live_session_at(&manager, helper.id, "C:/live/helper");
 
-        assert!(
+        assert_eq!(
             manager
                 .try_reparent_agent(helper.id, Some(lead.id))
                 .expect("save succeeds"),
+            crate::profile::Reparent::Moved,
             "premise"
         );
         assert!(
@@ -7385,9 +7389,12 @@ mod tests {
             manager.try_rename_agent(helper.id, Some("renamed".into())),
             Ok(RenameOutcome::Renamed(name)) if name == "renamed"
         ));
-        assert!(manager
-            .try_reparent_agent(helper.id, Some(lead.id))
-            .expect("saved"));
+        assert_eq!(
+            manager
+                .try_reparent_agent(helper.id, Some(lead.id))
+                .expect("saved"),
+            crate::profile::Reparent::Moved
+        );
         assert!(manager
             .try_set_agent_auto_restore(helper.id, true)
             .expect("saved"));

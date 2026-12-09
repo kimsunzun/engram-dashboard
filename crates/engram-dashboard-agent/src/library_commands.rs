@@ -2492,7 +2492,11 @@ mod tests {
         fn rename_agent(&self, _: AgentId, _: Option<String>) -> Result<RenameOutcome, PtyError> {
             unreachable!("not a library call")
         }
-        fn reparent_agent(&self, _: AgentId, _: Option<AgentId>) -> Result<bool, PtyError> {
+        fn reparent_agent(
+            &self,
+            _: AgentId,
+            _: Option<AgentId>,
+        ) -> Result<crate::profile::Reparent, PtyError> {
             unreachable!("not a library call")
         }
         fn set_workspace(&self, _: AgentId, _: &str) -> Result<WorkspaceSet, WorkspaceRefusal> {

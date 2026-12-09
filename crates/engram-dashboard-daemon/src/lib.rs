@@ -407,6 +407,11 @@ impl ProfileStore for DirectoryRingingStore {
     fn status(&self) -> engram_dashboard_agent::profile::StoreStatus {
         self.inner.status()
     }
+
+    // ADR-0485: without this the registry treats the kept agents as absent and clears the links that point at them.
+    fn kept_agents(&self) -> Vec<engram_dashboard_agent::profile::KeptAgent> {
+        self.inner.kept_agents()
+    }
 }
 
 /// The parts the usage service receives from outside the assembly — production has the real ones ([`build_daemon_wiring`]), the test server 0 probers.
@@ -1336,6 +1341,64 @@ mod tests {
             "the save rang"
         );
         assert!(store.load().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ADR-0485: the production store wrapper passes the kept agents through — a known child of an agent of a kind this build does
+    ///   not read keeps its `parent_id` in the file across a save. A wrapper that dropped `kept_agents` would leave the registry
+    ///   treating that parent as absent, and the save would clear the link.
+    #[test]
+    fn the_ringing_store_carries_the_kept_agents_to_the_registry() {
+        use engram_dashboard_agent::profile::{
+            AgentCommand, AgentProfile, KeptAgent, ProfileRegistry,
+        };
+
+        let dir = std::env::temp_dir().join(format!("engram-ring-kept-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let future = uuid::Uuid::new_v4();
+        let mut kid = AgentProfile::new(
+            "kid".into(),
+            AgentCommand::Shell {
+                program: "cmd.exe".into(),
+                args: vec![],
+            },
+            dir.clone(),
+            vec![],
+            false,
+        );
+        kid.parent_id = Some(future);
+        let file = serde_json::json!({
+            "schema_version": 1,
+            "profiles": [
+                kid,
+                { "id": future, "parent_id": null, "command": { "kind": "NoSuchBackend" } },
+            ]
+        });
+        std::fs::write(
+            dir.join(engram_dashboard_agent::persistence::PROFILES_FILE),
+            file.to_string(),
+        )
+        .unwrap();
+        let store = Arc::new(DirectoryRingingStore {
+            inner: FileProfileStore::new(dir.clone()),
+            bell: link::peer::directory::DirectoryBell::new(),
+        });
+        let registry = ProfileRegistry::new(store.clone());
+        assert_eq!(
+            store.kept_agents(),
+            vec![KeptAgent {
+                id: future,
+                parent_id: None
+            }]
+        );
+
+        registry.update_with(kid.id, |p| p.auto_restore = true);
+        let saved = FileProfileStore::new(dir.clone()).load();
+        assert_eq!(
+            saved.iter().find(|p| p.id == kid.id).unwrap().parent_id,
+            Some(future),
+            "the save kept the link to the kept agent"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

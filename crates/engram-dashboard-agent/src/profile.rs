@@ -35,8 +35,10 @@ pub enum AgentOutputFormat {
 ///   `protocol::AgentSpawnCommand`;
 /// frontend mirror = the same-named type in `src/api/types.ts`.
 ///
-/// A new variant makes an older build treat agent-profiles.json as damaged — it copies it to .corrupt and overwrites it with an
-///   empty list on first save; bump the PROFILES schema_version so an older build refuses instead (persistence/mod.rs, ADR-0291).
+/// A new variant needs no PROFILES `schema_version` bump: a build with the entry-by-entry read keeps a profile of a kind it does not
+///   know as read and writes it back (persistence/mod.rs); builds without that rule are older than the profile file. Add its tag to
+///   [`AgentCommand::KINDS`].
+// ADR-0485
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum AgentCommand {
@@ -64,6 +66,13 @@ pub enum AgentCommand {
         #[serde(default)]
         output_format: AgentOutputFormat,
     },
+}
+
+impl AgentCommand {
+    /// The `kind` tags this build reads — the profile store keeps an entry with any other string tag as read instead of judging the
+    ///   file damaged.
+    // ADR-0485
+    pub const KINDS: &'static [&'static str] = &["Claude", "Shell", "Codex"];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -396,11 +405,27 @@ pub enum StoreStatus {
     Refusing(Refusal),
 }
 
+/// The stored links of a profile the store keeps as read because this build does not know its kind — it takes part in the hierarchy
+///   rules but is never shown or changed.
+// ADR-0485
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptAgent {
+    pub id: AgentId,
+    pub parent_id: Option<AgentId>,
+}
+
 pub trait ProfileStore: Send + Sync + 'static {
     /// Saves the whole snapshot atomically. The implementation logs the failure — the caller only branches the flow on `Err`.
     fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError>;
     /// Loaded once at boot. Empty list if missing, damaged or refused.
     fn load(&self) -> Vec<AgentProfile>;
+    /// The links of the entries the last [`Self::load`] kept as read (a kind this build does not know) — asked once, right after it.
+    ///   Default = none. ★A store wrapping another must pass this through★, or the registry treats those agents as absent and clears
+    ///   the links that point at them.
+    // ADR-0485
+    fn kept_agents(&self) -> Vec<KeptAgent> {
+        Vec::new()
+    }
     /// Default = always usable (a store that never refuses).
     fn status(&self) -> StoreStatus {
         StoreStatus::Writable
@@ -418,17 +443,24 @@ pub trait ProfileStore: Send + Sync + 'static {
 /// reviving a parent deleted in between; validating only in reparent would let these paths persist cycles and dangling references.
 ///
 /// **Idempotent**: an already-valid forest trips no rule; running it twice gives the same result.
-fn normalize_hierarchy(map: &mut HashMap<AgentId, AgentProfile>) {
+///
+/// Kept agents (`kept`) count with their stored links — a known child of a kept root is not dangling, a known agent under a kept child
+///   is two levels deep, a known agent with a kept child is a parent — but only known agents are changed.
+// ADR-0485
+fn normalize_hierarchy(map: &mut ProfileMap, kept: &KeptLinks) {
     // The decision is based on the pre-change snapshot (so a clear within the same pass does not pollute the decision of other nodes).
     // Mixing has_own_parent (= a child) and is_a_parent (= a node that has children) would misdetect normal children.
-    let existing: std::collections::HashSet<AgentId> = map.keys().copied().collect();
-    let has_own_parent: std::collections::HashSet<AgentId> = map
-        .values()
-        .filter(|p| p.parent_id.is_some())
-        .map(|p| p.id)
+    let links = || {
+        map.values()
+            .map(|p| (p.id, p.parent_id))
+            .chain(kept.iter().map(|(&id, &parent)| (id, parent)))
+    };
+    let existing: HashSet<AgentId> = links().map(|(id, _)| id).collect();
+    let has_own_parent: HashSet<AgentId> = links()
+        .filter(|(_, parent)| parent.is_some())
+        .map(|(id, _)| id)
         .collect();
-    let is_a_parent: std::collections::HashSet<AgentId> =
-        map.values().filter_map(|p| p.parent_id).collect();
+    let is_a_parent: HashSet<AgentId> = links().filter_map(|(_, parent)| parent).collect();
 
     let mut clear: Vec<AgentId> = Vec::new();
     for p in map.values() {
@@ -477,6 +509,9 @@ fn normalize_hierarchy(map: &mut HashMap<AgentId, AgentProfile>) {
 // ADR-0291 R17 (D2 · E1)
 pub struct ProfileRegistry {
     profiles: Mutex<Profiles>,
+    /// The stored `(id, parent_id)` of the agents the store kept as read at load — read-only for the whole run.
+    // ADR-0485
+    kept: KeptLinks,
     store: Arc<dyn ProfileStore>,
     /// How many takes of the registry lock found it held — tests observe a waiter.
     #[cfg(test)]
@@ -484,6 +519,7 @@ pub struct ProfileRegistry {
 }
 
 type ProfileMap = HashMap<AgentId, AgentProfile>;
+type KeptLinks = HashMap<AgentId, Option<AgentId>>;
 
 /// The registry and its save state — kept under one lock (every place that sets and clears them is inside a change path holding that lock).
 struct Profiles {
@@ -500,8 +536,14 @@ impl ProfileRegistry {
     pub fn new(store: Arc<dyn ProfileStore>) -> Self {
         let loaded = store.load();
         let map = loaded.into_iter().map(|p| (p.id, p)).collect();
+        let kept = store
+            .kept_agents()
+            .into_iter()
+            .map(|k| (k.id, k.parent_id))
+            .collect();
         Self {
             profiles: Mutex::new(Profiles { map, dirty: false }),
+            kept,
             store,
             #[cfg(test)]
             lock_blocked: std::sync::atomic::AtomicUsize::new(0),
@@ -531,7 +573,7 @@ impl ProfileRegistry {
     fn mutate<R>(&self, f: impl FnOnce(&mut ProfileMap) -> R) -> R {
         let mut guard = self.lock();
         let result = f(&mut guard.map);
-        normalize_hierarchy(&mut guard.map);
+        normalize_hierarchy(&mut guard.map, &self.kept);
         // ADR-0071 · ADR-0207
         self.persist(&mut guard);
         result
@@ -544,7 +586,7 @@ impl ProfileRegistry {
         let mut guard = self.lock();
         let changed = f(&mut guard.map);
         if changed {
-            normalize_hierarchy(&mut guard.map);
+            normalize_hierarchy(&mut guard.map, &self.kept);
         }
         // The pending change is not deferred until the next save 「with a change」.
         // ADR-0291 (D2)
@@ -595,7 +637,7 @@ impl ProfileRegistry {
         profiles: &mut Profiles,
         mut draft: ProfileMap,
     ) -> Result<(), StoreError> {
-        normalize_hierarchy(&mut draft);
+        normalize_hierarchy(&mut draft, &self.kept);
         self.store.save(&snapshot(&draft))?;
         profiles.map = draft;
         profiles.dirty = false;
@@ -614,12 +656,40 @@ impl ProfileRegistry {
         self.store.status()
     }
 
+    /// The stored profiles as they are — for write-back paths (a snapshot that goes back through `upsert`/`update_with`). An outbound
+    ///   view reads [`Self::list_presented`].
     pub fn list(&self) -> Vec<AgentProfile> {
         self.lock().map.values().cloned().collect()
     }
 
+    /// The stored profile as it is — for write-back paths; an outbound view reads [`Self::get_presented`].
     pub fn get(&self, id: AgentId) -> Option<AgentProfile> {
         self.lock().map.get(&id).cloned()
+    }
+
+    /// [`Self::list`] as every outbound view shows it ([`Self::present`]).
+    // ADR-0485
+    pub fn list_presented(&self) -> Vec<AgentProfile> {
+        self.list().into_iter().map(|p| self.present(p)).collect()
+    }
+
+    /// [`Self::get`] as every outbound view shows it ([`Self::present`]).
+    // ADR-0485
+    pub fn get_presented(&self, id: AgentId) -> Option<AgentProfile> {
+        self.get(id).map(|p| self.present(p))
+    }
+
+    /// The one projection for outbound use: a stored `parent_id` that names a kept agent becomes `None`, so no view carries a parent it
+    ///   cannot show (ADR-0072). The stored link stays for the build that knows that agent.
+    // ADR-0485
+    fn present(&self, mut profile: AgentProfile) -> AgentProfile {
+        if profile
+            .parent_id
+            .is_some_and(|parent| self.kept.contains_key(&parent))
+        {
+            profile.parent_id = None;
+        }
+        profile
     }
 
     pub fn restorable(&self) -> Vec<AgentProfile> {
@@ -795,7 +865,7 @@ impl ProfileRegistry {
 
     /// Sets/clears the tree parent (ADR-0072 — reparent). `Some(pid)` makes child_id a child of pid, `None` promotes to root. All
     ///   validation inside **one critical
-    /// section (try_mutate)**; persists and returns `true` only on success, otherwise no-op and `false`.
+    /// section (try_mutate)**; persists and returns [`Reparent::Moved`] only on success, otherwise no-op and a refusal.
     ///
     /// **One-level nesting rule (cycle prevention):** child must exist. `Some(pid)`: ① pid exists ② `pid != child_id` ③ child is not
     ///   currently anyone's parent ④ pid is itself
@@ -805,15 +875,19 @@ impl ProfileRegistry {
     ///   where concurrent reparent/delete would
     /// leak cycles and orphans (ADR-0071 lock discipline).
     ///
-    /// The entry with a caller — a save is attempted even on a rule violation (`Ok(false)`).
+    /// Kept agents count with their stored links: a child that has only kept children is refused with
+    ///   [`Reparent::RefusedForKeptChildren`]; a kept agent is never moved and is not a parent to move under (the generic refusal).
+    ///
+    /// The entry with a caller — a save is attempted even on a rule violation (`Ok(Reparent::Refused…)`).
     // ADR-0072
     // ADR-0291 R17
+    // ADR-0485
     pub fn try_reparent(
         &self,
         child_id: AgentId,
         parent_id: Option<AgentId>,
-    ) -> Result<bool, StoreError> {
-        self.try_mutate(|m| reparent_one_level(m, child_id, parent_id))
+    ) -> Result<Reparent, StoreError> {
+        self.try_mutate(|m| reparent_one_level(m, &self.kept, child_id, parent_id))
     }
 
     pub fn update_with(&self, id: AgentId, f: impl FnOnce(&mut AgentProfile)) -> bool {
@@ -1357,30 +1431,57 @@ fn remove_promoting_children(m: &mut ProfileMap, id: AgentId) {
     }
 }
 
-fn reparent_one_level(m: &mut ProfileMap, child_id: AgentId, parent_id: Option<AgentId>) -> bool {
+fn reparent_one_level(
+    m: &mut ProfileMap,
+    kept: &KeptLinks,
+    child_id: AgentId,
+    parent_id: Option<AgentId>,
+) -> Reparent {
     if !m.contains_key(&child_id) {
-        return false;
+        return Reparent::Refused;
     }
     if let Some(pid) = parent_id {
         if pid == child_id {
-            return false;
+            return Reparent::Refused;
         }
         match m.get(&pid) {
             Some(parent) if parent.parent_id.is_none() => {}
-            _ => return false,
+            _ => return Reparent::Refused,
         }
         if m.values().any(|p| p.parent_id == Some(child_id)) {
-            return false;
+            return Reparent::Refused;
+        }
+        // ADR-0485: a kept child makes it a parent too — no B → A → H chain.
+        if kept.values().any(|&parent| parent == Some(child_id)) {
+            return Reparent::RefusedForKeptChildren;
         }
     }
     match m.get_mut(&child_id) {
         Some(c) => {
             c.parent_id = parent_id;
-            true
+            Reparent::Moved
         }
-        None => false,
+        None => Reparent::Refused,
     }
 }
+
+/// The answer of [`ProfileRegistry::try_reparent`] when the store saved.
+// ADR-0485
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reparent {
+    Moved,
+    /// A one-level rule refused it (child or parent missing, self-parent, the parent is not a root, the child has a child this build
+    ///   shows) — each route keeps its own sentence for these.
+    Refused,
+    /// Refused only because every child of the moved agent is a kept agent — the routes answer [`KEPT_CHILDREN_REFUSAL`].
+    RefusedForKeptChildren,
+}
+
+/// The refusal text of [`Reparent::RefusedForKeptChildren`] on every route (bus `agent.move`, WebSocket `ReparentProfile`) — without it
+///   the caller sees a root with no children refused for no visible reason.
+// ADR-0485
+pub const KEPT_CHILDREN_REFUSAL: &str =
+    "This agent has child agents with backend kinds this version cannot show.";
 
 fn update_present(m: &mut ProfileMap, id: AgentId, f: impl FnOnce(&mut AgentProfile)) -> bool {
     match m.get_mut(&id) {
@@ -2233,6 +2334,195 @@ mod tests {
             .expect("save succeeds"));
     }
 
+    // ── Kept agents — entries of kinds this build does not read (ADR-0485) ──────────────────
+
+    /// The known kind tags are exactly the serde tags of the variants — the exhaustive match fails to compile on a new variant, and
+    ///   the serialized tag must be in [`AgentCommand::KINDS`].
+    // ADR-0485
+    #[test]
+    fn the_known_kind_tags_are_the_serde_variant_tags() {
+        fn tag(command: &AgentCommand) -> &'static str {
+            match command {
+                AgentCommand::Claude { .. } => "Claude",
+                AgentCommand::Shell { .. } => "Shell",
+                AgentCommand::Codex { .. } => "Codex",
+            }
+        }
+        let each = [
+            AgentCommand::Claude {
+                extra_args: vec![],
+                output_format: AgentOutputFormat::Terminal,
+            },
+            AgentCommand::Shell {
+                program: "p".into(),
+                args: vec![],
+            },
+            AgentCommand::Codex {
+                extra_args: vec![],
+                output_format: AgentOutputFormat::Terminal,
+            },
+        ];
+        let serialized: Vec<String> = each
+            .iter()
+            .map(|c| {
+                let kind = serde_json::to_value(c).unwrap()["kind"].clone();
+                assert_eq!(kind, tag(c), "{c:?}");
+                kind.as_str().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(serialized, AgentCommand::KINDS);
+    }
+
+    /// A store holding `kept` as the links of entries it keeps as read.
+    #[derive(Default)]
+    struct KeptStore {
+        saved: Mutex<Vec<AgentProfile>>,
+        kept: Vec<KeptAgent>,
+    }
+    impl ProfileStore for KeptStore {
+        fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError> {
+            *self.saved.lock().unwrap() = profiles.to_vec();
+            Ok(())
+        }
+        fn load(&self) -> Vec<AgentProfile> {
+            self.saved.lock().unwrap().clone()
+        }
+        fn kept_agents(&self) -> Vec<KeptAgent> {
+            self.kept.clone()
+        }
+    }
+
+    fn kept_store(known: Vec<AgentProfile>, kept: Vec<KeptAgent>) -> Arc<KeptStore> {
+        Arc::new(KeptStore {
+            saved: Mutex::new(known),
+            kept,
+        })
+    }
+
+    fn saved_parent(store: &KeptStore, id: AgentId) -> Option<AgentId> {
+        store
+            .saved
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|p| p.id == id)
+            .expect("saved")
+            .parent_id
+    }
+
+    /// A known child of a kept root keeps its stored link across saves, and every presented read shows it at the root.
+    // ADR-0485
+    #[test]
+    fn a_known_child_of_a_kept_parent_keeps_its_link_and_is_presented_at_the_root() {
+        let hidden = Uuid::new_v4();
+        let mut child = sample();
+        child.parent_id = Some(hidden);
+        let cid = child.id;
+        let store = kept_store(
+            vec![child],
+            vec![KeptAgent {
+                id: hidden,
+                parent_id: None,
+            }],
+        );
+        let reg = ProfileRegistry::new(store.clone());
+
+        reg.upsert(sample());
+        assert_eq!(
+            saved_parent(&store, cid),
+            Some(hidden),
+            "the stored link is kept on save"
+        );
+        assert_eq!(
+            reg.get(cid).unwrap().parent_id,
+            Some(hidden),
+            "the raw read is the stored link"
+        );
+        assert_eq!(reg.get_presented(cid).unwrap().parent_id, None);
+        let presented = reg.list_presented();
+        assert_eq!(
+            presented.iter().find(|p| p.id == cid).unwrap().parent_id,
+            None
+        );
+    }
+
+    /// Moving visible root A whose only child H is kept under root B is refused with its own reason — no B → A → H chain; A keeps its
+    ///   root place on save. With a visible child too, it is the generic refusal.
+    // ADR-0485
+    #[test]
+    fn moving_a_root_whose_only_children_are_kept_is_refused_for_the_kept_children() {
+        let a = sample();
+        let b = sample();
+        let (aid, bid) = (a.id, b.id);
+        let hidden = KeptAgent {
+            id: Uuid::new_v4(),
+            parent_id: Some(aid),
+        };
+        let store = kept_store(vec![a, b], vec![hidden]);
+        let reg = ProfileRegistry::new(store.clone());
+
+        assert_eq!(
+            reg.try_reparent(aid, Some(bid)).expect("save succeeds"),
+            Reparent::RefusedForKeptChildren
+        );
+        assert_eq!(reg.get(aid).unwrap().parent_id, None);
+        assert_eq!(
+            saved_parent(&store, aid),
+            None,
+            "A keeps its root place on save"
+        );
+
+        let visible = sample();
+        let vid = visible.id;
+        reg.upsert(visible);
+        assert_eq!(
+            reg.try_reparent(vid, Some(aid)).expect("save succeeds"),
+            Reparent::Moved
+        );
+        assert_eq!(
+            reg.try_reparent(aid, Some(bid)).expect("save succeeds"),
+            Reparent::Refused,
+            "a child this build shows explains the refusal by itself"
+        );
+    }
+
+    /// A known agent under a kept child is two levels deep — its link is cleared on save. A kept agent is not a parent to move under.
+    // ADR-0485
+    #[test]
+    fn a_known_agent_under_a_kept_child_is_cleared_and_a_kept_agent_is_no_parent_to_move_under() {
+        let a = sample();
+        let aid = a.id;
+        let hidden = KeptAgent {
+            id: Uuid::new_v4(),
+            parent_id: Some(aid),
+        };
+        let mut c = sample();
+        c.parent_id = Some(hidden.id);
+        let cid = c.id;
+        let store = kept_store(vec![a, c], vec![hidden]);
+        let reg = ProfileRegistry::new(store.clone());
+
+        reg.upsert(sample());
+        assert_eq!(saved_parent(&store, cid), None);
+        assert_eq!(saved_parent(&store, aid), None);
+
+        let root_hidden = Uuid::new_v4();
+        let store = kept_store(
+            vec![sample()],
+            vec![KeptAgent {
+                id: root_hidden,
+                parent_id: None,
+            }],
+        );
+        let reg = ProfileRegistry::new(store.clone());
+        let id = reg.list()[0].id;
+        assert_eq!(
+            reg.try_reparent(id, Some(root_hidden))
+                .expect("save succeeds"),
+            Reparent::Refused
+        );
+    }
+
     // ── Tree hierarchy reparent (ADR-0072) ────────────────────────────────────────────
 
     #[test]
@@ -2245,7 +2535,10 @@ mod tests {
         reg.upsert(parent);
         reg.upsert(child);
 
-        assert!(reg.try_reparent(cid, Some(pid)).expect("save succeeds"));
+        assert_eq!(
+            reg.try_reparent(cid, Some(pid)).expect("save succeeds"),
+            Reparent::Moved
+        );
         assert_eq!(reg.get(cid).unwrap().parent_id, Some(pid));
         let disk = store.load();
         let persisted_child = disk.iter().find(|p| p.id == cid).unwrap();
@@ -2261,7 +2554,10 @@ mod tests {
         reg.upsert(parent);
         reg.upsert(child);
         reg.try_reparent(cid, Some(pid)).expect("save succeeds");
-        assert!(reg.try_reparent(cid, None).expect("save succeeds"));
+        assert_eq!(
+            reg.try_reparent(cid, None).expect("save succeeds"),
+            Reparent::Moved
+        );
         assert_eq!(reg.get(cid).unwrap().parent_id, None);
     }
 
@@ -2271,8 +2567,9 @@ mod tests {
         let p = sample();
         let id = p.id;
         reg.upsert(p);
-        assert!(
-            !reg.try_reparent(id, Some(id)).expect("save succeeds"),
+        assert_eq!(
+            reg.try_reparent(id, Some(id)).expect("save succeeds"),
+            Reparent::Refused,
             "self-parent is refused"
         );
         assert_eq!(reg.get(id).unwrap().parent_id, None);
@@ -2284,9 +2581,10 @@ mod tests {
         let child = sample();
         let cid = child.id;
         reg.upsert(child);
-        assert!(
-            !reg.try_reparent(cid, Some(Uuid::new_v4()))
+        assert_eq!(
+            reg.try_reparent(cid, Some(Uuid::new_v4()))
                 .expect("save succeeds"),
+            Reparent::Refused,
             "specifying a missing parent is refused"
         );
         assert_eq!(reg.get(cid).unwrap().parent_id, None);
@@ -2298,9 +2596,10 @@ mod tests {
         let parent = sample();
         let pid = parent.id;
         reg.upsert(parent);
-        assert!(
-            !reg.try_reparent(Uuid::new_v4(), Some(pid))
+        assert_eq!(
+            reg.try_reparent(Uuid::new_v4(), Some(pid))
                 .expect("save succeeds"),
+            Reparent::Refused,
             "a missing child is refused"
         );
     }
@@ -2315,9 +2614,13 @@ mod tests {
         reg.upsert(a);
         reg.upsert(b);
         reg.upsert(c);
-        assert!(reg.try_reparent(bid, Some(aid)).expect("save succeeds"));
-        assert!(
-            !reg.try_reparent(aid, Some(cid)).expect("save succeeds"),
+        assert_eq!(
+            reg.try_reparent(bid, Some(aid)).expect("save succeeds"),
+            Reparent::Moved
+        );
+        assert_eq!(
+            reg.try_reparent(aid, Some(cid)).expect("save succeeds"),
+            Reparent::Refused,
             "a node with children cannot become a child (one level)"
         );
         assert_eq!(reg.get(aid).unwrap().parent_id, None);
@@ -2333,9 +2636,13 @@ mod tests {
         reg.upsert(a);
         reg.upsert(b);
         reg.upsert(c);
-        assert!(reg.try_reparent(bid, Some(aid)).expect("save succeeds"));
-        assert!(
-            !reg.try_reparent(cid, Some(bid)).expect("save succeeds"),
+        assert_eq!(
+            reg.try_reparent(bid, Some(aid)).expect("save succeeds"),
+            Reparent::Moved
+        );
+        assert_eq!(
+            reg.try_reparent(cid, Some(bid)).expect("save succeeds"),
+            Reparent::Refused,
             "specifying a child is refused when the parent has a parent (one level)"
         );
         assert_eq!(reg.get(cid).unwrap().parent_id, None);
@@ -2453,7 +2760,10 @@ mod tests {
         let (pid, cid) = (parent.id, child.id);
         reg.upsert(parent);
         reg.upsert(child);
-        assert!(reg.try_reparent(cid, Some(pid)).expect("save succeeds"));
+        assert_eq!(
+            reg.try_reparent(cid, Some(pid)).expect("save succeeds"),
+            Reparent::Moved
+        );
         reg.try_rename(cid, Some("x".into()))
             .expect("save succeeds");
         reg.try_rename(pid, Some("y".into()))
@@ -2522,7 +2832,10 @@ mod tests {
         assert_eq!(stale_snapshot.display_name, None);
 
         // In between, another connection commits a reparent + rename.
-        assert!(reg.try_reparent(cid, Some(rid)).expect("save succeeds"));
+        assert_eq!(
+            reg.try_reparent(cid, Some(rid)).expect("save succeeds"),
+            Reparent::Moved
+        );
         assert!(reg
             .try_rename(cid, Some("live".into()))
             .expect("save succeeds"));
@@ -3347,7 +3660,10 @@ mod tests {
         let parent = sample();
         let parent_id = parent.id;
         reg.try_upsert(parent).unwrap();
-        assert!(reg.try_reparent(id, Some(parent_id)).unwrap());
+        assert_eq!(
+            reg.try_reparent(id, Some(parent_id)).unwrap(),
+            Reparent::Moved
+        );
         assert!(reg.try_rename(id, Some("name".into())).unwrap());
         assert!(!reg.try_rename(Uuid::new_v4(), None).unwrap());
         assert!(reg.try_update_with(id, |p| p.auto_restore = false).unwrap());

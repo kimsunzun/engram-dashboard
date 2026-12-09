@@ -1946,8 +1946,7 @@ fn is_git_folder(path: &Path) -> bool {
 }
 
 /// Replaces `file` with `bytes`: a fresh base temp name beside it made create-new (a taken name — a file or a link
-/// planted there — draws another, never opened), filled and synced, then renamed over `file`. Not base
-/// `write_atomic`, whose temp open follows a link already at the temp name.
+/// planted there — draws another, never opened), filled and synced, then renamed over `file`.
 fn replace_file(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut made = None;
     for _ in 0..DRAWS {

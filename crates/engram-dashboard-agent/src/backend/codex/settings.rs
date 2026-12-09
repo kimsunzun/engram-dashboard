@@ -807,6 +807,8 @@ mod tests {
             r"C:\Work\a^b",
             r"C:\Work\a|b",
             r"C:\Work\a<b>",
+            r"C:\Work\a<b",
+            r"C:\Work\a>b",
             r"D:\%USERNAME% Projects",
             r"C:\%A%\b",
             r#"D:\a b"&calc"#,
