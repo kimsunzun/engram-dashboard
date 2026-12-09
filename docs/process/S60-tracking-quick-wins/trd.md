@@ -39,15 +39,23 @@ No crate or package is added or removed. No wire or protocol change.
 ### T-33 — tolerant roster read (user decision 2026-12-10)
 - **Skip rule:** an entry is skipped only when `command.kind` is a string that is not one of this build's `AgentCommand` tags. An entry with a known kind that fails to deserialize, or with no string kind, keeps today's rule (the whole file is damaged and copied aside before the first save). The list of known tags lives next to `AgentCommand` (`profile.rs`), and a test pins it to the serde variants.
 - **Kept entries:** the raw JSON values from the load the registry came from (the first load, same rule as `Claim`), in file order. Every save writes the registry's entries, then the kept ones. Nothing edits them. A load refusal (newer edition, unreadable) is unchanged and keeps nothing.
-- **Hierarchy:** `normalize_hierarchy` (`profile.rs`) takes the kept ids as existing parents. A known child whose stored `parent_id` names a kept agent is never cleared on save. A kept agent's own `parent_id` is not evaluated and never changed.
-- **The view:** in the listing given to the UI, such a child shows at the root. Its stored `parent_id` is unchanged. The render invariant ("no dangling parent reference", `profile.rs` `try_remove` doc, ADR-0072) holds for the view. A test pins both the file and the view.
+- **Hierarchy:** kept agents take part in every hierarchy rule with their own `(id, parent_id)` as read, and are never changed. The rules are `normalize_hierarchy` (dangling, self-parent, two-level, `node_is_parent`) and `reparent_one_level` (parent must be a root, the moved node must have no children).
+  - A known child whose stored `parent_id` names a kept agent is not dangling, so it is never cleared on save.
+  - A known node with a kept child counts as a parent. So moving visible root A that has kept child H under B is refused (no B → A → H chain; ADR-0072 one level).
+  - A kept agent's own link is left alone even when a rule would clear it, for example when its known parent is deleted. The build that knows its kind normalizes it.
+  - The registry gets the kept `(id, parent_id)` pairs from the store at load. They feed the rules as an extra read-only input to the internal map.
+- **One projection point for the view:** `ProfileRegistry` gets one function that presents a profile for outbound use: a stored `parent_id` that names a kept agent becomes `None`. The registry's presented reads (a presented `list`/`get`) apply it. Every outbound route reads through them:
+  - the daemon wire profile (`connection_core.rs` `profile_to_wire` / `core_profiles_to_wire` callers)
+  - the manager roster (`manager.rs` `roster`, live and asleep rows), which feeds the `agent.list` reply (`commands.rs` `verb_list`) and the move-refusal read (`commands.rs` reparent's `gone` check).
+  The raw `list`/`get` stay for the write-back paths, so a snapshot round trip (spawn reinsertion, `upsert`/`update_with`) never clears the stored link. The render invariant ("no dangling parent reference", `profile.rs` `try_remove` doc, ADR-0072) holds for every outbound view.
 - **Shape check:** `list_shape` and `read_list` share the rule (ADR-0291 R7 D1). A file whose only problem is unknown kinds is `Usable`, not damaged.
 - **Log:** one WARN at load names the count and the unknown kinds (kind tags only, no field values, so no env leaks). There is no lasting signal (fork F2).
 - **Comment drift:** `profile.rs` says "a new variant ... bump the PROFILES schema_version". That changes in the same commit: a new variant no longer needs a bump for builds with this fix; builds without it are older than the file.
 - **Accepted, out of scope:** a new value in another enum inside a known kind (`output_format`, `restart_policy`) still fails the whole load. Duplicate names can arise because an older build cannot see kept agents.
 - **Tests:**
   - an unknown-kind file loads the known entries, and save round-trips the unknown entry (equal as a JSON value) with no `.corrupt` copy
-  - a known child of a kept parent keeps its `parent_id` in the file and shows at the root in the view
+  - a known child of a kept parent keeps its `parent_id` in the file, and shows at the root in both the wire profile and an actual `agent.list` reply
+  - moving visible root A that has kept child H under B is refused (`reparent_one_level`), and `normalize_hierarchy` keeps H's link and A's root place on save
   - the existing `a_file_with_one_unreadable_item_is_corrupt_and_copied_aside_before_the_first_save` keeps its intent with a different breakage (a known kind with a bad field).
 
 ### T-97 — one stopping latch per daemon (matches ADR-0350 decision 4, no ADR change)
@@ -113,7 +121,7 @@ Rows from `.claude/skill-bindings/qa.md` 「돌릴 것 표」 and the local lane
 
 | Unit | Rows hit | Runs |
 |---|---|---|
-| U1 | Rust source (base, platform, agent) · claude + codex lane paths (`platform/src/shell.rs`; codex: `backend/codex/**`, `tests/codex_launch_live.rs`) | full regression · claude lane · codex lane (AC6: check for `engram-live-l5-*` leftovers) · mutation checks: T-33 unknown-kind test, T-33 kept-parent test, T-124 planted-temp test, T-124 draws-exhausted kind |
+| U1 | Rust source (base, platform, agent) · claude + codex lane paths (`platform/src/shell.rs`; codex: `backend/codex/**`, `tests/codex_launch_live.rs`) | full regression · claude lane · codex lane (AC6: check for `engram-live-l5-*` leftovers) · mutation checks: T-33 unknown-kind test, T-33 kept-parent test (raw read instead of the presented read on one route), T-33 kept-child move refusal, T-124 planted-temp test, T-124 draws-exhausted kind |
 | U2 | Rust source · `Cargo.toml`/`Cargo.lock` · claude + codex lane paths (`tests/launch_kits_live.rs`, `daemon/src/lib.rs`) | full regression · claude lane · codex lane · mutation checks: T-97 factory test (one latch per core again), T-97 latch-before-force order, T-168 no-UI decision |
 | U3 | Rust source (asset-library) · claude + codex lane paths (`asset-library/src/**`) | full regression · claude lane · codex lane · mutation checks: T-123 re-check test, T-126 (1) (the new test catches a broken range keep), T-129 (11), T-130 (11) (the two mutants that survived before must now be caught) |
 | U4 | Frontend (`src/**`) → GUI on · "other" (workflow files) | full regression · GUI: tree rename in the real app (caret kept while typing). Korean IME composition goes to `docs/unverified-tests.md` as a user row. Mutation check: the T-113 vitest with the renderer re-inlined. T-158: CI run after push + cross-platform probe (+ the first `pages.yml` run on master) |
@@ -124,7 +132,7 @@ Rows from `.claude/skill-bindings/qa.md` 「돌릴 것 표」 and the local lane
 ## 6. ADRs to file (after the PRD+TRD review, before coding)
 
 1. **ADR (amends ADR-0291 R12):** every atomic writer creates its temp new and draws another name on a collision. A taken name is never opened. Running out of draws is an error distinct from `AlreadyExists` (T-124).
-2. **ADR (new; relates to ADR-0291 R7, ADR-0314 decision 5, ADR-0398, ADR-0072):** the profile file is read entry by entry. An entry of an unknown `command.kind` is skipped and written back unchanged, and counts as an existing parent; its known children show at the root in the view. A new `AgentCommand` variant needs no `schema_version` bump. Only builds with this rule are protected. Accepted limits: new values of other enums, duplicate names (T-33, user decision 2026-12-10).
+2. **ADR (new; relates to ADR-0291 R7, ADR-0314 decision 5, ADR-0398, ADR-0072):** the profile file is read entry by entry. An entry of an unknown `command.kind` is skipped and written back unchanged. It takes part in every one-level hierarchy rule with its stored links (ADR-0072) but is never changed. One registry projection presents a known child of a kept agent as root on every outbound route. A new `AgentCommand` variant needs no `schema_version` bump. Only builds with this rule are protected. Accepted limits: new values of other enums, duplicate names (T-33, user decision 2026-12-10).
 3. **ADR (one line, amends ADR-0352):** the single-instance guard lasts for `run()`'s life, and the in-flight create window is a known gap (T-98).
 
 No ADR for T-97 (it matches ADR-0350 decision 4), T-168 (ADR-0447 unchanged), T-123, T-92, T-152, T-158, T-113 or T-54a.
