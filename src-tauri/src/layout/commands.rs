@@ -42,8 +42,8 @@ use super::target::{self, LocateError, Place, Target};
 use super::tree;
 use super::window_arg::{self, WindowArgError};
 use super::window_ctl::{
-    self, Activation, Applied, CloseOutcome, ShowAll, WindowAction, WindowControl, WindowCtlError,
-    QUITTING,
+    self, Activation, Applied, CloseOutcome, HideOrigin, ShowAll, UnloadAll, WindowAction,
+    WindowControl, WindowCtlError, QUITTING,
 };
 use super::{
     AgentSpawner, LabelSource, LayoutEvents, LayoutState, SettingsTabId, SlotContent, SplitDir,
@@ -74,13 +74,14 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 //   `settings_tab`, and `settings.open` joins the table (ADR-0462).
 // Generation 29: the slot kind `Peers` leaves `SlotContentKind` and the row `SlotKind` (ADR-0060 — a saved one is unknown content).
 // Generation 30: the `settings.open` answer gains `pending` (a reused window waiting for its first paint is not raised — ADR-0462).
+// Generation 31: `window.unloadAll` joins (Close windows); `restore.answer` accept is CONFLICT while the UI is still opening (ADR-0460).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 30;
+    catalog_version: 31;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -401,6 +402,18 @@ declare_commands! {
     "window.showAll" => args WindowShowAllArgs {} -> ok WindowShowAllOk {
         focused: bool,
         ui: String,
+    } errors [CONFLICT, TIMEOUT];
+
+    // ADR-0460
+    /// Closes every Engram window and frees their memory, while the tray, the daemon and the agents keep running. The layout is kept: window.showAll
+    /// opens the same windows again. state = unloading (the windows are closing — this call started it, or closed what was left) · absent (no UI is open).
+    /// What a window holds only on screen (an unsent draft) is lost, as on quit.
+    /// CONFLICT → nothing was closed: the crash copy's restore question is unanswered (restore.status · restore.answer) · the UI is still opening ·
+    /// the UI cannot open in this app session · Engram is quitting. TIMEOUT → the close did not answer in time and may still run; call again.
+    #[effect(Write)]
+    #[since(31)]
+    "window.unloadAll" => args WindowUnloadAllArgs {} -> ok WindowUnloadAllOk {
+        state: String,
     } errors [CONFLICT, TIMEOUT];
 
     // ADR-0265
@@ -820,7 +833,7 @@ declare_commands! {
     /// again.
     /// After answering, read window.list · tab.list again — on accept the popout labels are renumbered and the view_ids become the
     /// copy's.
-    /// CONFLICT if not awaiting (no copy · already answered) or another answer is being processed. If the accept fails before changing the screen,
+    /// CONFLICT if not awaiting (no copy · already answered) or another answer is being processed, and for an accept while the UI is not open or still opening (it stays awaiting). If the accept fails before changing the screen,
     /// INTERNAL, nothing changes and it stays awaiting — just answer again (this also happens while the shell is just starting).
     /// On TIMEOUT the answer may have run to completion — check with restore.status.
     #[effect(Write)]
@@ -1080,7 +1093,7 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         &mut table,
         "window.hideAll",
         offloaded_handler(move |_: WindowHideAllArgs| {
-            p.control.hide_all();
+            p.control.hide_all(HideOrigin::Command);
             Ok(WindowHideAllOk {})
         }),
     );
@@ -1091,6 +1104,12 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         offloaded_handler(move |_: WindowShowAllArgs| {
             show_all_reply(p.control.show_all(Activation::NoSteal))
         }),
+    );
+    let p = Arc::clone(&ports);
+    plug(
+        &mut table,
+        "window.unloadAll",
+        offloaded_handler(move |_: WindowUnloadAllArgs| unload_all_reply(p.control.unload_all())),
     );
     let p = Arc::clone(&ports);
     plug(
@@ -1415,6 +1434,7 @@ fn verb_window_close(
         ports.control.as_ref(),
         window,
         args.if_empty.unwrap_or(false),
+        HideOrigin::Command,
     )
     .map_err(window_ctl_error)?;
     Ok(WindowCloseOk {
@@ -1749,12 +1769,38 @@ pub(crate) fn show_all_reply(shown: ShowAll) -> Result<WindowShowAllOk, CommandE
     })
 }
 
-/// The restore coordinator's error kinds into codes: `Conflict` = cannot answer in the current state (no copy · already answered · another answer in progress) · `NotReady` · `Internal` = the accept failed before changing the screen (`awaiting` unchanged; can answer again).
+/// The `window.unloadAll` answer: `state` = unloading · absent. Refusals (nothing was closed): the crash-copy question is open · the UI is still opening · it could not open in this session · quitting = `CONFLICT`; no answer from the close job = `TIMEOUT` past the deadline (it may still run), else `INTERNAL` (it never ran).
+// ADR-0460 decision 6: answered at once from the main thread's decision, like `window.showAll` — no wait for the windows to go.
+pub(crate) fn unload_all_reply(answer: UnloadAll) -> Result<WindowUnloadAllOk, CommandError> {
+    let refused = |text: &str| Err(CommandError::of(ErrorCode::Conflict, text));
+    let state = match answer {
+        UnloadAll::Unloading => "unloading",
+        UnloadAll::Absent => "absent",
+        UnloadAll::CrashCopyOpen => return refused("the crash copy's restore question is unanswered — answer it first (restore.status · restore.answer); nothing was closed"),
+        UnloadAll::Building => return refused("the Engram UI is still opening; nothing was closed — retry once window.showAll answers ui shown"),
+        UnloadAll::Failed => return refused("the Engram UI could not be opened in this session; there is nothing to close"),
+        UnloadAll::Quitting => return refused("Engram is quitting; nothing was closed"),
+        UnloadAll::NoAnswer(no_answer) => {
+            let code = match no_answer.timed_out {
+                true => ErrorCode::Timeout,
+                false => ErrorCode::Internal,
+            };
+            return Err(CommandError::of(code, no_answer.text));
+        }
+    };
+    Ok(WindowUnloadAllOk {
+        state: state.to_owned(),
+    })
+}
+
+/// The restore coordinator's error kinds into codes: `Conflict` = cannot answer in the current state (no copy · already answered · another answer in progress) · `NoUi` = an accept while the UI is not built (`CONFLICT`, still `awaiting`) · `NotReady` · `Internal` = the accept failed before changing the screen (`awaiting` unchanged; can answer again).
 /// ★No retry directive is carried (the code's default `never`)★: the daemon lowers every directive of the failure answers it relays to `never` (`send_reply` in `command_delivery`, ADR-0159), so one here would not reach the caller. "Answer again soon" is carried by the text of `NotReady` and the help (`prompts/engram-help.md`).
 fn restore_error(error: AnswerError) -> CommandError {
     let message = error.to_string();
     match error {
-        AnswerError::Conflict(_) => CommandError::of(ErrorCode::Conflict, message),
+        AnswerError::Conflict(_) | AnswerError::NoUi(_) => {
+            CommandError::of(ErrorCode::Conflict, message)
+        }
         AnswerError::NotReady | AnswerError::Internal(_) => CommandError::internal(message),
     }
 }

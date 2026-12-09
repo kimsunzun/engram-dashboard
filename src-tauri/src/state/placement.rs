@@ -81,7 +81,7 @@ pub fn saved_bounds(x: i32, y: i32, w: u32, h: u32, scale: f64) -> Option<Window
     )
 }
 
-/// Boot step 9 — open a window for each popout in the model (in label issue order) through `windows`. A window that could not be opened is removed from the model (the next periodic save carries that); returns the removed labels. `windows` is called outside the lock (creating and closing a window = OS calls). Once per process (the one UI build — `ui_host`); runtime restore (P3c1) takes a different path.
+/// Boot step 9 — open a window for each popout in the model (in label issue order) through `windows`. A window that could not be opened is removed from the model (the next periodic save carries that); returns the removed labels. `windows` is called outside the lock (creating and closing a window = OS calls). Once per UI build (`ui_host` — the boot or the first show after a tray-only boot, and again after Close windows unloaded the UI, ADR-0460: no unload overlaps a build, so the removal never meets an unload); runtime restore (P3c1) takes a different path.
 /// - Commands run during the build (ADR-0447 decision 3), so the list read at the start is not trusted: a label whose OS window is already open (a command opened it while main was being built) is skipped, and after each open the label is confirmed in the model under the lock — a window whose label left the model meanwhile is closed (after the lock is released).
 /// - `exiting`: once the app is exiting, an open failure is an exit failure, so it must not remove a saved popout from the layout the saver writes at exit. Read before each open (best effort — a Quit can land during an open; the popouts not opened yet stay in the model) and again under the layout lock right before the removal (the guarantee). Once setup has handed the build inputs, every setter of the flag holds the layout lock (`ui_host::UiHost::mark_exiting`; before that no build, so no removal, can run), so the flag cannot change between that check and the removal: a Quit before it removes nothing, a removal before it was a real open failure. `exiting` reads a leaf lock, so it may be called under the layout lock.
 // ADR-0443 decision 9
@@ -321,7 +321,7 @@ impl DeferredMaximize {
 /// - Call it after the run marker (⑤) (I6): if the app dies while creating windows the next boot reads it as abnormal. The UI build always comes after the boot step plugins (setup, or later from a show), so it holds.
 /// - Main and popouts are created hidden and shown by the first-paint gate (`crate::first_paint`), like a visible boot, whoever started the build.
 /// - `Err` = main could not be created — stop right there (no popouts · no theme push); the caller decides what follows (a boot ends the app — user decision 2026-10-07; a runtime build ends `Failed` — `ui_host`).
-/// Called once per process by the one UI build (`ui_host`): assumes main does not exist yet (a second call fails creating it).
+/// - Called by each UI build (`ui_host`): assumes main does not exist yet — a rebuild after Close windows starts only once main's `Destroyed` ran and freed its label (ADR-0460), else creating it fails.
 // ADR-0443
 pub(crate) fn restore_windows(
     app: &AppHandle,
@@ -1016,6 +1016,10 @@ impl RestoreWindows for TauriRestoreWindows {
 
     fn destroy(&self, label: &str) -> Result<(), String> {
         crate::commands::popout::try_destroy_window(&self.app, label)
+    }
+
+    fn require_built(&self) -> Result<(), String> {
+        crate::ui_host::require_built(&self.app)
     }
 }
 

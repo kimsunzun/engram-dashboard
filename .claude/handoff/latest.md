@@ -21,8 +21,8 @@ S37 PC-link UI U1–U4 Implemented and pushed (HEAD ccda3c85 before this handoff
 Commits this session (all pushed):
 - 581df4b9 checklist: 6 S37 rows PASS on a release build (real input).
 - 689d7a21 U4b add/edit dialogs: review deep Claude-only (단독 family) PASS r3; QA PARTIAL (full regression PASS, mutation 2/2; GUI skipped by user). Later Codex: u4b re-review PASS.
-- 3faffa53 U4d PeersSlot removal: review deep (Claude lead + lens + Codex) PASS r2; QA FAIL-unlabeled (T-191 flake), otherwise PASS; mutation not run; GUI skipped.
-- 135c52bc daemon cross-family fixes (P1/P2/P3): Codex + Claude concurrency PASS; QA FAIL-labelled (T-192 flake unlabeled-but-baseline-passes, T-193 FAIL(선재)); mutation not run.
+- 3faffa53 U4d PeersSlot removal: review deep (Claude lead + lens + Codex) PASS r2; QA FAIL-unlabeled (T-200 flake), otherwise PASS; mutation not run; GUI skipped.
+- 135c52bc daemon cross-family fixes (P1/P2/P3): Codex + Claude concurrency PASS; QA FAIL-labelled (T-201 flake unlabeled-but-baseline-passes, T-202 FAIL(선재)); mutation not run.
 - 12f32503 shell/frontend cross-family fixes (U3/U4a/U4b/U4c): Claude PASS r3, Codex u3/u4b PASS, u4a/u4c held as classes; QA PARTIAL (workspace 8029, frontend 3340, gates 34/34, mutation 2/2; GUI skipped).
 - 946373c2 ADR-0474 (Proposed). ccda3c85 TRD U4 Implemented + README.
 - claude/codex lanes PASS on 689d7a21 (lanes.tsv updated) — the P3/U4c 결정 대기 for lanes is closed.
@@ -32,7 +32,7 @@ Re-run: QA via /engram-qa (binding .claude/skill-bindings/qa.md); frontend `npx 
 ## Failed approaches (do-not)
 - Do not build QA worktrees/baselines on C: (filled to 0 twice; os error 112). Use I:.
 - Do not launch Codex before the quota recovery time (launched 2 min early → 4 failures).
-- Do not keep fixing instances of a class that recurs in consecutive review rounds — hold it (done for T-196, T-197, T-198).
+- Do not keep fixing instances of a class that recurs in consecutive review rounds — hold it (done for T-205, T-206, T-207).
 - Do not let a QA worker wait silently > 60 s (stream watchdog kills it).
 - Do not kill another worktree's vite/app without the user's explicit OK — even then the auto-mode classifier refused (`taskkill /PID 28436`: "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive or Unwanted Actions]").
 
@@ -53,7 +53,7 @@ User decided:
 - (묻지 않음) 핸드오프 시점 · 고른 것 「그럼 핸드오프 하자. 다음세션에서 테스트 및 확인 등 들어갈게」 · 추천과 —
 Claude decided:
 - U4b/U4d/daemon fix/FE fix reviews at deep (trust boundary; persisted/wire compat); Codex for U4d and all fix rounds.
-- Moved past provisionally: T-191 (shell flake), T-192 (daemon flake, baseline passed, 5/5 alone), T-193 (platform FAIL(선재)); recorded in docs/tracking.md.
+- Moved past provisionally: T-200 (shell flake), T-201 (daemon flake, baseline passed, 5/5 alone), T-202 (platform FAIL(선재)); recorded in docs/tracking.md.
 - ADR-0474 (shell keeps the last relayed peer state; pages read it after attaching; no peer.list at boot) — status Proposed: the user's to confirm.
 - No separate ADR-0410 amendment: ADR-0468 already amends it (TRD D7).
 - U4 hardened in the TRD although held items remain (they live in tracking + §7).
@@ -61,17 +61,17 @@ Claude decided:
 
 ## Batched user questions (ask one by one, each with a scene; at home)
 1. U4a draft model — keep? (§7 M2)
-2. U4c popup key/engage rule M3 + held class: Deny/✕/Esc can act before the attention hold commits; + T-197 popup answered-dialog lifecycle (old reply clearing a newer answer; failure before row-removing push shows only until that push); ✕ = Close in the failure state (ADR-0468 d2 amend if kept).
-3. T-198 PC tab answer/read ordering (pre-open broadcast discards the confirmed answer; in-flight read replaces it).
-4. T-196 endpoint start vs switch-off races (brief, listed PCs only).
-5. T-195 + reconnect-vs-popup debounce + daemon restart opening the OS dialog before the app reconnects.
-6. T-190 add dialog shows only [Close] (no [Cancel]) when the link goes down while waiting.
+2. U4c popup key/engage rule M3 + held class: Deny/✕/Esc can act before the attention hold commits; + T-206 popup answered-dialog lifecycle (old reply clearing a newer answer; failure before row-removing push shows only until that push); ✕ = Close in the failure state (ADR-0468 d2 amend if kept).
+3. T-207 PC tab answer/read ordering (pre-open broadcast discards the confirmed answer; in-flight read replaces it).
+4. T-205 endpoint start vs switch-off races (brief, listed PCs only).
+5. T-204 + reconnect-vs-popup debounce + daemon restart opening the OS dialog before the app reconnects.
+6. T-199 add dialog shows only [Close] (no [Cancel]) when the link goes down while waiting.
 7. Drafted copy: pcLink.dirtyHint, undo, moreWaiting, popupClose, systemQuestions, noPcs, nearbyNone, knockLast, sameRelayNote, newKeyTitle/newKeyConfirm, 「설정 열기」/「설정」, incoming 「무시」, acceptNew body, pcLink.noEntry, pcLink.readFailedStale; Korean particle in approved copy 「「{name}」를 제거…」 / 「{name}」로 (을/으로 after a consonant).
 8. PRD O25 class (A cards + popup, built) vs (B rows only); P2 refused link-up closing the window.
 9. U4b coder choices: Esc/backdrop off while adding/waiting/cancelling; [Add] hold also on ID change/box move; no auto-close after "no response" (now closes on later online); remove failures other than NOT_FOUND/CONFLICT show text + [Close].
 10. ADR-0474 confirm; settings.open --tab optional + pending answer (ADR-0462 d3 to amend).
 11. Checklist row "Real Quit with a question open → OS dialog within 60 s": code says tray Quit stops the daemon too — fix the expectation?
-12. Flakes T-191..T-194: fix now or later?
+12. Flakes T-200..T-203: fix now or later?
 13. Unfixed 권장 (fix any?): buttons swap meaning in place in the add dialog; brief endpoint restart leaves the add dialog in "down"; no timeout on a lost reply (modal can't close); nearby changes bypass the trailing notification window; failed bind publishes an error for changed settings; quick_binds abort path untested; add/edit lead() checks the inner box, not the scroll box (focus can jump into a field).
 14. Dock target only on a tab head (Chrome accepts anywhere) — tracking item?
 15. Per-worktree debug identifier/port tracking item.
@@ -85,7 +85,7 @@ Claude decided:
 
 ## Reference paths
 - docs/unverified-tests.md (To test: "any PC" GUI rows for U4b / U4d / fix round; `home …` rows)
-- docs/tracking.md T-190 – T-198
+- docs/tracking.md T-199 – T-207
 - docs/process/S37-multi-daemon/trd-pc-link-ui.md (§6 U4 Implemented, §7 Main decided / Open) · trd.md (U5 two-PC check)
 - docs/decisions/0468, 0474
 - .claude/review-tmp/s37-codex/*-verdict.md (Codex findings per piece), triage-brief.md

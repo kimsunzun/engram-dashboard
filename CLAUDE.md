@@ -1,69 +1,75 @@
 # Engram Dashboard
 
-Tauri v2 + React 19 + Rust(portable-pty) 기반 **Claude 에이전트 관리 네이티브 대시보드**. 여러 claude(추후 codex·API) 에이전트를 PTY로 띄우고 터미널·트리·diff로 한 화면에서 관리한다.
+A **native agent-management dashboard** built on Tauri v2 + React 19 + Rust (portable-pty). It launches multiple agents (claude · codex · gemini) and manages them on one screen through terminals, trees, and diffs.
 
-프로젝트 문서(상태·결정·타임라인·할 일)의 안내는 `docs/README.md` — 필요할 때 연다.
+Guide to the project docs (status · decisions · timeline · to-dos): `docs/README.md` — open it when needed.
 
-## 개발 순서
+## Development order
 
-- 새 기능: 사용자 결정 → TRD → 사용자 결정 → 구현. 선택지 조사(`/engram-research`)는 필요할 때 한다. 사용자 결정 전에는 설계를 확정하거나 구현에 들어가지 않는다.
-- 코드 변경은 `/engram-implement`로 한다.
-- 굵은 결정은 결정 즉시 ADR(`/engram-adr`)로 남긴다.
+- New feature: user decision → TRD → user decision → implementation. Before a user decision, do not finalize the design or start implementing.
+- Make code changes with `/engram-implement`.
+- Record significant decisions as an ADR (`/engram-adr`) the moment they are made.
 
-## 사용자 대면 동작 — 관례를 먼저 확인한다
+## User-facing behavior — check conventions first
 
-- 사용자가 체감하는 동작·정책·기본값을 정하거나 선택지로 올리기 전에 업계·오픈소스 관례를 먼저 확인한다. 대상 = UI 동작 · 타임아웃·재시도 횟수 같은 기본값 · 닫기·재연결 같은 흐름.
-  - 확인 순서 = `docs/reference/` 규약 → `docs/research/` 조사 보고서 → 오픈소스 원문(소스·공식 문서 — 워커에 맡겨도 된다). 규약이 정한 것은 묻지 않고 따른다. 조사 스킬은 관례가 갈리거나 결정이 클 때만 돌린다.
-  - 리뷰가 올린 보류·결정 항목을 사용자에게 올릴 때도 같다 — 확인 전에 선택지를 올리지 않는다.
-  - 관례가 정하는 부분은 관례를 기본안으로 내고 묻는다.
-  - 관례를 말할 땐 참고한 앱·프로젝트 이름을 같은 문장에 붙인다.
-  - 「관례 미확인」은 찾아봤는데도 없을 때만 쓰고, 찾아본 앱·프로젝트 이름을 같이 적는다. 워커가 단 「관례 미확인」도 같은 기준으로 다시 본다.
-- 버그를 우회하는 정책을 선택지로 올리지 않는다. 원인 수정을 따로 항목으로 낸다.
+- Before settling or offering as options any behavior · policy · default the user will experience, check industry and open-source conventions first. Scope = UI behavior · defaults such as timeouts and retry counts · flows such as close and reconnect.
+  - Check order = `docs/reference/` rules → `docs/research/` research reports → open-source primary sources (source code · official docs). Follow what the `docs/reference/` rules settle without asking. Run the research skill only when conventions diverge or the decision is significant.
+  - The same applies when raising hold or decision items from a review to the user — do not offer options before checking.
+  - Where a convention settles the matter, present the convention as the default proposal and ask.
+  - When citing a convention, name the apps · projects you consulted in the same sentence.
+  - Use "convention unverified" only when you looked and found none, and list the apps · projects you looked at. Re-examine a worker's "convention unverified" by the same standard.
+- Do not offer a policy that works around a bug as an option. Raise the root-cause fix as a separate item.
 
-## 브랜치·커밋
+## Branches and commits
 
-- 브랜치 하나 = 주제 하나이고 master 에서 판다. 자잘한 변경은 `v<다음 릴리스>/chore/misc` 브랜치 하나에 모은다.
-- 브랜치 이름 = `v<버전>/<타입>/<슬러그>` — 버전은 이 작업이 실려 나갈 다음 릴리스다. 커밋 제목 = `S<n>: <타입>(<범위>): <요약>` — `S<n>` 은 주제마다 새로 받는다. 머지 커밋엔 접두를 붙이지 않는다.
-- master 에 직접 커밋하지 않는다. 통합 = push → CI 초록 → `--no-ff` 머지이고, master 는 체크아웃하지 않는다.
-- 주제를 시작할 때(`S<n>` 받기)와 통합할 때는 `docs/handbook/branch-commit.md` 를 연다.
-- 태그는 버전 전용이다. `v*` 태그를 push 하면 릴리스가 발행된다 — 되돌릴 수 없다.
+- One branch = one topic, branched from master. Collect minor changes in a single `v<next release>/chore/misc` branch.
+- Branch name = `v<version>/<type>/<slug>` — the version is the next release this work ships in. Commit title = `S<n>: <type>(<scope>): <summary>` — get a fresh `S<n>` for each topic. Do not prefix merge commits.
+- Do not commit directly to master. Integration = push → CI green → `--no-ff` merge, and never check out master.
+- Open `docs/handbook/branch-commit.md` when starting a topic (getting `S<n>`) and when integrating.
+- Tags are for versions only. Pushing a `v*` tag publishes a release — it cannot be undone.
 
-## 언어
+## Language
 
-- 사용자가 직접 읽는 것만 한국어로 쓴다 — 대화 보고 · HTML 보고서 · 지시서(CLAUDE.md·`.claude/worker-rules.md`·스킬·스킬 바인딩).
-  - 예외: README가 가리키는 공개 페이지(`docs/reference/architecture.html`)는 영어가 기본이고 상단 토글로 한국어를 같이 보여 준다.
-- 앱 화면 문구는 영어가 원본이다(`src/i18n/en.ts` · 셸 `src-tauri/src/ui_text.rs`). 한국어는 같은 키의 번역(`ko.ts`)이고 설정 `ui.language` 로 바꾼다. 새 문구는 두 언어를 같이 넣는다(ADR-0372 · 0373).
-- 그 밖은 전부 영어로 쓴다 — 코드 주석 · 로그 메시지 · `docs/` 아래 md 문서(조사 보고서 · ADR · step-log 포함) · 커밋 메시지(제목 · 본문 · 머지 커밋). 한국어로 요청받아도 같고, 옛 히스토리가 한국어여도 같다.
-- 로그 메시지는 서술하지 않고 누구나 알아볼 수 있게 짧게 쓴다 — 형식 = `docs/reference/logging-conventions.md`.
-- 주변이 한국어여도 새 글은 영어로 쓴다.
-- 고치는 주석·문단은 통째로 영어로 다시 쓴다. 이름·경로·가리키는 절 이름만 바꾼 문단은 원문 언어로 둔다.
+- Write in Korean only what the user reads directly — conversation reports · HTML reports.
+  - Exception: the public page the README points to (`docs/reference/architecture.html`) is English by default, with a toggle at the top that also shows Korean.
+- English is the original for app UI text (`src/i18n/en.ts` · shell `src-tauri/src/ui_text.rs`). Korean is a translation under the same keys (`ko.ts`), switched by the setting `ui.language`. Add new text in both languages together (ADR-0372 · 0373).
+- Write everything else in English — instruction files (CLAUDE.md · `.claude/worker-rules.md` · skills · skill bindings) · code comments · log messages · md docs under `docs/` (including research reports · ADRs · step-log) · commit messages (title · body · merge commits). The same holds even if the request · surrounding text · old history is in Korean.
+- Keep log messages short and recognizable to anyone, not narrated — format = `docs/reference/logging-conventions.md`.
+- When you edit a comment or paragraph, rewrite the whole of it in English. Leave a paragraph in its original language if only names · paths · referenced section names changed.
 
-## 설계 원칙
+## Design principles
 
-- **추상 인터페이스** — 기능은 추상 인터페이스 위에 짜고 구현체는 교체할 수 있게 둔다. 추상화는 위험도 × 기간으로 정한다: 나중에 바꾸면 비싼 경계·seam·타입은 지금 깔고, 실측 안 된 내부는 껍데기만 둔다.
-- **코어 격리** — 에이전트 런타임(agent crate)은 Tauri 도 전송 방식도 모른다. 출력·상태는 코어가 정의한 계약으로만 흐른다. (ADR-0003)
-- **백엔드 확장** — 에이전트 백엔드 전용 지식(claude 의 `--session-id`·`--resume` 등)은 agent crate 의 `backend` 에만 둔다. manager 는 dispatch 만 부르고 transport 는 백엔드를 모른다. (ADR-0004)
-- **플랫폼 중립** — 운영 코드의 OS 분기는 `platform` crate 안에만 두고 부르는 쪽에 `cfg!(windows)` 를 흩뿌리지 않는다(ADR-0266). 시험 파일을 통째로 `#![cfg(windows)]` 로 막지 않는다(ADR-0230 결정 2).
-- **최소한만 막기** — 백엔드(claude·codex)가 스스로 처리하는 것은 그쪽 규칙에 맡기고, 우리는 실행이 깨지거나 보안 구멍이 되는 것만 막는다.
-- **LLM-우선 제어** — 모든 기능은 LLM으로 제어할 수 있어야 한다. 기존 표면(데몬 버스 · 프론트 `__engramCmd`) 위에 얹고 두 번째 표면을 만들지 않는다. 새 UI에는 LLM 경로를 같이 만들고, 모양은 `docs/reference/llm-command-conventions.md`를 따른다. (ADR-0055 · 0307) 예외(LLM에 일부러 열지 않는 기능 — 데몬 끄기 ADR-0451 · 휴지통 비우기 ADR-0322/0419)는 ADR로 남기고 그 문서의 예외 목록에 적는다.
+- **Abstract interfaces** — Build features on abstract interfaces and keep implementations swappable. Decide abstraction by risk × duration: lay down now the boundaries · seams · types that are expensive to change later, and leave only a stub for internals not yet measured.
+- **Core isolation** — The agent runtime (agent crate) knows neither Tauri nor the transport mechanism. Output · state flow only through contracts the core defines. (ADR-0003)
+- **Backend extension** — Knowledge specific to an agent backend (claude's `--session-id` · `--resume`, etc.) lives only in the agent crate's `backend`. The manager calls only dispatch, and transport does not know backends. (ADR-0004)
+- **Platform neutrality** — Keep OS branches in production code only inside the `platform` crate, and do not scatter `cfg!(windows)` across callers (ADR-0266). Do not gate a whole test file with `#![cfg(windows)]` (ADR-0230 decision 2).
+- **Block only the minimum** — Leave what a backend (claude · codex) handles itself to its own rules, and block only what breaks execution or opens a security hole.
+- **LLM-first control** — Every feature must be controllable by an LLM. (ADR-0055 · 0307)
+  - Build on the existing surfaces (daemon bus · frontend `__engramCmd`) and do not create a second surface.
+  - Build the LLM path together with any new UI, and follow `docs/reference/llm-command-conventions.md` for its shape.
+  - Record each exception (a feature deliberately not opened to the LLM — daemon shutdown ADR-0451 · emptying the trash ADR-0322/0419) as an ADR and add it to that document's exception list.
 
-## 모듈
+## Modules
 
-프로세스는 셋 — 앱(셸 + 프론트) · 데몬 · 에이전트. 데몬이 에이전트를 소유하므로 앱을 껐다 켜도 에이전트는 산다.
+Three processes — app (shell + frontend) · daemon · agent. The daemon owns the agents, so agents survive the app being closed and reopened.
 
-- **프론트**(`src/`, React) — 렌더링만 한다. 에이전트·데몬 통신은 `agentClient` 하나로 셸을 거친다(Tauri invoke · event · Channel). 셸이 주인인 상태(레이아웃 · 창 · 설정)는 셸 명령을 직접 부른다. 조작 표면 = `window.__engramCmd` 레지스트리.
-- **셸**(`src-tauri`) — 데몬의 상주 클라이언트. 창 · 트레이 · 레이아웃 권위 · 화면 상태 영속 · 데몬 찾기/띄우기/끄기. 데몬과 WS 연결 하나로 말하고 출력을 창마다 중계한다. 에이전트를 소유하지 않고 agent crate 를 의존하지 않는다. 창은 main 하나, 팝아웃은 실행 중 생성.
-- **daemon** — `AgentManager` 소유. WS 로 셸을 받고 명령 버스 배달 · 우편 호스트 · 제어 평면(HTTP 하나에 MCP `/mcp` + CLI `/control/*`, 신원 = Bearer 토큰)을 돈다. 다른 PC 의 데몬과는 피어 링크(`link/peer/`, transport `iroh`)로 잇는다.
-- **agent** — 에이전트 런타임(Tauri 0). 세션 · 펌프 · transport(PTY · stdio) · backend(claude · codex · 셸).
-- **cli** — `engram.exe`. 스폰된 에이전트가 HTTP 로 데몬 제어 라우트에 붙는다(인증 + 배송만).
-- **protocol** — 셸 ↔ 데몬 wire 계약 + codec + ts-rs 바인딩(워크스페이스 의존 0).
-- **command** — 명령 버스 도구(명령 0개 — 명령은 생산자 옆에서 선언).
-- **messaging** — 에이전트 간 우편 커널(워크스페이스 의존 0, 포트 trait 로만 접합).
-- **asset-library** — 프리셋 라이브러리. 이름 붙은 마운트 폴더들(가상 루트 하나) 아래 지시서·스킬·설정·프리셋 파일을 읽고 검사·해석해 에이전트 실행 재료를 만든다(Tauri 0 · 네트워크 0).
-- **tray-launch** — `engram-tray.exe`. 옆의 앱 exe 를 `--hidden` 으로 띄우고 바로 끝난다(std 만 · 의존 0 · 실패 = exit 1).
-- **base** · **platform** — 잎 crate. 범용 도우미 · OS 에 따라 갈리는 운영 코드.
-- **transport** — 재사용 전송 lib. 셸의 데몬 연결(`daemon_client/link/` · 구동 = `daemon_client/connection.rs`)과 데몬의 접속 받기(`daemon/src/link/` · 연결 포트 = `daemon/src/conn_port.rs`), 데몬 ↔ 데몬 피어 링크(`daemon/src/link/peer/` · `iroh` 어댑터)가 그 위에서 돈다.
+- **Frontend** (`src/`, React) — Renders only. Agent · daemon communication goes through the shell via the single `agentClient` (Tauri invoke · event · Channel). For state the shell owns (layout · windows · settings), the frontend calls shell commands directly. Control surface = the `window.__engramCmd` registry.
+- **Shell** (`src-tauri`) — The daemon's resident client. Windows · tray · layout authority · screen-state persistence · finding/launching/stopping the daemon. Talks to the daemon over one WS connection and relays output per window. Does not own agents and does not depend on the agent crate. One window (main); pop-outs are created at runtime.
+- **daemon** — Owns `AgentManager`. Accepts the shell over WS and runs command-bus delivery · mail host · control plane (one HTTP server with MCP `/mcp` + CLI `/control/*`, identity = Bearer token). Connects to daemons on other PCs through a peer link (`link/peer/`, transport `iroh`).
+- **agent** — Agent runtime (no Tauri). Session · pump · transport (PTY · stdio) · backend (claude · codex · gemini · shell).
+- **cli** — `engram.exe`. A spawned agent attaches to the daemon's control routes over HTTP (auth + delivery only).
+- **protocol** — Shell ↔ daemon wire contract + codec + ts-rs bindings (zero workspace dependencies).
+- **command** — Command-bus tooling (zero commands — commands are declared next to their producer).
+- **messaging** — Inter-agent mail kernel (zero workspace dependencies, joined only through port traits).
+- **asset-library** — Preset library. Under named mount folders (one virtual root), reads, validates, and resolves instruction · skill · setting · preset files to build the materials for running an agent (no Tauri · no network).
+- **tray-launch** — `engram-tray.exe`. Launches the neighboring app exe with `--hidden` and exits immediately (std only · zero dependencies · failure = exit 1).
+- **base** · **platform** — Leaf crates. General-purpose helpers · production code that differs by OS.
+- **transport** — Reusable transport lib. The shell's daemon connection (`daemon_client/link/` · driver = `daemon_client/connection.rs`), the daemon's connection acceptance (`daemon/src/link/` · connection port = `daemon/src/conn_port.rs`), and the daemon ↔ daemon peer link (`daemon/src/link/peer/` · `iroh` adapter) run on top of it.
 
-크레이트·패키지를 더하거나 바꾸면 사용자에게 보고한다.
+Report to the user when adding or changing crates · packages.
 
-상세(연결도 · 런타임 불변식 · 프론트 규칙 · 창 · 화면 상태 영속) = `docs/reference/architecture.md` — 런타임을 만지거나 설계할 때 연다.
+Details (connection diagram · runtime invariants · frontend rules · windows · screen-state persistence) = `docs/reference/architecture.md` — open it when touching or designing the runtime.
+
+## Former section names
+
+Other files may still point here by the former Korean names: 「개발 순서」 = Development order · 「브랜치·커밋」 = Branches and commits · 「언어」 = Language · 「설계 원칙」 = Design principles · 「모듈」 = Modules · 「코어 격리」 = Core isolation · 「백엔드 확장」 = Backend extension · 「플랫폼 중립」 = Platform neutrality · 「최소한만 막기」 = Block only the minimum · 「LLM-우선 제어」 = LLM-first control.

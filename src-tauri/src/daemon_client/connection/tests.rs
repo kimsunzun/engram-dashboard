@@ -3985,7 +3985,14 @@ async fn a_destroyed_popup_leaves_the_interest_after_the_delay() {
     );
 
     assert_eq!(
-        drop_window_in_model(POPUP, DropCause::Destroyed, &state, &client.router, &client),
+        drop_window_in_model(
+            POPUP,
+            DropCause::Destroyed,
+            &state,
+            &client.router,
+            &client,
+            || false
+        ),
         Some(1)
     );
     settle().await;
@@ -4013,7 +4020,14 @@ async fn a_destroyed_popup_forgets_its_hidden_mark_even_when_the_model_never_hel
     }
     .set_visible(POPUP, false);
     assert_eq!(
-        drop_window_in_model(POPUP, DropCause::Destroyed, &state, &client.router, &client),
+        drop_window_in_model(
+            POPUP,
+            DropCause::Destroyed,
+            &state,
+            &client.router,
+            &client,
+            || false
+        ),
         Some(0)
     );
     assert_eq!(nudges(&mut rx), 0);
@@ -4071,7 +4085,14 @@ async fn a_popout_close_request_unsubscribes_once_and_the_later_destroyed_sends_
     );
 
     assert_eq!(
-        drop_window_in_model(POPUP, DropCause::Destroyed, &state, &client.router, &client),
+        drop_window_in_model(
+            POPUP,
+            DropCause::Destroyed,
+            &state,
+            &client.router,
+            &client,
+            || false
+        ),
         Some(0)
     );
     assert!(
@@ -4117,7 +4138,14 @@ async fn a_destroyed_popout_still_in_the_model_is_cleaned_up_in_one_pass_and_fre
     );
 
     assert_eq!(
-        drop_window_in_model(POPUP, DropCause::Destroyed, &state, &client.router, &client),
+        drop_window_in_model(
+            POPUP,
+            DropCause::Destroyed,
+            &state,
+            &client.router,
+            &client,
+            || false
+        ),
         Some(2)
     );
     let mut sent = Vec::new();
@@ -5092,10 +5120,12 @@ impl Harness {
     }
 
     /// Moves the clock through the launch start's retry gaps, one gap once its sleep is armed.
+    /// ★Waits for the gap's own sleep, not any sleeper★ — the boot hold's timer sleeps on the same clock, and `searches` counts up
+    /// before the gap is armed; advancing then would be lost.
     async fn advance_through_retries(&self, search: &Search) {
         for (n, gap) in LAUNCH_RETRY_GAPS.iter().enumerate() {
             wait_for("the next attempt's gap", || {
-                search.searches() == n + 1 && self.clock.sleepers() > 0
+                search.searches() == n + 1 && self.clock.sleeper_due_in(*gap)
             })
             .await;
             self.clock.advance(*gap);
@@ -5329,8 +5359,8 @@ async fn the_launch_start_retries_four_times_150_300_600_ms_apart() {
     search.fail("no daemon exe");
     let launch = h.launch_start();
     for (n, gap) in LAUNCH_RETRY_GAPS.iter().enumerate() {
-        wait_for("an attempt", || {
-            search.searches() == n + 1 && h.clock.sleepers() > 0
+        wait_for(&format!("attempt {}'s {gap:?} gap", n + 1), || {
+            search.searches() == n + 1 && h.clock.sleeper_due_in(*gap)
         })
         .await;
         h.clock.advance(*gap - Duration::from_millis(1));
@@ -5359,7 +5389,7 @@ async fn the_launch_start_makes_no_attempt_after_the_admission_closed_in_a_gap()
     search.fail("no daemon exe");
     let launch = h.launch_start();
     wait_for("the first attempt's gap", || {
-        search.searches() == 1 && h.clock.sleepers() > 0
+        search.searches() == 1 && h.clock.sleeper_due_in(LAUNCH_RETRY_GAPS[0])
     })
     .await;
     h.client.launch_admission().close();

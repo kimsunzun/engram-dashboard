@@ -1,14 +1,15 @@
-//! Whether the WebView UI exists, and the one sequence that builds it ([`UiHost::build_ui`]).
-//! - Phases: `Absent` → `Building` → `Built`, or `Building` → `Failed`. `Built` and `Failed` are terminal for the process — the UI is never freed again. Only `Absent` starts a build (one build per process).
-//! - UI-access ports ask [`require_ui`] first (ADR-0447): with no UI (`Absent` or `Failed`) a command that needs an OS window or the webview is refused with [`UI_NOT_OPEN`]; during `Building` it passes.
+//! Whether the WebView UI exists, the one sequence that builds it ([`UiHost::build_ui`]) and Close windows, which unloads it ([`unload_ui`]).
+//! - Phases: `Absent` → `Building` → `Built`, or `Building` → `Failed` (terminal for the process). `Built` → `Unloading` (Close windows destroys every window) → `Absent` at Tauri's empty-store exit request ([`UiHost::windows_gone`]); from `Absent` the next show builds again exactly as after a tray-only boot. Only `Absent` starts a build, only `Built` starts an unload.
+//! - UI-access ports ask [`require_ui`] first (ADR-0447): with no UI (`Absent`, `Unloading` or `Failed`) a command that needs an OS window or the webview is refused with [`UI_NOT_OPEN`]; during `Building` it passes. A restore accept needs `Built` ([`require_built`]).
+//! - During `Unloading` a show is remembered (the strongest asked) and claims the rebuild together with `Absent`; a hide does nothing; Close windows again destroys what is left and forgets the show.
 //! - Every show and hide asks [`gate`] first (the table is [`decide`]): a show in `Absent` starts the build; during `Building` show and hide act on the windows that exist then and nothing is kept for windows built later — known limit (ADR-0443 decision 5): a hide also misses a window created but not yet held for first paint, which first paint then reveals — that reveal marks it visible in usage interest again (`first_paint`), so usage stays consistent; in `Failed` they do nothing except a person's show, which gets the restart box (at most one on screen).
 //! - Exiting flag ([`UiHost::mark_exiting`]): from then on no build starts, no box shows, a running build stops before its next step, and `state::placement::open_restored_popouts` removes nothing from the model.
 //! - The build uses only the instances setup made ([`UiBuildInputs`], handed over once in setup) and re-creates none: a second `ThemeControl` would break the push-order lock inside the one `EffectiveThemes`.
-//! - The state lock is a leaf: no window call, log or other lock while it is held.
+//! - The state lock is a leaf: no window call, log or other lock while it is held. The restore state is read before it is taken.
 //! - Known limit: the Windows dialog backend (rfd) runs an already-launched restart box on its own thread, so a box launched just before Quit can still appear; the process exit closes it.
 //! - Known limit: a WebView2 install between Tauri's runtime init (its "installed" lookup) and setup's lookup ([`UiBuildInputs::webview_runtime_found`]) could still give both Tauri's dialog and the restart box. That window spans plugin init and setup up to the lookup, including up to `state::lock::LOCK_WAIT` (3 s) while the boot plugin waits for a previous instance's run lock.
 //! - Callers: boot setup builds inline on the main thread before the event loop runs; a runtime build runs on a blocking worker — building a window inside a synchronous handler deadlocks on Windows (`commands::spare`), and the show requests come from main-thread handlers that only post.
-// ADR-0443
+// ADR-0443 · ADR-0460
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -17,9 +18,9 @@ use tauri::AppHandle;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use crate::daemon_client::DaemonClient;
-use crate::layout::window_ctl::Activation;
+use crate::layout::window_ctl::{Activation, UnloadAll};
 use crate::layout::LayoutState;
-use crate::output_router::OutputRouter;
+use crate::output_router::{AgentKey, OutputRouter};
 use crate::state::placement::MainWindowFailed;
 use crate::state::restore::RestoreCoordinator;
 use crate::theme::ThemeControl;
@@ -31,6 +32,8 @@ pub(crate) enum UiPhase {
     Absent,
     Building,
     Built,
+    /// Close windows destroyed every window; the last one's `Destroyed` leads to `Absent` ([`UiHost::windows_gone`]).
+    Unloading,
     Failed,
 }
 
@@ -50,6 +53,8 @@ pub(crate) enum UiAction {
     ExistingWindows,
     /// Show the restart box; the box slot is taken.
     RestartBox,
+    /// `Unloading`: the show is kept (the strongest asked) and claims the rebuild at `Absent`.
+    RememberShow(Activation),
     Nothing,
 }
 
@@ -70,12 +75,27 @@ pub(crate) enum BuildUiError {
 pub(crate) const UI_NOT_OPEN: &str =
     "the Engram UI is not open — open it with window.showAll, then retry";
 
-/// The UI-presence decision: `Absent` · `Failed` refuse with [`UI_NOT_OPEN`]; `Building` · `Built` pass.
+/// The refusal of a request that needs the built UI (a restore accept) while a build runs.
+pub(crate) const UI_OPENING: &str =
+    "the Engram UI is still opening — retry once window.showAll answers ui shown";
+
+/// The UI-presence decision: `Absent` · `Unloading` · `Failed` refuse with [`UI_NOT_OPEN`]; `Building` · `Built` pass.
 // ADR-0447 decision 3: a request during a build passes (ADR-0443 decision 5) — `state::placement::open_restored_popouts` tolerates the windows such a request opens.
+// ADR-0460 decision 2: `Unloading` refuses like `Absent`, so no creation starts while the windows go.
 pub(crate) fn ui_gate(phase: UiPhase) -> Result<(), &'static str> {
     match phase {
-        UiPhase::Absent | UiPhase::Failed => Err(UI_NOT_OPEN),
+        UiPhase::Absent | UiPhase::Unloading | UiPhase::Failed => Err(UI_NOT_OPEN),
         UiPhase::Building | UiPhase::Built => Ok(()),
+    }
+}
+
+/// The decision for a request that needs the built UI: `Built` passes, `Building` refuses with [`UI_OPENING`], no UI with [`UI_NOT_OPEN`].
+// ADR-0460 decision 5: a restore accept needs `Built` (amends ADR-0447 decision 3), so a restore never overlaps an unload or a rebuild.
+pub(crate) fn built_gate(phase: UiPhase) -> Result<(), &'static str> {
+    match phase {
+        UiPhase::Built => Ok(()),
+        UiPhase::Building => Err(UI_OPENING),
+        UiPhase::Absent | UiPhase::Unloading | UiPhase::Failed => Err(UI_NOT_OPEN),
     }
 }
 
@@ -88,6 +108,7 @@ pub(crate) enum RequestFound {
 
 /// The request × phase table. The exiting flag overrides every cell with `Nothing`.
 // ADR-0443: requests during a build get no special handling — they act on the windows that exist (decision 5); `Failed` is terminal and only a person's show answers, with the restart box (decision 8).
+// ADR-0460: a show during `Unloading` runs at `Absent`; a hide then does nothing.
 fn decide(phase: UiPhase, exiting: bool, request: UiRequest) -> UiAction {
     if exiting {
         return UiAction::Nothing;
@@ -95,10 +116,46 @@ fn decide(phase: UiPhase, exiting: bool, request: UiRequest) -> UiAction {
     match (request, phase) {
         (UiRequest::Show(how), UiPhase::Absent) => UiAction::StartBuild(how),
         (_, UiPhase::Building | UiPhase::Built) => UiAction::ExistingWindows,
+        (UiRequest::Show(how), UiPhase::Unloading) => UiAction::RememberShow(how),
         (UiRequest::Show(Activation::TrayClick), UiPhase::Failed) => UiAction::RestartBox,
         (UiRequest::Show(Activation::NoSteal), UiPhase::Failed)
-        | (UiRequest::Hide, UiPhase::Absent | UiPhase::Failed) => UiAction::Nothing,
+        | (UiRequest::Hide, UiPhase::Absent | UiPhase::Unloading | UiPhase::Failed) => {
+            UiAction::Nothing
+        }
     }
+}
+
+/// The stronger of a remembered show and a new one — a person's click wins over a show that does not steal focus.
+fn stronger(kept: Option<Activation>, asked: Activation) -> Activation {
+    match (kept, asked) {
+        (Some(Activation::TrayClick), _) | (_, Activation::TrayClick) => Activation::TrayClick,
+        (Some(Activation::NoSteal) | None, Activation::NoSteal) => Activation::NoSteal,
+    }
+}
+
+/// What Close windows does in the phase it found — `copy_open` = the crash-copy question is unresolved. `Unloading` = destroy every window now (`Built` starts the unload, `Unloading` retries).
+// ADR-0460 decisions 1, 5, 6: only `Built` unloads, never while the crash-copy question is open; the answer never waits for `Absent`.
+fn decide_unload(phase: UiPhase, exiting: bool, copy_open: bool) -> UnloadAll {
+    if exiting {
+        return UnloadAll::Quitting;
+    }
+    match phase {
+        UiPhase::Built if copy_open => UnloadAll::CrashCopyOpen,
+        UiPhase::Built | UiPhase::Unloading => UnloadAll::Unloading,
+        UiPhase::Absent => UnloadAll::Absent,
+        UiPhase::Building => UnloadAll::Building,
+        UiPhase::Failed => UnloadAll::Failed,
+    }
+}
+
+/// What the empty-store exit request did ([`UiCore::windows_gone`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gone {
+    /// The phase was not `Unloading`; nothing ran.
+    Ignored,
+    Absent,
+    /// `Absent`, then a remembered show claimed the rebuild (`Building`); the caller starts it.
+    Rebuild(Activation),
 }
 
 /// Whether the first failure of a runtime build shows the restart box: only for a person's open, and not when Tauri already showed its own missing-WebView2 dialog.
@@ -112,6 +169,8 @@ struct UiState {
     phase: UiPhase,
     exiting: bool,
     box_open: bool,
+    /// A show asked during `Unloading` (the strongest), claimed at `Absent`.
+    pending_show: Option<Activation>,
 }
 
 /// The pure part of [`UiHost`] — the state and the build order, with no Tauri (ADR-0012 seam).
@@ -138,9 +197,47 @@ impl UiCore {
             UiAction::StartBuild(_) => state.phase = UiPhase::Building,
             UiAction::RestartBox if state.box_open => return (found, UiAction::Nothing),
             UiAction::RestartBox => state.box_open = true,
+            UiAction::RememberShow(how) => {
+                state.pending_show = Some(stronger(state.pending_show, how));
+            }
             UiAction::ExistingWindows | UiAction::Nothing => {}
         }
         (found, action)
+    }
+
+    /// Close windows against [`decide_unload`] — an unload moves the phase to `Unloading` (from `Built`) and forgets a remembered show (a retry); answers what it found and the answer.
+    fn request_unload(&self, copy_open: bool) -> (RequestFound, UnloadAll) {
+        let mut state = sync::lock(&self.state);
+        let found = match state.exiting {
+            true => RequestFound::Exiting,
+            false => RequestFound::Phase(state.phase),
+        };
+        let answer = decide_unload(state.phase, state.exiting, copy_open);
+        if answer == UnloadAll::Unloading {
+            state.phase = UiPhase::Unloading;
+            state.pending_show = None;
+        }
+        (found, answer)
+    }
+
+    /// The step at Tauri's empty-store exit request — only while `Unloading`: routes dropped, usage marked hidden, then `Absent` and, unless exiting, the remembered show's claim (`Building`) in the same lock, so no other request claims a build in between.
+    // ADR-0460 decision 4: at `Absent`, not at the unload's start — a first-paint reveal or a restore show during `Unloading` cannot leave a window marked visible.
+    fn windows_gone(&self, steps: &impl AbsentSteps) -> Gone {
+        if self.phase() != UiPhase::Unloading {
+            return Gone::Ignored;
+        }
+        steps.drop_routes();
+        steps.mark_hidden();
+        let mut state = sync::lock(&self.state);
+        state.phase = UiPhase::Absent;
+        let pending = state.pending_show.take();
+        match pending {
+            Some(how) if !state.exiting => {
+                state.phase = UiPhase::Building;
+                Gone::Rebuild(how)
+            }
+            _ => Gone::Absent,
+        }
     }
 
     fn mark_exiting(&self) {
@@ -308,6 +405,31 @@ impl UiHost {
         ui_gate(self.core.phase()).map_err(str::to_owned)
     }
 
+    /// Tauri's empty-store exit request (`code: None`, prevented in `lib.rs`), on the main thread: while `Unloading` the UI becomes `Absent` ([`UiCore::windows_gone`]) and a remembered show starts the rebuild; the tray re-renders. Tauri raises it after the last window's `Destroyed` handlers ran, so main's label is free again for the rebuild.
+    // ADR-0460 decision 4
+    pub(crate) fn windows_gone(self: &Arc<Self>) {
+        // No inputs = setup never handed them over, so no build ran and the phase cannot be `Unloading`.
+        let Some(inputs) = self.inputs.get() else {
+            return;
+        };
+        match self.core.windows_gone(&TauriAbsentSteps(inputs)) {
+            Gone::Ignored => {}
+            Gone::Absent => {
+                tracing::info!(module = "ui_host", "ui phase Unloading -> Absent");
+                crate::tray::post_render(&inputs.app);
+            }
+            Gone::Rebuild(how) => {
+                tracing::info!(
+                    module = "ui_host",
+                    ?how,
+                    "ui phase Unloading -> Absent -> Building (remembered show)"
+                );
+                self.clone().spawn_build(how);
+                crate::tray::post_render(&inputs.app);
+            }
+        }
+    }
+
     /// Set at Quit's start — before tao's posted exit, so a relaunch or tray click dispatched before it starts nothing — and again on an exit request that goes on and at `Exit` (other exits, e.g. a boot failure).
     // ADR-0443 decision 9
     pub(crate) fn mark_exiting(&self) {
@@ -331,6 +453,7 @@ impl UiHost {
                 return;
             };
             let outcome = self.core.run_claimed(&TauriBuildSteps(inputs));
+            crate::tray::post_render(&inputs.app);
             if outcome == Err(BuildUiError::MainWindowFailed)
                 && failure_shows_box(how, tauri_dialog_shown(inputs.webview_runtime_found))
                 && self.core.claim_box()
@@ -394,8 +517,16 @@ fn run_request(app: &AppHandle, ui: &Arc<UiHost>, request: UiRequest) -> (Reques
         UiAction::StartBuild(how) => {
             tracing::info!(module = "ui_host", ?request, "ui build requested");
             ui.clone().spawn_build(how);
+            crate::tray::post_render(app);
         }
         UiAction::RestartBox => show_restart_box(app, ui.clone()),
+        UiAction::RememberShow(_) => {
+            tracing::info!(
+                module = "ui_host",
+                ?request,
+                "ui show remembered until the unload ends"
+            );
+        }
         UiAction::Nothing => {
             tracing::info!(
                 module = "ui_host",
@@ -410,15 +541,21 @@ fn run_request(app: &AppHandle, ui: &Arc<UiHost>, request: UiRequest) -> (Reques
 
 /// The entry every show and hide path calls first — `true` = run today's path on the windows that exist now. A show in `Absent` starts the build on a worker and returns `false`. Main thread only (tray, X and single-instance handlers, `commands::window_ctl::TauriWindowControl` main-thread jobs); it never builds or waits here.
 pub(crate) fn gate(app: &AppHandle, request: UiRequest) -> bool {
+    gate_seen(app, request).1
+}
+
+/// [`gate`] that also answers what the request found — the show job of `commands::window_ctl::TauriWindowControl` answers from it. With no managed host it found `Built` and runs.
+pub(crate) fn gate_seen(app: &AppHandle, request: UiRequest) -> (RequestFound, bool) {
     let Some(ui) = managed(app) else {
         tracing::error!(
             module = "ui_host",
             ?request,
             "UiHost not managed; running the request on the existing windows"
         );
-        return true;
+        return (RequestFound::Phase(UiPhase::Built), true);
     };
-    run_request(app, ui.inner(), request).1 == UiAction::ExistingWindows
+    let (found, action) = run_request(app, ui.inner(), request);
+    (found, action == UiAction::ExistingWindows)
 }
 
 /// The request of an LLM show entry (bus `window.showAll`, invoke `show_main_ui`, invoke `window_control` `show_all`): runs it like [`gate`] but leaves today's show path to the caller, and answers what the request found — `Phase(Absent)` = this request started the build; `Exiting` = the app is quitting and nothing was built. Any thread: the caller posts the show to the main thread, whose [`gate`] decides again.
@@ -448,6 +585,63 @@ pub(crate) fn require_ui(app: &AppHandle) -> Result<(), String> {
     }
 }
 
+/// [`built_gate`] on the managed host's phase — the restore accept's check (`state::placement::TauriRestoreWindows`).
+pub(crate) fn require_built(app: &AppHandle) -> Result<(), String> {
+    match managed(app) {
+        Some(ui) => built_gate(ui.core.phase()).map_err(str::to_owned),
+        None => {
+            tracing::error!(
+                module = "ui_host",
+                "UiHost not managed; the built-UI check passes"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// The managed host's phase — `None` when no host is managed.
+pub(crate) fn phase(app: &AppHandle) -> Option<UiPhase> {
+    managed(app).map(|ui| ui.core.phase())
+}
+
+/// Close windows (tray item · bus `window.unloadAll`), on the main thread: reads the crash-copy question, takes the decision ([`decide_unload`]) and, when it unloads, destroys every window and re-renders the tray. Answers at once — `Absent` comes later ([`UiHost::windows_gone`]).
+// ADR-0460 decision 7: a destroy that fails is logged and nothing is rolled back — Close windows again retries, Quit still works.
+pub(crate) fn unload_ui(app: &AppHandle) -> UnloadAll {
+    use tauri::Manager;
+    let Some(ui) = managed(app) else {
+        tracing::error!(
+            module = "ui_host",
+            "UiHost not managed; close windows does nothing"
+        );
+        return UnloadAll::Failed;
+    };
+    // Read before the UiHost lock (a leaf). The question only moves from open to answered, so an "answered" read here stays true.
+    let copy_open = ui
+        .inputs
+        .get()
+        .is_some_and(|inputs| inputs.restore.question_open());
+    let (found, answer) = ui.core.request_unload(copy_open);
+    tracing::info!(module = "ui_host", ?found, ?answer, "close windows");
+    if answer == UnloadAll::Unloading {
+        for (label, window) in app.webview_windows() {
+            if let Err(e) = window.destroy() {
+                tracing::warn!(
+                    module = "ui_host",
+                    label,
+                    "close windows: destroy failed: {e}"
+                );
+            }
+        }
+        crate::tray::post_render(app);
+    }
+    answer
+}
+
+/// Read under the layout lock by `commands::popout::drop_window_in_model` (order layout → UiHost): a model pop-out destroyed while unloading stays in the model.
+pub(crate) fn is_unloading(app: &AppHandle) -> bool {
+    managed(app).is_some_and(|ui| ui.core.phase() == UiPhase::Unloading)
+}
+
 /// Sets every model window's usage-interest visibility mark — a window with no OS window counts as visible (`daemon_client::usage_interest` header), so a `--hidden` boot marks them hidden or the usage subscription would stay on with no UI.
 // ADR-0443 decision 2
 pub(crate) fn mark_model_windows(layout: &LayoutState, client: &DaemonClient, visible: bool) {
@@ -462,6 +656,42 @@ pub(crate) fn mark_model_windows(layout: &LayoutState, client: &DaemonClient, vi
             visible,
             "the layout lock is poisoned, so the usage-interest marks were not set"
         ),
+    }
+}
+
+/// Empties the router, then sends Unsubscribe for every agent it held — router first, as `commands::popout::drop_window_in_model` does, so a replay request taken in between finds no target. Call under the layout lock (`OutputRouter::rebuild`'s contract).
+fn unroute(router: &OutputRouter, mut unsubscribe: impl FnMut(AgentKey)) {
+    for agent in router.clear() {
+        unsubscribe(agent);
+    }
+}
+
+/// The steps at `Absent`, in the order [`UiCore::windows_gone`] calls them — a seam so the order is tested without windows (ADR-0012). The result is what a tray-only boot has.
+trait AbsentSteps {
+    /// Under the layout lock: [`unroute`].
+    fn drop_routes(&self);
+    /// Every model window marked hidden for usage interest ([`mark_model_windows`] — it takes the layout lock itself).
+    fn mark_hidden(&self);
+}
+
+struct TauriAbsentSteps<'a>(&'a UiBuildInputs);
+
+impl AbsentSteps for TauriAbsentSteps<'_> {
+    fn drop_routes(&self) {
+        let inputs = self.0;
+        // A poisoned lock still hands its guard over inside the error; the router is emptied under the lock either way.
+        let _layout = inputs.layout.0.lock();
+        unroute(&inputs.router, |agent| {
+            if let Some(client) = &inputs.client {
+                client.unsubscribe(agent);
+            }
+        });
+    }
+
+    fn mark_hidden(&self) {
+        if let Some(client) = &self.0.client {
+            mark_model_windows(&self.0.layout, client, false);
+        }
     }
 }
 
@@ -530,9 +760,12 @@ impl UiBuildSteps for TauriBuildSteps<'_> {
         }
     }
 
-    // Restore coordinator ports (TRD S21-storage §6-7).
+    // Restore coordinator ports (TRD S21-storage §6-7). They hold only an `AppHandle`, so a rebuild after Close windows keeps the first ones (ADR-0460).
     fn attach_restore_ports(&self) {
         let inputs = self.0;
+        if inputs.restore.ports_attached() {
+            return;
+        }
         inputs.restore.attach(crate::state::restore::RestorePorts {
             windows: Arc::new(crate::state::placement::TauriRestoreWindows::new(
                 inputs.app.clone(),
@@ -571,10 +804,11 @@ mod tests {
         UiRequest::Show(Activation::NoSteal),
     ];
     const REQUESTS: [UiRequest; 3] = [SHOWS[0], SHOWS[1], UiRequest::Hide];
-    const PHASES: [UiPhase; 4] = [
+    const PHASES: [UiPhase; 5] = [
         UiPhase::Absent,
         UiPhase::Building,
         UiPhase::Built,
+        UiPhase::Unloading,
         UiPhase::Failed,
     ];
 
@@ -585,7 +819,7 @@ mod tests {
     }
 
     #[test]
-    fn the_request_table_covers_three_requests_by_four_phases() {
+    fn the_request_table_covers_three_requests_by_five_phases() {
         use Activation::{NoSteal, TrayClick};
         use UiAction::*;
         let tray = UiRequest::Show(TrayClick);
@@ -594,14 +828,17 @@ mod tests {
             (tray, UiPhase::Absent, StartBuild(TrayClick)),
             (tray, UiPhase::Building, ExistingWindows),
             (tray, UiPhase::Built, ExistingWindows),
+            (tray, UiPhase::Unloading, RememberShow(TrayClick)),
             (tray, UiPhase::Failed, RestartBox),
             (llm, UiPhase::Absent, StartBuild(NoSteal)),
             (llm, UiPhase::Building, ExistingWindows),
             (llm, UiPhase::Built, ExistingWindows),
+            (llm, UiPhase::Unloading, RememberShow(NoSteal)),
             (llm, UiPhase::Failed, Nothing),
             (UiRequest::Hide, UiPhase::Absent, Nothing),
             (UiRequest::Hide, UiPhase::Building, ExistingWindows),
             (UiRequest::Hide, UiPhase::Built, ExistingWindows),
+            (UiRequest::Hide, UiPhase::Unloading, Nothing),
             (UiRequest::Hide, UiPhase::Failed, Nothing),
         ];
         assert_eq!(table.len(), REQUESTS.len() * PHASES.len());
@@ -701,13 +938,14 @@ mod tests {
         assert_eq!(core.phase(), UiPhase::Failed, "Failed is terminal");
     }
 
-    // ADR-0447 decision 1 · 3
+    // ADR-0447 decision 1 · 3 · ADR-0460 decision 2
     #[test]
     fn the_ui_gate_refuses_with_no_ui_and_passes_during_and_after_the_build() {
         for (phase, passes) in [
             (UiPhase::Absent, false),
             (UiPhase::Building, true),
             (UiPhase::Built, true),
+            (UiPhase::Unloading, false),
             (UiPhase::Failed, false),
         ] {
             let gate = ui_gate(phase);
@@ -761,6 +999,14 @@ mod tests {
                 UiAction::ExistingWindows
             )
         );
+        assert_eq!(
+            core_in(UiPhase::Unloading).request_seen(llm),
+            (
+                RequestFound::Phase(UiPhase::Unloading),
+                UiAction::RememberShow(Activation::NoSteal)
+            ),
+            "unloading: the show waits for Absent"
+        );
         let failed = core_in(UiPhase::Failed);
         assert_eq!(
             failed.request_seen(llm),
@@ -772,7 +1018,7 @@ mod tests {
         );
     }
 
-    /// The ordering behind `commands::window_ctl` `ShowJob::Skipped`: an LLM show finds `Built` and queues its main-thread job; Quit sets the exiting flag; the job's own gate then skips the show.
+    /// The ordering behind the `commands::window_ctl` show job answering "quitting": an LLM show finds `Built` and queues its main-thread job; Quit sets the exiting flag; the job's own gate then finds `Exiting` and skips the show.
     #[test]
     fn a_show_queued_in_built_is_skipped_by_its_job_once_quit_set_the_flag() {
         let llm = UiRequest::Show(Activation::NoSteal);
@@ -788,9 +1034,35 @@ mod tests {
         );
         core.mark_exiting();
         assert_eq!(
-            core.request(llm),
-            UiAction::Nothing,
+            core.request_seen(llm),
+            (RequestFound::Exiting, UiAction::Nothing),
             "the job's gate after Quit: no show"
+        );
+    }
+
+    /// The ordering behind the `commands::window_ctl` show job answering "building" after it ran: an LLM show finds `Built` and queues its job; Close windows unloads, the windows go and an open starts the rebuild; the job's own gate then finds `Building` — main may not exist yet.
+    #[test]
+    fn a_show_queued_in_built_finds_building_once_close_windows_and_an_open_started_a_rebuild() {
+        let llm = UiRequest::Show(Activation::NoSteal);
+        let core = core_in(UiPhase::Built);
+
+        assert_eq!(
+            core.request_seen(llm).0,
+            RequestFound::Phase(UiPhase::Built)
+        );
+        assert_eq!(core.request_unload(false).1, UnloadAll::Unloading);
+        assert_eq!(core.windows_gone(&GoneSteps::new(&core)), Gone::Absent);
+        assert_eq!(
+            core.request(UiRequest::Show(Activation::TrayClick)),
+            UiAction::StartBuild(Activation::TrayClick)
+        );
+        assert_eq!(
+            core.request_seen(llm),
+            (
+                RequestFound::Phase(UiPhase::Building),
+                UiAction::ExistingWindows
+            ),
+            "the job's gate: the show runs on the windows that exist, and found Building"
         );
     }
 
@@ -1103,7 +1375,12 @@ mod tests {
 
     #[test]
     fn only_an_absent_ui_starts_a_build() {
-        for from in [UiPhase::Building, UiPhase::Built, UiPhase::Failed] {
+        for from in [
+            UiPhase::Building,
+            UiPhase::Built,
+            UiPhase::Unloading,
+            UiPhase::Failed,
+        ] {
             let core = core_in(from);
             let steps = Recorder::new(&core);
 
@@ -1151,6 +1428,241 @@ mod tests {
         assert_eq!(steps.0.load(Ordering::SeqCst), 1);
         assert_eq!(outcomes.iter().filter(|o| o.is_ok()).count(), 1);
         assert_eq!(core.phase(), UiPhase::Built);
+    }
+
+    // ── Close windows (ADR-0460) ──
+
+    // ADR-0460 decision 5
+    #[test]
+    fn the_built_gate_passes_only_a_built_ui() {
+        for (phase, want) in [
+            (UiPhase::Absent, Err(UI_NOT_OPEN)),
+            (UiPhase::Building, Err(UI_OPENING)),
+            (UiPhase::Built, Ok(())),
+            (UiPhase::Unloading, Err(UI_NOT_OPEN)),
+            (UiPhase::Failed, Err(UI_NOT_OPEN)),
+        ] {
+            assert_eq!(built_gate(phase), want, "{phase:?}");
+        }
+        assert!(UI_OPENING.contains("window.showAll"), "{UI_OPENING}");
+    }
+
+    // ADR-0460 decisions 1, 5, 6
+    #[test]
+    fn close_windows_unloads_only_a_built_ui_and_never_while_the_crash_copy_question_is_open() {
+        use UnloadAll::*;
+        let table = [
+            (UiPhase::Absent, false, Absent),
+            (UiPhase::Absent, true, Absent),
+            (UiPhase::Building, false, Building),
+            (UiPhase::Building, true, Building),
+            (UiPhase::Built, false, Unloading),
+            (UiPhase::Built, true, CrashCopyOpen),
+            (UiPhase::Unloading, false, Unloading),
+            (UiPhase::Unloading, true, Unloading),
+            (UiPhase::Failed, false, Failed),
+            (UiPhase::Failed, true, Failed),
+        ];
+        assert_eq!(table.len(), PHASES.len() * 2);
+        for (phase, copy_open, want) in table {
+            assert_eq!(
+                decide_unload(phase, false, copy_open),
+                want,
+                "{phase:?} copy_open={copy_open}"
+            );
+            assert_eq!(decide_unload(phase, true, copy_open), Quitting, "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn close_windows_moves_built_to_unloading_and_a_refusal_changes_no_phase() {
+        let core = core_in(UiPhase::Built);
+        assert_eq!(
+            core.request_unload(false),
+            (RequestFound::Phase(UiPhase::Built), UnloadAll::Unloading)
+        );
+        assert_eq!(core.phase(), UiPhase::Unloading);
+
+        for phase in [UiPhase::Absent, UiPhase::Building, UiPhase::Failed] {
+            let core = core_in(phase);
+            assert_ne!(core.request_unload(false).1, UnloadAll::Unloading);
+            assert_eq!(core.phase(), phase, "{phase:?}");
+        }
+        let open = core_in(UiPhase::Built);
+        assert_eq!(open.request_unload(true).1, UnloadAll::CrashCopyOpen);
+        assert_eq!(
+            open.phase(),
+            UiPhase::Built,
+            "the copy question keeps the UI"
+        );
+        let quitting = core_in(UiPhase::Built);
+        quitting.mark_exiting();
+        assert_eq!(
+            quitting.request_unload(false),
+            (RequestFound::Exiting, UnloadAll::Quitting)
+        );
+        assert_eq!(quitting.phase(), UiPhase::Built);
+    }
+
+    // ADR-0460: a show during the unload is kept once, the strongest asked; a hide is a no-op.
+    #[test]
+    fn shows_during_the_unload_are_remembered_once_with_the_strongest_activation() {
+        let core = core_in(UiPhase::Unloading);
+        core.request(SHOWS[1]);
+        assert_eq!(
+            sync::lock(&core.state).pending_show,
+            Some(Activation::NoSteal)
+        );
+        core.request(SHOWS[0]);
+        core.request(SHOWS[1]);
+        assert_eq!(
+            sync::lock(&core.state).pending_show,
+            Some(Activation::TrayClick),
+            "a person's click is not weakened by a later LLM show"
+        );
+        assert_eq!(core.request(UiRequest::Hide), UiAction::Nothing);
+        assert_eq!(
+            sync::lock(&core.state).pending_show,
+            Some(Activation::TrayClick),
+            "a hide does not forget the show"
+        );
+        assert_eq!(core.phase(), UiPhase::Unloading);
+    }
+
+    #[test]
+    fn close_windows_again_retries_and_forgets_a_remembered_show() {
+        let core = core_in(UiPhase::Unloading);
+        core.request(SHOWS[0]);
+
+        assert_eq!(
+            core.request_unload(false),
+            (
+                RequestFound::Phase(UiPhase::Unloading),
+                UnloadAll::Unloading
+            )
+        );
+
+        assert_eq!(core.phase(), UiPhase::Unloading);
+        assert_eq!(sync::lock(&core.state).pending_show, None);
+    }
+
+    /// Records each step with the phase it saw.
+    struct GoneSteps<'a> {
+        core: &'a UiCore,
+        steps: Mutex<Vec<String>>,
+    }
+
+    impl<'a> GoneSteps<'a> {
+        fn new(core: &'a UiCore) -> Self {
+            Self {
+                core,
+                steps: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn steps(&self) -> Vec<String> {
+            self.steps.lock().unwrap().clone()
+        }
+    }
+
+    impl AbsentSteps for GoneSteps<'_> {
+        fn drop_routes(&self) {
+            let phase = self.core.phase();
+            self.steps.lock().unwrap().push(format!("routes:{phase:?}"));
+        }
+        fn mark_hidden(&self) {
+            let phase = self.core.phase();
+            self.steps.lock().unwrap().push(format!("hidden:{phase:?}"));
+        }
+    }
+
+    // ADR-0460 decision 4
+    #[test]
+    fn all_windows_gone_drops_routes_then_marks_usage_hidden_then_publishes_absent() {
+        let core = core_in(UiPhase::Unloading);
+        let steps = GoneSteps::new(&core);
+
+        assert_eq!(core.windows_gone(&steps), Gone::Absent);
+
+        assert_eq!(steps.steps(), ["routes:Unloading", "hidden:Unloading"]);
+        assert_eq!(core.phase(), UiPhase::Absent);
+        assert_eq!(
+            core.request(SHOWS[0]),
+            UiAction::StartBuild(Activation::TrayClick),
+            "from Absent a show builds again"
+        );
+    }
+
+    #[test]
+    fn the_empty_store_exit_request_outside_unloading_does_nothing() {
+        for phase in [
+            UiPhase::Absent,
+            UiPhase::Building,
+            UiPhase::Built,
+            UiPhase::Failed,
+        ] {
+            let core = core_in(phase);
+            let steps = GoneSteps::new(&core);
+
+            assert_eq!(core.windows_gone(&steps), Gone::Ignored, "{phase:?}");
+
+            assert!(steps.steps().is_empty(), "{phase:?}");
+            assert_eq!(core.phase(), phase, "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn a_remembered_show_claims_the_rebuild_with_absent_in_one_step() {
+        let core = core_in(UiPhase::Unloading);
+        core.request(SHOWS[1]);
+        let steps = GoneSteps::new(&core);
+
+        assert_eq!(
+            core.windows_gone(&steps),
+            Gone::Rebuild(Activation::NoSteal)
+        );
+
+        assert_eq!(core.phase(), UiPhase::Building, "claimed with Absent");
+        assert_eq!(sync::lock(&core.state).pending_show, None);
+        assert_eq!(
+            core.request(SHOWS[0]),
+            UiAction::ExistingWindows,
+            "no second build"
+        );
+        let build = Recorder::new(&core);
+        assert_eq!(core.run_claimed(&build), Ok(()));
+        assert_eq!(core.phase(), UiPhase::Built);
+    }
+
+    #[test]
+    fn exiting_wins_over_a_remembered_show_at_absent() {
+        let core = core_in(UiPhase::Unloading);
+        core.request(SHOWS[0]);
+        core.mark_exiting();
+        let steps = GoneSteps::new(&core);
+
+        assert_eq!(core.windows_gone(&steps), Gone::Absent);
+
+        assert_eq!(core.phase(), UiPhase::Absent, "no build claimed");
+    }
+
+    #[test]
+    fn the_router_is_emptied_before_any_unsubscribe() {
+        let router = OutputRouter::new();
+        let (a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        router.set_visible_agents_for_test(&[b, a]);
+        let mut sent = Vec::new();
+
+        unroute(&router, |agent| {
+            assert!(
+                router.targets(a).is_empty() && router.targets(b).is_empty(),
+                "unsubscribed while the router still routed"
+            );
+            sent.push(agent);
+        });
+
+        assert_eq!(sent, [a, b]);
+        assert!(router.clear().is_empty(), "nothing left to unsubscribe");
     }
 
     #[test]

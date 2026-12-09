@@ -407,6 +407,12 @@ impl RestoreService {
         }
     }
 
+    /// Whether the crash-copy question is unresolved — from boot step 6 until an answer has finished (`Awaiting`, an answer in flight included). It only moves from open to answered.
+    // ADR-0460 decision 5: Close windows is refused while it is open.
+    pub fn question_open(&self) -> bool {
+        matches!(lock(&self.cell).phase, Phase::Awaiting { .. })
+    }
+
     pub fn finish_answer(&self, mut ticket: AnswerTicket, end: AnswerEnd) {
         debug_assert!(
             Arc::ptr_eq(&self.cell, &ticket.cell),
@@ -442,6 +448,8 @@ pub enum AnswerError {
     NotReady,
     /// The acceptance failed before commit (preparation · window creation · commit rejection) — nothing changed, still `awaiting` → bus `INTERNAL`.
     Internal(String),
+    /// An accept while the UI is not built (still opening · closed) — refused before the answer is taken, still `awaiting` → bus `CONFLICT`; the text is the window port's ([`RestoreWindows::require_built`]).
+    NoUi(String),
 }
 
 // The bus error `message` and the Tauri wrapper's error string — tell the kind apart by the code (bus) or `restore_status`, not by this text.
@@ -464,6 +472,7 @@ impl fmt::Display for AnswerError {
                 f,
                 "the screen was not restored and the crash copy still awaits an answer — answer again: {reason}"
             ),
+            AnswerError::NoUi(text) => f.write_str(text),
         }
     }
 }
@@ -490,6 +499,9 @@ pub trait RestoreWindows: Send + Sync {
     /// Give that window focus, pulling it even if another app is in front. A hidden or minimized window stays unchanged (tao 0.35.3 Windows `set_focus`); no window: nothing.
     fn focus(&self, label: &str);
     fn destroy(&self, label: &str) -> Result<(), String>;
+    /// Whether the UI is built — `Err` = the refusal text (still opening · not open). Asked before an accept takes the answer.
+    // ADR-0460 decision 5: an accept needs `Built`, so a restore never overlaps Close windows (refused while the question is open) or a rebuild.
+    fn require_built(&self) -> Result<(), String>;
 }
 
 /// Looked up every time the subscription-recompute port is used (before taking the lock); `None` = no daemon client, skip the recompute. Looked up once at plug-in, a client registered later would be skipped silently.
@@ -508,7 +520,7 @@ pub struct RestorePorts {
 /// - One commit point (③, inside one `ViewManager` lock): a failure before it (① preparation · ② hidden window creation) withdraws created windows and rolls back to `awaiting`; a failure after it (④ theme push · notification · placement · show · removing vanished popouts · withdrawing old popouts) only logs.
 /// - Restored popouts follow main's visibility (ADR-0229): kept hidden so none appears alone beside a hidden main, revealed together by the tray 「Show」; the copy's maximize applies at first show ([`RestoreWindows::open_hidden`]).
 /// - Lock order: the service and session fields are leaves; window ports · notifications · recorder waits hold no lock.
-/// - Ports ([`RestorePorts`]) are made in the builder and received with [`Self::attach`] by the one UI build, after its restored popouts (`ui_host` — inside setup, or at the first show after a tray-only launch); an acceptance before that is [`AnswerError::NotReady`] (still `awaiting`), a decline stands without ports.
+/// - Ports ([`RestorePorts`]) are made in the builder and received with [`Self::attach`] by the first UI build, after its restored popouts (`ui_host` — inside setup, or at the first show after a tray-only launch; a rebuild after Close windows keeps them); an acceptance before that is [`AnswerError::NotReady`] (still `awaiting`), a decline stands without ports. Once attached, an acceptance while the UI is not built is [`AnswerError::NoUi`] (still `awaiting`).
 pub struct RestoreCoordinator {
     service: Arc<RestoreService>,
     layout: LayoutState,
@@ -565,13 +577,29 @@ impl RestoreCoordinator {
         self.service.status()
     }
 
+    /// [`RestoreService::question_open`] of this coordinator's service.
+    pub fn question_open(&self) -> bool {
+        self.service.question_open()
+    }
+
+    /// Whether the UI build already plugged the ports in — a rebuild after Close windows keeps them.
+    pub fn ports_attached(&self) -> bool {
+        self.ports.get().is_some()
+    }
+
     /// Answer the crash copy: `accept` replaces the screen with the copy (①–④); both settle the answer and attach it to the recorder (⑤).
     /// Blocks — not for the main (event loop) thread: window create · place · withdraw wait for the event loop (called from main it hangs on itself) and the recorder's answer is awaited until the deadline ([`saver::REPLY_DEADLINE`](super::saver::REPLY_DEADLINE), 2 s). The caller hands it off with an async command + `spawn_blocking`. Call it holding no lock.
     pub fn answer(&self, accept: bool) -> Result<AnswerReply, AnswerError> {
+        // Read once: a second read could see ports a first UI build attached after the check, before it published `Built`, and accept unchecked.
+        let ports = self.ports.get();
+        // Before the ticket, so a refused accept leaves the copy awaiting with no rollback. With no ports yet the accept is `NotReady` below.
+        if let (true, Some(ports)) = (accept, ports) {
+            ports.windows.require_built().map_err(AnswerError::NoUi)?;
+        }
         let ticket = self.service.begin_answer().map_err(AnswerError::Conflict)?;
         let hash = ticket.copy().hash.clone();
         let restored_windows = if accept {
-            let Some(ports) = self.ports.get() else {
+            let Some(ports) = ports else {
                 tracing::warn!(
                     module = "state",
                     hash = %hash,
@@ -1457,6 +1485,8 @@ mod tests {
         hidden: Mutex<Vec<String>>,
         gone: Mutex<Vec<String>>,
         fail_destroy: Mutex<Option<String>>,
+        /// The UI is not built — `require_built` refuses with this text.
+        not_built: Mutex<Option<String>>,
         deferred: Mutex<Vec<String>>,
         /// Another app is in front (none of our windows has focus). Creation lowers it, assuming a hidden-built popout takes focus (production builds it with `focused(true)`) — reading focus after ② would be fooled.
         background: Mutex<bool>,
@@ -1602,6 +1632,13 @@ mod tests {
                 return Err("window reap failed (test)".into());
             }
             Ok(())
+        }
+
+        fn require_built(&self) -> Result<(), String> {
+            match self.not_built.lock().unwrap().clone() {
+                Some(text) => Err(text),
+                None => Ok(()),
+            }
         }
     }
 
@@ -2423,6 +2460,58 @@ mod tests {
             }
         );
         assert_eq!(rig.service.status().crash_copy, CrashCopyStatus::Answered);
+    }
+
+    // ADR-0460 decision 5: the accept is refused before the answer is taken — no window touched, no notice, the copy still awaits; a decline stands.
+    #[test]
+    fn an_accept_while_the_ui_is_not_built_is_refused_and_the_copy_still_awaits() {
+        let rig = Rig::new(None);
+        rig.attach();
+        rig.service.set_boot(
+            Some(copy_of(previous_screen(1, false))),
+            StateFileStatus::Ok,
+            true,
+        );
+        *rig.windows.not_built.lock().unwrap() = Some("still opening (test)".to_owned());
+        let before = rig.fingerprint();
+        let seen = rig.notices.seen().len();
+
+        let refused = rig.coordinator.answer(true).unwrap_err();
+
+        assert!(matches!(&refused, AnswerError::NoUi(text) if text == "still opening (test)"));
+        assert_eq!(refused.to_string(), "still opening (test)");
+        assert_eq!(rig.service.status().crash_copy, CrashCopyStatus::Awaiting);
+        assert!(rig.coordinator.question_open());
+        assert_eq!(rig.fingerprint(), before);
+        assert!(rig.windows.calls().is_empty(), "{:?}", rig.windows.calls());
+        assert_eq!(rig.notices.seen().len(), seen, "no rollback notice");
+
+        assert_eq!(
+            rig.coordinator
+                .answer(false)
+                .expect("decline")
+                .restored_windows,
+            0
+        );
+        assert!(!rig.coordinator.question_open());
+    }
+
+    #[test]
+    fn the_question_is_open_from_the_boot_until_an_answer_finished() {
+        let (service, _) = service();
+        assert!(!service.question_open(), "before the boot");
+        service.set_boot(None, StateFileStatus::Ok, true);
+        assert!(!service.question_open(), "no copy");
+
+        service.set_boot(Some(crash_copy("h")), StateFileStatus::Ok, true);
+        assert!(service.question_open());
+        let ticket = service.begin_answer().unwrap();
+        assert!(service.question_open(), "an answer in flight");
+        service.finish_answer(ticket, AnswerEnd::RolledBack);
+        assert!(service.question_open(), "rolled back");
+        let ticket = service.begin_answer().unwrap();
+        service.finish_answer(ticket, AnswerEnd::Answered);
+        assert!(!service.question_open());
     }
 
     #[test]

@@ -208,6 +208,8 @@ fn long_lived_profile(tag: &str) -> (AgentProfile, PathBuf, PathBuf) {
 #[test]
 fn activate_resume_early_exit_ends_failed_no_fresh_fallback() {
     let (manager, _sink, profiles) = make_manager("resume-no-fallback");
+    // T-188: a long window so the refusal does not depend on how fast the fake dies under load.
+    let manager = manager.with_early_exit_window(Duration::from_secs(30));
 
     let (profile, batch, count) = always_early_exit_profile("resume-no-fallback");
     let id = profile.id;
@@ -572,6 +574,8 @@ fn user_kill_then_reactivate_finds_profile_and_resumes() {
 #[test]
 fn resume_early_exit_records_a_typed_last_failure() {
     let (manager, _sink, profiles) = make_manager("record-early-exit");
+    // T-188: a long window so the refusal does not depend on how fast the fake dies under load.
+    let manager = manager.with_early_exit_window(Duration::from_secs(30));
 
     let (profile, batch, count) = always_early_exit_profile("record-early-exit");
     let id = profile.id;
@@ -1097,6 +1101,8 @@ fn stored_on_disk(store: &FileProfileStore, id: AgentId) -> Option<Uuid> {
 fn d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission() {
     let (manager, _sink, profiles, store) =
         make_manager_with_store("d1-first-submission", Arc::new(NoopControlChannel));
+    // T-188: a long window so the refusal does not depend on how fast the fake dies under load.
+    let manager = manager.with_early_exit_window(Duration::from_secs(30));
     let (fake_dir, args_log) = fake_claude_dir("d1");
     let (mut profile, cwd) = claude_on_fake_path("d1-claude", &fake_dir);
     let garbage = Uuid::new_v4();
@@ -1502,6 +1508,8 @@ fn boot_restore_records_no_notice_fingerprint() {
 #[test]
 fn a_post_start_failure_records_no_notice_fingerprint() {
     let (manager, kits, profiles) = noticing_manager("notices-early-exit");
+    // T-188: a long window so the refusal does not depend on how fast the fake dies under load.
+    let manager = manager.with_early_exit_window(Duration::from_secs(30));
     let (profile, batch, count) = always_early_exit_profile("notices-early-exit");
     let id = profile.id;
     profiles.try_upsert(profile.clone()).expect("save succeeds");

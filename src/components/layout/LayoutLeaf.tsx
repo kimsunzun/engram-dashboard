@@ -242,13 +242,13 @@ const SlotBody = memo(function SlotBody({
       >
         {node.content.type === 'agent' ? (
           agentSlot === 'connecting' ? (
-            <span>{t('agent.connecting')}</span>
+            <span className="engram-status-text">{t('agent.connecting')}</span>
           ) : agentSlot === 'stopped' ? (
             // Do not bring up the slot component — no mount memory of that agent (never mounted, or dropped on re-assignment), so nothing to subscribe to or keep. Restart/restore, popout/slot-id remount and A→B→A re-assignment all come here.
             <SlotUnavailableVeil />
           ) : agentSlot === 'noTarget' ? (
             // No profile either (deleted in the tree) — an invalid assignment. ★The conversation being preserved disappearing here is intended★: profile deletion is the user's explicit cleanup, and ADR-0149 fixed the display for that case as text.
-            <span>{t('agent.noTarget')}</span>
+            <span className="engram-status-text">{t('agent.noTarget')}</span>
           ) : (
             (() => {
               // ★viewId = node.id (slot id, ADR-0046)★: the slot subscribes by its own slot id — two slots with the same agentId progress independently (bug B). The key is the slot id too (an agent_id key made two slots of one agent share a React key and tangled remounts).

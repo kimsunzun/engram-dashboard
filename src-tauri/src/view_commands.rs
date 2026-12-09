@@ -213,7 +213,7 @@ impl Registered {
 
     /// Pick the destination again — main first, keep a live host, last resort the first reporter in lexicographic order.
     /// Why pick again: a host decided once has no recovery after its window closes — main's single report fails (that invoke has no retry), a popout becomes host and closes, and every delivery then goes to a dead label, waits the deadline and becomes `TIMEOUT` while the name stays registered "present but never working".
-    /// Why main first: every window runs the same App and reports (`src/App.tsx`), so following the last report would make the destination wobble whenever a popout closes. Closing main only hides it (`CloseRequested` in `lib.rs`), so its lifetime equals the app's.
+    /// Why main first: every window runs the same App and reports (`src/App.tsx`), so following the last report would make the destination wobble whenever a popout closes. Closing main only hides it (`CloseRequested` in `lib.rs`); only Close windows destroys it (ADR-0460), together with every other window, and the rebuilt main reports again — until then the dead reporters are pruned and a webview command finds no host.
     /// [unverified — GUI] that a hidden main stays in the webview table: the automation harness cannot hide the window (the app's permissions block `hide()` · `close()`).
     /// Why the last resort ignores visibility: no static window is config-hidden (ADR-0225); if one returns, the first survivor in lexicographic order could become the destination and `tab.next` would pass tabs of a window nobody sees while answering success. Even then a hidden main must not be excluded (main X and the tray hide it and the tray brings it back, so hidden is its state, not its nature).
     fn repick(&mut self) {

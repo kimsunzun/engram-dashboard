@@ -123,7 +123,8 @@ beforeAll(() => {
   plant('crates/y/tests/fixtures/sub/deep.jsonl', `{"t":"${KO}"}\n`)
   plant('assets/pic.png', KO)
   plant('assets/blob.dat', new Uint8Array([0x41, 0x00, 0xed, 0x95, 0x9c]))
-  result = run([root])
+  // T-188: a temp-dir cwd leaves one failing git rev-parse, not an ls-files of the real repository (slow under machine load).
+  result = run([root], root)
 })
 
 afterAll(() => {
@@ -203,7 +204,7 @@ describe('check-hangul', () => {
     } finally {
       rmSync(repo, { recursive: true, force: true })
     }
-    // Spawns git three times plus the checker — ~0.5 s alone, ~9 s under the full parallel suite, past the 5 s default.
+    // Spawns git three times plus the checker; the default 5 s budget ran out under machine load (T-188).
   }, 30_000)
 
   it('reports file:line: text and exits 1 when anything is flagged', () => {
@@ -216,10 +217,10 @@ describe('check-hangul', () => {
     const clean = mkdtempSync(join(tmpdir(), 'engram-hangul-clean-'))
     try {
       writeFileSync(join(clean, 'a.rs'), 'fn a() {}\n')
-      expect(run([clean]).code).toBe(0)
+      expect(run([clean], clean).code).toBe(0)
     } finally {
       rmSync(clean, { recursive: true, force: true })
     }
-    // Spawns the checker as a child process — slow under the full parallel suite (see the git ls-files test).
+    // A temp-dir cwd keeps the real repository's git ls-files out; the default 5 s budget ran out under machine load (T-188).
   }, 30_000)
 })

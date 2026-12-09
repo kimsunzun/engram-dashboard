@@ -15,9 +15,9 @@
 //!   (processes holding a file open — Restart Manager) · [`fs`] (opening while denying
 //! others' writes, classifying that failure, verdict and retry for a brief-holder failure, folder sync, creating and walking directory
 //!   links — Windows junction, path keys and path comparison, folder-path normalization, the Win32 reserved-device-name test, file
-//!   identity, the network share a path is on, a rename that never replaces, clearing read-only below a folder without following
-//!   links, a folder's modified time, opening a file for reading without following its last name, a path as
-//!   forward-slash text) · [`spawn`] (windowless spawn,
+//!   identity, the network share a path is on, the kind of a path's root (local, absent, network), a rename that never
+//!   replaces, clearing read-only below a folder without following links, a folder's modified time, opening a file for
+//!   reading without following its last name, a path as forward-slash text) · [`spawn`] (windowless spawn,
 //!   tree-root spawn with a kill handle — Windows = suspended, put in the group, resume; preparing a child a group owner adopts;
 //! "program not found" verdict; spawning outside this process's Job — Windows WMI, unix `setsid`) · [`shell`] (interactive default
 //!   shell, wrapping a CLI in a console shell) · [`env`] (home dir, executable name/sibling path, env var name
@@ -27,7 +27,10 @@
 //!   pseudo-terminal waits for its output to be read) · [`account`] (current account id, machine id, computer name, the account owning one end of a
 //!   local TCP connection) · [`secret`] (sealing a secret for the current account — DPAPI) · [`owner_only`] (creating and checking files only the
 //!   current account can open, whether a folder's volume stores file ACLs) · [`approval`] (the native approve / deny / deny-and-stop dialog) ·
-//!   [`account_lock`] (a lock only the current account can take, shared by its sessions — a private namespace bounded by its SID).
+//!   [`account_lock`] (a lock only the current account can take, shared by its sessions — a private namespace bounded by its SID) ·
+//!   [`startup`] (sign-in start values of the current user — Windows `Run` and its Task Manager record) · [`user_mutex`] (a mutex shared
+//!   by the signed-in user's processes in one session) · [`dialog`] (a confirmation with a "don't ask again" check — Windows task dialog,
+//!   looked up at run time).
 //!   Module headers and public docs are the source of truth.
 //!
 //! Functions that take a window accept `raw-window-handle`'s `HasWindowHandle`; variant matching happens here too (TRD S21-slot-docking
@@ -232,6 +235,7 @@
 pub mod account;
 pub mod account_lock;
 pub mod approval;
+pub mod dialog;
 pub mod env;
 pub mod file_holders;
 pub mod fs;
@@ -244,10 +248,12 @@ pub mod pty;
 pub mod secret;
 pub mod shell;
 pub mod spawn;
+pub mod startup;
 #[cfg(all(test, windows))]
 mod test_window;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod user_mutex;
 #[cfg(windows)]
 mod win;
 pub mod window;

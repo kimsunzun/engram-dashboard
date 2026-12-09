@@ -161,6 +161,27 @@ describe('humanOnly gate', () => {
     expect(runAsHuman('open.door')).toBe('ran')
   })
 
+  // ADR-0456: the human mark comes only from the human entry point — the LLM entry point passes the caller's context as is.
+  it('runAsHuman passes the human mark; run passes only the context it was given', () => {
+    const spy = vi.fn()
+    register({ id: 'mark.door', title: () => 'm', run: spy })
+    runAsHuman('mark.door', { a: 1 })
+    expect(spy).toHaveBeenLastCalledWith({ a: 1 }, { human: true })
+    run('mark.door', { a: 1 })
+    expect(spy).toHaveBeenLastCalledWith({ a: 1 })
+    run('mark.door', { a: 1 }, { requestId: 'r1' })
+    expect(spy).toHaveBeenLastCalledWith({ a: 1 }, { requestId: 'r1' })
+  })
+
+  it('run drops a human mark its caller claims (the entry `__engramCmd.run` exposes)', () => {
+    const spy = vi.fn()
+    register({ id: 'mark.door', title: () => 'm', run: spy })
+    run('mark.door', { a: 1 }, { human: true, requestId: 'r1' })
+    expect(spy).toHaveBeenLastCalledWith({ a: 1 }, { requestId: 'r1' })
+    run('mark.door', { a: 1 }, { human: true })
+    expect(spy).toHaveBeenLastCalledWith({ a: 1 }, {})
+  })
+
   it('runAsHuman also throws on an unknown id (no silent no-op)', () => {
     expect(() => runAsHuman('nope.nope')).toThrow(/unknown command id/)
   })

@@ -3,7 +3,7 @@
 //! and retry for a failure caused by someone holding the file briefly · folder sync · creating and walking directory
 //! links (`link`) · path keys and path comparison (`path_key`) · folder-path normalization and the Win32
 //! reserved-device-name test (`normalize`) · file identity (`identity`) · the network share a path is on
-//! (`share_root`) · a rename that never replaces (`rename` — `rename_no_replace`) · making what is below a folder
+//! (`share_root`) · the kind of a path's root (`root_kind`) · a rename that never replaces (`rename` — `rename_no_replace`) · making what is below a folder
 //! removable without following links (`removable` — `make_removable` · `make_entry_removable` ·
 //! `make_entries_removable`) · a folder's modified time (`times` —
 //! `set_folder_modified`) · opening a file for reading without following its last name (`open_read_no_follow`) · a
@@ -357,6 +357,71 @@ pub fn share_root(_path: &Path) -> Option<std::path::PathBuf> {
     None
 }
 
+/// What the root of a path is, read without a stat of the path — whether the path may be probed with no wait on the
+/// network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootKind {
+    /// A drive letter with a local volume behind it (fixed, removable, CD-ROM, RAM disk).
+    LocalPresent,
+    /// A drive letter with no volume behind it and no network connection Windows remembers for it (an unplugged or
+    /// unmounted volume).
+    LocalAbsent,
+    /// A UNC path, a network drive letter, or a letter with a remembered network connection (the rules of
+    /// [`share_root`]).
+    Network,
+    /// A relative path (`X:child` included), another prefix (`\\.\`, `\\?\Volume{…}`), or a letter whose drive type
+    /// Windows cannot tell. Other systems: always.
+    Unknown,
+}
+
+/// The kind of `path`'s root. Windows: for a drive letter, the drive-type query and — only for a letter with no
+/// volume or an unknown type — the remembered connection query, as [`share_root`] does (same unconfirmed wait for a
+/// disconnected drive). Other systems: [`RootKind::Unknown`] (no caller there probes paths by root).
+// ADR-0455
+#[cfg(windows)]
+pub fn root_kind(path: &Path) -> RootKind {
+    root_kind_with(path, drive_type, remembered_connection)
+}
+#[cfg(not(windows))]
+pub fn root_kind(_path: &Path) -> RootKind {
+    RootKind::Unknown
+}
+
+/// [`root_kind`] with the drive-type and remembered-connection queries passed in, so the rules are tested without
+/// such drives.
+#[cfg(windows)]
+fn root_kind_with(
+    path: &Path,
+    drive_type: impl FnOnce(&str) -> u32,
+    remembered: impl FnOnce(u8) -> bool,
+) -> RootKind {
+    use std::path::{Component, Prefix};
+    /// `GetDriveTypeW`'s local volume answers — removable, fixed, CD-ROM, RAM disk.
+    const LOCAL_VOLUMES: [u32; 4] = [2, 3, 5, 6];
+    if !path.is_absolute() {
+        return RootKind::Unknown;
+    }
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return RootKind::Unknown;
+    };
+    match prefix.kind() {
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => RootKind::Network,
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            let kind = drive_type(&format!(r"{}:\", char::from(letter)));
+            if network_drive(kind, || remembered(letter)) {
+                RootKind::Network
+            } else if LOCAL_VOLUMES.contains(&kind) {
+                RootKind::LocalPresent
+            } else if kind == DRIVE_NO_ROOT_DIR {
+                RootKind::LocalAbsent
+            } else {
+                RootKind::Unknown
+            }
+        }
+        _ => RootKind::Unknown,
+    }
+}
+
 /// `path` as text with `/` as its separator: on Windows each `\` becomes `/` (`D:\Library\hooks` →
 /// `D:/Library/hooks`, `\\srv\team$\x` → `//srv/team$/x`); other systems keep it as spelled. A path that is not
 /// UTF-8 comes back lossy (`U+FFFD` for what cannot be read). No I/O.
@@ -455,7 +520,7 @@ fn remembered_connection(letter: u8) -> bool {
 
 /// `text` as a NUL-terminated UTF-16 string.
 #[cfg(windows)]
-fn wide_nul(text: &str) -> Vec<u16> {
+pub(crate) fn wide_nul(text: &str) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     std::ffi::OsStr::new(text)
         .encode_wide()
@@ -513,7 +578,7 @@ fn set_file_info<T>(
 // A FACILITY_WIN32 HRESULT (`0x8007xxxx`) turns back into the original Win32 code in its low 16 bits — carrying the HRESULT as the
 //   OS code would make `kind()` `Uncategorized`, unreadable to the classifiers above.
 #[cfg(windows)]
-fn win32_io_error(e: windows::core::Error) -> io::Error {
+pub(crate) fn win32_io_error(e: windows::core::Error) -> io::Error {
     let hresult = e.code().0 as u32;
     if hresult & 0xFFFF_0000 == 0x8007_0000 {
         io::Error::from_raw_os_error((hresult & 0xFFFF) as i32)
@@ -1181,6 +1246,71 @@ mod tests {
         // Removable · fixed · CD-ROM · RAM disk.
         for kind in [2, 3, 5, 6] {
             assert!(!network_drive(kind, never), "{kind}");
+        }
+    }
+
+    // ── root kind ──
+
+    /// UNC and network letters are network; a letter with a local volume is present; a letter with no volume is absent
+    ///   unless a connection is remembered for it; relative paths, device paths and unknown types are unknown (ADR-0455).
+    #[cfg(windows)]
+    #[test]
+    fn the_root_kind_reads_the_drive_and_never_calls_a_unc_or_relative_path_local() {
+        let never_type = |_: &str| -> u32 { panic!("this path does not ask the drive type") };
+        let never_remembered = |_: u8| -> bool { panic!("this path does not ask the connection") };
+        for unc in [r"\\nohost\share\x", r"\\?\UNC\nohost\share\x"] {
+            assert_eq!(
+                root_kind_with(Path::new(unc), never_type, never_remembered),
+                RootKind::Network,
+                "{unc}"
+            );
+        }
+        for other in ["rel\\x", "Z:child", r"\\.\D:\x", r"\\?\Volume{0}\x"] {
+            assert_eq!(
+                root_kind_with(Path::new(other), never_type, never_remembered),
+                RootKind::Unknown,
+                "{other}"
+            );
+        }
+        let kind = |drive: u32, remembered: bool| {
+            root_kind_with(
+                Path::new(r"Z:\app\x.exe"),
+                |root| {
+                    assert_eq!(root, r"Z:\");
+                    drive
+                },
+                |letter| {
+                    assert_eq!(letter, b'Z');
+                    remembered
+                },
+            )
+        };
+        assert_eq!(kind(DRIVE_REMOTE, false), RootKind::Network);
+        assert_eq!(kind(DRIVE_NO_ROOT_DIR, true), RootKind::Network);
+        assert_eq!(kind(DRIVE_NO_ROOT_DIR, false), RootKind::LocalAbsent);
+        assert_eq!(kind(DRIVE_UNKNOWN, true), RootKind::Network);
+        assert_eq!(kind(DRIVE_UNKNOWN, false), RootKind::Unknown);
+        for local in [2, 3, 5, 6] {
+            assert_eq!(
+                root_kind_with(Path::new(r"Z:\x"), |_| local, never_remembered),
+                RootKind::LocalPresent,
+                "{local}"
+            );
+        }
+        assert_eq!(
+            root_kind_with(Path::new(r"Z:\x"), |_| 7, never_remembered),
+            RootKind::Unknown
+        );
+    }
+
+    /// The real drive of this test's own exe is a present local volume (ADR-0455).
+    #[cfg(windows)]
+    #[test]
+    fn the_running_exe_sits_on_a_present_root() {
+        let exe = std::env::current_exe().expect("current exe");
+        match share_root(&exe) {
+            Some(_) => eprintln!("skipped: the test exe runs from a network share"),
+            None => assert_eq!(root_kind(&exe), RootKind::LocalPresent, "{}", exe.display()),
         }
     }
 

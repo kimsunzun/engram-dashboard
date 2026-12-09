@@ -42,13 +42,14 @@ use engram_dashboard_lib::layout::commands::{
     SettingsOpenArgs, SettingsResetArgs, SettingsSchemaArgs, SettingsSetArgs, SlotPopoutArgs,
     SplitListArgs, SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs, WindowCloseArgs,
     WindowGetThemeArgs, WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs, WindowMinimizeArgs,
-    WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs, WindowUnmaximizeArgs, CATALOG_VERSION,
-    COMMAND_SPECS,
+    WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs, WindowUnloadAllArgs,
+    WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
 };
 use engram_dashboard_lib::layout::geometry::Insets;
 use engram_dashboard_lib::layout::tab_name::effective_tab_name;
 use engram_dashboard_lib::layout::window_ctl::{
-    Activation, Applied, NoAnswer, OsWindowState, ShowAll, WindowAction, WindowControl,
+    Activation, Applied, HideOrigin, NoAnswer, OsWindowState, ShowAll, UnloadAll, WindowAction,
+    WindowControl,
 };
 use engram_dashboard_lib::layout::{
     tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SlotContent, SpareClaim,
@@ -239,7 +240,7 @@ impl WindowHost for Windows {
     }
 }
 
-/// Window state port stand-in — records calls (`"apply:<label>:<action>"` · `"apply_unmodeled:<label>:<action>"` · `"show_all:<branch>"` · `"hide_all"` · `"state:<label>"`) and the calling thread. A label not in `states` has no OS window; `unmodeled` labels answer as windows outside the model.
+/// Window state port stand-in — records calls (`"apply:<label>:<action>"` · `"apply_unmodeled:<label>:<action>"` · `"show_all:<branch>"` · `"hide_all:<origin>"` · `"unload_all"` · `"state:<label>"`) and the calling thread. A label not in `states` has no OS window; `unmodeled` labels answer as windows outside the model.
 #[derive(Default)]
 struct Control {
     calls: Mutex<Vec<String>>,
@@ -248,6 +249,8 @@ struct Control {
     focused: Mutex<bool>,
     /// The show-all answer; `None` = `Shown` with `focused`.
     shown: Mutex<Option<ShowAll>>,
+    /// The close-windows answer; `None` = `Unloading`.
+    unloaded: Mutex<Option<UnloadAll>>,
     states: Mutex<BTreeMap<String, OsWindowState>>,
     unmodeled: Mutex<BTreeSet<String>>,
 }
@@ -291,8 +294,17 @@ impl WindowControl for Control {
             })
     }
 
-    fn hide_all(&self) {
-        self.note("hide_all".to_string());
+    fn hide_all(&self, origin: HideOrigin) {
+        self.note(format!("hide_all:{origin:?}"));
+    }
+
+    fn unload_all(&self) -> UnloadAll {
+        self.note("unload_all".to_owned());
+        self.unloaded
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(UnloadAll::Unloading)
     }
 
     fn state(&self, label: &str) -> Option<OsWindowState> {
@@ -793,6 +805,7 @@ fn the_table_holds_exactly_the_declared_commands() {
             "window.raise",
             "window.setTheme",
             "window.showAll",
+            "window.unloadAll",
             "window.unmaximize",
         ]
     );
@@ -814,9 +827,12 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 28: the `Settings` content kind and `settings_tab` of `layout.setSlotContent` · the `layout.get` rows · `settings.open` (ADR-0462).
     // 29: the `Peers` content kind leaves `layout.setSlotContent` and the `layout.get` rows.
     // 30: the `settings.open` answer gains `pending` (ADR-0462).
-    assert_eq!(CATALOG_VERSION, 30);
-    assert_eq!(COMMAND_SPECS.len(), 37);
+    // 31: `window.unloadAll` (ADR-0460).
+    assert_eq!(CATALOG_VERSION, 31);
+    assert_eq!(COMMAND_SPECS.len(), 38);
     assert_eq!(SettingsOpenArgs::SPEC.since, 28);
+    // ADR-0460
+    assert_eq!(WindowUnloadAllArgs::SPEC.since, 31);
     for since in [
         TabMoveArgs::SPEC.since,
         TabDockArgs::SPEC.since,
@@ -1281,7 +1297,11 @@ async fn hide_all_and_show_all_reach_the_port() {
         (hidden, shown),
         (json!({}), json!({ "focused": true, "ui": "shown" }))
     );
-    assert_eq!(world.control.calls(), ["hide_all", "show_all:NoSteal"]);
+    // ADR-0456 decision 5: a bus hide is a command's — it never shows the first-hide notice.
+    assert_eq!(
+        world.control.calls(),
+        ["hide_all:Command", "show_all:NoSteal"]
+    );
 }
 
 /// Closing main hides everything instead of refusing; closing a pop-out closes it (TRD §5-4).
@@ -1299,7 +1319,7 @@ async fn window_close_hides_everything_for_main_and_closes_a_popout() {
     .outcome
     .expect("close main");
     assert_eq!(main, json!({ "outcome": "HiddenAll" }));
-    assert_eq!(world.control.calls(), ["hide_all"]);
+    assert_eq!(world.control.calls(), ["hide_all:Command"]);
     assert!(
         world.windows.closed.lock().unwrap().is_empty(),
         "main is not closed"
@@ -3031,7 +3051,7 @@ async fn settings_get_answers_from_the_shared_service() {
         .expect("success reply");
     assert_eq!(all["rev"], 0);
     let items = all["items"].as_array().expect("items");
-    assert_eq!(items.len(), 14);
+    assert_eq!(items.len(), 15);
     assert_eq!(
         items[0],
         json!({"key": "theme.default", "value": "dark", "is_default": true})
@@ -3475,7 +3495,7 @@ async fn settings_schema_describes_the_keys() {
         .await
         .outcome
         .expect("success reply");
-    assert_eq!(all["items"].as_array().expect("items").len(), 14);
+    assert_eq!(all["items"].as_array().expect("items").len(), 15);
 }
 
 /// ADR-0373: the LLM path of a `ui.language` write reaches the language hook, which here does what production does to the layout (`apply::language_changed`), so `tab.list` answers in the new language.
@@ -3627,11 +3647,12 @@ async fn a_bus_theme_default_write_reaches_every_window_without_its_own_theme() 
 //
 // The coordinator is real (only ports are fake) and the test holds the same instance as the table. Measured: the envelope reaches it, answer shape, error kinds → `CONFLICT` · `INTERNAL`, and the blocking acceptance body runs off the runtime thread. Screen-swap order · rollback are measured beside the coordinator (`--test lib_unit`).
 
-/// Window port stand-in of the restore acceptance — every window is visible and creation always succeeds; records hidden windows and the body's thread.
+/// Window port stand-in of the restore acceptance — every window is visible and creation always succeeds; records hidden windows and the body's thread. `not_built` = the UI is not built (the real port's `ui_host::built_gate` refusal).
 #[derive(Default)]
 struct RestoreScreen {
     opened: Mutex<Vec<String>>,
     threads: Mutex<Vec<std::thread::ThreadId>>,
+    not_built: Mutex<Option<String>>,
 }
 
 impl RestoreWindows for RestoreScreen {
@@ -3677,6 +3698,13 @@ impl RestoreWindows for RestoreScreen {
 
     fn destroy(&self, _label: &str) -> Result<(), String> {
         Ok(())
+    }
+
+    fn require_built(&self) -> Result<(), String> {
+        match self.not_built.lock().unwrap().clone() {
+            Some(text) => Err(text),
+            None => Ok(()),
+        }
     }
 }
 
@@ -8611,6 +8639,123 @@ fn window_show_all_stays_declared_with_its_ui_answer_and_conflict() {
     ] {
         assert!(spec.summary.contains(word), "{word}: {}", spec.summary);
     }
+}
+
+// ── window.unloadAll — Close windows, answered at once (ADR-0460) ──
+
+#[tokio::test]
+async fn window_unload_all_reaches_the_port_and_answers_the_state_at_once() {
+    for (answer, state) in [
+        (UnloadAll::Unloading, "unloading"),
+        (UnloadAll::Absent, "absent"),
+    ] {
+        let (world, queue, receiver) = queued();
+        *world.control.unloaded.lock().unwrap() = Some(answer.clone());
+
+        let ok = ok_of(&receiver, &queue, "window.unloadAll", json!({})).await;
+
+        assert_eq!(ok, json!({ "state": state }), "{answer:?}");
+        assert_eq!(world.control.calls(), ["unload_all"]);
+    }
+}
+
+// ADR-0460 decision 6: nothing closed — an error naming why; the crash-copy one names the commands that clear it.
+#[tokio::test]
+async fn window_unload_all_refuses_by_state_and_when_the_close_job_did_not_answer() {
+    for (answer, code, words) in [
+        (
+            UnloadAll::CrashCopyOpen,
+            ErrorCode::Conflict,
+            &["restore.status", "restore.answer"][..],
+        ),
+        (
+            UnloadAll::Building,
+            ErrorCode::Conflict,
+            &["still opening"][..],
+        ),
+        (
+            UnloadAll::Failed,
+            ErrorCode::Conflict,
+            &["could not be opened"][..],
+        ),
+        (UnloadAll::Quitting, ErrorCode::Conflict, &["quitting"][..]),
+        (
+            UnloadAll::NoAnswer(NoAnswer {
+                timed_out: true,
+                text: "close windows — late".to_owned(),
+            }),
+            ErrorCode::Timeout,
+            &["close windows — late"][..],
+        ),
+        (
+            UnloadAll::NoAnswer(NoAnswer {
+                timed_out: false,
+                text: "close windows — not run".to_owned(),
+            }),
+            ErrorCode::Internal,
+            &["close windows — not run"][..],
+        ),
+    ] {
+        let (world, queue, receiver) = queued();
+        *world.control.unloaded.lock().unwrap() = Some(answer.clone());
+
+        let error = refused(&receiver, &queue, "window.unloadAll", json!({})).await;
+
+        assert_eq!(error.code(), code, "{answer:?}");
+        for word in words {
+            assert!(
+                error.message().contains(word),
+                "{answer:?}: {}",
+                error.message()
+            );
+        }
+    }
+}
+
+#[test]
+fn window_unload_all_is_declared_with_its_state_answer_conflict_and_timeout() {
+    let spec = spec_of("window.unloadAll").expect("the shell declares window.unloadAll");
+    let shape: serde_json::Value =
+        serde_json::from_str(spec.ok_schema).expect("the schema is JSON");
+    assert_eq!(shape["properties"]["state"]["type"], "string", "{shape}");
+    assert_declared("window.unloadAll", ErrorCode::Conflict);
+    assert_declared("window.unloadAll", ErrorCode::Timeout);
+    for word in ["unloading", "absent", "window.showAll", "restore.answer"] {
+        assert!(spec.summary.contains(word), "{word}: {}", spec.summary);
+    }
+}
+
+// ADR-0460 decision 5: an accept needs the built UI — refused while it is still opening, and the copy still waits.
+#[tokio::test]
+async fn a_restore_accept_while_the_ui_is_not_built_is_a_conflict_and_the_copy_still_waits() {
+    let (world, queue, receiver) = queued();
+    world.crash_copy_awaits(1);
+    let screen = world.attach_restore_ports();
+    *screen.not_built.lock().unwrap() = Some("still opening (test port)".to_owned());
+
+    let error = refused(
+        &receiver,
+        &queue,
+        "restore.answer",
+        json!({ "accept": true }),
+    )
+    .await;
+
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(error.message(), "still opening (test port)");
+    assert_eq!(world.restore.status().crash_copy, CrashCopyStatus::Awaiting);
+    assert!(screen.opened.lock().unwrap().is_empty(), "no window opened");
+
+    *screen.not_built.lock().unwrap() = None;
+    let accepted = ok_of(
+        &receiver,
+        &queue,
+        "restore.answer",
+        json!({ "accept": true }),
+    )
+    .await;
+    assert!(accepted["restored_windows"].as_u64().unwrap() >= 1);
+    assert_eq!(world.restore.status().crash_copy, CrashCopyStatus::Answered);
 }
 
 // ── No daemon stop on the bus (ADR-0451) ──

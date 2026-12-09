@@ -78,13 +78,18 @@ raw-window-handle = "0.6"
 #   (`WNetGetConnectionW`) — a mapped drive that is not connected (ADR-0387).
 # `Win32_System_SystemInformation` = `process::precise_now` (`GetSystemTimePreciseAsFileTime`) — the "`Create` returned" instant the
 #   launch identity check compares a creation time against (ADR-0445) — and `account::computer_name` (`GetComputerNameExW`).
-# `Win32_System_Registry` = `account::machine_id` (`RegGetValueW` on `MachineGuid`).
+# `Win32_System_Registry` = `account::machine_id` (`RegGetValueW` on `MachineGuid`), and `startup`'s sign-in values under HKCU
+#   (`RegOpenKeyExW` · `RegCreateKeyExW` · `RegEnumValueW` · `RegQueryValueExW` · `RegSetValueExW` · `RegDeleteValueW`). ADR-0455
 # `Win32_NetworkManagement_IpHelper` = the TCP table behind `account::tcp_client_account` / `tcp_server_account` (`GetExtendedTcpTable`,
 #   owner-module rows: owner PID and endpoint creation time).
-# `Win32_UI_Controls` = `approval`'s Task Dialog types (`TASKDIALOGCONFIG` …) — ★only the types★: the function is found at run time
-#   (`approval` module head: a static import of `TaskDialogIndirect` stops a manifestless executable with 0xC0000139).
-# `Win32_System_LibraryLoader` · `Win32_System_ApplicationInstallationAndServicing` = that run-time load (`LoadLibraryW` ·
-#   `GetProcAddress` under a comctl32 v6 activation context — `CreateActCtxW` · `ActivateActCtx`).
+# `Win32_Security_Authorization` also = `user_mutex`'s SID text for the mutex name (`ConvertSidToStringSidW`); the token query
+#   (`GetTokenInformation`) is under `Win32_Security` and the mutex calls under `Win32_System_Threading`. ADR-0455
+# `Win32_UI_Controls` = `approval`'s and `dialog`'s Task Dialog types (`TASKDIALOGCONFIG` · `TASKDIALOG_BUTTON` · the flags and
+#   notifications) — ★only the types★: `TaskDialogIndirect` is found at run time, never called through the binding (a static import
+#   stops every exe without the comctl32 v6 manifest with 0xC0000139 at load — `approval` module head; ADR-0456).
+# `Win32_System_LibraryLoader` = that run-time lookup (`approval`: `LoadLibraryW` · `GetProcAddress`; `dialog`: `GetModuleHandleW` ·
+#   `GetProcAddress`). `Win32_System_ApplicationInstallationAndServicing` = `approval`'s comctl32 v6 activation context
+#   (`CreateActCtxW` · `ActivateActCtx`).
 # `Win32_System_StationsAndDesktops` · `Win32_System_RemoteDesktop` = `approval`'s "no desktop" check (window station flags ·
 #   `ProcessIdToSessionId`).
 # ★Not split into per-feature cargo features★ — turns on the union of the binding features used by this one dependency (ADR-0275

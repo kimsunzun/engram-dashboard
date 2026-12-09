@@ -33,6 +33,10 @@ pub const UI_LANGUAGE: &str = "ui.language";
 // ADR-0442
 pub const DAEMON_START_ON_LAUNCH: &str = "daemon.startOnLaunch";
 
+/// Whether the tray's Quit asks first (`"true"` | `"false"`) — read at each Quit click; the Quit dialog's "Don't ask again" writes `"false"`.
+// ADR-0456
+pub const APP_CONFIRM_QUIT: &str = "app.confirmQuit";
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SettingsError {
     #[error("{0}")]
@@ -456,6 +460,11 @@ impl SettingsService {
     /// The effective [`DAEMON_START_ON_LAUNCH`] — only `"false"` turns it off.
     pub fn starts_daemon_on_launch(&self) -> bool {
         self.effective(DAEMON_START_ON_LAUNCH).as_deref() != Some("false")
+    }
+
+    /// The effective [`APP_CONFIRM_QUIT`] — only `"false"` turns it off.
+    pub fn confirms_quit(&self) -> bool {
+        self.effective(APP_CONFIRM_QUIT).as_deref() != Some("false")
     }
 
     /// Called while holding `io` — on failure memory · `rev` stay. A newer-version file = `Conflict` · cannot read the current file = `Unreadable` · write failure = `Internal`.

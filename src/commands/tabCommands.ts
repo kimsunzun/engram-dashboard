@@ -193,7 +193,8 @@ register({
   title: () => t('window.close'),
   category: 'window',
   // Popout = close · main = hide all windows (shell decides — TRD §5-4). `if_empty` matches the bus (§5-5); with it, omitting `window` falls back to this window's label, which the shell (finding only by window_id) cannot match — it closes nothing (`Kept`), so it throws.
-  run: args => {
+  // ADR-0456: a person's call (`runAsHuman` — the title-bar button) hides as `user`; every other caller as `command`.
+  run: (args, context) => {
     const raw = args?.if_empty
     if (raw !== undefined && raw !== null && typeof raw !== 'boolean') {
       throw new Error(`[window.close] if_empty must be a boolean (got: ${describeArg(raw)})`)
@@ -204,7 +205,9 @@ register({
     }
     return tagShellRejection(
       'window.close',
-      useViewStore.getState().controlWindow(resolveWindow('window.close', args), 'close', ifEmpty),
+      useViewStore
+        .getState()
+        .controlWindow(resolveWindow('window.close', args), 'close', ifEmpty, context?.human ? 'user' : 'command'),
     ).then(o => ({ outcome: o.close === null ? null : CLOSE_OUTCOME[o.close] }))
   },
 })

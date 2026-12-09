@@ -63,6 +63,13 @@ pub(super) const SETTINGS: &[SettingDef] = &[
         default: "true",
         desc: "start the local daemon when the app starts (any launch mode): the string \"true\" or \"false\"; takes effect at the next app start",
     },
+    // ADR-0456 — LLM-visible on purpose: with no settings screen, `settings.set app.confirmQuit true` is how "ask again" comes back
+    SettingDef {
+        key: "app.confirmQuit",
+        kind: Kind::Choice(&["true", "false"]),
+        default: "true",
+        desc: "ask before the tray's Quit, which stops the daemon and every agent it runs too: the string \"true\" or \"false\"; the Quit dialog's \"Don't ask again\" writes \"false\"",
+    },
     spacing(
         "chat.style.railRowPt",
         "0.8rem",
@@ -304,12 +311,12 @@ mod tests {
     // ── table ──
 
     #[test]
-    fn the_table_has_fourteen_unique_keys() {
-        assert_eq!(SETTINGS.len(), 14);
+    fn the_table_has_fifteen_unique_keys() {
+        assert_eq!(SETTINGS.len(), 15);
         let mut keys: Vec<&str> = SETTINGS.iter().map(|d| d.key).collect();
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), 14, "keys overlap");
+        assert_eq!(keys.len(), 15, "keys overlap");
     }
 
     #[test]
@@ -372,6 +379,22 @@ mod tests {
         assert_eq!(ok("daemon.startOnLaunch", " FALSE "), "false");
         refused("daemon.startOnLaunch", "off");
         refused("daemon.startOnLaunch", "");
+    }
+
+    #[test]
+    fn confirming_quit_is_true_or_false_and_defaults_to_true() {
+        let confirm = def("app.confirmQuit");
+        assert_eq!(confirm.kind_name(), "choice");
+        assert_eq!(confirm.default, "true");
+        assert_eq!(confirm.choices(), Some(vec!["true".into(), "false".into()]));
+        assert!(
+            confirm.desc.contains("\"true\"") && confirm.desc.contains("\"false\""),
+            "the description names the two strings settings.set takes: {}",
+            confirm.desc
+        );
+        assert_eq!(ok("app.confirmQuit", " FALSE "), "false");
+        refused("app.confirmQuit", "no");
+        refused("app.confirmQuit", "");
     }
 
     // ── selector ──

@@ -18,7 +18,7 @@ use crate::commands::layout::OwnedSubs;
 use crate::commands::popout::PopupCounter;
 use crate::layout::commands::{make_table, LayoutPorts, CATALOG_VERSION};
 use crate::layout::window_ctl::{
-    Activation, Applied, OsWindowState, ShowAll, WindowAction, WindowControl,
+    Activation, Applied, HideOrigin, OsWindowState, ShowAll, UnloadAll, WindowAction, WindowControl,
 };
 use crate::layout::{
     tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SlotContent, SpareClaim,
@@ -305,7 +305,10 @@ impl WindowControl for NoWindowControl {
     fn show_all(&self, _how: Activation) -> ShowAll {
         ShowAll::Shown { focused: false }
     }
-    fn hide_all(&self) {}
+    fn hide_all(&self, _origin: HideOrigin) {}
+    fn unload_all(&self) -> UnloadAll {
+        UnloadAll::Absent
+    }
     fn state(&self, _label: &str) -> Option<OsWindowState> {
         None
     }
