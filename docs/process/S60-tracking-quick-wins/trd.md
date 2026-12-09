@@ -1,6 +1,6 @@
 # S60 — tracking quick wins · TRD (parent)
 
-**Status:** Draft r2 · 2026-12-10 · parent TRD, no step TRDs · canonical ADRs: ADR-0291 (amendment to file, T-124), new ADR for T-33, amendment ADR to ADR-0352 (T-98). ADR-0350 decision 4 (T-97), ADR-0447 (T-168), ADR-0072 and ADR-0314 decision 5 stand.
+**Status:** Draft r5 · 2026-12-10 · parent TRD, no step TRDs · canonical ADRs: ADR-0291 (amendment to file, T-124), new ADR for T-33, amendment ADR to ADR-0352 (T-98). ADR-0350 decision 4 (T-97), ADR-0447 (T-168), ADR-0072 and ADR-0314 decision 5 stand.
 
 PRD: `prd.md` (R1–R13, AC1–AC12). Item texts: `docs/tracking.md`.
 
@@ -25,7 +25,7 @@ I checked every item against the code at `0c3b99b4`, which includes the multi-da
 
 - base (`file.rs`): T-124
 - platform: `process.rs` (T-54a), `shell.rs` (T-92), `spawn.rs` tests (T-167 a/b)
-- agent: `persistence/mod.rs` and `profile.rs` (T-33), `backend/codex/cmdline.rs` and `settings.rs` tests (T-92), `types.rs` test (T-156), `usage/process.rs` tests (T-167 b), `tests/codex_launch_live.rs` (T-93 if needed)
+- agent: `persistence/mod.rs`, `profile.rs`, `manager.rs` (`try_reparent_agent` outcome) and `commands.rs` (`AgentCommandHost::reparent_agent` and its test implementations, `agent.move`) (T-33), `backend/codex/cmdline.rs` and `settings.rs` tests (T-92), `types.rs` test (T-156), `usage/process.rs` tests (T-167 b), `tests/codex_launch_live.rs` (T-93 if needed)
 - daemon: `connection_core.rs` (T-97; T-33 wire projection and the `ReparentProfile` refusal text) and `agent_conn.rs` (T-97), `Cargo.toml` and `Cargo.lock` (T-152), `lib.rs` comment (T-98), `experiment/record.rs` test (T-156), `tests/launch_kits_live.rs` (T-121), `bin/roundtrip_smoke.rs` comment (T-54a)
 - shell: `spare/mod.rs`, `spare/tests.rs` and `commands/spare.rs` (T-168)
 - asset-library: `edit.rs` (T-123); `path.rs`, `mounts.rs`, `trash.rs`, `validate.rs`, `store.rs`, `resolve.rs`, `relink.rs`, `lib.rs` and `ops.rs` (tests, text and comments)
@@ -129,7 +129,7 @@ Rows from `.claude/skill-bindings/qa.md` 「돌릴 것 표」 and the local lane
 
 | Unit | Rows hit | Runs |
 |---|---|---|
-| U1 | Rust source (base, platform, agent) · claude + codex lane paths (`platform/src/shell.rs`; codex: `backend/codex/**`, `tests/codex_launch_live.rs`) | full regression · claude lane · codex lane (AC6: check for `engram-live-l5-*` leftovers) · mutation checks: T-33 unknown-kind test, T-33 kept-parent test (raw read instead of the presented read on one route), T-33 kept-child move refusal (and its wording), T-33 A → H → C clear, T-124 planted-temp test, T-124 draws-exhausted kind |
+| U1 | Rust source (base, platform, agent, daemon `connection_core.rs`) · claude + codex lane paths (`platform/src/shell.rs`; codex: `backend/codex/**`, `tests/codex_launch_live.rs`) | full regression · claude lane · codex lane (AC6: check for `engram-live-l5-*` leftovers) · mutation checks: T-33 unknown-kind test, T-33 kept-parent test (raw read instead of the presented read on one route), T-33 kept-child move refusal (and its wording) on `agent.move` and on `ReparentProfile` (restore only the generic WebSocket error — the test must fail), T-33 A → H → C clear, T-124 planted-temp test, T-124 draws-exhausted kind |
 | U2 | Rust source · `Cargo.toml`/`Cargo.lock` · claude + codex lane paths (`tests/launch_kits_live.rs`, `daemon/src/lib.rs`) | full regression · claude lane · codex lane · mutation checks: T-97 factory test (one latch per core again), T-97 latch-before-force order, T-168 no-UI decision |
 | U3 | Rust source (asset-library) · claude + codex lane paths (`asset-library/src/**`) | full regression · claude lane · codex lane · mutation checks: T-123 re-check test, T-126 (1) (the new test catches a broken range keep), T-129 (11), T-130 (11) (the two mutants that survived before must now be caught) |
 | U4 | Frontend (`src/**`) → GUI on · "other" (workflow files) | full regression · GUI: tree rename in the real app (caret kept while typing). Korean IME composition goes to `docs/unverified-tests.md` as a user row. Mutation check: the T-113 vitest with the renderer re-inlined. T-158: CI run after push + cross-platform probe (+ the first `pages.yml` run on master) |
@@ -188,3 +188,5 @@ Each unit ends with the build and its QA rows green.
 ## Decisions
 
 ## Review record
+
+- PRD+TRD review PASS · 2026-12-10 · full (lead Claude `worker-reviewer` + cross-family Codex, effort high) · five rounds · reviewed at `8a5006c6` + two wording fixes from the last round.
