@@ -34,6 +34,7 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
   - Exception: the public page the README points to (`docs/reference/architecture.html`) is English by default, with a toggle at the top that also shows Korean.
 - English is the original for app UI text (`src/i18n/en.ts` · shell `src-tauri/src/ui_text.rs`). Korean is a translation under the same keys (`ko.ts`), switched by the setting `ui.language`. Add new text in both languages together (ADR-0372 · 0373).
 - Write everything else in English — instruction files (CLAUDE.md · `.claude/worker-rules.md` · skills · skill bindings) · code comments · log messages · md docs under `docs/` (including research reports · ADRs · step-log) · commit messages (title · body · merge commits). The same holds even if the request · surrounding text · old history is in Korean.
+- English UI copy follows conventions — check how named apps or style guides (Microsoft, Apple, GNOME) word the same thing and name them; no drafted or AI-sounding wording. Korean translations may lag and be redone in one batch (user 2026-12-09).
 - Keep log messages short and recognizable to anyone, not narrated — format = `docs/reference/logging-conventions.md`.
 - When you edit a comment or paragraph, rewrite the whole of it in English. Leave a paragraph in its original language if only names · paths · referenced section names changed.
 
