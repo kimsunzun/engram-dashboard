@@ -52,6 +52,7 @@ use std::time::{Duration, Instant};
 use engram_dashboard_base::panic::{contain, uncontained};
 use engram_dashboard_base::sync;
 use engram_dashboard_base::time::Clock;
+use engram_dashboard_platform::env::env_key_eq;
 use engram_dashboard_platform::group::{GroupOwner, PinnedMember};
 use serde_json::Value;
 
@@ -73,7 +74,7 @@ use crate::transport::spawn::{
 use crate::transport::{AgentTransport, LinkResolution, LinkSink};
 use crate::types::{
     AgentId, CommandSpec, ControlCaps, DeliveryAck, InputCaps, InputEvent, InputOrigin, OutputCaps,
-    OutputEvent, PtyError, TransportCaps, TurnInput, Withdraw,
+    OutputEvent, PtyError, TransportCaps, TurnInput, Withdraw, TOKEN_ENV,
 };
 
 /// The failure reason of a contained panic in a link thread; the details are in the panic hook's log line.
@@ -549,7 +550,16 @@ pub(crate) fn open(
         mcp,
         roles,
     } = chat;
-    let secrets = Secrets::new(mcp.iter().map(|m| m.bearer.clone()));
+    // ADR-0475 decision 4: the child holds the bearer in the ENGRAM_TOKEN its spawn env carries whether or not the launch
+    //   has an MCP entry, and a tool can echo it — every bearer the launch hands over is masked.
+    let secrets = Secrets::new(
+        mcp.iter().map(|m| m.bearer.clone()).chain(
+            spec.env
+                .iter()
+                .filter(|(key, _)| env_key_eq(key, TOKEN_ENV))
+                .map(|(_, value)| value.clone()),
+        ),
+    );
     let overrides_permission = ports
         .guest
         .as_ref()

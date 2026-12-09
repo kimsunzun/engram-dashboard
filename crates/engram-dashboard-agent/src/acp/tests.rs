@@ -46,7 +46,7 @@ use crate::turn::TurnObservations;
 use crate::types::{
     AgentId, AgentInfo, AgentStatus, CommandSpec, DropCause, InputEvent, InputOrigin, OutputEvent,
     OutputFrame, OutputPayload, OutputSink, QueuedInputEvent, SinkError, SinkId, StatusSink,
-    ToolOutcome, TurnInput, TurnOutcome,
+    ToolOutcome, TurnInput, TurnOutcome, TOKEN_ENV,
 };
 use crate::usage::UsageObservation;
 
@@ -1725,6 +1725,83 @@ fn permission_answers_the_link_rejects_are_fail_closed_and_their_tools_end_refus
         "the long id is keyed by its bounded form: {events:?}"
     );
     assert_eq!(guest.asked(), vec!["call-1".to_owned(), long_id]);
+}
+
+/// ADR-0476 decision 5: each update's content is the tool's whole current text, carried as `ToolOutput`; a completed update
+///   with no content carries none, and no `ToolResult` (ADR-0241).
+#[test]
+fn tool_content_reaches_the_ring_as_the_whole_current_output() {
+    let dir = Scratch::new();
+    let content = |id: &str, text: &str| {
+        let mut update = tool_call_update(id, "in_progress");
+        update["content"] =
+            json!([{ "type": "content", "content": { "type": "text", "text": text } }]);
+        update
+    };
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![
+            update(tool_call("call-1", "Run", "execute")),
+            update(content("call-1", "line 1")),
+            update(content("call-1", "line 1\nline 2")),
+            update(tool_call_update("call-1", "completed")),
+            respond(prompt_result("end_turn", Some((1, 1)))),
+        ],
+    );
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    h.user("go");
+    let events = h.wait_events("the turn ends", |e| turn_ends(e).len() == 1);
+    let outputs: Vec<(&str, &str)> = events
+        .iter()
+        .filter_map(|e| match e {
+            OutputEvent::ToolOutput { id, text } => Some((id.as_str(), text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outputs,
+        [("call-1", "line 1"), ("call-1", "line 1\nline 2")]
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, OutputEvent::ToolResult { .. })),
+        "{events:?}"
+    );
+}
+
+/// ADR-0475 decision 4: a launch with no MCP entry still hands the child its bearer in `ENGRAM_TOKEN`; a tool that echoes it —
+///   bare, with no `Bearer` prefix for the pattern masker — reaches the ring as `***`.
+#[test]
+fn a_tool_echoing_the_engram_token_of_a_launch_without_an_mcp_entry_is_masked() {
+    let dir = Scratch::new();
+    let token = "tok_9f8e7d6c5b4a39281706";
+    let mut echo = tool_call_update("call-1", "in_progress");
+    echo["content"] = json!([{ "type": "content", "content": { "type": "text", "text": format!("token={token}") } }]);
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![
+            update(tool_call("call-1", "Run", "execute")),
+            update(echo),
+            respond(prompt_result("end_turn", Some((1, 1)))),
+        ],
+    );
+    let h = Harness::start(dir, script, true, |l| {
+        assert!(l.chat.mcp.is_none());
+        l.chat.spec.env = vec![(TOKEN_ENV.to_owned(), token.to_owned())];
+    });
+    h.ready_and_idle();
+    h.user("go");
+    let events = h.wait_events("the turn ends", |e| turn_ends(e).len() == 1);
+    let outputs: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            OutputEvent::ToolOutput { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outputs, ["token=***"]);
 }
 
 #[test]

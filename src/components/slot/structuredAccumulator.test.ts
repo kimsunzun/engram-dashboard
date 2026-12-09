@@ -1562,6 +1562,72 @@ describe('StructuredEventAccumulator — tool kind · final result (ADR-0239 · 
   })
 })
 
+/** Bypass the type gate to carry a broken `id` · `text`. */
+function toolOutput(id: unknown, text: unknown): StructuredEvent {
+  return { type: 'ToolOutput', id, text } as unknown as StructuredEvent
+}
+/** Per tool row [backend id, output]. */
+const toolOutputs = (acc: StructuredEventAccumulator): [string | null, string | undefined][] =>
+  acc.snapshot().flatMap((it): [string | null, string | undefined][] => (it.kind === 'tool' ? [[it.id, it.output]] : []))
+
+describe('StructuredEventAccumulator — tool output (ADR-0475 decision 10 · ADR-0476 decision 5)', () => {
+  it('ToolOutput puts the text on the same-id row · each one replaces the last · empty clears · no new item · feed is false', () => {
+    const acc = new StructuredEventAccumulator()
+    acc.feed(encode(toolCall('Bash', '{}', 'c1')))
+    acc.feed(encode(toolCall('Read', '{}', 'c2')))
+    const before = kinds(acc.snapshot())
+    expect(toolOutputs(acc)).toEqual([
+      ['c1', undefined],
+      ['c2', undefined],
+    ])
+    expect(acc.feed(encode(toolOutput('c1', 'line 1')))).toBe(false)
+    expect(acc.feed(encode(toolOutput('c1', 'line 1\nline 2')))).toBe(false)
+    expect(toolOutputs(acc)).toEqual([
+      ['c1', 'line 1\nline 2'],
+      ['c2', undefined],
+    ])
+    expect(acc.feed(encode(toolOutput('c1', '')))).toBe(false)
+    expect(toolOutputs(acc)).toEqual([
+      ['c1', ''],
+      ['c2', undefined],
+    ])
+    expect(kinds(acc.snapshot())).toEqual(before)
+  })
+
+  it('does not end or reopen the turn — an output after the turn end leaves isTurnDone true', () => {
+    const acc = new StructuredEventAccumulator()
+    acc.feed(encode(toolCall('Bash', '{}', 'c1')))
+    acc.feed(encode({ type: 'TurnEnd', turn_id: null, outcome: { kind: 'Interrupted' } }))
+    const boundaries = acc.turnBoundaryCount()
+    acc.feed(encode(toolOutput('c1', 'late')))
+    expect(acc.isTurnDone()).toBe(true)
+    expect(acc.turnBoundaryCount()).toBe(boundaries)
+    expect(toolOutputs(acc)).toEqual([['c1', 'late']])
+  })
+
+  it('an output mid-turn leaves the turn open — isTurnDone stays false, no boundary added', () => {
+    const acc = new StructuredEventAccumulator()
+    acc.feed(encode(toolCall('Bash', '{}', 'c1')))
+    expect(acc.isTurnDone()).toBe(false)
+    const boundaries = acc.turnBoundaryCount()
+    acc.feed(encode(toolOutput('c1', 'early')))
+    expect(acc.isTurnDone()).toBe(false)
+    expect(acc.turnBoundaryCount()).toBe(boundaries)
+    expect(toolOutputs(acc)).toEqual([['c1', 'early']])
+  })
+
+  it('no row to point at, a broken id or a non-text body → dropped, snapshot as is', () => {
+    const acc = new StructuredEventAccumulator()
+    acc.feed(encode(toolCall('Glob', '{}', null)))
+    acc.feed(encode(toolCall('Bash', '{}', 'c1')))
+    const before = acc.snapshot().map((it) => ({ ...it }))
+    expect(acc.feed(encode(toolOutput('gone', 'x')))).toBe(false)
+    expect(acc.feed(encode(toolOutput(null, 'x')))).toBe(false)
+    expect(acc.feed(encode(toolOutput('c1', 42)))).toBe(false)
+    expect(acc.snapshot()).toEqual(before)
+  })
+})
+
 describe('StructuredEventAccumulator — claude interruption display row (ADR-0243)', () => {
   const SHORT = '[Request interrupted by user]'
   const FOR_TOOL = '[Request interrupted by user for tool use]'

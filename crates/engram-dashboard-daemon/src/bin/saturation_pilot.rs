@@ -943,6 +943,7 @@ fn decoded_variant_key(ev: &OutputEvent) -> String {
         OutputEvent::TextDelta { .. } => "TextDelta",
         OutputEvent::ToolCall { .. } => "ToolCall",
         OutputEvent::ToolResult { .. } => "ToolResult",
+        OutputEvent::ToolOutput { .. } => "ToolOutput",
         OutputEvent::Usage { .. } => "Usage",
         OutputEvent::MessageDone { .. } => "MessageDone",
         OutputEvent::TurnEnd { .. } => "TurnEnd",

@@ -215,6 +215,7 @@ pub struct ChatSpec {
     pub session_meta_json: Option<String>,
     pub config_options: Vec<(String, String)>,
     pub additional_dirs_meta_json: Option<String>,
+    pub cli_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -675,6 +676,7 @@ mod tests {
             session_meta_json: Some(r#"{"claudeCode":{}}"#.to_owned()),
             config_options: vec![("mode".to_owned(), "bypassPermissions".to_owned())],
             additional_dirs_meta_json: Some(r#"{"claudeCode":{"options":{}}}"#.to_owned()),
+            cli_args: vec!["app-server".to_owned()],
         });
         round_trip(&PermissionReq {
             tool_call_json: r#"{"toolCallId":"t1"}"#.to_owned(),

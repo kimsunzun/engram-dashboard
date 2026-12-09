@@ -38,6 +38,8 @@ export type StructuredItem =
       category: ToolCategory
       /** `null` is not success: it also covers a call whose end has not come (running · interrupted · old daemon · pushed out of the ring) and an unknown outcome. A later result overwrites an earlier marker. */
       resultMark: ToolResultMark | null
+      /** The tool's whole current output (`ToolOutput`) — absent until one arrives; each one replaces the last, an empty one empties it, so the OUT cell shows its empty-result text (ADR-0476). */
+      output?: string
       itemId: number
     }
   | { kind: 'usage'; inputTokens: number; outputTokens: number; itemId: number }
@@ -98,6 +100,7 @@ export class StructuredEventAccumulator {
    * @param seq this frame's seq. Reattach reconciliation stands on it alone — if omitted, the frame's list events are not recorded and a held answer does not count it as delivered (tests only).
    * @returns whether the caller may release its waiting state. `false` when ① parse failed or unknown kind (nothing reflected in `snapshot`·`isTurnDone`)
    *   ② a tool end result (`ToolResult`): an earlier row's marker may change but no response arrived (ADR-0241).
+   *   ③ a tool's current output (`ToolOutput`): an earlier row's OUT body is replaced, but no response arrived either.
    *   Callers must use this, not "a frame arrived", or an un-understood frame turns off the waiting indicator (`awaiting` of RichSlot).
    */
   feed(payload: Uint8Array | string, seq?: number): boolean {
@@ -219,6 +222,8 @@ export class StructuredEventAccumulator {
       case 'ToolResult':
         // ADR-0241
         return this.consumeToolResult(ev)
+      case 'ToolOutput':
+        return this.consumeToolOutput(ev)
       default: {
         // ★Do not swallow unknown events silently★: Release WebView2 has no devtools, so leave an on-screen marker (same reason ConnectionNotice exists).
         // ★Do not carry the original payload · event name★ (protocol words stay off the user's screen — trd-phase2a §6-2); the name goes to the console only.
@@ -281,6 +286,24 @@ export class StructuredEventAccumulator {
       if (item.kind !== 'tool' || item.id !== ev.id) continue
       // copy-on-write (same as the TextDelta arm).
       if (item.resultMark !== mark) this.items[i] = { ...item, resultMark: mark }
+      return false
+    }
+    return false
+  }
+
+  /**
+   * Put the tool's whole current output on the earlier tool row of the same id — it replaces the previous output, never appends (ADR-0476 decision 5).
+   * No new item; no row (pushed out of the ring) → discard. ★Does not touch `turnDone` and always returns `false`★ for the same reason as
+   * `consumeToolResult`: the output of an interrupted turn's tool can arrive after the turn end.
+   */
+  // ADR-0475 decision 10
+  private consumeToolOutput(ev: ToolOutputEvent): boolean {
+    if (typeof ev.id !== 'string' || typeof ev.text !== 'string') return false
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const item = this.items[i]
+      if (item.kind !== 'tool' || item.id !== ev.id) continue
+      // copy-on-write (same as the TextDelta arm).
+      if (item.output !== ev.text) this.items[i] = { ...item, output: ev.text }
       return false
     }
     return false
@@ -496,6 +519,7 @@ function outcomeMark(
 
 // ADR-0241
 type ToolResultEvent = Extract<StructuredEvent, { type: 'ToolResult' }>
+type ToolOutputEvent = Extract<StructuredEvent, { type: 'ToolOutput' }>
 
 /** An unknown word (newer daemon) or broken shape means no marker — folding into a known one would draw a false outcome (same as `outcomeMark`). */
 // ADR-0241: the argument is the generated `ToolOutcome`; changed words turn tsc red at the `never` in `default` (drift alarm). A newer daemon's unknown value falls into `default` at runtime.

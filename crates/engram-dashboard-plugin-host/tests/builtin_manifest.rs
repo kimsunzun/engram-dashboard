@@ -7,16 +7,22 @@
 use std::path::Path;
 
 use engram_dashboard_agent_harness_api::API_VERSION;
-use engram_dashboard_plugin_host::manifest::{parse_manifest, SessionIdSource, MANIFEST_FILE};
+use engram_dashboard_plugin_host::manifest::{
+    parse_manifest, InputTokens, Manifest, SessionIdSource, MANIFEST_FILE,
+};
 
-#[test]
-fn the_builtin_manifest_parses_and_names_its_module() {
+fn builtin_manifest() -> Manifest {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../plugins/builtin-agent-harnesses")
         .join(MANIFEST_FILE);
     let text =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let manifest = parse_manifest(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    parse_manifest(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+#[test]
+fn the_builtin_manifest_parses_and_names_its_module() {
+    let manifest = builtin_manifest();
     assert_eq!(manifest.id, "builtin-agent-harnesses");
     assert_eq!(manifest.api, API_VERSION);
     assert_eq!(manifest.wasm.as_deref(), Some("harnesses.wasm"));
@@ -46,4 +52,32 @@ fn the_builtin_manifest_parses_and_names_its_module() {
         let chat = harness.chat.as_ref().expect("a chat table");
         assert!(chat.legacy.is_some(), "{}: chat.legacy", harness.id);
     }
+}
+
+/// The codex chat table: the guest sets `CODEX_PATH` from the resolved CLI, a profile with extra args is refused (fork F7), the
+///   shown input number keeps the cache reads (token parity), and every variable codex-acp reads to shape the app-server
+///   command line — plus `ComSpec` — is removed from inheritance (ADR-0475 decision 3's effective-environment rule).
+// ADR-0475 decision 10
+// ADR-0475 decision 20
+#[test]
+fn the_codex_chat_table_names_its_cli_variable_takes_no_extra_args_and_counts_the_cache() {
+    let manifest = builtin_manifest();
+    let codex = manifest
+        .agent_harnesses
+        .iter()
+        .find(|harness| harness.id == "codex")
+        .expect("codex");
+    let chat = codex.chat.as_ref().expect("a chat table");
+    assert_eq!(chat.cli_env.as_deref(), Some("CODEX_PATH"));
+    assert!(!chat.extra_args);
+    assert_eq!(chat.input_tokens, InputTokens::WithCache);
+    assert_eq!(
+        chat.env_remove,
+        [
+            "MODEL_PROVIDER",
+            "CODEX_CONFIG",
+            "DEFAULT_AUTH_REQUEST",
+            "ComSpec"
+        ]
+    );
 }

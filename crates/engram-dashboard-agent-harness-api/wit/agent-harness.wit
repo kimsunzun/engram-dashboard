@@ -293,6 +293,9 @@ interface types {
         /// A JSON object the host merges into the session `_meta` only when the live agent does not advertise
         /// `additionalDirectories` — the harness's own way to name the launch's extra folders (`artifacts.add-dirs`).
         additional-dirs-meta-json: option<string>,
+        /// The arguments the adapter starts the CLI with that identify it (such as a subcommand), each a whole argument; the
+        /// host's leftover sweep exempts a CLI process only when its image and these arguments match. Empty = none.
+        cli-args: list<string>,
     }
 
     /// One option of an ACP permission request.

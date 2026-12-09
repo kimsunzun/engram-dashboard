@@ -804,6 +804,13 @@ pub enum StructuredEvent {
     /// ★It also comes **after** the turn end★ — it attaches to a row of the previous turn. Do not read it as 「new content arrived」 and release the waiting indicator.
     // ADR-0241: `PROTOCOL_VERSION` not bumped for this variant (same judgment as `TurnEnd`; an old daemon just does not send this event).
     ToolResult { id: String, outcome: ToolOutcome },
+    /// The whole current output text of one tool call (mirror of agent `OutputEvent::ToolOutput`) — points to the preceding
+    /// `ToolCall` by `id` and is shown as that row's OUT body.
+    ///
+    /// ★It replaces, never appends★ — each one carries the whole text as of now; an empty `text` clears it (ADR-0476 decision 5).
+    /// ★It also comes **after** the turn end★, like `ToolResult` — it is not 「new content arrived」.
+    // ADR-0475 decision 10: `PROTOCOL_VERSION` 12.
+    ToolOutput { id: String, text: String },
     Usage {
         #[ts(type = "number")]
         input_tokens: u64,
@@ -1065,6 +1072,10 @@ mod tests {
             StructuredEvent::ToolResult {
                 id: "call_1".into(),
                 outcome: ToolOutcome::Declined,
+            },
+            StructuredEvent::ToolOutput {
+                id: "call_1".into(),
+                text: "line 1\nline 2".into(),
             },
             StructuredEvent::Usage {
                 input_tokens: 123,
@@ -1721,7 +1732,21 @@ mod tests {
         );
         let back: AgentEvent = serde_json::from_str(&json).unwrap();
         assert!(matches!(back, AgentEvent::RuntimeChanged { snapshot: s } if s == snapshot));
-        assert_eq!(crate::PROTOCOL_VERSION, 11);
+    }
+
+    /// ★The frontend accumulator reads these characters as is★ — and the variant is the v12 wire change, so the version pin
+    /// lives here.
+    // ADR-0475 decision 10
+    #[test]
+    fn tool_output_wire_shape_is_pinned_at_v12() {
+        let ev = StructuredEvent::ToolOutput {
+            id: "i-1".into(),
+            text: "a\"b".into(),
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert_eq!(json, r#"{"type":"ToolOutput","id":"i-1","text":"a\"b"}"#);
+        assert_eq!(serde_json::from_str::<StructuredEvent>(&json).unwrap(), ev);
+        assert_eq!(crate::PROTOCOL_VERSION, 12);
     }
 
     /// An old daemon's failure has no `created_agent_id` and reads as "nothing created"; `None` keeps the old bytes.

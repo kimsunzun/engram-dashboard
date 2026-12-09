@@ -235,6 +235,7 @@ impl AgentHarnessPlugin for Plugin {
             session_meta_json: Some(session_meta_json),
             config_options: vec![("mode".into(), "guest".into())],
             additional_dirs_meta_json: Some("{\"dirsMeta\":true}".into()),
+            cli_args: vec!["serve".into()],
         })
     }
 

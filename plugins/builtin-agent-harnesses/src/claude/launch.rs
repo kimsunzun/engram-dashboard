@@ -1,5 +1,5 @@
-//! claude launch: [`materialize`] turns a real launch kit into the writes and artifacts the launch carries, and
-//! [`terminal_launch`] builds the terminal command line from them — ports of the agent crate's
+//! claude launch: [`materialize`] turns a real launch kit into the writes and artifacts the launch carries (both modes; chat
+//! takes them in `chat.rs`), and [`terminal_launch`] builds the terminal command line from them — ports of the agent crate's
 //! `backend/claude/launch.rs` and the terminal branch of `ClaudeBackend::build_spec`.
 //!
 //! Launch-folder layout (every write is an `fs-op` relative to the launch folder; the host performs it confined there):
@@ -14,8 +14,8 @@
 // ADR-0420
 
 use engram_dashboard_agent_harness_api::{
-    Artifacts, FsOp, LaunchReq, LaunchSpec, LinkDirOp, Materialized, SessionRef, ToolGrant,
-    WriteFileOp,
+    Artifacts, FsOp, LaunchMode, LaunchReq, LaunchSpec, LinkDirOp, Materialized, SessionRef,
+    ToolGrant, WriteFileOp,
 };
 use serde_json::{json, Map, Value};
 
@@ -44,11 +44,12 @@ pub(super) const NO_AUTOUPDATE_ENV: (&str, &str) = ("DISABLE_AUTOUPDATER", "1");
 /// A kit that is not real → no writes, default artifacts. A real kit → `real` + the instructions file as prepared + the
 /// plugin folder (only with ≥ 1 skill) + the merged settings file (only with ≥ 1 raw setting or hook component — the
 /// raw settings in attach order, then each hook's `{"hooks": <rewritten definition>}` in plan order, by the ADR-0328
-/// merge) + the folder entries in plan order + the folder env pair (only with ≥ 1 folder entry). The writes come
-/// settings file first, then the links.
+/// merge) + the folder entries in plan order + the folder env pair (only with ≥ 1 folder entry) + in chat, the merged
+/// instructions text (only when non-blank) and whether it differs from what the conversation last received. The writes
+/// come settings file first, then the links.
 ///
 /// `Err` (no writes) when a hook's placeholder rewrite refuses its folder path, when the kit needs the launch folder
-/// and has none, when two skills land on the same link name, or when a path the command line carries (instructions
+/// and has none, in chat when the host passed no text for the instructions file, when two skills land on the same link name, or when a path the command line carries (instructions
 /// file · settings file · plugin folder · folder entry) fails [`path_is_cli_safe`]. A link name the host's launch-folder
 /// confinement refuses (an empty skill name) is the host's refusal, not this one.
 pub fn materialize(os: Os, req: &LaunchReq) -> Result<Materialized, String> {
@@ -139,6 +140,26 @@ pub fn materialize(os: Os, req: &LaunchReq) -> Result<Materialized, String> {
         let (key, value) = ADDED_DIRS_CLAUDE_MD_ENV;
         vec![(key.to_owned(), value.to_owned())]
     };
+    // ADR-0475 decision 3: in chat the host sends the merged instructions as the system prompt, so the text travels; the
+    //   file the host could not hand over as text is a failed launch, as in codex chat.
+    let (instructions_text, instructions_changed) = match req.mode {
+        LaunchMode::Terminal => (None, false),
+        LaunchMode::Chat => {
+            let text = match &kit.instructions_file {
+                Some(path) => kit.instructions_text.as_deref().ok_or_else(|| {
+                    format!(
+                        "could not read the merged claude instructions {path:?}: the host passed no text for this file"
+                    )
+                })?,
+                None => "",
+            };
+            let text = Some(text.to_owned()).filter(|text| !text.trim().is_empty());
+            let changed = text.is_some()
+                && kit.instructions_hash.is_some()
+                && kit.instructions_hash != kit.last_applied_instructions_hash;
+            (text, changed)
+        }
+    };
     Ok(Materialized {
         ops,
         artifacts: Artifacts {
@@ -154,8 +175,8 @@ pub fn materialize(os: Os, req: &LaunchReq) -> Result<Materialized, String> {
             hook_config_json: None,
             hook_trust: Vec::new(),
             instructions_override: None,
-            instructions_text: None,
-            instructions_changed: false,
+            instructions_text,
+            instructions_changed,
         },
     })
 }
@@ -255,16 +276,19 @@ pub fn terminal_launch(
     if !env.iter().any(|(k, _)| os.env_key_eq(k, key)) {
         env.push((key.to_owned(), value.to_owned()));
     }
-    match &req.session {
-        SessionRef::Fresh => {}
-        SessionRef::Assigned(sid) => {
-            args.push("--session-id".to_owned());
-            args.push(sid.clone());
-        }
-        SessionRef::Resume(sid) => {
-            args.push("--resume".to_owned());
-            args.push(sid.clone());
-        }
+    // ADR-0481 decision 3: claude is handed only a UUID, in its canonical form — the argv reaches cmd.exe unescaped, and a
+    //   stored id that is not one (a hand edit, an ACP chat id) could carry `% & ^ | < >`.
+    let session = match &req.session {
+        SessionRef::Fresh => None,
+        SessionRef::Assigned(sid) => Some(("--session-id", sid)),
+        SessionRef::Resume(sid) => Some(("--resume", sid)),
+    };
+    if let Some((flag, sid)) = session {
+        let sid = canonical_uuid(sid).ok_or_else(|| {
+            "the stored claude session id is not a UUID — not launching the process".to_owned()
+        })?;
+        args.push(flag.to_owned());
+        args.push(sid);
     }
     if let Some(config) = req
         .mail
@@ -314,6 +338,14 @@ pub fn terminal_launch(
         cwd: req.cwd.clone(),
         env_remove: Vec::new(),
     })
+}
+
+/// `sid` as a lowercase hyphenated UUID when the native path reads it as one (`Uuid::parse_str`: 32 hex digits, or the
+/// hyphenated form bare, in braces or after `urn:uuid:`), else `None`.
+fn canonical_uuid(sid: &str) -> Option<String> {
+    uuid::Uuid::parse_str(sid)
+        .ok()
+        .map(|id| id.hyphenated().to_string())
 }
 
 /// The `--allowedTools` patterns of the launch's grants, each its own arg (a pattern with spaces stays one arg). A CLI
@@ -395,6 +427,8 @@ mod tests {
         );
     }
 
+    const SID: &str = "4b1e0c2a-1111-4222-8333-444455556666";
+
     /// A fresh session carries no session arg; an assigned one `--session-id`, a resumed one `--resume`.
     #[test]
     fn only_an_assigned_or_resumed_session_carries_a_session_arg() {
@@ -403,17 +437,121 @@ mod tests {
             ["--permission-mode", "bypassPermissions"]
         );
         assert_eq!(
-            launch(&bare_req(SessionRef::Assigned("s1".to_owned()), None)).args,
+            launch(&bare_req(SessionRef::Assigned(SID.to_owned()), None)).args,
             [
                 "--permission-mode",
                 "bypassPermissions",
                 "--session-id",
-                "s1"
+                SID
             ]
         );
         assert_eq!(
-            launch(&bare_req(SessionRef::Resume("s1".to_owned()), None)).args,
-            ["--permission-mode", "bypassPermissions", "--resume", "s1"]
+            launch(&bare_req(SessionRef::Resume(SID.to_owned()), None)).args,
+            ["--permission-mode", "bypassPermissions", "--resume", SID]
         );
+    }
+
+    /// ADR-0475 decision 3: a chat launch's materials carry the merged instructions' text (non-blank only) and whether it
+    ///   differs from what the conversation last received; an instructions file the host passed no text for refuses the
+    ///   launch. A terminal launch carries neither — its command line loads the file.
+    #[test]
+    fn chat_materials_carry_the_instructions_text_and_whether_it_changed() {
+        let req = |mode: LaunchMode, text: Option<&str>, hash: Option<&str>, last: Option<&str>| {
+            let mut req = bare_req(SessionRef::Fresh, None);
+            req.mode = mode;
+            req.kit.plan.real = true;
+            req.kit.instructions_file = Some(r"C:\data\merged.md".to_owned());
+            req.kit.instructions_text = text.map(str::to_owned);
+            req.kit.instructions_hash = hash.map(str::to_owned);
+            req.kit.last_applied_instructions_hash = last.map(str::to_owned);
+            req
+        };
+        let carried = |req: LaunchReq| {
+            let artifacts = materialize(Os::Windows, &req).expect("materials").artifacts;
+            (artifacts.instructions_text, artifacts.instructions_changed)
+        };
+        let brief = Some("be brief".to_owned());
+        assert_eq!(
+            carried(req(
+                LaunchMode::Chat,
+                Some("be brief"),
+                Some("h2"),
+                Some("h1")
+            )),
+            (brief.clone(), true)
+        );
+        assert_eq!(
+            carried(req(
+                LaunchMode::Chat,
+                Some("be brief"),
+                Some("h1"),
+                Some("h1")
+            )),
+            (brief.clone(), false)
+        );
+        assert_eq!(
+            carried(req(LaunchMode::Chat, Some("be brief"), None, Some("h1"))),
+            (brief, false),
+            "no hash, no change to report"
+        );
+        assert_eq!(
+            carried(req(LaunchMode::Chat, Some(" \n "), Some("h2"), Some("h1"))),
+            (None, false)
+        );
+        assert_eq!(
+            carried(req(
+                LaunchMode::Terminal,
+                Some("be brief"),
+                Some("h2"),
+                Some("h1")
+            )),
+            (None, false)
+        );
+        let refused = materialize(Os::Windows, &req(LaunchMode::Chat, None, Some("h2"), None))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(refused.contains("the host passed no text"), "{refused}");
+    }
+
+    /// ADR-0481 decision 3: the argv takes only a UUID, written in its canonical form; any other stored id fails the launch
+    ///   with a reason that does not repeat it.
+    #[test]
+    fn the_session_arg_is_a_canonical_uuid_and_any_other_id_fails_the_launch() {
+        for spelling in [
+            "4B1E0C2A-1111-4222-8333-444455556666",
+            "4b1e0c2a111142228333444455556666",
+            "{4b1e0c2a-1111-4222-8333-444455556666}",
+            "urn:uuid:4b1e0c2a-1111-4222-8333-444455556666",
+            "urn:uuid:4B1E0C2A-1111-4222-8333-444455556666",
+        ] {
+            let args = launch(&bare_req(SessionRef::Resume(spelling.to_owned()), None)).args;
+            assert_eq!(args[2..], ["--resume", SID], "{spelling}");
+        }
+        for odd in [
+            "sess/opaque:1",
+            "%TEMP%&calc",
+            "4b1e0c2a-1111-4222-8333-44445555666",
+            "4b1e0c2a-11114-222-8333-444455556666",
+            "4b1e0c2a-1111-4222-8333-44445555666g",
+            "",
+            // Spellings `Uuid::parse_str` refuses: braces and the URN prefix take only the hyphenated form, and the braces
+            //   both.
+            "{4b1e0c2a111142228333444455556666}",
+            "urn:uuid:4b1e0c2a111142228333444455556666",
+            "{4b1e0c2a-1111-4222-8333-444455556666",
+            "4b1e0c2a-1111-4222-8333-444455556666}",
+            " 4b1e0c2a-1111-4222-8333-444455556666",
+        ] {
+            for session in [
+                SessionRef::Assigned(odd.to_owned()),
+                SessionRef::Resume(odd.to_owned()),
+            ] {
+                let refused =
+                    terminal_launch(Os::Windows, &bare_req(session, None), &Artifacts::default())
+                        .unwrap_err();
+                assert!(refused.contains("not a UUID"), "{odd}: {refused}");
+                assert!(odd.is_empty() || !refused.contains(odd), "{odd}: {refused}");
+            }
+        }
     }
 }

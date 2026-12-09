@@ -29,10 +29,17 @@ new_session_args = ["--session-id", "{sid}"]
 resume_args = ["--resume", "{sid}"]
 session_id_source = { kind = "pid-json", dir_env = "CLAUDE_CONFIG_DIR", dir_default = "~/.claude", subdir = "sessions", field = "sessionId" }
 
+# `env_remove`: the variables a running claude puts in its children's env, which would make the adapter's CLI think it runs
+#   inside another session, and the variables claude-agent-acp 0.115.0 itself reads to shape its startup (ADR-0475 decision 3's
+#   effective-environment rule): `CLAUDE_AGENT_ACP_PROTOCOL` (an inherited `v2` refuses our v1 client), `CLAUDE_AGENT_LOGS`
+#   (a log file of the session) and `CLAUDE_MODEL_CONFIG` (the session's model settings; one that is not a JSON object fails
+#   the session). A profile value is kept and reaches the guest. The other variables it reads (`CLAUDE_CONFIG_DIR`,
+#   `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `MAX_THINKING_TOKENS` and the like) are the CLI's own settings, which a terminal claude
+#   inherits as well.
 [agent_harnesses.chat]
 adapter = "claude-agent-acp"
 cli_env = "CLAUDE_CODE_EXECUTABLE"
-env_remove = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"]
+env_remove = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_AGENT_ACP_PROTOCOL", "CLAUDE_AGENT_LOGS", "CLAUDE_MODEL_CONFIG"]
 config_options = { mode = "bypassPermissions" }
 legacy = "claude-stream-json"
 
@@ -55,7 +62,14 @@ new_session_args = []
 resume_args = ["resume", "{sid}"]
 session_id_source = { kind = "held-file-thread-id", dir_env = "CODEX_HOME", dir_default = "~/.codex", pattern = "thread-writer-locks/{sid}.lock" }
 
+# `env_remove`: every variable codex-acp reads at startup to shape the app-server command line it starts (ADR-0475 decision 3's
+#   effective-environment rule — the guest's line budget counts that command), and `ComSpec`, the shell cross-spawn starts a
+#   `.cmd` CODEX_PATH through (the guest sets it to the system `cmd.exe`). A profile value is kept and reaches the guest.
 [agent_harnesses.chat]
 adapter = "codex-acp"
+cli_env = "CODEX_PATH"
+extra_args = false
+input_tokens = "with-cache"
+env_remove = ["MODEL_PROVIDER", "CODEX_CONFIG", "DEFAULT_AUTH_REQUEST", "ComSpec"]
 config_options = { mode = "agent-full-access" }
 legacy = "codex-app-server"

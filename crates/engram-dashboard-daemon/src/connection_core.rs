@@ -776,6 +776,10 @@ pub(crate) fn output_event_to_wire(ev: &CoreOutputEvent) -> Option<WireStructure
             id: id.clone(),
             outcome: tool_outcome_to_wire(*outcome),
         }),
+        CoreOutputEvent::ToolOutput { id, text } => Some(WireStructuredEvent::ToolOutput {
+            id: id.clone(),
+            text: text.clone(),
+        }),
         CoreOutputEvent::Usage {
             input_tokens,
             output_tokens,
@@ -6909,6 +6913,23 @@ mod tests {
                 "{core:?}"
             );
         }
+    }
+
+    /// The tool output goes as is — the accumulator finds the row by `id` and shows `text` in place of the earlier one.
+    // ADR-0475 decision 10
+    #[tokio::test]
+    async fn tool_output_maps_its_id_and_text_unchanged() {
+        use engram_dashboard_protocol::StructuredEvent as W;
+        assert_eq!(
+            output_event_to_wire(&CoreOutputEvent::ToolOutput {
+                id: "i-1".into(),
+                text: "line 1\n".into(),
+            }),
+            Some(W::ToolOutput {
+                id: "i-1".into(),
+                text: "line 1\n".into(),
+            })
+        );
     }
 
     /// No roster event · cause folds — the accumulator reduces like the roster only if the event sequence goes as is (one cause dropping

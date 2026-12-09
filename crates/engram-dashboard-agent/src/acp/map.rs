@@ -81,7 +81,7 @@ pub(crate) struct Mapped {
 pub(crate) struct Mapper {
     /// Consecutive thought chunks, emitted as one thinking row when another update kind arrives or the turn ends.
     thinking: Option<String>,
-    /// Exact values the link issued (the MCP bearer), replaced in the agent text the mapper masks.
+    /// Exact values the link issued (its bearers), replaced in the agent text the mapper masks (error and tool text).
     secrets: Secrets,
 }
 
@@ -91,7 +91,7 @@ impl Mapper {
         Self::default()
     }
 
-    /// A mapper that also replaces these exact values in the agent's error text.
+    /// A mapper that also replaces these exact values in the agent's error and tool text.
     pub(crate) fn with_secrets(secrets: Secrets) -> Self {
         Self {
             thinking: None,
@@ -149,7 +149,7 @@ impl Mapper {
                 // A new call has no earlier content to clear, so an empty list shows nothing.
                 let content = (!call.content.is_empty()).then_some(call.content.as_slice());
                 let refused = refused(&id);
-                tool_progress(&id, call.status, content, refused, &mut out);
+                tool_progress(&id, call.status, content, refused, &self.secrets, &mut out);
             }
             SessionUpdate::ToolCallUpdate(change) => {
                 let id = carried_id(&change.tool_call_id, &mut out);
@@ -159,6 +159,7 @@ impl Mapper {
                     change.status,
                     change.content.as_deref(),
                     refused,
+                    &self.secrets,
                     &mut out,
                 );
             }
@@ -311,8 +312,9 @@ pub(crate) fn classify_turn(event: &OutputEvent) -> Option<TurnSignal> {
             TurnOutcome::Failed { .. } => TurnEndKind::Failed,
             TurnOutcome::Interrupted | TurnOutcome::Unknown => TurnEndKind::Other,
         })),
-        // A tool result can close after the turn's end (ADR-0241), and usage, errors and queue events are not progress.
+        // A tool result or output can come after the turn's end (ADR-0241), and usage, errors and queue events are not progress.
         OutputEvent::ToolResult { .. }
+        | OutputEvent::ToolOutput { .. }
         | OutputEvent::Usage { .. }
         | OutputEvent::Error(_)
         | OutputEvent::MessageDone { .. }
@@ -362,12 +364,13 @@ fn tool_progress(
     status: Option<ToolCallStatus>,
     content: Option<&[ToolCallContent]>,
     refused: bool,
+    secrets: &Secrets,
     out: &mut Mapped,
 ) {
     if let Some(content) = content {
         out.tool_text = Some(ToolText {
             id: id.to_owned(),
-            text: tool_text(content),
+            text: tool_text(content, secrets),
         });
     }
     if status == Some(ToolCallStatus::Failed) {
@@ -385,7 +388,9 @@ fn tool_progress(
 
 /// The text pieces of a tool call's content joined by newlines; a diff shows as `--- path` / `+++ path` and its old
 ///   lines as `-`, its new lines as `+`. Pieces that are not text add nothing, so content without text reads as empty.
-fn tool_text(content: &[ToolCallContent]) -> String {
+///   Masked before the cap, as the error text is — a tool can echo the issued bearer (ADR-0476 decision 3).
+// ADR-0476 decision 3
+fn tool_text(content: &[ToolCallContent], secrets: &Secrets) -> String {
     let pieces: Vec<String> = content
         .iter()
         .filter_map(|piece| match piece {
@@ -403,7 +408,7 @@ fn tool_text(content: &[ToolCallContent]) -> String {
             | ToolCallContent::Other => None,
         })
         .collect();
-    clip(&pieces.join("\n"), MAX_TEXT_CHARS)
+    clip(&secrets.mask(&pieces.join("\n")), MAX_TEXT_CHARS)
 }
 
 fn diff_text(path: &str, old_text: Option<&str>, new_text: &str) -> String {
@@ -1129,6 +1134,10 @@ mod tests {
         }
         let silent = [
             result("t", ToolOutcome::Failed),
+            OutputEvent::ToolOutput {
+                id: "t".to_owned(),
+                text: "out".to_owned(),
+            },
             usage_of(1, 1),
             OutputEvent::Error("x".to_owned()),
             OutputEvent::MessageDone {
@@ -1367,6 +1376,45 @@ mod tests {
             matches!(&unmasked[0], OutputEvent::Error(text) if text.contains(bare)),
             "the pattern masker alone does not find a bare token, which is why the exact list exists: {unmasked:?}"
         );
+    }
+
+    /// ADR-0476 decision 3: a tool that echoes the issued bearer bare (no `Bearer` prefix for the pattern masker) shows `***`,
+    ///   in a new call's content and in an update's, masked before the cap — a token across the cut goes whole.
+    #[test]
+    fn an_issued_secret_echoed_bare_in_the_tool_text_is_replaced_before_the_cap() {
+        let bare = "tok_9f8e7d6c5b4a39281706";
+        let mut mapper = Mapper::with_secrets(Secrets::new(vec![bare.to_owned()]));
+        let call = mapper.update(
+            &update_of(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "t", "title": "Bash", "kind": "execute", "status": "in_progress",
+                "content": [{ "type": "content", "content": { "type": "text", "text": format!("auth: {bare} ok") } }]
+            })),
+            |_| false,
+        );
+        assert_eq!(call.tool_text, Some(tool_text("t", "auth: *** ok")));
+        let head = "x".repeat(MAX_TEXT_CHARS - 4);
+        let at_the_cut = mapper.update(
+            &update_of(json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "t",
+                "content": [{ "type": "content", "content": { "type": "text", "text": format!("{head}{bare}") } }]
+            })),
+            |_| false,
+        );
+        assert_eq!(
+            at_the_cut
+                .tool_text
+                .map(|shown| shown.text == format!("{head}***")),
+            Some(true),
+            "the whole token masked, then the cap"
+        );
+        let unmasked = Mapper::new().update(
+            &update_of(json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "t",
+                "content": [{ "type": "content", "content": { "type": "text", "text": bare } }]
+            })),
+            |_| false,
+        );
+        assert_eq!(unmasked.tool_text, Some(tool_text("t", bare)));
     }
 
     #[test]

@@ -1792,6 +1792,50 @@ fn the_manifest_default_chat_launch_carries_the_materials_env_and_refuses_a_live
     }
 }
 
+/// ★The host's own `ENGRAM_TOKEN` is the one exemption, and it needs both halves★: the host's token under another key, and
+///   `ENGRAM_TOKEN` holding another live bearer (a profile entry next to the host's), each refuse the launch, naming the key.
+// ADR-0482 decision 2
+#[test]
+fn the_chat_env_exemption_needs_the_token_key_and_the_hosts_own_token() {
+    let live = Arc::new(Live::default());
+    let own = live.token();
+    let other = live.token();
+    let loaded = Loaded::new(Some(live));
+    let plain = loaded.harness("plain");
+    let cli = loaded.program("adapter-plain-cli");
+    let adapter = AdapterLaunch {
+        node: loaded.program("adapter-plain-node"),
+        script: loaded.dir("plain-adapter").join("index.js"),
+    };
+    let cwd = loaded.dir("exempt-cwd");
+    let launch = |extra: (&str, &str)| {
+        plain.chat_launch(
+            &chat("plain", &[]),
+            Some(adapter.clone()),
+            None,
+            cwd.clone(),
+            vec![
+                path_to(cli.parent().unwrap()),
+                (extra.0.to_owned(), extra.1.to_owned()),
+            ],
+            Some(&chat_endpoint(&own)),
+            &LaunchArtifacts::default(),
+            &ctx(),
+        )
+    };
+    launch(("ADAPTER_PLAIN", "v")).expect("the host's own ENGRAM_TOKEN passes");
+    for (key, value) in [
+        ("ADAPTER_COPY", own.as_str()),
+        ("ENGRAM_TOKEN", other.as_str()),
+    ] {
+        let refused = launch((key, value)).unwrap_err();
+        assert!(
+            matches!(&refused, HarnessCallError::Refused(r) if r.contains(&format!("{key:?}")) && r.contains("live bearer") && !r.contains(&own) && !r.contains(&other)),
+            "{key}: {refused:?}"
+        );
+    }
+}
+
 /// ★The manifest default chat launch never drops a launch material silently★: one it cannot carry refuses the launch, naming
 ///   the field; the instructions text and the folders go through the host.
 #[test]
@@ -1964,6 +2008,14 @@ fn a_guest_chat_launch_gets_the_chat_request_and_the_bearer_only_in_the_hosts_en
         Some(token.as_str()),
         "the host's MCP entry, never a guest field"
     );
+    // ADR-0482 decision 5: the guest's identifying CLI arguments make the CLI match need the command line as well.
+    let identity = launch.roles.cli.as_ref().expect("the CLI identity");
+    assert!(
+        same_path(Path::new(&identity.image), &cli),
+        "{}",
+        identity.image
+    );
+    assert_eq!(identity.args, ["serve"]);
 
     let named =
         launch_with(&["--guest-token-var-arg"], env.clone()).expect("the name may stand anywhere");
@@ -2172,9 +2224,9 @@ fn the_link_guest_answers_permissions_and_reads_usage_through_the_guest() {
 }
 
 /// ★A live payload never carries a live bearer into the guest★: a permission request (its tool call or an option) or a usage
-///   `_meta` holding another agent's token, or this launch's own token on a launch with no MCP entry — the link's own screen
-///   knows only the bearer of that entry, while the adapter still holds the token in `ENGRAM_TOKEN` — is refused before the
-///   guest call: `Unavailable` (the link settles it fail-closed), and the reason never names the token.
+///   `_meta` holding another agent's token, or this launch's own token on a launch with no MCP entry — the host's check does not
+///   lean on the link's screen — is refused before the guest call: `Unavailable` (the link settles it fail-closed), and the
+///   reason never names the token.
 // ADR-0475 decision 3
 #[test]
 fn the_link_guest_refuses_a_live_payload_holding_any_live_bearer() {

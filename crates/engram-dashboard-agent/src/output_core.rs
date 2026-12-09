@@ -1048,6 +1048,7 @@ impl OutputCore {
                         OutputEvent::TextDelta { .. } => "TextDelta",
                         OutputEvent::ToolCall { .. } => "ToolCall",
                         OutputEvent::ToolResult { .. } => "ToolResult",
+                        OutputEvent::ToolOutput { .. } => "ToolOutput",
                         OutputEvent::Usage { .. } => "Usage",
                         OutputEvent::MessageDone { .. } => "MessageDone",
                         OutputEvent::TurnEnd { .. } => "TurnEnd",
@@ -1298,6 +1299,7 @@ pub(crate) fn estimate_cost_bytes(event: &OutputEvent) -> usize {
         } => name.len() + args_json.len() + opt_len(id) + opt_len(turn_id) + opt_len(message_id),
         // The outcome is a fixed-size enum so it has no weight.
         OutputEvent::ToolResult { id, outcome: _ } => id.len(),
+        OutputEvent::ToolOutput { id, text } => id.len() + text.len(),
         // Usage is fixed-size numeric fields — only the turn_id string is counted (the two u64s are ignored).
         OutputEvent::Usage { turn_id, .. } => opt_len(turn_id),
         OutputEvent::MessageDone {
@@ -2505,6 +2507,12 @@ mod tests {
             outcome: crate::types::ToolOutcome::Failed,
         });
         assert_eq!(cost3, 6);
+        // ToolOutput → id + text.
+        let cost4 = estimate_cost_bytes(&OutputEvent::ToolOutput {
+            id: "exec-1".into(), // 6
+            text: "out".into(),  // 3
+        });
+        assert_eq!(cost4, 6 + 3);
     }
 
     /// Registry events count the body (text · bubble copy) as ring weight — so a long text does not bypass the ring cap as 「count 1」.

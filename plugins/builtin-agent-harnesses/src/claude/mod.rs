@@ -1,12 +1,15 @@
-//! The claude terminal policy — launch materials, the terminal command line, the resume-failure word, the settings
-//! checks and the usage query. Ported from the agent crate's `backend/claude` and guarded by its goldens
-//! (`crates/engram-dashboard-agent/tests/fixtures/harness-golden`, replayed by `tests/golden.rs`); the native copy stays
-//! only where `chat.legacy` still calls it, so a change to one side that is not a change to the goldens is drift.
+//! The claude policy — launch materials, the terminal command line, the ACP chat launch and its live usage, the
+//! resume-failure word, the settings checks and the usage query. The terminal side is ported from the agent crate's
+//! `backend/claude` and guarded by its goldens (`crates/engram-dashboard-agent/tests/fixtures/harness-golden`, replayed by
+//! `tests/golden.rs`); the native copy stays only where `chat.legacy` still calls it, so a change to one side that is not a
+//! change to the goldens is drift. The chat side (`chat.rs`, `live_usage.rs`) serves the ACP bridge (ADR-0475).
 // ADR-0004
 // ADR-0436
 // ADR-0441
 
+pub mod chat;
 pub mod launch;
+pub mod live_usage;
 pub mod settings;
 pub mod usage;
 
@@ -22,11 +25,12 @@ const NO_CONVERSATION_MARKER: &str = "no conversation found";
 /// The failure word for the host's no-conversation-to-resume kind.
 const NO_CONVERSATION_TO_RESUME: &str = "NoConversationToResume";
 
-/// The exports this module answers for claude (every one but `chat-launch`, `permission-answer` and
-/// `usage-from-meta`, which stay with the manifest defaults — chat runs through `chat.legacy` until S52.5).
-pub const OVERRIDES: [&str; 18] = [
+/// The exports this module answers for claude (every one but `permission-answer`, which stays with the host's default).
+pub const OVERRIDES: [&str; 20] = [
     "materialize",
     "terminal-launch",
+    "chat-launch",
+    "usage-from-meta",
     "resume-failure-kind",
     "usage-probe-spec",
     "usage-parse",

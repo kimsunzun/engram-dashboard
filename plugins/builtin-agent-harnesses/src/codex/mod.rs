@@ -1,17 +1,20 @@
-//! The codex terminal policy — launch materials (the preset `-c` lines, the hook assembly, the priming), the terminal
-//! command line and its budget, the resume-failure word, the settings checks and the usage query. Ported from the agent
-//! crate's `backend/codex` and guarded by its goldens (`crates/engram-dashboard-agent/tests/fixtures/harness-golden`,
-//! replayed by `tests/golden.rs`); the native copy stays only where `chat.legacy` still calls it, so a change to one
-//! side that is not a change to the goldens is drift.
+//! The codex policy — launch materials (the preset `-c` lines, the hook assembly, the priming), the terminal command line
+//! and its budget, the ACP chat launch, the resume-failure word, the settings checks and the usage query. The terminal side
+//! is ported from the agent crate's `backend/codex` and guarded by its goldens
+//! (`crates/engram-dashboard-agent/tests/fixtures/harness-golden`, replayed by `tests/golden.rs`); the native copy stays only
+//! where `chat.legacy` still calls it, so a change to one side that is not a change to the goldens is drift. The chat side
+//! (`chat.rs`) serves the ACP bridge (ADR-0475).
 //!
-//! codex takes no file Engram writes for its settings: everything rides on the command line as `-c key=value`
-//! overrides, which share one `cmd.exe` line of 8191 UTF-16 units with the pass-through and the priming — so the
-//! launch and the settings check count the same assembled line (`cmdline.rs`).
+//! codex takes no file Engram writes for its settings: in terminal mode everything rides on the command line as
+//! `-c key=value` overrides, which share one `cmd.exe` line of 8191 UTF-16 units with the pass-through and the priming — so
+//! the launch and the settings check count the same assembled line (`cmdline.rs`); in chat the adapter's own `app-server`
+//! command line carries the hooks, counted by `chat.rs`.
 // ADR-0004
 // ADR-0337
 // ADR-0420
 // ADR-0436
 
+pub mod chat;
 pub mod cmdline;
 mod hook_assembly;
 pub mod launch;
@@ -98,11 +101,12 @@ pub(crate) const MCP_URL_BUDGET: usize = 128;
 pub(crate) const APP_SERVER_SUBCOMMAND: &str = "app-server";
 pub(crate) const APP_SERVER_STDIO_FLAG: &str = "--stdio";
 
-/// The exports this module answers for codex (every one but `chat-launch`, `permission-answer` and
-/// `usage-from-meta`, which stay with the manifest defaults — chat runs through `chat.legacy` until S52.5).
-pub const OVERRIDES: [&str; 18] = [
+/// The exports this module answers for codex (every one but `permission-answer` and `usage-from-meta`, which stay with the
+/// host's defaults).
+pub const OVERRIDES: [&str; 19] = [
     "materialize",
     "terminal-launch",
+    "chat-launch",
     "resume-failure-kind",
     "usage-probe-spec",
     "usage-parse",

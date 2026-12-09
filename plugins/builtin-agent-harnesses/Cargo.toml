@@ -36,6 +36,8 @@ sha2 = "0.10"
 # Parse-only reading of a codex settings asset's raw `-c hooks…` values (`codex/hook_assembly.rs`), with the agent
 #   crate's features: no writer — the hook line writer is the guest's own.
 toml = { version = "1.1", default-features = false, features = ["std", "serde", "parse"] }
+# The claude session id check (`claude/launch.rs`): the grammar of the agent crate's `Uuid::parse_str`, same version, parse only.
+uuid = { version = "1.23.3", default-features = false }
 
 # The wit-bindgen side (bindings, export macro) exists only in the wasm module.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

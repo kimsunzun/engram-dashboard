@@ -1,4 +1,4 @@
-//! The built-in agent harness plugin: the claude and codex terminal policy as one wasm32-wasip2 guest module
+//! The built-in agent harness plugin: the claude and codex policy (terminal and ACP chat) as one wasm32-wasip2 guest module
 //! (`plugin.toml` beside this crate is its manifest).
 //!
 //! The policy code is written against the plain record mirrors of the agent-harness-api crate and takes the host OS as
@@ -8,9 +8,10 @@
 //! side effect is a warning line: policy code that must not override silently (ADR-0216) takes a `warn` callback,
 //! which `wit` routes to the host `log` import and host tests collect.
 //!
-//! Both harnesses answer the same exports (`claude::OVERRIDES`, `codex::OVERRIDES`); `chat-launch`,
-//! `permission-answer` and `usage-from-meta` stay with the manifest defaults (chat runs through `chat.legacy` until
-//! S52.5).
+//! Both harnesses answer the launch, settings and usage exports (`claude::OVERRIDES`, `codex::OVERRIDES`), `chat-launch`
+//! included; `permission-answer` stays with the host's default, and so does codex's `usage-from-meta`. The built-in chat
+//! still runs through `chat.legacy` in the host until the ACP switch, so `chat-launch` serves only an ACP launch of
+//! these harnesses.
 // ADR-0436
 // ADR-0438
 // ADR-0441

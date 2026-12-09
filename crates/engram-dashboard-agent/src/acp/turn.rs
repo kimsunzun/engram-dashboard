@@ -324,7 +324,6 @@ pub(super) enum After {
     WritingUpdatesSpilled,
     /// A `usage_update`'s `_meta` for the guest's usage lane.
     UsageMeta(Value),
-    ToolTextNotCarried,
     OversizedIds(usize),
     UsageMissing,
 }
@@ -374,7 +373,6 @@ pub(super) fn run_afters(inner: &Arc<Inner>, afters: Vec<After>) {
                 "acp: updates during a prompt write passed the bound; emitted unobserved"
             ),
             After::UsageMeta(meta) => worker::offer_usage(inner, meta),
-            After::ToolTextNotCarried => tracing::debug!(%agent, "acp: tool output not carried"),
             After::OversizedIds(count) => {
                 tracing::debug!(%agent, count, "acp: peer ids carried as surrogates")
             }
@@ -857,13 +855,17 @@ fn map_updates(
         if let Some(meta) = mapped.usage_meta {
             afters.push(After::UsageMeta(meta));
         }
-        if mapped.tool_text.is_some() {
-            afters.push(After::ToolTextNotCarried);
-        }
         if mapped.oversized_ids > 0 {
             afters.push(After::OversizedIds(mapped.oversized_ids));
         }
         events.extend(mapped.events);
+        // ADR-0476 decision 5: the whole current text, which the frontend shows in place of the previous one.
+        if let Some(text) = mapped.tool_text {
+            events.push(OutputEvent::ToolOutput {
+                id: text.id,
+                text: text.text,
+            });
+        }
     }
     events
 }

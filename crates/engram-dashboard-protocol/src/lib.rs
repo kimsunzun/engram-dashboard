@@ -100,5 +100,8 @@ pub use secret::Secret;
 /// - v11: `AgentEvent::RuntimeChanged` (ADR-0469) — a new broadcast carrying the plugin runtime store's snapshot. Same axis as
 ///   v9: old daemon + new shell never hears it, and a view waiting for the runtime stays stale with nothing loud.
 ///
+/// - v12: [`StructuredEvent::ToolOutput`] (ADR-0475 decision 10) — a tool call's output for the ACP chat bridge. Old shell + new
+///   daemon: the accumulator draws an unknown-event marker and the tool OUT body never shows.
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;

@@ -61,6 +61,13 @@ pub enum OutputEvent {
     ///   counts it as progress or error.
     // ADR-0241
     ToolResult { id: String, outcome: ToolOutcome },
+    /// The whole current output text of one tool call — points at the earlier [`ToolCall`](Self::ToolCall) by `id` (not a new row).
+    ///
+    /// ★It replaces, never appends★ — each one carries the whole text as of now; an empty `text` clears what was shown (ADR-0476
+    ///   decision 5).
+    /// ★Not a progress or end signal★ — like [`ToolResult`](Self::ToolResult) it can come after the turn end.
+    // ADR-0475 decision 10
+    ToolOutput { id: String, text: String },
     Usage {
         input_tokens: u64,
         output_tokens: u64,

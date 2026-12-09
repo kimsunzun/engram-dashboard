@@ -932,6 +932,39 @@ describe('StructuredTextView tool end marker (ADR-0241)', () => {
   })
 })
 
+// ── ADR-0475 decision 10: the bridge's tool output as the OUT body ─────────────────────────────────────────────
+
+describe('StructuredTextView tool output (ADR-0475 decision 10)', () => {
+  it('a ToolOutput is drawn as the matching row OUT body, and a later one replaces it (ADR-0476)', () => {
+    const acc = new StructuredEventAccumulator()
+    const feed = (ev: unknown) => acc.feed(new TextEncoder().encode(JSON.stringify(ev as StructuredEvent)))
+    feed({ type: 'ToolCall', name: 'Run', args_json: '{"command":"ls"}', id: 'c1', turn_id: null, message_id: null, category: 'Command' })
+    feed({ type: 'ToolOutput', id: 'c1', text: 'FIRST_BODY' })
+    const { container, rerender } = render(<StructuredTextView items={[...acc.snapshot()]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }))
+    expect(screen.getByText(t('chat.toolOutput'))).toBeTruthy()
+    const outBodies = () => Array.from(container.querySelectorAll('pre')).map((p) => p.textContent ?? '')
+    expect(outBodies().some((text) => text.includes('FIRST_BODY'))).toBe(true)
+
+    feed({ type: 'ToolOutput', id: 'c1', text: 'SECOND_BODY' })
+    rerender(<StructuredTextView items={[...acc.snapshot()]} />)
+    expect(outBodies().some((text) => text.includes('SECOND_BODY'))).toBe(true)
+    expect(outBodies().some((text) => text.includes('FIRST_BODY'))).toBe(false)
+  })
+
+  it('a row with no ToolOutput draws no OUT cell, and the output is not an error', () => {
+    const row = toolItem('Run', 'c1', 'Command')
+    const { container, rerender } = render(<StructuredTextView items={[row]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }))
+    expect(screen.queryByText(t('chat.toolOutput'))).toBeNull()
+    // The same item id keeps the row mounted (and open) across the update.
+    rerender(<StructuredTextView items={[{ ...row, output: 'OK_BODY' }]} />)
+    expect(screen.getByText(t('chat.toolOutput'))).toBeTruthy()
+    expect(container.querySelector('[data-tool-mark]')).toBeNull()
+    expect(screen.queryByText(t('chat.toolErrorBadge'))).toBeNull()
+  })
+})
+
 // ── ADR-0237 U8: interrupt row emphasis ────────────────────────────────────────────────────────────
 describe('StructuredTextView outcome row tone (ADR-0237 U8)', () => {
   const titleOf = (outcome: 'failed' | 'interrupted' | 'unknown', text: string) => {

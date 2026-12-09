@@ -1,6 +1,6 @@
-//! The secrets one link issued (the MCP bearer): their exact-value redaction — the one implementation behind the mapper's
-//!   error text and the link's log lines (a bare token has no `Bearer` prefix or key shape for the pattern masker,
-//!   `mask_secrets`, to find) — and the guest-input screen ([`Secrets::appears_in`]), which keeps a live payload holding one
+//! The secrets one link issued (the MCP bearer and the `ENGRAM_TOKEN` value of its spawn env): their exact-value
+//!   redaction — the one implementation behind the mapper's error and tool text and the link's log lines (a bare token has
+//!   no `Bearer` prefix or key shape for the pattern masker, `mask_secrets`, to find) — and the guest-input screen ([`Secrets::appears_in`]), which keeps a live payload holding one
 //!   away from the guest. Both find a value's exact text only, not an encoded or split one.
 // ADR-0475
 // ADR-0476

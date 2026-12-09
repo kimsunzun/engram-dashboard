@@ -575,6 +575,7 @@ pub(crate) fn classify_turn(event: &OutputEvent) -> Option<TurnSignal> {
         })),
         OutputEvent::Usage { .. }
         | OutputEvent::ToolResult { .. }
+        | OutputEvent::ToolOutput { .. }
         | OutputEvent::Error(_)
         | OutputEvent::TerminalBytes(_)
         | OutputEvent::QueuedInput(_) => None,
@@ -3146,6 +3147,7 @@ mod tests {
                 OutputEvent::TextDelta { .. } => "text".to_string(),
                 OutputEvent::ToolCall { name, .. } => format!("tool:{name}"),
                 OutputEvent::ToolResult { outcome, .. } => format!("tool-result:{outcome:?}"),
+                OutputEvent::ToolOutput { .. } => "tool-output".to_string(),
                 OutputEvent::Usage { .. } => "usage".to_string(),
                 OutputEvent::MessageDone { .. } => "done".to_string(),
                 OutputEvent::TurnEnd { .. } => "turn-end".to_string(),

@@ -918,6 +918,7 @@ pub(crate) fn classify_turn(event: &OutputEvent) -> Option<TurnSignal> {
         OutputEvent::MessageDone { .. } => Some(TurnSignal::Ended(TurnEndKind::Other)),
         OutputEvent::Usage { .. }
         | OutputEvent::ToolResult { .. }
+        | OutputEvent::ToolOutput { .. }
         | OutputEvent::Error(_)
         | OutputEvent::TerminalBytes(_)
         | OutputEvent::QueuedInput(_) => None,

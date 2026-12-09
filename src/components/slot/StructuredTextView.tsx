@@ -511,8 +511,15 @@ export function isRenderedItem(item: StructuredItem): boolean {
   return rowKindOf(item) !== 'skip'
 }
 
+/** The OUT body of a tool row: the claude `tool_result` absorbed by id, else the bridge's `ToolOutput` (ADR-0475 decision 10), which carries no error flag. */
+function toolResultOf(item: ToolItem, results: Map<string, ToolResult>): ToolResult | null {
+  const absorbed = item.id ? results.get(item.id) : undefined
+  if (absorbed) return absorbed
+  return item.output === undefined ? null : { content: item.output, isError: false }
+}
+
 function toolRowOf(item: ToolItem, results: Map<string, ToolResult>): ReactNode {
-  const result = item.id ? results.get(item.id) ?? null : null
+  const result = toolResultOf(item, results)
   return (
     <ToolItemRow
       name={item.name}

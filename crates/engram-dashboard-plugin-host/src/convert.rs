@@ -225,7 +225,7 @@ record!(w::LinkDirOp => api::LinkDirOp { link: same, target: same });
 record!(w::Materialized => api::Materialized { ops: vec, artifacts: into });
 record!(w::LaunchSpec => api::LaunchSpec { program: same, args: same, env: same, cwd: same, env_remove: same });
 record!(w::ChatSpec => api::ChatSpec {
-    launch: into, session_meta_json: same, config_options: same, additional_dirs_meta_json: same,
+    launch: into, session_meta_json: same, config_options: same, additional_dirs_meta_json: same, cli_args: same,
 });
 record!(w::ProbeFile => api::ProbeFile { path: same, contents: same });
 record!(w::WaitForStep => api::WaitForStep { text: same, timeout_ms: same });

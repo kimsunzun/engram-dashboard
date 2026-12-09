@@ -27,6 +27,7 @@ use engram_dashboard_agent::launch::{
     LaunchArtifacts, LaunchKit, LaunchPlan, RawSetting, SkillRef, StdLaunchFs,
 };
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
+use engram_dashboard_agent::runtime::store::AdapterLaunch;
 use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::types::CommandSpec;
 use engram_dashboard_agent_harness_api as api;
@@ -1626,6 +1627,148 @@ fn the_shipped_priming_fits_the_builtin_codex_terminal_command_line() {
             "{id}"
         );
     }
+}
+
+/// The built-in guest answers `chat-launch` for both ids through the real module (the glue, the host imports and the host's
+///   checks after it): the adapter's Node runs its script, claude gets its CLI — on Windows the package entry its npm shim
+///   names, run under the adapter's Node — in `CLAUDE_CODE_EXECUTABLE` with project and local settings and the manifest's
+///   removals of what the adapter reads at startup, codex gets `CODEX_PATH`, the system `ComSpec` on
+///   Windows and the `app-server` CLI identity, and the manifest's removals join. The built-in chat still runs its native
+///   path through `RoutedHarness` (`legacy`); this is the ACP launch it switches to.
+// ADR-0475 decision 20
+// ADR-0475 decision 36
+// ADR-0482 decision 5
+#[test]
+fn the_builtin_guest_answers_both_chat_launches_through_the_module() {
+    let (builtin, _) = Builtin::load(None);
+    let root = temp_root("chat");
+    let bin = fake_programs(&root);
+    let windows = engram_dashboard_platform::os::windows_paths();
+    let entry = bin.join(r"node_modules\@anthropic-ai\claude-code\cli.js");
+    if windows {
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "").unwrap();
+        std::fs::write(
+            bin.join("claude.cmd"),
+            "@ECHO off\r\nSET dp0=%~dp0\r\n\"%dp0%\\node.exe\"  \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n",
+        )
+        .unwrap();
+    }
+    let adapter = AdapterLaunch {
+        node: std::env::current_exe().unwrap(),
+        script: root.join("index.js"),
+    };
+    let env_value = |env: &[(String, String)], name: &str| {
+        env.iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    };
+    let chat = |id: &str| {
+        builtin
+            .registry
+            .get(id)
+            .expect("admitted")
+            .chat_launch(
+                &launch(id, AgentOutputFormat::StreamJson),
+                Some(adapter.clone()),
+                None,
+                root.clone(),
+                vec![("PATH".to_owned(), bin.to_string_lossy().into_owned())],
+                None,
+                &LaunchArtifacts::default(),
+                &ctx(),
+            )
+            .unwrap_or_else(|e| panic!("{id}: {e}"))
+    };
+
+    let claude = chat("claude");
+    assert_eq!(
+        claude.spec.args,
+        [root.join("index.js").to_string_lossy().into_owned()]
+    );
+    let told = env_value(&claude.spec.env, "CLAUDE_CODE_EXECUTABLE").expect("the CLI");
+    let expected = if windows {
+        entry.clone()
+    } else {
+        bin.join("claude")
+    };
+    assert!(
+        engram_dashboard_platform::fs::same_path(Path::new(&told), &expected),
+        "{told}"
+    );
+    let mut options = json!({ "settingSources": ["project", "local"] });
+    if windows {
+        options["executable"] = json!(adapter.node.to_string_lossy());
+    }
+    assert_eq!(
+        claude.session_meta,
+        Some(json!({ "claudeCode": { "options": options } }))
+    );
+    assert_eq!(
+        claude.config_options,
+        [("mode".to_owned(), "bypassPermissions".to_owned())]
+    );
+    for name in [
+        "CLAUDECODE",
+        "CLAUDE_AGENT_ACP_PROTOCOL",
+        "CLAUDE_AGENT_LOGS",
+        "CLAUDE_MODEL_CONFIG",
+    ] {
+        assert!(claude.spec.env_remove.iter().any(|n| n == name), "{name}");
+    }
+
+    let codex = chat("codex");
+    let path = env_value(&codex.spec.env, "CODEX_PATH").expect("the CLI");
+    let expected = bin.join(if windows { "codex.cmd" } else { "codex" });
+    assert!(
+        engram_dashboard_platform::fs::same_path(Path::new(&path), &expected),
+        "{path}"
+    );
+    if windows {
+        let comspec = env_value(&codex.spec.env, "ComSpec").expect("the system shell");
+        assert!(
+            comspec.to_ascii_lowercase().ends_with(r"\system32\cmd.exe"),
+            "{comspec}"
+        );
+    }
+    assert_eq!(
+        codex.config_options,
+        [("mode".to_owned(), "agent-full-access".to_owned())]
+    );
+    assert_eq!(
+        codex.roles.cli.as_ref().map(|cli| cli.args.clone()),
+        Some(vec!["app-server".to_owned()])
+    );
+    for name in [
+        "MODEL_PROVIDER",
+        "CODEX_CONFIG",
+        "DEFAULT_AUTH_REQUEST",
+        "ComSpec",
+    ] {
+        assert!(codex.spec.env_remove.iter().any(|n| n == name), "{name}");
+    }
+    // Fork F7: a codex chat profile with extra args is refused before the launch.
+    let refused = builtin
+        .registry
+        .get("codex")
+        .expect("admitted")
+        .chat_precheck(
+            &AgentLaunch::harness(
+                "codex",
+                AgentOutputFormat::StreamJson,
+                vec!["-m".to_owned()],
+            ),
+            &[("PATH".to_owned(), bin.to_string_lossy().into_owned())],
+            &root,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&refused, HarnessCallError::Refused(r) if r == "Codex chat takes no extra arguments — remove them from the profile or use terminal mode"),
+        "{refused:?}"
+    );
+    drop(builtin);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// ★Tripwire — every built-in harness with a settings view is MCP-capable and uses mail★. Real launch materials add the

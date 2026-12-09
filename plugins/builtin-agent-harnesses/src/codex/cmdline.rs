@@ -34,8 +34,8 @@ const PROGRAM_TOKEN_BOUND: usize = 262;
 
 /// Room kept for the npm shim `codex.cmd`, whose line cmd expands again — and the 8191 limit applies to that expanded
 /// line too (measured: a line that fits but whose expansion reaches 8192 fails with "The input line is too long"). A
-/// fixed margin, because a pure check cannot read where node and npm are installed.
-const SHIM_MARGIN: usize = 300;
+/// fixed margin, because a pure check cannot read where node and npm are installed. The chat budget keeps it too (`chat.rs`).
+pub(crate) const SHIM_MARGIN: usize = 300;
 
 /// The switch the native wrapper put before the CLI (`cmd /c`). Counted on every OS; the host's wrapping adds
 /// `/d /v:off /s` and an outer quote pair, which this count does not hold — the host checks the real line.

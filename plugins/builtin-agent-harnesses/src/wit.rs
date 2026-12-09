@@ -1,8 +1,8 @@
 //! The wasm glue: the `harness` world's exports, each converting the wit-bindgen records to the api crate's mirrors,
 //! calling the policy code of the harness the id names and converting the answer back. Only the pairs `overrides` lists
 //! reach the policy code; any other harness id gets the cheapest valid value. `overrides` itself takes no id, and the
-//! exports no harness overrides (`chat-launch`, `permission-answer`, `usage-from-meta`) ignore the id and always answer
-//! that fallback. The host calls an export only for a listed pair, so no fallback is reached.
+//! exports no harness overrides (`permission-answer`; `usage-from-meta` for codex) answer that fallback. The host calls an
+//! export only for a listed pair, so no fallback is reached.
 // ADR-0438
 
 use engram_dashboard_agent_harness_api as m;
@@ -31,6 +31,19 @@ fn os() -> Os {
 // ADR-0216
 fn warn(message: &str) {
     host::log(host::LogLevel::Warn, message);
+}
+
+/// The claude chat launch's shim follower over the host's file imports.
+struct HostFiles;
+
+impl claude::chat::ShimReader for HostFiles {
+    fn read_file(&self, path: &str) -> Result<String, String> {
+        host::read_file(path)
+    }
+
+    fn list_names(&self, path: &str) -> Result<Vec<String>, String> {
+        host::list_dir(path).map(|entries| entries.into_iter().map(|entry| entry.name).collect())
+    }
 }
 
 fn not_overridden(harness: &str, export: &str) -> String {
@@ -86,10 +99,24 @@ impl AgentHarnessPlugin for Plugin {
 
     fn chat_launch(
         harness_id: String,
-        _req: w::LaunchReq,
-        _artifacts: w::Artifacts,
+        req: w::LaunchReq,
+        artifacts: w::Artifacts,
     ) -> Result<w::ChatSpec, String> {
-        Err(not_overridden(&harness_id, "chat-launch"))
+        let (req, artifacts) = (launch_req(req), artifacts_in(artifacts));
+        match harness(&harness_id) {
+            Some(Harness::Claude) => {
+                claude::chat::chat_launch(os(), &req, &artifacts, &HostFiles, &mut warn)
+            }
+            Some(Harness::Codex) => codex::chat::chat_launch(
+                os(),
+                &req,
+                &artifacts,
+                host::env_var("SystemRoot").as_deref(),
+                &mut warn,
+            ),
+            None => Err(not_overridden(&harness_id, "chat-launch")),
+        }
+        .map(chat_spec)
     }
 
     fn resume_failure_kind(harness_id: String, evidence: String) -> Option<String> {
@@ -130,11 +157,17 @@ impl AgentHarnessPlugin for Plugin {
     }
 
     fn usage_from_meta(
-        _harness: String,
-        _meta_json: String,
-        _profile_env: Vec<(String, String)>,
+        harness_id: String,
+        meta_json: String,
+        profile_env: Vec<(String, String)>,
     ) -> Option<w::UsageObservation> {
-        None
+        match harness(&harness_id)? {
+            Harness::Claude => {
+                claude::live_usage::usage_from_meta(os(), &meta_json, &profile_env, &host::env_var)
+            }
+            Harness::Codex => None,
+        }
+        .map(usage_observation)
     }
 
     fn settings_loads(harness_id: String, mode: w::LaunchMode) -> w::ModeLoads {
@@ -563,6 +596,16 @@ fn artifacts_out(artifacts: m::Artifacts) -> w::Artifacts {
         instructions_override: artifacts.instructions_override,
         instructions_text: artifacts.instructions_text,
         instructions_changed: artifacts.instructions_changed,
+    }
+}
+
+fn chat_spec(spec: m::ChatSpec) -> w::ChatSpec {
+    w::ChatSpec {
+        launch: launch_spec(spec.launch),
+        session_meta_json: spec.session_meta_json,
+        config_options: spec.config_options,
+        additional_dirs_meta_json: spec.additional_dirs_meta_json,
+        cli_args: spec.cli_args,
     }
 }
 

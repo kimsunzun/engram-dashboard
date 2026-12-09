@@ -986,6 +986,7 @@ impl PluginHarness {
             session_meta_json,
             config_options,
             additional_dirs_meta_json,
+            cli_args,
         } = spec;
         let api::LaunchSpec {
             program,
@@ -1058,6 +1059,7 @@ impl PluginHarness {
             chat.cli_env.as_deref(),
             &env,
             resolved_cli,
+            cli_args,
         );
         // ADR-0475 decision 3: the MCP entry is built here from the endpoint, never by the guest.
         let mcp = control
@@ -1143,6 +1145,7 @@ impl PluginHarness {
                 .map(|(id, value)| (id.clone(), value.clone()))
                 .collect(),
             additional_dirs_meta_json: None,
+            cli_args: Vec::new(),
         })
     }
 
@@ -1252,15 +1255,16 @@ fn json_object(field: &str, text: Option<String>) -> Result<Option<Value>, Harne
 
 /// Who an adapter launch's processes are, for the leftover sweep's exemption by role (ADR-0480 decision 3). The CLI is the one
 ///   the adapter is told to run — the launch env's `<chat.cli_env>` value, else the resolved CLI. A script (`.js`, `.mjs`,
-///   `.cjs`) runs under the adapter's own Node; anything else is its own image with no command-line identity (the manifest
-///   names no arguments for it), so the sweep exempts it by launch role only. A script shim's target is not known to the
-///   host, so only the `cmd.exe` that names it matches, never its child. A native `chat.command` has no role: only the
-///   processes alive at ready are exempt.
+///   `.cjs`) runs under the adapter's own Node; anything else is its own image, identified on its command line only by the
+///   guest's `cli-args` (ADR-0482 decision 5) — with none, the sweep exempts it by launch role only. A script shim's target is
+///   not known to the host, so only the `cmd.exe` that names it matches, never its child. A native `chat.command` has no
+///   role: only the processes alive at ready are exempt.
 fn launch_roles(
     adapter: Option<&AdapterLaunch>,
     cli_env: Option<&str>,
     env: &[(String, String)],
     resolved_cli: Option<String>,
+    cli_args: Vec<String>,
 ) -> LaunchRoles {
     let Some(adapter) = adapter else {
         return LaunchRoles::default();
@@ -1283,7 +1287,7 @@ fn launch_roles(
             } else {
                 path.clone()
             },
-            args: Vec::new(),
+            args: cli_args,
             script: script.then(|| path.clone()),
             named_as: vec![path],
         }
@@ -1293,9 +1297,8 @@ fn launch_roles(
 
 /// The live guest calls of one ACP chat launch, made on the link's worker. Every input — the permission request, the usage
 ///   `_meta` and the profile env — is checked against the live bearers before the guest call, as the launch request is
-///   (ADR-0475 decision 3): the link's own screen knows only the bearer of its MCP entry, and a launch without one (no MCP
-///   send, `mcp_chat = "none"`) still holds its token in `ENGRAM_TOKEN`. A hit is `Unavailable`, which the link settles
-///   fail-closed.
+///   (ADR-0475 decision 3): the link's own screen knows only this launch's bearers (its MCP entry and its `ENGRAM_TOKEN`),
+///   never another agent's live one. A hit is `Unavailable`, which the link settles fail-closed.
 struct PluginLinkGuest {
     harness: PluginHarness,
     /// The launch's profile env, `ENGRAM_*` names removed.
