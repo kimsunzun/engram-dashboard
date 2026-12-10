@@ -1,26 +1,18 @@
 //! # engram-dashboard-protocol — boundary contract (linchpin)
 //!
-//! The wire protocol between UI ↔ daemon (daemon-only single path — ADR-0029; ADR-0036 src-tauri relays as the single daemon client). Two
-//!   segments carry these types:
-//!   - frontend ↔ src-tauri (local IPC): Tauri invoke (commands) · events (broadcast) · Channel (output frames, raw bytes).
-//!   - src-tauri(DaemonClient) ↔ daemon: 127.0.0.1 WS.
+//! The wire protocol between UI ↔ daemon (daemon-only single path — ADR-0029; src-tauri relays as the single daemon client — ADR-0036):
+//!   frontend ↔ src-tauri over Tauri invoke · events · Channel, src-tauri ↔ daemon over one 127.0.0.1 WS. The output hot path is the
+//!   fixed-header binary frame (`codec`); control is JSON.
 //!
-//! ## Design (daemon-design.md)
-//! - §1-1 single WS connection·single receive loop (no lane split).
-//! - §1-2 **output hot path = custom fixed-header binary frame** (`codec`), control = JSON.
+//! No Tauri imports, no domain logic (pure types · serde · codec only); no workspace crate dependencies (ADR-0272 「Impact」; gate =
+//!   `ci.yml` step `protocol gate 1`).
 //!
-//! ## No Tauri imports, no domain logic (pure types·serde·codec only); no workspace crate dependencies (ADR-0272 「Impact」; gate = `ci.yml`
-//!   step `protocol gate 1`).
+//! Name collision: this crate's [`AgentCommand`] is the **client → daemon request envelope**; the agent crate's `profile.rs::AgentCommand`
+//!   is the **spawn kind**, whose wire mirror is [`AgentSpawnCommand`].
 //!
-//! ## ★ Name collision note
-//! This crate's [`AgentCommand`] = **client→daemon request envelope** (design §3). The agent crate's `profile.rs::AgentCommand` = **spawn
-//!   kind** (Claude/Shell/Codex);
-//! its wire mirror is [`AgentSpawnCommand`].
-//!
-//! ## TS mapping of seq
-//! u64 seq is pinned to `#[ts(type="number")]` (ts-rs default is `bigint`) for consistency with the frontend (`PtyEvent.seq: number`) and
-//!   safety within the JSON number limit (2^53).
-//! The binary frame's seq is read with JS `DataView.getBigUint64`, so only the JSON path is number.
+//! u64 seq fields are pinned to `#[ts(type = "number")]` (ts-rs default is `bigint`) to match the frontend (`PtyEvent.seq: number`);
+//!   values stay within the JSON number limit (2^53). The binary frame's seq is read with JS `DataView.getBigUint64`, so only the JSON path
+//!   is number.
 
 mod codec;
 mod discovery;

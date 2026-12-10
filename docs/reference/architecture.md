@@ -41,7 +41,7 @@ base · platform · command · messaging · transport · protocol · tray-launch
 
 ## Modules
 
-Module responsibilities are not repeated here: the list = `CLAUDE.md` 「모듈」, each crate's boundary and gates = the header of its `src/lib.rs`, and a promise other code relies on = the comment right above the code that would break it.
+Module responsibilities are not repeated here: the crate list = the root `Cargo.toml`, each crate's boundary and gates = the head of its `src/lib.rs`, and a promise other code relies on = the comment right above the code that would break it.
 
 Not yet folded into code comments (S37 multi-daemon, written before the S48 fold): `structure/daemon-link.md` (shell ↔ daemon link, daemon side) · `structure/peer-link.md` (daemon ↔ daemon peer link over transport `iroh`, cross-PC mail and agent directory — ADR-0388) · `structure/messaging.md` (messaging kernel and daemon host) · `structure/command-bus.md` · `structure/transport.md`. Each is to be folded into the comments above the code it describes and then deleted.
 

@@ -148,7 +148,7 @@ pub struct Policy {
     pub max_streams: usize,
     /// Upper limit on waiting for the answer (piece `after+1`) after a resume request. ★Separates 「the peer cannot give it」 from 「not come yet」★ — an out-of-order piece meanwhile may be one the peer sent before
     /// the re-request, so it is dropped and we wait; only past this deadline is [`crate::TransportEvent::StreamTruncated`] raised. ★The clock stops while that peer's reading is stopped by backpressure★
-    /// (`lib.rs` 「Receiver-side invariants」 2). ★Unverified★.
+    /// (`peer.rs` header, `track_pause`). ★Unverified★.
     pub resume_timeout: Duration,
     /// Upper limit on pieces one stream **holds back** while awaiting a re-request's answer (held to keep order, not droppable; unbounded the peer would push our memory). Full = the window closes at once and
     /// held pieces go out in order. In bytes, the supervisor's window cap (8 MiB — half the byte budget, summed over all streams) closes it the same way; a new hole then opens no window and truncates at once

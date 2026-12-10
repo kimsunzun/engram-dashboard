@@ -1,8 +1,8 @@
 # S55 — tray follow-ups
 
-Follow-ups collected during the user's manual test of S53 (tray-only launch). Tracking: T-168 (open holds) · T-169 (flake that blocks the U1+U2 QA gate). ADRs: 0455 · 0456 · 0457.
+Follow-ups collected during the user's manual test of S53 (tray-only launch). Tracking: T-168 (open holds) · T-169 (flake that blocks the U1+U2 QA gate). ADRs: 0455 · 0456 · 0457 · 0460.
 
-Files: `prd.md` (draft 0.3) · `trd.md` (§5–§6 reviewed 0.9, rest 0.6 — U1–U4 implemented; U3/U4 tray-click checks deferred to the user checklist, T-168) · `u3-code-facts.md` · ADR-0460.
+Files: `prd.md` (draft 0.3) · `trd.md` (§5–§6 reviewed 0.9, rest 0.6 — U1–U4 implemented; U3/U4 tray-click checks deferred to the user checklist, T-168) · `u3-code-facts.md`.
 
 ## Items
 

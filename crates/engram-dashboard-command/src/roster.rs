@@ -339,7 +339,7 @@ impl Roster {
     ///   split causality.
     /// ★Return = **all names this call erased** (ascending)★ — nothing else records the event, so this is the only value that can say what
     ///   disappeared. Instrumentation belongs to the side that knows
-    /// connection lifetime (`CommandRoster::detach` in `engram-dashboard-daemon`); this crate takes no logging dependency (`lib.rs` header).
+    /// connection lifetime (`CommandRoster::detach` in `engram-dashboard-daemon`); this crate takes no logging dependency (no `tracing` in its `Cargo.toml`).
     // ADR-0150
     pub fn disconnect(&mut self, owner: &OwnerToken) -> Vec<String> {
         self.remove_owner(owner)

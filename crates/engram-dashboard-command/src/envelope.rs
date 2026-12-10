@@ -58,6 +58,8 @@ impl fmt::Display for OwnerToken {
 ///   two truths and routing splits when they disagree (TRD §3-2).
 /// ★`name` is the outer cover, `args` the inside★ — the daemon reads only the cover for per-command authorization and observation, never
 ///   the inside (ADR-0081 "daemon opaque").
+/// ★No ts-rs on the envelope types (minimal dependencies)★ — `protocol` carries this, `CommandReply`, `RequestId` and `CommandDecl` as raw
+///   JSON (`Box<RawValue>`) with a hand-written `#[ts(type = …)]` (ADR-0272); a typed field in a `#[derive(TS)]` wire enum fails to compile.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CommandEnvelope {
     pub name: String,

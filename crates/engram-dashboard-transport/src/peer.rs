@@ -331,6 +331,9 @@ impl<W: Wire> Peer<W> {
     /// just-before-write comparison (both not-sent errors).
     ///
     /// ★Not an `async fn` — do not revive it★: the generation must be read at the call; an `async fn` body runs on first poll and would read a newer generation.
+    ///
+    /// ★Do not await it on the task that drains this peer's [`crate::Inbox`]★ — backpressure blocks the reply too, so it hangs until the deadline
+    /// (crate header 「Receiver-side invariants」 1).
     pub fn request(&self, out: W::Out) -> impl Future<Output = Result<W::In, RequestError>> + '_ {
         let generation = self.generation();
         self.request_in(generation, out, None)

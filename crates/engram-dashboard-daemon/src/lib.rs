@@ -1,31 +1,12 @@
 //! engram-dashboard-daemon — the library surface.
 //!
 //! Server assembly and the accept loop live here so `main.rs` (one line, `run()`) and the isolation harness (`tests/ws_e2e.rs`, via
-//! `start_test_server()` behind the `test-support` feature, absent from production builds) share the same startup flow.
+//! `start_test_server()` behind the `test-support` feature, absent from production builds) share the same startup flow. The order of
+//! `run()`'s steps and the reason each sits where it does are the numbered comments inside it.
 //!
-//! Scope of this crate (ADR-0130): the application layer, assembly (`run()` decides the call order of the parts), and process
-//! housekeeping — the single-instance guard (`instance`) and `daemon.json` (`portfile`). The accepting side runs on the transport crate
-//! (`link`) and meets the upper layers through the connection port contract (`conn_port`).
-//!
-//! Other OS accounts (ADR-0395): the shell token is written to this account's owner-only `daemon-token.<account>` under the held lock and
-//! before `daemon.json` (which carries the owner account but no token); the shell link and the control listener refuse a client of another
-//! account before any handshake (`account_gate`).
-//!
-//! The peer link to this user's daemons on other PCs (`link::peer`, ADR-0389) starts on its own task after `daemon.json` is published —
-//! loading this account's identity and trusted list (disk, DPAPI, the identity lock) never holds up the accept loop — and stops first at
-//! shutdown, within its own deadline. It runs its endpoint only while "Connect with other PCs" and a connection method are on (ADR-0463); a failure to start it leaves the daemon running
-//! without it. Mail between agents on different PCs and the agent directory ride on it: the messaging kernel is assembled with the
-//! remote side (`messaging_host::messaging_with_peers` — addresses resolve across the listed PCs, read from `peer_slot` at send time)
-//! and the same adapter is the link's mail host; the profile store and the status chain ring the directory bell the link's publisher
-//! listens to (ADR-0390, ADR-0391).
-//!
-//! Trust changes need a human (ADR-0394): the daemon's own `peer.*` table joins the command table behind its one entrance
-//! (`control::commands::call_daemon_command`), which takes a typed caller — a live shell connection is a human, an agent token an agent —
-//! and an agent's trust change becomes a pending request (`link::peer::approvals`). A human answers in the app or in the native dialog
-//! of the shared "ask the user" seam (`ask_user`), whose thread the approvals own; questions the peer state raises (accept a changed
-//! trusted list, adopt an identity) go the same way. The app's side of that seam is `peer_state`: the shell says per connection whether its
-//! UI is built; the subscribed connections get the peer state on every change, and the questions go to the app while any connection is
-//! subscribed, its windows on screen or not (ADR-0468).
+//! Scope of this crate (ADR-0130): the application layer, assembly, and process housekeeping — the single-instance guard (`instance`)
+//! and `daemon.json` (`portfile`). The accepting side runs on the transport crate (`link`) and meets the upper layers through the
+//! connection port contract (`conn_port`).
 
 mod account_gate;
 pub mod agent_conn;

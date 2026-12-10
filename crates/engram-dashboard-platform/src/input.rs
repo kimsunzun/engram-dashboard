@@ -99,7 +99,8 @@ mod tests {
 mod portable_tests {
     use super::*;
 
-    // A CI runner or an untouched dev PC — nobody is holding Esc.
+    // Reads the physical Esc key now, so a local run fails while someone holds Esc (CI never does) — rerun this test alone
+    // before calling it a regression; a QA run must not ask the user to stop typing (T-114).
     #[test]
     fn escape_reads_up_when_nobody_holds_it() {
         assert!(!escape_down());

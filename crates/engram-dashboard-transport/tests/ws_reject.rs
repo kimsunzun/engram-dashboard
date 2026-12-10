@@ -5,7 +5,8 @@
 //! branch: a terminal-refusal close · a redial-refusal close · a code-carrying close that is **not** a refusal · a peer that vanished without a word.
 //!
 //! ★Do not count the suite size★ — a hand-written count goes stale with every added test. ★Why measure again though memory did★ — the harness's `reject()` hands the close over **as a value**; here a real WS close
-//! frame crosses the kernel, and whether code and message survive is an adapter property. ★This paragraph is the canonical source `lib.rs` 「Standalone verification」 names — do not delete it★.
+//! frame crosses the kernel, and whether code and message survive is an adapter property. No decision record requires this suite yet
+//! (ADR-0177 decision 8 lists only `ws_dial` · `ws_write_deadline` as needing a real socket).
 //!
 //! ★Different arms gather under one failure-to-connect result★ — 「the peer spoke and cut」 and 「the read failed」 classify the same ([`ConnectFailure::Unreachable`]) with the same budget and endpoint, so the asserting
 //! place pins **which arm ran** via the `LinkError` message; unpinned, the decision stays green even if the stimulus disappears (close-frame loss · RST · dependency change).

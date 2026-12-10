@@ -1,6 +1,6 @@
 # Engram Dashboard
 
-A **native agent-management dashboard** built on Tauri v2 + React 19 + Rust (portable-pty). It launches multiple agents (claude · codex · gemini) and manages them on one screen through terminals, trees, and diffs.
+A native dashboard (Tauri v2 + React + Rust) that launches agents (claude · codex · gemini) and manages them on one screen.
 
 Guide to the project docs (status · decisions · timeline · to-dos): `docs/README.md` — open it when needed.
 
@@ -56,22 +56,11 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 
 Three processes — app (shell + frontend) · daemon · agent. The daemon owns the agents, so agents survive the app being closed and reopened.
 
-- **Frontend** (`src/`, React) — Renders only. Agent · daemon communication goes through the shell via the single `agentClient` (Tauri invoke · event · Channel). For state the shell owns (layout · windows · settings), the frontend calls shell commands directly. Control surface = the `window.__engramCmd` registry.
-- **Shell** (`src-tauri`) — The daemon's resident client. Windows · tray · layout authority · screen-state persistence · finding/launching/stopping the daemon. Talks to the daemon over one WS connection and relays output per window. Does not own agents and does not depend on the agent crate. One window (main); pop-outs are created at runtime.
-- **daemon** — Owns `AgentManager`. Accepts the shell over WS and runs command-bus delivery · mail host · control plane (one HTTP server with MCP `/mcp` + CLI `/control/*`, identity = Bearer token). Connects to daemons on other PCs through a peer link (`link/peer/`, transport `iroh`).
-- **agent** — Agent runtime (no Tauri). Session · pump · transport (PTY · stdio) · backend (claude · codex · gemini · shell).
-- **cli** — `engram.exe`. A spawned agent attaches to the daemon's control routes over HTTP (auth + delivery only).
-- **protocol** — Shell ↔ daemon wire contract + codec + ts-rs bindings (zero workspace dependencies).
-- **command** — Command-bus tooling (zero commands — commands are declared next to their producer).
-- **messaging** — Inter-agent mail kernel (zero workspace dependencies, joined only through port traits).
-- **asset-library** — Preset library. Under named mount folders (one virtual root), reads, validates, and resolves instruction · skill · setting · preset files to build the materials for running an agent (no Tauri · no network).
-- **tray-launch** — `engram-tray.exe`. Launches the neighboring app exe with `--hidden` and exits immediately (std only · zero dependencies · failure = exit 1).
-- **base** · **platform** — Leaf crates. General-purpose helpers · production code that differs by OS.
-- **transport** — Reusable transport lib. The shell's daemon connection (`daemon_client/link/` · driver = `daemon_client/connection.rs`), the daemon's connection acceptance (`daemon/src/link/` · connection port = `daemon/src/conn_port.rs`), and the daemon ↔ daemon peer link (`daemon/src/link/peer/` · `iroh` adapter) run on top of it.
+- **Frontend** (`src/`) renders only — agent · daemon traffic goes through the shell via the single `agentClient`.
+- **Shell** (`src-tauri`) is the daemon's client — it does not own agents and does not depend on the agent crate.
+- Crate list = the root `Cargo.toml` members (one comment each). Each crate's role, boundary and gates = the header of its `lib.rs` (bin-only packages: their `main.rs` / `src/bin/`). Cross-crate wiring and runtime invariants = `docs/reference/architecture.md` — open it when touching or designing the runtime.
 
 Report to the user when adding or changing crates · packages.
-
-Details (connection diagram · runtime invariants · frontend rules · windows · screen-state persistence) = `docs/reference/architecture.md` — open it when touching or designing the runtime.
 
 ## Former section names
 

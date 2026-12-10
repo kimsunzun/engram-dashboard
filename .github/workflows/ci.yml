@@ -431,12 +431,12 @@ jobs:
           done
           echo "PASS — the five real-socket suites each listed 1 or more tests"
 
-      # The canonical expected values and rationale = the third line of gate ④ in 「Isolation gates」 of that crate's lib.rs header.
+      # Expected value and reason = the `--features ws` check in gate ④ of the transport lib.rs header 「Isolation gates」.
       - name: 'transport gate 4d: cargo check -p engram-dashboard-transport --features ws (consumer combo)'
         shell: bash
         run: cargo check --locked -p engram-dashboard-transport --features ws
 
-      # The canonical expected values and rationale = the fourth line of gate ④ in 「Isolation gates」 of that crate's lib.rs header.
+      # Expected value and reason = the `--features iroh` check in gate ④ of the transport lib.rs header 「Isolation gates」.
       - name: 'transport gate 4e: cargo check -p engram-dashboard-transport --features iroh (iroh adapter alone)'
         shell: bash
         run: cargo check --locked -p engram-dashboard-transport --features iroh
@@ -641,11 +641,9 @@ jobs:
           echo "PASS"
 
       # ADR-0134: the very reason the tool crate (`command`) exists is "zero workspace crate dependencies"
-      # (invariant 1 of the `crates/engram-dashboard-command/src/lib.rs` header). The gate that header wrote down
-      # (`rg "path\s*=" Cargo.toml`) carries from the start the same holes (quoting · build-dependencies) as the manifest regex the messaging gate above
-      # just discarded, so instead of setting it up as a text regex and replacing it again later, it looks at the resolved graph from the start. The same
-      # instrument as the messaging ceiling gate above — for the detailed reason see that gate's
-      # comment.
+      # (invariant 1 of the `crates/engram-dashboard-command/src/lib.rs` header). It reads the resolved graph, not a manifest regex such
+      # as `rg "path\s*=" Cargo.toml`, which has the same holes (quoting · build-dependencies) as the one the messaging gate above
+      # discarded. Same instrument as the messaging ceiling gate above — the detailed reason is in that gate's comment.
       - name: 'Gate: command tool crate — direct workspace deps ceiling (exactly 1 = self)'
         shell: bash
         run: |
@@ -741,7 +739,7 @@ jobs:
       #   It reads the normal · build graphs of the three that produce production binaries (daemon · shell · CLI — the CLI graph has base through agent)
       #   as resolved graphs (not a manifest grep).
       # ★Do not delete the pair check (agent dev graph → 1 or more lines)★: if the feature name changes, the three 0-expectations lose the word
-      #   to match and quietly pass — the pair turns that blind pass red (the same rationale as gate ⑤ of the transport lib.rs header).
+      #   to match and quietly pass — the pair turns that blind pass red (the same rationale as the `transport gate 4c` step comment).
       # ★Limit★: it only reads the resolved graph, so it cannot see the feature union of a build that builds `--all-targets` in one call
       #   (daemon `Cargo.toml` 「Production build caution」 — the rule is not to build shipped binaries that way).
       - name: 'Gate: base test-support stays out of release graphs (daemon · shell · cli = 0, agent dev >= 1)'

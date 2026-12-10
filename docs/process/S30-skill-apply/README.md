@@ -4,4 +4,3 @@ The global skills moved to new `engram-*` skeletons. This topic rewrote the proj
 
 - Related ADR: ADR-0340 (partial supersede of ADR-0131).
 - Tracking: T-61 (step 1 done).
-- Timeline: `docs/process/step-log.md` `## S30`.

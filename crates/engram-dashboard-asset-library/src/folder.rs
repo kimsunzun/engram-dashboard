@@ -1,6 +1,7 @@
 //! Bounded, concurrent folder IO on a per-launch budget. Every stat, listing, canonicalize, file identity and file read
 //! on a folder outside the library (folder entries, native skill roots, the working folder, a mount folder and its
 //! ancestors) goes through [`BoundedIo`]; library files inside a mount folder are read with the store.
+//! Folder IO never runs under the library lock — the one exception is rename's `mount_gone` (ADR-0405 decision 3).
 //!
 //! ## Rules
 //!
@@ -349,6 +350,8 @@ impl Drop for Completion {
             };
             unanswered(&self.key, reason)
         });
+        // Fills the answer before removing the in-flight entry, so a new ask can join this finished call (ADR-0360) — harmless in
+        // production; exact-count tests use `SettledSpawn` (below in this file). Reordering is open (T-139).
         {
             let mut slot = lock(&self.pending.answer);
             *slot = Some(answer);

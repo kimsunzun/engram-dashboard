@@ -11,7 +11,7 @@ description = "Engram Dashboard command bus tool — envelope·errors·declarati
 test-support = []
 
 # ★If this crate depended on even one workspace crate, its reason to exist would vanish★ (lib.rs header invariant 1).
-#   The gate counts path-dependency notation with a regex, so that notation is not written in this comment (avoids self-citation false positives).
+#   The ci.yml gate "command tool crate — direct workspace deps ceiling" checks it on the resolved graph (`cargo tree`).
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

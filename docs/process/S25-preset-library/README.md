@@ -1,8 +1,8 @@
 # S25 — preset library
 
-Agent presets: a library folder of instructions, skills, settings and preset files, read, checked and resolved by the `asset-library` crate and plugged into the daemon as the manager's launch-material source. Every claude and codex agent launches with the built-in preset 「기본」 (`builtin\`); library presets, the library commands and the screen come in later steps.
+Agent presets: a library folder of instructions, skills, settings and preset files, read, checked and resolved by the `asset-library` crate and plugged into the daemon as the manager's launch-material source.
 
-- Canonical ADRs: ADR-0311 (crate edges) · ADR-0327 · ADR-0328 · ADR-0337 · ADR-0348 · ADR-0360 · ADR-0361 · ADR-0368 · ADR-0369 · ADR-0370 · ADR-0371 (index: `docs/decisions/README.md`).
+- Canonical ADRs: ADR-0311 (crate edges) · ADR-0327 · ADR-0328 · ADR-0337 · ADR-0348 · ADR-0360 · ADR-0361 · ADR-0368 · ADR-0369 · ADR-0370 · ADR-0371.
 - Tracking: T-104 · T-105 · T-106 · T-107 · T-109 · T-110 · T-111.
 
 | File | What | Status |
@@ -21,4 +21,3 @@ Agent presets: a library folder of instructions, skills, settings and preset fil
 | `trd-file-operations.md` | step 9b — file operations, per-mount trash, emptying by direct removal (ADR-0408 · ADR-0409) | Implemented |
 | `trd-file-commands.md` | step 10b — file and trash commands, shell-only `library.emptyTrash` (ADR-0419) | Implemented |
 | `trd-hook-components.md` | step 22 — hook components; codex per-run trust for the hooks Engram assembles (ADR-0420) | Implemented |
-| `briefing.html` · `trd-asset-library.html` | Korean explainers (made on request; the md files are canonical) | — |
