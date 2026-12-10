@@ -1,0 +1,117 @@
+// ADR-0462 · ADR-0493: the Agents tab — the reset of hidden confirmations over the real settings client (only the Tauri IPC is fake),
+//   and the placeholder line of the preset attached to new agents.
+// The client is one module instance for the file, so each push carries a higher `rev`, and the not-yet-received case runs first.
+
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+
+const ipc = vi.hoisted(() => ({
+  handler: null as null | ((payload: unknown) => void),
+  invoke: vi.fn(),
+}))
+vi.mock('../../../api/settingsClient', async importOriginal => {
+  const real = await importOriginal<typeof import('../../../api/settingsClient')>()
+  return {
+    ...real,
+    settingsClient: real.createSettingsClient({
+      listen: async (_event, handler) => {
+        ipc.handler = handler
+        return () => {}
+      },
+      invoke: <T,>(cmd: string, args?: Record<string, unknown>) => ipc.invoke(cmd, args) as Promise<T>,
+    }),
+  }
+})
+
+import { settingsClient } from '../../../api/settingsClient'
+import { t } from '../../../i18n'
+import AgentsTab from './AgentsTab'
+
+let rev = 0
+const push = (value: string) =>
+  act(() => {
+    ipc.handler!({ rev: ++rev, items: [{ key: 'confirm.hidden', value, is_default: value === '' }] })
+  })
+const button = () => screen.getByTestId('settings-reset-hidden') as HTMLButtonElement
+// Off = `aria-disabled`, never `disabled` (focus stays on the button — AgentsTab header).
+const off = () => button().getAttribute('aria-disabled') === 'true'
+
+beforeAll(async () => {
+  ipc.invoke.mockImplementation(async (cmd: string) => {
+    if (cmd === 'settings_get') return { rev: 0, items: [] }
+    throw new Error(`unexpected ${cmd}`)
+  })
+  settingsClient.install()
+  await waitFor(() => expect(ipc.handler).not.toBeNull())
+  await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith('settings_get', undefined))
+})
+
+afterEach(() => {
+  cleanup()
+})
+
+describe('AgentsTab', () => {
+  it('before the value arrives the reset button is off and "None hidden" is not claimed', () => {
+    render(<AgentsTab />)
+    expect(off()).toBe(true)
+    expect(screen.queryByTestId('settings-none-hidden')).toBeNull()
+  })
+
+  it('shows the confirmation section and the placeholder line of the preset attached to new agents', () => {
+    render(<AgentsTab />)
+    expect(screen.getByRole('region', { name: t('settings.confirmations') })).toBeTruthy()
+    expect(screen.getByRole('region', { name: t('settings.newAgentPreset') })).toBeTruthy()
+    expect(screen.getByTestId('settings-new-agent-preset').textContent).toBe(t('settings.comingSoon'))
+    expect(button().textContent).toBe(t('settings.resetHidden'))
+  })
+
+  it('with none hidden the button is disabled and says "None hidden"', () => {
+    push('')
+    render(<AgentsTab />)
+    expect(off()).toBe(true)
+    expect(screen.getByTestId('settings-none-hidden').textContent).toBe(t('settings.noneHidden'))
+    ipc.invoke.mockClear()
+    fireEvent.click(button())
+    expect(ipc.invoke).not.toHaveBeenCalled()
+  })
+
+  it('with ids hidden the button sends settings_reset confirm.hidden and goes off with "None hidden" on the answer, keeping focus on the button', async () => {
+    push('detach-default,mount-remove')
+    render(<AgentsTab />)
+    expect(off()).toBe(false)
+    expect(screen.queryByTestId('settings-none-hidden')).toBeNull()
+    ipc.invoke.mockImplementationOnce(async () => ({
+      rev: ++rev,
+      reset: ['confirm.hidden'],
+      changed: [{ key: 'confirm.hidden', value: '', is_default: true }],
+    }))
+    button().focus()
+    fireEvent.click(button())
+    expect(ipc.invoke).toHaveBeenLastCalledWith('settings_reset', { key: 'confirm.hidden' })
+    await waitFor(() => expect(screen.getByTestId('settings-none-hidden')).toBeTruthy())
+    expect(off()).toBe(true)
+    // jsdom does not move focus off a disabled element, so the `disabled` check is what fails if the button goes back to `disabled`.
+    expect(button().disabled).toBe(false)
+    expect(document.activeElement).toBe(button())
+    expect(screen.getByTestId('settings-agents').contains(document.activeElement)).toBe(true)
+  })
+
+  it('a value the LLM writes elsewhere turns the button on (the notice path)', () => {
+    render(<AgentsTab />)
+    expect(off()).toBe(true)
+    push('mount-remove')
+    expect(off()).toBe(false)
+  })
+
+  it('a refused reset shows the reason under the button and leaves it usable', async () => {
+    push('detach-default')
+    render(<AgentsTab />)
+    ipc.invoke.mockImplementationOnce(async () => {
+      throw 'could not write the settings file: disk full'
+    })
+    fireEvent.click(button())
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe(t('settings.resetFailed', { error: 'could not write the settings file: disk full' }))
+    expect(off()).toBe(false)
+  })
+})

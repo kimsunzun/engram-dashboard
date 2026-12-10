@@ -18,7 +18,7 @@ Editing rules — break any one and the screen breaks:
   {tool} help mail      Mail. Send to and receive from teammates
   {tool} help agent     Agents. Create, start and rearrange them
   {tool} help window    Windows · tabs · splits, placing agents in them · moving tabs · reading the layout (layout.get), usage limits (usage.*), restoring the screen after a crash (restore.*), the library and agent preset areas (libraryView.* · agentPresets.* · slot.focusLast)
-  {tool} help settings  Settings. Theme · chat screen style (settings.*) · per-window theme (window.setTheme) · the settings screen (settings.open)
+  {tool} help settings  Settings. Theme · chat screen style · hidden confirmations (settings.*) · per-window theme (window.setTheme) · the settings screen (settings.open)
   {tool} help library   Library. Mounts · instruction · skill · hook · settings · preset files (move · copy · delete · restore) and attaching presets to agents
   {tool} help peer      Other PCs of this user: pair them, their link state, requests waiting for the user (peer.*)
 
@@ -196,7 +196,7 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
       Moves one area into a new tab of another window (the original area closes). Without to_window it opens a new window. The reply has window · window_id · number of the window it moved to and the new tab's new_view_id. For the whole tab, tab.detach
   {tool} slot.assignAgent <area> --assign <agent>
       Attaches an agent that is already live to that area. Does not start a new one
-  {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph|Settings|Library|AgentPresets> [--assign <agent>] [--number <1-4>] [--show_claude <true|false>] [--show_codex <true|false>] [--settings_tab <pc_connection>]
+  {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph|Settings|Library|AgentPresets> [--assign <agent>] [--number <1-4>] [--show_claude <true|false>] [--show_codex <true|false>] [--settings_tab <pc_connection|agents>]
       Changes what the area shows. Give assign only for Agent and AgentPresets (whose presets it edits), number only for Library, the two show flags (whether to show that backend's usage limits) only for Usage, and settings_tab only for Settings (omitted = pc_connection). An omitted show field keeps its current value if the area is already Usage; otherwise it is true. A library number is shown in one area at a time — CONFLICT if another area shows it (libraryView.open shows that one). To open the settings screen use settings.open ({tool} help settings) — it reuses the first settings area (main window first)
   {tool} agent.spawnInto --cwd <folder> --backend <claude|codex> [--window <window>] [--at <word> | --view_id <id> [--slot_id <id>]]
       Starts a new agent and places it there. With at, it is the empty area the word points to in the visible tab of window (main if omitted) (CONFLICT if not empty). With no position at all, it creates a new tab in window (main if omitted). Reply = agent_id · notices (same as agent.spawn's notices — the same bundle comes only once per agent). If the launch is blocked it is CONFLICT, args.reasons carries the reasons, and nothing is created. If INTERNAL carries args.agent_id (and args.reasons if blocked), it was created but could not start — it is asleep and not placed in an area. Do not spawnInto again. If args.reasons is present, first fix the listed items. Then wake it with agent.spawn --target <agent_id> and place it with layout.setSlotContent <area> --content Agent --assign <agent_id>. <area> is the position given in the request (--view_id <id> --slot_id <id>, or the same --at <word> --window <window> · if only view_id was given, show that tab with tab.switch --view_id <id> and then use that tab's --at <word> --window <window>); if it was the new-tab form, first make an empty tab with tab.create --window <window>, then use --at top-left --window <window> (setSlotContent also replaces an occupied area). If only the placing fails after the start, it is CONFLICT, args.agent_id is that live agent, and notices, if any, are in args.notices — do not start it again; place it the same way
@@ -272,13 +272,14 @@ The limits that the usage area (content Usage) draws can be read directly with t
       Reverts to the default. key cannot be omitted — there is no full reset
   {tool} settings.schema [--key <key|prefix>]
       Per key kind · default · choices · min · max · description. See here which keys exist and what they accept
-  {tool} settings.open [--tab <pc_connection>]
-      Shows the settings screen on that tab. It reuses the first settings area (main window first) if there is one: sets its tab (omitted = keeps the tab it shows), shows its tab and brings its window forward — a window before its first paint is left alone (pending true; it shows by itself soon). Otherwise it opens a new window with one settings area (omitted tab = pc_connection; pending false). Reply = window · window_id · number · view_id · slot_id · reused · pending · layout. An unknown tab is INVALID_ARGUMENT (the message lists the tabs). While the UI is not open (started to the tray, or its build failed) it is CONFLICT and nothing changes — open the UI with window.showAll, then retry (after a failed build a person must restart Engram, as window.showAll says). If the tab is shown but its window could not be brought forward it is INTERNAL (the message names the window; the tab stays shown). The settings keys above have no tab on that screen
+  {tool} settings.open [--tab <pc_connection|agents>]
+      Shows the settings screen on that tab (pc_connection = links with your other PCs · agents = agent settings, with the reset of hidden confirmations). It reuses the first settings area (main window first) if there is one: sets its tab (omitted = keeps the tab it shows), shows its tab and brings its window forward — a window before its first paint is left alone (pending true; it shows by itself soon). Otherwise it opens a new window with one settings area (omitted tab = pc_connection; pending false). Reply = window · window_id · number · view_id · slot_id · reused · pending · layout. An unknown tab is INVALID_ARGUMENT (the message lists the tabs). While the UI is not open (started to the tray, or its build failed) it is CONFLICT and nothing changes — open the UI with window.showAll, then retry (after a failed build a person must restart Engram, as window.showAll says). If the tab is shown but its window could not be brought forward it is INTERNAL (the message names the window; the tab stays shown). Of the settings keys below only confirm.hidden has a control on that screen: the agents tab's "Reset 'Do not ask me again' choices" runs settings.reset confirm.hidden
 
 key is an exact key (theme.default) or a prefix ending in a dot (chat.style.). Among the keys (settings.schema lists every one):
 
   theme.default    the theme of windows with no per-window theme. One of dark · light · e-ink; default dark. Changing it changes those windows at once
   ui.language      the screen (UI) language. One of en · ko; default en. Changing it changes every window · the tray · tab names at once. Log and LLM-facing text does not change
+  confirm.hidden   the confirmations hidden by "Do not ask me again". An id-set of detach-default (detaching built-in/default from an agent) · mount-remove (removing a mount on the library screen); default "" (none hidden). settings.reset confirm.hidden brings every one back, the same as the agents tab's reset button
   app.confirmQuit  whether the tray's Quit asks first (Quit stops the daemon and every agent too). true or false; default true. The Quit dialog's "Don't ask again" sets false — set it to true to bring the question back. Quit itself is the person's (no command quits the app)
   chat.style.*     11 font size · line height · spacing values of the chat screen. Provisional names, so they change or go away when the chat screen is redone
 
@@ -287,10 +288,13 @@ A value is always one string, and kind sets the accepted form. Replies come in c
   choice        a choice word. Case-insensitive
   css-length    a number + a unit that key accepts (px · rem · em). The range is per unit
   css-number    a number without a unit
+  id-set        a comma-separated list of that key's ids (settings.schema choices). Case-insensitive; order and repeats do not matter; "" = none. One unknown id refuses the whole value — INVALID_ARGUMENT with args key · unknown (the first 10 of those ids, each cut to 64 characters) · unknown_count (how many distinct unknown ids, case-insensitive, before the cut) · known (the key's ids)
 
   {tool} settings.set --key theme.default --value light
   {tool} settings.set --key chat.style.fontSize --value 15px
   {tool} settings.reset --key chat.style.
+  {tool} settings.set --key confirm.hidden --value detach-default,mount-remove
+  {tool} settings.reset --key confirm.hidden
 
 An unknown key is NOT_FOUND; a wrong form or range is INVALID_ARGUMENT, and the message states the accepted form. If the settings file was written by a newer version than this dashboard, settings.set · settings.reset are CONFLICT and do not overwrite the file (the value stays — retrying gives the same result until that file changes). When the settings file cannot be read right now it is also CONFLICT and the value stays — usually a briefly held lock; retry a little later. But calls that change no value (already that value · already the default) succeed even then (settings.set gives changed=false).
 

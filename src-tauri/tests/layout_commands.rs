@@ -949,7 +949,9 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 31: `window.unloadAll` (ADR-0460).
     // 32: the `Library` · `AgentPresets` content kinds (`layout.setSlotContent` · the `layout.get` rows) · `slot.openUnique` · `slot.focusLast` ·
     //   `libraryView.*` · `agentPresets.open` · `agentPresets.setCollapse` (ADR-0428).
-    assert_eq!(CATALOG_VERSION, 32);
+    // 33: the `agents` settings tab in the `settings.open` · `layout.setSlotContent` summaries (ADR-0462) · the `id-set` settings
+    //   kind in the `settings.set` · `settings.schema` summaries (ADR-0493).
+    assert_eq!(CATALOG_VERSION, 33);
     assert_eq!(COMMAND_SPECS.len(), 51);
     assert_eq!(SettingsOpenArgs::SPEC.since, 28);
     // ADR-0460
@@ -2180,6 +2182,22 @@ async fn settings_open_opens_a_new_popout_holding_one_settings_slot() {
     );
 }
 
+/// ADR-0462: the S25 `agents` tab opens through the same bus path the LLM calls.
+#[tokio::test]
+async fn settings_open_opens_the_agents_tab() {
+    let (world, queue, receiver) = queued();
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "settings.open",
+        json!({ "tab": "agents" }),
+    )
+    .await;
+    let view: uuid::Uuid = answer["view_id"].as_str().unwrap().parse().unwrap();
+    let slot: uuid::Uuid = answer["slot_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(world.content(view, slot), Some(settings("agents")));
+}
+
 /// Omitting the tab opens a new settings slot on the default tab.
 #[tokio::test]
 async fn settings_open_without_a_tab_opens_the_default_tab() {
@@ -3180,7 +3198,7 @@ async fn settings_get_answers_from_the_shared_service() {
         .expect("success reply");
     assert_eq!(all["rev"], 0);
     let items = all["items"].as_array().expect("items");
-    assert_eq!(items.len(), 15);
+    assert_eq!(items.len(), 16);
     assert_eq!(
         items[0],
         json!({"key": "theme.default", "value": "dark", "is_default": true})
@@ -3352,6 +3370,150 @@ async fn a_malformed_setting_is_an_invalid_argument_and_changes_nothing() {
 
     assert_eq!(world.settings.get(None).expect("read").rev, 0);
     assert!(world.settings_events.changes().is_empty());
+}
+
+// ADR-0493: `settings.set confirm.hidden` takes the ids in any order and case; `settings.reset confirm.hidden` clears them.
+#[tokio::test]
+async fn hidden_confirmations_set_and_reset_over_the_bus() {
+    let (world, queue, receiver) = queued();
+    let set = call(
+        &receiver,
+        &queue,
+        &world.mail,
+        "settings.set",
+        json!({"key": "confirm.hidden", "value": "mount-remove, Detach-Default"}),
+    )
+    .await;
+    assert_eq!(
+        set.outcome.expect("success reply"),
+        json!({"rev": 1, "key": "confirm.hidden", "value": "detach-default,mount-remove", "changed": true})
+    );
+    world.mail.clear();
+    let reset = call(
+        &receiver,
+        &queue,
+        &world.mail,
+        "settings.reset",
+        json!({"key": "confirm.hidden"}),
+    )
+    .await;
+    assert_eq!(
+        reset.outcome.expect("success reply"),
+        json!({"rev": 2, "reset": ["confirm.hidden"]})
+    );
+    assert_eq!(
+        world.settings.effective("confirm.hidden").as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        world.settings_events.changes(),
+        vec![
+            SettingsSnapshot {
+                rev: 1,
+                items: vec![setting(
+                    "confirm.hidden",
+                    "detach-default,mount-remove",
+                    false
+                )],
+            },
+            SettingsSnapshot {
+                rev: 2,
+                items: vec![setting("confirm.hidden", "", true)],
+            },
+        ]
+    );
+}
+
+// ADR-0493: an unknown id refuses the whole value with code + args (key · unknown · unknown_count · known) — also when the value
+//   carries an empty item, which would otherwise be a plain format refusal; nothing changes.
+#[tokio::test]
+async fn an_unknown_confirmation_id_is_an_invalid_argument_with_args() {
+    let (world, queue, receiver) = queued();
+    for (value, unknown) in [
+        ("detach-default,discard-all", "discard-all"),
+        ("mount-remvoe,", "mount-remvoe"),
+    ] {
+        world.mail.clear();
+        let err = error_of(
+            call(
+                &receiver,
+                &queue,
+                &world.mail,
+                "settings.set",
+                json!({"key": "confirm.hidden", "value": value}),
+            )
+            .await,
+        );
+        assert_eq!(err.code(), ErrorCode::InvalidArgument, "{value}");
+        assert_eq!(
+            serde_json::Value::Object(err.args().expect("args").clone()),
+            json!({
+                "key": "confirm.hidden",
+                "unknown": [unknown],
+                "unknown_count": 1,
+                "known": ["detach-default", "mount-remove"],
+            }),
+            "{value}"
+        );
+    }
+    assert_eq!(
+        world.settings.effective("confirm.hidden").as_deref(),
+        Some("")
+    );
+    assert!(world.settings_events.changes().is_empty());
+}
+
+// ADR-0493: "" is an id-set's canonical "none", so the bus lets an empty value through for that kind only.
+#[tokio::test]
+async fn an_empty_value_clears_an_id_set_over_the_bus_and_stays_refused_for_other_kinds() {
+    let (world, queue, receiver) = queued();
+    let set = |value: &'static str| {
+        let (receiver, queue, mail) = (&receiver, &queue, &world.mail);
+        async move {
+            mail.clear();
+            call(
+                receiver,
+                queue,
+                mail,
+                "settings.set",
+                json!({"key": "confirm.hidden", "value": value}),
+            )
+            .await
+            .outcome
+            .expect("success reply")
+        }
+    };
+    assert_eq!(set("detach-default").await["value"], "detach-default");
+    assert_eq!(
+        set("").await,
+        json!({"rev": 2, "key": "confirm.hidden", "value": "", "changed": true})
+    );
+    assert_eq!(
+        set("  ").await,
+        json!({"rev": 2, "key": "confirm.hidden", "value": "", "changed": false})
+    );
+    assert_eq!(
+        world.settings.effective("confirm.hidden").as_deref(),
+        Some("")
+    );
+
+    world.mail.clear();
+    let err = error_of(
+        call(
+            &receiver,
+            &queue,
+            &world.mail,
+            "settings.set",
+            json!({"key": "theme.default", "value": ""}),
+        )
+        .await,
+    );
+    assert_eq!(err.code(), ErrorCode::InvalidArgument);
+    assert!(
+        err.message().contains("needs a real value"),
+        "{}",
+        err.message()
+    );
 }
 
 #[tokio::test]
@@ -3624,7 +3786,7 @@ async fn settings_schema_describes_the_keys() {
         .await
         .outcome
         .expect("success reply");
-    assert_eq!(all["items"].as_array().expect("items").len(), 15);
+    assert_eq!(all["items"].as_array().expect("items").len(), 16);
 }
 
 /// ADR-0373: the LLM path of a `ui.language` write reaches the language hook, which here does what production does to the layout (`apply::language_changed`), so `tab.list` answers in the new language.

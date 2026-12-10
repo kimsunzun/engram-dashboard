@@ -101,6 +101,60 @@ fn writes_are_refused_until_enabled() {
 
 // ── set ──
 
+// ADR-0493: one unknown id refuses the whole value — the ids travel in the error, nothing is written and nothing changes.
+#[test]
+fn an_unknown_confirmation_id_is_refused_with_the_ids_and_writes_nothing() {
+    let files = MemFiles::default();
+    let svc = service(&files);
+    let err = svc
+        .set("confirm.hidden", "mount-remove,no-such-confirmation")
+        .unwrap_err();
+    assert_eq!(
+        err,
+        SettingsError::UnknownIds {
+            message: err.to_string(),
+            key: "confirm.hidden".to_string(),
+            unknown: vec!["no-such-confirmation".to_string()],
+            unknown_count: 1,
+            known: vec!["detach-default".to_string(), "mount-remove".to_string()],
+        }
+    );
+    assert!(err.to_string().starts_with("confirm.hidden: "), "{err}");
+    assert_eq!(files.disk().writes, 0);
+    assert_eq!(value_of(&svc, "confirm.hidden"), "");
+    assert_eq!(svc.get(None).unwrap().rev, 0);
+}
+
+// ADR-0493: the Settings reset button and the LLM both clear the set with `reset confirm.hidden`.
+#[test]
+fn hidden_confirmations_round_trip_through_set_reset_and_a_reload() {
+    let files = MemFiles::default();
+    let svc = service(&files);
+    let set = svc
+        .set("confirm.hidden", " mount-remove , DETACH-DEFAULT ")
+        .unwrap();
+    assert_eq!(set.value, "detach-default,mount-remove");
+    assert!(set.changed);
+    assert_eq!(
+        value_of(&service(&files), "confirm.hidden"),
+        "detach-default,mount-remove",
+        "survives a reload"
+    );
+
+    let reset = svc.reset("confirm.hidden").unwrap();
+    assert_eq!(reset.reset, vec!["confirm.hidden".to_string()]);
+    assert_eq!(
+        reset.changed,
+        vec![SettingItem {
+            key: "confirm.hidden".to_string(),
+            value: String::new(),
+            is_default: true,
+        }]
+    );
+    assert_eq!(value_of(&svc, "confirm.hidden"), "");
+    assert_eq!(value_of(&service(&files), "confirm.hidden"), "");
+}
+
 #[test]
 fn set_writes_the_canonical_value_and_bumps_rev() {
     let files = MemFiles::default();
@@ -363,7 +417,7 @@ fn get_returns_items_in_table_order_with_default_flags() {
     let svc = service(&files);
     let all = svc.get(None).unwrap();
     assert_eq!(all.rev, 0);
-    assert_eq!(all.items.len(), 15);
+    assert_eq!(all.items.len(), 16);
     assert_eq!(all.items[0].key, "theme.default");
     let line = all
         .items
@@ -388,7 +442,7 @@ fn get_returns_items_in_table_order_with_default_flags() {
 #[test]
 fn schema_describes_each_key() {
     let svc = service(&MemFiles::default());
-    assert_eq!(svc.schema(None).unwrap().len(), 15);
+    assert_eq!(svc.schema(None).unwrap().len(), 16);
     let theme = svc.schema(Some("theme.default")).unwrap();
     assert_eq!(
         theme,

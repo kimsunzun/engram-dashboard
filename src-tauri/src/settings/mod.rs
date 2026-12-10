@@ -19,7 +19,7 @@ use std::sync::{Mutex, MutexGuard};
 use engram_dashboard_base::sync;
 use ts_rs::TS;
 
-use registry::SettingDef;
+use registry::{Refusal, SettingDef};
 pub use store::SettingsFiles;
 
 /// The theme of windows with no per-window override — when this key changes the shell pushes every window's effective theme again ([`SettingsEvents::theme_default_changed`]).
@@ -43,6 +43,18 @@ pub enum SettingsError {
     NotFound(String),
     #[error("{0}")]
     InvalidArgument(String),
+    /// An id-set value named ids its key does not list — the whole value is refused (nothing written). `unknown` = the first 10 of
+    /// those ids, each cut to 64 characters · `unknown_count` = how many distinct ones · `known` = the key's ids
+    /// (`registry::Refusal::UnknownIds`); the bus carries all four fields as the refusal's `args`.
+    // ADR-0493
+    #[error("{message}")]
+    UnknownIds {
+        message: String,
+        key: String,
+        unknown: Vec<String>,
+        unknown_count: usize,
+        known: Vec<String>,
+    },
     /// The settings file was written by a version newer than this shell, so it was not overwritten (memory · `rev` unchanged · no notification · file as is). Retrying gives the same result until that file changes.
     // ADR-0291 R2
     #[error("{0}")]
@@ -113,13 +125,13 @@ pub struct ResetOutcome {
 #[ts(export)]
 pub struct SchemaItem {
     pub key: String,
-    /// `"choice"` · `"css-length"` · `"css-number"`.
+    /// `"choice"` · `"css-length"` · `"css-number"` · `"id-set"`.
     pub kind: &'static str,
     pub default: String,
-    /// Only `choice` — canonical spelling.
+    /// `choice` = the values · `id-set` = the ids the set may hold — canonical spelling. Other kinds `None`.
     pub choices: Option<Vec<String>>,
     /// Both ends inclusive · canonical form. `css-length` joins one value per accepted unit with `, ` (`"8px, 0.5rem, 0.5em"`).
-    /// `choice` is `None`.
+    /// `choice` · `id-set` are `None`.
     pub min: Option<String>,
     /// Same shape as [`SchemaItem::min`].
     pub max: Option<String>,
@@ -273,9 +285,20 @@ impl SettingsService {
         }
         let def =
             registry::find(key).ok_or_else(|| SettingsError::NotFound(NOT_FOUND.to_string()))?;
-        let value = def
-            .normalize(value)
-            .map_err(|e| SettingsError::InvalidArgument(format!("{}: {e}", def.key)))?;
+        let value = def.normalize(value).map_err(|refusal| match refusal {
+            Refusal::Format(e) => SettingsError::InvalidArgument(format!("{}: {e}", def.key)),
+            Refusal::UnknownIds {
+                message,
+                unknown,
+                unknown_count,
+            } => SettingsError::UnknownIds {
+                message: format!("{}: {message}", def.key),
+                key: def.key.to_string(),
+                unknown,
+                unknown_count,
+                known: def.choices().unwrap_or_default(),
+            },
+        })?;
         self.write_one(def, |_| value, announce)
     }
 
@@ -450,6 +473,13 @@ impl SettingsService {
                 }
             })
             .collect())
+    }
+
+    /// Whether `key` takes an empty value — only an id-set, whose canonical "none" is `""`.
+    // ADR-0493: the bus `settings.set` (`layout/commands.rs` `verb_settings_set`) lets an empty value past its unset-variable guard
+    //   only for these keys.
+    pub fn takes_empty_value(key: &str) -> bool {
+        registry::find(key).is_some_and(|def| matches!(def.kind, registry::Kind::IdSet(_)))
     }
 
     pub fn effective(&self, key: &str) -> Option<String> {

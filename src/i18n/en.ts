@@ -384,9 +384,16 @@ export const en = {
     open: 'Open settings',
     title: 'Settings',
     tabPcConnection: 'PC connection',
+    tabAgents: 'Agents',
     tabShortcuts: 'Shortcuts',
     tabContextMenu: 'Right-click menu',
     comingSoon: 'Coming soon',
+    // ADR-0493: the Agents tab (`slots/settings/agents/AgentsTab.tsx`).
+    newAgentPreset: 'Preset attached to new agents',
+    confirmations: 'Confirmation dialogs',
+    resetHidden: "Reset 'Do not ask me again' choices",
+    noneHidden: 'None hidden',
+    resetFailed: 'Could not reset: {error}',
   },
   // ADR-0463 · ADR-0466: the PC connection tab of the settings slot. Names, IDs and other text from the daemon or another PC are placed
   //   into these as values only.

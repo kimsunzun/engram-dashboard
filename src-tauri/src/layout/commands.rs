@@ -81,13 +81,15 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 // Generation 32: the slot kinds `Library` · `AgentPresets` join `SlotContentKind` and the row `SlotKind`; `layout.setSlotContent` gains
 //   `number`; the row gains `library` · `presets_of`; `slot.openUnique` · `slot.focusLast` · `libraryView.*` · `agentPresets.open` ·
 //   `agentPresets.setCollapse` join (ADR-0428).
+// Generation 33: the settings tab `agents` joins the `settings.open` · `layout.setSlotContent` summaries (ADR-0462); the
+//   settings kind `id-set` joins the `settings.set` · `settings.schema` summaries (ADR-0493).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 32;
+    catalog_version: 33;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -680,7 +682,7 @@ declare_commands! {
     /// AgentPresets give one of assign (name or id) | agent_id (id) — if not in the daemon roster, NOT_FOUND and nothing changes. Only with content=Library give
     /// number (1–4) — CONFLICT if another area shows that number (libraryView.open focuses it). Only with content=Usage can show_claude · show_codex (whether to show that company) be given
     /// — an omitted field keeps the current value if that area is already Usage, otherwise true. Only with content=Settings can
-    /// settings_tab (pc_connection) be given — omitted = pc_connection. To open settings, settings.open (reuses the first settings area, main window first).
+    /// settings_tab (pc_connection · agents) be given — omitted = pc_connection. To open settings, settings.open (reuses the first settings area, main window first).
     /// Area = one of slot_id (if view_id is given too, it must be an area of that tab) | slot_of (the area holding that agent — name or id) | at (a spatial
     /// word — in window's visible tab · main if window is omitted). at = top-left · top-right · bottom-left ·
     /// bottom-right (that corner area) · left · right · up · down (that neighbor of the focused area). window is used only with at and is a window_id or
@@ -774,12 +776,15 @@ declare_commands! {
 
     /// Writes a value to one shell settings key — it stays on disk and survives restarts. Prefixes are not accepted.
     /// value is one string and the accepted format follows settings.schema's kind: choice = a choice word (case-
-    /// insensitive) · css-length = a number + a unit that key accepts (px, rem, em — each unit has its own range) · css-number = a unitless number.
-    /// The value in the answer is the canonical form (E-INK → e-ink, 15.0PX → 15px).
+    /// insensitive) · css-length = a number + a unit that key accepts (px, rem, em — each unit has its own range) · css-number = a unitless number ·
+    /// id-set = a comma-separated list of that key's ids (settings.schema choices — case-insensitive, order and repeats do not matter, "" = none — the only kind that takes an empty value).
+    /// The value in the answer is the canonical form (E-INK → e-ink, 15.0PX → 15px, mount-remove,detach-default → detach-default,mount-remove).
     /// If it already has that value, changed=false with no rev · notice (if the file has it written differently from that value, only the file
     /// is corrected). Giving a value equal to the default removes the override.
     /// Changing theme.default switches every window without a per-window theme to that theme right away.
-    /// Unknown key = NOT_FOUND · format · range violation = INVALID_ARGUMENT (the expected format in the text) · if the settings file was written by a newer
+    /// Unknown key = NOT_FOUND · format · range violation = INVALID_ARGUMENT (the expected format in the text) · an id-set value with an id the key does
+    /// not list = INVALID_ARGUMENT with args key · unknown (the first 10 of those ids, each cut to 64 characters) · unknown_count (distinct unknown ids, case-insensitive) · known (the key's ids),
+    /// nothing written — an unknown id is reported before an empty item · if the settings file was written by a newer
     /// version than this app, CONFLICT (the file is not overwritten · the value is unchanged — retrying gives the same until that file changes · but
     /// a call that does not change the effective value succeeds with changed=false even then) · if the settings file cannot be read right now, CONFLICT (the value is
     /// unchanged — usually a briefly held lock, so retrying a bit later works) · if it could not be written to disk, INTERNAL (the value is unchanged).
@@ -809,7 +814,7 @@ declare_commands! {
         reset: Vec<String>,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// The shape of shell settings keys — kind (choice · css-length · css-number) · default · choices (choice only) ·
+    /// The shape of shell settings keys — kind (choice · css-length · css-number · id-set) · default · choices (choice = the values · id-set = the ids) ·
     /// min · max (both ends inclusive · for css-length one value per accepted unit joined with ", " — "8px, 0.5rem, 0.5em") ·
     /// description. key is the same as settings.get.
     #[effect(Read)]
@@ -821,7 +826,7 @@ declare_commands! {
     } errors [NOT_FOUND];
 
     // ADR-0462 · ADR-0447
-    /// Opens the settings screen on tab (pc_connection). It reuses the first settings area (main window first) if there is one: sets its
+    /// Opens the settings screen on tab (pc_connection · agents). It reuses the first settings area (main window first) if there is one: sets its
     /// tab, shows its layout tab and brings its window forward — omitting tab keeps the tab it shows. Otherwise it opens a new
     /// window with one tab holding one settings area (omitted tab = pc_connection).
     /// Answer = window · window_id · number (the window it is in — same meaning as window.create) · view_id · slot_id ·
@@ -2014,7 +2019,12 @@ fn verb_settings_set(
     args: SettingsSetArgs,
 ) -> Result<SettingsSetOk, CommandError> {
     let key = text("key", &args.key)?;
-    let value = text("value", &args.value)?;
+    // ADR-0493: "" is an id-set's canonical "none", so only that kind skips the unset-variable guard.
+    let value = if SettingsService::takes_empty_value(key) {
+        args.value.as_str()
+    } else {
+        text("value", &args.value)?
+    };
     let outcome = set_and_notify(&ports.settings, ports.settings_events.as_ref(), key, value)
         .map_err(settings_error)?;
     Ok(SettingsSetOk {
@@ -2195,6 +2205,21 @@ fn settings_error(error: SettingsError) -> CommandError {
     match error {
         SettingsError::NotFound(message) => CommandError::not_found(message),
         SettingsError::InvalidArgument(message) => CommandError::invalid_argument(message),
+        // ADR-0493: the unknown ids travel as `args` (code + args), never only inside the text.
+        SettingsError::UnknownIds {
+            message,
+            key,
+            unknown,
+            unknown_count,
+            known,
+        } => {
+            let mut args = serde_json::Map::new();
+            args.insert("key".to_owned(), key.into());
+            args.insert("unknown".to_owned(), unknown.into());
+            args.insert("unknown_count".to_owned(), unknown_count.into());
+            args.insert("known".to_owned(), known.into());
+            CommandError::invalid_argument(message).with_args(args)
+        }
         // ADR-0291 R2: a file written by a newer version was not overwritten; retrying gives the same until the file changes (`never`). `INTERNAL` would read like a transient failure.
         SettingsError::Conflict(message) => CommandError::of(ErrorCode::Conflict, message),
         // ADR-0291 R17: the file is re-read on every write, so an unreadable one is usually a briefly held lock: `CONFLICT` · `after-condition` (same split as the daemon roster store · agent `store_command_error`). The daemon lowers that directive to `never` when relaying (as in `restore_error`), so "a bit later again" is carried by the text and the help.

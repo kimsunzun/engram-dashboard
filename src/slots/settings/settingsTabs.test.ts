@@ -12,7 +12,7 @@ import {
 } from './settingsTabs'
 
 const Panel = () => null
-// Only `pc_connection` is openable today; the tests need a second openable id, so it is cast past the shell's list.
+// The tests need openable ids outside the shell's list, so they are cast past the type.
 const openable = (id: string, order: number): OpenableSettingsTab =>
   ({ id, title: () => id, order, panel: Panel }) as unknown as OpenableSettingsTab
 

@@ -10,6 +10,37 @@ pub(super) enum Kind {
     CssNumber {
         range: (f64, f64),
     },
+    /// A set of the listed ids. Canonical text = the table spellings, sorted, each once, joined with `,`; `""` = the empty set. An id
+    /// is matched case-insensitively with the whitespace around it trimmed, and one unknown id refuses the whole value.
+    // ADR-0493: never a silent drop of an unknown id — the refusal names them (`Refusal::UnknownIds` → the bus `args`)
+    IdSet(&'static [&'static str]),
+}
+
+/// Why [`SettingDef::normalize`] refused — the message is shown to the caller as is (what is wrong + the expected format) and does
+/// not include the received value: the sender already knows it, and an unbounded string would spread into the message and log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Refusal {
+    Format(String),
+    /// An `IdSet` value named ids its kind does not list, for the bus `args`: `unknown` = the first [`UNKNOWN_IDS_ECHOED`] of them
+    /// (input order, each once compared case-insensitively, first spelling kept, cut to [`UNKNOWN_ID_ECHO_CHARS`] characters) ·
+    /// `unknown_count` = how many distinct unknown ids there were.
+    UnknownIds {
+        message: String,
+        unknown: Vec<String>,
+        unknown_count: usize,
+    },
+}
+
+/// The echo of unknown ids is capped so a huge pasted value cannot make the refusal reply huge. Ids are de-duplicated (ASCII case-insensitive) before the cut, so two long ids sharing their first 64 characters echo as the same text.
+pub(super) const UNKNOWN_IDS_ECHOED: usize = 10;
+pub(super) const UNKNOWN_ID_ECHO_CHARS: usize = 64;
+
+impl Refusal {
+    pub fn message(&self) -> &str {
+        match self {
+            Refusal::Format(message) | Refusal::UnknownIds { message, .. } => message,
+        }
+    }
 }
 
 pub(super) struct SettingDef {
@@ -69,6 +100,14 @@ pub(super) const SETTINGS: &[SettingDef] = &[
         kind: Kind::Choice(&["true", "false"]),
         default: "true",
         desc: "ask before the tray's Quit, which stops the daemon and every agent it runs too: the string \"true\" or \"false\"; the Quit dialog's \"Don't ask again\" writes \"false\"",
+    },
+    // ADR-0493: the key and its ids are an LLM-facing contract once shipped; a confirmation that gets "Do not ask me again" adds
+    //   its id here. The Settings tab's reset button (`src/slots/settings/agents/AgentsTab.tsx`) reads and resets this key by name.
+    SettingDef {
+        key: "confirm.hidden",
+        kind: Kind::IdSet(&["detach-default", "mount-remove"]),
+        default: "",
+        desc: "confirmations hidden by \"Do not ask me again\": a comma-separated list of confirmation ids — detach-default (detaching built-in/default from an agent) · mount-remove (removing a mount on the library screen); \"\" = none hidden; settings.reset brings every one back",
     },
     spacing(
         "chat.style.railRowPt",
@@ -147,9 +186,11 @@ pub(super) fn select(selector: &str) -> Vec<&'static SettingDef> {
 impl SettingDef {
     /// Input → canonical string (TRD §5-2); all kinds accept leading and trailing whitespace. A number accepts only `[+-]? (digit+ (. digit+)? | . digit+)` — exponent notation · `inf` · `NaN` · `5.` are rejected. Canonical = shortest decimal (no exponent) · no `+` · `-0` becomes `0` · unit lowercase.
     /// `Err` = a message shown to the caller as is (what is wrong + the expected format). The received value is not included — the sender already knows it, and an unbounded string would spread into the error message and log.
-    pub fn normalize(&self, input: &str) -> Result<String, String> {
+    /// An `IdSet` names its unknown ids in [`Refusal::UnknownIds`]; every other refusal is [`Refusal::Format`].
+    pub fn normalize(&self, input: &str) -> Result<String, Refusal> {
         let input = input.trim();
-        let refuse = |problem: &str| Err(format!("{problem} — expected: {}", self.expected()));
+        let explain = |problem: &str| format!("{problem} — expected: {}", self.expected());
+        let refuse = |problem: &str| Err(Refusal::Format(explain(problem)));
         match &self.kind {
             Kind::Choice(choices) => match choices.iter().find(|c| c.eq_ignore_ascii_case(input)) {
                 Some(choice) => Ok((*choice).to_string()),
@@ -175,6 +216,50 @@ impl SettingDef {
                 Some((_, "")) => refuse("out of range"),
                 _ => refuse("not a unit-less number"),
             },
+            Kind::IdSet(known) => {
+                if input.is_empty() {
+                    return Ok(String::new());
+                }
+                let mut ids = Vec::new();
+                let mut has_empty = false;
+                let mut seen_unknown = std::collections::HashSet::new();
+                let mut unknown = Vec::new();
+                for item in input.split(',').map(str::trim) {
+                    if item.is_empty() {
+                        has_empty = true;
+                        continue;
+                    }
+                    match known.iter().find(|id| id.eq_ignore_ascii_case(item)) {
+                        Some(id) => ids.push(*id),
+                        None => {
+                            if seen_unknown.insert(item.to_ascii_lowercase())
+                                && unknown.len() < UNKNOWN_IDS_ECHOED
+                            {
+                                unknown.push(item.chars().take(UNKNOWN_ID_ECHO_CHARS).collect());
+                            }
+                        }
+                    }
+                }
+                // ADR-0493: an unknown id is reported (with its args) before an empty item, so a mistyped id never gets only the format text.
+                if !seen_unknown.is_empty() {
+                    let unknown_count = seen_unknown.len();
+                    let problem = match unknown_count {
+                        1 => "an unknown id".to_string(),
+                        n => format!("{n} unknown ids"),
+                    };
+                    return Err(Refusal::UnknownIds {
+                        message: explain(&problem),
+                        unknown,
+                        unknown_count,
+                    });
+                }
+                if has_empty {
+                    return refuse("an empty id between commas");
+                }
+                ids.sort_unstable();
+                ids.dedup();
+                Ok(ids.join(","))
+            }
         }
     }
 
@@ -183,20 +268,23 @@ impl SettingDef {
             Kind::Choice(_) => "choice",
             Kind::CssLength { .. } => "css-length",
             Kind::CssNumber { .. } => "css-number",
+            Kind::IdSet(_) => "id-set",
         }
     }
 
     pub fn choices(&self) -> Option<Vec<String>> {
         match self.kind {
-            Kind::Choice(choices) => Some(choices.iter().map(|c| c.to_string()).collect()),
+            Kind::Choice(choices) | Kind::IdSet(choices) => {
+                Some(choices.iter().map(|c| c.to_string()).collect())
+            }
             _ => None,
         }
     }
 
-    /// (lower bound, upper bound) — canonical form strings. `CssLength` joins one value per accepted unit with `, ` (`"8px, 0.5rem, 0.5em"`); `Choice` is `None` for both.
+    /// (lower bound, upper bound) — canonical form strings. `CssLength` joins one value per accepted unit with `, ` (`"8px, 0.5rem, 0.5em"`); `Choice` · `IdSet` are `None` for both.
     pub fn bounds(&self) -> (Option<String>, Option<String>) {
         match &self.kind {
-            Kind::Choice(_) => (None, None),
+            Kind::Choice(_) | Kind::IdSet(_) => (None, None),
             Kind::CssLength { px, rem } => {
                 let units = length_units(*px, *rem);
                 let side = |pick: fn((f64, f64)) -> f64| {
@@ -236,6 +324,10 @@ impl SettingDef {
                 canonical_number(range.0),
                 canonical_number(range.1),
                 self.default
+            ),
+            Kind::IdSet(ids) => format!(
+                "a comma-separated list of ids among {} (case-insensitive; order and repeats do not matter; empty = none)",
+                ids.join(" · ")
             ),
         }
     }
@@ -298,25 +390,25 @@ mod tests {
     fn ok(key: &str, input: &str) -> String {
         def(key)
             .normalize(input)
-            .unwrap_or_else(|e| panic!("{key} = {input:?} was rejected: {e}"))
+            .unwrap_or_else(|e| panic!("{key} = {input:?} was rejected: {e:?}"))
     }
 
     fn refused(key: &str, input: &str) -> String {
         match def(key).normalize(input) {
             Ok(v) => panic!("{key} = {input:?} passed as {v:?}"),
-            Err(e) => e,
+            Err(e) => e.message().to_string(),
         }
     }
 
     // ── table ──
 
     #[test]
-    fn the_table_has_fifteen_unique_keys() {
-        assert_eq!(SETTINGS.len(), 15);
+    fn the_table_has_sixteen_unique_keys() {
+        assert_eq!(SETTINGS.len(), 16);
         let mut keys: Vec<&str> = SETTINGS.iter().map(|d| d.key).collect();
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), 15, "keys overlap");
+        assert_eq!(keys.len(), 16, "keys overlap");
     }
 
     #[test]
@@ -395,6 +487,133 @@ mod tests {
         assert_eq!(ok("app.confirmQuit", " FALSE "), "false");
         refused("app.confirmQuit", "no");
         refused("app.confirmQuit", "");
+    }
+
+    // ADR-0493
+    #[test]
+    fn hidden_confirmations_are_an_id_set_of_the_known_confirmations_defaulting_to_none() {
+        let hidden = def("confirm.hidden");
+        assert_eq!(hidden.kind_name(), "id-set");
+        assert_eq!(hidden.default, "");
+        assert_eq!(
+            hidden.choices(),
+            Some(vec!["detach-default".into(), "mount-remove".into()])
+        );
+        assert_eq!(hidden.bounds(), (None, None));
+        assert!(
+            hidden.desc.contains("detach-default") && hidden.desc.contains("mount-remove"),
+            "the description names the ids settings.set takes: {}",
+            hidden.desc
+        );
+    }
+
+    // ── IdSet ──
+
+    #[test]
+    fn id_set_canonical_text_is_sorted_deduplicated_trimmed_and_in_table_spelling() {
+        let k = "confirm.hidden";
+        assert_eq!(
+            ok(k, "mount-remove,detach-default"),
+            "detach-default,mount-remove"
+        );
+        assert_eq!(ok(k, "detach-default,detach-default"), "detach-default");
+        assert_eq!(
+            ok(k, "  mount-remove ,\tdetach-default  , mount-remove "),
+            "detach-default,mount-remove"
+        );
+        assert_eq!(ok(k, "MOUNT-REMOVE"), "mount-remove");
+        assert_eq!(ok(k, ""), "");
+        assert_eq!(ok(k, "   "), "", "only whitespace = none hidden");
+    }
+
+    #[test]
+    fn id_set_refuses_the_whole_value_on_an_unknown_id_and_names_each_unknown_once() {
+        let refusal = def("confirm.hidden")
+            .normalize("zeta, detach-default, discard-all, Zeta, ZETA")
+            .unwrap_err();
+        let Refusal::UnknownIds {
+            message,
+            unknown,
+            unknown_count,
+        } = &refusal
+        else {
+            panic!("not an unknown-id refusal: {refusal:?}");
+        };
+        assert_eq!(
+            unknown,
+            &["zeta".to_string(), "discard-all".to_string()],
+            "case variants are one id, first spelling kept"
+        );
+        assert_eq!(*unknown_count, 2);
+        assert!(message.contains("2 unknown ids"), "{message}");
+        assert!(
+            message.contains("detach-default · mount-remove"),
+            "names the known ids: {message}"
+        );
+        assert!(
+            !message.contains("zeta"),
+            "does not echo the received value: {message}"
+        );
+        let one = def("confirm.hidden").normalize("nope").unwrap_err();
+        assert!(one.message().contains("an unknown id"), "{}", one.message());
+    }
+
+    #[test]
+    fn id_set_reports_an_unknown_id_before_an_empty_item() {
+        for bad in [
+            "mount-remvoe,",
+            ",mount-remvoe",
+            "detach-default,,mount-remvoe",
+        ] {
+            let refusal = def("confirm.hidden").normalize(bad).unwrap_err();
+            assert!(
+                matches!(&refusal, Refusal::UnknownIds { unknown, unknown_count: 1, .. } if unknown == &["mount-remvoe".to_string()]),
+                "{bad:?}: {refusal:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn id_set_caps_the_echoed_unknown_ids_and_still_counts_them_all() {
+        let long = "x".repeat(200);
+        let mut items = vec![long.clone()];
+        items.extend((1..=12).map(|n| format!("nope-{n}")));
+        let refusal = def("confirm.hidden")
+            .normalize(&items.join(","))
+            .unwrap_err();
+        let Refusal::UnknownIds {
+            message,
+            unknown,
+            unknown_count,
+        } = &refusal
+        else {
+            panic!("not an unknown-id refusal: {refusal:?}");
+        };
+        assert_eq!(*unknown_count, 13);
+        assert_eq!(unknown.len(), UNKNOWN_IDS_ECHOED);
+        assert_eq!(unknown[0], "x".repeat(UNKNOWN_ID_ECHO_CHARS));
+        assert_eq!(unknown[1], "nope-1");
+        assert!(message.contains("13 unknown ids"), "{message}");
+        assert!(
+            !message.contains("nope-"),
+            "does not echo the received value: {message}"
+        );
+    }
+
+    #[test]
+    fn id_set_refuses_an_empty_id_between_commas() {
+        for bad in [
+            "detach-default,",
+            ",mount-remove",
+            "detach-default,,mount-remove",
+            " , ",
+        ] {
+            let refusal = def("confirm.hidden").normalize(bad).unwrap_err();
+            assert!(
+                matches!(&refusal, Refusal::Format(m) if m.contains("empty id")),
+                "{bad:?}: {refusal:?}"
+            );
+        }
     }
 
     // ── selector ──

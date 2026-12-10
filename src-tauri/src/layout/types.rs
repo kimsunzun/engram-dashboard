@@ -74,6 +74,8 @@ pub const LIBRARY_NUMBERS: std::ops::RangeInclusive<u8> = 1..=4;
 
 /// The settings tabs a write may open — the shell's list of openable ids. A coming-soon entry of the frontend registry is not
 /// one of them. Adding a tab = a variant here (and in [`Self::ALL`]) + its frontend registration.
+// The compiler does not see the tab lists in `prompts/engram-help.md` (`settings.open` · `layout.setSlotContent`) or the
+//   `settings.open` · `layout.setSlotContent` summaries in `layout/commands.rs` (a summary change bumps `catalog_version`).
 // ★The spelling is persisted★ as the `tab` text of `SlotContent::Settings` — renaming a variant strands saved slots on an id
 //   this version no longer opens.
 // ADR-0462
@@ -82,11 +84,13 @@ pub const LIBRARY_NUMBERS: std::ops::RangeInclusive<u8> = 1..=4;
 #[ts(export)]
 pub enum SettingsTabId {
     PcConnection,
+    /// "Agents" — the confirmation reset (S25).
+    Agents,
 }
 
 impl SettingsTabId {
     // Add a new variant here too — a tab missing from this list is refused on every write.
-    pub const ALL: [SettingsTabId; 1] = [SettingsTabId::PcConnection];
+    pub const ALL: [SettingsTabId; 2] = [SettingsTabId::PcConnection, SettingsTabId::Agents];
     /// The tab a new settings slot opens on when none is given.
     pub const DEFAULT: SettingsTabId = SettingsTabId::PcConnection;
 
@@ -94,6 +98,7 @@ impl SettingsTabId {
     pub const fn id(self) -> &'static str {
         match self {
             SettingsTabId::PcConnection => "pc_connection",
+            SettingsTabId::Agents => "agents",
         }
     }
 
@@ -512,5 +517,19 @@ mod tests {
             Ok(())
         );
         assert_eq!(SlotContent::Empty.check_write(), Ok(()));
+    }
+
+    // ADR-0462: the S25 tab is openable under the persisted spelling `agents`.
+    #[test]
+    fn the_agents_settings_tab_is_openable_as_agents() {
+        assert_eq!(SettingsTabId::Agents.id(), "agents");
+        assert_eq!(SettingsTabId::parse("agents"), Ok(SettingsTabId::Agents));
+        assert_eq!(
+            SlotContent::Settings {
+                tab: "agents".to_string()
+            }
+            .check_write(),
+            Ok(())
+        );
     }
 }
