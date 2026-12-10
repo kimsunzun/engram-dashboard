@@ -490,6 +490,7 @@ impl World {
     }
 
     fn build(fail_open: bool) -> Self {
+        LazyLock::force(&ASK_ALWAYS);
         let state = LayoutState::new();
         let journal = Journal::default();
         World {
@@ -5133,9 +5134,11 @@ impl Default for Captured {
     }
 }
 
-// tracing-core 0.1.36: if only one subscriber was alive at the last registration, a callsite's first registration asks only that thread's default subscriber (`Dispatchers::rebuilder` → `JustOne`). A test thread outside the capture hitting a shared place such as "docking applied" first during a capture pins "no interest" globally and the capture comes up empty (38 of 120 runs at 6 parallel). Held for the whole binary, the first registration asks all live subscribers, and this one always answers "ask every time". The remaining gap — the same race at its first setup — is untested.
-static ASK_ALWAYS: LazyLock<tracing::Dispatch> =
-    LazyLock::new(|| tracing::Dispatch::new(AskAlways));
+// T-200: tracing-core 0.1.36 answers a callsite's first registration from the registering thread's default alone if only one dispatcher was alive at the last dispatcher registration (`Dispatchers::rebuilder` → `JustOne`), and that answer can land after a capture's registration rebuilt the callsite — a test thread outside the capture that hits a shared place such as "docking applied" first then pins "no interest" and the capture comes up empty. As the global default this subscriber is such a thread's default and answers "ask every time"; it is installed before any test runs layout code (`World::build`, `Captured::default`), since a registration during the install still finds no default. `probe_fires_on_both_sides_of_the_lock` builds no `World` and reaches neither line the captures check.
+static ASK_ALWAYS: LazyLock<()> = LazyLock::new(|| {
+    tracing::subscriber::set_global_default(AskAlways)
+        .expect("no other global subscriber in this test binary")
+});
 
 struct AskAlways;
 
