@@ -2,6 +2,7 @@
 
 Of the items resolved or closed in tracking.md, only those that other docs or code point to by number are kept here, one line each. Full text = git history (before the simplification = `git show 8671e5c:docs/tracking.md`).
 
+- **T-26** The dev launcher's kill path (`scripts/rebuild-run-debug.bat`) has never been executed — moved 2026-12-10 to the user checklist (`docs/unverified-tests.md`, which already carries that check) · `docs/unverified-tests.md` points to this number
 - **T-81** Split the tray out of the app (client) process — merged into T-182 (user 2026-11-23) · step-log S21 entry 2026-11-09 points to this number
 - **T-15** Process topology · multiple daemons — merged into T-182 (user 2026-11-23) · ADR-0179 points to this number (it was a deferral memo, not a decision)
 - **T-184** An immediate send to an idle recipient can answer `pending` ("draining at the same time") when a flush takes the sender's own letter — closed: option (a) chosen (user 2026-11-24 「a는 a로 하면 되는데」) — `control_send::c2_live_mid_turn_send_parks_and_delivers_after_turn_end` accepts `delivered` or `pending` + the hint + an observed delivery; the kernel behaviour stays as ADR-0125 decision 1 allows (one answer to the sender, the letter delivered once, no later notice) · the S37 U3b commit message and TRD U3b status point to this number

@@ -2,7 +2,8 @@
 //!
 //! The library holds instruction, skill, hook, settings and preset files in the folders of its mounts. This crate reads,
 //! checks and resolves them and makes the launch materials; the daemon creates the service, plugs its ports in, passes
-//! it values and calls the first start and the boot scan (ADR-0311 · ADR-0382).
+//! it values and calls the first start and the boot scan (ADR-0311 · ADR-0382). Each module's header holds its rules;
+//! the lock order and the ticket rules are in `gate.rs`.
 //!
 //! ## Dependency rule (invariant)
 //!
@@ -11,158 +12,22 @@
 //! - No test feature (ADR-0311 decision 4): fakes are `#[cfg(test)]` inside the crate.
 //! - No network client, no process runner — settings are not schema-checked, so nothing is fetched or probed
 //!   (ADR-0359).
-//! - No OS `cfg`: OS behaviour comes from platform (the platform gates 4 · 6 file lists do not name this crate).
+//! - No OS `cfg`: OS behaviour comes from platform.
 //!
-//! ## Backend extensibility (invariant — TRD S25 step-7 §1-1)
+//! ## Backend extensibility (invariant)
 //!
 //! Adding a backend to agent (its `AgentCommand` variant, backend word and settings check in the registry) must make
-//! tags, raw settings fields, the selection of what an agent loads, the hand-over checks and the notices work with no
-//! change here. So:
-//!
-//! - A backend tag and a raw-field name are strings, accepted only when the registry knows the word (ASCII
-//!   case-insensitive). There is no backend enum here.
-//! - The registry is reached only through [`backends::Backends`]; [`backends::AgentBackends`] is the only code here that
-//!   calls agent's settings-check registry.
-//! - Every per-backend difference comes from a port answer; the code never branches on a backend word, and no backend
-//!   name appears in the source outside tests, doc comments describing today's port answers and built-in content.
+//! everything here work with no change. So a backend tag or raw-field name is a string accepted only when the registry
+//! knows the word (ASCII case-insensitive) — there is no backend enum; the registry is reached only through
+//! [`backends::Backends`], and [`backends::AgentBackends`] is the only code calling agent's settings-check registry; every
+//! per-backend difference comes from a port answer, and no backend name appears in the source outside tests, doc
+//! comments describing today's port answers and built-in content.
 //!
 //! ## Gates
 //!
-//! `.github/workflows/ci.yml` holds the commands and expected values (canonical — not copied here), as steps
-//! `asset-library gate 1`–`4` (ADR-0311 decision 6 numbering; gate 3 is the shared messaging step): ① the test line
-//! `cargo test -p engram-dashboard-asset-library` · ② the direct workspace dependency name set {agent · asset-library ·
-//! base · command · platform} and no direct `tauri*` package · ③ `asset_library` in the messaging isolation regex ·
-//! ④ zero `use tauri` lines under `src/`.
-//!
-//! ## The service
-//!
-//! [`LibraryService`] owns the catalog behind the ADR-0324 gate (`gate.rs` — the lock order and the ticket rules are
-//! there). Library files in a mount's folder are read with the store directly (local by assumption). Every stat, list,
-//! canonicalize, file identity or read of a folder outside the library — folder entries, native skill roots, the working
-//! folder, a mount's folder itself and its ancestors (`mounts::overlap`) — goes through
-//! [`folder::BoundedIo`], never under the library lock — except a rename's one bounded stat of a mount folder whose file
-//! reads as not found inside its hold (`rename::LibraryService::mount_gone`, ADR-0405 decision 3). The built-ins
-//! (`Builtins::new`), the launch folder (`prepare_in`, the sweep, `release`), `library.json` (`config.rs`), the
-//! folder a mount command's `create` or the first start creates, and the `.git/info/exclude` line of a mount's `.trash`
-//! ([`LibraryService::exclude_trash`] — a job of the service's spawner, holding no library lock) use std `fs`.
-//!
-//! ## The mounts
-//!
-//! The library is one virtual root whose top holds named mounts, each mapped to a folder (`mounts.rs` — ADR-0396 ·
-//! ADR-0400). Every path the service takes, keeps or answers is virtual (`<mount>/…`); it is joined to a mount's folder
-//! only at the disk boundary, through `mounts.rs`, and a path whose first name names no registered mount reads as
-//! absent. The built-in mount `engram` is always present and read-only: `list`, `folders` and `read` answer it from the
-//! built-ins (`builtin.rs`), never from the catalog or a walk, and a write into it refuses [`MOUNT_READ_ONLY`]
-//! (ADR-0400 decision 20). A computation that resolves judges each mount it reaches on its own (`resolve.rs` ·
-//! `read_states` — ADR-0400 decision 19); what it stats or reads ahead of resolving follows references by the
-//! resolution's own tag rule (`resolve::TagRule`). The mount list is persisted in `library.json` (`config.rs` — ADR-0375 ·
-//! ADR-0376), read by the daemon before [`LibraryService::new`]; `new` does no disk work beyond the built-ins. The
-//! mount commands ([`LibraryService::add_mount`] · [`LibraryService::remove_mount`] ·
-//! [`LibraryService::relocate_mount`] · [`LibraryService::rename_mount`]) and [`LibraryService::first_start`] are the
-//! only writers of the setting. Add and
-//! relocate judge the folder's overlap with the other mounts — only mounts — and stat it on one read budget
-//! (`mounts::overlap` — fail closed; a folder `create` makes is made only after the judgement passed), then walk it and
-//! publish it under a `Root` ticket (`gate.rs` `Gate::change_mount`); remove drops the mount and its range, touching no
-//! file; rename re-points every reference to the mount in the preset files and the agents, re-keys its range and
-//! renames it, all in one `Root`-ticket write-lock hold (`rename.rs` · `Gate::rename_mount` — ADR-0400 decision 12);
-//! each raises the one root generation (ADR-0400 decisions 9–16). The first start stats the default place and
-//! publishes it as the mount `default_library` without a walk (ADR-0382). Each writes `library.json` — every published
-//! mount, one at the default place as `"default"` — only after its publish succeeded (ADR-0381): a refused publish
-//! writes nothing, and a write that fails leaves the new mounts live and the setting `unsaved` — nothing is undone, and
-//! repeating the same command saves again (the list last saved tells a repeat from a mistake — ADR-0400 decision 14).
-//! One mount-change mutex serializes them across the publish and the write; under it they take the gate's locks, the
-//! leaf mutexes (the config's state, the held overlaps, the load judgement's state — each held for no IO), the
-//! registry's read lock under the library read lock for the reference counts, and do bounded folder IO (the new
-//! folder's checks, a rename plan's `.git` stats, the final status); a rename also writes preset files, stats the
-//! folder of a mount whose file read as not found, and calls the profile-edit port inside its hold. A read-only
-//! `library.json` refuses every mount command first. `agent.new
-//! {presets}` re-checks the change number its judgement was made at inside the registry's insert
-//! ([`LibraryService::change_number`] — a leaf read), so a rename's agents pass either rewrites the new agent or the
-//! insert judges again (ADR-0400 decision 18).
-//!
-//! The daemon never walks the library before it is reachable (ADR-0382): on every start, after the first-start step,
-//! it calls [`LibraryService::start_boot_scan`], which runs the first scan on a background job and returns at once.
-//! Once per run, before any mount is stat'ed or changed — by that job, a reader, a launch, `status` or a mount command,
-//! whichever comes first, the others waiting for it — the mounts are judged against each other: a mount overlapping an
-//! earlier one is held — registered, never walked, read as unreadable naming the other — until it is relocated or
-//! removed (ADR-0400 decision 10). Catalog readers wait for the scan at the first-scan entrance; launch checks skip the
-//! entrance and do not wait.
-//! Every scan stats the mounts it would walk in one bounded batch before it draws its ticket; a mount that does not stat
-//! `Ok`, or whose walk fails, is not walked and is kept as that mount's last known state ([`State::seen`]) — the scan
-//! still applies the others. A mount can be read only when walked and `Ok` when last seen — one rule for every reader.
-//! A read or write inside one that cannot be stats it fresh (one not there takes that state without a ticket), walks
-//! it again if it is back, and otherwise refuses [`LIBRARY_UNAVAILABLE`] with `mount` before any change, so a write
-//! never touches its disk under the write lock; a relink skips its files. Whole-tree reads answer from the readable
-//! mounts and name the others (ADR-0400 decisions 6 and 17).
-//!
-//! The root generation starts each run at the base the daemon draws (`LibraryValues::root_generation_base`), so a
-//! generation kept from an earlier run does not match; generations are compared only for equality (ADR-0381).
-//!
-//! ## Preset views and edits
-//!
-//! `edit.rs` holds the `preset.get` view, the preset edits, the draft check and the folder preview. Each edit is one
-//! [`LibraryService::change_at`]: link admission, then the read of the file's current bytes, the operation, the write
-//! (skipped when nothing changed) and the per-item apply, all under the write lock; the folders an `add` names are
-//! stat'ed before it, outside every lock. A preset item carries `rev`, the SHA-256 of the bytes it was made from
-//! (ADR-0378), so `preset.get` reads no preset file. The rules are in the `edit.rs` header.
-//!
-//! ## Agent-preset view and edits
-//!
-//! `agent_edit.rs` holds the `agent.presets` view and the attachment edits. An edit never mutates the profile
-//! registry: inside one [`LibraryService::change_at`] it reads the agent, judges the request against the catalog and
-//! writes through the profile-edit port, which the daemon plugs in once ([`LibraryService::plug_profile_edit`] — a
-//! weak cell); an empty or dead cell refuses `profile-edit-unavailable` (ADR-0380). The rules are in the
-//! `agent_edit.rs` header.
-//!
-//! ## Relink and create
-//!
-//! `relink.rs` holds `relink`: inside one [`LibraryService::change_at`] it rewrites each preset file that lists an old
-//! path through the edits' per-file pipeline, then the agents once through the profile-edit port (ADR-0335); a
-//! per-file refusal skips the file and an IO failure stops the walk. `create.rs` holds `newFolder` · `newFile`: inside
-//! one change, the store's create refusing a taken name (never a replace) or a missing folder, the new item or folder
-//! entered into the catalog.
-//! The rules are in each file's header.
-//!
-//! ## The trash
-//!
-//! `trash.rs` holds what a mount's `.trash` holds and how it is touched without following a link (ADR-0409): the trash
-//! lock — one for every mount, after the library lock and before the turn mutex — and its waiting count, which a step
-//! that may touch `.trash` raises before its ticket ([`LibraryService::change_held_at`], a `Change` hold whose body
-//! raises the change number before its agents pass — ADR-0409 M1); the trash-folder check, bundle ids, the bundle record and the
-//! bundle-shell pruning; the `.git/info/exclude` line; the trash view (`LibraryService::trash_view`), which reads each
-//! mount's `.trash` through the store on a bounded job (`BoundedIo::run_all`, ADR-0409 M15), holding no library lock —
-//! a mount held as overlapping another is named, never read; and emptying and permanent delete
-//! (`LibraryService::empty_trash` — ADR-0408), which remove the rows a caller names for good through the store
-//! (`LibraryStore::remove_tree`, a link removed as a link), per bundle under the trash lock, holding no library lock and
-//! no ticket.
-//! The store's renames never replace (`store.rs`). The rules are in its header. `ops.rs` holds the file operations on top
-//! of it — delete (each item into its own mount's `.trash`, with `yes` / `detach_refs` and the plan digest judged again
-//! inside the hold, the folder it left re-classified in the same hold), restore (back to the same path, never
-//! overwriting), and move and rename (no-replace renames, merge, an overwrite's displaced entry into the trash, the range
-//! re-keyed and re-classified in the same hold, the references rewritten in every readable mount and the agents without
-//! a plan confirmation; across volumes — found by a volume probe — a staged copy made before the ticket and checked
-//! again in the hold, the original then into its own mount's trash), and copy (every copy, one inside a mount too, staged
-//! before the ticket the same way and placed in the hold by the no-replace rename — into its own folder as ` - Copy` —,
-//! a staging that does not take its place into the trash, the copy walked into the catalog after the hold; from the
-//! built-in mount its items) — each one `change_held_at` hold, with the trash lock when it may touch `.trash`. The rules
-//! are in its header.
-//!
-//! ## Refusals
-//!
-//! A body refuses with [`LibraryRefusal`]: a [`RefusalClass`] plus an agent `launch::Reason`, or the profile store's
-//! own error passed through. `host.rs` hands it 1:1 to agent as its port refusal, and agent maps the class onto the
-//! bus code (ADR-0379); a refusal that applied nothing maps onto a code that does not keep the request id, except the
-//! two `INTERNAL` cases of ADR-0379 decision 5 (`profile-edit-unavailable` and a profile-store write failure).
-//!
-//! ## Commands
-//!
-//! agent declares the commands and owns their vocabulary; `host.rs` implements its `LibraryCommandHost` port: it
-//! parses the spellings with the bodies' own path rules, calls one body per command and converts the answer into
-//! agent's declared rows, with no second body call and no read-back (ADR-0384). Bus codes stay in agent. The port
-//! carries the `library.*`, `preset.*` and agent-preset commands and the `agent.new {presets}` judgement; the daemon
-//! plugs this service into the command table. Among them the file and trash commands (`library.move` …
-//! `library.restore`, ADR-0419) and the shell-only `library.emptyTrash`: the daemon's entrance refuses it to every control
-//! route, so only the Engram app reaches `LibraryService::empty_trash` through the port.
+//! `.github/workflows/ci.yml` steps `asset-library gate 1`–`4` (ADR-0311 decision 6) hold the commands and expected
+//! values: ① the crate's tests · ② the direct workspace dependency name set and no direct `tauri*` package ·
+//! ③ `asset_library` in the messaging isolation regex · ④ zero `use tauri` lines under `src/`.
 // ADR-0311
 // ADR-0324
 // ADR-0378
@@ -432,7 +297,7 @@ pub struct LibraryValues {
 // ADR-0426
 pub type ChangedPort = Box<dyn Fn() + Send + Sync>;
 
-/// The library service: the catalog, its scans and its reads (module header · `gate.rs`).
+/// The library service: the catalog, its scans and its reads (module headers · `gate.rs`).
 pub struct LibraryService {
     values: LibraryValues,
     store: Arc<dyn LibraryStore>,
@@ -440,7 +305,7 @@ pub struct LibraryService {
     gate: Arc<Gate>,
     builtins: Builtins,
     config: ConfigFile,
-    /// Serializes the mount commands and the first start, each across its change and its save (module header).
+    /// Serializes the mount commands and the first start, each across its change and its save (ADR-0381 · `config.rs` header).
     mount_change: Mutex<()>,
     /// The mounts held as overlapping an earlier one at load, each with the `why` it is read as unreadable by — never
     /// walked until relocated or removed (ADR-0400 decision 10). A leaf lock: nothing else is taken while it is held.
