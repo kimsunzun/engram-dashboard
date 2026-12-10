@@ -11,4 +11,4 @@ Engram daemons on the user's own PCs (same LAN, or home ↔ office across NAT) l
 - `prd.md` — draft 2, D1–D7 decided.
 - `trd.md` — U0 – U4 Implemented; U5 (two-PC check) not started — home network.
 - `prd-pc-link-ui.md` · `trd-pc-link-ui.md` — PC-link UI redo, the settings slot and how PCs find each other; PRD+TRD review passed 2026-12-07; U1 – U4 Implemented, U5 (agent tree grouping) waits for S25's screen stage.
-- `prd-pc-link-followups.md` · `trd-pc-link-followups.md` — follow-ups from the batched questions of 2026-12-09 (batch Apply, knock rows only, English copy, Korean particle, races T-204 – T-207, U4 recommendations); draft 1, before review.
+- `prd-pc-link-followups.md` · `trd-pc-link-followups.md` — follow-ups from the batched questions of 2026-12-09 (batch Apply, knock rows only, English copy, Korean particle, races T-204 – T-207, U4 recommendations); draft 3, review round 1 answered.
