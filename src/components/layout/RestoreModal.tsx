@@ -1,16 +1,14 @@
 // "Restore the previous screen?" after an abnormal exit — a modal for the main window only (TRD S21-storage §6-7).
-// ★While up, main cannot be used★ — the layout beneath is locked by `AppLayout` with `inert`, and this component moves focus inside, traps Tab inside, and stops the shortcut dispatcher (N4). It is also on this window's modal stack (`useModalLayer`, a portal to the document body — ADR-0429), so the approval popup and it stack: the newer one is on top and the other goes inert beneath it. The dispatcher lets edit targets (xterm · chat input) pass, so stopping it alone does not block typing beneath — the three locks are one set.
+// ★While up, main cannot be used★ — the layout beneath is locked by `AppLayout` with `inert`, and this component moves focus inside and, through the shared `Modal`, traps Tab inside and stops the shortcut dispatcher (N4). The modal is on this window's modal stack (a portal to the document body — ADR-0429), so the approval popup and it stack: the newer one is on top and the other goes inert beneath it. The dispatcher lets edit targets (xterm · chat input) pass, so stopping it alone does not block typing beneath — the three locks are one set.
+// ADR-0484: ★a guarded modal★ — for 1 s after it appears, the window comes to the front or becomes visible, or the modal above it closes, its buttons do nothing (it appears at startup, under a click aimed at something else). Esc and a backdrop press never close it.
 // ★Closing is decided by state★, not by a button press: when the state pulled again after the answer or `restore:changed` (including an answer sent over the bus) is no longer `awaiting`, `AppLayout` withdraws this. On failure it stays `awaiting` so it can be answered again.
 // ★Only the human UI is blocked★ — other windows (tree · popout) and LLM bus commands are not.
 // ★What it shows is only what the bus `restore.status` carries★ — save time · number of windows · number of tabs.
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useId, useRef, useState } from 'react'
 
 import type { RestoreView } from '../../api/restoreClient'
-import { pauseKeybindings } from '../../commands/keybindings'
-import { useModalLayer } from '../ui/modalStack'
+import { Modal } from '../ui/Modal'
 import { t } from '../../i18n'
 import { perLanguage } from '../../i18n/intlLocale'
 
@@ -49,22 +47,28 @@ interface Props {
 export default function RestoreModal({ status, onAnswer }: Props) {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
-  const overlayRef = useRef<HTMLDivElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
   const acceptRef = useRef<HTMLButtonElement>(null)
   const titleId = useId()
   const descId = useId()
 
-  // On first appearance, when the answer ends and the buttons come alive, and when it is on top again (the approval popup above closed — a focus tried while it was inert failed), bring focus in if it is outside (body · where a disabled button dropped it). Prefer the less destructive "restore previous screen" so a single Enter is not an irreversible refusal.
+  // When the answer ends and the buttons come alive, and on each attention event of the guard (the approval popup above closed — a focus tried while it was inert failed), bring focus in if it is outside (body · where a disabled button dropped it) and the dialog can take input. Prefer the less destructive "restore previous screen" so a single Enter is not an irreversible refusal.
   const focusIn = (): void => {
-    if (busy) return
-    if (!dialogRef.current?.contains(document.activeElement)) acceptRef.current?.focus()
+    const dialog = dialogRef.current
+    if (busy || dialog === null || dialog.contains(document.activeElement) || dialog.closest('[inert]') !== null) return
+    acceptRef.current?.focus()
   }
-  useModalLayer(overlayRef, focusIn)
-  // Stops right after commit · before paint — so keys in between do not change the screen beneath.
-  useLayoutEffect(() => pauseKeybindings(), [])
-
   useEffect(focusIn, [busy]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Make sure pressing outside a button does not drop focus to body or take it to the box — on the whole box, its padding included.
+  useEffect(() => {
+    const dialog = dialogRef.current
+    const keep = (e: MouseEvent): void => {
+      if (!(e.target as Element).closest('button')) e.preventDefault()
+    }
+    dialog?.addEventListener('mousedown', keep)
+    return () => dialog?.removeEventListener('mousedown', keep)
+  }, [])
 
   const answer = (accept: boolean): void => {
     setBusy(true)
@@ -77,51 +81,25 @@ export default function RestoreModal({ status, onAnswer }: Props) {
       .finally(() => setBusy(false))
   }
 
-  // The layout beneath is `inert` so Tab does not go there, but cycle inside so it does not leave the webview after the last button.
-  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (e.key !== 'Tab') return
-    const dialog = dialogRef.current
-    if (!dialog) return
-    const items = [...dialog.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
-    if (items.length === 0) {
-      e.preventDefault()
-      return
-    }
-    const first = items[0]
-    const last = items[items.length - 1]
-    if (document.activeElement === (e.shiftKey ? first : last)) {
-      e.preventDefault()
-      ;(e.shiftKey ? last : first).focus()
-    }
-  }
-
-  // Make sure pressing outside a button does not drop focus to body.
-  const onMouseDown = (e: ReactMouseEvent<HTMLDivElement>): void => {
-    if (!(e.target as Element).closest('button')) e.preventDefault()
-  }
-
   const { windows, tabs } = status
   const savedAt = status.saved_at_ms === null ? null : formatSavedAt(status.saved_at_ms)
   // `null` does not come while asking — if it does, put it on the "deletes · cannot be undone" side; saying it stays and then deleting is worse than the opposite.
   const warning = status.durable === false ? t('restore.rejectWarningNotSaving') : t('restore.rejectWarning')
 
-  return createPortal(
-    <div
-      ref={overlayRef}
-      data-restore-overlay=""
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: 'rgba(0, 0, 0, 0.55)' }}
-      onMouseDown={onMouseDown}
+  return (
+    <Modal
+      testId="restore-overlay"
+      role="alertdialog"
+      labelledBy={titleId}
+      describedBy={descId}
+      maxWidth={448}
+      fill
+      boxRef={dialogRef}
+      initialFocus={acceptRef}
+      guard
+      onAttention={focusIn}
     >
-      <div
-        ref={dialogRef}
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={descId}
-        onKeyDown={onKeyDown}
-        className="flex w-full max-w-md flex-col gap-3 rounded border border-border bg-elevated p-5 text-sm text-foreground shadow-lg"
-      >
+      <div className="flex flex-col gap-3 text-sm text-foreground">
         <h2 id={titleId} className="text-base font-semibold">
           {t('restore.title')}
         </h2>
@@ -164,7 +142,6 @@ export default function RestoreModal({ status, onAnswer }: Props) {
           </button>
         </div>
       </div>
-    </div>,
-    document.body,
+    </Modal>
   )
 }

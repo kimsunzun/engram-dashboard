@@ -14,7 +14,7 @@
 //   of the tab and its marked boxes, a scroll of the panel it scrolls in, the window events and this slot's place in the layout. Held:
 //   the answer buttons, and every control in its turn-on direction — the switch, a method switch, "Allow new PCs" (ADR-0463 d4,
 //   ADR-0466 d5: an agent may only request these). Turning off and "Stop allowing" are never held.
-// ★The new-ID-key confirm and the add / edit dialogs are modals in the window's top layer★ (ADR-0429 · ADR-0431 — `PcModal.tsx`); the
+// ★The new-ID-key confirm and the add / edit dialogs are modals in the window's top layer★ (ADR-0429 · ADR-0431 — `Modal.tsx`); the
 //   confirm's default answer is Cancel and its confirm button waits out the hold (`ConfirmDialog`). The tab opens the add and edit
 //   dialogs through `PcDialogHost` (`PcDialogs.tsx`).
 // ★Nothing turns exposure on while a typed value is unconfirmed★: the values edited in place (② name, ⑤ relay URL, port, lookup URL)
@@ -51,7 +51,7 @@ import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
 import type { SettingsPanelProps } from '../settingsTabs'
 import { PcDialogHost, type PcDialogRequest } from './PcDialogs'
-import { ConfirmDialog } from './PcModal'
+import { ConfirmDialog } from './ConfirmDialog'
 import {
   Btn,
   CopyButton,

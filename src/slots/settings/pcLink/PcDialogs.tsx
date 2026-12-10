@@ -1,7 +1,7 @@
 // The add and edit dialogs of the PC connection tab (PRD R6 · R6a) — the seam the tab opens them through.
 // ★Promise to the tab★: the tab sets `request` when "Add another PC", a row's [Edit] or an [Add] in ④ is pressed and clears it when
 //   `onClose` is called; `PcDialogHost` renders the dialog for `request` (`AddPcDialog.tsx`, `EditPcDialog.tsx` — each a modal of
-//   `PcModal.tsx`). ★Every request is a new dialog★: a new object (a new press) remounts it, so typed values, the add dialog's wait and
+//   the shared `Modal`). ★Every request is a new dialog★: a new object (a new press) remounts it, so typed values, the add dialog's wait and
 //   its hold start again — a changed prefill is held again.
 // ★The focus goes back to what had it when the dialog opened★ (the button that opened it), after the dialog is gone and the window is
 //   no longer inert — if that element is still there.
