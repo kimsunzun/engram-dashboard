@@ -42,6 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 describe('the checks before anything is sent', () => {
@@ -104,27 +105,105 @@ describe('the hold of [Add]', () => {
     expect(sent('peer.add')).toHaveLength(1)
   })
 
-  it('[Add] is held again after a different valid ID is typed — a press at once sends nothing', async () => {
+  it('typing a different valid ID leaves [Add] actionable — a press at once sends that ID', async () => {
     daemon.answers['peer.add'] = () => addAnswer
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
     await pastHold()
     type(screen.getByTestId('pc-add-id'), 'c'.repeat(64))
-    await click(screen.getByTestId('pc-add-submit'))
-    expect(sent('peer.add')).toEqual([])
-    await pastHold()
+    await act(async () => {})
+    expect(isOff(screen.getByTestId('pc-add-submit'))).toBe(false)
     await click(screen.getByTestId('pc-add-submit'))
     expect(sent('peer.add')).toEqual([{ id: 'c'.repeat(64), name: 'office' }])
   })
 
-  it('[Add] is held again after the dialog box scrolls — a press at once sends nothing', async () => {
+  it.each([
+    ['the dialog box scrolls', () => fireEvent.scroll(screen.getByRole('dialog'))],
+    ['the window is resized', () => window.dispatchEvent(new Event('resize'))],
+  ])('[Add] stays actionable when %s — a press at once sends', async (_name, happen) => {
     daemon.answers['peer.add'] = () => addAnswer
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
     await pastHold()
-    fireEvent.scroll(screen.getByRole('dialog'))
+    act(happen)
     await act(async () => {})
+    expect(isOff(screen.getByTestId('pc-add-submit'))).toBe(false)
+    await click(screen.getByTestId('pc-add-submit'))
+    expect(sent('peer.add')).toHaveLength(1)
+  })
+
+  it('[Add] stays actionable when the dialog box is resized — a press at once sends', async () => {
+    // A fake ResizeObserver (as in `peerUi.test`): every box watched reports a first size, then a changed one.
+    const observers: { cb: ResizeObserverCallback; targets: Element[] }[] = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        private entry: { cb: ResizeObserverCallback; targets: Element[] }
+        constructor(cb: ResizeObserverCallback) {
+          this.entry = { cb, targets: [] }
+          observers.push(this.entry)
+        }
+        observe(target: Element) {
+          this.entry.targets.push(target)
+        }
+        disconnect() {}
+        unobserve() {}
+      },
+    )
+    try {
+      daemon.answers['peer.add'] = () => addAnswer
+      await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
+      await pastHold()
+      const resize = (width: number) => {
+        for (const o of observers) {
+          for (const target of o.targets) {
+            o.cb([{ target, contentRect: { width, height: 40 } } as unknown as ResizeObserverEntry], {} as ResizeObserver)
+          }
+        }
+      }
+      act(() => resize(300))
+      act(() => resize(200))
+      expect(isOff(screen.getByTestId('pc-add-submit'))).toBe(false)
+      await click(screen.getByTestId('pc-add-submit'))
+      expect(sent('peer.add')).toHaveLength(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('a page that becomes hidden does not hold [Add]', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    try {
+      daemon.answers['peer.add'] = () => addAnswer
+      await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
+      await pastHold()
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      expect(isOff(screen.getByTestId('pc-add-submit'))).toBe(false)
+    } finally {
+      visibility.mockRestore()
+    }
+  })
+
+  it.each([
+    ['the window gains the focus', () => window.dispatchEvent(new Event('focus'))],
+    [
+      'the page becomes visible',
+      () => {
+        vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+        document.dispatchEvent(new Event('visibilitychange'))
+      },
+    ],
+  ])('[Add] is held again for 1 s when %s — a press at once sends nothing', async (_name, happen) => {
+    daemon.answers['peer.add'] = () => addAnswer
+    await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
+    await pastHold()
+    act(happen)
     expect(isOff(screen.getByTestId('pc-add-submit'))).toBe(true)
     await click(screen.getByTestId('pc-add-submit'))
     expect(sent('peer.add')).toEqual([])
+    await pastHold()
+    await click(screen.getByTestId('pc-add-submit'))
+    expect(sent('peer.add')).toHaveLength(1)
   })
 
   it('[Add] is held again for 1 s after the prefill changes', async () => {

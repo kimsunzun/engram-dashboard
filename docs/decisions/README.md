@@ -501,7 +501,8 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0465](0465-this-pcs-lan-name-travels-on-mdns-only-through-an-adapter.md) | This PC's LAN name travels on mDNS only, through an adapter wrapper under Engram's own mDNS service name; names are unauthenticated | Accepted |
 | [0466](0466-new-pcs-are-accepted-only-inside-a-5-minute-accept-window.md) | New PCs are accepted only inside a 5-minute accept window; outside it unknown PCs are refused at once and recorded | Accepted |
 | [0467](0467-the-agent-deny-cooldown-is-removed-choices-are-allow-deny.md) | The agent deny cooldown is removed; choices are Allow, Deny, and Deny and don't ask again; the per-kind dialog rate stays | Accepted |
-| [0468](0468-approval-questions-go-to-an-in-app-popup-while-the-apps-ui.md) | Approval questions go to an in-app popup while the app's UI is built, else the OS dialog | Accepted |
+| [0468](0468-approval-questions-go-to-an-in-app-popup-while-the-apps-ui.md) | Approval questions go to an in-app popup while the app's UI is built, else the OS dialog | Accepted (partly replaced by ADR-0484: decision 2) |
 | [0470](0470-the-quit-confirmation-defaults-to-cancel-so-enter-does-not.md) | The Quit confirmation defaults to Cancel so Enter does not stop the daemon | Accepted |
 | [0471](0471-the-quit-confirmation-title-bar-shows-the-program-name.md) | The Quit confirmation title bar shows the program name Engram, not the heading again | Accepted |
 | [0474](0474-the-shell-keeps-the-last-peer-state-it-relayed-a-page-reads.md) | The shell keeps the last peer state it relayed; a page reads it after attaching its listener; the app never reads peer.list at boot | Proposed |
+| [0484](0484-modals-render-through-one-shared-modal-with-an-optional-1-s.md) | Modals render through one shared Modal with an optional 1 s input guard, on for popups the user did not open | Accepted |
