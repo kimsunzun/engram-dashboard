@@ -30,6 +30,6 @@ problems: Array<ProblemRow>,
  */
 notices: Array<LaunchNoticeRow>, 
 /**
- * How many agents attach it (`engram/default`: the agents whose default slot is on).
+ * How many agents attach it (`built-in/default`: the agents whose default slot is on).
  */
 agents: number, };

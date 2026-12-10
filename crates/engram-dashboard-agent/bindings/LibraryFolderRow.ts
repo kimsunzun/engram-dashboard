@@ -14,7 +14,7 @@ skill: boolean,
 hook: boolean, 
 /**
  * A mount (a top folder): `ok` | `missing` | `unreadable`, as last seen (no fresh check); `null` = a folder
- * inside a mount. The built-in mount `engram` is `unreadable` when its folder cannot be read, yet its rows
+ * inside a mount. The built-in mount `built-in` is `unreadable` when its folder cannot be read, yet its rows
  * stay as stand-ins and a launch goes on with `builtin-unavailable`.
  */
 state?: string | null, 

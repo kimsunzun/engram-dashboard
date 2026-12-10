@@ -7,7 +7,7 @@ import type { ReasonRow } from "./ReasonRow";
  */
 export type GraphNodeRow = { 
 /**
- * A library path (a skill or a hook: its folder; a built-in: `engram/…`); `agent:<id>` for an agent; an
+ * A library path (a skill or a hook: its folder; a built-in: `built-in/…`); `agent:<id>` for an agent; an
  * absolute folder for a folder entry (one that is not absolute: `<preset path>#folder:<index>:<text>`);
  * `agent:<id>#preset:<index>:<raw>` for an attached path that is no library path;
  * `<preset path>#<list>:<index>:<raw>` (`list` one of `preset` · `instruction` · `skill` · `hook` ·
@@ -15,7 +15,7 @@ export type GraphNodeRow = {
  */
 id: string, kind: GraphNodeKind, 
 /**
- * The file or folder name — the last part of its path, also for a built-in (`engram/settings/default` →
+ * The file or folder name — the last part of its path, also for a built-in (`built-in/settings/default` →
  * `default`); an agent's name.
  */
 name: string, 
@@ -24,7 +24,7 @@ name: string,
  */
 mount?: string | null, 
 /**
- * `true` = a built-in (`engram/…`).
+ * `true` = a built-in (`built-in/…`).
  */
 builtin?: boolean | null, 
 /**

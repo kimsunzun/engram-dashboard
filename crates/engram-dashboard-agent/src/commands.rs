@@ -60,7 +60,7 @@ declare_commands! {
     //   `preset.*` and the four agent-preset commands come in this generation too, as do `agent.setWorkspace` and
     //   `agent.duplicate`, and `agent.new` gains `presets`, `root_generation` and the answer's `skipped` (ADR-0386).
     //   Library mounts (ADR-0400 decision 20) land in it too: `library.list` lost its `builtins` argument and the
-    //   answer's `builtins` rows (the built-in mount `engram` is listed as a mount), and every preset view (`preset.get`
+    //   answer's `builtins` rows (the built-in mount is listed as a mount), and every preset view (`preset.get`
     //   and the preset edits' answers) gains `notices`. Then the mount commands: `library.status` answers `mounts` (its
     //   `root`, `root_setting`, `state` and `state_why` left), `library.addMount` · `removeMount` · `relocateMount` are
     //   added and `library.setRoot` is removed (ADR-0400 decision 7), and `preset.reorder`'s `section` became a
@@ -71,6 +71,8 @@ declare_commands! {
     //   `HookFile`, `library.folders` rows gain `hook`, every preset view gains `hooks`, `preset.save` /
     //   `preset.check` take an optional `hooks` and `preset.reorder` the section word `hooks`. The read
     //   `library.referenceGraph` is added in it too (ADR-0427), its answer naming the narrowed-to node in `focus`.
+    // v10 (2026-12-10, S25 screen-stage server additions): the built-in mount is named `built-in` (ADR-0489 — the
+    //   summaries name it), `LibraryNewFileKind` gains `Hook` and `library.status` rows gain `writable`.
     // v8: `agent.resolve` added (ADR-0307 · TRD S28 §6).
     // v7: the answer of `agent.list` gained `store` — the state of the two registry stores (agents · presets) (ADR-0291 R17 · D6).
     // v6: `agent.interrupt` (ADR-0237) · `usage.get`·`usage.refresh` (TRD S21 usage-limit-slot §1-6) added; two branches each raised it to
@@ -84,7 +86,7 @@ declare_commands! {
     // v3: the `backend` of `agent.new` went from optional → required — a breaking change removing the silent claude default (reason: that
     //   field's doc). This number is diagnostic; the receiving side does not refuse by it
     //   (the RegisterCommands branch of `connection_core`).
-    catalog_version: 9;
+    catalog_version: 10;
 
     /// One row of the roster.
     struct AgentRow {
@@ -281,11 +283,13 @@ declare_commands! {
         Preset,
     }
 
-    /// What `library.newFile` makes — `Markdown` (an instruction, `.md`) | `Settings` | `Preset` (`.yaml`).
+    /// What `library.newFile` makes — `Markdown` (an instruction, `.md`) | `Settings` | `Preset` (`.yaml`) | `Hook` (a
+    /// hook's `hooks.json`).
     enum LibraryNewFileKind {
         Markdown,
         Settings,
         Preset,
+        Hook,
     }
 
     /// A reason — a fixed code, its arguments and the line in the file it names.
@@ -298,7 +302,7 @@ declare_commands! {
 
     /// One library item.
     struct ListRow {
-        /// Library path, starting with its mount's name (a skill or a hook: its folder; a built-in: `engram/…`).
+        /// Library path, starting with its mount's name (a skill or a hook: its folder; a built-in: `built-in/…`).
         path: String,
         /// `null` = a broken file that claims no preset or settings kind (its reason is in `state`), or the one row of
         /// a folder behind a link.
@@ -309,7 +313,7 @@ declare_commands! {
         /// files are missing (`builtin-unavailable`). `null` = it reads.
         state: Option<ReasonRow>,
         /// Presets that reach it plus agents that attach it. A built-in counts only the Default slot: the agents whose
-        /// Default slot is on for `engram/default`, 0 for every other built-in.
+        /// Default slot is on for `built-in/default`, 0 for every other built-in.
         references: u32,
         /// An instruction's excerpt, a skill's description, the `description` of a hook's `hooks.json` or of a preset
         /// or settings file; else empty.
@@ -321,7 +325,7 @@ declare_commands! {
         path: String,
         name: String,
         /// A mount (a row of the library's top): `ok` | `missing` | `unreadable`, as last seen (no fresh check);
-        /// `null` = a folder inside a mount. The built-in mount `engram` is `unreadable` when its folder cannot be
+        /// `null` = a folder inside a mount. The built-in mount `built-in` is `unreadable` when its folder cannot be
         /// read, yet its rows stay as stand-ins and a launch goes on with `builtin-unavailable`.
         state: Option<String>,
         /// Why a mount's `state` is not `ok`.
@@ -338,14 +342,14 @@ declare_commands! {
         // ADR-0420
         hook: bool,
         /// A mount (a top folder): `ok` | `missing` | `unreadable`, as last seen (no fresh check); `null` = a folder
-        /// inside a mount. The built-in mount `engram` is `unreadable` when its folder cannot be read, yet its rows
+        /// inside a mount. The built-in mount `built-in` is `unreadable` when its folder cannot be read, yet its rows
         /// stay as stand-ins and a launch goes on with `builtin-unavailable`.
         state: Option<String>,
         /// Why a mount's `state` is not `ok`.
         state_why: Option<String>,
     }
 
-    /// A mount a whole-library answer left out because it cannot be read. The built-in mount `engram` is named when its
+    /// A mount a whole-library answer left out because it cannot be read. The built-in mount `built-in` is named when its
     /// folder cannot be read, yet its rows stay as stand-ins and a launch goes on with `builtin-unavailable`.
     struct UnavailableMountRow {
         mount: String,
@@ -395,19 +399,19 @@ declare_commands! {
     /// One node of `library.referenceGraph`. A field at its default is left out of the reply.
     // ADR-0427
     struct GraphNodeRow {
-        /// A library path (a skill or a hook: its folder; a built-in: `engram/…`); `agent:<id>` for an agent; an
+        /// A library path (a skill or a hook: its folder; a built-in: `built-in/…`); `agent:<id>` for an agent; an
         /// absolute folder for a folder entry (one that is not absolute: `<preset path>#folder:<index>:<text>`);
         /// `agent:<id>#preset:<index>:<raw>` for an attached path that is no library path;
         /// `<preset path>#<list>:<index>:<raw>` (`list` one of `preset` · `instruction` · `skill` · `hook` ·
         /// `settings` · `folder`) for a preset entry that cannot be read, `raw` its path when it has one.
         id: String,
         kind: GraphNodeKind,
-        /// The file or folder name — the last part of its path, also for a built-in (`engram/settings/default` →
+        /// The file or folder name — the last part of its path, also for a built-in (`built-in/settings/default` →
         /// `default`); an agent's name.
         name: String,
         /// The mount it lies in; left out for an agent, a folder entry and a spelling that is no library path.
         mount: Option<String>,
-        /// `true` = a built-in (`engram/…`).
+        /// `true` = a built-in (`built-in/…`).
         builtin: Option<bool>,
         /// The content revision of its file (a skill or a hook: of the files in its folder) — it changes when the
         /// file does.
@@ -658,7 +662,7 @@ declare_commands! {
 
     /// One entry of a preset list as `preset.save` / `preset.check` take it.
     struct PresetEntryArg {
-        /// A library path or a built-in (`engram/…`).
+        /// A library path or a built-in (`built-in/…`).
         path: String,
         /// The backend word the entry is for (instructions, skills and hooks only); `null` = every backend.
         backend: Option<String>,
@@ -741,7 +745,7 @@ declare_commands! {
         /// What resolving it on its own tells — a built-in it reaches (itself included) that could not be read and
         /// stands in empty (`builtin-unavailable`).
         notices: Vec<LaunchNoticeRow>,
-        /// How many agents attach it (`engram/default`: the agents whose default slot is on).
+        /// How many agents attach it (`built-in/default`: the agents whose default slot is on).
         agents: u32,
     }
 
@@ -758,12 +762,15 @@ declare_commands! {
     /// One mount of `library.status`.
     struct MountStatusRow {
         name: String,
-        /// The folder it maps to (the built-in `engram`: the install's built-in folder, empty when there is none).
+        /// The folder it maps to (the built-in `built-in`: the install's built-in folder, empty when there is none).
         path: String,
         /// Its folder is the default place (saved as `default`).
         default: bool,
-        /// The built-in read-only mount `engram`.
+        /// The built-in read-only mount `built-in`.
         builtin: bool,
+        /// Library writes may go into it: `false` for the built-in, `true` for a user mount (a write can still be
+        /// refused — by its state or by the disk).
+        writable: bool,
         /// `ok` | `missing` (not there or not a folder — its items read as absent) | `unreadable` (there but cannot be
         /// read, did not answer, or overlaps an earlier mount — a launch reaching it is refused); a user mount's is
         /// checked now, the built-in's is the one read at start.
@@ -875,7 +882,7 @@ declare_commands! {
     struct AgentPresetsView {
         agent_id: String,
         name: String,
-        /// The Default slot (`engram/default`) is on.
+        /// The Default slot (`built-in/default`) is on.
         default_preset: bool,
         /// The attached library presets as the agent stores them, in attach order.
         presets: Vec<String>,
@@ -981,7 +988,7 @@ declare_commands! {
         /// (the `AgentBackendKind` doc of `protocol` · the daemon's `MISSING_BACKEND`), and leaving only this door
         /// would split that decision per entry.
         backend: AgentBackend,
-        /// Library presets to attach — the Default slot (`engram/default`) is on for every new agent. Unspecified = the
+        /// Library presets to attach — the Default slot (`built-in/default`) is on for every new agent. Unspecified = the
         /// Default slot only.
         presets: Option<Vec<String>>,
         /// With `presets` only — the value `library.status` answered; refuses if a mount changed since (checked when
@@ -1182,7 +1189,7 @@ declare_commands! {
     //   repeating the same call saves again — ADR-0381 · ADR-0400 decision 14).
 
     /// The library's mounts now, in order — each with its `name`, its folder `path`, `default` (at the default place),
-    /// `builtin` (the read-only mount `engram`, always last) and `state` (+ `state_why`; checked now, the built-in's
+    /// `builtin` (the read-only mount `built-in`, always last) and `state` (+ `state_why`; checked now, the built-in's
     /// read at start); `config`
     /// (library.json) = `ok` | `read_only` | `corrupt` | `unsaved` (+ `config_why`; `unsaved` = a mount change is live
     /// but not saved), `suggested_new` = the default place. `root_generation` = pass it to an edit, which then refuses
@@ -1208,7 +1215,7 @@ declare_commands! {
     /// refused check creates nothing; no file is copied or moved) and saves it in library.json; answers the status and `already_pointing` — references that already named
     /// `name` and now resolve into the folder. The same name already at the same folder only saves again.
     /// INVALID_ARGUMENT `mount-name-invalid` (one name: no `/ \ :`, no leading `.`, at most 64 characters, not
-    /// `engram`) · `item-path-invalid` (a relative path); CONFLICT `mount-name-taken` · `mount-overlaps` (`with` =
+    /// `built-in`) · `item-path-invalid` (a relative path); CONFLICT `mount-name-taken` · `mount-overlaps` (`with` =
     /// `mount` + `mount` — another mount's folder, inside or holding it; only mounts are judged) ·
     /// `library-config-read-only` (nothing done) · `library-root-unusable` (the folder cannot be used, or whether it
     /// overlaps could not be told — nothing published) · `library-unavailable` (the run's first overlap check of the
@@ -1235,7 +1242,7 @@ declare_commands! {
     /// Unregisters the mount `mount` — no file is touched, ever; adding it back restores every reference. Answers the
     /// status, `now_absent` — references that name it and now read as absent (a launch skips them with one notice) —
     /// and `outcome` = `removed`, or `saved_only` when the mount was already gone because an earlier removal's save
-    /// failed (only library.json was written). NOT_FOUND `mount-not-found`; CONFLICT `mount-read-only` (`engram`) ·
+    /// failed (only library.json was written). NOT_FOUND `mount-not-found`; CONFLICT `mount-read-only` (`built-in`) ·
     /// `library-config-read-only` · `library-unavailable` (as `library.addMount`) · `library-config-write-failed`;
     /// INVALID_ARGUMENT `mount-name-invalid`.
     #[effect(Write)]
@@ -1258,7 +1265,7 @@ declare_commands! {
     /// Points the mount `mount` at the absolute folder `path` under the same name (`create` makes it first; no file is
     /// copied or moved; references do not change) and saves it in library.json; answers the status. Pointing it at the
     /// folder it already has only saves again. Refusals as `library.addMount` except `mount-name-taken`, judged against
-    /// every other mount, plus NOT_FOUND `mount-not-found` and CONFLICT `mount-read-only` (`engram`).
+    /// every other mount, plus NOT_FOUND `mount-not-found` and CONFLICT `mount-read-only` (`built-in`).
     #[effect(Write)]
     #[since(9)]
     "library.relocateMount" => args LibraryRelocateMountArgs {
@@ -1300,7 +1307,7 @@ declare_commands! {
     /// name: that mount was never walked, so what in it refers to `mount/…` is unknown. `git` is null when it could not
     /// be told. NOT_FOUND `mount-not-found`; CONFLICT `mount-unusable` (`{mount, state, why}` — the
     /// mount cannot be read, so its own references could not be rewritten) · `mount-name-taken` · `mount-read-only`
-    /// (`engram`) · `library-config-read-only` · `library-unavailable` (as `library.addMount`; also when no first scan
+    /// (`built-in`) · `library-config-read-only` · `library-unavailable` (as `library.addMount`; also when no first scan
     /// of the library could be applied, or a mount's folder — `mount` itself included — was lost during the rename:
     /// the old name stays, repeat after `library.status`) ·
     /// `library-config-write-failed`, or the agent store's refusal when it is read-only and agents would change;
@@ -1336,7 +1343,7 @@ declare_commands! {
 
     /// Every folder of the library, flat, by path; a skill folder is marked `skill`, a hook folder `hook`; each mount (a
     /// top folder) carries its `state`. The folders of a mount that cannot be read are left out and the mount is named in `unavailable`
-    /// (the built-in mount `engram` too when its folder cannot be read, though its rows stay as stand-ins and a launch
+    /// (the built-in mount `built-in` too when its folder cannot be read, though its rows stay as stand-ins and a launch
     /// goes on with `builtin-unavailable`). CONFLICT `library-unavailable` when no scan of the library could be applied.
     #[effect(Read)]
     #[since(9)]
@@ -1349,7 +1356,7 @@ declare_commands! {
     /// files re-read, `no_kind` (yaml files with no `kind` — not listed), `skipped_links` (links not entered) and
     /// `errors` (where reading failed — those items are kept as they were; a mount that could not be read, or one
     /// registered or moved during the scan and so not walked by it, is a row with its name as `path`; a row with no
-    /// `path` = the folder asked for could not be read — or is in the built-in mount `engram`, which is never scanned).
+    /// `path` = the folder asked for could not be read — or is in the built-in mount `built-in`, which is never scanned).
     /// Use it after changing
     /// library files outside Engram. It never refuses except for a `folder` that is
     /// not a library path (INVALID_ARGUMENT `item-path-invalid`).
@@ -1372,9 +1379,9 @@ declare_commands! {
     /// claims; a skill's `SKILL.md` matches only `SkillFile`, a hook's `hooks.json` only `HookFile`). A `folder` at or
     /// below a link answers one `path-through-link` row, which the filters do not apply to. Unspecified `folder` lists
     /// the mounts, each with
-    /// its `state` — the built-in read-only mount `engram` among them (`engram/default`, `engram/priming`, folder
-    /// `engram/settings`); a `query` without `folder` searches the mounts that can be read and names the others in
-    /// `unavailable` (the built-in mount `engram` too when its folder cannot be read, though its rows stay as
+    /// its `state` — the built-in read-only mount `built-in` among them (`built-in/default`, `built-in/priming`, folder
+    /// `built-in/settings`); a `query` without `folder` searches the mounts that can be read and names the others in
+    /// `unavailable` (the built-in mount `built-in` too when its folder cannot be read, though its rows stay as
     /// stand-ins and a launch goes on with `builtin-unavailable`). CONFLICT `library-unavailable` (with `mount`) when
     /// `folder` is in a
     /// mount that cannot be read.
@@ -1394,8 +1401,8 @@ declare_commands! {
     /// One item's detail: its row, its file on disk (`absolute`), the presets that list it (`presets_direct`) or reach
     /// it through nested presets (`presets_indirect`), the agents that attach it (`agents_direct` — a preset only) or a
     /// preset reaching it (`agents_indirect`), an instruction's `excerpt` and a settings file's field names
-    /// (`settings_fields`). A built-in (`engram/…`) counts only the Default slot: `agents_direct` = the agents whose
-    /// Default slot is on for `engram/default`, and the preset and indirect lists are empty (every other built-in: all
+    /// (`settings_fields`). A built-in (`built-in/…`) counts only the Default slot: `agents_direct` = the agents whose
+    /// Default slot is on for `built-in/default`, and the preset and indirect lists are empty (every other built-in: all
     /// empty). NOT_FOUND `not-found` = no such item (a mount's name is not an item); CONFLICT `library-unavailable` (with
     /// `mount` when the item's mount cannot be read).
     #[effect(Read)]
@@ -1440,7 +1447,7 @@ declare_commands! {
     /// Creates folder `name` in `parent` (unspecified: INVALID_ARGUMENT `virtual-root-read-only` — nothing is created
     /// at the library's top; a mount's name alone is a parent like any folder); answers its path. CONFLICT
     /// `name-exists` (nothing replaced) · `library-unavailable` (with `mount` when the parent's mount cannot be read — nothing is written into
-    /// it) · `mount-read-only` (`{mount, path}` — the parent is in the built-in mount `engram`) ·
+    /// it) · `mount-read-only` (`{mount, path}` — the parent is in the built-in mount `built-in`) ·
     /// `root-generation-stale` · `library-write-failed` (a retry after it may answer `name-exists` — the partial file
     /// or folder stays); NOT_FOUND `not-found` = the parent is missing.
     #[effect(Write)]
@@ -1454,8 +1461,12 @@ declare_commands! {
         path: String,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// Creates file `name` of `kind` in `folder` (unspecified: refused as `library.newFolder`) from an empty template (`.md` or `.yaml` is
-    /// added unless the name ends with it); answers its path. Refusals as `library.newFolder`.
+    /// Creates file `name` of `kind` in `folder` (unspecified: refused as `library.newFolder`) from an empty template
+    /// (`.md` or `.yaml` is added unless the name ends with it); answers its path. `Hook` = `hooks.json` holding
+    /// `{"hooks": {}}`, which makes the folder a hook. Refusals as `library.newFolder`, plus INVALID_ARGUMENT
+    /// `item-path-invalid` with `why` for a name ending in another kind's extension, and for a `Hook` whose `name` is not
+    /// `hooks.json`, whose folder is a mount's top or whose folder holds a `SKILL.md`; CONFLICT `library-read-failed`
+    /// when a `Hook`'s folder cannot be listed.
     #[effect(Write)]
     #[since(9)]
     "library.newFile" => args LibraryNewFileArgs {
@@ -1474,7 +1485,7 @@ declare_commands! {
     /// it after a write (run the same relink again once it is cleared). NOT_FOUND `not-found` = `to` is not in the
     /// library; INVALID_ARGUMENT `relink-kind-mismatch` = `to` is of another kind than its references need; CONFLICT
     /// `library-unavailable` (with `mount` when `to`'s mount cannot be read) · `mount-read-only` (`{mount, path}` —
-    /// `from` or `to` is in the built-in mount `engram`) · `root-generation-stale`. A file in a
+    /// `from` or `to` is in the built-in mount `built-in`) · `root-generation-stale`. A file in a
     /// mount that cannot be read is not rewritten: it is in `skipped` with `library-unavailable` and its `mount`. A
     /// `skipped` row whose `path` is a mount's name means that mount could not be read at all: references inside it
     /// may remain (`fixed` covers the mounts that were read) — run the same relink again once it is back.
@@ -1513,7 +1524,7 @@ declare_commands! {
     /// skill and hook folders, and `stopped` when the reference fix stopped part-way (the items stay moved;
     /// `library.relink` the old path once it is cleared). INVALID_ARGUMENT `item-path-invalid` (`to_folder` is no
     /// library path or holds a dot or temp name) · `detach-refs-invalid` (`detach_refs` with no such marker or merge);
-    /// CONFLICT `mount-read-only` (`to_folder` in the built-in mount `engram`) · `library-unavailable` ·
+    /// CONFLICT `mount-read-only` (`to_folder` in the built-in mount `built-in`) · `library-unavailable` ·
     /// `skill-unconfirmed` · `hook-unconfirmed` · `root-generation-stale` (an unconfirmed or stale refusal met after
     /// copies across volumes also names them in `args.args.stagings`), or the
     /// agent store's refusal when it is read-only and agents would change. Can take long (a copy across volumes); after
@@ -1582,7 +1593,7 @@ declare_commands! {
         stopped: Option<RelinkStopRow>,
     } errors [CONFLICT];
 
-    /// Copies `paths` into the folder `to_folder` — each keeps its name (a built-in item from `engram` takes its file's
+    /// Copies `paths` into the folder `to_folder` — each keeps its name (a built-in item from `built-in` takes its file's
     /// name); copied into its own folder it takes the copy name (`a - Copy.md`, then `a - Copy (2).md` …, whatever
     /// `on_conflict` says). A taken name follows `on_conflict` (unspecified: that item's `conflict` `name-exists`); a
     /// same-name folder is never merged (`copy-merge-refused`). Each copy is made aside under a temp name and then put
@@ -1596,7 +1607,7 @@ declare_commands! {
     #[since(9)]
     #[deadline(Launch)]
     "library.copy" => args LibraryCopyArgs {
-        /// Library paths of the items to copy, or built-in items (`engram/…`).
+        /// Library paths of the items to copy, or built-in items (`built-in/…`).
         paths: Vec<String>,
         /// The library path of the folder the copies go into (it must exist).
         to_folder: String,
@@ -1704,10 +1715,10 @@ declare_commands! {
     //   committed. A path that is not a library path is INVALID_ARGUMENT `item-path-invalid`; a file that is not a
     //   preset, INVALID_ARGUMENT `wrong-kind` or the reader's code; a preset in a mount that cannot be read, CONFLICT
     //   `library-unavailable` with `mount` (ADR-0400 decision 6); a check or edit of a path in the built-in mount
-    //   `engram`, CONFLICT `mount-read-only` with `mount` and `path` (ADR-0400 decision 20).
+    //   `built-in`, CONFLICT `mount-read-only` with `mount` and `path` (ADR-0400 decision 20).
 
     /// A preset's entries with their state, its folder entries, the conflicts and problems a launch of it alone would
-    /// meet, its edition `rev` and how many agents attach it. `path` = a library path or `engram/default`. NOT_FOUND
+    /// meet, its edition `rev` and how many agents attach it. `path` = a library path or `built-in/default`. NOT_FOUND
     /// `not-found`; INVALID_ARGUMENT `wrong-kind` (not a preset); CONFLICT `library-unavailable` (with `mount` when the
     /// preset's mount cannot be read).
     #[effect(Read)]
@@ -1737,7 +1748,7 @@ declare_commands! {
     /// (each mismatch is a `broken` problem with `args` `{path, list}`). `folders` or `hooks` omitted = the file's
     /// folders or hooks stay, judged as they are.
     /// CONFLICT `library-unavailable` (with `mount` when the preset's mount cannot be read) · `mount-read-only` (a
-    /// path in the built-in mount `engram`).
+    /// path in the built-in mount `built-in`).
     #[effect(Read)]
     #[since(9)]
     "preset.check" => args PresetCheckArgs {
@@ -1952,7 +1963,7 @@ declare_commands! {
         notices: Vec<LaunchNoticeRow>,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// Attaches `presets` (library presets; `engram/default` turns the Default slot on) after the `after` preset in
+    /// Attaches `presets` (library presets; `built-in/default` turns the Default slot on) after the `after` preset in
     /// call order (else at the end). Applies what it can: each one it cannot attach is in `skipped` with why
     /// (`not-found`, `wrong-kind`, `already-present`, `item-path-invalid`). CONFLICT `library-unavailable` (a library
     /// preset named while the library cannot be read — with `mount` when that preset's mount cannot be read) ·
@@ -1971,7 +1982,7 @@ declare_commands! {
         view: AgentPresetsView,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// Detaches `presets` (every attached entry of each; `engram/default` turns the Default slot off — CONFLICT
+    /// Detaches `presets` (every attached entry of each; `built-in/default` turns the Default slot off — CONFLICT
     /// `default-preset-detach` unless `yes`). Detaching what is not attached changes nothing; an entry that is not a
     /// library path is matched by its exact text, and one that matches nothing refuses, INVALID_ARGUMENT
     /// `item-path-invalid`. CONFLICT `root-generation-stale`.

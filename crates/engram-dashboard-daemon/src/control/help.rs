@@ -919,7 +919,8 @@ mod tests {
     }
 
     /// The library screen teaches the mounts as a caller needs them: paths start with a mount name, the built-in is
-    /// `engram/…` (never the refused `engram:/…` as a usable spelling), the top holds only the mounts, and
+    /// `built-in/…` (never the refused `engram:/…` as a usable spelling, nor `engram/…` — ADR-0489), the top holds only
+    /// the mounts, a row's `writable`, and
     /// `library.status` and the four mount commands by name. For a rename it teaches the two calls — the first answers
     /// `mount-rename-unconfirmed` with the plan in `args.args`, the repeat carries `--yes true`, `root_generation`
     /// and `plan_digest` —, what the plan keys mean (`git`, `unread` with `paths` null, `agents`, whole-file
@@ -953,10 +954,14 @@ mod tests {
             "starting with its mount's name",
             "The top holds only the mounts",
             "virtual-root-read-only",
-            "engram/default",
-            "engram/priming",
-            "engram/settings/default",
+            "built-in/default",
+            "built-in/priming",
+            "built-in/settings/default",
             "the old spelling engram:/… is refused",
+            "writable false",
+            "--kind <Markdown|Settings|Preset|Hook>",
+            "Hook: --name hooks.json in a folder below a mount's top; it holds {\"hooks\": {}}",
+            "a folder holding SKILL.md, or another name is INVALID_ARGUMENT item-path-invalid",
             "mount-rename-unconfirmed",
             "args.args carries plan, root_generation and plan_digest",
             "--yes true --root_generation <that root_generation> --plan_digest <that plan_digest>",
@@ -987,6 +992,10 @@ mod tests {
             library.matches("engram:/").count(),
             1,
             "the refused built-in spelling is taught as usable: {library}"
+        );
+        assert!(
+            !library.contains("engram/"),
+            "the built-in is taught under its old name: {library}"
         );
         for (at, lead) in library.match_indices("--section <") {
             assert!(

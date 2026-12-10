@@ -1606,7 +1606,7 @@ mod tests {
 
     /// ★The production assembly plugs the real kits★ (WS tests run the Noop kits, so nothing else sees this): built
     /// over a temp data folder, it sweeps what an earlier daemon left in the launch folder, and the plugged service
-    /// launches a plain claude agent with the built-in default preset (`engram/default`) from the repo `builtin\` — a real plan whose merged instructions file,
+    /// launches a plain claude agent with the built-in default preset (`built-in/default`) from the repo `builtin\` — a real plan whose merged instructions file,
     /// in this launch's volatile folder, is the shipped priming. No process is spawned.
     #[test]
     fn the_production_wiring_plugs_the_library_with_the_builtin_priming() {
@@ -1746,7 +1746,7 @@ mod tests {
                 .mounts
                 .last()
                 .map(|row| (row.name.as_str(), row.builtin)),
-            Some(("engram", true))
+            Some(("built-in", true))
         );
         assert_eq!(
             identity["daemon_id"].as_str(),
@@ -1800,7 +1800,7 @@ mod tests {
             .agent_snapshot(created.id)
             .map(|p| p.default_preset);
         let detached =
-            library.detach_preset(created.id, &["engram/default".to_owned()], true, None);
+            library.detach_preset(created.id, &["built-in/default".to_owned()], true, None);
         let after = wiring
             .manager
             .agent_snapshot(created.id)

@@ -279,7 +279,7 @@ impl LibraryService {
     /// Answers the status after the rename and what was fixed, written, skipped, why it stopped, and what already
     /// pointed at `to`.
     ///
-    /// Refusals, nothing applied: the built-in `engram` as `mount` `Conflict` · `mount-read-only`; a name the rules
+    /// Refusals, nothing applied: the built-in `built-in` as `mount` `Conflict` · `mount-read-only`; a name the rules
     /// refuse `InvalidArgument` · `mount-name-invalid`; the load-time judgement unfinished `Unavailable` ·
     /// `library-unavailable`; a read-only `library.json` `Unavailable` · `library-config-read-only`; no first scan
     /// applied `Unavailable` · `library-unavailable`; `mount` not registered (outside the repeat) `NotFound` ·

@@ -74,14 +74,14 @@ pub struct Graph {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
-    /// A library path as first met (a skill or hook: its folder; a built-in: `engram/…`); [`agent_node_id`] for an
+    /// A library path as first met (a skill or hook: its folder; a built-in: `built-in/…`); [`agent_node_id`] for an
     /// agent; a folder entry's normalized path, or `<preset>#folder:<index>:<raw>` for one that does not normalize;
     /// `<agent node>#preset:<index>:<raw>` for an attached path that does not parse; `<preset>#<list>:<index>:<raw>`
     /// (`list` singular: `preset` · `instruction` · `skill` · `hook` · `settings` · `folder`) for a preset entry the
     /// reader could not model, `raw` its path when the reader kept one.
     pub id: String,
     pub kind: NodeKind,
-    /// The last name of a library path (a built-in's too: `engram/settings/default` → `default`); a folder entry's
+    /// The last name of a library path (a built-in's too: `built-in/settings/default` → `default`); a folder entry's
     /// last name, or its text when it does not normalize; a malformed spelling's text; empty for an agent.
     pub name: String,
     /// The agent of an agent node.

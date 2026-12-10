@@ -1,7 +1,7 @@
 //! The reusable reference walk: what a preset reaches ([`closure`]), who refers to an item ([`referrers_of`]) and how
 //! many ([`reference_count`] — the `library.list` row).
 //!
-//! - Only library references are walked. A built-in (`engram/…`) is not a library item, and a preset's folder entry is
+//! - Only library references are walked. A built-in (`built-in/…`) is not a library item, and a preset's folder entry is
 //!   not an asset reference at all (ADR-0341) — neither is walked. The one built-in count is [`default_slot_count`]
 //!   (agents with the Default slot on).
 //! - The preset side comes from the catalog (`used_by` — direct and through nested presets); the agent side is read
@@ -94,7 +94,7 @@ pub fn referrers_of(
     (presets, agents)
 }
 
-/// The number of agents whose Default slot is on — the agents that take the built-in preset `engram/default` (an agent
+/// The number of agents whose Default slot is on — the agents that take the built-in preset `built-in/default` (an agent
 /// takes it only through that slot; a library preset never lists a built-in).
 pub fn default_slot_count(registry: &ProfileRegistry) -> usize {
     registry
@@ -168,7 +168,7 @@ mod tests {
         let mut lib = Lib::new();
         lib.store.file(
             "top.yaml",
-            "kind: preset\nversion: 1\npresets:\n  - library/mid.yaml\ninstructions:\n  - engram/priming\n  - library/rules/a.md\n\
+            "kind: preset\nversion: 1\npresets:\n  - library/mid.yaml\ninstructions:\n  - built-in/priming\n  - library/rules/a.md\n\
              skills:\n  - library/skills/s\nsettings:\n  - library/s.yaml\nfolders:\n  - /abs/folder\n",
         );
         lib.store.file(
@@ -282,7 +282,7 @@ mod tests {
         lib.scan(None);
         let exact = agent(&["library/mid.yaml"]);
         let other_case = agent(&["library/MID.yaml"]);
-        let elsewhere = agent(&["library/top.yaml", "engram/default"]);
+        let elsewhere = agent(&["library/top.yaml", "built-in/default"]);
         let registry = registry(vec![exact.clone(), other_case.clone(), elsewhere.clone()]);
 
         let mut want_agents = vec![exact.id];

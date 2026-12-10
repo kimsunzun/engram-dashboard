@@ -22,7 +22,7 @@
 //! ## Refusals every edit can answer
 //!
 //! A path of one name (a mount's top, or a name at the virtual root) `InvalidArgument` · `virtual-root-read-only`,
-//! before anything else about the target (ADR-0400 decision 5); a path in the built-in mount `engram` `Conflict` ·
+//! before anything else about the target (ADR-0400 decision 5); a path in the built-in mount `built-in` `Conflict` ·
 //! `mount-read-only` (ADR-0400 decision 20); no first scan applied `Unavailable` ·
 //! `library-unavailable`; the preset's mount cannot be read `Unavailable` · `library-unavailable` `{mount, message}`
 //! (ADR-0400 decision 6); a stale root generation `Conflict` · `root-generation-stale`; a dot or temp name below the
@@ -126,7 +126,7 @@ pub(crate) const ITEM_LISTS: [ListName; 5] = [
     ListName::Settings,
 ];
 
-/// One item an edit names: a reference spelling (a library path or `engram/…`) and its backend tag (`None` =
+/// One item an edit names: a reference spelling (a library path or `built-in/…`) and its backend tag (`None` =
 /// common).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewItem {
@@ -189,7 +189,7 @@ pub struct PresetView {
     /// The notices of resolving the preset on its own — a built-in it reaches (itself included) that stands in, as
     /// `builtin-unavailable` (ADR-0361).
     pub notices: Vec<Notice>,
-    /// The agents that attach it (`engram/default`: the agents whose default slot is on).
+    /// The agents that attach it (`built-in/default`: the agents whose default slot is on).
     pub agents: usize,
 }
 
@@ -366,7 +366,7 @@ struct PendingView {
 impl LibraryService {
     /// The `preset.get` view of `preset` from the catalog (no disk read of the preset): its rows with their states, its
     /// folder entries with their stats, the conflict and problem rows of resolving it on its own, its `rev` and how
-    /// many agents attach it. A library preset passes the first-scan entrance; so does `engram/default` when its file
+    /// many agents attach it. A library preset passes the first-scan entrance; so does `built-in/default` when its file
     /// lists a library item, though it needs no mount.
     ///
     /// Refusals: a library preset with no first scan applied `Unavailable` · `library-unavailable`; one whose mount
@@ -548,7 +548,7 @@ impl LibraryService {
             .problems
             .into_iter()
             .partition(|problem| matches!(problem, BlockReason::Conflict { .. }));
-        // ADR-0400 decision 20: `preset.get engram/default` tells a built-in that stands in.
+        // ADR-0400 decision 20: `preset.get built-in/default` tells a built-in that stands in.
         view.notices = resolution.notices;
         view
     }
@@ -2054,8 +2054,8 @@ pub(crate) fn parse_ref(text: &str) -> Result<AssetRef, Reason> {
 }
 
 /// A library path spelling a write may target, or `InvalidArgument` · `item-path-invalid` (`args` = `{path, why}`). A
-/// path inside the built-in mount — a built-in or any other name under `engram` — refuses `Conflict` ·
-/// `mount-read-only`; `engram` alone passes, and the caller refuses it as any mount's top (ADR-0400 decision 5).
+/// path inside the built-in mount — a built-in or any other name under `built-in` — refuses `Conflict` ·
+/// `mount-read-only`; `built-in` alone passes, and the caller refuses it as any mount's top (ADR-0400 decision 5).
 // ADR-0400 decision 20
 pub(crate) fn lib_path(text: &str) -> Result<LibPath, LibraryRefusal> {
     match parse_ref(text) {
@@ -2386,7 +2386,7 @@ mod tests {
             World::make(profiles, root, None, false)
         }
 
-        /// A world whose built-in folder holds `engram/default` as `default_preset` (the other built-ins stand in).
+        /// A world whose built-in folder holds `built-in/default` as `default_preset` (the other built-ins stand in).
         fn with_default(default_preset: &str) -> World {
             World::make(Vec::new(), true, Some(default_preset), false)
         }
@@ -2708,7 +2708,7 @@ mod tests {
             .svc
             .preset_get(&AssetRef::BuiltIn(BuiltinId::DefaultPreset))
             .unwrap();
-        assert_eq!(default.path, "engram/default");
+        assert_eq!(default.path, "built-in/default");
         let got = refused(w.svc.preset_get(&AssetRef::Library(lp("library/P.yaml"))));
         assert_eq!(code(&got), (RefusalClass::NotFound, NOT_FOUND));
         let added = refused(w.svc.preset_add(
@@ -2719,7 +2719,7 @@ mod tests {
         ));
         assert_eq!(code(&added), (RefusalClass::NotFound, NOT_FOUND));
         let builtin_only = PresetDraft {
-            instructions: vec![item("engram/priming")],
+            instructions: vec![item("built-in/priming")],
             ..PresetDraft::default()
         };
         assert!(w
@@ -2791,7 +2791,7 @@ mod tests {
             item("library/gone.md"),
             tagged("library/rules/a.md", "nobody"),
             tagged("library/S.yaml", "claude"),
-            item("engram/default"),
+            item("built-in/default"),
             item("library/Q.yaml"),
             item("library/P.yaml"),
             item("library/skills/s/SKILL.md"),
@@ -2811,7 +2811,7 @@ mod tests {
                 ("library/gone.md", NOT_FOUND),
                 ("library/rules/a.md", BACKEND_TAG_UNKNOWN),
                 ("library/S.yaml", BACKEND_TAG_NOT_ALLOWED),
-                ("engram/default", BUILTIN_IN_LIBRARY_PRESET),
+                ("built-in/default", BUILTIN_IN_LIBRARY_PRESET),
                 ("library/Q.yaml", PRESET_CYCLE),
                 ("library/P.yaml", PRESET_CYCLE),
                 ("library/skills/s/SKILL.md", WRONG_KIND),
@@ -3053,7 +3053,7 @@ mod tests {
         let sep = std::path::MAIN_SEPARATOR;
         let draft = PresetDraft {
             presets: vec![
-                item("engram/default"),
+                item("built-in/default"),
                 item("library/Q.yaml"),
                 tagged("library/P2.yaml", "claude"),
             ],
@@ -3890,7 +3890,7 @@ mod tests {
         let f1 = w.folder("f1");
         w.put("P.yaml", &preset(&format!("folders:\n- '{f1}'\n")));
         let draft = PresetDraft {
-            instructions: vec![item("engram/priming")],
+            instructions: vec![item("built-in/priming")],
             ..PresetDraft::default()
         };
         let checked = w.svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
@@ -3911,7 +3911,7 @@ mod tests {
         w.put("h/hooks.json", r#"{"hooks": []}"#);
         w.put("P.yaml", &preset("hooks:\n- library/h\n"));
         let draft = PresetDraft {
-            instructions: vec![item("engram/priming")],
+            instructions: vec![item("built-in/priming")],
             folders: Some(Vec::new()),
             ..PresetDraft::default()
         };

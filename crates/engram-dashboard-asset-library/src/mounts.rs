@@ -37,7 +37,7 @@ use crate::store::admits;
 
 /// The reserved name of the built-in mount — never registered, never stored.
 // ADR-0400
-pub const BUILTIN_MOUNT: &str = "engram";
+pub const BUILTIN_MOUNT: &str = "built-in";
 
 /// The name of the mount the first start registers at the default place.
 // ADR-0400 decision 3
@@ -104,7 +104,7 @@ impl MountName {
     }
 }
 
-/// Whether `name` is the built-in mount's name — ASCII case-insensitive on every OS, so a reference spelled `Engram/…`
+/// Whether `name` is the built-in mount's name — ASCII case-insensitive on every OS, so a reference spelled `Built-In/…`
 /// means the built-in on a case-sensitive OS too.
 pub fn is_builtin(name: &str) -> bool {
     name.eq_ignore_ascii_case(BUILTIN_MOUNT)
@@ -729,7 +729,8 @@ mod tests {
     }
 
     #[test]
-    fn a_mount_name_is_one_path_name_without_a_leading_dot_at_most_64_characters_and_not_engram() {
+    fn a_mount_name_is_one_path_name_without_a_leading_dot_at_most_64_characters_and_not_built_in()
+    {
         let not_one = |e: PathError| Err(MountNameError::NotOneName(e));
         let cases: &[(&str, Result<(), MountNameError>)] = &[
             ("", not_one(PathError::Empty)),
@@ -752,13 +753,16 @@ mod tests {
             ),
             (".trash", Err(MountNameError::LeadingDot)),
             (".git", Err(MountNameError::LeadingDot)),
-            ("engram", Err(MountNameError::Reserved)),
-            ("Engram", Err(MountNameError::Reserved)),
-            ("ENGRAM", Err(MountNameError::Reserved)),
+            ("built-in", Err(MountNameError::Reserved)),
+            ("Built-In", Err(MountNameError::Reserved)),
+            ("BUILT-IN", Err(MountNameError::Reserved)),
             ("library", Ok(())),
             ("company-presets_2", Ok(())),
-            ("engram2", Ok(())),
-            ("my engram", Ok(())),
+            ("built-in2", Ok(())),
+            ("my built-in", Ok(())),
+            // ADR-0489: the old built-in name is free for a user mount.
+            ("engram", Ok(())),
+            ("Engram", Ok(())),
             ("업무", Ok(())), // hangul-ok — non-ASCII mount name fixture
             ("Team", Ok(())),
         ];
@@ -779,10 +783,17 @@ mod tests {
 
     #[test]
     fn the_built_in_name_is_reserved_case_insensitively_on_every_os() {
-        for text in ["engram", "Engram", "ENGRAM", "eNgRaM"] {
+        for text in ["built-in", "Built-In", "BUILT-IN", "bUiLt-In"] {
             assert!(is_builtin(text), "{text}");
         }
-        for text in ["engram2", "engra", "engram.x", ""] {
+        for text in [
+            "built-in2",
+            "built-i",
+            "built-in.x",
+            "builtin",
+            "engram",
+            "",
+        ] {
             assert!(!is_builtin(text), "{text}");
         }
     }

@@ -9,7 +9,7 @@ import type { ProblemRow } from "./ProblemRow";
  */
 export type AgentPresetsView = { agent_id: string, name: string, 
 /**
- * The Default slot (`engram/default`) is on.
+ * The Default slot (`built-in/default`) is on.
  */
 default_preset: boolean, 
 /**

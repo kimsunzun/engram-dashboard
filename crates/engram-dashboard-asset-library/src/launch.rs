@@ -2154,7 +2154,7 @@ mod tests {
                 put(
                     &base,
                     "builtin/presets/default.yaml",
-                    "kind: preset\nversion: 1\ninstructions:\n  - engram/priming\n",
+                    "kind: preset\nversion: 1\ninstructions:\n  - built-in/priming\n",
                 );
             }
             let ops = Arc::new(Gated::default());
@@ -3670,7 +3670,7 @@ mod tests {
             .filter(|notice| notice.code == BUILTIN_UNAVAILABLE)
             .collect();
         assert_eq!(told.len(), 1, "{:?}", plan.notices);
-        assert_eq!(told[0].args["path"], "engram/default");
+        assert_eq!(told[0].args["path"], "built-in/default");
     }
 
     #[test]

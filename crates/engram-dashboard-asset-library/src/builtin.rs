@@ -1,4 +1,4 @@
-//! The built-in assets: `engram/…` → files of the same shape as the library under the distribution's `builtin\`
+//! The built-in assets: `built-in/…` → files of the same shape as the library under the distribution's `builtin\`
 //! folder (a constructor value), read once when the service is made.
 //!
 //! - The id set is closed ([`BuiltinId`] — B23); file names per [`file_of`] (B14).
@@ -246,7 +246,7 @@ pub(crate) mod tests {
     use crate::backends::AgentBackends;
     use crate::path::{AssetRef, PresetItem};
 
-    pub(crate) const DEFAULT_PRESET: &str = "kind: preset\nversion: 1\ndescription: the default\ninstructions:\n  - engram/priming\nsettings:\n  - engram/settings/default\n";
+    pub(crate) const DEFAULT_PRESET: &str = "kind: preset\nversion: 1\ndescription: the default\ninstructions:\n  - built-in/priming\nsettings:\n  - built-in/settings/default\n";
     pub(crate) const PRIMING: &str = "# Engram\n\nYou run inside Engram.\n";
     pub(crate) const DEFAULT_SETTINGS: &str =
         "kind: settings\nversion: 1\nclaude:\n  env:\n    DISABLE_AUTOUPDATER: \"1\"\n";

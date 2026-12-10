@@ -220,6 +220,7 @@ impl LibraryCommandHost for LibraryService {
             LibraryNewFileKind::Markdown => NewFileKind::Markdown,
             LibraryNewFileKind::Settings => NewFileKind::Settings,
             LibraryNewFileKind::Preset => NewFileKind::Preset,
+            LibraryNewFileKind::Hook => NewFileKind::Hook,
         };
         LibraryService::new_file(self, folder, name, kind, root_generation)
             .map(|path| path.as_str().to_owned())
@@ -572,7 +573,7 @@ const NAME_TAKEN_DURING_COPY: &str = "name-taken-during-copy";
 
 /// The `agent.new {presets}` judgement of an assembly that runs no library service (the daemon's `NoLibrary`): the
 /// attach rule with no catalog — a library preset refuses the whole call `Unavailable` · `library-unavailable`
-/// (`message` = `why`); `engram/default` and the other spellings are judged as the service judges them.
+/// (`message` = `why`); `built-in/default` and the other spellings are judged as the service judges them.
 // ADR-0386
 pub fn judge_new_presets_with_no_library(
     profile: &AgentProfile,
@@ -625,6 +626,8 @@ fn status_ok(status: LibraryStatus) -> LibraryStatusOk {
                     path: mount.folder.display().to_string(),
                     default: mount.default,
                     builtin: mount.builtin,
+                    // ADR-0400 decisions 20 and 21: the built-in is read-only, a user mount has no read-only flag.
+                    writable: !mount.builtin,
                     state: state.unwrap_or_default(),
                     state_why,
                 }
@@ -1577,7 +1580,7 @@ mod tests {
             World::build(profiles, root, None)
         }
 
-        /// A world whose built-in folder holds `engram/default` as `default_preset` (the other built-ins stand in).
+        /// A world whose built-in folder holds `built-in/default` as `default_preset` (the other built-ins stand in).
         fn with_default_preset(profiles: Vec<AgentProfile>, default_preset: &str) -> World {
             World::build(profiles, true, Some(default_preset))
         }
@@ -1714,10 +1717,11 @@ mod tests {
     /// The row of the built-in mount in a world with no built-in folder.
     fn builtin_status_row() -> MountStatusRow {
         MountStatusRow {
-            name: "engram".to_owned(),
+            name: "built-in".to_owned(),
             path: String::new(),
             default: false,
             builtin: true,
+            writable: false,
             state: "unreadable".to_owned(),
             state_why: Some(crate::builtin::NO_FOLDER.to_owned()),
         }
@@ -1735,6 +1739,7 @@ mod tests {
             path: w.base.join("lib").display().to_string(),
             default: false,
             builtin: false,
+            writable: true,
             state: "ok".to_owned(),
             state_why: None,
         };
@@ -1812,7 +1817,7 @@ mod tests {
             old.args["why"]
                 .as_str()
                 .unwrap()
-                .contains("\"engram/default\""),
+                .contains("\"built-in/default\""),
             "{old:?}"
         );
         let cases: Vec<(&str, (PortClass, Reason))> = vec![
@@ -1880,7 +1885,7 @@ mod tests {
             vec![
                 // No built-in folder in this world: the built-in mount is named too.
                 UnavailableMountRow {
-                    mount: "engram".to_owned(),
+                    mount: "built-in".to_owned(),
                     state: "unreadable".to_owned(),
                     why: crate::builtin::NO_FOLDER.to_owned(),
                 },
@@ -1908,7 +1913,7 @@ mod tests {
             .iter()
             .map(|row| row.path.as_str())
             .collect();
-        assert_eq!(paths, ["engram", "engram/settings", "library"]);
+        assert_eq!(paths, ["built-in", "built-in/settings", "library"]);
         assert_eq!(folders.unavailable, missing());
         let found = w
             .port()
@@ -2160,7 +2165,7 @@ mod tests {
         );
     }
 
-    /// ADR-0400 decision 20: the built-in is the read-only mount `engram`, listed like any mount — its row at the
+    /// ADR-0400 decision 20: the built-in is the read-only mount `built-in`, listed like any mount — its row at the
     /// virtual root, its items (spelling, last name, kind, a stand-in's reason, the agents whose Default slot is on)
     /// and its virtual folder `settings`, under the same query and kinds; a search of the whole tree finds them too.
     #[test]
@@ -2180,12 +2185,15 @@ mod tests {
         // ADR-0400 decision 20: with no built-in folder the mount row says so; its items stand in.
         assert_eq!(
             tops,
-            [("engram", Some("unreadable")), ("library", Some("ok"))]
+            [("built-in", Some("unreadable")), ("library", Some("ok"))]
         );
 
-        let engram = w.list(Some("engram"), None, &[]);
-        assert_eq!(paths(&engram.rows), ["engram/default", "engram/priming"]);
-        let row = &engram.rows[0];
+        let builtin = w.list(Some("built-in"), None, &[]);
+        assert_eq!(
+            paths(&builtin.rows),
+            ["built-in/default", "built-in/priming"]
+        );
+        let row = &builtin.rows[0];
         assert_eq!(
             (row.name.as_str(), row.kind.clone(), row.references),
             ("default", Some(LibraryKind::Preset), 2)
@@ -2195,34 +2203,34 @@ mod tests {
             state.code,
             engram_dashboard_agent::launch::BUILTIN_UNAVAILABLE
         );
-        assert_eq!(engram.rows[1].kind, Some(LibraryKind::Instruction));
-        let folders: Vec<(&str, Option<&str>)> = engram
+        assert_eq!(builtin.rows[1].kind, Some(LibraryKind::Instruction));
+        let folders: Vec<(&str, Option<&str>)> = builtin
             .folders
             .iter()
             .map(|row| (row.path.as_str(), row.state.as_deref()))
             .collect();
-        assert_eq!(folders, [("engram/settings", None)]);
-        let settings = w.list(Some("engram/settings"), None, &[]);
-        assert_eq!(paths(&settings.rows), ["engram/settings/default"]);
+        assert_eq!(folders, [("built-in/settings", None)]);
+        let settings = w.list(Some("built-in/settings"), None, &[]);
+        assert_eq!(paths(&settings.rows), ["built-in/settings/default"]);
         assert_eq!(settings.rows[0].kind, Some(LibraryKind::Settings));
         assert!(settings.folders.is_empty());
 
-        let kept = w.list(Some("engram"), Some("DEF"), &[LibraryKind::Preset]);
-        assert_eq!(paths(&kept.rows), ["engram/default"]);
+        let kept = w.list(Some("built-in"), Some("DEF"), &[LibraryKind::Preset]);
+        assert_eq!(paths(&kept.rows), ["built-in/default"]);
         assert!(kept.folders.is_empty(), "no folder lines with a query");
-        let by_kind = w.list(Some("engram"), None, &[LibraryKind::Instruction]);
-        assert_eq!(paths(&by_kind.rows), ["engram/priming"]);
-        assert!(w.list(Some("engram"), Some("zzz"), &[]).rows.is_empty());
+        let by_kind = w.list(Some("built-in"), None, &[LibraryKind::Instruction]);
+        assert_eq!(paths(&by_kind.rows), ["built-in/priming"]);
+        assert!(w.list(Some("built-in"), Some("zzz"), &[]).rows.is_empty());
         let whole = w.list(None, Some("default"), &[]);
         assert_eq!(
             paths(&whole.rows),
             [
-                "engram/default",
-                "engram/settings/default",
+                "built-in/default",
+                "built-in/settings/default",
                 "library/default-notes.md"
             ]
         );
-        assert!(w.list(Some("engram/nope"), None, &[]).rows.is_empty());
+        assert!(w.list(Some("built-in/nope"), None, &[]).rows.is_empty());
     }
 
     /// `library.read` carries the body's answer field by field, agents by id.
@@ -2410,7 +2418,7 @@ mod tests {
             name: name.to_owned(),
             folder: PathBuf::from(format!("C:/{name}")),
             default: name == "a",
-            builtin: name == "engram",
+            builtin: name == "built-in",
             state,
         };
         let status = |config: ConfigHealth| LibraryStatus {
@@ -2428,7 +2436,7 @@ mod tests {
                         why: "not a folder".to_owned(),
                     },
                 ),
-                row("engram", MountState::Ok),
+                row("built-in", MountState::Ok),
             ],
             config,
             suggested_new: PathBuf::from("C:/data/library"),
@@ -2437,7 +2445,7 @@ mod tests {
         let out = status_ok(status(ConfigHealth::ReadOnly {
             why: "newer".to_owned(),
         }));
-        let words: Vec<(&str, &str, bool, bool, &str, Option<&str>)> = out
+        let words: Vec<(&str, &str, bool, bool, bool, &str, Option<&str>)> = out
             .mounts
             .iter()
             .map(|row| {
@@ -2446,6 +2454,7 @@ mod tests {
                     row.path.as_str(),
                     row.default,
                     row.builtin,
+                    row.writable,
                     row.state.as_str(),
                     row.state_why.as_deref(),
                 )
@@ -2454,9 +2463,25 @@ mod tests {
         assert_eq!(
             words,
             [
-                ("a", "C:/a", true, false, "unreadable", Some("timed out")),
-                ("b", "C:/b", false, false, "missing", Some("not a folder")),
-                ("engram", "C:/engram", false, true, "ok", None),
+                (
+                    "a",
+                    "C:/a",
+                    true,
+                    false,
+                    true,
+                    "unreadable",
+                    Some("timed out")
+                ),
+                (
+                    "b",
+                    "C:/b",
+                    false,
+                    false,
+                    true,
+                    "missing",
+                    Some("not a folder")
+                ),
+                ("built-in", "C:/built-in", false, true, false, "ok", None),
             ]
         );
         assert_eq!(
@@ -2494,6 +2519,58 @@ mod tests {
         assert!(text.starts_with("kind: settings\n"), "{text}");
     }
 
+    /// `newFile {kind: Hook}` crosses to the body: `hooks.json` holding `{"hooks": {}}` makes its folder a hook, which
+    /// lists as `Hook`; another name, a mount's top and a skill folder refuse `item-path-invalid`, nothing written
+    /// (ADR-0420).
+    #[test]
+    fn the_hook_kind_crosses_to_the_body() {
+        let w = World::new(Vec::new());
+        w.put("notify/readme.md", "r");
+        w.put("review/SKILL.md", "skill");
+        let made = w
+            .port()
+            .new_file(
+                Some("library/notify"),
+                "hooks.json",
+                LibraryNewFileKind::Hook,
+                None,
+            )
+            .expect("hook");
+        assert_eq!(made, "library/notify/hooks.json");
+        let text =
+            fs::read_to_string(w.base.join("lib").join("notify").join("hooks.json")).unwrap();
+        assert_eq!(text, "{\"hooks\": {}}\n");
+        let hooks = w.list(Some("library"), None, &[LibraryKind::Hook]);
+        assert_eq!(paths(&hooks.rows), ["library/notify"]);
+
+        for (folder, name) in [
+            ("library/notify", "notify.json"),
+            ("library", "hooks.json"),
+            ("library/review", "hooks.json"),
+        ] {
+            let (class, reason) =
+                refused(
+                    w.port()
+                        .new_file(Some(folder), name, LibraryNewFileKind::Hook, None),
+                );
+            assert_eq!(
+                (class, reason.code.as_str()),
+                (
+                    PortClass::InvalidArgument,
+                    crate::format::read::ITEM_PATH_INVALID
+                ),
+                "{folder} {name}"
+            );
+        }
+        assert!(!w.base.join("lib").join("hooks.json").exists());
+        assert!(!w
+            .base
+            .join("lib")
+            .join("review")
+            .join("hooks.json")
+            .exists());
+    }
+
     /// `library.folders` answers every folder with the skill flag as the body set it.
     #[test]
     fn folders_carry_the_skill_flag() {
@@ -2509,8 +2586,8 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("engram", "engram", false),
-                ("engram/settings", "settings", false),
+                ("built-in", "built-in", false),
+                ("built-in/settings", "settings", false),
                 ("library", "library", false),
                 ("library/rules", "rules", false),
                 ("library/skills", "skills", false),
@@ -2699,7 +2776,7 @@ mod tests {
                 "{what}"
             );
         }
-        let builtin = port.preset_get("engram/default");
+        let builtin = port.preset_get("built-in/default");
         assert!(
             !matches!(&builtin, Err(PortRefusal::Refused { reason, .. }) if reason.code == ITEM_PATH_INVALID),
             "{builtin:?}"
@@ -2707,8 +2784,8 @@ mod tests {
     }
 
     /// ADR-0400 decision 20: nothing is written into the built-in mount — a preset edit or check of a built-in or any
-    /// other path under `engram`, a create in it, a relink to or from it refuse `Conflict` · `mount-read-only`
-    /// `{mount, path}`, nothing done; a write whose target is `engram` alone is still the top of a mount (decision 5).
+    /// other path under `built-in`, a create in it, a relink to or from it refuse `Conflict` · `mount-read-only`
+    /// `{mount, path}`, nothing done; a write whose target is `built-in` alone is still the top of a mount (decision 5).
     #[test]
     fn every_write_into_the_builtin_mount_refuses_mount_read_only() {
         let (w, _) = preset_world();
@@ -2717,20 +2794,20 @@ mod tests {
         let cases: Vec<(&str, (PortClass, Reason))> = vec![
             (
                 "check",
-                refused(port.preset_check("engram/default", &empty_draft())),
+                refused(port.preset_check("built-in/default", &empty_draft())),
             ),
             (
                 "save",
-                refused(port.preset_save("Engram/default", &empty_draft(), None, None)),
+                refused(port.preset_save("Built-In/default", &empty_draft(), None, None)),
             ),
             (
                 "add",
-                refused(port.preset_add("engram/settings/x.yaml", &items, None, None, None)),
+                refused(port.preset_add("built-in/settings/x.yaml", &items, None, None, None)),
             ),
             (
                 "reorder",
                 refused(port.preset_reorder(
-                    "engram/default",
+                    "built-in/default",
                     PresetSection::Presets,
                     &[],
                     "r",
@@ -2739,12 +2816,12 @@ mod tests {
             ),
             (
                 "newFolder",
-                refused(port.new_folder(Some("engram"), "x", None)),
+                refused(port.new_folder(Some("built-in"), "x", None)),
             ),
             (
                 "newFile",
                 refused(port.new_file(
-                    Some("engram/settings"),
+                    Some("built-in/settings"),
                     "x",
                     LibraryNewFileKind::Markdown,
                     None,
@@ -2752,7 +2829,7 @@ mod tests {
             ),
             (
                 "relink to",
-                refused(port.relink("library/p.yaml", "engram/priming", None)),
+                refused(port.relink("library/p.yaml", "built-in/priming", None)),
             ),
         ];
         for (what, (class, reason)) in cases {
@@ -2761,17 +2838,17 @@ mod tests {
                 (
                     PortClass::Conflict,
                     crate::MOUNT_READ_ONLY,
-                    &json!("engram")
+                    &json!("built-in")
                 ),
                 "{what}"
             );
         }
-        let (class, reason) = refused(port.preset_save("engram", &empty_draft(), None, None));
+        let (class, reason) = refused(port.preset_save("built-in", &empty_draft(), None, None));
         assert_eq!(
             (class, reason.code.as_str()),
             (PortClass::InvalidArgument, crate::VIRTUAL_ROOT_READ_ONLY)
         );
-        assert!(!w.base.join("engram").exists(), "nothing created");
+        assert!(!w.base.join("built-in").exists(), "nothing created");
     }
 
     /// `preset.add` items applies what it can and answers the skips with their full reason beside `item`, and the
@@ -3241,7 +3318,7 @@ mod tests {
         }
     }
 
-    /// `preset.get engram/default` answers the built-in preset as asked: its spelling, the `rev` of the file it was
+    /// `preset.get built-in/default` answers the built-in preset as asked: its spelling, the `rev` of the file it was
     /// read from, and how many agents have the Default slot on.
     #[test]
     fn preset_get_answers_the_builtin_default_preset() {
@@ -3254,8 +3331,8 @@ mod tests {
             ],
             text,
         );
-        let view = w.port().preset_get("engram/default").expect("view");
-        assert_eq!(view.path, "engram/default");
+        let view = w.port().preset_get("built-in/default").expect("view");
+        assert_eq!(view.path, "built-in/default");
         assert_eq!(view.rev, crate::launch::sha256_hex(text.as_bytes()));
         assert_eq!(view.description.as_deref(), Some("built in"));
         assert_eq!(view.agents, 2);
@@ -3275,11 +3352,11 @@ mod tests {
             vec![on.clone(), off],
             "kind: preset\nversion: 1\ndescription: built in\n",
         );
-        for spelled in ["engram/default", "Engram/default"] {
+        for spelled in ["built-in/default", "Built-In/default"] {
             let view = w.port().read(spelled).expect(spelled);
             let file = w.base.join("builtin").join("presets").join("default.yaml");
             assert_eq!(view.absolute, file.to_string_lossy(), "{spelled}");
-            assert_eq!(view.row.path, "engram/default");
+            assert_eq!(view.row.path, "built-in/default");
             assert_eq!(
                 (
                     view.row.kind,
@@ -3291,7 +3368,7 @@ mod tests {
             assert_eq!(view.agents_direct, [on.id]);
             assert!(view.presets_direct.is_empty() && view.agents_indirect.is_empty());
         }
-        let priming = w.port().read("engram/priming").expect("priming");
+        let priming = w.port().read("built-in/priming").expect("priming");
         assert_eq!(
             priming.absolute,
             w.base
@@ -3301,7 +3378,7 @@ mod tests {
                 .to_string_lossy()
         );
         assert_eq!(priming.row.kind, Some(LibraryKind::Instruction));
-        for folder in ["engram", "engram/settings", "engram/nope"] {
+        for folder in ["built-in", "built-in/settings", "built-in/nope"] {
             let (class, reason) = refused(w.port().read(folder));
             assert_eq!(
                 (class, reason.code.as_str()),
@@ -3309,25 +3386,34 @@ mod tests {
                 "{folder}"
             );
         }
+        // ADR-0489: the old built-in spelling names an unregistered mount and reads absent like any.
+        for old in ["engram/default", "Engram/priming"] {
+            let (class, reason) = refused(w.port().read(old));
+            assert_eq!(
+                (class, reason.code.as_str()),
+                (PortClass::NotFound, crate::NOT_FOUND),
+                "{old}"
+            );
+        }
 
         let none = World::new(Vec::new());
-        let (class, reason) = refused(none.port().read("engram/default"));
+        let (class, reason) = refused(none.port().read("built-in/default"));
         assert_eq!(
             (class, reason.code.as_str(), &reason.args["mount"]),
             (
                 PortClass::Unavailable,
                 LIBRARY_UNAVAILABLE,
-                &json!("engram")
+                &json!("built-in")
             )
         );
     }
 
-    /// 10a hand-over: `preset.get engram/default` tells a built-in that stands in — here no built-in folder — as a
+    /// 10a hand-over: `preset.get built-in/default` tells a built-in that stands in — here no built-in folder — as a
     /// `builtin-unavailable` notice (ADR-0361 · ADR-0400 decision 20).
     #[test]
     fn preset_get_of_a_builtin_that_stands_in_carries_its_notice() {
         let w = World::new(Vec::new());
-        let view = w.port().preset_get("engram/default").expect("view");
+        let view = w.port().preset_get("built-in/default").expect("view");
         let notices: Vec<(&str, &serde_json::Value)> = view
             .notices
             .iter()
@@ -3337,7 +3423,7 @@ mod tests {
             notices,
             [(
                 engram_dashboard_agent::launch::BUILTIN_UNAVAILABLE,
-                &json!({ "path": "engram/default", "why": "no built-in folder" })
+                &json!({ "path": "built-in/default", "why": "no built-in folder" })
             )]
         );
         assert!(!view.notices[0].text.is_empty());
@@ -3607,7 +3693,7 @@ mod tests {
             .port()
             .detach_preset(
                 id,
-                &strings(&["engram/default", "library/q.yaml"]),
+                &strings(&["built-in/default", "library/q.yaml"]),
                 true,
                 None,
             )
@@ -3658,7 +3744,7 @@ mod tests {
         let (class, reason) =
             refused(
                 w.port()
-                    .detach_preset(id, &strings(&["engram/default"]), false, None),
+                    .detach_preset(id, &strings(&["built-in/default"]), false, None),
             );
         assert_eq!(
             (class, reason.code.as_str()),
@@ -3683,7 +3769,7 @@ mod tests {
             .port()
             .judge_new_presets(
                 &new,
-                &strings(&["library/p.yaml", "library/rules/a.md", "engram/default"]),
+                &strings(&["library/p.yaml", "library/rules/a.md", "built-in/default"]),
                 Some(current),
             )
             .unwrap();
@@ -3704,9 +3790,9 @@ mod tests {
                         line: None,
                     },
                     SkippedRow {
-                        item: "engram/default".to_owned(),
+                        item: "built-in/default".to_owned(),
                         code: crate::edit::ALREADY_PRESENT.to_owned(),
-                        args: json!({ "path": "engram/default" }),
+                        args: json!({ "path": "built-in/default" }),
                         line: None,
                     },
                 ],
@@ -3726,7 +3812,7 @@ mod tests {
     }
 
     /// With no library service the judgement answers in port types: a library preset `Unavailable`
-    /// `library-unavailable` with the given reason; `engram/default` alone judged without it.
+    /// `library-unavailable` with the given reason; `built-in/default` alone judged without it.
     #[test]
     fn the_judgement_with_no_library_answers_the_attach_rule_in_port_types() {
         let new = claude_agent(&[]);
@@ -3744,7 +3830,7 @@ mod tests {
             )
         );
         let judged =
-            judge_new_presets_with_no_library(&new, &strings(&["engram/default"]), "none here")
+            judge_new_presets_with_no_library(&new, &strings(&["built-in/default"]), "none here")
                 .unwrap();
         assert_eq!(judged.attachments.presets, Vec::new());
         assert_eq!(judged.skipped.len(), 1);
@@ -4722,7 +4808,7 @@ mod tests {
         assert_eq!(calls(&counter), 2, "a stale root generation");
     }
 
-    // The Default slot (`engram/default`) changes only by attaching or detaching it, so a detach of it is one of these.
+    // The Default slot (`built-in/default`) changes only by attaching or detaching it, so a detach of it is one of these.
     #[test]
     fn an_agent_preset_edit_signals_once_the_default_slot_included_and_a_refused_one_not_at_all() {
         let profile = claude_agent(&["library/p.yaml"]);
@@ -4756,7 +4842,7 @@ mod tests {
         ));
         assert_eq!(calls(&counter), 2, "a stale base_rev");
         w.port()
-            .detach_preset(id, &strings(&["engram/default"]), true, None)
+            .detach_preset(id, &strings(&["built-in/default"]), true, None)
             .unwrap();
         assert_eq!(calls(&counter), 3, "the Default slot detached");
         w.port()

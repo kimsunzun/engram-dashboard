@@ -6,7 +6,7 @@
 //! - **Pure** — no disk, no lock, no clock. Items come through [`Lookup`] (the catalog plus the built-ins, or a launch's
 //!   overlay); folder entries are only collected here, and their disk status arrives later through
 //!   [`Resolution::attach_folder_status`] (phase 2 — the caller stats [`Resolution::folder_paths`] outside every lock).
-//! - **Expansion** — for an agent, `engram/default` (when attached) and then the attached presets in order; one preset =
+//! - **Expansion** — for an agent, `built-in/default` (when attached) and then the attached presets in order; one preset =
 //!   its nested `presets` first, depth first (D1), then its own instructions · settings · skills · hooks, each list's
 //!   common items followed by the items tagged for the agent's backend (per preset — G51). An item reached a second time stays
 //!   at its first place; a preset reached again while it is being expanded is a cycle.
@@ -103,7 +103,7 @@ pub const NOT_REGISTERED: &str = "not registered";
 
 /// One problem row — the row a launch refuses on or leaves out, so the problem list and the launch block come from the
 /// same rows. `item` = a
-/// library path, `engram/…` or `folder:<normalized path>` (the launch check adds `command-line:<backend word>` and
+/// library path, `built-in/…` or `folder:<normalized path>` (the launch check adds `command-line:<backend word>` and
 /// `working-folder:<path>` rows — `agent::launch::BlockReason`); `via` = the presets from the expansion start (for an
 /// agent, the attached preset) down to the one that lists the item — empty for an attached preset itself. A conflict
 /// carries every skill involved with its own chain. `reason.line` is a line of the referencing preset (`via.last()`; a row
@@ -122,7 +122,7 @@ pub struct Target {
     pub backend: Option<String>,
     /// The agent's mode; `None` with `backend: None`.
     pub mode: Option<AgentOutputFormat>,
-    /// Whether `engram/default` is attached (it expands first).
+    /// Whether `built-in/default` is attached (it expands first).
     pub default_preset: bool,
     /// The attached presets, in attach order.
     pub presets: Vec<AssetRef>,
@@ -1455,23 +1455,23 @@ mod tests {
     #[test]
     fn a_builtin_in_a_library_presets_presets_is_broken_but_an_agent_may_attach_it() {
         let dir = full();
-        let lib = library(&[("P.yaml", &preset("presets:\n  - engram/default\n"))]);
+        let lib = library(&[("P.yaml", &preset("presets:\n  - built-in/default\n"))]);
         let builtins = Builtins::new(Some(dir.path()), &lib.backends);
         let resolution = resolve_with(&lib, &builtins, &agent("claude", J, &["library/P.yaml"]));
         assert_eq!(
             resolution.problems,
             [BlockReason::Broken {
-                item: "engram/default".to_owned(),
+                item: "built-in/default".to_owned(),
                 via: via(&["library/P.yaml"]),
                 reason: reason(
                     BUILTIN_IN_LIBRARY_PRESET,
-                    json!({ "path": "engram/default" }),
+                    json!({ "path": "built-in/default" }),
                     Some(4)
                 ),
             }]
         );
         assert!(!resolution.include_priming);
-        let attached = resolve_with(&lib, &builtins, &agent("claude", J, &["engram/default"]));
+        let attached = resolve_with(&lib, &builtins, &agent("claude", J, &["built-in/default"]));
         assert!(attached.problems.is_empty(), "{:?}", attached.problems);
         assert!(attached.include_priming);
     }
@@ -1495,7 +1495,7 @@ mod tests {
             claude.raw_settings,
             [ResolvedSettings {
                 asset: AssetRef::BuiltIn(BuiltinId::DefaultSettings),
-                via: via(&["engram/default"]),
+                via: via(&["built-in/default"]),
                 value: json!({ "env": { "DISABLE_AUTOUPDATER": "1" } }),
                 line: Some(3),
             }]
@@ -1509,7 +1509,7 @@ mod tests {
 
     #[test]
     fn a_missing_builtin_folder_means_no_priming_and_no_block() {
-        let lib = library(&[("P.yaml", &preset("instructions:\n  - engram/priming\n"))]);
+        let lib = library(&[("P.yaml", &preset("instructions:\n  - built-in/priming\n"))]);
         let mut target = agent("claude", J, &["library/P.yaml"]);
         target.default_preset = true;
         let resolution = run(&lib, &target);
@@ -1522,7 +1522,7 @@ mod tests {
         };
         assert_eq!(
             resolution.notices,
-            [told("engram/default"), told("engram/priming")],
+            [told("built-in/default"), told("built-in/priming")],
             "each built-in reached, in expansion order"
         );
     }
@@ -1554,7 +1554,7 @@ mod tests {
             panic!("{:?}", resolution.notices)
         };
         assert_eq!(notice.code, BUILTIN_UNAVAILABLE);
-        assert_eq!(notice.args["path"], "engram/default");
+        assert_eq!(notice.args["path"], "built-in/default");
         let why = notice.args["why"].as_str().unwrap();
         assert!(why.starts_with("yaml-syntax: "), "{why}");
     }
@@ -1564,7 +1564,7 @@ mod tests {
         let dir = crate::builtin::tests::folder(&[
             (
                 crate::builtin::file_of(BuiltinId::DefaultPreset),
-                "kind: preset\nversion: 1\ninstructions:\n  - engram/priming\n",
+                "kind: preset\nversion: 1\ninstructions:\n  - built-in/priming\n",
             ),
             (
                 crate::builtin::file_of(BuiltinId::Priming),
@@ -1577,7 +1577,7 @@ mod tests {
         ]);
         let lib = library(&[(
             "P.yaml",
-            &preset("settings:\n  - engram/settings/default\ninstructions:\n  - engram/settings/default\n"),
+            &preset("settings:\n  - built-in/settings/default\ninstructions:\n  - built-in/settings/default\n"),
         )]);
         let builtins = Builtins::new(Some(dir.path()), &lib.backends);
         let mut unreached = agent("claude", J, &[]);
@@ -1587,10 +1587,14 @@ mod tests {
         assert!(resolution.notices.is_empty() && resolution.problems.is_empty());
         let twice = resolve_with(&lib, &builtins, &agent("claude", J, &["library/P.yaml"]));
         let told: Vec<&Value> = twice.notices.iter().map(|n| &n.args["path"]).collect();
-        assert_eq!(told, ["engram/settings/default"], "reached from two lists");
+        assert_eq!(
+            told,
+            ["built-in/settings/default"],
+            "reached from two lists"
+        );
         assert_eq!(
             problems(&twice.problems),
-            [row("engram/settings/default", WRONG_KIND)],
+            [row("built-in/settings/default", WRONG_KIND)],
             "the stand-in is a settings item, not an instruction"
         );
     }
@@ -2197,7 +2201,7 @@ mod tests {
             resolution.problems,
             [BlockReason::Missing {
                 item: "library/x.md".to_owned(),
-                via: via(&["engram/default"]),
+                via: via(&["built-in/default"]),
                 reason: reason(NOT_FOUND, json!({ "path": "library/x.md" }), Some(4)),
             }]
         );

@@ -52,7 +52,7 @@ use crate::validate::{check_settings, SettingsVerdict};
 /// racy rule).
 pub const RACY_WINDOW: Duration = Duration::from_secs(2);
 
-const SKILL_FILE: &str = "SKILL.md";
+pub(crate) const SKILL_FILE: &str = "SKILL.md";
 
 /// The marker and definition file of a hook folder.
 // ADR-0420
@@ -2210,7 +2210,7 @@ mod tests {
         lib.store.file("x.md", "x");
         lib.store.file(
             "p.yaml",
-            "kind: preset\nversion: 1\ninstructions:\n  - library/x.md\n  - engram/priming\n",
+            "kind: preset\nversion: 1\ninstructions:\n  - library/x.md\n  - built-in/priming\n",
         );
         lib.scan(None);
         let refs = |lib: &Lib, rel: &str| {

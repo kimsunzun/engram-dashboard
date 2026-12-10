@@ -128,7 +128,7 @@ fn cmp_number(a: &Number, b: &Number) -> Ordering {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceRef {
     /// Where the source comes from, in one of three forms: a library path from the root (`/`-separated), a built-in
-    /// `engram/…` reference, or for a folder entry `folder:` + the normalized absolute folder path (e.g.
+    /// `built-in/…` reference, or for a folder entry `folder:` + the normalized absolute folder path (e.g.
     /// `folder:D:\rules\company`) — then [`SourceRef::file`] is the instruction file chosen inside that folder.
     /// A `folder:` string must not be matched against a library path (a folder inside the library is still a folder).
     // ADR-0341
@@ -448,7 +448,7 @@ pub const FOLDER_LISTING_SKIPPED: &str = "folder-listing-skipped";
 const FOLDER_LISTING_SKIPPED_NAMED: usize = 3;
 
 /// Notice code: a built-in asset could not be read, so the resolution applied an empty stand-in for it. `args` =
-/// `{path, why}` — `path` = the built-in's spelling (`engram/default`), `why` = why it could not be read.
+/// `{path, why}` — `path` = the built-in's spelling (`built-in/default`), `why` = why it could not be read.
 // ADR-0361
 // ADR-0364
 pub const BUILTIN_UNAVAILABLE: &str = "builtin-unavailable";
@@ -671,7 +671,7 @@ fn own_wording(notice: &Notice) -> Option<String> {
             let path = escape_controls(args.get("path")?.as_str()?);
             let why = escape_controls(args.get("why")?.as_str()?);
             Some(format!(
-                "Notice: could not read built-in {path}; applied it with empty content. Reason: {why}"
+                "Notice: could not read the built-in item {path}; applied it with empty content. Reason: {why}"
             ))
         }
         MISSING_ITEM_SKIPPED => {
@@ -2625,12 +2625,12 @@ mod tests {
     fn the_builtin_unavailable_notice_gives_its_own_wording_and_falls_back_on_another_shape() {
         for (args, text) in [
             (
-                json!({ "path": "engram/default", "why": "yaml-syntax: bad" }),
-                "Notice: could not read built-in engram/default; applied it with empty content. Reason: yaml-syntax: bad",
+                json!({ "path": "built-in/default", "why": "yaml-syntax: bad" }),
+                "Notice: could not read the built-in item built-in/default; applied it with empty content. Reason: yaml-syntax: bad",
             ),
             (
-                json!({ "path": "engram/priming", "why": "a\nb\u{1b}" }),
-                "Notice: could not read built-in engram/priming; applied it with empty content. Reason: a\\nb\\u{1b}",
+                json!({ "path": "built-in/priming", "why": "a\nb\u{1b}" }),
+                "Notice: could not read the built-in item built-in/priming; applied it with empty content. Reason: a\\nb\\u{1b}",
             ),
         ] {
             let rendered = notice_text(&reason(BUILTIN_UNAVAILABLE, args.clone(), None));
@@ -2638,11 +2638,11 @@ mod tests {
             assert_eq!(rendered, text, "{args}");
         }
         for args in [
-            json!({ "path": "engram/default" }),
+            json!({ "path": "built-in/default" }),
             json!({ "why": "no `kind`" }),
-            json!({ "path": "engram/default", "why": 1 }),
-            json!({ "path": ["engram/default"], "why": "x" }),
-            json!("engram/default"),
+            json!({ "path": "built-in/default", "why": 1 }),
+            json!({ "path": ["built-in/default"], "why": "x" }),
+            json!("built-in/default"),
         ] {
             let text = notice_text(&reason(BUILTIN_UNAVAILABLE, args.clone(), None));
             assert!(

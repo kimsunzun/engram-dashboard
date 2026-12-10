@@ -7,7 +7,7 @@ import type { ReasonRow } from "./ReasonRow";
  */
 export type ListRow = { 
 /**
- * Library path, starting with its mount's name (a skill or a hook: its folder; a built-in: `engram/…`).
+ * Library path, starting with its mount's name (a skill or a hook: its folder; a built-in: `built-in/…`).
  */
 path: string, 
 /**
@@ -26,7 +26,7 @@ name: string,
 state?: ReasonRow | null, 
 /**
  * Presets that reach it plus agents that attach it. A built-in counts only the Default slot: the agents whose
- * Default slot is on for `engram/default`, 0 for every other built-in.
+ * Default slot is on for `built-in/default`, 0 for every other built-in.
  */
 references: number, 
 /**

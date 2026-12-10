@@ -268,7 +268,7 @@ data_dir is the ENGRAM_DATA_DIR path if that env var is non-empty. Otherwise it 
 ## library
 {tool} library — the library: instruction, skill, hook, settings and preset files in the library's mounts, and the presets attached to agents. When an agent starts, it gets what its attached presets list.
 
-The library is one tree of mounts: a mount is a folder registered under a name (the first start registers default_library). An item is named by its path from the top, starting with its mount's name, with / (default_library/rules/style.md · team/skills/review · default_library/web.yaml); a preset may list items of any mount. The top holds only the mounts — nothing is created there (virtual-root-read-only). The built-in read-only mount engram holds engram/default (the Default preset — the priming and the default settings, on for every new agent) · engram/priming · engram/settings/default; they cannot be edited, and the old spelling engram:/… is refused.
+The library is one tree of mounts: a mount is a folder registered under a name (the first start registers default_library). An item is named by its path from the top, starting with its mount's name, with / (default_library/rules/style.md · team/skills/review · default_library/web.yaml); a preset may list items of any mount. The top holds only the mounts — nothing is created there (virtual-root-read-only). The built-in read-only mount built-in holds built-in/default (the Default preset — the priming and the default settings, on for every new agent) · built-in/priming · built-in/settings/default; they cannot be edited, and the old spelling engram:/… is refused.
 
   instruction   a .md file. Its text goes into the agent instructions
   skill         a folder holding SKILL.md
@@ -310,9 +310,9 @@ An edit through Engram rewrites the whole preset file — hand-written comments 
 Where <path> appears below, give a library path; <list> is a JSON array of strings (["default_library/rules/style.md"]). One command's arguments and reply: {tool} commands <name>.
 
   {tool} library.status
-      The library's mounts now (name · path · state each, the built-in engram last), config and root_generation. A mount's state is ok · missing (not there, or not a folder) · unreadable (there but could not be read, did not answer, or overlaps another mount); state_why says why. config unsaved = a mount change is live but library.json is not saved
+      The library's mounts now (name · path · state each, the built-in mount built-in last; writable false = Engram does not write into it), config and root_generation. A mount's state is ok · missing (not there, or not a folder) · unreadable (there but could not be read, did not answer, or overlaps another mount); state_why says why. config unsaved = a mount change is live but library.json is not saved
   {tool} library.addMount --name <mount name> --path <absolute folder> [--create true]
-      Registers that folder as a mount (create makes the folder first); nothing is copied or moved. A mount name is one path segment: no / \ :, no leading ., at most 64 characters, not engram. Replies like library.status plus already_pointing (references that already named it and now resolve into it)
+      Registers that folder as a mount (create makes the folder first); nothing is copied or moved. A mount name is one path segment: no / \ :, no leading ., at most 64 characters, not built-in (any case). Replies like library.status plus already_pointing (references that already named it and now resolve into it)
   {tool} library.removeMount --mount <mount name>
       Unregisters a mount; no file is touched. References to it read as absent (library-unavailable, not registered) until it is added back. Replies like library.status plus now_absent and outcome
   {tool} library.relocateMount --mount <mount name> --path <absolute folder> [--create true]
@@ -320,9 +320,9 @@ Where <path> appears below, give a library path; <list> is a JSON array of strin
   {tool} library.renameMount --mount <mount name> --to <new name> [--yes true --root_generation <n> --plan_digest <digest>]
       Renames a mount and re-points every reference to it — in the preset files of every mount, then in agents. Two calls when files change or references stay unread (below)
   {tool} library.folders
-      Every folder, flat. A skill folder is marked skill, a hook folder hook; a mount carries its state. The folders of a mount that cannot be read are left out, and the mount is named in unavailable — except the built-in engram, whose folders stay even when it is named there
+      Every folder, flat. A skill folder is marked skill, a hook folder hook; a mount carries its state. The folders of a mount that cannot be read are left out, and the mount is named in unavailable — except the built-in mount, whose folders stay even when it is named there
   {tool} library.list [--folder <path>] [--query <text>] [--kinds <JSON array of Instruction|Skill|SkillFile|Hook|HookFile|Settings|Preset>]
-      The items directly in that folder (a skill or hook folder is one item) and its other subfolders, not what lies deeper (folder omitted = the top: the mounts, each with its state), or with query the items anywhere below it whose name or description matches — over the whole library it skips the mounts that cannot be read and names them in unavailable (the built-in engram's rows still come, as stand-ins, even when it is named there). Per row path · kind · name · description · state (why the file is broken, null if it reads)
+      The items directly in that folder (a skill or hook folder is one item) and its other subfolders, not what lies deeper (folder omitted = the top: the mounts, each with its state), or with query the items anywhere below it whose name or description matches — over the whole library it skips the mounts that cannot be read and names them in unavailable (the built-in mount's rows still come, as stand-ins, even when it is named there). Per row path · kind · name · description · state (why the file is broken, null if it reads)
   {tool} library.read --path <path>
       One item: its file on disk, the presets and agents that reach it, an excerpt
   {tool} library.referenceGraph [--target <agent>] [--item <path or name>]
@@ -330,8 +330,8 @@ Where <path> appears below, give a library path; <list> is a JSON array of strin
   {tool} library.refresh [--folder <path>]
       Reads the files again — use it after changing library files outside Engram
   {tool} library.newFolder --name <name> --parent <path>
-  {tool} library.newFile --name <name> --kind <Markdown|Settings|Preset> --folder <path>
-      Creates an empty folder, or a file from a template, inside a mount and replies its path. A taken name is CONFLICT name-exists, nothing replaced
+  {tool} library.newFile --name <name> --kind <Markdown|Settings|Preset|Hook> --folder <path>
+      Creates an empty folder, or a file from a template, inside a mount and replies its path. A taken name is CONFLICT name-exists, nothing replaced. Hook: --name hooks.json in a folder below a mount's top; it holds {"hooks": {}} and makes that folder a hook — a mount's top, a folder holding SKILL.md, or another name is INVALID_ARGUMENT item-path-invalid (args.args.why says which)
   {tool} library.relink --from <path> --to <path>
       Points every preset and agent that names from at to — the fix after an item was moved or renamed outside Engram (when from is missing, the other missing items of its folder found by name in the folder of to are fixed too; more counts them). If stopped comes back, clear its cause and run the same relink again
 
@@ -352,7 +352,7 @@ To have unread files rewritten too, wait until their mount reads ok (library.sta
   {tool} library.rename --path <path> --name <new name>
       Renames it in its folder (a case-only rename too) and replies like library.move. A taken name is conflict name-exists, nothing replaced
   {tool} library.copy --paths <list> --to_folder <path> [--on_conflict <Overwrite|Skip|KeepBoth>]
-      Copies the items there (an engram item too); a copy into its own folder is named a - Copy.md, then a - Copy (2).md … Nothing refers to a copy, so no reference changes
+      Copies the items there (a built-in item too); a copy into its own folder is named a - Copy.md, then a - Copy (2).md … Nothing refers to a copy, so no reference changes
   {tool} library.delete --paths <list>
       Moves the items into their mount's trash; when presets or agents refer to them it asks first (below)
   {tool} library.listTrash
@@ -368,7 +368,7 @@ A file command can take long (a copy across volumes). If {tool} prints CONNECT_F
 
 Emptying the trash and deleting for good are done by the user in the library screen.
 
-  {tool} preset.get --path <path|engram/default>
+  {tool} preset.get --path <path|built-in/default>
       The lists, each entry with its state, folders, conflicts, problems, rev and how many agents attach it
   {tool} preset.add --path <path> (--items <list> [--backend <claude|codex>] | --folders <list>) [--after <entry>]
       Adds after that entry (at the end if omitted). Adds what it can: each item it could not add is in skipped with its code and args. One bad folder refuses the whole call
@@ -387,9 +387,9 @@ Emptying the trash and deleting for good are done by the user in the library scr
   {tool} agent.presets --target <name|id>
       The agent's presets: default_preset (the Default slot), presets in call order, base_rev, and the folders, conflicts, problems and notices a start would meet. A start leaves out the items that are not found; a folder entry or a mount it cannot read stops it
   {tool} agent.attachPreset --target <name|id> --presets <list> [--after <preset>]
-      Attaches what it can; each one it could not attach is in skipped. engram/default turns the Default slot on
+      Attaches what it can; each one it could not attach is in skipped. built-in/default turns the Default slot on
   {tool} agent.detachPreset --target <name|id> --presets <list> [--yes true]
-      engram/default turns the Default slot off, only with yes
+      built-in/default turns the Default slot off, only with yes
   {tool} agent.reorderPresets --target <name|id> --order <list> --base_rev <base_rev>
       order = every preset agent.presets shows, each once
   {tool} agent.new --backend <claude|codex> --cwd <folder> --presets <list>

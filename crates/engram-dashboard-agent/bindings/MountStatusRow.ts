@@ -5,7 +5,7 @@
  */
 export type MountStatusRow = { name: string, 
 /**
- * The folder it maps to (the built-in `engram`: the install's built-in folder, empty when there is none).
+ * The folder it maps to (the built-in `built-in`: the install's built-in folder, empty when there is none).
  */
 path: string, 
 /**
@@ -13,9 +13,14 @@ path: string,
  */
 default: boolean, 
 /**
- * The built-in read-only mount `engram`.
+ * The built-in read-only mount `built-in`.
  */
 builtin: boolean, 
+/**
+ * Library writes may go into it: `false` for the built-in, `true` for a user mount (a write can still be
+ * refused — by its state or by the disk).
+ */
+writable: boolean, 
 /**
  * `ok` | `missing` (not there or not a folder — its items read as absent) | `unreadable` (there but cannot be
  * read, did not answer, or overlaps an earlier mount — a launch reaching it is refused); a user mount's is

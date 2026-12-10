@@ -621,8 +621,8 @@ mod tests {
             doc(json!([{ "name": 7, "path": path }])),
             doc(json!([{ "name": "a/b", "path": path }])),
             doc(json!([{ "name": ".trash", "path": path }])),
-            doc(json!([{ "name": "engram", "path": path }])),
-            doc(json!([{ "name": "Engram", "path": path }])),
+            doc(json!([{ "name": "built-in", "path": path }])),
+            doc(json!([{ "name": "Built-In", "path": path }])),
             doc(json!([{ "name": "x".repeat(65), "path": path }])),
             doc(json!([{ "name": "team", "path": path }, { "name": "team", "path": "default" }])),
         ];

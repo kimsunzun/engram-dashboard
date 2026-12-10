@@ -1196,9 +1196,9 @@ mod tests {
             );
         }
         for (from, to) in [
-            ("engram/default", "library/new/a.md"),
-            ("library/old/a.md", "engram/priming"),
-            ("library/old/a.md", "engram/settings/x.md"),
+            ("built-in/default", "library/new/a.md"),
+            ("library/old/a.md", "built-in/priming"),
+            ("library/old/a.md", "built-in/settings/x.md"),
         ] {
             assert_eq!(
                 code(w.relink(from, to)),

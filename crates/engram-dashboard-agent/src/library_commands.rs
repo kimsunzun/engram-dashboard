@@ -130,7 +130,7 @@ pub struct LibraryReadView {
 /// What `preset.add` / `preset.remove` name — items or folders, never both in one call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PresetEntries {
-    /// Reference spellings (a library path or `engram/…`), as typed.
+    /// Reference spellings (a library path or `built-in/…`), as typed.
     Items(Vec<String>),
     /// Folder spellings, as typed.
     Folders(Vec<String>),
@@ -391,7 +391,7 @@ pub trait LibraryCommandHost: Send + Sync {
         to: &str,
         root_generation: Option<u64>,
     ) -> Result<LibraryRelinkOk, PortRefusal>;
-    /// `path` = a library path or a built-in (`engram/…`).
+    /// `path` = a library path or a built-in (`built-in/…`).
     fn preset_get(&self, path: &str) -> Result<PresetView, PortRefusal>;
     fn preset_check(
         &self,
@@ -2540,11 +2540,11 @@ mod tests {
             "daemon_id": "d1",
             "mounts": [
                 {
-                    "name": "library", "path": "C:/lib", "default": true, "builtin": false,
+                    "name": "library", "path": "C:/lib", "default": true, "builtin": false, "writable": true,
                     "state": "missing", "state_why": "the stat timed out",
                 },
                 {
-                    "name": "engram", "path": "C:/dist/builtin", "default": false, "builtin": true,
+                    "name": "built-in", "path": "C:/dist/builtin", "default": false, "builtin": true, "writable": false,
                     "state": "ok", "state_why": null,
                 },
             ],
@@ -2712,6 +2712,15 @@ mod tests {
                 json!("team/p.yaml"),
                 "new_file",
                 json!({ "folder": "team", "name": "p", "kind": "Preset", "root_generation": null }),
+            ),
+            (
+                "library.newFile",
+                json!({ "folder": "team/notify", "name": "hooks.json", "kind": "Hook" }),
+                json!("team/notify/hooks.json"),
+                "new_file",
+                json!({
+                    "folder": "team/notify", "name": "hooks.json", "kind": "Hook", "root_generation": null,
+                }),
             ),
             (
                 "library.relink",
@@ -3048,7 +3057,7 @@ mod tests {
                 { "id": "library/p.yaml", "kind": "Preset", "name": "p.yaml", "mount": "library", "builtin": null,
                   "rev": "r1", "problem": { "code": "yaml-syntax", "args": { "why": null }, "line": null },
                   "used": true },
-                { "id": "engram/priming", "kind": "Instruction", "name": "priming", "mount": "engram",
+                { "id": "built-in/priming", "kind": "Instruction", "name": "priming", "mount": "built-in",
                   "builtin": true, "rev": null, "problem": null, "used": true },
                 { "id": "library/gone.md", "kind": "Missing", "name": "gone.md", "mount": "library",
                   "builtin": null, "rev": null, "problem": null, "used": true },
@@ -3056,7 +3065,7 @@ mod tests {
             "edges": [
                 { "from": agent_node_id(agent), "to": "library/p.yaml", "via": "attach", "backend": null,
                   "problem": null },
-                { "from": "library/p.yaml", "to": "engram/priming", "via": "item", "backend": "codex",
+                { "from": "library/p.yaml", "to": "built-in/priming", "via": "item", "backend": "codex",
                   "problem": null },
                 { "from": "library/p.yaml", "to": "library/gone.md", "via": "item", "backend": null,
                   "problem": { "code": "not-found", "args": { "path": "library/gone.md" }, "line": 5 } },
@@ -3120,14 +3129,14 @@ mod tests {
                     { "id": agent_node_id(bob), "kind": "Agent", "name": "bob" },
                     { "id": "library/p.yaml", "kind": "Preset", "name": "p.yaml", "mount": "library", "rev": "r1",
                       "problem": { "code": "yaml-syntax", "args": { "why": null } }, "used": true },
-                    { "id": "engram/priming", "kind": "Instruction", "name": "priming", "mount": "engram",
+                    { "id": "built-in/priming", "kind": "Instruction", "name": "priming", "mount": "built-in",
                       "builtin": true, "used": true },
                     { "id": "library/gone.md", "kind": "Missing", "name": "gone.md", "mount": "library",
                       "used": true },
                 ],
                 "edges": [
                     { "from": agent_node_id(bob), "to": "library/p.yaml", "via": "attach" },
-                    { "from": "library/p.yaml", "to": "engram/priming", "via": "item", "backend": "codex" },
+                    { "from": "library/p.yaml", "to": "built-in/priming", "via": "item", "backend": "codex" },
                     { "from": "library/p.yaml", "to": "library/gone.md", "via": "item",
                       "problem": { "code": "not-found", "args": { "path": "library/gone.md" }, "line": 5 } },
                 ],
@@ -3412,7 +3421,7 @@ mod tests {
             }],
             "notices": [{
                 "code": "builtin-unavailable",
-                "args": { "path": "engram/default", "why": "w" },
+                "args": { "path": "built-in/default", "why": "w" },
                 "line": null,
                 "text": "t",
             }],
@@ -3446,10 +3455,10 @@ mod tests {
         let cases: Vec<(&str, Value, Value, &str, Value)> = vec![
             (
                 "preset.get",
-                json!({ "path": "engram/default" }),
+                json!({ "path": "built-in/default" }),
                 preset_view(),
                 "preset_get",
-                json!({ "path": "engram/default" }),
+                json!({ "path": "built-in/default" }),
             ),
             (
                 "preset.check",
@@ -4087,11 +4096,11 @@ mod tests {
             ),
             (
                 "agent.detachPreset",
-                json!({ "target": "bob", "presets": ["engram/default"] }),
+                json!({ "target": "bob", "presets": ["built-in/default"] }),
                 port_view(bob),
                 "detach_preset",
                 json!({
-                    "agent": bob, "presets": ["engram/default"], "yes": false, "root_generation": null,
+                    "agent": bob, "presets": ["built-in/default"], "yes": false, "root_generation": null,
                 }),
             ),
             (
@@ -4237,7 +4246,7 @@ mod tests {
         let cases = [
             (
                 "agent.detachPreset",
-                json!({ "target": "bob", "presets": ["engram/default"] }),
+                json!({ "target": "bob", "presets": ["built-in/default"] }),
                 refused(
                     PortClass::Conflict,
                     "default-preset-detach",
@@ -4403,11 +4412,11 @@ mod tests {
             ),
             (
                 "library.copy",
-                json!({ "paths": ["engram/default"], "to_folder": "library" }),
+                json!({ "paths": ["built-in/default"], "to_folder": "library" }),
                 json!({ "items": [] }),
                 "copy_items",
                 json!({
-                    "paths": ["engram/default"], "to_folder": "library", "on_conflict": null,
+                    "paths": ["built-in/default"], "to_folder": "library", "on_conflict": null,
                     "root_generation": null,
                 }),
             ),

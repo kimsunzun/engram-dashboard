@@ -51,7 +51,7 @@
 //! The library is one virtual root whose top holds named mounts, each mapped to a folder (`mounts.rs` — ADR-0396 ·
 //! ADR-0400). Every path the service takes, keeps or answers is virtual (`<mount>/…`); it is joined to a mount's folder
 //! only at the disk boundary, through `mounts.rs`, and a path whose first name names no registered mount reads as
-//! absent. The built-in mount `engram` is always present and read-only: `list`, `folders` and `read` answer it from the
+//! absent. The built-in mount `built-in` is always present and read-only: `list`, `folders` and `read` answer it from the
 //! built-ins (`builtin.rs`), never from the catalog or a walk, and a write into it refuses [`MOUNT_READ_ONLY`]
 //! (ADR-0400 decision 20). A computation that resolves judges each mount it reaches on its own (`resolve.rs` ·
 //! `read_states` — ADR-0400 decision 19); what it stats or reads ahead of resolving follows references by the
@@ -275,7 +275,7 @@ pub const LISTING_UNANSWERED: &str = "the bounded listing gave no answer";
 // ADR-0377
 pub const ROOT_GENERATION_STALE: &str = "root-generation-stale";
 
-/// The code of a write into the built-in mount `engram` — it is read-only (`args` = `{mount, path}`).
+/// The code of a write into the built-in mount `built-in` — it is read-only (`args` = `{mount, path}`).
 // ADR-0400 decision 20
 pub const MOUNT_READ_ONLY: &str = "mount-read-only";
 
@@ -502,7 +502,7 @@ impl Drop for JudgementRun<'_> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryStatus {
     pub daemon_id: String,
-    /// Every mount: the registered ones in list order, then the built-in `engram`.
+    /// Every mount: the registered ones in list order, then the built-in `built-in`.
     pub mounts: Vec<MountRow>,
     pub config: ConfigHealth,
     /// The default place.
@@ -519,7 +519,7 @@ pub struct MountRow {
     pub folder: PathBuf,
     /// Its folder is the default place — stored as `"default"`.
     pub default: bool,
-    /// The built-in mount `engram`.
+    /// The built-in mount `built-in`.
     pub builtin: bool,
     /// Its folder's stat now (a mount held as overlapping another: unreadable, naming it); the built-in's as read at
     /// start.
@@ -584,7 +584,7 @@ pub enum FirstStart {
 /// The answer of [`LibraryService::folders`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoldersAnswer {
-    /// Every mount's top (the built-in `engram` included), then every folder of the mounts that can be read and the
+    /// Every mount's top (the built-in `built-in` included), then every folder of the mounts that can be read and the
     /// built-in's virtual folders, by path; a skill folder and a hook folder are marked.
     pub folders: Vec<FolderNode>,
     /// The mounts that cannot be read: a library mount's folders were left out; the built-in mount keeps its virtual
@@ -606,7 +606,7 @@ pub struct FolderNode {
 }
 
 /// A mount a whole-tree answer names because its items cannot be read, with the state it was last seen in — a library
-/// mount (its items left out) or the built-in mount `engram` with no built-in folder (its rows stay, as stand-ins).
+/// mount (its items left out) or the built-in mount `built-in` with no built-in folder (its rows stay, as stand-ins).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnavailableMount {
     /// The mount's name — [`BUILTIN_MOUNT`] for the built-in, which no [`MountName`] can hold.
@@ -649,7 +649,7 @@ struct Want {
 pub struct ListAnswer {
     pub folder: Option<LibPath>,
     /// The items directly in the folder, by path — a skill folder is an item (kind = skill), a built-in is an item of
-    /// the mount `engram`; with a query, every matching item below it.
+    /// the mount `built-in`; with a query, every matching item below it.
     pub rows: Vec<ListRow>,
     /// The plain folders directly in the folder (not skill folders), by path; none with a query.
     pub folders: Vec<FolderRow>,
@@ -787,7 +787,7 @@ impl LibraryService {
 
     /// The built-in priming text read when the service was made — what a launch whose plan includes the priming merges
     /// in first. Empty for its stand-in; then no plan includes it, and the launch check tells `builtin-unavailable` when
-    /// the preset reaches `engram/priming` (a preset that does not list it includes no priming and tells nothing).
+    /// the preset reaches `built-in/priming` (a preset that does not list it includes no priming and tells nothing).
     pub fn builtin_priming_text(&self) -> &str {
         self.builtins.priming_text()
     }
@@ -1241,9 +1241,9 @@ impl LibraryService {
     /// are read once at start — and answers that as its one error, with nothing walked (ADR-0400 decision 20).
     pub fn refresh(&self, folder: Option<&LibPath>) -> RefreshReport {
         if folder.is_some_and(in_builtin) {
-            return failed(format!(
-                "the built-in mount {BUILTIN_MOUNT} is not scanned: its files are read once at start"
-            ));
+            return failed(
+                "the built-in mount is not scanned: its files are read once at start".to_owned(),
+            );
         }
         match self.gate.refresh(
             folder,
@@ -1482,7 +1482,7 @@ impl LibraryService {
         }
     }
 
-    /// Every mount now — the registered ones in list order, then the built-in `engram` — with `library.json`'s state
+    /// Every mount now — the registered ones in list order, then the built-in `built-in` — with `library.json`'s state
     /// and the root generation. The registered mounts' folders are stat'ed in one batch on one read budget outside every
     /// lock (a mount held as overlapping answers that); they and the root generation are read in one read lock.
     // ADR-0400 decision 7
@@ -1593,7 +1593,7 @@ impl LibraryService {
     /// `unsaved` and its last saved list still names it repeats a removal whose save failed (ADR-0400 decision 14). The
     /// mount-change mutex is held across the change and the save that follows it.
     ///
-    /// Refusals: the built-in `engram` `Conflict` · [`MOUNT_READ_ONLY`]; another name the rules refuse `InvalidArgument`
+    /// Refusals: the built-in `built-in` `Conflict` · [`MOUNT_READ_ONLY`]; another name the rules refuse `InvalidArgument`
     /// · [`MOUNT_NAME_INVALID`]; a read-only `library.json` `Unavailable` · [`LIBRARY_CONFIG_READ_ONLY`]; a name not
     /// registered (outside that repeat) `NotFound` · [`MOUNT_NOT_FOUND`]; a save refused or failed after the change
     /// `Unavailable` · [`LIBRARY_CONFIG_WRITE_FAILED`]; the load-time judgement unfinished as for
@@ -1648,7 +1648,7 @@ impl LibraryService {
 
     /// Re-points the mount `mount` at the folder `path` under the same name (ADR-0400 decision 13), creating it first
     /// when `create`; references do not change. The order and the refusals are [`LibraryService::add_mount`]'s, except
-    /// that the mount must be registered (`NotFound` · [`MOUNT_NOT_FOUND`]), the built-in `engram` refuses `Conflict` ·
+    /// that the mount must be registered (`NotFound` · [`MOUNT_NOT_FOUND`]), the built-in `built-in` refuses `Conflict` ·
     /// [`MOUNT_READ_ONLY`], the overlap is judged against every other mount, and the mount
     /// already at that folder is a repeat (nothing changes but the save) unless it is held as overlapping another one
     /// at load — then it is judged and walked again. The relocated mount is walked and replaces its range.
@@ -1701,7 +1701,7 @@ impl LibraryService {
         Ok(self.status())
     }
 
-    /// The mount name a remove, relocate or rename names: the built-in `engram` refuses `Conflict` · [`MOUNT_READ_ONLY`]
+    /// The mount name a remove, relocate or rename names: the built-in `built-in` refuses `Conflict` · [`MOUNT_READ_ONLY`]
     /// (ADR-0400 decision 20), another name the rules refuse `InvalidArgument` · [`MOUNT_NAME_INVALID`].
     fn named_mount(&self, text: &str) -> Result<MountName, LibraryRefusal> {
         if is_builtin(text) {
@@ -2097,7 +2097,7 @@ impl LibraryService {
     }
 
     /// The whole folder tree, by path: each registered mount's top with its last known state (no fresh stat) and the
-    /// built-in mount `engram` (always `Ok`), every folder the catalog holds plus every skill and hook folder of the mounts
+    /// built-in mount `built-in` (always `Ok`), every folder the catalog holds plus every skill and hook folder of the mounts
     /// that can be read, and the built-in's virtual folders; a skill folder and a hook folder are marked.
     /// The mounts that cannot be read are named in `unavailable` and their folders left out — the answer is partial,
     /// never a refusal for them (ADR-0400 decision 6). After the first-scan entrance (its failure `Unavailable` ·
@@ -2595,7 +2595,7 @@ fn parent_of(inside: &str) -> &str {
     inside.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
-/// The built-in mount's virtual folders below its top (`engram/settings`), each once, by path — the folders the
+/// The built-in mount's virtual folders below its top (`built-in/settings`), each once, by path — the folders the
 /// built-ins' paths lie in.
 // ADR-0400 decision 20
 fn builtin_folders() -> Vec<LibPath> {
@@ -3767,8 +3767,8 @@ mod tests {
             top.folders,
             [
                 FolderRow {
-                    path: "engram".to_owned(),
-                    name: "engram".to_owned(),
+                    path: "built-in".to_owned(),
+                    name: "built-in".to_owned(),
                     mount_state: Some(no_builtin_folder()),
                 },
                 FolderRow {
@@ -3890,7 +3890,7 @@ mod tests {
         store.mem("/team").file("rules/a.md", "theirs");
         let top = svc.list(None).unwrap();
         assert!(top.rows.is_empty());
-        assert_eq!(folder_paths(&top), ["engram", "library", "team"]);
+        assert_eq!(folder_paths(&top), ["built-in", "library", "team"]);
         assert_eq!(
             store.scans(),
             [scan("/lib", None), scan("/team", None)],
@@ -3947,7 +3947,7 @@ mod tests {
         assert_eq!(
             states(&top),
             [
-                ("engram".to_owned(), Some(no_builtin_folder())),
+                ("built-in".to_owned(), Some(no_builtin_folder())),
                 ("library".to_owned(), Some(MountState::Ok)),
                 ("team".to_owned(), Some(missing.clone()))
             ]
@@ -4995,35 +4995,35 @@ mod tests {
             query: Some(text.to_owned()),
             ..ListFilter::default()
         };
-        for top in ["engram", "Engram", "ENGRAM"] {
+        for top in ["built-in", "Built-In", "BUILT-IN"] {
             let listed = svc.list(Some(&lp(top))).unwrap();
             assert_eq!(
                 paths(&listed),
-                ["engram/default", "engram/priming"],
+                ["built-in/default", "built-in/priming"],
                 "{top}"
             );
-            assert_eq!(folder_paths(&listed), ["engram/settings"], "{top}");
+            assert_eq!(folder_paths(&listed), ["built-in/settings"], "{top}");
             let settings = svc.list(Some(&lp(&format!("{top}/settings")))).unwrap();
-            assert_eq!(paths(&settings), ["engram/settings/default"], "{top}");
+            assert_eq!(paths(&settings), ["built-in/settings/default"], "{top}");
             let found = svc.list_with(Some(&lp(top)), &query("default")).unwrap();
             assert_eq!(
                 paths(&found),
-                ["engram/default", "engram/settings/default"],
+                ["built-in/default", "built-in/settings/default"],
                 "{top}"
             );
             let below = svc
                 .list_with(Some(&lp(&format!("{top}/settings"))), &query("default"))
                 .unwrap();
-            assert_eq!(paths(&below), ["engram/settings/default"], "{top}");
+            assert_eq!(paths(&below), ["built-in/settings/default"], "{top}");
             let read = svc.read(&lp(&format!("{top}/settings/default"))).unwrap();
-            assert_eq!(read.row.path, "engram/settings/default", "{top}");
+            assert_eq!(read.row.path, "built-in/settings/default", "{top}");
         }
         // A query answers strictly below the folder asked, as in a library mount: a built-in's own path holds nothing.
         let own = svc
-            .list_with(Some(&lp("engram/default")), &query("default"))
+            .list_with(Some(&lp("built-in/default")), &query("default"))
             .unwrap();
         assert!(own.rows.is_empty(), "{:?}", own.rows);
-        for folder in ["engram/SETTINGS", "Engram/Settings"] {
+        for folder in ["built-in/SETTINGS", "Built-In/Settings"] {
             assert!(
                 svc.list(Some(&lp(folder))).unwrap().rows.is_empty(),
                 "{folder}"
@@ -5032,9 +5032,9 @@ mod tests {
             assert!(found.rows.is_empty(), "{folder}");
         }
         for path in [
-            "engram/SETTINGS/default",
-            "engram/Default",
-            "ENGRAM/Priming",
+            "built-in/SETTINGS/default",
+            "built-in/Default",
+            "BUILT-IN/Priming",
         ] {
             let (class, reason) = refused(svc.read(&lp(path)).unwrap_err());
             assert_eq!(
@@ -5047,7 +5047,7 @@ mod tests {
 
     // ADR-0400 decision 20: the built-in mount's row tells what its `read` does — with no built-in folder, or one none of
     //   whose files can be read (here missing), its `list` and `folders` row is unreadable, a whole-tree read names it
-    //   in `unavailable` and `read engram/…` refuses naming it, while its items stay listed as stand-ins; with the
+    //   in `unavailable` and `read built-in/…` refuses naming it, while its items stay listed as stand-ins; with the
     //   folder it is `Ok` and named nowhere.
     #[test]
     fn the_builtin_mount_row_is_unreadable_exactly_when_its_read_refuses() {
@@ -5095,16 +5095,19 @@ mod tests {
                     },
                 )
                 .unwrap();
-            assert_eq!(paths(&found), ["engram/default", "engram/settings/default"]);
+            assert_eq!(
+                paths(&found),
+                ["built-in/default", "built-in/settings/default"]
+            );
             assert_eq!(found.unavailable, unavailable);
-            let rows = svc.list(Some(&lp("engram"))).unwrap().rows;
+            let rows = svc.list(Some(&lp("built-in"))).unwrap().rows;
             assert_eq!(rows.len(), 2);
             assert_eq!(
                 rows.iter().all(|row| row.state.is_some()),
                 !readable,
                 "stand-ins exactly when the built-in folder cannot be read: {rows:?}"
             );
-            let read = svc.read(&lp("engram/priming"));
+            let read = svc.read(&lp("built-in/priming"));
             match readable {
                 false => {
                     let (class, reason) = refused(read.unwrap_err());
@@ -5124,7 +5127,7 @@ mod tests {
                         "{reason:?}"
                     );
                 }
-                true => assert_eq!(read.unwrap().row.path, "engram/priming"),
+                true => assert_eq!(read.unwrap().row.path, "built-in/priming"),
             }
         }
     }
@@ -5145,7 +5148,7 @@ mod tests {
         let svc = service_io(Some("/lib"), &store, Vec::new(), Some(dir.path()), io);
         let top = svc.list(None).unwrap();
         assert_eq!(top.folders[0].mount_state, Some(MountState::Ok));
-        let read = svc.read(&lp("engram/priming")).unwrap();
+        let read = svc.read(&lp("built-in/priming")).unwrap();
         assert!(read.row.state.is_some(), "the priming stands in");
     }
 
@@ -5167,17 +5170,17 @@ mod tests {
         );
         let svc = service_io(Some("/lib"), &store, Vec::new(), Some(dir.path()), io);
         let top = svc.list(None).unwrap();
-        let engram = top
+        let builtin = top
             .folders
             .iter()
             .find(|row| row.path == BUILTIN_MOUNT)
             .expect("the built-in mount row");
-        assert_eq!(engram.mount_state, Some(MountState::Ok));
+        assert_eq!(builtin.mount_state, Some(MountState::Ok));
         assert_eq!(
             mount_row(&svc.status(), BUILTIN_MOUNT).state,
             MountState::Ok
         );
-        let read = svc.read(&lp("engram/default")).unwrap();
+        let read = svc.read(&lp("built-in/default")).unwrap();
         assert!(
             read.row.state.is_some(),
             "the preset that does not parse shows its state"
@@ -5194,15 +5197,12 @@ mod tests {
         let (svc, store) = library();
         svc.first_scan_join().unwrap();
         let walked = store.scans().len();
-        for folder in ["engram", "Engram/settings"] {
+        for folder in ["built-in", "Built-In/settings"] {
             let report = svc.refresh(Some(&lp(folder)));
             let [(None, why)] = report.errors.as_slice() else {
                 panic!("{report:?}")
             };
-            assert!(
-                why.contains("built-in mount engram is not scanned"),
-                "{why}"
-            );
+            assert!(why.contains("the built-in mount is not scanned"), "{why}");
             assert_eq!(report.changed, 0);
         }
         assert_eq!(store.scans().len(), walked, "nothing walked");
@@ -5216,7 +5216,7 @@ mod tests {
         assert_eq!(svc.refresh(None), RefreshReport::default());
         let top = svc.list(None).unwrap();
         assert!(top.rows.is_empty(), "{top:?}");
-        assert_eq!(folder_paths(&top), ["engram"]);
+        assert_eq!(folder_paths(&top), ["built-in"]);
         assert!(svc.list(Some(&lp("library"))).unwrap().rows.is_empty());
         assert!(store.scans().is_empty());
     }
@@ -6515,7 +6515,7 @@ claude: {changed: true}
             },
             "the references already naming `team` outside it — `team`'s own preset does not count"
         );
-        assert_eq!(row_names(&added.status), ["library", "team", "engram"]);
+        assert_eq!(row_names(&added.status), ["library", "team", "built-in"]);
         assert_eq!(mount_row(&added.status, "team").state, MountState::Ok);
         assert_eq!(added.status.root_generation, ROOT_BASE + 1);
         assert_eq!(
@@ -6538,7 +6538,7 @@ claude: {changed: true}
         );
         assert_eq!(
             row_names(&disk.start().status()),
-            ["library", "team", "engram"],
+            ["library", "team", "built-in"],
             "the next start reads it"
         );
     }
@@ -6550,7 +6550,7 @@ claude: {changed: true}
         let doc = disk.mounts_doc(&[("library", "default")]);
         std::fs::write(disk.config_path(), &doc).unwrap();
         let svc = disk.start();
-        for name in ["", "a/b", ".hidden", "engram", "Engram", "CON"] {
+        for name in ["", "a/b", ".hidden", "built-in", "Built-In", "CON"] {
             let (class, reason) =
                 refused(svc.add_mount(name, &disk.at("lib2"), false).unwrap_err());
             assert_eq!(
@@ -6683,7 +6683,7 @@ claude: {changed: true}
         );
         let why = reason.args["why"].as_str().unwrap();
         assert!(why.contains("canonical path"), "{why}");
-        assert_eq!(row_names(&svc.status()), ["library", "engram"]);
+        assert_eq!(row_names(&svc.status()), ["library", "built-in"]);
         assert_eq!(svc.numbers().root, ROOT_BASE);
     }
 
@@ -6735,7 +6735,7 @@ claude: {changed: true}
         );
         assert_eq!(
             row_names(&svc.status()),
-            ["library", "engram"],
+            ["library", "built-in"],
             "nothing published"
         );
         assert_eq!(svc.numbers().root, ROOT_BASE, "no mount change ran");
@@ -6818,7 +6818,7 @@ claude: {changed: true}
                 agents: 1
             }
         );
-        assert_eq!(row_names(&removed.status), ["library", "engram"]);
+        assert_eq!(row_names(&removed.status), ["library", "built-in"]);
         assert_eq!(removed.status.root_generation, ROOT_BASE + 1);
         assert_eq!(svc.numbers().change, changes + 1);
         assert!(!has(&svc, "team/x.md"), "its range left the catalog");
@@ -6859,8 +6859,8 @@ claude: {changed: true}
         .unwrap();
         let svc = disk.start();
         for answer in [
-            svc.remove_mount("Engram").map(drop),
-            svc.relocate_mount("engram", &disk.at("lib2"), false)
+            svc.remove_mount("Built-In").map(drop),
+            svc.relocate_mount("built-in", &disk.at("lib2"), false)
                 .map(drop),
         ] {
             let (class, reason) = refused(answer.unwrap_err());
@@ -6971,7 +6971,7 @@ claude: {changed: true}
         write_failed(svc.add_mount("team", &disk.at("lib2"), false).unwrap_err());
         assert_eq!(
             row_names(&svc.status()),
-            ["library", "team", "engram"],
+            ["library", "team", "built-in"],
             "the add is live"
         );
         assert!(unsaved(&svc));
@@ -6982,7 +6982,7 @@ claude: {changed: true}
         );
         assert_eq!(
             row_names(&disk.start().status()),
-            ["library", "engram"],
+            ["library", "built-in"],
             "the next start follows the file that is left"
         );
         svc.config.fail_writes(None);
@@ -7018,7 +7018,7 @@ claude: {changed: true}
         write_failed(svc.remove_mount("team").unwrap_err());
         assert_eq!(
             row_names(&svc.status()),
-            ["library", "engram"],
+            ["library", "built-in"],
             "the removal is live"
         );
         let (class, reason) = refused(svc.remove_mount("teem").unwrap_err());
@@ -7064,7 +7064,7 @@ claude: {changed: true}
             matches!(&status.config, ConfigHealth::Unsaved { .. }),
             "the live state wins: {status:?}"
         );
-        assert_eq!(row_names(&status), ["team", "engram"], "the live mounts");
+        assert_eq!(row_names(&status), ["team", "built-in"], "the live mounts");
         let next = disk.start().status();
         assert_eq!(
             (next.mounts, next.config),
@@ -7168,7 +7168,7 @@ claude: {changed: true}
         let status = svc.status();
         assert_eq!(
             row_names(&status),
-            ["library", "inner", "engram"],
+            ["library", "inner", "built-in"],
             "kept registered"
         );
         let held = &mount_row(&status, "inner").state;
@@ -7351,7 +7351,7 @@ claude: {changed: true}
         let added = join(commands).unwrap();
         join(launch);
         join(reader);
-        assert_eq!(row_names(&added.status), ["inner", "engram"]);
+        assert_eq!(row_names(&added.status), ["inner", "built-in"]);
         assert_eq!(
             mount_row(&added.status, "inner").state,
             MountState::Ok,
@@ -8729,14 +8729,14 @@ claude: {changed: true}
             partial.unavailable,
             [
                 UnavailableMount {
+                    mount: BUILTIN_MOUNT.to_owned(),
+                    state: no_builtin_folder(),
+                },
+                UnavailableMount {
                     mount: MountName::first().as_str().to_owned(),
                     state: MountState::Unreadable {
                         why: io::Error::from(io::ErrorKind::PermissionDenied).to_string()
                     }
-                },
-                UnavailableMount {
-                    mount: BUILTIN_MOUNT.to_owned(),
-                    state: no_builtin_folder(),
                 },
             ],
             "a whole-tree read answers partially"
@@ -9060,8 +9060,8 @@ claude: {changed: true}
         assert_eq!(
             tree,
             [
-                ("engram", "engram", false),
-                ("engram/settings", "settings", false),
+                ("built-in", "built-in", false),
+                ("built-in/settings", "settings", false),
                 ("library", "library", false),
                 ("library/deep", "deep", false),
                 ("library/deep/er", "er", false),
@@ -9084,7 +9084,7 @@ claude: {changed: true}
             .into_iter()
             .map(|node| node.path)
             .collect();
-        assert_eq!(tree, ["engram", "engram/settings"]);
+        assert_eq!(tree, ["built-in", "built-in/settings"]);
         let (class, reason) = refused(svc.read(&lp("library/a.md")).unwrap_err());
         assert_eq!(
             (class, reason.code.as_str()),
@@ -9362,7 +9362,7 @@ claude: {changed: true}
                 .rename_mount("team", "shared", false, None, None)
                 .unwrap();
 
-            assert_eq!(row_names(&answer.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&answer.status), ["library", "shared", "built-in"]);
             assert_eq!(answer.status.root_generation, root + 1);
             assert_eq!(svc.change_number(), change + 1);
             assert!(answer.written.is_empty() && answer.stopped.is_none());
@@ -9494,7 +9494,7 @@ claude: {changed: true}
                 "{q}"
             );
             assert!(has(&svc, "shared/Q.yaml") && has(&svc, "shared/a.md"));
-            assert_eq!(row_names(&answer.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&answer.status), ["library", "shared", "built-in"]);
         }
 
         // ADR-0426: a rename that rewrites preset files and agents is one hold — one signal; its refusals before the hold
@@ -9623,10 +9623,10 @@ claude: {changed: true}
             let svc = started(disk.start());
             let root = svc.numbers().root;
             let cases = [
-                ("engram", "x", RefusalClass::Conflict, MOUNT_READ_ONLY),
+                ("built-in", "x", RefusalClass::Conflict, MOUNT_READ_ONLY),
                 (
                     "team",
-                    "engram",
+                    "built-in",
                     RefusalClass::InvalidArgument,
                     MOUNT_NAME_INVALID,
                 ),
@@ -9699,7 +9699,7 @@ claude: {changed: true}
                 )
                 .unwrap();
             assert_eq!(answer.already_pointing, Pointing::default());
-            assert_eq!(row_names(&answer.status), ["library", "Team", "engram"]);
+            assert_eq!(row_names(&answer.status), ["library", "Team", "built-in"]);
             assert_eq!(
                 text(&disk, "lib", "P.yaml"),
                 preset("instructions:\n- Team/a.md\n")
@@ -9738,7 +9738,7 @@ claude: {changed: true}
                 text(&disk, "lib", "P.yaml"),
                 preset("instructions:\n- team/a.md\n")
             );
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
             assert_eq!(svc.numbers().root, root);
         }
 
@@ -9773,7 +9773,7 @@ claude: {changed: true}
                 root + 1,
                 "raised before the agents"
             );
-            assert_eq!(row_names(&stopped.status), ["library", "team", "engram"]);
+            assert_eq!(row_names(&stopped.status), ["library", "team", "built-in"]);
             assert_eq!(presets_of(&svc, id), ["team/a.md"]);
 
             // The repeat with the tokens confirmed before the stop: the plan of what is left, nothing applied.
@@ -9793,7 +9793,7 @@ claude: {changed: true}
             assert_eq!(args["plan"]["unread"], json!([]));
             assert_eq!(args["plan"]["agents"].as_array().unwrap().len(), 1);
             assert_eq!(args["root_generation"], json!(root + 1));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
             assert_eq!(presets_of(&svc, id), ["team/a.md"]);
 
             // That plan confirmed with its own tokens finishes the rename.
@@ -9808,7 +9808,7 @@ claude: {changed: true}
                 .unwrap();
             assert!(done.stopped.is_none());
             assert!(done.written.is_empty());
-            assert_eq!(row_names(&done.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&done.status), ["library", "shared", "built-in"]);
             assert_eq!(presets_of(&svc, id), ["shared/a.md"]);
             assert!(has(&svc, "shared/Q.yaml"));
             assert_eq!(stored(&disk)[1].0, "shared", "saved");
@@ -9867,7 +9867,7 @@ claude: {changed: true}
             assert_eq!(skipped_rows(&done), [("zed/Z.yaml", LIBRARY_UNAVAILABLE)]);
             assert_eq!(
                 row_names(&done.status),
-                ["library", "shared", "zed", "engram"]
+                ["library", "shared", "zed", "built-in"]
             );
             assert_eq!(presets_of(&svc, id), ["shared/a.md"]);
             assert_eq!(
@@ -9917,7 +9917,7 @@ claude: {changed: true}
                 text(&disk, "lib", "P.yaml"),
                 preset("instructions:\n- shared/a.md\n")
             );
-            assert_eq!(row_names(&stopped.status), ["library", "team", "engram"]);
+            assert_eq!(row_names(&stopped.status), ["library", "team", "built-in"]);
             assert_eq!(stopped.status.root_generation, root, "not raised");
             assert!(
                 lock(&port.rewrites).is_empty(),
@@ -9948,7 +9948,7 @@ claude: {changed: true}
                 preset("instructions:\n- team/a.md\n- library/b.md\n"),
                 "nothing rewritten"
             );
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
 
             // That plan confirmed with its own tokens: the rename finishes and is saved.
             let done = svc
@@ -9962,7 +9962,7 @@ claude: {changed: true}
                 .unwrap();
             assert!(done.stopped.is_none());
             assert_eq!(done.written, ["shared/Q.yaml"]);
-            assert_eq!(row_names(&done.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&done.status), ["library", "shared", "built-in"]);
             assert_eq!(presets_of(&svc, id), ["shared/a.md"]);
             assert_eq!(done.status.config, ConfigHealth::Ok);
             assert_eq!(stored(&disk)[1].0, "shared", "saved");
@@ -9983,7 +9983,11 @@ claude: {changed: true}
             );
             assert_eq!(code, LIBRARY_CONFIG_WRITE_FAILED);
             let status = svc.status();
-            assert_eq!(row_names(&status), ["library", "shared", "engram"], "live");
+            assert_eq!(
+                row_names(&status),
+                ["library", "shared", "built-in"],
+                "live"
+            );
             assert!(matches!(status.config, ConfigHealth::Unsaved { .. }));
             let (_, code, _) = code_of(
                 svc.rename_mount("teem", "shared", false, None, None)
@@ -10098,7 +10102,10 @@ claude: {changed: true}
             wait_read_blocked(&svc, blocked + 3);
             release.send(()).unwrap();
             let renamed = join(rename).unwrap();
-            assert_eq!(row_names(&renamed.status), ["library", "shared", "engram"]);
+            assert_eq!(
+                row_names(&renamed.status),
+                ["library", "shared", "built-in"]
+            );
             for (what, refusal) in [
                 ("attach", join(stale_attach).err()),
                 ("add", join(stale_add).err()),
@@ -10276,7 +10283,7 @@ claude: {changed: true}
             );
             assert_eq!(code, LIBRARY_CONFIG_WRITE_FAILED);
             let status = svc.status();
-            assert_eq!(row_names(&status), ["library", "Team", "engram"], "live");
+            assert_eq!(row_names(&status), ["library", "Team", "built-in"], "live");
             assert!(matches!(status.config, ConfigHealth::Unsaved { .. }));
             assert_eq!(stored(&disk)[1].0, "team", "not saved");
             svc.config.fail_writes(None);
@@ -10285,7 +10292,7 @@ claude: {changed: true}
 
             assert_eq!(repeated.status.config, ConfigHealth::Ok, "saved");
             assert_eq!(stored(&disk)[1].0, "Team");
-            assert_eq!(row_names(&repeated.status), ["library", "Team", "engram"]);
+            assert_eq!(row_names(&repeated.status), ["library", "Team", "built-in"]);
             assert_eq!(repeated.already_pointing, Pointing::default());
         }
 
@@ -10322,7 +10329,7 @@ claude: {changed: true}
             assert_eq!(stopped.written, ["library/P.yaml", "team/Q.yaml"]);
             assert_eq!(
                 row_names(&stopped.status),
-                ["library", "team", "zed", "engram"]
+                ["library", "team", "zed", "built-in"]
             );
             assert_eq!(stopped.status.root_generation, root, "not raised");
             let stop = stopped.stopped.expect("stopped at the lost mount");
@@ -10362,7 +10369,7 @@ claude: {changed: true}
             assert_eq!(unread, [json!(["zed", "missing", ["zed/Z.yaml"]])]);
             assert_eq!(
                 row_names(&svc.status()),
-                ["library", "team", "zed", "engram"]
+                ["library", "team", "zed", "built-in"]
             );
 
             let done = svc
@@ -10379,7 +10386,7 @@ claude: {changed: true}
             assert_eq!(skipped_rows(&done), [("zed/Z.yaml", LIBRARY_UNAVAILABLE)]);
             assert_eq!(
                 row_names(&done.status),
-                ["library", "shared", "zed", "engram"]
+                ["library", "shared", "zed", "built-in"]
             );
 
             // Deleted outside Engram, its folder there: skipped as not found, the rename finishes.
@@ -10405,7 +10412,7 @@ claude: {changed: true}
             assert_eq!(skipped_rows(&done), [("zed/Z.yaml", NOT_FOUND)]);
             assert_eq!(
                 row_names(&done.status),
-                ["library", "shared", "zed", "engram"]
+                ["library", "shared", "zed", "built-in"]
             );
         }
 
@@ -10469,7 +10476,7 @@ claude: {changed: true}
             assert_eq!(skipped_rows(&done), [("zed/Z.yaml", LIBRARY_UNAVAILABLE)]);
             assert_eq!(
                 row_names(&done.status),
-                ["library", "shared", "zed", "engram"]
+                ["library", "shared", "zed", "built-in"]
             );
         }
 
@@ -10508,7 +10515,7 @@ claude: {changed: true}
                 (RefusalClass::Unavailable, LIBRARY_UNAVAILABLE)
             );
             assert_eq!(args["mount"], json!("team"));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
             assert_eq!(svc.numbers().root, root, "nothing raised");
             let (class, code, args) = code_of(
                 svc.rename_mount(
@@ -10575,7 +10582,7 @@ claude: {changed: true}
             );
             assert_eq!(
                 row_names(&svc.status()),
-                ["library", "team", "zed", "engram"]
+                ["library", "team", "zed", "built-in"]
             );
             let root = args["root_generation"].as_u64().unwrap();
             let answered = args["plan_digest"].as_str().unwrap().to_owned();
@@ -10586,7 +10593,7 @@ claude: {changed: true}
             assert_eq!(skipped_rows(&answer), [("zed/Z.yaml", LIBRARY_UNAVAILABLE)]);
             assert_eq!(
                 row_names(&answer.status),
-                ["library", "shared", "zed", "engram"]
+                ["library", "shared", "zed", "built-in"]
             );
             assert_eq!(
                 text(&disk, "lib3", "Z.yaml"),
@@ -10720,7 +10727,7 @@ claude: {changed: true}
             assert_eq!(skipped_rows(&done), [("zed", LIBRARY_UNAVAILABLE)]);
             assert_eq!(
                 row_names(&done.status),
-                ["library", "shared", "zed", "engram"]
+                ["library", "shared", "zed", "built-in"]
             );
 
             // Walked, then unreadable, holding no reference to `team`: nothing is left unread.
@@ -10739,7 +10746,7 @@ claude: {changed: true}
             assert!(done.skipped.is_empty() && done.written.is_empty());
             assert_eq!(
                 row_names(&done.status),
-                ["library", "shared", "zed", "engram"]
+                ["library", "shared", "zed", "built-in"]
             );
         }
 
@@ -10854,7 +10861,7 @@ claude: {changed: true}
             assert_eq!(args["root_generation"], json!(root));
             assert_eq!(svc.numbers().root, root, "nothing raised");
             assert!(text(&disk, "lib", "P.yaml").contains("- team/a.md"));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
             assert_eq!(presets_of(&svc, id), ["team/a.md"]);
         }
 
@@ -10976,7 +10983,7 @@ claude: {changed: true}
                 .rename_mount("team", "shared", true, Some(root), Some(&answered))
                 .unwrap();
             assert_eq!(done.written, ["library/P.yaml"]);
-            assert_eq!(row_names(&done.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&done.status), ["library", "shared", "built-in"]);
         }
 
         // ADR-0405 decision 1: a file that comes to refer to the mount between the answered plan and
@@ -11012,7 +11019,7 @@ claude: {changed: true}
             assert_ne!(fresh, answered);
             assert!(text(&disk, "lib", "P.yaml").contains("- team/a.md"));
             assert!(text(&disk, "lib", "R.yaml").contains("- team/a.md"));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
 
             let done = svc
                 .rename_mount("team", "shared", true, Some(root), Some(&fresh))
@@ -11067,7 +11074,7 @@ claude: {changed: true}
                 preset("instructions:\n- team/a.md\n"),
                 "nothing rewritten"
             );
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
             assert_eq!(presets_of(&svc, id), ["team/a.md"]);
         }
 
@@ -11099,11 +11106,11 @@ claude: {changed: true}
             );
             assert_eq!(args["plan"]["files"], json!([]));
             assert_eq!(args["plan"]["unread"], json!([]));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
             let done = svc
                 .rename_mount("team", "shared", false, None, None)
                 .unwrap();
-            assert_eq!(row_names(&done.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&done.status), ["library", "shared", "built-in"]);
         }
 
         // ADR-0405 decision 1 · ADR-0407 (review round 5): a preset that comes to refer to the mount after a stop — here
@@ -11186,7 +11193,7 @@ claude: {changed: true}
                 text(&disk, "lib2", "Q.yaml").contains("- team/a.md"),
                 "not rewritten"
             );
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
 
             let done = svc
                 .rename_mount(
@@ -11199,7 +11206,7 @@ claude: {changed: true}
                 .unwrap();
             assert!(done.stopped.is_none());
             assert_eq!(done.written, ["library/R.yaml", "shared/Q.yaml"]);
-            assert_eq!(row_names(&done.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&done.status), ["library", "shared", "built-in"]);
         }
     }
 
@@ -11389,9 +11396,9 @@ claude: {changed: true}
         assert_eq!(
             items,
             [
-                ("engram/default", NodeKind::Preset, true, true),
-                ("engram/priming", NodeKind::Instruction, true, true),
-                ("engram/settings/default", NodeKind::Settings, true, true),
+                ("built-in/default", NodeKind::Preset, true, true),
+                ("built-in/priming", NodeKind::Instruction, true, true),
+                ("built-in/settings/default", NodeKind::Settings, true, true),
                 ("library/broken.yaml", NodeKind::Preset, false, false),
                 ("library/hooks/h", NodeKind::Hook, false, true),
                 ("library/odd.yaml", NodeKind::Unknown, false, false),
@@ -11426,17 +11433,17 @@ claude: {changed: true}
             Some("library")
         );
         assert_eq!(
-            node(&graph, "engram/priming").mount.as_deref(),
-            Some("engram")
+            node(&graph, "built-in/priming").mount.as_deref(),
+            Some("built-in")
         );
         assert!(node(&graph, "library/top.yaml").rev.is_some());
 
         assert_eq!(
-            edges_of(&graph, &ann_id, "engram/default"),
+            edges_of(&graph, &ann_id, "built-in/default"),
             [(Via::Default, None, None, None, None)]
         );
         assert!(
-            edges_of(&graph, &bob_id, "engram/default").is_empty(),
+            edges_of(&graph, &bob_id, "built-in/default").is_empty(),
             "bob's slot is off"
         );
         assert_eq!(
@@ -11455,9 +11462,9 @@ claude: {changed: true}
                 "{from}"
             );
         }
-        for to in ["engram/priming", "engram/settings/default"] {
+        for to in ["built-in/priming", "built-in/settings/default"] {
             assert_eq!(
-                edges_of(&graph, "engram/default", to),
+                edges_of(&graph, "built-in/default", to),
                 [(Via::Item, None, None, None, None)]
             );
         }
@@ -12228,17 +12235,17 @@ claude: {changed: true}
         let (svc, store) = graph_service(vec![ann.clone()], Arc::new(StatOps::default()));
         store
             .mem("/lib")
-            .file("P.yaml", &preset("presets:\n  - engram/default\n"));
+            .file("P.yaml", &preset("presets:\n  - built-in/default\n"));
 
         let graph = whole_graph(&svc, &[&ann]);
-        assert!(node(&graph, "engram/default").builtin);
+        assert!(node(&graph, "built-in/default").builtin);
         assert_eq!(
-            edges_of(&graph, "library/P.yaml", "engram/default"),
+            edges_of(&graph, "library/P.yaml", "built-in/default"),
             [(
                 Via::Nest,
                 None,
                 Some(resolve::BUILTIN_IN_LIBRARY_PRESET),
-                Some(&json!({ "path": "engram/default" })),
+                Some(&json!({ "path": "built-in/default" })),
                 Some(4)
             )]
         );

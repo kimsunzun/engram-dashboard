@@ -282,11 +282,24 @@ fn the_library_list_advertises_the_seven_kinds() {
     );
 }
 
-/// The generation is 9 now — `agent.new`'s `preset` field and `store.presets` in the `agent.list` reply were removed (TRD
-/// S25-preset-library §5-2 1). It is bumped by hand when a declaration changes, so the value is pinned here.
+/// The generation is 10 now — the built-in mount's name in the summaries (ADR-0489), `library.newFile`'s `Hook` and
+/// `library.status`'s `writable`. It is bumped by hand when a declaration changes, so the value is pinned here.
 #[test]
-fn the_catalog_generation_is_9() {
-    assert_eq!(engram_dashboard_agent::commands::CATALOG_VERSION, 9);
+fn the_catalog_generation_is_10() {
+    assert_eq!(engram_dashboard_agent::commands::CATALOG_VERSION, 10);
+}
+
+/// `library.newFile` advertises the four file kinds — `Hook` makes a hook's `hooks.json` (ADR-0420).
+#[test]
+fn library_new_file_advertises_the_four_kinds() {
+    let schema: serde_json::Value =
+        serde_json::from_str(spec_of("library.newFile").expect("declaration").args_schema)
+            .expect("args schema");
+    assert_eq!(
+        schema["properties"]["kind"]["enum"],
+        json!(["Markdown", "Settings", "Preset", "Hook"]),
+        "{schema}"
+    );
 }
 
 /// ★The input-moving command list holds only this crate's `Write` declarations★ — a missing name or a query slipping in would make the

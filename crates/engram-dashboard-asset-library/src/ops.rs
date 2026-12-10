@@ -113,8 +113,8 @@
 //! - **Copy** (ADR-0409 decisions 3, 12 and 14, M3, M14 · ADR-0416): every copy — one inside a mount too — goes the way
 //!   of a move across volumes, without a volume probe, a source compare or a reference fix. Before the ticket, per
 //!   item: the entrance rules above for the destination; the item a library path below a mount's top (a mount's top and
-//!   `engram` itself `virtual-root-read-only`) or, from the built-in mount, one of its items (`builtin::file_of` — the
-//!   copy takes that file's name) or its virtual folder `engram/settings` (copied as a folder holding its item's file),
+//!   `built-in` itself `virtual-root-read-only`) or, from the built-in mount, one of its items (`builtin::file_of` — the
+//!   copy takes that file's name) or its virtual folder `built-in/settings` (copied as a folder holding its item's file),
 //!   each file reached from the built-in folder down without following (a link `path-through-link`), anything else
 //!   there `not-found` and a built-in mount that cannot be read `library-unavailable`; the destination folder a real
 //!   folder (missing or a file `not-found` naming the folder, a link `path-through-link`); a destination inside the
@@ -878,7 +878,7 @@ impl Staged {
 enum Source {
     /// The tree at `disk` below `root` — the item's mount folder, or the built-in folder for a built-in item.
     Tree { root: PathBuf, disk: PathBuf },
-    /// A built-in virtual folder (`engram/settings`): copied as a folder holding the files of its built-ins (below the
+    /// A built-in virtual folder (`built-in/settings`): copied as a folder holding the files of its built-ins (below the
     /// built-in folder `root`), each `(disk path, file name, the built-in's last name)`.
     Folder {
         root: PathBuf,
@@ -3484,7 +3484,7 @@ impl LibraryService {
 
     /// Where a staging copy of `path` reads it (module header): a library item admitted (ADR-0365) below its mount's
     /// folder; a built-in item, its file in the built-in folder (`builtin::file_of`); the built-in virtual folder
-    /// (`engram/settings`), the files of the built-ins directly in it — each built-in file reached without following
+    /// (`built-in/settings`), the files of the built-ins directly in it — each built-in file reached without following
     /// ([`LibraryService::admit_builtin`]). Another path in the built-in mount `not-found`;
     /// a built-in mount that cannot be read `library-unavailable`.
     // ADR-0400 decision 20
@@ -4924,7 +4924,7 @@ fn copyable(given: &str) -> Result<(LibPath, String), Reason> {
         return Err(reason_of(virtual_root_read_only(Some(&path))));
     }
     // ADR-0400 decision 20: a copy takes items of the built-in mount, never a path it does not hold. The mount's name
-    //   is matched in any case on every OS: re-spelled `engram`, so items given together nest alike everywhere.
+    //   is matched in any case on every OS: re-spelled `built-in`, so items given together nest alike everywhere.
     if let Some(inside) = builtin_rest(&path) {
         let path = LibPath::parse(&format!("{BUILTIN_MOUNT}/{inside}"))
             .expect("the built-in mount's name and a path inside it are a library path");
@@ -6337,7 +6337,7 @@ mod tests {
 
         let answer = world.delete(&[
             "library",
-            "engram/default",
+            "built-in/default",
             "library/.trash/20261123T081500Z-a1b2c3/old.md",
             "library/d/x.md",
             "library/d",
@@ -11202,8 +11202,8 @@ mod tests {
         assert!(lock(&world.disk.hashes).is_empty(), "no source compare");
     }
 
-    // ADR-0400 decision 20: from the built-in mount a copy takes its items — each its file's name — and `engram/settings`
-    //   as a folder holding its item's file (the mount's name in any case); `engram` itself is a mount's top, another
+    // ADR-0400 decision 20: from the built-in mount a copy takes its items — each its file's name — and `built-in/settings`
+    //   as a folder holding its item's file (the mount's name in any case); `built-in` itself is a mount's top, another
     //   path there is not found, nothing is copied into it, and a built-in mount that cannot be read refuses.
     #[test]
     fn a_copy_from_the_builtin_takes_its_items_files_and_the_settings_folder() {
@@ -11213,10 +11213,10 @@ mod tests {
 
         let answer = world.cp(
             &[
-                "engram/default",
-                "engram/priming",
-                "engram/settings",
-                "Engram/settings/default",
+                "built-in/default",
+                "built-in/priming",
+                "built-in/settings",
+                "Built-In/settings/default",
             ],
             "library",
             None,
@@ -11236,7 +11236,7 @@ mod tests {
         );
         assert_eq!(
             answer.items[3].outcome,
-            Outcome::Skipped(Skip::Inside("engram/settings".to_owned()))
+            Outcome::Skipped(Skip::Inside("built-in/settings".to_owned()))
         );
         assert_eq!(
             world.text("lib/default.yaml"),
@@ -11247,7 +11247,7 @@ mod tests {
             world.text("lib/settings/default.yaml"),
             crate::builtin::tests::DEFAULT_SETTINGS
         );
-        let answer = world.cp(&["Engram/settings/default"], "team", None);
+        let answer = world.cp(&["Built-In/settings/default"], "team", None);
         assert_eq!(done(&answer.items[0].outcome).to, "team/default.yaml");
         assert_eq!(
             world.text("lib2/default.yaml"),
@@ -11261,7 +11261,7 @@ mod tests {
         assert!(world.temps("lib").is_empty() && world.temps("lib/settings").is_empty());
 
         let answer = world.cp(
-            &["engram", "engram/nope", "engram/settings/nope"],
+            &["built-in", "built-in/nope", "built-in/settings/nope"],
             "team",
             None,
         );
@@ -11272,7 +11272,7 @@ mod tests {
             .map(|item| failed_code(&item.outcome))
             .collect();
         assert_eq!(codes, [VIRTUAL_ROOT_READ_ONLY, NOT_FOUND, NOT_FOUND]);
-        for to in ["engram", "engram/settings"] {
+        for to in ["built-in", "built-in/settings"] {
             let (code, _) = refused(
                 world
                     .svc
@@ -11283,7 +11283,7 @@ mod tests {
 
         let without = World::new();
         without.scan();
-        let answer = without.cp(&["engram/default"], "library", None);
+        let answer = without.cp(&["built-in/default"], "library", None);
         assert_eq!(failed_code(&answer.items[0].outcome), LIBRARY_UNAVAILABLE);
         assert!(!without.there("lib/default.yaml"));
     }
@@ -11491,16 +11491,16 @@ mod tests {
         lock(&world.links).push(settings);
         world.scan();
 
-        let item = world.cp(&["engram/settings/default"], "team", None);
-        let folder = world.cp(&["engram/settings"], "team", None);
-        let other = world.cp(&["engram/default"], "team", None);
+        let item = world.cp(&["built-in/settings/default"], "team", None);
+        let folder = world.cp(&["built-in/settings"], "team", None);
+        let other = world.cp(&["built-in/default"], "team", None);
 
         assert_eq!(failed_code(&item.items[0].outcome), PATH_THROUGH_LINK);
         assert_eq!(failed_code(&folder.items[0].outcome), PATH_THROUGH_LINK);
         assert_eq!(
             world.disk.copies.load(Ordering::SeqCst),
             1,
-            "only engram/default copied"
+            "only built-in/default copied"
         );
         assert_eq!(done(&other.items[0].outcome).to, "team/default.yaml");
         assert!(!world.there("lib2/settings"));
@@ -11547,16 +11547,16 @@ mod tests {
         world.scan();
         world.disk.links_copy.store(true, Ordering::SeqCst);
 
-        let removed = world.cp(&["engram/settings"], "library", None);
+        let removed = world.cp(&["built-in/settings"], "library", None);
 
         let why = failure(&removed.items[0].outcome);
         assert_eq!(why.code, LINKS_INSIDE);
-        assert_eq!(why.args["links"], json!(["engram/settings/default"]));
+        assert_eq!(why.args["links"], json!(["built-in/settings/default"]));
         assert!(why.args.get("staging").is_none(), "{}", why.args);
         assert!(world.temps("lib").is_empty());
 
         world.disk.fail_remove_made.store(true, Ordering::SeqCst);
-        let left = world.cp(&["engram/settings"], "library", None);
+        let left = world.cp(&["built-in/settings"], "library", None);
 
         let why = failure(&left.items[0].outcome);
         assert_eq!(why.code, LINKS_INSIDE);
