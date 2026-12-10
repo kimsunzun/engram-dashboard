@@ -1076,6 +1076,8 @@ Each step is not 「자료구조를 먼저 갈아엎고 호출부를 나중에�
 
    **Review passed — 2026-12-10 · full (lead Claude + cross-family codex, 6 rounds) · PASS · reviewed `1f5d1f0d`; draft pieces held under §2-4 hold 23.**
 
+   **Implemented** (2026-12-10).
+
    *ADR-0341 in 11* — the webview reads folder lines and the notice list as given (empty when the agent has already been shown the same set) — it does not filter notices itself.
 
    *Handed over by step 16 (2026-11-05 · user 「쭉 진행해」 on main's recommendation)* — (a) **once per agent on WS**: when the webview shows `Spawned.notices`, switch the WS activations to `NoticeDelivery::Delivered`, give `SpawnByCwd` a recording path (today `spawn_agent_reporting`, which never records) and move `Spawn` from `Ack` to `Spawned` with its notices — otherwise the webview shows a set that is never marked as seen and once per agent breaks. (b) **The Tauri carrier drops `launch_blocked`**: `daemon_client/protocol_state.rs` `classify_reply` folds `AgentEvent::Error` into `CommandFailure::Daemon { message }`, and `commands/agent.rs` `forward_to_daemon` passes only that text, so the structured block never reaches the webview — widen the failure or forward the event. (c) **Shell bus `agent.spawnInto`** (`src-tauri/src/layout/`) folds the `SpawnByCwd` reply to the id or a text error — the LLM must get `notices` and the structured block reasons as the daemon `agent.spawn` gives them (§1-5 (ga) 1 — LLM-first).
