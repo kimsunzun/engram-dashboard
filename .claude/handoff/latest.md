@@ -1,4 +1,4 @@
-# Handoff: S25 client stage — step 12a piece A failed QA on the placeholder (focus ring, title colour); fix coder was running when the user paused
+# Handoff: S25 client stage — step 12a piece A committed as a QA-pending snapshot (9344f13d); next = its QA, then 12a piece B, then step 13
 
 ## Know first
 - The user paused the run at 2026-12-11 ~02:29 (「일단 핸드오프 할 수 있으면 핸드오프 하자.」) after asking overall progress and whether codex reviews ran (they did — every TRD and code review was full/deep with codex; verdict files under .review/).
@@ -8,19 +8,21 @@
 - Overall estimate given to the user: ~40% of the S25 client stage by work volume (TRD + 11a + 11 done; 12a in progress; 13 edition 1 — the biggest part — not started).
 
 ## One-line state · next first action
-**12a piece A (items 1, 2, 3, 7) is 미커밋 · 게이트 미통과.** Review: deep PASS after 3 rounds (codex + lead + risk axis). QA (live run) FAILED on the PendingScreenSlot placeholder: (1) no focus ring — `outline-none` mixed with `focus-visible:outline…` (Tailwind 4); (2) title span has no colour class → black on dark. Also: presets panel name differs from the tab name after relaunch (presetsAgentName reads the live agent list); no test at exactly MAX_SAVED_BYTES (mutation survived at library_view.rs:516). **진행 중 — 이 문서보다 나중 산출물이 있을 수 있다:** a fix coder was sent those 4 items at ~02:24 and may still be editing the tree. Next: check its result / the tree (`git status`), then a light re-review of the fix, re-run QA (full regression + the live-run steps touched: placeholder ring/colour, presets panel name), then commit with the QA fingerprint (stage EXACTLY the measured file list — filter git "warning:" lines; leave src-tauri/bindings line-ending-only files out).
-After that: 12a piece B = (4) local OS requests (base::file::resolve_within + open allowlist), (6) block window shell part + agentPresets.showBlocked (shell keeps the last human launch's reasons), (8) Kind::IdSet hidden-confirmation key + Settings tab. Then step 13 edition 1 rough screens (local commits; the user looks before polish). Step 13 ④ also carries the step-11 hand-overs (TRD step 13 "Handed over by step 11").
+**First action: run /engram-qa on 9344f13d (12a piece A, items 1, 2, 3, 7).** It is a local snapshot commit with review PASSED (deep, 3 rounds + a re-review of the QA fixes) but QA NOT re-run after the fixes — the user chose to cut here and run QA in the next session (「핸드오프 하고 QA를 다음세션에 하는게 좋지 않음?」). Treat it as 게이트 미통과 until that QA passes.
+- QA scope (binding table): full regression; lanes per path table (n/a last time); mutation incl. library_view.rs:516 (<= → <, survived in round 1, now has a boundary test); live run ON for: (a) Library 1 placeholder — Tab draws a visible ring, title visible in dark theme, region "Library 1"; (e) after relaunch with the agent asleep the Presets panel name equals the tab; plus a quick pass of (b)–(f) from round 1 if cheap. (g) closed-UI refusal is not runnable with window.hideAll (needs tray "Close windows" + a command path) — report as not run.
+- QA round-1 brief and file lists: reuse the pattern in .review/s25-code/ (fingerprint = the files changed by 9344f13d vs da8893e7, i.e. `git diff --name-only da8893e7 9344f13d -- crates prompts src src-tauri`; leave src-tauri/bindings line-ending-only noise out).
+- If QA passes: amend nothing — record the result (tracking/handoff or a follow-up docs commit); if it fails, fix → re-review → QA → commit on top.
+- After that: 12a piece B = (4) local OS requests (base::file::resolve_within + open allowlist), (6) block window shell part + agentPresets.showBlocked (shell keeps the last human launch's reasons), (8) Kind::IdSet hidden-confirmation key + Settings tab. Then step 13 edition 1 rough screens (local commits; the user looks before polish). Step 13 ④ also carries the step-11 hand-overs.
 
-## Repo state (measured 20261211-023016)
-- Worktree I:/Engram/apps/engram-dashboard-wt1, branch v0.5.0/feat/library-screen, **local only, never pushed**. HEAD da8893e7 (+ this handoff commit). Upstream origin/master was merged at 33ee534e.
-- Uncommitted (12a piece A): 34 modified files outside src-tauri/bindings (layout/*, state/*, commands/*, ui_text.rs, lib.rs, tests, prompts/engram-help.md, src/* store/slots/layout/i18n) + untracked new files: src-tauri/src/layout/{find_focus,library_view}.rs, src-tauri/src/commands/library_view.rs, src/slots/{PendingScreenSlot.tsx,focusReport.ts,focusReport.test.ts}, 9 new src-tauri/bindings (AgentPresetsCollapse, AgentPresetsNotice, LibraryCollapseNotice, LibrarySelection, LibrarySelectionRow, LibraryViewNotice, LibraryViewState, SlotGeneration, ViewStates).
-- src-tauri/bindings/*.ts mostly show line-ending-only "M" noise (empty `git diff --ignore-cr-at-eol`) — not real changes.
-- Untracked not ours: .claude/explain/2026-11-14-living-reference-structure.html, structure-viewer-mockup.html.
+## Repo state (measured 20261211-023705)
+- Worktree I:/Engram/apps/engram-dashboard-wt1, branch v0.5.0/feat/library-screen, **local only, never pushed**. HEAD 9344f13d (+ this handoff commit). origin/master merged at 33ee534e.
+- Uncommitted: none of ours. src-tauri/bindings/*.ts show line-ending-only "M" noise (empty `git diff --ignore-cr-at-eol`) — not real changes. Untracked not ours: .claude/explain/2026-11-14-living-reference-structure.html, structure-viewer-mockup.html.
+- The stopped QA worker may have left detached test runs (scripts/run-detached.ps1 → cargo / npm) finishing in the background and a temp folder engram-qa-* under %TEMP%; no QA-MUTATION marker in the tree (checked with git grep).
 
 ## Verification state
 - Committed and verified: baef3c83 (11a 1/3/8 — QA PASS incl. lanes, mutation), 02115b9d (11a 4/7 — QA PASS incl. lanes, mutation), a5526d02 (step 11 — QA PASS incl. GUI live run, mutation).
 - 7de4f5dd (11a item 2): review PASS; **QA labelled not passed** — codex lane backend_contract q4/q5 failed with codex-side symptoms (app-server not ready, weekly-limit banner), baseline passed; the same tests passed in the next two QA runs (likely environmental, unconfirmed); mutation not run for that piece. Tracking T-56 note.
-- 12a piece A: QA run 1 = full regression PASS (workspace 8329, frontend 3399), lanes n/a, mutation 2/3 caught (boundary survivor above), live run (b)–(f) PASS, (a) FAIL (placeholder), (g) not run (closed-UI state not reachable: window.hideAll keeps UI; needs tray "Close windows" + a command path).
+- 12a piece A (9344f13d): QA run 1 (before the fixes) = full regression PASS (workspace 8329, frontend 3399), lanes n/a, mutation 2/3 caught (boundary survivor above), live run (b)–(f) PASS, (a) FAIL (placeholder), (g) not run (closed-UI state not reachable: window.hideAll keeps UI; needs tray "Close windows" + a command path).
 - Re-run QA: per .claude/skill-bindings/qa.md; QA briefs used in this session are reproducible from .review/s25-code/*.
 
 ## Failed approaches (do-not)
