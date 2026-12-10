@@ -1,39 +1,41 @@
-# code-conventions 바인딩 — engram-dashboard
+# code-conventions binding — engram-dashboard
 
 ## 바꾸는 규칙
 
-- **「주변 코드의 관례를 따른다」** (§코딩 > 설계)
+- **「Follow the conventions of surrounding code」** (§Coding > Design)
   - 대신:
-    - 새로 쓰는 코드(새 함수·새 타입)는 §코딩을 기존 관례보다 앞세운다. §코딩이 정하지 않은 이름·패턴·스타일은 주변 관례를 따른다.
-    - 기존 함수를 통째로 다시 쓰면 §코딩을 따르고, 일부만 고치면(기존 함수에 줄을 넣는 것 포함) 그 함수의 이름·패턴·스타일을 따르되, §코딩의 다른 규칙(에러·자원·외부 입력 등)은 크기와 무관하게 따른다. 기존 방식이 §코딩과 다르면 보고한다.
-    - 구조(파일·모듈 배치, 타입 분할)는 과업이 바꾸라고 하지 않는 한 기존을 따른다.
-  - 이유: 이 프로젝트는 기존 코드보다 공용 규약이 맞다(사용자 결정). 다만 한 함수 안에서 방식이 섞이면 읽기 어렵고, 구조까지 맞추면 과업 diff가 과업 밖 변경으로 부푼다.
+    - For newly written code (new functions · new types), §Coding takes precedence over existing conventions. For names · patterns · style that §Coding does not set, follow the surrounding conventions.
+    - If you rewrite an existing function whole, follow §Coding. If you change only part of it (including adding lines to an existing function), follow that function's names · patterns · style — but follow §Coding's other rules (errors · resources · external input, etc.) regardless of size. If the existing way differs from §Coding, report it.
+    - For structure (file · module layout, type splits), follow the existing one unless the task says to change it.
+  - 이유: in this project the shared convention outranks existing code (user decision). But mixing styles inside one function is hard to read, and matching structure too would bloat the task diff with changes outside the task.
 
-## 코딩
+## Coding
 
-### 설계
+### Design
 
-- **비자명한 기술 결함(동시성·타이밍·flaky·성능·메모리)을 추측이나 매직넘버·타이밍 상수 조정으로 맞추지 않는다** — 발동 조건과 절차는 `docs/reference/debugging-conventions.md`를 따른다. (ADR-0038)
-- **외부 코드는 패턴만 빌린다.** 그대로 옮겨야 하면 옮기기 전에 출처와 라이선스를 보고한다.
-- **서드파티 라이브러리는 아래 셋 중 하나라도 「예」면 목적 인터페이스 뒤에 두고, 셋 다 「아니오」면 그냥 쓴다** — ① 바깥(디스크 · 네트워크 · 프로세스 · OS · 외부 서비스)과 닿나 ② 바뀔 가능성이 큰가(RC · 관리자 적음 · 선택에 자신 없음) ③ 그 타입이 여러 곳 · 여러 crate 로 퍼지나. 감싸는 단위는 라이브러리가 아니라 목적이다 — 1:1 얇은 래퍼를 만들지 않는다. 언어 표준 · 기반(serde · tokio · React · Zustand) · 한 곳에서만 쓰는 순수 도우미는 감싸지 않는다. (`docs/tracking.md` T-61)
+- **Do not fix a non-obvious technical defect (concurrency · timing · flaky · performance · memory) by guessing or by tuning magic numbers · timing constants** — follow `docs/reference/debugging-conventions.md` for when it applies and the procedure. (ADR-0038)
+- **Borrow only the pattern from external code.** If it must be copied as is, report the source and license before copying.
+- **A third-party library goes behind a purpose interface if any one of the three below is "yes"; if all three are "no", just use it** — ① does it touch the outside (disk · network · process · OS · external service)? ② is it likely to change (RC · few maintainers · unsure of the choice)? ③ does its type spread to many places · many crates? The unit to wrap is the purpose, not the library — do not make a 1:1 thin wrapper. Do not wrap language standards · foundations (serde · tokio · React · Zustand) · pure helpers used in one place only. (`docs/tracking.md` T-61)
 
-### 테스트
+### Tests
 
-- **모듈은 외부 의존(Tauri·네트워크·실제 프로세스)을 seam으로 끊어 단독으로 도는 테스트를 갖춘다** — 새 모듈은 그 테스트와 함께 만든다. 외부 의존을 직접 불러 단독 실행을 막는 코드는 seam으로 끊는다. (ADR-0012)
-- **테스트하기 어려운 구조를 만나면 테스트 가능하게 나누는 안을 검토해 보고한다** — 나눌지는 사용자가 정한다. (ADR-0012)
+- **A module cuts its external dependencies (Tauri · network · real processes) at a seam and has tests that run on their own** — a new module is built together with those tests. Code that calls an external dependency directly and blocks standalone runs is cut at a seam. (ADR-0012)
+- **When you meet a structure that is hard to test, examine a plan to split it so it is testable and report it** — the user decides whether to split. (ADR-0012)
 
-## 주석
+## Comments
 
-### 기준
+### Criteria
 
-- **결정(ADR)을 모르고 고치면 그 결정이 깨지는 코드에는 ADR 앵커를 단다** — 새로 쓰거나 고치는 코드부터. 다음 세션은 `rg "ADR-"`로 코드에서 결정을 찾는다.
-- **새 주석은 TRD 절(`TRD S<n> §…`)을 가리키지 않는다** — 결정은 ADR 앵커로 단다. 기존 TRD 참조는 그대로 둔다(굳은 TRD는 내용이 바뀌지 않는다).
+- **Put an ADR anchor on code that breaks a decision (ADR) if edited without knowing it** — from newly written or edited code onward. The next session finds decisions from code with `rg "ADR-"`.
+- **A new comment does not point to a TRD section (`TRD S<n> §…`)** — attach decisions as ADR anchors. Leave existing TRD references as they are (a hardened TRD does not change in content).
 
-### 양식
+### Format
 
-- **코드로 읽히지 않는 파일 전체의 불변식·책임 경계(자동 vs 호출자 책임, 보장 vs best-effort)가 있으면 파일 머리 주석(Rust `//!`, TS는 파일 첫 `//` 주석)에 적는다** — 그 파일을 새로 만들거나 그 불변식을 바꿀 때. 선언 하나에만 걸리는 계약은 파일 머리가 아니라 그 선언의 doc 주석(Rust `///`, TS `/** */`)에 쓴다.
-- **ADR 앵커는 주석 첫머리에 `// ADR-NNNN`(4자리) 형태로 쓴다** — 뒤에 `: 이유`를 붙일 수 있다. `/engram-adr lint`의 고아 앵커 검사는 `//` 뒤에 공백만 두고 오는 `ADR-NNNN`만 잡는다.
+- **If a file as a whole has an invariant or responsibility boundary that the code does not show (automatic vs caller's responsibility, guaranteed vs best-effort), write it in the file head comment (Rust `//!`, TS: the first `//` comment of the file)** — when creating the file or changing that invariant. A contract that applies to one declaration only goes in that declaration's doc comment (Rust `///`, TS `/** */`), not the file head.
+- **Write an ADR anchor at the start of a comment as `// ADR-NNNN` (4 digits)** — `: reason` may follow. The orphan-anchor check of `/engram-adr lint` catches only `ADR-NNNN` that follows `//` with only whitespace between.
 
-### 보호 항목
+### Protected items
 
-- **앵커 형태** — 규약 기준에 더해 `ADR-NNNN`(dashboard `docs/decisions/`)과 `FIX <숫자>`(리뷰 지적 번호)를 앵커로 다룬다.
+- **Anchor forms** — in addition to the convention's criteria, treat `ADR-NNNN` (dashboard `docs/decisions/`) and `FIX <number>` (review finding number) as anchors.
+
+Former section names (cited elsewhere): Design = 「설계」, Comments = 「주석」.

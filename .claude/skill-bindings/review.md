@@ -1,35 +1,37 @@
-# review 바인딩 — engram-dashboard
+# review binding — engram-dashboard
 
 ## 바꾸는 규칙
 
-- **「`doc` 단계에선 LOC가 위험 대리변수로 나쁘다」** (§강도표 — 「다른 문서가 근거로 인용하는 상설 문서는 full을 하한으로 본다」)
-  - 대신: `doc` 단계 리뷰와 레퍼런스(`docs/reference/**`) · 약속 주석 작업 리뷰는 light(주도 리뷰어 1명 · Codex 없음)를 기본으로 한다. 사용자가 말로 올릴 때만 full.
-  - 이유: 사용자 결정 2026-12-01 「레퍼런스는 코덱스 리뷰 안받아도됨. 지금 하고 있는 문서 작업도 마찬가지」.
+- **「LOC is a bad risk proxy at the `doc` stage」** (§Intensity table — 「a standing document that other documents cite as a basis takes full as its floor」)
+  - 대신: `doc`-stage reviews and reviews of reference (`docs/reference/**`) · promise-comment work default to light (1 lead reviewer · no Codex). Full only when the user raises it in words.
+  - 이유: user decision 2026-12-01 「레퍼런스는 코덱스 리뷰 안받아도됨. 지금 하고 있는 문서 작업도 마찬가지」 (reference does not need a Codex review; the same for the document work now underway).
 
-## code 단계 코드 불변식
+## Code invariants for the code stage
 
-모든 리뷰어에게 같은 묶음으로 준다.
+Give every reviewer the same bundle.
 
-- **설계 원칙** = `CLAUDE.md` 「설계 원칙」 · **런타임 불변식** = `docs/reference/architecture.md`. 닿은 코드에 해당하는 항목을 추려 준다.
-- **닿은 코드의 결정** = `rg -n "ADR-\d{4}" <바뀐 파일>`로 앵커를 뽑고, 가리키는 ADR(`docs/decisions/`)을 함께 준다.
-- **명령 핸들러는 패닉하지 않고 `CommandError` 값으로 실패한다** — 가둔 자리(에이전트 펌프·입력 라이터) 밖의 패닉은 프로세스를 끝낸다. (ADR-0292 · ADR-0293)
-- **새 전역 핸들을 늘리지 않는다** — LLM 제어는 데몬 버스와 `__engramCmd`에 얹는다. 확인 = `rg "\)\.__ENGRAM_|\)\.__engram" src/ -g '!*.test.*'` — 결과 중 `__engramCmd`는 정식 표면이고 나머지는 갭이다. 변경 전보다 줄이 늘면 지적한다.
-- **로깅이 걸린 변경이면 `docs/reference/logging-conventions.md`를 준다** — 레벨·계측 의무·토큰 비노출 판정의 정본.
-- **실패를 알리는 경로(안내창 · 띠 · 오류 응답 · 로그)가 걸린 변경이면 `docs/reference/failure-reporting-conventions.md`를 준다** — 누가 시킨 일인지에 따른 알림 경로의 정본.
-- **이 변경이 `docs/reference/` 문장 · 크레이트 `lib.rs` 머리 주석 · 약속 주석을 틀리게 만들면 같은 커밋에서 고쳤나.**
-- **다른 코드가 기대는 약속을 새로 만들었으면 그 약속을 깨뜨릴 코드 바로 위에 주석으로 적었나** (implement 바인딩 「레퍼런스」).
+- **Design principles** = `CLAUDE.md` 「Design principles」 · **runtime invariants** = `docs/reference/architecture.md`. Pick and give the items that apply to the touched code.
+- **Decisions on the touched code** = extract anchors with `rg -n "ADR-\d{4}" <changed files>` and give the ADRs they point to (`docs/decisions/`) along with them.
+- **Command handlers do not panic; they fail with a `CommandError` value** — a panic outside the contained places (agent pump · input writer) ends the process. (ADR-0292 · ADR-0293)
+- **Do not add new global handles** — LLM control rides on the daemon bus and `__engramCmd`. Check = `rg "\)\.__ENGRAM_|\)\.__engram" src/ -g '!*.test.*'` — in the results `__engramCmd` is the official surface and the rest are gaps. If lines increased compared with before the change, flag it.
+- **If the change involves logging, give `docs/reference/logging-conventions.md`** — the canonical source for levels · instrumentation duty · the token non-exposure ruling.
+- **If the change involves a path that reports failure (dialog · banner · error response · log), give `docs/reference/failure-reporting-conventions.md`** — the canonical source for the reporting path by who asked for the work.
+- **If this change makes a sentence of `docs/reference/` · a crate's `lib.rs` head comment · a promise comment wrong, was it fixed in the same commit?**
+- **If a new promise that other code relies on was made, was it written as a comment directly above the code that would break it?** (implement binding 「Reference」).
 
-## prd · trd 단계 규약
+## prd · trd stage conventions
 
-- **TRD가 실패를 알리는 경로(안내창 · 띠 · 오류 응답 · 로그)를 설계하면 `docs/reference/failure-reporting-conventions.md`를 준다** — 누가 시킨 일인지에 따른 알림 경로의 정본.
+- **If the TRD designs a path that reports failure (dialog · banner · error response · log), give `docs/reference/failure-reporting-conventions.md`** — the canonical source for the reporting path by who asked for the work.
 
-## 화면 확인 조건
+## Screen-check conditions
 
-- **테마** — 주제별 화면 확인은 `dark`(기본값) 하나만 본다. `light` · `e-ink`(`src/themes.ts`, 창마다 다를 수 있다)는 전체 UI 를 모아 따로 한 번에 점검한다 — 그때 dark 에서 본 구분(선택·포커스·경계)이 같은 색이 돼 사라지지 않나 본다.
-- **입력 수단** — 마우스 · 키보드(탭 순서·포커스 — 안 보이는 요소가 포커스를 받나) · LLM 경로(같은 조작이 `__engramCmd`나 데몬 버스로 되나).
-- **화면 밖 관측 채널** — 접근성 트리(`role`·`aria-label`) · LLM 조회 출력.
-  - 접근성 트리는 LLM · 시험이 화면을 읽는 통로로 본다. 스크린리더 지원은 목표가 아니다 — 스크린리더가 다시 읽는 문제 같은 것은 지적하지 않는다(사용자 2026-11-10 「스크린리더 지원이 필요함?」).
+- **Theme** — per-topic screen checks look at `dark` (the default) only. `light` · `e-ink` (`src/themes.ts`; may differ per window) are checked separately, once, over the whole UI — then check that distinctions seen in dark (selection · focus · borders) do not turn into the same color and vanish.
+- **Input means** — mouse · keyboard (tab order · focus — does an invisible element get focus?) · LLM path (can the same operation be done via `__engramCmd` or the daemon bus?).
+- **Off-screen observation channels** — accessibility tree (`role` · `aria-label`) · LLM query output.
+  - Treat the accessibility tree as the channel through which LLMs · tests read the screen. Screen-reader support is not a goal — do not flag things like screen-reader re-reading problems (user 2026-11-10 「스크린리더 지원이 필요함?」 — "Is screen-reader support needed?").
 
-## 결정 기록
+## Decision record
 
-- 굵은 설계 결정 · 뒤 작업이 기대는 결정(implement flow §0-1 대상) → ADR(`docs/decisions/`) — `/engram-adr`로 쓴다.
+- Major design decisions · decisions that later work relies on (targets of implement flow §0-1) → ADR (`docs/decisions/`) — write them with `/engram-adr`.
+
+Former section names (cited elsewhere): Screen-check conditions = 「화면 확인 조건」, Decision record = 「결정 기록」 (cited by the shared skill flow as the review binding's 「결정 기록」).
