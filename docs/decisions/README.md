@@ -513,3 +513,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0493](0493-shared-client-parts-one-floating-layer-one-confirm-dialog.md) | Shared client parts: one floating layer, one confirm dialog, one editor with read-only and no-card modes, find-and-focus by per-slot recency in the shell | Accepted |
 | [0494](0494-detail-reads-as-landed-sorted-bounded-member-pages-the.md) | Detail reads as landed: sorted bounded member pages, the verbatim target as equality key, a checked-to-cap text verdict | Accepted |
 | [0495](0495-the-shell-names-every-known-agent-from-the-daemons-agentlist.md) | The shell names every known agent from the daemon's agent.list, and the Agent Presets panel title follows the agent tree's name rule | Accepted |
+| [0496](0496-the-local-os-helpers-folder-picker-open-in-the-desktop-app.md) | The local OS helpers (folder picker, open in the desktop app, reveal in Explorer) are screen-only, with no bus or LLM verb | Accepted |
