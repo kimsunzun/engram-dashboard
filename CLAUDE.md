@@ -6,7 +6,7 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 
 ## Development order
 
-- New feature: user decision → TRD → user decision → implementation. Before a user decision, do not finalize the design or start implementing.
+- Work that needs a new decision: user decision → TRD → user decision → implementation. Before a user decision, do not finalize the design or start implementing.
 - Make code changes with `/engram-implement`.
 - Record significant decisions as an ADR (`/engram-adr`) the moment they are made.
 
