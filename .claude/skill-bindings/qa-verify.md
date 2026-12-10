@@ -114,7 +114,7 @@ for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; sour
 ### 클라이언트 탈출구 — `window.__ENGRAM_AGENT__`
 
 - 창마다 하나이고 릴리스 빌드에도 있다. 레지스트리에 없는 프로필 일을 여기서 한다.
-- `createClaudeProfile(name, cwd, extraArgs, env, autoRestore, outputFormat?)` · `createCodexProfile(…같은 인자)` → 프로필. `spawnProfile(id, resume)` · `deleteProfile(id)` · `setProfileAutoRestore(id, bool)`.
+- `createClaudeProfile(name, cwd, extraArgs, env, autoRestore, outputFormat?)` · `createCodexProfile(…같은 인자)` → 프로필. `spawnProfile(id, resume)` (resolves `{agent, notices}` since S25 step 11 — read `.agent.id`, not `.id`) · `deleteProfile(id)` · `setProfileAutoRestore(id, bool)`.
 - `env` 는 객체가 아니라 `[키, 값]` 쌍의 배열이다 — 없으면 `[]` 를 넘긴다.
 - `outputFormat` 을 빼면 `'Terminal'` 이다 — 레지스트리 경로의 기본(`'StreamJson'`)과 다르다.
 - `window.__engram`(store 스냅샷)은 DEV 빌드에만 있다.
