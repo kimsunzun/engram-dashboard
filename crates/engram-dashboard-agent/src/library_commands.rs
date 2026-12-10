@@ -33,6 +33,8 @@ use engram_dashboard_command::{
 };
 use serde_json::{Map, Value};
 
+use crate::backend::settings_checks;
+use crate::commands::{new_agent_preset_row, NewAgentPresetRow, RosterChanged};
 use crate::commands::{
     reject_blanks, resolve, resolve_in, store_command_error, store_error, store_error_reason,
     AgentAttachPresetArgs, AgentAttachPresetOk, AgentCommandHost, AgentDetachPresetArgs,
@@ -57,9 +59,17 @@ use crate::commands::{
     PresetSaveOk, PresetSetBackendArgs, PresetSetBackendOk, PresetView, ProblemItemRow, ProblemRow,
     RelinkPairRow, RelinkStopRow, SkippedRow, TrashAddressRow, UnavailableMountRow,
 };
+use crate::commands::{
+    AgentLaunchBlocksArgs, AgentLaunchBlocksOk, AgentNewAgentPresetArgs, AgentNewAgentPresetOk,
+    AgentRosterSummaryArgs, AgentRosterSummaryOk, AgentSetNewAgentPresetArgs,
+    AgentSetNewAgentPresetOk, PresetBackendTagsArgs, PresetBackendTagsOk, RosterSummaryRow,
+};
 use crate::launch::{escape_controls, put_reason, BlockReason, Reason};
 use crate::persistence::PROFILES_FILE;
-use crate::profile::{AgentProfile, StoreError};
+use crate::profile::{
+    AgentCommand as CoreAgentCommand, AgentOutputFormat as CoreAgentOutputFormat, AgentProfile,
+    NewAgentPreset, StoreError, DEFAULT_PRESET_PATH,
+};
 use crate::profile_edit::Attachments;
 use crate::types::AgentId;
 
@@ -84,6 +94,9 @@ pub const RETRY_AFTER_CONDITION: &[&str] = &[
     "library-root-unusable",
     "library-config-write-failed",
 ];
+
+/// The skip code of a preset that is not in the library (asset-library `gate::NOT_FOUND`).
+const SKIP_NOT_FOUND: &str = "not-found";
 
 /// The tail of a [`RETRY_AFTER_CONDITION`] refusal's message — the CLI prints the message and not the error's `retry`,
 /// so the directive reaches the LLM as these words.
@@ -124,6 +137,7 @@ pub struct LibraryReadView {
     pub presets_indirect: Vec<String>,
     pub agents_direct: Vec<AgentId>,
     pub agents_indirect: Vec<AgentId>,
+    pub new_agent_preset: bool,
     pub excerpt: Option<String>,
     pub settings_fields: Vec<String>,
     pub text: Option<FileTextRow>,
@@ -173,6 +187,27 @@ pub struct AgentPresetsPortView {
     pub notices: Vec<LaunchNoticeRow>,
 }
 
+/// One `agent.rosterSummary` row as the port answers it — [`RosterSummaryRow`] without the agent's name.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+pub struct RosterSummaryPortRow {
+    pub agent_id: AgentId,
+    pub backend: String,
+    pub mode: AgentOutputFormat,
+    pub takes_presets: bool,
+    pub severity: String,
+    pub reasons: Vec<ProblemRow>,
+    pub skipped: Vec<ProblemRow>,
+    pub omissions: Vec<LaunchNoticeRow>,
+    #[cfg_attr(test, serde(default))]
+    pub last_refusal: Vec<ProblemRow>,
+}
+
+/// `agent.rosterSummary`'s `severity` words.
+pub const SEVERITY_BLOCKED: &str = "blocked";
+pub const SEVERITY_WARNING: &str = "warning";
+pub const SEVERITY_NONE: &str = "none";
+
 /// `agent.attachPreset`'s answer as the port answers it — the view without the agent's name.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(test, derive(serde::Deserialize))]
@@ -207,6 +242,7 @@ pub struct MovePortAnswer {
     /// The agents re-pointed, in id order.
     pub agents: Vec<AgentId>,
     pub stopped: Option<RelinkStopRow>,
+    pub new_agent_preset: Option<NewAgentPresetRow>,
 }
 
 /// A delete's answer as the port answers it — [`LibraryDeleteOk`] with the agents by id.
@@ -221,6 +257,7 @@ pub struct DeletePortAnswer {
     /// The agents whose attachments lost a deleted preset, in id order.
     pub agents: Vec<AgentId>,
     pub stopped: Option<RelinkStopRow>,
+    pub new_agent_preset: Option<NewAgentPresetRow>,
 }
 
 /// The one node `library.referenceGraph` narrows its answer to — the chain through it.
@@ -456,6 +493,13 @@ pub trait LibraryCommandHost: Send + Sync {
         mode: Option<AgentOutputFormat>,
     ) -> Result<PresetPreviewFolderOk, PortRefusal>;
     fn agent_presets(&self, agent: AgentId) -> Result<AgentPresetsPortView, PortRefusal>;
+    /// `agent.rosterSummary`'s row of each of `agents` the registry still holds, by id — one batched resolution, as a
+    /// launch resolves (its disk work outside the library lock, on one read budget).
+    fn roster_summary(&self, agents: &[AgentId]) -> Result<Vec<RosterSummaryPortRow>, PortRefusal>;
+    /// `agent.launchBlocks` — the launch check of `agent` (`LaunchKitSource::check`, read only): the rows a start
+    /// would be refused with now; empty = it would start. Prepares and starts nothing.
+    // ADR-0361
+    fn launch_blocks(&self, agent: AgentId) -> Result<Vec<ProblemRow>, PortRefusal>;
     /// `presets` spelled as typed; `after` = an attached preset to put them after.
     fn attach_preset(
         &self,
@@ -611,6 +655,7 @@ impl LibraryRenameMountOk {
         skipped: Vec<PathReasonRow>,
         stopped: Option<RelinkStopRow>,
         already_pointing: PointingRow,
+        new_agent_preset: Option<NewAgentPresetRow>,
     ) -> Self {
         let LibraryStatusOk {
             daemon_id,
@@ -632,6 +677,7 @@ impl LibraryRenameMountOk {
             skipped,
             stopped,
             already_pointing,
+            new_agent_preset,
         }
     }
 }
@@ -764,6 +810,7 @@ impl From<LibraryMoveOk> for LibraryRenameOk {
             trees,
             agents,
             stopped,
+            new_agent_preset,
         } = moved;
         Self {
             items,
@@ -774,6 +821,7 @@ impl From<LibraryMoveOk> for LibraryRenameOk {
             trees,
             agents,
             stopped,
+            new_agent_preset,
         }
     }
 }
@@ -854,6 +902,7 @@ pub(crate) fn insert(
     table: &mut CommandTable,
     host: &Arc<dyn AgentCommandHost>,
     library: Arc<dyn LibraryCommandHost>,
+    notify: &Arc<dyn RosterChanged>,
 ) {
     // The insert rejects are build-decided values (`make_table` doc), so they blow up at assembly.
     let status = Arc::clone(&library);
@@ -1054,6 +1103,60 @@ pub(crate) fn insert(
             }),
         )
         .expect("could not plug agent.presets into the table");
+    let roster_summary = (Arc::clone(host), Arc::clone(&library));
+    table
+        .insert(
+            "agent.rosterSummary",
+            blocking_handler(move |_: AgentRosterSummaryArgs| {
+                verb_roster_summary(roster_summary.0.as_ref(), roster_summary.1.as_ref())
+            }),
+        )
+        .expect("could not plug agent.rosterSummary into the table");
+    let launch_blocks = (Arc::clone(host), Arc::clone(&library));
+    table
+        .insert(
+            "agent.launchBlocks",
+            blocking_handler(move |args: AgentLaunchBlocksArgs| {
+                verb_launch_blocks(launch_blocks.0.as_ref(), launch_blocks.1.as_ref(), args)
+            }),
+        )
+        .expect("could not plug agent.launchBlocks into the table");
+    let new_agent_preset = Arc::clone(host);
+    table
+        .insert(
+            "agent.newAgentPreset",
+            blocking_handler(move |_: AgentNewAgentPresetArgs| {
+                Ok::<_, CommandError>(setting_answer(&new_agent_preset.new_agent_preset()))
+            }),
+        )
+        .expect("could not plug agent.newAgentPreset into the table");
+    let set_new_agent_preset = (Arc::clone(host), Arc::clone(&library), Arc::clone(notify));
+    table
+        .insert(
+            "agent.setNewAgentPreset",
+            blocking_handler(move |args: AgentSetNewAgentPresetArgs| {
+                verb_set_new_agent_preset(
+                    set_new_agent_preset.0.as_ref(),
+                    set_new_agent_preset.1.as_ref(),
+                    set_new_agent_preset.2.as_ref(),
+                    args,
+                )
+            }),
+        )
+        .expect("could not plug agent.setNewAgentPreset into the table");
+    table
+        .insert(
+            "preset.backendTags",
+            blocking_handler(move |_: PresetBackendTagsArgs| {
+                Ok(PresetBackendTagsOk {
+                    tags: settings_checks()
+                        .iter()
+                        .map(|check| check.backend().to_owned())
+                        .collect(),
+                })
+            }),
+        )
+        .expect("could not plug preset.backendTags into the table");
     let attach = (Arc::clone(host), Arc::clone(&library));
     table
         .insert(
@@ -1262,6 +1365,7 @@ fn verb_read(
         presets_indirect: view.presets_indirect,
         agents_direct: agent_refs(&roster, view.agents_direct),
         agents_indirect: agent_refs(&roster, view.agents_indirect),
+        new_agent_preset: view.new_agent_preset,
         excerpt: view.excerpt,
         settings_fields: view.settings_fields,
         text: view.text,
@@ -1605,6 +1709,188 @@ fn verb_agent_presets(
         .map_err(|refusal| refusal_error("agent.presets", refusal))
 }
 
+/// `agent.rosterSummary` — every agent of one roster read, named from it; an id the library no longer finds is
+/// dropped by the port.
+fn verb_roster_summary(
+    host: &dyn AgentCommandHost,
+    library: &dyn LibraryCommandHost,
+) -> Result<AgentRosterSummaryOk, CommandError> {
+    let roster = host.roster();
+    let ids: Vec<AgentId> = roster.iter().map(|row| row.id).collect();
+    let rows = library
+        .roster_summary(&ids)
+        .map_err(|refusal| refusal_error("agent.rosterSummary", refusal))?;
+    let names: HashMap<AgentId, String> = roster
+        .into_iter()
+        .map(|row| (row.id, row.canonical_name))
+        .collect();
+    let agents = rows
+        .into_iter()
+        .filter_map(|row| {
+            let name = names.get(&row.agent_id)?.clone();
+            let RosterSummaryPortRow {
+                agent_id,
+                backend,
+                mode,
+                takes_presets,
+                severity,
+                reasons,
+                skipped,
+                omissions,
+                last_refusal,
+            } = row;
+            Some(RosterSummaryRow {
+                agent_id: agent_id.to_string(),
+                name,
+                backend,
+                mode,
+                takes_presets,
+                severity,
+                reasons,
+                skipped,
+                omissions,
+                last_refusal,
+            })
+        })
+        .collect();
+    Ok(AgentRosterSummaryOk { agents })
+}
+
+fn verb_launch_blocks(
+    host: &dyn AgentCommandHost,
+    library: &dyn LibraryCommandHost,
+    args: AgentLaunchBlocksArgs,
+) -> Result<AgentLaunchBlocksOk, CommandError> {
+    reject_blanks(&[("target", Some(args.target.as_str()), Blank::NeedsValue)])?;
+    let agent = resolve(host, &args.target)?;
+    let reasons = library
+        .launch_blocks(agent.id)
+        .map_err(|refusal| refusal_error("agent.launchBlocks", refusal))?;
+    Ok(AgentLaunchBlocksOk {
+        agent_id: agent.id.to_string(),
+        name: agent.name,
+        reasons,
+    })
+}
+
+/// The `agent.newAgentPreset` fields of `setting`: the preset new agents get (`None` = nothing) and whether it was set.
+// ADR-0490
+fn setting_answer(setting: &NewAgentPreset) -> AgentNewAgentPresetOk {
+    let NewAgentPresetRow { preset, set } = new_agent_preset_row(setting);
+    AgentNewAgentPresetOk { preset, set }
+}
+
+impl From<AgentNewAgentPresetOk> for AgentSetNewAgentPresetOk {
+    fn from(AgentNewAgentPresetOk { preset, set }: AgentNewAgentPresetOk) -> Self {
+        Self { preset, set }
+    }
+}
+
+/// `agent.setNewAgentPreset` — a path is judged as `agent.attachPreset` judges it, over an agent with nothing
+/// attached; one it would skip refuses with the skip's code.
+// ADR-0490
+fn verb_set_new_agent_preset(
+    host: &dyn AgentCommandHost,
+    library: &dyn LibraryCommandHost,
+    notify: &dyn RosterChanged,
+    args: AgentSetNewAgentPresetArgs,
+) -> Result<AgentSetNewAgentPresetOk, CommandError> {
+    const COMMAND: &str = "agent.setNewAgentPreset";
+    let Some(preset) = args.preset else {
+        return Err(CommandError::invalid_argument(
+            "preset is required — a preset path (built-in/default or a library preset), or null for none",
+        ));
+    };
+    // ADR-0400 decision 18: the write lands only while the library's change number is still the one the path was judged
+    //   at — a rename between them rewrites the setting before this write or moves the number, and the path is judged
+    //   again.
+    loop {
+        let (next, change) = match &preset {
+            None => (NewAgentPreset::None, None),
+            Some(path) => {
+                reject_blanks(&[(
+                    "preset",
+                    Some(path.as_str()),
+                    Blank::OrElse("a preset path, or null for none"),
+                )])?;
+                let judged = library
+                    .judge_new_presets(&nothing_attached(), std::slice::from_ref(path), None)
+                    .map_err(|refusal| refusal_error(COMMAND, refusal))?;
+                if let Some(skip) = judged.skipped.into_iter().next() {
+                    let class = match skip.code.as_str() {
+                        SKIP_NOT_FOUND => PortClass::NotFound,
+                        _ => PortClass::InvalidArgument,
+                    };
+                    let reason = Reason {
+                        code: skip.code,
+                        args: skip.args,
+                        line: skip.line,
+                    };
+                    return Err(coded_error(COMMAND, class, &reason, false));
+                }
+                let attachments = judged.attachments;
+                let next = match (
+                    attachments.default_preset,
+                    attachments.presets.into_iter().next(),
+                ) {
+                    (true, _) => NewAgentPreset::Path(DEFAULT_PRESET_PATH.to_owned()),
+                    (false, Some(attached)) => NewAgentPreset::Path(attached.path),
+                    (false, None) => {
+                        return Err(CommandError::internal(
+                            "the preset was neither attached nor skipped by its judgement",
+                        ))
+                    }
+                };
+                (next, judged.change)
+            }
+        };
+        let still = || change.is_none_or(|at| library.change_number() == Some(at));
+        let written = host
+            .set_new_agent_preset(next.clone(), &still)
+            .map_err(|error| {
+                store_error(
+                    "set",
+                    &error,
+                    store_command_error(
+                        &error,
+                        format!(
+                            "could not set the preset attached to new agents: {} — it is unchanged",
+                            store_error_reason(PROFILES_FILE, &error)
+                        ),
+                    ),
+                )
+            })?;
+        if let Some(changed) = written {
+            // The registry-level value lives in the profile file: its change is a roster change for every client
+            //   (the profile-list trigger), as the screen's settings tab refreshes on it — a value it already held is none.
+            if changed {
+                notify.roster_changed();
+            }
+            return Ok(setting_answer(&next).into());
+        }
+        tracing::debug!(
+            judged_at = change,
+            "agent.setNewAgentPreset: the library changed between the judgement and the write; judging again"
+        );
+    }
+}
+
+/// The agent a setting's preset is judged over — any backend, nothing attached.
+fn nothing_attached() -> AgentProfile {
+    let mut profile = AgentProfile::new(
+        String::new(),
+        CoreAgentCommand::Claude {
+            extra_args: Vec::new(),
+            output_format: CoreAgentOutputFormat::StreamJson,
+        },
+        std::path::PathBuf::new(),
+        Vec::new(),
+        false,
+    );
+    profile.default_preset = false;
+    profile
+}
+
 fn verb_attach_preset(
     host: &dyn AgentCommandHost,
     library: &dyn LibraryCommandHost,
@@ -1745,6 +2031,7 @@ fn verb_delete(
         skipped,
         agents,
         stopped,
+        new_agent_preset,
     } = library
         .delete(
             &args.paths,
@@ -1761,6 +2048,7 @@ fn verb_delete(
         skipped,
         agents: agent_refs(&host.roster(), agents),
         stopped,
+        new_agent_preset,
     })
 }
 
@@ -1808,6 +2096,7 @@ fn named_move(host: &dyn AgentCommandHost, answer: MovePortAnswer) -> LibraryMov
         trees,
         agents,
         stopped,
+        new_agent_preset,
     } = answer;
     LibraryMoveOk {
         items,
@@ -1818,6 +2107,7 @@ fn named_move(host: &dyn AgentCommandHost, answer: MovePortAnswer) -> LibraryMov
         trees,
         agents: agent_refs(&host.roster(), agents),
         stopped,
+        new_agent_preset,
     }
 }
 
@@ -2056,6 +2346,8 @@ pub(crate) mod fake {
         presets_indirect: Vec<String>,
         agents_direct: Vec<AgentId>,
         agents_indirect: Vec<AgentId>,
+        #[serde(default)]
+        new_agent_preset: bool,
         excerpt: Option<String>,
         settings_fields: Vec<String>,
         #[serde(default)]
@@ -2144,6 +2436,7 @@ pub(crate) mod fake {
                 presets_indirect: wire.presets_indirect,
                 agents_direct: wire.agents_direct,
                 agents_indirect: wire.agents_indirect,
+                new_agent_preset: wire.new_agent_preset,
                 excerpt: wire.excerpt,
                 settings_fields: wire.settings_fields,
                 text: wire.text,
@@ -2325,6 +2618,15 @@ pub(crate) mod fake {
         }
         fn agent_presets(&self, agent: AgentId) -> Result<AgentPresetsPortView, PortRefusal> {
             self.answer("agent_presets", serde_json::json!({ "agent": agent }))
+        }
+        fn roster_summary(
+            &self,
+            agents: &[AgentId],
+        ) -> Result<Vec<RosterSummaryPortRow>, PortRefusal> {
+            self.answer("roster_summary", serde_json::json!({ "agents": agents }))
+        }
+        fn launch_blocks(&self, agent: AgentId) -> Result<Vec<ProblemRow>, PortRefusal> {
+            self.answer("launch_blocks", serde_json::json!({ "agent": agent }))
         }
         fn attach_preset(
             &self,
@@ -2523,7 +2825,8 @@ mod tests {
     use super::*;
     use crate::commands::{AgentRosterRow, StartedAgent, COMMAND_SPECS};
     use crate::manager::{
-        Activated, NotStarted, NoticeDelivery, RenameOutcome, WorkspaceRefusal, WorkspaceSet,
+        Activated, LaunchOrigin, NotStarted, NoticeDelivery, RenameOutcome, WorkspaceRefusal,
+        WorkspaceSet,
     };
     use crate::profile::{AgentProfile, Refusal, SpawnMode, StoreStatus};
     use crate::queued_input::QueuedListing;
@@ -2548,6 +2851,16 @@ mod tests {
         fn store_status(&self) -> StoreStatus {
             unreachable!("not a library call")
         }
+        fn new_agent_preset(&self) -> NewAgentPreset {
+            unreachable!("not a library call")
+        }
+        fn set_new_agent_preset(
+            &self,
+            _: NewAgentPreset,
+            _: &dyn Fn() -> bool,
+        ) -> Result<Option<bool>, StoreError> {
+            unreachable!("not a library call")
+        }
         fn agent_snapshot(&self, _: AgentId) -> Option<AgentProfile> {
             unreachable!("not a library call")
         }
@@ -2557,7 +2870,7 @@ mod tests {
         fn create_agent_if(
             &self,
             _: AgentProfile,
-            _: &dyn Fn() -> bool,
+            _: &dyn Fn(&NewAgentPreset) -> bool,
         ) -> Result<Option<AgentProfile>, PtyError> {
             unreachable!("not a library call")
         }
@@ -2572,6 +2885,8 @@ mod tests {
             &self,
             _: &AgentProfile,
             _: NoticeDelivery,
+            _: LaunchOrigin,
+            _: &dyn Fn(&NewAgentPreset) -> bool,
         ) -> Result<Activated, NotStarted> {
             unreachable!("not a library call")
         }
@@ -2598,10 +2913,18 @@ mod tests {
         }
     }
 
+    /// No roster client listens in these tables.
+    struct NoNotify;
+
+    impl RosterChanged for NoNotify {
+        fn roster_changed(&self) {}
+    }
+
     fn table(roster: Vec<(AgentId, &'static str)>, library: Arc<FakeLibrary>) -> CommandTable {
         let mut table = CommandTable::new(COMMAND_SPECS);
         let host: Arc<dyn AgentCommandHost> = Arc::new(Roster(roster));
-        insert(&mut table, &host, library);
+        let notify: Arc<dyn RosterChanged> = Arc::new(NoNotify);
+        insert(&mut table, &host, library, &notify);
         table
     }
 
@@ -2916,6 +3239,7 @@ mod tests {
                 "path": "r.yaml", "code": "library-write-failed",
                 "args": { "path": "r.yaml", "why": "x" }, "message": "m",
             },
+            "new_agent_preset": { "preset": "b/a.md", "set": true },
         });
         let library = FakeLibrary::answering(Ok(relinked.clone()));
         let out = call(
@@ -3157,6 +3481,7 @@ mod tests {
             "presets_indirect": ["r.yaml"],
             "agents_direct": [bob, gone],
             "agents_indirect": [ann],
+            "new_agent_preset": true,
             "excerpt": "e",
             "settings_fields": ["f"],
         });
@@ -3176,6 +3501,7 @@ mod tests {
                 "presets_indirect": ["r.yaml"],
                 "agents_direct": [{ "id": bob.to_string(), "name": "bob" }],
                 "agents_indirect": [{ "id": ann.to_string(), "name": "ann" }],
+                "new_agent_preset": true,
                 "excerpt": "e",
                 "settings_fields": ["f"],
                 "text": null,
@@ -4149,6 +4475,7 @@ mod tests {
         ];
         let blocked = crate::launch::LaunchBlocked {
             reasons: reasons.clone(),
+            launch_only: Vec::new(),
         };
         let launch_rows = blocked.to_args()["reasons"].clone();
         let launch_rows = launch_rows.as_array().expect("rows");
@@ -4353,6 +4680,90 @@ mod tests {
         );
     }
 
+    /// TRD 11a (7): `agent.rosterSummary` hands the port the ids of one roster read and names each row from it; a row
+    /// for an id the roster read does not hold is dropped.
+    #[test]
+    fn the_roster_summary_asks_the_port_by_id_and_names_its_rows() {
+        let (bob, ann, gone) = (AgentId::new_v4(), AgentId::new_v4(), AgentId::new_v4());
+        let row = |id: AgentId, severity: &str| {
+            json!({
+                "agent_id": id, "backend": "claude", "mode": "StreamJson", "takes_presets": true,
+                "severity": severity, "reasons": [], "skipped": [], "omissions": [],
+            })
+        };
+        let library = FakeLibrary::answering(Ok(json!([
+            row(bob, "none"),
+            row(ann, "warning"),
+            row(gone, "none")
+        ])));
+        let out = call(
+            &table(vec![(bob, "bob"), (ann, "ann")], Arc::clone(&library)),
+            "agent.rosterSummary",
+            json!({}),
+        )
+        .expect("reads");
+
+        assert_eq!(
+            library.calls(),
+            vec![("roster_summary", json!({ "agents": [bob, ann] }))]
+        );
+        let names: Vec<(&str, &str)> = out["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["name"].as_str().unwrap(),
+                    row["severity"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(names, [("bob", "none"), ("ann", "warning")]);
+    }
+
+    /// TRD 11a (7): `agent.launchBlocks` resolves `target` and answers the port's rows under the agent's name.
+    #[test]
+    fn launch_blocks_resolve_the_target_and_answer_the_ports_rows() {
+        let bob = AgentId::new_v4();
+        let reason = json!({
+            "kind": "broken", "item": "working-folder:/w", "via": [], "items": null,
+            "code": "codex-working-folder-unsafe", "args": { "cwd": "/w" }, "line": null,
+        });
+        let library = FakeLibrary::answering(Ok(json!([reason])));
+        let out = call(
+            &table(vec![(bob, "bob")], Arc::clone(&library)),
+            "agent.launchBlocks",
+            json!({ "target": "bob" }),
+        )
+        .expect("reads");
+
+        assert_eq!(
+            library.calls(),
+            vec![("launch_blocks", json!({ "agent": bob }))]
+        );
+        assert_eq!(
+            out,
+            json!({ "agent_id": bob.to_string(), "name": "bob", "reasons": [reason] })
+        );
+    }
+
+    /// `preset.backendTags` answers the backend registry's words, in registry order.
+    #[test]
+    fn backend_tags_answer_the_registry_words() {
+        let out = call(
+            &table(Vec::new(), FakeLibrary::answering(Ok(json!({})))),
+            "preset.backendTags",
+            json!({}),
+        )
+        .expect("reads");
+        let words: Vec<&str> = settings_checks()
+            .iter()
+            .map(|check| check.backend())
+            .collect();
+        assert_eq!(out, json!({ "tags": words }));
+        assert!(!words.is_empty());
+    }
+
     /// A `target` that points at no agent, or at several, is the resolver's refusal (NOT_FOUND · CONFLICT, the
     /// candidates in the text); a blank one or a blank `base_rev` / `after` is an argument error — the port is never
     /// called.
@@ -4522,6 +4933,7 @@ mod tests {
             "trees": [{ "mount": "library", "git": true, "top": "C:/lib" }],
             "agents": agents,
             "stopped": null,
+            "new_agent_preset": { "preset": "library/rules/a.md", "set": true },
         })
     }
 
@@ -4539,6 +4951,7 @@ mod tests {
             "stopped": {
                 "path": null, "code": "profile-store-refused", "args": { "why": "w" }, "message": "m",
             },
+            "new_agent_preset": { "preset": "built-in/default", "set": false },
         })
     }
 

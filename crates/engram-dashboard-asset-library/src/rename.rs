@@ -61,7 +61,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use engram_dashboard_agent::profile::{StoreError, StoreStatus};
+use engram_dashboard_agent::profile::{NewAgentPreset, StoreError, StoreStatus};
 use engram_dashboard_agent::profile_edit::{Attachments, PresetPathRename};
 use engram_dashboard_agent::types::AgentId;
 use engram_dashboard_platform::fs::{path_key, same_path, PathKey};
@@ -76,6 +76,7 @@ use crate::gate::RenameEnd;
 use crate::launch::sha256_hex;
 use crate::mounts::{moved_to, Mount, MountName};
 use crate::path::{AssetRef, LibPath};
+use crate::refs::rewrite_sources;
 use crate::relink::{RelinkSkip, RelinkStop};
 use crate::resolve::ref_key;
 use crate::{
@@ -102,6 +103,9 @@ pub struct RenameAnswer {
     /// What already pointed at `to` before the rename (it now resolves into the renamed mount); nothing when the two
     /// names are the same by path key.
     pub already_pointing: Pointing,
+    /// "Preset attached to new agents" as the rename left it, when it re-pointed it; `None` = unchanged.
+    // ADR-0490 decision 6
+    pub new_agent_preset: Option<NewAgentPreset>,
 }
 
 /// What a rename would do, built before anything is written (ADR-0400 decision 12).
@@ -271,6 +275,7 @@ struct Done {
     written: Vec<String>,
     skipped: Vec<RelinkSkip>,
     stopped: Option<RelinkStop>,
+    new_agent_preset: Option<NewAgentPreset>,
 }
 
 impl LibraryService {
@@ -333,6 +338,7 @@ impl LibraryService {
                     written: Vec::new(),
                     skipped: Vec::new(),
                     stopped: None,
+                    new_agent_preset: None,
                 });
             }
             (Some(_), _) => true,
@@ -409,6 +415,7 @@ impl LibraryService {
                 written: Vec::new(),
                 skipped: Vec::new(),
                 stopped: None,
+                new_agent_preset: None,
             });
         }
         // The confirmation pins what the caller saw on both sides, not only the generation: a plan that differs from
@@ -514,6 +521,7 @@ impl LibraryService {
             skipped: done.skipped,
             stopped: done.stopped,
             already_pointing: plan.already_pointing,
+            new_agent_preset: done.new_agent_preset,
         })
     }
 
@@ -545,7 +553,7 @@ impl LibraryService {
                 return refuse(mount_unusable(from, &seen.shown()));
             }
         }
-        let port = match agents_in(&self.values.registry.attachments(), from) {
+        let port = match agents_in(&rewrite_sources(&self.values.registry), from) {
             true => match self.profile_edit() {
                 Ok(port) => Some(port),
                 Err(refusal) => return refuse(refusal),
@@ -567,6 +575,7 @@ impl LibraryService {
             written: Vec::new(),
             skipped: Vec::new(),
             stopped: None,
+            new_agent_preset: None,
         };
         // ADR-0400 decision 6: a mount never walked this run has no files in the catalog — one skipped row at its top.
         let mut unknown: Vec<RelinkSkip> = sides
@@ -649,7 +658,7 @@ impl LibraryService {
         //   compares the number under — an insert before this raise is in the registry read below, one after it
         //   meets the raised number.
         raise();
-        let renames = agent_renames(&self.values.registry.attachments(), from, to);
+        let renames = agent_renames(&rewrite_sources(&self.values.registry), from, to);
         if !renames.is_empty() {
             // An agent attached in `from` after the port check above: the cell is asked again.
             let port = match port {
@@ -661,9 +670,10 @@ impl LibraryService {
             match rewritten {
                 Ok(changed) => {
                     tracing::info!(
-                        agents = changed.len(),
+                        agents = changed.agents.len(),
                         "agent presets re-pointed by a mount rename"
                     );
+                    done.new_agent_preset = changed.new_agent_preset;
                     done.fixed
                         .extend(renames.into_iter().map(|rename| (rename.from, rename.to)));
                 }

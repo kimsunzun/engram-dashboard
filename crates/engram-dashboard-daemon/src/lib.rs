@@ -393,14 +393,14 @@ struct DirectoryRingingStore {
 impl ProfileStore for DirectoryRingingStore {
     fn save(
         &self,
-        profiles: &[engram_dashboard_agent::profile::AgentProfile],
+        stored: &engram_dashboard_agent::profile::StoredProfiles,
     ) -> Result<(), engram_dashboard_agent::profile::StoreError> {
-        let saved = self.inner.save(profiles);
+        let saved = self.inner.save(stored);
         self.bell.ring();
         saved
     }
 
-    fn load(&self) -> Vec<engram_dashboard_agent::profile::AgentProfile> {
+    fn load(&self) -> engram_dashboard_agent::profile::StoredProfiles {
         self.inner.load()
     }
 
@@ -1297,19 +1297,19 @@ async fn start_test_server_inner(
 #[cfg(feature = "test-support")]
 #[derive(Default)]
 struct MemProfileStore {
-    saved: std::sync::Mutex<Vec<engram_dashboard_agent::profile::AgentProfile>>,
+    saved: std::sync::Mutex<engram_dashboard_agent::profile::StoredProfiles>,
 }
 
 #[cfg(feature = "test-support")]
 impl ProfileStore for MemProfileStore {
     fn save(
         &self,
-        profiles: &[engram_dashboard_agent::profile::AgentProfile],
+        stored: &engram_dashboard_agent::profile::StoredProfiles,
     ) -> Result<(), engram_dashboard_agent::profile::StoreError> {
-        *self.saved.lock().expect("mem store poisoned") = profiles.to_vec();
+        *self.saved.lock().expect("mem store poisoned") = stored.clone();
         Ok(())
     }
-    fn load(&self) -> Vec<engram_dashboard_agent::profile::AgentProfile> {
+    fn load(&self) -> engram_dashboard_agent::profile::StoredProfiles {
         self.saved.lock().expect("mem store poisoned").clone()
     }
 }
@@ -1328,14 +1328,14 @@ mod tests {
             inner: FileProfileStore::new(dir.clone()),
             bell: bell.clone(),
         };
-        assert!(store.save(&[]).is_ok());
+        assert!(store.save(&Default::default()).is_ok());
         assert!(
             tokio::time::timeout(std::time::Duration::from_secs(5), bell.rung())
                 .await
                 .is_ok(),
             "the save rang"
         );
-        assert!(store.load().is_empty());
+        assert!(store.load().profiles.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1852,7 +1852,7 @@ mod tests {
     #[test]
     fn the_production_manager_launches_through_the_kept_library_service() {
         use engram_dashboard_agent::launch::BlockReason;
-        use engram_dashboard_agent::manager::NoticeDelivery;
+        use engram_dashboard_agent::manager::{LaunchOrigin, NoticeDelivery};
         use engram_dashboard_agent::profile::{
             AgentCommand, AgentOutputFormat, AgentProfile, AttachedPreset,
         };
@@ -1891,7 +1891,12 @@ mod tests {
 
         let without_mounts = wiring
             .manager
-            .create_and_activate(&profile(), NoticeDelivery::Withheld)
+            .create_and_activate(
+                &profile(),
+                NoticeDelivery::Withheld,
+                LaunchOrigin::Other,
+                &|_| true,
+            )
             .expect_err("the spawn fails on the working folder");
         let added = wiring.library.as_ref().map(|l| {
             l.add_mount("team", &team_root, false)
@@ -1900,7 +1905,12 @@ mod tests {
         });
         let refused = wiring
             .manager
-            .create_and_activate(&profile(), NoticeDelivery::Withheld)
+            .create_and_activate(
+                &profile(),
+                NoticeDelivery::Withheld,
+                LaunchOrigin::Other,
+                &|_| true,
+            )
             .expect_err("the launch is refused");
         let listed = wiring.manager.list_agents().len();
         wiring.manager.shutdown_all();

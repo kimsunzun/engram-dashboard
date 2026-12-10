@@ -33,7 +33,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use engram_dashboard_agent::launch::{LaunchPorts, Notice, StdLaunchFs};
-use engram_dashboard_agent::manager::{AgentManager, NoticeDelivery};
+use engram_dashboard_agent::manager::{AgentManager, LaunchOrigin, NoticeDelivery};
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
     AgentCommand, AgentOutputFormat, AgentProfile, AttachedPreset, ProfileRegistry, SpawnMode,
@@ -374,7 +374,12 @@ impl Live {
         let profile = self.profiles.get(id).expect("the stored profile");
         let activated = self
             .manager
-            .activate_profile_reporting(&profile, SpawnMode::Fresh, NoticeDelivery::Delivered)
+            .activate_profile_reporting(
+                &profile,
+                SpawnMode::Fresh,
+                NoticeDelivery::Delivered,
+                LaunchOrigin::Other,
+            )
             .expect("activation");
         let events = Events::new();
         self.manager

@@ -459,7 +459,7 @@ impl LibraryService {
         let (folders, folder_keys) = own_folders(doc);
         let registry = &self.values.registry;
         let agents = match preset {
-            AssetRef::Library(path) => referrers_of(catalog, registry, path).1.len(),
+            AssetRef::Library(path) => referrers_of(catalog, registry, path).agents.len(),
             AssetRef::BuiltIn(BuiltinId::DefaultPreset) => default_slot_count(registry),
             AssetRef::BuiltIn(_) => 0,
         };
@@ -2148,6 +2148,7 @@ mod tests {
 
     use engram_dashboard_agent::profile::{
         AgentCommand, AgentProfile, AttachedPreset, ProfileRegistry, ProfileStore, StoreError,
+        StoredProfiles,
     };
     use engram_dashboard_base::sync::lock;
     use engram_dashboard_platform::fs::{link_dir, same_path, unlink_dir};
@@ -2327,11 +2328,11 @@ mod tests {
     struct Fixed(Vec<AgentProfile>);
 
     impl ProfileStore for Fixed {
-        fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+        fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            self.0.clone()
+        fn load(&self) -> StoredProfiles {
+            self.0.clone().into()
         }
     }
 

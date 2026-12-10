@@ -1606,6 +1606,7 @@ mod tests {
         fn check(&self, _profile: &AgentProfile) -> Result<LaunchPlan, LaunchBlocked> {
             Err(LaunchBlocked {
                 reasons: Vec::new(),
+                launch_only: Vec::new(),
             })
         }
         fn prepare(

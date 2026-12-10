@@ -829,7 +829,7 @@ mod tests {
 
     use engram_dashboard_agent::launch::Reason;
     use engram_dashboard_agent::profile::{
-        AgentProfile, ProfileRegistry, ProfileStore, StoreError,
+        ProfileRegistry, ProfileStore, StoreError, StoredProfiles,
     };
     use engram_dashboard_base::sync::lock;
     use engram_dashboard_platform::fs::{link_dir, unlink_dir};
@@ -1014,11 +1014,11 @@ mod tests {
     struct NoAgents;
 
     impl ProfileStore for NoAgents {
-        fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+        fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            Vec::new()
+        fn load(&self) -> StoredProfiles {
+            Vec::new().into()
         }
     }
 

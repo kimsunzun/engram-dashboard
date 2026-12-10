@@ -20,6 +20,7 @@
 //! Entry points: [`make_table`](fn.make_table.html) (assembly) · [`AgentCommandHost`](trait.AgentCommandHost.html) (injection seam) ·
 //!   [`UsageCommandHost`](trait.UsageCommandHost.html) (usage port) · [`LibraryCommandHost`] (library port).
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -32,14 +33,17 @@ use crate::launch::{notice_text, LaunchBlocked, Notice, Reason};
 use crate::library_commands::{coded_error, refusal_error, PortClass, PortRefusal};
 pub use crate::library_commands::{LibraryCommandHost, PresetSection};
 use crate::manager::{
-    Activated, AgentManager, NotStarted, NoticeDelivery, RenameOutcome, WorkspaceRefusal,
-    WorkspaceSet,
+    Activated, AgentManager, LaunchOrigin, NotStarted, NoticeDelivery, RenameOutcome,
+    WorkspaceRefusal, WorkspaceSet,
 };
 use crate::persistence::PROFILES_FILE;
 use crate::queued_input::{ListedState, QueuedListing};
 // An alias telling the core enum apart from the declaration vocabulary of the same name below.
 use crate::profile::AgentOutputFormat as CoreAgentOutputFormat;
-use crate::profile::{AgentCommand, AgentProfile, Refusal, SpawnMode, StoreError, StoreStatus};
+use crate::profile::{
+    AgentCommand, AgentProfile, NewAgentPreset, Refusal, SpawnMode, StoreError, StoreStatus,
+    DEFAULT_PRESET_PATH,
+};
 use crate::types::{
     AgentId, AgentStatus, CancelError, CancelOutcome, PtyError, AGENT_STATE_LIVE,
     AGENT_STATE_SLEEPING, RENAME_OUTCOME_RENAMED, RENAME_OUTCOME_UNCHANGED,
@@ -74,7 +78,11 @@ declare_commands! {
     // v10 (2026-12-10, S25 screen-stage server additions): the built-in mount is named `built-in` (ADR-0489 — the
     //   summaries name it), `LibraryNewFileKind` gains `Hook` and `library.status` rows gain `writable`. The detail
     //   reads land in it too (ADR-0492): `library.read` gains `text` and its answer `text` · `open`, and
-    //   `library.skillMembers` · `library.skillMember` are added.
+    //   `library.skillMembers` · `library.skillMember` are added. So does "Preset attached to new agents" (ADR-0490):
+    //   `agent.newAgentPreset` · `agent.setNewAgentPreset` are added, `agent.spawn` takes `presets` and answers
+    //   `attached` · `skipped`, and `agent.new`'s `presets` became exactly what is attached. And the roster reads
+    //   `agent.rosterSummary` · `agent.launchBlocks` and the tag list `preset.backendTags`; `library.read` answers
+    //   `new_agent_preset`, and the move, rename, relink, delete and mount-rename answers carry it when they changed it.
     // v8: `agent.resolve` added (ADR-0307 · TRD S28 §6).
     // v7: the answer of `agent.list` gained `store` — the state of the two registry stores (agents · presets) (ADR-0291 R17 · D6).
     // v6: `agent.interrupt` (ADR-0237) · `usage.get`·`usage.refresh` (TRD S21 usage-limit-slot §1-6) added; two branches each raised it to
@@ -958,6 +966,36 @@ declare_commands! {
         notices: Vec<LaunchNoticeRow>,
     }
 
+    /// "Preset attached to new agents" as `agent.newAgentPreset` answers it — `preset` = the preset new agents get
+    /// (`null` = nothing), `set` = false while it is not set — never set, or reset to the default by a delete (then
+    /// `built-in/default`).
+    struct NewAgentPresetRow {
+        preset: Option<String>,
+        set: bool,
+    }
+
+    /// One agent of `agent.rosterSummary`.
+    struct RosterSummaryRow {
+        agent_id: String,
+        name: String,
+        backend: String,
+        mode: AgentOutputFormat,
+        /// `false` = its backend takes no preset: `reasons`, `skipped` and `omissions` empty.
+        takes_presets: bool,
+        /// `blocked` (`reasons` or `last_refusal` not empty) | `warning` | `none`.
+        severity: String,
+        /// Why a launch would be refused now, as the launch refusal's rows.
+        reasons: Vec<ProblemRow>,
+        /// The rows a launch would skip (not found, or in a mount that is not registered or not there).
+        skipped: Vec<ProblemRow>,
+        /// What this agent's backend and mode leave out of its presets (a launch carries it as a notice).
+        omissions: Vec<LaunchNoticeRow>,
+        /// The working-folder and command-line rows — which `reasons` does not check — its last launch from the
+        /// screen was refused with; empty = none (no such refusal since a launch of it last started a process, or since
+        /// the daemon started).
+        last_refusal: Vec<ProblemRow>,
+    }
+
     // errors lists only codes **specific to this command** — argument rejection (INVALID_ARGUMENT) and internal failure (INTERNAL)
     //   are emitted by the table, so `CommandSpec::advertised_errors` adds them automatically.
 
@@ -998,9 +1036,11 @@ declare_commands! {
     /// cannot be read). Fix the listed items, then start again.
     /// With `cwd`, a launch blocked before the agent is added answers `CONFLICT` with `args.reasons` and creates
     /// nothing; a start failure after the add is `INTERNAL` with `args.agent_id` (plus `args.reasons` when blocked) —
-    /// start that agent by target, do not create another.
+    /// start that agent by target, do not create another. A new agent gets "Preset attached to new agents"
+    /// (`agent.newAgentPreset`) unless `presets` is given.
     // ADR-0369
     // ADR-0387
+    // ADR-0490
     #[effect(Write)]
     #[since(1)]
     #[deadline(Launch)]
@@ -1011,6 +1051,10 @@ declare_commands! {
         cwd: Option<String>,
         /// Used only when creating anew — does not apply to waking.
         name: Option<String>,
+        /// With `cwd` only (INVALID_ARGUMENT with `target`): exactly the presets to attach, judged as
+        /// `agent.attachPreset` judges them — `built-in/default` turns the Default slot on; `[]` = nothing.
+        /// Unspecified = "Preset attached to new agents".
+        presets: Option<Vec<String>>,
     } -> ok AgentSpawnOk {
         agent_id: String,
         name: String,
@@ -1019,6 +1063,11 @@ declare_commands! {
         /// Launch notices, each set shown once per agent — empty when nothing was launched or this agent was
         /// already shown the same set.
         notices: Vec<LaunchNoticeRow>,
+        /// With `presets`: what was attached, in order (`built-in/default` first when the Default slot is on);
+        /// else `null`.
+        attached: Option<Vec<String>>,
+        /// The `presets` not attached, and why; empty without `presets`.
+        skipped: Vec<SkippedRow>,
     } errors [NOT_FOUND, CONFLICT];
 
     /// Registers a new agent in the roster (does not launch it — it stays asleep). `presets` are judged as
@@ -1040,8 +1089,9 @@ declare_commands! {
         /// (the `AgentBackendKind` doc of `protocol` · the daemon's `MISSING_BACKEND`), and leaving only this door
         /// would split that decision per entry.
         backend: AgentBackend,
-        /// Library presets to attach — the Default slot (`built-in/default`) is on for every new agent. Unspecified = the
-        /// Default slot only.
+        /// Exactly the presets to attach — `built-in/default` turns the Default slot on; `[]` = nothing. Unspecified =
+        /// "Preset attached to new agents" (`agent.newAgentPreset`).
+        // ADR-0490 decision 5
         presets: Option<Vec<String>>,
         /// With `presets` only — the value `library.status` answered; refuses if a mount changed since (checked when
         /// the presets are judged, just before the create). Unspecified = the current mounts.
@@ -1053,6 +1103,35 @@ declare_commands! {
         /// The `presets` not attached, and why; empty without `presets`.
         skipped: Vec<SkippedRow>,
     } errors [CONFLICT];
+
+    /// "Preset attached to new agents" — what every new agent gets unless its creation names `presets` (`agent.new`,
+    /// `agent.spawn --cwd`, `agent.spawnInto`, the screen's create menus). `preset` = the preset path
+    /// (`built-in/default` = the Default slot), `null` = nothing; `set` = false while it is not set — never set, or reset
+    /// to the default by a delete (then `built-in/default`).
+    // ADR-0490
+    #[effect(Read)]
+    #[since(10)]
+    "agent.newAgentPreset" => args AgentNewAgentPresetArgs {}
+        -> ok AgentNewAgentPresetOk {
+            preset: Option<String>,
+            set: bool,
+        } errors [];
+
+    /// Sets "Preset attached to new agents". `preset` = `built-in/default` or a library preset, judged as
+    /// `agent.attachPreset` judges it — one it would skip refuses (NOT_FOUND `not-found` · INVALID_ARGUMENT
+    /// `wrong-kind` · `item-path-invalid`); `null` = new agents get nothing. Existing agents do not change. Answers the
+    /// setting as stored. CONFLICT `library-unavailable` (a library preset named while its mount cannot be read) or the
+    /// agents store not accepting the change.
+    // ADR-0490
+    #[effect(Write)]
+    #[since(10)]
+    "agent.setNewAgentPreset" => args AgentSetNewAgentPresetArgs {
+        /// ★`null` = none · **an absent field is rejected**★ — the outer Option = whether it was carried.
+        preset: Option<Option<String>>,
+    } -> ok AgentSetNewAgentPresetOk {
+        preset: Option<String>,
+        set: bool,
+    } errors [NOT_FOUND, CONFLICT];
 
     /// Changes the display name.
     #[effect(Write)]
@@ -1391,6 +1470,9 @@ declare_commands! {
         skipped: Vec<PathReasonRow>,
         stopped: Option<RelinkStopRow>,
         already_pointing: PointingRow,
+        /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed with the
+        /// preset, or reset to the default by a detach); `null` = unchanged.
+        new_agent_preset: Option<NewAgentPresetRow>,
     } errors [NOT_FOUND, CONFLICT];
 
     /// Every folder of the library, flat, by path; a skill folder is marked `skill`, a hook folder `hook`; each mount (a
@@ -1452,10 +1534,11 @@ declare_commands! {
 
     /// One item's detail: its row, its file on disk (`absolute`), the presets that list it (`presets_direct`) or reach
     /// it through nested presets (`presets_indirect`), the agents that attach it (`agents_direct` — a preset only) or a
-    /// preset reaching it (`agents_indirect`), an instruction's `excerpt` and a settings file's field names
-    /// (`settings_fields`). A built-in (`built-in/…`) counts only the Default slot: `agents_direct` = the agents whose
-    /// Default slot is on for `built-in/default`, and the preset and indirect lists are empty (every other built-in: all
-    /// empty). With `text` it also reads the item's file — a skill or hook folder: its `SKILL.md` or `hooks.json` —
+    /// preset reaching it (`agents_indirect`), whether "Preset attached to new agents" names it (`new_agent_preset`),
+    /// an instruction's `excerpt` and a settings file's field names (`settings_fields`); `row.references` counts the
+    /// presets (`presets_direct` and `presets_indirect`), `agents_direct` and the setting — not `agents_indirect`. A built-in (`built-in/…`) counts only the Default slot: `agents_direct` = the agents whose
+    /// Default slot is on for `built-in/default`, the preset and indirect lists are empty and `new_agent_preset` is
+    /// false (every other built-in: all empty). With `text` it also reads the item's file — a skill or hook folder: its `SKILL.md` or `hooks.json` —
     /// and answers its `text` and `open`. NOT_FOUND `not-found` = no such item (a mount's name is not an item) or its
     /// file is gone; CONFLICT `library-unavailable` (with `mount` when the item's mount cannot be read), and with
     /// `text` `outside-mount` · `library-read-failed`; INVALID_ARGUMENT with `text`: `path-through-link` (a link
@@ -1474,6 +1557,8 @@ declare_commands! {
         presets_indirect: Vec<String>,
         agents_direct: Vec<AgentRefRow>,
         agents_indirect: Vec<AgentRefRow>,
+        /// "Preset attached to new agents" (`agent.newAgentPreset`) names this preset — one of `row.references`.
+        new_agent_preset: bool,
         excerpt: Option<String>,
         settings_fields: Vec<String>,
         /// With `text`: the file's text.
@@ -1605,6 +1690,9 @@ declare_commands! {
         written: Vec<String>,
         skipped: Vec<PathReasonRow>,
         stopped: Option<RelinkStopRow>,
+        /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed with the
+        /// preset, or reset to the default by a detach); `null` = unchanged.
+        new_agent_preset: Option<NewAgentPresetRow>,
     } errors [NOT_FOUND, CONFLICT];
 
     // ADR-0369
@@ -1659,6 +1747,9 @@ declare_commands! {
         trees: Vec<GitTreeRow>,
         agents: Vec<AgentRefRow>,
         stopped: Option<RelinkStopRow>,
+        /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed with the
+        /// preset, or reset to the default by a detach); `null` = unchanged.
+        new_agent_preset: Option<NewAgentPresetRow>,
     } errors [CONFLICT];
 
     /// Renames the item `path` to `name` in its folder (a case-only rename too) — a move to a new name, answered as
@@ -1694,6 +1785,7 @@ declare_commands! {
         trees: Vec<GitTreeRow>,
         agents: Vec<AgentRefRow>,
         stopped: Option<RelinkStopRow>,
+        new_agent_preset: Option<NewAgentPresetRow>,
     } errors [CONFLICT];
 
     /// Copies `paths` into the folder `to_folder` — each keeps its name (a built-in item from `built-in` takes its file's
@@ -1753,6 +1845,9 @@ declare_commands! {
         skipped: Vec<PathReasonRow>,
         agents: Vec<AgentRefRow>,
         stopped: Option<RelinkStopRow>,
+        /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed with the
+        /// preset, or reset to the default by a detach); `null` = unchanged.
+        new_agent_preset: Option<NewAgentPresetRow>,
     } errors [CONFLICT];
 
     /// The trash of every registered mount, in mount order: its bundles by id (one per delete per mount), each with
@@ -2012,6 +2107,16 @@ declare_commands! {
         agents: u32,
     } errors [NOT_FOUND, CONFLICT];
 
+    /// The backend words a preset line can be tagged with (`preset.setBackend` `backend`, the `backend` of a preset
+    /// entry), in registry order.
+    // ADR-0367
+    #[effect(Read)]
+    #[since(10)]
+    "preset.backendTags" => args PresetBackendTagsArgs {}
+        -> ok PresetBackendTagsOk {
+            tags: Vec<String>,
+        } errors [];
+
     /// What a folder entry would load: the absolute `folder` normalized (`path`, `null` = not absolute), why
     /// `preset.add` would refuse it (`refused`), and per backend (`backend`, unspecified = every one) and mode (`mode`,
     /// unspecified = both) what that backend loads from it. `truncated` = the listing stopped at its cap, `skipped` =
@@ -2064,6 +2169,39 @@ declare_commands! {
         conflicts: Vec<ProblemRow>,
         problems: Vec<ProblemRow>,
         notices: Vec<LaunchNoticeRow>,
+    } errors [NOT_FOUND, CONFLICT];
+
+    /// Per agent, what launching it now would meet from its presets — resolved as a launch resolves them (the mounts
+    /// they reach, folder entries, links of not-found rows), without the working-folder and command-line checks
+    /// (`agent.launchBlocks`) — and the rows of those two checks the last launch from the screen was refused with
+    /// (`last_refusal`; kept in memory until a launch of it starts a process or the daemon restarts — a launch through
+    /// `agent.spawn` or the CLI never writes it; the shell's `agent.spawnInto` counts as a screen launch). `severity` = `blocked` (a launch would be refused — `reasons`, the launch refusal's rows — or
+    /// `last_refusal` is not empty) | `warning` (only rows a launch skips —
+    /// `skipped` — or what its backend and mode leave out — `omissions`, e.g. a codex terminal agent's instructions and
+    /// skills) | `none`. `takes_presets` false = its backend takes no preset (`reasons`, `skipped` and `omissions`
+    /// empty). CONFLICT `library-unavailable` only from a daemon that runs no library.
+    // ADR-0387
+    #[effect(Read)]
+    #[since(10)]
+    "agent.rosterSummary" => args AgentRosterSummaryArgs {}
+        -> ok AgentRosterSummaryOk {
+            agents: Vec<RosterSummaryRow>,
+        } errors [CONFLICT];
+
+    /// The launch check of `target` without launching: the reasons a start would be refused now — the rows of the
+    /// launch refusal (`agent.spawn` `args.reasons`), the working-folder and command-line checks included; empty = this
+    /// check found no block. It runs on a read's shorter budget, not a launch's, so a slow folder or share can answer a
+    /// timeout a real start would wait out — a real start may differ. Prepares and starts nothing. CONFLICT `library-unavailable` only from a daemon that runs no
+    /// library.
+    // ADR-0361
+    #[effect(Read)]
+    #[since(10)]
+    "agent.launchBlocks" => args AgentLaunchBlocksArgs {
+        target: String,
+    } -> ok AgentLaunchBlocksOk {
+        agent_id: String,
+        name: String,
+        reasons: Vec<ProblemRow>,
     } errors [NOT_FOUND, CONFLICT];
 
     /// Attaches `presets` (library presets; `built-in/default` turns the Default slot on) after the `after` preset in
@@ -2205,6 +2343,20 @@ pub trait AgentCommandHost: Send + Sync {
     /// The current state of the roster store (the profile file) — `agent.list` spreads it into [`RosterStoreRow`].
     // ADR-0291 R17 (D6)
     fn store_status(&self) -> StoreStatus;
+    /// "Preset attached to new agents" as the roster holds it.
+    // ADR-0490
+    fn new_agent_preset(&self) -> NewAgentPreset;
+    /// Sets "Preset attached to new agents" while `still`, asked inside the registry lock just before the write, answers
+    /// `true` — `Ok(None)` = it answered `false` and nothing changed; `Ok(Some(changed))` = it held, and whether the value
+    /// changed ([`AgentManager::try_set_new_agent_preset_if`]). A change with a caller: a store refusal leaves it as it
+    /// was.
+    // ADR-0400 decision 18
+    // ADR-0490
+    fn set_new_agent_preset(
+        &self,
+        next: NewAgentPreset,
+        still: &dyn Fn() -> bool,
+    ) -> Result<Option<bool>, StoreError>;
     fn agent_snapshot(&self, id: AgentId) -> Option<AgentProfile>;
     /// ★The roster-changing methods (`create_agent` · `rename_agent` · `reparent_agent` · `create_and_activate` ·
     ///   `duplicate_agent` · `set_workspace`) are changes with a caller★ — if the store refuses the change the roster
@@ -2212,15 +2364,16 @@ pub trait AgentCommandHost: Send + Sync {
     ///   manager's `try_` variants · ADR-0291 R17). `create_and_activate` is partial: a refused add gives `created:
     ///   false`; a failure after the add gives `created: true` and the row stays.
     fn create_agent(&self, profile: AgentProfile) -> Result<AgentProfile, PtyError>;
-    /// [`AgentCommandHost::create_agent`] whose registry insert first asks `still`, inside the registry's lock —
-    /// `Ok(None)` = it answered `false` and nothing was registered; every lock is released on return
-    /// ([`AgentManager::try_create_agent_if`]). `agent.new {presets}` passes the library change-number comparison
-    /// (ADR-0400 decision 18). No default: an implementation that asks `still` outside the lock its insert takes
-    /// would let a library change land between the answer and the insert.
+    /// [`AgentCommandHost::create_agent`] whose registry insert first asks `still`, inside the registry's lock, with
+    /// the registry's "Preset attached to new agents" — `Ok(None)` = it answered `false` and nothing was registered;
+    /// every lock is released on return ([`AgentManager::try_create_agent_if`]). `agent.new {presets}` passes the
+    /// library change-number comparison (ADR-0400 decision 18), `agent.new` without them the setting comparison
+    /// (ADR-0490). No default: an implementation that asks `still` outside the lock its insert takes would let a
+    /// library change land between the answer and the insert.
     fn create_agent_if(
         &self,
         profile: AgentProfile,
-        still: &dyn Fn() -> bool,
+        still: &dyn Fn(&NewAgentPreset) -> bool,
     ) -> Result<Option<AgentProfile>, PtyError>;
     /// The handler puts the returned notices on its success reply, so the activation counts as delivering them
     /// ([`crate::manager::NoticeDelivery::Delivered`] — a start marks the set as shown for this agent).
@@ -2230,13 +2383,19 @@ pub trait AgentCommandHost: Send + Sync {
         mode: SpawnMode,
     ) -> Result<StartedAgent, PtyError>;
     /// Create-and-start for a profile whose id is not in the roster ([`AgentManager::create_and_activate`]) — the
-    /// host call of [`create_and_start`]. `delivery` = whether the caller shows the returned notices.
+    /// host call of [`create_and_start`]. `delivery` = whether the caller shows the returned notices; `origin` = who
+    /// asked.
     /// `Err(NotStarted { created: true, .. })` = the agent was registered and stays asleep.
+    /// The add inserts only while `still`, asked inside the registry lock with the registry's "Preset attached to new
+    /// agents", answers `true` — else nothing is registered (`created: false`).
     // ADR-0348
+    // ADR-0490
     fn create_and_activate(
         &self,
         profile: &AgentProfile,
         delivery: NoticeDelivery,
+        origin: LaunchOrigin,
+        still: &dyn Fn(&NewAgentPreset) -> bool,
     ) -> Result<Activated, NotStarted>;
     fn rename_agent(
         &self,
@@ -2354,6 +2513,18 @@ impl AgentCommandHost for AgentManager {
         self.agents_store_status()
     }
 
+    fn new_agent_preset(&self) -> NewAgentPreset {
+        AgentManager::new_agent_preset(self)
+    }
+
+    fn set_new_agent_preset(
+        &self,
+        next: NewAgentPreset,
+        still: &dyn Fn() -> bool,
+    ) -> Result<Option<bool>, StoreError> {
+        AgentManager::try_set_new_agent_preset_if(self, next, still)
+    }
+
     fn agent_snapshot(&self, id: AgentId) -> Option<AgentProfile> {
         AgentManager::agent_snapshot(self, id)
     }
@@ -2367,7 +2538,7 @@ impl AgentCommandHost for AgentManager {
     fn create_agent_if(
         &self,
         profile: AgentProfile,
-        still: &dyn Fn() -> bool,
+        still: &dyn Fn(&NewAgentPreset) -> bool,
     ) -> Result<Option<AgentProfile>, PtyError> {
         AgentManager::try_create_agent_if(self, profile, still)
     }
@@ -2377,16 +2548,24 @@ impl AgentCommandHost for AgentManager {
         profile: &AgentProfile,
         mode: SpawnMode,
     ) -> Result<StartedAgent, PtyError> {
-        AgentManager::activate_profile_reporting(self, profile, mode, NoticeDelivery::Delivered)
-            .map(StartedAgent::from)
+        AgentManager::activate_profile_reporting(
+            self,
+            profile,
+            mode,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+        )
+        .map(StartedAgent::from)
     }
 
     fn create_and_activate(
         &self,
         profile: &AgentProfile,
         delivery: NoticeDelivery,
+        origin: LaunchOrigin,
+        still: &dyn Fn(&NewAgentPreset) -> bool,
     ) -> Result<Activated, NotStarted> {
-        AgentManager::create_and_activate(self, profile, delivery)
+        AgentManager::create_and_activate(self, profile, delivery, origin, still)
     }
 
     fn rename_agent(
@@ -2586,7 +2765,7 @@ pub fn make_table(
 
     let list = Arc::clone(&host);
     let resolve = Arc::clone(&host);
-    let spawn = (Arc::clone(&host), Arc::clone(&notify));
+    let spawn = (Arc::clone(&host), Arc::clone(&notify), Arc::clone(&library));
     let new = (Arc::clone(&host), Arc::clone(&notify), Arc::clone(&library));
     let rename = (Arc::clone(&host), Arc::clone(&notify));
     let move_ = (Arc::clone(&host), Arc::clone(&notify));
@@ -2617,7 +2796,7 @@ pub fn make_table(
         .insert(
             "agent.spawn",
             blocking_handler(move |args: AgentSpawnArgs| {
-                verb_spawn(spawn.0.as_ref(), spawn.1.as_ref(), args)
+                verb_spawn(spawn.0.as_ref(), spawn.1.as_ref(), spawn.2.as_ref(), args)
             }),
         )
         .expect("could not plug agent.spawn into the table");
@@ -2703,7 +2882,7 @@ pub fn make_table(
             }),
         )
         .expect("could not plug usage.refresh into the table");
-    crate::library_commands::insert(&mut table, &host, library);
+    crate::library_commands::insert(&mut table, &host, library, &notify);
 
     table
 }
@@ -2851,6 +3030,7 @@ fn store_status_row(status: StoreStatus) -> StoreStatusRow {
 fn verb_spawn(
     host: &dyn AgentCommandHost,
     notify: &dyn RosterChanged,
+    library: &dyn LibraryCommandHost,
     args: AgentSpawnArgs,
 ) -> Result<AgentSpawnOk, CommandError> {
     let (target, cwd, name) = (
@@ -2884,6 +3064,10 @@ fn verb_spawn(
         (Some(token), None) if name.is_some() => Err(CommandError::invalid_argument(format!(
             "name does not apply when waking an existing agent ({token}) — changing a name is a separate verb, so drop this field"
         ))),
+        // ADR-0490 decision 5: a wake attaches nothing, so presets would silently do nothing.
+        (Some(token), None) if args.presets.is_some() => Err(CommandError::invalid_argument(format!(
+            "presets do not apply when waking an existing agent ({token}) — they are attached only when creating one with cwd, so drop this field"
+        ))),
         (Some(token), None) => wake_existing(host, notify, token),
         // Claude fixed on purpose — `agent.new` is the one bus door that picks a backend; moves with front `agent.spawn`.
         // ADR-0348
@@ -2896,9 +3080,21 @@ fn verb_spawn(
                 backend: AgentBackend::Claude,
                 policy: llm_creation_refusal,
                 delivery: NoticeDelivery::Delivered,
+                origin: LaunchOrigin::Other,
+                attach: match args.presets {
+                    Some(presets) => NewAgentAttach::Listed { presets, library },
+                    None => NewAgentAttach::Setting,
+                },
             },
         )
-        .map(|activated| started_payload(activated.into(), true))
+        .map(|created| {
+            let mut ok = started_payload(created.activated.into(), true);
+            if let Some(judged) = created.presets {
+                ok.attached = Some(judged.attached);
+                ok.skipped = judged.skipped;
+            }
+            ok
+        })
         .map_err(|refused| {
             spawn_create_refusal(
                 refused,
@@ -2978,9 +3174,22 @@ fn wake_existing(
     Ok(started_payload(started, false))
 }
 
+/// Which presets a new agent of [`create_and_start`] is created with.
+// ADR-0490 decision 5
+pub enum NewAgentAttach<'a> {
+    /// "Preset attached to new agents", as the roster holds it at the create.
+    Setting,
+    /// Exactly `presets`, judged by `library` as `agent.new {presets}` judges them (partial application) before
+    /// anything is registered.
+    Listed {
+        presets: Vec<String>,
+        library: &'a dyn LibraryCommandHost,
+    },
+}
+
 /// A new agent to create in a folder and start — the input of [`create_and_start`].
 // ADR-0348
-pub struct NewAgent {
+pub struct NewAgent<'a> {
     /// As the caller typed it — the body normalizes the spelling.
     pub cwd: String,
     /// The requested name; the registered one may differ (roster uniqueness suffix).
@@ -2991,6 +3200,25 @@ pub struct NewAgent {
     pub policy: fn(&str) -> Option<&'static str>,
     /// Whether the caller shows the success reply's notices to a reader.
     pub delivery: NoticeDelivery,
+    /// Who asked — a screen create keeps the launch-only rows of a block after the add.
+    pub origin: LaunchOrigin,
+    pub attach: NewAgentAttach<'a>,
+}
+
+/// A started new agent — [`create_and_start`]'s answer.
+#[derive(Debug)]
+pub struct Created {
+    pub activated: Activated,
+    /// The judgement of a [`NewAgentAttach::Listed`] create; `None` for the setting.
+    pub presets: Option<JudgedPresets>,
+}
+
+/// What a listed create attached and left out.
+#[derive(Debug)]
+pub struct JudgedPresets {
+    /// In order — [`DEFAULT_PRESET_PATH`] first when the Default slot is on.
+    pub attached: Vec<String>,
+    pub skipped: Vec<SkippedRow>,
 }
 
 /// Why [`create_and_start`] did not answer with a started agent.
@@ -2999,6 +3227,9 @@ pub struct NewAgent {
 pub enum CreateRefused {
     /// The backend policy refused — nothing registered, no last failure, the host was not called.
     Policy { reason: &'static str },
+    /// The library refused to judge a [`NewAgentAttach::Listed`] list — nothing registered, the host was not called.
+    // ADR-0490
+    Presets(PortRefusal),
     /// Refused or failed with nothing registered now. In practice: a store refusal or write failure, the roster
     /// ceiling, name space, or a launch block before the add (the pre-create check returns only `LaunchBlocked`); also
     /// a failure after the add whose row a concurrent delete removed before the `created` probe (TRD §5).
@@ -3012,8 +3243,8 @@ pub enum CreateRefused {
 }
 
 /// ★The one creation body★ — every entrance that creates a new agent for a folder and starts it calls this; do not
-/// add a second body. Policy, spelling, the default launch command, the roster notify and the created/not-created
-/// split live here; the pre-create launch check, link verdict, last-failure record and notice delivery come from
+/// add a second body. Policy, spelling, the default launch command, the presets it is created with
+/// ([`NewAgentAttach`]), the roster notify and the created/not-created split live here; the pre-create launch check, link verdict, last-failure record and notice delivery come from
 /// the host's Fresh activation path ([`AgentCommandHost::create_and_activate`]).
 ///
 /// Notifies the roster once, after the activation, exactly when the agent was registered (success or
@@ -3023,39 +3254,81 @@ pub enum CreateRefused {
 pub fn create_and_start(
     host: &dyn AgentCommandHost,
     notify: &dyn RosterChanged,
-    req: NewAgent,
-) -> Result<Activated, CreateRefused> {
+    req: NewAgent<'_>,
+) -> Result<Created, CreateRefused> {
     if let Some(reason) = (req.policy)(&backend_word(&req.backend)) {
         return Err(CreateRefused::Policy { reason });
     }
-    let profile = new_profile(
+    let bare = exactly(&new_profile(
         &req.cwd,
         req.name,
         backend_command(req.backend, NEW_AGENT_OUTPUT_FORMAT),
-    );
-    let id = profile.id;
-    match host.create_and_activate(&profile, req.delivery) {
-        Ok(activated) => {
-            notify.roster_changed();
-            Ok(activated)
-        }
-        Err(NotStarted {
-            error,
-            created: false,
-        }) => Err(CreateRefused::NotCreated(error)),
+    ));
+    let id = bare.id;
+    // ADR-0490: judged before the add, so a refusal registers nothing.
+    // ADR-0400 decision 18: the add inserts only while what the presets were taken from still holds — the setting as
+    //   applied, or the library's change number of the judgement — asked inside the registry's insert. Else nothing is
+    //   registered and the create is built again: the setting read again, or the list (its paths as given) judged again.
+    let (activated, presets) = loop {
+        let mut profile = bare.clone();
+        let (presets, guard): (
+            Option<JudgedPresets>,
+            Box<dyn Fn(&NewAgentPreset) -> bool + '_>,
+        ) = match &req.attach {
+            NewAgentAttach::Setting => {
+                let setting = host.new_agent_preset();
+                setting.apply_to(&mut profile);
+                (None, Box::new(move |now| *now == setting))
+            }
+            NewAgentAttach::Listed { presets, library } => {
+                let judged = library
+                    .judge_new_presets(&profile, presets, None)
+                    .map_err(CreateRefused::Presets)?;
+                profile.default_preset = judged.attachments.default_preset;
+                profile.presets = judged.attachments.presets;
+                let judged_presets = JudgedPresets {
+                    attached: attached_spellings(&profile),
+                    skipped: judged.skipped,
+                };
+                let library = *library;
+                let guard: Box<dyn Fn(&NewAgentPreset) -> bool + '_> = match judged.change {
+                    Some(at) => Box::new(move |_| library.change_number() == Some(at)),
+                    None => Box::new(|_| true),
+                };
+                (Some(judged_presets), guard)
+            }
+        };
+        let stale = Cell::new(false);
+        let still = |now: &NewAgentPreset| {
+            let holds = guard(now);
+            stale.set(!holds);
+            holds
+        };
+        match host.create_and_activate(&profile, req.delivery, req.origin, &still) {
+            Ok(activated) => break (activated, presets),
+            Err(NotStarted { created: false, .. }) if stale.get() => tracing::debug!(
+                "create_and_start: the presets changed between their read and the insert; building the create again"
+            ),
+            Err(NotStarted {
+                error,
+                created: false,
+            }) => return Err(CreateRefused::NotCreated(error)),
         // Announced even though it failed: the asleep row and its last failure reach the screen only through the
         //   roster frames (ADR-0172).
-        Err(NotStarted {
-            error,
-            created: true,
-        }) => {
-            notify.roster_changed();
-            let name = host
-                .agent_snapshot(id)
-                .map_or_else(|| id.to_string(), |p| p.canonical_name_when_live());
-            Err(CreateRefused::CreatedAsleep { id, name, error })
+            Err(NotStarted {
+                error,
+                created: true,
+            }) => {
+                notify.roster_changed();
+                let name = host
+                    .agent_snapshot(id)
+                    .map_or_else(|| id.to_string(), |p| p.canonical_name_when_live());
+                return Err(CreateRefused::CreatedAsleep { id, name, error });
+            }
         }
-    }
+    };
+    notify.roster_changed();
+    Ok(Created { activated, presets })
 }
 
 /// The text of a create that registered the agent but did not start it:
@@ -3090,6 +3363,7 @@ pub fn created_but_not_started(name: &str, id: AgentId, error: &PtyError) -> Str
 fn spawn_create_refusal(refused: CreateRefused, cwd: &str, word: &str) -> CommandError {
     match refused {
         CreateRefused::Policy { reason } => policy_refusal(word, reason),
+        CreateRefused::Presets(refusal) => refusal_error("agent.spawn", refusal),
         CreateRefused::NotCreated(PtyError::LaunchBlocked(blocked)) => CommandError::of(
             ErrorCode::Conflict,
             format!(
@@ -3162,11 +3436,12 @@ fn verb_new(
     if let Some(reason) = llm_creation_refusal(&word) {
         return Err(policy_refusal(&word, reason));
     }
-    let profile = new_profile(
+    // ADR-0490 decision 5: no list = the setting; a list (judged below) = exactly that list.
+    let profile = exactly(&new_profile(
         cwd,
         name.map(str::to_string),
         backend_command(backend, output_format(args.output_format)),
-    );
+    ));
     // ADR-0386: judged before the create under one library read lock, released before `create_agent` takes the
     //   name-allocation gate; the profile is created with the accepted list in one registry write — no profile-edit
     //   port step after it, so no failure can follow the create. Without `presets` nothing is judged and
@@ -3174,9 +3449,20 @@ fn verb_new(
     // ADR-0400 decision 18: the registry insert inserts only while the library's change number is still the one the
     //   judgement was made at; on a change nothing is inserted, every lock is released, and the request — its paths
     //   as given — is judged again. It ends once no library change lands between a judgement and its insert.
+    // ADR-0490: without `presets` the insert inserts only while the registry still holds the setting as applied — a
+    //   rename, move, relink or delete rewriting it rewrites the roster in the same lock — else it is applied again.
     let (stored, skipped) = loop {
         let Some(presets) = &args.presets else {
-            break (register(host, profile)?, Vec::new());
+            let setting = host.new_agent_preset();
+            let mut attached = profile.clone();
+            setting.apply_to(&mut attached);
+            match register_if(host, attached, &|now| *now == setting)? {
+                Some(stored) => break (stored, Vec::new()),
+                None => {
+                    tracing::debug!("agent.new: the preset attached to new agents changed before the insert; applying it again");
+                    continue;
+                }
+            }
         };
         let judged = library
             .judge_new_presets(&profile, presets, args.root_generation)
@@ -3187,7 +3473,7 @@ fn verb_new(
         let Some(at) = judged.change else {
             break (register(host, judged_profile)?, judged.skipped);
         };
-        let still = || library.change_number() == Some(at);
+        let still = |_: &NewAgentPreset| library.change_number() == Some(at);
         match register_if(host, judged_profile, &still)? {
             Some(stored) => break (stored, judged.skipped),
             None => tracing::debug!(
@@ -3223,7 +3509,7 @@ fn register(
 fn register_if(
     host: &dyn AgentCommandHost,
     profile: AgentProfile,
-    still: &dyn Fn() -> bool,
+    still: &dyn Fn(&NewAgentPreset) -> bool,
 ) -> Result<Option<AgentProfile>, CommandError> {
     let cwd = profile.cwd.to_string_lossy().into_owned();
     host.create_agent_if(profile, still)
@@ -3245,6 +3531,36 @@ fn new_profile(cwd: &str, name: Option<String>, command: AgentCommand) -> AgentP
     let mut profile = AgentProfile::new(cwd.clone(), command, PathBuf::from(&cwd), vec![], false);
     profile.display_name = name;
     profile
+}
+
+/// `profile` with nothing attached — the base an explicit creation list is judged over, so the list is exactly what
+/// the agent gets.
+// ADR-0490 decision 5
+fn exactly(profile: &AgentProfile) -> AgentProfile {
+    let mut bare = profile.clone();
+    bare.default_preset = false;
+    bare.presets.clear();
+    bare
+}
+
+/// "Preset attached to new agents" as an answer spells it ([`NewAgentPresetRow`]): the preset new agents get, and
+/// whether it is set.
+// ADR-0490
+pub fn new_agent_preset_row(setting: &NewAgentPreset) -> NewAgentPresetRow {
+    NewAgentPresetRow {
+        preset: setting.effective().map(str::to_owned),
+        set: *setting != NewAgentPreset::Unset,
+    }
+}
+
+/// The attachments as spelled for an answer — [`DEFAULT_PRESET_PATH`] first when the Default slot is on.
+fn attached_spellings(profile: &AgentProfile) -> Vec<String> {
+    profile
+        .default_preset
+        .then(|| DEFAULT_PRESET_PATH.to_owned())
+        .into_iter()
+        .chain(profile.presets.iter().map(|preset| preset.path.clone()))
+        .collect()
 }
 
 /// A create refused or failed with nothing registered. `cwd` = the normalized folder, for the
@@ -3742,6 +4058,8 @@ fn started_payload(started: StartedAgent, created: bool) -> AgentSpawnOk {
         state: state_of(Some(&started.status)).to_string(),
         created,
         notices: started.notices.into_iter().map(launch_notice_row).collect(),
+        attached: None,
+        skipped: Vec::new(),
     }
 }
 
@@ -3981,8 +4299,13 @@ mod tests {
         /// The next create's error (taken once) — `create_agent`'s, and for `create_and_activate` a refusal before
         /// the add (nothing registered).
         create_fails: Mutex<Option<PtyError>>,
-        /// Every `create_and_activate` call — the profile the body built and the delivery it asked for.
-        creates: Mutex<Vec<(AgentProfile, NoticeDelivery)>>,
+        /// Every `create_and_activate` call — the profile the body built, and the delivery and origin it asked for.
+        creates: Mutex<Vec<(AgentProfile, NoticeDelivery, LaunchOrigin)>>,
+        /// "Preset attached to new agents" as this roster holds it.
+        new_agent_preset: Mutex<NewAgentPreset>,
+        /// A change of the setting landing between a create's read and its insert — taken once per guarded insert,
+        /// before the guard is asked (as a rename's rewrite landing there would).
+        setting_moves: Mutex<std::collections::VecDeque<NewAgentPreset>>,
         /// When on, the three that change the roster and activation come back with a save refusal (a file written by a newer edition) — the roster is unchanged.
         // ADR-0291 R17
         store_refuses: Mutex<bool>,
@@ -4152,12 +4475,24 @@ mod tests {
     fn ask_then_create(
         host: &dyn AgentCommandHost,
         profile: AgentProfile,
-        still: &dyn Fn() -> bool,
+        still: &dyn Fn(&NewAgentPreset) -> bool,
     ) -> Result<Option<AgentProfile>, PtyError> {
-        if !still() {
+        if !still(&host.new_agent_preset()) {
             return Ok(None);
         }
         host.create_agent(profile).map(Some)
+    }
+
+    impl FakeHost {
+        /// A guarded insert's answer as the real registry gives it: a queued setting change lands first, then `still`
+        /// is asked with the setting held now.
+        fn guard_holds(&self, still: &dyn Fn(&NewAgentPreset) -> bool) -> bool {
+            if let Some(next) = self.setting_moves.lock().unwrap().pop_front() {
+                *self.new_agent_preset.lock().unwrap() = next;
+            }
+            let now = self.new_agent_preset.lock().unwrap().clone();
+            still(&now)
+        }
     }
 
     impl AgentCommandHost for FakeHost {
@@ -4178,6 +4513,29 @@ mod tests {
 
         fn store_status(&self) -> StoreStatus {
             *self.store_status.lock().unwrap()
+        }
+
+        fn new_agent_preset(&self) -> NewAgentPreset {
+            self.new_agent_preset.lock().unwrap().clone()
+        }
+
+        fn set_new_agent_preset(
+            &self,
+            next: NewAgentPreset,
+            still: &dyn Fn() -> bool,
+        ) -> Result<Option<bool>, StoreError> {
+            if !still() {
+                return Ok(None);
+            }
+            if *self.store_refuses.lock().unwrap() {
+                return Err(StoreError::ReadOnly(crate::profile::Refusal::Newer {
+                    found: 2,
+                }));
+            }
+            let mut setting = self.new_agent_preset.lock().unwrap();
+            let changed = *setting != next;
+            *setting = next;
+            Ok(Some(changed))
         }
 
         fn agent_snapshot(&self, id: AgentId) -> Option<AgentProfile> {
@@ -4205,9 +4563,12 @@ mod tests {
         fn create_agent_if(
             &self,
             profile: AgentProfile,
-            still: &dyn Fn() -> bool,
+            still: &dyn Fn(&NewAgentPreset) -> bool,
         ) -> Result<Option<AgentProfile>, PtyError> {
-            ask_then_create(self, profile, still)
+            if !self.guard_holds(still) {
+                return Ok(None);
+            }
+            self.create_agent(profile).map(Some)
         }
 
         fn activate_profile(
@@ -4244,11 +4605,19 @@ mod tests {
             &self,
             profile: &AgentProfile,
             delivery: NoticeDelivery,
+            origin: LaunchOrigin,
+            still: &dyn Fn(&NewAgentPreset) -> bool,
         ) -> Result<Activated, NotStarted> {
             self.creates
                 .lock()
                 .unwrap()
-                .push((profile.clone(), delivery));
+                .push((profile.clone(), delivery, origin));
+            if !self.guard_holds(still) {
+                return Err(NotStarted {
+                    error: PtyError::LaunchRaced,
+                    created: false,
+                });
+            }
             self.create_agent(profile.clone())
                 .map_err(|error| NotStarted {
                     error,
@@ -4449,14 +4818,18 @@ mod tests {
                 "agent.detachPreset",
                 "agent.duplicate",
                 "agent.interrupt",
+                "agent.launchBlocks",
                 "agent.list",
                 "agent.listQueuedInputs",
                 "agent.move",
                 "agent.new",
+                "agent.newAgentPreset",
                 "agent.presets",
                 "agent.rename",
                 "agent.reorderPresets",
                 "agent.resolve",
+                "agent.rosterSummary",
+                "agent.setNewAgentPreset",
                 "agent.setWorkspace",
                 "agent.spawn",
                 "library.addMount",
@@ -4482,6 +4855,7 @@ mod tests {
                 "library.skillMembers",
                 "library.status",
                 "preset.add",
+                "preset.backendTags",
                 "preset.check",
                 "preset.get",
                 "preset.previewFolder",
@@ -4591,7 +4965,7 @@ mod tests {
     // ADR-0291 R17 (D6)
     #[test]
     fn a_real_manager_reports_its_store_status() {
-        use crate::profile::{ProfileRegistry, ProfileStore};
+        use crate::profile::{ProfileRegistry, ProfileStore, StoredProfiles};
         use crate::session_tracker::{SessionTracker, TrackerConfig};
         use crate::types::{AgentInfo, StatusSink};
 
@@ -4602,11 +4976,11 @@ mod tests {
         }
         struct NewerAgents;
         impl ProfileStore for NewerAgents {
-            fn save(&self, _profiles: &[AgentProfile]) -> Result<(), StoreError> {
+            fn save(&self, _profiles: &StoredProfiles) -> Result<(), StoreError> {
                 Err(StoreError::ReadOnly(Refusal::Newer { found: 9 }))
             }
-            fn load(&self) -> Vec<AgentProfile> {
-                vec![]
+            fn load(&self) -> StoredProfiles {
+                vec![].into()
             }
             fn status(&self) -> StoreStatus {
                 StoreStatus::ReadOnly(Refusal::Newer { found: 9 })
@@ -4790,7 +5164,7 @@ mod tests {
         assert_eq!(host.started.lock().unwrap().len(), 1);
         let creates = host.creates.lock().unwrap();
         assert_eq!(creates.len(), 1, "one create-and-activate call");
-        let (profile, delivery) = &creates[0];
+        let (profile, delivery, _) = &creates[0];
         assert_eq!(*delivery, NoticeDelivery::Delivered);
         assert_eq!(profile.cwd, PathBuf::from("C:/work/gamma"));
         assert_eq!(profile.display_name.as_deref(), Some("gamma"));
@@ -4849,6 +5223,7 @@ mod tests {
                     },
                 },
             ],
+            launch_only: Vec::new(),
         }
     }
 
@@ -5286,13 +5661,18 @@ mod tests {
         None
     }
 
-    fn new_agent(backend: AgentBackend, policy: fn(&str) -> Option<&'static str>) -> NewAgent {
+    fn new_agent(
+        backend: AgentBackend,
+        policy: fn(&str) -> Option<&'static str>,
+    ) -> NewAgent<'static> {
         NewAgent {
             cwd: "C:/work/gamma".into(),
             name: Some("gamma".into()),
             backend,
             policy,
             delivery: NoticeDelivery::Delivered,
+            origin: LaunchOrigin::Other,
+            attach: NewAgentAttach::Setting,
         }
     }
 
@@ -5494,6 +5874,26 @@ mod tests {
         }
     }
 
+    /// The body hands the caller's origin to the host as given — only a screen create keeps a launch refusal.
+    #[test]
+    fn the_body_passes_the_callers_origin_to_the_host() {
+        for origin in [LaunchOrigin::Screen, LaunchOrigin::Other] {
+            let host = FakeHost::new();
+            create_and_start(
+                host.as_ref(),
+                &FakeNotify::default(),
+                NewAgent {
+                    origin,
+                    ..new_agent(AgentBackend::Claude, open_policy)
+                },
+            )
+            .expect("creates");
+            let creates = host.creates.lock().unwrap();
+            assert_eq!(creates.len(), 1);
+            assert_eq!(creates[0].2, origin);
+        }
+    }
+
     /// A created-asleep answer names the agent by the name it was registered under, which can differ from the
     /// requested one (roster uniqueness suffix) — the caller wakes it by that name.
     #[test]
@@ -5508,6 +5908,16 @@ mod tests {
             fn store_status(&self) -> StoreStatus {
                 self.0.store_status()
             }
+            fn new_agent_preset(&self) -> NewAgentPreset {
+                self.0.new_agent_preset()
+            }
+            fn set_new_agent_preset(
+                &self,
+                next: NewAgentPreset,
+                still: &dyn Fn() -> bool,
+            ) -> Result<Option<bool>, StoreError> {
+                self.0.set_new_agent_preset(next, still)
+            }
             fn agent_snapshot(&self, id: AgentId) -> Option<AgentProfile> {
                 self.0.agent_snapshot(id)
             }
@@ -5517,7 +5927,7 @@ mod tests {
             fn create_agent_if(
                 &self,
                 profile: AgentProfile,
-                still: &dyn Fn() -> bool,
+                still: &dyn Fn(&NewAgentPreset) -> bool,
             ) -> Result<Option<AgentProfile>, PtyError> {
                 ask_then_create(self, profile, still)
             }
@@ -5532,6 +5942,8 @@ mod tests {
                 &self,
                 profile: &AgentProfile,
                 _delivery: NoticeDelivery,
+                _origin: LaunchOrigin,
+                _still: &dyn Fn(&NewAgentPreset) -> bool,
             ) -> Result<Activated, NotStarted> {
                 let mut registered = profile.clone();
                 registered.display_name = Some("gamma(2)".into());
@@ -5737,15 +6149,16 @@ mod tests {
 
     // ── `agent.new {presets}` (ADR-0386 decision 5) ────────────────────────────────────────────────────
 
-    /// With `presets`, the library judges them over the profile about to be created (the Default slot on, nothing
-    /// attached) with the given root generation, before anything is registered; the agent is created holding exactly
-    /// the attachments the judgement accepted, and the answer carries its skips as judged.
+    /// With `presets`, the library judges them over the profile about to be created with nothing attached (the
+    /// Default slot off — the list is exactly what it gets, ADR-0490 decision 5) with the given root generation, before
+    /// anything is registered; the agent is created holding exactly the attachments the judgement accepted, and the
+    /// answer carries its skips as judged.
     #[test]
     fn new_with_presets_creates_the_agent_with_the_judged_attachments_and_answers_the_skips() {
         let host = FakeHost::new();
         let skipped = json!([{ "item": "M.yaml", "code": "not-found", "args": { "path": "M.yaml" }, "line": null }]);
         let library = crate::library_commands::fake::FakeLibrary::answering(Ok(json!({
-            "default_preset": true, "presets": ["team/P.yaml", "Q.yaml"], "skipped": skipped,
+            "default_preset": false, "presets": ["team/P.yaml", "Q.yaml"], "skipped": skipped,
         })));
         let (table, notify) =
             wiring_with_library(&host, Arc::clone(&library) as Arc<dyn LibraryCommandHost>);
@@ -5765,7 +6178,7 @@ mod tests {
             vec![(
                 "judge_new_presets",
                 json!({
-                    "profile": { "default_preset": true, "presets": [] },
+                    "profile": { "default_preset": false, "presets": [] },
                     "presets": ["team/P.yaml", "M.yaml", "Q.yaml"], "root_generation": 41,
                 })
             )]
@@ -5775,12 +6188,449 @@ mod tests {
         let attached: Vec<&str> = created.presets.iter().map(|p| p.path.as_str()).collect();
         assert_eq!(
             (created.default_preset, attached),
-            (true, vec!["team/P.yaml", "Q.yaml"]),
+            (false, vec!["team/P.yaml", "Q.yaml"]),
             "created with the accepted list"
         );
         assert_eq!(out["skipped"], skipped);
         assert_eq!(out["state"], "sleeping");
         assert_eq!(*notify.calls.lock().unwrap(), 1);
+    }
+
+    // ── "Preset attached to new agents" (ADR-0490) ─────────────────────────────────────────────────────────
+
+    /// The attachments a created profile holds — the Default slot and the attached paths.
+    fn attachments_of(profile: &AgentProfile) -> (bool, Vec<String>) {
+        let paths = profile.presets.iter().map(|p| p.path.clone()).collect();
+        (profile.default_preset, paths)
+    }
+
+    /// ADR-0490 decisions 4 · 7: without `presets`, `agent.new` creates the agent with the setting — unset = the
+    /// Default slot only, a user preset = that one row with the Default slot off, none = nothing — and asks the
+    /// library nothing.
+    #[test]
+    fn new_without_presets_attaches_the_new_agent_preset_setting() {
+        let cases = [
+            (NewAgentPreset::Unset, (true, vec![])),
+            (
+                NewAgentPreset::Path("team/P.yaml".into()),
+                (false, vec!["team/P.yaml".to_owned()]),
+            ),
+            (NewAgentPreset::None, (false, vec![])),
+        ];
+        for (setting, expected) in cases {
+            let host = FakeHost::new();
+            *host.new_agent_preset.lock().unwrap() = setting.clone();
+            let library = crate::library_commands::fake::FakeLibrary::answering(Ok(json!({})));
+            let (table, _) =
+                wiring_with_library(&host, Arc::clone(&library) as Arc<dyn LibraryCommandHost>);
+
+            let out = call(
+                &table,
+                "agent.new",
+                json!({ "cwd": "C:/work/delta", "backend": "Claude" }),
+            )
+            .expect("register");
+
+            let id = AgentId::parse_str(out["agent_id"].as_str().unwrap()).unwrap();
+            let created = host.profiles.lock().unwrap()[&id].clone();
+            assert_eq!(attachments_of(&created), expected, "{setting:?}");
+            assert!(library.calls().is_empty(), "{setting:?}: nothing judged");
+        }
+    }
+
+    /// ADR-0490 decision 4: `agent.spawn --cwd` without `presets` creates the agent with the setting, judges nothing
+    /// and answers `attached` null and no skips.
+    #[test]
+    fn spawn_cwd_without_presets_attaches_the_new_agent_preset_setting() {
+        let host = FakeHost::new();
+        *host.new_agent_preset.lock().unwrap() = NewAgentPreset::Path("team/P.yaml".into());
+        let library = crate::library_commands::fake::FakeLibrary::answering(Ok(json!({})));
+        let (table, _) =
+            wiring_with_library(&host, Arc::clone(&library) as Arc<dyn LibraryCommandHost>);
+
+        let out = call(&table, "agent.spawn", json!({ "cwd": "C:/work/gamma" })).expect("starts");
+
+        let created = host.creates.lock().unwrap()[0].0.clone();
+        assert_eq!(
+            attachments_of(&created),
+            (false, vec!["team/P.yaml".to_owned()])
+        );
+        assert_eq!(out["attached"], json!(null));
+        assert_eq!(out["skipped"], json!([]));
+        assert!(library.calls().is_empty());
+    }
+
+    /// ADR-0490 decision 5: `agent.spawn --cwd --presets` judges the list over the new profile with nothing attached
+    /// (no root generation) and creates exactly what was accepted — the setting plays no part; a mixed list answers
+    /// what was attached (the Default slot first) and the skips in `agent.new`'s shape.
+    #[test]
+    fn spawn_cwd_with_presets_attaches_exactly_the_accepted_ones_and_answers_the_skips() {
+        let host = FakeHost::new();
+        *host.new_agent_preset.lock().unwrap() = NewAgentPreset::Path("team/Other.yaml".into());
+        let skipped = json!([{ "item": "M.yaml", "code": "not-found", "args": { "path": "M.yaml" }, "line": null }]);
+        let library = crate::library_commands::fake::FakeLibrary::answering(Ok(json!({
+            "default_preset": true, "presets": ["team/P.yaml"], "skipped": skipped,
+        })));
+        let (table, _) =
+            wiring_with_library(&host, Arc::clone(&library) as Arc<dyn LibraryCommandHost>);
+
+        let out = call(
+            &table,
+            "agent.spawn",
+            json!({ "cwd": "C:/work/gamma", "presets": ["built-in/default", "team/P.yaml", "M.yaml"] }),
+        )
+        .expect("starts");
+
+        assert_eq!(
+            library.calls(),
+            vec![(
+                "judge_new_presets",
+                json!({
+                    "profile": { "default_preset": false, "presets": [] },
+                    "presets": ["built-in/default", "team/P.yaml", "M.yaml"], "root_generation": null,
+                })
+            )]
+        );
+        let created = host.creates.lock().unwrap()[0].0.clone();
+        assert_eq!(
+            attachments_of(&created),
+            (true, vec!["team/P.yaml".to_owned()])
+        );
+        assert_eq!(out["attached"], json!(["built-in/default", "team/P.yaml"]));
+        assert_eq!(out["skipped"], skipped);
+        assert_eq!(out["created"], json!(true));
+    }
+
+    /// ADR-0490 decision 5: an empty list attaches nothing — not the setting, not the Default slot.
+    #[test]
+    fn spawn_cwd_with_an_empty_presets_list_attaches_nothing() {
+        let host = FakeHost::new();
+        let library = crate::library_commands::fake::FakeLibrary::answering(Ok(json!({
+            "default_preset": false, "presets": [], "skipped": [],
+        })));
+        let (table, _) =
+            wiring_with_library(&host, Arc::clone(&library) as Arc<dyn LibraryCommandHost>);
+
+        let out = call(
+            &table,
+            "agent.spawn",
+            json!({ "cwd": "C:/work/gamma", "presets": [] }),
+        )
+        .expect("starts");
+
+        let created = host.creates.lock().unwrap()[0].0.clone();
+        assert_eq!(attachments_of(&created), (false, vec![]));
+        assert_eq!(out["attached"], json!([]));
+    }
+
+    /// ADR-0490 decision 5: `presets` with `target` (a wake) is INVALID_ARGUMENT — nothing judged, nothing started.
+    #[test]
+    fn spawn_refuses_presets_with_a_target() {
+        let host = FakeHost::new();
+        host.with_agent("alpha", false, false);
+        let library = crate::library_commands::fake::FakeLibrary::answering(Ok(json!({})));
+        let (table, _) =
+            wiring_with_library(&host, Arc::clone(&library) as Arc<dyn LibraryCommandHost>);
+
+        let err = call(
+            &table,
+            "agent.spawn",
+            json!({ "target": "alpha", "presets": ["team/P.yaml"] }),
+        )
+        .expect_err("refused");
+
+        assert_eq!(err.code(), ErrorCode::InvalidArgument);
+        assert!(host.started.lock().unwrap().is_empty());
+        assert!(library.calls().is_empty());
+    }
+
+    /// A library refusal of the list creates nothing — the host's create is never called.
+    #[test]
+    fn spawn_cwd_presets_refused_by_the_library_create_nothing() {
+        let host = FakeHost::new();
+        let library = crate::library_commands::fake::FakeLibrary::answering(Err(
+            crate::library_commands::PortRefusal::Refused {
+                class: crate::library_commands::PortClass::Unavailable,
+                reason: Reason {
+                    code: "library-unavailable".to_owned(),
+                    args: json!({ "message": "no root" }),
+                    line: None,
+                },
+            },
+        ));
+        let (table, notify) = wiring_with_library(&host, library);
+
+        let err = call(
+            &table,
+            "agent.spawn",
+            json!({ "cwd": "C:/work/gamma", "presets": ["team/P.yaml"] }),
+        )
+        .expect_err("refused");
+
+        assert_eq!(err.code(), ErrorCode::Conflict);
+        assert!(host.creates.lock().unwrap().is_empty());
+        assert_eq!(*notify.calls.lock().unwrap(), 0);
+    }
+
+    /// ADR-0490 · ADR-0400 decision 18: a setting changed between `agent.new`'s read and its insert (a rename's rewrite)
+    /// inserts nothing; the setting is read again and the agent is created once, with the new value.
+    #[test]
+    fn new_without_presets_applies_the_setting_again_when_it_changed_before_the_insert() {
+        let host = FakeHost::new();
+        *host.new_agent_preset.lock().unwrap() = NewAgentPreset::Path("old/P.yaml".into());
+        host.setting_moves
+            .lock()
+            .unwrap()
+            .push_back(NewAgentPreset::Path("new/P.yaml".into()));
+        let (table, notify) = wiring(&host);
+
+        let out = call(
+            &table,
+            "agent.new",
+            json!({ "cwd": "C:/work/delta", "backend": "Claude" }),
+        )
+        .expect("register");
+
+        let id = AgentId::parse_str(out["agent_id"].as_str().unwrap()).unwrap();
+        let created = host.profiles.lock().unwrap()[&id].clone();
+        assert_eq!(
+            attachments_of(&created),
+            (false, vec!["new/P.yaml".to_owned()])
+        );
+        assert_eq!(host.profiles.lock().unwrap().len(), 1, "created once");
+        assert_eq!(*notify.calls.lock().unwrap(), 1);
+    }
+
+    /// ADR-0490 · ADR-0400 decision 18: `agent.spawn --cwd` with the setting — a change between the read and the
+    /// create's insert registers nothing, and the create is built again with the new value and started once.
+    #[test]
+    fn spawn_cwd_applies_the_setting_again_when_it_changed_before_the_insert() {
+        let host = FakeHost::new();
+        *host.new_agent_preset.lock().unwrap() = NewAgentPreset::Path("old/P.yaml".into());
+        host.setting_moves
+            .lock()
+            .unwrap()
+            .push_back(NewAgentPreset::None);
+        let (table, notify) = wiring(&host);
+
+        call(&table, "agent.spawn", json!({ "cwd": "C:/work/gamma" })).expect("starts");
+
+        let creates = host.creates.lock().unwrap();
+        assert_eq!(creates.len(), 2, "refused at the insert, then built again");
+        assert_eq!(
+            attachments_of(&creates[0].0),
+            (false, vec!["old/P.yaml".to_owned()])
+        );
+        assert_eq!(attachments_of(&creates[1].0), (false, vec![]));
+        assert_eq!(host.profiles.lock().unwrap().len(), 1, "registered once");
+        assert_eq!(host.started.lock().unwrap().len(), 1);
+        assert_eq!(*notify.calls.lock().unwrap(), 1);
+    }
+
+    /// ADR-0400 decision 18: `agent.spawn --cwd --presets` — a library change between the judgement and the create's
+    /// insert registers nothing; the list (as given) is judged again and the agent is created with that judgement.
+    #[test]
+    fn spawn_cwd_with_presets_judges_again_when_the_library_changed_before_the_insert() {
+        let host = FakeHost::new();
+        let library = crate::library_commands::fake::FakeLibrary::answering(Ok(json!({
+            "default_preset": false, "presets": ["old/P.yaml"], "skipped": [], "change": 5,
+        })));
+        let skipped = json!([{ "item": "old/P.yaml", "code": "not-found", "args": { "path": "old/P.yaml" }, "line": null }]);
+        library.then.lock().unwrap().push_back(Ok(json!({
+            "default_preset": false, "presets": [], "skipped": skipped, "change": 6,
+        })));
+        library.change_numbers.lock().unwrap().extend([6, 6]);
+        let (table, notify) =
+            wiring_with_library(&host, Arc::clone(&library) as Arc<dyn LibraryCommandHost>);
+
+        let out = call(
+            &table,
+            "agent.spawn",
+            json!({ "cwd": "C:/work/gamma", "presets": ["old/P.yaml"] }),
+        )
+        .expect("starts");
+
+        let methods: Vec<&str> = library.calls().iter().map(|(method, _)| *method).collect();
+        assert_eq!(
+            methods,
+            [
+                "judge_new_presets",
+                "change_number",
+                "judge_new_presets",
+                "change_number"
+            ],
+            "judged, compared (moved), judged again, compared (equal)"
+        );
+        let creates = host.creates.lock().unwrap();
+        assert_eq!(attachments_of(&creates[1].0), (false, vec![]));
+        assert_eq!(host.profiles.lock().unwrap().len(), 1, "registered once");
+        assert_eq!(out["attached"], json!([]));
+        assert_eq!(out["skipped"], skipped);
+        assert_eq!(*notify.calls.lock().unwrap(), 1);
+    }
+
+    /// ADR-0400 decision 18: a library change between `agent.setNewAgentPreset`'s judgement and its write writes
+    /// nothing; the path is judged again and the second judgement's answer is what is stored.
+    #[test]
+    fn set_new_agent_preset_judges_again_when_the_library_changed_before_the_write() {
+        let host = FakeHost::new();
+        let library = crate::library_commands::fake::FakeLibrary::answering(Ok(json!({
+            "default_preset": false, "presets": ["team/P.yaml"], "skipped": [], "change": 5,
+        })));
+        library.then.lock().unwrap().push_back(Ok(json!({
+            "default_preset": false, "presets": [],
+            "skipped": [{ "item": "team/P.yaml", "code": "not-found", "args": { "path": "team/P.yaml" }, "line": null }],
+            "change": 6,
+        })));
+        library.change_numbers.lock().unwrap().push_back(6);
+        let (table, _) =
+            wiring_with_library(&host, Arc::clone(&library) as Arc<dyn LibraryCommandHost>);
+
+        let err = call(
+            &table,
+            "agent.setNewAgentPreset",
+            json!({ "preset": "team/P.yaml" }),
+        )
+        .expect_err("the rename took the path away");
+
+        let methods: Vec<&str> = library.calls().iter().map(|(method, _)| *method).collect();
+        assert_eq!(
+            methods,
+            ["judge_new_presets", "change_number", "judge_new_presets"]
+        );
+        assert_eq!(err.code(), ErrorCode::NotFound);
+        assert_eq!(
+            *host.new_agent_preset.lock().unwrap(),
+            NewAgentPreset::Unset,
+            "the stale path was never written"
+        );
+    }
+
+    /// `agent.newAgentPreset` answers the effective preset and whether it was set.
+    #[test]
+    fn new_agent_preset_reads_the_three_states() {
+        let cases = [
+            (
+                NewAgentPreset::Unset,
+                json!({ "preset": "built-in/default", "set": false }),
+            ),
+            (NewAgentPreset::None, json!({ "preset": null, "set": true })),
+            (
+                NewAgentPreset::Path("team/P.yaml".into()),
+                json!({ "preset": "team/P.yaml", "set": true }),
+            ),
+        ];
+        for (setting, expected) in cases {
+            let host = FakeHost::new();
+            *host.new_agent_preset.lock().unwrap() = setting;
+            let (table, _) = wiring(&host);
+            assert_eq!(
+                call(&table, "agent.newAgentPreset", json!({})).expect("reads"),
+                expected
+            );
+        }
+    }
+
+    /// `agent.setNewAgentPreset`: `null` stores none without asking the library; a path is judged over an agent with
+    /// nothing attached and stored as accepted; `built-in/default` (judged as the Default slot) is stored as that path.
+    #[test]
+    fn set_new_agent_preset_stores_what_the_judgement_accepts() {
+        let host = FakeHost::new();
+        let library = crate::library_commands::fake::FakeLibrary::answering(Ok(json!({
+            "default_preset": false, "presets": ["team/P.yaml"], "skipped": [],
+        })));
+        library.then.lock().unwrap().push_back(Ok(json!({
+            "default_preset": true, "presets": [], "skipped": [],
+        })));
+        let (table, notify) =
+            wiring_with_library(&host, Arc::clone(&library) as Arc<dyn LibraryCommandHost>);
+
+        let out = call(
+            &table,
+            "agent.setNewAgentPreset",
+            json!({ "preset": "team/P.yaml" }),
+        )
+        .expect("sets");
+        assert_eq!(out, json!({ "preset": "team/P.yaml", "set": true }));
+        assert_eq!(
+            *host.new_agent_preset.lock().unwrap(),
+            NewAgentPreset::Path("team/P.yaml".into())
+        );
+        assert_eq!(
+            library.calls()[0],
+            (
+                "judge_new_presets",
+                json!({
+                    "profile": { "default_preset": false, "presets": [] },
+                    "presets": ["team/P.yaml"], "root_generation": null,
+                })
+            )
+        );
+
+        call(
+            &table,
+            "agent.setNewAgentPreset",
+            json!({ "preset": "built-in/default" }),
+        )
+        .expect("sets");
+        assert_eq!(
+            *host.new_agent_preset.lock().unwrap(),
+            NewAgentPreset::Path("built-in/default".into())
+        );
+
+        let out = call(&table, "agent.setNewAgentPreset", json!({ "preset": null })).expect("sets");
+        assert_eq!(out, json!({ "preset": null, "set": true }));
+        assert_eq!(*host.new_agent_preset.lock().unwrap(), NewAgentPreset::None);
+        assert_eq!(library.calls().len(), 2, "null is not judged");
+        // R2: each write rings the roster trigger (`profile-list-updated`) once.
+        assert_eq!(*notify.calls.lock().unwrap(), 3);
+    }
+
+    /// `agent.setNewAgentPreset` rings the roster trigger only when the value changed — setting the value it already
+    /// holds answers it and rings nothing.
+    #[test]
+    fn set_new_agent_preset_rings_only_when_the_value_changed() {
+        let host = FakeHost::new();
+        let (table, notify) = wiring(&host);
+
+        for _ in 0..2 {
+            let out =
+                call(&table, "agent.setNewAgentPreset", json!({ "preset": null })).expect("sets");
+            assert_eq!(out, json!({ "preset": null, "set": true }));
+        }
+        assert_eq!(*host.new_agent_preset.lock().unwrap(), NewAgentPreset::None);
+        assert_eq!(
+            *notify.calls.lock().unwrap(),
+            1,
+            "the second set changed nothing"
+        );
+    }
+
+    /// A preset the judgement would skip refuses with its code (`not-found` = NOT_FOUND) and stores nothing; an
+    /// absent `preset` is INVALID_ARGUMENT.
+    #[test]
+    fn set_new_agent_preset_refuses_a_skipped_preset_and_an_absent_field() {
+        let host = FakeHost::new();
+        let library = crate::library_commands::fake::FakeLibrary::answering(Ok(json!({
+            "default_preset": false, "presets": [],
+            "skipped": [{ "item": "M.yaml", "code": "not-found", "args": { "path": "M.yaml" }, "line": null }],
+        })));
+        let (table, notify) = wiring_with_library(&host, library);
+
+        let err = call(
+            &table,
+            "agent.setNewAgentPreset",
+            json!({ "preset": "M.yaml" }),
+        )
+        .expect_err("refused");
+        assert_eq!(err.code(), ErrorCode::NotFound);
+        let err = call(&table, "agent.setNewAgentPreset", json!({})).expect_err("refused");
+        assert_eq!(err.code(), ErrorCode::InvalidArgument);
+        assert_eq!(
+            *host.new_agent_preset.lock().unwrap(),
+            NewAgentPreset::Unset
+        );
+        assert_eq!(*notify.calls.lock().unwrap(), 0, "a refusal rings nothing");
     }
 
     /// ADR-0400 decision 18: the insert compares the library's change number with the one the judgement was made at;
@@ -6368,6 +7218,16 @@ mod tests {
             fn store_status(&self) -> StoreStatus {
                 self.0.store_status()
             }
+            fn new_agent_preset(&self) -> NewAgentPreset {
+                self.0.new_agent_preset()
+            }
+            fn set_new_agent_preset(
+                &self,
+                next: NewAgentPreset,
+                still: &dyn Fn() -> bool,
+            ) -> Result<Option<bool>, StoreError> {
+                self.0.set_new_agent_preset(next, still)
+            }
             fn agent_snapshot(&self, id: AgentId) -> Option<AgentProfile> {
                 self.0.agent_snapshot(id)
             }
@@ -6379,7 +7239,7 @@ mod tests {
             fn create_agent_if(
                 &self,
                 profile: AgentProfile,
-                still: &dyn Fn() -> bool,
+                still: &dyn Fn(&NewAgentPreset) -> bool,
             ) -> Result<Option<AgentProfile>, PtyError> {
                 ask_then_create(self, profile, still)
             }
@@ -6398,6 +7258,8 @@ mod tests {
                 &self,
                 profile: &AgentProfile,
                 _delivery: NoticeDelivery,
+                _origin: LaunchOrigin,
+                _still: &dyn Fn(&NewAgentPreset) -> bool,
             ) -> Result<Activated, NotStarted> {
                 self.0
                     .create_agent(profile.clone())

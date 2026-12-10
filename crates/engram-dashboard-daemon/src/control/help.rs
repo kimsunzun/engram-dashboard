@@ -850,8 +850,8 @@ mod tests {
             .collect();
         assert_eq!(
             names.len(),
-            33,
-            "21 library, 8 preset and 4 agent-preset commands an agent can call are declared: {names:?}"
+            34,
+            "21 library, 9 preset and 4 agent-preset commands an agent can call are declared: {names:?}"
         );
         for name in SHELL_ONLY {
             assert!(
@@ -860,11 +860,9 @@ mod tests {
             );
         }
         for name in names {
-            // A whole word — `agent.presets` must not pass on the strength of `agent.presetsX`.
-            let line = format!("{CLI_EXE_NAME} {name}");
             assert!(
-                library.contains(&format!("{line} ")) || library.contains(&format!("{line}\n")),
-                "{name} by its full name on the library screen: {library}"
+                starts_a_line(&library, name),
+                "{name} by its full name at the start of a usage line on the library screen: {library}"
             );
         }
 
@@ -916,6 +914,29 @@ mod tests {
                 "the agent screen teaches `{taught}`: {agent}"
             );
         }
+        // ADR-0490 · TRD 11a (7): the new agent commands have their own usage lines.
+        for name in [
+            "agent.newAgentPreset",
+            "agent.setNewAgentPreset",
+            "agent.rosterSummary",
+            "agent.launchBlocks",
+        ] {
+            assert!(
+                starts_a_line(&agent, name),
+                "{name} by its full name at the start of a usage line on the agent screen: {agent}"
+            );
+        }
+    }
+
+    /// Whether `screen` has a usage line starting with `{CLI_EXE_NAME} {name}` as a whole word — `agent.presets` must
+    /// not pass on the strength of `agent.presetsX`, nor on a usage run into the end of the line before it.
+    fn starts_a_line(screen: &str, name: &str) -> bool {
+        let usage = format!("{CLI_EXE_NAME} {name}");
+        screen.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix(&usage)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
     }
 
     /// The library screen teaches the mounts as a caller needs them: paths start with a mount name, the built-in is

@@ -2,17 +2,18 @@
 
 use engram_dashboard_agent::commands::{
     AgentAttachPresetArgs, AgentCancelQueuedInputArgs, AgentDetachPresetArgs, AgentDuplicateArgs,
-    AgentInterruptArgs, AgentListArgs, AgentListQueuedInputsArgs, AgentMoveArgs, AgentNewArgs,
-    AgentPresetsArgs, AgentRenameArgs, AgentReorderPresetsArgs, AgentResolveArgs,
+    AgentInterruptArgs, AgentLaunchBlocksArgs, AgentListArgs, AgentListQueuedInputsArgs,
+    AgentMoveArgs, AgentNewAgentPresetArgs, AgentNewArgs, AgentPresetsArgs, AgentRenameArgs,
+    AgentReorderPresetsArgs, AgentResolveArgs, AgentRosterSummaryArgs, AgentSetNewAgentPresetArgs,
     AgentSetWorkspaceArgs, AgentSpawnArgs, LibraryAddMountArgs, LibraryCopyArgs, LibraryDeleteArgs,
     LibraryEmptyTrashArgs, LibraryFoldersArgs, LibraryListArgs, LibraryListTrashArgs,
     LibraryMoveArgs, LibraryNewFileArgs, LibraryNewFolderArgs, LibraryReadArgs,
     LibraryReferenceGraphArgs, LibraryRefreshArgs, LibraryRelinkArgs, LibraryRelocateMountArgs,
     LibraryRemoveMountArgs, LibraryRenameArgs, LibraryRenameMountArgs, LibraryRestoreArgs,
     LibrarySkillMemberArgs, LibrarySkillMembersArgs, LibraryStatusArgs, PresetAddArgs,
-    PresetCheckArgs, PresetGetArgs, PresetPreviewFolderArgs, PresetRemoveArgs, PresetReorderArgs,
-    PresetSaveArgs, PresetSetBackendArgs, UsageGetArgs, UsageRefreshArgs, COMMAND_SPECS,
-    INPUT_AFFECTING, SHELL_ONLY,
+    PresetBackendTagsArgs, PresetCheckArgs, PresetGetArgs, PresetPreviewFolderArgs,
+    PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs, PresetSetBackendArgs, UsageGetArgs,
+    UsageRefreshArgs, COMMAND_SPECS, INPUT_AFFECTING, SHELL_ONLY,
 };
 use engram_dashboard_command::DeadlineClass;
 use engram_dashboard_command::{
@@ -33,14 +34,18 @@ fn declared_names_are_the_cli_verbs() {
             "agent.detachPreset",
             "agent.duplicate",
             "agent.interrupt",
+            "agent.launchBlocks",
             "agent.list",
             "agent.listQueuedInputs",
             "agent.move",
             "agent.new",
+            "agent.newAgentPreset",
             "agent.presets",
             "agent.rename",
             "agent.reorderPresets",
             "agent.resolve",
+            "agent.rosterSummary",
+            "agent.setNewAgentPreset",
             "agent.setWorkspace",
             "agent.spawn",
             "library.addMount",
@@ -66,6 +71,7 @@ fn declared_names_are_the_cli_verbs() {
             "library.skillMembers",
             "library.status",
             "preset.add",
+            "preset.backendTags",
             "preset.check",
             "preset.get",
             "preset.previewFolder",
@@ -89,7 +95,7 @@ fn the_read_verb_is_in_the_v1_list() {
             .iter()
             .filter(|s| s.effect == Effect::Write)
             .count()
-            == 30 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setBackend` · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`
+            == 31 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setBackend` · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`; one in v10 — `agent.setNewAgentPreset`
     );
 }
 
@@ -208,6 +214,24 @@ fn the_preset_verbs_are_declared_in_generation_9_with_their_effect() {
         let spec = spec_of(name).unwrap_or_else(|| panic!("{name} declaration"));
         assert_eq!(spec.effect, effect, "{name}");
         assert_eq!(spec.since, 9, "{name}");
+        assert_eq!(spec.deadline, DeadlineClass::Ordinary, "{name}");
+    }
+}
+
+/// The S25 screen-stage additions (ADR-0490 · TRD step 11a (7)) — catalog 10, ordinary; only the setting's write is `Write`.
+#[test]
+fn the_screen_stage_verbs_are_declared_in_generation_10_with_their_effect() {
+    let cases = [
+        ("agent.newAgentPreset", Effect::Read),
+        ("agent.setNewAgentPreset", Effect::Write),
+        ("agent.rosterSummary", Effect::Read),
+        ("agent.launchBlocks", Effect::Read),
+        ("preset.backendTags", Effect::Read),
+    ];
+    for (name, effect) in cases {
+        let spec = spec_of(name).unwrap_or_else(|| panic!("{name} declaration"));
+        assert_eq!(spec.effect, effect, "{name}");
+        assert_eq!(spec.since, 10, "{name}");
         assert_eq!(spec.deadline, DeadlineClass::Ordinary, "{name}");
     }
 }
@@ -535,6 +559,10 @@ fn error_sets_are_golden() {
         // ADR-0386: the agent not found or deleted meanwhile; `workspace-locked`, the roster ceiling.
         "agent.setWorkspace",
         "agent.duplicate",
+        // ADR-0490: a preset not in the library · a store refusal, `library-unavailable`.
+        "agent.setNewAgentPreset",
+        // ADR-0361: the agent not found · the target name taken twice, no library.
+        "agent.launchBlocks",
     ] {
         assert_eq!(
             declared(name),
@@ -595,7 +623,7 @@ fn required_matches_what_deserialization_actually_demands() {
         (
             "agent.spawn",
             parses::<AgentSpawnArgs>,
-            json!({ "target": "alpha", "cwd": "C:/work/x", "name": "beta" }),
+            json!({ "target": "alpha", "cwd": "C:/work/x", "name": "beta", "presets": ["p.yaml"] }),
         ),
         (
             "agent.new",
@@ -842,6 +870,31 @@ fn required_matches_what_deserialization_actually_demands() {
             "agent.reorderPresets",
             parses::<AgentReorderPresetsArgs>,
             json!({ "target": "alpha", "order": ["p.yaml"], "base_rev": "r", "root_generation": 3 }),
+        ),
+        (
+            "agent.newAgentPreset",
+            parses::<AgentNewAgentPresetArgs>,
+            json!({}),
+        ),
+        (
+            "agent.setNewAgentPreset",
+            parses::<AgentSetNewAgentPresetArgs>,
+            json!({ "preset": "p.yaml" }),
+        ),
+        (
+            "agent.rosterSummary",
+            parses::<AgentRosterSummaryArgs>,
+            json!({}),
+        ),
+        (
+            "agent.launchBlocks",
+            parses::<AgentLaunchBlocksArgs>,
+            json!({ "target": "alpha" }),
+        ),
+        (
+            "preset.backendTags",
+            parses::<PresetBackendTagsArgs>,
+            json!({}),
         ),
     ];
 

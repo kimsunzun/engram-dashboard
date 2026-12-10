@@ -267,6 +267,10 @@ pub const FOLDER_ITEM_PREFIX: &str = "folder:";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchBlocked {
     pub reasons: Vec<BlockReason>,
+    /// The rows of `reasons` only the launch check finds — the working folder and the command-line fit, which a
+    /// resolution of the agent's presets (`agent.rosterSummary`) does not check; what
+    /// [`crate::profile::AgentProfile::last_refusal`] keeps.
+    pub launch_only: Vec<BlockReason>,
 }
 
 impl fmt::Display for LaunchBlocked {
@@ -1851,6 +1855,7 @@ mod tests {
                     reason: reason("library-unavailable", Value::Null, None),
                 },
             ],
+            launch_only: Vec::new(),
         };
         assert_eq!(
             blocked.to_string(),
@@ -1878,6 +1883,7 @@ mod tests {
                     items: vec![("x\r/s".to_string(), Vec::new())],
                 },
             ],
+            launch_only: Vec::new(),
         };
         let line = blocked.to_string();
         assert_eq!(
@@ -3024,6 +3030,7 @@ mod tests {
                     reason: reason("no-library", json!({}), None),
                 },
             ],
+            launch_only: Vec::new(),
         };
         let args = blocked.to_args();
         assert_eq!(args.len(), 1, "only `reasons` — callers add their own keys");

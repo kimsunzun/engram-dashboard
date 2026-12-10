@@ -22,11 +22,11 @@ use crate::failure::AgentFailureKind;
 use crate::inputs_pending::InputsPendingTable;
 #[cfg(test)]
 use crate::launch::LaunchArtifacts;
-use crate::launch::{LaunchKitGuard, LaunchLease, LaunchPorts, LaunchScope, Notice};
+use crate::launch::{BlockReason, LaunchKitGuard, LaunchLease, LaunchPorts, LaunchScope, Notice};
 use crate::output_core::{OutputCore, QueuedWiring, TurnWiring};
 use crate::profile::{
-    AgentCommand, AgentProfile, ProfileRegistry, RestoreOutcome, RestoreReport, SpawnMode,
-    StoreError, StoreStatus,
+    AgentCommand, AgentProfile, NewAgentPreset, ProfileRegistry, RestoreOutcome, RestoreReport,
+    SpawnMode, StoreError, StoreStatus,
 };
 use crate::queued_input::{QueuedInputs, QueuedListing};
 use crate::reaper::{self, ReaperCmd, ReaperDeps};
@@ -124,6 +124,16 @@ pub enum NoticeDelivery {
     Delivered,
     /// The caller does not show them — nothing is recorded, so the next delivering caller still gets the set.
     Withheld,
+}
+
+/// Who asked for an activation. Only a launch a person asked for from the screen (a WS request) keeps the rows it was
+/// refused with ([`AgentProfile::last_refusal`]); a bus caller (an LLM, the CLI) gets them in its reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchOrigin {
+    /// The screen — a person's launch.
+    Screen,
+    /// The bus, or the daemon itself.
+    Other,
 }
 
 /// A successful activation and the launch notices for its reply.
@@ -441,38 +451,48 @@ fn refused_before_spawn(e: &PtyError) -> bool {
 /// ★The launch path carries this one value to the shared function — no per-entry launch copies★: boot restore and manual wake-up using the
 /// same verb closes 「the decision splits per entry and one falls behind」 (ADR-0082 · ADR-0201 · ADR-0202).
 // ADR-0291 R17 (E3)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Entry {
+#[derive(Clone, Copy)]
+enum Entry<'g> {
     /// A change with a caller (bus · WS · launches those two called) — if the save is `Err`, memory is left as is and it errors.
     Caller,
     /// A change without a caller (boot restore) — applied to memory + dirty on any save `Err`. There is no request to revert, and
     /// it keeps one momentary lock from blocking restore.
     Internal,
+    /// A new agent's create ([`AgentManager::create_and_activate`]) — a change with a caller whose registration inserts only
+    /// while the guard, asked inside the registry lock with the registry's "Preset attached to new agents", answers `true`.
+    // ADR-0400 decision 18
+    // ADR-0490
+    Create(&'g dyn Fn(&NewAgentPreset) -> bool),
 }
 
-impl Entry {
+impl Entry<'_> {
     fn update_preserving_hierarchy(
         self,
         profiles: &ProfileRegistry,
         profile: AgentProfile,
     ) -> Result<bool, StoreError> {
         match self {
-            Entry::Caller => profiles.try_update_preserving_hierarchy(profile),
+            Entry::Caller | Entry::Create(_) => profiles.try_update_preserving_hierarchy(profile),
             Entry::Internal => Ok(profiles.update_preserving_hierarchy(profile)),
         }
     }
 
+    /// `Ok(false)` = a create's guard answered `false`: nothing inserted.
     fn upsert_preserving_hierarchy(
         self,
         profiles: &ProfileRegistry,
         profile: AgentProfile,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         match self {
-            Entry::Caller => profiles.try_upsert_preserving_hierarchy(profile),
+            Entry::Caller => profiles
+                .try_upsert_preserving_hierarchy(profile)
+                .map(|()| true),
             Entry::Internal => {
                 profiles.upsert_preserving_hierarchy(profile);
-                Ok(())
+                Ok(true)
             }
+            // Only an id not in the roster is registered here, so the snapshot is inserted as is.
+            Entry::Create(still) => profiles.try_upsert_where(profile, still),
         }
     }
 
@@ -482,7 +502,7 @@ impl Entry {
         id: AgentId,
     ) -> Result<Option<bool>, StoreError> {
         match self {
-            Entry::Caller => profiles.try_release_session_id(id),
+            Entry::Caller | Entry::Create(_) => profiles.try_release_session_id(id),
             Entry::Internal => Ok(profiles.release_session_id(id)),
         }
     }
@@ -884,6 +904,35 @@ impl AgentManager {
         self.profiles.store_status()
     }
 
+    /// "Preset attached to new agents" — every creation path applies it before registration
+    /// ([`crate::profile::NewAgentPreset::apply_to`]).
+    // ADR-0490
+    pub fn new_agent_preset(&self) -> crate::profile::NewAgentPreset {
+        self.profiles.new_agent_preset()
+    }
+
+    /// Sets "Preset attached to new agents" — a change with a caller (committed only if the save succeeds).
+    // ADR-0490
+    pub fn try_set_new_agent_preset(
+        &self,
+        next: crate::profile::NewAgentPreset,
+    ) -> Result<(), crate::profile::StoreError> {
+        self.profiles.try_set_new_agent_preset(next)
+    }
+
+    /// [`AgentManager::try_set_new_agent_preset`] only while `still` answers `true`, asked inside the registry lock —
+    /// `Ok(None)` = it did not hold and nothing changed (`agent.setNewAgentPreset` compares the library's change number
+    /// its judgement was made at — ADR-0400 decision 18); `Ok(Some(changed))` as
+    /// [`ProfileRegistry::try_set_new_agent_preset_if`].
+    // ADR-0490
+    pub fn try_set_new_agent_preset_if(
+        &self,
+        next: crate::profile::NewAgentPreset,
+        still: &dyn Fn() -> bool,
+    ) -> Result<Option<bool>, crate::profile::StoreError> {
+        self.profiles.try_set_new_agent_preset_if(next, still)
+    }
+
     // ★No mail-eligibility query verb here (do not revert)★: consumers read `AgentInfo::reads_messages` of the list snapshot; an ask-back verb by id
     //   would revive TOCTOU and per-session locks. The source is the value the session received from the backend at spawn
     //   (`AgentSession::reads_messages`), **not the profile** — `DeleteProfile` does not kill a live session, so the profile axis fails open
@@ -990,20 +1039,21 @@ impl AgentManager {
     /// ★A change with a caller★ — `Err` = roster cap · suffix space exhausted · save refusal/failure ([`PtyError::Store`]); no registration then.
     // ADR-0291 R17 (E4)
     pub fn try_create_agent(&self, profile: AgentProfile) -> Result<AgentProfile, PtyError> {
-        let created = self.try_create_agent_if(profile, || true)?;
+        let created = self.try_create_agent_if(profile, |_| true)?;
         Ok(created.expect("an unconditional create always inserts"))
     }
 
-    /// [`AgentManager::try_create_agent`] whose insert also asks `still` inside the registry lock, just before it —
-    /// `Ok(None)` = `still` answered `false`: nothing registered, and the name-allocation gate and the registry lock
-    /// are released on return, so the caller may judge again (`agent.new {presets}` compares the library's change
-    /// number there — ADR-0400 decision 18). `still` takes no lock but a leaf and never calls back into the manager.
+    /// [`AgentManager::try_create_agent`] whose insert also asks `still` inside the registry lock, just before it, with the
+    /// registry's "Preset attached to new agents" — `Ok(None)` = `still` answered `false`: nothing registered, and the
+    /// name-allocation gate and the registry lock are released on return, so the caller may judge again (`agent.new
+    /// {presets}` compares the library's change number there — ADR-0400 decision 18; a create with the setting compares
+    /// the setting it applied — ADR-0490). `still` takes no lock but a leaf and never calls back into the manager.
     // ADR-0291 R17 (E4)
     // ADR-0400 decision 18
     pub fn try_create_agent_if(
         &self,
         mut profile: AgentProfile,
-        still: impl FnOnce() -> bool,
+        still: impl FnOnce(&NewAgentPreset) -> bool,
     ) -> Result<Option<AgentProfile>, PtyError> {
         profile.display_name = normalize_display_name(profile.display_name.take());
         // ★The derivation is also inside the gate★: a read outside would open a window **between derivation and observation** (someone commits the same name in between, both see it free).
@@ -1016,7 +1066,7 @@ impl AgentManager {
         profile.display_name = Some(self.assign_new_name(&roster, profile.id, desired)?);
         let inserted = self
             .profiles
-            .try_upsert_if(profile.clone(), still)
+            .try_upsert_where(profile.clone(), still)
             .map_err(PtyError::Store)?;
         Ok(inserted.then_some(profile))
     }
@@ -1242,8 +1292,8 @@ impl AgentManager {
     /// would pay a full scan + canonicalize per asleep agent inside the gate.
     /// ★Not every resurrection path is closed★: a deletion finished **before** registration started looks 「absent」 and goes to new
     /// registration; telling them apart needs the caller to say "this entry existed" — not in the `spawn_agent` signature (unresolved).
-    /// ★`Err` = launch block · roster cap · suffix exhausted · (`Entry::Caller`) save refusal/failure★ — the spawn aborts (no duplicate
-    /// name; roster unchanged on save `Err`).
+    /// ★`Err` = launch block · roster cap · suffix exhausted · (`Entry::Caller`) save refusal/failure · (`Entry::Create`) its guard
+    /// refusing ([`PtyError::LaunchRaced`], nothing inserted)★ — the spawn aborts (no duplicate name; roster unchanged on save `Err`).
     // ADR-0115
     // ADR-0291 R17 (E3)
     // ADR-0319
@@ -1270,9 +1320,13 @@ impl AgentManager {
         check_roster_capacity(&roster)?;
         let desired = fresh.canonical_name_when_live();
         fresh.display_name = Some(self.assign_new_name(&roster, fresh.id, desired)?);
-        entry
+        // ADR-0490: a create's guard refusing means its presets changed under it — nothing inserted; it builds again.
+        if !entry
             .upsert_preserving_hierarchy(&self.profiles, fresh)
-            .map_err(PtyError::Store)?;
+            .map_err(PtyError::Store)?
+        {
+            return Err(PtyError::LaunchRaced);
+        }
         Ok(true)
     }
 
@@ -1770,8 +1824,13 @@ impl AgentManager {
         profile: &AgentProfile,
         mode: SpawnMode,
     ) -> Result<AgentInfo, PtyError> {
-        self.activate_profile_reporting(profile, mode, NoticeDelivery::Withheld)
-            .map(|a| a.info)
+        self.activate_profile_reporting(
+            profile,
+            mode,
+            NoticeDelivery::Withheld,
+            LaunchOrigin::Other,
+        )
+        .map(|a| a.info)
     }
 
     /// [`AgentManager::activate_profile`] plus the launch notices for the caller's reply ([`Activated::notices`]).
@@ -1782,11 +1841,42 @@ impl AgentManager {
     ///   or after it (`EarlyVerdict::LinkFailed`, an early exit, a diagnosed resume failure) — records nothing.
     // ADR-0341
     // TRD S25 §1-5 「Notices once per agent」
+    /// `origin` = who asked ([`LaunchOrigin`]).
     pub fn activate_profile_reporting(
         &self,
         profile: &AgentProfile,
         mode: SpawnMode,
         delivery: NoticeDelivery,
+        origin: LaunchOrigin,
+    ) -> Result<Activated, PtyError> {
+        self.activate_through(profile, mode, delivery, origin, Entry::Caller)
+    }
+
+    /// The caller activation body — `entry` = [`Entry::Caller`], or a create's [`Entry::Create`] (Fresh only). A launch
+    /// block of a screen launch keeps its launch-only rows ([`AgentProfile::last_refusal`]).
+    fn activate_through(
+        &self,
+        profile: &AgentProfile,
+        mode: SpawnMode,
+        delivery: NoticeDelivery,
+        origin: LaunchOrigin,
+        entry: Entry<'_>,
+    ) -> Result<Activated, PtyError> {
+        let activated = self.activate_entry(profile, mode, delivery, entry);
+        if let (LaunchOrigin::Screen, Err(PtyError::LaunchBlocked(blocked))) = (origin, &activated)
+        {
+            // A block refuses before any incarnation — no epoch to compare.
+            self.note_refusal(profile.id, None, blocked.launch_only.clone());
+        }
+        activated
+    }
+
+    fn activate_entry(
+        &self,
+        profile: &AgentProfile,
+        mode: SpawnMode,
+        delivery: NoticeDelivery,
+        entry: Entry<'_>,
     ) -> Result<Activated, PtyError> {
         // ★Before answering 「it is up」, check 「an activation without an outcome yet」 — do not revert the order★: on a link declaring a connection the
         //   incarnation on the roster may not yet take input ([`LinkWatch`]) and the request opening that interval holds the reservation; answering `Ok`
@@ -1825,7 +1915,7 @@ impl AgentManager {
 
         if mode == SpawnMode::Fresh {
             // ★The record is made inside it — writing here would make two clearing points★ (only the place that saw the outcome knows what happened; as the Resume branch leaving it to `resume_no_fallback`).
-            let outcome = self.spawn_fresh_settled(profile, Entry::Caller);
+            let outcome = self.spawn_fresh_settled(profile, entry);
             // If moot, return the session someone else launched (is launching); if not on the roster yet, look once more.
             // ★The text when still missing is not "a nonexistent agent"★: the profile exists and **another request is launching it**; `NotFound` would
             //   misidentify the cause to the caller and the LLM.
@@ -1854,7 +1944,7 @@ impl AgentManager {
 
         // A refusal before launch (save · launch block · preparation race) is returned in its original form — the same answer as the
         //   Fresh branch's `?` (ADR-0291 R17 · ADR-0334).
-        let (outcome, spawned, launched) = self.resume_no_fallback(profile, Entry::Caller)?;
+        let (outcome, spawned, launched) = self.resume_no_fallback(profile, entry)?;
         match outcome {
             // Success and failure were already recorded inside `resume_no_fallback` (the only place knowing what happened); recording here would make two
             //   clearing points.
@@ -1961,6 +2051,13 @@ impl AgentManager {
         self.profiles.set_last_failure(id, incarnation, failure);
     }
 
+    /// ★The one point writing [`AgentProfile::last_refusal`]★: `rows` = a screen launch's launch-only block rows
+    /// (`incarnation` `None` — refused before one), or empty once a launch started a process (`Some(its epoch)` — the
+    /// late-write guard of `ProfileRegistry::set_last_refusal`).
+    fn note_refusal(&self, id: AgentId, incarnation: Option<u32>, rows: Vec<BlockReason>) {
+        self.profiles.set_last_refusal(id, incarnation, rows);
+    }
+
     /// Whether this entry's activation is **still in progress without an outcome** — a launch holds its reservation. ★Reading the reservation table as is suffices — no second state★: its
     /// lifetime is already 「someone is launching this entry」 and [`LinkWatch`] extends it **until the connection outcome**; a separate 「establishing」
     /// table would add two set/clear places and revive the shape where the link kept its own state for the supervisor to peek at (root of four defects).
@@ -1990,6 +2087,8 @@ impl AgentManager {
         &self,
         profile: &AgentProfile,
         delivery: NoticeDelivery,
+        origin: LaunchOrigin,
+        still: &dyn Fn(&NewAgentPreset) -> bool,
     ) -> Result<Activated, NotStarted> {
         // Without this, `ensure_registered` would see the id, skip the add, and the call would silently become a wake
         //   that merges the caller's copy.
@@ -2002,12 +2101,18 @@ impl AgentManager {
                 created: false,
             });
         }
-        self.activate_profile_reporting(profile, SpawnMode::Fresh, delivery)
-            .map_err(|error| NotStarted {
-                error,
-                // A delete landing between the add and this read reports `false` — the end state still matches.
-                created: self.profiles.get(profile.id).is_some(),
-            })
+        self.activate_through(
+            profile,
+            SpawnMode::Fresh,
+            delivery,
+            origin,
+            Entry::Create(still),
+        )
+        .map_err(|error| NotStarted {
+            error,
+            // A delete landing between the add and this read reports `false` — the end state still matches.
+            created: self.profiles.get(profile.id).is_some(),
+        })
     }
 
     /// The record of branches **settled by one spawn** — launched: clear with that incarnation's epoch; failed: record; **nothing to do: write nothing**.
@@ -2057,6 +2162,11 @@ impl AgentManager {
             Ok((outcome, watch, launched)) => (Ok(outcome), watch, launched),
             Err(e) => (Err(e), None, None),
         };
+        // A process started, so the checks a kept refusal holds passed — whatever the verdict below, the ready one too
+        //   (where ADR-0202 keeps the last failure).
+        if let Ok(SpawnOutcome::Started(info)) = &result {
+            self.note_refusal(profile.id, Some(info.epoch), Vec::new());
+        }
 
         // The three with no outcome to wait for fall out here — links without a connection axis · a request that made nothing (moot) · a failure before a process opened; all follow the old record discipline
         // (`note_spawn_result`).
@@ -2443,6 +2553,8 @@ impl AgentManager {
             }
             SpawnOutcome::Started(info) => info,
         };
+        // As in `spawn_fresh_settled`: a process started, so the kept refusal no longer holds — before every verdict.
+        self.note_refusal(profile.id, Some(spawned.epoch), Vec::new());
 
         // ★fable M-1★: a successful claude resume is a TUI and does not exit within the window, so entering terminal in it is a resume failure whatever the code
         //   (a code==0 early exit judged Resumed would report an empty screen as "restore succeeded").
@@ -3193,12 +3305,15 @@ mod tests {
         #[derive(Default)]
         struct MemStore(Mutex<Vec<AgentProfile>>);
         impl crate::profile::ProfileStore for MemStore {
-            fn save(&self, profiles: &[AgentProfile]) -> Result<(), crate::profile::StoreError> {
-                *self.0.lock().expect("mem store poisoned") = profiles.to_vec();
+            fn save(
+                &self,
+                profiles: &crate::profile::StoredProfiles,
+            ) -> Result<(), crate::profile::StoreError> {
+                *self.0.lock().expect("mem store poisoned") = profiles.profiles.clone();
                 Ok(())
             }
-            fn load(&self) -> Vec<AgentProfile> {
-                self.0.lock().expect("mem store poisoned").clone()
+            fn load(&self) -> crate::profile::StoredProfiles {
+                self.0.lock().expect("mem store poisoned").clone().into()
             }
         }
         let profiles = Arc::new(crate::profile::ProfileRegistry::new(Arc::new(
@@ -4730,8 +4845,12 @@ mod tests {
             .next()
             .expect("up to the next function");
         assert!(
-            activate.contains("self.spawn_fresh_settled(profile, Entry::Caller)"),
-            "the Fresh branch of manual activation went back to a verb that does not run the decision, or does not carry the caller entry: {activate}"
+            activate.contains("self.activate_through(profile, mode, delivery, origin, Entry::Caller)"),
+            "manual activation does not carry the caller entry into the activation body: {activate}"
+        );
+        assert!(
+            activate.contains("self.spawn_fresh_settled(profile, entry)"),
+            "the Fresh branch of manual activation went back to a verb that does not run the decision, or does not carry the received entry: {activate}"
         );
 
         let restore = production
@@ -4748,8 +4867,8 @@ mod tests {
 
         // ★The two entries pass **different entry values** to **the same verb** (ADR-0291 E3)★ — per-entry launch copies would bring back 「the decision splits per entry and one falls behind」 (ADR-0082 · ADR-0201 · ADR-0202).
         assert!(
-            activate.contains(".resume_no_fallback(profile, Entry::Caller)"),
-            "the resume branch of manual activation does not carry the caller entry: {activate}"
+            activate.contains(".resume_no_fallback(profile, entry)"),
+            "the resume branch of manual activation does not carry the received entry: {activate}"
         );
         assert!(
             restore.contains(".resume_no_fallback(profile, Entry::Internal)"),
@@ -4779,8 +4898,10 @@ mod tests {
         let create =
             squashed_production_body("pub fn create_and_activate(", "fn note_spawn_result(");
         assert!(
-            create.contains("self.activate_profile_reporting(profile,SpawnMode::Fresh,delivery)"),
-            "the create entrance does not run the Fresh activation path: {create}"
+            create.contains(
+                "self.activate_through(profile,SpawnMode::Fresh,delivery,origin,Entry::Create(still))"
+            ),
+            "the create entrance does not run the Fresh activation path with its guarded entry: {create}"
         );
         assert!(
             !create.contains("spawn_agent"),
@@ -5001,6 +5122,42 @@ mod tests {
             alive.contains("note_activation_result(profile.id, Some(spawned.epoch), None)"),
             "the clearing of links without a connection axis (claude) was removed too — this decision's scope is only links declaring a connection"
         );
+    }
+
+    /// TRD 11a (7): a started process clears the kept refusal **before** the link verdict, in the Fresh and the Resume
+    /// verb — so the codex ready branches (where ADR-0202 keeps the last failure) clear it too. Measured in the source:
+    /// those branches need a real codex; `activation.rs` runs the same lines with a script.
+    // ADR-0202
+    #[test]
+    fn a_started_process_clears_the_refusal_before_the_link_verdict() {
+        let fresh = squashed_production_body("fn spawn_fresh_settled(", "fn spawn_session(");
+        let resume =
+            squashed_production_body("fn resume_no_fallback(", "fn tear_down_failed_activation(");
+        for (verb, body, clear) in [
+            (
+                "spawn_fresh_settled",
+                &fresh,
+                "self.note_refusal(profile.id,Some(info.epoch),Vec::new())",
+            ),
+            (
+                "resume_no_fallback",
+                &resume,
+                "self.note_refusal(profile.id,Some(spawned.epoch),Vec::new())",
+            ),
+        ] {
+            let cleared = body.find(clear).unwrap_or_else(|| {
+                panic!("{verb} does not clear the refusal when a process starts")
+            });
+            let verdict = body
+                .find("self.link_activation_verdict(")
+                .unwrap_or_else(|| {
+                    panic!("{verb} has no link verdict — this entry's premise is stale")
+                });
+            assert!(
+                cleared < verdict,
+                "{verb} clears the refusal after the link verdict — a ready branch would keep it"
+            );
+        }
     }
 
     /// ★The failure branch does **cleanup first, record later**★ — reversed, the record's profile mutex (possibly held across the session id record's disk write) turns the stall into **「never kills the child」**,
@@ -5542,12 +5699,15 @@ mod tests {
         #[derive(Default)]
         struct MemStore(Mutex<Vec<AgentProfile>>);
         impl crate::profile::ProfileStore for MemStore {
-            fn save(&self, profiles: &[AgentProfile]) -> Result<(), crate::profile::StoreError> {
-                *self.0.lock().expect("mem store poisoned") = profiles.to_vec();
+            fn save(
+                &self,
+                profiles: &crate::profile::StoredProfiles,
+            ) -> Result<(), crate::profile::StoreError> {
+                *self.0.lock().expect("mem store poisoned") = profiles.profiles.clone();
                 Ok(())
             }
-            fn load(&self) -> Vec<AgentProfile> {
-                self.0.lock().expect("mem store poisoned").clone()
+            fn load(&self) -> crate::profile::StoredProfiles {
+                self.0.lock().expect("mem store poisoned").clone().into()
             }
         }
         let profiles = Arc::new(crate::profile::ProfileRegistry::new(Arc::new(
@@ -5632,6 +5792,43 @@ mod tests {
             ),
             "if the cap froze the roster, recovery itself would become impossible"
         );
+    }
+
+    /// ADR-0490 · ADR-0400 decision 18: a create's registration asks its guard inside the registry lock with the
+    /// registry's "Preset attached to new agents" — after a path rewrite of the setting, a guard holding the old value
+    /// refuses: `LaunchRaced`, nothing inserted; holding the value now there, it inserts.
+    #[test]
+    fn a_creates_registration_inserts_only_while_its_guard_holds_the_registry_setting() {
+        use crate::profile::NewAgentPreset;
+        use crate::profile_edit::{PresetPathRename, ProfileEditPort};
+
+        let manager = capacity_manager();
+        let old = NewAgentPreset::Path("old/P.yaml".into());
+        manager.try_set_new_agent_preset(old.clone()).unwrap();
+        manager
+            .rewrite_preset_paths(&[PresetPathRename {
+                from: "old/P.yaml".into(),
+                to: "new/P.yaml".into(),
+            }])
+            .unwrap();
+        let profile = agent_profile("C:/create", Some("create"));
+
+        let stale = |now: &NewAgentPreset| *now == old;
+        let err = manager
+            .ensure_registered(&LaunchScope::default(), &profile, Entry::Create(&stale))
+            .expect_err("the setting moved under the create");
+        assert!(matches!(err, PtyError::LaunchRaced), "{err}");
+        assert!(
+            manager.profiles.get(profile.id).is_none(),
+            "nothing inserted"
+        );
+
+        let now = NewAgentPreset::Path("new/P.yaml".into());
+        let holds = |setting: &NewAgentPreset| *setting == now;
+        assert!(manager
+            .ensure_registered(&LaunchScope::default(), &profile, Entry::Create(&holds))
+            .expect("inserts"));
+        assert!(manager.profiles.get(profile.id).is_some());
     }
 
     /// ★The check and the commit are the same critical section★ — no window where concurrent registrations each observe below the cap and all commit together.
@@ -7211,7 +7408,7 @@ mod tests {
             let insert = {
                 let (manager, number) = (Arc::clone(&manager), Arc::clone(&number));
                 thread::spawn(move || {
-                    let still = || {
+                    let still = |_: &NewAgentPreset| {
                         let before = number.load(Ordering::SeqCst) == 0;
                         parked_tx.send(()).unwrap();
                         release_rx.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -7248,7 +7445,7 @@ mod tests {
             }
             release.send(()).unwrap();
             let inserted = insert.join().unwrap().unwrap();
-            let changed = pass.join().unwrap().unwrap();
+            let changed = pass.join().unwrap().unwrap().agents;
             match compared_before_the_raise {
                 true => {
                     assert!(inserted.is_some(), "inserted before the pass");

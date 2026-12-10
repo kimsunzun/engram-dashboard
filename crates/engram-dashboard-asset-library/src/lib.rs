@@ -211,6 +211,7 @@ pub mod store;
 pub mod trash;
 pub mod validate;
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
@@ -237,7 +238,9 @@ use crate::catalog::{
 };
 use crate::config::{ConfigFile, ConfigHealth, LibraryConfig, MountPlace, MountSetting};
 use crate::detail::{FileTarget, FileText, OpenTarget, Parse};
-use crate::folder::{BoundedIo, FolderStatus, LaunchIo, Need, NOT_CHECKED, SPAWN_FAILED};
+use crate::folder::{
+    BoundedIo, FolderStatus, JobKey, LaunchIo, Need, NOT_CHECKED, SPAWN_FAILED, TIMEOUT,
+};
 use crate::format::read::ITEM_PATH_INVALID;
 pub use crate::gate::{
     ChangeAnswer, Hold, MountSeen, MountState, MountsNow, Numbers, State, NOT_FOUND,
@@ -642,6 +645,9 @@ pub struct ReadAnswer {
     pub agents_direct: Vec<AgentId>,
     /// Agents that attach a preset reaching it, and do not attach it.
     pub agents_indirect: Vec<AgentId>,
+    /// "Preset attached to new agents" names it (a library preset only; it counts in `row`'s references).
+    // ADR-0490 decision 6
+    pub new_agent_preset: bool,
     /// An instruction's excerpt (`excerpt::EXCERPT_CHARS`).
     pub excerpt: Option<String>,
     /// A settings asset's raw-field names, in file order.
@@ -724,7 +730,8 @@ pub struct ListRow {
     /// A broken file's reason, a settings asset's first refusal (in any backend's field), or [`PATH_THROUGH_LINK`];
     /// `None` = it reads.
     pub state: Option<Reason>,
-    /// Presets that reach it plus agents that attach it (`refs::reference_count`).
+    /// Presets that reach it, agents that attach it and "Preset attached to new agents" naming it
+    /// (`refs::reference_count`); a built-in's: the agents with the Default slot on for `built-in/default`.
     pub references: usize,
     /// An instruction's excerpt, a skill's description, a preset's or settings asset's `description`; else empty.
     pub description: String,
@@ -931,7 +938,7 @@ impl LibraryService {
         let statuses = self.io.stat_all(&io, &folders);
         for resolution in &mut resolved {
             resolution.attach_folder_status(&statuses);
-            self.mark_links(&mounts, resolution);
+            self.mark_links(&mounts, resolution, None);
         }
         (resolved, extra)
     }
@@ -1094,23 +1101,31 @@ impl LibraryService {
             .collect();
         let statuses = self.io.stat_all(&self.io.begin_read(), &asks);
         resolution.attach_folder_status(&statuses);
-        self.mark_links(mounts, resolution);
+        self.mark_links(mounts, resolution, None);
     }
 
     /// Turns each ① `not-found` row of a library reference that lies at or below a link inside the library into ②
     /// [`PATH_THROUGH_LINK`] (R11), or into ② [`launch::LIBRARY_READ_FAILED`] when the probe fails — the rule of
     /// [`link_verdict`]. Asks the store's `first_link` per row in its mount's folder (a row of a mount not in `mounts`,
-    /// of a mount's top, or of a mount the resolution found absent is left as it is) — call it outside every lock.
+    /// of a mount's top, or of a mount the resolution found absent is left as it is) — call it outside every lock. With
+    /// `bound` (a read computation's dry launch check) each probe is bounded by that budget.
     // ADR-0387
     // ADR-0400 decision 19: an absent mount's folder is not touched.
-    pub(crate) fn mark_links(&self, mounts: &Mounts, resolution: &mut Resolution) {
+    pub(crate) fn mark_links(
+        &self,
+        mounts: &Mounts,
+        resolution: &mut Resolution,
+        bound: Option<&LaunchIo>,
+    ) {
         let absent: Vec<PathKey> = resolution
             .absent_mounts
             .iter()
             .map(|(name, _)| path_key(Path::new(name)))
             .collect();
-        for problem in &mut resolution.problems {
-            let BlockReason::Missing { item, via, reason } = problem else {
+        let mut rows = Vec::new();
+        let mut asks = Vec::new();
+        for (at, problem) in resolution.problems.iter().enumerate() {
+            let BlockReason::Missing { item, reason, .. } = problem else {
                 continue;
             };
             let Ok(AssetRef::Library(path)) = AssetRef::parse(item) else {
@@ -1123,11 +1138,18 @@ impl LibraryService {
             if absent.contains(&path_key(Path::new(first))) {
                 continue;
             }
-            let Some(probe) = self.first_link(mounts, &path) else {
+            let Some((mount, Some(rest))) = mounts.locate(&path) else {
+                continue;
+            };
+            rows.push(at);
+            asks.push((mount.folder.clone(), rest));
+        }
+        for (at, probe) in rows.into_iter().zip(self.first_links(asks, bound)) {
+            let BlockReason::Missing { item, via, reason } = &resolution.problems[at] else {
                 continue;
             };
             if let Some(verdict) = link_verdict(probe, item, reason.line) {
-                *problem = BlockReason::Broken {
+                resolution.problems[at] = BlockReason::Broken {
                     item: item.clone(),
                     via: via.clone(),
                     reason: verdict,
@@ -2221,7 +2243,9 @@ impl LibraryService {
             let item = catalog.get(&key(path)).ok_or_else(not_found)?;
             let absolute = state.mounts.disk_path(&item.path).ok_or_else(not_found)?;
             let registry = &self.values.registry;
-            let (reaching, agents_direct) = referrers_of(catalog, registry, &item.path);
+            let referrers = referrers_of(catalog, registry, &item.path);
+            let references = referrers.count();
+            let (reaching, agents_direct) = (referrers.presets, referrers.agents);
             let lists_it = |preset: &LibPath| match catalog.get(&key(preset)).map(|p| &p.content) {
                 Some(ItemContent::Preset { doc, .. }) => {
                     preset_refs(doc).any(|target| key(target) == key(&item.path))
@@ -2261,12 +2285,13 @@ impl LibraryService {
                 false => None,
             };
             let answer = ReadAnswer {
-                row: row(item, reaching.len() + agents_direct.len()),
+                row: row(item, references),
                 absolute,
                 presets_direct: names(direct),
                 presets_indirect: names(indirect),
                 agents_direct,
                 agents_indirect,
+                new_agent_preset: referrers.new_agent_preset,
                 excerpt,
                 settings_fields,
                 text: None,
@@ -2301,22 +2326,107 @@ impl LibraryService {
         tags: &Tags,
         read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
     ) -> io::Result<ScanResult> {
-        // The racy rule's reference — taken before the walk (`ScanResult::build`).
-        let now = SystemTime::now();
-        let mut listing = self
-            .store
-            .scan(&mount.folder, under, &|| self.gate.next_seq())?;
-        // ADR-0420: a one-file range of a `hooks.json` lists its folder too.
-        list_marker_folders(&mut listing, &|path| self.store.list(path));
-        Ok(ScanResult::build(
-            listing,
-            &mount.name,
+        scan_reading(
+            &*self.store,
+            &self.gate,
+            &*self.values.backends,
+            mount,
             under,
             tags,
             read,
-            &*self.values.backends,
-            now,
-        ))
+        )
+    }
+
+    /// [`LibraryService::build_scan_reading`] of `under` in `mount` with no tags, on a bounded job against `io`'s
+    /// required allowance — the walk and every read, each read's bytes kept by file — that joins a scan of the same range
+    /// still in flight (`BoundedIo::run_shared`). `Err(why)` = it failed, or gave no answer in time (the job runs on).
+    // ADR-0360 decision 4: a read computation's store calls are bounded by its budget too.
+    pub(crate) fn scan_reading_bounded(
+        &self,
+        io: &LaunchIo,
+        mount: &Mount,
+        under: Option<&MountPath>,
+    ) -> Result<(ScanResult, HashMap<PathKey, Vec<u8>>), String> {
+        let (store, gate, backends) = (
+            Arc::clone(&self.store),
+            Arc::clone(&self.gate),
+            Arc::clone(&self.values.backends),
+        );
+        let key = JobKey::Scan {
+            mount: mount.name.as_str().to_owned(),
+            folder: path_key(&mount.folder),
+            under: under
+                .map(|under| under.as_str().to_owned())
+                .unwrap_or_default(),
+        };
+        let (mount, under) = (mount.clone(), under.cloned());
+        let job = Box::new(move || {
+            let bytes = std::cell::RefCell::new(HashMap::new());
+            let read = |file: &Path| {
+                let read = store.read(file, LIBRARY_READ_CAP)?;
+                bytes.borrow_mut().insert(path_key(file), read.clone());
+                Ok(read)
+            };
+            scan_reading(
+                &*store,
+                &gate,
+                &*backends,
+                &mount,
+                under.as_ref(),
+                &Tags::new(),
+                &read,
+            )
+            .map(|result| (result, bytes.into_inner()))
+            .map_err(|e| e.to_string())
+        }) as Box<dyn FnOnce() -> _ + Send>;
+        match self.io.run_shared(io, vec![(key, job)]).pop() {
+            Some(Ok(answer)) => answer,
+            Some(Err(status)) => Err(status.why()),
+            None => Err(TIMEOUT.to_owned()),
+        }
+    }
+
+    /// The store's link probe of each of `asks` (a mount folder and a path in it) — direct, or with `bound` each on a
+    /// bounded job against its required allowance that joins a probe of the same path still in flight
+    /// (`BoundedIo::run_shared`), one that gives no answer in time answering an `Err`.
+    // ADR-0360 decision 4
+    fn first_links(
+        &self,
+        asks: Vec<(PathBuf, MountPath)>,
+        bound: Option<&LaunchIo>,
+    ) -> Vec<io::Result<Option<MountPath>>> {
+        let Some(io) = bound else {
+            return asks
+                .iter()
+                .map(|(folder, rest)| self.store.first_link(folder, rest))
+                .collect();
+        };
+        // An `io::Error` is kept as (kind, text) so one answer can be handed to every joiner.
+        type Probe = Result<Option<MountPath>, (io::ErrorKind, String)>;
+        let jobs = asks
+            .into_iter()
+            .map(|(folder, rest)| {
+                let key = JobKey::Link {
+                    folder: path_key(&folder),
+                    path: rest.as_str().to_owned(),
+                };
+                let store = Arc::clone(&self.store);
+                let job = Box::new(move || {
+                    store
+                        .first_link(&folder, &rest)
+                        .map_err(|e| (e.kind(), e.to_string()))
+                }) as Box<dyn FnOnce() -> Probe + Send>;
+                (key, job)
+            })
+            .collect();
+        self.io
+            .run_shared(io, jobs)
+            .into_iter()
+            .map(|answer| match answer {
+                Ok(probe) => probe.map_err(|(kind, text)| io::Error::new(kind, text)),
+                Err(status) => Err(io::Error::other(status.why())),
+            })
+            .collect()
     }
 
     /// One path read through the same partial scan a refresh of it would run — so it admits exactly what the scan
@@ -2619,6 +2729,7 @@ impl LibraryService {
             presets_indirect: Vec::new(),
             agents_direct,
             agents_indirect: Vec::new(),
+            new_agent_preset: false,
             excerpt,
             settings_fields,
             text: None,
@@ -2920,6 +3031,34 @@ fn failed(why: String) -> RefreshReport {
     }
 }
 
+/// Walks `under` (`None` = its whole folder) in `mount` through `store` and builds its scan result with the file reads
+/// going through `read` — the body of [`LibraryService::build_scan_reading`], free of the service so a bounded job can
+/// run it.
+fn scan_reading(
+    store: &dyn LibraryStore,
+    gate: &Gate,
+    backends: &dyn Backends,
+    mount: &Mount,
+    under: Option<&MountPath>,
+    tags: &Tags,
+    read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
+) -> io::Result<ScanResult> {
+    // The racy rule's reference — taken before the walk (`ScanResult::build`).
+    let now = SystemTime::now();
+    let mut listing = store.scan(&mount.folder, under, &|| gate.next_seq())?;
+    // ADR-0420: a one-file range of a `hooks.json` lists its folder too.
+    list_marker_folders(&mut listing, &|path| store.list(path));
+    Ok(ScanResult::build(
+        listing,
+        &mount.name,
+        under,
+        tags,
+        read,
+        backends,
+        now,
+    ))
+}
+
 fn row(item: &Item, references: usize) -> ListRow {
     let file_name = || item.path.file_name().to_owned();
     let (name, description) = match &item.content {
@@ -3055,8 +3194,11 @@ mod tests {
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
-    use engram_dashboard_agent::launch::LaunchKitSource;
-    use engram_dashboard_agent::profile::{AgentProfile, AttachedPreset, ProfileStore, StoreError};
+    use engram_dashboard_agent::launch::{LaunchKitSource, CODEX_TERMINAL_OMITTED};
+    use engram_dashboard_agent::library_commands::LibraryCommandHost;
+    use engram_dashboard_agent::profile::{
+        AgentProfile, AttachedPreset, ProfileStore, StoreError, StoredProfiles,
+    };
     use engram_dashboard_base::sync::wait_timeout;
 
     use super::*;
@@ -3514,11 +3656,11 @@ mod tests {
     struct Fixed(Vec<AgentProfile>);
 
     impl ProfileStore for Fixed {
-        fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+        fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            self.0.clone()
+        fn load(&self) -> StoredProfiles {
+            self.0.clone().into()
         }
     }
 
@@ -5879,6 +6021,165 @@ claude: {changed: true}
         assert_eq!(ids, [shell.id, claude.id, stranger.id]);
         assert!(all[0].1.is_none() && all[2].1.is_none());
         assert_eq!(all[1].1.as_ref(), Some(&resolution));
+    }
+
+    /// An agent without the Default slot — what it gets is only what `presets` name.
+    fn bare(mut profile: AgentProfile) -> AgentProfile {
+        profile.default_preset = false;
+        profile
+    }
+
+    /// TRD 11a (7): `agent.rosterSummary` rates each agent as a launch would resolve it — `blocked` with the launch's
+    /// rows, `warning` for a skipped row or what the backend and mode leave out (a codex terminal agent's instructions),
+    /// `none` otherwise and for an agent whose backend takes no preset — and leaves out an id the registry lacks.
+    #[test]
+    fn the_roster_summary_rates_each_agent_as_a_launch_would() {
+        let store = TestStore::new(&["/lib"]);
+        let mem = store.mem("/lib");
+        mem.file(
+            "P.yaml",
+            "kind: preset\nversion: 1\ninstructions:\n  - library/a.md\n",
+        );
+        mem.file("a.md", "a");
+        mem.file("Bad.yaml", "kind: preset\nversion: 1\ninstructions: [\n");
+        let fine = bare(claude_json(&["library/P.yaml"]));
+        let missing = bare(claude_json(&["library/Gone.yaml"]));
+        let broken = bare(claude_json(&["library/Bad.yaml"]));
+        let terminal = bare(coded(
+            AgentCommand::Codex {
+                extra_args: Vec::new(),
+                output_format: AgentOutputFormat::Terminal,
+            },
+            &["library/P.yaml"],
+        ));
+        let shell = bare(agent(&["library/P.yaml"]));
+        let agents = [&fine, &missing, &broken, &terminal, &shell].map(|p| (*p).clone());
+        let svc = service(
+            Some("/lib"),
+            &store,
+            agents.to_vec(),
+            Arc::new(StatOps::default()),
+            Arc::new(ThreadSpawn),
+        );
+        svc.first_scan_join().unwrap();
+        let mut ids: Vec<AgentId> = agents.iter().map(|p| p.id).collect();
+        ids.push(AgentId::new_v4());
+
+        let rows = LibraryCommandHost::roster_summary(&*svc, &ids).unwrap();
+
+        let row = |id: AgentId| rows.iter().find(|row| row.agent_id == id).unwrap();
+        assert_eq!(rows.len(), 5, "the unknown id is left out");
+        let summary = |id| {
+            let r = row(id);
+            (
+                r.severity.as_str(),
+                r.reasons.len(),
+                r.skipped.len(),
+                r.omissions.len(),
+                r.takes_presets,
+            )
+        };
+        assert_eq!(summary(fine.id), ("none", 0, 0, 0, true));
+        assert_eq!(summary(missing.id), ("warning", 0, 1, 0, true));
+        assert_eq!(row(missing.id).skipped[0].kind, "missing");
+        assert_eq!(summary(broken.id).0, "blocked");
+        assert_eq!(row(broken.id).reasons[0].kind, "broken");
+        assert_eq!(summary(terminal.id), ("warning", 0, 0, 1, true));
+        assert_eq!(row(terminal.id).omissions[0].code, CODEX_TERMINAL_OMITTED);
+        assert_eq!(summary(shell.id), ("none", 0, 0, 0, false));
+        assert_eq!(row(terminal.id).backend, "codex");
+    }
+
+    /// TRD 11a (7) · §2-4 6 · 17: an agent with only `built-in/default` whose last launch was refused by an agent-level
+    /// block (its working folder) — the resolution finds nothing, so no block window opens — shows the refusal at its
+    /// row: `blocked`, `reasons` empty, `last_refusal` the launch's rows.
+    #[test]
+    fn the_roster_summary_carries_the_last_launchs_refusal() {
+        let store = TestStore::new(&["/lib"]);
+        let mut refused = claude_json(&[]);
+        assert!(
+            refused.default_preset,
+            "premise: only built-in/default attached"
+        );
+        let block = BlockReason::Broken {
+            item: "working-folder:/w".into(),
+            via: Vec::new(),
+            reason: Reason {
+                code: "codex-working-folder-unsafe".into(),
+                args: json!({ "cwd": "/w" }),
+                line: None,
+            },
+        };
+        refused.last_refusal = vec![block];
+        let fine = claude_json(&[]);
+        let svc = service(
+            Some("/lib"),
+            &store,
+            vec![refused.clone(), fine.clone()],
+            Arc::new(StatOps::default()),
+            Arc::new(ThreadSpawn),
+        );
+        svc.first_scan_join().unwrap();
+
+        let rows = LibraryCommandHost::roster_summary(&*svc, &[refused.id, fine.id]).unwrap();
+
+        let row = |id: AgentId| rows.iter().find(|row| row.agent_id == id).unwrap();
+        assert_eq!(row(refused.id).severity, "blocked");
+        assert!(
+            row(refused.id).reasons.is_empty(),
+            "the resolution finds nothing"
+        );
+        assert_eq!(row(refused.id).last_refusal.len(), 1);
+        assert_eq!(
+            row(refused.id).last_refusal[0].code,
+            "codex-working-folder-unsafe"
+        );
+        assert!(row(fine.id).last_refusal.is_empty());
+        // No built-in folder here: the built-in default is a stand-in, and its notice is no omission.
+        let notices = svc.resolve_agent(fine.id).unwrap().notices;
+        assert_eq!(notices[0].code, BUILTIN_UNAVAILABLE, "premise");
+        assert!(
+            row(fine.id).omissions.is_empty(),
+            "builtin-unavailable is no omission"
+        );
+        assert_eq!(row(fine.id).severity, "none");
+    }
+
+    /// TRD 11a (7): `agent.launchBlocks` runs the launch check without launching — the working-folder rule
+    /// included, which the roster summary does not run — and refuses an agent the registry lacks.
+    #[test]
+    fn launch_blocks_answer_the_launch_checks_reasons_without_launching() {
+        let store = TestStore::new(&["/lib"]);
+        let mut unsafe_folder = bare(coded(
+            AgentCommand::Codex {
+                extra_args: Vec::new(),
+                output_format: AgentOutputFormat::Terminal,
+            },
+            &[],
+        ));
+        unsafe_folder.cwd = PathBuf::from("/work/a&b");
+        let fine = bare(claude_json(&[]));
+        let svc = service(
+            Some("/lib"),
+            &store,
+            vec![unsafe_folder.clone(), fine.clone()],
+            Arc::new(StatOps::default()),
+            Arc::new(ThreadSpawn),
+        );
+        svc.first_scan_join().unwrap();
+
+        let reasons = LibraryCommandHost::launch_blocks(&*svc, unsafe_folder.id).unwrap();
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert_eq!(reasons[0].code, "codex-working-folder-unsafe");
+        let summary = LibraryCommandHost::roster_summary(&*svc, &[unsafe_folder.id]).unwrap();
+        assert_eq!(
+            summary[0].severity, "none",
+            "the summary runs no agent-level check"
+        );
+        assert!(LibraryCommandHost::launch_blocks(&*svc, fine.id)
+            .unwrap()
+            .is_empty());
+        assert!(LibraryCommandHost::launch_blocks(&*svc, AgentId::new_v4()).is_err());
     }
 
     #[test]
@@ -9173,6 +9474,41 @@ claude: {changed: true}
         );
     }
 
+    /// ADR-0490 decision 6: "Preset attached to new agents" is a referrer `library.read` lists, and its count is the
+    ///   one `library.list` shows for the same preset.
+    #[test]
+    fn read_lists_the_new_agent_preset_and_counts_it_as_the_list_does() {
+        let store = TestStore::new(&["/lib"]);
+        let svc = service(
+            Some("/lib"),
+            &store,
+            Vec::new(),
+            Arc::new(StatOps::default()),
+            Arc::new(ThreadSpawn),
+        );
+        store
+            .mem("/lib")
+            .file("S.yaml", "kind: preset\nversion: 1\n");
+        svc.values
+            .registry
+            .try_set_new_agent_preset(engram_dashboard_agent::profile::NewAgentPreset::Path(
+                "library/S.yaml".into(),
+            ))
+            .unwrap();
+
+        let read = svc.read(&lp("library/S.yaml"), false).unwrap();
+        let listed = svc.list(Some(&lp("library"))).unwrap();
+        let row = listed
+            .rows
+            .iter()
+            .find(|row| row.path == "library/S.yaml")
+            .unwrap();
+
+        assert!(read.new_agent_preset);
+        assert!(read.agents_direct.is_empty() && read.presets_direct.is_empty());
+        assert_eq!((read.row.references, row.references), (1, 1));
+    }
+
     #[test]
     fn read_answers_the_row_absolute_path_direct_and_indirect_references_excerpt_and_settings_fields(
     ) {
@@ -9243,9 +9579,10 @@ claude: {changed: true}
     mod rename_mount {
         use std::sync::{mpsc, Weak};
 
-        use engram_dashboard_agent::profile::{Refusal, StoreStatus};
+        use engram_dashboard_agent::profile::{NewAgentPreset, Refusal, StoreStatus};
         use engram_dashboard_agent::profile_edit::{
-            Attachments, PresetPathRename, ProfileEditError, ProfileEditPort, WorkspaceLock,
+            Attachments, PresetPathRename, ProfileEditError, ProfileEditPort, Rewritten,
+            WorkspaceLock,
         };
 
         use super::*;
@@ -9285,7 +9622,7 @@ claude: {changed: true}
             fn rewrite_preset_paths(
                 &self,
                 renames: &[PresetPathRename],
-            ) -> Result<Vec<AgentId>, ProfileEditError> {
+            ) -> Result<Rewritten, ProfileEditError> {
                 if let Some(entered) = lock(&self.entered).take() {
                     entered.send(()).unwrap();
                 }
@@ -9320,10 +9657,29 @@ claude: {changed: true}
                         changed.push(profile.id);
                     }
                 }
-                Ok(changed)
+                // As the manager does: the setting by the same mapping.
+                let mut new_agent_preset = None;
+                if let NewAgentPreset::Path(path) = self.registry.new_agent_preset() {
+                    if let Some(rename) = renames
+                        .iter()
+                        .find(|rename| same_path(Path::new(&rename.from), Path::new(&path)))
+                    {
+                        let next = NewAgentPreset::Path(rename.to.clone());
+                        self.registry.try_set_new_agent_preset(next.clone())?;
+                        new_agent_preset = Some(next);
+                    }
+                }
+                Ok(Rewritten {
+                    agents: changed,
+                    new_agent_preset,
+                })
             }
 
             fn remove_preset_paths(&self, _: &[String]) -> Result<Vec<AgentId>, ProfileEditError> {
+                unreachable!("not a rename's call")
+            }
+
+            fn reset_new_agent_preset(&self, _: &str) -> Result<bool, ProfileEditError> {
                 unreachable!("not a rename's call")
             }
 
@@ -9354,11 +9710,11 @@ claude: {changed: true}
         struct NewerAgents(Vec<AgentProfile>);
 
         impl ProfileStore for NewerAgents {
-            fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+            fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
                 Err(StoreError::Refused(Refusal::Newer { found: 9 }))
             }
-            fn load(&self) -> Vec<AgentProfile> {
-                self.0.clone()
+            fn load(&self) -> StoredProfiles {
+                self.0.clone().into()
             }
             fn status(&self) -> StoreStatus {
                 StoreStatus::ReadOnly(Refusal::Newer { found: 9 })
@@ -9576,6 +9932,29 @@ claude: {changed: true}
             );
             assert!(has(&svc, "shared/Q.yaml") && has(&svc, "shared/a.md"));
             assert_eq!(row_names(&answer.status), ["library", "shared", "built-in"]);
+        }
+
+        // ADR-0490 decision 6: with no agent and no preset file in the mount's paths, "Preset attached to new agents"
+        //   naming an item of it is re-pointed by the rename, and the answer carries the new value.
+        #[test]
+        fn a_rename_re_points_the_new_agent_preset_when_only_it_names_the_mount() {
+            let disk = two_mounts();
+            disk.mem("lib2").file("Q.yaml", &preset(""));
+            let svc = started(disk.start_with(ROOT_BASE, Vec::new()));
+            let _port = plugged(&svc);
+            svc.values
+                .registry
+                .try_set_new_agent_preset(NewAgentPreset::Path("team/Q.yaml".into()))
+                .unwrap();
+
+            let answer = svc
+                .rename_mount("team", "shared", false, None, None)
+                .unwrap();
+
+            let now = NewAgentPreset::Path("shared/Q.yaml".into());
+            assert_eq!(svc.values.registry.new_agent_preset(), now);
+            assert_eq!(answer.new_agent_preset, Some(now));
+            assert!(answer.stopped.is_none());
         }
 
         // ADR-0426: a rename that rewrites preset files and agents is one hold — one signal; its refusals before the hold
@@ -10311,11 +10690,11 @@ claude: {changed: true}
         }
 
         impl ProfileStore for ParkedStatus {
-            fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+            fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
                 Ok(())
             }
-            fn load(&self) -> Vec<AgentProfile> {
-                self.agents.clone()
+            fn load(&self) -> StoredProfiles {
+                self.agents.clone().into()
             }
             fn status(&self) -> StoreStatus {
                 let door = lock(&self.door).take();

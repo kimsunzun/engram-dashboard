@@ -16,7 +16,7 @@ use engram_dashboard_agent::commands::{
     LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk,
     LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk,
     ListedBundleArg, PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection,
-    PresetSetBackendOk, PresetView, RosterChanged, TrashAddressRow, UsageCommandHost,
+    PresetSetBackendOk, PresetView, ProblemRow, RosterChanged, TrashAddressRow, UsageCommandHost,
     UsageVendorRow,
 };
 use engram_dashboard_agent::failure::AgentFailureKind;
@@ -27,9 +27,9 @@ use engram_dashboard_agent::launch::{
 use engram_dashboard_agent::library_commands::{
     AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer, GraphFocus, LibraryCommandHost,
     LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetDraftInput,
-    PresetEntries, ReferenceGraphPortView,
+    PresetEntries, ReferenceGraphPortView, RosterSummaryPortRow,
 };
-use engram_dashboard_agent::manager::{Activated, AgentManager, NoticeDelivery};
+use engram_dashboard_agent::manager::{Activated, AgentManager, LaunchOrigin, NoticeDelivery};
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
     AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, ProfileStore, RestoreOutcome,
@@ -852,6 +852,7 @@ fn a_fresh_spawn_persists_no_session_id_and_moves_the_old_handle_to_history() {
     );
     let on_disk = store
         .load()
+        .profiles
         .into_iter()
         .find(|p| p.id == claude.id)
         .expect("the claude profile is on disk");
@@ -1081,6 +1082,7 @@ fn uuid_after(line: &str, flag: &str) -> Option<Uuid> {
 fn stored_on_disk(store: &FileProfileStore, id: AgentId) -> Option<Uuid> {
     store
         .load()
+        .profiles
         .into_iter()
         .find(|p| p.id == id)
         .and_then(|p| p.backend_session_id)
@@ -1326,7 +1328,12 @@ fn notice(code: &str, args: serde_json::Value, line: Option<u32>) -> Notice {
 
 fn delivered(manager: &AgentManager, profile: &AgentProfile, mode: SpawnMode) -> Activated {
     manager
-        .activate_profile_reporting(profile, mode, NoticeDelivery::Delivered)
+        .activate_profile_reporting(
+            profile,
+            mode,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+        )
         .expect("the activation succeeds")
 }
 
@@ -1417,7 +1424,12 @@ fn a_withheld_or_moot_activation_records_nothing() {
     kits.set(x.clone());
 
     let withheld = manager
-        .activate_profile_reporting(&profile, SpawnMode::Fresh, NoticeDelivery::Withheld)
+        .activate_profile_reporting(
+            &profile,
+            SpawnMode::Fresh,
+            NoticeDelivery::Withheld,
+            LaunchOrigin::Other,
+        )
         .expect("starts");
     assert_eq!(withheld.notices, x, "the notices are returned either way");
     assert_eq!(
@@ -1503,6 +1515,67 @@ fn boot_restore_records_no_notice_fingerprint() {
     let _ = std::fs::remove_file(&batch);
 }
 
+/// TRD 11a (7): a launch a person asked for from the screen keeps its block's launch-only rows (the working folder,
+/// the command line) — not the library rows a resolution finds again —; a bus launch's block does not overwrite them;
+/// a start that opens a process clears them, Fresh and Resume.
+#[test]
+fn a_screen_launch_keeps_its_launch_only_refusal_until_a_start() {
+    let (manager, kits, profiles) = noticing_manager("refusal-kept");
+    let (profile, batch, count) = long_lived_profile("refusal-kept");
+    let id = profile.id;
+    profiles.try_upsert(profile.clone()).expect("save succeeds");
+    let row = |item: &str, code: &str| BlockReason::Broken {
+        item: item.into(),
+        via: Vec::new(),
+        reason: notice(code, json!({}), None),
+    };
+    let library = row("team/a.yaml", "yaml-syntax");
+    let folder = row("working-folder:/w", "codex-working-folder-unsafe");
+    let line = row("command-line:codex", "codex-command-line-too-long");
+    let block = |launch_only: &BlockReason| {
+        Some(LaunchBlocked {
+            reasons: vec![library.clone(), launch_only.clone()],
+            launch_only: vec![launch_only.clone()],
+        })
+    };
+    let launch = |mode, origin| {
+        manager.activate_profile_reporting(&profile, mode, NoticeDelivery::Withheld, origin)
+    };
+    let kept = || profiles.get(id).unwrap().last_refusal;
+
+    *kits.block.lock().unwrap() = block(&folder);
+    launch(SpawnMode::Fresh, LaunchOrigin::Screen).expect_err("blocked");
+    assert_eq!(kept(), [folder.clone()], "only the launch-only rows");
+
+    *kits.block.lock().unwrap() = block(&line);
+    launch(SpawnMode::Fresh, LaunchOrigin::Other).expect_err("blocked");
+    assert_eq!(
+        kept(),
+        [folder.clone()],
+        "a bus launch's block does not overwrite it"
+    );
+    assert_eq!(
+        profiles.get(id).unwrap().last_failure,
+        Some(AgentFailureKind::Other),
+        "premise: the bus block is the last failure"
+    );
+
+    *kits.block.lock().unwrap() = None;
+    launch(SpawnMode::Fresh, LaunchOrigin::Other).expect("starts");
+    assert!(kept().is_empty(), "a Fresh start clears it");
+    kill_and_reap(&manager, id);
+
+    *kits.block.lock().unwrap() = block(&folder);
+    launch(SpawnMode::Resume, LaunchOrigin::Screen).expect_err("blocked");
+    assert_eq!(kept(), [folder], "premise: kept again");
+    *kits.block.lock().unwrap() = None;
+    launch(SpawnMode::Resume, LaunchOrigin::Other).expect("resumes");
+    assert!(kept().is_empty(), "a Resume start clears it");
+    kill_and_reap(&manager, id);
+    let _ = std::fs::remove_file(&count);
+    let _ = std::fs::remove_file(&batch);
+}
+
 /// A launch that fails after its process started (an early exit in the resume window) answers with an error — it
 /// records nothing.
 #[test]
@@ -1515,8 +1588,12 @@ fn a_post_start_failure_records_no_notice_fingerprint() {
     profiles.try_upsert(profile.clone()).expect("save succeeds");
     kits.set(vec![notice("omitted", json!({ "names": ["s"] }), None)]);
 
-    let result =
-        manager.activate_profile_reporting(&profile, SpawnMode::Resume, NoticeDelivery::Delivered);
+    let result = manager.activate_profile_reporting(
+        &profile,
+        SpawnMode::Resume,
+        NoticeDelivery::Delivered,
+        LaunchOrigin::Other,
+    );
     assert!(
         result.is_err(),
         "premise: the resume exits early — got {result:?}"
@@ -1747,6 +1824,12 @@ impl LibraryCommandHost for NoLibrary {
     fn agent_presets(&self, _: AgentId) -> Result<AgentPresetsPortView, PortRefusal> {
         Self::refused()
     }
+    fn roster_summary(&self, _: &[AgentId]) -> Result<Vec<RosterSummaryPortRow>, PortRefusal> {
+        Self::refused()
+    }
+    fn launch_blocks(&self, _: AgentId) -> Result<Vec<ProblemRow>, PortRefusal> {
+        Self::refused()
+    }
     fn attach_preset(
         &self,
         _: AgentId,
@@ -1899,6 +1982,7 @@ fn the_bus_spawn_delivers_the_notices_and_answers_a_block_with_its_reasons() {
             via: vec!["team.yaml".into()],
             reason: notice("yaml-syntax", json!({ "path": "rules/a.md" }), Some(7)),
         }],
+        launch_only: Vec::new(),
     };
     *kits.block.lock().unwrap() = Some(blocked.clone());
     let err = spawn().expect_err("the launch is blocked");
@@ -1928,7 +2012,12 @@ fn a_delivered_create_registers_starts_and_shows_the_notices_once() {
     kits.set(x.clone());
 
     let created = manager
-        .create_and_activate(&profile, NoticeDelivery::Delivered)
+        .create_and_activate(
+            &profile,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+            &|_| true,
+        )
         .expect("the create starts");
     assert_eq!(created.info.id, id);
     assert_eq!(created.notices, x);
@@ -1941,7 +2030,12 @@ fn a_delivered_create_registers_starts_and_shows_the_notices_once() {
     kill_and_reap(&manager, id);
 
     let woken = manager
-        .activate_profile_reporting(&profile, SpawnMode::Fresh, NoticeDelivery::Delivered)
+        .activate_profile_reporting(
+            &profile,
+            SpawnMode::Fresh,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+        )
         .expect("the wake starts");
     assert!(
         woken.notices.is_empty(),
@@ -1963,7 +2057,12 @@ fn a_withheld_create_records_nothing_and_the_next_delivered_wake_shows_the_set()
     kits.set(x.clone());
 
     let created = manager
-        .create_and_activate(&profile, NoticeDelivery::Withheld)
+        .create_and_activate(
+            &profile,
+            NoticeDelivery::Withheld,
+            LaunchOrigin::Other,
+            &|_| true,
+        )
         .expect("the create starts");
     assert_eq!(created.notices, x, "returned either way");
     assert_eq!(
@@ -1992,11 +2091,17 @@ fn a_create_blocked_before_the_add_leaves_no_row_and_no_last_failure() {
             via: vec!["team.yaml".into()],
             reason: notice("yaml-syntax", json!({ "path": "rules/a.md" }), Some(7)),
         }],
+        launch_only: Vec::new(),
     };
     *kits.block.lock().unwrap() = Some(blocked);
 
     let refused = manager
-        .create_and_activate(&profile, NoticeDelivery::Delivered)
+        .create_and_activate(
+            &profile,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+            &|_| true,
+        )
         .expect_err("the launch is blocked");
     assert!(!refused.created, "nothing was registered");
     assert!(
@@ -2047,6 +2152,7 @@ fn a_create_blocked_after_the_add_leaves_an_asleep_row_marked_other() {
                 via: vec!["team.yaml".into()],
                 reason: notice("yaml-syntax", json!({ "path": "rules/a.md" }), Some(7)),
             }],
+            launch_only: Vec::new(),
         },
     });
     let manager = manager.with_launch_ports(LaunchPorts {
@@ -2057,7 +2163,12 @@ fn a_create_blocked_after_the_add_leaves_an_asleep_row_marked_other() {
     let id = profile.id;
 
     let refused = manager
-        .create_and_activate(&profile, NoticeDelivery::Delivered)
+        .create_and_activate(
+            &profile,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+            &|_| true,
+        )
         .expect_err("the prelaunch is blocked");
     assert!(refused.created, "the add happened");
     assert!(
@@ -2095,7 +2206,12 @@ fn a_create_in_a_missing_folder_leaves_an_asleep_row_marked_spawn_failed() {
     let id = profile.id;
 
     let refused = manager
-        .create_and_activate(&profile, NoticeDelivery::Delivered)
+        .create_and_activate(
+            &profile,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+            &|_| true,
+        )
         .expect_err("the spawn fails");
     assert!(refused.created, "the add happened: {:?}", refused.error);
     assert_eq!(
@@ -2118,7 +2234,12 @@ fn a_create_of_an_id_already_in_the_roster_is_refused_and_starts_nothing() {
     profiles.try_upsert(profile.clone()).expect("save succeeds");
 
     let refused = manager
-        .create_and_activate(&profile, NoticeDelivery::Delivered)
+        .create_and_activate(
+            &profile,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+            &|_| true,
+        )
         .expect_err("the id is taken");
     assert!(!refused.created, "this call registered nothing");
     assert!(

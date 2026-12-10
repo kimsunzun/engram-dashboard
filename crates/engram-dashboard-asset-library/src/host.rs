@@ -34,17 +34,17 @@ use engram_dashboard_agent::backend::settings_check::{
     FolderLoad, FolderLoadKind, FolderLoadSet, FolderUnsure, UnsureWhy,
 };
 use engram_dashboard_agent::commands::{
-    self as declared, launch_notice_row, AgentFolderRow, AgentOutputFormat, CopyItemRow,
-    DeleteItemRow, EmptiedBundleRow, EmptiedRow, FileTextRow, FolderLoadKindWord, FolderRow,
-    GitTreeRow, GraphEdgeRow, GraphNodeKind, GraphNodeRow, LibraryAddMountOk, LibraryCopyOk,
-    LibraryEmptyTrashOk, LibraryFolderRow, LibraryFoldersOk, LibraryKind, LibraryListOk,
-    LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk,
-    LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibrarySkillMemberOk,
-    LibrarySkillMembersOk, LibraryStatusOk, ListFolderRow, ListedBundleArg, MountStatusRow,
-    MountTrashRow, MoveItemRow, MovePairRow, OpenTargetRow, PathReasonRow, PointingRow,
-    PresetAddOk, PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk,
+    self as declared, launch_notice_row, new_agent_preset_row, AgentFolderRow, AgentOutputFormat,
+    CopyItemRow, DeleteItemRow, EmptiedBundleRow, EmptiedRow, FileTextRow, FolderLoadKindWord,
+    FolderRow, GitTreeRow, GraphEdgeRow, GraphNodeKind, GraphNodeRow, LibraryAddMountOk,
+    LibraryCopyOk, LibraryEmptyTrashOk, LibraryFolderRow, LibraryFoldersOk, LibraryKind,
+    LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk,
+    LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk,
+    LibrarySkillMemberOk, LibrarySkillMembersOk, LibraryStatusOk, ListFolderRow, ListedBundleArg,
+    MountStatusRow, MountTrashRow, MoveItemRow, MovePairRow, OpenTargetRow, PathReasonRow,
+    PointingRow, PresetAddOk, PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk,
     PresetSection, PresetSetBackendOk, PreviewItemRow, PreviewLoadRow, PreviewRefusalRow,
-    PreviewSetRow, PreviewSkillNameRow, PreviewUnsureRow, ReasonRow, RefreshErrorRow,
+    PreviewSetRow, PreviewSkillNameRow, PreviewUnsureRow, ProblemRow, ReasonRow, RefreshErrorRow,
     RelinkPairRow, RestoreItemRow, SkillMemberRow, SkippedRow, TrashAddressRow, TrashBundleRow,
     TrashProblemRow, TrashViewRow, UnavailableMountRow,
 };
@@ -52,13 +52,16 @@ use engram_dashboard_agent::launch::Reason;
 use engram_dashboard_agent::library_commands::{
     problem_row, relink_stop_row, AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer,
     GraphFocus, LibraryCommandHost, LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass,
-    PortRefusal, PresetDraftInput, PresetEntries, ReferenceGraphPortView, REMOVE_OUTCOME_REMOVED,
-    REMOVE_OUTCOME_SAVED_ONLY,
+    PortRefusal, PresetDraftInput, PresetEntries, ReferenceGraphPortView, RosterSummaryPortRow,
+    REMOVE_OUTCOME_REMOVED, REMOVE_OUTCOME_SAVED_ONLY, SEVERITY_BLOCKED, SEVERITY_NONE,
+    SEVERITY_WARNING,
 };
 use engram_dashboard_agent::profile::{AgentOutputFormat as CoreOutputFormat, AgentProfile};
 use engram_dashboard_agent::types::AgentId;
 
-use crate::agent_edit::{judge_new_presets_without_library, AgentPresetsView, NewPresets};
+use crate::agent_edit::{
+    judge_new_presets_without_library, AgentPresetsView, NewPresets, RosterSummary,
+};
 use crate::catalog::ItemKind;
 use crate::config::ConfigHealth;
 use crate::create::{NewFileKind, NAME_EXISTS};
@@ -414,6 +417,20 @@ impl LibraryCommandHost for LibraryService {
         LibraryService::agent_presets(self, agent)
             .map(agent_view)
             .map_err(port)
+    }
+
+    fn roster_summary(&self, agents: &[AgentId]) -> Result<Vec<RosterSummaryPortRow>, PortRefusal> {
+        Ok(LibraryService::roster_summary(self, agents)
+            .into_iter()
+            .map(roster_summary_row)
+            .collect())
+    }
+
+    fn launch_blocks(&self, agent: AgentId) -> Result<Vec<ProblemRow>, PortRefusal> {
+        let blocked = LibraryService::launch_blocks(self, agent).map_err(port)?;
+        Ok(blocked
+            .map(|blocked| blocked.reasons.into_iter().map(problem_row).collect())
+            .unwrap_or_default())
     }
 
     fn attach_preset(
@@ -783,6 +800,7 @@ fn read_view(answer: ReadAnswer) -> LibraryReadView {
         presets_indirect: answer.presets_indirect,
         agents_direct: answer.agents_direct,
         agents_indirect: answer.agents_indirect,
+        new_agent_preset: answer.new_agent_preset,
         excerpt: answer.excerpt,
         settings_fields: answer.settings_fields,
         text: answer.text.map(file_text_row),
@@ -905,6 +923,7 @@ fn relink_ok(answer: RelinkAnswer) -> LibraryRelinkOk {
         stopped: answer
             .stopped
             .map(|stop| relink_stop_row("library.relink", stop.path, port(stop.refusal))),
+        new_agent_preset: answer.new_agent_preset.as_ref().map(new_agent_preset_row),
     }
 }
 
@@ -926,6 +945,7 @@ fn rename_ok(answer: RenameAnswer) -> LibraryRenameMountOk {
             .stopped
             .map(|stop| relink_stop_row("library.renameMount", stop.path, port(stop.refusal))),
         pointing_row(answer.already_pointing),
+        answer.new_agent_preset.as_ref().map(new_agent_preset_row),
     )
 }
 
@@ -1040,6 +1060,7 @@ fn move_answer(command: &str, answer: MoveAnswer) -> MovePortAnswer {
         stopped: answer
             .stopped
             .map(|stop| relink_stop_row(command, stop.path, port(stop.refusal))),
+        new_agent_preset: answer.new_agent_preset.as_ref().map(new_agent_preset_row),
     }
 }
 
@@ -1105,6 +1126,7 @@ fn delete_answer(answer: DeleteAnswer) -> DeletePortAnswer {
         stopped: answer
             .stopped
             .map(|stop| relink_stop_row("library.delete", stop.path, port(stop.refusal))),
+        new_agent_preset: answer.new_agent_preset.as_ref().map(new_agent_preset_row),
     }
 }
 
@@ -1374,6 +1396,48 @@ fn agent_view(view: AgentPresetsView) -> AgentPresetsPortView {
     }
 }
 
+/// An `agent.rosterSummary` row: `blocked` when a launch would refuse now or the last launch was refused, else `warning`
+/// when it would skip rows or its backend and mode leave something out, else `none`.
+// ADR-0387
+fn roster_summary_row(summary: RosterSummary) -> RosterSummaryPortRow {
+    let RosterSummary {
+        agent,
+        backend,
+        mode,
+        resolution,
+        omissions,
+        last_refusal,
+    } = summary;
+    let (reasons, skipped) = match &resolution {
+        Some(resolution) => (
+            resolution
+                .blocked()
+                .map(|blocked| blocked.reasons)
+                .unwrap_or_default(),
+            resolution.skipped(),
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
+    let severity = if !reasons.is_empty() || !last_refusal.is_empty() {
+        SEVERITY_BLOCKED
+    } else if !skipped.is_empty() || !omissions.is_empty() {
+        SEVERITY_WARNING
+    } else {
+        SEVERITY_NONE
+    };
+    RosterSummaryPortRow {
+        agent_id: agent,
+        backend,
+        mode: declared_mode(mode),
+        takes_presets: resolution.is_some(),
+        severity: severity.to_owned(),
+        reasons: reasons.into_iter().map(problem_row).collect(),
+        skipped: skipped.into_iter().map(problem_row).collect(),
+        omissions: omissions.into_iter().map(launch_notice_row).collect(),
+        last_refusal: last_refusal.into_iter().map(problem_row).collect(),
+    }
+}
+
 fn agent_folder_row(folder: ResolvedFolder) -> AgentFolderRow {
     let (status, status_why) = status_words(folder.status);
     AgentFolderRow {
@@ -1581,8 +1645,8 @@ mod tests {
 
     use engram_dashboard_agent::launch::BlockReason;
     use engram_dashboard_agent::profile::{
-        AgentCommand, AgentProfile, AttachedPreset, ProfileRegistry, ProfileStore, Refusal,
-        StoreError,
+        AgentCommand, AgentProfile, AttachedPreset, NewAgentPreset, ProfileRegistry, ProfileStore,
+        Refusal, StoreError, StoredProfiles,
     };
     use engram_dashboard_agent::profile_edit::{
         Attachments, PresetPathRename, ProfileEditError, ProfileEditPort, WorkspaceLock,
@@ -1605,11 +1669,11 @@ mod tests {
     struct Fixed(Vec<AgentProfile>);
 
     impl ProfileStore for Fixed {
-        fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+        fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            self.0.clone()
+        fn load(&self) -> StoredProfiles {
+            self.0.clone().into()
         }
     }
 
@@ -1769,11 +1833,15 @@ mod tests {
         fn rewrite_preset_paths(
             &self,
             _: &[PresetPathRename],
-        ) -> Result<Vec<AgentId>, ProfileEditError> {
+        ) -> Result<engram_dashboard_agent::profile_edit::Rewritten, ProfileEditError> {
             unreachable!("not an agent-preset command's call")
         }
 
         fn remove_preset_paths(&self, _: &[String]) -> Result<Vec<AgentId>, ProfileEditError> {
+            unreachable!("not an agent-preset command's call")
+        }
+
+        fn reset_new_agent_preset(&self, _: &str) -> Result<bool, ProfileEditError> {
             unreachable!("not an agent-preset command's call")
         }
 
@@ -2420,8 +2488,16 @@ mod tests {
                 path: None,
                 refusal: LibraryRefusal::Store(StoreError::Refused(Refusal::Unreadable)),
             }),
+            new_agent_preset: Some(NewAgentPreset::Path("library/b/S.yaml".into())),
         };
         let out = relink_ok(answer);
+        assert_eq!(
+            out.new_agent_preset,
+            Some(declared::NewAgentPresetRow {
+                preset: Some("library/b/S.yaml".to_owned()),
+                set: true,
+            })
+        );
         assert_eq!(
             out.fixed,
             [RelinkPairRow {
@@ -2470,6 +2546,7 @@ mod tests {
                 refusal: LibraryRefusal::Store(StoreError::Refused(Refusal::Unreadable)),
             }),
             already_pointing: Pointing::default(),
+            new_agent_preset: None,
         };
         let stop = rename_ok(answer).stopped.expect("stopped");
         assert!(
@@ -4026,8 +4103,17 @@ mod tests {
                     ),
                 },
             }),
+            new_agent_preset: Some(NewAgentPreset::Path("team/P.yaml".into())),
         };
         let out = move_answer("library.move", answer);
+        // ADR-0490: the setting the move left, as `agent.newAgentPreset` answers it.
+        assert_eq!(
+            out.new_agent_preset,
+            Some(declared::NewAgentPresetRow {
+                preset: Some("team/P.yaml".to_owned()),
+                set: true,
+            })
+        );
         let row = |path: &str, status: &str, code: &str, args: Value| MoveItemRow {
             path: path.to_owned(),
             status: status.to_owned(),
@@ -4233,7 +4319,16 @@ mod tests {
                 path: None,
                 refusal: LibraryRefusal::Store(StoreError::Refused(Refusal::Unreadable)),
             }),
+            new_agent_preset: Some(NewAgentPreset::Unset),
         });
+        // ADR-0490: a detach's reset answers the default.
+        assert_eq!(
+            deleted.new_agent_preset,
+            Some(declared::NewAgentPresetRow {
+                preset: Some("built-in/default".to_owned()),
+                set: false,
+            })
+        );
         assert_eq!(
             deleted.items,
             [

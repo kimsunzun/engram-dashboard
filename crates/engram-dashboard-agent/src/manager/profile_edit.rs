@@ -7,7 +7,7 @@
 
 use super::AgentManager;
 use crate::profile_edit::{
-    Attachments, PresetPathRename, ProfileEditError, ProfileEditPort, WorkspaceLock,
+    Attachments, PresetPathRename, ProfileEditError, ProfileEditPort, Rewritten, WorkspaceLock,
 };
 use crate::types::AgentId;
 
@@ -23,12 +23,17 @@ impl ProfileEditPort for AgentManager {
     fn rewrite_preset_paths(
         &self,
         renames: &[PresetPathRename],
-    ) -> Result<Vec<AgentId>, ProfileEditError> {
+    ) -> Result<Rewritten, ProfileEditError> {
         Ok(self.profiles.try_rewrite_preset_paths(renames)?)
     }
 
     fn remove_preset_paths(&self, paths: &[String]) -> Result<Vec<AgentId>, ProfileEditError> {
         Ok(self.profiles.try_remove_preset_paths(paths)?)
+    }
+
+    // ADR-0490
+    fn reset_new_agent_preset(&self, observed: &str) -> Result<bool, ProfileEditError> {
+        Ok(self.profiles.try_reset_new_agent_preset(observed)?)
     }
 
     // ADR-0321
@@ -139,7 +144,8 @@ mod tests {
             }])
             .unwrap();
 
-        assert_eq!(changed, vec![id]);
+        assert_eq!(changed.agents, vec![id]);
+        assert_eq!(changed.new_agent_preset, None, "the setting was not there");
         assert_eq!(
             manager.profiles.attachments_of(id),
             Some(attachments(true, &["/b.md"]))

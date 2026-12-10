@@ -20,14 +20,15 @@ use engram_dashboard_agent::commands::{
     LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict,
     LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk,
     LibraryRestoreOk, LibraryStatusOk, ListedBundleArg, PresetAddOk, PresetCheckOk,
-    PresetPreviewFolderOk, PresetSection, PresetSetBackendOk, PresetView, RefreshErrorRow,
-    RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow, INPUT_AFFECTING, SHELL_ONLY,
+    PresetPreviewFolderOk, PresetSection, PresetSetBackendOk, PresetView, ProblemRow,
+    RefreshErrorRow, RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow,
+    INPUT_AFFECTING, SHELL_ONLY,
 };
 use engram_dashboard_agent::launch::{escape_controls, Reason};
 use engram_dashboard_agent::library_commands::{
     AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer, GraphFocus, LibraryReadView,
     MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetDraftInput, PresetEntries,
-    ReferenceGraphPortView,
+    ReferenceGraphPortView, RosterSummaryPortRow,
 };
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::profile::AgentProfile;
@@ -387,6 +388,15 @@ impl LibraryCommandHost for NoLibrary {
     fn agent_presets(&self, _agent: AgentId) -> Result<AgentPresetsPortView, PortRefusal> {
         Self::refused()
     }
+    fn roster_summary(
+        &self,
+        _agents: &[AgentId],
+    ) -> Result<Vec<RosterSummaryPortRow>, PortRefusal> {
+        Self::refused()
+    }
+    fn launch_blocks(&self, _agent: AgentId) -> Result<Vec<ProblemRow>, PortRefusal> {
+        Self::refused()
+    }
     fn attach_preset(
         &self,
         _agent: AgentId,
@@ -743,7 +753,7 @@ mod tests {
     use std::time::Duration;
 
     use engram_dashboard_agent::profile::{
-        AgentProfile, ProfileRegistry, ProfileStore, StoreError,
+        AgentProfile, ProfileRegistry, ProfileStore, StoreError, StoredProfiles,
     };
     use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
     use engram_dashboard_agent::types::{
@@ -773,12 +783,12 @@ mod tests {
         saved: Mutex<Vec<AgentProfile>>,
     }
     impl ProfileStore for MemProfileStore {
-        fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError> {
-            *self.saved.lock().expect("store poisoned") = profiles.to_vec();
+        fn save(&self, profiles: &StoredProfiles) -> Result<(), StoreError> {
+            *self.saved.lock().expect("store poisoned") = profiles.profiles.clone();
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            self.saved.lock().expect("store poisoned").clone()
+        fn load(&self) -> StoredProfiles {
+            self.saved.lock().expect("store poisoned").clone().into()
         }
     }
 
@@ -841,21 +851,26 @@ mod tests {
     /// multi-word resolution (`agent.resolve` — ADR-0307) are outside `CLI_AGENT_VERBS`, called via the bus and generic calls (`engram <name> …`). A
     /// table name not in the list grew without deciding on a CLI verb, so this stops. `usage.*`, `library.*` and `preset.*` are not the `agent`
     /// family and never reach `/control/agent`; they, the four agent-preset commands, `agent.setWorkspace` and
-    /// `agent.duplicate` are reached by full name (ADR-0386) — except the shell-only `library.emptyTrash`, which only the
+    /// `agent.duplicate` are reached by full name (ADR-0386), as are the new-agent preset pair (ADR-0490) and the two
+    /// roster reads `agent.rosterSummary` · `agent.launchBlocks` — except the shell-only `library.emptyTrash`, which only the
     /// socket runs (ADR-0419).
     // ADR-0231
     #[test]
     fn the_daemon_table_holds_every_cli_agent_verb() {
-        const BUS_ONLY: [&str; 42] = [
+        const BUS_ONLY: [&str; 47] = [
             "agent.attachPreset",
             "agent.cancelQueuedInput",
             "agent.detachPreset",
             "agent.duplicate",
             "agent.interrupt",
+            "agent.launchBlocks",
             "agent.listQueuedInputs",
+            "agent.newAgentPreset",
             "agent.presets",
             "agent.reorderPresets",
             "agent.resolve",
+            "agent.rosterSummary",
+            "agent.setNewAgentPreset",
             "agent.setWorkspace",
             "library.addMount",
             "library.copy",
@@ -880,6 +895,7 @@ mod tests {
             "library.skillMembers",
             "library.status",
             "preset.add",
+            "preset.backendTags",
             "preset.check",
             "preset.get",
             "preset.previewFolder",
@@ -1784,7 +1800,8 @@ mod tests {
 
     /// Without a library, `agent.new {presets}` applies the attach rule with no catalog: a library preset refuses the
     /// whole call `CONFLICT` `library-unavailable` and creates nothing; `built-in/default` alone creates the agent with
-    /// its skip, and a given `root_generation` is not compared (there is no root).
+    /// the Default slot on — the list is judged over an agent with nothing attached (ADR-0490 decision 5) — and a given
+    /// `root_generation` is not compared (there is no root).
     // ADR-0386
     #[test]
     fn a_table_without_a_library_judges_new_agent_presets_by_the_attach_rule() {
@@ -1819,14 +1836,10 @@ mod tests {
             }),
         )
         .expect("the Default slot alone needs no library");
-        assert_eq!(
-            created["skipped"],
-            json!([{
-                "item": "built-in/default", "code": "already-present",
-                "args": { "path": "built-in/default" }, "line": null,
-            }])
-        );
-        assert_eq!(manager.roster().len(), 1);
+        assert_eq!(created["skipped"], json!([]));
+        let roster = manager.agent_snapshots();
+        assert_eq!(roster.len(), 1);
+        assert!(roster[0].default_preset && roster[0].presets.is_empty());
     }
 
     /// Without a library, a refresh `folder` that is not a library path is still refused as the real service refuses
@@ -2349,6 +2362,15 @@ mod tests {
         }
         fn agent_presets(&self, agent: AgentId) -> Result<AgentPresetsPortView, PortRefusal> {
             NoLibrary.agent_presets(agent)
+        }
+        fn roster_summary(
+            &self,
+            agents: &[AgentId],
+        ) -> Result<Vec<RosterSummaryPortRow>, PortRefusal> {
+            NoLibrary.roster_summary(agents)
+        }
+        fn launch_blocks(&self, agent: AgentId) -> Result<Vec<ProblemRow>, PortRefusal> {
+            NoLibrary.launch_blocks(agent)
         }
         fn attach_preset(
             &self,

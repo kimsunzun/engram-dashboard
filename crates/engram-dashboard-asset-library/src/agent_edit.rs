@@ -36,7 +36,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use engram_dashboard_agent::launch::{backend_word, BlockReason, Notice, Reason};
+use engram_dashboard_agent::launch::{backend_word, BlockReason, LaunchBlocked, Notice, Reason};
 use engram_dashboard_agent::profile::{AgentOutputFormat, AgentProfile, AttachedPreset};
 use engram_dashboard_agent::profile_edit::{
     Attachments, ProfileEditError, ProfileEditPort, WorkspaceLock,
@@ -110,6 +110,25 @@ pub struct AgentAttach {
     pub applied: Vec<String>,
     pub skipped: Vec<Skipped>,
     pub view: AgentPresetsView,
+}
+
+/// One agent of `agent.rosterSummary`: its backend and mode, its presets resolved as a launch resolves them, what its
+/// backend and mode leave out of them, and the block its last launch was refused with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RosterSummary {
+    pub agent: AgentId,
+    pub backend: String,
+    pub mode: AgentOutputFormat,
+    /// `None` = its backend has no settings check: it takes no preset (B13).
+    pub resolution: Option<Resolution>,
+    /// The resolution's notices that name what this backend and mode leave out (the backend's omission codes — a
+    /// codex terminal agent's instructions and skills, hooks a mode does not load); other notices (`builtin-unavailable`)
+    /// are no omission.
+    pub omissions: Vec<Notice>,
+    /// The working-folder and command-line rows the agent's last screen launch was refused with
+    /// (`AgentProfile::last_refusal`) — checks the resolution does not run.
+    // ADR-0172
+    pub last_refusal: Vec<BlockReason>,
 }
 
 /// The `agent.new {presets}` judgement: the attachments to create the agent with, and what was skipped and why.
@@ -201,6 +220,55 @@ impl LibraryService {
             .map(|want| self.resolve_wants(&[&want]).remove(0));
         let workspace_lock = port.workspace_lock(agent).map_err(port_refused)?;
         Ok(view_of(&profile, workspace_lock, resolution))
+    }
+
+    /// `agent.rosterSummary`: each of `agents` the registry holds, resolved in one batch
+    /// ([`LibraryService::resolve_agents`] — the stats of the mounts they reach, folder entries and link probes outside
+    /// the library lock, on one read-computation budget). An id the registry no longer holds is left out. The
+    /// agent-level working-folder and command-line checks are the launch check's ([`LibraryService::launch_blocks`]).
+    pub fn roster_summary(&self, agents: &[AgentId]) -> Vec<RosterSummary> {
+        self.resolve_agents(agents)
+            .into_iter()
+            .filter_map(|(agent, resolution)| {
+                let profile = self.values.registry.get(agent)?;
+                let backend = backend_word(&profile.command);
+                let mode = output_format(&profile.command);
+                let omissions = match (&resolution, self.values.backends.for_word(&backend)) {
+                    (Some(resolution), Some(check)) => {
+                        let codes = check.notice_codes(mode);
+                        let omitting = [codes.omitted, codes.hooks_omitted];
+                        resolution
+                            .notices
+                            .iter()
+                            .filter(|notice| omitting.contains(&Some(notice.code.as_str())))
+                            .cloned()
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                };
+                Some(RosterSummary {
+                    agent,
+                    backend,
+                    mode,
+                    resolution,
+                    omissions,
+                    last_refusal: profile.last_refusal,
+                })
+            })
+            .collect()
+    }
+
+    /// `agent.launchBlocks`: the launch check of `agent` as a start runs it (`LaunchKitSource::check`'s body — the
+    /// working-folder and command-line checks included) on a read computation's budget, its block or `None`.
+    /// Prepares and starts nothing. An agent not in the registry refuses `NotFound` · `not-found`.
+    // ADR-0361
+    pub fn launch_blocks(&self, agent: AgentId) -> Result<Option<LaunchBlocked>, LibraryRefusal> {
+        let profile = self
+            .values
+            .registry
+            .get(agent)
+            .ok_or_else(|| agent_not_found(agent))?;
+        Ok(self.dry_check(&profile).err())
     }
 
     /// Attaches `presets` to `agent` (partial apply): a library preset goes into the list right after the `after`
@@ -856,7 +924,7 @@ mod tests {
 
     use engram_dashboard_agent::commands::store_command_error;
     use engram_dashboard_agent::profile::{
-        AgentCommand, ProfileRegistry, ProfileStore, Refusal, StoreError,
+        AgentCommand, ProfileRegistry, ProfileStore, Refusal, StoreError, StoredProfiles,
     };
     use engram_dashboard_agent::profile_edit::PresetPathRename;
     use engram_dashboard_base::sync::lock;
@@ -961,11 +1029,11 @@ mod tests {
     struct Saves(Vec<AgentProfile>);
 
     impl ProfileStore for Saves {
-        fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+        fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            self.0.clone()
+        fn load(&self) -> StoredProfiles {
+            self.0.clone().into()
         }
     }
 
@@ -1019,11 +1087,15 @@ mod tests {
         fn rewrite_preset_paths(
             &self,
             _: &[PresetPathRename],
-        ) -> Result<Vec<AgentId>, ProfileEditError> {
+        ) -> Result<engram_dashboard_agent::profile_edit::Rewritten, ProfileEditError> {
             unreachable!("not an agent-preset body's call")
         }
 
         fn remove_preset_paths(&self, _: &[String]) -> Result<Vec<AgentId>, ProfileEditError> {
+            unreachable!("not an agent-preset body's call")
+        }
+
+        fn reset_new_agent_preset(&self, _: &str) -> Result<bool, ProfileEditError> {
             unreachable!("not an agent-preset body's call")
         }
 
@@ -2616,6 +2688,31 @@ mod tests {
             judged.attachments,
             attached(true, &["library/R.yaml", "library/S.yaml"])
         );
+    }
+
+    // ADR-0490 decision 5: over a new agent with nothing attached, a populated list gives exactly what it names — the
+    //   Default slot only when `built-in/default` is listed.
+    #[test]
+    fn a_populated_creation_list_gives_the_default_slot_only_when_it_lists_it() {
+        let w = World::new(Vec::new());
+        w.library();
+        let bare = claude(&[], false);
+
+        let without = w
+            .svc
+            .judge_new_presets(&bare, &strings(&["library/R.yaml"]), None)
+            .unwrap();
+        let with = w
+            .svc
+            .judge_new_presets(
+                &bare,
+                &strings(&["built-in/default", "library/R.yaml"]),
+                None,
+            )
+            .unwrap();
+
+        assert_eq!(without.attachments, attached(false, &["library/R.yaml"]));
+        assert_eq!(with.attachments, attached(true, &["library/R.yaml"]));
     }
 
     // ADR-0386 decision 5 (user O3): a missing library.json whose first start has not published the default mount —

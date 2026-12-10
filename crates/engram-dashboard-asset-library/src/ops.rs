@@ -171,7 +171,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use engram_dashboard_agent::launch::{escape_controls, Reason};
-use engram_dashboard_agent::profile::{StoreError, StoreStatus};
+use engram_dashboard_agent::profile::{
+    NewAgentPreset, StoreError, StoreStatus, DEFAULT_PRESET_PATH,
+};
 use engram_dashboard_agent::profile_edit::{
     Attachments, PresetPathRename, ProfileEditError, ProfileEditPort,
 };
@@ -196,6 +198,7 @@ use crate::mounts::{
     FolderProbe, Mount, MountName, MountPath, BUILTIN_MOUNT,
 };
 use crate::path::{AssetRef, BuiltinId, LibPath};
+use crate::refs::rewrite_sources;
 use crate::relink::{RelinkSkip, RelinkStop};
 use crate::rename::{lines_digest, GitTree};
 use crate::resolve::ref_key;
@@ -359,6 +362,10 @@ pub struct DeleteAnswer {
     pub agents: Vec<AgentId>,
     /// Why the reference fix stopped part-way (the items stay deleted); `None` = it ran to the end or did not run.
     pub stopped: Option<RelinkStop>,
+    /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed, or reset by a
+    /// detach); `None` = unchanged.
+    // ADR-0490 decision 6
+    pub new_agent_preset: Option<NewAgentPreset>,
 }
 
 /// What a delete — or a move or rename taking a lone `SKILL.md` or `hooks.json` out of its folder, or a merge leaving a
@@ -369,6 +376,9 @@ pub struct DeletePlan {
     pub presets: Vec<String>,
     /// The agents attaching a deleted preset, `(id, name)` in id order.
     pub agents: Vec<(AgentId, String)>,
+    /// "Preset attached to new agents" when it names a deleted preset — a detach resets it to `built-in/default`.
+    // ADR-0490 decision 6
+    pub new_agent_preset: Option<String>,
     /// What `yes` + `detach_refs` must carry.
     pub plan_digest: String,
 }
@@ -378,14 +388,20 @@ impl DeletePlan {
     /// them, so a caller can send them back as they are.
     // ADR-0419
     pub fn to_json(&self) -> Value {
+        let mut plan = json!({
+            "presets": self.presets,
+            "agents": self.agents.iter().map(|(id, name)| json!({
+                "id": id.to_string(),
+                "name": name,
+            })).collect::<Vec<_>>(),
+        });
+        // ADR-0490 decision 6: the "Preset attached to new agents" referrer line — only when it names a deleted preset.
+        if let Some(path) = &self.new_agent_preset {
+            plan["new_agent_preset"] =
+                json!({ "path": path, "detach_resets_to": DEFAULT_PRESET_PATH });
+        }
         json!({
-            "plan": {
-                "presets": self.presets,
-                "agents": self.agents.iter().map(|(id, name)| json!({
-                    "id": id.to_string(),
-                    "name": name,
-                })).collect::<Vec<_>>(),
-            },
+            "plan": plan,
             "plan_digest": self.plan_digest,
             "forms": {
                 "keep": { "yes": true },
@@ -469,6 +485,10 @@ pub struct MoveAnswer {
     pub agents: Vec<AgentId>,
     /// Why the reference fix stopped part-way (the items stay moved); `None` = it ran to the end or did not run.
     pub stopped: Option<RelinkStop>,
+    /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed, or reset by a
+    /// detach); `None` = unchanged.
+    // ADR-0490 decision 6
+    pub new_agent_preset: Option<NewAgentPreset>,
 }
 
 /// What a copied item came to.
@@ -624,6 +644,9 @@ struct Referrers {
     presets: Vec<LibPath>,
     /// The agents attaching a preset taken away, in id order.
     agents: Vec<AgentId>,
+    /// "Preset attached to new agents" as observed, when it names a preset taken away (as an agent's attachment would).
+    // ADR-0490 decision 6
+    new_agent_preset: Option<String>,
     /// The path key of each path taken away — the digest pins the items too.
     items: Vec<PathKey>,
     /// Every preset file's reference to a lone marker's folder is to a hook's — a move's refusal is then
@@ -633,7 +656,12 @@ struct Referrers {
 }
 
 impl Referrers {
-    fn of(catalog: &Catalog, attachments: &[(AgentId, Attachments)], targets: &[Target]) -> Self {
+    fn of(
+        catalog: &Catalog,
+        attachments: &[(AgentId, Attachments)],
+        setting: &NewAgentPreset,
+        targets: &[Target],
+    ) -> Self {
         let (mut skill_referenced, mut hook_referenced) = (false, false);
         let mut presets: Vec<LibPath> = catalog
             .items()
@@ -665,16 +693,28 @@ impl Referrers {
             .collect();
         agents.sort_unstable();
         let items = targets.iter().map(|target| key(&target.path)).collect();
+        let new_agent_preset = match setting {
+            NewAgentPreset::Path(path) => match AssetRef::parse(path) {
+                Ok(AssetRef::Library(at))
+                    if targets.iter().any(|target| target.detaches_agent(&at)) =>
+                {
+                    Some(path.clone())
+                }
+                _ => None,
+            },
+            NewAgentPreset::Unset | NewAgentPreset::None => None,
+        };
         Referrers {
             presets,
             agents,
+            new_agent_preset,
             items,
             hooks_only: hook_referenced && !skill_referenced,
         }
     }
 
     fn referenced(&self) -> bool {
-        !self.presets.is_empty() || !self.agents.is_empty()
+        !self.presets.is_empty() || !self.agents.is_empty() || self.new_agent_preset.is_some()
     }
 
     /// The code a move or rename taking a lone marker away is refused with: [`HOOK_UNCONFIRMED`] when only hook
@@ -687,14 +727,20 @@ impl Referrers {
         }
     }
 
-    /// The `plan_digest` (ADR-0409 decision 2): the referencing preset files and agents, and the items taken away — a
-    /// digest answered for some items does not confirm a call with more.
+    /// The `plan_digest` (ADR-0409 decision 2): the referencing preset files and agents, the observed "Preset attached
+    /// to new agents" (ADR-0490 decision 6 — a changed value changes the digest), and the items taken away — a digest
+    /// answered for some items does not confirm a call with more.
     fn digest(&self) -> String {
         lines_digest(
             self.presets
                 .iter()
                 .map(|path| format!("preset\t{}", path.as_str()))
                 .chain(self.agents.iter().map(|id| format!("agent\t{id}")))
+                .chain(
+                    self.new_agent_preset
+                        .iter()
+                        .map(|path| format!("new-agent-preset\t{path}")),
+                )
                 .chain(self.items.iter().map(|item| format!("item\t{item:?}")))
                 .collect(),
         )
@@ -755,6 +801,7 @@ struct Deleted {
     skipped: Vec<RelinkSkip>,
     agents: Vec<AgentId>,
     stopped: Option<RelinkStop>,
+    new_agent_preset: Option<NewAgentPreset>,
     /// The mount folders whose trash a step made or put a bundle in — their exclude line is checked after the hold.
     bundled: Vec<PathBuf>,
 }
@@ -1195,6 +1242,7 @@ struct Relocated {
     skipped: Vec<RelinkSkip>,
     agents: Vec<AgentId>,
     stopped: Option<RelinkStop>,
+    new_agent_preset: Option<NewAgentPreset>,
     bundled: Vec<PathBuf>,
     walks: Vec<LibPath>,
 }
@@ -1282,7 +1330,9 @@ impl LibraryService {
                 return Err(unconfirmed(&plan.1));
             }
             let detach = yes && detach_refs && plan.0.referenced();
-            let port = match detach && !plan.0.agents.is_empty() {
+            let port = match detach
+                && (!plan.0.agents.is_empty() || plan.0.new_agent_preset.is_some())
+            {
                 true => {
                     // ADR-0291 · ADR-0379: a read-only agent store refuses before anything is moved.
                     if let StoreStatus::ReadOnly(refusal) = self.values.registry.store_status() {
@@ -1326,6 +1376,7 @@ impl LibraryService {
             skipped: Vec::new(),
             agents: Vec::new(),
             stopped: None,
+            new_agent_preset: None,
         };
         if let Some(deleted) = deleted {
             for folder in deleted.bundled {
@@ -1339,6 +1390,7 @@ impl LibraryService {
             answer.skipped = deleted.skipped;
             answer.agents = deleted.agents;
             answer.stopped = deleted.stopped;
+            answer.new_agent_preset = deleted.new_agent_preset;
         }
         answer.items = paths
             .iter()
@@ -1366,7 +1418,12 @@ impl LibraryService {
     /// The referrers of `targets` and the plan a refusal shows, from one read lock.
     fn delete_plan(&self, targets: &[Target]) -> (Referrers, DeletePlan) {
         let referrers = self.gate.with_read(|state| {
-            Referrers::of(&state.catalog, &self.values.registry.attachments(), targets)
+            Referrers::of(
+                &state.catalog,
+                &self.values.registry.attachments(),
+                &self.values.registry.new_agent_preset(),
+                targets,
+            )
         });
         let names: Vec<(AgentId, String)> = self
             .values
@@ -1385,6 +1442,7 @@ impl LibraryService {
                 .map(|path| path.as_str().to_owned())
                 .collect(),
             agents,
+            new_agent_preset: referrers.new_agent_preset.clone(),
             plan_digest: referrers.digest(),
         };
         (referrers, plan)
@@ -1412,7 +1470,12 @@ impl LibraryService {
         let mut targets = targets.to_vec();
         classify(catalog, &mut targets);
         let targets = &targets[..];
-        let judged = Referrers::of(catalog, &self.values.registry.attachments(), targets);
+        let judged = Referrers::of(
+            catalog,
+            &self.values.registry.attachments(),
+            &self.values.registry.new_agent_preset(),
+            targets,
+        );
         if !judged.confirmed(yes, detach_refs, plan_digest) {
             return Err(LibraryRefusal::new(
                 RefusalClass::Conflict,
@@ -1435,6 +1498,7 @@ impl LibraryService {
             skipped: Vec::new(),
             agents: Vec::new(),
             stopped: None,
+            new_agent_preset: None,
             bundled: Vec::new(),
         };
         // ADR-0409 decision 14: the trash lock is taken at the first item and released before the catalog and the
@@ -1708,7 +1772,7 @@ impl LibraryService {
             .collect();
         // ADR-0409 decision 2: a preset inside a target that did not go was no referrer in the confirmed plan — it is not
         //   rewritten now. The ranges that went left the catalog already.
-        let still = Referrers::of(catalog, &[], gone).presets;
+        let still = Referrers::of(catalog, &[], &NewAgentPreset::Unset, gone).presets;
         let files: Vec<LibPath> = judged
             .presets
             .iter()
@@ -1762,11 +1826,22 @@ impl LibraryService {
                 },
             ));
         }
-        if next.is_empty() {
+        // ADR-0490 decision 6: only a setting whose preset went — a target of the plan whose delete failed keeps it.
+        let resets =
+            judged
+                .new_agent_preset
+                .as_deref()
+                .filter(|observed| match AssetRef::parse(observed) {
+                    Ok(AssetRef::Library(at)) => {
+                        gone.iter().any(|target| target.detaches_agent(&at))
+                    }
+                    _ => false,
+                });
+        if next.is_empty() && resets.is_none() {
             return;
         }
         next.sort_by_key(|(id, _)| *id);
-        // Taken before the hold whenever the call's plan named agents (the confirmed plan names the same ones).
+        // Taken before the hold whenever the call's plan named agents or the setting (the confirmed plan names the same).
         let port = match port.map_or_else(|| self.profile_edit(), Ok) {
             Ok(port) => port,
             Err(refusal) => {
@@ -1797,6 +1872,23 @@ impl LibraryService {
             agents = deleted.agents.len(),
             "agent presets removed by a delete"
         );
+        // ADR-0490 decision 6: reset only while it still names the deleted preset — the port compares.
+        if let (Some(observed), None) = (resets, &deleted.stopped) {
+            match port.reset_new_agent_preset(observed) {
+                Ok(reset) => {
+                    tracing::info!(reset, "new-agent preset detached by a delete");
+                    if reset {
+                        deleted.new_agent_preset = Some(NewAgentPreset::Unset);
+                    }
+                }
+                Err(e) => {
+                    deleted.stopped = Some(RelinkStop {
+                        path: None,
+                        refusal: port_refused(e),
+                    })
+                }
+            }
+        }
     }
 
     /// The reference walk over `files` (module header «Stop rules» — ADR-0335): first one skipped row per mount never
@@ -2883,7 +2975,7 @@ impl LibraryService {
                 }
                 detach = yes && detach_refs && referrers.referenced();
             }
-            let port = match agents_within(&self.values.registry.attachments(), &requests) {
+            let port = match agents_within(&rewrite_sources(&self.values.registry), &requests) {
                 true => {
                     // ADR-0291 · ADR-0379: a read-only agent store refuses before anything is moved.
                     if let StoreStatus::ReadOnly(refusal) = self.values.registry.store_status() {
@@ -2962,6 +3054,7 @@ impl LibraryService {
             trees: Vec::new(),
             agents: Vec::new(),
             stopped: None,
+            new_agent_preset: None,
         };
         if let Some(done) = relocated {
             for folder in done.bundled {
@@ -2977,6 +3070,7 @@ impl LibraryService {
             answer.skipped = done.skipped;
             answer.agents = done.agents;
             answer.stopped = done.stopped;
+            answer.new_agent_preset = done.new_agent_preset;
             let files: Vec<&str> = answer
                 .written
                 .iter()
@@ -3651,7 +3745,12 @@ impl LibraryService {
             self.plan_leaves(&mut requests, on_conflict, &marker_files(catalog), mounts);
         }
         let targets: Vec<Target> = requests.iter().flat_map(Request::targets).collect();
-        let judged = Referrers::of(catalog, &self.values.registry.attachments(), &targets);
+        let judged = Referrers::of(
+            catalog,
+            &self.values.registry.attachments(),
+            &self.values.registry.new_agent_preset(),
+            &targets,
+        );
         if !judged.confirmed(yes, detach_refs, plan_digest) {
             let refusal =
                 LibraryRefusal::new(RefusalClass::Conflict, judged.marker_code(), json!({}));
@@ -3771,6 +3870,7 @@ impl LibraryService {
             skipped: Vec::new(),
             agents: Vec::new(),
             stopped: None,
+            new_agent_preset: None,
             bundled,
             walks,
         };
@@ -4760,7 +4860,7 @@ impl LibraryService {
                 .map(|(_, folder)| folder.as_str().to_owned())
                 .collect();
             // The confirmed plan's files by the path they have now; the catalog still lists their old references.
-            let still = Referrers::of(catalog, &[], drop).presets;
+            let still = Referrers::of(catalog, &[], &NewAgentPreset::Unset, drop).presets;
             dropping = judged
                 .presets
                 .iter()
@@ -4809,7 +4909,7 @@ impl LibraryService {
         //   agents pass — an `agent.new` judged before it and inserted after it judges again; one inserted before it
         //   is in the roster the port rewrites.
         hold.raise();
-        let renames = agent_moves(&self.values.registry.attachments(), pairs);
+        let renames = agent_moves(&rewrite_sources(&self.values.registry), pairs);
         if renames.is_empty() {
             return;
         }
@@ -4825,8 +4925,12 @@ impl LibraryService {
         };
         match port.rewrite_preset_paths(&renames) {
             Ok(changed) => {
-                tracing::info!(agents = changed.len(), "agent presets re-pointed by a move");
-                out.agents = changed;
+                tracing::info!(
+                    agents = changed.agents.len(),
+                    "agent presets re-pointed by a move"
+                );
+                out.agents = changed.agents;
+                out.new_agent_preset = changed.new_agent_preset;
             }
             Err(e) => {
                 out.stopped = Some(RelinkStop {
@@ -5397,9 +5501,12 @@ mod tests {
     use std::time::Duration;
 
     use engram_dashboard_agent::profile::{
-        AgentCommand, AgentProfile, AttachedPreset, ProfileRegistry, ProfileStore,
+        AgentCommand, AgentProfile, AttachedPreset, NewAgentPreset, ProfileRegistry, ProfileStore,
+        StoredProfiles,
     };
-    use engram_dashboard_agent::profile_edit::{PresetPathRename, ProfileEditError, WorkspaceLock};
+    use engram_dashboard_agent::profile_edit::{
+        PresetPathRename, ProfileEditError, Rewritten, WorkspaceLock,
+    };
     use engram_dashboard_base::file::is_temp_name;
     use engram_dashboard_base::sync::lock;
     use engram_dashboard_platform::fs::{link_dir, unlink_dir};
@@ -5787,7 +5894,7 @@ mod tests {
         fn rewrite_preset_paths(
             &self,
             renames: &[PresetPathRename],
-        ) -> Result<Vec<AgentId>, ProfileEditError> {
+        ) -> Result<Rewritten, ProfileEditError> {
             if let Some(entered) = lock(&self.entered).take() {
                 entered.send(()).unwrap();
             }
@@ -5822,11 +5929,39 @@ mod tests {
                 }
             }
             changed.sort_unstable();
-            Ok(changed)
+            // As the manager does: the setting by the same mapping.
+            let mut new_agent_preset = None;
+            if let NewAgentPreset::Path(path) = self.registry.new_agent_preset() {
+                if let Some(rename) = renames
+                    .iter()
+                    .find(|rename| same_path(Path::new(&rename.from), Path::new(&path)))
+                {
+                    let next = NewAgentPreset::Path(rename.to.clone());
+                    self.registry.try_set_new_agent_preset(next.clone())?;
+                    new_agent_preset = Some(next);
+                }
+            }
+            Ok(Rewritten {
+                agents: changed,
+                new_agent_preset,
+            })
         }
 
         fn remove_preset_paths(&self, _: &[String]) -> Result<Vec<AgentId>, ProfileEditError> {
             unreachable!("a delete writes the confirmed agents one by one")
+        }
+
+        /// As the manager does: reset only while the setting still names `observed`.
+        fn reset_new_agent_preset(&self, observed: &str) -> Result<bool, ProfileEditError> {
+            let still = matches!(
+                self.registry.new_agent_preset(),
+                NewAgentPreset::Path(path) if same_path(Path::new(&path), Path::new(observed))
+            );
+            if still {
+                self.registry
+                    .try_set_new_agent_preset(NewAgentPreset::Unset)?;
+            }
+            Ok(still)
         }
 
         fn workspace_lock(&self, _: AgentId) -> Result<Option<WorkspaceLock>, ProfileEditError> {
@@ -5839,12 +5974,12 @@ mod tests {
     impl ProfileStore for Fixed {
         fn save(
             &self,
-            _: &[AgentProfile],
+            _: &StoredProfiles,
         ) -> Result<(), engram_dashboard_agent::profile::StoreError> {
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            self.0.clone()
+        fn load(&self) -> StoredProfiles {
+            self.0.clone().into()
         }
     }
 
@@ -6620,6 +6755,173 @@ mod tests {
             ["library/P.yaml", "library/h/hooks.json"],
             "an attached hooks.json is no agent reference of the delete"
         );
+    }
+
+    // ADR-0490 decision 6: "Preset attached to new agents" naming a deleted preset is a referrer of the delete — the plan
+    //   lists it with what a detach does, and the confirmed detach resets it to the default.
+    #[test]
+    fn a_delete_lists_the_new_agent_preset_and_its_detach_resets_it() {
+        let world = World::new();
+        world.put("lib/S.yaml", &preset(""));
+        world.scan();
+        let registry = Arc::clone(&world.port.registry);
+        registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("library/S.yaml".into()))
+            .unwrap();
+
+        let (code, args) = refused(
+            world
+                .svc
+                .delete(&["library/S.yaml"], false, false, None, None),
+        );
+        assert_eq!(code, DELETE_UNCONFIRMED);
+        assert_eq!(
+            args["plan"]["new_agent_preset"],
+            json!({ "path": "library/S.yaml", "detach_resets_to": "built-in/default" })
+        );
+
+        let answer = world
+            .svc
+            .delete(
+                &["library/S.yaml"],
+                true,
+                true,
+                Some(&digest_of(&args)),
+                None,
+            )
+            .unwrap();
+        assert_eq!(registry.new_agent_preset(), NewAgentPreset::Unset);
+        assert!(!world.there("lib/S.yaml"));
+        // R1: the reply carries the reset.
+        assert_eq!(answer.new_agent_preset, Some(NewAgentPreset::Unset));
+    }
+
+    // ADR-0490 decision 6: the plan digest carries the observed value — a setting changed after the conflict makes the
+    //   old digest stale, nothing deleted; keeping references leaves the setting as it is.
+    #[test]
+    fn a_changed_new_agent_preset_makes_the_delete_plan_stale_and_a_kept_reference_stays() {
+        let world = World::new();
+        world.put("lib/d/A.yaml", &preset(""));
+        world.put("lib/d/B.yaml", &preset(""));
+        world.scan();
+        let registry = Arc::clone(&world.port.registry);
+        registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("library/d/A.yaml".into()))
+            .unwrap();
+        let (_, args) = refused(world.svc.delete(&["library/d"], false, false, None, None));
+        registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("library/d/B.yaml".into()))
+            .unwrap();
+
+        let (code, fresh) =
+            refused(
+                world
+                    .svc
+                    .delete(&["library/d"], true, true, Some(&digest_of(&args)), None),
+            );
+        assert_eq!(code, DELETE_UNCONFIRMED);
+        assert_eq!(
+            fresh["plan"]["new_agent_preset"]["path"],
+            json!("library/d/B.yaml")
+        );
+        assert_ne!(digest_of(&fresh), digest_of(&args));
+        assert!(world.there("lib/d/A.yaml"), "nothing deleted");
+
+        world
+            .svc
+            .delete(&["library/d"], true, false, None, None)
+            .unwrap();
+        assert_eq!(
+            registry.new_agent_preset(),
+            NewAgentPreset::Path("library/d/B.yaml".into()),
+            "kept: it now reads as not found"
+        );
+    }
+
+    // ADR-0490 decision 6: the reset follows what went, not the plan — a setting naming a target whose delete failed
+    //   stays as it is while the other target goes.
+    #[test]
+    fn a_detach_keeps_the_new_agent_preset_when_its_target_did_not_go() {
+        let world = World::new();
+        world.put("lib/X.yaml", &preset(""));
+        world.put("lib2/d/S.yaml", &preset(""));
+        world.put("lib2/.trash", "a file where the trash folder goes");
+        world.scan();
+        let registry = Arc::clone(&world.port.registry);
+        registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("team/d/S.yaml".into()))
+            .unwrap();
+        let paths = ["library/X.yaml", "team/d"];
+        let (_, args) = refused(world.svc.delete(&paths, false, false, None, None));
+        assert_eq!(
+            args["plan"]["new_agent_preset"]["path"],
+            json!("team/d/S.yaml")
+        );
+
+        let answer = world
+            .svc
+            .delete(&paths, true, true, Some(&digest_of(&args)), None)
+            .unwrap();
+
+        done(&answer.items[0].outcome);
+        assert_eq!(failed_code(&answer.items[1].outcome), TRASH_UNUSABLE);
+        assert_eq!(
+            registry.new_agent_preset(),
+            NewAgentPreset::Path("team/d/S.yaml".into()),
+            "its target did not go"
+        );
+    }
+
+    // ADR-0490 decision 6: a move re-points the setting like an agent's attachment — the port is asked even when no
+    //   agent attaches the moved preset.
+    #[test]
+    fn a_move_hands_the_new_agent_presets_path_to_the_port() {
+        let world = World::new();
+        world.put("lib/S.yaml", &preset(""));
+        fs::create_dir_all(world.at("lib/d")).unwrap();
+        world.scan();
+        world
+            .port
+            .registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("library/S.yaml".into()))
+            .unwrap();
+
+        let answer = world.mv(&["library/S.yaml"], "library/d", None);
+
+        done(&answer.items[0].outcome);
+        assert_eq!(
+            *lock(&world.port.renamed),
+            [vec![PresetPathRename {
+                from: "library/S.yaml".to_owned(),
+                to: "library/d/S.yaml".to_owned(),
+            }]]
+        );
+        // R1: the reply carries the setting the same save changed.
+        assert_eq!(
+            answer.new_agent_preset,
+            Some(NewAgentPreset::Path("library/d/S.yaml".into()))
+        );
+    }
+
+    // ADR-0490 decision 6: a rename with no agent and no preset file naming the item re-points "Preset attached to new
+    //   agents" when only it names the item, and the reply carries the new value.
+    #[test]
+    fn a_rename_re_points_the_new_agent_preset_when_only_it_names_the_item() {
+        let world = World::new();
+        world.put("lib/S.yaml", &preset(""));
+        world.scan();
+        let registry = Arc::clone(&world.port.registry);
+        registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("library/S.yaml".into()))
+            .unwrap();
+
+        let answer = world.rename("library/S.yaml", "T.yaml");
+
+        done(&answer.items[0].outcome);
+        let now = NewAgentPreset::Path("library/T.yaml".into());
+        assert_eq!(registry.new_agent_preset(), now);
+        assert_eq!(answer.new_agent_preset, Some(now));
+        assert!(answer.agents.is_empty(), "no agent");
     }
 
     // ADR-0409 decision 2 (UD2): a preset that came to reference the item after the conflict makes the old digest stale.

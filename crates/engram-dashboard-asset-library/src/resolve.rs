@@ -384,7 +384,10 @@ impl Resolution {
             BlockReason::Conflict { .. } => 2,
             BlockReason::LibraryUnavailable { .. } => 3,
         });
-        Some(LaunchBlocked { reasons })
+        Some(LaunchBlocked {
+            reasons,
+            launch_only: Vec::new(),
+        })
     }
 }
 

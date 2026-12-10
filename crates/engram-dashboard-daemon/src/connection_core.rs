@@ -13,12 +13,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use engram_dashboard_agent::commands::{
-    create_and_start, created_but_not_started, AgentBackend, CreateRefused, NewAgent,
+    create_and_start, created_but_not_started, AgentBackend, CreateRefused, Created, NewAgent,
+    NewAgentAttach,
 };
 use engram_dashboard_agent::launch::{notice_row, Notice};
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::manager::RenameOutcome as CoreRenameOutcome;
-use engram_dashboard_agent::manager::{Activated, NoticeDelivery};
+use engram_dashboard_agent::manager::{Activated, LaunchOrigin, NoticeDelivery};
 use engram_dashboard_agent::profile::RestoreReport as CoreRestoreReport;
 use engram_dashboard_agent::profile::SpawnMode;
 use engram_dashboard_agent::queued_input::{ListedRow, ListedState, QueuedListing};
@@ -1361,8 +1362,8 @@ impl ConnectionCore {
                 // ★Do not call `spawn_agent` directly — the activation entrance must be one★: it neither records nor clears the "last failure"
                 // (ADR-0172) and has no reactivation guard. Only difference from `SpawnProfile`: no mode derivation (always Fresh).
                 // ADR-0172
-                // The success is an `Ack`, which has no place for launch notices — so `activate_profile` (drops them,
-                //   records nothing). A launch block still answers with its reasons.
+                // The success is an `Ack`, which has no place for launch notices — so `Withheld` (drops them, records
+                //   nothing). A launch block still answers with its reasons, and a person's launch keeps them.
                 // TRD S25 §5-2 16
                 match manager.agent_snapshot(profile_id) {
                     Some(profile) => {
@@ -1372,7 +1373,13 @@ impl ConnectionCore {
                         // the bus sibling is covered by `blocking_handler` (`agent::commands::make_table`).
                         let mgr = manager.clone();
                         let started = tokio::task::spawn_blocking(move || {
-                            mgr.activate_profile(&profile, SpawnMode::Fresh).map(|_| ())
+                            mgr.activate_profile_reporting(
+                                &profile,
+                                SpawnMode::Fresh,
+                                NoticeDelivery::Withheld,
+                                LaunchOrigin::Screen,
+                            )
+                            .map(|_| ())
                         })
                         .await
                         .unwrap_or_else(|e| {
@@ -1613,12 +1620,17 @@ impl ConnectionCore {
                             backend: declared,
                             policy,
                             delivery: delivery_for(deliver_notices),
+                            origin: LaunchOrigin::Screen,
+                            attach: NewAgentAttach::Setting,
                         },
                     )
                 })
                 .await;
                 let event = match joined {
-                    Ok(Ok(Activated { info, notices })) => AgentEvent::Spawned {
+                    Ok(Ok(Created {
+                        activated: Activated { info, notices },
+                        ..
+                    })) => AgentEvent::Spawned {
                         request_id,
                         agent: agent_info_to_wire(&info),
                         notices: notices_to_wire(&notices),
@@ -1626,6 +1638,13 @@ impl ConnectionCore {
                     Ok(Err(CreateRefused::Policy { reason })) => AgentEvent::Error {
                         request_id: Some(request_id),
                         message: by_cwd_refusal(kind, reason),
+                        launch_blocked: None,
+                        created_agent_id: None,
+                    },
+                    // Not reached: this door attaches the setting and judges no list.
+                    Ok(Err(CreateRefused::Presets(refusal))) => AgentEvent::Error {
+                        request_id: Some(request_id),
+                        message: format!("the presets were refused: {refusal:?}"),
                         launch_blocked: None,
                         created_agent_id: None,
                     },
@@ -1696,7 +1715,23 @@ impl ConnectionCore {
                 );
                 // ★A version with a caller — if the store does not accept it, do not register and answer an error (no broadcast)★.
                 // ADR-0291 R17 (D3)
-                match manager.try_create_agent(profile) {
+                // ADR-0490: the tree's create menu is a creation path too — the setting applied is inserted only while
+                //   the registry still holds it (a rename or delete rewriting it rewrites the roster in the same lock), else
+                //   applied again.
+                let created = loop {
+                    let setting = manager.new_agent_preset();
+                    let mut attached = profile.clone();
+                    setting.apply_to(&mut attached);
+                    match manager.try_create_agent_if(attached, |now| *now == setting) {
+                        Ok(Some(stored)) => break Ok(stored),
+                        Ok(None) => tracing::debug!(
+                            conn_id,
+                            "CreateProfile: the preset attached to new agents changed before the insert; applying it again"
+                        ),
+                        Err(e) => break Err(e),
+                    }
+                };
+                match created {
                     Ok(stored) => {
                         let wire = profile_to_wire(&stored);
                         // Reply with one Created — no Ack (prevents a duplicate resolve).
@@ -1798,6 +1833,7 @@ impl ConnectionCore {
                                 &profile_for_task,
                                 mode,
                                 NoticeDelivery::Withheld,
+                                LaunchOrigin::Screen,
                             )
                         })
                         .await
@@ -3006,14 +3042,14 @@ mod tests {
         impl ProfileStore for MemStore {
             fn save(
                 &self,
-                p: &[engram_dashboard_agent::profile::AgentProfile],
+                p: &engram_dashboard_agent::profile::StoredProfiles,
             ) -> Result<(), StoreError> {
                 refused(&self.refusing)?;
-                *self.saved.lock().unwrap() = p.to_vec();
+                *self.saved.lock().unwrap() = p.profiles.clone();
                 Ok(())
             }
-            fn load(&self) -> Vec<engram_dashboard_agent::profile::AgentProfile> {
-                self.saved.lock().unwrap().clone()
+            fn load(&self) -> engram_dashboard_agent::profile::StoredProfiles {
+                self.saved.lock().unwrap().clone().into()
             }
         }
 
@@ -4854,14 +4890,18 @@ mod tests {
                         "agent.detachPreset",
                         "agent.duplicate",
                         "agent.interrupt",
+                        "agent.launchBlocks",
                         "agent.list",
                         "agent.listQueuedInputs",
                         "agent.move",
                         "agent.new",
+                        "agent.newAgentPreset",
                         "agent.presets",
                         "agent.rename",
                         "agent.reorderPresets",
                         "agent.resolve",
+                        "agent.rosterSummary",
+                        "agent.setNewAgentPreset",
                         "agent.setWorkspace",
                         "agent.spawn",
                         "library.addMount",
@@ -4887,6 +4927,7 @@ mod tests {
                         "library.skillMembers",
                         "library.status",
                         "preset.add",
+                        "preset.backendTags",
                         "preset.check",
                         "preset.get",
                         "preset.previewFolder",
@@ -5731,6 +5772,41 @@ mod tests {
             1,
             "1 profile registered"
         );
+    }
+
+    // ADR-0490 decision 4: the tree's create menu (WS `CreateProfile`) is a creation path — the profile gets "Preset
+    //   attached to new agents" before it is registered.
+    #[tokio::test]
+    async fn create_profile_attaches_the_new_agent_preset() {
+        let (core, _rx) = test_core();
+        core.manager
+            .try_set_new_agent_preset(engram_dashboard_agent::profile::NewAgentPreset::Path(
+                "library/P.yaml".into(),
+            ))
+            .unwrap();
+        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+        let mock = MockOutboundSink::new(tx);
+        let session = ConnectionSession::new(1);
+        core.dispatch(
+            AgentCommand::CreateProfile {
+                name: "p".into(),
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                extra_args: vec![],
+                env: vec![],
+                auto_restore: false,
+                output_format: WireAgentOutputFormat::Terminal,
+                backend: Some(WireBackendKind::Claude),
+                request_id: rid(),
+            },
+            &session,
+            &mock,
+        )
+        .await;
+        let created = core.manager.agent_snapshots();
+        assert_eq!(created.len(), 1);
+        assert!(!created[0].default_preset);
+        let attached: Vec<&str> = created[0].presets.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(attached, ["library/P.yaml"]);
     }
 
     // ── ADR-0044 M2: CreateProfile(output_format=StreamJson) ─────────────────────
@@ -7928,6 +8004,7 @@ mod tests {
                         line: Some(3),
                     },
                 }],
+                launch_only: Vec::new(),
             }
         }
 

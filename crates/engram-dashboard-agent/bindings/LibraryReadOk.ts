@@ -4,7 +4,11 @@ import type { FileTextRow } from "./FileTextRow";
 import type { ListRow } from "./ListRow";
 import type { OpenTargetRow } from "./OpenTargetRow";
 
-export type LibraryReadOk = { row: ListRow, absolute: string, presets_direct: Array<string>, presets_indirect: Array<string>, agents_direct: Array<AgentRefRow>, agents_indirect: Array<AgentRefRow>, excerpt?: string | null, settings_fields: Array<string>, 
+export type LibraryReadOk = { row: ListRow, absolute: string, presets_direct: Array<string>, presets_indirect: Array<string>, agents_direct: Array<AgentRefRow>, agents_indirect: Array<AgentRefRow>, 
+/**
+ * "Preset attached to new agents" (`agent.newAgentPreset`) names this preset — one of `row.references`.
+ */
+new_agent_preset: boolean, excerpt?: string | null, settings_fields: Array<string>, 
 /**
  * With `text`: the file's text.
  */
