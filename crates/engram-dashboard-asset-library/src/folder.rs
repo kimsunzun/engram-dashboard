@@ -112,6 +112,8 @@ pub enum IoKey {
     Stat(PathKey),
     List(PathKey),
     Canonical(PathKey),
+    /// [`FolderOps::canonical_exact`].
+    CanonicalExact(PathKey),
     Identity(PathKey),
     Read(PathKey),
 }
@@ -122,6 +124,7 @@ impl IoKey {
             IoKey::Stat(key)
             | IoKey::List(key)
             | IoKey::Canonical(key)
+            | IoKey::CanonicalExact(key)
             | IoKey::Identity(key)
             | IoKey::Read(key) => key,
         }
@@ -150,6 +153,11 @@ pub trait FolderOps: Send + Sync {
     fn list(&self, p: &Path, cap: usize) -> Result<FolderListing, FolderStatus>;
     /// The canonical path the agent manager would use for `p` (`dunce::canonicalize` — agent `manager.rs`).
     fn canonical(&self, p: &Path) -> io::Result<PathBuf>;
+    /// The canonical path of `p` in `std::fs::canonicalize`'s form (on Windows always `\\?\`-prefixed) — the one form
+    /// base `file::resolve_within` compares a mount folder in (ADR-0492). Default: std.
+    fn canonical_exact(&self, p: &Path) -> io::Result<PathBuf> {
+        fs::canonicalize(p)
+    }
     /// The file identity of `p` (platform `fs::file_identity` — links followed; `Unsupported` where the volume gives
     /// none).
     fn identity(&self, p: &Path) -> io::Result<FileIdentity>;
@@ -512,6 +520,22 @@ impl BoundedIo {
             .collect()
     }
 
+    /// [`BoundedIo::canonical_all`] in [`FolderOps::canonical_exact`]'s form — a mount folder for base's containment
+    /// check (ADR-0492).
+    pub fn canonical_exact_all(
+        &self,
+        io: &LaunchIo,
+        paths: &[(PathBuf, Need)],
+    ) -> HashMap<PathKey, Result<PathBuf, FolderStatus>> {
+        self.ask(io, IoKey::CanonicalExact, paths, false)
+            .into_iter()
+            .map(|(key, answer)| match answer {
+                IoAnswer::Canonical(path) => (key, path),
+                _ => unreachable!("a canonical key holds a canonical answer"),
+            })
+            .collect()
+    }
+
     /// One answer per distinct path key of `paths` (module rules), on the same budget as [`BoundedIo::canonical_all`].
     /// `Ok(None)` = the op answered with an OS error — `Unsupported` (the volume gives no identity) or any other: the
     /// path has no identity to compare. `Err` = no answer ([`TIMEOUT`], [`NOT_CHECKED`] or a failed worker).
@@ -808,6 +832,9 @@ fn run_op(ops: &dyn FolderOps, key: &IoKey, path: &Path, list_cap: usize) -> IoA
         IoKey::Stat(_) => IoAnswer::Stat(ops.stat(path)),
         IoKey::List(_) => IoAnswer::List(ops.list(path, list_cap)),
         IoKey::Canonical(_) => IoAnswer::Canonical(ops.canonical(path).map_err(|e| status_of(&e))),
+        IoKey::CanonicalExact(_) => {
+            IoAnswer::Canonical(ops.canonical_exact(path).map_err(|e| status_of(&e)))
+        }
         IoKey::Identity(_) => IoAnswer::Identity(Ok(match ops.identity(path) {
             Ok(identity) => Some(identity),
             Err(e) => {
@@ -829,7 +856,7 @@ fn unanswered(key: &IoKey, reason: &str) -> IoAnswer {
     match key {
         IoKey::Stat(_) => IoAnswer::Stat(status),
         IoKey::List(_) => IoAnswer::List(Err(status)),
-        IoKey::Canonical(_) => IoAnswer::Canonical(Err(status)),
+        IoKey::Canonical(_) | IoKey::CanonicalExact(_) => IoAnswer::Canonical(Err(status)),
         IoKey::Identity(_) => IoAnswer::Identity(Err(status)),
         IoKey::Read(_) => IoAnswer::Read(Err(ReadFail {
             kind: io::ErrorKind::TimedOut,

@@ -271,7 +271,21 @@ impl LibraryCommandHost for NoLibrary {
     ) -> Result<LibraryListOk, PortRefusal> {
         Self::refused()
     }
-    fn read(&self, _path: &str) -> Result<LibraryReadView, PortRefusal> {
+    fn read(&self, _path: &str, _text: bool) -> Result<LibraryReadView, PortRefusal> {
+        Self::refused()
+    }
+    fn skill_members(
+        &self,
+        _folder: &str,
+        _cursor: Option<&str>,
+    ) -> Result<engram_dashboard_agent::commands::LibrarySkillMembersOk, PortRefusal> {
+        Self::refused()
+    }
+    fn skill_member(
+        &self,
+        _folder: &str,
+        _path: &str,
+    ) -> Result<engram_dashboard_agent::commands::LibrarySkillMemberOk, PortRefusal> {
         Self::refused()
     }
     fn reference_graph(
@@ -832,7 +846,7 @@ mod tests {
     // ADR-0231
     #[test]
     fn the_daemon_table_holds_every_cli_agent_verb() {
-        const BUS_ONLY: [&str; 40] = [
+        const BUS_ONLY: [&str; 42] = [
             "agent.attachPreset",
             "agent.cancelQueuedInput",
             "agent.detachPreset",
@@ -862,6 +876,8 @@ mod tests {
             "library.rename",
             "library.renameMount",
             "library.restore",
+            "library.skillMember",
+            "library.skillMembers",
             "library.status",
             "preset.add",
             "preset.check",
@@ -1660,6 +1676,14 @@ mod tests {
             ("library.folders", json!({})),
             ("library.list", json!({})),
             ("library.read", json!({ "path": "a.md" })),
+            (
+                "library.skillMembers",
+                json!({ "folder": "team/skills/review" }),
+            ),
+            (
+                "library.skillMember",
+                json!({ "folder": "team/skills/review", "path": "team/skills/review/a.md" }),
+            ),
             ("library.newFolder", json!({ "name": "x" })),
             (
                 "library.newFile",
@@ -2210,8 +2234,22 @@ mod tests {
         ) -> Result<LibraryListOk, PortRefusal> {
             NoLibrary.list(folder, query, kinds)
         }
-        fn read(&self, path: &str) -> Result<LibraryReadView, PortRefusal> {
-            NoLibrary.read(path)
+        fn read(&self, path: &str, text: bool) -> Result<LibraryReadView, PortRefusal> {
+            NoLibrary.read(path, text)
+        }
+        fn skill_members(
+            &self,
+            folder: &str,
+            cursor: Option<&str>,
+        ) -> Result<engram_dashboard_agent::commands::LibrarySkillMembersOk, PortRefusal> {
+            NoLibrary.skill_members(folder, cursor)
+        }
+        fn skill_member(
+            &self,
+            folder: &str,
+            path: &str,
+        ) -> Result<engram_dashboard_agent::commands::LibrarySkillMemberOk, PortRefusal> {
+            NoLibrary.skill_member(folder, path)
         }
         fn reference_graph(
             &self,

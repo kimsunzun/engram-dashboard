@@ -850,8 +850,8 @@ mod tests {
             .collect();
         assert_eq!(
             names.len(),
-            31,
-            "19 library, 8 preset and 4 agent-preset commands an agent can call are declared: {names:?}"
+            33,
+            "21 library, 8 preset and 4 agent-preset commands an agent can call are declared: {names:?}"
         );
         for name in SHELL_ONLY {
             assert!(
@@ -928,11 +928,13 @@ mod tests {
     /// (ADR-0407), `mount-unusable`, the repeat that saves after `library-config-write-failed`, and reading
     /// `library.status` after a timeout. The `--section` words are the lowercase preset-file keys (ADR-0400 decision
     /// 22), `hooks` among them, and so are the `--kinds` words with `Hook` · `HookFile` and the save rule that omitted
-    /// hooks stay (ADR-0420).
+    /// hooks stay (ADR-0420). The detail reads teach `--text true`, the 64 KB cut and the skill listing's pages
+    /// (ADR-0492).
     // ADR-0400
     // ADR-0405
     // ADR-0407
     // ADR-0420
+    // ADR-0492
     #[test]
     fn the_library_screen_teaches_the_mounts_and_the_two_step_rename() {
         let _env = env_guard();
@@ -981,6 +983,18 @@ mod tests {
             "--section <presets|instructions|skills|hooks|settings|folders>",
             "Instruction|Skill|SkillFile|Hook|HookFile|Settings|Preset",
             "hooks or folders omitted = they stay",
+            "library.read --path <path> [--text true]",
+            "text is at most 64 KB",
+            "problem_past_cut true = the line lies past the cut",
+            "library.skillMembers --folder <skill folder> [--cursor <cursor>]",
+            "call again with --cursor and the cursor it replied",
+            "a page may come back with no rows and partial true",
+            "holds more than 500 entries or lies more than 16 folders deep",
+            "checked_to_cap true = the text answered was checked over its first 16 MB only",
+            "false whenever text is null",
+            "names no library path can hold are not listed",
+            "library.skillMember --folder <skill folder> --path <path>",
+            "outside-skill-folder",
         ] {
             assert!(
                 library.contains(taught),

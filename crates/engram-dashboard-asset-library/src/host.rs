@@ -7,9 +7,10 @@
 //!   crate-local answer into agent's declared rows; it never calls a second body to rebuild an answer and never reads a
 //!   file back (ADR-0384).
 //! - **Spellings are parsed with the bodies' own rules** (`edit::lib_path` · `edit::parse_ref`) — here for `refresh` /
-//!   `list` / `read` and the preset `path` (`preset.get`: a library path or a built-in), by the body for `newFolder` /
-//!   `newFile` / `relink` and for the items and folders a preset command names: a `path` / `folder` / `parent` that is
-//!   not a library path refuses `InvalidArgument` · `item-path-invalid`, nothing done.
+//!   `list` / `read` / `skillMembers` / `skillMember` and the preset `path` (`preset.get`: a library path or a
+//!   built-in), by the body for `newFolder` / `newFile` / `relink` and for the items and folders a preset command
+//!   names: a `path` / `folder` / `parent` that is not a library path refuses `InvalidArgument` · `item-path-invalid`,
+//!   nothing done.
 //! - **Refusals cross 1:1.** [`LibraryRefusal`] becomes agent's `PortRefusal` with the same class and reason (or the
 //!   same store error); agent picks the bus code (ADR-0379). `list`'s bare reason (`library-unavailable`) gets class
 //!   `Unavailable`.
@@ -34,17 +35,18 @@ use engram_dashboard_agent::backend::settings_check::{
 };
 use engram_dashboard_agent::commands::{
     self as declared, launch_notice_row, AgentFolderRow, AgentOutputFormat, CopyItemRow,
-    DeleteItemRow, EmptiedBundleRow, EmptiedRow, FolderLoadKindWord, FolderRow, GitTreeRow,
-    GraphEdgeRow, GraphNodeKind, GraphNodeRow, LibraryAddMountOk, LibraryCopyOk,
+    DeleteItemRow, EmptiedBundleRow, EmptiedRow, FileTextRow, FolderLoadKindWord, FolderRow,
+    GitTreeRow, GraphEdgeRow, GraphNodeKind, GraphNodeRow, LibraryAddMountOk, LibraryCopyOk,
     LibraryEmptyTrashOk, LibraryFolderRow, LibraryFoldersOk, LibraryKind, LibraryListOk,
     LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk,
-    LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk, ListFolderRow,
-    ListedBundleArg, MountStatusRow, MountTrashRow, MoveItemRow, MovePairRow, PathReasonRow,
-    PointingRow, PresetAddOk, PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk,
+    LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibrarySkillMemberOk,
+    LibrarySkillMembersOk, LibraryStatusOk, ListFolderRow, ListedBundleArg, MountStatusRow,
+    MountTrashRow, MoveItemRow, MovePairRow, OpenTargetRow, PathReasonRow, PointingRow,
+    PresetAddOk, PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk,
     PresetSection, PresetSetBackendOk, PreviewItemRow, PreviewLoadRow, PreviewRefusalRow,
     PreviewSetRow, PreviewSkillNameRow, PreviewUnsureRow, ReasonRow, RefreshErrorRow,
-    RelinkPairRow, RestoreItemRow, SkippedRow, TrashAddressRow, TrashBundleRow, TrashProblemRow,
-    TrashViewRow, UnavailableMountRow,
+    RelinkPairRow, RestoreItemRow, SkillMemberRow, SkippedRow, TrashAddressRow, TrashBundleRow,
+    TrashProblemRow, TrashViewRow, UnavailableMountRow,
 };
 use engram_dashboard_agent::launch::Reason;
 use engram_dashboard_agent::library_commands::{
@@ -60,6 +62,7 @@ use crate::agent_edit::{judge_new_presets_without_library, AgentPresetsView, New
 use crate::catalog::ItemKind;
 use crate::config::ConfigHealth;
 use crate::create::{NewFileKind, NAME_EXISTS};
+use crate::detail::{FileText, OpenTarget, SkillMembers};
 use crate::edit::{
     lib_path, parse_ref, read_path, AddEntries, CheckAnswer, FolderPreview, NewItem, PartialEdit,
     PresetDraft, PresetFolder, PresetRow, RemoveEntries, Skipped,
@@ -177,10 +180,33 @@ impl LibraryCommandHost for LibraryService {
             })
     }
 
-    fn read(&self, path: &str) -> Result<LibraryReadView, PortRefusal> {
+    fn read(&self, path: &str, text: bool) -> Result<LibraryReadView, PortRefusal> {
         let path = read_path(path).map_err(port)?;
-        LibraryService::read(self, &path)
+        LibraryService::read(self, &path, text)
             .map(read_view)
+            .map_err(port)
+    }
+
+    fn skill_members(
+        &self,
+        folder: &str,
+        cursor: Option<&str>,
+    ) -> Result<LibrarySkillMembersOk, PortRefusal> {
+        let folder = read_path(folder).map_err(port)?;
+        LibraryService::skill_members(self, &folder, cursor)
+            .map(skill_members_ok)
+            .map_err(port)
+    }
+
+    fn skill_member(&self, folder: &str, path: &str) -> Result<LibrarySkillMemberOk, PortRefusal> {
+        let folder = read_path(folder).map_err(port)?;
+        let path = read_path(path).map_err(port)?;
+        LibraryService::skill_member(self, &folder, &path)
+            .map(|(text, open)| LibrarySkillMemberOk {
+                path: path.as_str().to_owned(),
+                text: file_text_row(text),
+                open: open_target_row(open),
+            })
             .map_err(port)
     }
 
@@ -759,6 +785,64 @@ fn read_view(answer: ReadAnswer) -> LibraryReadView {
         agents_indirect: answer.agents_indirect,
         excerpt: answer.excerpt,
         settings_fields: answer.settings_fields,
+        text: answer.text.map(file_text_row),
+        open: answer.open.and_then(open_target_row),
+    }
+}
+
+/// The schema's `maximum` of a `#[ts_number]` field: `Number.MAX_SAFE_INTEGER`, the largest integer a JSON number
+/// holds exactly.
+const TS_NUMBER_MAX: u64 = (1 << 53) - 1;
+
+/// `size` held at [`TS_NUMBER_MAX`], so a reply never leaves its `#[ts_number]` schema.
+fn ts_number_size(size: u64) -> u64 {
+    size.min(TS_NUMBER_MAX)
+}
+
+// ADR-0492 decision 5
+fn file_text_row(text: FileText) -> FileTextRow {
+    FileTextRow {
+        size: ts_number_size(text.size),
+        text: text.text,
+        truncated: text.truncated,
+        checked_to_cap: text.checked_to_cap,
+        problem: text.problem.map(reason_row),
+        problem_past_cut: text.problem_past_cut,
+    }
+}
+
+/// `None` = a path of it is not valid Unicode: a lossy spelling would name another file, so no open is answered.
+// ADR-0492 decision 2
+fn open_target_row(open: OpenTarget) -> Option<OpenTargetRow> {
+    Some(OpenTargetRow {
+        mount: open.mount,
+        mount_root: open.mount_root.to_str()?.to_owned(),
+        rel: open.rel,
+        target: open.target.to_str()?.to_owned(),
+    })
+}
+
+// ADR-0492 decision 6
+fn skill_members_ok(page: SkillMembers) -> LibrarySkillMembersOk {
+    LibrarySkillMembersOk {
+        folder: page.folder.as_str().to_owned(),
+        rows: page
+            .rows
+            .into_iter()
+            .map(|row| SkillMemberRow {
+                name: row.name,
+                path: row.path.as_str().to_owned(),
+                size: row.size.map(ts_number_size),
+                item: row.item,
+            })
+            .collect(),
+        cursor: page.cursor,
+        partial: page.partial,
+        unlisted: page
+            .unlisted
+            .iter()
+            .map(|path| path.as_str().to_owned())
+            .collect(),
     }
 }
 
@@ -1812,7 +1896,7 @@ mod tests {
     fn every_path_argument_that_is_not_a_library_path_is_refused_item_path_invalid() {
         let w = World::new(Vec::new());
         let port = w.port();
-        let (_, old) = refused(port.read("engram:/default"));
+        let (_, old) = refused(port.read("engram:/default", false));
         assert!(
             old.args["why"]
                 .as_str()
@@ -1821,7 +1905,7 @@ mod tests {
             "{old:?}"
         );
         let cases: Vec<(&str, (PortClass, Reason))> = vec![
-            ("read", refused(port.read("../x.md"))),
+            ("read", refused(port.read("../x.md", false))),
             ("read old built-in", (PortClass::InvalidArgument, old)),
             (
                 "list old built-in",
@@ -2244,10 +2328,13 @@ mod tests {
             "p.yaml",
             "kind: preset\nversion: 1\ninstructions:\n  - library/rules/a.md\n",
         );
-        let view = w.port().read("library/rules/a.md").expect("read");
+        let view = w.port().read("library/rules/a.md", false).expect("read");
         let body = w
             .svc
-            .read(&crate::path::LibPath::parse("library/rules/a.md").unwrap())
+            .read(
+                &crate::path::LibPath::parse("library/rules/a.md").unwrap(),
+                false,
+            )
             .expect("body read");
         assert_eq!(view.absolute, body.absolute.display().to_string());
         assert_eq!(view.presets_direct, ["library/p.yaml"]);
@@ -2262,7 +2349,7 @@ mod tests {
         assert_eq!(view.row.references, 1);
         assert_eq!(view.row.description, body.row.description);
 
-        let (class, reason) = refused(w.port().read("library/rules/none.md"));
+        let (class, reason) = refused(w.port().read("library/rules/none.md", false));
         assert_eq!(
             (class, reason.code.as_str()),
             (PortClass::NotFound, crate::NOT_FOUND)
@@ -3353,7 +3440,7 @@ mod tests {
             "kind: preset\nversion: 1\ndescription: built in\n",
         );
         for spelled in ["built-in/default", "Built-In/default"] {
-            let view = w.port().read(spelled).expect(spelled);
+            let view = w.port().read(spelled, false).expect(spelled);
             let file = w.base.join("builtin").join("presets").join("default.yaml");
             assert_eq!(view.absolute, file.to_string_lossy(), "{spelled}");
             assert_eq!(view.row.path, "built-in/default");
@@ -3368,7 +3455,7 @@ mod tests {
             assert_eq!(view.agents_direct, [on.id]);
             assert!(view.presets_direct.is_empty() && view.agents_indirect.is_empty());
         }
-        let priming = w.port().read("built-in/priming").expect("priming");
+        let priming = w.port().read("built-in/priming", false).expect("priming");
         assert_eq!(
             priming.absolute,
             w.base
@@ -3379,7 +3466,7 @@ mod tests {
         );
         assert_eq!(priming.row.kind, Some(LibraryKind::Instruction));
         for folder in ["built-in", "built-in/settings", "built-in/nope"] {
-            let (class, reason) = refused(w.port().read(folder));
+            let (class, reason) = refused(w.port().read(folder, false));
             assert_eq!(
                 (class, reason.code.as_str()),
                 (PortClass::NotFound, crate::NOT_FOUND),
@@ -3388,7 +3475,7 @@ mod tests {
         }
         // ADR-0489: the old built-in spelling names an unregistered mount and reads absent like any.
         for old in ["engram/default", "Engram/priming"] {
-            let (class, reason) = refused(w.port().read(old));
+            let (class, reason) = refused(w.port().read(old, false));
             assert_eq!(
                 (class, reason.code.as_str()),
                 (PortClass::NotFound, crate::NOT_FOUND),
@@ -3397,7 +3484,7 @@ mod tests {
         }
 
         let none = World::new(Vec::new());
-        let (class, reason) = refused(none.port().read("built-in/default"));
+        let (class, reason) = refused(none.port().read("built-in/default", false));
         assert_eq!(
             (class, reason.code.as_str(), &reason.args["mount"]),
             (
@@ -4943,5 +5030,52 @@ mod tests {
             Some(1),
         ));
         assert_eq!(calls(&counter), 7, "a stale root generation");
+    }
+
+    /// A size past `Number.MAX_SAFE_INTEGER` is held at it in both `#[ts_number]` rows before they are serialized, so
+    /// a reply stays within its schema; a size up to it passes as it is.
+    #[test]
+    fn ts_number_sizes_past_the_json_safe_maximum_are_held_at_it() {
+        const MAX: u64 = 9_007_199_254_740_991;
+        let text_row = |size| {
+            file_text_row(FileText {
+                size,
+                text: None,
+                truncated: false,
+                checked_to_cap: false,
+                problem: None,
+                problem_past_cut: false,
+            })
+        };
+        for (size, held) in [(u64::MAX, MAX), (MAX + 1, MAX), (MAX, MAX), (7, 7)] {
+            let row = text_row(size);
+            assert_eq!(row.size, held, "{size}");
+            assert_eq!(serde_json::to_value(&row).unwrap()["size"], json!(held));
+        }
+        let lp = |text: &str| crate::path::LibPath::parse(text).unwrap();
+        let member = |name: &str, size| crate::detail::SkillMemberRow {
+            name: name.to_owned(),
+            path: lp(&format!("library/skill/{name}")),
+            size,
+            item: false,
+        };
+        let page = skill_members_ok(SkillMembers {
+            folder: lp("library/skill"),
+            rows: vec![
+                member("a.md", Some(u64::MAX)),
+                member("b.md", Some(MAX + 1)),
+                member("c.md", Some(7)),
+                member("d.md", None),
+            ],
+            cursor: None,
+            partial: false,
+            unlisted: Vec::new(),
+        });
+        let sizes: Vec<_> = page.rows.iter().map(|row| row.size).collect();
+        assert_eq!(sizes, [Some(MAX), Some(MAX), Some(7), None]);
+        assert_eq!(
+            serde_json::to_value(&page).unwrap()["rows"][0]["size"],
+            json!(MAX)
+        );
     }
 }

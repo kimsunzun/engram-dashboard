@@ -4883,6 +4883,8 @@ mod tests {
                         "library.rename",
                         "library.renameMount",
                         "library.restore",
+                        "library.skillMember",
+                        "library.skillMembers",
                         "library.status",
                         "preset.add",
                         "preset.check",

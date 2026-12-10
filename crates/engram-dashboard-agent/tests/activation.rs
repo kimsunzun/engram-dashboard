@@ -1645,7 +1645,21 @@ impl LibraryCommandHost for NoLibrary {
     ) -> Result<LibraryListOk, PortRefusal> {
         Self::refused()
     }
-    fn read(&self, _: &str) -> Result<LibraryReadView, PortRefusal> {
+    fn read(&self, _: &str, _: bool) -> Result<LibraryReadView, PortRefusal> {
+        Self::refused()
+    }
+    fn skill_members(
+        &self,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<engram_dashboard_agent::commands::LibrarySkillMembersOk, PortRefusal> {
+        Self::refused()
+    }
+    fn skill_member(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<engram_dashboard_agent::commands::LibrarySkillMemberOk, PortRefusal> {
         Self::refused()
     }
     fn reference_graph(

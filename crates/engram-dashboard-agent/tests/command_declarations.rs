@@ -9,9 +9,10 @@ use engram_dashboard_agent::commands::{
     LibraryMoveArgs, LibraryNewFileArgs, LibraryNewFolderArgs, LibraryReadArgs,
     LibraryReferenceGraphArgs, LibraryRefreshArgs, LibraryRelinkArgs, LibraryRelocateMountArgs,
     LibraryRemoveMountArgs, LibraryRenameArgs, LibraryRenameMountArgs, LibraryRestoreArgs,
-    LibraryStatusArgs, PresetAddArgs, PresetCheckArgs, PresetGetArgs, PresetPreviewFolderArgs,
-    PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs, PresetSetBackendArgs, UsageGetArgs,
-    UsageRefreshArgs, COMMAND_SPECS, INPUT_AFFECTING, SHELL_ONLY,
+    LibrarySkillMemberArgs, LibrarySkillMembersArgs, LibraryStatusArgs, PresetAddArgs,
+    PresetCheckArgs, PresetGetArgs, PresetPreviewFolderArgs, PresetRemoveArgs, PresetReorderArgs,
+    PresetSaveArgs, PresetSetBackendArgs, UsageGetArgs, UsageRefreshArgs, COMMAND_SPECS,
+    INPUT_AFFECTING, SHELL_ONLY,
 };
 use engram_dashboard_command::DeadlineClass;
 use engram_dashboard_command::{
@@ -61,6 +62,8 @@ fn declared_names_are_the_cli_verbs() {
             "library.rename",
             "library.renameMount",
             "library.restore",
+            "library.skillMember",
+            "library.skillMembers",
             "library.status",
             "preset.add",
             "preset.check",
@@ -282,11 +285,83 @@ fn the_library_list_advertises_the_seven_kinds() {
     );
 }
 
-/// The generation is 10 now — the built-in mount's name in the summaries (ADR-0489), `library.newFile`'s `Hook` and
-/// `library.status`'s `writable`. It is bumped by hand when a declaration changes, so the value is pinned here.
+/// The generation is 10 now — the built-in mount's name in the summaries (ADR-0489), `library.newFile`'s `Hook`,
+/// `library.status`'s `writable` and the detail reads (ADR-0492). It is bumped by hand when a declaration changes, so
+/// the value is pinned here.
 #[test]
 fn the_catalog_generation_is_10() {
     assert_eq!(engram_dashboard_agent::commands::CATALOG_VERSION, 10);
+}
+
+/// The detail reads (ADR-0492) — the skill listing and its preview came into catalog 10, `Read` and ordinary; `library.read`
+/// keeps its generation and gains the optional `text`.
+#[test]
+fn the_detail_reads_are_declared_in_generation_10() {
+    for name in ["library.skillMembers", "library.skillMember"] {
+        let spec = spec_of(name).unwrap_or_else(|| panic!("{name} declaration"));
+        assert_eq!(spec.effect, Effect::Read, "{name}");
+        assert_eq!(spec.since, 10, "{name}");
+        assert_eq!(spec.deadline, DeadlineClass::Ordinary, "{name}");
+    }
+    let read = spec_of("library.read").expect("declaration");
+    assert_eq!(read.since, 9, "library.read keeps its generation");
+    let schema: serde_json::Value = serde_json::from_str(read.args_schema).expect("args schema");
+    assert!(
+        schema["properties"]["text"].is_object()
+            && !schema["required"]
+                .as_array()
+                .is_some_and(|required| required.contains(&json!("text"))),
+        "{schema}"
+    );
+}
+
+/// A file size crosses the wire as a JSON number, which the webview's `JSON.parse` reads as a `number`: the schema
+/// says integer up to `Number.MAX_SAFE_INTEGER` (what a JSON number holds exactly) and the TS binding `number`, not
+/// ts-rs's default `bigint` (ADR-0492).
+#[test]
+fn the_detail_read_sizes_are_json_numbers_in_the_schema_and_the_bindings() {
+    use engram_dashboard_agent::commands::{FileTextRow, SkillMemberRow};
+    use ts_rs::TS;
+
+    assert!(
+        FileTextRow::decl().contains("size: number,"),
+        "{}",
+        FileTextRow::decl()
+    );
+    assert!(
+        SkillMemberRow::decl().contains("size?: number | null,"),
+        "{}",
+        SkillMemberRow::decl()
+    );
+    let ok: serde_json::Value = serde_json::from_str(
+        spec_of("library.skillMembers")
+            .expect("declaration")
+            .ok_schema,
+    )
+    .expect("ok schema");
+    let size = &ok["properties"]["rows"]["items"]["properties"]["size"]["anyOf"];
+    assert_eq!(
+        size,
+        &json!([{ "type": "integer", "minimum": 0, "maximum": 9007199254740991_u64 }, { "type": "null" }]),
+        "{ok}"
+    );
+    let ok: serde_json::Value = serde_json::from_str(
+        spec_of("library.skillMember")
+            .expect("declaration")
+            .ok_schema,
+    )
+    .expect("ok schema");
+    assert_eq!(
+        ok["properties"]["text"]["properties"]["size"],
+        json!({ "type": "integer", "minimum": 0, "maximum": 9007199254740991_u64 }),
+        "{ok}"
+    );
+    assert!(
+        ok["properties"]["text"]["required"]
+            .as_array()
+            .is_some_and(|required| required.contains(&json!("size"))),
+        "{ok}"
+    );
 }
 
 /// `library.newFile` advertises the four file kinds — `Hook` makes a hook's `hooks.json` (ADR-0420).
@@ -445,6 +520,9 @@ fn error_sets_are_golden() {
     //   NOT_FOUND (the agent deleted meanwhile) and CONFLICT.
     for name in [
         "library.read",
+        // ADR-0492: no such skill folder or file · a mount that cannot be read, a target outside its mount.
+        "library.skillMembers",
+        "library.skillMember",
         // ADR-0427: no such agent or item, the agent gone · the agent name taken twice, an ambiguous bare name.
         "library.referenceGraph",
         "library.newFolder",
@@ -611,7 +689,17 @@ fn required_matches_what_deserialization_actually_demands() {
         (
             "library.read",
             parses::<LibraryReadArgs>,
-            json!({ "path": "rules/a.md" }),
+            json!({ "path": "rules/a.md", "text": true }),
+        ),
+        (
+            "library.skillMembers",
+            parses::<LibrarySkillMembersArgs>,
+            json!({ "folder": "team/skills/review", "cursor": "a.md" }),
+        ),
+        (
+            "library.skillMember",
+            parses::<LibrarySkillMemberArgs>,
+            json!({ "folder": "team/skills/review", "path": "team/skills/review/a.md" }),
         ),
         (
             "library.referenceGraph",

@@ -72,7 +72,9 @@ declare_commands! {
     //   `preset.check` take an optional `hooks` and `preset.reorder` the section word `hooks`. The read
     //   `library.referenceGraph` is added in it too (ADR-0427), its answer naming the narrowed-to node in `focus`.
     // v10 (2026-12-10, S25 screen-stage server additions): the built-in mount is named `built-in` (ADR-0489 — the
-    //   summaries name it), `LibraryNewFileKind` gains `Hook` and `library.status` rows gain `writable`.
+    //   summaries name it), `LibraryNewFileKind` gains `Hook` and `library.status` rows gain `writable`. The detail
+    //   reads land in it too (ADR-0492): `library.read` gains `text` and its answer `text` · `open`, and
+    //   `library.skillMembers` · `library.skillMember` are added.
     // v8: `agent.resolve` added (ADR-0307 · TRD S28 §6).
     // v7: the answer of `agent.list` gained `store` — the state of the two registry stores (agents · presets) (ADR-0291 R17 · D6).
     // v6: `agent.interrupt` (ADR-0237) · `usage.get`·`usage.refresh` (TRD S21 usage-limit-slot §1-6) added; two branches each raised it to
@@ -318,6 +320,56 @@ declare_commands! {
         /// An instruction's excerpt, a skill's description, the `description` of a hook's `hooks.json` or of a preset
         /// or settings file; else empty.
         description: String,
+    }
+
+    /// A library file's text as a detail read answers it (ADR-0492).
+    struct FileTextRow {
+        /// The file's whole size in bytes, held at 2^53 − 1 (`Number.MAX_SAFE_INTEGER`) when it is larger, so a JSON
+        /// number holds it exactly.
+        #[ts_number]
+        size: u64,
+        /// Its text, at most 64 KB; `null` = not text (not valid UTF-8, or holding a NUL byte — judged over the whole
+        /// file, or over its first 16 MB when it is longer) — then only `size` is answered.
+        text: Option<String>,
+        /// `text` stops at the 64 KB cut.
+        truncated: bool,
+        /// `text` is answered and was checked over the file's first 16 MB only — the file goes on past them. `false`
+        /// whenever `text` is `null`, a file longer than 16 MB found not text included.
+        checked_to_cap: bool,
+        /// Why these bytes do not read as the item's kind (a broken preset or settings file, a hook's shape refusal) —
+        /// its `line` counts in `text`, and is null when the failing line lies past the cut (`problem_past_cut`).
+        problem: Option<ReasonRow>,
+        /// The failing line lies past the 64 KB cut, so no line of `text` is marked.
+        problem_past_cut: bool,
+    }
+
+    /// Where an OS open or reveal of a library file may go — the app checks it again right before the OS call
+    /// (ADR-0492).
+    struct OpenTargetRow {
+        /// The mount's name.
+        mount: String,
+        /// The mount's folder as registered (not canonicalized).
+        mount_root: String,
+        /// The file's path inside the mount, `/`-separated.
+        rel: String,
+        /// The file's canonical path (`std::fs::canonicalize`'s form — on Windows `\\?\`-prefixed), checked to lie under
+        /// the canonical mount folder and to be named there as `rel`. It is the equality key: the app's re-check compares
+        /// its own resolution with it in this form, then hands the OS a simplified spelling (or, when none exists,
+        /// reveals the folder instead).
+        target: String,
+    }
+
+    /// One file of a skill folder.
+    struct SkillMemberRow {
+        name: String,
+        /// Library path, starting with its mount's name.
+        path: String,
+        /// Bytes, held at 2^53 − 1 (`Number.MAX_SAFE_INTEGER`) when larger, so a JSON number holds it exactly; `null` =
+        /// it could not be read.
+        #[ts_number]
+        size: Option<u64>,
+        /// The library holds an item at this path (`library.read` answers it).
+        item: bool,
     }
 
     /// A plain subfolder line of `library.list`.
@@ -1403,12 +1455,18 @@ declare_commands! {
     /// preset reaching it (`agents_indirect`), an instruction's `excerpt` and a settings file's field names
     /// (`settings_fields`). A built-in (`built-in/…`) counts only the Default slot: `agents_direct` = the agents whose
     /// Default slot is on for `built-in/default`, and the preset and indirect lists are empty (every other built-in: all
-    /// empty). NOT_FOUND `not-found` = no such item (a mount's name is not an item); CONFLICT `library-unavailable` (with
-    /// `mount` when the item's mount cannot be read).
+    /// empty). With `text` it also reads the item's file — a skill or hook folder: its `SKILL.md` or `hooks.json` —
+    /// and answers its `text` and `open`. NOT_FOUND `not-found` = no such item (a mount's name is not an item) or its
+    /// file is gone; CONFLICT `library-unavailable` (with `mount` when the item's mount cannot be read), and with
+    /// `text` `outside-mount` · `library-read-failed`; INVALID_ARGUMENT with `text`: `path-through-link` (a link
+    /// below the mount folder) · `path-alias` (its names on disk are not the ones asked — a short name) · `wrong-kind`
+    /// (the file became a folder or is no regular file).
     #[effect(Read)]
     #[since(9)]
     "library.read" => args LibraryReadArgs {
         path: String,
+        /// Also read the item's file and answer `text` and `open`. Unspecified = false (references only).
+        text: Option<bool>,
     } -> ok LibraryReadOk {
         row: ListRow,
         absolute: String,
@@ -1418,6 +1476,51 @@ declare_commands! {
         agents_indirect: Vec<AgentRefRow>,
         excerpt: Option<String>,
         settings_fields: Vec<String>,
+        /// With `text`: the file's text.
+        text: Option<FileTextRow>,
+        /// With `text`: where an OS open or reveal of the file may go; `null` also when a path of it is not valid
+        /// Unicode.
+        open: Option<OpenTargetRow>,
+    } errors [NOT_FOUND, CONFLICT];
+
+    /// Every file in the skill folder `folder`, a page at a time: `name`, `path`, `size` and `item` (a library
+    /// item — `library.read` answers it). A page follows a depth-first walk, each folder's names in byte order; no other
+    /// order is promised. `partial` = more remain — call again with the `cursor` answered — or a folder in it could not
+    /// be listed (`unlisted` — also a folder holding more than 500 entries or lying more than 16 folders deep); a
+    /// page may hold no rows while `partial`. Links, special files, dot names, temp names and names no library path
+    /// can hold are not listed. NOT_FOUND `not-found`; INVALID_ARGUMENT `wrong-kind` (not a skill folder) ·
+    /// `path-through-link` · `path-alias` · `cursor-invalid`; CONFLICT `outside-mount` · `library-unavailable` ·
+    /// `library-read-failed`.
+    #[effect(Read)]
+    #[since(10)]
+    "library.skillMembers" => args LibrarySkillMembersArgs {
+        folder: String,
+        /// The `cursor` the previous page answered. Unspecified = the first page.
+        cursor: Option<String>,
+    } -> ok LibrarySkillMembersOk {
+        folder: String,
+        rows: Vec<SkillMemberRow>,
+        /// Where the next page starts; `null` = the walk ended.
+        cursor: Option<String>,
+        partial: bool,
+        /// The folders below `folder` that could not be listed — what they hold is not in `rows`.
+        unlisted: Vec<String>,
+    } errors [NOT_FOUND, CONFLICT];
+
+    /// One file of the skill folder `folder` by its `path` (as `library.skillMembers` answered it): its `text` and
+    /// `open` as `library.read` with `text` answers them — a library item's `problem` too. INVALID_ARGUMENT
+    /// `outside-skill-folder` (`path` is not below `folder`) · `item-path-invalid` · `wrong-kind` · `path-through-link`
+    /// · `path-alias`; NOT_FOUND `not-found`; CONFLICT `outside-mount` · `library-unavailable` · `library-read-failed`.
+    #[effect(Read)]
+    #[since(10)]
+    "library.skillMember" => args LibrarySkillMemberArgs {
+        folder: String,
+        path: String,
+    } -> ok LibrarySkillMemberOk {
+        path: String,
+        text: FileTextRow,
+        /// `null` when a path of it is not valid Unicode.
+        open: Option<OpenTargetRow>,
     } errors [NOT_FOUND, CONFLICT];
 
     /// The reference graph from memory: agents → presets → nested presets → items, every library item a node (one no
@@ -4375,6 +4478,8 @@ mod tests {
                 "library.rename",
                 "library.renameMount",
                 "library.restore",
+                "library.skillMember",
+                "library.skillMembers",
                 "library.status",
                 "preset.add",
                 "preset.check",

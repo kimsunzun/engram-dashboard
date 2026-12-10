@@ -1,7 +1,8 @@
 //! Shared rules for data files — read decisions ([`parse`] · [`classify`] · [`load`]) · write decisions ([`Loaded::write_policy`] ·
 //! [`judge`] · [`check_cap`]) · capped reads ([`read_capped`] · [`read_capped_bytes`] · [`read_file_capped`]) · atomic writes ([`write_atomic`] ·
 //! [`write_atomic_unless`] · [`write_atomic_new`]) · atomic copies ([`copy_atomic`] · [`copy_atomic_new`] · [`copy_aside`]) · sweeping leftover
-//! temp files ([`sweep_temps`]) · the temp-name maker ([`temp_path`]) and readers ([`is_temp_name`] · [`temp_target`]).
+//! temp files ([`sweep_temps`]) · the temp-name maker ([`temp_path`]) and readers ([`is_temp_name`] · [`temp_target`]) · the
+//! containment check of a path below a root ([`resolve_within`] — ADR-0492).
 //!
 //! It knows no file names · locations · schemas · version key names — each owner (store) owns those and hands the read-rule part over as a
 //!   [`Spec`]. The only names decided here sit next to the target: the temp file `<name>.tmp<pid>.<n>`
@@ -730,6 +731,83 @@ fn sibling(path: &Path, suffix: &str) -> io::Result<PathBuf> {
         .to_os_string();
     name.push(suffix);
     Ok(dir.join(name))
+}
+
+/// What the end of a path inside a root is, seen without following a link ([`resolve_within`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryShape {
+    /// A regular file.
+    File,
+    /// A real folder.
+    Folder,
+    /// Neither — a FIFO, a socket or a device.
+    Special,
+}
+
+/// Where a path inside a root leads by the containment rule [`resolve_within`] applies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Containment {
+    /// The entry's canonical path: below the canonical root and named there name by name as asked.
+    Inside { target: PathBuf, shape: EntryShape },
+    /// A name below the root is a link — nothing below the root is followed (the root itself may be one).
+    Link,
+    /// The canonical path (carried) does not lie below the canonical root.
+    Outside(PathBuf),
+    /// The canonical path (carried) lies below the canonical root under other names than the ones asked — another
+    /// spelling of them, such as a Windows short name (`GIT~1` for `.git`).
+    Alias(PathBuf),
+}
+
+/// Where `names` lead from `root` — the one containment check a reader of a file below a root and the app's re-check
+/// before an OS open share. Each name, from the root down, is looked at with `symlink_metadata` and a link answers
+/// [`Containment::Link`]; then the path is canonicalized with `std::fs::canonicalize` and must lie below
+/// `canonical_root`, its canonical names there being `names`, each compared by `same_name` (the OS's name rule — the
+/// caller passes the OS layer's). A name that is not there is that `io::Error`. No retry: a briefly held entry fails
+/// as it is.
+///
+/// `canonical_root` must be `std::fs::canonicalize(root)`'s answer — one form for both sides, so a path past the OS's
+/// short-path limit still compares with a short root. The caller makes it, so it can bound that call: a root on a
+/// share that stops answering is the slow part.
+// ADR-0492 decisions 2 and 3
+pub fn resolve_within(
+    root: &Path,
+    canonical_root: &Path,
+    names: &[&str],
+    same_name: fn(&Path, &Path) -> bool,
+) -> io::Result<Containment> {
+    let mut path = root.to_path_buf();
+    let mut last = None;
+    for name in names {
+        path.push(name);
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Ok(Containment::Link);
+        }
+        last = Some(meta);
+    }
+    let shape = match last {
+        Some(meta) => meta,
+        None => std::fs::metadata(root)?,
+    };
+    let shape = match (shape.is_file(), shape.is_dir()) {
+        (true, _) => EntryShape::File,
+        (_, true) => EntryShape::Folder,
+        _ => EntryShape::Special,
+    };
+    let target = std::fs::canonicalize(&path)?;
+    let Ok(below) = target.strip_prefix(canonical_root) else {
+        return Ok(Containment::Outside(target));
+    };
+    let mut below = below.components();
+    let named = names.iter().all(|name| {
+        below
+            .next()
+            .is_some_and(|part| same_name(Path::new(part.as_os_str()), Path::new(name)))
+    }) && below.next().is_none();
+    match named {
+        true => Ok(Containment::Inside { target, shape }),
+        false => Ok(Containment::Alias(target)),
+    }
 }
 
 #[cfg(test)]
@@ -1866,5 +1944,126 @@ mod tests {
             check_cap(65, &SPEC).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    // ── resolve_within ──
+
+    fn same_spelling(a: &Path, b: &Path) -> bool {
+        a == b
+    }
+
+    #[test]
+    fn resolve_within_answers_the_canonical_path_and_shape_of_a_file_or_folder_inside_the_root() {
+        let dir = temp_dir("contain");
+        let root = dir.join("root");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a").join("f.txt"), "f").unwrap();
+        let canonical = std::fs::canonicalize(root.join("a").join("f.txt")).unwrap();
+        assert_eq!(
+            resolve_within(
+                &root,
+                &std::fs::canonicalize(&root).unwrap(),
+                &["a", "f.txt"],
+                same_spelling
+            )
+            .unwrap(),
+            Containment::Inside {
+                target: canonical,
+                shape: EntryShape::File
+            }
+        );
+        assert!(matches!(
+            resolve_within(
+                &root,
+                &std::fs::canonicalize(&root).unwrap(),
+                &["a"],
+                same_spelling
+            )
+            .unwrap(),
+            Containment::Inside {
+                shape: EntryShape::Folder,
+                ..
+            }
+        ));
+        assert_eq!(
+            resolve_within(
+                &root,
+                &std::fs::canonicalize(&root).unwrap(),
+                &["a", "none.txt"],
+                same_spelling
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::NotFound
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resolve_within_refuses_names_the_canonical_path_does_not_spell() {
+        let dir = temp_dir("contain-alias");
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("f.txt"), "f").unwrap();
+        let never = |_: &Path, _: &Path| false;
+        assert_eq!(
+            resolve_within(
+                &root,
+                &std::fs::canonicalize(&root).unwrap(),
+                &["f.txt"],
+                never
+            )
+            .unwrap(),
+            Containment::Alias(std::fs::canonicalize(root.join("f.txt")).unwrap())
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resolve_within_answers_outside_for_a_path_not_below_the_canonical_root() {
+        let dir = temp_dir("contain-outside");
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        std::fs::write(root.join("f.txt"), "f").unwrap();
+        let elsewhere = std::fs::canonicalize(dir.join("other")).unwrap();
+        assert_eq!(
+            resolve_within(&root, &elsewhere, &["f.txt"], same_spelling).unwrap(),
+            Containment::Outside(std::fs::canonicalize(root.join("f.txt")).unwrap())
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A path longer than Windows' 260-character limit compares with its short root: both sides are canonicalized in
+    /// one form.
+    #[test]
+    fn resolve_within_takes_a_path_past_the_short_path_limit_inside_a_short_root() {
+        let dir = temp_dir("contain-long");
+        let root = dir.join("root");
+        let names: Vec<String> = (0..8).map(|i| format!("{i}{}", "n".repeat(40))).collect();
+        let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let folder = names
+            .iter()
+            .fold(root.clone(), |path, name| path.join(name));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("f.txt"), "f").unwrap();
+        names.push("f.txt");
+        let file = folder.join("f.txt");
+        assert!(file.as_os_str().len() > 300, "{}", file.display());
+        match resolve_within(
+            &root,
+            &std::fs::canonicalize(&root).unwrap(),
+            &names,
+            same_spelling,
+        )
+        .unwrap()
+        {
+            Containment::Inside { target, shape } => {
+                assert_eq!(shape, EntryShape::File);
+                assert_eq!(target, std::fs::canonicalize(&file).unwrap());
+            }
+            other => panic!("expected inside: {other:?}"),
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -2125,9 +2125,9 @@ pub(crate) fn not_found(path: &str) -> LibraryRefusal {
     LibraryRefusal::new(RefusalClass::NotFound, NOT_FOUND, json!({ "path": path }))
 }
 
-/// A read inside an edit that failed: the file or a parent missing is `not-found`, anything else
-/// `library-read-failed`.
-fn read_refused(path: &LibPath, e: &io::Error) -> LibraryRefusal {
+/// A read that failed (inside an edit, or a detail read — `detail.rs`): the file or a parent missing is `not-found`,
+/// anything else `library-read-failed`.
+pub(crate) fn read_refused(path: &LibPath, e: &io::Error) -> LibraryRefusal {
     match e.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => not_found(path.as_str()),
         _ => LibraryRefusal::new(

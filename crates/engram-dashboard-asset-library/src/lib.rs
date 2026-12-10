@@ -39,7 +39,8 @@
 //! [`LibraryService`] owns the catalog behind the ADR-0324 gate (`gate.rs` — the lock order and the ticket rules are
 //! there). Library files in a mount's folder are read with the store directly (local by assumption). Every stat, list,
 //! canonicalize, file identity or read of a folder outside the library — folder entries, native skill roots, the working
-//! folder, a mount's folder itself and its ancestors (`mounts::overlap`) — goes through
+//! folder, a mount's folder itself and its ancestors (`mounts::overlap`, and the detail reads' containment check, which
+//! canonicalizes the mount's folder before it resolves anything below it — `detail.rs`, ADR-0492) — goes through
 //! [`folder::BoundedIo`], never under the library lock — except a rename's one bounded stat of a mount folder whose file
 //! reads as not found inside its hold (`rename::LibraryService::mount_gone`, ADR-0405 decision 3). The built-ins
 //! (`Builtins::new`), the launch folder (`prepare_in`, the sweep, `release`), `library.json` (`config.rs`), the
@@ -52,7 +53,8 @@
 //! ADR-0400). Every path the service takes, keeps or answers is virtual (`<mount>/…`); it is joined to a mount's folder
 //! only at the disk boundary, through `mounts.rs`, and a path whose first name names no registered mount reads as
 //! absent. The built-in mount `built-in` is always present and read-only: `list`, `folders` and `read` answer it from the
-//! built-ins (`builtin.rs`), never from the catalog or a walk, and a write into it refuses [`MOUNT_READ_ONLY`]
+//! built-ins (`builtin.rs`), never from the catalog or a walk — only `read`'s optional file text reads the built-in's
+//! file in the built-in folder (`detail.rs`) — and a write into it refuses [`MOUNT_READ_ONLY`]
 //! (ADR-0400 decision 20). A computation that resolves judges each mount it reaches on its own (`resolve.rs` ·
 //! `read_states` — ADR-0400 decision 19); what it stats or reads ahead of resolving follows references by the
 //! resolution's own tag rule (`resolve::TagRule`). The mount list is persisted in `library.json` (`config.rs` — ADR-0375 ·
@@ -147,6 +149,14 @@
 //! built-in mount its items) — each one `change_held_at` hold, with the trash lock when it may touch `.trash`. The rules
 //! are in its header.
 //!
+//! ## Detail reads
+//!
+//! `read` answers an item's row, references, excerpt and settings fields from the catalog (or the built-ins) with no
+//! disk read. Asked for `text`, it also reads the item's file after the library lock is released, and
+//! [`LibraryService::skill_members`] · [`LibraryService::skill_member`] list and preview a skill folder's files — all
+//! in `detail.rs`, through the store's containment check, which the app's re-check before an OS open shares, against
+//! the mount's folder canonicalized on [`folder::BoundedIo`] (ADR-0492). The rules are in its header.
+//!
 //! ## Refusals
 //!
 //! A body refuses with [`LibraryRefusal`]: a [`RefusalClass`] plus an agent `launch::Reason`, or the profile store's
@@ -173,6 +183,7 @@
 // ADR-0386
 // ADR-0409
 // ADR-0419
+// ADR-0492
 
 pub mod agent_edit;
 pub mod backends;
@@ -180,6 +191,7 @@ pub mod builtin;
 pub mod catalog;
 pub mod config;
 pub mod create;
+pub mod detail;
 pub mod edit;
 pub mod excerpt;
 pub mod folder;
@@ -224,6 +236,7 @@ use crate::catalog::{
     ScanResult,
 };
 use crate::config::{ConfigFile, ConfigHealth, LibraryConfig, MountPlace, MountSetting};
+use crate::detail::{FileTarget, FileText, OpenTarget, Parse};
 use crate::folder::{BoundedIo, FolderStatus, LaunchIo, Need, NOT_CHECKED, SPAWN_FAILED};
 use crate::format::read::ITEM_PATH_INVALID;
 pub use crate::gate::{
@@ -633,6 +646,12 @@ pub struct ReadAnswer {
     pub excerpt: Option<String>,
     /// A settings asset's raw-field names, in file order.
     pub settings_fields: Vec<String>,
+    /// Asked for: the text of the item's file (a skill's or hook's: its `SKILL.md` or `hooks.json`).
+    // ADR-0492 decision 5
+    pub text: Option<FileText>,
+    /// Asked for with `text`: where an OS open or reveal of that file may go.
+    // ADR-0492 decision 2
+    pub open: Option<OpenTarget>,
 }
 
 /// What one read computation resolves, before the root state is known.
@@ -2169,12 +2188,13 @@ impl LibraryService {
         }))
     }
 
-    /// One item's detail from the catalog (no disk read): its `list` row, its absolute path in its mount's folder, who
-    /// refers to it directly and indirectly, an instruction's excerpt and a settings asset's raw-field names. After the
-    /// first-scan entrance (its failure `Unavailable` · [`LIBRARY_UNAVAILABLE`]); a path the catalog does not hold, or
-    /// whose mount is not registered, `NotFound` · `not-found`. A built-in answers from the built-ins with no entrance
-    /// ([`LibraryService::read_builtin`]).
-    pub fn read(&self, path: &LibPath) -> Result<ReadAnswer, LibraryRefusal> {
+    /// One item's detail from the catalog: its `list` row, its absolute path in its mount's folder, who refers to it
+    /// directly and indirectly, an instruction's excerpt and a settings asset's raw-field names — no disk read unless
+    /// `text` asks for the file's text and open resolution (`detail.rs`), read after the library lock is released. After
+    /// the first-scan entrance (its failure `Unavailable` · [`LIBRARY_UNAVAILABLE`]); a path the catalog does not hold,
+    /// or whose mount is not registered, `NotFound` · `not-found`; the text read's own refusals (`detail.rs`). A
+    /// built-in answers from the built-ins with no entrance ([`LibraryService::read_builtin`]).
+    pub fn read(&self, path: &LibPath, text: bool) -> Result<ReadAnswer, LibraryRefusal> {
         let not_found = || {
             LibraryRefusal::new(
                 RefusalClass::NotFound,
@@ -2188,7 +2208,7 @@ impl LibraryService {
         }
         if in_builtin(path) {
             return match AssetRef::parse(path.as_str()) {
-                Ok(AssetRef::BuiltIn(id)) => self.read_builtin(id),
+                Ok(AssetRef::BuiltIn(id)) => self.read_builtin(id, text),
                 _ => Err(not_found()),
             };
         }
@@ -2196,7 +2216,7 @@ impl LibraryService {
             .map_err(LibraryRefusal::unavailable)?;
         // ADR-0400 decision 6: an item of a mount that cannot be read refuses, naming it.
         self.refuse_unusable_mount(path)?;
-        self.gate.with_read(|state| {
+        let (mut answer, target) = self.gate.with_read(|state| {
             let catalog = &state.catalog;
             let item = catalog.get(&key(path)).ok_or_else(not_found)?;
             let absolute = state.mounts.disk_path(&item.path).ok_or_else(not_found)?;
@@ -2235,7 +2255,12 @@ impl LibraryService {
                 ),
                 _ => (None, Vec::new()),
             };
-            Ok(ReadAnswer {
+            // ADR-0492 decision 7: only where the file is is taken under the lock; it is read after the release.
+            let target = match text {
+                true => Some(file_target(item, &state.mounts).ok_or_else(not_found)?),
+                false => None,
+            };
+            let answer = ReadAnswer {
                 row: row(item, reaching.len() + agents_direct.len()),
                 absolute,
                 presets_direct: names(direct),
@@ -2244,8 +2269,17 @@ impl LibraryService {
                 agents_indirect,
                 excerpt,
                 settings_fields,
-            })
-        })
+                text: None,
+                open: None,
+            };
+            Ok::<_, LibraryRefusal>((answer, target))
+        })?;
+        if let Some(target) = target {
+            let (text, open) = self.read_target(&target)?;
+            answer.text = Some(text);
+            answer.open = Some(open);
+        }
+        Ok(answer)
     }
 
     /// Walks and reads `under` (`None` = its whole folder) in `mount` outside every lock.
@@ -2549,10 +2583,11 @@ impl LibraryService {
 
     /// `library.read` of the built-in `id`: its row, its file in the built-in folder (`<builtin>\presets\default.yaml`
     /// — where it was read from, or would have been for a stand-in), the agents whose Default slot is on for the
-    /// built-in preset, the priming's excerpt and the settings' raw-field names. A built-in mount that cannot be read
+    /// built-in preset, the priming's excerpt and the settings' raw-field names; asked for, its file's text and open
+    /// resolution in the built-in folder (`detail.rs`). A built-in mount that cannot be read
     /// ([`LibraryService::builtin_mount_state`]) refuses `Unavailable` · [`LIBRARY_UNAVAILABLE`] `{mount, message}`.
     // ADR-0400 decision 20
-    fn read_builtin(&self, id: BuiltinId) -> Result<ReadAnswer, LibraryRefusal> {
+    fn read_builtin(&self, id: BuiltinId, text: bool) -> Result<ReadAnswer, LibraryRefusal> {
         let dir = self.builtin_folder()?;
         let view = self.builtins.view(id);
         let mut agents_direct: Vec<AgentId> = match id {
@@ -2575,7 +2610,7 @@ impl LibraryService {
             ),
             _ => (None, Vec::new()),
         };
-        Ok(ReadAnswer {
+        let mut answer = ReadAnswer {
             row: self.builtin_row(id),
             absolute: file_of(id)
                 .split('/')
@@ -2586,7 +2621,23 @@ impl LibraryService {
             agents_indirect: Vec::new(),
             excerpt,
             settings_fields,
-        })
+            text: None,
+            open: None,
+        };
+        if text {
+            let target = FileTarget {
+                path: id.path(),
+                mount: BUILTIN_MOUNT.to_owned(),
+                root: dir.clone(),
+                rel: MountPath::parse(file_of(id))
+                    .expect("a built-in's file is a path in its folder"),
+                parse: Parse::of(view.kind, &id.path()),
+            };
+            let (text, open) = self.read_target(&target)?;
+            answer.text = Some(text);
+            answer.open = Some(open);
+        }
+        Ok(answer)
     }
 }
 
@@ -2871,44 +2922,72 @@ fn failed(why: String) -> RefreshReport {
 
 fn row(item: &Item, references: usize) -> ListRow {
     let file_name = || item.path.file_name().to_owned();
-    let (name, description, state) = match &item.content {
-        ItemContent::Instruction { excerpt } => (file_name(), excerpt.clone(), None),
+    let (name, description) = match &item.content {
+        ItemContent::Instruction { excerpt } => (file_name(), excerpt.clone()),
         ItemContent::Skill {
             name, description, ..
-        } => (name.clone(), description.clone(), None),
-        ItemContent::SkillFile => (file_name(), String::new(), None),
-        // ADR-0420: a hook is named by its folder; its row shows the shape check's refusal.
-        ItemContent::Hook {
-            description,
-            definition,
-            ..
-        } => (
-            file_name(),
-            description.clone(),
-            definition.as_ref().err().cloned(),
-        ),
-        ItemContent::HookFile => (file_name(), String::new(), None),
-        ItemContent::Preset { doc, .. } => (
-            file_name(),
-            doc.description.clone().unwrap_or_default(),
-            None,
-        ),
-        // TRD S25 step-7 §3-6: a refusal in any backend's field shows on the asset's own row.
-        ItemContent::Settings { doc, verdict } => (
-            file_name(),
-            doc.description.clone().unwrap_or_default(),
-            verdict.problems.first().map(|(_, refusal)| refusal.clone()),
-        ),
-        ItemContent::Broken { reason } => (file_name(), String::new(), Some(reason.clone())),
+        } => (name.clone(), description.clone()),
+        ItemContent::SkillFile => (file_name(), String::new()),
+        // ADR-0420: a hook is named by its folder.
+        ItemContent::Hook { description, .. } => (file_name(), description.clone()),
+        ItemContent::HookFile => (file_name(), String::new()),
+        ItemContent::Preset { doc, .. } => {
+            (file_name(), doc.description.clone().unwrap_or_default())
+        }
+        ItemContent::Settings { doc, .. } => {
+            (file_name(), doc.description.clone().unwrap_or_default())
+        }
+        ItemContent::Broken { .. } => (file_name(), String::new()),
     };
     ListRow {
         path: item.path.as_str().to_owned(),
         kind: item.kind.clone(),
         name,
-        state,
+        state: state_of(&item.content),
         references,
         description,
     }
+}
+
+/// Why an item made of `content` does not read — the state its row shows: a broken file's reason, a hook's shape
+/// refusal, a settings asset's first refusal; `None` = it reads. A detail read judges a file's fresh bytes by it too
+/// (`detail.rs`).
+pub(crate) fn state_of(content: &ItemContent) -> Option<Reason> {
+    match content {
+        // ADR-0420: a hook's row shows the shape check's refusal.
+        ItemContent::Hook { definition, .. } => definition.as_ref().err().cloned(),
+        // TRD S25 step-7 §3-6: a refusal in any backend's field shows on the asset's own row.
+        ItemContent::Settings { verdict, .. } => {
+            verdict.problems.first().map(|(_, refusal)| refusal.clone())
+        }
+        ItemContent::Broken { reason } => Some(reason.clone()),
+        ItemContent::Instruction { .. }
+        | ItemContent::Skill { .. }
+        | ItemContent::SkillFile
+        | ItemContent::HookFile
+        | ItemContent::Preset { .. } => None,
+    }
+}
+
+/// The file a detail read of `item` reads in its mount — a skill's or hook's folder row: its `SKILL.md` or
+/// `hooks.json`. `None` = its mount is not registered.
+// ADR-0492 decision 5
+fn file_target(item: &Item, mounts: &Mounts) -> Option<FileTarget> {
+    let path = match &item.content {
+        ItemContent::Skill { file_name, .. } | ItemContent::Hook { file_name, .. } => {
+            LibPath::parse(&format!("{}/{file_name}", item.path.as_str()))
+                .expect("a folder item's marker file name is a library name")
+        }
+        _ => item.path.clone(),
+    };
+    let (mount, rel) = mounts.locate(&path)?;
+    Some(FileTarget {
+        mount: mount.name.as_str().to_owned(),
+        root: mount.folder.clone(),
+        rel: rel?,
+        parse: Parse::of(&item.kind, &item.path),
+        path,
+    })
 }
 
 /// What a link probe of a `not-found` library reference makes of it (ADR-0387): `Ok(Some)` — the path lies at or below
@@ -3915,7 +3994,7 @@ mod tests {
             ),
             ("mine".to_owned(), "theirs".to_owned())
         );
-        let read = svc.read(&lp("team/rules/a.md")).unwrap();
+        let read = svc.read(&lp("team/rules/a.md"), false).unwrap();
         assert_eq!(read.absolute, Path::new("/team").join("rules").join("a.md"));
     }
 
@@ -3991,7 +4070,7 @@ mod tests {
             "{folders:?}"
         );
 
-        let (class, reason) = refused(svc.read(&lp("team/rules/b.md")).unwrap_err());
+        let (class, reason) = refused(svc.read(&lp("team/rules/b.md"), false).unwrap_err());
         assert_eq!(
             (class, reason.code.as_str(), &reason.args["mount"]),
             (
@@ -4225,7 +4304,7 @@ mod tests {
         let slow = on_thread(&svc, |svc| svc.refresh(Some(&lp("library"))));
         store.wait_held();
         // Joined while the walk is held: a read that drew a ticket would wait behind it and hang here.
-        let read = on_thread(&svc, |svc| svc.read(&lp("team/x.md")).map(drop));
+        let read = on_thread(&svc, |svc| svc.read(&lp("team/x.md"), false).map(drop));
         assert_eq!(class_code_mount(join(read).unwrap_err()), team_unreadable());
         store.release();
         assert!(join(slow).errors.is_empty());
@@ -4575,7 +4654,7 @@ mod tests {
         let (svc, store) = two_mounts();
         store.mem("/lib").file("a.md", "a");
         for path in ["library", "team", "nope/a.md", "a.md"] {
-            let (class, reason) = refused(svc.read(&lp(path)).unwrap_err());
+            let (class, reason) = refused(svc.read(&lp(path), false).unwrap_err());
             assert_eq!(
                 (class, reason.code.as_str()),
                 (RefusalClass::NotFound, NOT_FOUND),
@@ -5015,7 +5094,9 @@ mod tests {
                 .list_with(Some(&lp(&format!("{top}/settings"))), &query("default"))
                 .unwrap();
             assert_eq!(paths(&below), ["built-in/settings/default"], "{top}");
-            let read = svc.read(&lp(&format!("{top}/settings/default"))).unwrap();
+            let read = svc
+                .read(&lp(&format!("{top}/settings/default")), false)
+                .unwrap();
             assert_eq!(read.row.path, "built-in/settings/default", "{top}");
         }
         // A query answers strictly below the folder asked, as in a library mount: a built-in's own path holds nothing.
@@ -5036,7 +5117,7 @@ mod tests {
             "built-in/Default",
             "BUILT-IN/Priming",
         ] {
-            let (class, reason) = refused(svc.read(&lp(path)).unwrap_err());
+            let (class, reason) = refused(svc.read(&lp(path), false).unwrap_err());
             assert_eq!(
                 (class, reason.code.as_str()),
                 (RefusalClass::NotFound, NOT_FOUND),
@@ -5107,7 +5188,7 @@ mod tests {
                 !readable,
                 "stand-ins exactly when the built-in folder cannot be read: {rows:?}"
             );
-            let read = svc.read(&lp("built-in/priming"));
+            let read = svc.read(&lp("built-in/priming"), false);
             match readable {
                 false => {
                     let (class, reason) = refused(read.unwrap_err());
@@ -5148,7 +5229,7 @@ mod tests {
         let svc = service_io(Some("/lib"), &store, Vec::new(), Some(dir.path()), io);
         let top = svc.list(None).unwrap();
         assert_eq!(top.folders[0].mount_state, Some(MountState::Ok));
-        let read = svc.read(&lp("built-in/priming")).unwrap();
+        let read = svc.read(&lp("built-in/priming"), false).unwrap();
         assert!(read.row.state.is_some(), "the priming stands in");
     }
 
@@ -5180,7 +5261,7 @@ mod tests {
             mount_row(&svc.status(), BUILTIN_MOUNT).state,
             MountState::Ok
         );
-        let read = svc.read(&lp("built-in/default")).unwrap();
+        let read = svc.read(&lp("built-in/default"), false).unwrap();
         assert!(
             read.row.state.is_some(),
             "the preset that does not parse shows its state"
@@ -9085,7 +9166,7 @@ claude: {changed: true}
             .map(|node| node.path)
             .collect();
         assert_eq!(tree, ["built-in", "built-in/settings"]);
-        let (class, reason) = refused(svc.read(&lp("library/a.md")).unwrap_err());
+        let (class, reason) = refused(svc.read(&lp("library/a.md"), false).unwrap_err());
         assert_eq!(
             (class, reason.code.as_str()),
             (RefusalClass::NotFound, NOT_FOUND)
@@ -9122,7 +9203,7 @@ claude: {changed: true}
             "kind: settings\nversion: 1\nclaude: {}\ncodex: {}\n",
         );
 
-        let a = svc.read(&lp("library/rules/a.md")).unwrap();
+        let a = svc.read(&lp("library/rules/a.md"), false).unwrap();
         assert_eq!(a.row.path, "library/rules/a.md");
         assert_eq!(
             (a.row.kind.clone(), a.row.references),
@@ -9138,7 +9219,7 @@ claude: {changed: true}
         assert_eq!(a.excerpt, Some(excerpt(rules)));
         assert!(a.settings_fields.is_empty());
 
-        let inner = svc.read(&lp("library/inner.yaml")).unwrap();
+        let inner = svc.read(&lp("library/inner.yaml"), false).unwrap();
         assert_eq!(inner.presets_direct, ["library/top.yaml"]);
         assert!(inner.presets_indirect.is_empty());
         assert_eq!(inner.agents_direct, [inner_agent.id]);
@@ -9146,10 +9227,10 @@ claude: {changed: true}
         assert_eq!(inner.row.references, 2);
         assert_eq!(inner.excerpt, None);
 
-        let settings = svc.read(&lp("library/set.yaml")).unwrap();
+        let settings = svc.read(&lp("library/set.yaml"), false).unwrap();
         assert_eq!(settings.settings_fields, ["claude", "codex"]);
 
-        let (class, reason) = refused(svc.read(&lp("library/missing.md")).unwrap_err());
+        let (class, reason) = refused(svc.read(&lp("library/missing.md"), false).unwrap_err());
         assert_eq!(
             (class, reason.code.as_str()),
             (RefusalClass::NotFound, NOT_FOUND)

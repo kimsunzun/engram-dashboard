@@ -38,23 +38,24 @@ use crate::commands::{
     AgentAttachPresetArgs, AgentAttachPresetOk, AgentCommandHost, AgentDetachPresetArgs,
     AgentDetachPresetOk, AgentFolderRow, AgentOutputFormat, AgentPresetsArgs, AgentPresetsOk,
     AgentPresetsView, AgentRefRow, AgentReorderPresetsArgs, AgentReorderPresetsOk, AgentRosterRow,
-    Blank, DeleteItemRow, GitTreeRow, GraphEdgeRow, GraphNodeKind, GraphNodeRow, LaunchNoticeRow,
-    LibraryAddMountArgs, LibraryAddMountOk, LibraryCopyArgs, LibraryCopyOk, LibraryDeleteArgs,
-    LibraryDeleteOk, LibraryEmptyTrashArgs, LibraryEmptyTrashOk, LibraryFoldersArgs,
-    LibraryFoldersOk, LibraryKind, LibraryListArgs, LibraryListOk, LibraryListTrashArgs,
-    LibraryListTrashOk, LibraryMoveArgs, LibraryMoveOk, LibraryNewFileArgs, LibraryNewFileKind,
-    LibraryNewFileOk, LibraryNewFolderArgs, LibraryNewFolderOk, LibraryOnConflict, LibraryReadArgs,
-    LibraryReadOk, LibraryReferenceGraphArgs, LibraryReferenceGraphOk, LibraryRefreshArgs,
-    LibraryRefreshOk, LibraryRelinkArgs, LibraryRelinkOk, LibraryRelocateMountArgs,
-    LibraryRelocateMountOk, LibraryRemoveMountArgs, LibraryRemoveMountOk, LibraryRenameArgs,
-    LibraryRenameMountArgs, LibraryRenameMountOk, LibraryRenameOk, LibraryRestoreArgs,
-    LibraryRestoreOk, LibraryStatusArgs, LibraryStatusOk, ListRow, ListedBundleArg, MoveItemRow,
-    MovePairRow, PathReasonRow, PointingRow, PresetAddArgs, PresetAddOk, PresetCheckArgs,
-    PresetCheckOk, PresetEntryArg, PresetGetArgs, PresetGetOk, PresetPreviewFolderArgs,
-    PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk, PresetReorderArgs, PresetReorderOk,
-    PresetSaveArgs, PresetSaveOk, PresetSetBackendArgs, PresetSetBackendOk, PresetView,
-    ProblemItemRow, ProblemRow, RelinkPairRow, RelinkStopRow, SkippedRow, TrashAddressRow,
-    UnavailableMountRow,
+    Blank, DeleteItemRow, FileTextRow, GitTreeRow, GraphEdgeRow, GraphNodeKind, GraphNodeRow,
+    LaunchNoticeRow, LibraryAddMountArgs, LibraryAddMountOk, LibraryCopyArgs, LibraryCopyOk,
+    LibraryDeleteArgs, LibraryDeleteOk, LibraryEmptyTrashArgs, LibraryEmptyTrashOk,
+    LibraryFoldersArgs, LibraryFoldersOk, LibraryKind, LibraryListArgs, LibraryListOk,
+    LibraryListTrashArgs, LibraryListTrashOk, LibraryMoveArgs, LibraryMoveOk, LibraryNewFileArgs,
+    LibraryNewFileKind, LibraryNewFileOk, LibraryNewFolderArgs, LibraryNewFolderOk,
+    LibraryOnConflict, LibraryReadArgs, LibraryReadOk, LibraryReferenceGraphArgs,
+    LibraryReferenceGraphOk, LibraryRefreshArgs, LibraryRefreshOk, LibraryRelinkArgs,
+    LibraryRelinkOk, LibraryRelocateMountArgs, LibraryRelocateMountOk, LibraryRemoveMountArgs,
+    LibraryRemoveMountOk, LibraryRenameArgs, LibraryRenameMountArgs, LibraryRenameMountOk,
+    LibraryRenameOk, LibraryRestoreArgs, LibraryRestoreOk, LibrarySkillMemberArgs,
+    LibrarySkillMemberOk, LibrarySkillMembersArgs, LibrarySkillMembersOk, LibraryStatusArgs,
+    LibraryStatusOk, ListRow, ListedBundleArg, MoveItemRow, MovePairRow, OpenTargetRow,
+    PathReasonRow, PointingRow, PresetAddArgs, PresetAddOk, PresetCheckArgs, PresetCheckOk,
+    PresetEntryArg, PresetGetArgs, PresetGetOk, PresetPreviewFolderArgs, PresetPreviewFolderOk,
+    PresetRemoveArgs, PresetRemoveOk, PresetReorderArgs, PresetReorderOk, PresetSaveArgs,
+    PresetSaveOk, PresetSetBackendArgs, PresetSetBackendOk, PresetView, ProblemItemRow, ProblemRow,
+    RelinkPairRow, RelinkStopRow, SkippedRow, TrashAddressRow, UnavailableMountRow,
 };
 use crate::launch::{escape_controls, put_reason, BlockReason, Reason};
 use crate::persistence::PROFILES_FILE;
@@ -125,6 +126,8 @@ pub struct LibraryReadView {
     pub agents_indirect: Vec<AgentId>,
     pub excerpt: Option<String>,
     pub settings_fields: Vec<String>,
+    pub text: Option<FileTextRow>,
+    pub open: Option<OpenTargetRow>,
 }
 
 /// What `preset.add` / `preset.remove` name — items or folders, never both in one call.
@@ -357,7 +360,16 @@ pub trait LibraryCommandHost: Send + Sync {
         query: Option<&str>,
         kinds: &[LibraryKind],
     ) -> Result<LibraryListOk, PortRefusal>;
-    fn read(&self, path: &str) -> Result<LibraryReadView, PortRefusal>;
+    /// `text` = also read the item's file: its text and open resolution (ADR-0492).
+    fn read(&self, path: &str, text: bool) -> Result<LibraryReadView, PortRefusal>;
+    /// One page of a skill folder's files from `cursor` (`None` = the first page) — ADR-0492 decision 6.
+    fn skill_members(
+        &self,
+        folder: &str,
+        cursor: Option<&str>,
+    ) -> Result<LibrarySkillMembersOk, PortRefusal>;
+    /// The bounded preview of the file `path` of the skill folder `folder`.
+    fn skill_member(&self, folder: &str, path: &str) -> Result<LibrarySkillMemberOk, PortRefusal>;
     /// The reference graph from memory, after the first-scan entrance; `focus` narrows it to the chain through one
     /// node. `agents` = the ids of the roster read the handler names the agent nodes from: an agent the profiles hold
     /// and `agents` does not is left out with its edges. Refusals: no first scan applied `Unavailable` ·
@@ -917,6 +929,24 @@ pub(crate) fn insert(
             }),
         )
         .expect("could not plug library.read into the table");
+    let skill_members = Arc::clone(&library);
+    table
+        .insert(
+            "library.skillMembers",
+            blocking_handler(move |args: LibrarySkillMembersArgs| {
+                verb_skill_members(skill_members.as_ref(), args)
+            }),
+        )
+        .expect("could not plug library.skillMembers into the table");
+    let skill_member = Arc::clone(&library);
+    table
+        .insert(
+            "library.skillMember",
+            blocking_handler(move |args: LibrarySkillMemberArgs| {
+                verb_skill_member(skill_member.as_ref(), args)
+            }),
+        )
+        .expect("could not plug library.skillMember into the table");
     let reference_graph = (Arc::clone(host), Arc::clone(&library));
     table
         .insert(
@@ -1221,7 +1251,7 @@ fn verb_read(
 ) -> Result<LibraryReadOk, CommandError> {
     reject_blanks(&[("path", Some(args.path.as_str()), Blank::NeedsValue)])?;
     let view = library
-        .read(&args.path)
+        .read(&args.path, args.text.unwrap_or(false))
         .map_err(|refusal| refusal_error("library.read", refusal))?;
     // One roster read names both lists, so one agent never shows under two names in one answer.
     let roster = host.roster();
@@ -1234,7 +1264,36 @@ fn verb_read(
         agents_indirect: agent_refs(&roster, view.agents_indirect),
         excerpt: view.excerpt,
         settings_fields: view.settings_fields,
+        text: view.text,
+        open: view.open,
     })
+}
+
+// ADR-0492 decision 6
+fn verb_skill_members(
+    library: &dyn LibraryCommandHost,
+    args: LibrarySkillMembersArgs,
+) -> Result<LibrarySkillMembersOk, CommandError> {
+    // No blank check on `cursor`: a cursor the listing answered may be a name of white space only (a no-break space),
+    //   which the body's own cursor parser takes.
+    reject_blanks(&[("folder", Some(args.folder.as_str()), Blank::NeedsValue)])?;
+    library
+        .skill_members(&args.folder, args.cursor.as_deref())
+        .map_err(|refusal| refusal_error("library.skillMembers", refusal))
+}
+
+// ADR-0492 decisions 2 and 6
+fn verb_skill_member(
+    library: &dyn LibraryCommandHost,
+    args: LibrarySkillMemberArgs,
+) -> Result<LibrarySkillMemberOk, CommandError> {
+    reject_blanks(&[
+        ("folder", Some(args.folder.as_str()), Blank::NeedsValue),
+        ("path", Some(args.path.as_str()), Blank::NeedsValue),
+    ])?;
+    library
+        .skill_member(&args.folder, &args.path)
+        .map_err(|refusal| refusal_error("library.skillMember", refusal))
 }
 
 /// `library.referenceGraph`: one roster read resolves `target` (the `agent.spawn` resolver's rule — the daemon owns
@@ -1999,6 +2058,10 @@ pub(crate) mod fake {
         agents_indirect: Vec<AgentId>,
         excerpt: Option<String>,
         settings_fields: Vec<String>,
+        #[serde(default)]
+        text: Option<FileTextRow>,
+        #[serde(default)]
+        open: Option<OpenTargetRow>,
     }
 
     impl LibraryCommandHost for FakeLibrary {
@@ -2071,8 +2134,9 @@ pub(crate) mod fake {
                 serde_json::json!({ "folder": folder, "query": query, "kinds": kinds }),
             )
         }
-        fn read(&self, path: &str) -> Result<LibraryReadView, PortRefusal> {
-            let wire: ReadWire = self.answer("read", serde_json::json!({ "path": path }))?;
+        fn read(&self, path: &str, text: bool) -> Result<LibraryReadView, PortRefusal> {
+            let wire: ReadWire =
+                self.answer("read", serde_json::json!({ "path": path, "text": text }))?;
             Ok(LibraryReadView {
                 row: wire.row,
                 absolute: wire.absolute,
@@ -2082,7 +2146,29 @@ pub(crate) mod fake {
                 agents_indirect: wire.agents_indirect,
                 excerpt: wire.excerpt,
                 settings_fields: wire.settings_fields,
+                text: wire.text,
+                open: wire.open,
             })
+        }
+        fn skill_members(
+            &self,
+            folder: &str,
+            cursor: Option<&str>,
+        ) -> Result<LibrarySkillMembersOk, PortRefusal> {
+            self.answer(
+                "skill_members",
+                serde_json::json!({ "folder": folder, "cursor": cursor }),
+            )
+        }
+        fn skill_member(
+            &self,
+            folder: &str,
+            path: &str,
+        ) -> Result<LibrarySkillMemberOk, PortRefusal> {
+            self.answer(
+                "skill_member",
+                serde_json::json!({ "folder": folder, "path": path }),
+            )
         }
         fn reference_graph(
             &self,
@@ -2570,6 +2656,27 @@ mod tests {
         })
     }
 
+    fn skill_members_page() -> Value {
+        json!({
+            "folder": "team/skills/review",
+            "rows": [{ "name": "a.py", "path": "team/skills/review/a.py", "size": 3, "item": false }],
+            "cursor": "a.py", "partial": true, "unlisted": [],
+        })
+    }
+
+    fn skill_member_preview() -> Value {
+        json!({
+            "path": "team/skills/review/a.py",
+            "text": {
+                "size": 3, "text": "abc", "truncated": false, "checked_to_cap": false, "problem": null, "problem_past_cut": false,
+            },
+            "open": {
+                "mount": "team", "mount_root": "C:/team", "rel": "skills/review/a.py",
+                "target": "C:/team/skills/review/a.py",
+            },
+        })
+    }
+
     fn list_row(path: &str) -> Value {
         json!({
             "path": path, "kind": "Preset", "name": "p.yaml", "state": null, "references": 2,
@@ -2669,7 +2776,35 @@ mod tests {
                 json!({ "path": "rules/a.md" }),
                 read_view("rules/a.md"),
                 "read",
-                json!({ "path": "rules/a.md" }),
+                json!({ "path": "rules/a.md", "text": false }),
+            ),
+            (
+                "library.read",
+                json!({ "path": "rules/a.md", "text": true }),
+                read_view("rules/a.md"),
+                "read",
+                json!({ "path": "rules/a.md", "text": true }),
+            ),
+            (
+                "library.skillMembers",
+                json!({ "folder": "team/skills/review" }),
+                skill_members_page(),
+                "skill_members",
+                json!({ "folder": "team/skills/review", "cursor": null }),
+            ),
+            (
+                "library.skillMembers",
+                json!({ "folder": "team/skills/review", "cursor": "scripts/a.py" }),
+                skill_members_page(),
+                "skill_members",
+                json!({ "folder": "team/skills/review", "cursor": "scripts/a.py" }),
+            ),
+            (
+                "library.skillMember",
+                json!({ "folder": "team/skills/review", "path": "team/skills/review/a.py" }),
+                skill_member_preview(),
+                "skill_member",
+                json!({ "folder": "team/skills/review", "path": "team/skills/review/a.py" }),
             ),
             (
                 "library.refresh",
@@ -3043,7 +3178,57 @@ mod tests {
                 "agents_indirect": [{ "id": ann.to_string(), "name": "ann" }],
                 "excerpt": "e",
                 "settings_fields": ["f"],
+                "text": null,
+                "open": null,
             })
+        );
+    }
+
+    /// `library.read --text true` carries the port's `text` and `open` as built (ADR-0492).
+    #[test]
+    fn read_with_text_carries_the_text_and_open_answer_unchanged() {
+        let text = json!({
+            "size": 70000, "text": "kind: preset\n", "truncated": true, "checked_to_cap": false,
+            "problem": { "code": "yaml-syntax", "args": { "why": "w" }, "line": null }, "problem_past_cut": true,
+        });
+        let open = json!({
+            "mount": "library", "mount_root": "C:/lib", "rel": "p.yaml", "target": "D:/real/lib/p.yaml",
+        });
+        let mut view = read_view("p.yaml");
+        view["text"] = text.clone();
+        view["open"] = open.clone();
+        let library = FakeLibrary::answering(Ok(view));
+        let out = call(
+            &table(Vec::new(), Arc::clone(&library)),
+            "library.read",
+            json!({ "path": "p.yaml", "text": true }),
+        )
+        .expect("read");
+        assert_eq!(out["text"], text);
+        assert_eq!(out["open"], open);
+        assert_eq!(
+            library.calls(),
+            vec![("read", json!({ "path": "p.yaml", "text": true }))]
+        );
+    }
+
+    /// A cursor goes to the port as the caller gave it, one name of only a no-break space too — the body's cursor parser
+    /// judges it, so every cursor the listing answers replays (ADR-0492).
+    #[test]
+    fn a_skill_members_cursor_of_white_space_only_reaches_the_port() {
+        let library = FakeLibrary::answering(Ok(skill_members_page()));
+        call(
+            &table(Vec::new(), Arc::clone(&library)),
+            "library.skillMembers",
+            json!({ "folder": "team/skills/review", "cursor": "\u{a0}" }),
+        )
+        .expect("listed");
+        assert_eq!(
+            library.calls(),
+            vec![(
+                "skill_members",
+                json!({ "folder": "team/skills/review", "cursor": "\u{a0}" })
+            )]
         );
     }
 
