@@ -1,5 +1,5 @@
-// peerUi — the PC link's safety pieces measured on their own, apart from the screens that use them (the PC connection tab, main's
-// approval popup): the hold (`useHold`), what counts as a move (`useGeometry` and the move stamp), the guarded and the fixed-width
+// peerUi — the PC link's safety pieces measured on their own, apart from the screens that use them (the PC connection tab and its
+// dialogs): the hold (`useHold`), what counts as a move (`useGeometry` and the move stamp), the guarded and the fixed-width
 // button (`Btn`) and the two-step button (`ConfirmBtn`).
 
 import { StrictMode, useRef } from 'react'

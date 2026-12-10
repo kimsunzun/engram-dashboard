@@ -1,4 +1,4 @@
-// Fixtures of the PC connection tab's dialog tests (`AddPcDialog.test`, `EditPcDialog.test`, `PcModal.test`): a peer state, a fake
+// Fixtures of the PC connection tab's dialog tests (`AddPcDialog.test`, `EditPcDialog.test`, `PcDialogs.test`): a peer state, a fake
 //   daemon behind the test file's mocked `agentClient.peerCommand`, and the tab's side of the dialog seam over the real peer store.
 
 import { act, fireEvent, render } from '@testing-library/react'

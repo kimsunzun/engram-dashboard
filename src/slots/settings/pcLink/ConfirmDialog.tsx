@@ -1,0 +1,141 @@
+// The PC connection tab's dialog parts on the shared modal (`components/ui/Modal.tsx`, guard off — ADR-0484): the confirm of an act that
+//   cannot be taken back (a new ID key, removing a PC), the plain button and the labelled field of the add and edit dialogs. Each dialog
+//   keeps its own per-button holds (`useHold` + the click-time move stamp in `peerUi.tsx`).
+
+import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
+
+import { Modal } from '../../../components/ui/Modal'
+import { t } from '../../../i18n'
+import { Btn, MoveClockContext, muted, useGeometry, useHold, type MoveClock } from './peerUi'
+
+/** The plain button of a dialog — the default answer of a confirm, the dismiss button of the others. */
+export function PlainButton({
+  onClick,
+  children,
+  off,
+  testId,
+  buttonRef,
+}: {
+  onClick: () => void
+  children: ReactNode
+  off?: boolean
+  testId?: string
+  buttonRef?: Ref<HTMLButtonElement>
+}) {
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      aria-disabled={off || undefined}
+      data-testid={testId}
+      onClick={() => {
+        if (!off) onClick()
+      }}
+      style={{
+        background: 'var(--bg)',
+        color: 'var(--text)',
+        border: '1px solid var(--border)',
+        borderStyle: off ? 'dashed' : 'solid',
+        borderRadius: 4,
+        padding: '1px 8px',
+        fontSize: 12,
+        cursor: off ? 'not-allowed' : 'pointer',
+        opacity: off ? 0.45 : undefined,
+      }}
+    >
+      {children}
+    </button>
+  )
+}
+
+/**
+ * A confirm of an act that cannot be taken back (a new ID key, removing a PC). ★The default is Cancel★: it has the focus when the
+ * dialog opens, and Enter cancels unless the focus is on the confirm button (then the button's own press acts); Esc and a press on
+ * the backdrop cancel. The confirm button is held for HOLD_MS after the dialog appears (a double click on what opened it must not land
+ * on it), after anything moves it (`useGeometry`, the window brought to the front included) and after it is on top again.
+ */
+export function ConfirmDialog({
+  testId,
+  title,
+  line,
+  confirmLabel,
+  onCancel,
+  onConfirm,
+}: {
+  /** Prefix of the test ids: `-overlay`, `-cancel`, `-confirm`. */
+  testId: string
+  title: ReactNode
+  line?: ReactNode
+  confirmLabel: string
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const cancel = useRef<HTMLButtonElement>(null)
+  const titleId = useId()
+  const descId = useId()
+  // Its own clock, stamped by what moves this dialog: its box resized or scrolled, the window resized, brought to the front or shown
+  //   again (`useGeometry` — the click that brings the window forward must not land on the confirm button), and on top again.
+  const moveClock = useRef<MoveClock>({ last: -Infinity }).current
+  const box = useRef<HTMLDivElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const geometry = useGeometry(box, scroller, moveClock)
+  const [onTop, setOnTop] = useState(0)
+  const held = useHold(`open|${geometry}|${onTop}`, moveClock)
+  useEffect(() => {
+    cancel.current?.focus()
+  }, [])
+  return (
+    <Modal
+      testId={`${testId}-overlay`}
+      role="alertdialog"
+      labelledBy={titleId}
+      describedBy={line !== undefined ? descId : undefined}
+      boxRef={scroller}
+      onBackdrop={onCancel}
+      onTopAgain={() => {
+        moveClock.last = performance.now()
+        setOnTop(n => n + 1)
+      }}
+      onKeyDown={e => {
+        if (e.key === 'Escape' || (e.key === 'Enter' && (e.target as HTMLElement).dataset.testid !== `${testId}-confirm`)) {
+          e.preventDefault()
+          e.stopPropagation()
+          onCancel()
+        }
+      }}
+    >
+      <div ref={box}>
+        <h2 id={titleId} style={{ fontSize: 13, margin: '0 0 8px' }}>
+          {title}
+        </h2>
+        {line !== undefined && (
+          <p id={descId} style={{ margin: '0 0 12px' }}>
+            {line}
+          </p>
+        )}
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }}>
+          <PlainButton buttonRef={cancel} testId={`${testId}-cancel`} onClick={onCancel}>
+            {t('peers.cancel')}
+          </PlainButton>
+          <MoveClockContext.Provider value={moveClock}>
+            <Btn guarded off={held} testId={`${testId}-confirm`} onClick={onConfirm}>
+              <span style={{ color: 'var(--status-danger)' }}>{confirmLabel}</span>
+            </Btn>
+          </MoveClockContext.Provider>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+/** A labelled field of a dialog form: the label above its control and the lines that belong to it (hint, error) below. */
+export function DialogField({ label, inputId, children }: { label: string; inputId: string; children: ReactNode }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, margin: '0 0 8px' }}>
+      <label htmlFor={inputId} style={muted}>
+        {label}
+      </label>
+      {children}
+    </div>
+  )
+}

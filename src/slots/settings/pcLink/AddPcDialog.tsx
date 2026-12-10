@@ -4,8 +4,9 @@
 //   64 hex digits in either case), then against this PC's own ID and the listed PCs. Every other refusal is the daemon's, shown in the
 //   dialog (failure rule a) — also the name rule (`check_name`). An empty name becomes the ID end, as the daemon names an incoming PC.
 // ★[Add] is the trust-changing step★ behind unheld openers, so it waits out the hold (HOLD_MS — `useHold` + the click-time move stamp)
-//   after the dialog opens, after the ID shown changes, after the dialog box moves or scrolls, after the dialog is on top again (a
-//   modal above it closed) and when it comes back after a refused add; the dialog shows the full grouped ID it adds.
+//   after the dialog opens, after the window comes to the front or becomes visible, after the dialog is on top again (a modal above it
+//   closed) and when it comes back after a refused add; the dialog shows the full grouped ID it adds. ADR-0484: an ID edit, a scroll or
+//   a resize does not hold it — the open dialog means the person is looking at it.
 //   A new press of an opener is a new dialog (`PcDialogHost`), so a changed prefill is held again.
 // ★After [Add] the dialog waits for the new PC★ — fields read-only — and closes when the pushed state shows that PC `online` or
 //   `refused` (the row then says connected, or requested and waiting for the other PC). The wait starts when the `peers.add` answer
@@ -29,7 +30,8 @@ import { runAsHuman } from '../../../commands/registry'
 import { t, type StringKey } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
-import { DialogField, PcModal, PlainButton } from './PcModal'
+import { Modal } from '../../../components/ui/Modal'
+import { DialogField, PlainButton } from './ConfirmDialog'
 import {
   Btn,
   groupId,
@@ -39,7 +41,6 @@ import {
   NoticeLine,
   Outside,
   Sentence,
-  useGeometry,
   useHold,
   type MoveClock,
   type Notice,
@@ -127,16 +128,15 @@ export function AddPcDialog({
   latest.current = state
 
   const box = useRef<HTMLDivElement>(null)
-  // The dialog box of the modal — what scrolls.
-  const scroller = useRef<HTMLDivElement>(null)
   const idField = useRef<HTMLInputElement>(null)
   const moveClock = useRef<MoveClock>({ last: -Infinity }).current
-  const geometry = useGeometry(box, scroller, moveClock)
+  // Bumped each time the window comes to the front or becomes visible — the click that brings it forward must not land on [Add].
+  const [front, setFront] = useState(0)
   // Bumped each time the dialog is on top of the window again (a modal above it closed).
   const [onTop, setOnTop] = useState(0)
   const parsed = parsePeerId(idText)
   // The phase too: an [Add] that comes back (a refused add) waits out the hold again.
-  const held = useHold(`${lang}|${geometry}|${parsed ?? ''}|${onTop}|${phase}`, moveClock)
+  const held = useHold(`${lang}|${front}|${onTop}|${phase}`, moveClock)
   const titleId = useId()
   const idInput = useId()
   const idHint = useId()
@@ -158,6 +158,21 @@ export function AddPcDialog({
   useEffect(() => {
     idField.current?.focus()
   }, [])
+  useEffect(() => {
+    const again = () => {
+      moveClock.last = performance.now()
+      setFront(n => n + 1)
+    }
+    const visible = () => {
+      if (document.visibilityState === 'visible') again()
+    }
+    window.addEventListener('focus', again)
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      window.removeEventListener('focus', again)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }, [moveClock])
   // A phase change replaces the buttons, and a push turning External direct off takes the address field away: when the focused one
   //   went with them, the focus goes to what the phase leads with — never to the body, where Esc and Tab would miss the dialog. While a modal above makes this dialog inert it cannot take the focus; it is
   //   placed when this dialog is on top again (the upper modal's own focus return finds the gone button and gives up).
@@ -283,12 +298,11 @@ export function AddPcDialog({
   )
 
   return (
-    <PcModal
+    <Modal
       testId="pc-add-overlay"
       labelledBy={titleId}
       maxWidth={460}
       fill
-      boxRef={scroller}
       onBackdrop={dismissible ? onClose : undefined}
       onTopAgain={() => {
         moveClock.last = performance.now()
@@ -420,6 +434,6 @@ export function AddPcDialog({
           </div>
         </div>
       </MoveClockContext.Provider>
-    </PcModal>
+    </Modal>
   )
 }

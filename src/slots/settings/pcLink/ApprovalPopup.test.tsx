@@ -1,7 +1,8 @@
 // ApprovalPopup (ADR-0468) — main's in-app approval popup over the real peer store, the real `peers.*` commands and the real modal
 // stack; only the daemon call, the shortcut pause and the window API are fakes. Measures: one question at a time (only the `popup` row)
-// with "{n} more waiting", the 1 s hold on every answer but the plain no (which has the focus), ✕ / Esc = deny, a backdrop press answers
-// nothing, the buttons per kind (Start fresh behind its confirm), topmost over the new-ID-key confirm, shortcuts paused, no window raise.
+// with "{n} more waiting", the modal's 1 s guard on every button and Esc after each attention event (the focus on the box, no layout-move
+// hold), ✕ / Esc = deny, Tab from the plain no, a backdrop press answers nothing, the buttons per kind (Start fresh behind its confirm),
+// topmost over the new-ID-key confirm, shortcuts paused, focus given back, no window raise.
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { useRef } from 'react'
@@ -120,13 +121,13 @@ async function click(el: HTMLElement) {
   await act(async () => {})
 }
 
-const popup = () => screen.queryByTestId('approval-popup')
-const box = () => screen.getByTestId('approval-popup')
-const inPopup = () => within(screen.getByTestId('approval-popup'))
+const popup = () => screen.queryByTestId('approval-popup-overlay')
+const box = () => within(screen.getByTestId('approval-popup-overlay')).getByRole('alertdialog')
+const inPopup = () => within(box())
 const isOff = (el: HTMLElement) => el.getAttribute('aria-disabled') === 'true'
 /** The answer buttons of the shown question, in order (the ✕ is not one). */
 const answers = () =>
-  Array.from(screen.getByTestId('approval-popup').querySelectorAll<HTMLButtonElement>('[data-request] button')).map(b => b.textContent)
+  Array.from(box().querySelectorAll<HTMLButtonElement>('[data-request] button')).map(b => b.textContent)
 const answerCalls = () => client.peerCommand.mock.calls.filter(([name]) => name !== 'peer.list')
 
 beforeEach(() => {
@@ -221,67 +222,60 @@ describe('answers', () => {
     expect(answerCalls()).toEqual([['peer.deny', { request: 'r1' }]])
   })
 
-  it('not engaged, Enter, Space and Esc do nothing — after the hold too, and the focus stays on the box', async () => {
+  it('Esc does nothing for 1 s after the question appears and denies after it; the focus stays on the box', async () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
-    await pastHold()
-    await pastHold()
-    expect(document.activeElement).toBe(box())
-    for (const key of ['Enter', ' ', 'Escape']) {
-      expect(fireEvent.keyDown(box(), { key })).toBe(false)
-      expect(fireEvent.keyUp(box(), { key })).toBe(false)
-    }
-    // Even on a button the focus reached without engaging, Space (a button acts at key-up) is stopped.
-    const deny = inPopup().getByTestId('peers-deny')
-    deny.focus()
-    expect(fireEvent.keyUp(deny, { key: ' ' })).toBe(false)
+    expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
+    await act(async () => {
+      vi.advanceTimersByTime(999)
+    })
+    fireEvent.keyDown(box(), { key: 'Escape' })
     await act(async () => {})
     expect(answerCalls()).toEqual([])
-  })
-
-  it('Tab engages once the hold is over: the plain no first, then the rest in order, wrapping; Esc then denies', async () => {
-    render(<ApprovalPopup />)
-    push([request('add', { popup: true })])
-    // A Tab during the hold (typed for main) engages nothing and moves nothing.
-    expect(fireEvent.keyDown(box(), { key: 'Tab' })).toBe(false)
+    await act(async () => {
+      vi.advanceTimersByTime(1)
+    })
     expect(document.activeElement).toBe(box())
-    expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
-    await pastHold()
-    const deny = inPopup().getByTestId('peers-deny')
-    const stop = inPopup().getByTestId('peers-deny-stop')
-    const close = screen.getByTestId('approval-popup-close')
-    const allow = inPopup().getByTestId('peers-approve')
-    fireEvent.keyDown(box(), { key: 'Tab' })
-    expect(document.activeElement).toBe(deny)
-    const order = [deny]
-    for (let i = 0; i < 4; i++) {
-      fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Tab' })
-      order.push(document.activeElement as HTMLButtonElement)
-    }
-    expect(order).toEqual([deny, stop, close, allow, deny])
-    fireEvent.keyDown(deny, { key: 'Tab', shiftKey: true })
-    expect(document.activeElement).toBe(allow)
-    // Engaged: Enter and Space are not stopped (the focused button takes them), Esc denies.
-    expect(fireEvent.keyDown(allow, { key: 'Enter' })).toBe(true)
-    expect(fireEvent.keyUp(allow, { key: ' ' })).toBe(true)
-    fireEvent.keyDown(allow, { key: 'Escape' })
-    await act(async () => {})
-    expect(answerCalls()).toEqual([['peer.deny', { request: 'r1' }]])
-  })
-
-  it('a pointer press inside the dialog engages it', async () => {
-    render(<ApprovalPopup />)
-    push([request('add', { popup: true })])
-    await pastHold()
-    expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
-    fireEvent.mouseDown(inPopup().getByText('Approving adds it.'))
-    expect(box().hasAttribute('data-engaged')).toBe(true)
     fireEvent.keyDown(box(), { key: 'Escape' })
     await act(async () => {})
     expect(answerCalls()).toEqual([['peer.deny', { request: 'r1' }]])
   })
 
-  it('every attention event re-arms it: the box takes the focus, keys stop again, ✕ and the plain no are held again', async () => {
+  it('a click at exactly 1000 ms acts, even before the render that lifts the look', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    const allow = inPopup().getByTestId('peers-approve')
+    act(() => {
+      vi.advanceTimersByTime(1000)
+      // The release render has not run yet: Allow still looks held.
+      expect(isOff(allow)).toBe(true)
+      fireEvent.click(allow)
+    })
+    await act(async () => {})
+    expect(answerCalls()).toEqual([['peer.approve', { request: 'r1' }]])
+  })
+
+  it('the first Tab from the box lands on the plain no, a Shift+Tab on the button before it; the modal wraps at the ends', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    const deny = inPopup().getByTestId('peers-deny')
+    const stop = inPopup().getByTestId('peers-deny-stop')
+    const close = screen.getByTestId('approval-popup-close')
+    const allow = inPopup().getByTestId('peers-approve')
+    expect(fireEvent.keyDown(box(), { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(deny)
+    box().focus()
+    fireEvent.keyDown(box(), { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(allow)
+    // From a button the modal's trap goes by page order: ✕ first, the third answer last.
+    stop.focus()
+    fireEvent.keyDown(stop, { key: 'Tab' })
+    expect(document.activeElement).toBe(close)
+    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(stop)
+  })
+
+  it('every attention event rearms the guard: the box takes the focus, every button and Esc are held again for 1 s', async () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     await pastHold()
@@ -293,34 +287,30 @@ describe('answers', () => {
         ;(event === 'focus' ? window : document).dispatchEvent(new Event(event))
       })
       expect(document.activeElement).toBe(box())
-      expect(box().hasAttribute('data-engaged')).toBe(false)
-      expect([isOff(inPopup().getByTestId('peers-approve')), isOff(deny), isOff(screen.getByTestId('approval-popup-close'))]).toEqual([
-        true,
-        true,
-        true,
-      ])
+      const allow = inPopup().getByTestId('peers-approve')
+      const close = screen.getByTestId('approval-popup-close')
+      expect([isOff(allow), isOff(deny), isOff(close)]).toEqual([true, true, true])
+      for (const b of [allow, deny, close]) await click(b)
       expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
+      await act(async () => {})
+      expect(answerCalls()).toEqual([])
       await pastHold()
-      expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
+      expect([isOff(allow), isOff(deny), isOff(close)]).toEqual([false, false, false])
       fireEvent.keyDown(box(), { key: 'Tab' })
       expect(document.activeElement).toBe(deny)
     }
-    await act(async () => {})
-    expect(answerCalls()).toEqual([])
   })
 
-  it('a layout move holds the yes-buttons again but not ✕ or the plain no', async () => {
+  it('a layout move holds nothing — Allow acts at once', async () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     await pastHold()
     act(() => {
       window.dispatchEvent(new Event('resize'))
     })
-    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(true)
-    expect(isOff(inPopup().getByTestId('peers-deny'))).toBe(false)
-    expect(isOff(screen.getByTestId('approval-popup-close'))).toBe(false)
-    await click(inPopup().getByTestId('peers-deny'))
-    expect(answerCalls()).toEqual([['peer.deny', { request: 'r1' }]])
+    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(false)
+    await click(inPopup().getByTestId('peers-approve'))
+    expect(answerCalls()).toEqual([['peer.approve', { request: 'r1' }]])
   })
 
   it('the question\'s heading describes the dialog', () => {
@@ -378,7 +368,7 @@ describe('answers', () => {
     expect(answerCalls()).toHaveLength(sentBefore)
   })
 
-  it('a question pushed again after its answer failed on a dropped connection is a new dialog — held, not engaged, focus on the box', async () => {
+  it('a question pushed again after its answer failed on a dropped connection is a new dialog — held again, focus on the box', async () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     await pastHold()
@@ -387,17 +377,17 @@ describe('answers', () => {
       name === 'peer.deny' ? new Promise((_, reject) => (refuse = reject)) : Promise.resolve(name === 'peer.list' ? state([]) : {}),
     )
     const deny = inPopup().getByTestId('peers-deny')
-    fireEvent.mouseDown(deny)
+    deny.focus()
     await click(deny)
-    expect(box().hasAttribute('data-engaged')).toBe(true)
     act(() => usePeerStore.getState().dropRequests())
     await act(async () => refuse(new Error('connection lost')))
     push([request('add', { popup: true })])
-    expect(box().hasAttribute('data-engaged')).toBe(false)
     expect(document.activeElement).toBe(box())
     expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(true)
     const sentBefore = answerCalls().length
-    expect(fireEvent.keyDown(box(), { key: 'Enter' })).toBe(false)
+    await click(inPopup().getByTestId('peers-deny'))
+    expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
+    await act(async () => {})
     expect(answerCalls()).toHaveLength(sentBefore)
   })
 
@@ -444,7 +434,7 @@ describe('buttons per kind (the tab\'s, in their dialog form)', () => {
     push([r])
     expect(answers()).toEqual(labels)
     // Every answer is held when the question appears; after the hold all are open and the first Tab lands on the plain no.
-    const buttons = Array.from(screen.getByTestId('approval-popup').querySelectorAll<HTMLButtonElement>('[data-request] button'))
+    const buttons = Array.from(box().querySelectorAll<HTMLButtonElement>('[data-request] button'))
     expect(buttons.map(b => isOff(b))).toEqual(labels.map(() => true))
     await pastHold()
     expect(buttons.map(b => isOff(b))).toEqual(labels.map(() => false))
@@ -506,22 +496,35 @@ describe('the window', () => {
     function Above() {
       const ref = useRef<HTMLDivElement>(null)
       useModalLayer(ref)
-      return createPortal(<div ref={ref} data-above="" />, document.body)
+      return createPortal(
+        <div ref={ref} data-above="">
+          <button type="button" data-testid="above-button">
+            Allow
+          </button>
+        </div>,
+        document.body,
+      )
     }
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     await pastHold()
     const above = render(<Above />)
     expect(screen.getByTestId('approval-popup-overlay').hasAttribute('inert')).toBe(true)
+    screen.getByTestId('above-button').focus()
     await pastHold()
     above.unmount()
     expect(screen.getByTestId('approval-popup-overlay').hasAttribute('inert')).toBe(false)
     expect(document.activeElement).toBe(box())
     expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(true)
     expect(isOff(inPopup().getByTestId('peers-deny'))).toBe(true)
+    fireEvent.keyDown(box(), { key: 'Escape' })
+    await act(async () => {})
+    expect(answerCalls()).toEqual([])
     await pastHold()
     expect(document.activeElement).toBe(box())
-    expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
+    fireEvent.keyDown(box(), { key: 'Escape' })
+    await act(async () => {})
+    expect(answerCalls()).toEqual([['peer.deny', { request: 'r1' }]])
   })
 
   it('gives the focus back to what had it when the last question goes — not to something gone', async () => {
@@ -531,7 +534,12 @@ describe('the window', () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     expect(document.activeElement).toBe(box())
+    const opener = vi.fn()
+    input.addEventListener('focus', opener)
     push([request('add', { request: 'r2', popup: true })])
+    // The swap to the next question gives main no focus in between.
+    expect(opener).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(box())
     push([])
     expect(document.activeElement).toBe(input)
 

@@ -1,4 +1,4 @@
-// The modal rules of the PC connection tab's dialogs (`PcModal.tsx`) as the add and edit dialogs and the remove confirm keep them:
+// The modal rules of the PC connection tab's dialogs (the shared `Modal`, guard off) as the add and edit dialogs and the remove confirm keep them:
 // a portal in the window's top layer on this window's modal stack (the rest inert, a confirm making the dialog beneath it inert), the
 // shortcut pause taken and released, the overlay stopping events before the slot, the backdrop rule (and none while the add dialog
 // waits), Tab kept inside and the focus given back to the opener.

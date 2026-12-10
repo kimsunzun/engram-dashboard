@@ -1,0 +1,245 @@
+// The one modal of this frontend (ADR-0484) — every modal renders through it: the restore question, main's approval popup and the PC
+//   connection tab's dialogs. A new modal adds no portal, stack, trap or shortcut code of its own.
+// ★It renders in the window's top layer★ through a portal to the document body, never inside a slot (ADR-0429), capped at the window
+//   with its own scroll (ADR-0431).
+// ★While one is open the rest of the window is inert★ through this window's modal stack (`modalStack.ts` `useModalLayer`): only the
+//   topmost modal applies inert — to the app and to the overlays of the modals beneath it — and when it closes the next one down applies
+//   it again and is told so (`onTopAgain`).
+// ★The shortcut dispatcher is paused★ with a hold of the modal's own (`pauseKeybindings` — released on unmount), taken right after commit,
+//   before paint, so no key in between reaches a shortcut beneath it. Tab stays inside the dialog box and skips disabled controls.
+// ★A portal's events still bubble up the React tree★ to the slot's `LayoutLeaf` (its click focuses the slot, its right-click opens the
+//   slot menu), so the overlay stops click, context menu, mouse, pointer and key events.
+// ★A press on the backdrop has its mousedown default prevented★ — otherwise the browser moves the focus to the body; only a primary
+//   press calls `onBackdrop` (a right press would leave its contextmenu to land beneath the closed overlay), and a modal without
+//   `onBackdrop` ignores the press. ★A press inside the box keeps its native default★ (focus, caret, text selection): on text the box
+//   itself takes the focus (`tabIndex={-1}`), so Esc and Tab still reach its key handler.
+// ★The caller owns the policy★: what Esc (`onEscape` / `onKeyDown`) and a backdrop press do (default nothing), where the focus starts
+//   (`initialFocus`, default the box, so Enter / Space press no button), where it goes when the modal is on top again. ★Focus return
+//   on close stays with the host★ that opened the modal — so focus does not drop into the window between two modals shown in a row.
+// ★The guard★ (`guard`, default off — on for popups the user did not open) is enforced here, so no button has to cooperate: for
+//   MODAL_GUARD_MS after the modal mounts, the window gains focus, the page becomes visible or the modal is on top again, a click on any
+//   button in the box (keyboard-made included — Enter and Space click), Esc and the backdrop action are dropped; at MODAL_GUARD_MS they
+//   work. The attention stamp is taken in the event itself (the mount's at commit) and read at click time, so the boundary decides
+//   whatever the last render shows; `useModalGuard` is the look only.
+//   The guard moves no focus: `onAttention` is called after each rearm, and the caller places the focus.
+// ADR-0429 · ADR-0431 · ADR-0484
+
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
+
+import { pauseKeybindings } from '../../commands/keybindings'
+import { useModalLayer } from './modalStack'
+
+/** How long the guard holds after each attention event — Firefox's `security.dialog_enable_delay` (ADR-0484). */
+export const MODAL_GUARD_MS = 1000
+
+/** What can take the focus inside a dialog — the Tab trap goes by it, through [`tabbable`]. */
+const FOCUSABLE = 'button, input, textarea, select, a[href], [tabindex]'
+
+/** Reached by Tab: not disabled, not taken out of the order (`tabIndex` -1), not hidden. */
+function tabbable(el: HTMLElement): boolean {
+  if (el.matches(':disabled') || el.tabIndex < 0 || el.closest('[hidden]') !== null) return false
+  return typeof el.checkVisibility === 'function' ? el.checkVisibility({ visibilityProperty: true }) : true
+}
+
+const GuardContext = createContext(false)
+
+/** `true` while the guard of the modal around the caller holds — for the look only; the guard itself is enforced at the modal boundary. */
+export function useModalGuard(): boolean {
+  return useContext(GuardContext)
+}
+
+export function Modal({
+  testId,
+  role = 'dialog',
+  labelledBy,
+  describedBy,
+  maxWidth = 380,
+  fill,
+  onBackdrop,
+  onKeyDown,
+  onEscape,
+  onTopAgain,
+  onAttention,
+  initialFocus,
+  boxRef,
+  guard = false,
+  children,
+}: {
+  /** The overlay's `data-testid`. */
+  testId: string
+  role?: 'dialog' | 'alertdialog'
+  labelledBy: string
+  describedBy?: string
+  maxWidth?: number
+  /** The box takes `maxWidth` even when its content is narrower (a form); otherwise it fits its content. */
+  fill?: boolean
+  /** A primary press on the backdrop; absent = the press does nothing. */
+  onBackdrop?: () => void
+  /** Keys inside the dialog box, before `onEscape` and the Tab trap; a key it prevents goes no further. */
+  onKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void
+  /** Esc inside the dialog box, unless `onKeyDown` prevented it; absent = Esc does nothing here. */
+  onEscape?: () => void
+  /** This modal is on top again (a modal above it closed). */
+  onTopAgain?: () => void
+  /** With `guard`: called after each attention rearm (mount, window focus, page visible, on top again), for the caller to place the focus; not when `guard` itself turns on. */
+  onAttention?: () => void
+  /** What takes the focus when the modal mounts; absent = the dialog box. */
+  initialFocus?: RefObject<HTMLElement | null>
+  /** Takes the dialog box — the element that scrolls. */
+  boxRef?: RefObject<HTMLDivElement | null>
+  /** The input guard (head). */
+  guard?: boolean
+  children: ReactNode
+}) {
+  const overlay = useRef<HTMLDivElement>(null)
+  const ownBox = useRef<HTMLDivElement>(null)
+  const dialog = boxRef ?? ownBox
+  // The last attention event (`performance.now()`); `null` = not committed yet, held. The mount is stamped at commit, so a slow commit
+  //   does not eat into the first second.
+  const stamp = useRef<number | null>(null)
+  // Bumped on each arming; the release timer settles only the arming it was started for, so a late fire of an older one does not lift
+  //   a newer hold.
+  const [armed, setArmed] = useState(0)
+  const [settled, setSettled] = useState(-1)
+  const held = guard && settled !== armed
+  const latest = useRef({ onAttention, guard })
+  latest.current = { onAttention, guard }
+  const holding = () => guard && (stamp.current === null || performance.now() - stamp.current < MODAL_GUARD_MS)
+  const rearm = () => {
+    if (!latest.current.guard) return
+    stamp.current = performance.now()
+    setArmed(n => n + 1)
+    latest.current.onAttention?.()
+  }
+
+  useModalLayer(overlay, () => {
+    onTopAgain?.()
+    rearm()
+  })
+  useLayoutEffect(() => pauseKeybindings(), [])
+  // Armed at commit, and again whenever `guard` turns on.
+  useLayoutEffect(() => {
+    if (!guard) return
+    stamp.current = performance.now()
+    setArmed(n => n + 1)
+  }, [guard])
+  useLayoutEffect(() => {
+    ;(initialFocus?.current ?? dialog.current)?.focus()
+    if (latest.current.guard) latest.current.onAttention?.()
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!guard) return
+    const visible = () => {
+      if (document.visibilityState === 'visible') rearm()
+    }
+    window.addEventListener('focus', rearm)
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      window.removeEventListener('focus', rearm)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }, [guard]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!guard || stamp.current === null) return
+    const arming = armed
+    const timer = setTimeout(() => setSettled(arming), MODAL_GUARD_MS - (performance.now() - stamp.current))
+    return () => clearTimeout(timer)
+  }, [guard, armed])
+
+  const keyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape' && holding()) {
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
+    onKeyDown?.(e)
+    if (e.defaultPrevented) return
+    if (e.key === 'Escape') {
+      if (onEscape) {
+        e.preventDefault()
+        e.stopPropagation()
+        onEscape()
+      }
+      return
+    }
+    if (e.key !== 'Tab') return
+    const items = [...(dialog.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].filter(tabbable)
+    const first = items[0]
+    const last = items[items.length - 1]
+    // From the box itself (after a press on text) too — a Shift+Tab from it would leave the dialog.
+    if (document.activeElement === (e.shiftKey ? first : last) || !items.includes(document.activeElement as HTMLElement)) {
+      e.preventDefault()
+      ;(e.shiftKey ? last : first)?.focus()
+    }
+  }
+  return createPortal(
+    <div
+      ref={overlay}
+      data-testid={testId}
+      onMouseDown={e => {
+        e.stopPropagation()
+        if (!dialog.current?.contains(e.target as Node)) {
+          e.preventDefault()
+          if (e.button === 0 && !holding()) onBackdrop?.()
+        }
+      }}
+      onClick={e => e.stopPropagation()}
+      onContextMenu={e => {
+        e.preventDefault()
+        e.stopPropagation()
+      }}
+      onPointerDown={e => e.stopPropagation()}
+      onKeyDown={e => e.stopPropagation()}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 50,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 16,
+        boxSizing: 'border-box',
+        background: 'rgba(0, 0, 0, 0.55)',
+        fontFamily: 'var(--font-ui)',
+        fontSize: 12,
+      }}
+    >
+      <div
+        ref={dialog}
+        role={role}
+        aria-modal="true"
+        aria-labelledby={labelledBy}
+        aria-describedby={describedBy}
+        tabIndex={-1}
+        onKeyDown={keyDown}
+        // Capture phase: the press never reaches the button's own handler (head). Only this box's own buttons — a portal's click
+        //   follows the React tree, so a modal rendered as a child of this one passes through here too.
+        onClickCapture={e => {
+          const button = (e.target as Element).closest('button')
+          if (holding() && button !== null && dialog.current?.contains(button) === true) {
+            e.preventDefault()
+            e.stopPropagation()
+          }
+        }}
+        style={{
+          outline: 'none',
+          ...(fill ? { width: '100%' } : {}),
+          maxWidth,
+          maxHeight: '100%',
+          overflowY: 'auto',
+          boxSizing: 'border-box',
+          padding: 16,
+          borderRadius: 6,
+          border: '1px solid var(--border)',
+          background: 'var(--bg-secondary)',
+          color: 'var(--text)',
+          overflowWrap: 'anywhere',
+        }}
+      >
+        <GuardContext.Provider value={held}>{children}</GuardContext.Provider>
+      </div>
+    </div>,
+    document.body,
+  )
+}
